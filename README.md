@@ -42,6 +42,8 @@ v145 新增[正常 BootLoader 模块发布](docs/NORMAL_BOOTLOADER_MODULE.md)，
 
 最新 28 类、267 对象镜像通过完整 PE 独立重链接后，实际 Main 越过 CP119，停止于 CP127 的私有 Consumer 工厂。原生观察 23.453 秒、退出 86，无超时，资源清理、输入和全部 117 个工具身份检查通过。30 类版本已完成真实父绑定、十组运行时元数据、十五组消费者及完整根引用机器检查，正在构建完整镜像。Main 类初始化、帮助输出、客户端和世界仍未完成；详见[静态引用运行记录](docs/NORMAL_LAMBDA_STATIC_MODULE_SOURCE_API.md#actual-complete-image-execution)和[私有捕获接入](docs/NORMAL_LAMBDA_PRIVATE_OWN_API.md#metadata-and-actual-parent-integration)。
 
+30 类完整镜像随后已通过 PE 独立字节比较，原版入口验证正在进行。[下一批静态引用](docs/STATIC_LAMBDA_BULK_CURRENT30.md)保留旧 30 类，追加 1,796 个站点的 Class 字节及独立语义检查已完成。注解审查发现其中一个 `ResourceBundle.getBundle` 目标具有 CallerSensitive 调用者语义，整批准入仍保持未通过；该站点会保留，待补齐真实调用者绑定。原版游戏仍未完成启动。
+
 首个目标版本为 Java 版 1.21.1，完成原版后再推进模组兼容。类加载器身份、变换链和优化失效边界提前纳入设计。启动器提供“启动游戏”入口，输入准备、翻译和构建由启动流程调用。
 
 - [架构设计](docs/DESIGN.md)

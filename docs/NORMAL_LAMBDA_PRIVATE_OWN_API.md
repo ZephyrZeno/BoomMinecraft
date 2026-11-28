@@ -92,9 +92,15 @@ capacity registrars and the exact three Access relocation changes. Actual
 namespace dimensions are `109975 / 193852 / 1026509 / 190`.
 
 The complete-root update independently checks fifteen spans, 28,958 native
-cells and 150 additional oop roots. The full source/COFF graph join passes;
-whole-image construction is in progress. The latest actual Main has passed
-CP119 and stops at CP127, before this new private factory executes. Interface
+cells and 150 additional oop roots. The 267-object, 84-role graph passes its
+full source/COFF join, complete-image construction and independent whole-PE
+byte comparison. The independent receipt is
+`.boom/instance-lambda-main-v494-a/independent-a/verification.json`, SHA256
+`51b5249cf5e819ed39e620543a23b4ab79c132d7340487c41d6ea09af4a5cf87`.
+The PE is 716,375,552 bytes, SHA256
+`f07974f59d793f998017cb18e7826b70ffb8b4acc8862872ef8a53a0b8595493`.
+Original Main observation with this image is in progress. The latest completed
+actual Main has passed CP119 and stops at CP127, before this new private factory executes. Interface
 dispatch, collection, exceptions, concurrent private-call execution and original
 Main execution with these new Classes require separate evidence. Main
 initialization, help output, the client and world creation remain unfinished.
