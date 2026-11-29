@@ -39,4 +39,6 @@
 
 这两个签名均属于 VM 的签名多态链接入口。原 Class 中的 `([Object])Object` native 声明不能充当具体签名的方法；后续后端须以独立的 intrinsic 身份、规范化签名及真实汇编派发实现它们，保留原普通方法目录和来源边界。
 
+[汇编 BasicSignature 规范化组件](METHOD_HANDLE_BASIC_SIGNATURE.md) 已独立完成并通过原生验证，供下一步通用后端复用；它尚未接入 resolver、缓存或调用桥，不改变上述实际启动结果。
+
 当前仍退出70，持有一个监视器，严格清理检查返回170。MethodHandle 的签名多态链接、完整 callable handle、Main 帮助输出、客户端窗口和世界启动仍未完成；不能把这组元数据接口记作完整游戏启动。
