@@ -56,11 +56,23 @@ The audit handoff is
 `95fa717d038a87e532af83ca9d56155be429e0f8a8533bf66e2a8b9abd6c02aa`.
 
 Same-module membership does not establish caller-sensitive invocation
-semantics. This site needs a proved binding to its original lookup caller;
-skipping the generated frame alone could instead expose a different dynamic
-invocation caller. The site is retained with its assigned IDs and an explicit
-pending dependency. `source_final_admission_complete` remains false for the
-full batch. No ordinary-target claim is inferred from Class bytecode checks,
-and no JVM fallback or handwritten ResourceBundle implementation is used.
+semantics. Locked JDK21 source and an isolated development-JVM oracle show
+that this ordinary public REF6 metafactory emits a direct static call. The
+callee observes the actual generated hidden SAM Class, rather than the original
+lookup-host Class. Two different dynamic callers observe the same generated
+SAM identity; its module, loader, nest and protection domain match the lookup
+host. Exact Class identity is still distinct. The original ResourceBundle target
+also runs through that reference Lambda, including null/wrong-type argument
+checks. Default and interpreted JVM results match; messages are not compared.
+The reference receipt is
+`.boom/caller-sensitive-lambda-v501-a/oracle-run-b/reference.json`, SHA256
+`3f7c2d17e361cd6761d3403aa31eecbf31f4ed6d0a0f42f6c97c4bad82d6f1eb`.
+
+This development reference is not AOT runtime acceptance. The site remains
+assigned and pending until actual assembly caller traversal and generated
+metadata satisfy that precise identity. No lookup-host override is installed.
+`source_final_admission_complete` remains false for the full batch. No
+ordinary-target claim is inferred from Class bytecode checks, and no JVM
+fallback or handwritten ResourceBundle implementation is used.
 Bulk assembly, runtime metadata, complete linking and game execution have not
 been accepted by these source-only results.

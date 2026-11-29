@@ -99,8 +99,16 @@ byte comparison. The independent receipt is
 `51b5249cf5e819ed39e620543a23b4ab79c132d7340487c41d6ea09af4a5cf87`.
 The PE is 716,375,552 bytes, SHA256
 `f07974f59d793f998017cb18e7826b70ffb8b4acc8862872ef8a53a0b8595493`.
-Original Main observation with this image is in progress. The latest completed
-actual Main has passed CP119 and stops at CP127, before this new private factory executes. Interface
-dispatch, collection, exceptions, concurrent private-call execution and original
-Main execution with these new Classes require separate evidence. Main
-initialization, help output, the client and world creation remain unfinished.
+Actual original Main with this image advances beyond the CP127 private factory
+and stops at `java/util/regex/Pattern` class7218/CP1140, in method72391. The new
+factory captures an int and returns `Pattern$BmpCharPredicate`; its SAM is
+`(I)Z` and its original private static target is method72409 `(II)Z`.
+Native observation takes 26.047 seconds, exits86 without a timeout and passes
+cleanup flags7, zero held monitors/registry lock, unchanged inputs and all117
+protected tool identities. The execution receipt is
+`.boom/native-main-runs/v499-private-own-z-a/execution.json`, SHA256
+`2416a5a5d7f637230b025bda7ad1ea821bfa2886b5081c233dde072287cef13c`.
+
+Advancing beyond the factories does not establish individual execution of each
+lazy stream SAM or every private/Z runtime path. Main Class initialization, its
+method body, help output, the client and world creation remain unfinished.
