@@ -47,4 +47,4 @@ MHIP192 只读池绑定原有 MHRM／JCLS／RTYP、BSPC128、Object[] 类型和�
 
 同一时刻，新缓存实际有两个 live 记录：Static `(Object,Object,MemberName)Object` 和 Static `(Object,MemberName)int`。两个正常零字段 RMN、Class4941 和唯一根容器链均已实际读取并检查；该样本没有 Special 记录，不能据此声称其已被原版调用。观察仅更改硬件调试寄存器，没有写入 Guest Context、对象字段或代码。
 
-当前仍没有完整 MethodHandle 调用链、Main 帮助输出、客户端窗口或世界启动验收。下一处实际阻塞是普通 REF5 实例方法解析，随后仍需继续推进编译器／LambdaForm 调用接线及后续缺口。
+这份567运行记录没有建立完整 MethodHandle 调用链、Main 帮助输出、客户端窗口或世界启动验收。其后普通 REF5 实例声明解析与 VMInfo 已继续实现，新的实际运行和剩余边界见[普通实例方法解析记录](METHOD_HANDLE_VIRTUAL_RESOLUTION.md)。编译器／LambdaForm 调用接线仍需继续推进。

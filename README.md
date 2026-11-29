@@ -4,7 +4,7 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 自研编译器将 JVM 字节码翻译为 x86-64 汇编，目标是通过启动器运行完整原版 Minecraft。游戏逻辑、运行时及游戏执行中的多核、GPU、内存优化均以汇编实现。翻译器使用 Rust，正式构建与生成工具使用 Python，启动器使用 C#。PowerShell 文件和一次性 Python 驱动只保留在本地。
 
-最新的1,870个 Lambda 派生镜像已实际链接和运行；其1,863类父镜像此前通过独立 PE 重链接。[保护域原 Java 工厂](docs/NORMAL_PROTECTION_DOMAINS.md)与[汇编启动发布协议](docs/STARTUP_PROTECTION_DOMAINS.md)已在真实入口完整执行：70个域全部构造，37,856条绑定全部发布，Gate 通过 Main 前置检查。[构造器 MemberName 初始化与 VMInfo](docs/METHOD_HANDLE_CONSTRUCTORS.md)、[特殊签名汇编解析、缓存与分派组件](docs/METHOD_HANDLE_INTRINSICS.md)已通过各自原生验证。最新实际进程已缓存两个 linkToStatic 特殊签名及正常 RMN／持有类根；首次 kind20 现定位到普通 REF5 抽象成员 BoundMethodHandle.speciesData() 的解析。编译器／LambdaForm 的类型化调用接线、普通实例句柄解析及虚分派仍待完成。原版探针仍退出70，保留一个监视器，严格清理检查返回170；Main 类初始化、方法体、客户端窗口和世界尚未完成。最新镜像未计作独立 PE 重链接或完整启动验收。
+最新的1,870个 Lambda 派生镜像已实际链接和运行；其1,863类父镜像此前通过独立 PE 重链接。[保护域原 Java 工厂](docs/NORMAL_PROTECTION_DOMAINS.md)与[汇编启动发布协议](docs/STARTUP_PROTECTION_DOMAINS.md)已在真实入口完整执行：70个域全部构造，37,856条绑定全部发布，Gate 通过 Main 前置检查。[构造器 MemberName](docs/METHOD_HANDLE_CONSTRUCTORS.md)、[特殊签名组件](docs/METHOD_HANDLE_INTRINSICS.md)及[普通实例句柄的汇编解析与 VMInfo](docs/METHOD_HANDLE_VIRTUAL_RESOLUTION.md)已分别通过原生验证。实际进程此前确认两个 linkToStatic 缓存；最新首次 kind20 已从普通 REF5 抽象成员解析移到 Unsafe 对 SimpleMethodHandle.BMH_SPECIES 的静态引用写入，该域原先明确未绑定。编译器／LambdaForm 调用接线、虚目标执行及静态 Unsafe 内存支持仍待完成。原版探针仍退出70，保留两个监视器，严格清理返回170；Main 类初始化、方法体、客户端窗口和世界尚未完成。最新镜像未计作独立 PE 重链接或完整启动验收。
 
 新增[原始来源增量与缓存汇编重放接口](docs/ORIGINAL_SOURCE_DELTA.md)，自动核对旧 Class／Code／函数前缀并提取新选入的原编译器过程。真实44个函数的重放与机器输入逐字节一致，18项边界回归通过；配套元数据、诊断和实际执行继续分别核验。
 
