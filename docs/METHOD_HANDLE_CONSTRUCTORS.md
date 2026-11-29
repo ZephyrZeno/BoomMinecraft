@@ -33,6 +33,10 @@
 
 独立 JDK 参考核对了5种构造器、3种空参数组合和空 VMInfo，确认 REF7→REF8、共享 RMN、fresh VMInfo 与目标 Class 不初始化的语义。实际及独立 COFF、完整源逆和只读元数据保持也已核对。以上并发检查证明相应协议的正确性，游戏性能仍待完整启动后测量。
 
-构造器接口和 VMInfo 均已接入实际原生镜像。70个保护域与37,856条绑定继续完成，Gate 进入 MAIN；Main 类初始化及方法体尚未完成。构造器接口接入后的一次硬件观察，首个 kind20 写点已从未实现的 native 回调变为原汇编 `boom_exception_init_failure`：它在 EXVM 未绑定时保留真实 `InternalError` 作为 Class 失败原因并转为 kind20。该次原 Context 位于 `DirectMethodHandle.makePreparedLambdaForm` 的 PC345，真实栈中仍有 Log4j 类初始化。具体失败的 linkToX 名称、Throwable message 和 cause 字符串尚未捕获。
+构造器接口和 VMInfo 均已接入实际原生镜像。70个保护域与37,856条绑定继续完成，Gate 进入 MAIN；Main 类初始化及方法体尚未完成。构造器接口接入后的一次硬件观察，首个 kind20 写点已从未实现的 native 回调变为原汇编 `boom_exception_init_failure`：它在 EXVM 未绑定时保留真实 `InternalError` 作为 Class 失败原因并转为 kind20。该次原 Context 位于 `DirectMethodHandle.makePreparedLambdaForm` 的 PC345，真实栈中仍有 Log4j 类初始化。
+
+加入 VMInfo 后的新镜像又经过一次有界、只读的观察。首个 NoSuchMethodError 处，实际 R13 与 MHRM512 相同，R14 为正常 MemberName4939；其名字、MethodType4978及每个 Class 的反向索引／canonical 根均实际匹配，签名为 `linkToStatic(Object,Object,MemberName)Object`。随后最终 InternalError 的真实 cause 消息指向另一签名：`linkToSpecial(Object,MemberName)void`。后者由实际错误字符串确认，未声称抓到了它的 MethodType 镜像。不能把首个被捕获的异常当作最终唯一原因。
+
+这两个签名均属于 VM 的签名多态链接入口。原 Class 中的 `([Object])Object` native 声明不能充当具体签名的方法；后续后端须以独立的 intrinsic 身份、规范化签名及真实汇编派发实现它们，保留原普通方法目录和来源边界。
 
 当前仍退出70，持有一个监视器，严格清理检查返回170。MethodHandle 的签名多态链接、完整 callable handle、Main 帮助输出、客户端窗口和世界启动仍未完成；不能把这组元数据接口记作完整游戏启动。
