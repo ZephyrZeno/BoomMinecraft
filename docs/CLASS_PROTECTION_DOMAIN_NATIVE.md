@@ -8,4 +8,4 @@
 
 两组实际／独立汇编对象的完整 COFF 比较已通过。`tests/class_protection_domain_native.py` 的17项原生测试使用真实汇编 Class load/typeid 服务及合成的 VM 元数据，覆盖 primitive／数组 null、普通类／接口的精确域身份、生成类继承、未绑定拒绝、canonical 与 reverse 索引拒绝、已有 Context32 保留、共享锁争用、四个 OS 线程和热查询零分配。隔离 JDK 参考另行核对了数组、多加载器与隐藏类语义。
 
-长期文件整理后的纯 API 重放与已验证的两组机器输入逐字节一致，测试夹具与用例函数保持。该组件尚未接入完整原生镜像；未执行原 Class 公共 Java 包装、Holder 回退或完整游戏路径。JDK 参考与原生夹具均不能计作完整游戏启动。
+长期文件整理后的纯 API 重放与已验证的两组机器输入逐字节一致，测试夹具与用例函数保持。`Class.getProtectionDomain0()` 自身的适配器尚未接入完整原生镜像；共享汇编服务已由 [AccessController 的静态查询适配器](ACCESS_CONTROLLER_PROTECTION_DOMAIN.md) 接入并实际执行。原 Class 公共 Java 包装、Holder 回退和完整游戏路径仍未验证。JDK 参考与原生夹具均不能计作完整游戏启动。
