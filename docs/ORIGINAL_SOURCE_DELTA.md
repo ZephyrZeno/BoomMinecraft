@@ -66,3 +66,19 @@ handler tables. Its source output matched the frozen actual and canonical ASM
 byte for byte. The previous 81477 Code records and 220046 function hashes were
 preserved. Four ordinary method-pending symbols remained explicit; this was
 not a claim that every public-key branch or the game had executed successfully.
+
+`scripts/assembly-data-symbols.py` provides a shared symbol inventory for the
+companion metadata projection. It scans canonical LF source once and returns
+definitions, references, PUBLIC declarations and EXTERN declarations. Both
+cross-object export and sorted import generation use the same inventory.
+Unsupported declarations split across physical lines are rejected explicitly,
+including cases exposed by removing an EXTERN line. Results are local to one
+call; the API keeps no cross-call input or verification cache.
+
+The four symbol sets matched the historical predicates on the actual 69.8 MB
+metadata source. A subsequent full output replay matched the actual old
+algorithm's source bytes, export requirements and sorted imports exactly.
+Measured inventory scans took about four to five seconds; this is build-tool
+performance evidence, with no game-runtime performance claim. The accompanying
+regressions cover original set semantics, cross-line rejection, shared export
+and import decisions, canonical input and isolation between calls.
