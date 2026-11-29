@@ -1,6 +1,8 @@
 # 原应用类的保护域初始化
 
-当前原生入口仍未完成 Minecraft 主类初始化。加入 1,863 个 Lambda 的 267 对象镜像已经通过独立 PE 重链接；实际运行在日志初始化中退出 70。硬件观察点捕获的首个 `VerifyError` 来自 AccessController 的调用栈域采集：`LoaderUtil`（class 52025）尚未绑定保护域。外层 `SLF4JServiceProvider.initialize` 的 PC1 只是后续记录的位置，不能据此归因于对象布局或构造器。
+当前原生入口已实际创建全部70个真实保护域，发布37,856条应用域绑定，并通过 Gate 的 Main 前置检查。Minecraft 主类的初始化已经开始，当前停在尚未提供的 `AccessController.getProtectionDomain(Class)` 原生接口；Main 方法体、客户端与世界尚未启动。
+
+此前加入1,863个 Lambda 的267对象镜像通过独立 PE 重链接后，在日志初始化中退出70。硬件观察点捕获的首个 `VerifyError` 来自 AccessController 的调用栈域采集：`LoaderUtil`（class52025）尚未绑定保护域。外层 `SLF4JServiceProvider.initialize` 的 PC1 是后续记录的位置。后续接线已实际越过这个未绑定域检查。
 
 `normal_access.asm.inc` 的域检查保持有效。当前入口以前只注册了域根表，并未为应用类创建和发布真实 `ProtectionDomain`。未物化异常还会使原同步块的 Throwable 处理路径无法匹配；实际报告保留了一个监视器，清理返回 170。这是后续失败，不能反推为最初异常来源，也不计作启动成功。
 
@@ -63,4 +65,8 @@ PDST48 分别记录失败阶段、域索引、类索引、已保存根数和已�
 
 来源计算采用已验证前缀上的原规则增量，约32秒完成；元数据另已验证逐行符号索引与原算法的实际输出逐字节相同，后续可使用线性扫描减少重复构建开销。这些时间是构建与验证耗时，不代表游戏运行性能。
 
-仍需完成签名域及后续24个域的实际构造、正确发布全部应用域绑定，再重跑原 Main。[Class.getProtectionDomain0 的独立汇编组件](CLASS_PROTECTION_DOMAIN_NATIVE.md)已通过17项原生测试，尚未接入实际镜像；其他类定义接口继续保留明确缺口。完整客户端、世界创建及游戏侧性能测量仍未完成。
+随后按四份实际证书的扩展 OID 批量追加13个 Class、48个方法、158个编译器函数，普通根从29,286增至29,319。所有声明和方法体均来自原 Class 与自研后端缓存。反射表补齐19个未选构造器回调；实际链接又发现新虚表中的两个未选目标，补充为独立诊断后共追加21行，原编号保持。原代码和数据对象按同一实际内容复用，没有把这些未选目标改成空实现。
+
+该镜像实际运行约3.36秒，完整构造了索引45的签名域及其后24个域。PDST48 返回状态0、完成阶段6、根70、绑定37,856；Gate128 状态为 MAIN、游标37,856、状态0，表明发布及 Main admission 已在真实入口执行。随后 Main 类初始化中的原日志路径触发诊断编号130795：实际缺口为 `java.security.AccessController.getProtectionDomain(Class)`（method56254），外层位置仍是 `SLF4JServiceProvider.initialize` 的 PC1。退出86，无超时；两个严格资源检查通过，监视器余量0、清理标志7、清理错误0。
+
+这一结果完成了原保护域工厂与启动发布的实际路径验证。[Class.getProtectionDomain0 的独立汇编组件](CLASS_PROTECTION_DOMAIN_NATIVE.md)已通过17项原生测试，尚未接入实际镜像；当前 AccessController 的另一原生入口正单独补齐。其他类定义接口仍保留明确缺口。完整客户端、世界创建及游戏侧性能测量尚未完成。

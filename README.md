@@ -4,7 +4,7 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 自研编译器将 JVM 字节码翻译为 x86-64 汇编，目标是通过启动器运行完整原版 Minecraft。游戏逻辑、运行时及游戏执行中的多核、GPU、内存优化均以汇编实现。翻译器使用 Rust，正式构建与生成工具使用 Python，启动器使用 C#。PowerShell 文件和一次性 Python 驱动只保留在本地。
 
-最新的1,870个 Lambda 派生镜像已实际链接和运行；其1,863类父镜像此前通过独立 PE 重链接。新增[同运行时包的实例引用规则与普通虚分派](docs/PACKAGE_INSTANCE_LAMBDAS.md)，一次接入7个站点，23项来源测试及9项原生分派守卫测试通过。[保护域原 Java 工厂](docs/NORMAL_PROTECTION_DOMAINS.md)已越过原 EncodedKeySpec、缺少安全配置、RSAKeyFactory 初始化及公钥解析缺口。最近一批追加9个原版方法、19个编译器函数后，镜像实际运行约3.17秒，停在证书扩展 `BasicConstraintsExtension` 的原类初始化准入。前45个保护域已保存，两个严格资源检查通过。[生成类的宿主域映射](docs/GENERATED_DOMAIN_INHERITANCE.md)已核实；[汇编启动发布协议](docs/STARTUP_PROTECTION_DOMAINS.md)和 Main 前置检查已接入该镜像。该次运行仍未开始发布应用域或调用 Main；镜像未计作独立 PE 重链接或完整启动验收。
+最新的1,870个 Lambda 派生镜像已实际链接和运行；其1,863类父镜像此前通过独立 PE 重链接。[保护域原 Java 工厂](docs/NORMAL_PROTECTION_DOMAINS.md)与[汇编启动发布协议](docs/STARTUP_PROTECTION_DOMAINS.md)已在真实入口完整执行：70个域全部构造，37,856条绑定全部发布，Gate 通过 Main 前置检查。最新证书扩展批次追加13个 Class、48个方法、158个编译器函数后，实际运行约3.36秒，已开始 Minecraft 主类初始化，当前停在 `AccessController.getProtectionDomain(Class)` 的原生接口。两个严格资源检查通过，监视器余量和清理错误均为0。Main 方法体、客户端窗口和世界仍未启动；新镜像未计作独立 PE 重链接或完整启动验收。
 
 新增[原始来源增量与缓存汇编重放接口](docs/ORIGINAL_SOURCE_DELTA.md)，自动核对旧 Class／Code／函数前缀并提取新选入的原编译器过程。真实44个函数的重放与机器输入逐字节一致，18项边界回归通过；配套元数据、诊断和实际执行继续分别核验。
 
