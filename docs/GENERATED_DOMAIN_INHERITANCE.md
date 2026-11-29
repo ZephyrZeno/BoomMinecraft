@@ -6,7 +6,7 @@
 
 实际 COFF 检查确认了域收集器和绑定器的调用位置：返回的宿主 ID 分别用于 bound／root 索引与后续绑定。其32字节映射 helper 与实际组件 DLL 中的指令逐字节一致；调用该 helper 对全部761条实际别名均返回正确宿主，两项非法输入返回无效 ID。这是映射与机器调用路径的验证，不是完整 Java 调用栈或游戏启动验收。
 
-调用者查询仍保留原始 Class 身份，不能把 CallerSensitive 等规则也改成宿主 Class。此检查也不代表尚未提供的 `Class.getProtectionDomain0` 已完成。
+调用者查询仍保留原始 Class 身份，不能把 CallerSensitive 等规则也改成宿主 Class。[Class.getProtectionDomain0](CLASS_PROTECTION_DOMAIN_NATIVE.md)另有独立汇编组件和测试；本次映射检查不能替代它的实际镜像接入验证。
 
 早先尝试逐目标复制宿主域的实验属于冗余接线，已停止纳入后续入口。该实验同时揭示了发布时机问题：System第三阶段返回后，主 Context 深度已为0，但两个后台 Java Context 仍持有 TracePool 租约。硬件观察在失败返回处读到 state2、leases2、closing0，旧的全局静默绑定器因此返回170。后台线程在 wait/park 中仍保留外层 Java 调用租约，不能靠修改主 Context 深度解决。
 
