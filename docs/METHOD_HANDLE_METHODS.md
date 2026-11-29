@@ -6,6 +6,12 @@ objects and returns method metadata. DirectMethodHandle invocation,
 `invokeBasic`/`linkTo`, CallerSensitive caller binding and complete Minecraft
 startup remain unfinished.
 
+The shared VMInfo operation also accepts the canonical REF7 constructor
+records and original Java REF8 views described in
+[constructor MemberName support](METHOD_HANDLE_CONSTRUCTORS.md). This extension
+reuses the same roots and allocation path; constructor symbolic resolution and
+callable handles remain outside the ordinary static resolver.
+
 ## Source and runtime
 
 The reusable source library is

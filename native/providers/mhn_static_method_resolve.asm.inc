@@ -60,7 +60,14 @@ mhmm_route_common:
  mov eax,DWORD PTR [r10+rcx]
  and eax,0F0F0000h
  cmp eax,06010000h
+ je mhmm_route_service
+ cmp DWORD PTR [rsp+32],1
  jne mhmm_route_legacy
+ cmp eax,07020000h
+ je mhmm_route_service
+ cmp eax,08020000h
+ jne mhmm_route_legacy
+mhmm_route_service:
  mov rcx,rbx
  mov rdx,rsi
  lea r8,boom_mhn_method_pool
@@ -441,7 +448,14 @@ mhmm_service PROC PRIVATE FRAME
  mov DWORD PTR [rsp+60],eax
  and eax,0F0F0000h
  cmp eax,06010000h
+ je mhmm_member_flags_valid
+ cmp DWORD PTR [rsp+360],1
  jne mhmm_unsupported
+ cmp eax,07020000h
+ je mhmm_member_flags_valid
+ cmp eax,08020000h
+ jne mhmm_unsupported
+mhmm_member_flags_valid:
  mov ecx,DWORD PTR [r13+236]
  mov rdi,QWORD PTR [r14+rcx]
  test rdi,rdi
@@ -740,8 +754,29 @@ mhmm_existing:
  test rax,rax
  jz mhmm_unsupported
  mov edx,DWORD PTR [rax+28]
+ mov ecx,DWORD PTR [rsp+60]
+ and ecx,0F0F0000h
+ cmp ecx,06010000h
+ je mhmm_canonical_static_flags
+ cmp DWORD PTR [rsp+360],1
+ jne mhmm_unsupported
+ cmp ecx,07020000h
+ je mhmm_canonical_ctor_REF7
+ cmp ecx,08020000h
+ jne mhmm_unsupported
+ mov ecx,DWORD PTR [rsp+60]
+ sub ecx,01000000h
+ jmp mhmm_canonical_ctor_flags
+mhmm_canonical_ctor_REF7:
+ mov ecx,DWORD PTR [rsp+60]
+mhmm_canonical_ctor_flags:
+ cmp edx,ecx
+ jne mhmm_unsupported
+ jmp mhmm_canonical_flags_valid
+mhmm_canonical_static_flags:
  cmp edx,DWORD PTR [rsp+60]
  jne mhmm_unsupported
+mhmm_canonical_flags_valid:
  mov QWORD PTR [rsp+136],rax
  cmp DWORD PTR [rsp+360],1
  je mhmm_vm_info

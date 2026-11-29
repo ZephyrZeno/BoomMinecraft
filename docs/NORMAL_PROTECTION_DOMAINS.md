@@ -1,6 +1,6 @@
 # 原应用类的保护域初始化
 
-当前原生入口已实际创建全部70个真实保护域，发布37,856条应用域绑定，并通过 Gate 的 Main 前置检查。Minecraft 主类的初始化已经开始，当前停在尚未提供的 `AccessController.getProtectionDomain(Class)` 原生接口；Main 方法体、客户端与世界尚未启动。
+当前原生入口已实际创建全部70个真实保护域，发布37,856条应用域绑定，并通过 Gate 的 Main 前置检查。后续已接入 AccessController 的原生域查询及构造器 MemberName 接口；Main 类初始化仍未完成。一次实际硬件观察的首个 kind20 写点来自类初始化失败桥中的真实 InternalError，原 Context 位于 DirectMethodHandle.makePreparedLambdaForm，具体请求的链接名称尚未捕获。最新实际镜像仍持有一个监视器、清理返回170；Main 方法体、客户端与世界尚未启动。
 
 此前加入1,863个 Lambda 的267对象镜像通过独立 PE 重链接后，在日志初始化中退出70。硬件观察点捕获的首个 `VerifyError` 来自 AccessController 的调用栈域采集：`LoaderUtil`（class52025）尚未绑定保护域。外层 `SLF4JServiceProvider.initialize` 的 PC1 是后续记录的位置。后续接线已实际越过这个未绑定域检查。
 
