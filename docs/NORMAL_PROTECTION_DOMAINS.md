@@ -1,0 +1,40 @@
+# 原应用类的保护域初始化
+
+当前原生入口仍未完成 Minecraft 主类初始化。加入 1,863 个 Lambda 的 267 对象镜像已经通过独立 PE 重链接；实际运行在日志初始化中退出 70。硬件观察点捕获的首个 `VerifyError` 来自 AccessController 的调用栈域采集：`LoaderUtil`（class 52025）尚未绑定保护域。外层 `SLF4JServiceProvider.initialize` 的 PC1 只是后续记录的位置，不能据此归因于对象布局或构造器。
+
+`normal_access.asm.inc` 的域检查保持有效。当前入口以前只注册了域根表，并未为应用类创建和发布真实 `ProtectionDomain`。未物化异常还会使原同步块的 Throwable 处理路径无法匹配；实际报告保留了一个监视器，清理返回 170。这是后续失败，不能反推为最初异常来源，也不计作启动成功。
+
+## 来源规划
+
+`scripts/normal-protection-domains-source.py` 按原加载器、代码来源和实际签名集合建立域计划。它核对锁定的原 Class 内容、JAR 来源、JDK 模块来源，以及生成类与原宿主之间的明确关系。不同加载器的域不能合并，生成类不能凭相似名字继承权限。
+
+实际原版计划包含 32,366 个应用加载器类，其中 27,956 个来自 JAR，4,410 个来自 JDK 命名模块；本次还核对了 1,863 个生成类的宿主。来源计划完整，不等同于运行时构造、权限发布或原版启动完整。
+
+未签名 JAR 与已验证的签名 JAR 分别记录。运行时模块保留 `jrt:` 来源，不能改写成应用 JAR。原 bootstrap 宿主的已绑定空域继承也单独列出，不能通过给未绑定应用类直接设置 null 实现。
+
+## 构建期签名检查
+
+`scripts/verify-jar-signers.py` 使用指定的已有 JDK 编译和执行 `java/tools/VerifyJarSigners.java`。验证器通过 `JarFile(..., true)` 完整读取每个 entry，再取得该 entry 的 `CodeSigner`，导出公开证书 DER、证书链、时间戳和内容身份。所有生成文件留在新的 `.boom` 或 `dist` 子目录中。
+
+这是翻译准备阶段的输入验证工具；交付的游戏运行时仍为汇编。验签不会把代码赋予 `AllPermission`，也不宣称完成证书信任路径验证。原服务器 JAR 的 6,148 个 Class 均取得真实签名；隔离副本中一个被修改的 Class 被 JDK 实际拒绝，报告签名摘要错误。
+
+## 汇编发布引擎
+
+`native/providers/normal_protection_domains.asm.inc` 提供：
+
+```text
+boom_normal_protection_domains_initialize(Context32*, PDOM80*, PDST48*)
+    → Win32 状态码
+```
+
+PDOM80 包含原 Java AOT 工厂、参数、预注册的域根槽、Access 表和按 class ID 排序的绑定行。引擎先检查元数据和空根槽，再调用工厂，将真实返回对象保存在根槽中。全部工厂返回且 Java 深度归零后，它逐行调用现有 `boom_provider_access_bind_domain`。真实类型、首次非空、已有身份和活动帧检查继续由原汇编绑定器执行。
+
+PDST48 分别记录失败阶段、域索引、类索引、已保存根数和已发布行数。构造异常保留原 Context；后续绑定失败保留已经创建的根与绑定，不会把部分完成记为成功。调用者必须在入口前注册整个根区，并串行执行启动与显式回收；这里没有自动 GC 或并发类加载完成的声明。
+
+`tests/normal_protection_domains_native.py` 实际运行 MASM 组件，并调用原 Access 绑定器及原汇编堆、类型和帧服务。11 组用例覆盖域共享、全部绑定行、Win64 调用约定、构造异常、既有异常保护、空返回、类型拒绝、活动帧拒绝、部分发布、排序和输出别名检查。工厂和类型元数据在这组测试中是明确的测试夹具，不能作为原 Java 保护域构造的验收。
+
+## 启动接线边界
+
+正确入口在原 System 第三阶段和真实加载器建立完成后、第一次应用类初始化之前。工厂须通过原 Java URL、CodeSource 和 SecureClassLoader 逻辑构造域，保留 AppClassLoader 的权限集合、签名及动态策略语义。新对象的临时根和最终域根都要进入原生根快照。
+
+目前尚需完成并执行该工厂与启动入口的接线，验证签名域、运行时模块域和生成类继承，再重跑原 Main。`Class.getProtectionDomain0` 与其他尚未提供的类定义接口必须继续明确报告缺口，不能以应用类返回 null 绕过原检查。完整客户端、世界创建及游戏侧性能测量仍未完成。
