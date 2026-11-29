@@ -37,4 +37,10 @@ PDST48 分别记录失败阶段、域索引、类索引、已保存根数和已�
 
 正确入口在原 System 第三阶段和真实加载器建立完成后、第一次应用类初始化之前。工厂须通过原 Java URL、CodeSource 和 SecureClassLoader 逻辑构造域，保留 AppClassLoader 的权限集合、签名及动态策略语义。新对象的临时根和最终域根都要进入原生根快照。
 
-目前尚需完成并执行该工厂与启动入口的接线，验证签名域、运行时模块域和生成类继承，再重跑原 Main。`Class.getProtectionDomain0` 与其他尚未提供的类定义接口必须继续明确报告缺口，不能以应用类返回 null 绕过原检查。完整客户端、世界创建及游戏侧性能测量仍未完成。
+`scripts/normal-protection-domains-assembly.py` 已生成真实原 Java 工厂：通过原 URI/URL 与 CodeSource 构造器，调用原 SecureClassLoader 的域缓存。签名域按验签得到的 DER 顺序调用原 X509CertImpl、X509CertPath 和 CodeSigner 构造器，保留原 null 时间戳；没有把签名域降级成未签名域。70 个工厂及 37,856 条绑定行已经实际汇编、链接；1,190 个临时／返回根已接入新增的第16段根快照。
+
+派生原生入口已在 System 第三阶段之后执行这些工厂。一次实际运行用时约 1.58 秒，成功构造并保存前45个域，随后在索引45的签名域中遇到来源缺口，退出86；尚未开始发布任何域绑定，也尚未调用 Main。Jimage 与原生内存的两个严格资源检查器均通过。
+
+新停止点来自 EncodedKeySpec 原类初始化中的 CP46 Lambda：标准 LambdaMetafactory、零捕获、REF5，调用同包且可覆写的 `clear()V`。外层 X509Key.buildX509Key 的 PC14 仅记录失败发生在 `new X509EncodedKeySpec` 时，相关原类和构造器已经选入。现有公开实例引用规则不接受该包内访问级别；下一步需要保留普通虚分派的同运行时包规则，不能把非 final 方法改为固定直调。
+
+仍需完成签名域及后续24个域的实际构造、发布全部绑定，以及754个 bootstrap 生成类的宿主域继承，再重跑原 Main。`Class.getProtectionDomain0` 与其他尚未提供的类定义接口必须继续明确报告缺口，不能以应用类返回 null 绕过原检查。完整客户端、世界创建及游戏侧性能测量仍未完成。

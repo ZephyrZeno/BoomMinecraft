@@ -4,7 +4,7 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 自研编译器将 JVM 字节码翻译为 x86-64 汇编，目标是通过启动器运行完整原版 Minecraft。游戏逻辑、运行时及游戏执行中的多核、GPU、内存优化均以汇编实现。翻译器使用 Rust，正式构建与生成工具使用 Python，启动器使用 C#。PowerShell 文件和一次性 Python 驱动只保留在本地。
 
-最新的 1,863 个 Lambda 合并镜像已通过独立 PE 重链接；实际启动仍停在原版初始化阶段。硬件观察点已定位到应用类保护域未发布引起的 AccessController 失败。新增[保护域来源规划、构建期 JAR 验签和汇编批量发布引擎](docs/NORMAL_PROTECTION_DOMAINS.md)，发布协议的 11 组原生组件用例及原服务器签名／篡改对照已通过；真实原 Java 保护域构造与启动入口接线仍在进行，不能记作 Minecraft 已启动。
+最新的 1,863 个 Lambda 合并镜像已通过独立 PE 重链接；实际启动仍停在原版初始化阶段。硬件观察点已定位到应用类保护域未发布引起的 AccessController 失败。新增[保护域来源规划、JAR 验签、原 Java 工厂和汇编批量发布引擎](docs/NORMAL_PROTECTION_DOMAINS.md)，11组发布组件用例及原服务器签名／篡改对照已通过。派生入口实际构造并保存了前45个保护域，在签名域解析中的 EncodedKeySpec 包内实例 Lambda 处停止，两个严格资源检查通过；尚未发布绑定、进入 Main 或启动游戏。
 
 **项目处于开发阶段，完整 Minecraft 客户端和世界尚未启动。** 当前[原生初始化链](docs/NATIVE_RUNTIME_35.md)已完成 System 三阶段到 VM4；[内存接入镜像](docs/UNSAFE_OWNED_MEMORY.md)、[Windows NIO 登记](docs/WINDOWS_NIO_INIT_IDS.md)、[文件属性查询](docs/WINDOWS_NIO_ATTRIBUTES.md)、[RAF 文件操作](docs/RANDOM_ACCESS_FILE_IO.md)和[Perf 汇编服务](docs/PERF_NATIVE.md)已逐步接入原版初始化。[新的 Inflater 所有权与数组接口](docs/INFLATER_RW_OWNER.md)实际完成 14 个原 Java 测试的精确 JDK 对照，包含已修正的错误消息；[反射数组分配](docs/REFLECTION_ARRAY_ALLOCATION.md)的 49 个有效用例也已通过原 API 对照。原版专用服务器 `Main --help` 已越过 `Inflater.initIDs`，[Class.forName 汇编修复](docs/CLASS_LOOKUP_CNFE.md)已修正参数顺序并构造真实缺类异常；[原版系统／平台加载器的预链接查找](docs/CLASS_LOOKUP_BUILTIN.md)已通过 10 个原生用例，包含应用类及实际模块归属。
 
