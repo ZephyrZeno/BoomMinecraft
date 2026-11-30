@@ -24,6 +24,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[客户端 Vulkan 调用来源生成器](docs/CLIENT_VULKAN_CALL_SOURCE.md)，从原版归档重新解析 21 个 Class、172 个方法、1,078 处普通调用和 39 处 invokedynamic，锁定窗口创建、blit 与后续呈现的 15 节点／73 站点路径；30 项源码检查通过。显式保留客户端身份域与变换／资源重载失效边界，重放只依赖原版归档和小型来源子集。它不生成运行时汇编，九项接线条件仍未满足：包括真实 Java 回调与根引用、NO_API 及能力查询适配、动态纹理资源、仅录制的当前帧接口和其余 UI 程序。原版 blit 不额外清空目标，也不自行呈现；后续 Window.flip 保持单次提交／呈现边界。完整客户端执行仍未完成。
 
+新增[汇编 Vulkan 录制租约](docs/VULKAN_RECORD_GUARD.md)，在修复下层加入版本化 Guard192，返回源核对的完整当前帧，并阻止租约期间结束、取消、关闭和子资源变更。释放必须匹配完整包的所有者、代次、线程、令牌及当前帧，修复仅传数字令牌时两个窗口首序号相同的误释放风险。21 项源码检查、完整 COFF／PE 和独立旧代码保护通过；56 个未改函数的机器码与旧 36 份 unwind 保留，另核新增两个叶函数和三个 FRAME。14 组／309 次请求通过，包含真实隐藏窗口的获取帧、租约、取消、关闭和重开后的旧包拒绝；受控元数据未到达任何 GPU 分发。新下层另与原版绘制对象重新链接，原有 13 组／817 次完整组合请求通过，保留真实 draw／present、RGB、行序与 alpha 核对。两份矩阵分别记数。租约本身不绘制或提交；动态纹理、仅录制的绘制接口、目标 LOAD 内容证明和原版事件／渲染队列／换帧协调仍在开发，尚未接入游戏图。
+
 新增[原始来源增量与缓存汇编重放接口](docs/ORIGINAL_SOURCE_DELTA.md)，自动核对旧 Class／Code／函数前缀并提取新选入的原编译器过程。真实44个函数的重放与机器输入逐字节一致，18项边界回归通过；配套元数据、诊断和实际执行继续分别核验。
 
 **项目处于开发阶段，完整 Minecraft 客户端和世界尚未启动。** 当前[原生初始化链](docs/NATIVE_RUNTIME_35.md)已完成 System 三阶段到 VM4；[内存接入镜像](docs/UNSAFE_OWNED_MEMORY.md)、[Windows NIO 登记](docs/WINDOWS_NIO_INIT_IDS.md)、[文件属性查询](docs/WINDOWS_NIO_ATTRIBUTES.md)、[RAF 文件操作](docs/RANDOM_ACCESS_FILE_IO.md)和[Perf 汇编服务](docs/PERF_NATIVE.md)已逐步接入原版初始化。[新的 Inflater 所有权与数组接口](docs/INFLATER_RW_OWNER.md)实际完成 14 个原 Java 测试的精确 JDK 对照，包含已修正的错误消息；[反射数组分配](docs/REFLECTION_ARRAY_ALLOCATION.md)的 49 个有效用例也已通过原 API 对照。原版专用服务器 `Main --help` 已越过 `Inflater.initIDs`，[Class.forName 汇编修复](docs/CLASS_LOOKUP_CNFE.md)已修正参数顺序并构造真实缺类异常；[原版系统／平台加载器的预链接查找](docs/CLASS_LOOKUP_BUILTIN.md)已通过 10 个原生用例，包含应用类及实际模块归属。
