@@ -26,6 +26,9 @@ DMH_STATIC_DESCRIPTORS=(
     '(Ljava/lang/Object;Ljava/lang/Object;I)Ljava/lang/Object;',
     '(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V',
 )
+DMH_SPECIAL_DESCRIPTORS=(
+    '(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V',
+)
 
 
 def region(text,start,end):
@@ -65,11 +68,14 @@ def _field_inputs(summary,prefix,prior_slots,raw_reader):
 
 def _method_pair(methods):
     require(len(methods)==2 and methods[0]['access']==methods[1]['access']==8 and
-            methods[0]['name']in('invoke','invokeStatic') and methods[1]['name']=='<clinit>' and
+            methods[0]['name']in('invoke','invokeStatic','invokeSpecial') and methods[1]['name']=='<clinit>' and
             methods[1]['descriptor']=='()V','Static source entry and initializer declarations required')
     if methods[0]['name']=='invokeStatic':
         require(methods[0]['descriptor']in DMH_STATIC_DESCRIPTORS,
                 'Only the observed exact Object/I DMH static descriptors are admitted')
+    elif methods[0]['name']=='invokeSpecial':
+        require(methods[0]['descriptor']in DMH_SPECIAL_DESCRIPTORS,
+                'Only the observed exact Object/I DMH special descriptor is admitted')
 
 
 def _slot_shape(slot,type_id,method_uid,field_uid):

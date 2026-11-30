@@ -13,13 +13,23 @@ requested initialization. Nesting attributes and other layouts are rejected.
 The original parser, original Code hashes and VM-annotation Frame flags must
 match each supplied namespace record. This stage emits no Java method body.
 
-The invocation entry can be the existing `invoke` or either observed DMH entry:
+The invocation entry can be the existing `invoke` or either observed DMH static entry:
 `invokeStatic(Object,Object,I)Object` and
 `invokeStatic(Object,Object,I,Object)V`. These are explicit descriptor choices;
 the I parameter is not erased to Object, and Void is not an object result.
 Other scalar/return combinations are not admitted by this DMH extension. Only
 the source validation domain is extended. The nineteen emission functions,
 retained prefix handling and original Code/Frame checks are unchanged.
+
+The separate namespace profile `lambdaform-dmh-special` accepts only the
+observed static Java entry `invokeSpecial(Object,Object,Object,I,Object)V`.
+It still has method access8 and uses an original `invokestatic` call to
+`MethodHandle.linkToSpecial(Object,Object,I,Object,MemberName)V`. The method
+name does not change the Java declaration into an instance method. The
+`lambdaform-dmh-static` profile retains exactly its two descriptors above;
+the profiles reject each other's entry names and descriptors. I, Void and the
+trailing MemberName remain explicit source types. Runtime metadata emission
+does not establish the target MemberName's access or native callability.
 
 ## Library interface
 
