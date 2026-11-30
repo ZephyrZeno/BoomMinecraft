@@ -1,0 +1,298 @@
+"""Append source-bound static hidden-Class metadata to explicit current ASM units.
+
+This module emits metadata source only. Compilation, definition authorization,
+canonical mirrors, static storage and registered roots remain separate inputs.
+"""
+import argparse
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import sys
+import zipfile
+
+_spec=importlib.util.spec_from_file_location('derived_runtime_helpers',Path(__file__).with_name('normal-lambda-runtime-append-source.py'))
+R=importlib.util.module_from_spec(_spec);sys.modules[_spec.name]=R;_spec.loader.exec_module(R)
+require,artifact,checked,read=R.require,R.artifact,R.checked,R.read
+ROLES=('runtime-globals','runtime-rows','Class-identities-and-names','Unsafe-array-scales',
+       'Unsafe-field-class-ranges','Unsafe-field-pool','Class-forName-capacity','selected-dispatch',
+       'contiguous-frames','class-flags-v1','normal-unsafe-class-initialization-v1','G-builtin-capacity',
+       'normal-Constructors-capacity','normal-ConstructorInvoke-capacity','Array-capacity-and-range',
+       'generated-access-context','nio-registry-derived-UFMP-capacity','raf-ids-registry-derived-UFMP-capacity',
+       'inflater-ids-registry-derived-UFMP-capacity')
+
+
+def region(text,start,end):
+    require(text.count(start)==1,'Unique metadata region '+start)
+    at=text.index(start)+len(start)
+    return text[at:text.index(end,at)]
+
+
+def extend_numbers(edit,start,end,count,tail,label):
+    old=region(edit.text,start,end)
+    require(all(re.fullmatch(r' DWORD \d+(?:,\d+)*',line)for line in old.splitlines()),'Integer metadata shape: '+label)
+    values=[int(n)for line in old.splitlines()for n in line.removeprefix(' DWORD ').split(',')]
+    require(len(values)==count,'Integer metadata count: '+label)
+    values.extend(tail)
+    new=''.join(' DWORD '+','.join(map(str,values[i:i+16]))+'\n'for i in range(0,len(values),16))
+    edit.replace(start+old+end,start+new+end,label)
+
+
+def _append_static_fields(rows,arena,ranges,slots):
+    for slot in slots:
+        field=slot['static_field'];raw=field['name'].encode('utf-16-le')
+        units=[int.from_bytes(raw[i:i+2],'little')for i in range(0,len(raw),2)]
+        require(field['id']==len(rows) and slot['type_id']==len(ranges),'Contiguous static field/type namespace')
+        ranges.append([len(rows),1])
+        rows.append(dict(id=field['id'],class_id=slot['type_id'],class_sha256=slot['source_sha256'],
+            field_index=0,name=field['name'],descriptor=field['descriptor'],access=field['access'],kind=9,
+            storage_bytes=8,reference=True,name_offset=len(arena),name_units=len(units),address_map=None))
+        arena.extend(units)
+
+
+def _field_inputs(summary,prefix,prior_slots,raw_reader):
+    helper=R.module('normal-lambda-primitive-runtime-source')
+    rows,arena,ranges=helper.field_inputs(summary,prefix,raw_reader)
+    _append_static_fields(rows,arena,ranges,prior_slots)
+    return rows,arena,ranges
+
+
+def _slot_shape(slot,type_id,method_uid,field_uid):
+    require(slot['type_id']==slot['class_id']==type_id,'Append-only Class/Type identity')
+    require(slot['layout']==dict(abi=2,payload_bytes=0,reference_prefix=0,fields=[]),'Zero-instance-layout static hidden Class required')
+    require(re.fullmatch(r'[0-9a-f]{64}',slot['source_sha256'])is not None,'Original Class SHA256 required')
+    mirror=slot['class_mirror']
+    require(mirror['type_id']==type_id and mirror['component']is None and mirror['flags']==3 and
+            mirror['loader']==mirror['module']==0 and mirror['raw_access']==0x30 and mirror['major']==65,
+            'Known bootstrap hidden-Class mirror domain')
+    name=slot['runtime_class_name']
+    require(name.endswith('/0x'+format(type_id,'016x')),'Source-bound unique hidden Class name')
+    methods=slot['methods'];field=slot['static_field']
+    require(len(methods)==2 and [(m['id'],m['class_id'],m['ordinal'])for m in methods]==
+            [(method_uid,type_id,0),(method_uid+1,type_id,1)],'Two append-only method identities')
+    require([(m['name'],m['access'])for m in methods]==[('invoke',8),('<clinit>',8)] and
+            methods[1]['descriptor']=='()V','Static invoke and initializer declarations required')
+    require(field['id']==field_uid and field['index']==0 and field['access']==0x18 and
+            field['descriptor']=='Ljava/lang/invoke/LambdaForm;','One static final LambdaForm reference required')
+
+
+def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units):
+    require(isinstance(raw_class,bytes) and 0<len(raw_class)<=1048576,'Bounded original Classfile bytes required')
+    require(raw_class[:8]==bytes.fromhex('cafebabe00000041'),'Known Java21 Classfile version required')
+    require(isinstance(prior_slots,list) and isinstance(namespace['slots'],list) and namespace['slots'],
+            'Explicit prior definitions and nonempty append required')
+    require(namespace['flags']==10 and namespace['initialize']==1 and namespace['lookup_type']==4925,
+            'Known bootstrap LambdaForm hidden-definition source domain')
+    digest=hashlib.sha256(raw_class).hexdigest()
+    declared=namespace['class_file']['digest']
+    require(declared['sha256']==digest and declared['size']==len(raw_class),'Namespace and captured Classfile identity differ')
+    if 'sha1'in declared:require(declared['sha1']==hashlib.sha1(raw_class).hexdigest(),'Captured Classfile SHA1 differs')
+    basecaps={key:prefix['appended_ranges'][key][1]for key in ('types','fields','methods')}
+    oldcaps=dict(types=basecaps['types']+len(prior_slots),fields=basecaps['fields']+len(prior_slots),
+                 methods=basecaps['methods']+2*len(prior_slots))
+    slots=namespace['slots'];count=len(slots)
+    for i,slot in enumerate(prior_slots+slots):
+        _slot_shape(slot,basecaps['types']+i,basecaps['methods']+2*i,basecaps['fields']+i)
+    for kind,key in (('types','type_capacity'),('fields','field_capacity'),('methods','method_capacity')):
+        require(namespace['old_'+key]==oldcaps[kind] and namespace[key]==oldcaps[kind]+count*(2 if kind=='methods'else 1),
+                'Namespace capacity is not the exact retained-prefix append: '+kind)
+    if 'all_slots'in namespace:require(namespace['all_slots']==prior_slots+slots,'Complete reserved-definition lineage differs')
+    I=R.module('verify-translation-ir');M=R.module('normal-methods-source');F=R.module('verify-batch-frames')
+    raw=I.Source(raw_class);name,access,methods=M.original_methods(raw_class);frame_name,frames=F.original_methods(raw_class)
+    require(name==frame_name==raw.name and access==raw.access==0x30 and raw.parent=='java/lang/Object' and
+            not raw.interfaces and len(raw.fields)==1 and len(methods)==len(frames)==2,
+            'Unsupported hidden-Class declaration/layout shape')
+    require(all(key not in ('InnerClasses','EnclosingMethod','NestHost','NestMembers')for key,_ in raw.attrs),
+            'Effective nesting needs its own source admission')
+    require([(m['name'],m['access'])for m in methods]==[('invoke',8),('<clinit>',8)] and
+            methods[1]['descriptor']=='()V','Unsupported declared method set')
+    declaration=raw.fields[0]
+    require(declaration['access']==0x18 and declaration['descriptor']=='Ljava/lang/invoke/LambdaForm;',
+            'Unsupported static reference declaration')
+    for slot in slots:
+        require(slot['source_sha256']==digest and slot['class_mirror']['superclass']==4591 and
+                slot['runtime_class_name']==raw.name.replace('/','.')+'/0x'+format(slot['type_id'],'016x'),
+                'Source Class/mirror/name identity differs')
+        require(all(slot['static_field'][key]==declaration[key]for key in ('name','descriptor','access')),
+                'Original static declaration differs')
+        for ordinal,(row,method,frame)in enumerate(zip(slot['methods'],methods,frames)):
+            code=raw.code(raw.methods[ordinal]);require(code is not None,'Original Java Code required')
+            require(all(row[key]==method[key]for key in ('name','descriptor','access')) and
+                    row['code_length']==len(code['bytes']) and row['code_sha256']==hashlib.sha256(code['bytes']).hexdigest() and
+                    row['frame_flags']==F.flags(raw.name,frame,True,True,False),'Original Code or Frame annotation identity differs')
+    units=current_units if isinstance(current_units,dict)else{unit['role']:unit for unit in current_units}
+    require(set(ROLES)<=set(units) and all(units[role]['role']==role for role in ROLES),'All nineteen distinct current source roles required')
+    effective=copy.deepcopy(prefix);effective['generated'].extend(copy.deepcopy(prior_slots))
+    for kind,value in oldcaps.items():effective['appended_ranges'][kind][1]=value
+    return dict(summary=summary,prefix=effective,slots=slots,units=units,blob=raw_class,raw=raw),oldcaps
+
+
+def _registrar_dimension(edit,prefix,key,before,after):
+    if before==after:return
+    edit.replace(f'{prefix}_UFMP_{key} EQU {before}',f'{prefix}_UFMP_{key} EQU {after}','UFMP '+key+' dimension')
+
+
+def project_units(summary,prefix,prior_slots,namespace,raw_class,current_units,*,raw_reader=None,progress=None):
+    """Return nineteen complete R.Edit plans and derived dimensions, without writes.
+
+    prefix is the original generated-Class expansion before all hidden slots.
+    prior_slots contains every retained hidden definition, in append order.
+    current_units must refer to the actual current source graph; graph/PE proof,
+    executable Java emission and definition-bank admission remain caller duties.
+    """
+    c,caps=_prepare(summary,prefix,prior_slots,namespace,raw_class,current_units)
+    base_prefix=prefix
+    OLD_TYPES,OLD_FIELDS,OLD_METHODS=(caps[key]for key in ('types','fields','methods'))
+    COUNT=len(c['slots']);CLASS_SHA=hashlib.sha256(raw_class).hexdigest()
+    if raw_reader is None:raw_reader=R.module('normal-lambda-overlay').C.I
+    plans=[]
+    # Projection body follows. All capacities are local inputs, never image IDs.
+    slots=c['slots'];units=c['units'];summary=c['summary'];prefix=c['prefix']
+    newcap=OLD_TYPES+COUNT;newfc=OLD_FIELDS+COUNT;newmc=OLD_METHODS+COUNT*2
+    def editor(role):return R.Edit(units[role])
+    def emit(edit,**detail):
+        plans.append(edit.plan(**detail))
+        if progress is not None:progress(edit.unit['role'])
+    e=editor('runtime-globals')
+    headers=re.findall(r'(?m)^boom_runtime_type_map DWORD 052545950h,2,(\d+),(\d+)$',e.text)
+    require(len(headers)==1 and int(headers[0][1])==OLD_TYPES,'Exact current RTYP header')
+    old_runtime_rows=int(headers[0][0]);new_runtime_rows=old_runtime_rows+COUNT
+    if 'old_runtime_rows'in namespace:require(namespace['old_runtime_rows']==old_runtime_rows,'Namespace old RTYP rows differ')
+    if 'runtime_rows'in namespace:require(namespace['runtime_rows']==new_runtime_rows,'Namespace new RTYP rows differ')
+    e.replace(f'boom_runtime_type_map DWORD 052545950h,2,{old_runtime_rows},{OLD_TYPES}',
+        f'boom_runtime_type_map DWORD 052545950h,2,{new_runtime_rows},{newcap}','RTYP count/capacity')
+    marker='PUBLIC boom_batch_field_records\nboom_batch_field_records LABEL QWORD\n'
+    old=region(e.text,'boom_batch_type_descriptors LABEL QWORD\n',marker)
+    require(len(old.splitlines())==OLD_TYPES,'Old TYPE pointer capacity')
+    e.replace(marker,''.join(f' QWORD OFFSET boom_t{g["type_id"]}\n'for g in slots)+marker,'TYPE pointer append')
+    marker='.data?\nALIGN 8\nboom_batch_runtime_slots'
+    old=region(e.text,'boom_batch_field_records LABEL QWORD\n',marker)
+    require(len(old.splitlines())==OLD_FIELDS,'Old FMAP pointer capacity')
+    # Static fields have no instance-address FMAP; never invent an instance map.
+    e.replace(marker,' QWORD 0\n'*COUNT+marker,'Static FMAP directory absent entries')
+    e.externs(f'boom_t{g["type_id"]}'for g in slots);emit(e,type_capacity=newcap,field_capacity=newfc)
+    e=editor('runtime-rows')
+    extra=''.join(f' QWORD OFFSET boom_layout{g["type_id"]},OFFSET boom_t{g["type_id"]}\n DWORD {g["type_id"]},0\n QWORD 0\n DWORD 0,0\n'for g in slots)
+    e.replace('\n\nEND',extra+'\n\nEND','New zero-instance normal layouts')
+    e.externs(f'boom_{p}{g["type_id"]}'for g in slots for p in ('layout','t'));emit(e,appended_runtime_rows=COUNT)
+    aggregate=copy.deepcopy(prefix);aggregate['generated'].extend(slots);aggregate['appended_ranges']['types'][1]=newcap
+    e=editor('Class-identities-and-names');J=R.module('verify-batch-classes')
+    before,oldnames=R.jcls_body(summary,prefix,J);after,newnames=R.jcls_body(summary,aggregate,J)
+    e.replace(before,after,'Canonical hidden Class/loader/module/names append')
+    e.externs(f'boom_t{g["type_id"]}'for g in slots);emit(e,type_capacity=newcap,name_roots=newnames*2,canonical_names=[oldnames,newnames])
+    e=editor('Unsafe-array-scales');U=R.module('verify-batch-unsafe');unsafe=summary['unsafe_bootstrap']
+    with zipfile.ZipFile(checked(unsafe['index']))as archive:
+        scales=json.loads(archive.read('scales.json'));um=[json.loads(line)for line in archive.open('methods.jsonl')]
+    oldextra=OLD_TYPES-len(scales);require(oldextra==len(prefix['generated']),'Existing generated nonarray scales')
+    e.replace(U.data(unsafe['class_id'],unsafe['constants_class_id'],scales+[0]*oldextra,um),
+        U.data(unsafe['class_id'],unsafe['constants_class_id'],scales+[0]*(oldextra+COUNT),um),'Nonarray scale append');emit(e,type_capacity=newcap)
+    O=R.module('normal-lambda-overlay');T=R.module('normal-lambda-primitive-runtime-source')
+    fields,arena,ranges=_field_inputs(summary,base_prefix,prior_slots,raw_reader)
+    oldfc=len(fields);require(oldfc==OLD_FIELDS and len(ranges)==OLD_TYPES,'Existing UFMP prefix')
+    newfields=copy.deepcopy(fields);newarena=arena[:];newranges=copy.deepcopy(ranges)
+    for g in slots:
+        field=g['static_field'];text=field['name'].encode('utf-16-le');units16=[int.from_bytes(text[i:i+2],'little')for i in range(0,len(text),2)]
+        newranges.append([len(newfields),1]);newfields.append(dict(id=field['id'],class_id=g['type_id'],class_sha256=CLASS_SHA,field_index=0,
+            name=field['name'],descriptor=field['descriptor'],access=field['access'],kind=9,storage_bytes=8,reference=True,
+            name_offset=len(newarena),name_units=len(units16),address_map=None));newarena.extend(units16)
+    oldpages,newpages=((len(rows)+1023)//1024 for rows in (fields,newfields))
+    for key,value in [('old_name_units',len(arena)),('name_units',len(newarena)),('pages',newpages)]:
+        if key in namespace:require(namespace[key]==value,'Namespace UFMP dimension differs: '+key)
+    e=editor('Unsafe-field-class-ranges');e.replace(R.names_body(arena),R.names_body(newarena),'UFMP field name append')
+    e.replace(R.ranges_body(ranges),R.ranges_body(newranges),'UFMP static field declaration ranges')
+    if oldpages!=newpages:
+        e.replace(R.pages_body(oldpages),R.pages_body(newpages),'UFMP page directory append')
+        e.externs(f'boom_java_unsafe_field_page{p}'for p in range(oldpages,newpages))
+    emit(e,type_capacity=newcap,field_capacity=newfc,static_address_service_not_provided=True)
+    e=editor('Unsafe-field-pool');e.replace(R.field_page(fields,oldpages-1),'\n'.join(R.field_page(newfields,p)for p in range(oldpages-1,newpages)),'UFMP Field64 append')
+    e.replace(f'boom_java_unsafe_field_pool DWORD 055464D50h,2,{OLD_TYPES},{OLD_FIELDS}',f'boom_java_unsafe_field_pool DWORD 055464D50h,2,{newcap},{newfc}','UFMP capacities')
+    uf=summary['unsafe_fields'];string=summary['string_literals']['source_layout']
+    e.replace(f" DWORD {len(arena)},{oldpages},{string['value_offset']},{string['coder_offset']},{uf['class_id']},64\n",
+        f" DWORD {len(newarena)},{newpages},{string['value_offset']},{string['coder_offset']},{uf['class_id']},64\n",'UFMP UTF16/page capacities');emit(e,type_capacity=newcap,field_capacity=newfc)
+    e=editor('Class-forName-capacity');e.replace(f'boom_java_class_lookup_pool DWORD 04A43464Eh,1,{OLD_TYPES},',f'boom_java_class_lookup_pool DWORD 04A43464Eh,1,{newcap},','JCFN capacity')
+    emit(e,type_capacity=newcap,hidden_names_not_added_to_forName=True)
+    e=editor('selected-dispatch');start='boom_java_class_initialization_map LABEL QWORD\n';old=region(e.text,start,'\n.const')
+    require(old.count(' QWORD ')==OLD_TYPES,'Current Class initialization map capacity')
+    e.replace(start+old+'\n.const',start+old.rstrip('\n')+'\n'+''.join(f' QWORD OFFSET boom_class{g["type_id"]},0\n'for g in slots)+'\n\n.const','New exact SALC initializer map tail')
+    e.externs(f'boom_class{g["type_id"]}'for g in slots);emit(e,type_capacity=newcap,dispatch_tables_unchanged=True)
+    e=editor('contiguous-frames');oldcount=len(re.findall(r'(?m)^boom_trace_method\d+ DWORD',e.text));marker='.data\nALIGN 8\nPUBLIC boom_trace_pool\n'
+    ms=[m for g in slots for m in g['methods']]
+    extra=''.join(f'PUBLIC boom_trace_method{m["id"]}\nboom_trace_method{m["id"]} DWORD {m["id"]},{m["frame_flags"]}\n QWORD OFFSET boom_t{m["class_id"]}\n DWORD {m["code_length"]},{m["class_id"]}\n QWORD 0\n'for m in ms)
+    e.replace(marker,extra+marker,'Original Code/VM annotation Frame append')
+    e.replace(f' DWORD {oldcount},0\n QWORD OFFSET boom_trace_methods,0,0',f' DWORD {oldcount+len(ms)},0\n QWORD OFFSET boom_trace_methods,0,0','Trace count')
+    e.externs(f'boom_t{g["type_id"]}'for g in slots);emit(e,old_frames=oldcount,new_frames=oldcount+len(ms),appended_methods=ms)
+    # These consumers seal type capacities but retain their current native code.
+    e=editor('class-flags-v1');CF=R.module('class-flags-source');cf=CF.original(c['blob'])
+    e.replace(f'boom_provider_class_flags_pool DWORD 04A434647h,1,{OLD_TYPES},16',f'boom_provider_class_flags_pool DWORD 04A434647h,1,{newcap},16','ClassFlags capacity')
+    marker='provider_class_flags_rows LABEL BYTE\n';old=region(e.text,marker,'.code\n')
+    require(len(old.rstrip().splitlines())==OLD_TYPES,'ClassFlags actual directory count')
+    e.replace(marker+old+'.code\n',marker+old.rstrip('\n')+'\n'+(f" DWORD {cf['raw_flags']},{cf['modifiers']},1,0\n"*COUNT)+'.code\n','Actual raw Class flags append');emit(e,type_capacity=newcap)
+    e=editor('normal-unsafe-class-initialization-v1');e.replace(f'boom_provider_unsafe_class_init_pool DWORD 05543494Eh,1,{OLD_TYPES},0',f'boom_provider_unsafe_class_init_pool DWORD 05543494Eh,1,{newcap},0','UCIN capacity');emit(e,type_capacity=newcap)
+    e=editor('G-builtin-capacity');marker='boom_class_lookup_loader_config DWORD 0474C434Ah,1\n';block=region(e.text,marker,'\nALIGN 8\n')
+    [values]=re.findall(r'(?m)^ DWORD ([0-9]+(?:,[0-9]+){9})$',block);numbers=list(map(int,values.split(',')));require(numbers[5]==OLD_TYPES,'Builtin lookup source capacity')
+    numbers[5]=newcap;e.replace(' DWORD '+values+'\n',' DWORD '+','.join(map(str,numbers))+'\n','Builtin loader capacity');emit(e,hidden_names_not_added=True)
+    e=editor('normal-Constructors-capacity');e.replace(f'boom_provider_constructor_pool DWORD 04E435452h,1,{OLD_TYPES},',f'boom_provider_constructor_pool DWORD 04E435452h,1,{newcap},','Constructor capacity')
+    # This exact Classfile declares no constructors: available empty is correct.
+    marker='ALIGN 8\nprovider_ctor_rows LABEL BYTE\n';e.replace(marker,(' DWORD 0,0,1,0\n'*COUNT)+marker,'No declared constructors');emit(e,type_capacity=newcap)
+    e=editor('normal-ConstructorInvoke-capacity');e.replace(f'boom_provider_constructor_invoke_pool DWORD 04B56494Eh,1,{OLD_TYPES},',f'boom_provider_constructor_invoke_pool DWORD 04B56494Eh,1,{newcap},','Constructor invocation capacity');emit(e,type_capacity=newcap)
+    e=editor('Array-capacity-and-range');e.replace(f' DWORD {OLD_TYPES},0\n',f' DWORD {newcap},0\n','Reflection Array capacity')
+    kernel=checked(artifact(R.installed_root()/'native/providers/reflection_array_normal.asm.inc')).read_text(encoding='utf8');e.replace(kernel,' QWORD 0\n DWORD 0,0\n'*COUNT+kernel,'Explicit unavailable new array-component rows');emit(e,type_capacity=newcap,arrays_of_new_hidden_types_provided=False)
+    # AccessController uses UID-indexed rows. Every new original method keeps its
+    # real Trace pointer and its VM annotation view flags.
+    e=editor('generated-access-context');marker='.data\nALIGN 4\nPUBLIC boom_provider_access_domain_bound\n'
+    extra=''.join(f' QWORD OFFSET boom_trace_method{m["id"]}\n DWORD {m["class_id"]},{(2 if m["frame_flags"]&8 else 0)|(4 if m["frame_flags"]&64 else 0)}\n SDWORD 0\n DWORD 0\n QWORD 0\n'for m in ms)
+    e.replace(marker,extra+marker,'Access Frame UID append')
+    extend_numbers(e,'boom_provider_access_domain_bound LABEL DWORD\n','.data?\nALIGN 8\n',OLD_TYPES,[0]*COUNT,'Access domain-bound tail')
+    e.replace(f'boom_provider_access_domain_roots QWORD {OLD_TYPES} DUP(?)',f'boom_provider_access_domain_roots QWORD {newcap} DUP(?)','Access root bank tail')
+    e.replace(f'boom_provider_access_domain_root_count QWORD {OLD_TYPES}',f'boom_provider_access_domain_root_count QWORD {newcap}','Access root count')
+    e.replace(f' DWORD 0,8,48,49,16,{OLD_TYPES}\n',f' DWORD 0,8,48,49,16,{newcap}\n','Access normal type capacity')
+    e.replace(f' DWORD {OLD_METHODS},0\n',f' DWORD {newmc},0\n','Access normal method capacity')
+    extend_numbers(e,'provider_access_domain_aliases LABEL DWORD\n','.code\n',OLD_TYPES,[namespace['lookup_type']]*COUNT,'Actual defining host protection-domain aliases')
+    e.externs(f'boom_trace_method{m["id"]}'for m in ms);emit(e,type_capacity=newcap,method_capacity=newmc,additional_existing_Access_root_cells=COUNT)
+    # Registrars bind the complete Field64 dimensions at open. Use only exact
+    # source-owned EQU statements, not any occurrence of the same integer.
+    for role,prefix_name in [('nio-registry-derived-UFMP-capacity','WNID'),('raf-ids-registry-derived-UFMP-capacity','RFID'),('inflater-ids-registry-derived-UFMP-capacity','INID')]:
+        e=editor(role)
+        for key,before,after in [('TYPES',OLD_TYPES,newcap),('FIELDS',OLD_FIELDS,newfc),('NAME_UNITS',len(arena),len(newarena)),('PAGES',oldpages,newpages)]:
+            require(re.search(r'(?m)^'+prefix_name+'_UFMP_'+key+' EQU '+str(before)+r'$',e.text)is not None,'Current registrar dimension differs: '+key)
+            _registrar_dimension(e,prefix_name,key,before,after)
+        emit(e,type_capacity=newcap,field_capacity=newfc,name_units=len(newarena),pages=newpages)
+
+    require(tuple(plan['role']for plan in plans)==ROLES,'Complete ordered metadata plan set')
+    model=dict(type_capacity=newcap,field_capacity=newfc,method_capacity=newmc,name_units=len(newarena),pages=newpages,
+        previous_dimensions=dict(types=OLD_TYPES,fields=OLD_FIELDS,methods=OLD_METHODS,name_units=len(arena),pages=oldpages),
+        runtime_rows=[old_runtime_rows,new_runtime_rows],prior_definitions=len(prior_slots),new_definitions=COUNT,
+        original_Class_sha256=CLASS_SHA,lookup_type=namespace['lookup_type'],native_or_Java_Code_emitted=False,
+        additional_existing_Access_root_cells=COUNT,standalone_static_failure_roots_provided=False,
+        whole_graph_admission=False,no_Class_unloading_profile=True)
+    return plans,model
+
+
+def render(plans):
+    require(tuple(plan['role']for plan in plans)==ROLES,'Nineteen ordered source plans required')
+    return {plan['role']:plan['text']for plan in plans}
+
+
+def main(args):
+    paths={key:getattr(args,key)for key in ('summary','prefix','prior_slots','namespace','units','class_file')}
+    inputs={key:artifact(path)for key,path in paths.items()}
+    prior=read(paths['prior_slots']);require(isinstance(prior,list),'prior-slots input must be a complete ordered list')
+    plans,model=project_units(read(paths['summary']),read(paths['prefix']),prior,read(paths['namespace']),
+        paths['class_file'].read_bytes(),read(paths['units']),progress=lambda role:print(role,flush=True))
+    output=args.output.resolve();root=R.installed_root()
+    require(any(output.is_relative_to(root/name)for name in ('.boom','dist'))and not output.exists(),'Fresh ignored output directory required')
+    output.mkdir(parents=True)
+    for plan in plans:
+        path=output/(plan['role']+'.asm');path.write_text(plan.pop('text'),encoding='utf-8',newline='\n');plan['assembly']=artifact(path)
+    with(output/'source-plans.json').open('x',encoding='utf-8',newline='\n')as stream:
+        json.dump(dict(units=plans,model=model,inputs=inputs,compiled=False,linked=False),stream,indent=2);stream.write('\n')
+    print(json.dumps(artifact(output/'source-plans.json')),flush=True)
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    for key in ('summary','prefix','prior-slots','namespace','units','class-file','output'):
+        parser.add_argument('--'+key,type=Path,required=True)
+    main(parser.parse_args())

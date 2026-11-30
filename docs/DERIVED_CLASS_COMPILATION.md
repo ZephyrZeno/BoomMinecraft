@@ -35,6 +35,26 @@ NMTH 方法行、MHRM 类及成员区间、方法事实和 MHCT 可调用行。
 分别有守卫；扩大一个表不代表其他消费者已经兼容。新增类型的密集索引必须追加对应记录，
 不能只改表头或放宽校验。
 
+## 隐藏类支持段 API
+
+`scripts/derived-hidden-support-source.py` 提供纯函数
+`definition_assembly(namespace, compiler_slots, epoch, token, root_symbol)`。
+`namespace.slots` 预留每个定义的类型、方法和字段身份；`compiler_slots` 可为编译器的
+slot 列表或含 `slots` 的模型。每个 slot 保留实际 `definition`、`methods`、
+`call_sites`、`static_symbol`、`class_literal_symbol` 和 `initializer_body`，
+并附上该 slot 实际 emission JSON 中的 `bindings`。调用方负责锁定并验证这些来源。
+
+API 按方法名称找到唯一 `<clinit>`，调用其真实 body；按实际调用站点模型生成
+mode2 Site64，不固定常量池编号，也不替换编译器发射的 Java 方法代码。
+目前仅接受 bootstrap/java.base、flags10、LambdaForm ClassData、零实例字段、
+一个静态 `_D_0` 引用以及 Object 参数和返回值的已验证域。加载器、成员、Code 哈希、
+绑定、原始 PC 或调用形状不一致时拒绝；未知形状需要独立扩展。
+
+输出包含 SALC2、TYPE、空实例布局、self Class literal、调用站点，以及每个定义连续的
+静态值和初始化失败根两个 cell。调用方必须注册整个根区，并在初始化前设置真实
+`Class.classData`；此函数不注册运行时身份或授权。825 字节与两份不同的 966 字节
+实际模板已重放，三个完整支持段分别与既有汇编逐字节相同。
+
 ## 验证边界
 
 来源入口 14 项 Rust 测试、发射器 8 项 Rust 测试和成员来源工具 15 项测试通过。
