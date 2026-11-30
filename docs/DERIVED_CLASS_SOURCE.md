@@ -54,3 +54,26 @@ cargo test --lib derived_source::tests --target-dir .boom/derived-source-tests/c
 [派生类编译记录](DERIVED_CLASS_COMPILATION.md)。规范 Class/成员/Frame/静态存储/初始化/根引用
 的实际发布以及弱隐藏类的生命周期仍须分别验证。最终玩家启动流程应自动完成必要准备，
 启动器界面继续只提供启动游戏的操作。
+
+## 已链接镜像的自动身份追加
+
+`scripts/derived-class-namespace-source.py` 为实际捕获的新模板生成下一份独立编号账本。
+输入为已链接父镜像、该镜像的旧账本及当次捕获记录。工具核对三者归属，读取完整
+Classfile，并从父镜像对应的 RTYP、UFMP 汇编源表头取得真实容量。
+类型、方法、字段、UTF-16 名字、页数及运行时行数分别计算，旧账本没有保存的维度
+也从实际源表读取，不使用固定默认值。
+
+新模板的每个预留身份拥有独立 Class、方法、静态字段和初始化存储编号；旧模板和全部
+旧身份保持原样。模板序号与运行时分配 nonce 分开。重复模板、捕获父级不匹配、容量
+越界或不支持的定义域会在发布之前拒绝。当前支持域仍是已观察的 bootstrap
+LambdaForm 隐藏类：标志10、两个静态方法及一个 `_D_0` 引用字段；扩大该域需要独立实现。
+
+开发命令示例：
+
+```text
+python scripts/derived-class-namespace-source.py --parent .boom/current/build.json --previous .boom/current/namespace.json --capture .boom/capture/definition-request.json --capacity-per-template 8 --output .boom/next/namespace.json
+```
+
+三轮真实镜像的全部旧、新身份、原始 Code 哈希和容量计算已重放一致，七项边界检查
+拒绝非法预留、错误父级与重复模板。此工具只产生源账本；后端编译、所有元数据消费者、
+汇编、链接及原版实际执行仍须完成，不能将账本预留数量计作已运行的类数。
