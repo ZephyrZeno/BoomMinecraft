@@ -44,6 +44,11 @@ def checked(ref):
 def read(ref):return json.loads(checked(ref).read_text(encoding='utf-8'))
 
 
+def declared_fields(slot):
+    """Count both old static cells and separately source-proven instance fields."""
+    return slot['fields']if slot.get('definition_profile')=='caller-captured-reference-lambda'else[slot['static_field']]if 'static_field'in slot else[]
+
+
 def _module(name,file):
     spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(file))
     module=importlib.util.module_from_spec(spec);sys.modules[name]=module;spec.loader.exec_module(module);return module
@@ -95,6 +100,12 @@ def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,profile=
     """Return an append-only source ledger over exact, captured Classfile bytes."""
     if profile=='caller-sensitive-injected-invoker':
         return _reserve_injected(parent,previous,capture,capacity_per_template,definition_source,ir_api,frame_api)
+    if profile=='caller-captured-reference-lambda':
+        C=_module('hidden_captured_namespace','derived-captured-lambda-source.py')
+        from types import SimpleNamespace
+        return C.reserve(parent,previous,capture,capacity_per_template,definition_source,
+                         namespace_api=SimpleNamespace(read=read,checked=checked,artifact=artifact,_dimensions=_dimensions),
+                         ir_api=ir_api,frame_api=frame_api)
     require(type(capacity_per_template)is int and 1<=capacity_per_template<=4096,'Bounded positive identity reservation required')
     old=read(previous);build=read(parent);request=read(capture);blob=checked(request['classfile']).read_bytes()
     metadata=read(build['metadata_candidate'])
@@ -134,7 +145,7 @@ def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,profile=
     require(request['classfile']['digest']['sha256']not in {t['class_file']['digest']['sha256']for t in templates},'Template already exists; do not assign a new template ordinal')
     base=old.get('definition_type_base',prior_slots[0]['type_id']);oldtypes=old['type_capacity'];oldfields=old['field_capacity'];oldmethods=old['method_capacity']
     require([s['type_id']for s in prior_slots]==list(range(base,oldtypes)) and oldtypes-base==len(prior_slots),'The complete prior hidden identity suffix is required')
-    require(max(m['id']for s in prior_slots for m in s['methods'])+1==oldmethods and max(s['static_field']['id']for s in prior_slots if 'static_field'in s)+1==oldfields,'Prior method/field cursors differ')
+    require(max(m['id']for s in prior_slots for m in s['methods'])+1==oldmethods and max(f['id']for s in prior_slots for f in declared_fields(s))+1==oldfields,'Prior method/field cursors differ')
     require(len(prior_slots)+capacity_per_template<=4096,'Hidden definition bank capacity exceeded')
     base_prefix=old.get('base_prefix')or old.get('prefix')
     while base_prefix is None:
@@ -233,7 +244,7 @@ def _reserve_injected(parent,previous,capture,capacity,source,ir_api,frame_api):
     base=old['definition_type_base'];ot,om,of=(old[k]for k in('type_capacity','method_capacity','field_capacity'))
     require([s['type_id']for s in prior]==list(range(base,ot)) and len(prior)+capacity<=4096,'Complete bounded prior hidden suffix required')
     require(max(m['id']for s in prior for m in s['methods'])+1==om and
-            max(s['static_field']['id']for s in prior if 'static_field'in s)+1==of,'Prior method/field cursors differ')
+            max(f['id']for s in prior for f in declared_fields(s))+1==of,'Prior method/field cursors differ')
     prefix=old.get('base_prefix')or old.get('prefix');require(prefix is not None,'Explicit original source prefix required');checked(prefix)
     slots=[]
     for i in range(capacity):
@@ -281,6 +292,6 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('parent','previous','capture','output'):p.add_argument('--'+key,type=Path,required=True)
     p.add_argument('--capacity-per-template',type=int,default=8)
-    p.add_argument('--profile',choices=('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special','lambdaform-mh-delegate','lambdaform-mh-static-entry','caller-sensitive-injected-invoker'),default='lambdaform-mh')
+    p.add_argument('--profile',choices=('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special','lambdaform-mh-delegate','lambdaform-mh-static-entry','caller-sensitive-injected-invoker','caller-captured-reference-lambda'),default='lambdaform-mh')
     p.add_argument('--definition-source',type=Path,help='Explicit source/capture/lookup proof for the injected-invoker profile')
     main(p.parse_args())

@@ -150,14 +150,47 @@ metadata 的 `lambdaform-mh` 已按原描述符映射 I，本编译域与其生�
 Context32，并拒绝非数组 receiver、引用索引和整数值。真实执行范围由当前镜像和
 独立 native 收据报告，不把静态发射结果当作该 Java 方法已执行。
 
+`caller-captured-reference-lambda` 是独立的实例捕获来源域，不沿用 LF 静态入口或
+InjectedInvoker 的字段、ClassData 和初始化假设。当前实际来源是应用加载器中的
+`PrivilegedAction` 实现：两个 private final 引用字段、原 private 构造器及 public
+`run`，没有 `<clinit>`、`_D_0` 或额外捕获工厂。每份定义保留独立 Class、方法与字段
+ID；LOUT 为 16 字节、两个连续引用槽，初始化描述符初始 state0、initializer=NULL。
+Object 超类须先就绪；该前提由定义事务的来源合同另行核验，不以预置新类 state2 代替。
+
+`OwnInstanceField` 明确表示新定义自身声明的字段，不把捕获类冒充原始归档 Class。
+绑定锁定完整预留 slot、原字段 ordinal/name/descriptor/access、FieldID、偏移、宽度
+及完整 LOUT；校验 payload 边界、字段不重叠与引用前缀，final 写入只允许原构造器。
+`NormalConstructor` 则绑定有原始 Classfile、Code 和真实已提供 entry/body 的 public
+构造器；以原 `invokespecial` 和包含 receiver 的签名交给既有未初始化对象验证器。
+当前调用真实 `Object.<init>` 入口，未添加替代空体，也未修改数字后端算法。
+
+原 `run` 仍直接调用已提供的 `ServiceLoader.load(Class,ClassLoader)` 静态入口，
+保留其类初始化 wrapper 和 `CallerSensitive` Frame8。新构造器／run 的原 Frame5／4
+不增加 Hidden、ForceInline 或忽略标志；Java caller 是新定义自己的 Class。
+宿主 52041 的 nest/private access 别名、继承的 loader/module/保护域与该 caller 身份
+分别记录，不能用访问别名替换 `Reflection.getCallerClass` 的结果。
+
+`definition_assembly_captured_reference_lambda(namespace, carrier, epoch, token, root_symbol)`
+保留同样的五参调用接口；本域不定义或引用 `root_symbol`，不增加静态／失败根银行。
+它只投影有来源的 TYPE、LOUT、NoWork 初始化描述符和 Class/Code SHA 绑定。
+原 ctor/run 的汇编由编译器提供，FieldMap、接口表追加、构造器目录与运行时符号解析
+由相应 metadata/native 组件独立验证；有构造器目录不等于 `findConstructor` 已能执行。
+正式支持测试使用显式 namespace/carrier 路径，拒绝布局、字段身份、调用来源、Frame
+以及 ClassData/初始化域错配，不依赖固定开发目录。
+
 ## 验证边界
 
 来源入口原有 14 项 Rust 测试和成员来源工具原有 15 项测试保留既有验收。
-发射器本批 33 项 Rust 测试与来源入口既有 17 项测试保留验证，包含 Void 不产生栈值、精确 I 的原 `IRETURN`、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源、抽象普通 virtual 的完整 dispatcher 绑定、原数组身份／元数据／索引类型边界、显式命名／Exact来源、既有 I 输入到引用返回的根映射及源命名静态入口的 `aastore`。
+发射器现有 38 项 Rust 测试与来源入口既有 17 项测试保留验证，包含 Void 不产生栈值、精确 I 的原 `IRETURN`、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源、抽象普通 virtual 的完整 dispatcher 绑定、原数组身份／元数据／索引类型边界、显式命名／Exact来源、既有 I 输入到引用返回的根映射及源命名静态入口的 `aastore`。实例捕获新增验证覆盖真实原构造器调用、未初始化 receiver、final 写入范围、完整字段布局／引用前缀与来源身份拒绝。
 支持源另保留旧十套实际模型的完整输出，并有 spread 来源的 23 项正例／拒绝检查；
 旧十五套模板的 120 个定义、240 个方法的完整 ASM 已用冻结编译工具重放不变；
 新静态入口域另有 33 项支持源检查，包含原 PC28/33 引用映射、名称／ordinal 边界和旧域拒绝。
 本批增加静态入口支持来源与测试，未修改 Rust 数字发射算法。
+实例捕获域另有 39 项支持源检查；新薄绑定的 38 项发射器测试已通过。
+旧 18 套模板、144 份定义、288 个方法及完整支持 ASM 经新编译工具重放后逐字节相同；
+旧支持 API 的完整源文件仍是新增函数之前的原字节前缀。
+实际新八份定义只证明原 15 字节构造器与 12 字节 `run` 的类型化汇编已生成，
+构造器符号解析、真实调用、接口执行和调用者类结果仍由整图/native 证据单独报告。
 八份实际汇编已由冻结的编译工具重放并逐字节比较；代码单元和三个成员数据单元
 分别通过两次独立 ML64 及完整 COFF 比较，包含符号、重定位和展开信息。
 

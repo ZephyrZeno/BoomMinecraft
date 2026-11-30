@@ -161,6 +161,68 @@ def project_named(class_file,host_class_file,*,definition_source,**arguments):
     return project(class_file,host_class_file,definition_source=definition_source,**arguments)
 
 
+def project_captured(class_file,host_class_file,*,definition_source,host_class_id,host_Class_SHA256,
+                     slots,type_ids,definition_flags,sources):
+    """Append real captured constructor/SAM identities; keep ctor outside NMTH.
+
+    The constructor's RTCN/CINV rows are projected by the runtime metadata API.
+    This operation publishes source tables only, never symbolic REF8 success.
+    """
+    C=_module('derived_members_captured_source','derived-captured-lambda-source.py')
+    N=_module('derived_members_captured_namespace','derived-class-namespace-source.py')
+    proof=N.read(definition_source)
+    proof,request,derived,frames,_=C.definition(proof['parent_build'],proof['capture'],definition_source)
+    require(isinstance(class_file,bytes)and isinstance(host_class_file,bytes)and
+            class_file==N.checked(proof['class_file']).read_bytes()and
+            host_class_file==N.checked(proof['host']['class_file']).read_bytes()and
+            hashlib.sha256(host_class_file).hexdigest()==host_Class_SHA256==proof['host']['source_sha256']and
+            host_class_id==proof['host']['type_id']and definition_flags==7,'Exact captured members/host authority required')
+    require(type_ids==proof['type_ids'],'Complete original captured signature type bindings required')
+    b=inspect_sources(sources,host_class_id);host=proof['host'];r=b['host_ClassRows64']
+    require(r[2]==host['loader']and r[4]==host['nest_host_type_id']and r[5]in(0,1),'Actual host loader/nest metadata differs')
+    require(slots and all(set(s)=={'type_id','first_method_uid'}and all(type(v)is int and 0<=v<2**32 for v in s.values())for s in slots),
+            'Exact numeric captured definition slots required')
+    require([s['type_id']for s in slots]==list(range(b['type_capacity'],b['type_capacity']+len(slots)))and
+            slots[0]['first_method_uid']>=b['method_capacity']and
+            [s['first_method_uid']for s in slots]==[slots[0]['first_method_uid']+2*i for i in range(len(slots))],
+            'Disjoint append-only captured Class/method IDs required')
+    R=_module('derived_members_captured_reflection','normal-methods-source.py')
+    owner,access,rawrows=R.original_methods(class_file);require((owner,access)==(derived.name,derived.access),'Independent captured member declarations differ')
+    ia,ib,iface_text=_section(sources['MHRM'],'mhmm_interface_holders LABEL DWORD\n','ALIGN 8\nmhmm_class_method_ranges LABEL DWORD\n')
+    require(all(re.fullmatch(r' DWORD \d+(?:,\d+)*',line)for line in iface_text.splitlines()),'Original interface-holder directory shape differs')
+    ifaces=[int(v)for line in iface_text.splitlines()for v in line[7:].split(',')]
+    header=_match(sources['MHRM'],r'^ DWORD ([0-9]+(?:,[0-9]+){15})\n QWORD OFFSET boom_class[0-9]+,OFFSET boom_t[0-9]+$')
+    offsets=list(map(int,header[1].split(',')));require(offsets[12]==len(ifaces),'MHRM interface directory/count mismatch')
+    members=[]
+    for j,(m,frame,row)in enumerate(zip(derived.methods,frames,rawrows)):
+        args,result=R.descriptor_types(m['descriptor']);require(set(args+[result])<=set(type_ids),'Unprovided captured signature')
+        members.append(dict(declared_slot=j,name=m['name'],descriptor=m['descriptor'],access=m['access'],parameters=[type_ids[x]for x in args],
+            return_type=type_ids[result],Code_SHA256=hashlib.sha256(derived.code(m)['bytes']).hexdigest(),annotations=frame['annotations'],
+            raw_reflection_attributes={k:row[k]for k in('signature','annotations','parameter_annotations','annotation_default','type_annotations','method_parameters')}))
+    classes=[];normal=[];targets=[]
+    for s in slots:
+        cid=s['type_id'];record=list(r);record[0]=type_ids['Ljava/lang/Object;'];record[1]=derived.access
+        record[4]=host['nest_host_type_id'];record[5]=1;record[6]=len(ifaces);record[7]=1
+        classes.append(dict(type_id=cid,ClassRows64=record,first_method_uid=s['first_method_uid'],declared_method_count=2))
+        member=members[1];raw=rawrows[1];uid=s['first_method_uid']+1
+        normal.append(dict(ordinal=b['normal_method_rows']+len(normal),owner=cid,slot=1,modifiers=member['access'],name=member['name'],
+            parameters=member['parameters'],return_type=member['return_type'],exceptions=[type_ids['L'+x+';']for x in raw['exceptions']],unavailable=False,
+            **{k:raw[k]for k in('signature','annotations','parameter_annotations','annotation_default','type_annotations')}))
+        targets.append(dict(UID=uid,holder=cid,modifiers=member['access'],state=1,entry='boom_m'+str(uid),pending=None))
+    return dict(schema='derived_captured_reference_member_append_v1',Class_SHA256=hashlib.sha256(class_file).hexdigest(),class_name=derived.name,
+        host_Class_SHA256=host_Class_SHA256,host_name=host['name'],definition_flags=7,baseline=b,slots=copy.deepcopy(slots),members=members,
+        ClassRows64=classes,NMTH_rows=normal,MHCT_rows=targets,new_type_capacity=b['type_capacity']+len(slots),
+        new_class_capacity=b['type_capacity']+len(slots),new_method_capacity=slots[-1]['first_method_uid']+2,
+        original_type_descriptor_prefix_capacity_unchanged=b['type_descriptor_prefix_capacity'],caller_sensitive=0,
+        class_holes_unsupported=True,method_fact_holes_zero=True,clinit_excluded_from_NMTH_and_MHCT=True,
+        constructors_excluded_from_NMTH_and_MHCT=True,symbolic_REF8_resolution_provided=False,
+        required_new_compiled_raw_entries=[x['entry']for x in targets],new_ordinary_UIDs_are_real_Classfile_members=True,
+        raw_CP_annotation_bytes_preserved=True,new_Code_compilation_or_runtime_admission=False,new_root_or_Java_Code_emitted=False,
+        captured_interface_holders=[proof['interfaces'][0]['type_id']],original_interface_holder_count=len(ifaces),
+        interface_header_span=[header.start(1),header.end(1)],interface_header_values=offsets,interface_directory_end=ib,
+        definition_source=copy.deepcopy(definition_source),effective_nest_host=host['nest_host_type_id'],lookup_loader=host['loader'],lookup_module=host['module'])
+
+
 def _normal_row(row):
     prefix='normal_method_'+str(row['ordinal'])+'_';ptr=lambda label,present:'OFFSET '+prefix+label if present else'0'
     name=row['name'].encode('utf-16-le','surrogatepass');sig=row['signature'].encode('utf-16-le','surrogatepass')if row['signature']is not None else None
@@ -227,6 +289,14 @@ def append_assemblies(model,sources):
     for row in classes:
         r=row['ClassRows64'];records.append(' DWORD '+','.join(map(str,r[:8]))+'\n QWORD 0\n DWORD '+','.join(map(str,r[8:]))+'\n QWORD 0\n')
     edits.append(dict(at=b['spans']['MHRM_classes'][1],old='',new=''.join(records),label='unsupported Class holes then new host-package ClassRows64'))
+    if 'captured_interface_holders'in model:
+        first,last=model['interface_header_span'];before=','.join(map(str,model['interface_header_values']))
+        require(h[first:last]==before,'Original interface count header differs')
+        offsets=list(model['interface_header_values']);require(offsets[12]==model['original_interface_holder_count'],'Original interface capacity differs')
+        offsets[12]+=len(model['captured_interface_holders'])
+        edits.append(dict(at=first,old=before,new=','.join(map(str,offsets)),label='Real captured interface-holder count'))
+        edits.append(dict(at=model['interface_directory_end'],old='',new=' DWORD '+','.join(map(str,model['captured_interface_holders']))+'\n',
+                          label='Append original captured functional-interface identity'))
     ranges=' DWORD 0,0\n'*padding+''.join(f" DWORD {r['first_method_uid']},{r['declared_method_count']}\n"for r in classes)
     edits.append(dict(at=b['spans']['MHRM_ranges'][1],old='',new=ranges,label='ClassMethodRange8 holes then declared slots'))
     gap=newmethods-b['method_capacity'];facts=''.join(' BYTE '+','.join('0'for _ in range(min(32,gap-i)))+'\n'for i in range(0,gap,32))

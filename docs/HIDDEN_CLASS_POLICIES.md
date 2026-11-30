@@ -99,6 +99,20 @@ Context32 preservation, four OS threads defining eight independent Classes,
 explicit bank exhaustion and real heap collection after publication. That
 collection proves quiescent root retention and withdrawal of temporary request
 roots. Captured Java Code, object construction, caller-sensitive invocation,
-complete VM execution and Minecraft startup remain outside these tests. The
-current original-game image still uses ABI4 until its new source metadata and
-compiled methods are integrated and validated separately.
+complete VM execution and Minecraft startup remain outside these tests.
+
+The current 350-object image integrates ABI5 with the original captured Java
+constructor/SAM assembly and the separate source-owned instance metadata. Its
+original startup path has observed the new Class reach NoWork state2 with NULL
+ClassData, no static/failure cell and the registered host loader/module. The
+constructor and SAM bodies have not yet been independently executed.
+
+Superclass readiness is an explicit embedding precondition. The unchanged
+normal `ClassLoader.defineClass0` facade (UID41577) ensures ClassLoader4496
+before entering the native service; its original initializer first ensures
+Object4591 and blocks entry on failure. Source, COFF, PE and an actual captured
+return address establish that path. The new image preserves both original
+facade/initializer objects and the two original Class descriptors. This proves
+the prerequisite for this normal startup path; the raw HCD export does not
+promise to initialize an arbitrary cold superclass for another embedding.
+Original Main initialization and the client window remain incomplete.

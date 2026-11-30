@@ -720,3 +720,173 @@ PUBLIC {label}
         _require(len(covered_methods) == 2, "Missing original method call-site coverage")
     data.append('END\n')
     return ''.join(data)
+
+
+def definition_assembly_captured_reference_lambda(namespace, compiler_slots, epoch, token, root_symbol):
+    """Source-bound captured instance fields, real ctor/run and NULL initializer.
+
+    This explicit application-loader domain does not emit method bodies, a
+    capture factory, field-map callbacks, static cells or caller substitutions.
+    Existing numeric emission owns constructor verification and field accesses;
+    metadata owns ordinary constructor lookup and the interface dispatch row.
+    """
+    epoch = _integer(epoch, 1, 0xffffffffffffffff, "Invalid source epoch")
+    token = _integer(token, 1, 0xffffffffffffffff, "Invalid namespace token")
+    _symbol(root_symbol)  # Shared API only; this NoWork domain has no root bank.
+    profile = 'caller-captured-reference-lambda'
+    _require(namespace.get('definition_profile') == profile and namespace.get('flags') == 7 and
+             namespace.get('initialize') == 1 and namespace.get('lookup_type') == 52041,
+             "An explicit captured-reference Lambda definition domain is required")
+    _require(isinstance(compiler_slots, dict) and compiler_slots.get('profile') == profile and
+             compiler_slots.get('definition_flags') == 7 and compiler_slots.get('initialize') == 1 and
+             compiler_slots.get('lookup_type_id') == namespace['lookup_type'] and
+             compiler_slots.get('class_data_type_id') is None and
+             compiler_slots.get('definition_source') == namespace['definition_source'],
+             "Compiled and reserved captured-Lambda definition policies differ")
+    _sha(namespace['definition_source']['digest']['sha256'])
+    domain = compiler_slots['definition_domain']
+    _require(domain['loader_index'] == 2 and domain['module_index'] == 44 and
+             domain['lookup_type_id'] == domain['effective_nest_host_id'] == namespace['lookup_type'] and
+             domain['class_data_source'] == 'null' and
+             domain['protection_domain_source'] == 'existing_bound_lookup_domain' and
+             domain['java_caller_identity'] == 'fresh_definition_Class',
+             "Captured-Lambda loader, NULL ClassData or caller identity differs")
+    shape = compiler_slots['source_class']
+    _require(shape['raw_name'] == namespace['raw_class_name'] == namespace['defined_name'] and
+             shape['access'] == 0x1030 and shape['superclass'] == 'java/lang/Object' and
+             shape['interfaces'] == ['java/security/PrivilegedAction'] and
+             shape['class_attributes'] == [] and len(shape['fields']) == 2 and
+             [(f['name'], f['descriptor'], f['access']) for f in shape['fields']] == [
+                 ('arg$1', 'Ljava/lang/Class;', 18), ('arg$2', 'Ljava/lang/ClassLoader;', 18)],
+             "Captured original class, interface or reference fields differ")
+    compiled = compiler_slots['slots']
+    _require(isinstance(compiled, list) and compiled and len(compiled) == len(namespace['slots']),
+             "Explicit compiled instance Lambda definitions are required")
+    by_type = {c['definition']['runtime_type_id']: c for c in compiled}
+    _require(len(by_type) == len(compiled), "Duplicate compiled definition")
+    data = ['option casemap:none\nEXTERN boom_t4591:BYTE\nEXTERN boom_t5850:BYTE\n']
+    seen_types, seen_methods, seen_fields = set(), set(), set()
+    for slot_index, slot in enumerate(namespace['slots']):
+        typ = _integer(slot['type_id'], 1, 0xffffffff, "Invalid reserved type")
+        _require(typ not in seen_types and slot['class_id'] == typ and slot.get('definition_profile') == profile,
+                 "Captured-Lambda slot identity/profile differs")
+        seen_types.add(typ)
+        current = by_type[typ]
+        definition = current['definition']
+        mirror = slot['class_mirror']
+        _require(all(mirror.get(k) == v for k, v in dict(type_id=typ, superclass=4591,
+            component=None, flags=2, loader=2, module=44, raw_access=0x1030, major=65).items()) and
+             slot['type'] == dict(kind=1, parent_component=4591, ancestors=[4591, 5850]) and
+             slot['lookup_type'] == slot['effective_nest_host'] == slot['access_domain_alias'] == namespace['lookup_type'],
+             "Captured-Lambda hierarchy, mirror or access alias differs")
+        _require(slot['raw_class_name'] == namespace['raw_class_name'] and
+                 slot['defined_name'] == namespace['defined_name'] and
+                 slot['definition_source'] == namespace['definition_source'],
+                 "Captured-Lambda slot name/source differs")
+        _require(definition['loader'] == domain['loader'] and definition['loader_generation'] == domain['loader_generation'] and
+                 definition['class_data_present'] is False and slot.get('initializer') is None and
+                 current.get('initializer_body') is None and 'static_field' not in slot and
+                 'static_symbol' not in current and 'class_literal_symbol' not in current and
+                 current.get('call_sites', []) == [] and current.get('retained_arrays', []) == [],
+                 "Instance NoWork definitions must not add static/ClassData/bytecode providers")
+        fields = slot['fields']
+        _require(len(fields) == 2 and definition['fields'] == [f['id'] for f in fields] and
+                 slot['layout'] == dict(abi=2, payload_bytes=16, reference_prefix=2, fields=fields),
+                 "Captured fields and complete reference layout differ")
+        for ordinal, (field, source) in enumerate(zip(fields, shape['fields'])):
+            fid = _integer(field['id'], 1, 0xffffffff, "Invalid instance field ID")
+            _require(fid not in seen_fields and field['class_id'] == typ and field['index'] == ordinal and
+                     all(field[k] == source[k] for k in ('name', 'descriptor', 'access')) and
+                     field['offset'] == ordinal * 8 and field['width'] == field['storage_bytes'] == 8 and
+                     field['reference'] is True,
+                     "Captured field source, reservation, width or GC prefix differs")
+            seen_fields.add(fid)
+        declarations, methods = slot['methods'], current['methods']
+        _require(len(declarations) == len(methods) == 2 and
+                 definition['methods'] == [m['id'] for m in sorted(declarations, key=lambda m: m['ordinal'])],
+                 "Real constructor/run reservations differ")
+        declared = {m['ordinal']: m for m in declarations}
+        _require(set(declared) == {0, 1}, "Constructor/run original ordinal changed")
+        expected = [(0, '<init>', '(Ljava/lang/Class;Ljava/lang/ClassLoader;)V', 2, 5),
+                    (1, 'run', '()Ljava/lang/Object;', 1, 4)]
+        for ordinal, name, descriptor, access, frame in expected:
+            source = declared[ordinal]
+            method, = [m for m in methods if m['ordinal'] == ordinal]
+            uid = _integer(method['method_uid'], 1, 0xffffffff, "Invalid instance method UID")
+            _require(uid not in seen_methods and uid == source['id'] and source['class_id'] == typ and
+                     all(method[k] == source[k] for k in ('name', 'descriptor', 'access', 'code_length')) and
+                     (method['name'], method['descriptor'], method['access']) == (name, descriptor, access) and
+                     source['frame_flags'] == frame and not method['clinit_uses_body_entry'] and
+                     _method_sha(method) == _sha(source['code_sha256']),
+                     "Original instance Code, flags or Java caller frame differs")
+            seen_methods.add(uid)
+        bindings = current['bindings']
+        by_cp = {b['constant']: b for b in bindings}
+        _require(len(by_cp) == len(bindings) == 4, "Captured original CP binding coverage differs")
+        own = [b for b in bindings if b['kind'] == 'OwnInstanceField']
+        _require(len(own) == 2 and {b['declared_slot'] for b in own} == {0, 1},
+                 "Own instance fields must not be relabeled as original Class fields")
+        for binding in own:
+            field = fields[binding['declared_slot']]
+            _require(binding['field_id'] == field['id'] and binding['offset'] == field['offset'] and
+                     binding['storage_bytes'] == 8 and binding['metadata'] == compiler_slots['namespace'] and
+                     binding['metadata_pointer'] == '/slots/' + str(slot_index),
+                     "Compiled field binding differs from the reserved instance layout")
+            _sha(binding['metadata']['digest']['sha256'])
+        constructors = [b for b in bindings if b['kind'] == 'NormalConstructor']
+        statics = [b for b in bindings if b['kind'] == 'NormalStatic']
+        _require(len(constructors) == len(statics) == 1 and
+                 (constructors[0]['holder'], constructors[0]['declared_slot'], constructors[0]['method_uid']) == (4591, 0, 42386) and
+                 (statics[0]['holder'], statics[0]['declared_slot'], statics[0]['method_uid']) == (6612, 15, 66198),
+                 "Original Object constructor and CallerSensitive ServiceLoader entry are required")
+        for binding in constructors + statics:
+            _sha(binding['code_sha256'])
+            _sha(binding['source_proof']['digest']['sha256'])
+        calls = current['normal_calls']
+        _require(len(calls) == 2, "Missing original constructor/static invocation source")
+        for binding, ordinal, opcode, pc, name, descriptor in [
+                (constructors[0], 0, 183, 1, '<init>', '()V'),
+                (statics[0], 1, 184, 8, 'load', '(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;')]:
+            call, = [c for c in calls if c['constant'] == binding['constant']]
+            method, = [m for m in methods if m['ordinal'] == ordinal]
+            pcs = method.get('original_PC_sequence', method.get('original_pcs', []))
+            _require(call['method_ordinal'] == ordinal and call['opcode'] == opcode and call['pc'] == pc and pc in pcs and
+                     call['holder'] == binding['holder'] and call['declared_slot'] == binding['declared_slot'] and
+                     call['method_uid'] == binding['method_uid'] and call['name'] == name and call['descriptor'] == descriptor and
+                     call['entry_symbol'] == 'boom_m' + str(binding['method_uid']) and
+                     call['source_proof'] == binding['source_proof'] and call['code_sha256'] == binding['code_sha256'],
+                     "Normal call does not match its original CP/Code/source entry")
+        _require(current['caller_identity'] == dict(run_frame_flags=4, constructor_frame_flags=5,
+                 ServiceLoader_frame_flags=8, Java_caller='fresh_definition_Class',
+                 access_alias=namespace['lookup_type'], rewrite_to_host=False, add_Hidden=False, add_ForceInline=False),
+                 "Java caller identity must remain separate from access/nest aliases")
+        source_sha = _sha(slot['source_sha256'])
+        _require(source_sha == namespace['class_file']['digest']['sha256'], "Classfile source differs")
+        data.append(f'''.const
+ALIGN 8
+PUBLIC boom_layout{typ}
+boom_layout{typ} DWORD 04F424A43h,2
+ QWORD 16
+ DWORD 2,2
+ALIGN 8
+PUBLIC boom_t{typ}
+boom_t{typ} DWORD 054595045h,1,1,0
+ QWORD OFFSET boom_t4591,OFFSET boom_derived_ancestors{typ}
+ DWORD 2,0
+boom_derived_ancestors{typ} QWORD OFFSET boom_t4591,OFFSET boom_t5850
+.data
+ALIGN 8
+PUBLIC boom_class{typ}
+boom_class{typ} DWORD 0434C4153h,2,0,0
+ QWORD 0
+ DWORD {typ},0
+ QWORD 0,0,0,0
+.const
+ALIGN 8
+boom_hidden_source_binding{typ} DWORD 0544D4448h,1,{typ},2
+''')
+        data.append(_byte_lines(f'boom_hidden_Class_SHA{typ}', bytes.fromhex(source_sha)))
+        for method in sorted(methods, key=lambda m: m['ordinal']):
+            data.append(_byte_lines(f'boom_hidden_method_Code_SHA{method["method_uid"]}', bytes.fromhex(_method_sha(method))))
+    data.append('END\n')
+    return ''.join(data)

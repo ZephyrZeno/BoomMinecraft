@@ -65,12 +65,33 @@ pub enum Binding {
         label: String,
     },
     InstanceField(InstanceField),
+    /// A field declared by this captured definition, never an original Class.
+    /// metadata_pointer identifies the entire reserved slot, including LOUT.
+    OwnInstanceField {
+        constant: u16,
+        declared_slot: u32,
+        field_id: u32,
+        offset: u32,
+        storage_bytes: u32,
+        metadata: Artifact,
+        metadata_pointer: String,
+    },
     OwnStaticField {
         constant: u16,
         declared_slot: u32,
         field_id: u32,
     },
     NormalStatic {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        method_uid: u32,
+        code_sha256: String,
+        source_proof: Artifact,
+    },
+    /// An original public constructor with a real provided entry and body.
+    /// The existing verifier owns uninitialized-receiver and parent checks.
+    NormalConstructor {
         constant: u16,
         holder: u32,
         declared_slot: u32,
@@ -130,8 +151,10 @@ impl Binding {
     fn constant(&self) -> u16 {
         match self {
             Self::ClassLiteral { constant, .. }
+            | Self::OwnInstanceField { constant, .. }
             | Self::OwnStaticField { constant, .. }
             | Self::NormalStatic { constant, .. }
+            | Self::NormalConstructor { constant, .. }
             | Self::NormalVirtual { constant, .. }
             | Self::SignaturePolymorphic { constant, .. }
             | Self::ExactSignaturePolymorphic { constant, .. }
@@ -488,6 +511,102 @@ impl<'a> Environment<'a> {
         visit(self, id, &mut seen, &mut active)?;
         Ok(seen)
     }
+    fn own_field_metadata(
+        &self,
+        declared_slot: u32,
+        field_id: u32,
+        offset: u32,
+        storage_bytes: u32,
+        metadata: &Artifact,
+        pointer: &str,
+    ) -> Result<()> {
+        let document: serde_json::Value = serde_json::from_slice(&metadata.read_verified()?)?;
+        let slot = document
+            .pointer(pointer)
+            .context("Derived instance-field slot metadata missing")?;
+        ensure!(
+            slot["type_id"] == self.definition.runtime_type_id
+                && slot["class_id"] == self.definition.runtime_type_id
+                && slot["source_sha256"] == self.template.input.class_file.digest.sha256,
+            "Derived instance-field metadata belongs to another definition/source"
+        );
+        let rows = slot["fields"]
+            .as_array()
+            .context("Derived instance-field records missing")?;
+        let layout = &slot["layout"];
+        let payload = layout["payload_bytes"]
+            .as_u64()
+            .filter(|n| *n <= u64::from(u32::MAX))
+            .context("Invalid derived instance payload size")?;
+        let prefix = layout["reference_prefix"]
+            .as_u64()
+            .filter(|n| *n <= payload / 8)
+            .context("Invalid derived reference prefix")?;
+        ensure!(
+            layout["abi"] == 2
+                && layout["fields"] == slot["fields"]
+                && rows.len() == self.template.fields.len()
+                && rows.len() == self.definition.fields.len(),
+            "Derived instance layout/member coverage differs"
+        );
+        let mut spans = Vec::new();
+        let mut references = BTreeSet::new();
+        for (ordinal, ((row, field), &reserved)) in rows
+            .iter()
+            .zip(&self.template.fields)
+            .zip(&self.definition.fields)
+            .enumerate()
+        {
+            ensure!(
+                field.access & 8 == 0
+                    && row["id"] == reserved
+                    && row["class_id"] == self.definition.runtime_type_id
+                    && row["index"].as_u64() == Some(ordinal as u64)
+                    && row["name"] == field.name
+                    && row["descriptor"] == field.descriptor
+                    && row["access"].as_u64() == Some(u64::from(field.access)),
+                "Derived instance field declaration/reservation differs"
+            );
+            let start = row["offset"]
+                .as_u64()
+                .context("Derived field offset missing")?;
+            let width = type_width(&field.descriptor)? as u64;
+            let end = start
+                .checked_add(width)
+                .context("Derived field extent overflow")?;
+            let reference = self
+                .ty(&symbolic::JavaType::field(&field.descriptor)?)?
+                .is_reference();
+            ensure!(
+                row["width"].as_u64() == Some(width)
+                    && row["reference"].as_bool() == Some(reference)
+                    && end <= payload
+                    && spans.iter().all(|&(lo, hi)| end <= lo || start >= hi),
+                "Derived instance field width, reference kind or extent differs"
+            );
+            if reference {
+                ensure!(
+                    start % 8 == 0 && start / 8 < prefix && references.insert(start / 8),
+                    "Derived reference field is outside the GC prefix"
+                );
+            } else {
+                ensure!(start >= prefix * 8, "Scalar field overlaps the GC prefix");
+            }
+            spans.push((start, end));
+        }
+        ensure!(
+            references.len() as u64 == prefix,
+            "Derived reference prefix contains an undeclared root"
+        );
+        let row = rows
+            .get(declared_slot as usize)
+            .context("Derived instance field slot is missing")?;
+        ensure!(
+            row["id"] == field_id && row["offset"] == offset && row["width"] == storage_bytes,
+            "Derived instance-field binding differs from its reserved layout"
+        );
+        Ok(())
+    }
     fn original_member(
         &self,
         holder: u32,
@@ -539,6 +658,18 @@ impl StaticLinker for Environment<'_> {
             &method.descriptor,
             (method.access & 8 == 0).then_some(self.definition.runtime_type_id),
         )
+    }
+    fn constructor_parent(&self, child: usize, parent: usize) -> Result<bool> {
+        let name = if child == self.definition.runtime_type_id as usize {
+            &self.template.superclass
+        } else {
+            &self
+                .classes
+                .get(&u32::try_from(child)?)
+                .context("Unbound constructor receiver")?
+                .super_name
+        };
+        Ok(!name.is_empty() && self.id(name)? as usize == parent)
     }
     fn type_target(&self, _: &ClassFile, name: &str) -> Result<(usize, Type)> {
         if name.starts_with('[') {
@@ -721,6 +852,55 @@ impl StaticLinker for Environment<'_> {
                     name,
                     descriptor,
                 },
+                Binding::OwnInstanceField {
+                    declared_slot,
+                    field_id,
+                    offset,
+                    storage_bytes,
+                    metadata,
+                    metadata_pointer,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    matches!(opcode, 0xb4 | 0xb5) && owner == &self.template.name,
+                    "Derived instance field used by another owner/opcode"
+                );
+                let field = self
+                    .template
+                    .fields
+                    .get(*declared_slot as usize)
+                    .context("Derived instance field declaration missing")?;
+                ensure!(
+                    field.name == *name && field.descriptor == *descriptor && field.access & 8 == 0,
+                    "Derived instance field declaration differs"
+                );
+                self.own_field_metadata(
+                    *declared_slot,
+                    *field_id,
+                    *offset,
+                    *storage_bytes,
+                    metadata,
+                    metadata_pointer,
+                )?;
+                SymbolicReference::InstanceField(numeric::LinkedInstanceField {
+                    owner: self.definition.runtime_type_id as usize,
+                    index: *declared_slot as usize,
+                    offset: *offset as usize,
+                    ty: self.ty(&symbolic::JavaType::field(descriptor)?)?,
+                    access: field.access,
+                    narrow: descriptor.as_bytes()[0],
+                    receiver: Type::LinkedObject(self.definition.runtime_type_id as usize),
+                    mapping: None,
+                    storage_bytes: *storage_bytes as usize,
+                })
+            }
+            (
+                C::Field {
+                    owner,
+                    name,
+                    descriptor,
+                },
                 Binding::OwnStaticField {
                     declared_slot,
                     field_id,
@@ -800,6 +980,71 @@ impl StaticLinker for Environment<'_> {
                     signature: self.descriptor(descriptor, None)?,
                     is_static: true,
                     constructor: false,
+                    protected_receiver: None,
+                }
+            }
+            (
+                C::Method {
+                    owner,
+                    name,
+                    descriptor,
+                    interface,
+                },
+                Binding::NormalConstructor {
+                    holder,
+                    declared_slot,
+                    method_uid,
+                    code_sha256,
+                    source_proof,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    opcode == 0xb7 && !interface && name == "<init>",
+                    "Normal constructor requires original invokespecial <init>"
+                );
+                let method = self.original_member(*holder, *declared_slot, owner, name)?;
+                ensure!(
+                    method.descriptor == *descriptor
+                        && method.access & (1 | 2 | 4 | 8 | 0x500) == 1
+                        && symbolic::MethodType::parse(descriptor)?.result
+                            == symbolic::JavaType::Void,
+                    "Normal constructor must be a source-bound public Java constructor"
+                );
+                let code = method
+                    .code
+                    .as_ref()
+                    .context("Normal constructor has no Java Code")?;
+                ensure!(
+                    files::digest_bytes(&code.bytes).sha256 == *code_sha256,
+                    "Normal constructor Code changed"
+                );
+                let original = self
+                    .plan
+                    .original_types
+                    .iter()
+                    .find(|row| row.runtime_type_id == *holder)
+                    .unwrap();
+                let proof: serde_json::Value =
+                    serde_json::from_slice(&source_proof.read_verified()?)?;
+                ensure!(
+                    proof["holder"] == *holder
+                        && proof["declared_slot"] == *declared_slot
+                        && proof["method_uid"] == *method_uid
+                        && proof["name"] == "<init>"
+                        && proof["descriptor"] == *descriptor
+                        && proof["code_sha256"] == *code_sha256
+                        && proof["class_sha256"] == original.class_file.digest.sha256
+                        && proof["entry_symbol"] == format!("boom_m{method_uid}")
+                        && proof["normal_entry_provided"] == true
+                        && proof["normal_body_provided"] == true,
+                    "Normal constructor entry/body source binding missing"
+                );
+                SymbolicReference::DirectCall {
+                    method: *method_uid as usize,
+                    signature: self.descriptor(descriptor, Some(*holder))?,
+                    is_static: false,
+                    constructor: true,
                     protected_receiver: None,
                 }
             }
@@ -1227,6 +1472,18 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
                         "Final instance fields may only be assigned by their declaring constructor"
                     );
                 }
+                if let Some(Binding::OwnInstanceField { declared_slot, .. }) =
+                    links.bindings.get(&cp).copied()
+                {
+                    let field = template
+                        .fields
+                        .get(*declared_slot as usize)
+                        .context("Derived final instance field declaration missing")?;
+                    ensure!(
+                        field.access & 0x10 == 0 || method.name == "<init>",
+                        "Final instance fields may only be assigned by their declaring constructor"
+                    );
+                }
             }
         }
         let prepared = numeric::prepare_symbolic_method(&class, ordinal, &unit, &links)?;
@@ -1293,7 +1550,9 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
     for binding in &plan.bindings {
         match binding {
             Binding::InstanceField(f) => inputs.push(f.metadata.clone()),
+            Binding::OwnInstanceField { metadata, .. } => inputs.push(metadata.clone()),
             Binding::NormalStatic { source_proof, .. }
+            | Binding::NormalConstructor { source_proof, .. }
             | Binding::NormalVirtual { source_proof, .. }
             | Binding::SignaturePolymorphic { source_proof, .. }
             | Binding::ExactSignaturePolymorphic { source_proof, .. }

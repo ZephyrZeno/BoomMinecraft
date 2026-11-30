@@ -1609,3 +1609,349 @@ fn original_instance_sigpoly_preserves_i_input_and_reference_result() {
         vec![0]
     );
 }
+
+fn instance_capture_class(
+    final_store_in_run: bool,
+    initialize: bool,
+    twice: bool,
+) -> (Vec<u8>, [u16; 4]) {
+    let mut cp = Cp(vec![]);
+    let n = cp.utf("p/Generated");
+    let this = cp.words(7, &[n]);
+    let n = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[n]);
+    let init_name = cp.utf("<init>");
+    let void = cp.utf("()V");
+    let nt = cp.words(12, &[init_name, void]);
+    let init_cp = cp.words(10, &[parent, nt]);
+    let ctor_descriptor = cp.utf("(Ljava/lang/Object;Ljava/lang/Object;)V");
+    let field_descriptor = cp.utf("Ljava/lang/Object;");
+    let left = cp.utf("left");
+    let nt = cp.words(12, &[left, field_descriptor]);
+    let left_cp = cp.words(9, &[this, nt]);
+    let right = cp.utf("right");
+    let nt = cp.words(12, &[right, field_descriptor]);
+    let right_cp = cp.words(9, &[this, nt]);
+    let n = cp.utf("p/Factory");
+    let factory = cp.words(7, &[n]);
+    let n = cp.utf("load");
+    let d = cp.utf("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+    let nt = cp.words(12, &[n, d]);
+    let factory_cp = cp.words(10, &[factory, nt]);
+    let run = cp.utf("run");
+    let run_descriptor = cp.utf("()Ljava/lang/Object;");
+    let attr = cp.utf("Code");
+    let mut ctor_code = vec![];
+    for _ in 0..if twice { 2 } else { usize::from(initialize) } {
+        ctor_code.extend([0x2a, 0xb7, (init_cp >> 8) as u8, init_cp as u8]);
+    }
+    ctor_code.extend([
+        0x2a,
+        0x2b,
+        0xb5,
+        (left_cp >> 8) as u8,
+        left_cp as u8,
+        0x2a,
+        0x2c,
+        0xb5,
+        (right_cp >> 8) as u8,
+        right_cp as u8,
+        0xb1,
+    ]);
+    let run_code = if final_store_in_run {
+        vec![0x2a, 1, 0xb5, (left_cp >> 8) as u8, left_cp as u8, 1, 0xb0]
+    } else {
+        vec![
+            0x2a,
+            0xb4,
+            (left_cp >> 8) as u8,
+            left_cp as u8,
+            0x2a,
+            0xb4,
+            (right_cp >> 8) as u8,
+            right_cp as u8,
+            0xb8,
+            (factory_cp >> 8) as u8,
+            factory_cp as u8,
+            0xb0,
+        ]
+    };
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for row in cp.0 {
+        bytes.extend(row);
+    }
+    for n in [
+        0x1030,
+        this,
+        parent,
+        0,
+        2,
+        0x12,
+        left,
+        field_descriptor,
+        0,
+        0x12,
+        right,
+        field_descriptor,
+        0,
+        2,
+    ] {
+        u2(&mut bytes, n);
+    }
+    for (access, name, descriptor, locals, code) in [
+        (2, init_name, ctor_descriptor, 3, ctor_code),
+        (1, run, run_descriptor, 1, run_code),
+    ] {
+        for n in [access, name, descriptor, 1, attr] {
+            u2(&mut bytes, n);
+        }
+        u4(&mut bytes, code.len() as u32 + 12);
+        u2(&mut bytes, 2);
+        u2(&mut bytes, locals);
+        u4(&mut bytes, code.len() as u32);
+        bytes.extend(code);
+        u2(&mut bytes, 0);
+        u2(&mut bytes, 0);
+    }
+    u2(&mut bytes, 0);
+    (bytes, [init_cp, left_cp, right_cp, factory_cp])
+}
+
+fn public_object_constructor(access: u16) -> Vec<u8> {
+    let mut cp = Cp(vec![]);
+    let n = cp.utf("java/lang/Object");
+    let this = cp.words(7, &[n]);
+    let name = cp.utf("<init>");
+    let descriptor = cp.utf("()V");
+    let attr = cp.utf("Code");
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for row in cp.0 {
+        bytes.extend(row);
+    }
+    for n in [0x21, this, 0, 0, 0, 1, access, name, descriptor, 1, attr] {
+        u2(&mut bytes, n);
+    }
+    u4(&mut bytes, 13);
+    u2(&mut bytes, 0);
+    u2(&mut bytes, 1);
+    u4(&mut bytes, 1);
+    bytes.push(0xb1);
+    for n in [0, 0, 0] {
+        u2(&mut bytes, n);
+    }
+    bytes
+}
+
+fn instance_capture_fixture(store_in_run: bool, initialize: bool, twice: bool) -> Fixture {
+    let mut f = fixture("()Ljava/lang/Object;", &[1, 0xb0], None);
+    let (raw, [ctor, left, right, factory]) =
+        instance_capture_class(store_in_run, initialize, twice);
+    rebind_fixture_capture(&mut f, &raw);
+    f.definition.methods = vec![550001, 550002];
+    f.definition.fields = vec![250001, 250002];
+    f.plan.original_types[0].class_file = write(
+        f.dir.path(),
+        "ObjectCtor.class",
+        &public_object_constructor(1),
+    );
+    let original = f.plan.original_types[0].class_file.clone();
+    f.plan.original_types.push(OriginalType {
+        runtime_type_id: 40001,
+        class_file: write(
+            f.dir.path(),
+            "Factory.class",
+            &class(
+                "p/Factory",
+                "java/lang/Object",
+                "load",
+                "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                &[0x2a, 0xb0],
+                false,
+            ),
+        ),
+    });
+    let fields = serde_json::json!([
+        {"id":250001,"class_id":4000001,"index":0,"name":"left","descriptor":"Ljava/lang/Object;","access":18,"offset":0,"width":8,"reference":true},
+        {"id":250002,"class_id":4000001,"index":1,"name":"right","descriptor":"Ljava/lang/Object;","access":18,"offset":8,"width":8,"reference":true}
+    ]);
+    let metadata = write(f.dir.path(), "instance-slots.json", &serde_json::to_vec(&serde_json::json!({"slots":[{
+        "type_id":4000001,"class_id":4000001,"source_sha256":f.template.input.class_file.digest.sha256,
+        "fields":fields,"layout":{"abi":2,"payload_bytes":16,"reference_prefix":2,"fields":fields}
+    }]})).unwrap());
+    let ctor_sha = files::digest_bytes(&[0xb1]).sha256;
+    let proof = write(
+        f.dir.path(),
+        "original-constructor.json",
+        &serde_json::to_vec(&serde_json::json!({
+            "holder":40000,"declared_slot":0,"method_uid":77,"name":"<init>","descriptor":"()V",
+            "class_sha256":original.digest.sha256,"code_sha256":ctor_sha,"entry_symbol":"boom_m77",
+            "normal_entry_provided":true,"normal_body_provided":true
+        }))
+        .unwrap(),
+    );
+    let static_sha = files::digest_bytes(&[0x2a, 0xb0]).sha256;
+    let static_proof = write(f.dir.path(), "original-factory.json", &serde_json::to_vec(&serde_json::json!({
+        "method_uid":78,"code_sha256":static_sha,"normal_entry_provided":true,"normal_body_provided":true
+    })).unwrap());
+    f.plan.bindings = vec![
+        Binding::NormalConstructor {
+            constant: ctor,
+            holder: 40000,
+            declared_slot: 0,
+            method_uid: 77,
+            code_sha256: ctor_sha,
+            source_proof: proof,
+        },
+        Binding::OwnInstanceField {
+            constant: left,
+            declared_slot: 0,
+            field_id: 250001,
+            offset: 0,
+            storage_bytes: 8,
+            metadata: metadata.clone(),
+            metadata_pointer: "/slots/0".into(),
+        },
+        Binding::OwnInstanceField {
+            constant: right,
+            declared_slot: 1,
+            field_id: 250002,
+            offset: 8,
+            storage_bytes: 8,
+            metadata,
+            metadata_pointer: "/slots/0".into(),
+        },
+        Binding::NormalStatic {
+            constant: factory,
+            holder: 40001,
+            declared_slot: 0,
+            method_uid: 78,
+            code_sha256: static_sha,
+            source_proof: static_proof,
+        },
+    ];
+    f
+}
+
+#[test]
+fn captured_instance_constructor_and_fields_use_original_generic_emitter() {
+    let f = instance_capture_fixture(false, true, false);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly_emitted && !out.runtime_admission_complete);
+    assert!(out.methods[0].assembly.contains("call boom_m77\n"));
+    assert!(out.methods[1].assembly.contains("call boom_m78\n"));
+    assert_eq!(out.methods[0].access, 2);
+    assert_eq!(out.methods[1].access, 1);
+    assert!(!out.methods.iter().any(|m| m.clinit_uses_body_entry));
+    assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 1, 2]);
+    assert_eq!(out.methods[1].reference_maps[0].local_slots, vec![0]);
+    assert!(!out.assembly.contains("boom_s4000001"));
+    assert!(out.assembly.contains("lea rdx, boom_layout4000001\n"));
+}
+
+#[test]
+fn captured_instance_final_store_outside_ctor_and_uninitialized_returns_are_rejected() {
+    for f in [
+        instance_capture_fixture(true, true, false),
+        instance_capture_fixture(false, false, false),
+        instance_capture_fixture(false, true, true),
+    ] {
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
+
+#[test]
+fn captured_instance_field_reservation_source_and_width_are_strict() {
+    for case in 0..4 {
+        let mut f = instance_capture_fixture(false, true, false);
+        if let Binding::OwnInstanceField {
+            field_id,
+            offset,
+            storage_bytes,
+            metadata_pointer,
+            ..
+        } = &mut f.plan.bindings[1]
+        {
+            match case {
+                0 => *field_id += 1,
+                1 => *offset = 8,
+                2 => *storage_bytes = 4,
+                _ => *metadata_pointer = "/missing".into(),
+            }
+        }
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
+
+#[test]
+fn captured_instance_layout_rejects_overlaps_lost_roots_and_another_definition() {
+    for case in 0..4 {
+        let mut f = instance_capture_fixture(false, true, false);
+        let Binding::OwnInstanceField { metadata, .. } = &f.plan.bindings[1] else {
+            unreachable!()
+        };
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&metadata.read_verified().unwrap()).unwrap();
+        let slot = &mut value["slots"][0];
+        match case {
+            0 => {
+                slot["fields"][1]["offset"] = serde_json::json!(0);
+                slot["layout"]["fields"] = slot["fields"].clone();
+            }
+            1 => slot["layout"]["reference_prefix"] = serde_json::json!(1),
+            2 => slot["type_id"] = serde_json::json!(4000002),
+            _ => slot["source_sha256"] = serde_json::json!("0".repeat(64)),
+        }
+        let artifact = write(
+            f.dir.path(),
+            "bad-slot.json",
+            &serde_json::to_vec(&value).unwrap(),
+        );
+        for binding in &mut f.plan.bindings {
+            if let Binding::OwnInstanceField { metadata, .. } = binding {
+                *metadata = artifact.clone();
+            }
+        }
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
+
+#[test]
+fn captured_constructor_requires_real_public_original_code_and_entry_body_proof() {
+    for case in 0..4 {
+        let mut f = instance_capture_fixture(false, true, false);
+        let Binding::NormalConstructor { source_proof, .. } = &f.plan.bindings[0] else {
+            unreachable!()
+        };
+        let mut proof: serde_json::Value =
+            serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+        match case {
+            0 => proof["normal_body_provided"] = serde_json::json!(false),
+            1 => proof["method_uid"] = serde_json::json!(79),
+            2 => proof["class_sha256"] = serde_json::json!("0".repeat(64)),
+            _ => {
+                f.plan.original_types[0].class_file = write(
+                    f.dir.path(),
+                    "private-object.class",
+                    &public_object_constructor(2),
+                );
+                proof["class_sha256"] =
+                    serde_json::json!(f.plan.original_types[0].class_file.digest.sha256);
+            }
+        }
+        let artifact = write(
+            f.dir.path(),
+            "bad-ctor-proof.json",
+            &serde_json::to_vec(&proof).unwrap(),
+        );
+        if let Binding::NormalConstructor { source_proof, .. } = &mut f.plan.bindings[0] {
+            *source_proof = artifact;
+        }
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
