@@ -137,4 +137,50 @@ class MultipleTemplates(unittest.TestCase):
     def test_empty_template_rejected(self):self.reject_multi(lambda:self.blobs.__setitem__(1,b''))
 
 
+class ThreeTemplates(unittest.TestCase):
+    def setUp(self):
+        MultipleTemplates.setUp(self)
+        self.blobs.append(self.blobs[1][:-1]+b'X')
+        self.model['template_sha256s'].append(hashlib.sha256(self.blobs[2]).hexdigest())
+        new=copy.deepcopy(self.slots[:2])
+        for slot in new:
+            slot.update(type_id=slot['type_id']+4,class_root_index=slot['class_root_index']+4,
+                class_descriptor=slot['class_descriptor']+'_third',type_descriptor=slot['type_descriptor']+'_third',
+                first_method_uid=slot['first_method_uid']+8,static_root_addend=slot['static_root_addend']+64,
+                template_index=2)
+        self.slots+=new
+
+    def test_third_directory_ordinal_and_per_definition_bindings(self):
+        before=copy.deepcopy((self.model,self.slots,self.blobs))
+        text=S.data_assembly_v2(self.model,self.slots,self.blobs)
+        self.assertEqual(before,(self.model,self.slots,self.blobs))
+        self.assertIn('DWORD 050434448h,2,256,6',text)
+        self.assertIn('QWORD OFFSET hcd_template_directory\n DWORD 3,32\n',text)
+        self.assertIn('QWORD OFFSET hcd_template_bytes_2,'+str(len(self.blobs[2]))+'\n DWORD 2,2\n QWORD 0',text)
+        self.assertIn('DWORD 104,2\n',text);self.assertIn('DWORD 105,2\n',text)
+        self.assertIn('QWORD OFFSET hcd_template_bytes_2,OFFSET class_0_third',text)
+        for slot in self.slots[:4]:
+            self.assertIn('DWORD '+str(slot['type_id'])+','+str(slot['template_index'])+'\n',text)
+
+    def test_same_length_distinct_third_template_has_separate_bytes(self):
+        self.assertEqual(len(self.blobs[1]),len(self.blobs[2]))
+        self.assertNotEqual(self.blobs[1],self.blobs[2])
+        text=S.data_assembly_v2(self.model,self.slots,self.blobs)
+        for ordinal in (1,2):
+            label='hcd_template_bytes_'+str(ordinal)
+            self.assertEqual(text.count(label+' LABEL BYTE'),1)
+            self.assertIn('QWORD OFFSET '+label+','+str(len(self.blobs[ordinal])),text)
+
+    def test_third_template_membership_need_not_use_contiguous_slots(self):
+        for slot,ordinal in zip(self.slots,[2,0,1,2,0,1]):slot['template_index']=ordinal
+        text=S.data_assembly_v2(self.model,self.slots,self.blobs)
+        for slot in self.slots:
+            self.assertIn('DWORD '+str(slot['type_id'])+','+str(slot['template_index'])+'\n',text)
+        for ordinal in (0,1,2):self.assertIn(' DWORD '+str(ordinal)+',2\n QWORD 0',text)
+
+    def test_third_template_hash_must_match_original_bytes(self):
+        self.model['template_sha256s'][2]='0'*64
+        with self.assertRaises(ValueError):S.data_assembly_v2(self.model,self.slots,self.blobs)
+
+
 if __name__=='__main__':unittest.main()

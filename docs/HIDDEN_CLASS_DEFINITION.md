@@ -74,8 +74,8 @@ reservation nonce; Record D8 remains the physical slot ordinal, and D48 records
 the matched template. Compile-ledger slot identities and runtime reservation
 order are separate, so defining the second template first remains valid.
 
-The current directory contains the observed825 and966-byte templates, with
-eight distinct source-bound slots each. The old825 Code and IDs stay intact.
+The first shared directory contains the observed825 and966-byte templates,
+with eight distinct source-bound slots each. The old825 Code and IDs stay intact.
 This kernel was checked with the complete original ABI1 native21 groups/39
 requests, then12 groups/52 ABI2 requests. Those cover966-first interleaving,
 independent exhaustion, failed identities, source membership/directory guards,
@@ -83,3 +83,31 @@ unknown templates, four OS threads creating16 unique Classes and nonces, and
 real callback GC/close-busy. These retain the controlled initializer scope of
 the original native fixtures. No live ABI1-to-ABI2 migration or weak-Class
 unloading is implemented, and this evidence is not whole-game acceptance.
+
+A third observed template is also966 bytes but has different original bytecode.
+The same unmodified ABI2 kernel was checked with a24-slot, three-template native
+fixture in five groups/37 requests. Complete bytes distinguish the two966-byte
+templates. Starting with template ordinal2 leaves earlier slots available;
+exhausting its eight slots preserves both older templates' sixteen slots.
+Scattered slot membership works, a directory with reordered ordinal rows rejects
+without reservation, and unknown same-length bytes consume no identity. This
+adds no kernel ABI change and does not rerun or relabel the preceding91 requests.
+The new fixture still uses controlled initializers; each production template's
+original Code and complete graph require their own compilation/admission proof.
+
+## Actual original execution checkpoint
+
+The 314-object image contains all three independently compiled templates and
+24 distinct reserved identities. On the actual original server initialization
+path, the 825-byte template and the second 966-byte variant completed definition
+and their original Java initializers. Their records reached the completed state,
+SALC2 reported initialized, and each Class.classData equaled its nonzero static
+`_D_0`, with no initialization failure root. The other 966-byte variant remains
+compiled and available; it is not counted as an observed successful definition.
+
+The next request supplies a distinct 1003-byte Classfile. All three directory
+lengths differ, so admission rejects it before any reservation. Its actual bytes
+have been captured for the next translation increment. The whole run still exits
+70, fails strict cleanup with one held monitor, and has not completed Main class
+initialization or entered Main. This is progress in original initialization,
+not complete game or world startup.
