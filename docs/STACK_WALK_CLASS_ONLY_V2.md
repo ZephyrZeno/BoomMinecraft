@@ -168,6 +168,41 @@ no diagnostic row. Its retained Context is method 47313, PC57, after unwinding;
 this is not evidence of the first error writer. System phase3 returned. Main
 initialization-completed/called/returned flags remain zero. The unchanged strict
 resource parsers and input checks pass; cleanup flags are 7, cleanup error and
-final held-monitor count are zero. The actual original callback return and final
-CallerClass have not yet been observed. Full StackWalker modes, client graphics,
+final held-monitor count are zero. The original callback return and final CallerClass are now observed as detailed below. Full StackWalker modes, client graphics,
 world creation and complete Minecraft launch remain unfinished.
+
+
+## Actual original Java callback
+
+A single owned two-point hardware observation completed naturally with exit70.
+The independently checked callback record belongs to the watched Main Context:
+kind and pending are zero; the returned normal Integer4556 contains value2; the
+normal CallerClassFinder4664's caller field equals the canonical JCLS.Q16 root
+for Class49839, net.minecraft.server.Main. Its Class4484 header is also verified.
+SWCP.Q120 is joined to the intact original private Java43024 entry and its Code.
+This records an actual original AOT-Java callback return, separately from the
+controlled native fixture. The trigger is during unlink, before generation and
+Thread-magic clearing, so this intermediate snapshot is not a full cleanup or
+final-native-return witness.
+
+The later first kind20 writer is the HCD5 set_error instruction at RVA149565699,
+with the observed after-IP149565701 and RAX20. Actual source-bound Trace rows
+begin with native41577, Java43984@17 and ClassDefiner47313@57. At that later point
+the stack-walk active count is zero; firstCalls1, ClassMirrors2 and cleaned1 are
+observations rather than Java-success counters. Nineteen hidden definitions
+remain complete: sixteen original initializers and three NoWork entries. The
+next unsupported definition request and precise guard cause still need bounded
+source evidence.
+
+The observation reads 908 additional callback bytes and 1400 additional bytes
+for counters and up to sixteen Trace nodes. Only the two selected debug slots
+and their DR6/DR7 bits are changed and restored on eight live threads. No program
+code, Context, heap object or metadata is written and no desktop is automated.
+The default observer preparation initially caught an incorrect JCLS.Q24
+directory selection; the corrected plan proves the actual Q16 mirror-root grid
+from COFF ADDR64 and the complete PE before any Guest was started.
+
+The unchanged natural run still has zero Main initialization-completed/called/
+returned flags and passes strict resource checks. This new evidence covers the
+original class-only callback; other StackWalker modes, callback collection,
+client graphics, worlds and complete Minecraft launch remain unfinished.
