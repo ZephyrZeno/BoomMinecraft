@@ -59,6 +59,15 @@ def _field_inputs(summary,prefix,prior_slots,raw_reader):
     return rows,arena,ranges
 
 
+def _method_pair(methods):
+    require(len(methods)==2 and methods[0]['access']==methods[1]['access']==8 and
+            methods[0]['name']in('invoke','invokeStatic') and methods[1]['name']=='<clinit>' and
+            methods[1]['descriptor']=='()V','Static source entry and initializer declarations required')
+    if methods[0]['name']=='invokeStatic':
+        require(methods[0]['descriptor']=='(Ljava/lang/Object;Ljava/lang/Object;I)Ljava/lang/Object;',
+                'Only the observed typed DMH static entry is admitted')
+
+
 def _slot_shape(slot,type_id,method_uid,field_uid):
     require(slot['type_id']==slot['class_id']==type_id,'Append-only Class/Type identity')
     require(slot['layout']==dict(abi=2,payload_bytes=0,reference_prefix=0,fields=[]),'Zero-instance-layout static hidden Class required')
@@ -72,8 +81,7 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     methods=slot['methods'];field=slot['static_field']
     require(len(methods)==2 and [(m['id'],m['class_id'],m['ordinal'])for m in methods]==
             [(method_uid,type_id,0),(method_uid+1,type_id,1)],'Two append-only method identities')
-    require([(m['name'],m['access'])for m in methods]==[('invoke',8),('<clinit>',8)] and
-            methods[1]['descriptor']=='()V','Static invoke and initializer declarations required')
+    _method_pair(methods)
     require(field['id']==field_uid and field['index']==0 and field['access']==0x18 and
             field['descriptor']=='Ljava/lang/invoke/LambdaForm;','One static final LambdaForm reference required')
 
@@ -106,8 +114,7 @@ def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units):
             'Unsupported hidden-Class declaration/layout shape')
     require(all(key not in ('InnerClasses','EnclosingMethod','NestHost','NestMembers')for key,_ in raw.attrs),
             'Effective nesting needs its own source admission')
-    require([(m['name'],m['access'])for m in methods]==[('invoke',8),('<clinit>',8)] and
-            methods[1]['descriptor']=='()V','Unsupported declared method set')
+    _method_pair(methods)
     declaration=raw.fields[0]
     require(declaration['access']==0x18 and declaration['descriptor']=='Ljava/lang/invoke/LambdaForm;',
             'Unsupported static reference declaration')

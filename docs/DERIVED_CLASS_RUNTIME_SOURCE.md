@@ -7,11 +7,17 @@ preparation; game execution remains assembly.
 
 The admitted Classfile has Java 21 Class metadata, `java/lang/Object` as its
 superclass, no interfaces or instance fields, one static final LambdaForm
-reference, and two original static methods: `invoke` and `<clinit>()V`. The
+reference, and two original static methods: an invocation entry and `<clinit>()V`. The
 definition source domain remains bootstrap LambdaForm lookup, flags10 and
 requested initialization. Nesting attributes and other layouts are rejected.
 The original parser, original Code hashes and VM-annotation Frame flags must
 match each supplied namespace record. This stage emits no Java method body.
+
+The invocation entry can be the existing `invoke` or the observed DMH
+`invokeStatic(Object,Object,I)Object`. The latter is checked as that exact typed
+source descriptor; its I parameter is not erased to Object. Only the source
+validation domain is extended. The nineteen emission functions, retained
+prefix handling and original Code/Frame checks are unchanged.
 
 ## Library interface
 
@@ -96,3 +102,10 @@ registrar files omitted the UTF16-name capacity update; this producer applies
 only that necessary dimension correction. That difference is reported
 explicitly rather than calling those three files byte-equal. No ML64, LINK,
 Java execution or Guest run is repeated for this source refactoring.
+
+The later DMH admission change preserves the emitting functions' complete ASTs.
+The four preceding real namespaces also produce the same prepared source and
+dimensions before and after that validation change. This check reuses the
+earlier complete-source replay and the separately generated fourth-stage
+source; it does not claim a fresh76-file replay. The captured DMH input and
+negative descriptor/Code/Frame mutations are checked independently.
