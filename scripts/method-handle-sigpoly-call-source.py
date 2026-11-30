@@ -160,3 +160,27 @@ def wrapper_assembly(model,*,pool_symbol):
     text='option casemap:none\n'+''.join('EXTERN '+name+':'+('PROC' if name==handler else 'BYTE')+'\n' for name in sorted(imports))
     text+='PUBLIC '+label+'\n.code\n'+label+' PROC FRAME\n .endprolog\n'+body+label+' ENDP\nEND\n'
     return text,sorted(imports)
+
+
+def batch_wrapper_assembly(models,*,pool_symbol):
+    require(models and len({s['label']for s in models})==len(models),'Unique nonempty CP list required')
+    imports={};exports=[];bodies=[];inverses=[]
+    for site in models:
+        text,names=wrapper_assembly(site,pool_symbol=pool_symbol)
+        head,sep,tail=text.partition('.code\n')
+        require(sep and tail.endswith('END\n'),'Original complete wrapper sections required')
+        declarations=re.findall(r'(?m)^EXTERN ([A-Za-z_][A-Za-z_0-9]*):(BYTE|PROC)$',head)
+        require(sorted(name for name,kind in declarations)==sorted(names),'Original import declarations differ')
+        for name,kind in declarations:
+            require(name not in imports or imports[name]==kind,'Conflicting external declaration kind')
+            imports[name]=kind
+        label=site['label'];require(head.count('PUBLIC '+label+'\n')==1,'Unique original public CP label required')
+        body=tail[:-4];exports.append(label);bodies.append(body)
+        require(head+'.code\n'+body+'END\n'==text,'Per-wrapper complete source inverse differs')
+        inverses.append(dict(label=label,original_source_SHA256=hashlib.sha256(text.encode()).hexdigest(),
+            complete_original_header=head,body_SHA256=hashlib.sha256(body.encode()).hexdigest(),
+            original_wrapper_source_inverse_equal=True))
+    text='option casemap:none\n'+''.join('EXTERN '+name+':'+imports[name]+'\n'for name in sorted(imports))
+    text+=''.join('PUBLIC '+name+'\n'for name in exports)+'.code\n'+''.join(bodies)+'END\n'
+    return text,sorted(imports),dict(verified=True,wrapper_count=len(models),imports_deduplicated_with_exact_kind=True,
+        all_original_bodies_byte_exact=True,per_wrapper_source_inverses=inverses)

@@ -55,3 +55,35 @@ identity/selection, native annotations, full types, bounds, packet rejection and
 the exact/basic/intrinsic distinction. They do not execute native code or a game.
 Source/machine readiness is separate from frontend runtime tests, whole-image
 linking, LambdaForm invocation and vanilla Minecraft acceptance.
+
+## Batch wrappers and data append
+
+`batch_wrapper_assembly(models, pool_symbol=...)` combines the existing
+`wrapper_assembly` output into one executable unit. It preserves each complete
+PROC/FRAME body and source order, deduplicates external declarations with exact
+BYTE/PROC kinds, and rejects duplicate CP labels or conflicting declarations.
+The returned evidence reconstructs each original standalone wrapper. It neither
+adds a runtime pool nor edits a diagnostic catalogue.
+
+For data, call the unchanged `data_assembly` with the original models first and
+new models appended. The build must verify that the original complete ASM
+without its final `END` is the new source prefix. It must independently check
+the original data bytes, named relocations and symbol offsets against the
+previous object; source concatenation alone does not prove physical layout.
+The one existing canonical MHFE160 pool and field vector are retained. A common
+epoch and namespace are still required by `data_assembly`.
+
+The verified batch adds 534 original selected sites after the original two:
+288 invokeBasic, 75 invokeExact, 118 linkToStatic and 53 linkToSpecial. Each
+source site passed the same original Class/Code/type checks. All 171 distinct
+Static/Special input keys were obtained from the existing production
+canonicalizer. One replacement data object has 44,480 readonly bytes and 376
+ADDR64 relocations, preserving the original 344 bytes, thirteen relocations and
+all named symbols. One additional code object contains 8,949 instruction bytes,
+1,431 REL32 relocations and 534 leaf unwind records. Original CP code objects,
+Frames and roots remain unchanged. Diagnostic supersession and execution are
+separate stages; these results do not demonstrate execution of all batch sites
+or game startup.
+
+Small batching guards are in `tests/method_handle_sigpoly_batch_source.py`; the
+original 21 tests in `tests/method_handle_sigpoly_call_source.py` remain unchanged.
