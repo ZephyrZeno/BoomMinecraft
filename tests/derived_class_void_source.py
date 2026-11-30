@@ -24,6 +24,7 @@ I=load('void_original_Class',ROOT/'scripts/verify-translation-ir.py')
 OLD='(Ljava/lang/Object;Ljava/lang/Object;I)Ljava/lang/Object;'
 VOID='(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V'
 SPECIAL='(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V'
+DELEGATE='(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V'
 
 
 def classfile(name,entry,descriptor):
@@ -37,7 +38,7 @@ def classfile(name,entry,descriptor):
     body=b'\xb1'if descriptor.endswith('V')else b'\x01\xb0'
     return(bytes.fromhex('cafebabe00000041')+struct.pack('>H',12)+b''.join(constants)+
         struct.pack('>4H',0x30,2,4,0)+struct.pack('>H4H',1,0x18,5,6,0)+struct.pack('>H',2)+
-        method(7,8,body,5 if entry=='invokeSpecial'else 4)+method(9,10,b'\xb1',0)+struct.pack('>H',0))
+        method(7,8,body,5 if entry in('invokeSpecial','delegate')else 4)+method(9,10,b'\xb1',0)+struct.pack('>H',0))
 
 
 class VoidSource(unittest.TestCase):
@@ -76,6 +77,7 @@ class VoidSource(unittest.TestCase):
         parent=self.write('parent.json',dict(linked=True,metadata_candidate=metadata))
         name,entry={'lambdaform-dmh-static':('java/lang/invoke/LambdaForm$DMH','invokeStatic'),
             'lambdaform-dmh-special':('java/lang/invoke/LambdaForm$DMH','invokeSpecial'),
+            'lambdaform-mh-delegate':('java/lang/invoke/LambdaForm$MH','delegate'),
             'lambdaform-mh':('java/lang/invoke/LambdaForm$MH','invoke')}[profile]
         captured=self.write('captured.class',classfile(name,entry,descriptor))
         capture=self.write('capture.json',dict(parent_build=parent,classfile=captured,offset=0,length=captured['digest']['size'],initialize=1,
@@ -122,6 +124,37 @@ class VoidSource(unittest.TestCase):
     def test_namespace_and_runtime_descriptor_domains_are_equal(self):
         self.assertEqual(N.DMH_STATIC_DESCRIPTORS,R.DMH_STATIC_DESCRIPTORS)
         self.assertEqual(N.DMH_SPECIAL_DESCRIPTORS,R.DMH_SPECIAL_DESCRIPTORS)
+        self.assertEqual(N.MH_DELEGATE_DESCRIPTORS,R.MH_DELEGATE_DESCRIPTORS)
+
+    def test_delegate_preserves_the_static_entry_Code_Frame_and_prior_IDs(self):
+        namespace,args=self.reserve(DELEGATE,profile='lambdaform-mh-delegate')
+        old=N.read(args[1]);prefix=N.read(args[3]);blob=Path(args[4]['path']).read_bytes();units={role:dict(role=role)for role in R.ROLES}
+        prepared,caps=R._prepare({},prefix,old['all_slots'],namespace,blob,units)
+        self.assertEqual(namespace['all_slots'][0],old['all_slots'][0]);self.assertEqual(caps['types'],101)
+        entry=prepared['slots'][0]['methods'][0]
+        self.assertEqual((entry['name'],entry['descriptor'],entry['access']),('delegate',DELEGATE,8))
+        self.assertEqual(entry['code_sha256'],hashlib.sha256(b'\xb1').hexdigest())
+
+    def test_delegate_profile_is_separate_from_existing_MH_and_static_entries(self):
+        parent,previous,capture,_,_=self.inputs(DELEGATE,profile='lambdaform-mh-delegate')
+        with self.assertRaises(ValueError):N.reserve_namespace(parent,previous,capture,profile='lambdaform-mh')
+        parent,previous,capture,_,_=self.inputs(DELEGATE,profile='lambdaform-dmh-static')
+        with self.assertRaises(ValueError):N.reserve_namespace(parent,previous,capture,profile='lambdaform-mh-delegate')
+
+    def test_delegate_unknown_scalars_results_and_flags_are_rejected(self):
+        for descriptor in [DELEGATE.replace(';I',';'+scalar)for scalar in ('Z','J','F','D','Ljava/lang/Object;')]+[DELEGATE[:-1]+'Ljava/lang/Object;']:
+            with self.subTest(descriptor=descriptor):
+                with self.assertRaises(ValueError):self.reserve(descriptor,profile='lambdaform-mh-delegate')
+        with self.assertRaises(ValueError):self.reserve(DELEGATE,profile='lambdaform-mh-delegate',flags=14)
+
+    def test_delegate_runtime_rejects_changed_Code_Frame_name_and_erased_I(self):
+        namespace,args=self.reserve(DELEGATE,profile='lambdaform-mh-delegate')
+        old=N.read(args[1]);prefix=N.read(args[3]);blob=Path(args[4]['path']).read_bytes();units={role:dict(role=role)for role in R.ROLES}
+        for changes in [dict(descriptor=DELEGATE.replace(';I',';Ljava/lang/Object;')),dict(name='invoke'),
+            dict(code_sha256='0'*64),dict(frame_flags=0)]:
+            changed=copy.deepcopy(namespace);changed['slots'][0]['methods'][0].update(changes)
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):R._prepare({},prefix,old['all_slots'],changed,blob,units)
 
     def test_special_reserves_fresh_IDs_and_preserves_previous_slot(self):
         namespace,args=self.reserve(SPECIAL,profile='lambdaform-dmh-special')

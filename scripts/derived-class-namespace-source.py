@@ -21,6 +21,9 @@ DMH_STATIC_DESCRIPTORS=(
 DMH_SPECIAL_DESCRIPTORS=(
     '(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V',
 )
+MH_DELEGATE_DESCRIPTORS=(
+    '(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V',
+)
 
 
 def require(value,message):
@@ -46,11 +49,13 @@ def _module(name,file):
 
 
 def validate_entry_descriptor(profile,descriptor):
-    require(profile in ('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special'),'Unsupported captured-Class profile')
+    require(profile in ('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special','lambdaform-mh-delegate'),'Unsupported captured-Class profile')
     if profile=='lambdaform-dmh-static':
         require(descriptor in DMH_STATIC_DESCRIPTORS,'Only the observed exact Object/I DMH static descriptors are admitted')
     elif profile=='lambdaform-dmh-special':
         require(descriptor in DMH_SPECIAL_DESCRIPTORS,'Only the observed exact Object/I DMH special descriptor is admitted')
+    elif profile=='lambdaform-mh-delegate':
+        require(descriptor in MH_DELEGATE_DESCRIPTORS,'Only the observed exact Object/I MH delegate descriptor is admitted')
 
 
 def _dimensions(metadata,old):
@@ -82,7 +87,8 @@ def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,profile=
     frame_api=frame_api or _module('hidden_namespace_frames','verify-batch-frames.py')
     profiles={'lambdaform-mh':('java/lang/invoke/LambdaForm$MH','invoke'),
               'lambdaform-dmh-static':('java/lang/invoke/LambdaForm$DMH','invokeStatic'),
-              'lambdaform-dmh-special':('java/lang/invoke/LambdaForm$DMH','invokeSpecial')}
+              'lambdaform-dmh-special':('java/lang/invoke/LambdaForm$DMH','invokeSpecial'),
+              'lambdaform-mh-delegate':('java/lang/invoke/LambdaForm$MH','delegate')}
     require(profile in profiles,'Unsupported captured-Class profile')
     expected_name,expected_method=profiles[profile]
     raw=ir_api.Source(blob);owner,methods=frame_api.original_methods(blob)
@@ -147,5 +153,5 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('parent','previous','capture','output'):p.add_argument('--'+key,type=Path,required=True)
     p.add_argument('--capacity-per-template',type=int,default=8)
-    p.add_argument('--profile',choices=('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special'),default='lambdaform-mh')
+    p.add_argument('--profile',choices=('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special','lambdaform-mh-delegate'),default='lambdaform-mh')
     main(p.parse_args())

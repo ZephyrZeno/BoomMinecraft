@@ -57,3 +57,23 @@ original Code/Frame and rejection of an incorrectly named static entry.
 Existing signature dispatch/cache services and the actual target's access,
 receiver and entry availability require separate component/graph evidence;
 no target is inferred from the Classfile's symbolic call alone.
+
+## Independent MH delegate profile
+
+The later captured863-byte `java/lang/invoke/LambdaForm$MH` declares
+`delegate(Object,Object,I,Object)V`, static access8, with21 original Code
+bytes. PC4/CP16 calls `DelegatingMethodHandle.getTarget()MethodHandle` using
+ordinary `invokevirtual`. PC17/CP22 then calls
+`MethodHandle.invokeBasic(Object,I,Object)V`. The raw latter request has four
+arguments including the returned MethodHandle receiver; I is a scalar and V
+does not produce an object result. The initializer remains original ClassData
+Code with a fresh self Class and own static LambdaForm reference.
+
+`--profile lambdaform-mh-delegate` checks that exact Class name, method name,
+descriptor and static declaration. It changes no namespace allocation or
+nineteen-unit metadata emission algorithm. Old MH and DMH profiles keep their
+domains. Source tests cover fresh identity, source Code/Frame checks, separate
+profile names, unchanged hidden flags and scalar/result rejection. They do
+not certify the virtual receiver's actual override, availability of its
+ordinary target entry, or native frontend execution. Those bindings are
+checked separately before the compiled original Java body is admitted.

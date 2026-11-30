@@ -31,6 +31,15 @@ the profiles reject each other's entry names and descriptors. I, Void and the
 trailing MemberName remain explicit source types. Runtime metadata emission
 does not establish the target MemberName's access or native callability.
 
+The independent `lambdaform-mh-delegate` namespace profile admits only
+`java/lang/invoke/LambdaForm$MH.delegate(Object,Object,I,Object)V`, declared
+static with access8. Its original Code casts the incoming receiver, performs
+ordinary virtual `DelegatingMethodHandle.getTarget()MethodHandle`, then calls
+`MethodHandle.invokeBasic(Object,I,Object)V` on the returned handle. This
+metadata admission preserves both call forms and does not replace the virtual
+call with a fixed target. The earlier MH `invoke`, DMH static and DMH Special
+profiles retain their original entry domains.
+
 ## Library interface
 
 ```python
