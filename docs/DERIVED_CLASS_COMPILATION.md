@@ -137,13 +137,27 @@ metadata 的 `lambdaform-mh` 已按原描述符映射 I，本编译域与其生�
 `tests/derived_hidden_mixed_support_source.py` 使用实际模型和其他泛型 Object/I 形状，
 核对完整 Site64、原 Species_LL 引用字段、精确 I、返回引用及拒绝边界。
 
+`definition_assembly_mh_static_entry` 使用显式 `lambdaform-mh-static-entry`
+域，从编译模型与预留声明中匹配唯一非特殊静态入口，不按方法名或方法数组位置选择。
+入口及原 `invokeBasic` 继续限定为通用 Object／精确 I 参数到 Object 结果；
+旧 reference-only、mixed、delegate、DMH 和 InjectedInvoker 域保持各自检查。
+该域核对原 entry ordinal0、clinit ordinal1 及普通 JVM 方法名字符边界，
+并可引用有原始来源证明的单维 Object[]，不为数组建立普通 Classfile 或新身份。
+
+引用数组写入沿用数字后端已有的 `aastore` 类型验证、引用映射和
+`boom_covariant_array` 操作 2；空引用、索引、实际元素类型及异常由原数组服务处理。
+编译器测试核对数组与待写引用进入根映射、整数索引不进入根映射、原 PC 写入
+Context32，并拒绝非数组 receiver、引用索引和整数值。真实执行范围由当前镜像和
+独立 native 收据报告，不把静态发射结果当作该 Java 方法已执行。
+
 ## 验证边界
 
 来源入口原有 14 项 Rust 测试和成员来源工具原有 15 项测试保留既有验收。
-发射器本批 31 项 Rust 测试与来源入口既有 17 项测试保持通过，包含 Void 不产生栈值、精确 I 的原 `IRETURN`、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源、抽象普通 virtual 的完整 dispatcher 绑定、原数组身份／元数据／索引类型边界、显式命名／Exact来源及既有 I 输入到引用返回的根映射。
+发射器本批 33 项 Rust 测试与来源入口既有 17 项测试保留验证，包含 Void 不产生栈值、精确 I 的原 `IRETURN`、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源、抽象普通 virtual 的完整 dispatcher 绑定、原数组身份／元数据／索引类型边界、显式命名／Exact来源、既有 I 输入到引用返回的根映射及源命名静态入口的 `aastore`。
 支持源另保留旧十套实际模型的完整输出，并有 spread 来源的 23 项正例／拒绝检查；
-旧十三套模板的 104 个定义、208 个方法的完整 ASM 已用冻结编译工具重放不变；
-本批只增加 mixed 支持来源与测试，未修改 Rust 数字发射算法。
+旧十五套模板的 120 个定义、240 个方法的完整 ASM 已用冻结编译工具重放不变；
+新静态入口域另有 33 项支持源检查，包含原 PC28/33 引用映射、名称／ordinal 边界和旧域拒绝。
+本批增加静态入口支持来源与测试，未修改 Rust 数字发射算法。
 八份实际汇编已由冻结的编译工具重放并逐字节比较；代码单元和三个成员数据单元
 分别通过两次独立 ML64 及完整 COFF 比较，包含符号、重定位和展开信息。
 

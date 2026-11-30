@@ -74,12 +74,15 @@ def _field_inputs(summary,prefix,prior_slots,raw_reader):
     return rows,arena,ranges
 
 
-def _method_pair(methods,injected=False):
+def _method_pair(methods,injected=False,generic=False):
     if injected:
         require(len(methods)==2 and [(m['name'],m['descriptor'],m['access'])for m in methods]==[
             ('invoke_V','(Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;',8),
             ('reflect_invoke_V','(Ljava/lang/invoke/MethodHandle;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;',8)],
             'Two exact injected-invoker static entry declarations required')
+        return
+    if generic:
+        R.module('derived-class-namespace-source').static_entry_pair(methods)
         return
     require(len(methods)==2 and methods[0]['access']==methods[1]['access']==8 and
             methods[0]['name']in('invoke','invokeStatic','invokeSpecial','delegate') and methods[1]['name']=='<clinit>' and
@@ -119,7 +122,11 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     methods=slot['methods']
     require(len(methods)==2 and [(m['id'],m['class_id'],m['ordinal'])for m in methods]==
             [(method_uid,type_id,0),(method_uid+1,type_id,1)],'Two append-only method identities')
-    _method_pair(methods,injected)
+    generic=slot.get('definition_profile')=='lambdaform-mh-static-entry'
+    if generic:
+        require(name=='java.lang.invoke.LambdaForm$MH/0x'+format(type_id,'016x'),
+                'Generic static-entry source remains in the original MH Class domain')
+    _method_pair(methods,injected,generic)
     if injected:return
     field=slot['static_field']
     require(field['id']==field_uid and field['index']==0 and field['access']==0x18 and
@@ -132,6 +139,7 @@ def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units):
     require(isinstance(prior_slots,list) and isinstance(namespace['slots'],list) and namespace['slots'],
             'Explicit prior definitions and nonempty append required')
     injected=namespace.get('definition_profile')=='caller-sensitive-injected-invoker'
+    generic=namespace.get('definition_profile')=='lambdaform-mh-static-entry'
     if injected:
         N=R.module('derived-class-namespace-source')
         proof,request,_,_,_=N.injected_definition(namespace['parent'],namespace['capture'],namespace['definition_source'])
@@ -165,11 +173,16 @@ def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units):
             'Unsupported hidden-Class declaration/layout shape')
     require(all(key not in ('InnerClasses','EnclosingMethod','NestHost','NestMembers')for key,_ in raw.attrs),
             'Effective nesting needs its own source admission')
-    _method_pair(methods,injected)
+    if generic:
+        require(raw.name=='java/lang/invoke/LambdaForm$MH' and
+                all(s.get('definition_profile')=='lambdaform-mh-static-entry'for s in slots),
+                'Exact generic MH static-entry namespace/slot source profile required')
+    _method_pair(methods,injected,generic)
     declaration=None if injected else raw.fields[0]
     if declaration is not None:
         require(declaration['access']==0x18 and declaration['descriptor']=='Ljava/lang/invoke/LambdaForm;',
                 'Unsupported static reference declaration')
+        if generic:require(declaration['name']=='_D_0','Original generic static-entry ClassData field required')
     for slot in slots:
         require(slot['source_sha256']==digest and slot['class_mirror']['superclass']==4591 and
                 slot['runtime_class_name']==(namespace['defined_name']if injected else raw.name).replace('/','.')+'/0x'+format(slot['type_id'],'016x'),

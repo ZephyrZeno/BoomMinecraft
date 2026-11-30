@@ -40,8 +40,8 @@ def sources():
         ' DWORD 40,8,32,144,1,0,0,0\nboom_mhn_call_target_rows LABEL BYTE\n DWORD 20,5,8,1\n QWORD OFFSET boom_m20,0\nEND\n')
     return dict(NMTH=nmth,MHRM=mhrm,MHCT=mhct)
 
-def fixture(*,name='pkg/Derived',access=8,native=False,constructor=False,annotation=False):
-    c=CF(name);c.method('invoke','(Ljava/lang/Object;)Ljava/lang/Object;',access,None if native else b'\x2a\xb0',annotation)
+def fixture(*,name='pkg/Derived',access=8,native=False,constructor=False,annotation=False,entry='invoke',descriptor='(Ljava/lang/Object;)Ljava/lang/Object;'):
+    c=CF(name);c.method(entry,descriptor,access,None if native else b'\x2a\xb0',annotation)
     c.method('<clinit>','()V',8,b'\xb1')
     if constructor:c.method('<init>','()V',1,b'\xb1')
     h=CF('pkg/Host');return c.bytes(),h.bytes()
@@ -53,6 +53,21 @@ def project(raw=None,host=None,**kw):
     p.update(kw);return API.project(raw,host,**p)
 
 class DerivedClassMembersTests(unittest.TestCase):
+    def test_generic_static_name_and_full_signature_already_project_without_name_switch(self):
+        descriptor='(Ljava/lang/Object;ILjava/lang/Object;)Ljava/lang/Object;'
+        for name in('collector','another$entry'):
+            with self.subTest(name=name):
+                raw,host=fixture(entry=name,descriptor=descriptor,annotation=True)
+                m=project(raw,host,type_ids={'Ljava/lang/Object;':1,'I':18,'V':19})
+                self.assertEqual((m['members'][0]['name'],m['members'][0]['descriptor'],m['members'][0]['declared_slot']),
+                                 (name,descriptor,0))
+                self.assertEqual(m['NMTH_rows'][0]['parameters'],[1,18,1])
+                self.assertEqual(m['members'][0]['Code_SHA256'],hashlib.sha256(b'\x2a\xb0').hexdigest())
+                self.assertIsNotNone(m['NMTH_rows'][0]['annotations'])
+                self.assertEqual([r['UID']for r in m['MHCT_rows']],[60,62])
+                _,proof=API.append_assemblies(m,sources())
+                self.assertTrue(all(proof[k]['complete_source_inverse_equal']for k in('NMTH','MHRM','MHCT')))
+
     def test_real_classfile_slots_attrs_and_gaps(self):
         m=project();self.assertEqual(m['new_method_capacity'],64);self.assertEqual(m['new_class_capacity'],22)
         self.assertEqual([r['UID']for r in m['MHCT_rows']],[60,62]);self.assertEqual([r['ordinal']for r in m['NMTH_rows']],[1,2])

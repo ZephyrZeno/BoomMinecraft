@@ -49,8 +49,26 @@ def _module(name,file):
     module=importlib.util.module_from_spec(spec);sys.modules[name]=module;spec.loader.exec_module(module);return module
 
 
+def static_entry_pair(methods):
+    """Extract the sole ordinary static entry, retaining original ordinals.
+
+    This source-only domain keeps entry ordinal0 and the real initializer at1.
+    Names and full descriptors come from the original Classfile; Code admission
+    remains the compiler's responsibility rather than a method-name whitelist.
+    """
+    require(len(methods)==2 and methods[0]['access']==methods[1]['access']==8 and
+            methods[1]['name']=='<clinit>' and methods[1]['descriptor']=='()V',
+            'One original static entry followed by the real static initializer required')
+    name=methods[0]['name']
+    require(isinstance(name,str) and name and not any(c in name for c in '.;[/<>\0'),
+            'Ordinary unqualified non-initializer method name required')
+    parameters,_=_module('hidden_static_entry_descriptor','normal-methods-source.py').descriptor_types(methods[0]['descriptor'])
+    require(sum(2 if p in('J','D')else 1 for p in parameters)<=255,'Bounded original static method parameter slots required')
+    return methods[0]
+
+
 def validate_entry_descriptor(profile,descriptor):
-    require(profile in ('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special','lambdaform-mh-delegate'),'Unsupported captured-Class profile')
+    require(profile in ('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special','lambdaform-mh-delegate','lambdaform-mh-static-entry'),'Unsupported captured-Class profile')
     if profile=='lambdaform-dmh-static':
         require(descriptor in DMH_STATIC_DESCRIPTORS,'Only the observed exact Object/I DMH static descriptors are admitted')
     elif profile=='lambdaform-dmh-special':
@@ -89,6 +107,7 @@ def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,profile=
     ir_api=ir_api or _module('hidden_namespace_IR','verify-translation-ir.py')
     frame_api=frame_api or _module('hidden_namespace_frames','verify-batch-frames.py')
     profiles={'lambdaform-mh':('java/lang/invoke/LambdaForm$MH','invoke'),
+              'lambdaform-mh-static-entry':('java/lang/invoke/LambdaForm$MH',None),
               'lambdaform-dmh-static':('java/lang/invoke/LambdaForm$DMH','invokeStatic'),
               'lambdaform-dmh-special':('java/lang/invoke/LambdaForm$DMH','invokeSpecial'),
               'lambdaform-mh-delegate':('java/lang/invoke/LambdaForm$MH','delegate')}
@@ -97,8 +116,10 @@ def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,profile=
     raw=ir_api.Source(blob);owner,methods=frame_api.original_methods(blob)
     require(owner==raw.name==request['name']['text']==expected_name and raw.access==0x30 and raw.parent=='java/lang/Object' and
         not raw.interfaces and int.from_bytes(blob[6:8],'big')==65,'Unsupported hidden Class declaration')
-    require(len(raw.fields)==1 and len(methods)==2 and [m['name']for m in methods]==[expected_method,'<clinit>'] and
-        methods[0]['access']==8 and (methods[1]['descriptor'],methods[1]['access'])==('()V',8),'Supported static invoke/initializer declarations required')
+    generic=profile=='lambdaform-mh-static-entry'
+    if generic:static_entry_pair(methods)
+    require(len(raw.fields)==1 and len(methods)==2 and (generic or [m['name']for m in methods]==[expected_method,'<clinit>']) and
+        methods[0]['access']==8 and (methods[1]['descriptor'],methods[1]['access'])==('()V',8),'Supported static entry/initializer declarations required')
     validate_entry_descriptor(profile,methods[0]['descriptor'])
     field=raw.fields[0]
     require((field['name'],field['descriptor'],field['access'])==('_D_0','Ljava/lang/invoke/LambdaForm;',0x18),'Unsupported hidden static storage layout')
@@ -122,6 +143,7 @@ def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,profile=
     checked(base_prefix);slots=[];ordinal=len(templates)
     for i in range(capacity_per_template):
         typ=oldtypes+i;slot=copy.deepcopy(prior_slots[0]);slot.update(type_id=typ,class_id=typ,template_index=ordinal,class_file=request['classfile'],source_sha256=request['classfile']['digest']['sha256'])
+        if generic:slot['definition_profile']=profile
         slot['class_mirror']['type_id']=typ;slot['runtime_class_name']=raw.name.replace('/','.')+'/0x'+format(typ,'016x')
         slot['static_field'].update(id=oldfields+i,index=0,name=field['name'],descriptor=field['descriptor'],access=field['access']);slot['methods']=[]
         for j,method in enumerate(methods):
@@ -136,7 +158,8 @@ def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,profile=
         old_field_capacity=oldfields,field_capacity=newfields,old_name_units=oldnames,name_units=oldnames+len(field['name'].encode('utf-16-le'))//2*len(slots),pages=(newfields+1023)//1024,
         old_runtime_rows=oldrows,runtime_rows=oldrows+len(slots),definition_type_base=base,definition_capacity=len(prior_slots)+len(slots),slots=slots,all_slots=prior_slots+slots,
         templates=templates+[dict(index=ordinal,class_file=request['classfile'])],additional_definition_root_cells=2*len(slots),total_definition_root_cells=2*sum('static_field'in s for s in prior_slots+slots),
-        profile='fixed image/no Class unloading; exact independently compiled source templates',old_Class_Code_and_static_IDs_preserved=True,source_only=True,compiled=False,linked=False,new_template_defined=False)
+        profile='fixed image/no Class unloading; exact independently compiled source templates',old_Class_Code_and_static_IDs_preserved=True,source_only=True,compiled=False,linked=False,new_template_defined=False,
+        **(dict(definition_profile=profile)if generic else{}))
 
 
 INJECTED_METHODS=(
@@ -258,6 +281,6 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('parent','previous','capture','output'):p.add_argument('--'+key,type=Path,required=True)
     p.add_argument('--capacity-per-template',type=int,default=8)
-    p.add_argument('--profile',choices=('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special','lambdaform-mh-delegate','caller-sensitive-injected-invoker'),default='lambdaform-mh')
+    p.add_argument('--profile',choices=('lambdaform-mh','lambdaform-dmh-static','lambdaform-dmh-special','lambdaform-mh-delegate','lambdaform-mh-static-entry','caller-sensitive-injected-invoker'),default='lambdaform-mh')
     p.add_argument('--definition-source',type=Path,help='Explicit source/capture/lookup proof for the injected-invoker profile')
     main(p.parse_args())

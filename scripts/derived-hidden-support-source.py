@@ -87,15 +87,19 @@ def _special_key(site):
 
 
 def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdaform-mh'):
-    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static', 'lambdaform-dmh-special', 'lambdaform-mh-delegate', 'lambdaform-mh-spread', 'lambdaform-mh-mixed'), "Unknown hidden support compilation profile")
+    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static', 'lambdaform-dmh-special', 'lambdaform-mh-delegate', 'lambdaform-mh-spread', 'lambdaform-mh-mixed', 'lambdaform-mh-static-entry'), "Unknown hidden support compilation profile")
     delegate = compilation_profile == 'lambdaform-mh-delegate'
     spread = compilation_profile == 'lambdaform-mh-spread'
-    mixed = compilation_profile == 'lambdaform-mh-mixed'
+    static_entry = compilation_profile == 'lambdaform-mh-static-entry'
+    mixed = static_entry or compilation_profile == 'lambdaform-mh-mixed'
     special = compilation_profile == 'lambdaform-dmh-special'
     dmh = special or compilation_profile == 'lambdaform-dmh-static'
     _require(namespace.get('flags') == 10 and namespace.get('initialize') == 1 and
              namespace.get('lookup_type') == 4925,
              "Only the verified flags10, initialized LambdaForm ClassData domain is supported")
+    if static_entry:
+        _require(namespace.get('definition_profile') == compilation_profile,
+                 "Static-entry support requires its explicit definition profile")
     if isinstance(compiler_slots, dict):
         model = compiler_slots
         for key, value in [('definition_flags', 10), ('initialize', 1),
@@ -135,6 +139,9 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
         _require(definition['loader'] == 'bootstrap' and definition['loader_generation'] == 0 and
                  definition['class_data_present'] is True,
                  "Compiler definition loader or ClassData differs")
+        if static_entry:
+            _require(slot.get('definition_profile') == compilation_profile,
+                     "Reserved static-entry profile differs")
         methods = compiled['methods']
         declarations = slot['methods']
         _require(len(methods) == len(declarations) == 2, "Exactly invoke and clinit are supported")
@@ -159,9 +166,22 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             _require(method['name'] not in named and method['access'] == 8,
                      "Unsupported or duplicate static method")
             named[method['name']] = method
-        entry_name = 'delegate' if delegate else 'invokeSpecial' if special else 'invokeStatic' if dmh else 'invoke'
+        if static_entry:
+            _require(all(isinstance(name, str) and name and
+                         (name == '<clinit>' or not any(c in name for c in '.;[/<>\0'))
+                         for name in named),
+                     "Invalid original static-entry method name")
+            entries = [name for name in named if not name.startswith('<')]
+            _require(len(entries) == 1,
+                     "Static-entry support requires one original non-special method")
+            entry_name = entries[0]
+        else:
+            entry_name = 'delegate' if delegate else 'invokeSpecial' if special else 'invokeStatic' if dmh else 'invoke'
         _require(set(named) == {entry_name, '<clinit>'}, "Unknown method shape for explicit compilation profile")
         invoke, clinit = named[entry_name], named['<clinit>']
+        if static_entry:
+            _require(invoke['ordinal'] == 0 and clinit['ordinal'] == 1,
+                     "Static-entry source requires entry ordinal0 and clinit ordinal1")
         if mixed:
             _mh_mixed_descriptor(invoke['descriptor'])
         elif dmh or delegate:
@@ -211,6 +231,20 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             _sha(normal['code_sha256'])
             _integer(normal['method_uid'], 1, 0xffffffff, "Invalid original static method UID")
             _sha(normal['source_proof']['digest']['sha256'])
+        if static_entry:
+            arrays = compiled.get('retained_arrays', [])
+            _require(isinstance(arrays, list) and len(arrays) <= 1,
+                     "Static-entry support permits one retained Object array identity")
+            for array in arrays:
+                _require(array['descriptor'] == '[Ljava/lang/Object;' and
+                         array['component_type_id'] == 4591,
+                         "Static-entry retained array component differs")
+                _integer(array['runtime_type_id'], 1, namespace['old_type_capacity'] - 1,
+                         "Retained array must precede the new definition namespace")
+                _sha(array['source_proof']['digest']['sha256'])
+                _require(isinstance(array['metadata_pointer'], str) and
+                         array['metadata_pointer'].startswith('/'),
+                         "Retained array needs its exact source-row JSON pointer")
         if spread:
             arrays = compiled.get('retained_arrays', [])
             _require(len(arrays) == 1 and arrays[0]['descriptor'] == '[Ljava/lang/Object;' and
@@ -504,6 +538,17 @@ def definition_assembly_mh_mixed(namespace, compiler_slots, epoch, token, root_s
     """
     return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
                                compilation_profile='lambdaform-mh-mixed')
+
+
+def definition_assembly_mh_static_entry(namespace, compiler_slots, epoch, token, root_symbol):
+    """One source-declared LF static entry, exact Object/I and Basic mode2.
+
+    The entry name and ordinal come from matching compiler/namespace declarations.
+    The existing bytecode emitter owns reference-array checks, writes and roots;
+    this renderer emits no Java body or replacement array implementation.
+    """
+    return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
+                               compilation_profile='lambdaform-mh-static-entry')
 
 
 def definition_assembly_injected_invoker(namespace, compiler_slots, epoch, token, root_symbol):

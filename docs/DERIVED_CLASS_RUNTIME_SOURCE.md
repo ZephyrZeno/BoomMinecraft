@@ -13,6 +13,21 @@ requested initialization. Nesting attributes and other layouts are rejected.
 The original parser, original Code hashes and VM-annotation Frame flags must
 match each supplied namespace record. This stage emits no Java method body.
 
+The independent `lambdaform-mh-static-entry` source profile keeps this same
+bootstrap MH ClassData lifecycle while obtaining the entry name and full
+descriptor from the original Classfile. It requires exactly one ordinary
+static nonnative entry at declared ordinal0 followed by the real static
+`<clinit>()V` at ordinal1, plus the original `_D_0` field. The observed
+`collector(Object,Object,Object)Object` is one input, not a new name or
+descriptor allowlist. Other ordinary entry names use the same source rule.
+The namespace and new slots carry `definition_profile` explicitly; the
+human-readable lifecycle `profile` remains unchanged. The earlier `invoke`,
+DMH static, Special, delegate and injected-invoker source profiles retain their
+existing entry guards and output records. Full Code/Frame checks and all nineteen
+metadata emission algorithms remain unchanged. This source profile does not
+admit any opcode or make a compiled entry available; the compiler and actual
+provider receipts still decide those capabilities.
+
 The invocation entry can be the existing `invoke` or either observed DMH static entry:
 `invokeStatic(Object,Object,I)Object` and
 `invokeStatic(Object,Object,I,Object)V`. These are explicit descriptor choices;

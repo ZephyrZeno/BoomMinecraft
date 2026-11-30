@@ -1,5 +1,30 @@
 # Source admission for the observed static Void LambdaForm
 
+## Generic named MH static entry
+
+`lambdaform-mh-static-entry` is a separate metadata-source profile for the same
+bootstrap `LambdaForm$MH`, flags10, ClassData LambdaForm, one `_D_0` static
+reference and real initializer lifecycle. It extracts the sole ordinary static
+method name and complete descriptor from the Classfile rather than adding each
+generated name to a whitelist. Entry ordinal0 and `<clinit>()V` ordinal1 are
+retained, with their exact Code and annotation-derived Frame records. Legal
+ordinary names, full descriptor structure and the static parameter-slot bound
+are checked; opcode/type verification is still the compiler's task.
+
+The actual888-byte input declares `collector(Object,Object,Object)Object`
+with37 original Code bytes. It allocates and fills an original Object[] in that
+Java body, so accepting its metadata does not claim the array call/bytecode path
+has executed. Its twelve-byte initializer and LF ClassData source domain remain
+unchanged. The old fifteen templates,120 slots and240 methods are retained
+exactly. The earlier `lambdaform-mh` and named DMH/delegate profiles keep their
+original guard behavior; they do not implicitly accept a new entry name.
+
+Source tests cover arbitrary ordinary entry names, unchanged descriptors and
+annotations, initializer order/count, nonstatic/native entries, D0 mismatch,
+bad names/descriptors, changed Code/Frame metadata, and the separate profile
+boundary. The ordinary member projector already reads real Classfile method
+names and slots; its algorithm requires no name-specific extension.
+
 The next captured939-byte `java/lang/invoke/LambdaForm$DMH` has original entry
 `invokeStatic(Object,Object,I,Object)V`, access8 and18 Code bytes. Its internal
 CP24 call atPC14 is the original static signature-polymorphic

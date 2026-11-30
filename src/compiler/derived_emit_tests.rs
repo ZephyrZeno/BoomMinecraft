@@ -1064,6 +1064,87 @@ fn retained_array_load_uses_original_covariant_runtime_and_root_maps() {
     );
 }
 
+fn array_store_fixture(name: &str, descriptor: &str, code: &[u8]) -> Fixture {
+    let mut f = fixture("()I", &[3, 0xac], None);
+    let mut cp = Cp(vec![]);
+    let n = cp.utf("p/Generated");
+    let this = cp.words(7, &[n]);
+    let n = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[n]);
+    let name = cp.utf(name);
+    let descriptor = cp.utf(descriptor);
+    let attr = cp.utf("Code");
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for row in cp.0 {
+        bytes.extend(row);
+    }
+    for n in [0x21, this, parent, 0, 0, 1, 8, name, descriptor, 1, attr] {
+        u2(&mut bytes, n);
+    }
+    u4(&mut bytes, 12 + code.len() as u32);
+    u2(&mut bytes, 3);
+    u2(&mut bytes, 2);
+    u4(&mut bytes, code.len() as u32);
+    bytes.extend(code);
+    for n in [0, 0, 0] {
+        u2(&mut bytes, n);
+    }
+    rebind_fixture_capture(&mut f, &bytes);
+    f.definition.fields.clear();
+    retain_object_array(&mut f);
+    f
+}
+
+#[test]
+fn source_named_static_entries_use_existing_aastore_and_precise_reference_maps() {
+    for name in ["collector", "collectReferences", "sourceNamedEntry"] {
+        let f = array_store_fixture(
+            name,
+            "([Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[0x2a, 3, 0x2b, 0x53, 0x2a, 0xb0],
+        );
+        let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+        assert_eq!(out.methods[0].name, name);
+        assert!(out.assembly.contains(&format!("method={name}(")));
+        assert!(out.assembly.contains("mov r9d, 2\n"));
+        assert!(out.assembly.contains("call boom_covariant_array\n"));
+        assert!(!out.assembly.contains("call boom_reference_array_store\n"));
+        let store = out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 3)
+            .unwrap();
+        assert_eq!(store.local_slots, vec![0, 1]);
+        assert_eq!(store.operand_values, vec![0, 2]);
+        assert!(out.assembly.contains("mov DWORD PTR [r10+4], 3\n"));
+        assert!(out.assembly.contains("mov DWORD PTR [r10+8], 550001\n"));
+    }
+}
+
+#[test]
+fn aastore_rejects_nonarray_receiver_reference_index_and_integer_value() {
+    for (descriptor, code) in [
+        (
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            vec![0x2a, 3, 0x2b, 0x53, 0x2a, 0xb0],
+        ),
+        (
+            "([Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            vec![0x2a, 0x2b, 0x2b, 0x53, 0x2a, 0xb0],
+        ),
+        (
+            "([Ljava/lang/Object;I)Ljava/lang/Object;",
+            vec![0x2a, 3, 0x1b, 0x53, 0x2a, 0xb0],
+        ),
+    ] {
+        let f = array_store_fixture("arbitraryStaticEntry", descriptor, &code);
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
+
 #[test]
 fn retained_array_length_and_array_to_object_keep_stable_identity() {
     let mut f = fixture("([Ljava/lang/Object;)I", &[0x2a, 0xbe, 0xac], None);
