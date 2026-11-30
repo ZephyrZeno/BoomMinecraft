@@ -195,3 +195,43 @@ It does not change the LF static/Special/delegate descriptors or their flags10
 domain. Its metadata uses the real app loader/module, source-proven nest host
 and normal null-initializer NoWork state transition. Full domain and interface
 details are in `DERIVED_CLASS_RUNTIME_SOURCE.md`.
+
+
+## Observed static entry with zero-user Basic call
+
+The subsequent820-byte LF Class declares static `invoke(Object,Object)Object`
+with16 original Code bytes and the original12-byte ClassData initializer.
+The entry loads Species_L4874 `argL0` through CP16 atPC4 (original field28433,
+payload offset32), then calls `MethodHandle.invokeBasic()Object` through CP22
+atPC12. The user vector is empty; raw argv still contains exactly the real
+MethodHandle receiver. The unused second Object stays in the original entry
+descriptor and Java Frame/reference maps. No Object parameter is fabricated.
+
+The generic static compiler already supports this Code. The support renderer
+now permits the zero-user vector only at a Basic mode2 call site, emits NULL
+Site64.Q32 and omits the empty DWORD declaration. DMH and static-entry defaults
+remain nonempty.38 source checks cover original Class/PC/CP, receiver counts,
+return types and rejection boundaries. All20 older template outputs replay
+byte-for-byte against their previous admitted assembly.
+
+The new reservation appends template20 and eight identities111975..111982;
+type/method/field capacities become111983/536783/195119. All160 older identities
+and both distinct NoWork policies remain unchanged. The new root span has16
+static/failure cells. The35-span snapshot uses616 stack bytes and the public
+provider table grows24 to25 entries. The new private root is obtained through
+the source-bound public span24, while the older private template19 stays at23.
+The original188 ABI1 keys and separate ABI2 normalization record are fully
+recanonicalized against the enlarged BSPC; neither a handwritten capacity key
+nor a new intrinsic identity is substituted.
+
+The actual363-object graph passed independent component and structural delta
+checks:36 replacements, two new Code/definition objects,88 metadata roles.
+The natural run advanced beyond the previous hidden-directory stop and exited86
+at the original `StackStreamFactory.checkStackWalkModes()Z` native declaration,
+method43005/diagnostic112282, source caller43006/CP28. A separate hardware-only
+observation found19 successful definitions,16 original initializers and three
+NoWork completions, including new type111975. Both template18 instances retain
+NULL ClassData. Bank users/failures and final monitor count are zero; strict
+resource checks pass. System phase3 returns, but Main initialization/call/return
+remain zero. This is initialization progress, not complete vanilla/client/world
+launch, execution of every reserved entry, or a full independent PE relink.
