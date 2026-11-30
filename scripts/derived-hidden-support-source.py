@@ -6,6 +6,8 @@ models. Callers lock and verify those inputs before calling this API. No input
 file, Java body, class identity, runtime registration or execution is created here.
 """
 import re
+import importlib.util
+from pathlib import Path
 
 
 def _require(condition, message):
@@ -65,9 +67,21 @@ def _dmh_descriptor(descriptor, *, terminal_member=False):
             for p in parameters]
 
 
+def _special_key(site):
+    """Use the independent source key validator; never recanonicalize a key."""
+    path = Path(__file__).with_name('method-handle-link-special-source.py')
+    spec = importlib.util.spec_from_file_location('derived_hidden_special_key_source', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    model = site['key_model']
+    raw = module.validate_model(model)
+    return model, raw
+
+
 def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdaform-mh'):
-    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static'), "Unknown hidden support compilation profile")
-    dmh = compilation_profile == 'lambdaform-dmh-static'
+    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static', 'lambdaform-dmh-special'), "Unknown hidden support compilation profile")
+    special = compilation_profile == 'lambdaform-dmh-special'
+    dmh = special or compilation_profile == 'lambdaform-dmh-static'
     _require(namespace.get('flags') == 10 and namespace.get('initialize') == 1 and
              namespace.get('lookup_type') == 4925,
              "Only the verified flags10, initialized LambdaForm ClassData domain is supported")
@@ -134,7 +148,7 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             _require(method['name'] not in named and method['access'] == 8,
                      "Unsupported or duplicate static method")
             named[method['name']] = method
-        entry_name = 'invokeStatic' if dmh else 'invoke'
+        entry_name = 'invokeSpecial' if special else 'invokeStatic' if dmh else 'invoke'
         _require(set(named) == {entry_name, '<clinit>'}, "Unknown method shape for explicit compilation profile")
         invoke, clinit = named[entry_name], named['<clinit>']
         if dmh:
@@ -166,7 +180,7 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
         groups = {}
         for binding in bindings:
             groups.setdefault(binding['kind'], []).append(binding)
-        signature_kind = 'StaticSignaturePolymorphic' if dmh else 'SignaturePolymorphic'
+        signature_kind = 'StaticSpecialSignaturePolymorphic' if special else 'StaticSignaturePolymorphic' if dmh else 'SignaturePolymorphic'
         _require(set(groups) <= {'ClassLiteral', 'OwnStaticField', 'NormalStatic',
                                 'InstanceField', signature_kind}, "Unknown emitter binding domain for explicit profile")
         literals, statics, normals = [groups.get(key, []) for key in
@@ -199,12 +213,26 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             if dmh:
                 raw_types = _dmh_descriptor(site['invocation_descriptor'], terminal_member=True)
                 _require(len(raw_types) >= 2, "Zero-user-argument DMH sites are not in this support profile")
-                _require(site['mode'] == 3 and site['source_opcode'] == 184 and
+                if special:
+                    key, raw_key = _special_key(site)
+                    key_symbol = _symbol(site['key_symbol'])
+                    _require(key_symbol != site['label'] and key_symbol not in seen_labels,
+                             "Duplicate Special key symbol")
+                    seen_labels.add(key_symbol)
+                    _require(site['signature_kind'] == 3 and 'mode' not in site and
+                             site['source_opcode'] == 184 and
+                             key['label'] == site['label'] and key['constant'] == cp and
+                             key['caller']['id'] == typ and key['type_capacity'] == namespace['type_capacity'] and
+                             key['full_parameter_type_IDs'] == raw_types and
+                             key['full_return_type_ID'] == site['return_type_id'] and
+                             site['key_symbol'] == key['key_symbol'],
+                             "Special key differs from compiler CP, signature or reserved identity")
+                _require((special or site['mode'] == 3) and site['source_opcode'] == 184 and
                          site['raw_parameter_type_ids'] == raw_types and
                          site['raw_argument_count'] == len(raw_types) and
                          site['user_parameter_type_ids'] == raw_types[:-1] and
                          site['user_argument_count'] == len(raw_types) - 1 and
-                         site['entry_point'] == 'boom_mhn_link_static_external',
+                         site['entry_point'] == ('boom_mhn_intrinsic_signature_invoke' if special else 'boom_mhn_link_static_external'),
                          "DMH mode3 must retain exact I/user arguments and its terminal MemberName")
             else:
                 argc = _reference_descriptor(site['invocation_descriptor'])
@@ -215,8 +243,8 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             expected_return = 109944 if dmh and site['invocation_descriptor'].endswith(')V') else 4591
             _require(site['return_type_id'] == expected_return and site['caller_type_id'] == typ,
                      "Unsupported return or caller type")
-            _require(binding['holder'] == 4941 and binding['declared_slot'] == (6 if dmh else 4) and
-                     binding['declaration_uid'] == site['original_declaration_uid'] == (46748 if dmh else 46746) and
+            _require(binding['holder'] == 4941 and binding['declared_slot'] == (7 if special else 6 if dmh else 4) and
+                     binding['declaration_uid'] == site['original_declaration_uid'] == (46749 if special else 46748 if dmh else 46746) and
                      binding['label'] == site['label'], "Original signature-polymorphic binding differs")
             label = _symbol(site['label'])
             _require(label not in seen_labels, "Duplicate compiler symbol")
@@ -231,7 +259,7 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
         _require(seen_cp == polymorphic.keys(), "Missing original polymorphic call site")
         rows.append(dict(type_id=typ, source_sha=source_sha, invoke=invoke, clinit=clinit,
                          init_body=init_body, static=static, literal=literal, sites=sites,
-                         site_service='boom_mhn_link_static_external' if dmh else 'boom_mhn_invoke_exact_external'))
+                         site_service='boom_mhn_intrinsic_signature_invoke' if special else 'boom_mhn_link_static_external' if dmh else 'boom_mhn_invoke_exact_external'))
     _require(seen_types == compiled_by_type.keys(), "Unreserved compiler definition")
     return rows
 
@@ -256,9 +284,14 @@ def definition_assembly(namespace, compiler_slots, epoch, token, root_symbol, *,
                'boom_heap_ptr', 'boom_mhn_method_pool', 'boom_layout4484', 'boom_layout4680',
                'boom_layout4925', 'boom_t4925', 'boom_t4591', 'boom_class4591',
                'boom_mhn_invoke_exact_pool'}
+    if compilation_profile == 'lambdaform-dmh-special':
+        symbols.discard('boom_mhn_invoke_exact_pool')
     _require(root_symbol not in procs | symbols and all(root_symbol not in
              {s['static'], s['literal'], f'boom_hidden_failure{s["type_id"]}'} |
              {site['label'] for site in s['sites']} for s in slots), "Root symbol collides")
+    if compilation_profile == 'lambdaform-dmh-special':
+        _require(all(root_symbol != site['key_symbol'] for slot in slots for site in slot['sites']),
+                 "Root symbol collides with a Special key")
     data = ['option casemap:none\n',
             ''.join('EXTERN ' + s + ':PROC\n' for s in sorted(procs)),
             ''.join('EXTERN ' + s + ':BYTE\n' for s in sorted(symbols)),
@@ -327,6 +360,15 @@ PUBLIC {literal}
 ''')
         for site in slot['sites']:
             cp, label = site['constant'], site['label']
+            if compilation_profile == 'lambdaform-dmh-special':
+                key, raw_key = _special_key(site)
+                _require(key['source_epoch'] == epoch and key['namespace_token'] == token,
+                         "Special key epoch or namespace differs from this support image")
+                key_symbol = _symbol(site['key_symbol'])
+                data.append('.const\nALIGN 8\nPUBLIC ' + key_symbol + '\n')
+                data.append(_byte_lines(key_symbol, raw_key))
+                data.append(f'.code\nPUBLIC {label}\n{label} PROC FRAME\n .endprolog\n lea r8,{key_symbol}\n jmp boom_mhn_intrinsic_signature_invoke\n{label} ENDP\n')
+                continue
             types = ','.join(map(str, site['user_parameter_type_ids']))
             data.append(f'''.const
 ALIGN 8
@@ -358,3 +400,13 @@ def definition_assembly_dmh(namespace, compiler_slots, epoch, token, root_symbol
     """
     return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
                                compilation_profile='lambdaform-dmh-static')
+
+
+def definition_assembly_dmh_special(namespace, compiler_slots, epoch, token, root_symbol):
+    """Explicit static linkToSpecial: real receiver in raw argv, full kind3 key.
+
+    The source key API validates the exact canonical BSGN; the unchanged
+    signature bridge and typed Special backend own lookup, roots and dispatch.
+    """
+    return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
+                               compilation_profile='lambdaform-dmh-special')

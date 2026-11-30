@@ -514,3 +514,44 @@ fn static_sigpoly_scalar_results_remain_outside_the_machine_domain() {
         assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{descriptor}");
     }
 }
+
+fn static_special_fixture() -> Fixture {
+    let mut f = static_sigpoly_result_fixture("V", 0xb1);
+    let Binding::StaticSignaturePolymorphic { constant, holder, declared_slot,
+        declaration_uid, label, source_proof } = f.plan.bindings.remove(0) else { unreachable!() };
+    let mut proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof.as_object_mut().unwrap().remove("source_callsite_mode");
+    proof["source_signature_kind"] = serde_json::json!(3);
+    proof["entry_point"] = serde_json::json!("boom_mhn_intrinsic_signature_invoke");
+    let source_proof = write(f.dir.path(), "special-key-site.json", &serde_json::to_vec(&proof).unwrap());
+    f.plan.bindings.push(Binding::StaticSpecialSignaturePolymorphic {
+        constant, holder, declared_slot, declaration_uid, label, source_proof });
+    f
+}
+
+#[test]
+fn static_special_key_keeps_real_receiver_i_and_void_without_implicit_mh() {
+    let f = static_special_fixture();
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_static_sigpoly_test\n"));
+    assert!(!out.assembly.contains("_external_receiver"));
+    assert!(!out.assembly.contains("call boom_m77"));
+    assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 2]);
+    assert!(out.methods[0].reference_maps.iter().find(|map| map.pc == 6).unwrap().operand_values.is_empty());
+}
+
+#[test]
+fn static_special_key_does_not_accept_old_mode_or_different_provider() {
+    for (key, value) in [("source_signature_kind", serde_json::json!(2)),
+                         ("source_callsite_mode", serde_json::json!(3)),
+                         ("source_opcode", serde_json::json!(182)),
+                         ("entry_point", serde_json::json!("boom_mhn_link_static_external"))] {
+        let mut f = static_special_fixture();
+        if let Binding::StaticSpecialSignaturePolymorphic { source_proof, .. } = &mut f.plan.bindings[0] {
+            let mut proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+            proof[key] = value;
+            *source_proof = write(f.dir.path(), "wrong-special-key.json", &serde_json::to_vec(&proof).unwrap());
+        }
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}

@@ -80,6 +80,16 @@ pub enum Binding {
         label: String,
         source_proof: Artifact,
     },
+    /// Static linkToSpecial source seam using an immutable full kind3 key.
+    /// Its descriptor already includes the real receiver and terminal MN.
+    StaticSpecialSignaturePolymorphic {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        declaration_uid: u32,
+        label: String,
+        source_proof: Artifact,
+    },
 }
 impl Binding {
     fn constant(&self) -> u16 {
@@ -88,7 +98,8 @@ impl Binding {
             | Self::OwnStaticField { constant, .. }
             | Self::NormalStatic { constant, .. }
             | Self::SignaturePolymorphic { constant, .. }
-            | Self::StaticSignaturePolymorphic { constant, .. } => *constant,
+            | Self::StaticSignaturePolymorphic { constant, .. }
+            | Self::StaticSpecialSignaturePolymorphic { constant, .. } => *constant,
             Self::InstanceField(row) => row.constant,
         }
     }
@@ -711,6 +722,72 @@ impl StaticLinker for Environment<'_> {
                 symbol(label)?;
                 SymbolicReference::ExternalCall(label.clone(), signature, false)
             }
+            (
+                C::Method {
+                    owner,
+                    name,
+                    descriptor,
+                    interface,
+                },
+                Binding::StaticSpecialSignaturePolymorphic {
+                    holder,
+                    declared_slot,
+                    declaration_uid,
+                    label,
+                    source_proof,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    opcode == 0xb8 && !interface,
+                    "Static Special signature-polymorphic binding requires original invokestatic"
+                );
+                let method = self.original_member(*holder, *declared_slot, owner, name)?;
+                ensure!(
+                    method.access & 0x188 == 0x188
+                        && method.code.is_none()
+                        && method.runtime_visible_annotations.iter().any(|s| {
+                            s == "Ljava/lang/invoke/MethodHandle$PolymorphicSignature;"
+                        }),
+                    "Target is not an original static native varargs signature-polymorphic declaration"
+                );
+                let proof: serde_json::Value =
+                    serde_json::from_slice(&source_proof.read_verified()?)?;
+                ensure!(
+                    proof["declaration_uid"].as_u64() == Some(u64::from(*declaration_uid))
+                        && proof["invocation_descriptor"] == *descriptor
+                        && proof["source_opcode"] == 0xb8
+                        && proof["source_signature_kind"] == 3
+                        && proof.get("source_callsite_mode").is_none()
+                        && proof["entry_point"] == "boom_mhn_intrinsic_signature_invoke"
+                        && proof["label"] == *label,
+                    "Static Special signature-polymorphic source-site binding differs"
+                );
+                let signature = self.descriptor(descriptor, None)?;
+                ensure!(
+                    !signature.arguments.is_empty()
+                        && signature.arguments.len() <= 32
+                        && signature.arguments.iter().all(|ty| {
+                            matches!(ty, Type::I32 | Type::LinkedObject(_))
+                        })
+                        && matches!(signature.result, Type::LinkedObject(_) | Type::Void),
+                    "Static Special signature-polymorphic emission currently supports reference/I arguments and a reference or void result"
+                );
+                let method_type = symbolic::MethodType::parse(descriptor)?;
+                ensure!(
+                    method_type.parameters.iter().all(|ty| {
+                        matches!(ty, symbolic::JavaType::Int | symbolic::JavaType::Object(_))
+                    }),
+                    "Static Special signature-polymorphic primitive arguments currently require exact I descriptors"
+                );
+                ensure!(
+                    matches!(method_type.parameters.last(), Some(symbolic::JavaType::Object(name))
+                        if name == "java/lang/invoke/MemberName"),
+                    "Static Special signature-polymorphic invocation requires its original terminal MemberName"
+                );
+                symbol(label)?;
+                SymbolicReference::ExternalCall(label.clone(), signature, false)
+            }
             _ => bail!("Captured CP{cp} binding kind does not match original symbolic operand"),
         })
     }
@@ -893,7 +970,8 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
             Binding::InstanceField(f) => inputs.push(f.metadata.clone()),
             Binding::NormalStatic { source_proof, .. }
             | Binding::SignaturePolymorphic { source_proof, .. }
-            | Binding::StaticSignaturePolymorphic { source_proof, .. } => {
+            | Binding::StaticSignaturePolymorphic { source_proof, .. }
+            | Binding::StaticSpecialSignaturePolymorphic { source_proof, .. } => {
                 inputs.push(source_proof.clone())
             }
             _ => (),
