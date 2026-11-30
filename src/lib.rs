@@ -3,6 +3,7 @@ pub mod boot_modules;
 pub mod bytecode;
 pub mod compatibility;
 pub mod compiler;
+pub mod derived_source;
 pub mod files;
 pub mod jdk;
 pub mod jdk_classes;

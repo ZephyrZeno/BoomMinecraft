@@ -1,0 +1,55 @@
+# 运行中生成的 Classfile：来源入口与稳定编号
+
+`src/derived_source.rs` 为原始运行路径生成的 Classfile 提供离线入口。
+它复用自研 Classfile 解析器和符号字节码解码器，保留原始常量池、字段、方法、
+Code 哈希及解码结果；不通过重新排列整个原版目录来加入一个新类。
+
+## 实际触发点
+
+305 对象的原版服务器开发镜像已执行到 `ClassLoader.defineClass0`。
+在该 native 第一条指令之前，只读捕获到一个 825 字节、major 65 的
+`java/lang/invoke/LambdaForm$MH` Classfile，SHA-256 为
+`ffef78377e67cc07660eb22c0e88957c94398a1f2fbe18d0d4fb5d20dc82fd2f`。
+lookup Class 是原版 `java/lang/invoke/LambdaForm`；定义标志为 10，要求立即初始化，
+classData 是当次原版 LambdaForm 对象。这些值描述该次实际请求，不是所有隐藏类的规则。
+
+原始类有两个方法和一个静态字段。`invoke` 的 25 字节 Code 读取
+`BoundMethodHandle$Species_LL` 的捕获字段并调用 `MethodHandle.invokeBasic`。
+`<clinit>` 的 12 字节 Code 通过自身 Class 调用 `MethodHandles.classData`，再写入
+`_D_0`。因此不能返回一个现有 Lambda 类的镜像，也不能跳过初始化或复用其他定义的静态存储。
+捕获进程随后自然到达原有未提供 native 的诊断并退出；这不是类定义成功或游戏启动成功。
+
+## 来源入口
+
+`analyze_captured` 接收三个锁定产物：原始 Classfile、包含该 Classfile 引用的捕获记录、
+来源声明。调用方还提供已验证父级的命名空间与来源封印。入口核对各产物的长度和哈希，
+核对父级、lookup host、生成器类及其原始方法 Code，并要求隐藏类与 host 保持相同包。
+输入读取有大小上限；大型来源闭包应由调用方验证并通过较小的父级封印引用。
+
+结果记录每个方法的原始 Code 哈希、符号 IR、解码缺口和待绑定的常量池项目。
+动态常量与调用引导信息被保留为后续绑定义务。符号解码通过不代表字节码类型验证通过，
+来源声明也不代替加载器、模块、有效 nest 或 VM 注解的运行时授权。
+
+## 编号账本
+
+`reserve_definition` 在账本副本中追加一次定义。已有类、数组、方法、字段与符号的编号
+保持不变；逻辑类索引和实际运行时 TypeID 分开记录，不再从类数量推算数组编号起点。
+同一模板的两次定义分别获得新的 nonce、Class 身份、成员及符号编号。
+classData 的实际对象值属于当次定义，不作为共享模板身份。
+
+编号溢出、重复身份、来源变化或解码不完整会拒绝预留，不修改调用方传入的账本。
+预留成功仍不表示相应 Class 已经发布到游戏运行时。
+
+## 验证与未完成项
+
+专用 Rust 测试覆盖锁定来源篡改、父级/host/生成器 Code 不匹配、动态常量解码义务、
+数组编号冲突、重复模板的新身份以及编号溢出的事务边界：
+
+```text
+cargo test --lib derived_source::tests --target-dir .boom/derived-source-tests/cargo-target
+```
+
+此入口不执行 Java、不生成汇编、不链接镜像，也不修改游戏状态。
+Context32 类型验证与汇编发射、实际 CP 绑定、规范 Class/成员/Frame/静态存储/初始化/根引用
+的发布以及弱隐藏类的生命周期仍须分别实现和验证。最终玩家启动流程应自动完成必要准备，
+启动器界面继续只提供启动游戏的操作。
