@@ -1,5 +1,10 @@
 # ASM WGL core context owner
 
+Status as of 2026-11-30: development reference only. The user's delivery target
+is now the [assembly Vulkan renderer](VULKAN_RENDERER.md). This component's
+historical native results remain valid for its own WGL contract; it must not be
+linked into the delivered game graph or counted as Vulkan/client acceptance.
+
 `native/providers/wgl_context_owner.asm.inc` owns one initially hidden Win32
 window, a retained client HDC, and an OpenGL core rendering context. It links
 the unchanged `win32_window_owner.asm.inc`. Its runtime is assembly plus
