@@ -8,7 +8,9 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[自有汇编 Win32 窗口组件](docs/WIN32_WINDOW_OWNER.md)，以 ASM 实现隐藏窗口创建、消息循环、线程归属和资源关闭；完整 COFF／PE 核对、13 组／134 次原生 API 验证及独立审查通过，包含四线程窗口、失败回滚与重试。它是独立原生组件，尚未接入 Java 回调根、GLFW、WGL 或原版客户端窗口。
 
-[自有汇编 WGL 上下文组件](docs/WGL_CONTEXT_OWNER.md)保留为开发对照；其完整 COFF／PE、11 项源码检查、11 组／83 次原生请求及 GPU 像素验证属于历史 WGL 范围。2026-11-30 按用户要求改用 Vulkan 重写交付后端，不继续把 WGL/OpenGL 接入游戏图，也不将这些旧验证计作 Vulkan 或原版窗口成功。自研 Win32 窗口组件继续复用；Vulkan instance/device、资源同步、swapchain 与原版渲染适配正在实现。
+[自有汇编 WGL 上下文组件](docs/WGL_CONTEXT_OWNER.md)保留为开发对照；其完整 COFF／PE、11 项源码检查、11 组／83 次原生请求及 GPU 像素验证属于历史 WGL 范围。2026-11-30 按用户要求改用 Vulkan 重写交付后端，不继续把 WGL/OpenGL 接入游戏图，也不将这些旧验证计作 Vulkan 或原版窗口成功。自研 Win32 窗口组件继续复用。
+
+新增[自有汇编 Vulkan 基础组件](docs/VULKAN_RENDER_OWNER.md)：instance/device、Win32 surface、swapchain、GPU 资源与同步均由 x64 ASM 管理。完整 COFF／PE 核对、8 项源码检查、10 组／95 次原生请求及独立源码审查通过；在真实 GPU 上验证清色读回和隐藏窗口呈现，另覆盖双线程独立资源、超时、呈现内存不足、失败回滚与关闭重试。组件依赖系统 Vulkan loader 和显卡驱动，目前要求 Vulkan 1.2 及 swapchain maintenance 扩展。原版 OpenGL 调用适配、着色器与绘制管线、Java 回调及客户端启动流程尚未接入，当前游戏镜像未链接此组件，完整游戏仍未启动。
 
 新增[原始来源增量与缓存汇编重放接口](docs/ORIGINAL_SOURCE_DELTA.md)，自动核对旧 Class／Code／函数前缀并提取新选入的原编译器过程。真实44个函数的重放与机器输入逐字节一致，18项边界回归通过；配套元数据、诊断和实际执行继续分别核验。
 
