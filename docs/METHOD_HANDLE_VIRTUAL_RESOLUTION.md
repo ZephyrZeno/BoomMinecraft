@@ -40,4 +40,4 @@ VMInfo 继续分配新的 Object[2] 和新的 Long，第二个元素为传入的
 
 新的自有子进程观察中，首次 kind20 已从旧 REF5 拒绝点移到 runtime DLL 的 Unsafe memory `um_unbound`：原 FieldID29199 为 `SimpleMethodHandle.BMH_SPECIES`，Field64 标记 static reference／unbound，address callback 为0。该类及真实静态存储已经被选入；旧 Unsafe memory 合同原本没有提供静态字段域。捕获的 `VerifyAccess.isTypeVisible`／PC30 是保留的 Context 位置，不能把它误判成 `Object.class` 的镜像缺失。
 
-后续[静态 Unsafe 汇编支持](UNSAFE_STATIC_MEMORY.md)已核对真实存储、原注册根、FieldID 和 memory-order 语义，保留原 unbound 标记并使用独立绑定目录。578实际探针已越过上述静态写入，自然退出86，held monitors 为0、严格资源清理通过；新的停止点是反射构造器的 MethodHandle.invokeExact()Object。完整 MethodHandle 调用接线、Main、客户端和世界启动仍待继续验证。
+后续[静态 Unsafe 汇编支持](UNSAFE_STATIC_MEMORY.md)已核对真实存储、原注册根、FieldID 和 memory-order 语义，保留原 unbound 标记并使用独立绑定目录。578实际探针已越过上述静态写入，自然退出86，held monitors 为0、严格资源清理通过；当时的停止点是反射构造器的 MethodHandle.invokeExact()Object。后续[实际调用接线](METHOD_HANDLE_INVOCATION.md)已在588镜像中越过该处，新的 native 停止点为 Unsafe.allocateInstance；普通 prepared-LF 入口与特殊签名桥已分别验证。完整 MethodHandle、Main、客户端和世界启动仍待继续验证。

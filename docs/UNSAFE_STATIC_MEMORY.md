@@ -34,4 +34,4 @@
 
 当前诊断为 row753，`boom_batch_call_12416_86_182`：原 `jdk/internal/reflect/DirectConstructorHandleAccessor.invokeImpl(Object[])Object`（MethodUID116673）在 PC40 调用 CP86 `MethodHandle.invokeExact()Object`。原 signature-polymorphic native 声明 UID46744 没有 Java Code；不能把它本身当作实际目标，也不能把已完成的 Static／Special dispatch 内核当作已接通该调用。
 
-接下来需要按真实句柄的 MethodType、LambdaForm 和 vmentry 接通特殊签名调用，并继续验证后续原版执行。当前记录证明静态 Unsafe 缺口已被越过；它不代表反射构造、完整 MethodHandle、Minecraft 帮助输出或游戏启动已经完成。GC 仍使用现有明确的静止回收边界；并发收集及游戏性能提升没有在本次变更中验收。
+后续[MethodHandle 调用接线](METHOD_HANDLE_INVOCATION.md)已按真实 MethodType、LambdaForm 和 vmentry 完成已准备入口的执行支持。588实际探针已越过反射构造器的 invokeExact，推进到 Unsafe.allocateInstance 原生分配接口，清理继续全部通过。这些记录不代表构造器已经返回、完整 MethodHandle、Minecraft 帮助输出或游戏启动已经完成。GC 仍使用现有明确的静止回收边界；并发收集及游戏性能提升没有在本次变更中验收。
