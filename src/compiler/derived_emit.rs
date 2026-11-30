@@ -693,8 +693,8 @@ impl StaticLinker for Environment<'_> {
                         && signature.arguments.iter().all(|ty| {
                             matches!(ty, Type::I32 | Type::LinkedObject(_))
                         })
-                        && matches!(signature.result, Type::LinkedObject(_)),
-                    "Static signature-polymorphic emission currently supports reference/I arguments and a reference result"
+                        && matches!(signature.result, Type::LinkedObject(_) | Type::Void),
+                    "Static signature-polymorphic emission currently supports reference/I arguments and a reference or void result"
                 );
                 let method_type = symbolic::MethodType::parse(descriptor)?;
                 ensure!(

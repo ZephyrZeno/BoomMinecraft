@@ -439,3 +439,78 @@ fn static_sigpoly_requires_exact_source_opcode_and_mode() {
         assert!(emit(&f.template, &f.definition, &f.plan).is_err());
     }
 }
+
+fn static_sigpoly_result_fixture(result: &str, return_opcode: u8) -> Fixture {
+    let mut f = static_sigpoly_fixture(0xb8, true, true);
+    let old_descriptor = "(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)Ljava/lang/Object;";
+    let descriptor = format!("(Ljava/lang/Object;ILjava/lang/invoke/MemberName;){result}");
+    let mut bytes = f.template.input.class_file.read_verified().unwrap();
+    let mut needle = vec![1];
+    u2(&mut needle, old_descriptor.len() as u16);
+    needle.extend(old_descriptor.as_bytes());
+    let starts: Vec<_> = bytes.windows(needle.len()).enumerate()
+        .filter_map(|(at, value)| (value == needle).then_some(at)).collect();
+    assert_eq!(starts.len(), 1);
+    let mut replacement = vec![1];
+    u2(&mut replacement, descriptor.len() as u16);
+    replacement.extend(descriptor.as_bytes());
+    bytes.splice(starts[0]..starts[0] + needle.len(), replacement);
+    // This fixture has only Code and three empty trailing tables. Preserve all
+    // original instructions except its explicit test return opcode.
+    let at = bytes.len() - 7;
+    assert_eq!(bytes[at], 0xb0);
+    bytes[at] = return_opcode;
+    let path = f.dir.path();
+    let class_file = write(path, "CapturedStaticResult.class", &bytes);
+    let capture = write(path, "result-capture.json", &serde_json::to_vec(
+        &serde_json::json!({"class_file": class_file})).unwrap());
+    let mut provenance: Provenance = serde_json::from_slice(
+        &f.template.input.provenance.read_verified().unwrap()).unwrap();
+    provenance.class_file_sha256 = class_file.digest.sha256.clone();
+    provenance.capture_sha256 = capture.digest.sha256.clone();
+    let provenance = write(path, "result-provenance.json", &serde_json::to_vec(&provenance).unwrap());
+    f.template = derived_source::analyze_captured(
+        &CapturedInput { class_file, capture, provenance }, &f.template.parent).unwrap();
+    f.definition.template = f.template.key.clone();
+    f.plan.template_key = f.template.key.clone();
+    let mut domain: serde_json::Value = serde_json::from_slice(
+        &f.plan.domain_contract.read_verified().unwrap()).unwrap();
+    domain["template_key"] = serde_json::json!(f.template.key);
+    f.plan.domain_contract = write(path, "result-domain.json", &serde_json::to_vec(&domain).unwrap());
+    if let Binding::StaticSignaturePolymorphic { source_proof, .. } = &mut f.plan.bindings[0] {
+        let mut proof: serde_json::Value = serde_json::from_slice(
+            &source_proof.read_verified().unwrap()).unwrap();
+        proof["invocation_descriptor"] = serde_json::json!(descriptor);
+        *source_proof = write(path, "result-site.json", &serde_json::to_vec(&proof).unwrap());
+    }
+    f
+}
+
+#[test]
+fn static_sigpoly_void_has_no_operand_result_and_preserves_i() {
+    let f = static_sigpoly_result_fixture("V", 0xb1);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_static_sigpoly_test\n"));
+    assert!(!out.assembly.contains("_external_receiver"));
+    assert!(!out.assembly.contains("call boom_m77"));
+    assert!(out.methods[0].descriptor.ends_with(")V"));
+    assert_eq!(out.methods[0].original_pcs, vec![0, 1, 2, 3, 6]);
+    assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 2]);
+    let returned = out.methods[0].reference_maps.iter().find(|map| map.pc == 6).unwrap();
+    assert!(returned.operand_values.is_empty());
+    assert!(!out.runtime_admission_complete);
+}
+
+#[test]
+fn static_sigpoly_void_cannot_satisfy_areturn() {
+    let f = static_sigpoly_result_fixture("V", 0xb0);
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
+#[test]
+fn static_sigpoly_scalar_results_remain_outside_the_machine_domain() {
+    for (descriptor, opcode) in [("I", 0xac), ("Z", 0xac), ("J", 0xad), ("F", 0xae), ("D", 0xaf)] {
+        let f = static_sigpoly_result_fixture(descriptor, opcode);
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{descriptor}");
+    }
+}

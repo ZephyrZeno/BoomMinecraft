@@ -1,0 +1,130 @@
+"""Whole namespace/parser and runtime-domain checks over isolated source fixtures."""
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+sys.dont_write_bytecode=True
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def load(name,path):
+    spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);sys.modules[name]=m;spec.loader.exec_module(m);return m
+
+
+N=load('void_namespace_source',ROOT/'scripts/derived-class-namespace-source.py')
+R=load('void_runtime_source',ROOT/'scripts/derived-class-runtime-source.py')
+F=load('void_original_frames',ROOT/'scripts/verify-batch-frames.py')
+I=load('void_original_Class',ROOT/'scripts/verify-translation-ir.py')
+OLD='(Ljava/lang/Object;Ljava/lang/Object;I)Ljava/lang/Object;'
+VOID='(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V'
+
+
+def classfile(name,entry,descriptor):
+    def utf(text):
+        value=text.encode('utf-8');return b'\x01'+struct.pack('>H',len(value))+value
+    constants=[utf(name),b'\x07\x00\x01',utf('java/lang/Object'),b'\x07\x00\x03',utf('_D_0'),
+        utf('Ljava/lang/invoke/LambdaForm;'),utf(entry),utf(descriptor),utf('<clinit>'),utf('()V'),utf('Code')]
+    def method(name_index,descriptor_index,code,locals_):
+        payload=struct.pack('>HHI',1,locals_,len(code))+code+struct.pack('>HH',0,0)
+        return struct.pack('>4H',8,name_index,descriptor_index,1)+struct.pack('>HI',11,len(payload))+payload
+    body=b'\xb1'if descriptor.endswith('V')else b'\x01\xb0'
+    return(bytes.fromhex('cafebabe00000041')+struct.pack('>H',12)+b''.join(constants)+
+        struct.pack('>4H',0x30,2,4,0)+struct.pack('>H4H',1,0x18,5,6,0)+struct.pack('>H',2)+
+        method(7,8,body,4)+method(9,10,b'\xb1',0)+struct.pack('>H',0))
+
+
+class VoidSource(unittest.TestCase):
+    def setUp(self):
+        self.allowed=(ROOT/'.boom/source-tests').resolve();self.allowed.mkdir(parents=True,exist_ok=True)
+        self.directory=Path(tempfile.mkdtemp(prefix='derived-void-',dir=self.allowed)).resolve()
+        self.assertTrue(self.directory.is_relative_to(self.allowed))
+        self.serial=0
+
+    def tearDown(self):
+        self.assertTrue(self.directory.is_relative_to(self.allowed)and self.directory.name.startswith('derived-void-'))
+        shutil.rmtree(self.directory)
+
+    def write(self,label,value):
+        self.serial+=1;path=self.directory/(str(self.serial)+'-'+label)
+        path.write_bytes(value if isinstance(value,bytes)else(json.dumps(value)+'\n').encode())
+        return N.artifact(path)
+
+    def inputs(self,descriptor=VOID,*,profile='lambdaform-dmh-static',flags=10):
+        base=self.write('prefix.json',dict(generated=[],appended_ranges=dict(types=[100,100],fields=[200,200],methods=[301,301])))
+        old_raw=classfile('java/lang/invoke/LambdaForm$MH','invoke','(Ljava/lang/Object;)Ljava/lang/Object;')
+        old_ref=self.write('old.class',old_raw);raw=I.Source(old_raw);_,frames=F.original_methods(old_raw)
+        methods=[dict(id=301+i,class_id=100,ordinal=i,name=m['name'],descriptor=m['descriptor'],access=m['access'],
+            code_length=len(raw.code(raw.methods[i])['bytes']),code_sha256=hashlib.sha256(raw.code(raw.methods[i])['bytes']).hexdigest(),
+            frame_flags=F.flags(raw.name,m,True,True,False))for i,m in enumerate(frames)]
+        slot=dict(type_id=100,class_id=100,source_sha256=old_ref['digest']['sha256'],class_file=old_ref,template_index=0,
+            class_mirror=dict(type_id=100,component=None,flags=3,loader=0,module=0,raw_access=0x30,major=65,superclass=4591),
+            runtime_class_name='java.lang.invoke.LambdaForm$MH/0x0000000000000064',methods=methods,
+            static_field=dict(id=200,index=0,name='_D_0',descriptor='Ljava/lang/invoke/LambdaForm;',access=0x18),
+            layout=dict(abi=2,payload_bytes=0,reference_prefix=0,fields=[]))
+        previous=self.write('previous.json',dict(base_prefix=base,type_capacity=101,field_capacity=201,method_capacity=303,
+            name_units=10,runtime_rows=120,definition_type_base=100,class_file=old_ref,slots=[slot],all_slots=[slot],templates=[dict(index=0,class_file=old_ref)]))
+        globals_=self.write('globals.asm',b'boom_runtime_type_map DWORD 052545950h,2,120,101\n')
+        fields=self.write('fields.asm',b'boom_java_unsafe_field_pool DWORD 055464D50h,2,101,201\n QWORD 0\n QWORD 0\n QWORD 0\n DWORD 10,1,0,0,9,64\n')
+        metadata=self.write('metadata.json',dict(derived_namespace=previous,units=[dict(role='runtime-globals',assembly=globals_),dict(role='Unsafe-field-pool',assembly=fields)]))
+        parent=self.write('parent.json',dict(linked=True,metadata_candidate=metadata))
+        name,entry=('java/lang/invoke/LambdaForm$DMH','invokeStatic')if profile=='lambdaform-dmh-static'else('java/lang/invoke/LambdaForm$MH','invoke')
+        captured=self.write('captured.class',classfile(name,entry,descriptor))
+        capture=self.write('capture.json',dict(parent_build=parent,classfile=captured,offset=0,length=captured['digest']['size'],initialize=1,
+            definition_flags=flags,lookup_class=dict(represented_type_id=4925,loader_index=0,module_index=0),loader_argument=dict(oop=0),
+            protection_domain=dict(oop=0),class_data=dict(type_id=4925),name=dict(text=name)))
+        return parent,previous,capture,base,captured
+
+    def reserve(self,descriptor=VOID,**kwargs):
+        args=self.inputs(descriptor,**kwargs)
+        result=N.reserve_namespace(*args[:3],capacity_per_template=2,profile=kwargs.get('profile','lambdaform-dmh-static'))
+        return result,args
+
+    def test_Void_source_reserves_fresh_IDs_and_keeps_original_descriptor(self):
+        namespace,args=self.reserve()
+        self.assertEqual(namespace['all_slots'][0],N.read(args[1])['all_slots'][0])
+        self.assertEqual([s['type_id']for s in namespace['slots']],[101,102])
+        self.assertEqual(namespace['slots'][0]['methods'][0]['descriptor'],VOID)
+        self.assertEqual(namespace['slots'][0]['methods'][0]['code_sha256'],hashlib.sha256(b'\xb1').hexdigest())
+        self.assertFalse(namespace['compiled']);self.assertFalse(namespace['new_template_defined'])
+
+    def test_runtime_prepare_accepts_the_original_Void_Code_and_Frame(self):
+        namespace,args=self.reserve();old=N.read(args[1]);prefix=N.read(args[3]);blob=Path(args[4]['path']).read_bytes()
+        units={role:dict(role=role)for role in R.ROLES}
+        prepared,caps=R._prepare({},prefix,old['all_slots'],namespace,blob,units)
+        self.assertEqual(caps['types'],101);self.assertEqual(prepared['slots'][0]['methods'][0]['descriptor'],VOID)
+
+    def test_previous_Object_result_DMH_is_unchanged(self):
+        namespace,_=self.reserve(OLD)
+        self.assertEqual(namespace['slots'][0]['methods'][0]['descriptor'],OLD)
+
+    def test_existing_MH_profile_still_reserves(self):
+        namespace,_=self.reserve('(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;',profile='lambdaform-mh')
+        self.assertEqual(namespace['slots'][0]['methods'][0]['name'],'invoke')
+
+    def test_nonobserved_scalar_inputs_and_results_are_rejected(self):
+        for descriptor in [VOID.replace(';I',';J'),VOID.replace(';I',';F'),VOID.replace(';I',';D'),VOID[:-1]+'I',
+            VOID.replace(';I',';Ljava/lang/Object;')]:
+            with self.subTest(descriptor=descriptor):
+                with self.assertRaises(ValueError):self.reserve(descriptor)
+
+    def test_definition_flags_are_not_relaxed_for_void(self):
+        with self.assertRaises(ValueError):self.reserve(flags=14)
+
+    def test_namespace_and_runtime_descriptor_domains_are_equal(self):
+        self.assertEqual(N.DMH_STATIC_DESCRIPTORS,R.DMH_STATIC_DESCRIPTORS)
+
+    def test_runtime_rejects_erased_I_and_changed_Code_or_Frame(self):
+        namespace,args=self.reserve();old=N.read(args[1]);prefix=N.read(args[3]);blob=Path(args[4]['path']).read_bytes();units={role:dict(role=role)for role in R.ROLES}
+        for changes in [dict(descriptor=VOID.replace(';I',';Ljava/lang/Object;')),dict(code_sha256='0'*64),dict(frame_flags=0)]:
+            changed=copy.deepcopy(namespace);changed['slots'][0]['methods'][0].update(changes)
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):R._prepare({},prefix,old['all_slots'],changed,blob,units)
+
+
+if __name__=='__main__':unittest.main()

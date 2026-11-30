@@ -54,8 +54,8 @@ def _method_sha(method):
 
 def _dmh_descriptor(descriptor, *, terminal_member=False):
     _require(isinstance(descriptor, str), "DMH method descriptor is absent")
-    match = re.fullmatch(r"\(((?:Ljava/lang/Object;|I)*(?:Ljava/lang/invoke/MemberName;)?)\)Ljava/lang/Object;", descriptor)
-    _require(match is not None, "DMH currently supports exact Object/I inputs and an Object result")
+    match = re.fullmatch(r"\(((?:Ljava/lang/Object;|I)*(?:Ljava/lang/invoke/MemberName;)?)\)(?:Ljava/lang/Object;|V)", descriptor)
+    _require(match is not None, "DMH currently supports exact Object/I inputs and an Object or void result")
     parameters = re.findall(r"Ljava/lang/Object;|Ljava/lang/invoke/MemberName;|I", match[1])
     _require(''.join(parameters) == match[1] and parameters and len(parameters) <= 32,
              "Invalid DMH reference/I argument vector")
@@ -212,7 +212,8 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
                          site['raw_argument_count'] == argc + 1 and
                          site['user_parameter_type_ids'] == [4591] * argc,
                          "Unsupported legacy mode or raw argument vector")
-            _require(site['return_type_id'] == 4591 and site['caller_type_id'] == typ,
+            expected_return = 109944 if dmh and site['invocation_descriptor'].endswith(')V') else 4591
+            _require(site['return_type_id'] == expected_return and site['caller_type_id'] == typ,
                      "Unsupported return or caller type")
             _require(binding['holder'] == 4941 and binding['declared_slot'] == (6 if dmh else 4) and
                      binding['declaration_uid'] == site['original_declaration_uid'] == (46748 if dmh else 46746) and

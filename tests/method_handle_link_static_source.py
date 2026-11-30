@@ -53,6 +53,27 @@ class LinkStaticSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'trailing'):project(fixture('(Ljava/lang/Object;I)Ljava/lang/Object;'))
     def test_primitive_return_outside_initial_domain_rejected(self):
         with self.assertRaisesRegex(ValueError,'Object/int'):project(fixture('(Ljava/lang/invoke/MemberName;)I'))
+    def test_observed_void_return_keeps_three_users_and_four_raw_arguments(self):
+        model=project(fixture('(Ljava/lang/Object;ILjava/lang/Object;Ljava/lang/invoke/MemberName;)V'))
+        self.assertEqual(model['user_parameter_type_IDs'],[1,8,1])
+        self.assertEqual((model['user_argument_count'],model['raw_argument_count']),(3,4))
+        self.assertEqual(model['full_return_type_ID'],12)
+        self.assertEqual(model['canonical_return_type_ID'],12)
+        self.assertEqual(model['canonical_parameter_type_IDs'],[1,8,1,2])
+        self.assertIn(' DWORD 3,12,20,',API.data_assembly([model]))
+        self.assertFalse(model['implicit_MethodHandle_receiver'])
+    def test_void_is_not_a_user_parameter(self):
+        with self.assertRaisesRegex(ValueError,'Void parameter'):
+            project(fixture('(VLjava/lang/invoke/MemberName;)V'))
+    def test_void_signature_key_is_distinct_from_Object_result(self):
+        void=project(fixture('(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V'))
+        obj=project(fixture())
+        self.assertEqual(void['canonical_parameter_type_IDs'],obj['canonical_parameter_type_IDs'])
+        self.assertNotEqual(void['canonical_BSGN_hex'],obj['canonical_BSGN_hex'])
+    def test_zero_user_void_has_only_control_argument(self):
+        model=project(fixture('(Ljava/lang/invoke/MemberName;)V'))
+        self.assertEqual((model['user_argument_count'],model['raw_argument_count']),(0,1))
+        self.assertEqual(model['canonical_return_type_ID'],12)
     def test_float_or_long_user_slots_outside_initial_domain_rejected(self):
         for descriptor in ('(FLjava/lang/invoke/MemberName;)Ljava/lang/Object;',
                            '(JLjava/lang/invoke/MemberName;)Ljava/lang/Object;'):

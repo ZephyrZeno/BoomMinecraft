@@ -13,11 +13,13 @@ requested initialization. Nesting attributes and other layouts are rejected.
 The original parser, original Code hashes and VM-annotation Frame flags must
 match each supplied namespace record. This stage emits no Java method body.
 
-The invocation entry can be the existing `invoke` or the observed DMH
-`invokeStatic(Object,Object,I)Object`. The latter is checked as that exact typed
-source descriptor; its I parameter is not erased to Object. Only the source
-validation domain is extended. The nineteen emission functions, retained
-prefix handling and original Code/Frame checks are unchanged.
+The invocation entry can be the existing `invoke` or either observed DMH entry:
+`invokeStatic(Object,Object,I)Object` and
+`invokeStatic(Object,Object,I,Object)V`. These are explicit descriptor choices;
+the I parameter is not erased to Object, and Void is not an object result.
+Other scalar/return combinations are not admitted by this DMH extension. Only
+the source validation domain is extended. The nineteen emission functions,
+retained prefix handling and original Code/Frame checks are unchanged.
 
 ## Library interface
 

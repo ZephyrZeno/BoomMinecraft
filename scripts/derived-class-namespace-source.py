@@ -14,6 +14,12 @@ import re
 import sys
 
 
+DMH_STATIC_DESCRIPTORS=(
+    '(Ljava/lang/Object;Ljava/lang/Object;I)Ljava/lang/Object;',
+    '(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V',
+)
+
+
 def require(value,message):
     if not value:raise ValueError(message)
 
@@ -34,6 +40,12 @@ def read(ref):return json.loads(checked(ref).read_text(encoding='utf-8'))
 def _module(name,file):
     spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(file))
     module=importlib.util.module_from_spec(spec);sys.modules[name]=module;spec.loader.exec_module(module);return module
+
+
+def validate_entry_descriptor(profile,descriptor):
+    require(profile in ('lambdaform-mh','lambdaform-dmh-static'),'Unsupported captured-Class profile')
+    if profile=='lambdaform-dmh-static':
+        require(descriptor in DMH_STATIC_DESCRIPTORS,'Only the observed exact Object/I DMH static descriptors are admitted')
 
 
 def _dimensions(metadata,old):
@@ -72,6 +84,7 @@ def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,profile=
         not raw.interfaces and int.from_bytes(blob[6:8],'big')==65,'Unsupported hidden Class declaration')
     require(len(raw.fields)==1 and len(methods)==2 and [m['name']for m in methods]==[expected_method,'<clinit>'] and
         methods[0]['access']==8 and (methods[1]['descriptor'],methods[1]['access'])==('()V',8),'Supported static invoke/initializer declarations required')
+    validate_entry_descriptor(profile,methods[0]['descriptor'])
     field=raw.fields[0]
     require((field['name'],field['descriptor'],field['access'])==('_D_0','Ljava/lang/invoke/LambdaForm;',0x18),'Unsupported hidden static storage layout')
     require(all(n not in ('InnerClasses','EnclosingMethod','NestHost','NestMembers')for n,_ in raw.attrs),'Hidden nesting attributes require separate support')

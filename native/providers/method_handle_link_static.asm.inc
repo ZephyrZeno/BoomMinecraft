@@ -54,7 +54,16 @@ boom_mhn_link_static_external PROC FRAME
  cmp DWORD PTR [r14+280],eax
  jne mhls_bad
  cmp DWORD PTR [r15+20],eax
+ je mhls_return_type_valid
+ mov ecx,DWORD PTR [r12+92]
+ cmp DWORD PTR [r15+20],ecx
  jne mhls_unsupported
+ cmp ecx,DWORD PTR [r12+12]
+ jae mhls_bad
+ mov r10,QWORD PTR [r12+32]
+ cmp BYTE PTR [r10+rcx],10
+ jne mhls_bad
+mhls_return_type_valid:
  mov ecx,DWORD PTR [r12+52]
  cmp DWORD PTR [r14+308],ecx
  jne mhls_bad
@@ -212,7 +221,7 @@ boom_mhn_link_static_external PROC FRAME
  and eax,0F0F0000h
  cmp eax,06010000h
  jne mhls_unsupported
- ; This bounded initial domain admits basic Object/int user slots -> Object.
+ ; Basic Object/int user slots preserve the exact Object or void return.
  xor ecx,ecx
  mov r10,QWORD PTR [r15+32]
 mhls_copy_types:
@@ -236,7 +245,7 @@ mhls_append_control_type:
  mov DWORD PTR [rsp+MHLS_REQUEST+12],2
  mov eax,DWORD PTR [rsp+60]
  mov DWORD PTR [rsp+MHLS_REQUEST+16],eax
- mov ecx,DWORD PTR [r12+48]
+ mov ecx,DWORD PTR [r15+20]
  mov DWORD PTR [rsp+MHLS_REQUEST+20],ecx
  mov rcx,QWORD PTR [r12+16]
  mov QWORD PTR [rsp+MHLS_REQUEST+24],rcx

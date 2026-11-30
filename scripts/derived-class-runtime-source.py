@@ -22,6 +22,10 @@ ROLES=('runtime-globals','runtime-rows','Class-identities-and-names','Unsafe-arr
        'normal-Constructors-capacity','normal-ConstructorInvoke-capacity','Array-capacity-and-range',
        'generated-access-context','nio-registry-derived-UFMP-capacity','raf-ids-registry-derived-UFMP-capacity',
        'inflater-ids-registry-derived-UFMP-capacity')
+DMH_STATIC_DESCRIPTORS=(
+    '(Ljava/lang/Object;Ljava/lang/Object;I)Ljava/lang/Object;',
+    '(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V',
+)
 
 
 def region(text,start,end):
@@ -64,8 +68,8 @@ def _method_pair(methods):
             methods[0]['name']in('invoke','invokeStatic') and methods[1]['name']=='<clinit>' and
             methods[1]['descriptor']=='()V','Static source entry and initializer declarations required')
     if methods[0]['name']=='invokeStatic':
-        require(methods[0]['descriptor']=='(Ljava/lang/Object;Ljava/lang/Object;I)Ljava/lang/Object;',
-                'Only the observed typed DMH static entry is admitted')
+        require(methods[0]['descriptor']in DMH_STATIC_DESCRIPTORS,
+                'Only the observed exact Object/I DMH static descriptors are admitted')
 
 
 def _slot_shape(slot,type_id,method_uid,field_uid):

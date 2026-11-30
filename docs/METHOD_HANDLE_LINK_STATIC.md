@@ -12,7 +12,7 @@ and Q56 is zero. `rawargv` contains those user slots followed by exactly one
 MemberName control operand. There is no implicit MethodHandle receiver. The
 canonical `boom_mhn_invoke_exact_pool` is reused; no duplicate pool is emitted.
 
-This initial domain accepts 0..31 basic Object/int user slots returning Object.
+This domain accepts 0..31 basic Object/int user slots returning Object or void.
 The source frontend preserves the concrete static CP descriptor and requires
 the original bootstrap MethodHandle native-varargs PolymorphicSignature
 declaration. Its erased UID is provenance, not a callable ordinary native method.
@@ -34,6 +34,11 @@ existing intrinsic owner. A missing published key returns unsupported; this seam
 does not allocate or silently publish a cache record or RMN. A readonly BSGN
 declaration is not evidence that a live cache entry exists.
 
+The return Type ID comes from Site64. A void result retains the canonical void
+ID in the complete BSGN key; it is not normalized to Object, does not add an
+argument or an oop result, and leaves no value on the compiled Java operand
+stack. The same backend performs the target's exact signature check and call.
+
 The established typed static dispatcher performs ordinary RMN/NMTH/MHCT target
 selection, compares the target's complete canonical basic signature, validates
 references and registers its argument, control and result scratch roots across
@@ -48,6 +53,12 @@ descriptor is `(Object,int,MemberName)Object`. It emits three raw slots while th
 Site records two user slots. CP16 continues through the original selected
 `DirectMethodHandle.internalMemberName` Java entry. New hidden-Class identities,
 Class definition and initialization are separate components.
+
+The separately captured 939-byte DMH template uses
+`(Object,int,Object,MemberName)void` at CP24. Its Site records three user slots
+and a void result while the raw static call passes all four slots. It uses the
+same handler and canonical pool, with no new publisher, root bank or erased
+native method implementation.
 
 Source guards run with:
 

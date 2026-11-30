@@ -40,7 +40,8 @@ def project_site(caller, raw_class, method_handle, raw_handle, constant, opcode,
     require(full and full[-1] == ids['MemberName'], 'Original trailing MemberName control required')
     user = full[:-1]
     require(len(user) <= 31 and all(i in (ids['Object'], ids['I']) for i in user) and
-            base['full_return_type_ID'] == ids['Object'], 'Mode3 supports basic Object/int user slots to Object')
+            base['full_return_type_ID'] in (ids['Object'], ids['V']),
+            'Mode3 supports basic Object/int user slots to Object or void')
     suffix = str(caller['id'])+'_'+str(constant)+'_'+str(opcode)
     return dict(base, schema='source_bound_link_static_mode3_v1', domain='static_member_control_frontend',
         mode=3, user_parameter_type_IDs=user, raw_argument_count=len(full), user_argument_count=len(user),
