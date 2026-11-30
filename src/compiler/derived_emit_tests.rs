@@ -1442,3 +1442,89 @@ fn emission_revalidates_explicit_definition_name_without_rewriting_raw_class() {
         .requested_binary_name = "wrong/Alias".into();
     assert!(emit(&changed, &f.definition, &f.plan).is_err());
 }
+
+#[test]
+fn original_instance_sigpoly_preserves_i_input_and_reference_result() {
+    let mut f = static_sigpoly_fixture(0xb8, false, true);
+    let mut cp = Cp(vec![]);
+    let n = cp.utf("p/Generated");
+    let this = cp.words(7, &[n]);
+    let n = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[n]);
+    let name = cp.utf("run");
+    let descriptor = cp.utf("(Lp/Native;Ljava/lang/Object;I)Ljava/lang/Object;");
+    let attr = cp.utf("Code");
+    let n = cp.utf("p/Native");
+    let owner = cp.words(7, &[n]);
+    let n = cp.utf("dispatch");
+    let d = cp.utf("(Ljava/lang/Object;I)Ljava/lang/Object;");
+    let nt = cp.words(12, &[n, d]);
+    let constant = cp.words(10, &[owner, nt]);
+    let code = [
+        0x2a,
+        0x2b,
+        0x1c,
+        0xb6,
+        (constant >> 8) as u8,
+        constant as u8,
+        0xb0,
+    ];
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for row in cp.0 {
+        bytes.extend(row);
+    }
+    for n in [0x21, this, parent, 0, 0, 1, 8, name, descriptor, 1, attr] {
+        u2(&mut bytes, n);
+    }
+    u4(&mut bytes, 19);
+    u2(&mut bytes, 3);
+    u2(&mut bytes, 3);
+    u4(&mut bytes, 7);
+    bytes.extend(code);
+    for n in [0, 0, 0] {
+        u2(&mut bytes, n);
+    }
+    rebind_fixture_capture(&mut f, &bytes);
+    f.definition.fields.clear();
+    let proof = write(
+        f.dir.path(),
+        "mixed-basic-site.json",
+        &serde_json::to_vec(&serde_json::json!({
+        "declaration_uid":77,"invocation_descriptor":"(Ljava/lang/Object;I)Ljava/lang/Object;",
+        "source_opcode":182,"source_callsite_mode":2,"label":"boom_mixed_basic_test"}))
+        .unwrap(),
+    );
+    f.plan.bindings = vec![Binding::SignaturePolymorphic {
+        constant,
+        holder: 40001,
+        declared_slot: 0,
+        declaration_uid: 77,
+        label: "boom_mixed_basic_test".into(),
+        source_proof: proof,
+    }];
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_mixed_basic_test\n"));
+    assert!(!out.assembly.contains("call boom_m77\n"));
+    assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 1]);
+    assert_eq!(
+        out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 3)
+            .unwrap()
+            .operand_values,
+        vec![0, 1]
+    );
+    assert_eq!(
+        out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 6)
+            .unwrap()
+            .operand_values,
+        vec![0]
+    );
+}

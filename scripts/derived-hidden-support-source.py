@@ -68,6 +68,13 @@ def _dmh_descriptor(descriptor, *, terminal_member=False, allow_int_result=False
             for p in parameters]
 
 
+def _mh_mixed_descriptor(descriptor):
+    parameters = _dmh_descriptor(descriptor)
+    _require(descriptor.endswith(')Ljava/lang/Object;') and len(parameters) <= 31,
+             "Mixed MH mode2 supports Object/I parameters, Object result and at most32 raw slots")
+    return parameters
+
+
 def _special_key(site):
     """Use the independent source key validator; never recanonicalize a key."""
     path = Path(__file__).with_name('method-handle-link-special-source.py')
@@ -80,9 +87,10 @@ def _special_key(site):
 
 
 def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdaform-mh'):
-    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static', 'lambdaform-dmh-special', 'lambdaform-mh-delegate', 'lambdaform-mh-spread'), "Unknown hidden support compilation profile")
+    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static', 'lambdaform-dmh-special', 'lambdaform-mh-delegate', 'lambdaform-mh-spread', 'lambdaform-mh-mixed'), "Unknown hidden support compilation profile")
     delegate = compilation_profile == 'lambdaform-mh-delegate'
     spread = compilation_profile == 'lambdaform-mh-spread'
+    mixed = compilation_profile == 'lambdaform-mh-mixed'
     special = compilation_profile == 'lambdaform-dmh-special'
     dmh = special or compilation_profile == 'lambdaform-dmh-static'
     _require(namespace.get('flags') == 10 and namespace.get('initialize') == 1 and
@@ -154,7 +162,9 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
         entry_name = 'delegate' if delegate else 'invokeSpecial' if special else 'invokeStatic' if dmh else 'invoke'
         _require(set(named) == {entry_name, '<clinit>'}, "Unknown method shape for explicit compilation profile")
         invoke, clinit = named[entry_name], named['<clinit>']
-        if dmh or delegate:
+        if mixed:
+            _mh_mixed_descriptor(invoke['descriptor'])
+        elif dmh or delegate:
             _dmh_descriptor(invoke['descriptor'], allow_int_result=special)
         else:
             _reference_descriptor(invoke['descriptor'])
@@ -278,8 +288,9 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
                          site['user_argument_count'] == len(raw_types) - 1 and
                          site['entry_point'] == ('boom_mhn_intrinsic_signature_invoke' if special else 'boom_mhn_link_static_external'),
                          "DMH mode3 must retain exact I/user arguments and its terminal MemberName")
-            elif delegate:
-                user_types = _dmh_descriptor(site['invocation_descriptor'])
+            elif delegate or mixed:
+                user_types = (_mh_mixed_descriptor(site['invocation_descriptor']) if mixed
+                              else _dmh_descriptor(site['invocation_descriptor']))
                 _require(site['mode'] == 2 and site['source_opcode'] == 182 and
                          site['user_parameter_type_ids'] == user_types and
                          site['user_argument_count'] == len(user_types) and
@@ -482,6 +493,17 @@ def definition_assembly_mh_spread(namespace, compiler_slots, epoch, token, root_
     """
     return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
                                compilation_profile='lambdaform-mh-spread')
+
+
+def definition_assembly_mh_mixed(namespace, compiler_slots, epoch, token, root_symbol):
+    """Generic Object/I-to-Object MH Code with exact typed invokeBasic mode2.
+
+    The existing numeric backend emits original I32 operations. The original
+    native declaration remains provenance and never becomes a fabricated body.
+    Namespace lifetime/profile selection stays independent of this source seam.
+    """
+    return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
+                               compilation_profile='lambdaform-mh-mixed')
 
 
 def definition_assembly_injected_invoker(namespace, compiler_slots, epoch, token, root_symbol):
