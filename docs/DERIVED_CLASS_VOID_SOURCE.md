@@ -25,6 +25,52 @@ bad names/descriptors, changed Code/Frame metadata, and the separate profile
 boundary. The ordinary member projector already reads real Classfile method
 names and slots; its algorithm requires no name-specific extension.
 
+## Twentieth captured static reference entry
+
+The later890-byte `LambdaForm$MH` is admitted by the existing generic
+`lambdaform-mh-static-entry` frontend without adding an entry-name whitelist or
+changing a Java body. The source declares `invoke(Object)Object` with30 Code
+bytes and the original12-byte `<clinit>()V`. The ordinary entry has one raw
+argument, while its internal CP28/PC26 `invokeBasic(Object,Object)Object` has
+two user references plus its MethodHandle receiver. Those are distinct call
+contracts. The three original Species_LLL reference reads keep field IDs28448,
+28447,28446 and their48/40/32 payload offsets.
+
+The actual353-to355 composition retains all previous19 templates/152 identities,
+including the two-field instance Lambda's NULL ClassData and NoWork initializer.
+It reserves eight new static classes111967..111974 and16 methods536751..536766.
+The namespace capacities are111975 types,536767 methods and195111 fields.
+The new static/failure bank adds16 root cells; the full native snapshot grows
+from33 to34 spans with a600-byte aligned Win64 frame. The selected provider
+subtable is23-to24 spans, in addition to10 builtin spans. Complete source and
+COFF checks protect all other native entry procedures and unwind records.
+
+Readonly CP Class identities are joined to the locked bootstrap source type
+index and the compiler's original Classfiles. The source Code, actual support
+helpers, self identities and all188 complete BSGN1 consumer keys are checked
+against the same namespace. Static invoke/clinit entries remain outside the
+ordinary virtual-invocation directory; no fabricated virtual native body is
+introduced. The additional CP28 bridge is real support code, so the support
+unit has24 FRAME procedures, including eight initializer, eight Class-literal
+and eight signature-polymorphic bridges, with288 bytes of `.pdata`.
+
+The resulting actual355 program linked successfully. Its natural execution
+exited86 at pending signature-polymorphic row5185. A hardware-register-only
+observation confirmed17 successful dynamic definitions:15 original Java
+initializers and two NoWork definitions. New template19 has nonzero equal
+ClassData/static D0, zero failure root and initialized Class state; this is
+initializer evidence, not evidence that every generated entry body executed.
+The next source call is `ServiceLoaderUtil.callServiceLoader`, method510938,
+PC75/CP113, `MethodHandle.invoke()PrivilegedAction`. Its declaration is the
+adapting `invoke`, UID46745, rather than `invokeExact` UID46744. Existing exact
+and Basic services do not establish that adaptation contract.
+
+System phase3 returned, but original Main initialization/call/return remain0.
+Strict resource reports passed with cleanup error0 and no held monitors.
+No renderer is linked into this graph, no account-required client was run and
+no complete client/world launch or independent PE relink is claimed. Build
+inputs, original Classfiles and detailed receipts remain in ignored `.boom`.
+
 The next captured939-byte `java/lang/invoke/LambdaForm$DMH` has original entry
 `invokeStatic(Object,Object,I,Object)V`, access8 and18 Code bytes. Its internal
 CP24 call atPC14 is the original static signature-polymorphic
