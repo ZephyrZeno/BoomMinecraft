@@ -68,11 +68,15 @@ def _dmh_descriptor(descriptor, *, terminal_member=False, allow_int_result=False
             for p in parameters]
 
 
-def _mh_mixed_descriptor(descriptor):
-    parameters = _dmh_descriptor(descriptor)
-    _require(descriptor.endswith(')Ljava/lang/Object;') and len(parameters) <= 31,
+def _mh_mixed_descriptor(descriptor, *, allow_zero_user=False):
+    _require(isinstance(descriptor, str), "Mixed MH method descriptor is absent")
+    match = re.fullmatch(r"\(((?:Ljava/lang/Object;|I)*)\)Ljava/lang/Object;", descriptor)
+    _require(match is not None,
+             "Mixed MH mode2 requires exact Object/I parameters and an Object result")
+    parameters = re.findall(r"Ljava/lang/Object;|I", match[1])
+    _require((parameters or allow_zero_user) and len(parameters) <= 31,
              "Mixed MH mode2 supports Object/I parameters, Object result and at most32 raw slots")
-    return parameters
+    return [4591 if parameter == 'Ljava/lang/Object;' else 109940 for parameter in parameters]
 
 
 def _special_key(site):
@@ -323,11 +327,12 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
                          site['entry_point'] == ('boom_mhn_intrinsic_signature_invoke' if special else 'boom_mhn_link_static_external'),
                          "DMH mode3 must retain exact I/user arguments and its terminal MemberName")
             elif delegate or mixed:
-                user_types = (_mh_mixed_descriptor(site['invocation_descriptor']) if mixed
+                user_types = (_mh_mixed_descriptor(site['invocation_descriptor'], allow_zero_user=True) if mixed
                               else _dmh_descriptor(site['invocation_descriptor']))
                 _require(site['mode'] == 2 and site['source_opcode'] == 182 and
                          site['user_parameter_type_ids'] == user_types and
                          site['user_argument_count'] == len(user_types) and
+                         (not mixed or site['raw_parameter_type_ids'] == [4941, *user_types]) and
                          site['raw_argument_count'] == len(user_types) + 1 and
                          site['entry_point'] == 'boom_mhn_invoke_exact_external',
                          "Typed delegate mode2 must retain exact I and its MH receiver")
@@ -467,13 +472,15 @@ PUBLIC {literal}
                 data.append(f'.code\nPUBLIC {label}\n{label} PROC FRAME\n .endprolog\n lea r8,{key_symbol}\n jmp boom_mhn_intrinsic_signature_invoke\n{label} ENDP\n')
                 continue
             types = ','.join(map(str, site['user_parameter_type_ids']))
+            vector = f'boom_derived_sigpoly_types_{typ}_{cp}'
+            vector_declaration = vector + ' DWORD ' + types + '\nALIGN 8\n' if types else ''
+            vector_pointer = 'OFFSET ' + vector if types else '0'
             data.append(f'''.const
 ALIGN 8
-boom_derived_sigpoly_types_{typ}_{cp} DWORD {types}
-ALIGN 8
+{vector_declaration}\
 boom_derived_sigpoly_site_{typ}_{cp} DWORD 04953484Dh,1,64,{site['mode']}
  DWORD {site['user_argument_count']},{site['return_type_id']},{site['caller_type_id']},{cp}
- QWORD OFFSET boom_derived_sigpoly_types_{typ}_{cp}
+ QWORD {vector_pointer}
  QWORD {epoch},{token},0
 .code
 PUBLIC {label}

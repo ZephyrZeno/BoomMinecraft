@@ -132,6 +132,11 @@ ClassData 为 lookup Class、保护域继承及发布过程由 native 定义事�
 它调用现有 I32 数字后端；I 局部变量和实参不进入 oop 引用映射，返回引用仍须保留。
 当前最多 31 个 user 参数，以满足含 MH 的 32 个 raw 槽限制；Z/B/C/S/J/F/D、
 MemberName 尾参和非 Object 结果不随此域准入。旧 reference-only 支持入口保持原检查。
+Basic mode2 调用点也允许零个 user 参数，此时原始描述符是
+`()Ljava/lang/Object;`，raw argv 仍只有真实 MH receiver，一个槽；不补造 Object 参数。
+此规则只用于调用点，静态 LF 入口与 DMH 描述符仍保留原非空参数限制。
+`tests/derived_hidden_basic_zero_support_source.py` 绑定实际捕获的 Classfile、原 CP/PC
+和编译模型，核对空用户向量、单 receiver、Site64 及类型／返回值拒绝边界。
 metadata 的 `lambdaform-mh` 已按原描述符映射 I，本编译域与其生命周期配置分开，
 无需为某一条描述符添加 metadata 白名单或新的运行时内核。
 `tests/derived_hidden_mixed_support_source.py` 使用实际模型和其他泛型 Object/I 形状，
