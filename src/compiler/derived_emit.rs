@@ -1,0 +1,856 @@
+//! Context32 emission for explicitly linked captured Classfiles.
+//!
+//! The existing symbolic verifier and numeric MASM emitter perform translation.
+//! This sparse adapter never indexes the dense original Catalog, renumbers its
+//! arrays, selects Java methods, or turns a missing provider into a stub.
+use super::{
+    classfile::ClassFile,
+    numeric::{self, Signature, StaticLinker, SymbolicReference, Type},
+    symbolic, translation_ir,
+};
+use crate::{
+    bytecode::ClassOrigin,
+    derived_source::{self, Artifact, Definition, Template},
+    files,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OriginalType {
+    pub runtime_type_id: u32,
+    pub class_file: Artifact,
+}
+
+/// The metadata adapter supplies a locked, independently source-derived field
+/// row. Its JSON pointer must identify this exact FieldID/holder/slot/offset.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceField {
+    pub constant: u16,
+    pub holder: u32,
+    pub declared_slot: u32,
+    pub field_id: u32,
+    pub offset: u32,
+    pub storage_bytes: u32,
+    pub metadata: Artifact,
+    pub metadata_pointer: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum Binding {
+    ClassLiteral {
+        constant: u16,
+        represented_type: u32,
+        class_type: u32,
+        label: String,
+    },
+    InstanceField(InstanceField),
+    OwnStaticField {
+        constant: u16,
+        declared_slot: u32,
+        field_id: u32,
+    },
+    NormalStatic {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        method_uid: u32,
+        code_sha256: String,
+        source_proof: Artifact,
+    },
+    SignaturePolymorphic {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        declaration_uid: u32,
+        label: String,
+        source_proof: Artifact,
+    },
+}
+impl Binding {
+    fn constant(&self) -> u16 {
+        match self {
+            Self::ClassLiteral { constant, .. }
+            | Self::OwnStaticField { constant, .. }
+            | Self::NormalStatic { constant, .. }
+            | Self::SignaturePolymorphic { constant, .. } => *constant,
+            Self::InstanceField(row) => row.constant,
+        }
+    }
+}
+
+/// All runtime identities are stable caller-supplied reservations. The logical
+/// verifier ClassID is retained separately and is never emitted as a TypeID.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkPlan {
+    pub schema: u32,
+    pub template_key: String,
+    pub definition_key: String,
+    pub object_type: u32,
+    pub original_types: Vec<OriginalType>,
+    pub bindings: Vec<Binding>,
+    pub domain_contract: Artifact,
+}
+
+#[derive(Serialize)]
+pub struct MethodOutput {
+    pub ordinal: u32,
+    pub method_uid: u32,
+    pub name: String,
+    pub descriptor: String,
+    pub access: u16,
+    pub original_code_sha256: String,
+    pub original_pcs: Vec<u16>,
+    pub instruction_count: usize,
+    pub reference_maps: Vec<numeric::ReferenceMap>,
+    pub assembly: String,
+    pub assembly_sha256: String,
+    pub clinit_uses_body_entry: bool,
+}
+
+#[derive(Serialize)]
+pub struct Emission {
+    pub schema: u32,
+    pub template_key: String,
+    pub definition: Definition,
+    pub logical_class_id: u32,
+    pub runtime_type_id: u32,
+    pub methods: Vec<MethodOutput>,
+    pub assembly: String,
+    pub assembly_sha256: String,
+    pub inputs: Vec<Artifact>,
+    pub bindings: Vec<Binding>,
+    pub bytecode_type_verified: bool,
+    pub assembly_emitted: bool,
+    pub native_providers_linked: bool,
+    pub runtime_admission_complete: bool,
+    pub remaining: Vec<String>,
+}
+
+struct Environment<'a> {
+    template: &'a Template,
+    definition: &'a Definition,
+    plan: &'a LinkPlan,
+    classes: BTreeMap<u32, ClassFile>,
+    names: BTreeMap<String, u32>,
+    bindings: BTreeMap<u16, &'a Binding>,
+}
+fn symbol(label: &str) -> Result<()> {
+    ensure!(
+        label.starts_with("boom_")
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "Invalid compiler provider symbol"
+    );
+    Ok(())
+}
+fn type_width(descriptor: &str) -> Result<usize> {
+    Ok(match symbolic::JavaType::field(descriptor)? {
+        symbolic::JavaType::Boolean | symbolic::JavaType::Byte => 1,
+        symbolic::JavaType::Char | symbolic::JavaType::Short => 2,
+        symbolic::JavaType::Int | symbolic::JavaType::Float => 4,
+        _ => 8,
+    })
+}
+impl<'a> Environment<'a> {
+    fn new(template: &'a Template, definition: &'a Definition, plan: &'a LinkPlan) -> Result<Self> {
+        ensure!(
+            plan.schema == 1
+                && plan.template_key == template.key
+                && plan.definition_key == definition.key,
+            "Link plan identity differs from reservation"
+        );
+        ensure!(
+            definition.template == template.key
+                && definition.methods.len() == template.methods.len()
+                && definition.fields.len() == template.fields.len(),
+            "Definition members differ from captured Classfile"
+        );
+        ensure!(
+            definition.loader == template.provenance.loader
+                && definition.loader_generation == template.provenance.loader_generation
+                && definition.class_data_present == template.provenance.class_data_present,
+            "Definition loader identity differs"
+        );
+        ensure!(
+            definition
+                .methods
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .len()
+                == definition.methods.len()
+                && definition
+                    .fields
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    == definition.fields.len(),
+            "Definition reuses a method or field identity"
+        );
+        let domain: serde_json::Value =
+            serde_json::from_slice(&plan.domain_contract.read_verified()?)?;
+        ensure!(
+            domain["template_key"] == template.key
+                && domain["loader"] == template.provenance.loader
+                && domain["module"] == template.provenance.module
+                && domain["lookup_host_sha256"] == template.provenance.lookup_host.digest.sha256,
+            "Source-domain contract does not bind template/loader/module/host"
+        );
+        ensure!(
+            domain["definition_flags"].as_u64()
+                == Some(u64::from(template.provenance.definition_flags)),
+            "Source-domain flags differ"
+        );
+        let mut classes = BTreeMap::new();
+        let mut names = BTreeMap::new();
+        names.insert(template.name.clone(), definition.runtime_type_id);
+        for row in &plan.original_types {
+            let class = ClassFile::parse(&row.class_file.read_verified()?)?;
+            ensure!(
+                row.runtime_type_id != definition.runtime_type_id
+                    && classes.insert(row.runtime_type_id, class).is_none(),
+                "Duplicate/runtime definition TypeID collision"
+            );
+            let class = &classes[&row.runtime_type_id];
+            ensure!(
+                names
+                    .insert(class.name.clone(), row.runtime_type_id)
+                    .is_none(),
+                "Ambiguous source name in explicit loader mapping"
+            );
+        }
+        ensure!(
+            classes
+                .get(&plan.object_type)
+                .is_some_and(|c| c.name == "java/lang/Object" && c.super_name.is_empty()),
+            "Root Object source identity is missing"
+        );
+        let mut bindings = BTreeMap::new();
+        for row in &plan.bindings {
+            ensure!(
+                bindings.insert(row.constant(), row).is_none(),
+                "Duplicate CP binding"
+            );
+        }
+        let env = Self {
+            template,
+            definition,
+            plan,
+            classes,
+            names,
+            bindings,
+        };
+        // Detect loops without assuming dense IDs, including the new definition.
+        for &id in env.names.values() {
+            env.ancestors(id)?;
+        }
+        Ok(env)
+    }
+    fn id(&self, name: &str) -> Result<u32> {
+        self.names
+            .get(name)
+            .copied()
+            .with_context(|| format!("Unbound stable runtime type: {name}"))
+    }
+    fn ty(&self, ty: &symbolic::JavaType) -> Result<Type> {
+        use symbolic::JavaType as J;
+        Ok(match ty {
+            J::Boolean | J::Byte | J::Char | J::Short | J::Int => Type::I32,
+            J::Long => Type::I64,
+            J::Float => Type::F32,
+            J::Double => Type::F64,
+            J::Void => Type::Void,
+            J::Object(name) => Type::LinkedObject(self.id(name)? as usize),
+            J::Array { .. } => {
+                bail!("Captured-array emission needs explicit retained array TypeID metadata")
+            }
+        })
+    }
+    fn descriptor(&self, descriptor: &str, receiver: Option<u32>) -> Result<Signature> {
+        let mt = symbolic::MethodType::parse(descriptor)?;
+        let mut arguments = Vec::new();
+        if let Some(id) = receiver {
+            arguments.push(Type::LinkedObject(id as usize));
+        }
+        for ty in &mt.parameters {
+            arguments.push(self.ty(ty)?);
+        }
+        Ok(Signature {
+            arguments,
+            result: self.ty(&mt.result)?,
+        })
+    }
+    fn ancestors(&self, id: u32) -> Result<BTreeSet<u32>> {
+        let mut seen = BTreeSet::new();
+        let mut active = BTreeSet::new();
+        fn visit(
+            env: &Environment<'_>,
+            id: u32,
+            seen: &mut BTreeSet<u32>,
+            active: &mut BTreeSet<u32>,
+        ) -> Result<()> {
+            ensure!(active.insert(id), "Cycle in explicit sparse type mapping");
+            if !seen.insert(id) {
+                active.remove(&id);
+                return Ok(());
+            }
+            let (parent, interfaces) = if id == env.definition.runtime_type_id {
+                (&env.template.superclass, &env.template.interfaces)
+            } else {
+                let c = env.classes.get(&id).context("Unknown sparse TypeID")?;
+                (&c.super_name, &c.interface_names)
+            };
+            for name in std::iter::once(parent).chain(interfaces.iter()) {
+                if !name.is_empty() {
+                    // A missing ancestor cannot authorize assignability. It may
+                    // remain outside this method's finite source environment.
+                    if let Some(&next) = env.names.get(name) {
+                        visit(env, next, seen, active)?;
+                    }
+                }
+            }
+            active.remove(&id);
+            Ok(())
+        }
+        visit(self, id, &mut seen, &mut active)?;
+        Ok(seen)
+    }
+    fn original_member(
+        &self,
+        holder: u32,
+        slot: u32,
+        owner: &str,
+        name: &str,
+    ) -> Result<&super::classfile::Method> {
+        let class = self
+            .classes
+            .get(&holder)
+            .context("Original method holder is not source-bound")?;
+        ensure!(
+            class.name == owner,
+            "CP symbolic method owner differs from original holder"
+        );
+        let method = class
+            .methods
+            .get(slot as usize)
+            .context("Original method slot is missing")?;
+        ensure!(method.name == name, "Original method name differs");
+        Ok(method)
+    }
+}
+impl StaticLinker for Environment<'_> {
+    fn context_bytes(&self) -> usize {
+        32
+    }
+    fn initializer_source_abi(&self) -> u32 {
+        2
+    }
+    fn normal_class_mirrors(&self) -> bool {
+        true
+    }
+    fn runtime_frames(&self) -> bool {
+        true
+    }
+    fn runtime_stack_probe(&self) -> bool {
+        true
+    }
+    fn class_id(&self, class: &ClassFile) -> Result<usize> {
+        ensure!(
+            class.name == self.template.name,
+            "Derived owner identity differs"
+        );
+        Ok(self.definition.runtime_type_id as usize)
+    }
+    fn signature(&self, _: &ClassFile, method: &super::classfile::Method) -> Result<Signature> {
+        self.descriptor(
+            &method.descriptor,
+            (method.access & 8 == 0).then_some(self.definition.runtime_type_id),
+        )
+    }
+    fn type_target(&self, _: &ClassFile, name: &str) -> Result<(usize, Type)> {
+        let id = self.id(name)? as usize;
+        Ok((id, Type::LinkedObject(id)))
+    }
+    fn assignable(&self, from: Type, to: Type) -> Result<bool> {
+        if from == to || from == Type::Null && to.is_reference() {
+            return Ok(true);
+        }
+        Ok(match (from, to) {
+            (Type::LinkedObject(a), Type::LinkedObject(b)) => self
+                .ancestors(u32::try_from(a)?)?
+                .contains(&u32::try_from(b)?),
+            _ => false,
+        })
+    }
+    fn reference_join(&self, a: Type, b: Type) -> Result<Option<Type>> {
+        if self.assignable(a, b)? {
+            return Ok(Some(b));
+        }
+        if self.assignable(b, a)? {
+            return Ok(Some(a));
+        }
+        Ok((a.is_reference() && b.is_reference())
+            .then_some(Type::LinkedObject(self.plan.object_type as usize)))
+    }
+    fn resolve(&self, _: &ClassFile, _: u16) -> Result<(usize, Signature)> {
+        bail!("Derived calls require exact symbolic CP bindings")
+    }
+    fn symbolic_reference(
+        &self,
+        value: &symbolic::Constant,
+        cp: u16,
+        opcode: u8,
+    ) -> Result<SymbolicReference> {
+        use symbolic::Constant as C;
+        let binding = *self
+            .bindings
+            .get(&cp)
+            .with_context(|| format!("Unbound captured CP{cp}/opcode{opcode:02x}"))?;
+        Ok(match (value, binding) {
+            (
+                C::Class(name),
+                Binding::ClassLiteral {
+                    represented_type,
+                    class_type,
+                    label,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    matches!(opcode, 0x12 | 0x13) && self.id(name)? == *represented_type,
+                    "Class literal source mismatch"
+                );
+                ensure!(
+                    self.classes
+                        .get(class_type)
+                        .is_some_and(|c| c.name == "java/lang/Class"),
+                    "Class literal result is not original Class"
+                );
+                symbol(label)?;
+                SymbolicReference::ExternalCall(
+                    label.clone(),
+                    Signature {
+                        arguments: vec![],
+                        result: Type::LinkedObject(*class_type as usize),
+                    },
+                    false,
+                )
+            }
+            (
+                C::Field {
+                    owner,
+                    name,
+                    descriptor,
+                },
+                Binding::InstanceField(row),
+            ) => {
+                ensure!(
+                    matches!(opcode, 0xb4 | 0xb5),
+                    "Instance field CP used by wrong opcode"
+                );
+                let class = self
+                    .classes
+                    .get(&row.holder)
+                    .context("Field holder source missing")?;
+                ensure!(class.name == *owner, "Field symbolic holder differs");
+                let field = class
+                    .field_info
+                    .get(row.declared_slot as usize)
+                    .context("Original field slot missing")?;
+                ensure!(
+                    field.name == *name && field.descriptor == *descriptor && field.access & 8 == 0,
+                    "Original field declaration differs"
+                );
+                let meta: serde_json::Value =
+                    serde_json::from_slice(&row.metadata.read_verified()?)?;
+                let meta = meta
+                    .pointer(&row.metadata_pointer)
+                    .context("Original field metadata row missing")?;
+                for (key, expected) in [
+                    ("field_id", row.field_id),
+                    ("holder", row.holder),
+                    ("declared_slot", row.declared_slot),
+                    ("offset", row.offset),
+                    ("storage_bytes", row.storage_bytes),
+                ] {
+                    ensure!(
+                        meta[key].as_u64() == Some(u64::from(expected)),
+                        "Original field metadata {key} mismatch"
+                    );
+                }
+                ensure!(
+                    row.storage_bytes as usize == type_width(descriptor)?,
+                    "Field width differs from exact descriptor"
+                );
+                SymbolicReference::InstanceField(numeric::LinkedInstanceField {
+                    owner: row.holder as usize,
+                    index: row.declared_slot as usize,
+                    offset: row.offset as usize,
+                    ty: self.ty(&symbolic::JavaType::field(descriptor)?)?,
+                    access: field.access,
+                    narrow: descriptor.as_bytes()[0],
+                    receiver: Type::LinkedObject(row.holder as usize),
+                    mapping: None,
+                    storage_bytes: row.storage_bytes as usize,
+                })
+            }
+            (
+                C::Field {
+                    owner,
+                    name,
+                    descriptor,
+                },
+                Binding::OwnStaticField {
+                    declared_slot,
+                    field_id,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    matches!(opcode, 0xb2 | 0xb3) && owner == &self.template.name,
+                    "Static field source owner differs"
+                );
+                let field = self
+                    .template
+                    .fields
+                    .get(*declared_slot as usize)
+                    .context("Derived static field slot missing")?;
+                ensure!(
+                    field.name == *name
+                        && field.descriptor == *descriptor
+                        && field.access & 8 != 0
+                        && self.definition.fields.get(*declared_slot as usize) == Some(field_id),
+                    "Derived static field declaration/reservation mismatch"
+                );
+                SymbolicReference::StaticField(numeric::LinkedField {
+                    owner: self.definition.runtime_type_id as usize,
+                    index: *declared_slot as usize,
+                    ty: self.ty(&symbolic::JavaType::field(descriptor)?)?,
+                    access: field.access,
+                    narrow: descriptor.as_bytes()[0],
+                })
+            }
+            (
+                C::Method {
+                    owner,
+                    name,
+                    descriptor,
+                    interface,
+                },
+                Binding::NormalStatic {
+                    holder,
+                    declared_slot,
+                    method_uid,
+                    code_sha256,
+                    source_proof,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    opcode == 0xb8 && !interface,
+                    "Normal static binding used by other invocation"
+                );
+                let method = self.original_member(*holder, *declared_slot, owner, name)?;
+                ensure!(
+                    method.descriptor == *descriptor
+                        && method.access & 8 != 0
+                        && method.access & 0x500 == 0,
+                    "Normal static declaration differs"
+                );
+                let code = method
+                    .code
+                    .as_ref()
+                    .context("Normal static target has no Java Code")?;
+                ensure!(
+                    files::digest_bytes(&code.bytes).sha256 == *code_sha256,
+                    "Normal static Code changed"
+                );
+                let proof: serde_json::Value =
+                    serde_json::from_slice(&source_proof.read_verified()?)?;
+                ensure!(
+                    proof["method_uid"].as_u64() == Some(u64::from(*method_uid))
+                        && proof["code_sha256"] == *code_sha256
+                        && proof["normal_entry_provided"] == true
+                        && proof["normal_body_provided"] == true,
+                    "Normal static entry/body source binding missing"
+                );
+                SymbolicReference::DirectCall {
+                    method: *method_uid as usize,
+                    signature: self.descriptor(descriptor, None)?,
+                    is_static: true,
+                    constructor: false,
+                    protected_receiver: None,
+                }
+            }
+            (
+                C::Method {
+                    owner,
+                    name,
+                    descriptor,
+                    interface,
+                },
+                Binding::SignaturePolymorphic {
+                    holder,
+                    declared_slot,
+                    declaration_uid,
+                    label,
+                    source_proof,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    opcode == 0xb6 && !interface,
+                    "Signature-polymorphic binding requires original invokevirtual"
+                );
+                let method = self.original_member(*holder, *declared_slot, owner, name)?;
+                ensure!(
+                    method.access & 0x188 == 0x180
+                        && method.code.is_none()
+                        && method
+                            .runtime_visible_annotations
+                            .iter()
+                            .any(|s| s == "Ljava/lang/invoke/MethodHandle$PolymorphicSignature;"),
+                    "Target is not an original native varargs signature-polymorphic declaration"
+                );
+                let proof: serde_json::Value =
+                    serde_json::from_slice(&source_proof.read_verified()?)?;
+                ensure!(
+                    proof["declaration_uid"].as_u64() == Some(u64::from(*declaration_uid))
+                        && proof["invocation_descriptor"] == *descriptor
+                        && proof["source_opcode"] == 0xb6
+                        && proof["label"] == *label,
+                    "Signature-polymorphic source-site binding differs"
+                );
+                symbol(label)?;
+                SymbolicReference::ExternalCall(
+                    label.clone(),
+                    self.descriptor(descriptor, Some(*holder))?,
+                    true,
+                )
+            }
+            _ => bail!("Captured CP{cp} binding kind does not match original symbolic operand"),
+        })
+    }
+}
+
+/// Translate exact original Code through the existing verifier/emitter. This is
+/// an offline compilation result; required native providers and metadata remain
+/// explicit independent admission obligations.
+pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Result<Emission> {
+    let actual = derived_source::analyze_captured(&template.input, &template.parent)?;
+    ensure!(
+        serde_json::to_value(&actual)? == serde_json::to_value(template)?,
+        "Captured template was modified after intake"
+    );
+    ensure!(
+        template.symbolic_decode_complete,
+        "Captured Code is not symbolically complete"
+    );
+    let class = ClassFile::parse(&template.input.class_file.read_verified()?)?;
+    let links = Environment::new(template, definition, plan)?;
+    let unit = translation_ir::Class {
+        schema: symbolic::SCHEMA,
+        class_id: definition.logical_class_id as usize,
+        origin: ClassOrigin {
+            loader: template.provenance.loader.clone(),
+            binary_name: template.name.replace('/', "."),
+            source_id: format!("captured-derived:{}", template.key),
+            jar_entry: String::new(),
+            java_class_major: template.major,
+            sha256: template.input.class_file.digest.sha256.clone(),
+            generated: None,
+        },
+        name: template.name.clone(),
+        access: template.access,
+        superclass: template.superclass.clone(),
+        interfaces: template.interfaces.clone(),
+        fields: template
+            .fields
+            .iter()
+            .map(|f| translation_ir::Field {
+                name: f.name.clone(),
+                descriptor: f.descriptor.clone(),
+                access: f.access,
+                constant_value: f.constant_value,
+            })
+            .collect(),
+        nest_host: template.raw_nest_host.clone(),
+        nest_members: template.raw_nest_members.clone(),
+        record_components: None,
+        source_file: None,
+        constants: template
+            .constants
+            .iter()
+            .filter_map(|c| c.used_symbol.clone().map(|s| (c.index, s)))
+            .collect(),
+        methods: template
+            .methods
+            .iter()
+            .zip(&definition.methods)
+            .map(|(m, &id)| {
+                Ok(translation_ir::Method {
+                    id: id as usize,
+                    name: m.name.clone(),
+                    descriptor: m.descriptor.clone(),
+                    access: m.access,
+                    signature: Some(symbolic::MethodType::parse(&m.descriptor)?),
+                    code_sha256: m.code_sha256.clone(),
+                    body_kind: "original_captured_Java_Code".into(),
+                    body: m.body.clone(),
+                    line_numbers: vec![],
+                    diagnostic: m.diagnostic.clone(),
+                })
+            })
+            .collect::<Result<_>>()?,
+        diagnostic: None,
+        type_layout_and_link_verified: false,
+        assembly_emitted: false,
+    };
+    let mut methods = Vec::new();
+    let mut assembly = String::new();
+    for (ordinal, (&uid, method)) in definition.methods.iter().zip(&template.methods).enumerate() {
+        // The ordinary selector performs these final-field checks during its
+        // dependency pass. This offline adapter does not invoke that selector;
+        // preserve the same source predicates before prepared emission.
+        for instruction in &method
+            .body
+            .as_ref()
+            .context("Missing captured Java body")?
+            .instructions
+        {
+            if instruction.effective_opcode() == 0xb3 {
+                let cp = instruction
+                    .constant()
+                    .context("Static store has no CP operand")?;
+                if let Some(Binding::OwnStaticField { declared_slot, .. }) =
+                    links.bindings.get(&cp).copied()
+                {
+                    let field = template
+                        .fields
+                        .get(*declared_slot as usize)
+                        .context("Final-field store declaration slot missing")?;
+                    ensure!(
+                        field.access & 0x10 == 0 || method.name == "<clinit>",
+                        "Final static fields may only be assigned by their declaring class initializer"
+                    );
+                }
+            }
+            if instruction.effective_opcode() == 0xb5 {
+                let cp = instruction
+                    .constant()
+                    .context("Instance store has no CP operand")?;
+                if let Some(Binding::InstanceField(row)) = links.bindings.get(&cp).copied() {
+                    let field = links
+                        .classes
+                        .get(&row.holder)
+                        .and_then(|class| class.field_info.get(row.declared_slot as usize))
+                        .context("Final instance store declaration slot missing")?;
+                    ensure!(
+                        field.access & 0x10 == 0
+                            || method.name == "<init>" && row.holder == definition.runtime_type_id,
+                        "Final instance fields may only be assigned by their declaring constructor"
+                    );
+                }
+            }
+        }
+        let prepared = numeric::prepare_symbolic_method(&class, ordinal, &unit, &links)?;
+        let (raw, count) = numeric::emit_prepared_linked_function(
+            &class,
+            ordinal,
+            uid as usize,
+            &links,
+            &prepared,
+        )?;
+        ensure!(
+            count == prepared.instruction_count(),
+            "Numeric emission instruction count differs"
+        );
+        // Identical to batch_compile::context32_initialization_calls. Keep the
+        // original emitter/default ABI unchanged for all existing consumers.
+        let body = raw.replace("call boom_class_ensure\n", "call boom_class_ensure32\n");
+        let sha = files::digest_bytes(body.as_bytes()).sha256;
+        assembly.push_str(&body);
+        methods.push(MethodOutput {
+            ordinal: ordinal as u32,
+            method_uid: uid,
+            name: method.name.clone(),
+            descriptor: method.descriptor.clone(),
+            access: method.access,
+            original_code_sha256: method
+                .code_sha256
+                .clone()
+                .context("Native/abstract captured methods require an independent provider")?,
+            original_pcs: method
+                .body
+                .as_ref()
+                .unwrap()
+                .instructions
+                .iter()
+                .map(|i| i.pc)
+                .collect(),
+            instruction_count: count,
+            reference_maps: prepared.reference_maps(),
+            assembly: body,
+            assembly_sha256: sha,
+            clinit_uses_body_entry: method.name == "<clinit>",
+        });
+    }
+    let mut inputs = vec![
+        template.input.class_file.clone(),
+        template.input.capture.clone(),
+        template.input.provenance.clone(),
+        template.parent.source_seal.clone(),
+        template.provenance.lookup_host.clone(),
+        template.provenance.generator.clone(),
+        plan.domain_contract.clone(),
+    ];
+    inputs.extend(plan.original_types.iter().map(|t| t.class_file.clone()));
+    for binding in &plan.bindings {
+        match binding {
+            Binding::InstanceField(f) => inputs.push(f.metadata.clone()),
+            Binding::NormalStatic { source_proof, .. }
+            | Binding::SignaturePolymorphic { source_proof, .. } => {
+                inputs.push(source_proof.clone())
+            }
+            _ => (),
+        }
+    }
+    for input in &inputs {
+        input.read_verified()?;
+    }
+    Ok(Emission {
+        schema: 1,
+        template_key: template.key.clone(),
+        definition: definition.clone(),
+        logical_class_id: definition.logical_class_id,
+        runtime_type_id: definition.runtime_type_id,
+        methods,
+        assembly_sha256: files::digest_bytes(assembly.as_bytes()).sha256,
+        assembly,
+        inputs,
+        bindings: plan.bindings.clone(),
+        bytecode_type_verified: true,
+        assembly_emitted: true,
+        native_providers_linked: false,
+        runtime_admission_complete: false,
+        remaining: vec![
+            "actual ASM/COFF and native provider imports/definitions".into(),
+            "per-definition expanded Class/TYPE/LOUT/static/initializer/FieldMap metadata".into(),
+            "ordinary member/Trace/GC/canonical-Class and publication transaction".into(),
+            "definition-time access/annotation/domain authorization and actual Java execution"
+                .into(),
+        ],
+    })
+}
+
+#[cfg(test)]
+#[path = "derived_emit_tests.rs"]
+mod tests;

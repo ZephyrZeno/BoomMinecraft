@@ -49,7 +49,8 @@ classData 的实际对象值属于当次定义，不作为共享模板身份。
 cargo test --lib derived_source::tests --target-dir .boom/derived-source-tests/cargo-target
 ```
 
-此入口不执行 Java、不生成汇编、不链接镜像，也不修改游戏状态。
-Context32 类型验证与汇编发射、实际 CP 绑定、规范 Class/成员/Frame/静态存储/初始化/根引用
-的发布以及弱隐藏类的生命周期仍须分别实现和验证。最终玩家启动流程应自动完成必要准备，
+此来源入口不执行 Java、不生成汇编、不链接镜像，也不修改游戏状态。
+后续的 Context32 类型验证、真实输入的汇编发射及成员目录追加见
+[派生类编译记录](DERIVED_CLASS_COMPILATION.md)。规范 Class/成员/Frame/静态存储/初始化/根引用
+的实际发布以及弱隐藏类的生命周期仍须分别验证。最终玩家启动流程应自动完成必要准备，
 启动器界面继续只提供启动游戏的操作。
