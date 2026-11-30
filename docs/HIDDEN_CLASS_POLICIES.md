@@ -59,3 +59,46 @@ threads. It covers old ABI delegates, distinct definitions, request/metadata
 rejection without reservation and complete pending Context preservation. It
 does not execute the captured Java methods, prove caller-sensitive invocation,
 implement hidden-class unloading or establish complete Minecraft startup.
+
+## Captured reference lambdas: ABI5
+
+`hidden_class_define_v5.asm.inc` adds the independent
+`caller-captured-reference-lambda` domain. The
+`hidden-class-captured-policy-source.py` renderer composes the complete ABI1..4
+delegate with the new front. Only a pool explicitly declaring ABI5 selects the
+new front. Old pool versions retain their original instructions and validation;
+private symbol renames are the only changes to their composed machine prefix.
+Pool, policy, template, slot, bank and record widths remain unchanged.
+
+Profile3 describes a source-proven hidden nestmate in a registered application
+loader. Policy64 requires flags7, initialize mask2, ClassData mode3, ClassData
+type/layout zero, hidden Class flags2, nullable initializer1, zero static cells
+and two source methods. Mode3 requires an actual NULL ClassData argument. A
+nonnull argument, wrong name, lookup, loader, protection domain or flags cannot
+consume a definition slot. The host protection domain still comes from the
+unchanged shared query. Flags7 explicitly retain strong binding; this fixed
+image implementation does not claim weak hidden-class unloading.
+
+The captured 554-byte Class has two private final reference fields, a real
+private constructor and a public interface method, with no `<clinit>`.
+Namespace allocation, field layout, constructor reflection rows, interface
+dispatch and compilation of those methods belong to the separate source and
+compiler stages. This native definition service neither invents a factory nor
+executes the constructor or interface method. Its NULL initializer uses the
+existing NoWork transition without creating a D0 or failure-root cell. Normal
+instance construction must also honor superclass initialization; this component
+test does not establish that later call path.
+
+Run its source guards with
+`D:/Dev/Python312/python.exe tests/hidden_class_captured_policy_source.py`.
+Native verification of the unchanged new production object covers the old
+ABI1..4 matrix (34 groups, 43 requests) and the ABI5 matrix (25 groups, 36
+requests). The latter checks NULL ClassData, fresh canonical mirrors, mixed old
+and new profiles, invalid requests without reservation, complete pending
+Context32 preservation, four OS threads defining eight independent Classes,
+explicit bank exhaustion and real heap collection after publication. That
+collection proves quiescent root retention and withdrawal of temporary request
+roots. Captured Java Code, object construction, caller-sensitive invocation,
+complete VM execution and Minecraft startup remain outside these tests. The
+current original-game image still uses ABI4 until its new source metadata and
+compiled methods are integrated and validated separately.
