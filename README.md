@@ -14,6 +14,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[汇编窗口与回调网关](docs/CLIENT_WINDOW_GATEWAY.md)，复用同一个 Win32 窗口和 Vulkan 资源，实现消息队列、强回调根、错误停止和关闭重试。12 项源码检查、12 组／43 次原生请求及独立审查通过；真实线程屏障验证回调返回与外线程根快照结束竞争时，清理仅完成一次、计数不下溢。130 个根单元目前只在原生测试夹具登记，生产 Java 回调分发保持禁用；原版调用适配、实际 VM 根接线和游戏窗口仍未完成。
 
+新增[原版着色器 Vulkan 构建工具](docs/VULKAN_SHADER_TRANSLATION.md)，首个配置将原版 blit_screen 的顶点与片元程序转换为 SPIR-V，从原 Class 字节码核对四顶点、POSITION 布局与六个索引，并保留原 main 运算。34 项源码检查与独立审查通过；两份着色器的实际／规范构建逐字节相同，glslang 内置 SPIRV-Tools 验证通过。其余七个 UI 程序仍是来源清单，GPU 绘制管线、渲染帧所有权和原版调用适配尚未接入；这项构建验证不代表游戏画面已完成。新增构建工具只安装在 D:\Dev，原版资源及生成模块不提交到 Git。
+
 新增[原始来源增量与缓存汇编重放接口](docs/ORIGINAL_SOURCE_DELTA.md)，自动核对旧 Class／Code／函数前缀并提取新选入的原编译器过程。真实44个函数的重放与机器输入逐字节一致，18项边界回归通过；配套元数据、诊断和实际执行继续分别核验。
 
 **项目处于开发阶段，完整 Minecraft 客户端和世界尚未启动。** 当前[原生初始化链](docs/NATIVE_RUNTIME_35.md)已完成 System 三阶段到 VM4；[内存接入镜像](docs/UNSAFE_OWNED_MEMORY.md)、[Windows NIO 登记](docs/WINDOWS_NIO_INIT_IDS.md)、[文件属性查询](docs/WINDOWS_NIO_ATTRIBUTES.md)、[RAF 文件操作](docs/RANDOM_ACCESS_FILE_IO.md)和[Perf 汇编服务](docs/PERF_NATIVE.md)已逐步接入原版初始化。[新的 Inflater 所有权与数组接口](docs/INFLATER_RW_OWNER.md)实际完成 14 个原 Java 测试的精确 JDK 对照，包含已修正的错误消息；[反射数组分配](docs/REFLECTION_ARRAY_ALLOCATION.md)的 49 个有效用例也已通过原 API 对照。原版专用服务器 `Main --help` 已越过 `Inflater.initIDs`，[Class.forName 汇编修复](docs/CLASS_LOOKUP_CNFE.md)已修正参数顺序并构造真实缺类异常；[原版系统／平台加载器的预链接查找](docs/CLASS_LOOKUP_BUILTIN.md)已通过 10 个原生用例，包含应用类及实际模块归属。
