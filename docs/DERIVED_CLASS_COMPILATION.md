@@ -92,11 +92,26 @@ Static 和 delegate 来源域的既有结果接受条件保持独立。
 新 `definition_assembly_mh_delegate` 与对应纯来源测试核对该独立编译域，
 旧引用、静态与 Special 模板的 Code/support 完整输出继续重放。
 
+`LinkPlan.retained_arrays` 可显式绑定已有的一维引用数组，不分配新数组身份，也不伪造数组
+Classfile 或固定 LOUT。每行含 `descriptor`、`runtime_type_id`、`component_type_id`、
+`source_proof`（标准锁定 Artifact）和指向证明行的 JSON `metadata_pointer`。
+编译器核原组件 Class、来源 epoch、bootstrap/java.base、kind2/shift3 与 TypeDesc 符号，
+将数组表示为原稳定的 MetadataReference；类型检查、数组长度与 `aaload` 复用现有通用后端。
+空映射保持旧行为；未绑定数组、原始类型数组和多维数组仍明确拒绝。
+
+`definition_assembly_mh_spread` 是独立的引用 spread 编译域，保留原
+`checkSpreadArgument(Object,int)` 普通静态 entry/body、Object[] 映射和实际 mode2 调用点。
+它不放宽旧 `definition_assembly` 的单一 ClassData 普通静态绑定限制。
+`tests/derived_hidden_spread_support_source.py` 用显式来源输入核数组证明、原调用与支持段，
+并拒绝缺失／错配的数组身份、普通调用、PC 和签名。实际当前 Object[] 成功分支的来源已核；
+同一原 helper 的其他数组分支仍有独立 native 待实现，不能据此宣称其所有控制流已闭合。
+
 ## 验证边界
 
 来源入口原有 14 项 Rust 测试和成员来源工具原有 15 项测试保留既有验收。
-发射器本批 21 项 Rust 测试通过，包含 Void 不产生栈值、精确 I 的原 `IRETURN`、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源与抽象普通 virtual 的完整 dispatcher 绑定。
-支持源另对照七套实际模型和十个拒绝边界；旧六套模板的 48 个定义、96 个方法的完整 ASM 重放不变。
+发射器本批 26 项 Rust 测试通过，包含 Void 不产生栈值、精确 I 的原 `IRETURN`、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源、抽象普通 virtual 的完整 dispatcher 绑定及原数组身份／元数据／索引类型边界。
+支持源另保留旧十套实际模型的完整输出，并有 spread 来源的 23 项正例／拒绝检查；
+旧十套模板的 80 个定义、160 个方法的完整 ASM 已由新增数组映射后的编译器重放不变。
 八份实际汇编已由冻结的编译工具重放并逐字节比较；代码单元和三个成员数据单元
 分别通过两次独立 ML64 及完整 COFF 比较，包含符号、重定位和展开信息。
 

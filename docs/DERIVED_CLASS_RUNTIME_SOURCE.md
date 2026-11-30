@@ -43,6 +43,15 @@ metadata admission preserves both call forms and does not replace the virtual
 call with a fixed target. The earlier MH `invoke`, DMH static and DMH Special
 profiles retain their original entry domains.
 
+The captured spread form `LambdaForm$MH.invoke(Object,Object)Object` also uses
+the existing `lambdaform-mh` profile; it needs no namespace/runtime source
+rule change. Its original Code first calls `checkSpreadArgument(Object,int)`
+with expected length2, casts the argument to Object[], reads elements0/1, and
+executes three `invokeBasic` calls. The new ordinary helper binding, array
+operations and both repeated CP occurrences remain obligations of the original
+bytecode compiler and support producer. Metadata admission preserves their
+Code/Frame identities and does not implement a spread adapter itself.
+
 ## Library interface
 
 ```python

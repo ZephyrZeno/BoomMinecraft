@@ -80,8 +80,9 @@ def _special_key(site):
 
 
 def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdaform-mh'):
-    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static', 'lambdaform-dmh-special', 'lambdaform-mh-delegate'), "Unknown hidden support compilation profile")
+    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static', 'lambdaform-dmh-special', 'lambdaform-mh-delegate', 'lambdaform-mh-spread'), "Unknown hidden support compilation profile")
     delegate = compilation_profile == 'lambdaform-mh-delegate'
+    spread = compilation_profile == 'lambdaform-mh-spread'
     special = compilation_profile == 'lambdaform-dmh-special'
     dmh = special or compilation_profile == 'lambdaform-dmh-static'
     _require(namespace.get('flags') == 10 and namespace.get('initialize') == 1 and
@@ -187,7 +188,7 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
                                 'InstanceField', signature_kind} | ({'NormalVirtual'} if delegate else set()), "Unknown emitter binding domain for explicit profile")
         literals, statics, normals = [groups.get(key, []) for key in
                                       ('ClassLiteral', 'OwnStaticField', 'NormalStatic')]
-        _require(len(literals) == len(statics) == 1 and (len(normals) >= 1 if dmh else len(normals) == 1),
+        _require(len(literals) == len(statics) == 1 and (len(normals) == 2 if spread else len(normals) >= 1 if dmh else len(normals) == 1),
                  "Missing or extra ClassData bindings")
         _require(literals[0]['represented_type'] == typ and literals[0]['class_type'] == 4484 and
                  literals[0]['label'] == literal and statics[0]['field_id'] == fid and
@@ -200,6 +201,32 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             _sha(normal['code_sha256'])
             _integer(normal['method_uid'], 1, 0xffffffff, "Invalid original static method UID")
             _sha(normal['source_proof']['digest']['sha256'])
+        if spread:
+            arrays = compiled.get('retained_arrays', [])
+            _require(len(arrays) == 1 and arrays[0]['descriptor'] == '[Ljava/lang/Object;' and
+                     arrays[0]['component_type_id'] == 4591,
+                     "Spread requires its original retained Object array identity")
+            _integer(arrays[0]['runtime_type_id'], 1, namespace['old_type_capacity'] - 1,
+                     "Retained array must precede the new definition namespace")
+            _sha(arrays[0]['source_proof']['digest']['sha256'])
+            _require(isinstance(arrays[0]['metadata_pointer'], str) and
+                     arrays[0]['metadata_pointer'].startswith('/'),
+                     "Retained array needs its exact source-row JSON pointer")
+            checks = [b for b in normals if b['holder'] == 4944 and b['method_uid'] == 46816]
+            calls = compiled.get('ordinary_static_calls', [])
+            _require(len(checks) == len(calls) == 1 and checks[0]['declared_slot'] == 10,
+                     "Spread needs the original checkSpreadArgument static entry")
+            check, call = checks[0], calls[0]
+            _require(call['method_name'] == 'checkSpreadArgument' and
+                     call['invocation_descriptor'] == '(Ljava/lang/Object;I)V' and
+                     call['source_opcode'] == 184 and
+                     all(call[key] == check[key] for key in
+                         ('constant', 'holder', 'declared_slot', 'method_uid', 'code_sha256')),
+                     "Spread ordinary static source contract differs")
+            pcs = invoke.get('original_PC_sequence', invoke.get('original_pcs', []))
+            _require(call['occurrences'] and all(use['method_ordinal'] == invoke['ordinal'] and
+                     use['opcode'] == 184 and use['PC'] in pcs for use in call['occurrences']),
+                     "Ordinary spread check is not an original invoke PC")
         _require(all(b['storage_bytes'] == 8 for b in groups.get('InstanceField', [])),
                  "Primitive instance fields are outside this support domain")
         if delegate:
@@ -445,3 +472,13 @@ def definition_assembly_mh_delegate(namespace, compiler_slots, epoch, token, roo
     """
     return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
                                compilation_profile='lambdaform-mh-delegate')
+
+
+def definition_assembly_mh_spread(namespace, compiler_slots, epoch, token, root_symbol):
+    """Original spread check, retained Object[] and reference invokeBasic sites.
+
+    The compiler emits the original array casts/loads through the existing typed
+    array runtime. This renderer adds no array layout, Java body or native check.
+    """
+    return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
+                               compilation_profile='lambdaform-mh-spread')

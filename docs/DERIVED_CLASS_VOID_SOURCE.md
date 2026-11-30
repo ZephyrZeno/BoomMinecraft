@@ -96,3 +96,23 @@ Integer call results require the compiler and native Special signature path's
 separate evidence. This source admission adds no boxing, object result root,
 field or primitive type identity. Existing full BSGN keys still require an
 explicit capacity rebase when the containing namespace grows.
+
+## Existing MH spread declaration
+
+The later1067-byte MH template still declares static
+`invoke(Object,Object)Object`, has one static LF reference and uses the same
+bootstrap definition domain. Its76-byte entry first calls original
+`MethodHandleImpl.checkSpreadArgument(Object,int)` with expected length2,
+then casts the argument to Object[] and executes `aaload` for elements0 and1.
+Species_LLL fields supply three handles. The first two invokeBasic calls share
+CP30 atPC35/52; CP38 atPC72 combines their results. ClassData initialization
+remains a separate original12-byte body.
+
+This shape needs no namespace/runtime API change. The existing MH profile
+preserves the full Code and Frame records, including duplicate CP uses. Its
+admission does not prove the helper's native/Java closure, array exception
+behavior, binding of Species fields or execution of the original three calls.
+Those obligations stay with their existing source/compiler/native providers.
+The source tests add a small valid reference-array Classfile body to check that
+array Code is preserved and cannot be relabelled with another Code/Frame.
+They are metadata-source regressions, not execution of the captured spread form.

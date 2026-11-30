@@ -28,18 +28,22 @@ SPECIAL_INT='(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)I'
 DELEGATE='(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V'
 
 
-def classfile(name,entry,descriptor):
+def classfile(name,entry,descriptor,*,reference_array_body=False):
     def utf(text):
         value=text.encode('utf-8');return b'\x01'+struct.pack('>H',len(value))+value
     constants=[utf(name),b'\x07\x00\x01',utf('java/lang/Object'),b'\x07\x00\x03',utf('_D_0'),
         utf('Ljava/lang/invoke/LambdaForm;'),utf(entry),utf(descriptor),utf('<clinit>'),utf('()V'),utf('Code')]
-    def method(name_index,descriptor_index,code,locals_):
-        payload=struct.pack('>HHI',1,locals_,len(code))+code+struct.pack('>HH',0,0)
+    if reference_array_body:constants.extend([utf('[Ljava/lang/Object;'),b'\x07\x00\x0c'])
+    def method(name_index,descriptor_index,code,locals_,stack=1):
+        payload=struct.pack('>HHI',stack,locals_,len(code))+code+struct.pack('>HH',0,0)
         return struct.pack('>4H',8,name_index,descriptor_index,1)+struct.pack('>HI',11,len(payload))+payload
     body=b'\xb1'if descriptor.endswith('V')else b'\x03\xac'if descriptor.endswith(')I')else b'\x01\xb0'
-    return(bytes.fromhex('cafebabe00000041')+struct.pack('>H',12)+b''.join(constants)+
+    if reference_array_body:
+        assert(entry,descriptor)==('invoke','(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;')
+        body=bytes.fromhex('2bc0000d0332b0')
+    return(bytes.fromhex('cafebabe00000041')+struct.pack('>H',len(constants)+1)+b''.join(constants)+
         struct.pack('>4H',0x30,2,4,0)+struct.pack('>H4H',1,0x18,5,6,0)+struct.pack('>H',2)+
-        method(7,8,body,5 if entry in('invokeSpecial','delegate')else 4)+method(9,10,b'\xb1',0)+struct.pack('>H',0))
+        method(7,8,body,5 if entry in('invokeSpecial','delegate')else 4,2 if reference_array_body else 1)+method(9,10,b'\xb1',0)+struct.pack('>H',0))
 
 
 class VoidSource(unittest.TestCase):
@@ -58,7 +62,7 @@ class VoidSource(unittest.TestCase):
         path.write_bytes(value if isinstance(value,bytes)else(json.dumps(value)+'\n').encode())
         return N.artifact(path)
 
-    def inputs(self,descriptor=VOID,*,profile='lambdaform-dmh-static',flags=10):
+    def inputs(self,descriptor=VOID,*,profile='lambdaform-dmh-static',flags=10,reference_array_body=False):
         base=self.write('prefix.json',dict(generated=[],appended_ranges=dict(types=[100,100],fields=[200,200],methods=[301,301])))
         old_raw=classfile('java/lang/invoke/LambdaForm$MH','invoke','(Ljava/lang/Object;)Ljava/lang/Object;')
         old_ref=self.write('old.class',old_raw);raw=I.Source(old_raw);_,frames=F.original_methods(old_raw)
@@ -80,7 +84,7 @@ class VoidSource(unittest.TestCase):
             'lambdaform-dmh-special':('java/lang/invoke/LambdaForm$DMH','invokeSpecial'),
             'lambdaform-mh-delegate':('java/lang/invoke/LambdaForm$MH','delegate'),
             'lambdaform-mh':('java/lang/invoke/LambdaForm$MH','invoke')}[profile]
-        captured=self.write('captured.class',classfile(name,entry,descriptor))
+        captured=self.write('captured.class',classfile(name,entry,descriptor,reference_array_body=reference_array_body))
         capture=self.write('capture.json',dict(parent_build=parent,classfile=captured,offset=0,length=captured['digest']['size'],initialize=1,
             definition_flags=flags,lookup_class=dict(represented_type_id=4925,loader_index=0,module_index=0),loader_argument=dict(oop=0),
             protection_domain=dict(oop=0),class_data=dict(type_id=4925),name=dict(text=name)))
@@ -112,6 +116,27 @@ class VoidSource(unittest.TestCase):
     def test_existing_MH_profile_still_reserves(self):
         namespace,_=self.reserve('(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;',profile='lambdaform-mh')
         self.assertEqual(namespace['slots'][0]['methods'][0]['name'],'invoke')
+
+    def test_existing_MH_profile_preserves_reference_array_bytecode_source(self):
+        namespace,args=self.reserve('(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;',
+            profile='lambdaform-mh',reference_array_body=True)
+        old=N.read(args[1]);prefix=N.read(args[3]);blob=Path(args[4]['path']).read_bytes();units={role:dict(role=role)for role in R.ROLES}
+        prepared,_=R._prepare({},prefix,old['all_slots'],namespace,blob,units)
+        raw=I.Source(blob);code=raw.code(raw.methods[0])['bytes']
+        self.assertEqual(code,bytes.fromhex('2bc0000d0332b0'))
+        self.assertEqual(raw.class_name(13),'[Ljava/lang/Object;')
+        self.assertEqual(prepared['slots'][0]['methods'][0]['code_sha256'],hashlib.sha256(code).hexdigest())
+        self.assertEqual(prepared['slots'][0]['layout'],dict(abi=2,payload_bytes=0,reference_prefix=0,fields=[]))
+        self.assertEqual(namespace['all_slots'][0],old['all_slots'][0])
+
+    def test_existing_MH_array_Code_and_Frame_cannot_be_relabelled(self):
+        namespace,args=self.reserve('(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;',
+            profile='lambdaform-mh',reference_array_body=True)
+        old=N.read(args[1]);prefix=N.read(args[3]);blob=Path(args[4]['path']).read_bytes();units={role:dict(role=role)for role in R.ROLES}
+        for changes in [dict(code_sha256='0'*64),dict(frame_flags=0),dict(code_length=0)]:
+            changed=copy.deepcopy(namespace);changed['slots'][0]['methods'][0].update(changes)
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):R._prepare({},prefix,old['all_slots'],changed,blob,units)
 
     def test_nonobserved_scalar_inputs_and_results_are_rejected(self):
         for descriptor in [VOID.replace(';I',';J'),VOID.replace(';I',';F'),VOID.replace(';I',';D'),VOID[:-1]+'I',

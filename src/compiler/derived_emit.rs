@@ -24,6 +24,19 @@ pub struct OriginalType {
     pub class_file: Artifact,
 }
 
+/// An existing reference-array identity, independently bound to its original
+/// runtime metadata. Arrays do not have an ordinary Classfile or fixed LOUT.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetainedReferenceArray {
+    pub descriptor: String,
+    pub runtime_type_id: u32,
+    pub component_type_id: u32,
+    pub source_proof: Artifact,
+    /// JSON pointer to the exact array row in source_proof.
+    pub metadata_pointer: String,
+}
+
 /// The metadata adapter supplies a locked, independently source-derived field
 /// row. Its JSON pointer must identify this exact FieldID/holder/slot/offset.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +139,8 @@ pub struct LinkPlan {
     pub definition_key: String,
     pub object_type: u32,
     pub original_types: Vec<OriginalType>,
+    #[serde(default)]
+    pub retained_arrays: Vec<RetainedReferenceArray>,
     pub bindings: Vec<Binding>,
     pub domain_contract: Artifact,
 }
@@ -266,6 +281,68 @@ impl<'a> Environment<'a> {
                 .is_some_and(|c| c.name == "java/lang/Object" && c.super_name.is_empty()),
             "Root Object source identity is missing"
         );
+        let mut array_ids = BTreeSet::new();
+        let mut array_names = BTreeSet::new();
+        for row in &plan.retained_arrays {
+            let symbolic::JavaType::Array {
+                dimensions: 1,
+                element,
+            } = symbolic::JavaType::field(&row.descriptor)?
+            else {
+                bail!("Retained arrays currently require one reference dimension")
+            };
+            let symbolic::JavaType::Object(component_name) = element.as_ref() else {
+                bail!("Retained primitive arrays require a separate source contract")
+            };
+            ensure!(
+                row.runtime_type_id != definition.runtime_type_id
+                    && !classes.contains_key(&row.runtime_type_id)
+                    && array_ids.insert(row.runtime_type_id)
+                    && array_names.insert(row.descriptor.clone()),
+                "Duplicate or colliding retained array identity"
+            );
+            let component = classes
+                .get(&row.component_type_id)
+                .context("Retained array component has no original Class source")?;
+            ensure!(
+                component.name == *component_name,
+                "Retained array descriptor and component Class differ"
+            );
+            let proof: serde_json::Value =
+                serde_json::from_slice(&row.source_proof.read_verified()?)?;
+            let source = proof
+                .pointer(&row.metadata_pointer)
+                .context("Retained array metadata pointer is missing")?;
+            let component_source = plan
+                .original_types
+                .iter()
+                .find(|t| t.runtime_type_id == row.component_type_id)
+                .unwrap();
+            ensure!(
+                proof["verified"] == true
+                    && proof["schema"] == "source_bound_retained_original_reference_array_v1"
+                    && proof["source_epoch"] == template.parent.source_epoch
+                    && source["descriptor"] == row.descriptor
+                    && source["runtime_type_id"] == row.runtime_type_id
+                    && source["component_type_id"] == row.component_type_id
+                    && source["kind"] == 2
+                    && source["shift"] == 3
+                    && source["dimensions"] == 1
+                    && source["reference_array"] == true
+                    && source["loader"] == "bootstrap"
+                    && source["module"] == "java.base"
+                    && template.provenance.loader == "bootstrap"
+                    && source["metadata_pointer"] == format!("boom_t{}", row.runtime_type_id)
+                    && source["ordinary_LOUT"].is_null()
+                    && proof["original_component_Class"]["id"] == row.component_type_id
+                    && proof["original_component_Class"]["name"] == component.name
+                    && proof["original_component_Class"]["origin"]["loader"] == "bootstrap"
+                    && proof["original_component_Class"]["origin"]["source_id"] == "jdk:java.base"
+                    && proof["original_component_Class"]["origin"]["sha256"]
+                        == component_source.class_file.digest.sha256,
+                "Retained array source identity, namespace or metadata differs"
+            );
+        }
         let mut bindings = BTreeMap::new();
         for row in &plan.bindings {
             ensure!(
@@ -302,10 +379,26 @@ impl<'a> Environment<'a> {
             J::Double => Type::F64,
             J::Void => Type::Void,
             J::Object(name) => Type::LinkedObject(self.id(name)? as usize),
-            J::Array { .. } => {
-                bail!("Captured-array emission needs explicit retained array TypeID metadata")
+            J::Array {
+                dimensions: 1,
+                element,
+            } => {
+                let J::Object(name) = element.as_ref() else {
+                    bail!("Unbound primitive array in captured descriptor")
+                };
+                self.array_type(&format!("[L{name};"))?
             }
+            J::Array { .. } => bail!("Unbound multidimensional array in captured descriptor"),
         })
+    }
+    fn array_type(&self, descriptor: &str) -> Result<Type> {
+        let row = self
+            .plan
+            .retained_arrays
+            .iter()
+            .find(|r| r.descriptor == descriptor)
+            .context("Captured-array emission needs explicit retained array TypeID metadata")?;
+        Ok(Type::MetadataReference(row.runtime_type_id as usize))
     }
     fn descriptor(&self, descriptor: &str, receiver: Option<u32>) -> Result<Signature> {
         let mt = symbolic::MethodType::parse(descriptor)?;
@@ -409,6 +502,13 @@ impl StaticLinker for Environment<'_> {
         )
     }
     fn type_target(&self, _: &ClassFile, name: &str) -> Result<(usize, Type)> {
+        if name.starts_with('[') {
+            let ty = self.array_type(name)?;
+            let Type::MetadataReference(id) = ty else {
+                unreachable!()
+            };
+            return Ok((id, ty));
+        }
         let id = self.id(name)? as usize;
         Ok((id, Type::LinkedObject(id)))
     }
@@ -417,10 +517,51 @@ impl StaticLinker for Environment<'_> {
             return Ok(true);
         }
         Ok(match (from, to) {
+            (Type::MetadataReference(a), Type::MetadataReference(b)) => {
+                let component = |id| {
+                    self.plan
+                        .retained_arrays
+                        .iter()
+                        .find(|r| r.runtime_type_id as usize == id)
+                        .map(|r| Type::LinkedObject(r.component_type_id as usize))
+                };
+                match (component(a), component(b)) {
+                    (Some(a), Some(b)) => self.assignable(a, b)?,
+                    _ => false,
+                }
+            }
+            (Type::MetadataReference(a), Type::LinkedObject(b)) => {
+                b == self.plan.object_type as usize
+                    && self
+                        .plan
+                        .retained_arrays
+                        .iter()
+                        .any(|r| r.runtime_type_id as usize == a)
+            }
             (Type::LinkedObject(a), Type::LinkedObject(b)) => self
                 .ancestors(u32::try_from(a)?)?
                 .contains(&u32::try_from(b)?),
             _ => false,
+        })
+    }
+    fn covariant_arrays(&self) -> bool {
+        !self.plan.retained_arrays.is_empty()
+    }
+    fn is_array(&self, ty: Type) -> Result<bool> {
+        Ok(
+            matches!(ty, Type::MetadataReference(id) if self.plan.retained_arrays.iter()
+            .any(|r| r.runtime_type_id as usize == id)),
+        )
+    }
+    fn array_component(&self, ty: Type) -> Result<Option<Type>> {
+        Ok(if let Type::MetadataReference(id) = ty {
+            self.plan
+                .retained_arrays
+                .iter()
+                .find(|r| r.runtime_type_id as usize == id)
+                .map(|r| Type::LinkedObject(r.component_type_id as usize))
+        } else {
+            None
         })
     }
     fn reference_join(&self, a: Type, b: Type) -> Result<Option<Type>> {
@@ -624,32 +765,60 @@ impl StaticLinker for Environment<'_> {
                 }
             }
             (
-                C::Method { owner, name, descriptor, interface },
-                Binding::NormalVirtual { holder, declared_slot, declaration_uid,
-                    label, source_proof, .. },
+                C::Method {
+                    owner,
+                    name,
+                    descriptor,
+                    interface,
+                },
+                Binding::NormalVirtual {
+                    holder,
+                    declared_slot,
+                    declaration_uid,
+                    label,
+                    source_proof,
+                    ..
+                },
             ) => {
-                ensure!(opcode == 0xb6 && !interface && !name.starts_with('<'),
-                    "Ordinary virtual binding requires original invokevirtual");
+                ensure!(
+                    opcode == 0xb6 && !interface && !name.starts_with('<'),
+                    "Ordinary virtual binding requires original invokevirtual"
+                );
                 let method = self.original_member(*holder, *declared_slot, owner, name)?;
-                ensure!(method.access & (2 | 8) == 0 && method.descriptor == *descriptor,
-                    "Private, static or different virtual declaration");
-                ensure!(!method.runtime_visible_annotations.iter().any(|value|
-                    value == "Ljava/lang/invoke/MethodHandle$PolymorphicSignature;"
+                ensure!(
+                    method.access & (2 | 8) == 0 && method.descriptor == *descriptor,
+                    "Private, static or different virtual declaration"
+                );
+                ensure!(
+                    !method.runtime_visible_annotations.iter().any(|value| value
+                        == "Ljava/lang/invoke/MethodHandle$PolymorphicSignature;"
                         || value == "Ljdk/internal/reflect/CallerSensitive;"),
-                    "Special adaptation cannot be replaced by ordinary virtual dispatch");
-                let proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified()?)?;
-                ensure!(proof["declaration_uid"].as_u64() == Some(u64::from(*declaration_uid))
-                    && proof["symbolic_owner"].as_u64() == Some(u64::from(*holder))
-                    && proof["receiver_constraint"].as_u64() == Some(u64::from(*holder))
-                    && proof["invocation_descriptor"] == *descriptor && proof["source_opcode"] == 0xb6
-                    && proof["label"] == *label && proof["complete_ordinary_virtual_dispatch"] == true
-                    && proof["all_concrete_target_entry_and_body_sources_provided"] == true
-                    && proof["abstract_declaration_called_directly"] == false,
-                    "Complete ordinary virtual dispatcher source binding missing");
-                ensure!(method.access & 1 != 0 || proof["same_runtime_package_access"] == true,
-                    "Nonpublic ordinary virtual access is not source-bound");
+                    "Special adaptation cannot be replaced by ordinary virtual dispatch"
+                );
+                let proof: serde_json::Value =
+                    serde_json::from_slice(&source_proof.read_verified()?)?;
+                ensure!(
+                    proof["declaration_uid"].as_u64() == Some(u64::from(*declaration_uid))
+                        && proof["symbolic_owner"].as_u64() == Some(u64::from(*holder))
+                        && proof["receiver_constraint"].as_u64() == Some(u64::from(*holder))
+                        && proof["invocation_descriptor"] == *descriptor
+                        && proof["source_opcode"] == 0xb6
+                        && proof["label"] == *label
+                        && proof["complete_ordinary_virtual_dispatch"] == true
+                        && proof["all_concrete_target_entry_and_body_sources_provided"] == true
+                        && proof["abstract_declaration_called_directly"] == false,
+                    "Complete ordinary virtual dispatcher source binding missing"
+                );
+                ensure!(
+                    method.access & 1 != 0 || proof["same_runtime_package_access"] == true,
+                    "Nonpublic ordinary virtual access is not source-bound"
+                );
                 symbol(label)?;
-                SymbolicReference::ExternalCall(label.clone(), self.descriptor(descriptor, Some(*holder))?, true)
+                SymbolicReference::ExternalCall(
+                    label.clone(),
+                    self.descriptor(descriptor, Some(*holder))?,
+                    true,
+                )
             }
             (
                 C::Method {
@@ -740,9 +909,10 @@ impl StaticLinker for Environment<'_> {
                 ensure!(
                     !signature.arguments.is_empty()
                         && signature.arguments.len() <= 32
-                        && signature.arguments.iter().all(|ty| {
-                            matches!(ty, Type::I32 | Type::LinkedObject(_))
-                        })
+                        && signature
+                            .arguments
+                            .iter()
+                            .all(|ty| { matches!(ty, Type::I32 | Type::LinkedObject(_)) })
                         && matches!(signature.result, Type::LinkedObject(_) | Type::Void),
                     "Static signature-polymorphic emission currently supports reference/I arguments and a reference or void result"
                 );
@@ -806,15 +976,22 @@ impl StaticLinker for Environment<'_> {
                 ensure!(
                     !signature.arguments.is_empty()
                         && signature.arguments.len() <= 32
-                        && signature.arguments.iter().all(|ty| {
-                            matches!(ty, Type::I32 | Type::LinkedObject(_))
-                        })
-                        && matches!(signature.result, Type::LinkedObject(_) | Type::Void | Type::I32),
+                        && signature
+                            .arguments
+                            .iter()
+                            .all(|ty| { matches!(ty, Type::I32 | Type::LinkedObject(_)) })
+                        && matches!(
+                            signature.result,
+                            Type::LinkedObject(_) | Type::Void | Type::I32
+                        ),
                     "Static Special signature-polymorphic emission currently supports reference/I arguments and a reference, void or exact I result"
                 );
                 let method_type = symbolic::MethodType::parse(descriptor)?;
-                ensure!(!matches!(signature.result, Type::I32) || matches!(method_type.result, symbolic::JavaType::Int),
-                    "Static Special primitive result requires an exact I descriptor");
+                ensure!(
+                    !matches!(signature.result, Type::I32)
+                        || matches!(method_type.result, symbolic::JavaType::Int),
+                    "Static Special primitive result requires an exact I descriptor"
+                );
                 ensure!(
                     method_type.parameters.iter().all(|ty| {
                         matches!(ty, symbolic::JavaType::Int | symbolic::JavaType::Object(_))
@@ -1006,6 +1183,7 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
         plan.domain_contract.clone(),
     ];
     inputs.extend(plan.original_types.iter().map(|t| t.class_file.clone()));
+    inputs.extend(plan.retained_arrays.iter().map(|t| t.source_proof.clone()));
     for binding in &plan.bindings {
         match binding {
             Binding::InstanceField(f) => inputs.push(f.metadata.clone()),

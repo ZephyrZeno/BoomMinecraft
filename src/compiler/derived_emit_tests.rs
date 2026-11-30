@@ -68,7 +68,7 @@ fn class(
         u2(&mut bytes, n);
     }
     u4(&mut bytes, 12 + code.len() as u32);
-    u2(&mut bytes, 1);
+    u2(&mut bytes, 2);
     u2(&mut bytes, 1);
     u4(&mut bytes, code.len() as u32);
     bytes.extend(code);
@@ -209,6 +209,7 @@ fn fixture(descriptor: &str, code: &[u8], store: Option<&str>) -> Fixture {
             runtime_type_id: 40000,
             class_file: original,
         }],
+        retained_arrays: vec![],
         bindings,
         domain_contract: domain,
     };
@@ -335,15 +336,32 @@ fn static_sigpoly_target(is_static: bool, annotated: bool) -> Vec<u8> {
     let attribute = cp.utf("RuntimeVisibleAnnotations");
     let annotation = cp.utf("Ljava/lang/invoke/MethodHandle$PolymorphicSignature;");
     let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
-    for n in [0, 65, cp.0.len() as u16 + 1] { u2(&mut bytes, n); }
-    for entry in cp.0 { bytes.extend(entry); }
-    for n in [0x21, this, parent, 0, 0, 1,
-              if is_static { 0x188 } else { 0x180 }, name, descriptor, u16::from(annotated)] {
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for entry in cp.0 {
+        bytes.extend(entry);
+    }
+    for n in [
+        0x21,
+        this,
+        parent,
+        0,
+        0,
+        1,
+        if is_static { 0x188 } else { 0x180 },
+        name,
+        descriptor,
+        u16::from(annotated),
+    ] {
         u2(&mut bytes, n);
     }
     if annotated {
-        u2(&mut bytes, attribute); u4(&mut bytes, 6);
-        for n in [1, annotation, 0] { u2(&mut bytes, n); }
+        u2(&mut bytes, attribute);
+        u4(&mut bytes, 6);
+        for n in [1, annotation, 0] {
+            u2(&mut bytes, n);
+        }
     }
     u2(&mut bytes, 0);
     bytes
@@ -365,17 +383,35 @@ fn static_sigpoly_caller(opcode: u8) -> (Vec<u8>, u16) {
     let method = cp.utf("dispatch");
     let nat = cp.words(12, &[method, descriptor]);
     let reference = cp.words(10, &[owner, nat]);
-    let code = [0x2a, 0x1b, 0x2c, opcode, (reference >> 8) as u8, reference as u8, 0xb0];
+    let code = [
+        0x2a,
+        0x1b,
+        0x2c,
+        opcode,
+        (reference >> 8) as u8,
+        reference as u8,
+        0xb0,
+    ];
     let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
-    for n in [0, 65, cp.0.len() as u16 + 1] { u2(&mut bytes, n); }
-    for entry in cp.0 { bytes.extend(entry); }
-    for n in [0x21, this, parent, 0, 1, 0x18, field, field_type, 0, 1, 9, name, descriptor, 1, code_attr] {
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for entry in cp.0 {
+        bytes.extend(entry);
+    }
+    for n in [
+        0x21, this, parent, 0, 1, 0x18, field, field_type, 0, 1, 9, name, descriptor, 1, code_attr,
+    ] {
         u2(&mut bytes, n);
     }
     u4(&mut bytes, 12 + code.len() as u32);
-    u2(&mut bytes, 3); u2(&mut bytes, 3); u4(&mut bytes, code.len() as u32);
+    u2(&mut bytes, 3);
+    u2(&mut bytes, 3);
+    u4(&mut bytes, code.len() as u32);
     bytes.extend(code);
-    for n in [0, 0, 0] { u2(&mut bytes, n); }
+    for n in [0, 0, 0] {
+        u2(&mut bytes, n);
+    }
     (bytes, reference)
 }
 
@@ -384,26 +420,73 @@ fn static_sigpoly_fixture(opcode: u8, is_static: bool, annotated: bool) -> Fixtu
     let path = f.dir.path();
     let (bytes, cp) = static_sigpoly_caller(opcode);
     let class_file = write(path, "CapturedStatic.class", &bytes);
-    let capture = write(path, "static-capture.json", &serde_json::to_vec(&serde_json::json!({"class_file":class_file})).unwrap());
-    let mut provenance: Provenance = serde_json::from_slice(&f.template.input.provenance.read_verified().unwrap()).unwrap();
+    let capture = write(
+        path,
+        "static-capture.json",
+        &serde_json::to_vec(&serde_json::json!({"class_file":class_file})).unwrap(),
+    );
+    let mut provenance: Provenance =
+        serde_json::from_slice(&f.template.input.provenance.read_verified().unwrap()).unwrap();
     provenance.class_file_sha256 = class_file.digest.sha256.clone();
     provenance.capture_sha256 = capture.digest.sha256.clone();
-    let provenance = write(path, "static-provenance.json", &serde_json::to_vec(&provenance).unwrap());
-    f.template = derived_source::analyze_captured(&CapturedInput { class_file, capture, provenance }, &f.template.parent).unwrap();
+    let provenance = write(
+        path,
+        "static-provenance.json",
+        &serde_json::to_vec(&provenance).unwrap(),
+    );
+    f.template = derived_source::analyze_captured(
+        &CapturedInput {
+            class_file,
+            capture,
+            provenance,
+        },
+        &f.template.parent,
+    )
+    .unwrap();
     f.definition.template = f.template.key.clone();
     f.plan.template_key = f.template.key.clone();
-    let mut domain: serde_json::Value = serde_json::from_slice(&f.plan.domain_contract.read_verified().unwrap()).unwrap();
+    let mut domain: serde_json::Value =
+        serde_json::from_slice(&f.plan.domain_contract.read_verified().unwrap()).unwrap();
     domain["template_key"] = serde_json::json!(f.template.key);
-    f.plan.domain_contract = write(path, "static-domain.json", &serde_json::to_vec(&domain).unwrap());
-    f.plan.original_types.push(OriginalType { runtime_type_id: 40001,
-        class_file: write(path, "Native.class", &static_sigpoly_target(is_static, annotated)) });
-    f.plan.original_types.push(OriginalType { runtime_type_id: 40002,
-        class_file: write(path, "MemberName.class", &class("java/lang/invoke/MemberName", "java/lang/Object", "run", "()I", &[3, 0xac], false)) });
+    f.plan.domain_contract = write(
+        path,
+        "static-domain.json",
+        &serde_json::to_vec(&domain).unwrap(),
+    );
+    f.plan.original_types.push(OriginalType {
+        runtime_type_id: 40001,
+        class_file: write(
+            path,
+            "Native.class",
+            &static_sigpoly_target(is_static, annotated),
+        ),
+    });
+    f.plan.original_types.push(OriginalType {
+        runtime_type_id: 40002,
+        class_file: write(
+            path,
+            "MemberName.class",
+            &class(
+                "java/lang/invoke/MemberName",
+                "java/lang/Object",
+                "run",
+                "()I",
+                &[3, 0xac],
+                false,
+            ),
+        ),
+    });
     let source_proof = write(path, "static-site.json", &serde_json::to_vec(&serde_json::json!({
         "declaration_uid":77,"invocation_descriptor":"(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)Ljava/lang/Object;",
         "source_opcode":184,"source_callsite_mode":3,"label":"boom_static_sigpoly_test"})).unwrap());
-    f.plan.bindings = vec![Binding::StaticSignaturePolymorphic { constant: cp, holder: 40001,
-        declared_slot: 0, declaration_uid: 77, label: "boom_static_sigpoly_test".into(), source_proof }];
+    f.plan.bindings = vec![Binding::StaticSignaturePolymorphic {
+        constant: cp,
+        holder: 40001,
+        declared_slot: 0,
+        declaration_uid: 77,
+        label: "boom_static_sigpoly_test".into(),
+        source_proof,
+    }];
     f
 }
 
@@ -421,7 +504,9 @@ fn static_sigpoly_preserves_i_and_terminal_membername_without_receiver() {
 
 #[test]
 fn static_sigpoly_requires_static_native_annotation_and_invokestatic() {
-    for (opcode, is_static, annotated) in [(0xb6, true, true), (0xb8, false, true), (0xb8, true, false)] {
+    for (opcode, is_static, annotated) in
+        [(0xb6, true, true), (0xb8, false, true), (0xb8, true, false)]
+    {
         let f = static_sigpoly_fixture(opcode, is_static, annotated);
         assert!(emit(&f.template, &f.definition, &f.plan).is_err());
     }
@@ -432,9 +517,14 @@ fn static_sigpoly_requires_exact_source_opcode_and_mode() {
     for (key, value) in [("source_opcode", 182), ("source_callsite_mode", 2)] {
         let mut f = static_sigpoly_fixture(0xb8, true, true);
         if let Binding::StaticSignaturePolymorphic { source_proof, .. } = &mut f.plan.bindings[0] {
-            let mut proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+            let mut proof: serde_json::Value =
+                serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
             proof[key] = serde_json::json!(value);
-            *source_proof = write(f.dir.path(), "wrong-static-site.json", &serde_json::to_vec(&proof).unwrap());
+            *source_proof = write(
+                f.dir.path(),
+                "wrong-static-site.json",
+                &serde_json::to_vec(&proof).unwrap(),
+            );
         }
         assert!(emit(&f.template, &f.definition, &f.plan).is_err());
     }
@@ -448,8 +538,11 @@ fn static_sigpoly_result_fixture(result: &str, return_opcode: u8) -> Fixture {
     let mut needle = vec![1];
     u2(&mut needle, old_descriptor.len() as u16);
     needle.extend(old_descriptor.as_bytes());
-    let starts: Vec<_> = bytes.windows(needle.len()).enumerate()
-        .filter_map(|(at, value)| (value == needle).then_some(at)).collect();
+    let starts: Vec<_> = bytes
+        .windows(needle.len())
+        .enumerate()
+        .filter_map(|(at, value)| (value == needle).then_some(at))
+        .collect();
     assert_eq!(starts.len(), 1);
     let mut replacement = vec![1];
     u2(&mut replacement, descriptor.len() as u16);
@@ -462,26 +555,48 @@ fn static_sigpoly_result_fixture(result: &str, return_opcode: u8) -> Fixture {
     bytes[at] = return_opcode;
     let path = f.dir.path();
     let class_file = write(path, "CapturedStaticResult.class", &bytes);
-    let capture = write(path, "result-capture.json", &serde_json::to_vec(
-        &serde_json::json!({"class_file": class_file})).unwrap());
-    let mut provenance: Provenance = serde_json::from_slice(
-        &f.template.input.provenance.read_verified().unwrap()).unwrap();
+    let capture = write(
+        path,
+        "result-capture.json",
+        &serde_json::to_vec(&serde_json::json!({"class_file": class_file})).unwrap(),
+    );
+    let mut provenance: Provenance =
+        serde_json::from_slice(&f.template.input.provenance.read_verified().unwrap()).unwrap();
     provenance.class_file_sha256 = class_file.digest.sha256.clone();
     provenance.capture_sha256 = capture.digest.sha256.clone();
-    let provenance = write(path, "result-provenance.json", &serde_json::to_vec(&provenance).unwrap());
+    let provenance = write(
+        path,
+        "result-provenance.json",
+        &serde_json::to_vec(&provenance).unwrap(),
+    );
     f.template = derived_source::analyze_captured(
-        &CapturedInput { class_file, capture, provenance }, &f.template.parent).unwrap();
+        &CapturedInput {
+            class_file,
+            capture,
+            provenance,
+        },
+        &f.template.parent,
+    )
+    .unwrap();
     f.definition.template = f.template.key.clone();
     f.plan.template_key = f.template.key.clone();
-    let mut domain: serde_json::Value = serde_json::from_slice(
-        &f.plan.domain_contract.read_verified().unwrap()).unwrap();
+    let mut domain: serde_json::Value =
+        serde_json::from_slice(&f.plan.domain_contract.read_verified().unwrap()).unwrap();
     domain["template_key"] = serde_json::json!(f.template.key);
-    f.plan.domain_contract = write(path, "result-domain.json", &serde_json::to_vec(&domain).unwrap());
+    f.plan.domain_contract = write(
+        path,
+        "result-domain.json",
+        &serde_json::to_vec(&domain).unwrap(),
+    );
     if let Binding::StaticSignaturePolymorphic { source_proof, .. } = &mut f.plan.bindings[0] {
-        let mut proof: serde_json::Value = serde_json::from_slice(
-            &source_proof.read_verified().unwrap()).unwrap();
+        let mut proof: serde_json::Value =
+            serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
         proof["invocation_descriptor"] = serde_json::json!(descriptor);
-        *source_proof = write(path, "result-site.json", &serde_json::to_vec(&proof).unwrap());
+        *source_proof = write(
+            path,
+            "result-site.json",
+            &serde_json::to_vec(&proof).unwrap(),
+        );
     }
     f
 }
@@ -496,7 +611,11 @@ fn static_sigpoly_void_has_no_operand_result_and_preserves_i() {
     assert!(out.methods[0].descriptor.ends_with(")V"));
     assert_eq!(out.methods[0].original_pcs, vec![0, 1, 2, 3, 6]);
     assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 2]);
-    let returned = out.methods[0].reference_maps.iter().find(|map| map.pc == 6).unwrap();
+    let returned = out.methods[0]
+        .reference_maps
+        .iter()
+        .find(|map| map.pc == 6)
+        .unwrap();
     assert!(returned.operand_values.is_empty());
     assert!(!out.runtime_admission_complete);
 }
@@ -509,23 +628,57 @@ fn static_sigpoly_void_cannot_satisfy_areturn() {
 
 #[test]
 fn static_sigpoly_scalar_results_remain_outside_the_machine_domain() {
-    for (descriptor, opcode) in [("I", 0xac), ("Z", 0xac), ("J", 0xad), ("F", 0xae), ("D", 0xaf)] {
+    for (descriptor, opcode) in [
+        ("I", 0xac),
+        ("Z", 0xac),
+        ("J", 0xad),
+        ("F", 0xae),
+        ("D", 0xaf),
+    ] {
         let f = static_sigpoly_result_fixture(descriptor, opcode);
-        assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{descriptor}");
+        assert!(
+            emit(&f.template, &f.definition, &f.plan).is_err(),
+            "{descriptor}"
+        );
     }
 }
 
 fn static_special_fixture() -> Fixture {
     let mut f = static_sigpoly_result_fixture("V", 0xb1);
-    let Binding::StaticSignaturePolymorphic { constant, holder, declared_slot,
-        declaration_uid, label, source_proof } = f.plan.bindings.remove(0) else { unreachable!() };
-    let mut proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
-    proof.as_object_mut().unwrap().remove("source_callsite_mode");
+    let Binding::StaticSignaturePolymorphic {
+        constant,
+        holder,
+        declared_slot,
+        declaration_uid,
+        label,
+        source_proof,
+    } = f.plan.bindings.remove(0)
+    else {
+        unreachable!()
+    };
+    let mut proof: serde_json::Value =
+        serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof
+        .as_object_mut()
+        .unwrap()
+        .remove("source_callsite_mode");
     proof["source_signature_kind"] = serde_json::json!(3);
     proof["entry_point"] = serde_json::json!("boom_mhn_intrinsic_signature_invoke");
-    let source_proof = write(f.dir.path(), "special-key-site.json", &serde_json::to_vec(&proof).unwrap());
-    f.plan.bindings.push(Binding::StaticSpecialSignaturePolymorphic {
-        constant, holder, declared_slot, declaration_uid, label, source_proof });
+    let source_proof = write(
+        f.dir.path(),
+        "special-key-site.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    f.plan
+        .bindings
+        .push(Binding::StaticSpecialSignaturePolymorphic {
+            constant,
+            holder,
+            declared_slot,
+            declaration_uid,
+            label,
+            source_proof,
+        });
     f
 }
 
@@ -537,20 +690,40 @@ fn static_special_key_keeps_real_receiver_i_and_void_without_implicit_mh() {
     assert!(!out.assembly.contains("_external_receiver"));
     assert!(!out.assembly.contains("call boom_m77"));
     assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 2]);
-    assert!(out.methods[0].reference_maps.iter().find(|map| map.pc == 6).unwrap().operand_values.is_empty());
+    assert!(
+        out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|map| map.pc == 6)
+            .unwrap()
+            .operand_values
+            .is_empty()
+    );
 }
 
 #[test]
 fn static_special_key_does_not_accept_old_mode_or_different_provider() {
-    for (key, value) in [("source_signature_kind", serde_json::json!(2)),
-                         ("source_callsite_mode", serde_json::json!(3)),
-                         ("source_opcode", serde_json::json!(182)),
-                         ("entry_point", serde_json::json!("boom_mhn_link_static_external"))] {
+    for (key, value) in [
+        ("source_signature_kind", serde_json::json!(2)),
+        ("source_callsite_mode", serde_json::json!(3)),
+        ("source_opcode", serde_json::json!(182)),
+        (
+            "entry_point",
+            serde_json::json!("boom_mhn_link_static_external"),
+        ),
+    ] {
         let mut f = static_special_fixture();
-        if let Binding::StaticSpecialSignaturePolymorphic { source_proof, .. } = &mut f.plan.bindings[0] {
-            let mut proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+        if let Binding::StaticSpecialSignaturePolymorphic { source_proof, .. } =
+            &mut f.plan.bindings[0]
+        {
+            let mut proof: serde_json::Value =
+                serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
             proof[key] = value;
-            *source_proof = write(f.dir.path(), "wrong-special-key.json", &serde_json::to_vec(&proof).unwrap());
+            *source_proof = write(
+                f.dir.path(),
+                "wrong-special-key.json",
+                &serde_json::to_vec(&proof).unwrap(),
+            );
         }
         assert!(emit(&f.template, &f.definition, &f.plan).is_err());
     }
@@ -559,99 +732,240 @@ fn static_special_key_does_not_accept_old_mode_or_different_provider() {
 fn rebind_fixture_capture(f: &mut Fixture, bytes: &[u8]) {
     let path = f.dir.path();
     let class_file = write(path, "VirtualCaller.class", bytes);
-    let capture = write(path, "virtual-capture.json", &serde_json::to_vec(&serde_json::json!({"class_file":class_file})).unwrap());
-    let mut provenance: Provenance = serde_json::from_slice(&f.template.input.provenance.read_verified().unwrap()).unwrap();
+    let capture = write(
+        path,
+        "virtual-capture.json",
+        &serde_json::to_vec(&serde_json::json!({"class_file":class_file})).unwrap(),
+    );
+    let mut provenance: Provenance =
+        serde_json::from_slice(&f.template.input.provenance.read_verified().unwrap()).unwrap();
     provenance.class_file_sha256 = class_file.digest.sha256.clone();
     provenance.capture_sha256 = capture.digest.sha256.clone();
-    let provenance = write(path, "virtual-provenance.json", &serde_json::to_vec(&provenance).unwrap());
-    f.template = derived_source::analyze_captured(&CapturedInput { class_file, capture, provenance }, &f.template.parent).unwrap();
+    let provenance = write(
+        path,
+        "virtual-provenance.json",
+        &serde_json::to_vec(&provenance).unwrap(),
+    );
+    f.template = derived_source::analyze_captured(
+        &CapturedInput {
+            class_file,
+            capture,
+            provenance,
+        },
+        &f.template.parent,
+    )
+    .unwrap();
     f.definition.template = f.template.key.clone();
     f.plan.template_key = f.template.key.clone();
-    let mut domain: serde_json::Value = serde_json::from_slice(&f.plan.domain_contract.read_verified().unwrap()).unwrap();
+    let mut domain: serde_json::Value =
+        serde_json::from_slice(&f.plan.domain_contract.read_verified().unwrap()).unwrap();
     domain["template_key"] = serde_json::json!(f.template.key);
-    f.plan.domain_contract = write(path, "virtual-domain.json", &serde_json::to_vec(&domain).unwrap());
+    f.plan.domain_contract = write(
+        path,
+        "virtual-domain.json",
+        &serde_json::to_vec(&domain).unwrap(),
+    );
 }
 
 fn virtual_caller(typed: bool) -> (Vec<u8>, u16) {
     let mut cp = Cp(vec![]);
-    let name = cp.utf("p/Generated"); let this = cp.words(7, &[name]);
-    let name = cp.utf("java/lang/Object"); let parent = cp.words(7, &[name]);
+    let name = cp.utf("p/Generated");
+    let this = cp.words(7, &[name]);
+    let name = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[name]);
     let run = cp.utf("identity");
-    let desc = cp.utf(if typed { "(Lp/Native;Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V" } else { "(Lp/Native;)Ljava/lang/Object;" });
-    let code_attr = cp.utf("Code"); let field = cp.utf("value"); let field_type = cp.utf("Ljava/lang/Object;");
-    let name = cp.utf("p/Native"); let owner = cp.words(7, &[name]);
+    let desc = cp.utf(if typed {
+        "(Lp/Native;Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V"
+    } else {
+        "(Lp/Native;)Ljava/lang/Object;"
+    });
+    let code_attr = cp.utf("Code");
+    let field = cp.utf("value");
+    let field_type = cp.utf("Ljava/lang/Object;");
+    let name = cp.utf("p/Native");
+    let owner = cp.words(7, &[name]);
     let name = cp.utf("dispatch");
-    let call_desc = cp.utf(if typed { "(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V" } else { "()Ljava/lang/Object;" });
-    let nat = cp.words(12, &[name, call_desc]); let reference = cp.words(10, &[owner, nat]);
-    let mut code = if typed { vec![0x2a,0x2b,0x1c,0x2d] } else { vec![0x2a] };
-    code.extend([0xb6,(reference>>8)as u8,reference as u8,if typed {0xb1}else{0xb0}]);
-    let mut bytes = vec![0xca,0xfe,0xba,0xbe];
-    for n in [0,65,cp.0.len()as u16+1] {u2(&mut bytes,n);}
-    for entry in cp.0 {bytes.extend(entry);}
-    for n in [0x21,this,parent,0,1,0x18,field,field_type,0,1,9,run,desc,1,code_attr] {u2(&mut bytes,n);}
-    u4(&mut bytes,12+code.len()as u32);u2(&mut bytes,4);u2(&mut bytes,4);u4(&mut bytes,code.len()as u32);bytes.extend(code);
-    for n in [0,0,0] {u2(&mut bytes,n);}
-    (bytes,reference)
+    let call_desc = cp.utf(if typed {
+        "(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V"
+    } else {
+        "()Ljava/lang/Object;"
+    });
+    let nat = cp.words(12, &[name, call_desc]);
+    let reference = cp.words(10, &[owner, nat]);
+    let mut code = if typed {
+        vec![0x2a, 0x2b, 0x1c, 0x2d]
+    } else {
+        vec![0x2a]
+    };
+    code.extend([
+        0xb6,
+        (reference >> 8) as u8,
+        reference as u8,
+        if typed { 0xb1 } else { 0xb0 },
+    ]);
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for entry in cp.0 {
+        bytes.extend(entry);
+    }
+    for n in [
+        0x21, this, parent, 0, 1, 0x18, field, field_type, 0, 1, 9, run, desc, 1, code_attr,
+    ] {
+        u2(&mut bytes, n);
+    }
+    u4(&mut bytes, 12 + code.len() as u32);
+    u2(&mut bytes, 4);
+    u2(&mut bytes, 4);
+    u4(&mut bytes, code.len() as u32);
+    bytes.extend(code);
+    for n in [0, 0, 0] {
+        u2(&mut bytes, n);
+    }
+    (bytes, reference)
 }
 
 fn virtual_fixture(typed: bool) -> Fixture {
-    let mut f = static_sigpoly_fixture(0xb8,false,true);
-    let (bytes,constant) = virtual_caller(typed);rebind_fixture_capture(&mut f,&bytes);
-    let descriptor = if typed { "(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V" } else { "()Ljava/lang/Object;" };
+    let mut f = static_sigpoly_fixture(0xb8, false, true);
+    let (bytes, constant) = virtual_caller(typed);
+    rebind_fixture_capture(&mut f, &bytes);
+    let descriptor = if typed {
+        "(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V"
+    } else {
+        "()Ljava/lang/Object;"
+    };
     if !typed {
-        let mut cp = Cp(vec![]);let n=cp.utf("p/Native");let this=cp.words(7,&[n]);
-        let n=cp.utf("java/lang/Object");let parent=cp.words(7,&[n]);let name=cp.utf("dispatch");let desc=cp.utf(descriptor);
-        let mut bytes=vec![0xca,0xfe,0xba,0xbe];for n in [0,65,cp.0.len()as u16+1] {u2(&mut bytes,n);}
-        for entry in cp.0 {bytes.extend(entry);}for n in [0x421,this,parent,0,0,1,0x401,name,desc,0,0] {u2(&mut bytes,n);}
-        f.plan.original_types.iter_mut().find(|t|t.runtime_type_id==40001).unwrap().class_file=write(f.dir.path(),"AbstractNative.class",&bytes);
+        let mut cp = Cp(vec![]);
+        let n = cp.utf("p/Native");
+        let this = cp.words(7, &[n]);
+        let n = cp.utf("java/lang/Object");
+        let parent = cp.words(7, &[n]);
+        let name = cp.utf("dispatch");
+        let desc = cp.utf(descriptor);
+        let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+        for n in [0, 65, cp.0.len() as u16 + 1] {
+            u2(&mut bytes, n);
+        }
+        for entry in cp.0 {
+            bytes.extend(entry);
+        }
+        for n in [0x421, this, parent, 0, 0, 1, 0x401, name, desc, 0, 0] {
+            u2(&mut bytes, n);
+        }
+        f.plan
+            .original_types
+            .iter_mut()
+            .find(|t| t.runtime_type_id == 40001)
+            .unwrap()
+            .class_file = write(f.dir.path(), "AbstractNative.class", &bytes);
     }
     let proof=write(f.dir.path(),"virtual-source.json",&serde_json::to_vec(&serde_json::json!({
         "declaration_uid":77,"symbolic_owner":40001,"receiver_constraint":40001,
         "invocation_descriptor":descriptor,"source_opcode":182,"label":"boom_virtual_dispatch_test",
         "complete_ordinary_virtual_dispatch":true,"all_concrete_target_entry_and_body_sources_provided":true,
         "abstract_declaration_called_directly":false})).unwrap());
-    f.plan.bindings=vec![if typed {Binding::SignaturePolymorphic {constant,holder:40001,declared_slot:0,declaration_uid:77,label:"boom_virtual_dispatch_test".into(),source_proof:proof}}
-        else {Binding::NormalVirtual {constant,holder:40001,declared_slot:0,declaration_uid:77,label:"boom_virtual_dispatch_test".into(),source_proof:proof}}];
+    f.plan.bindings = vec![if typed {
+        Binding::SignaturePolymorphic {
+            constant,
+            holder: 40001,
+            declared_slot: 0,
+            declaration_uid: 77,
+            label: "boom_virtual_dispatch_test".into(),
+            source_proof: proof,
+        }
+    } else {
+        Binding::NormalVirtual {
+            constant,
+            holder: 40001,
+            declared_slot: 0,
+            declaration_uid: 77,
+            label: "boom_virtual_dispatch_test".into(),
+            source_proof: proof,
+        }
+    }];
     f
 }
 
 #[test]
 fn abstract_virtual_declaration_uses_full_dispatcher_not_a_body() {
-    let f=virtual_fixture(false);let out=emit(&f.template,&f.definition,&f.plan).unwrap();
-    assert!(out.assembly.contains("call boom_virtual_dispatch_test\n"));assert!(!out.assembly.contains("call boom_m77"));
+    let f = virtual_fixture(false);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_virtual_dispatch_test\n"));
+    assert!(!out.assembly.contains("call boom_m77"));
     assert!(out.assembly.contains("_external_receiver"));
 }
 
 #[test]
 fn ordinary_virtual_rejects_incomplete_dispatch_source() {
-    let mut f=virtual_fixture(false);
-    if let Binding::NormalVirtual {source_proof,..}=&mut f.plan.bindings[0] {
-        let mut proof:serde_json::Value=serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
-        proof["all_concrete_target_entry_and_body_sources_provided"]=serde_json::json!(false);
-        *source_proof=write(f.dir.path(),"missing-virtual-target.json",&serde_json::to_vec(&proof).unwrap());
+    let mut f = virtual_fixture(false);
+    if let Binding::NormalVirtual { source_proof, .. } = &mut f.plan.bindings[0] {
+        let mut proof: serde_json::Value =
+            serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+        proof["all_concrete_target_entry_and_body_sources_provided"] = serde_json::json!(false);
+        *source_proof = write(
+            f.dir.path(),
+            "missing-virtual-target.json",
+            &serde_json::to_vec(&proof).unwrap(),
+        );
     }
-    assert!(emit(&f.template,&f.definition,&f.plan).is_err());
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
 }
 
 #[test]
 fn original_instance_sigpoly_already_preserves_i_void_and_receiver() {
-    let f=virtual_fixture(true);let out=emit(&f.template,&f.definition,&f.plan).unwrap();
-    assert!(out.assembly.contains("call boom_virtual_dispatch_test\n"));assert!(out.assembly.contains("_external_receiver"));
-    assert_eq!(out.methods[0].reference_maps[0].local_slots,vec![0,1,3]);
-    assert!(out.methods[0].reference_maps.iter().find(|m|m.pc==7).unwrap().operand_values.is_empty());
+    let f = virtual_fixture(true);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_virtual_dispatch_test\n"));
+    assert!(out.assembly.contains("_external_receiver"));
+    assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 1, 3]);
+    assert!(
+        out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 7)
+            .unwrap()
+            .operand_values
+            .is_empty()
+    );
 }
 
 fn special_result_fixture(result: &str, opcode: u8) -> Fixture {
     let mut f = static_sigpoly_result_fixture(result, opcode);
-    let Binding::StaticSignaturePolymorphic { constant, holder, declared_slot,
-        declaration_uid, label, source_proof } = f.plan.bindings.remove(0) else { unreachable!() };
-    let mut proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
-    proof.as_object_mut().unwrap().remove("source_callsite_mode");
+    let Binding::StaticSignaturePolymorphic {
+        constant,
+        holder,
+        declared_slot,
+        declaration_uid,
+        label,
+        source_proof,
+    } = f.plan.bindings.remove(0)
+    else {
+        unreachable!()
+    };
+    let mut proof: serde_json::Value =
+        serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof
+        .as_object_mut()
+        .unwrap()
+        .remove("source_callsite_mode");
     proof["source_signature_kind"] = serde_json::json!(3);
     proof["entry_point"] = serde_json::json!("boom_mhn_intrinsic_signature_invoke");
-    let source_proof = write(f.dir.path(), "special-result-site.json", &serde_json::to_vec(&proof).unwrap());
-    f.plan.bindings.push(Binding::StaticSpecialSignaturePolymorphic {
-        constant, holder, declared_slot, declaration_uid, label, source_proof });
+    let source_proof = write(
+        f.dir.path(),
+        "special-result-site.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    f.plan
+        .bindings
+        .push(Binding::StaticSpecialSignaturePolymorphic {
+            constant,
+            holder,
+            declared_slot,
+            declaration_uid,
+            label,
+            source_proof,
+        });
     f
 }
 
@@ -663,13 +977,196 @@ fn static_special_exact_i_uses_original_ireturn_without_oop_result() {
     assert!(!out.assembly.contains("_external_receiver"));
     assert!(out.methods[0].descriptor.ends_with(")I"));
     assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 2]);
-    assert!(out.methods[0].reference_maps.iter().find(|m| m.pc == 6).unwrap().operand_values.is_empty());
+    assert!(
+        out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 6)
+            .unwrap()
+            .operand_values
+            .is_empty()
+    );
 }
 
 #[test]
 fn static_special_i_does_not_admit_other_scalar_descriptors() {
-    for (descriptor, opcode) in [("Z",0xac),("B",0xac),("C",0xac),("S",0xac),("J",0xad),("F",0xae),("D",0xaf)] {
+    for (descriptor, opcode) in [
+        ("Z", 0xac),
+        ("B", 0xac),
+        ("C", 0xac),
+        ("S", 0xac),
+        ("J", 0xad),
+        ("F", 0xae),
+        ("D", 0xaf),
+    ] {
         let f = special_result_fixture(descriptor, opcode);
-        assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{descriptor}");
+        assert!(
+            emit(&f.template, &f.definition, &f.plan).is_err(),
+            "{descriptor}"
+        );
+    }
+}
+
+fn retain_object_array(f: &mut Fixture) {
+    let component = &f.plan.original_types[0];
+    let proof = serde_json::json!({
+        "verified": true,
+        "schema": "source_bound_retained_original_reference_array_v1",
+        "source_epoch": f.template.parent.source_epoch,
+        "retained_arrays": [{"descriptor":"[Ljava/lang/Object;",
+            "runtime_type_id":58257,"component_type_id":40000,
+            "kind":2,"shift":3,"dimensions":1,"reference_array":true,
+            "loader":"bootstrap","module":"java.base",
+            "metadata_pointer":"boom_t58257","ordinary_LOUT":null}],
+        "original_component_Class":{"id":40000,"name":"java/lang/Object",
+            "origin":{"loader":"bootstrap","source_id":"jdk:java.base",
+                "sha256":component.class_file.digest.sha256}}
+    });
+    f.plan.retained_arrays.push(RetainedReferenceArray {
+        descriptor: "[Ljava/lang/Object;".into(),
+        runtime_type_id: 58257,
+        component_type_id: 40000,
+        source_proof: write(
+            f.dir.path(),
+            "original-array.json",
+            &serde_json::to_vec(&proof).unwrap(),
+        ),
+        metadata_pointer: "/retained_arrays/0".into(),
+    });
+}
+
+#[test]
+fn retained_array_load_uses_original_covariant_runtime_and_root_maps() {
+    let mut f = fixture(
+        "([Ljava/lang/Object;)Ljava/lang/Object;",
+        &[0x2a, 3, 0x32, 0xb0],
+        None,
+    );
+    retain_object_array(&mut f);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_covariant_array\n"));
+    assert!(out.assembly.contains("lea r8, boom_runtime_type_map\n"));
+    assert!(!out.assembly.contains("call boom_reference_array_load\n"));
+    assert_eq!(
+        out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 2)
+            .unwrap()
+            .operand_values,
+        vec![0]
+    );
+    assert!(
+        out.inputs
+            .iter()
+            .any(|i| i.digest.sha256 == f.plan.retained_arrays[0].source_proof.digest.sha256)
+    );
+}
+
+#[test]
+fn retained_array_length_and_array_to_object_keep_stable_identity() {
+    let mut f = fixture("([Ljava/lang/Object;)I", &[0x2a, 0xbe, 0xac], None);
+    retain_object_array(&mut f);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_typed_array_length\n"));
+    let env = Environment::new(&f.template, &f.definition, &f.plan).unwrap();
+    let array = env
+        .ty(&symbolic::JavaType::field("[Ljava/lang/Object;").unwrap())
+        .unwrap();
+    assert_eq!(array, Type::MetadataReference(58257));
+    assert!(env.assignable(array, Type::LinkedObject(40000)).unwrap());
+    assert!(!env.assignable(Type::LinkedObject(40000), array).unwrap());
+    assert!(
+        env.typed_array(
+            &ClassFile::parse(&f.template.input.class_file.read_verified().unwrap()).unwrap(),
+            "[Ljava/lang/Object;",
+            1
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn retained_array_rejects_wrong_kind_loader_epoch_component_or_metadata() {
+    for (pointer, value) in [
+        ("/source_epoch", serde_json::json!("other-epoch")),
+        ("/retained_arrays/0/kind", serde_json::json!(0)),
+        ("/retained_arrays/0/shift", serde_json::json!(0)),
+        (
+            "/retained_arrays/0/loader",
+            serde_json::json!("application"),
+        ),
+        (
+            "/retained_arrays/0/metadata_pointer",
+            serde_json::json!("boom_t40000"),
+        ),
+        (
+            "/retained_arrays/0/component_type_id",
+            serde_json::json!(40001),
+        ),
+        (
+            "/original_component_Class/origin/sha256",
+            serde_json::json!("0".repeat(64)),
+        ),
+    ] {
+        let mut f = fixture("([Ljava/lang/Object;)I", &[0x2a, 0xbe, 0xac], None);
+        retain_object_array(&mut f);
+        let mut proof: serde_json::Value = serde_json::from_slice(
+            &f.plan.retained_arrays[0]
+                .source_proof
+                .read_verified()
+                .unwrap(),
+        )
+        .unwrap();
+        *proof.pointer_mut(pointer).unwrap() = value;
+        f.plan.retained_arrays[0].source_proof = write(
+            f.dir.path(),
+            "wrong-array.json",
+            &serde_json::to_vec(&proof).unwrap(),
+        );
+        assert!(
+            emit(&f.template, &f.definition, &f.plan).is_err(),
+            "{pointer}"
+        );
+    }
+}
+
+#[test]
+fn retained_array_rejects_identity_collision_and_uncovered_shapes() {
+    for mode in 0..5 {
+        let mut f = fixture("([Ljava/lang/Object;)I", &[0x2a, 0xbe, 0xac], None);
+        retain_object_array(&mut f);
+        match mode {
+            0 => f.plan.retained_arrays[0].runtime_type_id = f.definition.runtime_type_id,
+            1 => f.plan.retained_arrays[0].runtime_type_id = 40000,
+            2 => f
+                .plan
+                .retained_arrays
+                .push(f.plan.retained_arrays[0].clone()),
+            3 => f.plan.retained_arrays[0].descriptor = "[I".into(),
+            _ => f.plan.retained_arrays[0].descriptor = "[[Ljava/lang/Object;".into(),
+        }
+        assert!(
+            emit(&f.template, &f.definition, &f.plan).is_err(),
+            "mode{mode}"
+        );
+    }
+}
+
+#[test]
+fn array_load_rejects_nonarray_receiver_and_reference_index() {
+    for (descriptor, code) in [
+        (
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[0x2a, 3, 0x32, 0xb0][..],
+        ),
+        (
+            "([Ljava/lang/Object;)Ljava/lang/Object;",
+            &[0x2a, 1, 0x32, 0xb0][..],
+        ),
+    ] {
+        let mut f = fixture(descriptor, code, None);
+        retain_object_array(&mut f);
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
     }
 }
