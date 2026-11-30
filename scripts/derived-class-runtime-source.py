@@ -53,6 +53,10 @@ def extend_numbers(edit,start,end,count,tail,label):
 
 def _append_static_fields(rows,arena,ranges,slots):
     for slot in slots:
+        if 'static_field'not in slot:
+            require(slot.get('fields')==[] and slot.get('initializer','missing')is None and slot['type_id']==len(ranges),
+                    'Source-proven zero-field NoWork Class range required')
+            ranges.append([len(rows),0]);continue
         field=slot['static_field'];raw=field['name'].encode('utf-16-le')
         units=[int.from_bytes(raw[i:i+2],'little')for i in range(0,len(raw),2)]
         require(field['id']==len(rows) and slot['type_id']==len(ranges),'Contiguous static field/type namespace')
@@ -70,7 +74,13 @@ def _field_inputs(summary,prefix,prior_slots,raw_reader):
     return rows,arena,ranges
 
 
-def _method_pair(methods):
+def _method_pair(methods,injected=False):
+    if injected:
+        require(len(methods)==2 and [(m['name'],m['descriptor'],m['access'])for m in methods]==[
+            ('invoke_V','(Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;',8),
+            ('reflect_invoke_V','(Ljava/lang/invoke/MethodHandle;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;',8)],
+            'Two exact injected-invoker static entry declarations required')
+        return
     require(len(methods)==2 and methods[0]['access']==methods[1]['access']==8 and
             methods[0]['name']in('invoke','invokeStatic','invokeSpecial','delegate') and methods[1]['name']=='<clinit>' and
             methods[1]['descriptor']=='()V','Static source entry and initializer declarations required')
@@ -90,15 +100,28 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     require(slot['layout']==dict(abi=2,payload_bytes=0,reference_prefix=0,fields=[]),'Zero-instance-layout static hidden Class required')
     require(re.fullmatch(r'[0-9a-f]{64}',slot['source_sha256'])is not None,'Original Class SHA256 required')
     mirror=slot['class_mirror']
-    require(mirror['type_id']==type_id and mirror['component']is None and mirror['flags']==3 and
-            mirror['loader']==mirror['module']==0 and mirror['raw_access']==0x30 and mirror['major']==65,
-            'Known bootstrap hidden-Class mirror domain')
+    injected=slot.get('definition_profile')=='caller-sensitive-injected-invoker'
+    if injected:
+        proof=read(checked(slot['definition_source']));host=proof['host']
+        require(slot.get('fields')==[] and 'static_field'not in slot and slot.get('initializer','missing')is None and
+                slot['raw_class_name']=='InjectedInvoker' and slot['defined_name']==proof['requested_binary_name'] and
+                slot['lookup_type']==slot['access_domain_alias']==host['type_id'] and
+                slot['effective_nest_host']==host['nest_host_type_id'],'Source-bound injected-invoker domain/NoWork layout differs')
+        require(mirror['type_id']==type_id and mirror['component']is None and mirror['flags']==2 and
+                mirror['loader']==host['loader']>0 and mirror['module']==host['module']>0 and mirror['raw_access']==0x22 and mirror['major']==65,
+                'Known app hidden-Class mirror domain')
+    else:
+        require(mirror['type_id']==type_id and mirror['component']is None and mirror['flags']==3 and
+                mirror['loader']==mirror['module']==0 and mirror['raw_access']==0x30 and mirror['major']==65,
+                'Known bootstrap hidden-Class mirror domain')
     name=slot['runtime_class_name']
     require(name.endswith('/0x'+format(type_id,'016x')),'Source-bound unique hidden Class name')
-    methods=slot['methods'];field=slot['static_field']
+    methods=slot['methods']
     require(len(methods)==2 and [(m['id'],m['class_id'],m['ordinal'])for m in methods]==
             [(method_uid,type_id,0),(method_uid+1,type_id,1)],'Two append-only method identities')
-    _method_pair(methods)
+    _method_pair(methods,injected)
+    if injected:return
+    field=slot['static_field']
     require(field['id']==field_uid and field['index']==0 and field['access']==0x18 and
             field['descriptor']=='Ljava/lang/invoke/LambdaForm;','One static final LambdaForm reference required')
 
@@ -108,39 +131,52 @@ def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units):
     require(raw_class[:8]==bytes.fromhex('cafebabe00000041'),'Known Java21 Classfile version required')
     require(isinstance(prior_slots,list) and isinstance(namespace['slots'],list) and namespace['slots'],
             'Explicit prior definitions and nonempty append required')
-    require(namespace['flags']==10 and namespace['initialize']==1 and namespace['lookup_type']==4925,
-            'Known bootstrap LambdaForm hidden-definition source domain')
+    injected=namespace.get('definition_profile')=='caller-sensitive-injected-invoker'
+    if injected:
+        N=R.module('derived-class-namespace-source')
+        proof,request,_,_,_=N.injected_definition(namespace['parent'],namespace['capture'],namespace['definition_source'])
+        require(namespace['flags']==3 and namespace['initialize']==1 and namespace['lookup_type']==proof['host']['type_id'] and
+                namespace['raw_class_name']=='InjectedInvoker' and namespace['defined_name']==proof['requested_binary_name'],
+                'Source-bound injected-invoker definition domain differs')
+    else:
+        require(namespace['flags']==10 and namespace['initialize']==1 and namespace['lookup_type']==4925,
+                'Known bootstrap LambdaForm hidden-definition source domain')
     digest=hashlib.sha256(raw_class).hexdigest()
     declared=namespace['class_file']['digest']
     require(declared['sha256']==digest and declared['size']==len(raw_class),'Namespace and captured Classfile identity differ')
     if 'sha1'in declared:require(declared['sha1']==hashlib.sha1(raw_class).hexdigest(),'Captured Classfile SHA1 differs')
     basecaps={key:prefix['appended_ranges'][key][1]for key in ('types','fields','methods')}
-    oldcaps=dict(types=basecaps['types']+len(prior_slots),fields=basecaps['fields']+len(prior_slots),
-                 methods=basecaps['methods']+2*len(prior_slots))
+    oldcaps=dict(types=basecaps['types']+len(prior_slots),fields=basecaps['fields']+sum('static_field'in s for s in prior_slots),
+                 methods=basecaps['methods']+sum(len(s['methods'])for s in prior_slots))
     slots=namespace['slots'];count=len(slots)
+    method_uid,field_uid=basecaps['methods'],basecaps['fields']
     for i,slot in enumerate(prior_slots+slots):
-        _slot_shape(slot,basecaps['types']+i,basecaps['methods']+2*i,basecaps['fields']+i)
+        _slot_shape(slot,basecaps['types']+i,method_uid,field_uid)
+        method_uid+=len(slot['methods']);field_uid+=int('static_field'in slot)
+    deltas=dict(types=count,fields=sum('static_field'in s for s in slots),methods=sum(len(s['methods'])for s in slots))
     for kind,key in (('types','type_capacity'),('fields','field_capacity'),('methods','method_capacity')):
-        require(namespace['old_'+key]==oldcaps[kind] and namespace[key]==oldcaps[kind]+count*(2 if kind=='methods'else 1),
+        require(namespace['old_'+key]==oldcaps[kind] and namespace[key]==oldcaps[kind]+deltas[kind],
                 'Namespace capacity is not the exact retained-prefix append: '+kind)
     if 'all_slots'in namespace:require(namespace['all_slots']==prior_slots+slots,'Complete reserved-definition lineage differs')
     I=R.module('verify-translation-ir');M=R.module('normal-methods-source');F=R.module('verify-batch-frames')
     raw=I.Source(raw_class);name,access,methods=M.original_methods(raw_class);frame_name,frames=F.original_methods(raw_class)
-    require(name==frame_name==raw.name and access==raw.access==0x30 and raw.parent=='java/lang/Object' and
-            not raw.interfaces and len(raw.fields)==1 and len(methods)==len(frames)==2,
+    require(name==frame_name==raw.name and access==raw.access==(0x22 if injected else 0x30) and raw.parent=='java/lang/Object' and
+            not raw.interfaces and len(raw.fields)==(0 if injected else 1) and len(methods)==len(frames)==2,
             'Unsupported hidden-Class declaration/layout shape')
     require(all(key not in ('InnerClasses','EnclosingMethod','NestHost','NestMembers')for key,_ in raw.attrs),
             'Effective nesting needs its own source admission')
-    _method_pair(methods)
-    declaration=raw.fields[0]
-    require(declaration['access']==0x18 and declaration['descriptor']=='Ljava/lang/invoke/LambdaForm;',
-            'Unsupported static reference declaration')
+    _method_pair(methods,injected)
+    declaration=None if injected else raw.fields[0]
+    if declaration is not None:
+        require(declaration['access']==0x18 and declaration['descriptor']=='Ljava/lang/invoke/LambdaForm;',
+                'Unsupported static reference declaration')
     for slot in slots:
         require(slot['source_sha256']==digest and slot['class_mirror']['superclass']==4591 and
-                slot['runtime_class_name']==raw.name.replace('/','.')+'/0x'+format(slot['type_id'],'016x'),
+                slot['runtime_class_name']==(namespace['defined_name']if injected else raw.name).replace('/','.')+'/0x'+format(slot['type_id'],'016x'),
                 'Source Class/mirror/name identity differs')
-        require(all(slot['static_field'][key]==declaration[key]for key in ('name','descriptor','access')),
-                'Original static declaration differs')
+        if declaration is not None:
+            require(all(slot['static_field'][key]==declaration[key]for key in ('name','descriptor','access')),
+                    'Original static declaration differs')
         for ordinal,(row,method,frame)in enumerate(zip(slot['methods'],methods,frames)):
             code=raw.code(raw.methods[ordinal]);require(code is not None,'Original Java Code required')
             require(all(row[key]==method[key]for key in ('name','descriptor','access')) and
@@ -174,7 +210,7 @@ def project_units(summary,prefix,prior_slots,namespace,raw_class,current_units,*
     plans=[]
     # Projection body follows. All capacities are local inputs, never image IDs.
     slots=c['slots'];units=c['units'];summary=c['summary'];prefix=c['prefix']
-    newcap=OLD_TYPES+COUNT;newfc=OLD_FIELDS+COUNT;newmc=OLD_METHODS+COUNT*2
+    newcap=OLD_TYPES+COUNT;newfc=OLD_FIELDS+sum('static_field'in g for g in slots);newmc=OLD_METHODS+sum(len(g['methods'])for g in slots)
     def editor(role):return R.Edit(units[role])
     def emit(edit,**detail):
         plans.append(edit.plan(**detail))
@@ -195,7 +231,7 @@ def project_units(summary,prefix,prior_slots,namespace,raw_class,current_units,*
     old=region(e.text,'boom_batch_field_records LABEL QWORD\n',marker)
     require(len(old.splitlines())==OLD_FIELDS,'Old FMAP pointer capacity')
     # Static fields have no instance-address FMAP; never invent an instance map.
-    e.replace(marker,' QWORD 0\n'*COUNT+marker,'Static FMAP directory absent entries')
+    e.replace(marker,' QWORD 0\n'*(newfc-OLD_FIELDS)+marker,'Static FMAP directory absent entries')
     e.externs(f'boom_t{g["type_id"]}'for g in slots);emit(e,type_capacity=newcap,field_capacity=newfc)
     e=editor('runtime-rows')
     extra=''.join(f' QWORD OFFSET boom_layout{g["type_id"]},OFFSET boom_t{g["type_id"]}\n DWORD {g["type_id"]},0\n QWORD 0\n DWORD 0,0\n'for g in slots)
@@ -216,11 +252,7 @@ def project_units(summary,prefix,prior_slots,namespace,raw_class,current_units,*
     fields,arena,ranges=_field_inputs(summary,base_prefix,prior_slots,raw_reader)
     oldfc=len(fields);require(oldfc==OLD_FIELDS and len(ranges)==OLD_TYPES,'Existing UFMP prefix')
     newfields=copy.deepcopy(fields);newarena=arena[:];newranges=copy.deepcopy(ranges)
-    for g in slots:
-        field=g['static_field'];text=field['name'].encode('utf-16-le');units16=[int.from_bytes(text[i:i+2],'little')for i in range(0,len(text),2)]
-        newranges.append([len(newfields),1]);newfields.append(dict(id=field['id'],class_id=g['type_id'],class_sha256=CLASS_SHA,field_index=0,
-            name=field['name'],descriptor=field['descriptor'],access=field['access'],kind=9,storage_bytes=8,reference=True,
-            name_offset=len(newarena),name_units=len(units16),address_map=None));newarena.extend(units16)
+    _append_static_fields(newfields,newarena,newranges,slots)
     oldpages,newpages=((len(rows)+1023)//1024 for rows in (fields,newfields))
     for key,value in [('old_name_units',len(arena)),('name_units',len(newarena)),('pages',newpages)]:
         if key in namespace:require(namespace[key]==value,'Namespace UFMP dimension differs: '+key)

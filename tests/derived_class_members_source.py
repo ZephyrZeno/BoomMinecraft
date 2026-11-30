@@ -110,4 +110,70 @@ class DerivedClassMembersTests(unittest.TestCase):
         old=sources();old['MHRM']=old['MHRM'].replace(' DWORD 8,40\n',' DWORD 9,40\n')
         with self.assertRaises(ValueError):project(sources=old)
 
+
+class NamedDerivedMembersTests(unittest.TestCase):
+    def setUp(self):
+        self.P=load('derived_named_source_fixture',ROOT/'tests/hidden_class_bank_policy_source.py')
+        self.fixture=self.P.HiddenBankPolicySource();self.fixture.setUp()
+        a=self.fixture.injected_inputs();N=self.P.N;request=N.read(a[2]);proof=N.read(a[5])
+        request['lookup_class']['represented_type_id']=5
+        capture=self.fixture.write('member-request.json',request)
+        proof['capture']=capture;proof['host']['type_id']=proof['host']['nest_host_type_id']=5
+        self.source=self.fixture.write('member-proof.json',proof);self.proof=proof
+        self.raw=Path(a[4]['path']).read_bytes();self.host=Path(proof['host']['class_file']['path']).read_bytes()
+        self.old=sources();self.old['MHRM']=self.old['MHRM'].replace(' DWORD 1,48,0,9,5,1,0,0',' DWORD 1,48,2,9,5,1,0,0')
+        self.arguments=dict(host_class_id=5,host_Class_SHA256=hashlib.sha256(self.host).hexdigest(),
+            slots=[dict(type_id=20,first_method_uid=60),dict(type_id=21,first_method_uid=62)],
+            type_ids={'Ljava/lang/Object;':1,'Ljava/lang/invoke/MethodHandle;':10,'[Ljava/lang/Object;':17},
+            definition_flags=3,sources=self.old,definition_source=self.source)
+
+    def tearDown(self):self.fixture.tearDown()
+
+    def named(self,**changes):
+        args=dict(self.arguments);args.update(changes);return API.project_named(self.raw,self.host,**args)
+
+    def test_named_Code_and_full_signature_types_and_source_host_nest(self):
+        m=self.named();self.assertEqual(m['raw_class_name'],'InjectedInvoker');self.assertEqual(m['defined_name'],'example/Caller$$InjectedInvoker')
+        self.assertEqual([x['UID']for x in m['MHCT_rows']],[60,61,62,63])
+        self.assertEqual([x['parameters']for x in m['members']],[[10,17],[10,1,17]])
+        self.assertEqual([x['ClassRows64'][2:6]for x in m['ClassRows64']],[[2,9,5,1],[2,9,5,1]])
+        self.assertEqual(m['lookup_module'],4);self.assertTrue(m['zero_fields_NoWork'])
+        self.assertEqual([x['Code_SHA256']for x in m['members']],[hashlib.sha256(bytes.fromhex(h)).hexdigest()for h in('2a2bb6000cb0','2a2b2cb60011b0')])
+        self.assertEqual(m['new_method_capacity'],64)
+
+    def test_named_complete_source_inverse_and_both_real_static_entries(self):
+        m=self.named();new,proof=API.append_assemblies(m,self.old)
+        self.assertTrue(all(proof[k]['complete_source_inverse_equal']for k in self.old))
+        self.assertEqual(API.inspect_sources(new,5)['normal_method_rows'],5)
+        self.assertIn(' DWORD 61,20,8,1\n QWORD OFFSET boom_m61,0\n',new['MHCT'])
+        self.assertIn(' DWORD 1,34,2,9,5,1,0,0\n',new['MHRM'])
+        self.assertNotIn(' DWORD 1,34,2,9,20,1,0,0\n',new['MHRM'])
+
+    def test_named_wrong_source_host_and_hash_are_rejected(self):
+        for args in(dict(host_class_id=6),dict(host_Class_SHA256='0'*64)):
+            with self.subTest(args=args),self.assertRaises(ValueError):self.named(**args)
+
+    def test_named_source_flags_name_nest_and_loader_module_are_exact(self):
+        mutations=[('definition_flags',10),('requested_binary_name','example/Wrong$$InjectedInvoker')]
+        for key,value in mutations:
+            proof=copy.deepcopy(self.proof);proof[key]=value;ref=self.fixture.write('wrong-member-proof.json',proof)
+            with self.subTest(key=key),self.assertRaises(ValueError):self.named(definition_source=ref)
+        for key,value in [('loader',0),('module',0),('nest_host_type_id',6)]:
+            proof=copy.deepcopy(self.proof);proof['host'][key]=value;ref=self.fixture.write('wrong-host-proof.json',proof)
+            with self.subTest(key=key),self.assertRaises(ValueError):self.named(definition_source=ref)
+
+    def test_actual_host_row_loader_and_nest_must_match_source(self):
+        for before,after in [(' DWORD 1,48,2,9,5,1,0,0',' DWORD 1,48,0,9,5,1,0,0'),
+                            (' DWORD 1,48,2,9,5,1,0,0',' DWORD 1,48,2,9,4,1,0,0')]:
+            old=copy.deepcopy(self.old);old['MHRM']=old['MHRM'].replace(before,after)
+            with self.subTest(after=after),self.assertRaises(ValueError):self.named(sources=old)
+
+    def test_named_exact_array_dependency_is_not_erased(self):
+        ids=dict(self.arguments['type_ids']);del ids['[Ljava/lang/Object;']
+        with self.assertRaises(ValueError):self.named(type_ids=ids)
+
+    def test_legacy_project_does_not_accept_named_cross_package_or_flags(self):
+        args=dict(self.arguments);args.pop('definition_source')
+        with self.assertRaises(ValueError):API.project(self.raw,self.host,**args)
+
 if __name__=='__main__':unittest.main()

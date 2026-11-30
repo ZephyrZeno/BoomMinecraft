@@ -142,3 +142,54 @@ dimensions before and after that validation change. This check reuses the
 earlier complete-source replay and the separately generated fourth-stage
 source; it does not claim a fresh76-file replay. The captured DMH input and
 negative descriptor/Code/Frame mutations are checked independently.
+
+## Caller-sensitive injected invoker
+
+The independent `caller-sensitive-injected-invoker` profile admits the observed
+JDK BindCaller template. Its raw Classfile name is `InjectedInvoker`, while the
+definition request names it `lookupHost$$InjectedInvoker` in the host package.
+The two names remain separate. The source proof pins the complete captured
+Classfile, actual parent/request, original lookup Class and archive, loader,
+module and effective nest host. A template identity includes these definition
+domain facts as well as its bytes; another caller may use the same raw bytes
+without sharing a Class identity or consuming this caller's slots.
+
+The source Class has access `0x22`, no fields, no initializer, and two real
+static methods: `invoke_V(MethodHandle,Object[])Object` and
+`reflect_invoke_V(MethodHandle,Object,Object[])Object`. Both keep their original
+Code and annotation-derived Frame flags. Their callsites use exact full
+MethodTypes, including the original bootstrap Object[] type. Cross-loader
+reference resolution requires its own source binding; an array is not erased
+to Object or replaced with a newly allocated Type ID.
+
+Namespace CLI option `--definition-source SOURCE.json` is mandatory for this
+profile. The observed flags are3, initialization is requested, and classData
+is exactly the canonical lookup Class mirror. The app loader and ProtectionDomain
+are verified against existing registered host roots by the separate ASM policy
+provider. The namespace never stores captured oop addresses. Hidden mirrors use
+the actual nonbootstrap loader/module; Access aliases and nest membership are
+distinct explicit fields. ClassRows64 carries loader and package, while module
+identity belongs to JCLS. `project_named` in
+`scripts/derived-class-members-source.py` checks the source host against that
+actual member row and copies its effective nest rather than assigning the new
+Class as its own nest host. The existing flags10 member path keeps its original
+package and non-nestmate rules.
+
+These slots carry `fields=[]` and `initializer=None`, with no `static_field`.
+Their independent original ClassState ABI2 descriptor starts at state0 with a
+null initializer and cause-root pointer. `boom_class_ensure32` performs its
+normal NoWork state transition to2; no Java noop body or static LF cell is
+invented. Class mirror roots still grow, but this profile adds no standalone
+static/failure root bank. Field IDs, UFMP UTF16 units and page dimensions remain
+unchanged while Type and real method capacities grow. Retained slots may mix
+the old one-field LF profile with this zero-field profile.
+
+`scripts/hidden-class-bank-policy-source.py::data_assembly_v4` renders the
+HDCP256/4 template directory, exact defined-name spans, Policy64 directory and
+source-owned slots. Its policy rows match the independent ASM ABI4 provider.
+It is a pure renderer and allocates no IDs or Java objects. The original
+ABI1/2/3 renderers and kernels remain available unchanged. Source tests cover
+the named domain, NoWork layout, exact array parameters, immutable source
+prefixes and invalid name/host/loader/nest/policy inputs. Native definition,
+original Java execution, linked graph admission and weak-Class unloading each
+require separate evidence; the fixed-image no-unloading profile remains.

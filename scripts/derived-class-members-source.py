@@ -73,7 +73,7 @@ def inspect_sources(sources,host_class_id):
 
 
 def project(class_file,host_class_file,*,host_class_id,host_Class_SHA256,slots,type_ids,definition_flags,sources,
-            ir_api=None,reflection_api=None,frame_api=None):
+            ir_api=None,reflection_api=None,frame_api=None,definition_source=None):
     """Derive real method slots/attributes; accept the explicit weak hidden domain."""
     ir_api=ir_api or _module('derived_members_IR','verify-translation-ir.py')
     reflection_api=reflection_api or _module('derived_members_reflection','normal-methods-source.py')
@@ -81,11 +81,25 @@ def project(class_file,host_class_file,*,host_class_id,host_Class_SHA256,slots,t
     require(isinstance(class_file,bytes)and isinstance(host_class_file,bytes),'Actual Classfile bytes required')
     require(hashlib.sha256(host_class_file).hexdigest()==host_Class_SHA256,'Original host Class SHA differs')
     derived=ir_api.Source(class_file);host=ir_api.Source(host_class_file)
-    require(definition_flags==10,'Initial domain is weak hidden VM-annotation Class without NESTMATE')
-    require(derived.name.rpartition('/')[0]==host.name.rpartition('/')[0],'Derived Class must share the locked host package')
+    named=definition_source is not None
+    if named:
+        N=_module('derived_members_named_definition','derived-class-namespace-source.py')
+        proof=N.read(definition_source)
+        proof,capture,checked_class,_,_=N.injected_definition(proof['parent_build'],proof['capture'],definition_source,ir_api,frame_api)
+        require(definition_flags==3 and host_class_id==proof['host']['type_id'] and host_Class_SHA256==proof['host']['source_sha256'] and
+                host_class_file==N.checked(proof['host']['class_file']).read_bytes() and
+                hashlib.sha256(class_file).hexdigest()==proof['class_file']['digest']['sha256'] and
+                checked_class.name==derived.name=='InjectedInvoker','Exact original injected-invoker/lookup source identity required')
+    else:
+        require(definition_flags==10,'Initial domain is weak hidden VM-annotation Class without NESTMATE')
+        require(derived.name.rpartition('/')[0]==host.name.rpartition('/')[0],'Derived Class must share the locked host package')
     require(not derived.access&0x600 and not derived.interfaces,'Concrete ordinary Class without interfaces required')
     require(all(f['access']&8 for f in derived.fields),'Instance-layout expansion is outside this metadata domain')
     base=inspect_sources(sources,host_class_id);require(slots,'Nonempty explicit definition slots required')
+    if named:
+        require(base['host_ClassRows64'][2]==proof['host']['loader'] and
+                base['host_ClassRows64'][4]==proof['host']['nest_host_type_id'] and
+                base['host_ClassRows64'][5]in(0,1),'Actual lookup loader/effective nest row differs from original source')
     require(all(set(s)=={'type_id','first_method_uid'}and all(type(v)is int and 0<=v<2**32 for v in s.values())for s in slots),'Exact numeric slot allocation required')
     require([s['type_id']for s in slots]==list(range(base['type_capacity'],base['type_capacity']+len(slots))),'Fresh runtime TypeIDs must append without rewriting old array IDs')
     method_count=len(derived.methods);require(method_count>0,'At least one actual method required')
@@ -111,7 +125,8 @@ def project(class_file,host_class_file,*,host_class_id,host_Class_SHA256,slots,t
         members.append(member)
     ordinary=[m for m in members if m['name']!='<clinit>'];require(ordinary,'At least one real normal static method required')
     for definition in slots:
-        cid=definition['type_id'];record=list(base['host_ClassRows64']);record[0]=parent;record[1]=derived.access;record[4]=cid;record[5]=1;record[6]=record[7]=0
+        cid=definition['type_id'];record=list(base['host_ClassRows64']);record[0]=parent;record[1]=derived.access
+        record[4]=proof['host']['nest_host_type_id']if named else cid;record[5]=1;record[6]=record[7]=0
         class_rows.append(dict(type_id=cid,ClassRows64=record,first_method_uid=definition['first_method_uid'],declared_method_count=method_count))
         for member in ordinary:
             rawrow=rows[member['declared_slot']];ordinal=base['normal_method_rows']+len(normal_rows);uid=definition['first_method_uid']+member['declared_slot']
@@ -119,7 +134,7 @@ def project(class_file,host_class_file,*,host_class_id,host_Class_SHA256,slots,t
                 parameters=member['parameters'],return_type=member['return_type'],exceptions=[typ('L'+n+';')for n in rawrow['exceptions']],unavailable=False,
                 **{k:rawrow[k]for k in('signature','annotations','parameter_annotations','annotation_default','type_annotations')}))
             target_rows.append(dict(UID=uid,holder=cid,modifiers=member['access'],state=1,entry='boom_m'+str(uid),pending=None))
-    return dict(schema='derived_static_member_catalogue_append_v1',Class_SHA256=hashlib.sha256(class_file).hexdigest(),class_name=derived.name,
+    result=dict(schema='derived_static_member_catalogue_append_v1',Class_SHA256=hashlib.sha256(class_file).hexdigest(),class_name=derived.name,
         host_Class_SHA256=host_Class_SHA256,host_name=host.name,definition_flags=definition_flags,baseline=base,slots=copy.deepcopy(slots),members=members,
         ClassRows64=class_rows,NMTH_rows=normal_rows,MHCT_rows=target_rows,new_type_capacity=base['type_capacity']+len(slots),
         new_class_capacity=base['type_capacity']+len(slots),new_method_capacity=slots[-1]['first_method_uid']+method_count,
@@ -127,6 +142,23 @@ def project(class_file,host_class_file,*,host_class_id,host_Class_SHA256,slots,t
         class_holes_unsupported=True,method_fact_holes_zero=True,clinit_excluded_from_NMTH_and_MHCT=True,
         required_new_compiled_raw_entries=[r['entry']for r in target_rows],new_ordinary_UIDs_are_real_Classfile_members=True,
         raw_CP_annotation_bytes_preserved=True,new_Code_compilation_or_runtime_admission=False,new_root_or_Java_Code_emitted=False)
+    if named:
+        result.update(definition_source=copy.deepcopy(definition_source),raw_class_name=derived.name,defined_name=proof['requested_binary_name'],
+            effective_nest_host=proof['host']['nest_host_type_id'],lookup_loader=proof['host']['loader'],lookup_module=proof['host']['module'],
+            module_authority='canonical JCLS lookup/capture; ClassRows64 carries loader/package, not module',
+            zero_fields_NoWork=True,original_namespace_arrays_and_flags10_domain_unchanged=True)
+    return result
+
+
+def project_named(class_file,host_class_file,*,definition_source,**arguments):
+    """Project the exact named BindCaller template into its real host domain.
+
+    Raw Classfile naming stays independent from the runtime defined name.
+    NESTMATE uses the original host's effective nest; package/loader metadata is
+    copied from its actual ClassRows64 row. Exact array types are never erased.
+    """
+    require(definition_source is not None,'Explicit source-bound named definition required')
+    return project(class_file,host_class_file,definition_source=definition_source,**arguments)
 
 
 def _normal_row(row):

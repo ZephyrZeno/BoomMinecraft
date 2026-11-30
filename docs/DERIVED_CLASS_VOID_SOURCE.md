@@ -116,3 +116,11 @@ Those obligations stay with their existing source/compiler/native providers.
 The source tests add a small valid reference-array Classfile body to check that
 array Code is preserved and cannot be relabelled with another Code/Frame.
 They are metadata-source regressions, not execution of the captured spread form.
+
+The later `caller-sensitive-injected-invoker` profile is an independent source
+domain. It admits two static original entries with Object[] parameters and no
+fields or `<clinit>`, using explicit named-definition/lookup source evidence.
+It does not change the LF static/Special/delegate descriptors or their flags10
+domain. Its metadata uses the real app loader/module, source-proven nest host
+and normal null-initializer NoWork state transition. Full domain and interface
+details are in `DERIVED_CLASS_RUNTIME_SOURCE.md`.

@@ -106,12 +106,33 @@ Classfile 或固定 LOUT。每行含 `descriptor`、`runtime_type_id`、`compone
 并拒绝缺失／错配的数组身份、普通调用、PC 和签名。实际当前 Object[] 成功分支的来源已核；
 同一原 helper 的其他数组分支仍有独立 native 待实现，不能据此宣称其所有控制流已闭合。
 
+`analyze_captured_named` 是另一个显式来源入口，保留原 Classfile 名与 defineClass0
+实际传入的 binary name。命名来源必须锁定捕获、父图、宿主、flags3 和原始 Classfile；
+当前接受宿主名加 `$$` 与未加包名前缀的原名这一已核来源域。旧 `analyze_captured`
+继续要求原 Classfile 与 lookup 宿主同包。模板键包含新的命名来源，发射入口使用同一来源
+重新解析；不改写原 Classfile 的 this_class、常量池或 Code。
+
+`ExactSignaturePolymorphic` 单独绑定原 MethodHandle.invokeExact 的 native/varargs
+与 PolymorphicSignature 声明、`invokevirtual` 和 mode1。raw argv 保留 MH receiver，
+完整参数描述符继续区分 Object 与原 Object[]；不把它改标为 invokeBasic mode2，
+也不为 Code0 声明生成方法体。非 bootstrap 定义引用原 bootstrap 数组时，
+另须提供锁定本次捕获、宿主、initiating loader/module 和原数组来源的 `loader_resolution`。
+
+`definition_assembly_injected_invoker` 消费独立的 `caller-sensitive-injected-invoker`
+定义域，支持两个原静态 entry、零字段、无 clinit 的实际 InjectedInvoker 结构。
+每个定义有独立 Descriptor64 ABI2，初始 state0、initializer=NULL、cause-root=NULL；
+原 ensure32 的 NULL-initializer 分支直接发布 state2，不执行 Java 或失败桥。
+因此本支持段不生成 D0、空初始化函数或 static/failure 根银行。
+ClassData 为 lookup Class、保护域继承及发布过程由 native 定义事务独立验收。
+`tests/derived_hidden_injected_invoker_support_source.py` 核对命名、域、NoWork、精确数组
+与 mode1 来源；旧 LF、static、Special 和 spread 支持输出另行完整重放。
+
 ## 验证边界
 
 来源入口原有 14 项 Rust 测试和成员来源工具原有 15 项测试保留既有验收。
-发射器本批 26 项 Rust 测试通过，包含 Void 不产生栈值、精确 I 的原 `IRETURN`、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源、抽象普通 virtual 的完整 dispatcher 绑定及原数组身份／元数据／索引类型边界。
+发射器本批 30 项 Rust 测试与来源入口 17 项测试通过，包含 Void 不产生栈值、精确 I 的原 `IRETURN`、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源、抽象普通 virtual 的完整 dispatcher 绑定、原数组身份／元数据／索引类型边界及显式命名／Exact来源。
 支持源另保留旧十套实际模型的完整输出，并有 spread 来源的 23 项正例／拒绝检查；
-旧十套模板的 80 个定义、160 个方法的完整 ASM 已由新增数组映射后的编译器重放不变。
+旧十一套模板的 88 个定义、176 个方法的完整 ASM 已由新增命名／Exact来源后的编译器重放不变。
 八份实际汇编已由冻结的编译工具重放并逐字节比较；代码单元和三个成员数据单元
 分别通过两次独立 ML64 及完整 COFF 比较，包含符号、重定位和展开信息。
 

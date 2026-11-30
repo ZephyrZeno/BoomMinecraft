@@ -35,6 +35,9 @@ pub struct RetainedReferenceArray {
     pub source_proof: Artifact,
     /// JSON pointer to the exact array row in source_proof.
     pub metadata_pointer: String,
+    /// A non-bootstrap initiating loader must bind its delegated resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader_resolution: Option<Artifact>,
 }
 
 /// The metadata adapter supplies a locked, independently source-derived field
@@ -93,6 +96,15 @@ pub enum Binding {
         label: String,
         source_proof: Artifact,
     },
+    /// An original invokevirtual invokeExact, independently bound to mode1.
+    ExactSignaturePolymorphic {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        declaration_uid: u32,
+        label: String,
+        source_proof: Artifact,
+    },
     /// A separately bound original static signature-polymorphic invocation.
     /// Its descriptor contains every raw argument, including the terminal MN.
     StaticSignaturePolymorphic {
@@ -122,6 +134,7 @@ impl Binding {
             | Self::NormalStatic { constant, .. }
             | Self::NormalVirtual { constant, .. }
             | Self::SignaturePolymorphic { constant, .. }
+            | Self::ExactSignaturePolymorphic { constant, .. }
             | Self::StaticSignaturePolymorphic { constant, .. }
             | Self::StaticSpecialSignaturePolymorphic { constant, .. } => *constant,
             Self::InstanceField(row) => row.constant,
@@ -331,7 +344,6 @@ impl<'a> Environment<'a> {
                     && source["reference_array"] == true
                     && source["loader"] == "bootstrap"
                     && source["module"] == "java.base"
-                    && template.provenance.loader == "bootstrap"
                     && source["metadata_pointer"] == format!("boom_t{}", row.runtime_type_id)
                     && source["ordinary_LOUT"].is_null()
                     && proof["original_component_Class"]["id"] == row.component_type_id
@@ -342,6 +354,33 @@ impl<'a> Environment<'a> {
                         == component_source.class_file.digest.sha256,
                 "Retained array source identity, namespace or metadata differs"
             );
+            if template.provenance.loader != "bootstrap" {
+                let resolution = row.loader_resolution.as_ref().context(
+                    "Non-bootstrap array reference needs an explicit loader-resolution source",
+                )?;
+                let dependency: serde_json::Value =
+                    serde_json::from_slice(&resolution.read_verified()?)?;
+                ensure!(
+                    dependency["verified"] == true
+                        && dependency["schema"] == "source_bound_bootstrap_reference_dependency_v1"
+                        && dependency["source_epoch"] == template.parent.source_epoch
+                        && dependency["capture_sha256"] == template.input.capture.digest.sha256
+                        && dependency["class_file_sha256"]
+                            == template.input.class_file.digest.sha256
+                        && dependency["lookup_host_sha256"]
+                            == template.provenance.lookup_host.digest.sha256
+                        && dependency["initiating_loader"] == template.provenance.loader
+                        && dependency["initiating_module"] == template.provenance.module
+                        && dependency["descriptor"] == row.descriptor
+                        && dependency["runtime_type_id"] == row.runtime_type_id
+                        && dependency["component_type_id"] == row.component_type_id
+                        && dependency["resolved_loader"] == "bootstrap"
+                        && dependency["resolved_module"] == "java.base"
+                        && dependency["array_source_proof"]
+                            == serde_json::to_value(&row.source_proof)?,
+                    "Retained array loader-resolution source differs"
+                );
+            }
         }
         let mut bindings = BTreeMap::new();
         for row in &plan.bindings {
@@ -873,6 +912,57 @@ impl StaticLinker for Environment<'_> {
                     descriptor,
                     interface,
                 },
+                Binding::ExactSignaturePolymorphic {
+                    holder,
+                    declared_slot,
+                    declaration_uid,
+                    label,
+                    source_proof,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    opcode == 0xb6
+                        && !interface
+                        && owner == "java/lang/invoke/MethodHandle"
+                        && name == "invokeExact",
+                    "Exact sigpoly binding requires original MethodHandle.invokeExact invokevirtual"
+                );
+                let method = self.original_member(*holder, *declared_slot, owner, name)?;
+                ensure!(
+                    method.access & 0x188 == 0x180
+                        && method.code.is_none()
+                        && method
+                            .runtime_visible_annotations
+                            .iter()
+                            .any(|s| s == "Ljava/lang/invoke/MethodHandle$PolymorphicSignature;"),
+                    "invokeExact declaration is not original native varargs signature-polymorphic source"
+                );
+                let proof: serde_json::Value =
+                    serde_json::from_slice(&source_proof.read_verified()?)?;
+                ensure!(
+                    proof["declaration_uid"].as_u64() == Some(u64::from(*declaration_uid))
+                        && proof["invocation_descriptor"] == *descriptor
+                        && proof["source_opcode"] == 182
+                        && proof["source_callsite_mode"] == 1
+                        && proof["label"] == *label
+                        && proof["entry_point"] == "boom_mhn_invoke_exact_external",
+                    "invokeExact mode1 source binding differs"
+                );
+                symbol(label)?;
+                SymbolicReference::ExternalCall(
+                    label.clone(),
+                    self.descriptor(descriptor, Some(*holder))?,
+                    true,
+                )
+            }
+            (
+                C::Method {
+                    owner,
+                    name,
+                    descriptor,
+                    interface,
+                },
                 Binding::StaticSignaturePolymorphic {
                     holder,
                     declared_slot,
@@ -1015,7 +1105,15 @@ impl StaticLinker for Environment<'_> {
 /// an offline compilation result; required native providers and metadata remain
 /// explicit independent admission obligations.
 pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Result<Emission> {
-    let actual = derived_source::analyze_captured(&template.input, &template.parent)?;
+    let actual = if let Some(name) = &template.definition_name {
+        derived_source::analyze_captured_named(
+            &template.input,
+            &template.parent,
+            &name.source_proof,
+        )?
+    } else {
+        derived_source::analyze_captured(&template.input, &template.parent)?
+    };
     ensure!(
         serde_json::to_value(&actual)? == serde_json::to_value(template)?,
         "Captured template was modified after intake"
@@ -1184,12 +1282,21 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
     ];
     inputs.extend(plan.original_types.iter().map(|t| t.class_file.clone()));
     inputs.extend(plan.retained_arrays.iter().map(|t| t.source_proof.clone()));
+    inputs.extend(
+        plan.retained_arrays
+            .iter()
+            .filter_map(|t| t.loader_resolution.clone()),
+    );
+    if let Some(name) = &template.definition_name {
+        inputs.push(name.source_proof.clone());
+    }
     for binding in &plan.bindings {
         match binding {
             Binding::InstanceField(f) => inputs.push(f.metadata.clone()),
             Binding::NormalStatic { source_proof, .. }
             | Binding::NormalVirtual { source_proof, .. }
             | Binding::SignaturePolymorphic { source_proof, .. }
+            | Binding::ExactSignaturePolymorphic { source_proof, .. }
             | Binding::StaticSignaturePolymorphic { source_proof, .. }
             | Binding::StaticSpecialSignaturePolymorphic { source_proof, .. } => {
                 inputs.push(source_proof.clone())

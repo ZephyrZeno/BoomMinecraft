@@ -149,6 +149,12 @@ pub struct Constant {
     pub required_binding: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DefinitionName {
+    pub raw_class_name: String,
+    pub requested_binary_name: String,
+    pub source_proof: Artifact,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Template {
     pub schema: u32,
     pub key: String,
@@ -156,6 +162,8 @@ pub struct Template {
     pub input: CapturedInput,
     pub provenance: Provenance,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_name: Option<DefinitionName>,
     pub major: u16,
     pub access: u16,
     pub superclass: String,
@@ -197,6 +205,24 @@ fn package(name: &str) -> &str {
 
 /// Intake only: SHA/source joins and original symbolic decoding, never Java execution.
 pub fn analyze_captured(input: &CapturedInput, parent: &ParentScope) -> Result<Template> {
+    analyze_captured_source(input, parent, None)
+}
+
+/// DefineClass0 may supply a source-bound binary name distinct from the raw
+/// Classfile name. Keep the bytes and both names; this is not runtime authority.
+pub fn analyze_captured_named(
+    input: &CapturedInput,
+    parent: &ParentScope,
+    definition_name_source: &Artifact,
+) -> Result<Template> {
+    analyze_captured_source(input, parent, Some(definition_name_source))
+}
+
+fn analyze_captured_source(
+    input: &CapturedInput,
+    parent: &ParentScope,
+    definition_name_source: Option<&Artifact>,
+) -> Result<Template> {
     ensure!(
         !parent.source_epoch.is_empty() && !parent.namespace.is_empty(),
         "Missing parent namespace"
@@ -253,9 +279,47 @@ pub fn analyze_captured(input: &CapturedInput, parent: &ParentScope) -> Result<T
     );
     let class = ClassFile::parse(&bytes)?;
     ensure!(
-        class.access & 0x8000 == 0 && package(&class.name) == package(&host.name),
-        "Hidden Classfile must retain lookup host runtime package"
+        class.access & 0x8000 == 0,
+        "Hidden Classfile cannot be a module declaration"
     );
+    let definition_name = if let Some(source) = definition_name_source {
+        let proof: serde_json::Value = serde_json::from_slice(&source.read_verified()?)?;
+        let requested = capture["name"]["text"]
+            .as_str()
+            .context("Named definition capture has no actual binary-name argument")?;
+        ensure!(
+            proof["verified"] == true
+                && proof["schema"] == "captured_hidden_definition_name_v1"
+                && proof["source_epoch"] == parent.source_epoch
+                && proof["parent_seal_sha256"] == parent.source_seal.digest.sha256
+                && proof["class_file_sha256"] == input.class_file.digest.sha256
+                && proof["capture_sha256"] == input.capture.digest.sha256
+                && proof["lookup_host_sha256"] == provenance.lookup_host.digest.sha256
+                && proof["definition_flags"] == provenance.definition_flags
+                && proof["raw_class_name"] == class.name
+                && proof["requested_binary_name"] == requested,
+            "Definition-name source does not bind actual capture/host/bytes/parent"
+        );
+        ensure!(
+            provenance.definition_flags == 3
+                && !class.name.is_empty()
+                && !class.name.contains(['/', '.', '[', ';'])
+                && requested == format!("{}$${}", host.name, class.name)
+                && package(requested) == package(&host.name),
+            "Named hidden definition is outside the source-bound host-name domain"
+        );
+        Some(DefinitionName {
+            raw_class_name: class.name.clone(),
+            requested_binary_name: requested.into(),
+            source_proof: source.clone(),
+        })
+    } else {
+        ensure!(
+            package(&class.name) == package(&host.name),
+            "Hidden Classfile must retain lookup host runtime package"
+        );
+        None
+    };
     let mut decoder = symbolic::Decoder::new(&class);
     let mut methods = Vec::new();
     let mut opcode_counts = BTreeMap::new();
@@ -338,11 +402,18 @@ pub fn analyze_captured(input: &CapturedInput, parent: &ParentScope) -> Result<T
         });
         index += if matches!(tag, 5 | 6) { 2 } else { 1 };
     }
-    let material = serde_json::json!({"schema":1,"parent_epoch":parent.source_epoch,"namespace":parent.namespace,"parent_seal":parent.source_seal.digest,
+    let mut material = serde_json::json!({"schema":1,"parent_epoch":parent.source_epoch,"namespace":parent.namespace,"parent_seal":parent.source_seal.digest,
         "class":input.class_file.digest,"loader":provenance.loader,"generation":provenance.loader_generation,"module":provenance.module,
         "host":provenance.lookup_host.digest,"generator":provenance.generator.digest,"generator_method":provenance.generator_method,
         "generator_descriptor":provenance.generator_descriptor,"generator_Code":provenance.generator_code_sha256,
         "transforms":provenance.transform_chain_sha256,"definition_flags":provenance.definition_flags,"hidden":provenance.hidden});
+    if let Some(name) = &definition_name {
+        material
+            .as_object_mut()
+            .unwrap()
+            .insert("definition_name".into(), serde_json::to_value(name)?);
+        name.source_proof.read_verified()?;
+    }
     let key = files::digest_bytes(&serde_json::to_vec(&material)?).sha256;
     let symbolic_decode_complete = methods
         .iter()
@@ -364,6 +435,7 @@ pub fn analyze_captured(input: &CapturedInput, parent: &ParentScope) -> Result<T
         input: input.clone(),
         provenance,
         name: class.name,
+        definition_name,
         major: class.major,
         access: class.access,
         superclass: class.super_name,

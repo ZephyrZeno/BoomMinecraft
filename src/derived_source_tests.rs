@@ -85,8 +85,7 @@ struct Input {
     provenance: Provenance,
 }
 fn fixture(condy: bool, code: Option<&[u8]>) -> Input {
-    let root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(".boom/derived-source-tests");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".boom/derived-source-tests");
     fs::create_dir_all(&root).unwrap();
     let dir = tempfile::tempdir_in(root).unwrap();
     let host = write(
@@ -161,6 +160,93 @@ fn update_provenance(f: &mut Input) {
     )
     .unwrap();
     f.request.provenance = Artifact::lock(&f.request.provenance.path).unwrap();
+}
+
+fn named_fixture() -> (Input, Artifact) {
+    let mut f = fixture(false, None);
+    f.request.class_file = write(
+        f._dir.path(),
+        "Named.class",
+        &class_bytes("InjectedInvoker", &[3, 0xac], false),
+    );
+    f.request.capture = write(
+        f._dir.path(),
+        "named-capture.json",
+        &serde_json::to_vec(&serde_json::json!({
+        "class_file":f.request.class_file,"name":{"text":"p/Host$$InjectedInvoker"}}))
+        .unwrap(),
+    );
+    f.provenance.class_file_sha256 = f.request.class_file.digest.sha256.clone();
+    f.provenance.capture_sha256 = f.request.capture.digest.sha256.clone();
+    f.provenance.definition_flags = 3;
+    update_provenance(&mut f);
+    let proof = serde_json::json!({"verified":true,"schema":"captured_hidden_definition_name_v1",
+        "source_epoch":f.parent.source_epoch,"parent_seal_sha256":f.parent.source_seal.digest.sha256,
+        "class_file_sha256":f.request.class_file.digest.sha256,"capture_sha256":f.request.capture.digest.sha256,
+        "lookup_host_sha256":f.provenance.lookup_host.digest.sha256,"definition_flags":3,
+        "raw_class_name":"InjectedInvoker","requested_binary_name":"p/Host$$InjectedInvoker"});
+    let source = write(
+        f._dir.path(),
+        "definition-name.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    (f, source)
+}
+
+#[test]
+fn captured_definition_name_keeps_raw_bytes_and_explicit_host_alias() {
+    let (f, proof) = named_fixture();
+    assert!(analyze_captured(&f.request, &f.parent).is_err());
+    let t = analyze_captured_named(&f.request, &f.parent, &proof).unwrap();
+    assert_eq!(t.name, "InjectedInvoker");
+    assert_eq!(
+        t.definition_name.as_ref().unwrap().requested_binary_name,
+        "p/Host$$InjectedInvoker"
+    );
+    assert!(t.symbolic_decode_complete && !t.assembly_emitted && !t.runtime_admission_complete);
+    assert_eq!(t.input.class_file, f.request.class_file);
+}
+
+#[test]
+fn captured_definition_name_rejects_wrong_parent_bytes_flags_or_host() {
+    for (key, value) in [
+        ("class_file_sha256", serde_json::json!("0".repeat(64))),
+        ("parent_seal_sha256", serde_json::json!("0".repeat(64))),
+        ("lookup_host_sha256", serde_json::json!("0".repeat(64))),
+        ("definition_flags", serde_json::json!(10)),
+        (
+            "requested_binary_name",
+            serde_json::json!("other/Host$$InjectedInvoker"),
+        ),
+    ] {
+        let (f, proof) = named_fixture();
+        let mut source: serde_json::Value =
+            serde_json::from_slice(&proof.read_verified().unwrap()).unwrap();
+        source[key] = value;
+        let wrong = write(
+            f._dir.path(),
+            "wrong-name.json",
+            &serde_json::to_vec(&source).unwrap(),
+        );
+        assert!(
+            analyze_captured_named(&f.request, &f.parent, &wrong).is_err(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn default_template_serialization_has_no_name_alias_and_old_key_is_stable() {
+    let f = fixture(false, None);
+    let a = analyze_captured(&f.request, &f.parent).unwrap();
+    assert!(a.definition_name.is_none());
+    assert!(
+        serde_json::to_value(&a)
+            .unwrap()
+            .get("definition_name")
+            .is_none()
+    );
+    assert_eq!(a.key, analyze_captured(&f.request, &f.parent).unwrap().key);
 }
 fn ledger(parent: &ParentScope) -> Ledger {
     Ledger {

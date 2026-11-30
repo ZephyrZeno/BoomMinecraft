@@ -482,3 +482,174 @@ def definition_assembly_mh_spread(namespace, compiler_slots, epoch, token, root_
     """
     return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
                                compilation_profile='lambdaform-mh-spread')
+
+
+def definition_assembly_injected_invoker(namespace, compiler_slots, epoch, token, root_symbol):
+    """Two original invokeExact entries and independent NULL-initializer data.
+
+    The actual definition name/domain is source-bound separately from the raw
+    Classfile name. This profile has no fields, clinit, failure/static root bank
+    or ClassData factory. The native definition transaction supplies ClassData.
+    """
+    epoch = _integer(epoch, 1, 0xffffffffffffffff, "Invalid source epoch")
+    token = _integer(token, 1, 0xffffffffffffffff, "Invalid namespace token")
+    _symbol(root_symbol)  # Compatible call interface; this domain has zero cells.
+    _require(namespace.get('definition_profile') == 'caller-sensitive-injected-invoker' and
+             namespace.get('flags') == 3 and namespace.get('initialize') == 1 and
+             namespace.get('raw_class_name') == 'InjectedInvoker',
+             "An explicit initialized, named InjectedInvoker namespace is required")
+    _require(isinstance(compiler_slots, dict) and compiler_slots.get('profile') == namespace['definition_profile'] and
+             compiler_slots.get('definition_flags') == 3 and compiler_slots.get('initialize') == 1 and
+             compiler_slots.get('class_data_type_id') == 4484 and
+             compiler_slots.get('lookup_type_id') == namespace['lookup_type'] and
+             compiler_slots.get('definition_source') == namespace['definition_source'],
+             "Compiler and namespace definition policies differ")
+    _sha(namespace['definition_source']['digest']['sha256'])
+    domain = compiler_slots['definition_domain']
+    _require(domain['loader_index'] == 2 and domain['module_index'] == 44 and
+             domain['lookup_type_id'] == namespace['lookup_type'] and
+             domain['effective_nest_host_id'] == namespace['lookup_type'] and
+             domain['class_data_source'] == 'canonical_lookup_Class' and
+             domain['protection_domain_source'] == 'existing_bound_lookup_domain',
+             "The source-bound application lookup/ClassData/PD domain differs")
+    expected_methods = {
+        'invoke_V': ('(Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;', [58257]),
+        'reflect_invoke_V': ('(Ljava/lang/invoke/MethodHandle;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;', [4591, 58257]),
+    }
+    compiled = compiler_slots['slots']
+    _require(len(compiled) == len(namespace['slots']) and compiled,
+             "Explicit compiled InjectedInvoker definitions are required")
+    by_type = {c['definition']['runtime_type_id']: c for c in compiled}
+    _require(len(by_type) == len(compiled), "Duplicate compiled definition")
+    data = ['option casemap:none\nEXTERN boom_t4591:BYTE\n',
+            'EXTERN boom_mhn_invoke_exact_pool:BYTE\nEXTERN boom_mhn_invoke_exact_external:PROC\n']
+    seen_methods, seen_symbols = set(), set()
+    for slot in namespace['slots']:
+        typ = _integer(slot['type_id'], 1, 0xffffffff, "Invalid reserved type")
+        current = by_type[typ]
+        definition = current['definition']
+        mirror = slot['class_mirror']
+        _require(slot['class_id'] == typ and all(mirror.get(k) == v for k, v in dict(
+            type_id=typ, superclass=4591, component=None, flags=2, loader=2, module=44, raw_access=34, major=65).items()),
+            "InjectedInvoker Class loader/module/hierarchy source differs")
+        _require(slot['layout'] == dict(abi=2, payload_bytes=0, reference_prefix=0, fields=[]) and
+                 slot.get('fields') == [] and 'static_field' not in slot and slot.get('initializer') is None and
+                 current.get('initializer_body') is None and definition['fields'] == [] and
+                 'static_symbol' not in current and 'class_literal_symbol' not in current,
+                 "NoWork definitions must not introduce fields, clinit or static roots")
+        _require(definition['loader'] == domain['loader'] and definition['loader_generation'] == domain['loader_generation'] and
+                 definition['class_data_present'] is True,
+                 "Compiled loader generation or ClassData policy differs")
+        name = current['definition_name']
+        _require(name['raw_class_name'] == slot['raw_class_name'] == namespace['raw_class_name'] and
+                 name['requested_binary_name'] == slot['defined_name'] == namespace['defined_name'],
+                 "Raw and requested definition names differ from their source")
+        _sha(name['source_proof']['digest']['sha256'])
+        arrays = current['retained_arrays']
+        _require(len(arrays) == 1 and arrays[0]['descriptor'] == '[Ljava/lang/Object;' and
+                 arrays[0]['runtime_type_id'] == 58257 and arrays[0]['component_type_id'] == 4591 and
+                 arrays[0].get('loader_resolution') is not None,
+                 "invokeExact needs the explicitly delegated original Object[] identity")
+        _sha(arrays[0]['source_proof']['digest']['sha256'])
+        _sha(arrays[0]['loader_resolution']['digest']['sha256'])
+        methods, declarations = current['methods'], slot['methods']
+        _require(len(methods) == len(declarations) == 2 and
+                 definition['methods'] == [m['id'] for m in sorted(declarations, key=lambda m: m['ordinal'])],
+                 "Two independent ordinary method reservations are required")
+        declared = {m['ordinal']: m for m in declarations}
+        named = {}
+        for method in methods:
+            source = declared[method['ordinal']]
+            uid = _integer(method['method_uid'], 1, 0xffffffff, "Invalid ordinary method UID")
+            _require(uid not in seen_methods and uid == source['id'] and source['class_id'] == typ and
+                     all(method[k] == source[k] for k in ('name', 'descriptor', 'access', 'code_length')) and
+                     method['access'] == 8 and not method['clinit_uses_body_entry'] and
+                     _method_sha(method) == _sha(source['code_sha256']),
+                     "Original ordinary method/Code differs")
+            seen_methods.add(uid)
+            _require(method['name'] not in named and method['name'] in expected_methods and
+                     method['descriptor'] == expected_methods[method['name']][0],
+                     "Unknown InjectedInvoker entry signature")
+            named[method['name']] = method
+        _require(set(named) == set(expected_methods), "Missing original InjectedInvoker entry")
+        bindings = {b['constant']: b for b in current['bindings']}
+        sites = current['call_sites']
+        _require(len(bindings) == len(current['bindings']) == len(sites) == 2 and
+                 all(b['kind'] == 'ExactSignaturePolymorphic' for b in bindings.values()),
+                 "Only the two original invokeExact bindings belong to this domain")
+        source_sha = _sha(slot['source_sha256'])
+        _require(source_sha == namespace['class_file']['digest']['sha256'], "Classfile source differs")
+        data.append(f'''.const
+ALIGN 8
+PUBLIC boom_layout{typ}
+boom_layout{typ} DWORD 04F424A43h,2
+ QWORD 0
+ DWORD 0,0
+ALIGN 8
+PUBLIC boom_t{typ}
+boom_t{typ} DWORD 054595045h,1,1,0
+ QWORD OFFSET boom_t4591,OFFSET boom_derived_ancestors{typ}
+ DWORD 1,0
+boom_derived_ancestors{typ} QWORD OFFSET boom_t4591
+.data
+ALIGN 8
+PUBLIC boom_class{typ}
+boom_class{typ} DWORD 0434C4153h,2,0,0
+ QWORD 0
+ DWORD {typ},0
+ QWORD 0,0,0,0
+.const
+ALIGN 8
+boom_hidden_source_binding{typ} DWORD 0544D4448h,1,{typ},2
+''')
+        data.append(_byte_lines(f'boom_hidden_Class_SHA{typ}', bytes.fromhex(source_sha)))
+        for method in sorted(methods, key=lambda m: m['ordinal']):
+            data.append(_byte_lines(f'boom_hidden_method_Code_SHA{method["method_uid"]}', bytes.fromhex(_method_sha(method))))
+        covered_methods, covered_constants = set(), set()
+        for site in sites:
+            cp = _integer(site['constant'], 1, 65535, "Invalid invokeExact CP")
+            _require(cp not in covered_constants and cp in bindings, "Duplicate or unbound invokeExact CP")
+            covered_constants.add(cp)
+            binding = bindings[cp]
+            uses = site['occurrences']
+            _require(uses and len({u['method_ordinal'] for u in uses}) == 1, "Ambiguous invokeExact method use")
+            ordinal = uses[0]['method_ordinal']
+            method, = [m for m in methods if m['ordinal'] == ordinal]
+            _require(ordinal not in covered_methods, "Missing independent invokeExact entry use")
+            covered_methods.add(ordinal)
+            users = expected_methods[method['name']][1]
+            invocation_descriptor = method['descriptor'].replace('Ljava/lang/invoke/MethodHandle;', '', 1)
+            _require(site['mode'] == 1 and site['source_opcode'] == 182 and
+                     site['invocation_descriptor'] == invocation_descriptor and site['user_parameter_type_ids'] == users and
+                     site['user_argument_count'] == len(users) and site['raw_argument_count'] == len(users) + 1 and
+                     site['raw_parameter_type_ids'] == [4941, *users] and site['return_type_id'] == 4591 and
+                     site['caller_type_id'] == typ and site['entry_point'] == 'boom_mhn_invoke_exact_external' and
+                     binding['holder'] == 4941 and binding['declared_slot'] == 2 and
+                     binding['declaration_uid'] == site['original_declaration_uid'] and binding['label'] == site['label'],
+                     "invokeExact mode, full array descriptor or receiver differs")
+            pcs = method.get('original_PC_sequence', method.get('original_pcs', []))
+            _require(all(u['opcode'] == 182 and u['PC'] in pcs for u in uses), "invokeExact is not an original Code PC")
+            label = _symbol(site['label'])
+            _require(label not in seen_symbols and label != root_symbol, "Duplicate source symbol")
+            seen_symbols.add(label)
+            vector = ','.join(map(str, users))
+            data.append(f'''.const
+ALIGN 8
+boom_derived_sigpoly_types_{typ}_{cp} DWORD {vector}
+ALIGN 8
+boom_derived_sigpoly_site_{typ}_{cp} DWORD 04953484Dh,1,64,1
+ DWORD {len(users)},4591,{typ},{cp}
+ QWORD OFFSET boom_derived_sigpoly_types_{typ}_{cp}
+ QWORD {epoch},{token},0
+.code
+PUBLIC {label}
+{label} PROC FRAME
+ .endprolog
+ lea r8,boom_derived_sigpoly_site_{typ}_{cp}
+ lea r9,boom_mhn_invoke_exact_pool
+ jmp boom_mhn_invoke_exact_external
+{label} ENDP
+''')
+        _require(len(covered_methods) == 2, "Missing original method call-site coverage")
+    data.append('END\n')
+    return ''.join(data)

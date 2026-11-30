@@ -1032,6 +1032,7 @@ fn retain_object_array(f: &mut Fixture) {
             &serde_json::to_vec(&proof).unwrap(),
         ),
         metadata_pointer: "/retained_arrays/0".into(),
+        loader_resolution: None,
     });
 }
 
@@ -1169,4 +1170,275 @@ fn array_load_rejects_nonarray_receiver_and_reference_index() {
         retain_object_array(&mut f);
         assert!(emit(&f.template, &f.definition, &f.plan).is_err());
     }
+}
+
+fn exact_array_fixture() -> Fixture {
+    let mut f = fixture("()I", &[3, 0xac], None);
+    let mut cp = Cp(vec![]);
+    let name = cp.utf("java/lang/invoke/MethodHandle");
+    let this = cp.words(7, &[name]);
+    let name = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[name]);
+    let name = cp.utf("invokeExact");
+    let desc = cp.utf("([Ljava/lang/Object;)Ljava/lang/Object;");
+    let attr = cp.utf("RuntimeVisibleAnnotations");
+    let annotation = cp.utf("Ljava/lang/invoke/MethodHandle$PolymorphicSignature;");
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for entry in cp.0 {
+        bytes.extend(entry);
+    }
+    for n in [0x21, this, parent, 0, 0, 1, 0x191, name, desc, 1, attr] {
+        u2(&mut bytes, n);
+    }
+    u4(&mut bytes, 6);
+    for n in [1, annotation, 0, 0] {
+        u2(&mut bytes, n);
+    }
+    f.plan.original_types.push(OriginalType {
+        runtime_type_id: 40001,
+        class_file: write(f.dir.path(), "MethodHandle.class", &bytes),
+    });
+    let mut cp = Cp(vec![]);
+    let name = cp.utf("p/Generated");
+    let this = cp.words(7, &[name]);
+    let name = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[name]);
+    let name = cp.utf("run");
+    let descriptor =
+        cp.utf("(Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;");
+    let attr = cp.utf("Code");
+    let target = cp.utf("java/lang/invoke/MethodHandle");
+    let owner = cp.words(7, &[target]);
+    let target = cp.utf("invokeExact");
+    let desc = cp.utf("([Ljava/lang/Object;)Ljava/lang/Object;");
+    let nt = cp.words(12, &[target, desc]);
+    let constant = cp.words(10, &[owner, nt]);
+    let code = [
+        0x2a,
+        0x2b,
+        0xb6,
+        (constant >> 8) as u8,
+        constant as u8,
+        0xb0,
+    ];
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for entry in cp.0 {
+        bytes.extend(entry);
+    }
+    for n in [0x21, this, parent, 0, 0, 1, 8, name, descriptor, 1, attr] {
+        u2(&mut bytes, n);
+    }
+    u4(&mut bytes, 18);
+    u2(&mut bytes, 2);
+    u2(&mut bytes, 2);
+    u4(&mut bytes, 6);
+    bytes.extend(code);
+    for n in [0, 0, 0] {
+        u2(&mut bytes, n);
+    }
+    rebind_fixture_capture(&mut f, &bytes);
+    f.definition.fields.clear();
+    retain_object_array(&mut f);
+    let proof = write(
+        f.dir.path(),
+        "exact-call.json",
+        &serde_json::to_vec(&serde_json::json!({
+        "declaration_uid":77,"invocation_descriptor":"([Ljava/lang/Object;)Ljava/lang/Object;",
+        "source_opcode":182,"source_callsite_mode":1,"label":"boom_exact_array_test",
+        "entry_point":"boom_mhn_invoke_exact_external"}))
+        .unwrap(),
+    );
+    f.plan.bindings = vec![Binding::ExactSignaturePolymorphic {
+        constant,
+        holder: 40001,
+        declared_slot: 0,
+        declaration_uid: 77,
+        label: "boom_exact_array_test".into(),
+        source_proof: proof,
+    }];
+    f
+}
+
+#[test]
+fn invoke_exact_preserves_original_array_type_receiver_and_reference_maps() {
+    let f = exact_array_fixture();
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_exact_array_test\n"));
+    assert!(!out.assembly.contains("call boom_m77\n"));
+    assert!(out.assembly.contains("_external_receiver"));
+    assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 1]);
+    assert_eq!(
+        out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 2)
+            .unwrap()
+            .operand_values,
+        vec![0, 1]
+    );
+}
+
+#[test]
+fn invoke_exact_rejects_basic_mode_wrong_opcode_or_provider() {
+    for (key, value) in [
+        ("source_callsite_mode", serde_json::json!(2)),
+        ("source_opcode", serde_json::json!(184)),
+        (
+            "entry_point",
+            serde_json::json!("boom_mhn_intrinsic_signature_invoke"),
+        ),
+        (
+            "invocation_descriptor",
+            serde_json::json!("(Ljava/lang/Object;)Ljava/lang/Object;"),
+        ),
+    ] {
+        let mut f = exact_array_fixture();
+        if let Binding::ExactSignaturePolymorphic { source_proof, .. } = &mut f.plan.bindings[0] {
+            let mut proof: serde_json::Value =
+                serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+            proof[key] = value;
+            *source_proof = write(
+                f.dir.path(),
+                "wrong-exact-call.json",
+                &serde_json::to_vec(&proof).unwrap(),
+            );
+        }
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{key}");
+    }
+}
+
+fn nonbootstrap_array_fixture() -> Fixture {
+    let mut f = exact_array_fixture();
+    let mut provenance = f.template.provenance.clone();
+    provenance.loader = "application".into();
+    provenance.module = "named.module".into();
+    f.template.input.provenance = write(
+        f.dir.path(),
+        "application-provenance.json",
+        &serde_json::to_vec(&provenance).unwrap(),
+    );
+    f.template = derived_source::analyze_captured(&f.template.input, &f.template.parent).unwrap();
+    f.definition.loader = provenance.loader.clone();
+    f.definition.template = f.template.key.clone();
+    f.plan.template_key = f.template.key.clone();
+    let mut domain: serde_json::Value =
+        serde_json::from_slice(&f.plan.domain_contract.read_verified().unwrap()).unwrap();
+    domain["template_key"] = serde_json::json!(f.template.key);
+    domain["loader"] = serde_json::json!(provenance.loader);
+    domain["module"] = serde_json::json!(provenance.module);
+    f.plan.domain_contract = write(
+        f.dir.path(),
+        "application-domain.json",
+        &serde_json::to_vec(&domain).unwrap(),
+    );
+    f
+}
+
+#[test]
+fn nonbootstrap_array_resolution_is_explicit_and_capture_bound() {
+    let mut f = nonbootstrap_array_fixture();
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    let array = &f.plan.retained_arrays[0];
+    let proof = serde_json::json!({"verified":true,
+        "schema":"source_bound_bootstrap_reference_dependency_v1","source_epoch":f.template.parent.source_epoch,
+        "capture_sha256":f.template.input.capture.digest.sha256,"class_file_sha256":f.template.input.class_file.digest.sha256,
+        "lookup_host_sha256":f.template.provenance.lookup_host.digest.sha256,"initiating_loader":"application","initiating_module":"named.module",
+        "descriptor":array.descriptor,"runtime_type_id":array.runtime_type_id,"component_type_id":array.component_type_id,
+        "resolved_loader":"bootstrap","resolved_module":"java.base","array_source_proof":array.source_proof});
+    f.plan.retained_arrays[0].loader_resolution = Some(write(
+        f.dir.path(),
+        "array-resolution.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    ));
+    assert!(emit(&f.template, &f.definition, &f.plan).is_ok());
+    for (key, value) in [
+        ("capture_sha256", serde_json::json!("0".repeat(64))),
+        ("initiating_loader", serde_json::json!("platform")),
+        ("resolved_loader", serde_json::json!("application")),
+    ] {
+        let mut wrong = proof.clone();
+        wrong[key] = value;
+        f.plan.retained_arrays[0].loader_resolution = Some(write(
+            f.dir.path(),
+            "wrong-resolution.json",
+            &serde_json::to_vec(&wrong).unwrap(),
+        ));
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn emission_revalidates_explicit_definition_name_without_rewriting_raw_class() {
+    let mut f = fixture("()I", &[3, 0xac], None);
+    let class_file = write(
+        f.dir.path(),
+        "NamedCaller.class",
+        &class(
+            "InjectedInvoker",
+            "java/lang/Object",
+            "run",
+            "()I",
+            &[3, 0xac],
+            false,
+        ),
+    );
+    let capture = write(
+        f.dir.path(),
+        "named-capture.json",
+        &serde_json::to_vec(&serde_json::json!({
+        "class_file":class_file,"name":{"text":"p/Host$$InjectedInvoker"}}))
+        .unwrap(),
+    );
+    let mut provenance = f.template.provenance.clone();
+    provenance.definition_flags = 3;
+    provenance.class_file_sha256 = class_file.digest.sha256.clone();
+    provenance.capture_sha256 = capture.digest.sha256.clone();
+    let proof=write(f.dir.path(),"named-source.json",&serde_json::to_vec(&serde_json::json!({
+        "verified":true,"schema":"captured_hidden_definition_name_v1","source_epoch":f.template.parent.source_epoch,
+        "parent_seal_sha256":f.template.parent.source_seal.digest.sha256,"class_file_sha256":class_file.digest.sha256,
+        "capture_sha256":capture.digest.sha256,"lookup_host_sha256":provenance.lookup_host.digest.sha256,"definition_flags":3,
+        "raw_class_name":"InjectedInvoker","requested_binary_name":"p/Host$$InjectedInvoker"})).unwrap());
+    let input = CapturedInput {
+        class_file,
+        capture,
+        provenance: write(
+            f.dir.path(),
+            "named-provenance.json",
+            &serde_json::to_vec(&provenance).unwrap(),
+        ),
+    };
+    f.template =
+        derived_source::analyze_captured_named(&input, &f.template.parent, &proof).unwrap();
+    f.definition.template = f.template.key.clone();
+    f.plan.template_key = f.template.key.clone();
+    let mut domain: serde_json::Value =
+        serde_json::from_slice(&f.plan.domain_contract.read_verified().unwrap()).unwrap();
+    domain["template_key"] = serde_json::json!(f.template.key);
+    domain["definition_flags"] = serde_json::json!(3);
+    f.plan.domain_contract = write(
+        f.dir.path(),
+        "named-domain.json",
+        &serde_json::to_vec(&domain).unwrap(),
+    );
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly_emitted && !out.runtime_admission_complete);
+    assert!(
+        out.inputs
+            .iter()
+            .any(|a| a.digest.sha256 == proof.digest.sha256)
+    );
+    assert_eq!(f.template.name, "InjectedInvoker");
+    let mut changed = f.template.clone();
+    changed
+        .definition_name
+        .as_mut()
+        .unwrap()
+        .requested_binary_name = "wrong/Alias".into();
+    assert!(emit(&changed, &f.definition, &f.plan).is_err());
 }
