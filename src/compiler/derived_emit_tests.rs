@@ -555,3 +555,88 @@ fn static_special_key_does_not_accept_old_mode_or_different_provider() {
         assert!(emit(&f.template, &f.definition, &f.plan).is_err());
     }
 }
+
+fn rebind_fixture_capture(f: &mut Fixture, bytes: &[u8]) {
+    let path = f.dir.path();
+    let class_file = write(path, "VirtualCaller.class", bytes);
+    let capture = write(path, "virtual-capture.json", &serde_json::to_vec(&serde_json::json!({"class_file":class_file})).unwrap());
+    let mut provenance: Provenance = serde_json::from_slice(&f.template.input.provenance.read_verified().unwrap()).unwrap();
+    provenance.class_file_sha256 = class_file.digest.sha256.clone();
+    provenance.capture_sha256 = capture.digest.sha256.clone();
+    let provenance = write(path, "virtual-provenance.json", &serde_json::to_vec(&provenance).unwrap());
+    f.template = derived_source::analyze_captured(&CapturedInput { class_file, capture, provenance }, &f.template.parent).unwrap();
+    f.definition.template = f.template.key.clone();
+    f.plan.template_key = f.template.key.clone();
+    let mut domain: serde_json::Value = serde_json::from_slice(&f.plan.domain_contract.read_verified().unwrap()).unwrap();
+    domain["template_key"] = serde_json::json!(f.template.key);
+    f.plan.domain_contract = write(path, "virtual-domain.json", &serde_json::to_vec(&domain).unwrap());
+}
+
+fn virtual_caller(typed: bool) -> (Vec<u8>, u16) {
+    let mut cp = Cp(vec![]);
+    let name = cp.utf("p/Generated"); let this = cp.words(7, &[name]);
+    let name = cp.utf("java/lang/Object"); let parent = cp.words(7, &[name]);
+    let run = cp.utf("identity");
+    let desc = cp.utf(if typed { "(Lp/Native;Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V" } else { "(Lp/Native;)Ljava/lang/Object;" });
+    let code_attr = cp.utf("Code"); let field = cp.utf("value"); let field_type = cp.utf("Ljava/lang/Object;");
+    let name = cp.utf("p/Native"); let owner = cp.words(7, &[name]);
+    let name = cp.utf("dispatch");
+    let call_desc = cp.utf(if typed { "(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V" } else { "()Ljava/lang/Object;" });
+    let nat = cp.words(12, &[name, call_desc]); let reference = cp.words(10, &[owner, nat]);
+    let mut code = if typed { vec![0x2a,0x2b,0x1c,0x2d] } else { vec![0x2a] };
+    code.extend([0xb6,(reference>>8)as u8,reference as u8,if typed {0xb1}else{0xb0}]);
+    let mut bytes = vec![0xca,0xfe,0xba,0xbe];
+    for n in [0,65,cp.0.len()as u16+1] {u2(&mut bytes,n);}
+    for entry in cp.0 {bytes.extend(entry);}
+    for n in [0x21,this,parent,0,1,0x18,field,field_type,0,1,9,run,desc,1,code_attr] {u2(&mut bytes,n);}
+    u4(&mut bytes,12+code.len()as u32);u2(&mut bytes,4);u2(&mut bytes,4);u4(&mut bytes,code.len()as u32);bytes.extend(code);
+    for n in [0,0,0] {u2(&mut bytes,n);}
+    (bytes,reference)
+}
+
+fn virtual_fixture(typed: bool) -> Fixture {
+    let mut f = static_sigpoly_fixture(0xb8,false,true);
+    let (bytes,constant) = virtual_caller(typed);rebind_fixture_capture(&mut f,&bytes);
+    let descriptor = if typed { "(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V" } else { "()Ljava/lang/Object;" };
+    if !typed {
+        let mut cp = Cp(vec![]);let n=cp.utf("p/Native");let this=cp.words(7,&[n]);
+        let n=cp.utf("java/lang/Object");let parent=cp.words(7,&[n]);let name=cp.utf("dispatch");let desc=cp.utf(descriptor);
+        let mut bytes=vec![0xca,0xfe,0xba,0xbe];for n in [0,65,cp.0.len()as u16+1] {u2(&mut bytes,n);}
+        for entry in cp.0 {bytes.extend(entry);}for n in [0x421,this,parent,0,0,1,0x401,name,desc,0,0] {u2(&mut bytes,n);}
+        f.plan.original_types.iter_mut().find(|t|t.runtime_type_id==40001).unwrap().class_file=write(f.dir.path(),"AbstractNative.class",&bytes);
+    }
+    let proof=write(f.dir.path(),"virtual-source.json",&serde_json::to_vec(&serde_json::json!({
+        "declaration_uid":77,"symbolic_owner":40001,"receiver_constraint":40001,
+        "invocation_descriptor":descriptor,"source_opcode":182,"label":"boom_virtual_dispatch_test",
+        "complete_ordinary_virtual_dispatch":true,"all_concrete_target_entry_and_body_sources_provided":true,
+        "abstract_declaration_called_directly":false})).unwrap());
+    f.plan.bindings=vec![if typed {Binding::SignaturePolymorphic {constant,holder:40001,declared_slot:0,declaration_uid:77,label:"boom_virtual_dispatch_test".into(),source_proof:proof}}
+        else {Binding::NormalVirtual {constant,holder:40001,declared_slot:0,declaration_uid:77,label:"boom_virtual_dispatch_test".into(),source_proof:proof}}];
+    f
+}
+
+#[test]
+fn abstract_virtual_declaration_uses_full_dispatcher_not_a_body() {
+    let f=virtual_fixture(false);let out=emit(&f.template,&f.definition,&f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_virtual_dispatch_test\n"));assert!(!out.assembly.contains("call boom_m77"));
+    assert!(out.assembly.contains("_external_receiver"));
+}
+
+#[test]
+fn ordinary_virtual_rejects_incomplete_dispatch_source() {
+    let mut f=virtual_fixture(false);
+    if let Binding::NormalVirtual {source_proof,..}=&mut f.plan.bindings[0] {
+        let mut proof:serde_json::Value=serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+        proof["all_concrete_target_entry_and_body_sources_provided"]=serde_json::json!(false);
+        *source_proof=write(f.dir.path(),"missing-virtual-target.json",&serde_json::to_vec(&proof).unwrap());
+    }
+    assert!(emit(&f.template,&f.definition,&f.plan).is_err());
+}
+
+#[test]
+fn original_instance_sigpoly_already_preserves_i_void_and_receiver() {
+    let f=virtual_fixture(true);let out=emit(&f.template,&f.definition,&f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_virtual_dispatch_test\n"));assert!(out.assembly.contains("_external_receiver"));
+    assert_eq!(out.methods[0].reference_maps[0].local_slots,vec![0,1,3]);
+    assert!(out.methods[0].reference_maps.iter().find(|m|m.pc==7).unwrap().operand_values.is_empty());
+}

@@ -81,10 +81,18 @@ signature bridge 的 wrapper，不生成 Site64、Pool、Code0 方法体或新�
 `tests/derived_hidden_special_support_source.py` 对锁定真实模型核完整 key 和原 wrapper
 逐字节一致，并拒绝错误模式、参数、域和来源 epoch；旧模式的完整 ASM 另行重放。
 
+`NormalVirtual` 绑定原普通 `invokevirtual` 的完整既有 dispatcher，允许原声明为抽象，
+但不将抽象 UID 当作可调用方法体。它要求所有 concrete target 的 entry/body 来源与完整分派合同，
+并保留 receiver 检查。`lambdaform-mh-delegate` 使用这一绑定和原有
+`SignaturePolymorphic` 的 I/V 发射能力：`getTarget()` 仍按 override 分派，
+`invokeBasic` 的 mode2 raw argv 仍包含原 MH receiver；无额外 receiver 或末尾 MemberName。
+新 `definition_assembly_mh_delegate` 与对应纯来源测试核对该独立编译域，
+旧引用、静态与 Special 模板的 Code/support 完整输出继续重放。
+
 ## 验证边界
 
 来源入口原有 14 项 Rust 测试和成员来源工具原有 15 项测试保留既有验收。
-发射器本批 16 项 Rust 测试通过，包含 Void 不产生栈值、错误 `areturn` 拒绝、未实现的标量返回拒绝与独立 Special key 来源绑定。
+发射器本批 19 项 Rust 测试通过，包含 Void 不产生栈值、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源与抽象普通 virtual 的完整 dispatcher 绑定。
 支持源另对照七套实际模型和十个拒绝边界；旧六套模板的 48 个定义、96 个方法的完整 ASM 重放不变。
 八份实际汇编已由冻结的编译工具重放并逐字节比较；代码单元和三个成员数据单元
 分别通过两次独立 ML64 及完整 COFF 比较，包含符号、重定位和展开信息。

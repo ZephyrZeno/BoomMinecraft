@@ -79,7 +79,8 @@ def _special_key(site):
 
 
 def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdaform-mh'):
-    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static', 'lambdaform-dmh-special'), "Unknown hidden support compilation profile")
+    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static', 'lambdaform-dmh-special', 'lambdaform-mh-delegate'), "Unknown hidden support compilation profile")
+    delegate = compilation_profile == 'lambdaform-mh-delegate'
     special = compilation_profile == 'lambdaform-dmh-special'
     dmh = special or compilation_profile == 'lambdaform-dmh-static'
     _require(namespace.get('flags') == 10 and namespace.get('initialize') == 1 and
@@ -148,10 +149,10 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             _require(method['name'] not in named and method['access'] == 8,
                      "Unsupported or duplicate static method")
             named[method['name']] = method
-        entry_name = 'invokeSpecial' if special else 'invokeStatic' if dmh else 'invoke'
+        entry_name = 'delegate' if delegate else 'invokeSpecial' if special else 'invokeStatic' if dmh else 'invoke'
         _require(set(named) == {entry_name, '<clinit>'}, "Unknown method shape for explicit compilation profile")
         invoke, clinit = named[entry_name], named['<clinit>']
-        if dmh:
+        if dmh or delegate:
             _dmh_descriptor(invoke['descriptor'])
         else:
             _reference_descriptor(invoke['descriptor'])
@@ -182,7 +183,7 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             groups.setdefault(binding['kind'], []).append(binding)
         signature_kind = 'StaticSpecialSignaturePolymorphic' if special else 'StaticSignaturePolymorphic' if dmh else 'SignaturePolymorphic'
         _require(set(groups) <= {'ClassLiteral', 'OwnStaticField', 'NormalStatic',
-                                'InstanceField', signature_kind}, "Unknown emitter binding domain for explicit profile")
+                                'InstanceField', signature_kind} | ({'NormalVirtual'} if delegate else set()), "Unknown emitter binding domain for explicit profile")
         literals, statics, normals = [groups.get(key, []) for key in
                                       ('ClassLiteral', 'OwnStaticField', 'NormalStatic')]
         _require(len(literals) == len(statics) == 1 and (len(normals) >= 1 if dmh else len(normals) == 1),
@@ -200,6 +201,21 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             _sha(normal['source_proof']['digest']['sha256'])
         _require(all(b['storage_bytes'] == 8 for b in groups.get('InstanceField', [])),
                  "Primitive instance fields are outside this support domain")
+        if delegate:
+            virtuals = groups.get('NormalVirtual', [])
+            calls = compiled.get('ordinary_virtual_calls', [])
+            _require(len(virtuals) == len(calls) == 1, "Delegate needs its original ordinary virtual call")
+            virtual, call = virtuals[0], calls[0]
+            _require(call['source_opcode'] == 182 and call['invocation_descriptor'] == '()Ljava/lang/invoke/MethodHandle;' and
+                     call['method_name'] == 'getTarget' and call['complete_ordinary_virtual_dispatch'] is True and
+                     call['all_concrete_target_entry_and_body_sources_provided'] is True and
+                     call['abstract_declaration_called_directly'] is False and
+                     all(virtual[key] == call[key] for key in ('constant','holder','declared_slot','declaration_uid','label')),
+                     "Delegate ordinary dispatch source contract differs")
+            pcs = invoke.get('original_PC_sequence', invoke.get('original_pcs', []))
+            _require(call['occurrences'] and all(use['method_ordinal'] == invoke['ordinal'] and
+                     use['opcode'] == 182 and use['PC'] in pcs for use in call['occurrences']),
+                     "Ordinary virtual use is not an original delegate PC")
         sites = compiled['call_sites']
         _require(isinstance(sites, list) and sites, "Explicit compiler call sites are required")
         polymorphic = {b['constant']: b for b in groups.get(signature_kind, [])}
@@ -234,13 +250,21 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
                          site['user_argument_count'] == len(raw_types) - 1 and
                          site['entry_point'] == ('boom_mhn_intrinsic_signature_invoke' if special else 'boom_mhn_link_static_external'),
                          "DMH mode3 must retain exact I/user arguments and its terminal MemberName")
+            elif delegate:
+                user_types = _dmh_descriptor(site['invocation_descriptor'])
+                _require(site['mode'] == 2 and site['source_opcode'] == 182 and
+                         site['user_parameter_type_ids'] == user_types and
+                         site['user_argument_count'] == len(user_types) and
+                         site['raw_argument_count'] == len(user_types) + 1 and
+                         site['entry_point'] == 'boom_mhn_invoke_exact_external',
+                         "Typed delegate mode2 must retain exact I and its MH receiver")
             else:
                 argc = _reference_descriptor(site['invocation_descriptor'])
                 _require(site['mode'] == 2 and site['user_argument_count'] == argc and
                          site['raw_argument_count'] == argc + 1 and
                          site['user_parameter_type_ids'] == [4591] * argc,
                          "Unsupported legacy mode or raw argument vector")
-            expected_return = 109944 if dmh and site['invocation_descriptor'].endswith(')V') else 4591
+            expected_return = 109944 if (dmh or delegate) and site['invocation_descriptor'].endswith(')V') else 4591
             _require(site['return_type_id'] == expected_return and site['caller_type_id'] == typ,
                      "Unsupported return or caller type")
             _require(binding['holder'] == 4941 and binding['declared_slot'] == (7 if special else 6 if dmh else 4) and
@@ -410,3 +434,13 @@ def definition_assembly_dmh_special(namespace, compiler_slots, epoch, token, roo
     """
     return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
                                compilation_profile='lambdaform-dmh-special')
+
+
+def definition_assembly_mh_delegate(namespace, compiler_slots, epoch, token, root_symbol):
+    """Typed invokeBasic mode2 plus source-bound ordinary virtual getTarget.
+
+    Existing complete dispatch and its abstract/error rows stay external. This
+    renderer creates no target body, fixed implementation, or runtime kernel.
+    """
+    return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
+                               compilation_profile='lambdaform-mh-delegate')

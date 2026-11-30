@@ -62,6 +62,16 @@ pub enum Binding {
         code_sha256: String,
         source_proof: Artifact,
     },
+    /// Ordinary virtual metadata and its complete existing dispatcher.
+    /// An abstract declaration is provenance, never a direct body target.
+    NormalVirtual {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        declaration_uid: u32,
+        label: String,
+        source_proof: Artifact,
+    },
     SignaturePolymorphic {
         constant: u16,
         holder: u32,
@@ -97,6 +107,7 @@ impl Binding {
             Self::ClassLiteral { constant, .. }
             | Self::OwnStaticField { constant, .. }
             | Self::NormalStatic { constant, .. }
+            | Self::NormalVirtual { constant, .. }
             | Self::SignaturePolymorphic { constant, .. }
             | Self::StaticSignaturePolymorphic { constant, .. }
             | Self::StaticSpecialSignaturePolymorphic { constant, .. } => *constant,
@@ -613,6 +624,34 @@ impl StaticLinker for Environment<'_> {
                 }
             }
             (
+                C::Method { owner, name, descriptor, interface },
+                Binding::NormalVirtual { holder, declared_slot, declaration_uid,
+                    label, source_proof, .. },
+            ) => {
+                ensure!(opcode == 0xb6 && !interface && !name.starts_with('<'),
+                    "Ordinary virtual binding requires original invokevirtual");
+                let method = self.original_member(*holder, *declared_slot, owner, name)?;
+                ensure!(method.access & (2 | 8) == 0 && method.descriptor == *descriptor,
+                    "Private, static or different virtual declaration");
+                ensure!(!method.runtime_visible_annotations.iter().any(|value|
+                    value == "Ljava/lang/invoke/MethodHandle$PolymorphicSignature;"
+                        || value == "Ljdk/internal/reflect/CallerSensitive;"),
+                    "Special adaptation cannot be replaced by ordinary virtual dispatch");
+                let proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified()?)?;
+                ensure!(proof["declaration_uid"].as_u64() == Some(u64::from(*declaration_uid))
+                    && proof["symbolic_owner"].as_u64() == Some(u64::from(*holder))
+                    && proof["receiver_constraint"].as_u64() == Some(u64::from(*holder))
+                    && proof["invocation_descriptor"] == *descriptor && proof["source_opcode"] == 0xb6
+                    && proof["label"] == *label && proof["complete_ordinary_virtual_dispatch"] == true
+                    && proof["all_concrete_target_entry_and_body_sources_provided"] == true
+                    && proof["abstract_declaration_called_directly"] == false,
+                    "Complete ordinary virtual dispatcher source binding missing");
+                ensure!(method.access & 1 != 0 || proof["same_runtime_package_access"] == true,
+                    "Nonpublic ordinary virtual access is not source-bound");
+                symbol(label)?;
+                SymbolicReference::ExternalCall(label.clone(), self.descriptor(descriptor, Some(*holder))?, true)
+            }
+            (
                 C::Method {
                     owner,
                     name,
@@ -969,6 +1008,7 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
         match binding {
             Binding::InstanceField(f) => inputs.push(f.metadata.clone()),
             Binding::NormalStatic { source_proof, .. }
+            | Binding::NormalVirtual { source_proof, .. }
             | Binding::SignaturePolymorphic { source_proof, .. }
             | Binding::StaticSignaturePolymorphic { source_proof, .. }
             | Binding::StaticSpecialSignaturePolymorphic { source_proof, .. } => {
