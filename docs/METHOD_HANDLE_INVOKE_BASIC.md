@@ -39,3 +39,5 @@ MHIO192／Record1152 以显式 ABI2 扩展同一 native bank 和已有 managed R
 按实际函数展开范围绑定的原512字节栈，当前请求为 kind3／原声明46749，用户类型向量为 Object、Object、Object、MemberName，返回 Object。现有 Special 执行域只支持返回 V 的构造器路径，仍需扩展普通方法的 Special 调用。该次观察没有解码出有效 Throwable，不能沿用前轮异常链，也不能据此声称分配接口已返回。
 
 另有534个同类调用点已通过自动来源／完整类型核对并生成批量汇编接线；这属于准备好的调用点产物，其真实接入和各运行时能力仍分别验证。客户端窗口与世界尚未启动。
+
+606镜像已接入534处批量调用点和[普通 Special 汇编调用](METHOD_HANDLE_SPECIAL_DISPATCH.md)。实际运行越过前述 Special 缺口，监视器归零与严格资源检查通过，新的待实现接口为 ClassLoader.defineClass0。Main 类初始化、方法体、客户端窗口与世界仍未完成。

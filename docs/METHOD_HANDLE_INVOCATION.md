@@ -44,3 +44,5 @@ vmentry 是普通 MemberName／RMN。服务验证旧 owner 的 Record128、原 N
 接入[Unsafe.allocateInstance](UNSAFE_ALLOCATE_INSTANCE.md)后的593镜像包含303个对象。实际运行自然退出70，held monitors=1、cleanup error=170，严格资源验证失败。自有子进程只读捕获确认原 Invokers.invokeBasicMethod（UID46258）在PC59抛出 InternalError，其原因链为 invokeBasic()Object/invokeVirtual 的 NoSuchMethodException 和 method resolution failed。这表明尚需补齐 invokeBasic 特殊签名成员的解析与 VMInfo；已有 mode2 调用前端不等于该成员解析已经实现。该失败不能证明原版分配接口或目标构造器已经返回，完整 Main 与游戏仍未启动。
 
 598镜像已接入[invokeBasic 的成员解析、VMInfo 与调用适配](METHOD_HANDLE_INVOKE_BASIC.md)。实际首次 kind20 已到 DirectMethodHandle.makePreparedLambdaForm 的 Special 非void域；完整 Main 初始化与严格资源清理仍失败。前端组件测试、方法句柄元数据解析和真实原版启动继续分别记录。
+
+606镜像的[普通 Special 调用](METHOD_HANDLE_SPECIAL_DISPATCH.md)实际接入后自然退出86，held monitors=0、cleanup error=0，严格资源检查通过；当前原生停点为 ClassLoader.defineClass0，完整 Main 和游戏仍未启动。
