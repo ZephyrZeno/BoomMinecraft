@@ -50,7 +50,7 @@ def _dimensions(metadata,old):
     return runtime_rows,names
 
 
-def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,ir_api=None,frame_api=None):
+def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,profile='lambdaform-mh',ir_api=None,frame_api=None):
     """Return an append-only source ledger over exact, captured Classfile bytes."""
     require(type(capacity_per_template)is int and 1<=capacity_per_template<=4096,'Bounded positive identity reservation required')
     old=read(previous);build=read(parent);request=read(capture);blob=checked(request['classfile']).read_bytes()
@@ -63,10 +63,14 @@ def reserve_namespace(parent,previous,capture,*,capacity_per_template=8,ir_api=N
         request['class_data']['type_id']==4925,'Unsupported hidden definition/lookup/ClassData domain')
     ir_api=ir_api or _module('hidden_namespace_IR','verify-translation-ir.py')
     frame_api=frame_api or _module('hidden_namespace_frames','verify-batch-frames.py')
+    profiles={'lambdaform-mh':('java/lang/invoke/LambdaForm$MH','invoke'),
+              'lambdaform-dmh-static':('java/lang/invoke/LambdaForm$DMH','invokeStatic')}
+    require(profile in profiles,'Unsupported captured-Class profile')
+    expected_name,expected_method=profiles[profile]
     raw=ir_api.Source(blob);owner,methods=frame_api.original_methods(blob)
-    require(owner==raw.name==request['name']['text']=='java/lang/invoke/LambdaForm$MH' and raw.access==0x30 and raw.parent=='java/lang/Object' and
+    require(owner==raw.name==request['name']['text']==expected_name and raw.access==0x30 and raw.parent=='java/lang/Object' and
         not raw.interfaces and int.from_bytes(blob[6:8],'big')==65,'Unsupported hidden Class declaration')
-    require(len(raw.fields)==1 and len(methods)==2 and [m['name']for m in methods]==['invoke','<clinit>'] and
+    require(len(raw.fields)==1 and len(methods)==2 and [m['name']for m in methods]==[expected_method,'<clinit>'] and
         methods[0]['access']==8 and (methods[1]['descriptor'],methods[1]['access'])==('()V',8),'Supported static invoke/initializer declarations required')
     field=raw.fields[0]
     require((field['name'],field['descriptor'],field['access'])==('_D_0','Ljava/lang/invoke/LambdaForm;',0x18),'Unsupported hidden static storage layout')
@@ -112,7 +116,7 @@ def main(args):
     require(any(output.is_relative_to(root/name)for name in ('.boom','target','dist')),'Generated namespace must stay in an ignored project output directory')
     require(not output.exists(),'Fresh output required')
     refs=[artifact(p)for p in (args.parent,args.previous,args.capture)]
-    value=reserve_namespace(*refs,capacity_per_template=args.capacity_per_template)
+    value=reserve_namespace(*refs,capacity_per_template=args.capacity_per_template,profile=args.profile)
     output.parent.mkdir(parents=True,exist_ok=True)
     with output.open('x',encoding='utf-8',newline='\n')as stream:json.dump(value,stream,indent=2);stream.write('\n')
     for ref in refs:checked(ref)
@@ -123,4 +127,6 @@ def main(args):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('parent','previous','capture','output'):p.add_argument('--'+key,type=Path,required=True)
-    p.add_argument('--capacity-per-template',type=int,default=8);main(p.parse_args())
+    p.add_argument('--capacity-per-template',type=int,default=8)
+    p.add_argument('--profile',choices=('lambdaform-mh','lambdaform-dmh-static'),default='lambdaform-mh')
+    main(p.parse_args())

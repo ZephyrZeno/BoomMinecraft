@@ -68,6 +68,12 @@ Classfile，并从父镜像对应的 RTYP、UFMP 汇编源表头取得真实容�
 越界或不支持的定义域会在发布之前拒绝。当前支持域仍是已观察的 bootstrap
 LambdaForm 隐藏类：标志10、两个静态方法及一个 `_D_0` 引用字段；扩大该域需要独立实现。
 
+默认 `--profile lambdaform-mh` 继续要求 `LambdaForm$MH` / `invoke`。
+实际观察到的 `LambdaForm$DMH` / `invokeStatic` 使用显式
+`--profile lambdaform-dmh-static`；它保留原始 int 参数与描述符，不将其擦除为 Object。
+两个 profile 都要求同一已验证 lookup/ClassData/flags 域及原始 Code 哈希。
+这项身份预留不代表 DMH 的静态签名多态调用或多类名运行时已经验收。
+
 开发命令示例：
 
 ```text
