@@ -111,3 +111,16 @@ have been captured for the next translation increment. The whole run still exits
 70, fails strict cleanup with one held monitor, and has not completed Main class
 initialization or entered Main. This is progress in original initialization,
 not complete game or world startup.
+
+The following 316-object image also admits the captured 1003-byte template,
+using the reusable namespace/runtime/support producers. It retains all earlier
+identities, contains four exact templates and 32 reserved Classes, and completes
+three actual definitions and original initializers. Their records, SALC2 states
+and ClassData/static identities were observed independently of component fixtures.
+This does not prove that every emitted `invoke` body has executed.
+
+The next unsupported service is MethodHandleNatives.init for a normal reflected
+Method. Its constructor-only service rejects the actual Method layout; the
+original MemberName constructor and reflection-copy Java methods remain selected.
+The run still exits70 with one monitor held after worker shutdown and fails strict
+cleanup. Main initialization, client graphics and world creation remain incomplete.

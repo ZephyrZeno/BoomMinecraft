@@ -4,7 +4,7 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 自研编译器将 JVM 字节码翻译为 x86-64 汇编，目标是通过启动器运行完整原版 Minecraft。游戏逻辑、运行时及游戏执行中的多核、GPU、内存优化均以汇编实现。翻译器使用 Rust，正式构建与生成工具使用 Python，启动器使用 C#。PowerShell 文件和一次性 Python 驱动只保留在本地。
 
-当前 314 对象镜像已接入 1,870 个 Lambda 派生类及三份实际捕获的隐藏类模板，为后者预留 24 个独立 Class 身份。[保护域原 Java 工厂](docs/NORMAL_PROTECTION_DOMAINS.md)和[汇编启动发布协议](docs/STARTUP_PROTECTION_DOMAINS.md)已实际完成 70 个域、37,856 条绑定及 Main 前置 Gate。通过[派生 Classfile 来源入口](docs/DERIVED_CLASS_SOURCE.md)、[自研 Context32 汇编后端](docs/DERIVED_CLASS_COMPILATION.md)和[隐藏类汇编定义协议](docs/HIDDEN_CLASS_DEFINITION.md)，实际原版路径现已成功定义两份动态类，并执行各自原始初始化代码；两份 Class.classData 与静态 _D_0 的对象身份均一致。两种 966 字节模板的原始参数加载顺序不同，分别编译并保留独立身份。当前停止于随后生成的 1003 字节新类，已取得原始字节供继续翻译；整镜像退出 70，严格资源清理未通过，仍持有一个监视器。Main 类初始化、方法体、客户端窗口和世界尚未完成；最新镜像未计作完整原版启动或独立 PE 重链接验收。
+当前 316 对象镜像已接入 1,870 个 Lambda 派生类及四份实际捕获的隐藏类模板，为后者预留 32 个独立 Class 身份。[保护域原 Java 工厂](docs/NORMAL_PROTECTION_DOMAINS.md)和[汇编启动发布协议](docs/STARTUP_PROTECTION_DOMAINS.md)已实际完成 70 个域、37,856 条绑定及 Main 前置 Gate。通过[派生 Classfile 来源入口与自动编号追加](docs/DERIVED_CLASS_SOURCE.md)、[自研 Context32 汇编后端](docs/DERIVED_CLASS_COMPILATION.md)、[运行时表自动投影](docs/DERIVED_CLASS_RUNTIME_SOURCE.md)和[隐藏类汇编定义协议](docs/HIDDEN_CLASS_DEFINITION.md)，实际原版路径已成功定义三份动态类，并执行各自原始初始化代码；各份 Class.classData 与静态 _D_0 的对象身份均一致。已越过新增 1003 字节类的定义，当前停止于 MethodHandleNatives.init 的普通反射 Method 支持边界；该接口此前仅覆盖 Constructor。整镜像仍退出 70，严格资源清理未通过，仍持有一个监视器。Main 类初始化、方法体、客户端窗口和世界尚未完成；最新镜像未计作完整原版启动或独立 PE 重链接验收。
 
 新增[原始来源增量与缓存汇编重放接口](docs/ORIGINAL_SOURCE_DELTA.md)，自动核对旧 Class／Code／函数前缀并提取新选入的原编译器过程。真实44个函数的重放与机器输入逐字节一致，18项边界回归通过；配套元数据、诊断和实际执行继续分别核验。
 
