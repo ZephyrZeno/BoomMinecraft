@@ -52,7 +52,22 @@ def _method_sha(method):
     return _sha(value)
 
 
-def _validated_slots(namespace, compiler_slots):
+def _dmh_descriptor(descriptor, *, terminal_member=False):
+    _require(isinstance(descriptor, str), "DMH method descriptor is absent")
+    match = re.fullmatch(r"\(((?:Ljava/lang/Object;|I)*(?:Ljava/lang/invoke/MemberName;)?)\)Ljava/lang/Object;", descriptor)
+    _require(match is not None, "DMH currently supports exact Object/I inputs and an Object result")
+    parameters = re.findall(r"Ljava/lang/Object;|Ljava/lang/invoke/MemberName;|I", match[1])
+    _require(''.join(parameters) == match[1] and parameters and len(parameters) <= 32,
+             "Invalid DMH reference/I argument vector")
+    _require((parameters[-1] == 'Ljava/lang/invoke/MemberName;') == terminal_member,
+             "Static sigpoly requires one terminal MemberName; entry descriptors do not contain it")
+    return [{'Ljava/lang/Object;': 4591, 'I': 109940, 'Ljava/lang/invoke/MemberName;': 4939}[p]
+            for p in parameters]
+
+
+def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdaform-mh'):
+    _require(compilation_profile in ('lambdaform-mh', 'lambdaform-dmh-static'), "Unknown hidden support compilation profile")
+    dmh = compilation_profile == 'lambdaform-dmh-static'
     _require(namespace.get('flags') == 10 and namespace.get('initialize') == 1 and
              namespace.get('lookup_type') == 4925,
              "Only the verified flags10, initialized LambdaForm ClassData domain is supported")
@@ -119,9 +134,13 @@ def _validated_slots(namespace, compiler_slots):
             _require(method['name'] not in named and method['access'] == 8,
                      "Unsupported or duplicate static method")
             named[method['name']] = method
-        _require(set(named) == {'invoke', '<clinit>'}, "Unknown method shape")
-        invoke, clinit = named['invoke'], named['<clinit>']
-        _reference_descriptor(invoke['descriptor'])
+        entry_name = 'invokeStatic' if dmh else 'invoke'
+        _require(set(named) == {entry_name, '<clinit>'}, "Unknown method shape for explicit compilation profile")
+        invoke, clinit = named[entry_name], named['<clinit>']
+        if dmh:
+            _dmh_descriptor(invoke['descriptor'])
+        else:
+            _reference_descriptor(invoke['descriptor'])
         _require(clinit['descriptor'] == '()V' and clinit['clinit_uses_body_entry'] is True and
                  invoke['clinit_uses_body_entry'] is False, "Initializer body-entry contract differs")
         init_body = _symbol(compiled['initializer_body'])
@@ -147,23 +166,29 @@ def _validated_slots(namespace, compiler_slots):
         groups = {}
         for binding in bindings:
             groups.setdefault(binding['kind'], []).append(binding)
+        signature_kind = 'StaticSignaturePolymorphic' if dmh else 'SignaturePolymorphic'
         _require(set(groups) <= {'ClassLiteral', 'OwnStaticField', 'NormalStatic',
-                                'InstanceField', 'SignaturePolymorphic'}, "Unknown emitter binding domain")
+                                'InstanceField', signature_kind}, "Unknown emitter binding domain for explicit profile")
         literals, statics, normals = [groups.get(key, []) for key in
                                       ('ClassLiteral', 'OwnStaticField', 'NormalStatic')]
-        _require(len(literals) == len(statics) == len(normals) == 1, "Missing or extra ClassData bindings")
+        _require(len(literals) == len(statics) == 1 and (len(normals) >= 1 if dmh else len(normals) == 1),
+                 "Missing or extra ClassData bindings")
         _require(literals[0]['represented_type'] == typ and literals[0]['class_type'] == 4484 and
                  literals[0]['label'] == literal and statics[0]['field_id'] == fid and
                  statics[0]['declared_slot'] == 0, "Self-Class or static-field binding differs")
-        _require(normals[0]['holder'] == 4972 and normals[0]['method_uid'] == 47111 and
-                 normals[0]['declared_slot'] == 6 and normals[0]['code_sha256'] ==
+        class_data = [b for b in normals if b['holder'] == 4972 and b['method_uid'] == 47111]
+        _require(len(class_data) == 1 and class_data[0]['declared_slot'] == 6 and class_data[0]['code_sha256'] ==
                  '9015695a7d82b178377f8be44cb559db4e130e8023cbea89e12d01d230b95689',
                  "The verified original MethodHandles.classData binding is required")
+        for normal in normals:
+            _sha(normal['code_sha256'])
+            _integer(normal['method_uid'], 1, 0xffffffff, "Invalid original static method UID")
+            _sha(normal['source_proof']['digest']['sha256'])
         _require(all(b['storage_bytes'] == 8 for b in groups.get('InstanceField', [])),
                  "Primitive instance fields are outside this support domain")
         sites = compiled['call_sites']
         _require(isinstance(sites, list) and sites, "Explicit compiler call sites are required")
-        polymorphic = {b['constant']: b for b in groups.get('SignaturePolymorphic', [])}
+        polymorphic = {b['constant']: b for b in groups.get(signature_kind, [])}
         _require(len(sites) == len(polymorphic), "Compiler call-site coverage differs")
         seen_cp = set()
         for site in sites:
@@ -171,33 +196,46 @@ def _validated_slots(namespace, compiler_slots):
             _require(cp not in seen_cp and cp in polymorphic, "Duplicate or unbound call site")
             seen_cp.add(cp)
             binding = polymorphic[cp]
-            argc = _reference_descriptor(site['invocation_descriptor'])
-            _require(site['mode'] == 2 and site['user_argument_count'] == argc and
-                     site['raw_argument_count'] == argc + 1 and
-                     site['user_parameter_type_ids'] == [4591] * argc and
-                     site['return_type_id'] == 4591 and site['caller_type_id'] == typ,
-                     "Unsupported mode, raw argument vector or return type")
-            _require(binding['holder'] == 4941 and binding['declared_slot'] == 4 and
-                     binding['declaration_uid'] == site['original_declaration_uid'] == 46746 and
-                     binding['label'] == site['label'], "Original invokeBasic binding differs")
+            if dmh:
+                raw_types = _dmh_descriptor(site['invocation_descriptor'], terminal_member=True)
+                _require(len(raw_types) >= 2, "Zero-user-argument DMH sites are not in this support profile")
+                _require(site['mode'] == 3 and site['source_opcode'] == 184 and
+                         site['raw_parameter_type_ids'] == raw_types and
+                         site['raw_argument_count'] == len(raw_types) and
+                         site['user_parameter_type_ids'] == raw_types[:-1] and
+                         site['user_argument_count'] == len(raw_types) - 1 and
+                         site['entry_point'] == 'boom_mhn_link_static_external',
+                         "DMH mode3 must retain exact I/user arguments and its terminal MemberName")
+            else:
+                argc = _reference_descriptor(site['invocation_descriptor'])
+                _require(site['mode'] == 2 and site['user_argument_count'] == argc and
+                         site['raw_argument_count'] == argc + 1 and
+                         site['user_parameter_type_ids'] == [4591] * argc,
+                         "Unsupported legacy mode or raw argument vector")
+            _require(site['return_type_id'] == 4591 and site['caller_type_id'] == typ,
+                     "Unsupported return or caller type")
+            _require(binding['holder'] == 4941 and binding['declared_slot'] == (6 if dmh else 4) and
+                     binding['declaration_uid'] == site['original_declaration_uid'] == (46748 if dmh else 46746) and
+                     binding['label'] == site['label'], "Original signature-polymorphic binding differs")
             label = _symbol(site['label'])
             _require(label not in seen_labels, "Duplicate compiler symbol")
             seen_labels.add(label)
             uses = site['occurrences']
             pcs = invoke.get('original_PC_sequence', invoke.get('original_pcs', []))
             _require(uses and all(use['method_ordinal'] == invoke['ordinal'] and
-                     use['opcode'] == 182 and use['PC'] in pcs for use in uses),
+                     use['opcode'] == (184 if dmh else 182) and use['PC'] in pcs for use in uses),
                      "Call-site use is not an original invoke PC")
             _require(len({(u['method_ordinal'], u['PC']) for u in uses}) == len(uses),
                      "Duplicate original call-site occurrence")
         _require(seen_cp == polymorphic.keys(), "Missing original polymorphic call site")
         rows.append(dict(type_id=typ, source_sha=source_sha, invoke=invoke, clinit=clinit,
-                         init_body=init_body, static=static, literal=literal, sites=sites))
+                         init_body=init_body, static=static, literal=literal, sites=sites,
+                         site_service='boom_mhn_link_static_external' if dmh else 'boom_mhn_invoke_exact_external'))
     _require(seen_types == compiled_by_type.keys(), "Unreserved compiler definition")
     return rows
 
 
-def definition_assembly(namespace, compiler_slots, epoch, token, root_symbol):
+def definition_assembly(namespace, compiler_slots, epoch, token, root_symbol, *, compilation_profile='lambdaform-mh'):
     """Return complete LF ClassData support ASM, with unchanged compiler bodies.
 
     ``namespace['slots']`` reserves identities. ``compiler_slots`` is its actual
@@ -209,8 +247,9 @@ def definition_assembly(namespace, compiler_slots, epoch, token, root_symbol):
     epoch = _integer(epoch, 1, 0xffffffffffffffff, "Invalid source epoch")
     token = _integer(token, 1, 0xffffffffffffffff, "Invalid namespace token")
     root_symbol = _symbol(root_symbol)
-    slots = _validated_slots(namespace, compiler_slots)
-    procs = {'boom_class_ensure32', 'boom_java_class_load', 'boom_mhn_invoke_exact_external'}
+    slots = _validated_slots(namespace, compiler_slots, compilation_profile=compilation_profile)
+    procs = {'boom_class_ensure32', 'boom_java_class_load'}
+    procs.update(s['site_service'] for s in slots)
     procs.update(s['init_body'] for s in slots)
     symbols = {'boom_java_class_pool', 'boom_java_class_roots', 'boom_runtime_type_map',
                'boom_heap_ptr', 'boom_mhn_method_pool', 'boom_layout4484', 'boom_layout4680',
@@ -302,8 +341,19 @@ PUBLIC {label}
  .endprolog
  lea r8,boom_derived_sigpoly_site_{typ}_{cp}
  lea r9,boom_mhn_invoke_exact_pool
- jmp boom_mhn_invoke_exact_external
+ jmp {slot['site_service']}
 {label} ENDP
 ''')
     data.append('END\n')
     return ''.join(data)
+
+
+def definition_assembly_dmh(namespace, compiler_slots, epoch, token, root_symbol):
+    """Explicit DMH/static profile: original invokeStatic, exact I and mode3.
+
+    It adds no Java body, implicit MethodHandle receiver or Code0 method entry.
+    Existing callers of definition_assembly retain the reference-only MH profile.
+    Namespace.profile continues to describe image lifetime, not this selection.
+    """
+    return definition_assembly(namespace, compiler_slots, epoch, token, root_symbol,
+                               compilation_profile='lambdaform-dmh-static')

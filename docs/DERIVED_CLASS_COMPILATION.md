@@ -55,9 +55,21 @@ mode2 Site64，不固定常量池编号，也不替换编译器发射的 Java �
 `Class.classData`；此函数不注册运行时身份或授权。825 字节与两份不同的 966 字节
 实际模板已重放，三个完整支持段分别与既有汇编逐字节相同。
 
+`definition_assembly_dmh` 是独立的 `lambdaform-dmh-static` 编译域：保留真实
+`invokeStatic(Object,Object,I)Object`，从实际 CP 绑定生成 mode3 Site64。
+user 参数包含 Object 与精确 I；末尾 MemberName 保留在 raw argv 中，不计入 user 参数，
+也不增加隐式 MethodHandle receiver。命名空间的 `profile` 仍描述镜像生命周期，
+不能将它当作编译域或据此自动放宽旧入口。
+
+对应的 `Binding::StaticSignaturePolymorphic` 只接受原 `invokestatic`、static/native/varargs
+声明和原 PolymorphicSignature 注解，并锁定具体描述符、opcode、mode 与外部符号。
+当前发射域为引用／精确 I 参数及引用返回，要求原末尾 MemberName；不为 Code0 声明生成方法体。
+I 局部变量继续使用原 I32 后端并排除在引用映射之外。静态 sigpoly 提供者、元数据和实际执行
+分别验收。旧四套 MH 模板的 32 个定义、64 个方法整份 ASM 已在扩展后重放一致。
+
 ## 验证边界
 
-来源入口 14 项 Rust 测试、发射器 8 项 Rust 测试和成员来源工具 15 项测试通过。
+来源入口原有 14 项 Rust 测试、发射器本批 11 项 Rust 测试和成员来源工具原有 15 项测试通过。
 八份实际汇编已由冻结的编译工具重放并逐字节比较；代码单元和三个成员数据单元
 分别通过两次独立 ML64 及完整 COFF 比较，包含符号、重定位和展开信息。
 

@@ -323,3 +323,119 @@ fn invalid_final_field_slot_returns_error_without_panicking() {
     }
     assert!(emit(&f.template, &f.definition, &f.plan).is_err());
 }
+
+fn static_sigpoly_target(is_static: bool, annotated: bool) -> Vec<u8> {
+    let mut cp = Cp(vec![]);
+    let name = cp.utf("p/Native");
+    let this = cp.words(7, &[name]);
+    let object = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[object]);
+    let name = cp.utf("dispatch");
+    let descriptor = cp.utf("([Ljava/lang/Object;)Ljava/lang/Object;");
+    let attribute = cp.utf("RuntimeVisibleAnnotations");
+    let annotation = cp.utf("Ljava/lang/invoke/MethodHandle$PolymorphicSignature;");
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] { u2(&mut bytes, n); }
+    for entry in cp.0 { bytes.extend(entry); }
+    for n in [0x21, this, parent, 0, 0, 1,
+              if is_static { 0x188 } else { 0x180 }, name, descriptor, u16::from(annotated)] {
+        u2(&mut bytes, n);
+    }
+    if annotated {
+        u2(&mut bytes, attribute); u4(&mut bytes, 6);
+        for n in [1, annotation, 0] { u2(&mut bytes, n); }
+    }
+    u2(&mut bytes, 0);
+    bytes
+}
+
+fn static_sigpoly_caller(opcode: u8) -> (Vec<u8>, u16) {
+    let mut cp = Cp(vec![]);
+    let name = cp.utf("p/Generated");
+    let this = cp.words(7, &[name]);
+    let object = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[object]);
+    let name = cp.utf("identity");
+    let descriptor = cp.utf("(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)Ljava/lang/Object;");
+    let code_attr = cp.utf("Code");
+    let field = cp.utf("value");
+    let field_type = cp.utf("Ljava/lang/Object;");
+    let owner = cp.utf("p/Native");
+    let owner = cp.words(7, &[owner]);
+    let method = cp.utf("dispatch");
+    let nat = cp.words(12, &[method, descriptor]);
+    let reference = cp.words(10, &[owner, nat]);
+    let code = [0x2a, 0x1b, 0x2c, opcode, (reference >> 8) as u8, reference as u8, 0xb0];
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] { u2(&mut bytes, n); }
+    for entry in cp.0 { bytes.extend(entry); }
+    for n in [0x21, this, parent, 0, 1, 0x18, field, field_type, 0, 1, 9, name, descriptor, 1, code_attr] {
+        u2(&mut bytes, n);
+    }
+    u4(&mut bytes, 12 + code.len() as u32);
+    u2(&mut bytes, 3); u2(&mut bytes, 3); u4(&mut bytes, code.len() as u32);
+    bytes.extend(code);
+    for n in [0, 0, 0] { u2(&mut bytes, n); }
+    (bytes, reference)
+}
+
+fn static_sigpoly_fixture(opcode: u8, is_static: bool, annotated: bool) -> Fixture {
+    let mut f = fixture("()I", &[3, 0xac], None);
+    let path = f.dir.path();
+    let (bytes, cp) = static_sigpoly_caller(opcode);
+    let class_file = write(path, "CapturedStatic.class", &bytes);
+    let capture = write(path, "static-capture.json", &serde_json::to_vec(&serde_json::json!({"class_file":class_file})).unwrap());
+    let mut provenance: Provenance = serde_json::from_slice(&f.template.input.provenance.read_verified().unwrap()).unwrap();
+    provenance.class_file_sha256 = class_file.digest.sha256.clone();
+    provenance.capture_sha256 = capture.digest.sha256.clone();
+    let provenance = write(path, "static-provenance.json", &serde_json::to_vec(&provenance).unwrap());
+    f.template = derived_source::analyze_captured(&CapturedInput { class_file, capture, provenance }, &f.template.parent).unwrap();
+    f.definition.template = f.template.key.clone();
+    f.plan.template_key = f.template.key.clone();
+    let mut domain: serde_json::Value = serde_json::from_slice(&f.plan.domain_contract.read_verified().unwrap()).unwrap();
+    domain["template_key"] = serde_json::json!(f.template.key);
+    f.plan.domain_contract = write(path, "static-domain.json", &serde_json::to_vec(&domain).unwrap());
+    f.plan.original_types.push(OriginalType { runtime_type_id: 40001,
+        class_file: write(path, "Native.class", &static_sigpoly_target(is_static, annotated)) });
+    f.plan.original_types.push(OriginalType { runtime_type_id: 40002,
+        class_file: write(path, "MemberName.class", &class("java/lang/invoke/MemberName", "java/lang/Object", "run", "()I", &[3, 0xac], false)) });
+    let source_proof = write(path, "static-site.json", &serde_json::to_vec(&serde_json::json!({
+        "declaration_uid":77,"invocation_descriptor":"(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)Ljava/lang/Object;",
+        "source_opcode":184,"source_callsite_mode":3,"label":"boom_static_sigpoly_test"})).unwrap());
+    f.plan.bindings = vec![Binding::StaticSignaturePolymorphic { constant: cp, holder: 40001,
+        declared_slot: 0, declaration_uid: 77, label: "boom_static_sigpoly_test".into(), source_proof }];
+    f
+}
+
+#[test]
+fn static_sigpoly_preserves_i_and_terminal_membername_without_receiver() {
+    let f = static_sigpoly_fixture(0xb8, true, true);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_static_sigpoly_test\n"));
+    assert!(!out.assembly.contains("_external_receiver"));
+    assert!(!out.assembly.contains("call boom_m77"));
+    assert_eq!(out.methods[0].original_pcs, vec![0, 1, 2, 3, 6]);
+    assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 2]);
+    assert!(!out.runtime_admission_complete);
+}
+
+#[test]
+fn static_sigpoly_requires_static_native_annotation_and_invokestatic() {
+    for (opcode, is_static, annotated) in [(0xb6, true, true), (0xb8, false, true), (0xb8, true, false)] {
+        let f = static_sigpoly_fixture(opcode, is_static, annotated);
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
+
+#[test]
+fn static_sigpoly_requires_exact_source_opcode_and_mode() {
+    for (key, value) in [("source_opcode", 182), ("source_callsite_mode", 2)] {
+        let mut f = static_sigpoly_fixture(0xb8, true, true);
+        if let Binding::StaticSignaturePolymorphic { source_proof, .. } = &mut f.plan.bindings[0] {
+            let mut proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+            proof[key] = serde_json::json!(value);
+            *source_proof = write(f.dir.path(), "wrong-static-site.json", &serde_json::to_vec(&proof).unwrap());
+        }
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
