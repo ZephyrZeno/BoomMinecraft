@@ -38,3 +38,7 @@ vmentry 是普通 MemberName／RMN。服务验证旧 owner 的 Record128、原 N
 - B 异常路径12组、13次前端调用通过，覆盖正常 Class[]／MethodType／Throwable、两个工厂中的真实 GC、source-site 引用根、失败／OOM 和 finally 清理。
 
 原工厂的完整 Java 消息语义、更多调用点及未准备的 LambdaForm 仍需继续验证。这些组件用例和服务器探针均不计作完整 Minecraft 启动；游戏性能提升需要完整启动后测量。
+
+## 后续原版运行
+
+接入[Unsafe.allocateInstance](UNSAFE_ALLOCATE_INSTANCE.md)后的593镜像包含303个对象。实际运行自然退出70，held monitors=1、cleanup error=170，严格资源验证失败。自有子进程只读捕获确认原 Invokers.invokeBasicMethod（UID46258）在PC59抛出 InternalError，其原因链为 invokeBasic()Object/invokeVirtual 的 NoSuchMethodException 和 method resolution failed。这表明尚需补齐 invokeBasic 特殊签名成员的解析与 VMInfo；已有 mode2 调用前端不等于该成员解析已经实现。该失败不能证明原版分配接口或目标构造器已经返回，完整 Main 与游戏仍未启动。
