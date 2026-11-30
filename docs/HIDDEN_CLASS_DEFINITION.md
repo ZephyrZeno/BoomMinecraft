@@ -55,3 +55,31 @@ Its initializer and metadata are controlled fixtures; it does not execute the
 captured Classfile's Java initializer. Original bytecode emission, complete
 metadata/Frame/consumer integration and actual Main execution are separate
 proofs. Complete Minecraft startup is not claimed by these component tests.
+
+## Shared-bank ABI2
+
+`hidden_class_define_v2.asm.inc` accepts both the original ABI1 pool and ABI2.
+The original kernel and `data_assembly` renderer remain unchanged. The added
+`data_assembly_v2` uses an explicit directory of distinct, exact Classfile byte
+spans. It preserves legacy template0's pointer/length, common lookup/name/flags/
+classData domain, and every source-supplied Class/member/static identity. The
+compiler and namespace proof still independently bind the correct Code to each
+slot; rendering a directory does not establish that admission.
+
+Each Slot64 carries a template ordinal. A short locked scan finds a virgin
+matching slot among all slots. Exhausting one template cannot consume another
+template's unused identity, and unknown byte content consumes nothing. Bank
+Q48 is a reservation counter, not a next-slot index. Record Q16 is that call's
+reservation nonce; Record D8 remains the physical slot ordinal, and D48 records
+the matched template. Compile-ledger slot identities and runtime reservation
+order are separate, so defining the second template first remains valid.
+
+The current directory contains the observed825 and966-byte templates, with
+eight distinct source-bound slots each. The old825 Code and IDs stay intact.
+This kernel was checked with the complete original ABI1 native21 groups/39
+requests, then12 groups/52 ABI2 requests. Those cover966-first interleaving,
+independent exhaustion, failed identities, source membership/directory guards,
+unknown templates, four OS threads creating16 unique Classes and nonces, and
+real callback GC/close-busy. These retain the controlled initializer scope of
+the original native fixtures. No live ABI1-to-ABI2 migration or weak-Class
+unloading is implemented, and this evidence is not whole-game acceptance.

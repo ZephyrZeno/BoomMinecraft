@@ -148,3 +148,56 @@ def data_assembly(model,slots,classfile,*,symbols=None):
         'PUBLIC boom_hidden_class_bank','boom_hidden_class_bank BYTE 128 DUP(?)',
         'ALIGN 8','PUBLIC boom_hidden_class_records','boom_hidden_class_records BYTE '+str(capacity*128)+' DUP(?)','END']
     return '\n'.join(lines)+'\n'
+
+
+def data_assembly_v2(model,slots,classfiles,*,symbols=None):
+    """Render a shared bank over exact, independently compiled byte templates.
+
+    The original data_assembly remains the complete ABI1 renderer. Source
+    compilation/namespace and common lookup/name/classData authorization are
+    independent; this function assigns no Class or member IDs.
+    """
+    if not isinstance(classfiles,(list,tuple)) or not 1<=len(classfiles)<=64:
+        raise ValueError('One to64 explicit complete Classfile byte templates required')
+    if any(not isinstance(b,bytes)or not 0<len(b)<=1048576 for b in classfiles):
+        raise ValueError('Complete bounded Classfile bytes required')
+    hashes=[hashlib.sha256(b).hexdigest()for b in classfiles]
+    if hashes!=model.get('template_sha256s') or len(set(classfiles))!=len(classfiles):
+        raise ValueError('Exact distinct template identities required')
+    if model.get('classfile_sha256')!=hashes[0]:
+        raise ValueError('Legacy template0 identity must remain exact')
+    counts=[0]*len(classfiles)
+    for slot in slots:
+        kind=slot.get('template_index')
+        if type(kind)is not int or not 0<=kind<len(classfiles):
+            raise ValueError('Source-owned slot template membership required')
+        counts[kind]+=1
+    if not all(counts):raise ValueError('Every source template requires its own virgin slots')
+    text=data_assembly(model,slots,classfiles[0],symbols=symbols)
+    before='boom_hidden_class_pool DWORD 050434448h,1,256,'
+    if text.count(before)!=1:raise ValueError('Exact ABI1 pool source required')
+    text=text.replace(before,'boom_hidden_class_pool DWORD 050434448h,2,256,')
+    before=' QWORD 8 DUP(0)\n'
+    if text.count(before)!=1:raise ValueError('Exact former reserved native span required')
+    text=text.replace(before,' QWORD OFFSET hcd_template_directory\n DWORD '+str(len(classfiles))+',32\n QWORD 6 DUP(0)\n')
+    for slot in slots:
+        kind=slot['template_index'];before=' DWORD '+str(slot['type_id'])+',0\n'
+        if text.count(before)!=1:raise ValueError('Exact source slot identity required')
+        text=text.replace(before,' DWORD '+str(slot['type_id'])+','+str(kind)+'\n')
+        if kind and slot.get('binding_symbol')is None:
+            before=' QWORD OFFSET hcd_template_bytes,OFFSET '+slot['class_descriptor']+'\n'
+            if text.count(before)!=1:raise ValueError('Exact per-definition template binding required')
+            text=text.replace(before,' QWORD OFFSET hcd_template_bytes_'+str(kind)+',OFFSET '+slot['class_descriptor']+'\n')
+    directory=['ALIGN 8','hcd_template_directory LABEL BYTE']
+    for i,(blob,count)in enumerate(zip(classfiles,counts)):
+        label='hcd_template_bytes'if i==0 else'hcd_template_bytes_'+str(i)
+        directory += [' QWORD OFFSET '+label+','+str(len(blob)),' DWORD '+str(i)+','+str(count),' QWORD 0']
+    if text.count('.const\n')!=1:raise ValueError('Exact readonly directory anchor required')
+    text=text.replace('.const\n','.const\n'+'\n'.join(directory)+'\n')
+    extra=[]
+    for i,blob in enumerate(classfiles[1:],1):
+        extra += ['ALIGN 8','hcd_template_bytes_'+str(i)+' LABEL BYTE']
+        for j in range(0,len(blob),24):extra.append(' BYTE '+','.join(str(v)for v in blob[j:j+24]))
+    if text.count('.data?\n')!=1:raise ValueError('Exact native-only bank allocation anchor required')
+    text=text.replace('.data?\n','\n'.join(extra)+'\n.data?\n')
+    return text

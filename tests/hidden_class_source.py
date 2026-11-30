@@ -89,4 +89,52 @@ class Source(unittest.TestCase):
         with self.assertRaises(ValueError):S.project_native(row,raw+b'changed',lambda b:(row['name'],methods))
 
 
+class MultipleTemplates(unittest.TestCase):
+    def setUp(self):
+        Source.setUp(self)
+        self.blobs=[self.raw,self.raw+b'-second-template']
+        self.model['template_sha256s']=[hashlib.sha256(b).hexdigest()for b in self.blobs]
+        old=copy.deepcopy(self.slots)
+        for slot in old:
+            slot.update(type_id=slot['type_id']+2,class_root_index=slot['class_root_index']+2,
+                class_descriptor=slot['class_descriptor']+'_new',type_descriptor=slot['type_descriptor']+'_new',
+                first_method_uid=slot['first_method_uid']+4,static_root_addend=slot['static_root_addend']+32)
+        self.slots+=old
+        for i,slot in enumerate(self.slots):slot['template_index']=i//2
+
+    def reject_multi(self,alter):
+        alter()
+        with self.assertRaises((ValueError,TypeError)):
+            S.data_assembly_v2(self.model,self.slots,self.blobs)
+
+    def test_directory_and_slot_template_ownership(self):
+        before=copy.deepcopy((self.model,self.slots,self.blobs));text=S.data_assembly_v2(self.model,self.slots,self.blobs)
+        self.assertEqual(before,(self.model,self.slots,self.blobs))
+        self.assertIn('DWORD 050434448h,2,256,4',text)
+        self.assertIn('QWORD OFFSET hcd_template_directory\n DWORD 2,32\n QWORD 6 DUP(0)',text)
+        self.assertIn('DWORD 100,0\n',text);self.assertIn('DWORD 102,1\n',text)
+        self.assertIn('QWORD OFFSET hcd_template_bytes_1,OFFSET class_0_new',text)
+        self.assertIn('hcd_template_bytes_1 LABEL BYTE',text)
+
+    def test_ABI1_renderer_still_has_no_directory(self):
+        text=S.data_assembly(self.model,self.slots[:2],self.raw)
+        self.assertIn('DWORD 050434448h,1,256,2',text)
+        self.assertIn('QWORD 8 DUP(0)',text);self.assertNotIn('hcd_template_directory',text)
+
+    def test_changed_second_template_hash(self):
+        self.reject_multi(lambda:self.model['template_sha256s'].__setitem__(1,'0'*64))
+
+    def test_duplicate_complete_templates_rejected(self):
+        def duplicate():
+            self.blobs[1]=self.blobs[0];self.model['template_sha256s'][1]=self.model['template_sha256s'][0]
+        self.reject_multi(duplicate)
+
+    def test_template0_legacy_identity_must_match(self):self.reject_multi(lambda:self.model.update(classfile_sha256='0'*64))
+    def test_empty_directory_rejected(self):self.reject_multi(lambda:self.blobs.clear())
+    def test_out_of_range_membership(self):self.reject_multi(lambda:self.slots[3].update(template_index=2))
+    def test_missing_membership(self):self.reject_multi(lambda:self.slots[3].pop('template_index'))
+    def test_template_without_owned_slot(self):self.reject_multi(lambda:[s.update(template_index=0)for s in self.slots])
+    def test_empty_template_rejected(self):self.reject_multi(lambda:self.blobs.__setitem__(1,b''))
+
+
 if __name__=='__main__':unittest.main()
