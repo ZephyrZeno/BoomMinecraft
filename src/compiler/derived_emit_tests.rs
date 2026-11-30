@@ -640,3 +640,36 @@ fn original_instance_sigpoly_already_preserves_i_void_and_receiver() {
     assert_eq!(out.methods[0].reference_maps[0].local_slots,vec![0,1,3]);
     assert!(out.methods[0].reference_maps.iter().find(|m|m.pc==7).unwrap().operand_values.is_empty());
 }
+
+fn special_result_fixture(result: &str, opcode: u8) -> Fixture {
+    let mut f = static_sigpoly_result_fixture(result, opcode);
+    let Binding::StaticSignaturePolymorphic { constant, holder, declared_slot,
+        declaration_uid, label, source_proof } = f.plan.bindings.remove(0) else { unreachable!() };
+    let mut proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof.as_object_mut().unwrap().remove("source_callsite_mode");
+    proof["source_signature_kind"] = serde_json::json!(3);
+    proof["entry_point"] = serde_json::json!("boom_mhn_intrinsic_signature_invoke");
+    let source_proof = write(f.dir.path(), "special-result-site.json", &serde_json::to_vec(&proof).unwrap());
+    f.plan.bindings.push(Binding::StaticSpecialSignaturePolymorphic {
+        constant, holder, declared_slot, declaration_uid, label, source_proof });
+    f
+}
+
+#[test]
+fn static_special_exact_i_uses_original_ireturn_without_oop_result() {
+    let f = special_result_fixture("I", 0xac);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_static_sigpoly_test\n"));
+    assert!(!out.assembly.contains("_external_receiver"));
+    assert!(out.methods[0].descriptor.ends_with(")I"));
+    assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 2]);
+    assert!(out.methods[0].reference_maps.iter().find(|m| m.pc == 6).unwrap().operand_values.is_empty());
+}
+
+#[test]
+fn static_special_i_does_not_admit_other_scalar_descriptors() {
+    for (descriptor, opcode) in [("Z",0xac),("B",0xac),("C",0xac),("S",0xac),("J",0xad),("F",0xae),("D",0xaf)] {
+        let f = special_result_fixture(descriptor, opcode);
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{descriptor}");
+    }
+}

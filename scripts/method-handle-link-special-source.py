@@ -47,8 +47,8 @@ def project_site(caller, raw_class, method_handle, raw_handle, constant, opcode,
             'Exact Object receiver and trailing MemberName control required')
     user = full[:-1]
     require(len(user) <= 31 and all(i in (ids['Object'], ids['I']) for i in user) and
-            model['full_return_type_ID'] in (ids['Object'], ids['V']),
-            'Special seam supports exact Object/int user slots to Object or void')
+            model['full_return_type_ID'] in (ids['Object'], ids['I'], ids['V']),
+            'Special seam supports exact Object/int user slots to Object, int or void')
     model.update(schema=SCHEMA, type_capacity=bspc['type_capacity'],
         canonical_type_ids={name: ids[name] for name in ('Object', 'I', 'V', 'MemberName')},
         source_opcode=184, signature_kind=3, key_symbol=model['signature_symbol'],
@@ -72,8 +72,8 @@ def validate_model(model):
     ids = model['canonical_type_ids']; full = model['full_parameter_type_IDs']; user = full[:-1]
     require(2 <= len(full) <= 32 and full[0] == ids['Object'] and full[-1] == ids['MemberName'] and
             all(i in (ids['Object'], ids['I']) for i in user) and
-            model['full_return_type_ID'] in (ids['Object'], ids['V']),
-            'Exact Object/int receiver/user and Object/void return signature required')
+            model['full_return_type_ID'] in (ids['Object'], ids['I'], ids['V']),
+            'Exact Object/int receiver/user and Object/int/void return signature required')
     require(model['user_parameter_type_IDs'] == user and model['user_argument_count'] == len(user) and
             model['raw_argument_count'] == len(full), 'Source raw/user argument population differs')
     cap = model['type_capacity']

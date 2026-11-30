@@ -53,8 +53,22 @@ class LinkSpecialSourceTests(unittest.TestCase):
   for descriptor in ('(ILjava/lang/invoke/MemberName;)V','(Ljava/lang/Object;)V'):
    with self.subTest(descriptor=descriptor),self.assertRaises(ValueError):project(fixture(descriptor))
  def test_other_primitive_arguments_and_results_not_admitted(self):
-  for descriptor in ('(Ljava/lang/Object;JLjava/lang/invoke/MemberName;)V','(Ljava/lang/Object;Ljava/lang/invoke/MemberName;)I'):
+  for descriptor in ('(Ljava/lang/Object;JLjava/lang/invoke/MemberName;)V','(Ljava/lang/Object;Ljava/lang/invoke/MemberName;)F'):
    with self.subTest(descriptor=descriptor),self.assertRaisesRegex(ValueError,'Object/int'):project(fixture(descriptor))
+ def test_observed_exact_I_return_retains_full_ID_and_raw_receiver(self):
+  m=project(fixture('(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/invoke/MemberName;)I'))
+  self.assertEqual(m['full_parameter_type_IDs'],[1,1,2])
+  self.assertEqual((m['user_argument_count'],m['raw_argument_count']),(2,3))
+  self.assertEqual((m['full_return_type_ID'],m['canonical_return_type_ID']),(8,8))
+  self.assertFalse(m['implicit_MethodHandle_receiver'])
+ def test_narrow_integral_returns_are_not_silently_admitted_as_I(self):
+  for result in ('Z','B','C','S'):
+   with self.subTest(result=result),self.assertRaisesRegex(ValueError,'Object/int'):
+    project(fixture('(Ljava/lang/Object;Ljava/lang/invoke/MemberName;)'+result))
+ def test_I_return_key_is_distinct_from_Object_and_void(self):
+  prefix='(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/invoke/MemberName;)'
+  models=[project(fixture(prefix+result))for result in ('I','V','Ljava/lang/Object;')]
+  self.assertEqual(len({m['canonical_BSGN_hex']for m in models}),3)
  def test_signature_epoch_and_capacity_tamper_rejected(self):
   for offset,code,value in ((32,'<Q',18),(48,'<I',33)):
    f=fixture()

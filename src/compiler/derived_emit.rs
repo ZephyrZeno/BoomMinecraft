@@ -809,10 +809,12 @@ impl StaticLinker for Environment<'_> {
                         && signature.arguments.iter().all(|ty| {
                             matches!(ty, Type::I32 | Type::LinkedObject(_))
                         })
-                        && matches!(signature.result, Type::LinkedObject(_) | Type::Void),
-                    "Static Special signature-polymorphic emission currently supports reference/I arguments and a reference or void result"
+                        && matches!(signature.result, Type::LinkedObject(_) | Type::Void | Type::I32),
+                    "Static Special signature-polymorphic emission currently supports reference/I arguments and a reference, void or exact I result"
                 );
                 let method_type = symbolic::MethodType::parse(descriptor)?;
+                ensure!(!matches!(signature.result, Type::I32) || matches!(method_type.result, symbolic::JavaType::Int),
+                    "Static Special primitive result requires an exact I descriptor");
                 ensure!(
                     method_type.parameters.iter().all(|ty| {
                         matches!(ty, symbolic::JavaType::Int | symbolic::JavaType::Object(_))

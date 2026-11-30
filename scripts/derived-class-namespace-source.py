@@ -20,6 +20,7 @@ DMH_STATIC_DESCRIPTORS=(
 )
 DMH_SPECIAL_DESCRIPTORS=(
     '(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V',
+    '(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)I',
 )
 MH_DELEGATE_DESCRIPTORS=(
     '(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V',

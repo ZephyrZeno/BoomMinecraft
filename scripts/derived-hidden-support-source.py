@@ -54,9 +54,10 @@ def _method_sha(method):
     return _sha(value)
 
 
-def _dmh_descriptor(descriptor, *, terminal_member=False):
+def _dmh_descriptor(descriptor, *, terminal_member=False, allow_int_result=False):
     _require(isinstance(descriptor, str), "DMH method descriptor is absent")
-    match = re.fullmatch(r"\(((?:Ljava/lang/Object;|I)*(?:Ljava/lang/invoke/MemberName;)?)\)(?:Ljava/lang/Object;|V)", descriptor)
+    result = r"(?:Ljava/lang/Object;|V|I)" if allow_int_result else r"(?:Ljava/lang/Object;|V)"
+    match = re.fullmatch(r"\(((?:Ljava/lang/Object;|I)*(?:Ljava/lang/invoke/MemberName;)?)\)" + result, descriptor)
     _require(match is not None, "DMH currently supports exact Object/I inputs and an Object or void result")
     parameters = re.findall(r"Ljava/lang/Object;|Ljava/lang/invoke/MemberName;|I", match[1])
     _require(''.join(parameters) == match[1] and parameters and len(parameters) <= 32,
@@ -153,7 +154,7 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
         _require(set(named) == {entry_name, '<clinit>'}, "Unknown method shape for explicit compilation profile")
         invoke, clinit = named[entry_name], named['<clinit>']
         if dmh or delegate:
-            _dmh_descriptor(invoke['descriptor'])
+            _dmh_descriptor(invoke['descriptor'], allow_int_result=special)
         else:
             _reference_descriptor(invoke['descriptor'])
         _require(clinit['descriptor'] == '()V' and clinit['clinit_uses_body_entry'] is True and
@@ -227,7 +228,7 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
             seen_cp.add(cp)
             binding = polymorphic[cp]
             if dmh:
-                raw_types = _dmh_descriptor(site['invocation_descriptor'], terminal_member=True)
+                raw_types = _dmh_descriptor(site['invocation_descriptor'], terminal_member=True, allow_int_result=special)
                 _require(len(raw_types) >= 2, "Zero-user-argument DMH sites are not in this support profile")
                 if special:
                     key, raw_key = _special_key(site)
@@ -264,7 +265,7 @@ def _validated_slots(namespace, compiler_slots, *, compilation_profile='lambdafo
                          site['raw_argument_count'] == argc + 1 and
                          site['user_parameter_type_ids'] == [4591] * argc,
                          "Unsupported legacy mode or raw argument vector")
-            expected_return = 109944 if (dmh or delegate) and site['invocation_descriptor'].endswith(')V') else 4591
+            expected_return = 109940 if special and site['invocation_descriptor'].endswith(')I') else 109944 if (dmh or delegate) and site['invocation_descriptor'].endswith(')V') else 4591
             _require(site['return_type_id'] == expected_return and site['caller_type_id'] == typ,
                      "Unsupported return or caller type")
             _require(binding['holder'] == 4941 and binding['declared_slot'] == (7 if special else 6 if dmh else 4) and

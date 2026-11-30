@@ -77,3 +77,22 @@ profile names, unchanged hidden flags and scalar/result rejection. They do
 not certify the virtual receiver's actual override, availability of its
 ordinary target entry, or native frontend execution. Those bindings are
 checked separately before the compiled original Java body is admitted.
+
+## Special integer result
+
+The subsequent captured936-byte DMH has the original static declaration
+`invokeSpecial(Object,Object,Object)I`, access8 and15 Code bytes. CP24 atPC11
+calls `MethodHandle.linkToSpecial(Object,Object,MemberName)I`; PC14 is
+`ireturn`. The original ClassData initializer and one static reference field
+retain their preceding shape. The existing Special profile adds exactly this
+descriptor alongside its earlier Void descriptor. Other argument populations
+and Z/J/F/D/reference results are not admitted for this new three-Object entry.
+
+Both source APIs change only the explicit Special descriptor tuple. The
+namespace assignment and nineteen metadata emission functions remain unchanged.
+Tests preserve original int-return Code/Frame identities, previous slots and
+profile boundaries, and reject changed Code, flags and return descriptors.
+Integer call results require the compiler and native Special signature path's
+separate evidence. This source admission adds no boxing, object result root,
+field or primitive type identity. Existing full BSGN keys still require an
+explicit capacity rebase when the containing namespace grows.

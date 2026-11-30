@@ -24,6 +24,7 @@ I=load('void_original_Class',ROOT/'scripts/verify-translation-ir.py')
 OLD='(Ljava/lang/Object;Ljava/lang/Object;I)Ljava/lang/Object;'
 VOID='(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V'
 SPECIAL='(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V'
+SPECIAL_INT='(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)I'
 DELEGATE='(Ljava/lang/Object;Ljava/lang/Object;ILjava/lang/Object;)V'
 
 
@@ -35,7 +36,7 @@ def classfile(name,entry,descriptor):
     def method(name_index,descriptor_index,code,locals_):
         payload=struct.pack('>HHI',1,locals_,len(code))+code+struct.pack('>HH',0,0)
         return struct.pack('>4H',8,name_index,descriptor_index,1)+struct.pack('>HI',11,len(payload))+payload
-    body=b'\xb1'if descriptor.endswith('V')else b'\x01\xb0'
+    body=b'\xb1'if descriptor.endswith('V')else b'\x03\xac'if descriptor.endswith(')I')else b'\x01\xb0'
     return(bytes.fromhex('cafebabe00000041')+struct.pack('>H',12)+b''.join(constants)+
         struct.pack('>4H',0x30,2,4,0)+struct.pack('>H4H',1,0x18,5,6,0)+struct.pack('>H',2)+
         method(7,8,body,5 if entry in('invokeSpecial','delegate')else 4)+method(9,10,b'\xb1',0)+struct.pack('>H',0))
@@ -163,6 +164,31 @@ class VoidSource(unittest.TestCase):
         entry=namespace['slots'][0]['methods'][0]
         self.assertEqual((entry['name'],entry['descriptor'],entry['access']),('invokeSpecial',SPECIAL,8))
         self.assertEqual(entry['code_sha256'],hashlib.sha256(b'\xb1').hexdigest())
+
+    def test_special_I_result_preserves_original_ireturn_and_metadata(self):
+        namespace,args=self.reserve(SPECIAL_INT,profile='lambdaform-dmh-special')
+        old=N.read(args[1]);prefix=N.read(args[3]);blob=Path(args[4]['path']).read_bytes();units={role:dict(role=role)for role in R.ROLES}
+        prepared,caps=R._prepare({},prefix,old['all_slots'],namespace,blob,units)
+        self.assertEqual(namespace['all_slots'][0],old['all_slots'][0]);self.assertEqual(caps['types'],101)
+        entry=prepared['slots'][0]['methods'][0]
+        self.assertEqual((entry['name'],entry['descriptor'],entry['access']),('invokeSpecial',SPECIAL_INT,8))
+        self.assertEqual(entry['code_sha256'],hashlib.sha256(b'\x03\xac').hexdigest())
+
+    def test_special_I_result_does_not_expand_other_profile_or_return_domains(self):
+        for profile,descriptor in [('lambdaform-dmh-static',SPECIAL_INT),('lambdaform-mh-delegate',SPECIAL_INT)]+[
+            ('lambdaform-dmh-special',SPECIAL_INT[:-1]+result)for result in ('Z','J','F','D','V','Ljava/lang/Object;')]+[
+            ('lambdaform-dmh-special','(Ljava/lang/Object;Ljava/lang/Object;)I')]:
+            with self.subTest(profile=profile,descriptor=descriptor):
+                with self.assertRaises(ValueError):self.reserve(descriptor,profile=profile)
+
+    def test_special_I_result_rejects_changed_Code_Frame_and_flags(self):
+        namespace,args=self.reserve(SPECIAL_INT,profile='lambdaform-dmh-special')
+        old=N.read(args[1]);prefix=N.read(args[3]);blob=Path(args[4]['path']).read_bytes();units={role:dict(role=role)for role in R.ROLES}
+        for changes in [dict(code_sha256='0'*64),dict(frame_flags=0),dict(descriptor=SPECIAL_INT[:-1]+'V')]:
+            changed=copy.deepcopy(namespace);changed['slots'][0]['methods'][0].update(changes)
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):R._prepare({},prefix,old['all_slots'],changed,blob,units)
+        with self.assertRaises(ValueError):self.reserve(SPECIAL_INT,profile='lambdaform-dmh-special',flags=14)
 
     def test_special_runtime_prepare_retains_Code_Frame_and_full_descriptor(self):
         namespace,args=self.reserve(SPECIAL,profile='lambdaform-dmh-special')

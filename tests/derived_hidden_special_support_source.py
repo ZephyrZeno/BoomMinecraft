@@ -72,7 +72,11 @@ def run(args):
     rejected('mode3_is_not_a_Special_key', lambda site, slot: site.update(mode=3))
     rejected('wrong_signature_kind', lambda site, slot: site.update(signature_kind=2))
     rejected('wrong_provider', lambda site, slot: site.update(entry_point='boom_mhn_link_static_external'))
-    rejected('erased_I_argument', lambda site, slot: site['user_parameter_type_ids'].__setitem__(2, 4591))
+    def wrong_user_type(site, slot):
+        values = site['user_parameter_type_ids']
+        index = next((i for i, value in enumerate(values) if value == 109940), 0)
+        values[index] = 4591 if values[index] == 109940 else 109940
+    rejected('exact_user_type_vector_mismatch', wrong_user_type)
     rejected('wrong_real_receiver', lambda site, slot: site['raw_parameter_type_ids'].__setitem__(0, 109940))
     rejected('mutated_complete_key', lambda site, slot: site['key_model'].update(
         canonical_BSGN_hex=site['key_model']['canonical_BSGN_hex'][:-2] + 'ff'))
@@ -87,6 +91,10 @@ def run(args):
         key['canonical_BSGN_hex'] = raw.hex()
         key['canonical_BSGN_SHA256'] = hashlib.sha256(raw).hexdigest()
     rejected('self_consistent_key_from_other_epoch', different_epoch)
+    if model['slots'][0]['call_sites'][0]['return_type_id'] == 109940:
+        rejected('I_result_cannot_be_Void', lambda site, slot: site.update(return_type_id=109944))
+        rejected('I_result_cannot_be_narrow_Z', lambda site, slot: site.update(
+            invocation_descriptor=site['invocation_descriptor'][:-1] + 'Z'))
     return output, results
 
 

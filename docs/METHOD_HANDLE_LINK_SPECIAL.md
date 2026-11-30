@@ -8,7 +8,9 @@ ordinary callable native method or Java body.
 
 The bounded source domain has an existing Object receiver, followed by basic
 Object/int parameters, then one MemberName control operand. The result is
-Object or void. The static CP has no additional implicit MethodHandle receiver.
+Object, exact int or void. Other narrow integral return types remain rejected;
+the API does not silently admit boolean/byte/char/short as int. The static CP
+has no additional implicit MethodHandle receiver.
 Concrete I and void identities remain in the full source signature and key.
 
 Each key contains the complete current-capacity BSGN header, epoch, namespace,
@@ -40,6 +42,12 @@ The first captured 979-byte DMH template has
 one control slot. CP16 still calls the original `internalMemberName` Java
 method. The separate class-definition and initialization components supply
 fresh class/member identities.
+
+The separate 936-byte captured DMH template returns exact I. Its CP24 at PC11
+is `(Object,Object,MemberName)int`; the receiver and Object parameter occupy
+two user slots, and the final MemberName remains control. The existing typed
+Special backend returns raw Java int bits directly, without boxing or treating
+them as an oop. Earlier Object/void source models and wrappers are unchanged.
 
 Run source guards with:
 

@@ -77,6 +77,9 @@ I 局部变量继续使用原 I32 后端并排除在引用映射之外。静态 
 保留真实 receiver、精确 I 参数与末尾 MemberName；不添加隐式 MethodHandle receiver。
 支持段直接消费独立来源 API 验证的完整 kind3 BSGN key，仅生成 `LEA R8` 和跳转
 signature bridge 的 wrapper，不生成 Site64、Pool、Code0 方法体或新内核。
+此来源域另接受精确 `I` 返回（TypeID 109940），按原 `IRETURN` 传递未装箱整数，
+结果不进入 oop 引用映射；不将 Z/B/C/S 或其他标量描述符一并准入。
+Static 和 delegate 来源域的既有结果接受条件保持独立。
 普通目标、既有 receiver、初始化与 GC 语义由原 Special 后端独立验收。
 `tests/derived_hidden_special_support_source.py` 对锁定真实模型核完整 key 和原 wrapper
 逐字节一致，并拒绝错误模式、参数、域和来源 epoch；旧模式的完整 ASM 另行重放。
@@ -92,7 +95,7 @@ signature bridge 的 wrapper，不生成 Site64、Pool、Code0 方法体或新�
 ## 验证边界
 
 来源入口原有 14 项 Rust 测试和成员来源工具原有 15 项测试保留既有验收。
-发射器本批 19 项 Rust 测试通过，包含 Void 不产生栈值、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源与抽象普通 virtual 的完整 dispatcher 绑定。
+发射器本批 21 项 Rust 测试通过，包含 Void 不产生栈值、精确 I 的原 `IRETURN`、错误 `areturn` 拒绝、未实现的标量返回拒绝、独立 Special key 来源与抽象普通 virtual 的完整 dispatcher 绑定。
 支持源另对照七套实际模型和十个拒绝边界；旧六套模板的 48 个定义、96 个方法的完整 ASM 重放不变。
 八份实际汇编已由冻结的编译工具重放并逐字节比较；代码单元和三个成员数据单元
 分别通过两次独立 ML64 及完整 COFF 比较，包含符号、重定位和展开信息。
