@@ -44,7 +44,9 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[原版 GUI Vulkan 管线状态来源工具](docs/VULKAN_GUI_PIPELINE_SOURCE.md)，核对十八个原版 Class 及 setup／draw／clear 顺序，派生 POSITION_COLOR、144 字节 uniform 与四边形索引规则。明确区分原版强制的混合／LEQUAL 深度测试和继承的写入掩码、深度写入、剔除等状态；缺少明确状态时拒绝，不套用 blit 配置。正式路径通过 14 组源码检查、43 个拒绝用例，完整模型与候选相同。该工具尚不创建实际管线；GPU uniform 上传、深度附件、坐标转换、真实 Java 适配及游戏画面仍待接通。
 
-新增[汇编 Vulkan uniform 上传组件](docs/VULKAN_UI_UNIFORM_UPLOAD.md)，将 GUI 的不可变 144 字节快照上传到独立 GPU 缓冲，通过完整租约和帧完成状态控制回收。生产实际／规范 COFF、实际 DLL 中的新对象核对及 6 组源码检查／9 个拒绝例通过；两代资源各完成一次真实 GPU 复制与完整读回。另验证跨线程、过期／修改租约、使用中关闭拒绝、三个受控普通错误输出及独立的会话状态重置回归。正式路径生成的四份 ASM 与实测输入逐字节相同；尚未绑定 descriptor 或由着色器读取 uniform，原版 GUI、Java 接线和完整游戏仍未启动。
+新增[汇编 Vulkan uniform 上传组件](docs/VULKAN_UI_UNIFORM_UPLOAD.md)，将 GUI 的不可变 144 字节快照上传到独立 GPU 缓冲，通过完整租约和帧完成状态控制回收。生产实际／规范 COFF、实际 DLL 中的新对象核对及 6 组源码检查／9 个拒绝例通过；两代资源各完成一次真实 GPU 复制与完整读回。另验证跨线程、过期／修改租约、使用中关闭拒绝、三个受控普通错误输出及独立的会话状态重置回归。正式路径生成的四份 ASM 与实测输入逐字节相同；该上传组件的 descriptor 与着色器读取由下述 GUI 管线单独验证。原版 Java 接线和完整游戏仍未启动。
+
+新增[原版 GUI 着色器的汇编 Vulkan 绘制组件](docs/VULKAN_GUI_PIPELINE_RUNTIME.md)，绑定三个独立 uniform 缓冲与 descriptor，创建颜色／D32 深度附件并执行三次索引绘制。实际／规范 COFF、两份实际 DLL 的新对象核对、9 组源码检查／13 个拒绝例及独立审查通过；真实 GPU 读回的 4×4 RGBA 图像全部 64 字节与参考精确相等，验证深度遮挡及透明混合。独立受控暂停夹具另验证同一 child 的新帧不会被过期 resume／abort 消费，三个 uniform 租约保留到安全退役。正式路径重放的完整汇编与实测输入相同；像素来自自有离屏图像，坐标和继承状态采用明确的有限测试配置。原版 Java 绘制调用、呈现的 GUI 图像及完整客户端仍未接通。
 
 新增[原始来源增量与缓存汇编重放接口](docs/ORIGINAL_SOURCE_DELTA.md)，自动核对旧 Class／Code／函数前缀并提取新选入的原编译器过程。真实44个函数的重放与机器输入逐字节一致，18项边界回归通过；配套元数据、诊断和实际执行继续分别核验。
 
