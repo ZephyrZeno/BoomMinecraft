@@ -5,9 +5,13 @@ projector. It supports the explicitly locked original platform-thread mode0
 FrameInfo identity domain. It is not a general Java compiler or a complete
 StackWalker implementation.
 
-The service Source is byte-identical to the 31,168-byte production pair assembled
-for the 695 ABI correction. The dispatcher Source is byte-identical to the
-5,242-byte 692 pair. Both `.asm.inc` files are complete standalone translation
+The service Source is byte-identical to the 31,168-byte current700 capacity
+projection and its actual pair, SHA256
+`bab05a8bfc3cbb57dd35cda7280f87bfefa7b588071f40df6ab48c6601aa9cf6`.
+It changes the four explicit type/method guard immediates from the695 ABI-fixed
+service to capacities112009/536845. All other Code, field layouts, original IDs,
+16,384 strong-root cells and busy87 close semantics stay exact. The dispatcher
+Source is byte-identical to the5,242-byte692 pair. Both `.asm.inc` files are complete standalone translation
 units, including their `END` directive. A component builder must assemble each
 as a separate input; it must not paste them into the legacy mode6 translation
 unit. The dispatcher retains mode6's independent original service and pool.
@@ -27,6 +31,25 @@ Its original Source facts have SHA256
 That review joins the recorded diagnostic to its original Source and actual
 COFF/695 PE chain. It is not a hardware first-writer observation or evidence
 that all mode0 callbacks and root operations executed.
+
+## Capacity Source revision2
+
+The matching ABI JSON has Source domain revision2, SHA256
+`3579f58b1c3a752286c276d4c7a6fbb3a64b260348ff7f48fd424c7172882b57`.
+The wire ABI remains1. Its `Source_parent_domain` records historical provenance;
+that embedded old path/digest is not a current file input or a recursive read
+request. The active intake explicitly names the current namespace, exact Trace,
+ABI JSON and matching service Source. The published projector still validates
+the real guards; it does not patch metadata dimensions or bypass a guard.
+
+The actual700 Source replay produced55,859,219-byte frame metadata with SHA256
+`7f6e03c2df6bb49a3e6a53c5e2464382e6a14dd2674150549100bff5c8d8f2b4`
+and matching240-byte native pool contents. The finite independent component
+review `.boom/findops-shared-lambda-mode0-review-v700-a/review-a.json` has SHA256
+`f34a810793787d9deb0192ce57a188be7639212d6863e5ec8c8ca86891591954`.
+This covers Source and the three actual machine pairs. It adds no claim that
+all mode0 callbacks, new Lambda constructors/SAMs, original Main or the complete
+game ran. Actual graph admission and natural-run evidence are separate.
 
 ## Explicit Source input interface
 

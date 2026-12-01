@@ -878,9 +878,9 @@ swg_frame_metadata PROC PRIVATE
  jne swg_meta_bad
  cmp DWORD PTR [r10+8],24
  jne swg_meta_bad
- cmp DWORD PTR [r10+12],536839
+ cmp DWORD PTR [r10+12],536845
  jne swg_meta_bad
- cmp DWORD PTR [r10+36],112007
+ cmp DWORD PTR [r10+36],112009
  jne swg_meta_bad
  mov rax,QWORD PTR [rsi+192]
  cmp QWORD PTR [r10+40],rax
@@ -926,9 +926,9 @@ swg_frame_metadata PROC PRIVATE
  jne swg_meta_bad
  cmp DWORD PTR [r9+8],512
  jne swg_meta_bad
- cmp DWORD PTR [r9+208],112007
+ cmp DWORD PTR [r9+208],112009
  jne swg_meta_bad
- cmp DWORD PTR [r9+212],536839
+ cmp DWORD PTR [r9+212],536845
  jne swg_meta_bad
  mov edx,DWORD PTR [rax]
  cmp edx,DWORD PTR [r9+208]

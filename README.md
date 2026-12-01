@@ -4,13 +4,17 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 自研编译器将 JVM 字节码翻译为 x86-64 汇编，目标是通过启动器运行完整原版 Minecraft。游戏逻辑、运行时及游戏执行中的多核、GPU、内存优化均以汇编实现。图形交付后端采用[自研汇编 Vulkan](docs/VULKAN_RENDERER.md)，原版渲染调用通过有来源记录的适配进入 Vulkan；着色器生成置于自动启动编译流程。翻译器使用 Rust，正式构建与生成工具使用 Python，启动器使用 C#。PowerShell 文件和一次性 Python 驱动只保留在本地。
 
-当前最新 [384 对象镜像](docs/stack-walk-general-mode0.md)接入通用模式 0 的 StackWalker 汇编服务、原版帧信息元数据和 16,384 个强根单元；完整根快照为 45 段，元数据角色 109。两个字符串驻留调用的参数接线已修正，新服务与保留对象的实际 PE 接线通过独立核对。原版入口自然运行越过此前的 kind7，停在 kind45057／诊断行6108：JDK FindOps 初始化所需的共享 Predicate Lambda。System 第三阶段已返回，Main 初始化、调用和返回仍为 0，严格资源与清理检查通过。报告未导出专用 mode0 回调标记，因此不据此宣称完整回调或游戏启动成功。正式源码生成器从锁定输入重放的帧元数据／参数池与实际镜像输入完全相同，18 项来源检查通过。
+当前最新 [386 对象镜像](docs/FINDOPS_SHARED_LAMBDA_RUNTIME.md)已批量接入 FindOps 的两个共享 Lambda，保留原 CP38／CP42 各两处调用位置。新增两个普通类和六个方法，不新增字段或 HCD 身份；容量为类型112009、方法536845、字段195138，元数据角色111、完整根快照47段。41 对实际／规范汇编、真实签名规范化器、聚合清单和实际 PE 均通过独立核对；原运行时 DLL、工厂和已有动态类槽位保持。严格原版入口运行已越过此前的6108／6109，停在诊断行810：JDK ByteArray 的共享 VarHandle.get(byte[], int) 调用。System 第三阶段已返回，Main 初始化、调用和返回仍为0，资源清理及输入一致性通过。完整原版、客户端与世界仍未启动，也不据此声称新构造器、SAM 或 StackWalker 回调已逐项执行验收。
+
+此前的 [384 对象镜像](docs/stack-walk-general-mode0.md)接入通用模式 0 的 StackWalker 汇编服务、原版帧信息元数据和 16,384 个强根单元；完整根快照为 45 段，元数据角色 109。两个字符串驻留调用的参数接线已修正，新服务与保留对象的实际 PE 接线通过独立核对。原版入口自然运行越过此前的 kind7，停在 kind45057／诊断行6108：JDK FindOps 初始化所需的共享 Predicate Lambda。System 第三阶段已返回，Main 初始化、调用和返回仍为 0，严格资源与清理检查通过。报告未导出专用 mode0 回调标记，因此不据此宣称完整回调或游戏启动成功。正式源码生成器从锁定输入重放的帧元数据／参数池与实际镜像输入完全相同，18 项来源检查通过。
 
 此前的 [381 对象镜像](docs/NORMAL_LAMBDA_BATCH_RUNTIME.md)保留 1,870 个普通 Lambda 前缀类、已有 CP43 普通类 111999，以及二十三份动态模板／184 个独立 HCD 身份；另一次批量接入七个普通 Lambda。类型容量 112007、方法容量 536839、字段容量 195138，元数据角色 106、完整根快照 44 段。43 对汇编单元完成 86 次实际／规范汇编，独立核对本轮 44 个实际 COFF（含只读常量池）在 PE 中的全部字节、命名重定位、BSS 与 unwind。[188 个 ABI1 完整签名键](docs/DERIVED_SIGNATURE_REBASE_SOURCE.md)及一个独立 ABI2 规范化记录经真实汇编规范化器重算；原运行时 DLL、工厂、70 个保护域及 37,856 条绑定保持已验证的原有范围。
 
 此前接入 ProviderUtil CP43 的普通 Lambda：捕获 Collection，调用原版接口 Collection.add，并丢弃 boolean 结果以实现 Consumer.accept。[共享 CP 来源接口](docs/SHARED_CP_LAMBDA_SOURCE.md)保留构造器 UID510913／PC31 和 loadProviders UID510916／PC28 两处原始指令，一个工厂处理两处。新一批七类同样不占动态定义槽位；[动态类稀疏映射](docs/HIDDEN_CLASS_SPARSE_SLOTS.md)的 Pool ABI6 保留 184 个槽和 Bank5，只同步全局容量，旧 ABI1–5 的独立验证范围保持。
 
 已有[原版 Log4jProvider 初始化接线](docs/ORIGINAL_CLASS_ROOT_APPEND.md)在新镜像中完整保留。七类批量接入后的自然运行退出 70／kind20，旧诊断 row5149 不再出现；System 第三阶段已返回，Main 初始化、调用和返回标记仍为 0。[首次错误写入与实际参数观察](docs/STACK_WALK_MODE0_GAP.md)已确认：汇编 StackWalker 服务收到原版通用模式 0 请求，现有实现仅支持模式 6，在首个模式检查处拒绝。保留的 UID43030／PC36 与实际错误写入位置分别记录；未修改检查或伪造栈帧。此前严格资源与输入检查通过，cleanup flags7／error0／监视器0。完整原版、客户端窗口及世界仍未启动。
+
+新增[final 公共类的 Lambda 汇编后端](docs/normal-lambda-final-public-assembly.md)，以原 Class、方法、loader／module 和不可变 final 属性为依据，保留 cast、空值和挂起异常检查后调用原正常入口。正式路径通过27项来源检查，重放的完整汇编与已审机器输入逐字节相同；[共享构造器汇编后端](docs/NORMAL_LAMBDA_SHARED_CONSTRUCTOR_ASSEMBLY.md)另验证真实分配、原构造器调用及完整 pending 状态传播。新版 mode0 域与相同 namespace／Trace 绑定，18项来源回归及完整元数据／参数池重放通过。这些机器与来源范围同本轮实际入口运行分别记录。
 
 新增[共享构造器 Lambda 来源规则](docs/NORMAL_LAMBDA_SHARED_CONSTRUCTOR_SOURCE.md)，保留同一常量池工厂的全部原始调用位置，支持同原 host／loader／module／package 的包可见无参构造器引用。生成方法执行真实 new、原构造器调用并返回新对象；原有共享 REF5／REF9 规则保持不变。FindOps 的 Predicate 与 Supplier 两类原始来源、生成 Class 和独立解析通过验证，39 个来源用例含 31 个拒例，原有 14 项批量回归结果保持。正式路径再次重放两项真实来源后，Class 与已审候选逐字节相同。该更新仅为来源与生成规则；实际构造器汇编执行、初始化和异常路径仍待机器接入验证。
 

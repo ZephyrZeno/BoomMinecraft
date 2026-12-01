@@ -194,7 +194,7 @@
     4669,
     4674
   ],
-  "service_SHA256": "20ad056c8554293a615e5c564292f4eb40c8606f0efb7de660134d93379a4f28",
+  "service_SHA256": "bab05a8bfc3cbb57dd35cda7280f87bfefa7b588071f40df6ab48c6601aa9cf6",
   "dispatch_SHA256": "bf2365b326e23058a11c81c6b086336c46434dd286c114afeff6d95a458e88ab",
   "metadata_dimensions": "read exact type/method/field/RTYP capacities from explicit namespace; match kernel guards",
   "identity_entries": 4096,
@@ -202,5 +202,42 @@
   "root_symbol": "boom_stack_walk_general_identity_roots",
   "quiescent_close_symbol": "boom_stack_walk_general_identity_close",
   "busy_close_status": 87,
-  "scope": "mode0 original platform StackFrameInfo identity subset; no callable MethodHandle or new collector binding"
+  "scope": "mode0 original platform StackFrameInfo identity subset; no callable MethodHandle or new collector binding",
+  "Source_domain_revision": 2,
+  "Source_parent_domain": {
+    "path": "E:\\lacrus-projects\\MC\\BoomMinecraft\\native\\providers\\stack_walk_general_abi.json",
+    "digest": {
+      "size": 5452,
+      "sha256": "5db8ee068767c2a7b5864bd8f8010fa7ee6fcf68b67255d23c377940fc497457"
+    }
+  },
+  "Source_capacity_binding": {
+    "namespace": {
+      "path": "E:\\lacrus-projects\\MC\\BoomMinecraft\\.boom\\findops-shared-lambda-batch-source-v700-a\\source-a\\namespace-candidate.json",
+      "digest": {
+        "size": 744312,
+        "sha256": "9cfacdb732869bef46017b88121a50edd5bd712e4ab4ed316c1c96694f32a539"
+      }
+    },
+    "Trace_source": {
+      "path": "E:\\lacrus-projects\\MC\\BoomMinecraft\\.boom\\findops-shared-lambda-batch-source-v700-a\\runtime-source-a\\contiguous-frames.asm",
+      "digest": {
+        "size": 61963312,
+        "sha256": "0db229ef50ed32e13a4223a0c806f79c313fe3e99781d6d8e3c3ba543644c9c4"
+      }
+    },
+    "type_capacity": 112009,
+    "method_capacity": 536845,
+    "field_capacity": 195138,
+    "runtime_rows": 106123,
+    "previous_service": {
+      "path": "E:\\lacrus-projects\\MC\\BoomMinecraft\\.boom\\stack-walk-general-intern-abi-integration-v695-a\\machine-a\\actual.asm",
+      "digest": {
+        "size": 31168,
+        "sha256": "20ad056c8554293a615e5c564292f4eb40c8606f0efb7de660134d93379a4f28"
+      }
+    },
+    "wire_ABI_unchanged": true,
+    "real_guard_change_not_bypassed": true
+  }
 }
