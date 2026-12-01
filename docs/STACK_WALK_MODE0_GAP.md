@@ -75,6 +75,11 @@ parsing of the prior natural run.
 ## Required implementation
 
 The existing [Class-only v2 contract](STACK_WALK_CLASS_ONLY_V2.md) remains intact.
+The received number alone does not prove which original Java constructor path
+produced the receiver or whether the current field read is correct. The dynamic
+receiver identity and Source constructor/field chain must be checked before
+choosing a compatibility extension instead of a translation fix.
+
 Supporting a general mode 0 walk requires the original frame objects, their
 method/Class metadata, buffer and continuation protocol, original Java callback,
 and Source-derived filtering and error behavior. Widening the numeric guard
