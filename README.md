@@ -40,6 +40,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[七组 UI uniform 的汇编快照组件](docs/VULKAN_UI_UNIFORM_SNAPSHOT.md)，按原版矩阵、颜色与雾参数的完整显式输入生成独立 144／192 字节 std140 快照。输入校验后才原子认领输出，已发布的快照保持不可变。5 组源码检查、实际／规范 COFF、单份 DLL 链接和 5 组原生 CPU 测试通过；1,112 次 writer 调用包含 1,011 次拒绝后输出与守卫保持检查，以及四轮八生产者竞争的单胜结果。七种程序的实际输出逐字节匹配正式参考打包器；正式路径契约和完整 ASM 与实测输入相同。这些结果属于 CPU 快照组件，Java getter、Vulkan 上传、管线与原版 UI 接线仍待完成，尚无游戏画面或性能结论。
 
+新增[原版 UI 参数适配来源工具](docs/VULKAN_UI_DRAW_ADAPTER_SOURCE.md)，从锁定的 gfn／faz、渲染队列及 JOML 字节码核对七组程序的矩阵、颜色和雾参数来源，确认按列存储、position0 和 transpose=false；原版回放时机及资源重载身份一并记录。14 组正式路径源码检查和 74 个拒绝用例通过，七种输入与既有 std140 参考完全相同。该工具只生成来源模型与受控输入参考，真实客户端字段／getter、根引用、程序登记及汇编捕获入口仍待实现；Y 方向、深度裁剪、管线和绘制另行验证，尚未出现原版游戏画面。
+
 新增[原始来源增量与缓存汇编重放接口](docs/ORIGINAL_SOURCE_DELTA.md)，自动核对旧 Class／Code／函数前缀并提取新选入的原编译器过程。真实44个函数的重放与机器输入逐字节一致，18项边界回归通过；配套元数据、诊断和实际执行继续分别核验。
 
 **项目处于开发阶段，完整 Minecraft 客户端和世界尚未启动。** 当前[原生初始化链](docs/NATIVE_RUNTIME_35.md)已完成 System 三阶段到 VM4；[内存接入镜像](docs/UNSAFE_OWNED_MEMORY.md)、[Windows NIO 登记](docs/WINDOWS_NIO_INIT_IDS.md)、[文件属性查询](docs/WINDOWS_NIO_ATTRIBUTES.md)、[RAF 文件操作](docs/RANDOM_ACCESS_FILE_IO.md)和[Perf 汇编服务](docs/PERF_NATIVE.md)已逐步接入原版初始化。[新的 Inflater 所有权与数组接口](docs/INFLATER_RW_OWNER.md)实际完成 14 个原 Java 测试的精确 JDK 对照，包含已修正的错误消息；[反射数组分配](docs/REFLECTION_ARRAY_ALLOCATION.md)的 49 个有效用例也已通过原 API 对照。原版专用服务器 `Main --help` 已越过 `Inflater.initIDs`，[Class.forName 汇编修复](docs/CLASS_LOOKUP_CNFE.md)已修正参数顺序并构造真实缺类异常；[原版系统／平台加载器的预链接查找](docs/CLASS_LOOKUP_BUILTIN.md)已通过 10 个原生用例，包含应用类及实际模块归属。
