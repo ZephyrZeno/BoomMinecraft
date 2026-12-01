@@ -33,6 +33,7 @@ D=load('batch669_mature_runtime19',ROOT/'scripts/derived-class-runtime-source.py
 V=load('batch669_normal_Class_semantics',ROOT/'scripts/verify-normal-lambda-shared-cp-source.py')
 PRIVATE=load('batch674_formal_private_Class_semantics',ROOT/'scripts/verify-normal-lambda-private-source.py')
 OWN=load('batch674_formal_private_own_Source',ROOT/'scripts/normal-lambda-private-own-source.py')
+CONSTRUCTOR=load('batch699_shared_constructor_Class',Path(__file__).with_name('verify-normal-lambda-shared-constructor-source.py'))
 R=D.R;ROLES=D.ROLES
 SCHEMA='global_post_hidden_normal_batch_source_v1'
 
@@ -128,6 +129,9 @@ def _private_contract_shape(plan):
 
 def semantics_verifier(contract):
     """Route only an existing explicit rule/kind pair; never relabel REF7 as REF5."""
+    if contract['rule']==CONSTRUCTOR.X.RULE:
+        CONSTRUCTOR.X.contract_shape(contract)
+        return CONSTRUCTOR
     kind=contract['implementation']['reference_kind']
     if contract['rule']==OWN.RULE:
         _private_contract_shape(contract)
@@ -142,8 +146,8 @@ def semantics_verifier(contract):
 def record_semantics(record,blob):
     """Independent generated-Class verification; does not replace original site proof."""
     plan=record['contract'];verifier=semantics_verifier(plan)
-    if verifier is PRIVATE:
-        require(record['origin']['generated']['generator']==OWN.RULE and
+    if verifier in(PRIVATE,CONSTRUCTOR):
+        require(record['origin']['generated']['generator']==(OWN.RULE if verifier is PRIVATE else CONSTRUCTOR.X.RULE) and
             record['origin']['loader']==plan['host']['origin']['loader'],
             'Private record origin must retain the actual host/rule domain')
     return verifier.semantics(blob,plan,record)
@@ -151,6 +155,8 @@ def record_semantics(record,blob):
 
 def verify_contract(sources,contract):
     """Replay the original formal Source eligibility before a caller appends records."""
+    if contract['rule']==CONSTRUCTOR.X.RULE:
+        return CONSTRUCTOR.X.verify_contract(sources,contract)
     if semantics_verifier(contract) is PRIVATE:
         actual=OWN.site(sources,sources.classes[contract['host']['class_id']],contract['constant'])
         require(actual==contract,'Complete original private-own Class/Code/CP/access contract differs')
@@ -177,7 +183,7 @@ def normal_record(record,blob,cid,uid,fid):
     require(record['runtime_class_name']==V.C.runtime_class_name(plan,cid)and
         record['origin']['sha256']==record['class_file']['digest']['sha256']and record['origin']['loader']==plan['host']['origin']['loader'],
         'Normal Class runtime name and original host source loader')
-    origin=record['origin']['generated'];expected=V.X.instruction_origin(plan)
+    origin=record['origin']['generated'];expected=(CONSTRUCTOR.X if plan['rule']==CONSTRUCTOR.X.RULE else V.X).instruction_origin(plan)
     require(all(origin.get(k)==v for k,v in expected.items())and
         origin['host_sha256']==plan['host']['origin']['sha256']and origin['host_class']==plan['host']['name']and
         origin['host_source_id']==plan['host']['origin']['source_id'],'Complete retained original Code/PC origin')

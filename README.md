@@ -12,6 +12,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 已有[原版 Log4jProvider 初始化接线](docs/ORIGINAL_CLASS_ROOT_APPEND.md)在新镜像中完整保留。七类批量接入后的自然运行退出 70／kind20，旧诊断 row5149 不再出现；System 第三阶段已返回，Main 初始化、调用和返回标记仍为 0。[首次错误写入与实际参数观察](docs/STACK_WALK_MODE0_GAP.md)已确认：汇编 StackWalker 服务收到原版通用模式 0 请求，现有实现仅支持模式 6，在首个模式检查处拒绝。保留的 UID43030／PC36 与实际错误写入位置分别记录；未修改检查或伪造栈帧。此前严格资源与输入检查通过，cleanup flags7／error0／监视器0。完整原版、客户端窗口及世界仍未启动。
 
+新增[共享构造器 Lambda 来源规则](docs/NORMAL_LAMBDA_SHARED_CONSTRUCTOR_SOURCE.md)，保留同一常量池工厂的全部原始调用位置，支持同原 host／loader／module／package 的包可见无参构造器引用。生成方法执行真实 new、原构造器调用并返回新对象；原有共享 REF5／REF9 规则保持不变。FindOps 的 Predicate 与 Supplier 两类原始来源、生成 Class 和独立解析通过验证，39 个来源用例含 31 个拒例，原有 14 项批量回归结果保持。正式路径再次重放两项真实来源后，Class 与已审候选逐字节相同。该更新仅为来源与生成规则；实际构造器汇编执行、初始化和异常路径仍待机器接入验证。
+
 新增[普通 Lambda 批量来源与元数据工具](docs/POST_HIDDEN_NORMAL_BATCH_SOURCE.md)，保持普通前缀、HCD 与后续普通类交错占用的完整账本，按真实 Function／Predicate／Consumer／Supplier 分派与捕获布局投影十九个角色。[余项发现工具](docs/NORMAL_LAMBDA_REMAINDER_SOURCE.md)此前从 Log4j 的 96 处调用中生成六份候选；本轮连同当前停止点的 own-private REF7 Supplier 共七类实际接入，保留原私有方法内的子类虚分派。正式路径 14 组受控测试与真实私有 Source／Class 重放的 15 个拒绝例通过；这些源码测试和实际镜像运行分别记数，不能换算为全游戏完成比例。
 
 此前 [ProviderUtil 双引用 PrivilegedAction Lambda](docs/PROVIDER_CAPTURED_LAMBDA.md)的定义观察、[InjectedInvoker 定义域](docs/INJECTED_INVOKER_DOMAINS.md)和[原版 Class-only StackWalker 回调](docs/STACK_WALK_CLASS_ONLY_V2.md)验证范围保持。[汇编 Vulkan](docs/VULKAN_RENDERER.md)的独立绘制与呈现、[客户端调用来源](docs/CLIENT_VULKAN_CALL_SOURCE.md)各有有限验证；原版绘制适配、客户端图及自动启动流程仍未接通。当前游戏镜像未链接图形组件，完整客户端窗口、世界和完整原版启动均未完成。
