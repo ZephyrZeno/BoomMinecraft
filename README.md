@@ -4,13 +4,13 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 自研编译器将 JVM 字节码翻译为 x86-64 汇编，目标是通过启动器运行完整原版 Minecraft。游戏逻辑、运行时及游戏执行中的多核、GPU、内存优化均以汇编实现。图形交付后端采用[自研汇编 Vulkan](docs/VULKAN_RENDERER.md)，原版渲染调用通过有来源记录的适配进入 Vulkan；着色器生成置于自动启动编译流程。翻译器使用 Rust，正式构建与生成工具使用 Python，启动器使用 C#。PowerShell 文件和一次性 Python 驱动只保留在本地。
 
-当前最新 [374 对象镜像](docs/POST_HIDDEN_NORMAL_RUNTIME.md)保留 1,870 个普通 Lambda 派生类、二十三份动态类模板和 184 个独立 Class 身份，另接入一个普通 Lambda。类型容量 112000、元数据角色 99、根快照 36 段；38 对汇编单元完成 76 次实际／规范汇编，独立核对实际 PE 的全部本轮 38 个元数据单元和只读 ROM。[188 个 ABI1 完整签名键](docs/DERIVED_SIGNATURE_REBASE_SOURCE.md)和一份 ABI2 规范化记录经真实汇编规范化器重算。原运行时 DLL、环境、构造器／nest 查询、70 个保护域及 37,856 条绑定保持原有范围。
+当前最新 [374 对象镜像](docs/POST_HIDDEN_NORMAL_RUNTIME.md)保留 1,870 个普通 Lambda 派生类、二十三份动态类模板和 184 个独立 Class 身份，另接入一个普通 Lambda。类型容量 112000、元数据角色 99、根快照 37 段；此前 38 对汇编单元完成 76 次实际／规范汇编，独立核对实际 PE 的全部本轮 38 个元数据单元和只读 ROM。[188 个 ABI1 完整签名键](docs/DERIVED_SIGNATURE_REBASE_SOURCE.md)和一份 ABI2 规范化记录经真实汇编规范化器重算。原运行时 DLL、环境、构造器／nest 查询、70 个保护域及 37,856 条绑定保持原有范围。
 
 本轮接入 ProviderUtil CP43 的普通 Lambda：捕获 Collection，调用原版接口 Collection.add，并丢弃 boolean 结果以实现 Consumer.accept。[共享 CP 来源接口](docs/SHARED_CP_LAMBDA_SOURCE.md)保留构造器 UID510913／PC31 和 loadProviders UID510916／PC28 两处原始指令，一个工厂处理两处。新类型 111999 不占用动态定义槽位；独立失败根已接入真实入口快照。[动态类稀疏映射](docs/HIDDEN_CLASS_SPARSE_SLOTS.md)用 Pool ABI6 明确区分全局容量与 184 个 HCD 槽，21 组受控原生组件验证通过，旧 ABI1–5 保留。
 
-新镜像自然运行退出 86／kind45057，当前诊断由旧 row5184 前进至 row45377：Log4jProvider 的 class-state／初始化成员尚未接线。原类没有自有字段或 <clinit>，仍需正确初始化父类 Provider；构造器 Java Code 和父类初始化 Code 已选中。最后保留的 UID116811／PC62 属于 MethodHandleAccessorFactory.slotCount，不作为首个错误写入位置证据。System 第三阶段已返回，Main 初始化完成、调用和返回标记仍为 0；严格资源与输入检查通过，cleanup flags7、cleanup error0、监视器0，Jimage pins／leases 和文件映射均释放。新普通工厂、构造器和 SAM 的实际完成尚未单独证明。
+新增[原版 Log4jProvider 初始化接线](docs/ORIGINAL_CLASS_ROOT_APPEND.md)：补齐真实类状态、父类初始化包装、独立失败根及两处调用表，原构造器和父类 Java Code 保持；三对汇编、完整 COFF、独立三组件与实际 PE 核对通过，仍为 374 对象／99 角色，无新增类型 ID。新镜像自然运行退出 86／kind45057，诊断由 row45377 前进至 row5149，即 ClassLoaderContextSelector CP7 的捕获型 Supplier Lambda。最后保留的 UID507873／PC6 对应原始调用，但不作为首个错误写入位置证明。System 第三阶段已返回，Main 初始化、调用和返回标记仍为 0；严格资源与输入检查通过，cleanup flags7、cleanup error0、监视器0。本次进展尚不单独证明原类初始化或构造器执行完成，完整游戏仍未启动。
 
-新增[普通 Lambda 余项批量发现工具](docs/NORMAL_LAMBDA_REMAINDER_SOURCE.md)，在锁定的原版 Log4j 范围一次扫描 96 处调用：排除 61 处已有来源，自动生成另外六份完整契约及 Class，29 处保留明确的规则缺口。12 组正式路径源码检查通过，六份 Class 和全部 96 行与候选结果一致。它尚未给六份候选分配运行时 ID 或将其加入游戏图；后续批量投影复用同一轮元数据更新。
+新增[普通 Lambda 余项批量发现工具](docs/NORMAL_LAMBDA_REMAINDER_SOURCE.md)，在锁定的原版 Log4j 范围一次扫描 96 处调用：排除 61 处已有来源，自动生成另外六份完整契约及 Class，29 处保留明确的规则缺口。12 组正式路径源码检查通过，六份 Class 和全部 96 行与候选结果一致。后续源码投影已在独立候选中为这六份 Class 验证尾部身份和全局占用，当前执行镜像未变；新的私有 Lambda 调用会按原始访问与分派规则核对后一起处理，实际运行时批量投影仍待完成。
 
 此前 [ProviderUtil 双引用 PrivilegedAction Lambda](docs/PROVIDER_CAPTURED_LAMBDA.md)的定义观察、[InjectedInvoker 定义域](docs/INJECTED_INVOKER_DOMAINS.md)和[原版 Class-only StackWalker 回调](docs/STACK_WALK_CLASS_ONLY_V2.md)验证范围保持。[汇编 Vulkan](docs/VULKAN_RENDERER.md)的独立绘制与呈现、[客户端调用来源](docs/CLIENT_VULKAN_CALL_SOURCE.md)各有有限验证；原版绘制适配、客户端图及自动启动流程仍未接通。当前游戏镜像未链接图形组件，完整客户端窗口、世界和完整原版启动均未完成。
 
