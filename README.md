@@ -8,7 +8,7 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 此前接入 ProviderUtil CP43 的普通 Lambda：捕获 Collection，调用原版接口 Collection.add，并丢弃 boolean 结果以实现 Consumer.accept。[共享 CP 来源接口](docs/SHARED_CP_LAMBDA_SOURCE.md)保留构造器 UID510913／PC31 和 loadProviders UID510916／PC28 两处原始指令，一个工厂处理两处。新一批七类同样不占动态定义槽位；[动态类稀疏映射](docs/HIDDEN_CLASS_SPARSE_SLOTS.md)的 Pool ABI6 保留 184 个槽和 Bank5，只同步全局容量，旧 ABI1–5 的独立验证范围保持。
 
-已有[原版 Log4jProvider 初始化接线](docs/ORIGINAL_CLASS_ROOT_APPEND.md)在新镜像中完整保留。七类批量接入后的自然运行退出 70／kind20，旧诊断 row5149 不再出现；System 第三阶段已返回，Main 初始化、调用和返回标记仍为 0。最后保留的 UID43030／PC36 属于 StackStreamFactory.AbstractStackWalker.beginStackWalk，不作为首次错误写入位置证明。严格资源与输入检查通过，cleanup flags7／error0／监视器0；新的不支持路径正在独立定位。完整原版、客户端窗口及世界仍未启动。
+已有[原版 Log4jProvider 初始化接线](docs/ORIGINAL_CLASS_ROOT_APPEND.md)在新镜像中完整保留。七类批量接入后的自然运行退出 70／kind20，旧诊断 row5149 不再出现；System 第三阶段已返回，Main 初始化、调用和返回标记仍为 0。[首次错误写入与实际参数观察](docs/STACK_WALK_MODE0_GAP.md)已确认：汇编 StackWalker 服务收到原版通用模式 0 请求，现有实现仅支持模式 6，在首个模式检查处拒绝。保留的 UID43030／PC36 与实际错误写入位置分别记录；未修改检查或伪造栈帧。此前严格资源与输入检查通过，cleanup flags7／error0／监视器0。完整原版、客户端窗口及世界仍未启动。
 
 新增[普通 Lambda 批量来源与元数据工具](docs/POST_HIDDEN_NORMAL_BATCH_SOURCE.md)，保持普通前缀、HCD 与后续普通类交错占用的完整账本，按真实 Function／Predicate／Consumer／Supplier 分派与捕获布局投影十九个角色。[余项发现工具](docs/NORMAL_LAMBDA_REMAINDER_SOURCE.md)此前从 Log4j 的 96 处调用中生成六份候选；本轮连同当前停止点的 own-private REF7 Supplier 共七类实际接入，保留原私有方法内的子类虚分派。正式路径 14 组受控测试与真实私有 Source／Class 重放的 15 个拒绝例通过；这些源码测试和实际镜像运行分别记数，不能换算为全游戏完成比例。
 
