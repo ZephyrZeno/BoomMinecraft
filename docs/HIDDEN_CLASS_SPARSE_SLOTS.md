@@ -126,3 +126,9 @@ include an actual374 run, original CP43 factory, constructor or SAM completion
 proof. Any later original-path result requires its own observation receipt.
 The Source and controlled native results do not establish full original
 Minecraft startup or full game readiness.
+
+The subsequent [actual374 original-entry observation](POST_HIDDEN_NORMAL_RUNTIME.md)
+has its own strict report and independent review. It reaches a different
+class-state membership stop, with Main still uninitialized. That later result
+does not expand this component's21-case controlled native scope or prove
+original constructor/SAM completion.
