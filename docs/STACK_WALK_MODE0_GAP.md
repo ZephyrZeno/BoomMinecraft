@@ -72,6 +72,29 @@ state are checked; an independent post-restoration register sample is not
 claimed. This is diagnostic observation, separate from the strict resource
 parsing of the prior natural run.
 
+## Follow-up typed receiver observation
+
+A further fresh owned-process observation checked the actual heap cell through
+its current SWCP relocation, the HeapHeader128 and two ObjectHeader32 records.
+It followed only the receiver payload, bounded to 72 bytes, and used 496
+additional bytes in total including the prior stack reads. Heap arena/block
+bounds, live flags and actual current RTYP tag relocations were verified before
+interpreting a field. Unknown tags or any failed check stop further reads.
+
+The receiver is current Class4669,
+`java/lang/StackStreamFactory$StackFrameTraverser`, with 72 payload bytes and six
+reference-prefix slots. Its real mode field at offset48 is 0 and agrees with
+the native argument. The array is Class58326, `[Ljava/lang/StackFrameInfo;`,
+with eight reference slots and 64 payload bytes. Array elements and receiver
+payload references were not followed.
+
+This distinguishes the observed request from a `CallerClassFinder`/mode6
+request. Original constructor Code is consistent with the ordinary traverser's
+initial mode0; the observation does not claim that every constructor instruction
+was traced. The child again exits70 at the same first mode guard, with no
+observer error or timeout. It supplies no implemented general walker or startup
+success.
+
 ## Required implementation
 
 The existing [Class-only v2 contract](STACK_WALK_CLASS_ONLY_V2.md) remains intact.
@@ -79,6 +102,7 @@ The received number alone does not prove which original Java constructor path
 produced the receiver or whether the current field read is correct. The dynamic
 receiver identity and Source constructor/field chain must be checked before
 choosing a compatibility extension instead of a translation fix.
+The bounded follow-up above completed that check for this request.
 
 Supporting a general mode 0 walk requires the original frame objects, their
 method/Class metadata, buffer and continuation protocol, original Java callback,
@@ -110,3 +134,7 @@ Generated inputs and observations stay in ignored project directories.
 | `.boom/normal-lambda-batch-first-kind20-source-v683-a/capture-c-review/review.json` | `0a0086d3fbc912f1256a1e7c9a8aa9c1984e58ac23f5a359cd437f3465c77e05` |
 | `.boom/normal-lambda-batch-first-kind20-source-v683-a/handoff-c.json` | `ebdbb959d6b4a6af391d9bb3ab03c85fd713f36dc0e2326e0e46fa50e434981e` |
 | `.boom/stack-walk-current-capacity-source-v682-a/facts.json` | `b024d65726e8e324b4561cd4738443035952884a27ed9c698cb6a1bc3fe1e188` |
+| `.boom/stack-walk-mode0-source-v686-a/prepare-d-b/observation/execution.json` | `c6acaef0951088d3f79d6d86cd6d52e990da5e90d0503124fbd8c43077d414fa` |
+| `.boom/stack-walk-mode0-source-v686-a/prepare-d-b/observation/first-target-kind.json` | `c143470bad478ddfc7da8a73d2900332479e57bae9359fd92b18c5421197824a` |
+| `.boom/stack-walk-mode0-source-v686-a/capture-d-review/review.json` | `89608e588694cd91b2cc944f91d999d4c10f8efaac44b014b4b80297624d8c6b` |
+| `.boom/stack-walk-mode0-source-v686-a/handoff-d-actual.json` | `98e33e19877debc620483416a956249c94d82092aea1ff6025e027605ac09a32` |
