@@ -1,0 +1,206 @@
+{
+  "schema": "source_bound_stack_walk_general_ABI1",
+  "original_Java_domain": "locked bootstrap JDK21 original Class namespace; foreign layouts rejected",
+  "types": {
+    "abstract": {
+      "id": 4663,
+      "name": "java/lang/StackStreamFactory$AbstractStackWalker",
+      "Class_SHA256": "fc60c6aa414a27267c2b629fd16d1963e397f00eeec828be118d1da676f7f12b",
+      "runtime": {
+        "kind": 0,
+        "payload_bytes": 64,
+        "reference_prefix": 5,
+        "shift": 0
+      },
+      "fields": []
+    },
+    "traverser": {
+      "id": 4669,
+      "name": "java/lang/StackStreamFactory$StackFrameTraverser",
+      "Class_SHA256": "ecabfc74e44cd85f2e2d47365d1e92bd92de98b34f7252360843fe88eb130292",
+      "runtime": {
+        "kind": 0,
+        "payload_bytes": 72,
+        "reference_prefix": 6,
+        "shift": 0
+      },
+      "fields": []
+    },
+    "frame_array": {
+      "id": 58326,
+      "name": "[Ljava/lang/StackFrameInfo;",
+      "Class_SHA256": null,
+      "runtime": {
+        "kind": 2,
+        "payload_bytes": 0,
+        "reference_prefix": 0,
+        "shift": 3
+      },
+      "fields": []
+    },
+    "base_virtual": {
+      "id": 4460,
+      "name": "java/lang/BaseVirtualThread",
+      "Class_SHA256": "1b2d5bb9f2b59f6b87eaeac74eabef309e2e7c8b04e914edac0b6fbb2fed22c7",
+      "runtime": {
+        "kind": 0,
+        "payload_bytes": 145,
+        "reference_prefix": 14,
+        "shift": 0
+      },
+      "fields": []
+    },
+    "frame": {
+      "id": 4660,
+      "name": "java/lang/StackFrameInfo",
+      "Class_SHA256": "8483992b0fc334171e9b1c53fc9581a885bb87db5829046f53321d81eb4d42f4",
+      "runtime": {
+        "kind": 0,
+        "payload_bytes": 29,
+        "reference_prefix": 3,
+        "shift": 0
+      },
+      "fields": [
+        {
+          "ordinal": 1,
+          "name": "retainClassRef",
+          "descriptor": "Z",
+          "offset": 28,
+          "bytes": 1,
+          "reference": false
+        },
+        {
+          "ordinal": 2,
+          "name": "memberName",
+          "descriptor": "Ljava/lang/Object;",
+          "offset": 0,
+          "bytes": 8,
+          "reference": true
+        },
+        {
+          "ordinal": 3,
+          "name": "bci",
+          "descriptor": "I",
+          "offset": 24,
+          "bytes": 4,
+          "reference": false
+        },
+        {
+          "ordinal": 4,
+          "name": "contScope",
+          "descriptor": "Ljdk/internal/vm/ContinuationScope;",
+          "offset": 8,
+          "bytes": 8,
+          "reference": true
+        },
+        {
+          "ordinal": 5,
+          "name": "ste",
+          "descriptor": "Ljava/lang/StackTraceElement;",
+          "offset": 16,
+          "bytes": 8,
+          "reference": true
+        }
+      ]
+    },
+    "member": {
+      "id": 4939,
+      "name": "java/lang/invoke/MemberName",
+      "Class_SHA256": "8cd0c88008a2878721aa372e08d79d3fed25be39adb7714447e1d9924304ee29",
+      "runtime": {
+        "kind": 0,
+        "payload_bytes": 44,
+        "reference_prefix": 5,
+        "shift": 0
+      },
+      "fields": [
+        {
+          "ordinal": 0,
+          "name": "clazz",
+          "descriptor": "Ljava/lang/Class;",
+          "offset": 0,
+          "bytes": 8,
+          "reference": true
+        },
+        {
+          "ordinal": 1,
+          "name": "name",
+          "descriptor": "Ljava/lang/String;",
+          "offset": 8,
+          "bytes": 8,
+          "reference": true
+        },
+        {
+          "ordinal": 2,
+          "name": "type",
+          "descriptor": "Ljava/lang/Object;",
+          "offset": 16,
+          "bytes": 8,
+          "reference": true
+        },
+        {
+          "ordinal": 3,
+          "name": "flags",
+          "descriptor": "I",
+          "offset": 40,
+          "bytes": 4,
+          "reference": false
+        },
+        {
+          "ordinal": 4,
+          "name": "method",
+          "descriptor": "Ljava/lang/invoke/ResolvedMethodName;",
+          "offset": 24,
+          "bytes": 8,
+          "reference": true
+        },
+        {
+          "ordinal": 5,
+          "name": "resolution",
+          "descriptor": "Ljava/lang/Object;",
+          "offset": 32,
+          "bytes": 8,
+          "reference": true
+        }
+      ]
+    },
+    "resolved_method": {
+      "id": 4985,
+      "name": "java/lang/invoke/ResolvedMethodName",
+      "Class_SHA256": "ce08c2204844e9539eb5f0fd2101d927306367df6d06c3a16756fb105f8e9d7f",
+      "runtime": {
+        "kind": 0,
+        "payload_bytes": 0,
+        "reference_prefix": 0,
+        "shift": 0
+      },
+      "fields": []
+    }
+  },
+  "walker_fields": {
+    "thread": 27856,
+    "mode": 27858,
+    "contScope": 27862,
+    "continuation": 27863
+  },
+  "callback_uid": 43024,
+  "native_UIDs": [
+    43032,
+    43033
+  ],
+  "skip_prefix_types": [
+    4663,
+    4664,
+    4669,
+    4674
+  ],
+  "service_SHA256": "20ad056c8554293a615e5c564292f4eb40c8606f0efb7de660134d93379a4f28",
+  "dispatch_SHA256": "bf2365b326e23058a11c81c6b086336c46434dd286c114afeff6d95a458e88ab",
+  "metadata_dimensions": "read exact type/method/field/RTYP capacities from explicit namespace; match kernel guards",
+  "identity_entries": 4096,
+  "strong_root_cells": 16384,
+  "root_symbol": "boom_stack_walk_general_identity_roots",
+  "quiescent_close_symbol": "boom_stack_walk_general_identity_close",
+  "busy_close_status": 87,
+  "scope": "mode0 original platform StackFrameInfo identity subset; no callable MethodHandle or new collector binding"
+}

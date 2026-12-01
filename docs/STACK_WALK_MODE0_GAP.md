@@ -138,3 +138,24 @@ Generated inputs and observations stay in ignored project directories.
 | `.boom/stack-walk-mode0-source-v686-a/prepare-d-b/observation/first-target-kind.json` | `c143470bad478ddfc7da8a73d2900332479e57bae9359fd92b18c5421197824a` |
 | `.boom/stack-walk-mode0-source-v686-a/capture-d-review/review.json` | `89608e588694cd91b2cc944f91d999d4c10f8efaac44b014b4b80297624d8c6b` |
 | `.boom/stack-walk-mode0-source-v686-a/handoff-d-actual.json` | `98e33e19877debc620483416a956249c94d82092aea1ff6025e027605ac09a32` |
+
+## 695 subsequent actual image
+
+The [formal mode0 runtime and metadata producer](stack-walk-general-mode0.md)
+record the later actual384/root45 image separately. Both intern calls now pass
+Context, an owned one-QWORD argv, and Pool96 in the actual runtime ABI. The
+service pair and actual PE bindings were independently checked.
+
+The later strict original-entry run exits86 with kind45057/0xB001 and diagnostic
+row6108. This row is the shared CP38 Predicate factory in original
+`FindOps$FindSink$OfRef.<clinit>` at PC11/38. The retained Context UID73102/PC4
+belongs to outer `FindOps.makeRef`'s getstatic; it is not the direct indy caller.
+Main initialized/called/returned remain0; strict resource checks pass with
+cleanup7/error0/held0. No dedicated mode0 callback/counter, identity-root, or
+Trace sample was exported, so callback entry/return and complete original
+startup remain unproven. This later result does not relabel the earlier kind20
+and kind7 observations or claim a first-writer sample for kind45057.
+
+Independent natural-run scope:
+`.boom/stack-walk-general-intern-natural-run-review-v695-a/review-a.json`, SHA256
+`e6b1bc62e926eb53f07b6081a790902e61f6156da202093439002fedd7d6e9a7`.
