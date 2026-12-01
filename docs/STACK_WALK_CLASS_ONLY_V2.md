@@ -190,9 +190,14 @@ with the observed after-IP149565701 and RAX20. Actual source-bound Trace rows
 begin with native41577, Java43984@17 and ClassDefiner47313@57. At that later point
 the stack-walk active count is zero; firstCalls1, ClassMirrors2 and cleaned1 are
 observations rather than Java-success counters. Nineteen hidden definitions
-remain complete: sixteen original initializers and three NoWork entries. The
-next unsupported definition request and precise guard cause still need bounded
-source evidence.
+remain complete: sixteen original initializers and three NoWork entries. A
+later bounded capture identifies this image's next request as the same504-byte
+InjectedInvoker in a distinct ProviderUtil lookup domain. The subsequent
+371-object integration observes that new domain reach NoWork state2 with an
+independent Class mirror, then captures a different540-byte PrivilegedAction
+lambda as the next missing template. Those later checks are recorded in
+[InjectedInvoker domains](INJECTED_INVOKER_DOMAINS.md); they do not widen this
+callback observation or establish complete game startup.
 
 The observation reads 908 additional callback bytes and 1400 additional bytes
 for counters and up to sixteen Trace nodes. Only the two selected debug slots

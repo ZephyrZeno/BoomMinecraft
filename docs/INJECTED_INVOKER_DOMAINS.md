@@ -1,0 +1,186 @@
+# Source-bound InjectedInvoker domains
+
+The original JDK `MethodHandleImpl.BindCaller` can request the same generated
+`InjectedInvoker` Classfile for more than one caller. Its Classfile bytes are
+not a complete class identity. The requested binary name, lookup Class,
+defining loader, module, definition flags, initialization policy and ClassData
+contract remain part of each definition domain. The existing ABI4/5 matcher
+checks this complete tuple before reserving an identity; an earlier template
+with matching bytes and a different domain must not prevent a later match.
+
+The implementation keeps separate TypeIDs, Class mirrors, method entries and
+definition state for those domains. It does not broaden a lookup guard or
+reuse a previous Class because a Classfile digest matches. See
+[the definition policies](HIDDEN_CLASS_POLICIES.md) for the native protocol and
+[the original class-only StackWalker callback](STACK_WALK_CLASS_ONLY_V2.md)
+for the preceding initialization step.
+
+## Captured original request
+
+The admitted 369-object image stopped at the HCD5 error store, after the
+original StackWalker callback had returned normally. A separate owned,
+bounded hardware observation captured this exact unsupported request:
+
+| Source fact | Observed value |
+| --- | --- |
+| Classfile | 504 bytes; raw name `InjectedInvoker` |
+| SHA-256 | `38c9b92c1b4eb97cf073fe244972c7c700043db0ef4413e25c95e39c4746958b` |
+| Requested binary name | `org/apache/logging/log4j/util/ProviderUtil$$InjectedInvoker` |
+| Canonical lookup TypeID | 52048, `org/apache/logging/log4j/util/ProviderUtil` |
+| Registered loader / module | 2 / 44 |
+| Flags / initialize | 3 / true |
+| ClassData | Exactly the canonical lookup Class object |
+
+The Classfile is byte-identical to template11's existing generated source.
+Template11 belongs to the distinct `PropertiesUtil$Environment` lookup52041;
+its eight identities and policy remain intact. The captured template scan
+exhausted the existing 21 policies without reserving another identity.
+This is a missing definition domain, rather than evidence that a new Java
+bytecode operation is needed.
+
+The observation validates normal Class/String headers, primitive byte-array
+shape, the exact Classfile and name bytes, lookup canonicalization, and the
+registered loader/module identities. The lookup Class's loader field is at
+offset24 and its module field at offset16. Offset32 is ClassData and is not
+used as a module field. The capture reads 1936 additional typed bytes, bounded
+by a 16 KiB total limit; it follows no arbitrary object graph. The owned
+process exits naturally with70, the selected hardware debug slot is restored,
+and no program code, Context, Java object or metadata is patched.
+
+The protection-domain argument is observed only as a nonnull opaque value.
+The capture does not establish its type or compare it to a live shared-query
+result. That comparison remains the existing assembly definition service's
+responsibility before a bank lease or identity reservation.
+
+## Source append and retained authority
+
+The original `ProviderUtil` Class is re-read from the locked Log4j API2.22.1
+archive. Its source SHA-256 is
+`9be709b1fd7a2d7135145e33f6818a396294dafa5879e33766fb1cff8f3bf1fa`.
+Its original loader/module, self nest host and existing protection-domain
+recipe are checked against the actual parent graph. A capture view adds only
+the raw loader-argument identity and opaque protection-domain provenance required by
+the existing source API; removing those annotations reproduces the complete
+original capture exactly. The loader argument is captured as a raw identity;
+its Java object type is not followed or claimed.
+
+Namespace allocation adds template21 and eight independent identities. The
+original two static Java methods are translated for each identity with the
+self-developed bytecode backend. There are no fields, constructor,
+`<clinit>`, D0 cell or new static/failure root span. `initialize=true` retains
+the original assembly class-initialization state machine's NoWork transition.
+This does not mean initialization was observed merely because source or
+assembly generation completed.
+
+The eight new access rows alias lookup52048 and have no independent
+protection-domain binding. The existing query first resolves that alias and
+then uses the original bound host. The protection-domain factory retains its
+70 domains and 37,856 binding rows. Root registration retains35 spans.
+
+Extending the type capacity also requires actual assembly signature
+canonicalization. The complete known consumers are 172 readonly ABI1 keys,
+eight keys in each of templates7 and9, and one separate ABI2 normalization
+record. They must be reprojected against the new type-sort pool and checked
+as complete packets. Editing a capacity DWORD alone is not a canonicalizer
+execution witness. The original Java Code, request shapes and declaration
+identities remain source-bound.
+
+## Verification boundary
+
+The request capture and source append have independent checks. All36 new or
+replaced component roles have complete actual/canonical COFF comparisons,
+from72 assembler invocations. The Code review joins all16 original method
+bodies,32 Frame/body procedures, unwind records and the retained Object-array
+provider to their original sources. The metadata review preserves the old
+native instructions, symbols, relocations and unwind, allowing only the
+declared source-bound capacity operands in the three registrar services.
+
+The admitted371-object image contains96 metadata roles,22 templates and176
+reserved identities. It makes35 actual object replacements, including the
+readonly constant-pool ROM, and adds the new Code and definition-data objects.
+Type/method/field capacities are111991/536799/195119; RTYP has106105 rows.
+The original entry, protection-domain factory, runtime DLL, StackWalker and
+35 root spans remain. No graphics component is added and no linker override
+or symbol alias is used. This incremental graph admission does not claim a
+new full SourceV or independent complete-PE relink acceptance.
+
+One natural initialization run exits70/kind20 with retained method47313/PC57.
+System phase3 called and returned; Main initialization-completed, called and
+returned flags are zero. Strict resource and input checks pass; cleanup flags
+are7, cleanup error and final held-monitor count are zero. This retained
+Context does not identify the first error writer or prove the new definition.
+
+A separate bounded single-slot hardware observation now establishes the new
+definition's actual completion. Record168 is state4/error0/sequence20 with
+type111983, template21 and the exact source slot, canonical root and epoch.
+Its complete SALC64 differs from the static source only in initialization
+state2; initializer and failure-root pointers remain NULL. The normal Class4484
+mirror has the expected160-byte allocation,116-byte payload and14 references.
+Its module, loader and ClassData fields equal registered module44, loader2 and
+the canonical lookup52048 Class. The new mirror differs from both lookup
+hosts, the retained template11 mirror and all other occupied new roots.
+The other seven new records remain zero. Bank state is2, users0, next20,
+success20 and failure0.
+
+The observation reads3072 additional bytes for this fixed eight-record domain
+and1328 for at most16 validated Trace nodes. It restores the selected hardware
+slot, exits naturally with70, and writes no program code, Context, Java object
+or metadata. No Classfile, argument array, name, String or protection-domain
+object graph is read in this observation. The successful NoWork state does
+not represent a Java initializer body, and execution of the new invoke bodies
+has not been independently established.
+
+The later first kind20 write is again the HCD5 store at RVA149565699, with
+after-IP149565701. These addresses are rebound from the actual new PE and
+complete source/COFF functions. The original bounded stack records the next
+request's length540, canonical lookup52048, initialize=true and an exhausted
+22-template scan before any new bank lease or identity reservation. This
+first observation does not read the next Classfile or name.
+
+A second, separately admitted typed capture records the complete540-byte
+`org/apache/logging/log4j/util/ProviderUtil$$Lambda` source, SHA-256
+`2cd35222a6e5e0e61413b80935b2235e8376b428e47d68c249e67ca8f548e2eb`.
+It implements `java/security/PrivilegedAction` with two private final reference
+fields, Class and ClassLoader, a real15-byte private constructor and12-byte
+`run()Object` method. Its original CP27 at PC8 calls
+`ServiceLoader.load(Class,ClassLoader)ServiceLoader`. The request has flags7,
+initialize=true and NULL ClassData. The lookup remains canonical52048 with
+registered loader2/module44; the PD argument remains opaque and nonnull.
+
+This capture reads1963 additional typed bytes within a16 KiB total budget,
+including the Classfile in512+28 byte reads and the exact50-byte name. The
+owned process exits naturally with70 and restores the single debug slot.
+It does not repeat the callback or T21 record observation. Independent source
+and input checks pass. The existing captured-reference-lambda source profile
+accepts this field and SAM shape; its new namespace, metadata and original
+constructor/run compilation are the next integration step. The second
+capture does not establish that this new lambda has been defined or executed.
+
+This work does not establish complete Minecraft startup, client graphics,
+world creation, caller-sensitive invocation for all hosts, or unrestricted
+dynamic class loading. Vulkan components are validated separately; this
+initialization increment adds no graphics object to the game graph.
+
+## Bounded batch preparation design
+
+A source-only scan of the locked Log4j API archive selects203 current Classes
+from207 Class entries using the original multi-release selection. Its four
+`MethodHandles.lookup` sites identify three candidate hosts:51946
+(`ThreadDumpMessage`),52041 and52048. The original Code and parameter flow for
+51946's `initFactory` reaches the same caller-sensitive service-loading helper
+chain. This identifies an additional source candidate; it does not prove that
+this host has requested or successfully defined an invoker during execution.
+
+The current captured-source entry still requires a real capture. A proposed
+`source_predicted_injected_invoker_domain_v1` branch must have its own explicit
+provenance. It must verify the fixed template generator and ClassValue source,
+the finite original caller flow, and each host's original archive, Class,
+loader/module, nest and existing protection-domain recipe. A predicted
+ClassData contract must not be reported as an observed object alias, and a
+source protection-domain recipe must not be reported as a live PD comparison.
+
+The intended optimization is one finite namespace append and one projection
+of the large metadata directories for that batch. All native policy2 guards
+remain in force for each individual request, with separate Class identities.
+No wildcard domain, speculative ID reservation or fabricated capture belongs
+to this design. This batch entry remains under development.
