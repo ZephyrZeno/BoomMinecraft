@@ -198,3 +198,18 @@ descriptor 不变、失败回滚、超时后续接、完整凭据释放重试、
 同帧渲染生产者、逻辑 FBO、七个其他 UI 着色器、真正的 Java 延迟命令适配、
 客户端根引用与自动启动还未闭合；当前373对象初始化镜像没有图形对象。
 完整原版窗口、世界及多核／显存收益仍未验证。
+
+## 七个预加载 UI 程序的 SPIR-V 构建
+
+[UI 着色器转换器](VULKAN_UI_SHADER_SOURCE.md)已解析其余七个预加载程序的原版资源、
+Class/Code、顶点格式和 uniform 上传来源。它保留全部 main 与 fog helper 运算，
+显式生成 std140、locations 和 descriptor bindings；Text 的物理 binding1 仍对应
+原逻辑 Sampler2 来源，不把 descriptor 序号当作 Java 纹理槽。
+
+14 个阶段的28次 glslang 编译、集成 SPIRV-Tools、全字节确定性比对及独立结构审查
+通过。13组检查包含126个真实模块篡改负例。正式路径生成同样的完整模型及 GLSL，
+可复用对应 SPIR-V，无需在游戏运行时加载 GLSL 编译器。
+
+这些是来源与构建证据。原 Java 的矩阵、颜色和 fog 值仍需汇编逐次快照，JSON
+默认值不能代替动态状态；纹理保活、七个实际管线、viewport/clip-depth 与原版绘制
+调用适配尚未接通。661仅录制组件仍只接受 blit_screen，不自动启用新程序。

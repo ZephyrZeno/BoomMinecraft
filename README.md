@@ -34,6 +34,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[仅录制汇编 Vulkan 组件](docs/VULKAN_RECORD_ONLY.md)，由统一协调器持有整帧权限，两份独立不可变纹理向同一帧按序录制 LOAD 绘制，最后统一提交／呈现。18 组源码检查、完整 COFF／PE 对照及独立机器码审查通过；8 组／190 次真实 GPU 组件调用验证无额外 blit 清屏、绘制期间不改 descriptor、不提前结束／提交／呈现，并覆盖失败输出、提交与呈现超时、释放重试、上传取消和初始化后重叠存储拒绝。目标初始化是独立显式指令，不冒充原版清屏来源；没有本组件的像素读回、原版 Java 调用或 GUI 成功证据。该组件已实现并独立验证，当前游戏镜像尚未链接它，七个其余 UI 着色器及完整原版客户端仍待接入。
 
+新增[七个 UI 程序的 Vulkan 着色器转换](docs/VULKAN_UI_SHADER_SOURCE.md)，从锁定原版的 22 个资源、11 个 Class 和 41 份 Code 派生完整输入与接口，保留 main／fog 函数运算、颜色归一化、有符号 UV2／16 和原 Sampler2 逻辑来源。14 个阶段完成 28 次实际／规范编译，整份 SPIR-V 相同且 glslang 集成 SPIRV-Tools 验证通过；13 组测试含 126 个真实模块篡改负例，独立审查通过。正式路径重放的模型与 GLSL 逐字节相同，构建可进入自动启动准备；动态 uniform 汇编写入、纹理来源、管线状态和坐标／裁剪适配仍未实现，不把这些编译产物算作原版 UI 绘制或游戏启动。
+
 新增[原始来源增量与缓存汇编重放接口](docs/ORIGINAL_SOURCE_DELTA.md)，自动核对旧 Class／Code／函数前缀并提取新选入的原编译器过程。真实44个函数的重放与机器输入逐字节一致，18项边界回归通过；配套元数据、诊断和实际执行继续分别核验。
 
 **项目处于开发阶段，完整 Minecraft 客户端和世界尚未启动。** 当前[原生初始化链](docs/NATIVE_RUNTIME_35.md)已完成 System 三阶段到 VM4；[内存接入镜像](docs/UNSAFE_OWNED_MEMORY.md)、[Windows NIO 登记](docs/WINDOWS_NIO_INIT_IDS.md)、[文件属性查询](docs/WINDOWS_NIO_ATTRIBUTES.md)、[RAF 文件操作](docs/RANDOM_ACCESS_FILE_IO.md)和[Perf 汇编服务](docs/PERF_NATIVE.md)已逐步接入原版初始化。[新的 Inflater 所有权与数组接口](docs/INFLATER_RW_OWNER.md)实际完成 14 个原 Java 测试的精确 JDK 对照，包含已修正的错误消息；[反射数组分配](docs/REFLECTION_ARRAY_ALLOCATION.md)的 49 个有效用例也已通过原 API 对照。原版专用服务器 `Main --help` 已越过 `Inflater.initIDs`，[Class.forName 汇编修复](docs/CLASS_LOOKUP_CNFE.md)已修正参数顺序并构造真实缺类异常；[原版系统／平台加载器的预链接查找](docs/CLASS_LOOKUP_BUILTIN.md)已通过 10 个原生用例，包含应用类及实际模块归属。
