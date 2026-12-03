@@ -1,0 +1,35 @@
+{
+  "schema": "minecraft_1_21_1_client_vulkan_source_domain_v1",
+  "source_only": true,
+  "runtime_admitted": false,
+  "provenance": {
+    "client_catalogue_subset_sha256": "e682c4f922cf451060fba5224183582966372b66382b7ee9bc44e00482ef69d4",
+    "namespace_canonical_sha256": "a38a63547b853f48c1984dab955732903e75e6b5bb6bb44d9db1303fbfc2123a",
+    "scope": "Existing client source namespace. Original Class, Code and shader bytes are reparsed from the locked client JAR on every startup preparation. This descriptor supplies no running client heap, field addresses or machine entries."
+  },
+  "namespace": {
+    "schema": "client_vulkan_source_namespace_v1",
+    "side": "client",
+    "input_fingerprint": "b3f1a34097ddbff273a5e504066309fb8e2afe17a65d74a159a47350f4913fef",
+    "source_epoch_sha256": "b3f1a34097ddbff273a5e504066309fb8e2afe17a65d74a159a47350f4913fef",
+    "jdk_fingerprint": "4517cf55e0f8ac67a621f5bf29769c3b11f40db2e73b95881b0081c8f4b48348",
+    "classes_sha256": "6df5b371a7e78fff642322cb171d1a7ac8cac2e0af2134e8bcdeb331281effd3",
+    "client_jar_sha256": "499f6897d1837516680f3114072d8106e11c9adcd933fe5cf051b551089b0c99",
+    "class_capacity": 60279,
+    "method_capacity": 601772,
+    "type_capacity": 123645,
+    "field_capacity": 236692,
+    "Object_array": {
+      "id": 64876,
+      "descriptor": "[Ljava/lang/Object;",
+      "defining_loader": "bootstrap",
+      "component": 4591
+    },
+    "bootstrap_source_comparison": {
+      "common": 16913,
+      "Class_SHA_differences": 0,
+      "ID_or_declared_method_ID_differences": 0,
+      "machine_equivalence_claimed": false
+    }
+  }
+}

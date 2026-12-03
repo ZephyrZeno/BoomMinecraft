@@ -1,7 +1,7 @@
 //! Player-facing launch entry. Development compiler commands are never UI actions.
 use crate::{
     compiler::classfile::ClassFile,
-    files,
+    files, graphics_startup,
     lock::{InputLock, Side},
     metadata::VersionMetadata,
 };
@@ -33,6 +33,8 @@ pub struct StartupPlan {
     pub schema: u32,
     pub game_version: &'static str,
     pub backend: &'static str,
+    pub graphics_backend: &'static str,
+    pub graphics_preparation: graphics_startup::PreparationPlan,
     pub game_directory: PathBuf,
     pub memory_mib: u32,
     pub stages: [&'static str; 5],
@@ -43,22 +45,38 @@ pub struct StartupPlan {
 }
 
 pub fn plan(game_directory: &Path, memory_mib: u32) -> Result<StartupPlan> {
+    let root = graphics_startup::project_root()?;
     plan_with_lock(
+        &root,
         game_directory,
         memory_mib,
-        Path::new(".boom/locks/client.json"),
+        &root.join(".boom/locks/client.json"),
     )
 }
 
-fn plan_with_lock(game_directory: &Path, memory_mib: u32, lock: &Path) -> Result<StartupPlan> {
+fn plan_with_lock(
+    root: &Path,
+    game_directory: &Path,
+    memory_mib: u32,
+    lock: &Path,
+) -> Result<StartupPlan> {
     ensure!(
         (512..=32768).contains(&memory_mib),
         "Game memory must be 512..=32768 MiB"
     );
+    let verified_client_jar_entry = if lock.try_exists()? {
+        Some(client_jar_entry(lock)?)
+    } else {
+        None
+    };
+    let graphics_preparation =
+        graphics_startup::plan(root, lock, verified_client_jar_entry.is_some())?;
     Ok(StartupPlan {
         schema: 1,
         game_version: crate::GAME_VERSION,
         backend: "own-assembly",
+        graphics_backend: graphics_startup::BACKEND,
+        graphics_preparation,
         game_directory: std::path::absolute(game_directory)?,
         memory_mib,
         stages: [
@@ -69,11 +87,7 @@ fn plan_with_lock(game_directory: &Path, memory_mib: u32, lock: &Path) -> Result
             "start_game",
         ],
         full_game_ready: false,
-        verified_client_jar_entry: if lock.try_exists()? {
-            Some(client_jar_entry(lock)?)
-        } else {
-            None
-        },
+        verified_client_jar_entry,
         missing_capabilities: vec![
             "complete_class_access_loading_and_general_arrays",
             "java_complete_string_conversion_and_reflection",
@@ -82,6 +96,8 @@ fn plan_with_lock(game_directory: &Path, memory_mib: u32, lock: &Path) -> Result
             "java_safepoints_and_stack_maps",
             "jdk_provider_program_integration_and_jni",
             "lwjgl_graphics_audio",
+            "original_Java_to_Vulkan_call_adapters",
+            "linked_Vulkan_client_game_graph",
             "complete_application_linker",
         ],
     })
@@ -160,13 +176,38 @@ fn client_jar_entry(path: &Path) -> Result<ClientJarEntry> {
 }
 
 pub fn play(game_directory: &Path, memory_mib: u32, _auth_file: Option<&Path>) -> Result<()> {
-    let plan = plan(game_directory, memory_mib)?;
+    play_with_root(
+        &graphics_startup::project_root()?,
+        game_directory,
+        memory_mib,
+    )
+}
+
+fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result<()> {
+    let plan = plan_with_lock(
+        root,
+        game_directory,
+        memory_mib,
+        &root.join(".boom/locks/client.json"),
+    )?;
+    let graphics_status = if plan.graphics_preparation.missing_requirements.is_empty() {
+        let receipt = graphics_startup::prepare(&plan.graphics_preparation)?;
+        format!(
+            "Vulkan 着色器缓存已自动准备（{}）；原版 Vulkan 调用适配和客户端游戏图仍未完成。",
+            receipt.status
+        )
+    } else {
+        format!(
+            "Vulkan 自动准备缺少：{}。",
+            plan.graphics_preparation.missing_requirements.join("；")
+        )
+    };
     // Do not download gigabytes, claim partial DLLs are a game, or silently start
     // a JVM when the full assembly runtime/application linker is unavailable.
     // The player launch path remains closed until those implementations exist.
     if !plan.full_game_ready {
         bail!(
-            "当前开发构建尚不能启动完整 Minecraft 1.21.1。缺少完整 String 转换与反射、动态类加载和通用数组执行、完整类链接与初始化、完整异常处理、GC 安全点与栈映射、标准库/JNI、图形音频和完整应用链接支持。启动检查已停止；没有切换到 JVM，也没有修改游戏存档。"
+            "当前开发构建尚不能启动完整 Minecraft 1.21.1。{graphics_status}缺少完整 String 转换与反射、动态类加载和通用数组执行、完整类链接与初始化、完整异常处理、GC 安全点与栈映射、标准库/JNI、图形音频和完整应用链接支持。启动检查已停止；没有切换到 JVM，也没有修改游戏存档。"
         );
     }
     bail!("No complete assembly game image is available")
@@ -179,12 +220,21 @@ mod tests {
     fn player_launch_never_falls_back_to_java_or_creates_game_data() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("game with spaces");
-        let plan = plan(&target, 4096).unwrap();
+        let plan = plan_with_lock(
+            dir.path(),
+            &target,
+            4096,
+            &dir.path().join(".boom/locks/client.json"),
+        )
+        .unwrap();
         assert!(!plan.full_game_ready);
         assert_eq!(plan.backend, "own-assembly");
+        assert_eq!(plan.graphics_backend, "own-assembly-vulkan");
+        assert_eq!(plan.graphics_preparation.status, "missing_requirements");
         assert!(!plan.missing_capabilities.is_empty());
-        assert!(play(&target, 4096, None).is_err());
+        assert!(play_with_root(dir.path(), &target, 4096).is_err());
         assert!(!target.exists());
+        assert!(!dir.path().join(".boom/startup").exists());
     }
     #[test]
     fn invalid_memory_is_rejected_before_any_launch_work() {
@@ -198,13 +248,13 @@ mod tests {
         let lock = temp.path().join("client.json");
         let game = temp.path().join("game");
         assert!(
-            plan_with_lock(&game, 4096, &lock)
+            plan_with_lock(temp.path(), &game, 4096, &lock)
                 .unwrap()
                 .verified_client_jar_entry
                 .is_none()
         );
         fs::write(&lock, b"{}").unwrap();
-        assert!(plan_with_lock(&game, 4096, &lock).is_err());
+        assert!(plan_with_lock(temp.path(), &game, 4096, &lock).is_err());
         assert!(!game.exists());
     }
 }

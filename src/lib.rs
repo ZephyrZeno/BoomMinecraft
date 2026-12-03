@@ -5,6 +5,7 @@ pub mod compatibility;
 pub mod compiler;
 pub mod derived_source;
 pub mod files;
+pub mod graphics_startup;
 pub mod jdk;
 pub mod jdk_classes;
 pub mod launch;
