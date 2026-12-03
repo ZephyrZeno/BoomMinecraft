@@ -128,3 +128,11 @@ null has been introduced to bypass the current native gap.
 Full original Main, client and world startup remain unverified. The delivery
 renderer remains the assembly Vulkan backend; this registry component adds
 no graphics object or game-performance claim.
+
+The [scalar original-native adapter](CLASS_LOADER_FIND_LOADED.md) now has
+Source validation, paired facade/service COFF and a separate service+Core DLL.
+Its complete two-object PE proof does not link the original facade or grant
+loaded-state coverage. The current389 data tables also remain empty, with
+coverage0. The actual Java preDefine/native1/postDefine route has been located
+so future VM definition work can reuse original package/PD semantics rather
+than substituting an incomplete query-time archive activation.

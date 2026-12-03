@@ -1,0 +1,18 @@
+{
+  "schema": "source_class_bytes_match_abi_v1",
+  "export": "boom_class_bytes_match",
+  "kernel": "native/providers/class_bytes_match.asm.inc",
+  "arguments": "RCX Context32*, RDX Request32*, R8 Pool128*, R9D operation0",
+  "result": "RAX exact immutable Source Row40*, or zero with Context error. A row is recognition evidence only: never a Class mirror, a definition, a loaded event or permission to skip Java loader checks.",
+  "Context": {"bytes": 32, "kind": 0, "pending_QWORD": 16, "preservation": "All incoming bytes are preserved when kind or the complete pending QWORD is nonzero. First new error writes only a previously clear kind."},
+  "Request32": {"Q0": "real current-heap Java byte[] oop", "D8": "signed32 offset", "D12": "signed32 length", "D16": "explicit Source defining loader key", "D20": 0, "Q24": 0},
+  "Pool128": {"alignment": 8, "D0": "0x54594243", "D4": 1, "D8": 128, "D12": "row count 1..1048576", "D16": "current Source type capacity 1..1048576", "D20": 3, "Q24": "nonzero Source epoch", "Q32": "current heap cell", "Q40": "immutable Row40 array", "Q48": "immutable original byte blob", "Q56": "blob bytes 10..4294967296", "Q64_through_Q120": 0},
+  "Row40": {"D0": "Source Class/type ID below capacity", "D4": "Source definer key0/1/2", "D8": "exact original Class bytes", "D12": 1, "Q16": "unsigned FNV1a64 candidate key", "Q24": "offset into original byte blob", "Q32": 0, "order": "ascending tuple(loader,length,FNV64,ClassID)"},
+  "identity": "Binary search selects the lower bound of the full candidate tuple. Every candidate byte is then compared; collisions cannot establish identity. Same bytes under a different definer do not match.",
+  "heap": "Only a live block accepted by boom_heap_contains, type tag264 and reference count0 is accepted. Offset/length must remain within actual payload bytes. Request, bytes and borrowed metadata require a stable caller lease; no collection or concurrent mutation during the call.",
+  "errors": {"null_byte_array": 4, "negative_or_out_of_bounds_slice": 5, "invalid_metadata_or_non_byte_array": 7, "unprovided_class_or_definer": 20},
+  "source_policy": "Producer admits selected exact original nonhidden named Classes from the actual catalogue and current TypeRow16 book. It reparses original Class names and pins complete byte digests. This is not a bytecode verifier or a class-definition gate.",
+  "imports": ["boom_heap_contains"],
+  "forbidden_actions": ["Java upcall", "allocation", "collection", "canonical mirror construction", "class initialization", "definition/initiating publication", "coverage changes", "JVM fallback"],
+  "remaining_definition_responsibility": ["original Java preDefineClass and package/source/signing rules", "actual loader and module identity", "ProtectionDomain and strong-root identity", "super/interface and linking constraints", "original ClassLoader.addClass retention", "atomic VM definition and initiating publication", "original postDefineClass semantics and exceptions"]
+}

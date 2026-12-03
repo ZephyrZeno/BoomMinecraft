@@ -1,0 +1,32 @@
+{
+  "schema": "class_loader_find_loaded_scalar_abi_v1",
+  "kernel": "native/providers/class_loader_find_loaded.asm.inc",
+  "export": "boom_class_loader_find_loaded",
+  "arguments": "RCX Context32*,RDX argv[receiver ClassLoader oop,name String oop],R8 AdapterPool128*,R9D operation0",
+  "result": "RAX canonical Class mirror or0; Context kind/pending independently indicate errors. No loading, archive activation, mirror construction, publication, target initialization or Java callback occurs.",
+  "instance_native": {"owner": "java/lang/ClassLoader", "name": "findLoadedClass0", "descriptor": "(Ljava/lang/String;)Ljava/lang/Class;", "access": 274, "Java_Code": null, "argv_slots": 2, "fixed_UID_or_ClassID": false},
+  "Context": {"bytes": 32, "kind": 0, "pending": 16, "preservation": "Preserve all incoming Context bytes if kind or QWORD pending is nonzero. New invalid-data7, unsupported20 or null-receiver4 only writes a previously clear kind. Retain PC/method/depth/VMplan. The original Java instance call retains its own null-receiver check."},
+  "AdapterPool128": {
+    "alignment": 8,
+    "fields": {"D0_magic": "0x4A434C46", "D4_ABI": 1, "D8_bytes": 128, "D12_name_count": "1..1048576;exactly Core.name_capacity", "Q16_CorePool128": "current named-registry pool", "Q24_JCLS144": "same as Core.Q32", "Q32_JCLG128": "actual source-owned builtin loader config", "Q40_StringLayout": "same as original JCFN StringLiteralPool.Q40", "Q48_NameRow16_array": "row index is canonical NameID", "Q56_UTF16_internal_name_units": "immutable canonical internal names", "D64_UTF16_unit_count": "1..268435456", "D68_String_value_offset": "source-derived;equal JCFN.D64", "D72_String_coder_offset": "source-derived;equal JCFN.D68", "D76_String_ClassID": "source-derived;equal JCFN.D72 and below JCLS.type_capacity", "Q80_original_JCFN128": "source-owned original lookup pool;same as JCLG.Q8", "Q88_Source_epoch": "nonzero;equal Core.Q24", "D96_max_native_symbol_bytes": 65535, "D100_reserved": 0, "Q104_reserved": 0, "Q112_reserved": 0, "Q120_reserved": 0},
+    "pointers": "All pointer fields must be nonnull/aligned8 and belong to live Source-verified arrays/records. No arbitrary-address sandbox is provided.",
+    "JCLS_joins": "JCLS magic/ABI1/type capacity and exactly3 actual builtin loader roots; original RTYP map, ClassLoader TYPE, heap cell and mirror roots. Original JCFN/JCLG pointers/counts/String source layout and current Core epoch/name capacity must agree."
+  },
+  "NameRow16": {
+    "fields": {"D0_UTF16_offset_units": "into Q56 book", "D4_UTF16_length": "exact normalized name length", "D8_Java_hash": "unsigned32,computed over complete internal slash-separated UTF16 units", "D12_reserved": 0},
+    "identity": "Row index is the current source canonical NameID. Same internal name across defining loaders has one ID. It is never an old G row index or a TYPE/CID. Source producer proves unique complete normalized names, bounds and hashes and joins each TYPE name ID. Primitive/array/hidden/unprovided types remain excluded as required by the registry Source.",
+    "lookup": "Scan the complete bounded directory using hash and length, then compare every normalized UTF16 unit. Hash alone is never identity. The directory only classifies a name and never implies an initiating-loader relation or loaded state."
+  },
+  "name_semantics": [
+    "After entry/argv/operation/null-receiver checks, null name returns genuine null before pool, receiver classification or dictionary access, matching original JNI short circuit.",
+    "Nonnull String uses the existing exact normal object layout/heap validation, compact coder0 Latin1 or1 UTF16 little endian, byte-array tag264 and value/coder payload bounds. Embedded NUL is a unit, not a terminator.",
+    "Native normalization maps every dot to slash before Java hash/full comparison. Original Java wrapper/checkName remains unchanged: its rejection of slash/leading-array names does not prove native handling of those cases.",
+    "A direct native name beginning with '[' is explicitly unsupported(kind20). This provider implements scalar lookup only.",
+    "The JDK native symbol limit is65535 modified-UTF8 bytes. Nonzero ASCII encodes1 byte, U+0000 and units<=07FF encode2, all other UTF16 units including each surrogate encode3. Above that impossible-symbol limit return genuine null without loader lookup, as the reference native does.",
+    "Other scalar unknown names go to Core.find with NameID0xFFFFFFFF. Incomplete coverage remains kind20; a complete Source-admitted domain may return a healthy null miss. Primitive words are not replaced by primitive Class mirrors."
+  ],
+  "receiver_identity": "For nonnull supported-size scalar names, validate actual heap ClassLoader instance, original ClassLoaders SALC ABI2 state2, exact published PLATFORM_LOADER/APP_LOADER static oop and consistency with current JCLS roots. No parent search. Unknown/custom or nonnull BootClassLoader proxy is kind20. Bootstrap Source origin does not select loader key0. An unbound canonical nonboot JCLS root remains unavailable in Core.find.",
+  "imports": ["boom_heap_contains", "boom_object_check", "boom_runtime_instanceof", "boom_class_loading_find"],
+  "forbidden_runtime_actions": ["forName0", "class_ensure", "Java_upcall", "canonical_mirror_factory", "definition_or_initiation_publish", "archive_load", "coverage_write", "dictionary_write"],
+  "scope": "A real reusable instance-native scalar query interface. Registry fixtures, a healthy null-name result or a retained kind20 stop do not establish original-game progress, complete class loading, full JDK array/custom-loader behavior or archive support."
+}

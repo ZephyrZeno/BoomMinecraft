@@ -6,6 +6,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[Vulkan 适配的 Java 矩阵汇编读取器](docs/VULKAN_JAVA_MATRIX_READ.md)，从真实管理堆的 Matrix4f／Matrix4fStack 经16个原字段映射复制逻辑值，保留子类8字节引用前缀与原始浮点位。完整COFF／实际PE、七组Source检查、七组34次原生读取及一次真实GC通过，独立审查确认字段目标、完整异常表与权限。该CPU读取器仍需接入原版绘制、颜色／线程／程序登记和根引用；没有新增GPU绘制或游戏启动结论。
 
+新增[原 Class 字节汇编识别器](docs/CLASS_BYTES_MATCH.md)，在真实管理堆的 byte[] 切片上按定义域、长度和指纹选择候选，再完整比较原始字节。四个原Class的Source账本、15个拒例及84个原生用例通过；指纹碰撞不能形成身份，host裸指针和跨堆输入被拒。该识别器是补原defineClass1的前置，尚不定义类或发布loaded状态。[原findLoadedClass0标量适配](docs/CLASS_LOADER_FIND_LOADED.md)也已完成Source、四次ML和独立service＋Core两对象DLL核对；原native facade仍只做COFF配对，未进入游戏图。当前389对象／Main000状态保持。
+
 新增[启动流程内的 Vulkan 着色器缓存](docs/VULKAN_STARTUP_CACHE.md)：普通启动在校验本项目原版客户端输入后自动准备七个 UI 程序的十四个阶段，无需额外按钮；首次逐阶段实际／规范编译，后续启动重放原始来源并核对全部模块摘要与接口后复用。缓存损坏会保留旧代并重建，并发启动共享同一次编译，进程中断后由系统释放锁；八组缓存测试含84次真实编译及九个重算摘要后的错误清单拒绝例，九项Rust检查通过。实际普通启动已验证首次28次编译、第二次0次编译并复用同一清单，之后停在完整游戏门槛。该步骤属于启动前构建，游戏执行和 Vulkan 资源管理仍用汇编；原版 Java 绘制、完整客户端游戏图和完整游戏启动继续保持未完成状态。
 
 新增[静态引用／boolean 捕获 Lambda 汇编后端](docs/REF_Z_CAPTURE_LAMBDA.md)，按原 Class 自动生成 REF6、引用与 Z 捕获、引用 SAM／结果的包装代码，调用原私有实现的正常 Java 入口并保留原业务字节码。正式 API 完整生成的18,767字节汇编与实际机器构建输入相同；65个控制流用例、18处Context边界、6个域拒例、5个参数区边界、30个PC／入口检查和20个旧整数捕获回归通过，185个输入前后相同。该发布验证的是自动翻译规则与有限组件，完整原版启动仍需实际入口验证。
