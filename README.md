@@ -4,7 +4,9 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 自研编译器将 JVM 字节码翻译为 x86-64 汇编，目标是通过启动器运行完整原版 Minecraft。游戏逻辑、运行时及游戏执行中的多核、GPU、内存优化均以汇编实现。图形交付后端采用[自研汇编 Vulkan](docs/VULKAN_RENDERER.md)，原版渲染调用通过有来源记录的适配进入 Vulkan；着色器生成置于自动启动编译流程。翻译器使用 Rust，正式构建与生成工具使用 Python，启动器使用 C#。PowerShell 文件和一次性 Python 驱动只保留在本地。
 
-当前最新 [386 对象镜像](docs/FINDOPS_SHARED_LAMBDA_RUNTIME.md)已批量接入 FindOps 的两个共享 Lambda，保留原 CP38／CP42 各两处调用位置。新增两个普通类和六个方法，不新增字段或 HCD 身份；容量为类型112009、方法536845、字段195138，元数据角色111、完整根快照47段。41 对实际／规范汇编、真实签名规范化器、聚合清单和实际 PE 均通过独立核对；原运行时 DLL、工厂和已有动态类槽位保持。严格原版入口运行已越过此前的6108／6109，停在诊断行810：JDK ByteArray 的共享 VarHandle.get(byte[], int) 调用。System 第三阶段已返回，Main 初始化、调用和返回仍为0，资源清理及输入一致性通过。完整原版、客户端与世界仍未启动，也不据此声称新构造器、SAM 或 StackWalker 回调已逐项执行验收。
+当前最新 [388 对象镜像](docs/VARHANDLE_BYTEARRAY_GET.md)已接入字节数组视图的通用 plain GET 汇编桥，六个原共享 CP 保留九处 Code/PC，按六种真实接收者类型调用原 Java getter，保留字节序、非对齐读取、边界和浮点位转换。新增两个对象、替换一个诊断对象，直接复用385个父对象；Java IDs、namespace及47段根引用保持，元数据角色113。三对汇编、实际 PE、九处原调用接线及严格入口运行均通过核对，运行已越过此前的ByteArray行810，停在PluginCache CP150／诊断行5088的三引用加两boolean捕获Function。System第三阶段已返回，Main初始化、调用和返回仍为0，资源清理及输入一致性通过。正式路径5组／31拒例重放与实测汇编相同；另有JVM的48值／48拒例开发对照，不能据此声称六family逐项ASM执行。完整原版、客户端及世界仍未启动。
+
+此前的 [386 对象镜像](docs/FINDOPS_SHARED_LAMBDA_RUNTIME.md)已批量接入 FindOps 的两个共享 Lambda，保留原 CP38／CP42 各两处调用位置。新增两个普通类和六个方法，不新增字段或 HCD 身份；容量为类型112009、方法536845、字段195138，元数据角色111、完整根快照47段。41 对实际／规范汇编、真实签名规范化器、聚合清单和实际 PE 均通过独立核对；原运行时 DLL、工厂和已有动态类槽位保持。严格原版入口运行已越过此前的6108／6109，停在诊断行810：JDK ByteArray 的共享 VarHandle.get(byte[], int) 调用。System 第三阶段已返回，Main 初始化、调用和返回仍为0，资源清理及输入一致性通过。完整原版、客户端与世界仍未启动，也不据此声称新构造器、SAM 或 StackWalker 回调已逐项执行验收。
 
 此前的 [384 对象镜像](docs/stack-walk-general-mode0.md)接入通用模式 0 的 StackWalker 汇编服务、原版帧信息元数据和 16,384 个强根单元；完整根快照为 45 段，元数据角色 109。两个字符串驻留调用的参数接线已修正，新服务与保留对象的实际 PE 接线通过独立核对。原版入口自然运行越过此前的 kind7，停在 kind45057／诊断行6108：JDK FindOps 初始化所需的共享 Predicate Lambda。System 第三阶段已返回，Main 初始化、调用和返回仍为 0，严格资源与清理检查通过。报告未导出专用 mode0 回调标记，因此不据此宣称完整回调或游戏启动成功。正式源码生成器从锁定输入重放的帧元数据／参数池与实际镜像输入完全相同，18 项来源检查通过。
 
