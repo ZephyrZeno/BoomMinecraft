@@ -1,10 +1,11 @@
-"""Pure runtime metadata source API for reference, exact Z and exact I captures.
+"""Pure runtime metadata source API for reference and exact scalar captures.
 
 project_units consumes explicit original-source views, current unit sources,
 dispatch selection and the actual linked diagnostic catalogue. It preserves
 declaration/UID order, the OOP reference prefix and naturally aligned scalar
-storage: references are kind9/width8/ref1, Z is kind1/width1/ref0, and I is
-kind5/width4/ref0. Other primitive capture metadata remains deferred.
+storage. UFMP scalar kinds Z/B/C/S/I/J/F/D are 1..8 with their original Java
+widths; references remain kind9/width8/ref1. This is metadata support only:
+it does not extend any Lambda ASM lowerer's active machine capability.
 
 New source policies and independent generated-Class verification are separate
 inputs checked by their versioned caller; this API does not grant V6 admission.
@@ -28,6 +29,8 @@ ROLES = ('runtime-globals', 'runtime-rows', 'Class-identities-and-names',
          'Unsafe-array-scales', 'Unsafe-field-class-ranges', 'Unsafe-field-pool',
          'Class-forName-capacity', 'contiguous-frames', 'selected-dispatch',
          'remaining-original-diagnostics')
+SCALAR_SHAPES = {'Z': (1, 1), 'B': (2, 1), 'C': (3, 2), 'S': (4, 2),
+                 'I': (5, 4), 'J': (6, 8), 'F': (7, 4), 'D': (8, 8)}
 
 
 def require(value, message):
@@ -121,8 +124,8 @@ class Edit:
 def field_shape(descriptor):
     if descriptor.startswith(('L', '[')):
         return dict(kind=9, storage_bytes=8, reference=True)
-    require(descriptor in ('Z', 'I'), 'Only original reference, previous Z, or exact I capture metadata admitted')
-    kind,width=(1,1) if descriptor=='Z' else (5,4)
+    require(descriptor in SCALAR_SHAPES, 'Only original reference or exact Java scalar capture metadata admitted')
+    kind,width=SCALAR_SHAPES[descriptor]
     return dict(kind=kind, storage_bytes=width, reference=False)
 
 def checked_layout(generated, declarations):
@@ -136,10 +139,10 @@ def checked_layout(generated, declarations):
             require(scalar_types<={'Z'} and contract['implementation']['reference_kind']==7 and
                     contract['normalized_invocation_kind']==5, 'Existing private rule only admits its original exact-Z captures')
         else:
-            require(contract['rule']=='normal-lambda-static-exact-primitive-v1' and scalar_types<={'I'} and
+            require(contract['rule']=='normal-lambda-static-exact-primitive-v1' and scalar_types<=set(SCALAR_SHAPES) and
                     contract['implementation']['reference_kind']==6 and
                     contract['primitive_type_adaptation']=='exact_descriptor_identity_only',
-                    'I metadata requires the separately verified exact primitive static source rule')
+                    'Scalar metadata requires the separately verified exact primitive static source rule')
     physical_order=sorted(range(len(fields)),key=lambda i:(not shapes[i]['reference'],-shapes[i]['storage_bytes']))
     expected_offsets={};cursor=0
     for index in physical_order:

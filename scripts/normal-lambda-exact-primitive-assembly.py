@@ -4,7 +4,9 @@ body(generated, sources, binding) and module(manifest, sources, bindings) return
 assembly/proof metadata. Existing public/private/static prefix items delegate to
 the unchanged prior renderer. This API adds only original ordinary-static plans
 with reference/int captures and exact SAM/instantiated (I)Z returning boolean.
-Other primitive Class writer shapes remain outside its active machine guard.
+An additive branch admits exact scalar/reference captures with a no-argument
+reference SAM. It reuses the published pending/cleanup and actual-Class PC
+mapper; all other primitive Class writer shapes remain outside its guard.
 
 Int captures use four-byte fields, reference captures use eight-byte oop slots,
 and only actual references form the GC prefix. Physical layout never reorders
@@ -410,7 +412,62 @@ def primitive_body(g,sources):
         exact_capture_widths_and_reference_prefix=True,normal_QWORD_value_cells_keep_declaration_order=True,
         original_Java_Code_changed=False,exact_template_PC_inverse=True,source_only=True)
 
+def scalar_noarg_reference_domain(plan):
+    """A descriptor family, independent of caller, ClassID or captured values."""
+    return (plan.get('rule')==RULE and plan['implementation']['reference_kind']==6
+        and bool(plan['captures']) and any(t in WIDTHS for t in plan['captures'])
+        and all(reference(t) or t in WIDTHS for t in plan['captures'])
+        and plan['sam_arguments']==plan['instantiated_arguments']==[]
+        and all(reference(plan[k]) for k in ('sam_result','instantiated_result','implementation_result')))
+
+def scalar_noarg_reference_body(g,sources,binding=None):
+    """Reuse the unchanged scalar template through its maintained boundaries.
+
+    The ref/Z renderer already derives full Context32/pending guards, balanced
+    trace cleanup and all constructor/factory/SAM PCs from this same template.
+    Its primitive-body projection changes only the capability predicate and
+    template call, with a complete inverse to primitive_body above. Supplying
+    this narrower noarg predicate adds no conversion or unrelated SAM shape.
+    """
+    plan=g['contract']
+    check(scalar_noarg_reference_domain(plan),'Exact scalar captures and noarg reference SAM required')
+    check(binding is None,'Static target uses the original normal entry, not virtual dispatch')
+    boundaries=load('scalar_noarg_published_pending_and_PC_boundaries',ROOT/'scripts/normal-lambda-ref-z-static-assembly.py')
+    source=boundaries.SOURCE
+    actual=source.primitive_site(sources,sources.classes[plan['host']['class_id']],plan['constant'])
+    check(actual==plan,'Exact original Class/Code/bootstrap/access/loader/module contract replay')
+    obj=sources.lookup('bootstrap','java/lang/Object')
+    check(g['object_constructor']==source.source_member(sources,obj,'<init>','()V'),
+        'Exact original Object constructor normal entry')
+    path=Path(g['class_file']['path']);blob=path.read_bytes();record=g['class_file']['digest']
+    check(len(blob)==record['size'] and hashlib.sha256(blob).hexdigest()==record['sha256'],
+        'Exact automatically generated Class bytes')
+    class_proof=boundaries.VERIFY.semantics(blob,plan,g)
+    spans=boundaries.marshal_bounds(plan)
+    template,pending=boundaries._pending_template(g,sources)
+    def template_once(record,inputs):
+        check(record is g and inputs is sources,'Only this reverified generated Source record')
+        return template
+    scope=dict(boundaries.BASE.__dict__,_ref_z_domain=scalar_noarg_reference_domain,
+        _ref_z_template=template_once)
+    exec(compile(boundaries._projected,str(Path(__file__).resolve()),'exec'),scope)
+    text,proof=scope['primitive_body'](g,sources)
+    text,PCs=boundaries._all_method_PCs(g,text)
+    return text,dict(proof,capability='static-exact-scalar-captures-noarg-reference-SAM-v1',
+        published_body_Source_inverse=boundaries.SOURCE_INVERSE,
+        maintained_boundary_Source=source.S.artifact(boundaries.__file__),
+        new_template_inverse=pending,independent_actual_Class=class_proof,
+        actual_three_method_PC_mapping=PCs,checked_marshal_spans=spans,
+        source_rule_extended=False,old_ref_int_I_Z_branch_unchanged=True,
+        exact_original_static_normal_entry=True,original_static_access=plan['implementation_member']['access'],
+        complete_original_implementation_and_nested_calls_unchanged=True,
+        new_boundaries_do_not_expand_old_nested_Java_or_Unsafe_pending_contracts=True,
+        original_class_ensure_internal_kind_only_publication_protocol_unchanged=True,
+        new_frame_pending_only_failure_returns_zero=True,actual_runtime_or_machine_admission=False)
+
 def body(g,sources,binding):
+    if scalar_noarg_reference_domain(g['contract']):
+        return scalar_noarg_reference_body(g,sources,binding)
     if g['contract']['rule']==RULE:
         check(binding is None,'Primitive static target has no virtual binding')
         return primitive_body(g,sources)

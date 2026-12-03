@@ -2,6 +2,8 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
+新增[精确标量捕获与无参引用返回 Lambda](docs/SCALAR_CAPTURE_REFERENCE_LAMBDA.md)，自动生成原 PluginRegistry 的 long／int／ClassLoader 捕获并调用真实原实现。旧20条整数规则逐字节保持，小组件43次调用和真实GC通过；完整命名空间、成员、签名、根引用及同代归档数据已接通。404对象图的46新／替换对象完整PE和原版入口复测通过，旧row5090已越过、下一诊断row45416；严格资源检查通过、Main仍000，完整游戏尚未启动。
+
 新增[原版多 JAR 归档加载](docs/MULTI_ORIGIN_CLASS_ARCHIVE.md)：按原 server lock、整 JAR 和真实元数据批选 Mojang logging 的十个类，独立保留 Manifest、CodeSource 与保护域；旧类和 Code 资格保持。仅更新两份数据，四次 ML、403对象 LINK 和16对象完整PE核对通过。原版入口只读观察确认 LegacyXMLLayout 已真正定义，归档完成计数由153增至282，根槽和资源检查通过；下一停点已转为原方法诊断，Main仍000，完整游戏未启动。图形交付路线保持为自研汇编 Vulkan。
 
 新增[JDK 引导接口的汇编定义接线](docs/BOOTSTRAP_INTERFACE_DEFINITION.md)，保留446个严格接口的默认规则，另以独立结构规则覆盖带原Code的接口。实际选入18个接口依赖、1042 App及Object；八次ML、403对象LINK及完整PE核对通过。原版入口只读观测确认Iterable和CompositeFilter已提交，完成计数增至153，根槽与资源清理通过。下一停点为另一原版JAR中的LegacyXMLLayout，需要多来源归档接线；Main仍000，完整游戏尚未启动。
