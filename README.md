@@ -2,6 +2,8 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
+新增[Vulkan 适配的 Java 渲染线程身份检查](docs/VULKAN_JAVA_RENDER_THREAD.md)：汇编从实际线程注册表取得当前 Java 线程对象并执行引用比较，原版 renderThread 静态字段来源单独锁定。原版五个方法及静态根位置、完整 COFF／PE、七组29次 CPU 查询通过，包含第二个真实线程的不同对象与同对象结果。该组件为颜色和 uniform 捕获提供线程判断；客户端注册表、原静态根和原版异常／绘制入口仍待接线，本轮没有新增 GPU 或完整游戏启动结论。
+
 新增[原版归档类的汇编加载接线](docs/CLASS_SHARED_ARCHIVE.md)，通过真实 Manifest 解析、原包检查与 SecureClassLoader 定义流程接通原 findLoadedClass0。403对象原版入口保留 Main 调用；最新只读观测确认归档已完成12项 App 定义，Object 发起加载记录正确，新增根槽已清空。通用继承家族选择再扩为同JAR资格批选，1203候选中准入393 App＋Object，810项明确排除；2735个原Code与实际机器源闭合，只重做两份数据。最新403镜像完整PE及原版入口运行已核对，当前停在ClassName converter所需LocationAware接口的原Source选择准入；该接口本来没有Code，不能冒充缺一个Native。所有加载覆盖仍为0，Main仍000，完整客户端／世界未启动。
 
 新增[Vulkan GUI 必需 uniform 字段的汇编检查](docs/VULKAN_JAVA_UNIFORM_PRESENCE.md)：按原字段映射检查真实 gfn 的三个引用与 faz 类型，六组来源／九拒例、完整 COFF／PE、六组36次原生读取及一次真实回收通过。它与矩阵、颜色读取器共同准备原版绘制适配；程序、线程、根作用域和原版 Vulkan 调用链仍需组合接入。
