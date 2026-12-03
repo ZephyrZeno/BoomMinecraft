@@ -1,0 +1,66 @@
+{
+  "schema": "class_loading_named_registry_abi_v1",
+  "runtime_source": "native/runtime/class_loading.asm",
+  "scope": "A Source-bound named scalar initiating-loader dictionary for one immutable namespace and one VM heap lifetime. Original Java dispatch, String validation/normalization, actual loading/definition, Class mirror creation and Java LinkageError construction belong to its Source-verified callers.",
+  "context": {"bytes": 32, "kind": 0, "PC": 4, "method": 8, "depth": 12, "pending_oop": 16, "VMplan": 24, "entry_guard": "Do no work and preserve all Context bytes if kind is nonzero or pending_oop is nonzero. A null Context returns failure without a write."},
+  "pool": {
+    "bytes": 128,
+    "alignment": 8,
+    "fields": [
+      {"offset": 0, "type": "DWORD", "name": "magic", "value": "0x4A434C4C"},
+      {"offset": 4, "type": "DWORD", "name": "ABI", "value": 1},
+      {"offset": 8, "type": "DWORD", "name": "type_capacity", "range": [1, 1048576]},
+      {"offset": 12, "type": "DWORD", "name": "name_capacity", "range": "1..type_capacity"},
+      {"offset": 16, "type": "DWORD", "name": "loader_count", "range": [1, 65536]},
+      {"offset": 20, "type": "DWORD", "name": "reserved", "value": 0},
+      {"offset": 24, "type": "QWORD", "name": "Source_epoch", "range": "nonzero; equals SourceBook epoch"},
+      {"offset": 32, "type": "pointer", "name": "JCLS144", "alignment": 8},
+      {"offset": 40, "type": "pointer", "name": "TypeRow16_array", "alignment": 8},
+      {"offset": 48, "type": "pointer", "name": "entry_DWORD_array", "alignment": 4},
+      {"offset": 56, "type": "pointer", "name": "coverage_DWORD_array", "alignment": 4},
+      {"offset": 64, "type": "pointer", "name": "Control32", "alignment": 8},
+      {"offset": 72, "type": "pointer", "name": "SourceBook32", "alignment": 8},
+      {"offset": 80, "type": "QWORD[6]", "name": "reserved", "value": 0}
+    ],
+    "entry_cells": "loader_count * name_capacity, at most16777216 DWORD cells. Index=loader_key*name_capacity+name_id. 0=empty; otherwise actual type_id+1. No OOPs are stored here.",
+    "coverage": "One immutable Source-derived DWORD per loader:0 means an empty lookup is an unprovided domain(kind20);1 permits a genuine null miss. Positive entries can be queried in either mode. No automatic transition or inference from populated entries/mirrors/SALC state.",
+    "trusted_live_metadata": "Pointers must reference valid live arrays of the declared sizes. This is a runtime metadata contract, not an arbitrary-address sandbox. The Source generator/whole-image review proves their ownership, lengths and name identities."
+  },
+  "SourceBook32": {"alignment": 8, "fields": {"D0_magic": "0x4A434C42", "D4_ABI": 1, "Q8_Source_epoch": "same as Pool.Q24", "D16_type_capacity": "same as Pool.D8", "D20_name_capacity": "same as Pool.D12", "D24_loader_count": "same as Pool.D16", "D28_reserved": 0}},
+  "TypeRow16": {
+    "alignment": 8,
+    "fields": {"D0_name_id": "canonical internal-name ID, or0xFFFFFFFF if excluded", "D4_defining_loader": "actual Source-derived JCLS defining-loader key", "D8_flags": "exactly0 excluded,1 named scalar,2 array,or4 hidden", "D12_reserved": 0},
+    "named_scalar": "A nonhidden class or interface. Publication validates TYPE kind1/2, JCLS row defining-loader identity and hidden flag independently. Array/hidden/excluded publication is explicit kind20; a normal caller does not publish those definitions into this named dictionary."
+  },
+  "Control32": {
+    "alignment": 8,
+    "fields": {"Q0_SRWLOCK": "initial zero", "Q8_bound_heap": "initial zero; current JCLS heap identity after attach", "Q16_heap_cookie": "initial zero; nonzero unique VM-lifetime token after attach", "Q24_reserved": 0},
+    "lifetime": "One Control and entry bank belong to one VM lifetime. Same heap+same cookie attach is idempotent. Partial binding, another heap or another cookie is invalid(kind7). A new lifetime requires a fresh zero Control/entry bank and a new cookie. There is no reset/detach API and no heap lease acquired by this registry. Its owner discards it only after VM quiescence; it must not retain it across heap reuse/unloading."
+  },
+  "Publication64": {
+    "alignment": 8,
+    "fields": {"D0_type_id": "actual TYPE index", "D4_defining_loader": "actual defining loader", "D8_initiating_loader": "the one VM loading request being published", "D12_event": "1 definition;2 initiation", "Q16_Class_mirror": "nonzero; exactly current JCLS.class_roots[type_id]", "Q24_heap": "exactly Control.bound_heap and current *JCLS.heap_cell", "Q32_Source_epoch": "same as Pool and SourceBook", "Q40_heap_cookie": "same as Control", "Q48_reserved": 0, "Q56_reserved": 0},
+    "definition": "initiating_loader must equal defining_loader. Caller has already completed actual definition/prepublication bookkeeping and canonical mirror construction; publication precedes optional target initialization.",
+    "initiation": "The defining-loader/name entry must already contain this same TYPE. The actual VM delegated load/resolve request and its constraints have completed. Caller must not infer this from a Java parent call alone.",
+    "failed_initializer": "A later clinit failure does not remove either entry.",
+    "conflict": "Existing same loader/name/same TYPE is idempotent. Different TYPE returns EAX2, preserving Context and the old entry. Caller must turn EAX2 into the correct Java LinkageError or an explicit unprovided diagnostic; ignoring it is a caller contract violation."
+  },
+  "JCLS_fields_consumed": {
+    "D0_magic": "0x4A434C53", "D4_ABI": 1, "D12_type_capacity": "same as Pool", "Q16_Class_roots": "nonzero/aligned8", "Q24_Row48_array": "nonzero/aligned8", "Q48_heap_cell": "nonzero/aligned8", "Q56_loader_roots": "nonzero/aligned8", "D84_loader_count": "same as Pool",
+    "loader_roots": "root0 must be null for internal bootstrap key0. Any used nonzero key must have a nonnull root; otherwise kind20. Original source identity and actual Java receiver validation remain required at the adapter boundary.",
+    "publication_row": "Row48.Q0 points to TYPE40 magic0x54595045/ABI1/kind1or2;Row48.D16 is actual defining loader;Row48.D24 hidden bit2 must be clear for flags1. Class mirror and heap tokens are compared but not dereferenced by this core; original JCLS services establish their real heap/type identity."
+  },
+  "exports": [
+    {"name": "boom_class_loading_attach", "arguments": "RCX Context32*,RDX Pool128*,R8 current heap identity,R9 nonzero heap cookie", "return": "EAX0 success;1 failure. A null/current-unbound heap is kind20 without binding. First attachment requires every entry cell zero and all coverage cells0or1. No mirror/SALC scan or publication occurs."},
+    {"name": "boom_class_loading_publish", "arguments": "RCX Context32*,RDX Pool128*,R8 Publication64*", "return": "EAX0 success;1 Context error/pending;2 name conflict with Context unchanged. Publication is the sole writer of dictionary entries."},
+    {"name": "boom_class_loading_find", "arguments": "RCX Context32*,RDX Pool128*,R8D initiating_loader_key,R9D canonical internal name_id", "return": "RAX canonical JCLS Class mirror or0. NameID0xFFFFFFFF means caller completed full name comparison and found no canonical name; all other out-of-range IDs are kind7. Positive entries validate TYPE/name/defining-loader/canonical mirror. Empty complete domain returns0 with healthy Context; incomplete domain is kind20."}
+  ],
+  "status": {"success": 0, "Context_failure": 1, "publication_name_conflict": 2, "invalid_metadata_Context_kind": 7, "unprovided_domain_Context_kind": 20},
+  "normalization_and_scope": [
+    "The core consumes canonical internal-name IDs, not Java String oops or hashes. Source-owned adapter must read the original String, preserve native null-name behavior, normalize dots/slashes per native contract, enforce byte length, and compare complete UTF16 units before choosing an ID. It must never use a hash alone.",
+    "Original instance-native argv contains receiver then name. Exact actual builtin receiver identity is required; bootstrap Class origin does not select bootstrap receiver identity. Unknown/custom loader is not a complete empty dictionary by default.",
+    "Original Java wrapper rejects slash and leading-array names before native. Direct-native arrays are explicitly unsupported in the first scalar adapter; they must not become unknown-name healthy null through this core.",
+    "No target initialization, class loading, mirror allocation, Java upcall, archive/CDS loading, exception construction, automatic GC or class unloading occurs in this registry. All runtime dictionary logic and synchronization are assembly."
+  ],
+  "generation_and_Source_proof": "SourceBook epoch/count equality guards cross-cohort metadata. Publication also checks its explicit epoch/heap/cookie. Pool/canonical-name/TYPE/JCLS ownership, exact receiver mapping, complete loading hooks and uniqueness of canonical name IDs require independent Source proof; a registry-only component test does not admit the Java adapter or claim full-game progress."
+}

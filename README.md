@@ -6,6 +6,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[静态引用／boolean 捕获 Lambda 汇编后端](docs/REF_Z_CAPTURE_LAMBDA.md)，按原 Class 自动生成 REF6、引用与 Z 捕获、引用 SAM／结果的包装代码，调用原私有实现的正常 Java 入口并保留原业务字节码。正式 API 完整生成的18,767字节汇编与实际机器构建输入相同；65个控制流用例、18处Context边界、6个域拒例、5个参数区边界、30个PC／入口检查和20个旧整数捕获回归通过，185个输入前后相同。该发布验证的是自动翻译规则与有限组件，完整原版启动仍需实际入口验证。
 
+新增[汇编类加载记录核心](docs/CLASS_LOADING_NAMED_REGISTRY.md)，区分定义与发起加载的 loader，使用 SRW 共享／独占锁维护规范 Class 查询和原子发布，覆盖未完成时保留显式 kind20。实际／规范汇编、单对象DLL物化及13组原生测试通过，包含八线程发布、并发读写和冲突；另有30项自编JDK对照。原389镜像的只读硬件观测已确认当前请求为真实AppLoader12030查询JsonConfigurationFactory。核心使用独立组件夹具，尚未接入游戏；实际定义／解析发布、负查询完整性与原native adapter仍在补齐，Main仍未开始。
+
 当前最新 [389 对象镜像](docs/REF_Z_CAPTURE_LAMBDA.md)已接入 PluginCache 的三引用加两 boolean 捕获 Function。替换40个元数据对象及常量池ROM，新增一个Code对象，保留347个父对象；角色114，完整根引用48段。41对汇编、实际PE的42个对象以及原normal入口、五字段、构造参数和根引用接线均通过独立核对，原运行时DLL保持。严格原版入口运行已越过旧行5088，停在诊断行107252：ClassLoader.findLoadedClass0(String) 的原native声明。System第三阶段已返回，Main初始化、调用和返回仍为0，资源清理及完整输入一致性通过；不据此宣称新SAM逐项执行或完整原版、客户端、世界启动成功。
 
 此前的 [388 对象镜像](docs/VARHANDLE_BYTEARRAY_GET.md)已接入字节数组视图的通用 plain GET 汇编桥，六个原共享 CP 保留九处 Code/PC，按六种真实接收者类型调用原 Java getter，保留字节序、非对齐读取、边界和浮点位转换。新增两个对象、替换一个诊断对象，直接复用385个父对象；Java IDs、namespace及47段根引用保持，元数据角色113。三对汇编、实际 PE、九处原调用接线及严格入口运行均通过核对，运行已越过此前的ByteArray行810，停在PluginCache CP150／诊断行5088的三引用加两boolean捕获Function。System第三阶段已返回，Main初始化、调用和返回仍为0，资源清理及输入一致性通过。正式路径5组／31拒例重放与实测汇编相同；另有JVM的48值／48拒例开发对照，不能据此声称六family逐项ASM执行。完整原版、客户端及世界仍未启动。
