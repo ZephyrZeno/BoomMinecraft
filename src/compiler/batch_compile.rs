@@ -6,7 +6,7 @@ use super::{
     batch_class_bootstrap, batch_class_lookup, batch_class_state, batch_classes, batch_concat,
     batch_dispatch, batch_frames, batch_literals, batch_metadata, batch_properties,
     batch_runtime_resources, batch_string_intern, batch_system,
-    batch_types::{Binding, Environment, Universe},
+    batch_types::{Binding, DeferredType, Environment, Universe},
     batch_unsafe, batch_unsafe_fields, batch_unsafe_memory, batch_vm,
     classfile::ClassFile,
     numeric,
@@ -56,6 +56,8 @@ pub struct MethodResult {
     pub diagnostic: Option<String>,
     pub references: Vec<numeric::ReferenceMap>,
     pub bindings: Vec<Binding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deferred_types: Vec<DeferredType>,
 }
 #[derive(Serialize)]
 pub struct ClassResult {
@@ -160,7 +162,7 @@ fn write_rows<T: Serialize>(path: &Path, rows: &[T]) -> Result<Artifact> {
         digest: files::digest(path)?,
     })
 }
-fn context32_initialization_calls(body: &str) -> String {
+pub(super) fn context32_initialization_calls(body: &str) -> String {
     body.replace("call boom_class_ensure\n", "call boom_class_ensure32\n")
 }
 
@@ -374,6 +376,7 @@ fn compile_shard(
                     diagnostic: None,
                     references: vec![],
                     bindings: vec![],
+                    deferred_types: vec![],
                 };
                 if method.code_sha256.is_none() {
                     counts.declarations += 1;
@@ -414,6 +417,7 @@ fn compile_shard(
                     Ok(())
                 })();
                 row.bindings = env.bindings.into_inner();
+                row.deferred_types = env.deferred_types.into_inner();
                 if row.assembly_emitted {
                     contracts.record(
                         row.id,
@@ -978,6 +982,19 @@ mod tests {
     ) {
         use super::super::symbolic;
         let bytes = symbolic::fixture(&[(5, descriptor, code)]);
+        fixture_bytes(bytes, false)
+    }
+    fn fixture_bytes(
+        bytes: Vec<u8>,
+        handlers: bool,
+    ) -> (
+        ClassFile,
+        translation_ir::Class,
+        Catalog,
+        Universe,
+        Vec<Layout>,
+    ) {
+        use super::super::symbolic;
         let source = ClassFile::parse(&bytes).unwrap();
         let mut decoder = symbolic::Decoder::new(&source);
         let body = decoder.method(&source.methods[0]).unwrap();
@@ -999,7 +1016,16 @@ mod tests {
             access: source.access,
             superclass: source.super_name.clone(),
             interfaces: vec![],
-            fields: vec![],
+            fields: source
+                .field_info
+                .iter()
+                .map(|field| translation_ir::Field {
+                    name: field.name.clone(),
+                    descriptor: field.descriptor.clone(),
+                    access: field.access,
+                    constant_value: None,
+                })
+                .collect(),
             nest_host: None,
             nest_members: None,
             record_components: None,
@@ -1026,17 +1052,284 @@ mod tests {
         root["name"] = serde_json::json!("java/lang/Object");
         root["superclass"] = serde_json::json!("");
         root["methods"] = serde_json::json!([]);
+        root["fields"] = serde_json::json!([]);
         root["constants"] = serde_json::json!({});
         root["origin"]["loader"] = serde_json::json!("bootstrap");
         root["origin"]["binary_name"] = serde_json::json!("java.lang.Object");
-        let catalog = Catalog::new(vec![
-            serde_json::from_value(root).unwrap(),
+        let mut headers = vec![
+            serde_json::from_value(root.clone()).unwrap(),
             serde_json::from_value(serde_json::to_value(&unit).unwrap()).unwrap(),
-        ])
-        .unwrap();
+        ];
+        if handlers {
+            for (name, parent) in [
+                ("java/lang/Throwable", "java/lang/Object"),
+                ("java/lang/Error", "java/lang/Throwable"),
+                ("java/lang/LinkageError", "java/lang/Error"),
+                ("java/lang/NoClassDefFoundError", "java/lang/LinkageError"),
+                ("java/lang/Exception", "java/lang/Throwable"),
+                ("java/io/IOException", "java/lang/Exception"),
+            ] {
+                let mut header = root.clone();
+                header["class_id"] = serde_json::json!(headers.len());
+                header["name"] = serde_json::json!(name);
+                header["superclass"] = serde_json::json!(parent);
+                header["origin"]["binary_name"] = serde_json::json!(name.replace('/', "."));
+                headers.push(serde_json::from_value(header).unwrap());
+            }
+        }
+        let catalog = Catalog::new(headers).unwrap();
         let universe = Universe::new(&catalog).unwrap();
         let layouts = catalog.layouts();
         (source, unit, catalog, universe, layouts)
+    }
+    // Complete tiny Classfiles exercise the ordinary decoder, nominal verifier
+    // and emitter; these are compiler fixtures, not active Java namespace rows.
+    fn deferred_fixture(
+        descriptor: &str,
+        code: &[u8],
+        field: Option<(&str, u16)>,
+        catches: bool,
+    ) -> Vec<u8> {
+        let utf = |text: &str| {
+            let mut row = vec![1];
+            row.extend((text.len() as u16).to_be_bytes());
+            row.extend(text.as_bytes());
+            row
+        };
+        let mut cp = vec![
+            utf("p/IR"),
+            vec![7, 0, 1],
+            utf("java/lang/Object"),
+            vec![7, 0, 3],
+            utf("eval"),
+            utf(descriptor),
+            utf("Code"),
+            utf("p/Missing"),
+            vec![7, 0, 8],
+            utf("call"),
+            vec![12, 0, 10, 0, 6],
+            vec![10, 0, 9, 0, 11],
+            utf("value"),
+            utf(field.map_or("Lp/Missing;", |row| row.0)),
+            vec![12, 0, 13, 0, 14],
+            vec![9, 0, 2, 0, 15],
+        ];
+        if catches {
+            cp.extend([utf("java/lang/LinkageError"), vec![7, 0, 17]]);
+        }
+        let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];
+        bytes.extend(((cp.len() + 1) as u16).to_be_bytes());
+        for row in cp {
+            bytes.extend(row);
+        }
+        for value in [0x21u16, 2, 4, 0, u16::from(field.is_some())] {
+            bytes.extend(value.to_be_bytes());
+        }
+        if let Some((_, flags)) = field {
+            for value in [flags, 13, 14, 0] {
+                bytes.extend(value.to_be_bytes());
+            }
+        }
+        for value in [1u16, 9, 5, 6, 1, 7] {
+            bytes.extend(value.to_be_bytes());
+        }
+        bytes.extend((12 + code.len() as u32 + if catches { 8 } else { 0 }).to_be_bytes());
+        bytes.extend([0, 16, 0, 16]);
+        bytes.extend((code.len() as u32).to_be_bytes());
+        bytes.extend(code);
+        bytes.extend(u16::from(catches).to_be_bytes());
+        if catches {
+            for value in [0u16, 4, 5, 18] {
+                bytes.extend(value.to_be_bytes());
+            }
+        }
+        bytes.extend([0, 0, 0, 0]);
+        bytes
+    }
+    #[test]
+    fn deferred_linkage_preserves_prior_store_and_exact_callsite() {
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(
+            deferred_fixture(
+                "(I)I",
+                &[0x04, 0xb3, 0, 16, 0x1a, 0xb8, 0, 12, 0xac],
+                Some(("I", 9)),
+                false,
+            ),
+            false,
+        );
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+        let (asm, _) =
+            numeric::emit_prepared_linked_function(&source, 0, 771, &env, &prepared).unwrap();
+        assert!(
+            asm.find("boom_s1_0").unwrap()
+                < asm.find("call boom_batch_missing_class_1_12_184").unwrap()
+        );
+        assert!(
+            asm.contains("mov DWORD PTR [rcx+4],5") && asm.contains("mov DWORD PTR [rcx+8],771")
+        );
+        assert!(!asm.contains("boom_m771_body_L8:"));
+        let bindings = env.bindings.borrow();
+        let site = bindings
+            .iter()
+            .find(|binding| binding.kind == "missing_class_resolution")
+            .unwrap();
+        assert_eq!(site.protocol.as_deref(), Some("p/Missing"));
+        assert!(!site.implemented && site.resolved_method.is_none());
+    }
+    #[test]
+    fn deferred_linkage_keeps_branch_that_never_resolves_missing_owner() {
+        let (source, unit, catalog, universe, layouts) =
+            fixture(6, &[0x1a, 0x99, 0, 8, 0x1a, 0xb8, 0, 12, 0xac, 0x05, 0xac]);
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+        let (asm, _) =
+            numeric::emit_prepared_linked_function(&source, 0, 772, &env, &prepared).unwrap();
+        assert!(asm.contains("boom_m772_body_L9:") && asm.contains("boom_m772_body_L10:"));
+        assert!(!asm.contains("boom_m772_body_L8:"));
+    }
+    #[test]
+    fn deferred_owner_resolves_before_null_receiver_check() {
+        let (source, unit, catalog, universe, layouts) =
+            fixture(6, &[0x01, 0x1a, 0xb6, 0, 12, 0xac]);
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+        let (asm, _) =
+            numeric::emit_prepared_linked_function(&source, 0, 773, &env, &prepared).unwrap();
+        assert!(asm.contains("call boom_batch_missing_class_1_12_182"));
+        assert!(!asm.contains("_external_receiver") && !asm.contains("mov DWORD PTR [r10],4"));
+    }
+    #[test]
+    fn missing_descriptor_getfield_and_null_return_do_not_resolve_the_class() {
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(
+            deferred_fixture(
+                "(Lp/IR;)Lp/Missing;",
+                &[0x2a, 0xb4, 0, 16, 0xb0],
+                Some(("Lp/Missing;", 1)),
+                false,
+            ),
+            false,
+        );
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+        let (asm, _) =
+            numeric::emit_prepared_linked_function(&source, 0, 774, &env, &prepared).unwrap();
+        assert!(!asm.contains("boom_batch_missing_class"));
+        assert!(asm.contains("boom_m774_body_L4:"));
+        assert_eq!(
+            env.deferred_types.borrow().as_slice(),
+            &[DeferredType {
+                initiating_loader: "vanilla-application".into(),
+                descriptor: "Lp/Missing;".into()
+            }]
+        );
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(
+            deferred_fixture("()Lp/Missing;", &[0x01, 0xb0], None, false),
+            false,
+        );
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+        let (asm, _) =
+            numeric::emit_prepared_linked_function(&source, 0, 775, &env, &prepared).unwrap();
+        assert!(!asm.contains("boom_batch_missing_class"));
+    }
+    #[test]
+    fn deferred_descriptor_identities_do_not_become_generic_anyref() {
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(
+            deferred_fixture("(Lp/Other;)Lp/Missing;", &[0x2a, 0xb0], None, false),
+            false,
+        );
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        assert!(numeric::prepare_symbolic_method(&source, 0, &unit, &env).is_err());
+        assert_eq!(env.deferred_types.borrow().len(), 2);
+    }
+    #[test]
+    fn deferred_linkage_retains_ordered_typed_exception_handlers() {
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(
+            deferred_fixture(
+                "(I)I",
+                &[0x1a, 0xb8, 0, 12, 0xac, 0x57, 0x10, 7, 0xac],
+                None,
+                true,
+            ),
+            true,
+        );
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+        let (asm, _) =
+            numeric::emit_prepared_linked_function(&source, 0, 776, &env, &prepared).unwrap();
+        assert!(asm.contains("DWORD 0, 4, 5, 0\n    QWORD OFFSET boom_t4"));
+        assert!(asm.contains("boom_m776_body_L5:") && asm.contains("call boom_exception_match32"));
+        assert!(asm.contains("call boom_exception_materialize"));
+    }
+    #[test]
+    fn deferred_class_literal_allocation_and_array_resolve_at_their_original_pc() {
+        for (code, pc, opcode) in [
+            (&[0x12, 9, 0x57, 0x03, 0xac][..], 0, 0x12),
+            (&[0xbb, 0, 9, 0x57, 0x03, 0xac][..], 0, 0xbb),
+            (&[0x02, 0xbd, 0, 9, 0x57, 0x03, 0xac][..], 1, 0xbd),
+        ] {
+            let (source, unit, catalog, universe, layouts) = fixture(24, code);
+            let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+            let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+            let (asm, _) =
+                numeric::emit_prepared_linked_function(&source, 0, 777, &env, &prepared).unwrap();
+            assert!(asm.contains(&format!("call boom_batch_missing_class_1_9_{opcode}")));
+            assert!(asm.contains(&format!("mov DWORD PTR [rcx+4],{pc}")));
+            assert!(!asm.contains("call boom_array_new_typed"));
+        }
+    }
+    #[test]
+    fn deferred_checkcast_and_instanceof_preserve_null_success_paths() {
+        // JVMS 6.5: a null operand succeeds before resolving the target.
+        for (code, opcode, last_pc) in [
+            (&[0x01, 0xc0, 0, 9, 0x57, 0x03, 0xac][..], 0xc0, 6),
+            (&[0x01, 0xc1, 0, 9, 0xac][..], 0xc1, 4),
+        ] {
+            let (source, unit, catalog, universe, layouts) = fixture(24, code);
+            let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+            let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+            let (asm, _) =
+                numeric::emit_prepared_linked_function(&source, 0, 778, &env, &prepared).unwrap();
+            assert!(
+                asm.find("je boom_m778_body_P1_unresolved_null").unwrap()
+                    < asm
+                        .find(&format!("call boom_batch_missing_class_1_9_{opcode}"))
+                        .unwrap()
+            );
+            assert!(asm.contains("boom_m778_body_P1_unresolved_null:"));
+            assert!(asm.contains(&format!("boom_m778_body_L{last_pc}:")));
+        }
+    }
+    #[test]
+    fn missing_owner_does_not_hide_invalid_cp_or_special_invocation() {
+        // Methodref is invalid for invokeinterface; unresolved invokespecial
+        // cannot bypass its declaring-class/uninitialized-receiver proof.
+        use super::super::symbolic;
+        let bytes = symbolic::fixture(&[(5, 6, &[0x01, 0x1a, 0xb9, 0, 12, 2, 0, 0xac])]);
+        let source = ClassFile::parse(&bytes).unwrap();
+        assert!(
+            symbolic::Decoder::new(&source)
+                .method(&source.methods[0])
+                .is_err()
+        );
+        let (source, unit, catalog, universe, layouts) =
+            fixture(6, &[0x01, 0x1a, 0xb7, 0, 12, 0xac]);
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        assert!(numeric::prepare_symbolic_method(&source, 0, &unit, &env).is_err());
+        let mut bytes = deferred_fixture("(I)V", &[0x01, 0x1a, 0xb7, 0, 12, 0xb1], None, false);
+        let needle = b"\x01\x00\x04call";
+        let offset = bytes
+            .windows(needle.len())
+            .position(|part| part == needle)
+            .unwrap();
+        bytes.splice(
+            offset..offset + needle.len(),
+            b"\x01\x00\x06<init>".iter().copied(),
+        );
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(bytes, false);
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        assert!(numeric::prepare_symbolic_method(&source, 0, &unit, &env).is_err());
     }
     #[test]
     fn primitive_aaload_is_rejected_and_float_remainder_uses_assembly_kernel() {

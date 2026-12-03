@@ -146,6 +146,13 @@ PD gate；监视器报告快照仍为1，独立 abort 记录证明随后释放1�
 | `.boom/class-shared-archive-v718-a/run-d/strict-reports.json` | `02380ae87eda86201f024bc07b85ed0f15da1c2964c51959bdf06e20c862be34` |
 | `.boom/class-shared-archive-observe-v721-a/capture-d/observation/first-target-kind.json` | `990486467dc4877c9dc91cb42b10632de2ee31411ac6dd96215fafb388191101` |
 
+后续的[类结构与按需链接修正](DEFERRED_CLASS_LINKING.md)已实际越过上述CSV停点。
+新结构选集保留未解析签名，加载准入扩为936 App＋Object；4716原Code资格保持，另499个
+Code明确未准入，不将定义成功当作它们可执行。两份数据的4ML、403对象LINK、16个对象
+的完整PE和原版入口复测通过；只读观察确认CSV类及父类均提交、112项App定义完成、
+1024根槽为0。下一真实请求是DeleteAction50925，它的层次需要尚未支持获取的
+bootstrap Runnable4640。Main仍000，没有新增完整客户端或游戏成功结论。
+
 所有 coverage 仍为 `[0,0,0]`。NameIDFFFFFFFF 混合了真正不存在与当前未提供的原类，
 不能直接作为健康负查询。已知但未取得归档资格的类、自定义加载器、变换、类卸载、
 并发等待和完整 VM 解析仍需继续补齐。这里不包含 Vulkan／客户端窗口、世界或性能

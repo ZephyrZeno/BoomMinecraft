@@ -35,6 +35,7 @@ pub mod class_queries;
 pub mod classfile;
 pub mod concat;
 pub mod constructor_entries;
+pub mod deferred_source;
 pub mod derived_emit;
 pub mod dispatch;
 pub mod exceptions;

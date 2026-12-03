@@ -115,7 +115,7 @@ def select_family(classes, base_cid, bootstrap_cid, type_rows, lookup, *, all_in
 
 
 def qualify_origin_code(X, A, P, classes, raw, factory, objects, receipt_ref, *,
-                        declaration_supplement=None, namespace=None, epoch=None, origin=None):
+                        declaration_supplement=None, structural_supplement=None, namespace=None, epoch=None, origin=None):
     """One SourceV selection scan and one current/old PROC scan per Code unit.
 
     Qualification is per Class. A missing or changed method excludes that Class
@@ -147,6 +147,15 @@ def qualify_origin_code(X, A, P, classes, raw, factory, objects, receipt_ref, *,
         X.pin('original_abstract_declaration_records', proof['outputs']['selection'])
         for key, ref in proof['inputs'].items():
             X.pin('original_abstract_declaration_input/' + key, ref)
+    structures = {}
+    if structural_supplement is not None:
+        structural = X.module('original_structural_selection_API', ROOT / 'scripts/class-structural-source.py')
+        X.pin('original_structural_supplement', structural_supplement)
+        structural_proof, structures = structural.validate(structural_supplement, namespace=namespace, epoch=epoch,
+            closure=closure_ref, sourcev=verification_ref, origin=origin, classes=classes, raw=raw)
+        X.pin('original_structural_records', structural_proof['outputs']['selection'])
+        for key, ref in structural_proof['inputs'].items():
+            X.pin('original_structural_input/' + key, ref)
     for cid in raw:
         if cid not in selected['classes']:
             # Declaration selection is a separate domain, never forged SourceV
@@ -208,7 +217,12 @@ def qualify_origin_code(X, A, P, classes, raw, factory, objects, receipt_ref, *,
                     reasons[method['class_id']] = 'unprovided original Code ' + name
                     break
                 method[field] = owners[name]
-    return reasons, methods, verification['source_closure_complete']
+    executable_reasons = dict(reasons)
+    # Loading only admits the original definition structure. Keep the original
+    # Code qualification and every absent entry/body separate and unchanged.
+    for cid in structures:
+        reasons[cid] = None
+    return reasons, methods, verification['source_closure_complete'], executable_reasons
 
 
 def definition_projection(D, M, book, matcher_rows, blob, originals, type_rows, name_rows,
@@ -575,9 +589,10 @@ def prepare(args):
                         origin_raw[cid] = data
                 preliminary[cid] = reason
         manifest_source = X.read('Manifest_Source', old_archive['inputs']['Manifest_Source'])
-        reasons, origin_methods, global_SourceV = qualify_origin_code(X, A, P, classes, origin_raw,
+        reasons, origin_methods, global_SourceV, execution_reasons = qualify_origin_code(X, A, P, classes, origin_raw,
             factory, objects, manifest_source['inputs']['actual_Code_receipt'],
-            declaration_supplement=args.declaration_supplement, namespace=old_proof['inputs']['namespace'],
+            declaration_supplement=args.declaration_supplement, structural_supplement=args.structural_supplement,
+            namespace=old_proof['inputs']['namespace'],
             epoch=old_definition['Source_epoch'], origin=source_id)
         eligibility = {cid: (preliminary[cid] or reasons.get(cid, 'missing original Code qualification')) for cid in preliminary}
     selection = select_family(classes, args.base_class, old_definition['bootstrap_root_ClassID'], type_rows, lookup,
@@ -585,6 +600,11 @@ def prepare(args):
     if args.declaration_supplement is not None:
         need(args.all_admissible_in_origin, 'Declaration supplement belongs to individual all-origin qualification')
         selection['original_abstract_declaration_supplement'] = X.refs['original_abstract_declaration_supplement']
+        selection['executable_SourceV_selection_unchanged'] = True
+    if args.structural_supplement is not None:
+        need(args.all_admissible_in_origin, 'Structural selection belongs to all-origin definition qualification')
+        selection['original_structural_supplement'] = X.refs['original_structural_supplement']
+        selection['definition_structure_is_not_executable_Code_admission'] = True
         selection['executable_SourceV_selection_unchanged'] = True
     wanted = set(selection['selected_with_direct_hierarchy_closure'])
     need({row['class_id'] for row in old_definition['rows']} <= wanted,
@@ -761,9 +781,15 @@ def prepare(args):
     ar, ad, an, mf, attrs, sid, parsed = archive_projection(A, D, definition, matcher_book,
         matcher_rows, matcher_blob, classes, jar_bytes, P, type_rows, name_rows, name_units)
     if args.all_admissible_in_origin:
-        selected_methods = {uid: method for uid, method in origin_methods.items() if method['class_id'] in parsed}
+        unavailable = {uid: dict(class_id=method['class_id'], name=method['name'], descriptor=method['descriptor'],
+                reason=execution_reasons[method['class_id']]) for uid, method in origin_methods.items()
+            if method['class_id'] in parsed and not ('entry' in method and 'body' in method)}
+        selected_methods = {uid: method for uid, method in origin_methods.items()
+            if method['class_id'] in parsed and 'entry' in method and 'body' in method}
+        need(args.structural_supplement is not None or not unavailable, 'Original executable-only selection still requires every Code body')
         need(all('entry' in method and 'body' in method for method in selected_methods.values()), 'Every admitted original Java body has actual Source/COFF ownership')
-        code = dict(methods=selected_methods, count=len(selected_methods), complete_finite_original_Code_current_linked=True,
+        code = dict(methods=selected_methods, count=len(selected_methods), complete_finite_original_Code_current_linked=not unavailable,
+            unadmitted_original_Code=unavailable, structural_selection_does_not_admit_unavailable_Code=bool(unavailable),
             original_SourceV_global_closure_complete=global_SourceV,
             scope='Only individually qualified same-origin original Class Java bodies; no global execution/completion claim')
     else:
@@ -830,6 +856,7 @@ if __name__ == '__main__':
     parser.add_argument('--base-class', type=int)
     parser.add_argument('--all-admissible-in-origin', action='store_true')
     parser.add_argument('--declaration-supplement', type=Path)
+    parser.add_argument('--structural-supplement', type=Path)
     parser.add_argument('--retained-parent-selector', type=Path,
         default=ROOT / '.boom/class-archive-family-v719-a/selector-upgrade-a/class-archive-family-source-before.py')
     parser.add_argument('--rewrap-qualified-source', type=Path)

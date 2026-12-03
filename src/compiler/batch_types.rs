@@ -55,6 +55,7 @@ fn type_key(ty: Type) -> (u8, usize) {
         Type::Array(kind) => (2, kind as usize),
         Type::ReferenceJoin(id) => (3, id),
         Type::Null => (4, 0),
+        Type::DeferredReference(id) => (5, id),
         _ => (255, 0),
     }
 }
@@ -318,7 +319,13 @@ pub struct Environment<'a> {
     pub caller: usize,
     pub method_index: usize,
     pub bindings: RefCell<Vec<Binding>>,
+    pub deferred_types: RefCell<Vec<DeferredType>>,
     joins: RefCell<Vec<Vec<Type>>>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeferredType {
+    pub initiating_loader: String,
+    pub descriptor: String,
 }
 impl<'a> Environment<'a> {
     pub fn new(
@@ -335,6 +342,7 @@ impl<'a> Environment<'a> {
             caller,
             method_index,
             bindings: RefCell::new(vec![]),
+            deferred_types: RefCell::new(vec![]),
             joins: RefCell::new(vec![]),
         }
     }
@@ -342,11 +350,76 @@ impl<'a> Environment<'a> {
         &self.catalog.nodes[self.caller].key.loader
     }
     fn ty(&self, text: &str) -> Result<Type> {
-        self.universe
-            .ty(self.catalog, self.loader(), &JavaType::field(text)?)
+        self.verification_type(&JavaType::field(text)?)
+    }
+    fn verification_type(&self, ty: &JavaType) -> Result<Type> {
+        let leaf = match ty {
+            JavaType::Object(name) => Some(name.as_str()),
+            JavaType::Array { element, .. } => match element.as_ref() {
+                JavaType::Object(name) => Some(name.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if leaf.is_some_and(|name| self.catalog.find(self.loader(), name).is_none()) {
+            let key = DeferredType {
+                initiating_loader: self.loader().into(),
+                descriptor: descriptor(ty),
+            };
+            let mut types = self.deferred_types.borrow_mut();
+            let index = if let Some(index) = types.iter().position(|value| value == &key) {
+                index
+            } else {
+                let index = types.len();
+                types.push(key);
+                index
+            };
+            return Ok(Type::DeferredReference(index));
+        }
+        self.universe.ty(self.catalog, self.loader(), ty)
     }
     fn signature_of(&self, text: &str) -> Result<Signature> {
-        self.universe.method(self.catalog, self.loader(), text)
+        let method = MethodType::parse(text)?;
+        Ok(Signature {
+            arguments: method
+                .parameters
+                .iter()
+                .map(|ty| self.verification_type(ty))
+                .collect::<Result<_>>()?,
+            result: self.verification_type(&method.result)?,
+        })
+    }
+    fn missing_owner(
+        &self,
+        owner: &str,
+        descriptor: &str,
+        cp: u16,
+        opcode: u8,
+        mut operands: Vec<Type>,
+        receiver: bool,
+        constructor: bool,
+    ) -> Result<SymbolicReference> {
+        ensure!(
+            self.catalog.find(self.loader(), owner).is_none(),
+            "Deferred owner must be absent from the locked catalog"
+        );
+        if receiver {
+            operands.insert(0, self.ty(&format!("L{owner};"))?);
+        }
+        let label = self.binding(
+            cp,
+            opcode,
+            "missing_class_resolution",
+            descriptor,
+            None,
+            format!("boom_batch_missing_class_{}_{}_{}", self.caller, cp, opcode),
+        );
+        self.bindings.borrow_mut().last_mut().unwrap().protocol = Some(owner.into());
+        Ok(SymbolicReference::ResolutionFailure(
+            label,
+            operands,
+            constructor,
+        ))
     }
     fn binding(
         &self,
@@ -404,6 +477,32 @@ impl<'a> Environment<'a> {
                 }
                 Ok(result)
             }
+            Type::DeferredReference(id) => {
+                let text = self
+                    .deferred_types
+                    .borrow()
+                    .get(id)
+                    .context("Invalid deferred verifier type")?
+                    .descriptor
+                    .clone();
+                if let JavaType::Array {
+                    dimensions,
+                    element,
+                } = JavaType::field(&text)?
+                {
+                    let component = if dimensions == 1 {
+                        *element
+                    } else {
+                        JavaType::Array {
+                            dimensions: dimensions - 1,
+                            element,
+                        }
+                    };
+                    Ok(Some(self.verification_type(&component)?))
+                } else {
+                    Ok(None)
+                }
+            }
             _ => Ok(None),
         }
     }
@@ -452,6 +551,14 @@ impl<'a> Environment<'a> {
             return Ok(false);
         }
         match (from, to) {
+            (Type::DeferredReference(_), Type::LinkedObject(id)) => {
+                self.catalog.class_view(id)?;
+                let key = self.catalog.key(id)?;
+                Ok(
+                    (key.loader == "bootstrap" && key.name == "java/lang/Object")
+                        || (interface_verification && self.catalog.nodes[id].access & 0x200 != 0),
+                )
+            }
             (Type::LinkedObject(a), Type::LinkedObject(b)) => {
                 self.catalog.class_view(a)?;
                 self.catalog.class_view(b)?;
@@ -822,6 +929,35 @@ impl<'a> Environment<'a> {
     }
 }
 impl StaticLinker for Environment<'_> {
+    fn deferred_class(&self, name: &str, cp: u16, opcode: u8) -> Result<Option<(String, Type)>> {
+        let ty = if name.starts_with('[') {
+            JavaType::field(name)?
+        } else {
+            JavaType::Object(name.into())
+        };
+        let leaf = match &ty {
+            JavaType::Object(name) => Some(name.as_str()),
+            JavaType::Array { element, .. } => match element.as_ref() {
+                JavaType::Object(name) => Some(name.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(owner) = leaf.filter(|name| self.catalog.find(self.loader(), name).is_none())
+        else {
+            return Ok(None);
+        };
+        let label = self.binding(
+            cp,
+            opcode,
+            "missing_class_resolution",
+            name,
+            None,
+            format!("boom_batch_missing_class_{}_{}_{}", self.caller, cp, opcode),
+        );
+        self.bindings.borrow_mut().last_mut().unwrap().protocol = Some(owner.into());
+        Ok(Some((label, self.verification_type(&ty)?)))
+    }
     fn runtime_frames(&self) -> bool {
         true
     }
@@ -839,13 +975,66 @@ impl StaticLinker for Environment<'_> {
                 owner,
                 name,
                 descriptor,
-            } => self.field(owner, name, descriptor, opcode),
+            } => {
+                if self.catalog.find(self.loader(), owner).is_none() {
+                    ensure!(
+                        matches!(opcode, 0xb2..=0xb5),
+                        "Field CP entry requires a field opcode"
+                    );
+                    let operands = if matches!(opcode, 0xb3 | 0xb5) {
+                        vec![self.ty(descriptor)?]
+                    } else {
+                        vec![]
+                    };
+                    self.missing_owner(
+                        owner,
+                        descriptor,
+                        cp,
+                        opcode,
+                        operands,
+                        opcode >= 0xb4,
+                        false,
+                    )
+                } else {
+                    self.field(owner, name, descriptor, opcode)
+                }
+            }
             Constant::Method {
                 owner,
                 name,
                 descriptor,
                 interface,
-            } => self.call(owner, name, descriptor, *interface, cp, opcode),
+            } => {
+                if !owner.starts_with('[') && self.catalog.find(self.loader(), owner).is_none() {
+                    ensure!(
+                        matches!(opcode, 0xb6..=0xb9)
+                            && (opcode != 0xb9 || *interface)
+                            && (opcode != 0xb6 || !*interface),
+                        "Method CP kind must match the invocation opcode"
+                    );
+                    let signature = self.signature_of(descriptor)?;
+                    ensure!(
+                        opcode != 0xb7 || name == "<init>",
+                        "Unresolved invokespecial requires a verified constructor allocation site"
+                    );
+                    ensure!(
+                        name != "<init>"
+                            || (opcode == 0xb7 && !*interface && signature.result == Type::Void),
+                        "Constructor reference requires invokespecial and void result"
+                    );
+                    self.missing_owner(
+                        owner,
+                        descriptor,
+                        cp,
+                        opcode,
+                        signature.arguments,
+                        opcode != 0xb8,
+                        name == "<init>",
+                    )
+                } else {
+                    self.call(owner, name, descriptor, *interface, cp, opcode)
+                }
+            }
             Constant::InvokeDynamic(site) => {
                 let signature = self.signature_of(&site.descriptor)?;
                 let label = self.binding(
@@ -885,6 +1074,15 @@ impl StaticLinker for Environment<'_> {
             | Constant::Class(_)
             | Constant::MethodType(_)
             | Constant::Handle(_) => {
+                if let Constant::Class(name) = value
+                    && let Some((label, _)) = self.deferred_class(name, cp, opcode)?
+                {
+                    ensure!(
+                        matches!(opcode, 0x12 | 0x13),
+                        "Class constant requires ldc/ldc_w"
+                    );
+                    return Ok(SymbolicReference::ResolutionFailure(label, vec![], false));
+                }
                 let descriptor = match value {
                     Constant::StringUtf16(_) => "Ljava/lang/String;",
                     Constant::Class(name) => {

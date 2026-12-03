@@ -4,7 +4,7 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[Vulkan 适配的 Java 渲染线程身份检查](docs/VULKAN_JAVA_RENDER_THREAD.md)：汇编从实际线程注册表取得当前 Java 线程对象并执行引用比较，原版 renderThread 静态字段来源单独锁定。原版五个方法及静态根位置、完整 COFF／PE、七组29次 CPU 查询通过，包含第二个真实线程的不同对象与同对象结果。该组件为颜色和 uniform 捕获提供线程判断；客户端注册表、原静态根和原版异常／绘制入口仍待接线，本轮没有新增 GPU 或完整游戏启动结论。
 
-新增[原版归档类的汇编加载接线](docs/CLASS_SHARED_ARCHIVE.md)，通过真实 Manifest 解析、原包检查与 SecureClassLoader 定义流程接通原 findLoadedClass0。通用声明准入另核对174个无Code接口、377个抽象声明，保持原可执行选集；同JAR批选扩至764 App＋Object，4716个原Code与实际机器来源闭合，439项明确排除。只重做两份数据，403对象镜像完整PE与实际原版入口复测通过；只读观测确认LocationAware和ClassNamePatternConverter已真实提交，归档完成计数增至95，1024根槽全部清空。下一停点为CsvLogEventLayout的Code来源资格，资源清理通过。所有加载覆盖仍为0，Main仍000，完整客户端／世界未启动。
+新增[类加载与按需符号链接](docs/DEFERRED_CLASS_LINKING.md)，区分类结构可加载与每个方法的执行资格。归档扩至936 App＋Object，保持4716个原Code资格，499个Code明确未准入；只更新两份数据，403对象镜像的实际PE与原版入口复测通过。CSV类及父类已真实定义，归档完成计数增至112，根槽与资源清理通过；下一停点是DeleteAction所需的bootstrap Runnable。自动翻译器另为两类全部11方法生成汇编Source，270项Rust库测试通过，缺失类解析helper仍未机器接入。所有加载覆盖保持0，Main仍000，完整客户端／世界未启动。
 
 新增[Vulkan GUI 必需 uniform 字段的汇编检查](docs/VULKAN_JAVA_UNIFORM_PRESENCE.md)：按原字段映射检查真实 gfn 的三个引用与 faz 类型，六组来源／九拒例、完整 COFF／PE、六组36次原生读取及一次真实回收通过。它与矩阵、颜色读取器共同准备原版绘制适配；程序、线程、根作用域和原版 Vulkan 调用链仍需组合接入。
 

@@ -31,27 +31,35 @@ def module(name, path):
     return result
 
 
-def declaration_inventory(catalogue, raw, compiler, parser):
+def declaration_inventory(catalogue, raw, compiler, parser, *, structural=False):
     """Check the complete original inventory, never just a requested method."""
     source = parser.Source(raw)
     digest = hashlib.sha256(raw).hexdigest()
     need(compiler['class_id'] == catalogue['id'], 'Original compiler ClassID')
     need(digest == catalogue['origin']['sha256'] == compiler['source_sha256'], 'Original Class/shard SHA256')
     need(source.name == catalogue['name'] == compiler['name'] and source.access == catalogue['access'], 'Original Class identity/access')
-    need(source.access & 0x600 == 0x600 and not source.access & 0x8000, 'Only original abstract interfaces')
+    need(not source.access & 0x8000 and (structural or source.access & 0x600 == 0x600),
+         'Original Class declaration, or strict original abstract interface')
     need(len(source.methods) == len(catalogue['method_ids']) == len(compiler['methods']), 'Whole original/shard method inventory')
     methods = []
     for slot, (uid, original, emitted) in enumerate(zip(catalogue['method_ids'], source.methods, compiler['methods'])):
-        need(source.code(original) is None and not any(name == 'Code' for name, _ in original['attrs']), 'Declaration cannot have Code')
-        need(original['access'] & 0x400 and not original['access'] & 0x100, 'Every declaration must be abstract and non-native')
-        need(original['name'] not in ('<init>', '<clinit>'), 'No initializer in declaration supplement')
+        code = source.code(original)
+        if not structural:
+            need(code is None and not any(name == 'Code' for name, _ in original['attrs']), 'Declaration cannot have Code')
+            need(original['access'] & 0x400 and not original['access'] & 0x100, 'Every declaration must be abstract and non-native')
+            need(original['name'] not in ('<init>', '<clinit>'), 'No initializer in declaration supplement')
         need((emitted['id'], emitted['name'], emitted['descriptor']) == (uid, original['name'], original['descriptor']), 'Exact original declaration UID/slot/descriptor')
-        need(emitted['stage'] == 'declaration' and emitted['code_sha256'] is None
-             and emitted['operand_verified'] is False and emitted['assembly_emitted'] is False
-             and emitted['assembly_unit'] is None and emitted['diagnostic'] is None
-             and emitted['references'] == [] and emitted['bindings'] == [], 'Actual compiler declaration has no executable backend')
+        if code is None:
+            need(emitted['stage'] == 'declaration' and emitted['code_sha256'] is None
+                 and emitted['operand_verified'] is False and emitted['assembly_emitted'] is False
+                 and emitted['assembly_unit'] is None and emitted['diagnostic'] is None
+                 and emitted['references'] == [] and emitted['bindings'] == [], 'Actual compiler declaration has no executable backend')
+        else:
+            need(structural and not original['access'] & 0x500
+                 and emitted['code_sha256'] == hashlib.sha256(code['bytes']).hexdigest(),
+                 'Every original Java Code identity is retained; its execution is not admitted by structural selection')
         methods.append(dict(method_id=uid, slot=slot, name=original['name'], descriptor=original['descriptor'],
-            access=original['access'], Code_present=False, native=False, compiler=emitted,
+            access=original['access'], Code_present=code is not None, native=bool(original['access'] & 0x100), compiler=emitted,
             attributes=[dict(name=name, size=len(data), sha256=hashlib.sha256(data).hexdigest()) for name, data in original['attrs']]))
     fields = [dict(field, constant_symbol=(source.symbol(field['constant_value']) if field['constant_value'] is not None else None)) for field in source.fields]
     return source, methods, fields
@@ -105,27 +113,31 @@ def normal_rows(path, wanted):
 
 
 def metadata_declaration(catalogue, methods, type_record, type_row, jcls_source, mhrm_source,
-                         mhrm_range, normal_range, rows, names, payloads, method_facts):
+                         mhrm_range, normal_range, rows, names, payloads, method_facts, *, structural=False):
     cid = catalogue['id']
     nameid, loader, flags, reserved = type_row
     jl, ml = jcls_source.splitlines(), mhrm_source.splitlines()
     j = list(map(int, jl[1].strip()[6:].split(',')))
     m = list(map(int, ml[0].strip()[6:].split(',')))
     need(nameid != 0xffffffff and (loader, flags, reserved) == (2, 1, 0), 'Current named application TypeRow')
-    need(type_record['id'] == cid and type_record['kind'] == 2 and type_record['name'] == catalogue['name']
+    interface = bool(catalogue['access'] & 0x200)
+    need(type_record['id'] == cid and type_record['kind'] == (2 if interface else 1)
+         and (structural or interface) and type_record['name'] == catalogue['name']
          and type_record['source_sha256'] == catalogue['origin']['sha256']
          and type_record['defining_loader'] == catalogue['origin']['loader'], 'Exact original TYPE interface identity')
     need(jl[0].strip() == 'QWORD OFFSET boom_t' + str(cid) and jl[2].strip() == 'QWORD 0'
-         and j[1] == 0xffffffff and j[2] == m[2] == loader and not j[4] & 2
+         and j[1] == (0xffffffff if interface else type_record['parent_component'])
+         and j[2] == m[2] == loader and not j[4] & 2
          and j[5] == m[1] == catalogue['access'] and m[0] == type_record['parent_component'], 'Actual JCLS/MHRM interface declarations')
     ids = catalogue['method_ids']
     need(not ids or ids == list(range(ids[0], ids[0] + len(ids))), 'Original whole method UID range is contiguous')
     need(mhrm_range == ([ids[0], len(ids)] if ids else [0, 0]), 'Actual MHRM original method UID range')
+    normal = [method for method in methods if method['name'] not in ('<init>', '<clinit>')]
     first, count, status, zero = normal_range
-    need(count == len(methods) and status == 1 and zero == 0, 'Actual NMTH complete original declaration range')
+    need(count == len(normal) and status == 1 and zero == 0, 'Actual NMTH complete original normal-method declaration range')
     result = []
-    for slot, method in enumerate(methods):
-        index = first + slot
+    for ordinal, method in enumerate(normal):
+        slot, index = method['slot'], first + ordinal
         lines = rows[index].splitlines()
         head = list(map(int, lines[0].strip()[6:].split(',')))
         need(head == [cid, slot, method['access'] & 0x1dff, len(method['parameter_types'])], 'NMTH declaration owner/slot/modifiers/parameter count')
@@ -137,14 +149,21 @@ def metadata_declaration(catalogue, methods, type_record, type_row, jcls_source,
              and payloads.get((index, 'exceptions'), []) == exceptions, 'Actual NMTH descriptor parameter/exception TYPE payloads')
         unavailable = any(value is None for value in method['parameter_types'] + method['exception_types'] + [method['return_type']])
         need(list(map(int, lines[2].strip()[6:].split(','))) == [len(exceptions), int(unavailable)], 'Actual NMTH exception count/unavailable flag')
-        need(lines[3].strip() == f'QWORD OFFSET normal_method_{index}_name' and lines[15].strip() == 'QWORD 0', 'Actual NMTH declaration name/backend0')
+        backend = lines[15].strip()
+        need(lines[3].strip() == f'QWORD OFFSET normal_method_{index}_name'
+             and (backend == 'QWORD 0' or structural and re.fullmatch(r'QWORD OFFSET [A-Za-z_][A-Za-z_0-9]*', backend)),
+             'Actual NMTH declaration name and preserved backend (not executable admission)')
+        need(not method['access'] & 0x400 or backend == 'QWORD 0', 'Abstract declaration has no executable backend')
         length = int(lines[4].strip()[6:].split(',')[0])
         need(int(lines[4].strip()[6:].split(',')[1]) == (method['return_type'] if method['return_type'] is not None else 0xffffffff), 'Actual NMTH descriptor return TYPE')
         need(method_facts[method['method_id']] == 0, 'Original application declaration is not trusted CallerSensitive')
         need(length * 2 == len(names[index]) and names[index].decode('utf-16-le', 'surrogatepass') == method['name'], 'Whole actual declaration name')
         result.append(dict(**method, NMTH_record=index, NMTH_row_offset=index * 144,
-            NMTH_backend_offset=index * 144 + 136, NMTH_backend=0, NMTH_Source=rows[index],
+            NMTH_backend_offset=index * 144 + 136, NMTH_backend=(0 if backend == 'QWORD 0' else backend), NMTH_Source=rows[index],
             NMTH_parameter_payload=parameters, NMTH_exception_payload=exceptions, MHRM_CallerSensitive=0))
+    if structural:
+        result = sorted(result + [dict(method, NMTH_record=None, normal_method_view=False)
+            for method in methods if method['name'] in ('<init>', '<clinit>')], key=lambda value: value['slot'])
     return dict(class_id=cid, name=catalogue['name'], original_Class_SHA256=catalogue['origin']['sha256'],
         access=catalogue['access'], original_method_ids=ids, methods=result, TYPE=type_record,
         TypeRow16=list(type_row), JCLS_Row48_Source=jcls_source, MHRM_ClassRows64_Source=mhrm_source,
@@ -152,7 +171,7 @@ def metadata_declaration(catalogue, methods, type_record, type_row, jcls_source,
         interface_reflection_parent=j[1], VM_Classfile_parent=type_record['parent_component'])
 
 
-def project(args):
+def project(args, *, structural=False, schema=SCHEMA):
     A = module('declaration_archive', ROOT / 'scripts/class-shared-archive-source.py')
     F = module('declaration_family', ROOT / 'scripts/class-archive-family-source.py')
     X = A.Inputs()
@@ -193,7 +212,7 @@ def project(args):
                 continue
             data = jar.read(row['origin']['jar_entry'])
             source = P.Source(data)
-            if source.access & 0x600 == 0x600 and all(source.code(method) is None for method in source.methods):
+            if structural or source.access & 0x600 == 0x600 and all(source.code(method) is None for method in source.methods):
                 candidates[cid], raw[cid] = row, data
     wanted = set(candidates)
     need(wanted, 'Original abstract declaration candidates')
@@ -245,8 +264,9 @@ def project(args):
     records = []
     for cid in sorted(wanted):
         try:
+            need(cid in types and cid in states, 'Original Class TYPE and class-state metadata must both exist')
             row, data = candidates[cid], raw[cid]
-            source, methods, fields = declaration_inventory(row, data, compiler[cid], P)
+            source, methods, fields = declaration_inventory(row, data, compiler[cid], P, structural=structural)
             _, _, original_methods = N.original_methods(data)
             for method, original in zip(methods, original_methods):
                 parameters, returns = N.descriptor_types(method['descriptor'])
@@ -256,18 +276,29 @@ def project(args):
                     exception_types=[resolve('L' + name + ';') for name in original['exceptions']])
             state = states[cid]
             need(state['source_sha256'] == row['origin']['sha256'] and state['name'] == row['name']
-                 and state['access'] == row['access'] and state['initializer'] is None and state['diagnostic'] is None,
-                 'Original declaration class-state identity, no missing initializer Code')
-            need(len(state['fields']) == len(fields) and all((a['name'], a['descriptor'], a['access'], a['constant']) ==
-                 (b['name'], b['descriptor'], b['access'], b['constant_value']) for a, b in zip(state['fields'], fields)), 'Complete original field/ConstantValue inventory')
+                 and state['access'] == row['access'] and (structural or state['initializer'] is None and state['diagnostic'] is None),
+                 'Original declaration class-state identity; structural selection does not initialize a class')
+            if structural:
+                initializers = [method for method in methods if method['name'] == '<clinit>']
+                need(len(initializers) <= 1 and bool(initializers) == (state['initializer'] is not None),
+                     'Whole original initializer inventory is preserved')
+                if initializers:
+                    init = initializers[0]
+                    need(state['initializer']['method'] == init['method_id']
+                         and state['initializer']['code_sha256'] == init['compiler']['code_sha256'], 'Original initializer UID and Code SHA')
+            state_fields = [field for field in fields if field['access'] & 8] if structural else fields
+            need(len(state['fields']) == len(state_fields) and all((a['name'], a['descriptor'], a['access'], a['constant']) ==
+                 (b['name'], b['descriptor'], b['access'], b['constant_value']) for a, b in zip(state['fields'], state_fields)),
+                 'Complete original static-field/ConstantValue inventory')
             record = metadata_declaration(row, methods, types[cid], struct.unpack_from('<4I', type_rows, cid * 16),
-                jrows[cid], mrows[cid], list(map(int, mranges[cid].strip()[6:].split(','))), nranges[cid], nrows, nnames, payloads, facts)
+                jrows[cid], mrows[cid], list(map(int, mranges[cid].strip()[6:].split(','))), nranges[cid], nrows, nnames, payloads, facts,
+                structural=structural)
             record.update(original_fields=fields, original_class_state=state, compiler_shard=X.refs['compiler_shard/' + str(cid // 256)],
                 runtime_initialization_executed=False, ConstantValue_initialized_claimed=False)
             records.append(record)
         except ValueError as error:
             rejected.append(dict(class_id=cid, name=candidates[cid]['name'], reason=str(error)))
-    selection = dict(schema=SCHEMA, Source_epoch=model['Source_epoch'], namespace=X.refs['namespace'],
+    selection = dict(schema=schema, Source_epoch=model['Source_epoch'], namespace=X.refs['namespace'],
         origin_source_id=origin, records=records, excluded=rejected)
     return A, X, model, namespace, selection
 

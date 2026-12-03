@@ -23,6 +23,9 @@ pub enum Type {
     BootstrapClassArray,
     MetadataReference(usize),
     ReferenceJoin(usize),
+    /// Method-local verifier identity for an unresolved symbolic descriptor.
+    /// This is not a Java TYPE/JCLS/namespace ID and must never index metadata.
+    DeferredReference(usize),
     Uninitialized(usize),
     UninitializedThis,
     UninitializedLinked(usize, usize),
@@ -105,6 +108,7 @@ impl Type {
                 | Self::BootstrapClassArray
                 | Self::MetadataReference(_)
                 | Self::ReferenceJoin(_)
+                | Self::DeferredReference(_)
         )
     }
     fn reference_slot(self) -> bool {
@@ -354,6 +358,11 @@ enum Op {
     Nop,
     Constant(Type, u64),
     ExternalCall(String, Signature, bool),
+    /// Resolve an absent CP owner at this instruction, before a null check.
+    /// The Source-bound runtime contract must produce the real linkage error.
+    ResolutionFailure(String, Vec<Type>, bool),
+    /// Null checkcast/instanceof succeeds without resolving its target (6.5).
+    DeferredCast(String, Type, bool),
     StringLiteral(usize),
     ClassLiteral(usize),
     ClassIntrinsic(ClassIntrinsic, Signature),
@@ -769,6 +778,9 @@ fn constant(class: &ClassFile, index: u16, wide: bool) -> Result<Op> {
 pub(super) type InterfaceLink = (usize, Signature, Vec<usize>, Vec<usize>);
 
 pub(super) trait StaticLinker {
+    fn deferred_class(&self, _: &str, _: u16, _: u8) -> Result<Option<(String, Type)>> {
+        Ok(None)
+    }
     fn symbolic_reference(
         &self,
         _: &super::symbolic::Constant,
@@ -1199,6 +1211,7 @@ pub(super) trait StaticLinker {
 
 pub(super) enum SymbolicReference {
     ExternalCall(String, Signature, bool),
+    ResolutionFailure(String, Vec<Type>, bool),
     DirectCall {
         method: usize,
         signature: Signature,
@@ -2782,6 +2795,20 @@ fn verify_method_with_links(
                         frame.stack.push(sig.result);
                     }
                 }
+                Op::ResolutionFailure(_, operands, constructor) => {
+                    ensure!(
+                        !constructor,
+                        "A reachable unresolved constructor has no verified uninitialized receiver"
+                    );
+                    for ty in operands.iter().rev() {
+                        pop(&mut frame, *ty)?;
+                    }
+                    frame.stack.clear();
+                }
+                Op::DeferredCast(_, ty, instance_of) => {
+                    pop(&mut frame, Type::AnyRef)?;
+                    frame.stack.push(if *instance_of { Type::I32 } else { *ty });
+                }
                 Op::StaticLoad(field) => frame.stack.push(field.ty),
                 Op::StaticStore(field) => pop(&mut frame, field.ty)?,
                 Op::NewObject | Op::NewLinkedObject(_) | Op::NewString => {
@@ -3037,7 +3064,7 @@ fn verify_method_with_links(
         })();
         result.with_context(|| format!("Verification at bytecode {pc}"))?;
         let successors = match &inst.op {
-            Op::Return(_) | Op::Throw => Vec::new(),
+            Op::Return(_) | Op::Throw | Op::ResolutionFailure(_, _, _) => Vec::new(),
             Op::Goto(dest) | Op::BootGuard(_, _, _, dest) => vec![*dest],
             Op::If(_, dest) | Op::IfPair(_, dest) | Op::IfNull(_, dest) | Op::IfRefs(_, dest) => {
                 vec![*dest, inst.next]
@@ -3547,6 +3574,9 @@ pub(super) fn prepare_symbolic_method(
                 SymbolicReference::ExternalCall(label, sig, receiver) => {
                     Op::ExternalCall(label, sig, receiver)
                 }
+                SymbolicReference::ResolutionFailure(label, operands, constructor) => {
+                    Op::ResolutionFailure(label, operands, constructor)
+                }
                 SymbolicReference::DirectCall {
                     method,
                     signature,
@@ -3703,7 +3733,11 @@ pub(super) fn prepare_symbolic_method(
                 let C::Class(name) = &unit.constants[&raw.constant().unwrap()] else {
                     bail!("Missing allocation class")
                 };
-                Op::NewLinkedObject(links.allocate_class(class, name)?)
+                if let Some((label, _)) = links.deferred_class(name, raw.constant().unwrap(), op)? {
+                    Op::ResolutionFailure(label, vec![], false)
+                } else {
+                    Op::NewLinkedObject(links.allocate_class(class, name)?)
+                }
             }
             0xbc => {
                 let O::PrimitiveArray(atype) = raw.operand else {
@@ -3730,8 +3764,18 @@ pub(super) fn prepare_symbolic_method(
                         1,
                     )
                 };
-                let (id, ty) = links.typed_array(class, &descriptor, dimensions)?;
-                Op::NewTypedArray(id, ty, dimensions)
+                ensure!(
+                    dimensions > 0
+                        && usize::from(dimensions)
+                            <= descriptor.bytes().take_while(|byte| *byte == b'[').count(),
+                    "Invalid array dimensions"
+                );
+                if let Some((label, _)) = links.deferred_class(name, raw.constant().unwrap(), op)? {
+                    Op::ResolutionFailure(label, vec![Type::I32; usize::from(dimensions)], false)
+                } else {
+                    let (id, ty) = links.typed_array(class, &descriptor, dimensions)?;
+                    Op::NewTypedArray(id, ty, dimensions)
+                }
             }
             0xbe => Op::ArrayLength,
             0xbf => Op::Throw,
@@ -3739,11 +3783,17 @@ pub(super) fn prepare_symbolic_method(
                 let C::Class(name) = &unit.constants[&raw.constant().unwrap()] else {
                     bail!("Missing cast target")
                 };
-                let (id, ty) = links.type_target(class, name)?;
-                if op == 0xc0 {
-                    Op::CheckCast(id, ty)
+                if let Some((label, ty)) =
+                    links.deferred_class(name, raw.constant().unwrap(), op)?
+                {
+                    Op::DeferredCast(label, ty, op == 0xc1)
                 } else {
-                    Op::InstanceOf(id)
+                    let (id, ty) = links.type_target(class, name)?;
+                    if op == 0xc0 {
+                        Op::CheckCast(id, ty)
+                    } else {
+                        Op::InstanceOf(id)
+                    }
                 }
             }
             0xc2 | 0xc3 => Op::Monitor(op == 0xc2),
@@ -4619,6 +4669,34 @@ fn emit_prepared_function(
                 emit(format!("jmp {symbol}_throw"));
                 emit(format!("{label}_string_ready:"));
                 emit(format!("mov {}, rax", stack(depth)));
+            }
+            Op::ResolutionFailure(target, _, _) | Op::DeferredCast(target, _, _) => {
+                ensure!(
+                    context32,
+                    "Deferred linkage requires Context32 materialization/handlers"
+                );
+                if matches!(inst.op, Op::DeferredCast(_, _, _)) {
+                    emit(format!("cmp {},0", stack(depth - 1)));
+                    emit(format!("je {label}_unresolved_null"));
+                }
+                emit("mov rcx,QWORD PTR [rsp+48]".into());
+                emit(format!("mov DWORD PTR [rcx+4],{}", inst.pc));
+                emit(format!("mov DWORD PTR [rcx+8],{index}"));
+                emit(format!("call {target}"));
+                emit("mov r10,QWORD PTR [rsp+48]".into());
+                emit("cmp DWORD PTR [r10],0".into());
+                emit(format!("jne {symbol}_throw"));
+                // An unimplemented/incorrect contract may not return a fake
+                // successful result. The real helper must return kind9 or a
+                // materialized pending Throwable, with this PC/UID preserved.
+                emit("mov DWORD PTR [r10],20".into());
+                emit(format!("jmp {symbol}_throw"));
+                if let Op::DeferredCast(_, _, instance_of) = inst.op {
+                    emit(format!("{label}_unresolved_null:"));
+                    if instance_of {
+                        emit(format!("mov {},0", stack(depth - 1)));
+                    }
+                }
             }
             Op::ExternalCall(target, sig, receiver) => {
                 emit("mov r10,QWORD PTR [rsp+48]".into());

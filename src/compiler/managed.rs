@@ -133,6 +133,7 @@ pub fn normalize_bits(ty: Type, bits: u64) -> u64 {
         | Type::MetadataReference(_)
         | Type::ReferenceJoin(_) => bits,
         Type::Uninitialized(_)
+        | Type::DeferredReference(_)
         | Type::UninitializedString(_)
         | Type::UninitializedThis
         | Type::UninitializedLinked(_, _)

@@ -1,0 +1,17 @@
+{
+  "schema": "original_class_structural_selection_supplement_v1",
+  "abi": 1,
+  "scope": "Original same-JAR Class loading structure, separately from executable Code qualification",
+  "original_inventory": "Whole original Class SHA/name/access/fields/ConstantValue and every method UID/slot/name/descriptor/Code SHA must match the actual compiler shard",
+  "current_metadata": "Actual named TYPE/JCLS/MHRM, complete normal-method NMTH names/signatures/flags/unavailable values and preserved backend slots; initialization inventory is retained without execution",
+  "constructors": "Original declarations and MHRM whole UID range retained. Constructor reflection providers and constructor Code execution are not admitted by this selection",
+  "unresolved_descriptors": "A missing signature type remains FFFFFFFF/unavailable in the existing metadata; no replacement Java class/type/ID is invented and no loading-time exception is fabricated",
+  "execution": "This producer admits no method body, native implementation, class initialization, verification/linked state, or missing-type reflection behavior. Original Code qualification and explicit diagnostics remain in force",
+  "consumption": "Reopen all original Classes/shards and current metadata and compare the complete projection; neither embedded rows nor recomputed cached digests are validating authority",
+  "hierarchy": "Separate family definition projection must still prove every real direct superclass/interface, module, package, original byte book and actual protection-domain binding",
+  "Java_IDs_added": 0,
+  "roots_added": 0,
+  "loaded_entries_seeded": false,
+  "coverage": [0, 0, 0],
+  "runtime_or_game_completion_claimed": false
+}
