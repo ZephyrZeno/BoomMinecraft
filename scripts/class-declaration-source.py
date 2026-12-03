@@ -172,8 +172,10 @@ def metadata_declaration(catalogue, methods, type_record, type_row, jcls_source,
 
 
 def project(args, *, structural=False, schema=SCHEMA):
+    original_jar = getattr(args, 'original_jar', None)
     A = module('declaration_archive', ROOT / 'scripts/class-shared-archive-source.py')
-    F = module('declaration_family', ROOT / 'scripts/class-archive-family-source.py')
+    F = module('declaration_family', ROOT / ('.boom/class-declaration-admission-v721-a/selector-before/class-archive-family-source.py'
+        if original_jar is not None else 'scripts/class-archive-family-source.py'))
     X = A.Inputs()
     X.pin('Source_API', __file__)
     X.pin('ABI', ROOT / 'native-config/class-declaration-source-abi.json')
@@ -202,14 +204,54 @@ def project(args, *, structural=False, schema=SCHEMA):
     with X.pin('catalogue', protocol['original_Source_Class_plan']).open(encoding='utf8') as stream:
         classes = {row['id']: row for row in map(json.loads, stream)}
     origin = classes[args.base_class]['origin']['source_id']
-    jar_path = X.pin('original_JAR', protocol['Json_factory']['CodeSource_archive'])
+    origin_binding = None
+    if original_jar is not None:
+        need(classes[args.base_class]['origin']['loader'] == 'vanilla-application'
+             and not classes[args.base_class]['origin'].get('generated'), 'Original application source base Class required')
+        lock_api = X.module('original_lock_identity_API', ROOT / 'scripts/normal-protection-domains-source.py')
+        lock = X.read('original_server_lock', getattr(args, 'server_lock', ROOT / '.boom/locks/server.json'))
+        need(lock['schema'] == 1 and lock['side'] == 'server' and lock['game_version'] == '1.21.1'
+             and lock['java']['major'] == 21 and lock_api.lock_identity(lock) == lock['fingerprint']
+             and lock['fingerprint'] == summary['input_fingerprint'], 'Original server lock/IR namespace identity')
+        need(len(lock['classpath']) == len(set(lock['classpath'])) and origin in lock['classpath'], 'Unique original classpath source')
+        locked, = [row for row in lock['files'] if row['id'] == origin]
+        need(locked['role'] in ('library', 'server-game') and Path(locked['path']).resolve() == Path(original_jar).resolve(),
+             'Selected original JAR role and resolved path must equal its server lock entry')
+        jar_path = X.pin('original_JAR', locked)
+        group = {row['class_id']: row['domain_index'] for row in factory['bindings']}
+        domains = {group[cid] for cid, row in classes.items() if row['origin']['source_id'] == origin
+            and row['origin']['loader'] == 'vanilla-application' and cid in group}
+        need(len(domains) == 1, 'One existing Source PD domain for the original JAR')
+        domain, = domains
+        need(all(cid in group and group[cid] == domain for cid, row in classes.items()
+             if row['origin']['source_id'] == origin and row['origin']['loader'] == 'vanilla-application'),
+             'Every original JAR Class retains the same complete Source PD binding')
+        recipe = factory['groups'][domain]
+        need(recipe['domain_index'] == domain and recipe['loader'] == 'vanilla-application'
+             and origin in recipe['source_ids']
+             and Path(recipe['code_source']['archive']['path']).resolve() == jar_path
+             and recipe['code_source']['archive']['digest']['sha256'] == locked['digest']['sha256'],
+             'Original JAR and existing PD CodeSource recipe identity')
+        origin_binding = dict(original_server_lock=X.refs['original_server_lock'], input_fingerprint=lock['fingerprint'],
+            source_id=origin, role=locked['role'], classpath_index=lock['classpath'].index(origin),
+            original_JAR=X.refs['original_JAR'], PD_factory_model=X.refs['PD_factory'],
+            source_PD_domain_index=domain, original_CodeSource=recipe['code_source'],
+            runtime_PD_constructed_claimed=False, dependency_loading_claimed=False)
+    else:
+        jar_path = X.pin('original_JAR', protocol['Json_factory']['CodeSource_archive'])
     candidates, raw, rejected = {}, {}, []
     with zipfile.ZipFile(jar_path) as jar:
         entries = jar.namelist()
         need(not any(name.upper().startswith('META-INF/') and name.upper().endswith(('.SF', '.RSA', '.DSA', '.EC')) for name in entries), 'Unsigned fixed original archive')
+        if origin_binding is not None:
+            need(entries.count('META-INF/MANIFEST.MF') <= 1, 'Unambiguous original JAR Manifest')
+            manifest = jar.read('META-INF/MANIFEST.MF') if 'META-INF/MANIFEST.MF' in entries else None
+            origin_binding['original_Manifest'] = (dict(jar_entry='META-INF/MANIFEST.MF', size=len(manifest),
+                sha256=hashlib.sha256(manifest).hexdigest(), original_bytes_hex=manifest.hex()) if manifest is not None else None)
         for cid, row in classes.items():
             if row['origin']['source_id'] != origin or row['origin']['loader'] != 'vanilla-application':
                 continue
+            need(entries.count(row['origin']['jar_entry']) == 1, 'Unambiguous selected original Class JAR entry')
             data = jar.read(row['origin']['jar_entry'])
             source = P.Source(data)
             if structural or source.access & 0x600 == 0x600 and all(source.code(method) is None for method in source.methods):
@@ -226,6 +268,12 @@ def project(args, *, structural=False, schema=SCHEMA):
     type_rows = X.pin('TypeRows', definition['inputs']['registry_table/type_rows']).read_bytes()
     with zipfile.ZipFile(X.pin('TYPE_index', targets['original_TYPE_index'])) as z:
         types = {row['id']: row for row in map(json.loads, z.open('types.jsonl')) if row['id'] in wanted}
+        runtime_rows = ({row['type_id']: row for row in map(json.loads, z.open('runtime.jsonl')) if row['type_id'] in wanted}
+            if origin_binding is not None else None)
+    layouts = None
+    if origin_binding is not None:
+        with X.pin('original_packed_layout_table', summary['layouts']).open(encoding='utf8') as stream:
+            layouts = {row['class_id']: row for row in map(json.loads, stream) if row['class_id'] in wanted}
     with zipfile.ZipFile(X.pin('descriptor_TYPE_index', summary['runtime_metadata']['index'])) as z:
         descriptor_types = { (row['defining_loader'], row['name']): row['id'] for row in map(json.loads, z.open('types.jsonl')) }
     lookup, _, _, _ = H.source_model(list(classes.values()))
@@ -295,11 +343,26 @@ def project(args, *, structural=False, schema=SCHEMA):
                 structural=structural)
             record.update(original_fields=fields, original_class_state=state, compiler_shard=X.refs['compiler_shard/' + str(cid // 256)],
                 runtime_initialization_executed=False, ConstantValue_initialized_claimed=False)
+            if origin_binding is not None:
+                layout = layouts[cid]
+                need(layout['source_sha256'] == row['origin']['sha256'] and layout['name'] == row['name']
+                     and layout['defining_loader'] == row['origin']['loader'], 'Original packed layout identity')
+                if types[cid]['kind'] == 1:
+                    rt = runtime_rows[cid]
+                    need(layout['candidate'] is not None and rt['payload_bytes'] == layout['candidate']['payload_bytes']
+                         and rt['reference_prefix'] == layout['candidate']['reference_prefix'], 'Original instance layout and RTYP dimensions')
+                record['original_packed_layout'] = layout
+                record['original_RTYP'] = runtime_rows.get(cid)
+                record['instance_allocation_admitted'] = False
+                record['source_PD_domain_index'] = origin_binding['source_PD_domain_index']
+                record['origin_loader'] = 'vanilla-application'
             records.append(record)
         except ValueError as error:
             rejected.append(dict(class_id=cid, name=candidates[cid]['name'], reason=str(error)))
     selection = dict(schema=schema, Source_epoch=model['Source_epoch'], namespace=X.refs['namespace'],
         origin_source_id=origin, records=records, excluded=rejected)
+    if origin_binding is not None:
+        selection['original_origin_binding'] = origin_binding
     return A, X, model, namespace, selection
 
 
@@ -342,7 +405,9 @@ def validate(path, *, namespace, epoch, closure, sourcev, origin, classes, raw):
     # The selection record is compared with that projection; its own embedded
     # compiler/Source strings are never used as the validating authority.
     _, actual_inputs, _, _, expected = project(argparse.Namespace(
-        archive_source=Path(proof['inputs']['archive_Source']['path']), base_class=proof['base_ClassID']))
+        archive_source=Path(proof['inputs']['archive_Source']['path']), base_class=proof['base_ClassID'],
+        original_jar=(Path(proof['inputs']['original_JAR']['path']) if 'original_server_lock' in proof['inputs'] else None),
+        server_lock=Path(proof['inputs']['original_server_lock']['path']) if 'original_server_lock' in proof['inputs'] else ROOT / '.boom/locks/server.json'))
     need(actual_inputs.refs == proof['inputs'] and selection == expected,
          'Declaration records equal the complete actual shard/metadata Source projection')
     actual_inputs.unchanged()
@@ -363,5 +428,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive-source', type=Path, default=DEFAULT)
     parser.add_argument('--base-class', type=int, default=51029)
+    parser.add_argument('--original-jar', type=Path)
+    parser.add_argument('--server-lock', type=Path, default=ROOT / '.boom/locks/server.json')
     parser.add_argument('--output', type=Path, required=True)
     print(json.dumps(prepare(parser.parse_args())), flush=True)

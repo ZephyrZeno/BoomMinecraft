@@ -1,6 +1,8 @@
 {
   "schema": "original_class_structural_selection_supplement_v1",
   "abi": 1,
+  "optional_original_JAR": "--original-jar PATH selects the base_ClassID original source_id; the whole JAR role/resolved path/hash/classpath position must match the original server lock and IR input fingerprint. Raw Manifest bytes are preserved from that JAR, never synthesized. Default Core-JAR selection is unchanged.",
+  "original_PD": "For an explicitly selected original JAR, preserve its existing Source PD factory domain and CodeSource identity; structural selection neither constructs nor binds a runtime domain. Cross-origin hierarchy dependencies remain facts for the separate loader/definition closure.",
   "scope": "Original same-JAR Class loading structure, separately from executable Code qualification",
   "original_inventory": "Whole original Class SHA/name/access/fields/ConstantValue and every method UID/slot/name/descriptor/Code SHA must match the actual compiler shard",
   "current_metadata": "Actual named TYPE/JCLS/MHRM, complete normal-method NMTH names/signatures/flags/unavailable values and preserved backend slots; initialization inventory is retained without execution",

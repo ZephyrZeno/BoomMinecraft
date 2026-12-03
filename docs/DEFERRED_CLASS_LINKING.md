@@ -66,6 +66,23 @@ receiver-null checks, distinct symbolic types, original handlers and scalar/arra
 compatibility. These are compiler-host tests and ASM Source emission, not execution
 of those11 methods in the game image.
 
+The composable `class_resolution_missing.asm.inc` now has a Source-only producer
+and four regression groups with eight rejected cases. It preserves full pending
+QWORD guards and original failure origins, and plans calls to original CNFE(String),
+NCDFE(String), and the synchronized Throwable.initCause normal entry before
+publishing a real typed pending exception. Four actual deferred imports get tail
+shims; seven additional bindings remain inventory only. No production Pool is
+generated: the closed-profile and per-name negative gates stay zero. Original
+Class/Code and all generated Source replay, including a read-only verification
+mode, pass. This bridge has no ML/LINK/Native admission and is not in the game image.
+
+A separate input inventory checks all31 locked JARs, their Java21 effective class
+entries, and the locked extracted JDK classes for the two Commons CSV names.
+Neither name is present. These input facts alone do not establish the actual
+loader's fixed search policy, lifetime, transform exclusions or positive-first
+lookup behavior; they do not enable the bridge. Catalog omission or coverage0
+continues to be insufficient evidence of absence.
+
 | Ignored evidence | SHA256 |
 | --- | --- |
 | `.boom/class-structural-admission-v722-a/source-c/verification.json` | `452e14ad1eb546045885b9dc5771f8828df595ef59c988b218cae0225113d822` |

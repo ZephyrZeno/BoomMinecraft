@@ -1,0 +1,106 @@
+{
+  "schema": "class_resolution_missing_ABI_v1",
+  "architecture": "Windows_x64_MASM",
+  "service": "boom_class_resolution_missing",
+  "signature": "RCX=Context32*, RDX=RLCM192*, R8D=Row48 index, R9D=Source initiating-loader key; RAX=0",
+  "context": {
+    "bytes": 32,
+    "kind_D": 0,
+    "pc_D": 4,
+    "method_UID_D": 8,
+    "depth_D": 12,
+    "pending_Throwable_Q": 16,
+    "opaque_EXVM_Q": 24,
+    "first_error": "Any nonzero kind or any nonzero full pending QWORD returns before metadata, allocation or callback work.",
+    "successful_bridge": "Only after boom_exception_set32 returns 16 and confirms the exact newly constructed NCDFE pending oop, restore the original PC/UID/depth/opaque+24. Preserve the new kind16/pending.",
+    "callback_failure": "Every ensure/allocation/String factory/original Java call is followed by kind and full pending guards. Preserve the first real failure and its Context origin; do not replace it with NCDFE or restore the old use-site origin.",
+    "opaque_EXVM": "Never install a synthetic EXVM. A successful bridge preserves its original value, including null."
+  },
+  "pool": {
+    "bytes": 192,
+    "immutable": true,
+    "magic": "0x4D434C52",
+    "ABI": 1,
+    "fields": {
+      "magic_D": 0,
+      "ABI_D": 4,
+      "bytes_D": 8,
+      "row_count_D": 12,
+      "source_epoch_Q": 16,
+      "heap_cell_Q": 24,
+      "PLAT2_String_copy_pool_Q": 32,
+      "String_CLAS64_Q": 40,
+      "CNFE_CLAS64_Q": 48,
+      "CNFE_OBJ_C_layout_Q": 56,
+      "original_CNFE_String_normal_entry_Q": 64,
+      "NCDFE_CLAS64_Q": 72,
+      "NCDFE_OBJ_C_layout_Q": 80,
+      "original_NCDFE_String_normal_entry_Q": 88,
+      "original_Throwable_initCause_normal_entry_Q": 96,
+      "RTYP_map_Q": 104,
+      "Throwable_TYPE_Q": 112,
+      "rows48_Q": 120,
+      "UTF16_units_Q": 128,
+      "UTF16_unit_count_D": 136,
+      "closed_source_profile_qualified_D": 140,
+      "closed_source_profile_SHA256_pointer_Q": 144,
+      "reserved_zero_Q": [152, 160, 168, 176, 184]
+    },
+    "row_count_maximum": 1048576,
+    "source_epoch": "Nonzero, derived from the full immutable Source/classpath/loader/transform/layout closure, identical in each admitted row.",
+    "heap_binding": "heap_cell and PLAT2+16 must be the same pointer to the same live heap. CLAS/layout/RTYP/String factory/Java entries must all belong to that exact Source generation.",
+    "borrowed_lifetime": "Pool, rows, proof digests, UTF16 units, code and metadata remain loaded and immutable through all Java callbacks and the pending object's heap lifetime. Heap binding does not change during a call."
+  },
+  "row": {
+    "bytes": 48,
+    "fields": {
+      "internal_name_offset_D": 0,
+      "internal_name_length_D": 4,
+      "binary_name_offset_D": 8,
+      "binary_name_length_D": 12,
+      "initiating_loader_key_D": 16,
+      "negative_proof_qualified_D": 20,
+      "source_epoch_Q": 24,
+      "negative_proof_SHA256_pointer_Q": 32,
+      "reserved_zero_Q": 40
+    },
+    "names": "Exact original internal slash name and dotted binary name. Equal lengths 1..65535 UTF16 units; no formatting, replacement default or catalog spelling guess at run time.",
+    "loader_keys": {"bootstrap": 0, "platform": 1, "application": 2},
+    "unsupported": "Unknown/custom loader keys, mismatching loader/epoch, zero qualification, absent proof or unbound allocation/callback inputs produce kind20 while pending stays null."
+  },
+  "negative_qualification": {
+    "flags": "Only 0 or 1. Nonzero digest pointers/flags are trusted generated metadata, never proof by themselves or an application-controlled capability.",
+    "required": [
+      "Complete original locked classpath and runtime-module search inventory, with original archives/runtime image bytes and their hashes, effective Java21 multi-release rules, exact case and all search roots accounted for.",
+      "Original caller/constant-pool or reflective descriptor evidence identifies the exact requested internal name and Source initiating-loader identity.",
+      "The actual VM uses that fixed original parent-delegation/search profile in this Source epoch; no extra search root, dynamic definition, classpath mutation, agent, transform or custom-loader behavior can supply the class.",
+      "Negative is proven across every relevant parent and initiating-loader search domain. Catalog omission, selected-Code omission, a null Class mirror, a missing archive eligibility row or a Core coverage0 miss is insufficient.",
+      "The original Java exception constructors, synchronized initCause normal entry, CLAS/layout/RTYP/Throwable and String-factory dependencies are machine-bound to the same live heap before any qualified call."
+    ],
+    "current_Source_producer": "Emits original Class/Code facts, composable service TU, actual deferred-call shim plan and only unqualified rows/profile. It cannot grant negative qualification from those partial facts; closed-profile proof and production binding are explicit remaining inputs.",
+    "invalidation": "Any classpath/module/loader/definition/transform/layout/source change invalidates the complete profile and each row. Rebuild/rebind a new epoch before enabling the service."
+  },
+  "construction": {
+    "steps": [
+      "Ensure original String, CNFE and NCDFE classes with boom_class_ensure32.",
+      "Create the real binary-name String with boom_java_property_copy in the bound heap.",
+      "Allocate a CNFE with its original concrete inherited layout and call original CNFE(String) normal entry.",
+      "Create the real internal-name String and allocate/call original NCDFE(String) normal entry.",
+      "Invoke original synchronized Throwable.initCause normal entry with [NCDFE,CNFE] and require the same NCDFE result.",
+      "Publish via boom_exception_set32 with the original RTYP map and bootstrap Throwable TYPE; then restore the original missing-use-site origin."
+    ],
+    "not_used": ["source-state loaded flags", "raw kind9 as a catchable exception", "EXVM materialization when Context+24 is null", "host Java field writes", "initCause body entry without its monitor", "placeholder null or fabricated exception payload"],
+    "profile_message_scope": "Ordinary fixed-profile class resolution: NCDFE internal slash name with a CNFE dotted binary-name cause. Other loader-specific message policies need their own original Source proof."
+  },
+  "runtime_imports": ["boom_class_ensure32", "boom_object_new", "boom_java_property_copy", "boom_exception_set32"],
+  "memory": {
+    "persistent_oops": 0,
+    "additional_root_spans": 0,
+    "collector": "Current nonmoving explicit/quiescent collector only. No collection during the service, any Java/native frame or callback; native stack/register temporaries are not a concurrent-GC root contract.",
+    "safepoint_followup": "Before collection at a later VM safepoint, root the pending Throwable through the existing Context32 root protocol. Its Java fields retain the cause and messages normally.",
+    "locks_across_Java_callbacks": 0,
+    "arbitrary_pointer_sandbox": false
+  },
+  "status": {"typed_pending": 16, "malformed_binding": 7, "unsupported_or_unqualified": 20},
+  "admission": {"source_only": true, "machine_verified": false, "production_profile_bound": false, "game_progress_claim": false}
+}

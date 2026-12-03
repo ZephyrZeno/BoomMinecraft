@@ -21,6 +21,7 @@ DEFAULT_DEFINITION=ROOT/'.boom/class-define-builtin-v715-a/source-d/verification
 DEFAULT_PD=ROOT/'.boom/normal-protection-domains-factories-v537-a/source-c/source-model.json'
 DEFAULT_JDK=ROOT/'.boom/jdk-classes/server-v85-6d9bfa1091b543cea6b13d55b1c63c37/image/java.base'
 DEFAULT_CODE=ROOT/'.boom/diagnostic-startup/logging-bulk-v313-a/parallel-assembly-835848c1eb6540ebaa17bddf6804b1b0/receipt.json'
+SERVER_LOCK=ROOT/'.boom/locks/server.json'
 SIGNATURES={
     'stream':('java/io/ByteArrayInputStream','<init>','([B)V'),
     'manifest':('java/util/jar/Manifest','<init>','(Ljava/io/InputStream;)V'),
@@ -85,6 +86,42 @@ def manifest_expectations(raw):
         package_observable_main_attributes={key:main.get(key)for key in keys},
         Source_expectations_only=True,original_Java_parsing_executed=False)
 
+
+def locked_archive(lock,original_jar):
+    """Bind an original path, role, classpath membership and complete digest."""
+    path=Path(original_jar).resolve(strict=True)
+    require(path.suffix.lower()=='.jar','Original archive is a locked JAR')
+    matches=[row for row in lock['files']if str(Path(row['path']).resolve()).casefold()==str(path).casefold()]
+    require(len(matches)==1,'Exactly one original server-lock archive path')
+    row=matches[0]
+    require(row['role']in ('library','server-game')and row['id']in lock['classpath'],
+        'Original JAR has a runtime classpath role')
+    actual=artifact(path)
+    require(all(actual['digest'][key]==row['digest'][key]for key in ('size','sha256')),
+        'Original server-lock archive size/SHA256')
+    return actual,row
+
+
+def archive_properties(names,expectations):
+    """Source facts, without granting signature verification or MR selection."""
+    signatures=[];versioned=[]
+    for name in names:
+        upper=name.upper()
+        if upper.startswith('META-INF/')and '/'not in upper[9:]:
+            leaf=upper[9:]
+            block=leaf.endswith(('.SF','.RSA','.DSA','.EC'))
+            custom=leaf.startswith('SIG-')and ('.'not in leaf or
+                re.fullmatch(r'[A-Z0-9]{1,3}',leaf.rsplit('.',1)[1])is not None)
+            if block or custom:signatures.append(name)
+        match=re.fullmatch(r'META-INF/versions/([1-9][0-9]*)/(.+)',name)
+        if match and int(match[1])>=9 and not name.endswith('/'):versioned.append(name)
+    main=expectations['main_attributes']
+    return dict(signature_related_entries=sorted(signatures),signature_material_present=bool(signatures),
+        multi_release=main.get('multi-release','').lower()=='true',
+        versioned_entries=sorted(versioned),versioned_Class_entries=sorted(name for name in versioned if name.endswith('.class')),
+        sealed_main=main.get('sealed','').lower()=='true',
+        signature_validation_executed=False,multi_release_Class_selection_admitted=False)
+
 def data_assembly(model,raw):
     s=model['symbols'];r=model['constructors']
     externs={'boom_heap_ptr': 'BYTE'}
@@ -102,9 +139,7 @@ def data_assembly(model,raw):
     text+=f' DWORD {r["stream"]["class_id"]},{r["manifest"]["class_id"]}\n QWORD 0,0,0,0\nEND\n'
     return text
 
-def prepare(definition_source,pd_model,domain_index,jdk_root,code_receipt,output,symbol_prefix):
-    out=Path(output).resolve()
-    require(not out.exists()and out!=(ROOT/'.boom')and out.is_relative_to(ROOT/'.boom'),'Fresh ignored project output')
+def project(definition_source,pd_model,domain_index,jdk_root,code_receipt,symbol_prefix,original_jar=None):
     require(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',symbol_prefix),'Assembler symbol prefix')
     inputs={}
     def pin(name,value):
@@ -115,7 +150,21 @@ def prepare(definition_source,pd_model,domain_index,jdk_root,code_receipt,output
     require(definition['verified']and definition['Source_only']and definition['inputs_before_after_equal'],
         'Current original-Class Source cohort')
     pd=read(artifact(pin('PD_Source_model',pd_model)))
-    group,=[group for group in pd['groups']if group['domain_index']==domain_index]
+    lock=read(artifact(pin('server_lock',SERVER_LOCK)))
+    if original_jar is not None:
+        source_archive,locked=locked_archive(lock,original_jar)
+        groups=[group for group in pd['groups']if group['code_source'].get('archive')
+            and str(Path(group['code_source']['archive']['path']).resolve()).casefold()==source_archive['path'].casefold()]
+        require(len(groups)==1,'Locked original JAR has exactly one actual PD origin')
+        group=groups[0]
+        require(domain_index is None or domain_index==group['domain_index'],'Requested PD domain matches locked JAR')
+        domain_index=group['domain_index']
+    else:
+        domain_index=51 if domain_index is None else domain_index
+        groups=[group for group in pd['groups']if group['domain_index']==domain_index]
+        require(len(groups)==1,'Exactly one actual PD archive origin')
+        group=groups[0]
+        source_archive,locked=locked_archive(lock,group['code_source']['archive']['path'])
     source_archive=artifact(group['code_source']['archive']['path'])
     require(all(source_archive['digest'][key]==group['code_source']['archive']['digest'][key]for key in ('size','sha256')),
         'Exact original archive origin')
@@ -124,6 +173,7 @@ def prepare(definition_source,pd_model,domain_index,jdk_root,code_receipt,output
         require(archive.namelist().count('META-INF/MANIFEST.MF')==1,'Exactly one original main Manifest')
         raw=archive.read('META-INF/MANIFEST.MF')
         entry=archive.getinfo('META-INF/MANIFEST.MF')
+        archive_names=archive.namelist()
     expectations=manifest_expectations(raw)
     catalogue_ref=definition['inputs']['original_Class_catalogue']
     catalogue={};wanted={row[0]for row in SIGNATURES.values()}
@@ -181,32 +231,64 @@ def prepare(definition_source,pd_model,domain_index,jdk_root,code_receipt,output
         root_cells=0,root_slot_indices=[1,2,3],caller_registered_RootSlots64_required=True,
         all_Java_fields_owned_by_original_constructors=True,transitive_original_Java_execution_verified=False,
         actual_Class_or_package_definition_executed=False,runtime_admitted=False)
+    if original_jar is not None:
+        model['archive_origin']=dict(server_lock=inputs['server_lock'],locked_entry=locked,
+            classpath_index=lock['classpath'].index(locked['id']),properties=archive_properties(archive_names,expectations))
     kernel=pin('factory_kernel',KERNEL).read_text();pin('factory_ABI',ABI);pin('Source_producer',__file__)
     service='OPTION CASEMAP:NONE\n'+kernel.rstrip()+'\nEND\n'
     data=data_assembly(model,raw)
     require(len(re.findall(r'(?m)^\w+ PROC FRAME$',kernel))==1 and 'boom_class_loading_publish'not in kernel,
         'One real Java construction factory, no registry publication')
     for ref in inputs.values():checked(ref)
+    return model,raw,service,data,inputs
+
+
+def prepare(definition_source,pd_model,domain_index,jdk_root,code_receipt,output,symbol_prefix,original_jar=None):
+    out=Path(output).resolve()
+    require(not out.exists()and out!=(ROOT/'.boom')and out.is_relative_to(ROOT/'.boom'),'Fresh ignored project output')
+    model,raw,service,data,inputs=project(definition_source,pd_model,domain_index,jdk_root,code_receipt,symbol_prefix,original_jar)
+    symbols=model['symbols']
     out.mkdir(parents=True)
     manifest=save(out/'manifest.bin',raw)
     outputs=dict(model=save(out/'model.json',model),data_assembly=save(out/'manifest-data.asm',data),
         service_assembly=save(out/'manifest-service.asm',service))
     for ref in inputs.values():checked(ref)
     result=dict(schema='class_archive_manifest_Source_v1',verified=True,Source_only=True,
-        Source_epoch=model['Source_epoch'],manifest=manifest,source_archive=source_archive,
+        Source_epoch=model['Source_epoch'],manifest=manifest,source_archive=model['source_archive'],
         symbols=symbols,root_cells=0,root_slot_indices=[1,2,3],outputs=outputs,
+        parameters=dict(domain_index=model['domain_index'],jdk_root=str(Path(jdk_root).resolve()),
+            symbol_prefix=symbol_prefix,original_jar=(str(Path(original_jar).resolve())if original_jar is not None else None)),
         inputs=inputs,inputs_before_after_equal=True,MF_original_bytes_preserved=True,
         original_Java_constructs_and_parses_Manifest=True,Native_Java_JVM_ML_LINK_executed=False,
         runtime_admitted=False,full_game_ready=False)
     return save(out/'verification.json',result)
 
+
+def validate(path):
+    """Reopen the original JAR and constructor cohort, then replay all outputs."""
+    proof=read(artifact(path))
+    require(proof['schema']=='class_archive_manifest_Source_v1'and proof['verified']and proof['Source_only']
+        and proof['inputs_before_after_equal']and not proof['runtime_admitted']
+        and not proof['Native_Java_JVM_ML_LINK_executed'],'Manifest Source-only proof')
+    params=proof['parameters'];given=proof['inputs']
+    model,raw,service,data,inputs=project(given['definition_Source']['path'],given['PD_Source_model']['path'],
+        params['domain_index'],params['jdk_root'],given['actual_Code_receipt']['path'],params['symbol_prefix'],params['original_jar'])
+    require(inputs==given and read(proof['outputs']['model'])==model,'Complete original archive/constructor Source reprojection')
+    require(checked(proof['manifest']).read_bytes()==raw and checked(proof['outputs']['data_assembly']).read_bytes()==data.encode()
+        and checked(proof['outputs']['service_assembly']).read_bytes()==service.encode(),'Whole Manifest/data/service output replay')
+    require(proof['Source_epoch']==model['Source_epoch']and proof['source_archive']==model['source_archive']
+        and proof['symbols']==model['symbols']and proof['root_cells']==0 and proof['root_slot_indices']==[1,2,3],
+        'Manifest Source cohort/symbol/root contract')
+    return proof,model
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--definition-source',type=Path,default=DEFAULT_DEFINITION)
     parser.add_argument('--pd-model',type=Path,default=DEFAULT_PD)
-    parser.add_argument('--domain-index',type=int,default=51)
+    parser.add_argument('--domain-index',type=int,help='Default51; inferred from the actual PD model with --original-jar')
     parser.add_argument('--jdk-root',type=Path,default=DEFAULT_JDK)
     parser.add_argument('--code-receipt',type=Path,default=DEFAULT_CODE)
     parser.add_argument('--symbol-prefix',default='boom_class_archive_manifest')
+    parser.add_argument('--original-jar',type=Path,help='Exact original server-lock runtime classpath JAR; no new dependency is fetched')
     parser.add_argument('--output',type=Path,required=True)
     print(json.dumps(prepare(**vars(parser.parse_args()))))

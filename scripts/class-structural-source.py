@@ -65,7 +65,9 @@ def validate(path, *, namespace, epoch, closure, sourcev, origin, classes, raw):
          and proof['coverage'] == [0, 0, 0], 'Structural loading and executable qualification are distinct')
     selection = inputs.read('structural_records', proof['outputs']['selection'])
     _, actual, _, _, expected = project(argparse.Namespace(
-        archive_source=Path(proof['inputs']['archive_Source']['path']), base_class=proof['base_ClassID']))
+        archive_source=Path(proof['inputs']['archive_Source']['path']), base_class=proof['base_ClassID'],
+        original_jar=(Path(proof['inputs']['original_JAR']['path']) if 'original_server_lock' in proof['inputs'] else None),
+        server_lock=Path(proof['inputs']['original_server_lock']['path']) if 'original_server_lock' in proof['inputs'] else ROOT / '.boom/locks/server.json'))
     need(actual.refs == proof['inputs'] and selection == expected,
          'Entire structural selection equals reopened original Classes/shards/current metadata')
     result = {}
@@ -88,5 +90,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--archive-source', type=Path, default=ROOT/'.boom/class-archive-family-v721-a/source-b/archive-source/verification.json')
     p.add_argument('--base-class', type=int, default=51029)
+    p.add_argument('--original-jar', type=Path, help='Original JAR path, exactly bound to its source_id/role/hash by the server lock')
+    p.add_argument('--server-lock', type=Path, default=ROOT/'.boom/locks/server.json')
     p.add_argument('--output', type=Path, required=True)
     print(json.dumps(prepare(p.parse_args())), flush=True)

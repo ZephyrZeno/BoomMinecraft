@@ -5,6 +5,7 @@ Java IDs, namespace, core coverage and initial definition state are preserved.
 """
 import argparse
 import copy
+from contextlib import ExitStack
 import difflib
 import hashlib
 import importlib.util
@@ -59,12 +60,13 @@ def dwords(text, label, end):
 
 
 def select_family(classes, base_cid, bootstrap_cid, type_rows, lookup, *, all_in_origin=False,
-                  eligibility=None, bootstrap_interfaces=None):
+                  eligibility=None, bootstrap_interfaces=None, retained_classes=None):
     """No queried-name seed. Select inheritance descendants in the base origin."""
     base = classes[base_cid]
     need(base['origin']['loader'] == 'vanilla-application' and not base['origin'].get('generated'),
          'Original application-JAR family base required')
     source_id = base['origin']['source_id']
+    retained_classes = set(retained_classes or ())
     candidates, excluded, closures = [], [], {}
 
     def closure(cid, active=None):
@@ -82,9 +84,9 @@ def select_family(classes, base_cid, bootstrap_cid, type_rows, lookup, *, all_in
             need(origin['loader'] == 'bootstrap' and origin['source_id'] == 'jdk:java.base'
                  and loader == 0, 'Only separately qualified original java.base interfaces')
         else:
-            need(origin['source_id'] == source_id and origin['loader'] == 'vanilla-application'
+            need((origin['source_id'] == source_id or cid in retained_classes) and origin['loader'] == 'vanilla-application'
                  and loader == 2, 'unprovided dependency domain/origin: ' + str(cid))
-            if eligibility is not None:
+            if eligibility is not None and cid not in retained_classes:
                 need(cid in eligibility and eligibility[cid] is None, 'unprovided Code/source qualification: ' + str(cid)
                      + ': ' + str(eligibility.get(cid, 'missing Class eligibility')))
         result = {cid}
@@ -110,9 +112,10 @@ def select_family(classes, base_cid, bootstrap_cid, type_rows, lookup, *, all_in
             current_row = classes[current]
             current = lookup(current_row['origin']['loader'], current_row['superclass']) if current_row['superclass'] else None
     need(base_cid in closures, 'Family base is not Source-admissible')
-    selected = set().union(*closures.values())
+    selected = set().union(*closures.values()) | retained_classes
     return dict(base_ClassID=base_cid, source_id=source_id, candidates=sorted(candidates),
         admitted_family=sorted(closures), selected_with_direct_hierarchy_closure=sorted(selected),
+        retained_ClassIDs=sorted(retained_classes),
         exclusions=excluded, selection=('all individually qualified original classes and complete hierarchy closure in base origin'
             if all_in_origin else 'original superclass relation to base CID in the same original immutable JAR'))
 
@@ -311,8 +314,8 @@ def definition_projection(D, M, book, matcher_rows, blob, originals, type_rows, 
 
 
 def archive_projection(A, D, definition, book, matcher_rows, blob, classes, jar_bytes,
-                       parser, type_rows, name_rows, name_units):
-    if not any(row['original_interface'] for row in definition['rows']):
+                       parser, type_rows, name_rows, name_units, origin_archives=None):
+    if origin_archives is None and not any(row['original_interface'] for row in definition['rows']):
         return A.project_rows(definition, book, matcher_rows, blob, classes, jar_bytes, parser,
             type_rows=type_rows, name_rows=name_rows, name_units=name_units)
     # Definition projection above already checks exact Class/TYPE/JCLS/MHRM,
@@ -328,13 +331,22 @@ def archive_projection(A, D, definition, book, matcher_rows, blob, classes, jar_
         encoded = value.encode('utf-16-le')
         names.extend(encoded)
         return offset, len(encoded) // 2
-    with zipfile.ZipFile(io.BytesIO(jar_bytes)) as jar:
-        entries = jar.namelist()
-        need(not any(name.upper().startswith('META-INF/') and
-            (name.upper().endswith(('.SF', '.RSA', '.DSA', '.EC')) or name.upper().startswith('META-INF/SIG-'))
-            for name in entries), 'Exact unsigned original archive profile')
-        manifest = jar.read('META-INF/MANIFEST.MF')
-        attrs = A.manifest_attributes(manifest)
+    if origin_archives is None:
+        source_ids = {classes[row['class_id']]['origin']['source_id'] for row in definition['rows'] if row['defining_loader'] == 2}
+        need(len(source_ids) == 1, 'Original single-origin archive profile')
+        origin_archives = {source_ids.pop(): dict(index=0, raw=jar_bytes)}
+    with ExitStack() as stack:
+        jars = {}
+        for source_id, archive in origin_archives.items():
+            jar = stack.enter_context(zipfile.ZipFile(io.BytesIO(archive['raw'])))
+            entries = jar.namelist()
+            need(not any(name.upper().startswith('META-INF/') and
+                (name.upper().endswith(('.SF', '.RSA', '.DSA', '.EC')) or name.upper().startswith('META-INF/SIG-'))
+                for name in entries), 'Exact unsigned original archive profile')
+            need(entries.count('META-INF/MANIFEST.MF') == 1, 'One exact Manifest per original JAR')
+            manifest = jar.read('META-INF/MANIFEST.MF')
+            attrs = A.manifest_attributes(manifest)
+            jars[source_id] = jar, entries
         for index, item in enumerate(book['classes']):
             cid = item['class_id']; row = bycid[cid]
             if row['defining_loader'] == 0:
@@ -344,6 +356,9 @@ def archive_projection(A, D, definition, book, matcher_rows, blob, classes, jar_
             need(row['matcher_index'] == index and row['policy'] == 1 and row['defining_loader'] == 2,
                  'Exact original application definition/matcher index')
             original = classes[cid]; entry = original['origin']['jar_entry']
+            source_id = original['origin']['source_id']
+            need(source_id in jars, 'Every original Class has its own qualified whole-JAR origin')
+            jar, entries = jars[source_id]
             data = blob[item['offset']:item['offset'] + item['length']]
             need(entries.count(entry) == 1 and jar.read(entry) == data
                  and hashlib.sha256(data).hexdigest() == original['origin']['sha256'] == row['original_Class_SHA256'],
@@ -359,7 +374,7 @@ def archive_projection(A, D, definition, book, matcher_rows, blob, classes, jar_
             noff, nlen = add(source.name.replace('/', '.'))
             package = source.name.rpartition('/')[0]; poff, plen = add(package.replace('/', '.'))
             first = len(deps); deps.extend(row['dependencies'])
-            rows.append(dict(loader=2, name_id=row['name_id'], class_id=cid, origin_index=0,
+            rows.append(dict(loader=2, name_id=row['name_id'], class_id=cid, origin_index=origin_archives[source_id]['index'],
                 parent=row['parent'], dependency_first=first, dependency_count=len(row['dependencies']),
                 definition_index=indices[cid], name_offset=noff, name_length=nlen, package_offset=poff,
                 package_length=plen, byte_offset=item['offset'], byte_length=item['length'], matcher_index=index,
@@ -367,11 +382,33 @@ def archive_projection(A, D, definition, book, matcher_rows, blob, classes, jar_
                 module=row['module'], runtime_package=row['runtime_package']))
             parsed[cid] = source, original
     boot_count = sum(row['defining_loader'] == 0 for row in definition['rows'])
-    need(len(origins) == 1 and len(rows) + boot_count == len(definition['rows']),
-         'One exact application origin with separately qualified bootstrap definitions')
+    need(origins == set(origin_archives) and len(rows) + boot_count == len(definition['rows']),
+         'Every exact application origin and separately qualified bootstrap definition is preserved')
     rows.sort(key=lambda row: (row['loader'], row['name_id'], row['class_id']))
     need(len({(row['loader'], row['name_id']) for row in rows}) == len(rows), 'Exact unique loader/name directory')
-    return rows, deps, bytes(names), manifest, attrs, origins.pop(), parsed
+    return rows, deps, bytes(names), manifest, attrs, sorted(origins)[0], parsed
+
+
+def archive_data_assembly(A, model, names):
+    """Append source-qualified Manifest data, without another executable object."""
+    text = A.data_assembly(model, names, model.get('Source_symbol_overrides'))
+    sources = model.get('embedded_manifest_sources', [])
+    if not sources:
+        return text
+    M = module('family_manifest_data_API', ROOT / 'scripts/class-archive-manifest-source.py')
+    pools = []
+    for ref in sources:
+        proof = M.read(ref)
+        manifest_model = M.read(proof['outputs']['model'])
+        raw = M.checked(proof['manifest']).read_bytes()
+        data = M.checked(proof['outputs']['data_assembly']).read_text()
+        need(data == M.data_assembly(manifest_model, raw), 'Complete original Manifest data replay')
+        need(data.startswith('OPTION CASEMAP:NONE\n') and data.endswith('END\n'), 'Whole Manifest data TU')
+        pools.append(proof['symbols']['pool'])
+        text = text.removesuffix('END\n') + '\n' + data.removeprefix('OPTION CASEMAP:NONE\n')
+    need(len(set(pools)) == len(pools) and set(pools) == set(model['local_manifest_pools']),
+         'Every embedded Manifest pool has exactly one complete data definition')
+    return text
 
 
 def wrap_data_directives(text):
@@ -510,7 +547,7 @@ def validate(source_ref):
     blob = X.pin('matcher_blob', book['blob']).read_bytes()
     names = X.pin('archive_names', a['outputs']['names']).read_bytes()
     expected_d = wrap_data_directives(D.data_assembly(dm, rows, blob, add_class_entry=dm['original_addClass_entry']))[0].encode()
-    expected_a = wrap_data_directives(A.data_assembly(am, names, am.get('Source_symbol_overrides')))[0].encode()
+    expected_a = wrap_data_directives(archive_data_assembly(A, am, names))[0].encode()
     need(X.pin('definition_data', d['outputs']['data_assembly']).read_bytes() == expected_d
          and X.pin('archive_data', a['outputs']['data_assembly']).read_bytes() == expected_a,
          'Whole bounded two-data-TU Source replay')
@@ -566,7 +603,78 @@ def prepare(args):
     type_rows = X.pin('current_TypeRows', old_proof['inputs']['registry_table/type_rows']).read_bytes()
     name_rows = X.pin('current_NameRows', old_proof['inputs']['registry_table/name_rows']).read_bytes()
     name_units = X.pin('current_NameUTF16', old_proof['inputs']['registry_table/name_units']).read_bytes()
-    jar_ref = protocol['Json_factory']['CodeSource_archive']
+    source_id = classes[args.base_class]['origin']['source_id']
+    multiple_origins = args.original_jar is not None
+    old_class_ids = {row['class_id'] for row in old_definition['rows']}
+    origin_archives, expanded_origins = None, copy.deepcopy(old_archive_model['origins'])
+    if multiple_origins:
+        need(args.all_admissible_in_origin and args.structural_supplement is not None
+             and args.manifest_source is not None, 'Another original JAR requires complete structural and Manifest qualification')
+        need(source_id not in {origin['source_id'] for origin in expanded_origins}, 'New original JAR expansion only')
+        structural_proof = X.read('new_origin_structural_Source', args.structural_supplement)
+        selected_structure = X.read('new_origin_structural_records', structural_proof['outputs']['selection'])
+        binding = selected_structure['original_origin_binding']
+        need(binding['source_id'] == source_id
+             and Path(binding['original_JAR']['path']).resolve() == args.original_jar.resolve(),
+             'New JAR is the exact server-locked structural source, not a loose Class collection')
+        X.pin('new_origin_server_lock', binding['original_server_lock'])
+        jar_ref = binding['original_JAR']
+        domain = binding['source_PD_domain_index']
+        group = factory['groups'][domain]
+        need(group['domain_index'] == domain and group['loader'] == 'vanilla-application'
+             and source_id in group['source_ids']
+             and Path(group['code_source']['archive']['path']).resolve() == Path(jar_ref['path']).resolve()
+             and all(group['code_source']['archive']['digest'][key] == jar_ref['digest'][key] for key in ('size', 'sha256')),
+             'New original JAR retains its existing CodeSource and ProtectionDomain recipe')
+        new_manifest = X.read('new_origin_Manifest_Source', args.manifest_source)
+        manifest_api = X.module('per_origin_Manifest_Source_API', ROOT / 'scripts/class-archive-manifest-source.py')
+        verified_manifest, _ = manifest_api.validate(args.manifest_source)
+        need(verified_manifest == new_manifest, 'Per-origin Manifest Source is fully replayed from original inputs')
+        manifest_model = X.read('new_origin_Manifest_model', new_manifest['outputs']['model'])
+        need(new_manifest['schema'] == 'class_archive_manifest_Source_v1' and new_manifest['verified']
+             and new_manifest['Source_only'] and new_manifest['inputs_before_after_equal']
+             and new_manifest['Source_epoch'] == old_definition['Source_epoch']
+             and new_manifest['source_archive'] == jar_ref and manifest_model['domain_index'] == domain
+             and new_manifest['root_cells'] == 0 and new_manifest['root_slot_indices'] == [1, 2, 3],
+             'Exact per-origin Manifest, same generation and registered frame roots')
+        old_manifest = X.read('Manifest_Source', old_archive['inputs']['Manifest_Source'])
+        old_manifest_model = X.read('old_Manifest_model', old_manifest['outputs']['model'])
+        for role in ('stream', 'manifest'):
+            need(manifest_model['constructors'][role] == old_manifest_model['constructors'][role],
+                 'Manifest data reuses the same original Java constructors')
+        need(X.pin('new_Manifest_service', new_manifest['outputs']['service_assembly']).read_bytes()
+             == X.pin('retained_Manifest_service', old_manifest['outputs']['service_assembly']).read_bytes(),
+             'Per-origin data does not replace the original Manifest factory executable')
+        for key, ref in new_manifest['inputs'].items():
+            X.pin('new_Manifest_input/' + key, ref)
+        X.pin('new_Manifest_data', new_manifest['outputs']['data_assembly'])
+        manifest_bytes = X.pin('new_Manifest_bytes', new_manifest['manifest']).read_bytes()
+        need(new_manifest['manifest']['digest']['size'] == binding['original_Manifest']['size']
+             and new_manifest['manifest']['digest']['sha256'] == binding['original_Manifest']['sha256']
+             and manifest_bytes.hex() == binding['original_Manifest']['original_bytes_hex'],
+             'Manifest factory consumes the complete exact server-locked original JAR Manifest')
+        counts = factory['domain_count'], factory['scratch_cells_per_domain'], factory['registered_root_cells']
+        need(counts[1] == 16 and counts[2] == counts[0] * 17 and 0 <= domain < counts[0],
+             'Existing complete startup PD root bank')
+        roots = dict(URL_root=domain * 16 + 2, CodeSource_root=domain * 16 + 4,
+            PD_root=counts[0] * 16 + domain, loader_root=domain * 16 + 3)
+        need(new_manifest['symbols']['pool'] not in {A.SYMBOLS['manifest_pool']}
+             | {origin.get('manifest_pool_symbol') for origin in expanded_origins}, 'Unique per-origin Manifest pool')
+        expanded_origins.append(dict(index=len(expanded_origins), loader=2, PD_domain=domain, flags=1, **roots,
+            manifest_bytes=new_manifest['manifest']['digest']['size'], source_id=source_id,
+            JAR_SHA256=jar_ref['digest']['sha256'], manifest_SHA256=new_manifest['manifest']['digest']['sha256'],
+            Source_ID_SHA256=hashlib.sha256(source_id.encode()).hexdigest(),
+            manifest_pool_symbol=new_manifest['symbols']['pool'], original_JAR=jar_ref,
+            Manifest_Source=X.refs['new_origin_Manifest_Source']))
+        origin_archives = {}
+        for origin in expanded_origins:
+            ref = factory['groups'][origin['PD_domain']]['code_source']['archive']
+            need(ref['digest']['sha256'] == origin['JAR_SHA256'], 'Retained whole-JAR identity remains exact')
+            data = X.pin('original_origin_JAR/' + str(origin['index']), ref).read_bytes()
+            origin_archives[origin['source_id']] = dict(index=origin['index'], raw=data)
+    else:
+        need(args.manifest_source is None, 'A separate Manifest belongs to a new original JAR')
+        jar_ref = protocol['Json_factory']['CodeSource_archive']
     jar_bytes = X.pin('original_JAR', jar_ref).read_bytes()
     bootstrap_interfaces = {}
     if args.bootstrap_interfaces is not None:
@@ -615,7 +723,8 @@ def prepare(args):
             epoch=old_definition['Source_epoch'], origin=source_id)
         eligibility = {cid: (preliminary[cid] or reasons.get(cid, 'missing original Code qualification')) for cid in preliminary}
     selection = select_family(classes, args.base_class, old_definition['bootstrap_root_ClassID'], type_rows, lookup,
-        all_in_origin=args.all_admissible_in_origin, eligibility=eligibility, bootstrap_interfaces=bootstrap_interfaces)
+        all_in_origin=args.all_admissible_in_origin, eligibility=eligibility, bootstrap_interfaces=bootstrap_interfaces,
+        retained_classes=old_class_ids if multiple_origins else None)
     if bootstrap_interfaces:
         selection['bootstrap_interface_Source'] = X.refs['bootstrap_interface_Source']
     if args.declaration_supplement is not None:
@@ -645,6 +754,10 @@ def prepare(args):
                 raw_refs[cid] = X.refs['original_Class/' + str(cid)]
             elif cid in bootstrap_interfaces:
                 ref = bootstrap_interfaces[cid]['original_Class']
+                raw[cid] = X.pin('original_Class/' + str(cid), ref).read_bytes()
+                raw_refs[cid] = X.refs['original_Class/' + str(cid)]
+            elif multiple_origins and cid in old_class_ids:
+                ref = old_proof['inputs']['original_Class/' + str(cid)]
                 raw[cid] = X.pin('original_Class/' + str(cid), ref).read_bytes()
                 raw_refs[cid] = X.refs['original_Class/' + str(cid)]
             else:
@@ -737,7 +850,9 @@ def prepare(args):
         jcls[cid] = dict(parent=jvalues[1], defining_loader=jvalues[2], module=jvalues[3], hidden=bool(jvalues[4] & 2))
         members[cid] = dict(parent=mvalues[0], access=mvalues[1], defining_loader=mvalues[2], runtime_package=mvalues[3], direct_interfaces=direct)
         domain = None if cid == old_definition['bootstrap_root_ClassID'] or cid in bootstrap_interfaces else bindings[cid]
-        need(domain is None or domain == old_archive_model['origins'][0]['PD_domain'], 'No unprovided new PD domain')
+        origin_domain = {origin['source_id']: origin['PD_domain'] for origin in expanded_origins}
+        need(domain is None or domain == origin_domain.get(classes[cid]['origin']['source_id']),
+             'Each original Class retains its own qualified whole-JAR ProtectionDomain')
         target_rows.append(dict(class_id=cid, name=source.name, package=source.name.rpartition('/')[0],
             JCLS_Row48_Source=jsource[cid], MHRM_ClassRows64_Source=msource[cid], parent=jvalues[1],
             defining_loader=jvalues[2], runtime_package_ID=mvalues[3], module_ID=jvalues[3], hidden=bool(jvalues[4] & 2),
@@ -805,7 +920,7 @@ def prepare(args):
         'inputs': definition_inputs, 'row_count': len(rows), 'dependency_count': len(packed_deps) // 4,
         'family_batch_projection': True, 'retained_executable_Source_refs': retained_executable})
     ar, ad, an, mf, attrs, sid, parsed = archive_projection(A, D, definition, matcher_book,
-        matcher_rows, matcher_blob, classes, jar_bytes, P, type_rows, name_rows, name_units)
+        matcher_rows, matcher_blob, classes, jar_bytes, P, type_rows, name_rows, name_units, origin_archives=origin_archives)
     if args.all_admissible_in_origin:
         unavailable = {uid: dict(class_id=method['class_id'], name=method['name'], descriptor=method['descriptor'],
                 reason=execution_reasons[method['class_id']]) for uid, method in origin_methods.items()
@@ -818,6 +933,17 @@ def prepare(args):
             unadmitted_original_Code=unavailable, structural_selection_does_not_admit_unavailable_Code=bool(unavailable),
             original_SourceV_global_closure_complete=global_SourceV,
             scope='Only individually qualified same-origin original Class Java bodies; no global execution/completion claim')
+        if multiple_origins:
+            previous_code = old_archive_model['AOT_Java_Code']
+            overlap = set(map(int, previous_code['methods'])) & set(selected_methods)
+            need(not overlap, 'New original-JAR method identities do not replace retained Code')
+            code['methods'] = {**previous_code['methods'], **selected_methods}
+            code['unadmitted_original_Code'] = {**previous_code.get('unadmitted_original_Code', {}), **unavailable}
+            code['count'] = len(code['methods'])
+            code['complete_finite_original_Code_current_linked'] = not code['unadmitted_original_Code']
+            code['structural_selection_does_not_admit_unavailable_Code'] = bool(code['unadmitted_original_Code'])
+            code['retained_original_Code_Source'] = X.refs['old_archive_model']
+            code['scope'] = 'Source-qualified original bodies retained per immutable JAR; structural loading does not admit absent Code'
     else:
         code = A.qualify_code(X, parsed, factory, objects, A.CODES)
     manifest_proof = X.read('Manifest_Source', old_archive['inputs']['Manifest_Source'])
@@ -851,23 +977,29 @@ def prepare(args):
         interface_parent_contract='Actual JCLS/Row reflective parent remains FFFFFFFF; original Classfile/TYPE/MHRM Object superclass is separately validated and retained as the first actual VM acquisition dependency, followed by direct superinterfaces. No RTYP instance row is fabricated for an interface.',
         actual_old_machine_inputs_still_equal_claimed=False,
         Source_only_reuse_eligibility_not_new_machine_admission=True, ML_LINK_Native_executed=False))
-    archive = {**old_archive_model, 'rows': ar, 'dependencies': ad, 'UTF16_units': len(an) // 2,
+    archive = {**old_archive_model, 'rows': ar, 'origins': expanded_origins, 'dependencies': ad, 'UTF16_units': len(an) // 2,
         'actual_row_evidence': actual_rows, 'AOT_Java_Code': code, 'family_selection': selection,
         'Manifest_factory_definition_Source_bridge': bridge}
+    if multiple_origins:
+        archive['embedded_manifest_sources'] = [*old_archive_model.get('embedded_manifest_sources', []),
+            X.refs['new_origin_Manifest_Source']]
+        archive['local_manifest_pools'] = [*old_archive_model.get('local_manifest_pools', []), new_manifest['symbols']['pool']]
+        archive['per_origin_manifest_attributes'] = {**old_archive_model.get('per_origin_manifest_attributes', {}),
+            source_id: manifest_model['expectations']}
     if bootstrap_interfaces:
         archive['Source_symbol_overrides'] = dict(bootstrap='boom_class_define_bootstrap_named')
         archive['bootstrap_interface_Source'] = X.refs['bootstrap_interface_Source']
     archive_dir = output / 'archive-source'
     archive_outputs = dict(model=A.save(archive_dir / 'model.json', archive), names=A.save(archive_dir / 'names-utf16.bin', an),
         dependencies=A.save(archive_dir / 'dependencies.bin', struct.pack('<' + str(len(ad)) + 'I', *ad)),
-        data_assembly=A.save(archive_dir / 'archive-data.asm', wrap_data_directives(A.data_assembly(archive, an, archive.get('Source_symbol_overrides')))[0]))
+        data_assembly=A.save(archive_dir / 'archive-data.asm', wrap_data_directives(archive_data_assembly(A, archive, an))[0]))
     archive_inputs = {**old_archive['inputs'], **X.refs, 'definition_Source': definition_proof,
         'definition_model': definition_outputs['model'], 'definition_rows': definition_outputs['rows'],
         'definition_dependencies': definition_outputs['dependencies'], 'definition_data': definition_outputs['data_assembly'],
         'target_joins': target_ref, 'original_ByteBook': book_ref, 'original_matcher_rows': matcher_book['rows'],
         'original_Class_blob': matcher_book['blob'], 'Source_cohort_bridge': bridge}
     archive_proof = A.save(archive_dir / 'verification.json', {**old_archive, 'outputs': archive_outputs,
-        'inputs': archive_inputs, 'row_count': len(ar), 'family_batch_projection': True})
+        'inputs': archive_inputs, 'row_count': len(ar), 'origin_count': len(expanded_origins), 'family_batch_projection': True})
     X.unchanged()
     return A.save(output / 'verification.json', dict(schema='class_archive_family_Source_v1', verified=True, Source_only=True,
         actual_parent=old_proof['actual_parent'], Source_epoch=definition['Source_epoch'], namespace=old_proof['inputs']['namespace'],
@@ -886,6 +1018,8 @@ if __name__ == '__main__':
     parser.add_argument('--all-admissible-in-origin', action='store_true')
     parser.add_argument('--declaration-supplement', type=Path)
     parser.add_argument('--structural-supplement', type=Path)
+    parser.add_argument('--original-jar', type=Path, help='Expand with one separately server-locked original JAR')
+    parser.add_argument('--manifest-source', type=Path, help='Exact same-origin original Java Manifest factory data')
     parser.add_argument('--bootstrap-interfaces', type=Path)
     parser.add_argument('--retained-parent-selector', type=Path,
         default=ROOT / '.boom/class-archive-family-v719-a/selector-upgrade-a/class-archive-family-source-before.py')

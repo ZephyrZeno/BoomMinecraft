@@ -216,11 +216,18 @@ def project_rows(definition, book, matcher_rows, matcher_blob, classes, jar_byte
 def data_assembly(model, names, symbols=None):
     symbols = {**SYMBOLS, **(symbols or {})}
     need(all(re.fullmatch(r'[A-Za-z_]\w*', value) for value in symbols.values()), 'Literal Source-owned MASM symbols')
+    manifest_pools = {origin.get('manifest_pool_symbol', symbols['manifest_pool']) for origin in model['origins']}
+    local_pools = set(model.get('local_manifest_pools', []))
+    need(local_pools <= manifest_pools and all(re.fullmatch(r'[A-Za-z_]\w*', value) for value in manifest_pools),
+         'Every origin names its own literal Manifest pool; local pools are emitted by the family producer')
     lines = ['OPTION CASEMAP:NONE']
     procedures_ = {'package', 'secure_define', 'manifest', 'bootstrap'}
     for key in ('definition_pool', 'definition_rows', 'find_pool', 'matcher_blob', 'root_bank',
                 'package', 'secure_define', 'manifest', 'manifest_pool', 'bootstrap'):
-        lines.append('EXTERN ' + symbols[key] + (':PROC' if key in procedures_ else ':BYTE'))
+        if key != 'manifest_pool' or symbols[key] not in local_pools:
+            lines.append('EXTERN ' + symbols[key] + (':PROC' if key in procedures_ else ':BYTE'))
+    for value in sorted(manifest_pools - local_pools - {symbols['manifest_pool']}):
+        lines.append('EXTERN ' + value + ':BYTE')
     lines += ['.const', 'ALIGN 8', 'PUBLIC ' + symbols['rows'], symbols['rows'] + ' LABEL BYTE']
     for row in model['rows']:
         values = [row[key] for key in ('loader', 'name_id', 'class_id', 'origin_index', 'parent', 'dependency_first',
@@ -233,7 +240,7 @@ def data_assembly(model, names, symbols=None):
     for origin in model['origins']:
         lines += [' DWORD ' + ','.join(map(str, [origin[key] for key in ('index', 'loader', 'PD_domain', 'flags',
             'URL_root', 'CodeSource_root', 'PD_root', 'loader_root', 'manifest_bytes')] + [0])),
-            f" QWORD OFFSET {symbols['manifest_pool']},OFFSET jsca_identity_{origin['index']},0"]
+            f" QWORD OFFSET {origin.get('manifest_pool_symbol', symbols['manifest_pool'])},OFFSET jsca_identity_{origin['index']},0"]
     lines += ['ALIGN 8', symbols['dependencies'] + ' LABEL DWORD', ' DWORD ' + ','.join(map(str, model['dependencies'])),
         'ALIGN 8', symbols['names'] + ' LABEL WORD']
     units = [value[0] for value in struct.iter_unpack('<H', names)]

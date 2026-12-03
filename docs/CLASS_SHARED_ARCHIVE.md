@@ -162,6 +162,12 @@ bootstrap Runnable4640。Main仍000，没有新增完整客户端或游戏成功
 原版入口观测153项App定义完成、根槽0，下一请求LegacyXMLLayout26625来自另一个
 原版JAR，需要其独立来源/Manifest/保护域接线。严格清理仍通过，Main仍000。
 
+最新[多 JAR 来源扩展](MULTI_ORIGIN_CLASS_ARCHIVE.md)已接通 Mojang logging 的真实
+Manifest、CodeSource 与 PD46，旧 Core/PD51 保持。Book 为1071项、含1052 App；
+两份数据的4ML、403对象LINK和16对象完整PE核对通过。原版入口自然退出86/kind45057；
+只读观察确认 LegacyXMLLayout 已提交，归档完成计数282、根槽0。严格资源报告通过，
+这次诊断路径未调用 fatal abort；下一方法诊断仍需补齐，Main仍000。
+
 所有 coverage 仍为 `[0,0,0]`。NameIDFFFFFFFF 混合了真正不存在与当前未提供的原类，
 不能直接作为健康负查询。已知但未取得归档资格的类、自定义加载器、变换、类卸载、
 并发等待和完整 VM 解析仍需继续补齐。这里不包含 Vulkan／客户端窗口、世界或性能
