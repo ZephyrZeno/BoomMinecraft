@@ -114,7 +114,8 @@ def select_family(classes, base_cid, bootstrap_cid, type_rows, lookup, *, all_in
             if all_in_origin else 'original superclass relation to base CID in the same original immutable JAR'))
 
 
-def qualify_origin_code(X, A, P, classes, raw, factory, objects, receipt_ref):
+def qualify_origin_code(X, A, P, classes, raw, factory, objects, receipt_ref, *,
+                        declaration_supplement=None, namespace=None, epoch=None, origin=None):
     """One SourceV selection scan and one current/old PROC scan per Code unit.
 
     Qualification is per Class. A missing or changed method excludes that Class
@@ -137,9 +138,22 @@ def qualify_origin_code(X, A, P, classes, raw, factory, objects, receipt_ref):
             methods[uid] = dict(class_id=cid, name=method['name'], descriptor=method['descriptor'],
                 Code_SHA256=hashlib.sha256(code['bytes']).hexdigest(), Class_SHA256=classes[cid]['origin']['sha256'])
     selected = api.selected_facts(X.pin('finite_original_Source_selection', closure_ref), set(methods), set(raw))
+    declarations = {}
+    if declaration_supplement is not None:
+        supplement = X.module('original_abstract_declaration_API', ROOT / 'scripts/class-declaration-source.py')
+        X.pin('original_abstract_declaration_supplement', declaration_supplement)
+        proof, declarations = supplement.validate(declaration_supplement, namespace=namespace, epoch=epoch,
+            closure=closure_ref, sourcev=verification_ref, origin=origin, classes=classes, raw=raw)
+        X.pin('original_abstract_declaration_records', proof['outputs']['selection'])
+        for key, ref in proof['inputs'].items():
+            X.pin('original_abstract_declaration_input/' + key, ref)
     for cid in raw:
         if cid not in selected['classes']:
-            reasons[cid] = 'missing original SourceV Class selection ' + str(cid)
+            # Declaration selection is a separate domain, never forged SourceV
+            # membership. Any Code method still requires the original selection
+            # below; whole-Class native/abstract checks live in the supplement.
+            if cid not in declarations or by_class[cid]:
+                reasons[cid] = 'missing original SourceV Class selection ' + str(cid)
     verification = X.read('original_SourceV', verification_ref)
     need(verification['verified'] and verification['closure_manifest_sha256'] == closure_ref['digest']['sha256'], 'Exact SourceV selection epoch')
     parallel = verification['verified_assembly_objects']['parallel_source_proof']
@@ -562,10 +576,16 @@ def prepare(args):
                 preliminary[cid] = reason
         manifest_source = X.read('Manifest_Source', old_archive['inputs']['Manifest_Source'])
         reasons, origin_methods, global_SourceV = qualify_origin_code(X, A, P, classes, origin_raw,
-            factory, objects, manifest_source['inputs']['actual_Code_receipt'])
+            factory, objects, manifest_source['inputs']['actual_Code_receipt'],
+            declaration_supplement=args.declaration_supplement, namespace=old_proof['inputs']['namespace'],
+            epoch=old_definition['Source_epoch'], origin=source_id)
         eligibility = {cid: (preliminary[cid] or reasons.get(cid, 'missing original Code qualification')) for cid in preliminary}
     selection = select_family(classes, args.base_class, old_definition['bootstrap_root_ClassID'], type_rows, lookup,
         all_in_origin=args.all_admissible_in_origin, eligibility=eligibility)
+    if args.declaration_supplement is not None:
+        need(args.all_admissible_in_origin, 'Declaration supplement belongs to individual all-origin qualification')
+        selection['original_abstract_declaration_supplement'] = X.refs['original_abstract_declaration_supplement']
+        selection['executable_SourceV_selection_unchanged'] = True
     wanted = set(selection['selected_with_direct_hierarchy_closure'])
     need({row['class_id'] for row in old_definition['rows']} <= wanted,
          'A family expansion must preserve every already qualified original definition row')
@@ -809,6 +829,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base-class', type=int)
     parser.add_argument('--all-admissible-in-origin', action='store_true')
+    parser.add_argument('--declaration-supplement', type=Path)
     parser.add_argument('--retained-parent-selector', type=Path,
         default=ROOT / '.boom/class-archive-family-v719-a/selector-upgrade-a/class-archive-family-source-before.py')
     parser.add_argument('--rewrap-qualified-source', type=Path)

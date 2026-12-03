@@ -1,0 +1,17 @@
+{
+  "schema": "original_abstract_declaration_selection_supplement_v1",
+  "abi": 1,
+  "scope": "Source-only whole original abstract interface declaration selection, separate from executable SourceV",
+  "class_requirement": "Original unsigned same-JAR named interface, complete original methods all abstract, non-native, no Code attribute; no constructor or initializer",
+  "compiler_requirement": "Whole shard class SHA/name and exact UID/name/descriptor inventory; stage declaration, code_sha256 null, operand_verified false, assembly_emitted false, assembly_unit null, no diagnostic/references/bindings",
+  "current_metadata": ["TYPE identity/kind2", "TypeRow16 named App domain", "JCLS Row48 identity/access/loader and null reflection parent", "MHRM class/contiguous UID ranges and original application CallerSensitive0", "NMTH144 owner/slot/modifiers/name, full descriptor parameters/return/exception TYPEs and unavailable flag, QWORD backend0 at offset136"],
+  "selection_binding": "Exact namespace, Source_epoch, original executable closure and SourceV refs; original executable selected_classes/selected_methods remain unchanged",
+  "field_contract": "Preserve all original fields and ConstantValue symbols, bind class-state Source inventory; no execution or initialization claim. Runtime initialization retains its existing path",
+  "interface_parent_contract": "JCLS reflection parent FFFFFFFF; original Classfile/TYPE/MHRM Object VM dependency remains required by the separate definition projection",
+  "Code_or_native": "Any Code or native declaration rejects the whole Class from this supplement; original executable qualification remains mandatory",
+  "Java_IDs_added": 0,
+  "roots_added": 0,
+  "loaded_entries_seeded": false,
+  "coverage": [0, 0, 0],
+  "machine_or_runtime_execution": false
+}

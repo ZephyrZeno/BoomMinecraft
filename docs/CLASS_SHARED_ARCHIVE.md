@@ -79,15 +79,15 @@ ASM，全 DWORD 顺序／宽度／符号偏移保持；同时修正接口通用�
 Main 初始化／调用／返回为000；System、后台线程、监视器最终归零、jimage／内存／
 PD gate 清理检查通过。未把这次部分运行记作完整游戏或服务端帮助成功。
 
-最新一次只读首次错误观察进一步确认归档完成了12项 App 定义，Black 转换器及其
-PatternConverter 接口链都已实际提交，根槽占用为0。当前真实停点是
+此前一次只读首次错误观察进一步确认归档完成了12项 App 定义，Black 转换器及其
+PatternConverter 接口链都已实际提交，根槽占用为0。当时真实停点是
 ClassNamePatternConverter51574／NameID44754：它的必需接口 LocationAware51290
 不在所钉的原 SourceV Class 选集中，因此资格排除向依赖方传播。
 该接口只有 `public abstract requiresLocation()Z`，原 Class 没有 Code；此处需要的是
 通用 Class／abstract 声明选择准入，不能描述为缺少一个 Native 或方法机器实现，
-也不能跳过接口或把它当作合法不存在。下一步继续从这一真实选择缺口推进。
+也不能跳过接口或把它当作合法不存在。该选择缺口由下节的通用声明选集补齐。
 
-| 忽略的最新验证记录 | SHA256 |
+| 忽略的此前验证记录 | SHA256 |
 | --- | --- |
 | `.boom/class-archive-family-v720-a/source-c/verification.json` | `68c9579e3289073861a4cfd650eccd891088f40ec0b7b2e296cdb1c81323a295` |
 | `.boom/class-shared-archive-v718-a/family-data-c/verification.json` | `bf1195fc4eba247110fa8fef497b43d398e438cfe300b64375641717c3b14c5d` |
@@ -96,12 +96,62 @@ ClassNamePatternConverter51574／NameID44754：它的必需接口 LocationAware5
 | `.boom/class-shared-archive-v718-a/run-c/execution.json` | `2e2c8bc8b9cb0ad2d1433ddbdefbe85a22954c7158991817e8623f4dbc0bd0a5` |
 | `.boom/class-shared-archive-v718-a/run-c/strict-reports.json` | `c92439108e1db688247f5f9b4a3ad93e89198cc41c6d3f259ac450f3612bd05a` |
 
+## 无 Code 接口声明准入与实际推进
+
+`scripts/class-declaration-source.py` 提供独立的原抽象接口声明选集，保持原 executable
+SourceV 不变。它从原 JAR 和真实 compiler shard 读取完整 Class／全部方法，只接纳
+所有方法均为 abstract、非 native、没有 Code 的接口。任何含 Code 或 native 的类
+不能通过该补充选集；有 Code 的方法仍逐个要求原选集和实际保留的完整 entry／body。
+
+补充选集重新读取当前 TYPE、JCLS、MHRM 和 NMTH，核对原 Class 摘要、全部 UID、
+修饰符、参数／返回／异常 TYPE、unavailable 标志及 backend0。消费时再次从这些
+真实输入重投影，完整比较全部记录；修改缓存记录后重算摘要仍会被拒绝。
+接口反射父类仍为 FFFFFFFF，原 Classfile／TYPE／MHRM 的 Object 依赖单独保留。
+字段与 ConstantValue 仅核来源清单，不据此授予初始化或加载状态。
+
+最终174个接口、377个抽象声明通过。10项来源测试与独立审查通过，包含含 Code 的
+原接口、受控 native 声明、错误签名、非零 backend、错误 epoch 和缓存记录篡改。
+同 JAR 的1203个候选中，批选准入764 App，加 Object 得到765项定义；4716个原 Java
+Code 与实际保留来源闭合，439个候选明确排除。资格数量不等于已执行数量。
+
+只扩展 definition-data 和 archive-data 两个数据单元，完成四次 ML、一次403对象
+LINK 和16个新增／替换对象的完整 COFF→PE 核对。既有 matcher、definition service、
+native facade、Manifest factory、归档引擎、运行时 DLL 和原 Main 调用均保留。
+Java ID、49段根快照、1024个归档根槽及初始空定义状态保持。
+
+新原版入口运行自然退出70／kind20，没有超时。Main 初始化、调用、返回仍为000。
+独立报告核对 System、Signal、Reference、Wait、Parker、jimage、native memory 和
+PD gate；监视器报告快照仍为1，独立 abort 记录证明随后释放1、最终0，原错误保持。
+
+同镜像的只读硬件写观察确认：LocationAware51290 和 ClassNamePatternConverter51574
+均已实际 committed，表项分别为 CID+1，规范 Class mirror 与定义记录一致；Object
+在 App 的发起加载记录正确。归档状态中的 completed-definitions 计数为95，1024根槽
+占用为0。观察只改变自有调试槽，不写游戏代码、Java 字段或 Context。
+
+首次20现在来自真实 AppLoader2 对
+`org.apache.logging.log4j.core.layout.CsvLogEventLayout` 的查询，CID51384／NameID44567。
+批选诊断提到 UID506233；进一步核对表明该桥接方法已在原方法选集中，所属 Class
+却不在原类选集中，其余方法还依赖锁定输入未提供的 Commons CSV 类型。
+这仍是完整类的代码／依赖资格缺口，不能只补桥接方法就准入整个类。后续需保留原版
+按需解析与链接错误的语义。Context 保留的 UID67882／PC17、最终报告的 UID507885／PC0 均不是该查询的
+来源证据；实际请求来自有来源核对的三个 FRAME、原 String 和 Core 表项。
+
+| 忽略的本轮验证记录 | SHA256 |
+| --- | --- |
+| `.boom/class-declaration-admission-v721-a/source-e/verification.json` | `81f2f3586b8ea6bca5700b4b867d4aaf1caee7fb5f59ae633541344570727861` |
+| `.boom/class-archive-family-v721-a/source-b/verification.json` | `ddee51ff65f3d11dad61178654cc098edd76126c1abe1d27dbb39db661a50f06` |
+| `.boom/class-shared-archive-v718-a/image-d/verification.json` | `385ad3239ab5772b556409634c7d0083d430cabf273a1c6009a06b21ea3fa6a1` |
+| `.boom/class-shared-archive-v718-a/PE-d/verification.json` | `b996e2e10c899ad561cf82519398b2c36a9e6a3dcda32deed31b14201318a6a4` |
+| `.boom/class-shared-archive-v718-a/run-d/execution.json` | `5005ebde024627564a6362aa1d41932fa0a231c2b6a369b2b22cb3ac52c6be3e` |
+| `.boom/class-shared-archive-v718-a/run-d/strict-reports.json` | `02380ae87eda86201f024bc07b85ed0f15da1c2964c51959bdf06e20c862be34` |
+| `.boom/class-shared-archive-observe-v721-a/capture-d/observation/first-target-kind.json` | `990486467dc4877c9dc91cb42b10632de2ee31411ac6dd96215fafb388191101` |
+
 所有 coverage 仍为 `[0,0,0]`。NameIDFFFFFFFF 混合了真正不存在与当前未提供的原类，
 不能直接作为健康负查询。已知但未取得归档资格的类、自定义加载器、变换、类卸载、
 并发等待和完整 VM 解析仍需继续补齐。这里不包含 Vulkan／客户端窗口、世界或性能
 成功结论，完整原版启动尚未完成。
 
 正式来源工具为 `class-loading-probe-source.py`、`class-archive-manifest-source.py`、
-`class-shared-archive-source.py`、`class-archive-family-source.py`；运行时代码为
+`class-shared-archive-source.py`、`class-archive-family-source.py`、`class-declaration-source.py`；运行时代码为
 `native/providers/class_archive_manifest.asm.inc` 和 `class_shared_archive.asm.inc`。
 开发命令与所有原版／机器产物留在忽略的 `.boom`，玩家启动器仍只有启动入口。
