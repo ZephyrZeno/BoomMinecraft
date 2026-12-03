@@ -38,7 +38,7 @@ def family_check(A, path, bootstrap_proof, records, namespace):
     need(archive['Source_symbol_overrides'] == {'bootstrap': 'boom_class_define_bootstrap_named'},
          'Archive uses the trusted named bootstrap dispatcher')
     index = {row['class_id']: row for row in definition['rows']}
-    selected = {cid for cid, row in index.items() if row['defining_loader'] == 0 and row['policy'] == 2}
+    selected = {cid for cid, row in index.items() if row['defining_loader'] == 0 and row['policy'] in (2, 3)}
     need(selected and selected <= records.keys(), 'Nonempty family bootstrap subset is individually Source-qualified')
     object_cid = definition['bootstrap_root_ClassID']
     need(index[object_cid]['policy'] == 0 and index[object_cid]['defining_loader'] == 0,
@@ -52,7 +52,7 @@ def family_check(A, path, bootstrap_proof, records, namespace):
     for cid in selected:
         row, original = index[cid], records[cid]
         need(row['module'] == 0 and row['parent'] == 0xffffffff and row['original_interface']
-             and row['policy'] == 2 and not row['definition_state_initialized']
+             and row['policy'] == original.get('definition_policy', 2) and not row['definition_state_initialized']
              and row['bootstrap_dependency_requires_actual_VM_definition'], 'Exact trusted bootstrap interface definition row')
         need(row['dependencies'] == original['dependencies']
              and row['dependencies'] == [object_cid] + original['direct_superinterfaces']
@@ -75,17 +75,25 @@ def run(args):
     verified, records = B.validate(args.source_verification, **kwargs)
     selection = json.loads(Path(proof['outputs']['selection']['path']).read_bytes())
     object_cid = selection['bootstrap_Object']
+    structural = proof['schema'] == B.STRUCTURAL_SCHEMA
     need(records and sorted(records) == proof['selected_ClassIDs'], 'Complete finite selected interface inventory')
     for record in records.values():
-        need(not record['original_fields'] and not record['Code_methods'] and not record['native_methods']
-             and record['clinit'] is None and not record['backend_emitted'], 'No field/Code/native/initializer/backend admitted')
+        code = [method for method in record['methods'] if method['Code_present']]
+        need(not record['original_fields'] and not record['native_methods'] and record['clinit'] is None
+             and not record['backend_emitted'] and not record['method_execution_admitted'],
+             'No fields/native/initializer, method emission or execution admitted')
+        need(record['definition_policy'] == (3 if code else 2) and (structural or not code),
+             'Definition policy is derived from original Code presence under the selected profile')
         need(record['defining_loader'] == record['module_id'] == 0
              and record['JCLS_reflection_parent'] == 0xffffffff
              and record['dependencies'] == [object_cid] + record['direct_superinterfaces']
              and set(record['direct_superinterfaces']) <= records.keys(), 'Actual bootstrap domain and closed VM dependencies')
-        need(all(method['access'] & 0x400 and not method['access'] & 0x108
-             and not method['Code_present'] and method['NMTH_backend'] == 0 for method in record['methods']),
-             'Every original declaration is abstract/nonstatic/nonnative with backend0')
+        need(all(not method['native'] and method['name'] not in ('<init>', '<clinit>') and (
+             method['Code_present'] and structural and not method['access'] & 0x500
+             and isinstance(method['compiler']['code_sha256'], str) or
+             not method['Code_present'] and method['access'] & 0x400 and not method['access'] & 0x108
+             and method['NMTH_backend'] == 0) for method in record['methods']),
+             'Original flags/Code preserved; absent-Code declarations stay abstract/nonstatic/backend0')
     cases = [dict(name='actual_complete_Source_replay', passed=True, rows=len(records),
         abstract_declarations=verified['abstract_declarations'])]
     def reject(name, action):
@@ -118,6 +126,36 @@ def run(args):
         bad_proof['outputs']['selection'] = bad_selection
         bad_ref = A.save(output / 'changed-Class-proof.json', bad_proof)
         reject('mutated_original_Class_recomputed_digests', lambda: B.validate(bad_ref['path'], **kwargs))
+        if structural:
+            bad = copy.deepcopy(selection)
+            row = next(row for row in bad['rows'] if row['definition_policy'] == 3)
+            row['definition_policy'] = 2
+            changed = A.save(output / 'changed-policy.json', bad)
+            bad_proof = copy.deepcopy(proof)
+            bad_proof['outputs']['selection'] = changed
+            changed_proof = A.save(output / 'changed-policy-proof.json', bad_proof)
+            reject('Code_record_cannot_choose_policy2', lambda: B.validate(changed_proof['path'], **kwargs))
+            bad = copy.deepcopy(selection)
+            method = next(method for row in bad['rows'] for method in row['methods'] if method['Code_present'])
+            method['compiler']['code_sha256'] = '0' * 64
+            changed = A.save(output / 'changed-Code-SHA.json', bad)
+            bad_proof = copy.deepcopy(proof)
+            bad_proof['outputs']['selection'] = changed
+            changed_proof = A.save(output / 'changed-Code-SHA-proof.json', bad_proof)
+            reject('original_Code_SHA_mutation_recomputed_digest', lambda: B.validate(changed_proof['path'], **kwargs))
+            bad_proof = copy.deepcopy(proof)
+            bad_proof['schema'] = B.SCHEMA
+            changed_proof = A.save(output / 'changed-schema-proof.json', bad_proof)
+            reject('structural_profile_cannot_claim_strict_schema', lambda: B.validate(changed_proof['path'], **kwargs))
+    if args.strict_baseline:
+        need(not structural, 'Strict membership baseline is tested against the default strict profile')
+        baseline = json.loads(args.strict_baseline.read_bytes())
+        need(verified['selected_ClassIDs'] == baseline['selected_ClassIDs']
+             and verified['abstract_declarations'] == baseline['abstract_declarations']
+             and all(row['definition_policy'] == 2 and not row['Code_methods'] for row in records.values()),
+             'Default strict Class/declaration selection is unchanged')
+        cases.append(dict(name='default_strict_membership_regression', passed=True,
+            baseline_membership_only=A.artifact(args.strict_baseline), rows=len(records)))
     if args.family_verification:
         cases.append(family_check(A, args.family_verification, args.source_verification, records, proof['namespace']))
     result = dict(schema='java_base_fieldless_abstract_interface_Source_tests_v1', verified=True, Source_only=True,
@@ -132,5 +170,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-verification', type=Path, required=True)
     parser.add_argument('--family-verification', type=Path)
+    parser.add_argument('--strict-baseline', type=Path, help='Optional historical strict membership proof; never treats it as current execution authority')
     parser.add_argument('--receipt', type=Path, required=True)
     print(json.dumps(run(parser.parse_args())), flush=True)

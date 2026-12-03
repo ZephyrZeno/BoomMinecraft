@@ -3,6 +3,8 @@
 ; Source policy2 admits only exact named java.base bootstrap interfaces with
 ; no fields, no Code/native/static methods and no initializer. It preserves
 ; every original abstract declaration and closes the original dependencies.
+; Explicit policy3 additionally preserves original interface Code as structure;
+; it admits no Code execution. Its Source profile is fieldless/no-clinit.
 ; This VM operation performs no represented interface initialization.
 .code
 PUBLIC boom_class_define_bootstrap_interface
@@ -58,7 +60,10 @@ boom_class_define_bootstrap_interface PROC FRAME
  jz cdb_bi_gap
  mov r12,rax
  cmp DWORD PTR [r12+16],2
+ je cdb_bi_policy_ok
+ cmp DWORD PTR [r12+16],3
  jne cdb_bi_gap
+cdb_bi_policy_ok:
  cmp DWORD PTR [r12+8],0
  jne cdb_bi_bad
  cmp DWORD PTR [r12+12],0
@@ -231,8 +236,8 @@ cdb_bi_done:
  ret
 boom_class_define_bootstrap_interface ENDP
 
-; Leaf tail dispatcher. The interface entry itself rejects every row except
-; policy2. The existing Object entry retains its exact Source and checks.
+; Leaf tail dispatcher. The interface entry rejects rows outside policy2/3.
+; The existing Object entry retains its exact Source and checks.
 PUBLIC boom_class_define_bootstrap_named
 boom_class_define_bootstrap_named PROC
  test rcx,rcx

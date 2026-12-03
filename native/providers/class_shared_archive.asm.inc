@@ -117,7 +117,7 @@ csar_row_lookup ENDP
 
 ; Context, archive pool, source CID, actual child-defining initiating loader.
 ; Bootstrap dependencies use the separately Source-qualified Object/interface
-; VM entries. Source policy2 interfaces recursively acquire their real parents.
+; VM entries. Qualified policy2/3 interfaces recursively acquire real parents.
 csar_dependency PROC PRIVATE FRAME
  push rbx
  .pushreg rbx
@@ -166,7 +166,10 @@ csar_dep_row:
  cmp edi,DWORD PTR [r12+112]
  je csar_dep_bootstrap_define
  cmp DWORD PTR [r13+16],2
+ je csar_dep_bootstrap_interface
+ cmp DWORD PTR [r13+16],3
  jne csar_dep_gap
+csar_dep_bootstrap_interface:
  mov DWORD PTR [rsp+96],0
 csar_dep_bootstrap_parents:
  mov eax,DWORD PTR [rsp+96]

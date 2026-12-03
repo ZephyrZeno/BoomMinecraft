@@ -1,6 +1,10 @@
 {
   "schema": "java_base_fieldless_abstract_interface_Source_v1",
   "abi": 1,
+  "optional_structural_schema": "java_base_fieldless_interface_structural_Source_v1",
+  "optional_structural_flag": "--allow-method-code",
+  "optional_structural_profile": "java_base_fieldless_interface_structural_v1 retains every original interface method Code SHA/compiler diagnostic/NMTH backend and descriptor. Interfaces remain fieldless and have no clinit, constructors or native declarations. It does not grant execution or implementation of any method.",
+  "definition_policy": "Each record carries definition_policy. Exact zero-Code abstract interfaces use2; an otherwise qualified fieldless/no-clinit interface containing original Java Code uses3. Policy is independently derived from real original Class bytes during validation, never selected by the embedded record.",
   "scope": "Source eligibility data for a separate trusted bootstrap VM definition route; not the public native defineClass1 bootstrap/null-loader route",
   "selection": "All original bootstrap jdk:java.base interfaces with no fields and complete original methods all abstract, nonstatic, non-native and without Code/clinit; fixed-point direct-superinterface closure, with only the independently qualified Object VM root as the non-interface exception",
   "identity": ["locked JDK catalogue and complete original Class bytes", "complete compiler declaration UID/slot/descriptor inventory", "canonical NameBook/TypeRow16 loader0/named1", "actual TYPE kind2 and original hash", "JCLS loader0/module0/access and reflective parent FFFFFFFF", "Classfile/TYPE/MHRM Object superclass", "actual MHRM UID range/direct superinterface holders/CallerSensitive annotation", "actual NMTH name, flags, parameter/return/exception TYPEs, unavailable and backend0"],

@@ -16,6 +16,9 @@ import zipfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = 'java_base_fieldless_abstract_interface_Source_v1'
+STRUCTURAL_SCHEMA = 'java_base_fieldless_interface_structural_Source_v1'
+STRICT_PROFILE = 'java_base_fieldless_abstract_interface_v1'
+STRUCTURAL_PROFILE = 'java_base_fieldless_interface_structural_v1'
 DEFAULT = ROOT / '.boom/class-archive-family-v721-a/source-b/definition-source/verification.json'
 ABI = ROOT / 'native-config/class-bootstrap-interface-abi.json'
 
@@ -34,7 +37,7 @@ def module(name, path):
 
 def interface_metadata(catalogue, source, methods, type_, type_row, jsource, msource,
                        method_range, normal_range, normal_rows, names, payloads,
-                       method_facts, root_cid, canonical_name):
+                       method_facts, root_cid, canonical_name, *, allow_method_code=False):
     cid = catalogue['id']
     jr, mr = jsource.splitlines(), msource.splitlines()
     j = list(map(int, jr[1].strip()[6:].split(',')))
@@ -67,16 +70,20 @@ def interface_metadata(catalogue, source, methods, type_, type_row, jsource, mso
              and lines[1].strip() == 'QWORD ' + pointer('params', parameters) + ',' + pointer('exceptions', exceptions)
              and payloads.get((index, 'params'), []) == parameters and payloads.get((index, 'exceptions'), []) == exceptions,
              'Actual NMTH original owner/slot/modifiers and parameter/exception TYPEs')
+        backend = lines[15].strip()
         need(list(map(int, lines[2].strip()[6:].split(','))) == [len(exceptions), int(unavailable)]
              and lines[3].strip() == f'QWORD OFFSET normal_method_{index}_name'
-             and lines[15].strip() == 'QWORD 0', 'Actual declaration availability/name/backend0')
+             and (backend == 'QWORD 0' or allow_method_code and method['Code_present']
+                  and re.fullmatch(r'QWORD OFFSET [A-Za-z_][A-Za-z_0-9]*', backend)),
+             'Actual declaration availability/name and preserved backend; no execution admission')
+        need(method['Code_present'] or backend == 'QWORD 0', 'Abstract declaration backend remains0')
         length, returns = list(map(int, lines[4].strip()[6:].split(',')))
         need(returns == (method['return_type'] if method['return_type'] is not None else 0xffffffff)
              and length * 2 == len(names[index])
              and names[index].decode('utf-16-le', 'surrogatepass') == method['name'], 'Whole declaration name/return TYPE')
         need(method_facts[method['method_id']] == method['CallerSensitive'], 'Actual trusted JDK annotation/MHRM method facts')
         projected.append(dict(**method, NMTH_record=index, NMTH_row_offset=index * 144,
-            NMTH_backend_offset=index * 144 + 136, NMTH_backend=0, NMTH_Source=normal_rows[index],
+            NMTH_backend_offset=index * 144 + 136, NMTH_backend=(0 if backend == 'QWORD 0' else backend), NMTH_Source=normal_rows[index],
             NMTH_parameter_payload=parameters, NMTH_exception_payload=exceptions))
     return dict(class_id=cid, name=source.name, name_id=nameid, defining_loader=0, module_id=0,
         runtime_package_id=m[3], source_package=source.name.rpartition('/')[0], access=source.access,
@@ -84,10 +91,14 @@ def interface_metadata(catalogue, source, methods, type_, type_row, jsource, mso
         original_fields=[], original_Classfile_superclass=root_cid, TYPE=type_, TypeRow16=list(type_row),
         JCLS_reflection_parent=0xffffffff, MHRM_VM_parent=root_cid, JCLS_Row48_Source=jsource,
         MHRM_ClassRow64_Source=msource, MHRM_method_range=method_range, NMTH_range=normal_range,
-        Code_methods=[], native_methods=[], clinit=None, backend_emitted=False)
+        Code_methods=[dict(method_id=method['method_id'], Code_SHA256=method['compiler']['code_sha256'])
+            for method in methods if method['Code_present']], native_methods=[], clinit=None,
+        backend_emitted=False, method_execution_admitted=False,
+        definition_policy=(3 if any(method['Code_present'] for method in methods) else 2))
 
 
 def project(args):
+    allow_code = getattr(args, 'allow_method_code', False)
     A = module('boot_interface_refs', ROOT / 'scripts/class-shared-archive-source.py')
     X = A.Inputs()
     X.pin('Source_API', __file__)
@@ -147,7 +158,10 @@ def project(args):
              'Original locked JDK catalogue/Class bytes')
         source = P.Source(data)
         reason = ('Original interface has fields' if source.fields else
-            'Original interface has Code/native/nonabstract declaration' if any(source.code(method) is not None
+            'Original interface has constructor or class initializer' if any(method['name'] in ('<init>', '<clinit>') for method in source.methods) else
+            'Original interface has native or invalid absent-Code declaration' if allow_code and any(method['access'] & 0x100
+                or (source.code(method) is None and (not method['access'] & 0x400 or method['access'] & 8)) for method in source.methods) else
+            'Original interface has Code/native/nonabstract declaration' if not allow_code and any(source.code(method) is not None
                 or method['access'] & 0x108 or not method['access'] & 0x400 for method in source.methods) else None)
         if reason:
             exclusions.append(dict(class_id=cid, name=catalogue['name'], reason=reason))
@@ -248,11 +262,12 @@ def project(args):
     for cid in sorted(wanted):
         try:
             catalogue, data = candidates[cid], raw[cid]
-            source, methods, fields = D.declaration_inventory(catalogue, data, compiler[cid], P)
+            source, methods, fields = D.declaration_inventory(catalogue, data, compiler[cid], P, structural=allow_code)
             need(not fields and not source.fields and source.name.rpartition('/')[0] in packages,
                  'Fieldless original java.base package member')
-            need(all(method['access'] & 0x400 and not method['access'] & 0x108 for method in methods),
-                 'Every original abstract declaration is nonstatic and non-native')
+            need(source.access & 0x600 == 0x600 and all(not method['native'] and method['name'] not in ('<init>', '<clinit>')
+                 and (method['Code_present'] and allow_code or method['access'] & 0x400 and not method['access'] & 8)
+                 for method in methods), 'Every original interface method is either qualified abstract or retained structural Code')
             _, _, originals = N.original_methods(data)
             _, annotation_methods = FR.original_methods(data)
             for method, original, annotated in zip(methods, originals, annotation_methods):
@@ -268,7 +283,8 @@ def project(args):
             need(cid in types, 'Actual TYPE interface is provided')
             record = interface_metadata(catalogue, source, methods, types[cid], struct.unpack_from('<4I', type_rows, cid * 16),
                 jrows[cid], mrows[cid], list(map(int, ranges[cid].strip()[6:].split(','))), nranges[cid], nrows, names, payloads,
-                facts, root_cid, DF.canonical_name(struct.unpack_from('<I', type_rows, cid * 16)[0], name_rows, name_units))
+                facts, root_cid, DF.canonical_name(struct.unpack_from('<I', type_rows, cid * 16)[0], name_rows, name_units),
+                allow_method_code=allow_code)
             m = list(map(int, mrows[cid].splitlines()[0].strip()[6:].split(',')))
             direct = [lookup('bootstrap', name) for name in source.interfaces]
             need(None not in direct and all(value in holders[m[6]:m[6]+m[7]] for value in direct), 'Actual direct superinterface holders')
@@ -280,7 +296,8 @@ def project(args):
                     actual_CLPD_result_if_unchanged='healthy native NULL', PD_state_modified=False),
                 canonical_root_symbol=f'boom_java_class_roots+{cid * 8}',
                 compiler_shard=X.refs['compiler_shard/' + str(cid // 256)], actual_Core_empty_is_runtime_precondition=True,
-                loaded_state_seeded=False, definition_executed=False, source_policy='java_base_fieldless_abstract_interface_v1')
+                loaded_state_seeded=False, definition_executed=False,
+                source_policy=(STRUCTURAL_PROFILE if record['definition_policy'] == 3 else STRICT_PROFILE))
             records[cid] = record
         except ValueError as error:
             exclusions.append(dict(class_id=cid, name=candidates[cid]['name'], reason=str(error)))
@@ -298,20 +315,26 @@ def project(args):
 
 
 def prepare(args):
+    allow_code = getattr(args, 'allow_method_code', False)
+    schema, profile = (STRUCTURAL_SCHEMA, STRUCTURAL_PROFILE) if allow_code else (SCHEMA, STRICT_PROFILE)
     A, X, model, java_base, records, exclusions, raw, qualification = project(args)
     output = args.output.resolve()
     need(output.is_relative_to(ROOT / '.boom') and not output.exists(), 'Fresh ignored bootstrap Source output')
     (output / 'classes').mkdir(parents=True)
     for cid, record in records.items():
         record['original_Class'] = A.save(output / 'classes' / f'{cid}.class', raw[cid])
-    selection = A.save(output / 'selection.json', dict(schema=SCHEMA, Source_epoch=model['Source_epoch'],
-        namespace=X.refs['namespace'], profile='java_base_fieldless_abstract_interface_v1', bootstrap_Object=model['bootstrap_root_ClassID'],
+    selection = A.save(output / 'selection.json', dict(schema=schema, Source_epoch=model['Source_epoch'],
+        namespace=X.refs['namespace'], profile=profile, bootstrap_Object=model['bootstrap_root_ClassID'],
         java_base_module=java_base, rows=list(records.values()), exclusions=exclusions))
     X.unchanged()
-    return A.save(output / 'verification.json', dict(schema=SCHEMA, verified=True, Source_only=True,
+    return A.save(output / 'verification.json', dict(schema=schema, profile=profile, allow_method_code=allow_code,
+        verified=True, Source_only=True,
         Source_epoch=model['Source_epoch'], namespace=X.refs['namespace'], actual_parent=qualification['actual_parent'],
         type_capacity=model['type_capacity'], name_capacity=model['name_capacity'], loader_count=model['loader_count'],
-        selected_ClassIDs=sorted(records), row_count=len(records), abstract_declarations=sum(len(row['methods']) for row in records.values()),
+        selected_ClassIDs=sorted(records), row_count=len(records),
+        abstract_declarations=sum(bool(method['access'] & 0x400) for row in records.values() for method in row['methods']),
+        Code_methods=sum(len(row['Code_methods']) for row in records.values()), method_execution_admitted=False,
+        definition_policy_counts={str(policy):sum(row['definition_policy'] == policy for row in records.values()) for policy in (2, 3)},
         outputs=dict(selection=selection), inputs=X.refs, inputs_before_after_equal=True,
         Core_initial_zero_Source_verified=True, current_live_Core_entries_claimed_empty=False,
         runtime_requires_actual_Object_and_superinterfaces_committed=True, runtime_requires_actual_java_base_Module_root=True,
@@ -325,7 +348,11 @@ def validate(path, *, namespace, epoch, actual_parent):
     A = module('bootstrap_interface_validation_refs', ROOT / 'scripts/class-shared-archive-source.py')
     V = A.Inputs()
     proof = V.read('bootstrap_interface_Source', path)
-    need(proof['schema'] == SCHEMA and proof['verified'] and proof['Source_only']
+    need(proof['schema'] in (SCHEMA, STRUCTURAL_SCHEMA), 'Recognized strict or structural bootstrap Source schema')
+    allow_code = proof['schema'] == STRUCTURAL_SCHEMA
+    profile = STRUCTURAL_PROFILE if allow_code else STRICT_PROFILE
+    need(proof.get('allow_method_code', False) == allow_code and proof.get('profile', profile) == profile
+         and proof['verified'] and proof['Source_only']
          and proof['namespace'] == namespace and proof['Source_epoch'] == epoch
          and proof['actual_parent'] == actual_parent and proof['coverage'] == [0, 0, 0]
          and proof['new_Java_IDs'] == proof['new_oop_roots'] == 0
@@ -335,10 +362,10 @@ def validate(path, *, namespace, epoch, actual_parent):
          'Exact bootstrap interface Source profile, namespace, epoch and parent')
     selection = V.read('bootstrap_interface_selection', proof['outputs']['selection'])
     _, X, model, java_base, expected, exclusions, raw, qualification = project(argparse.Namespace(
-        definition_source=Path(proof['inputs']['definition_Source']['path'])))
-    need(X.refs == proof['inputs'] and selection['schema'] == SCHEMA
+        definition_source=Path(proof['inputs']['definition_Source']['path']), allow_method_code=allow_code))
+    need(X.refs == proof['inputs'] and selection['schema'] == proof['schema']
          and selection['Source_epoch'] == epoch and selection['namespace'] == namespace
-         and selection['profile'] == 'java_base_fieldless_abstract_interface_v1'
+         and selection['profile'] == profile
          and selection['bootstrap_Object'] == model['bootstrap_root_ClassID']
          and selection['java_base_module'] == java_base and selection['exclusions'] == exclusions,
          'Actual original Class/compiler/TYPE/JCLS/MHRM/NMTH/PD input projection')
@@ -353,7 +380,10 @@ def validate(path, *, namespace, epoch, actual_parent):
              'Output original Classfile bytes equal the locked JDK source')
         records[cid] = value
     need(sorted(records) == sorted(expected) == proof['selected_ClassIDs'] and proof['row_count'] == len(records)
-         and proof['abstract_declarations'] == sum(len(row['methods']) for row in expected.values())
+         and proof['abstract_declarations'] == sum(bool(method['access'] & 0x400) for row in expected.values() for method in row['methods'])
+         and not proof.get('method_execution_admitted', False)
+         and proof.get('Code_methods', 0) == sum(len(row['Code_methods']) for row in expected.values())
+         and proof.get('definition_policy_counts') == {str(policy):sum(row['definition_policy'] == policy for row in expected.values()) for policy in (2, 3)}
          and proof['type_capacity'] == model['type_capacity'] and proof['name_capacity'] == model['name_capacity']
          and proof['loader_count'] == model['loader_count'], 'Whole finite bootstrap selection and capacities')
     X.unchanged()
@@ -364,5 +394,6 @@ def validate(path, *, namespace, epoch, actual_parent):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--definition-source', type=Path, default=DEFAULT)
+    parser.add_argument('--allow-method-code', action='store_true', help='Select a structural definition profile; never admits method execution')
     parser.add_argument('--output', type=Path, required=True)
     print(json.dumps(prepare(parser.parse_args())), flush=True)

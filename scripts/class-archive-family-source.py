@@ -287,8 +287,10 @@ def definition_projection(D, M, book, matcher_rows, blob, originals, type_rows, 
                  and D.canonical_name(n, name_rows, name_units) == class_names[ident], 'Exact named interface dependency')
         owner = aliases[cid]
         need(0 <= owner < book['type_capacity'] and aliases[owner] == owner, 'Actual immutable interface PD alias owner')
+        boot_policy = bootstrap_interfaces[cid].get('definition_policy', 2) if trusted_bootstrap else 1
+        need(not trusted_bootstrap or boot_policy in (2, 3), 'Qualified bootstrap interface loading policy')
         bycid[cid] = dict(class_id=cid, name=source.name, name_id=nameid, defining_loader=loader,
-            module=jr['module'], policy=(2 if trusted_bootstrap else 1), parent=0xffffffff, dependency_first=0, dependency_count=len(deps),
+            module=jr['module'], policy=boot_policy, parent=0xffffffff, dependency_first=0, dependency_count=len(deps),
             dependencies=deps, matcher_index=index, PD_alias_owner=owner, runtime_package=mr['runtime_package'],
             original_Class_SHA256=catalogue['origin']['sha256'], original_Class_access=source.access,
             original_interface=True, definition_state_initialized=False,
@@ -336,7 +338,7 @@ def archive_projection(A, D, definition, book, matcher_rows, blob, classes, jar_
         for index, item in enumerate(book['classes']):
             cid = item['class_id']; row = bycid[cid]
             if row['defining_loader'] == 0:
-                need(cid == definition['bootstrap_root_ClassID'] and row['policy'] == 0 or row['policy'] == 2,
+                need(cid == definition['bootstrap_root_ClassID'] and row['policy'] == 0 or row['policy'] in (2, 3),
                      'Only separately Source-qualified bootstrap definitions')
                 continue
             need(row['matcher_index'] == index and row['policy'] == 1 and row['defining_loader'] == 2,

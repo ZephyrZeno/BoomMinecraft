@@ -157,6 +157,11 @@ bootstrap Runnable4640。Main仍000，没有新增完整客户端或游戏成功
 保留旧Object入口和完整代码。新Book1046含1032 App、13接口及Object；实际观测127项App
 定义完成，下一请求CompositeFilter51249需要尚未准入的Iterable4560。Main仍000。
 
+后续独立policy3结构profile保留带Code接口的原方法信息，不授执行/初始化资格，实际
+接通Iterable和CompositeFilter。最新1061定义项含1042 App、18引导接口及Object；
+原版入口观测153项App定义完成、根槽0，下一请求LegacyXMLLayout26625来自另一个
+原版JAR，需要其独立来源/Manifest/保护域接线。严格清理仍通过，Main仍000。
+
 所有 coverage 仍为 `[0,0,0]`。NameIDFFFFFFFF 混合了真正不存在与当前未提供的原类，
 不能直接作为健康负查询。已知但未取得归档资格的类、自定义加载器、变换、类卸载、
 并发等待和完整 VM 解析仍需继续补齐。这里不包含 Vulkan／客户端窗口、世界或性能
