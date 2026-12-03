@@ -1,0 +1,48 @@
+{
+  "schema": "class_archive_manifest_abi_v1",
+  "service": "boom_class_archive_manifest",
+  "arguments": "RCX Context32*, RDX immutable ManifestPool128*, R8 leased registered RootSlots64*",
+  "result": "RAX a real original java.util.jar.Manifest oop after its original InputStream constructor returns with clean Context; otherwise0",
+  "Pool128": {
+    "D0_magic": "0x464D4143",
+    "D4_ABI": 1,
+    "D8_bytes": 128,
+    "D12_manifest_bytes": "1..16777216; complete exact original META-INF/MANIFEST.MF bytes",
+    "Q16_Source_epoch": "nonzero; caller joins the exact archive/source cohort",
+    "Q24_heap_cell": "live actual nonmoving boom_heap_ptr cell",
+    "Q32_manifest_bytes": "immutable complete Source-qualified original bytes; never parsed or rewritten by this ASM helper",
+    "Q40_ByteArrayInputStream_Class64": "actual original CLAS64/2",
+    "Q48_ByteArrayInputStream_Layout24": "actual original packed LAYOUT24/2",
+    "Q56_ByteArrayInputStream_constructor": "original Java entry Context32*,argv64{this,actual byte[]} -> void",
+    "Q64_Manifest_Class64": "actual original CLAS64/2",
+    "Q72_Manifest_Layout24": "actual original packed LAYOUT24/2",
+    "Q80_Manifest_constructor": "original Java entry Context32*,argv64{this,actual InputStream} -> void",
+    "D88_ByteArrayInputStream_ClassID": "Source-owned identity matching Class64+24",
+    "D92_Manifest_ClassID": "Source-owned identity matching Class64+24",
+    "Q96_Q104_Q112_Q120": 0
+  },
+  "RootSlots64": {
+    "ownership": "Caller leases an exclusive current-VM frame of eight registered strong-root cells. The shared archive engine owns thread/reentrancy arbitration and clears/releases this frame only after Java users are done.",
+    "required_initial_zero_slots": [1, 2, 3],
+    "writes": {
+      "slot1": "real byte[] immediately after allocation; replace with final Manifest only after constructor success",
+      "slot2": "real ByteArrayInputStream immediately after allocation, before its Java constructor",
+      "slot3": "real Manifest immediately after allocation, before its Java constructor"
+    },
+    "preserved_slots": [0, 4, 5, 6, 7],
+    "failure": "Keep partially constructed real objects rooted for caller cleanup; return0 and preserve the first Context error. Do not clear caller roots.",
+    "new_global_root_cells": 0,
+    "cache_or_control": "none; no global Manifest cache or new lifetime owner"
+  },
+  "operation": [
+    "Guard complete incoming kind and pending QWORD before any helper or root write.",
+    "Validate pool, actual heap, nonoverlapping native root frame, exact original Class descriptors and layouts.",
+    "Allocate a real heap byte[] with boom_array_new and fill every original byte using boom_array_store.",
+    "Ensure ByteArrayInputStream, allocate its original layout, root it, then call its original ([B)V Java constructor.",
+    "Ensure Manifest, allocate its original layout, root it, then call its original (InputStream)V Java constructor to parse all original bytes.",
+    "Only on complete constructor success place the Manifest in root slot1 and return the same oop."
+  ],
+  "Context": "Preserve all32 incoming bytes when kind or full pending QWORD is nonzero; guard both channels after every helper/callback. New metadata/input errors are kind7; unavailable heap is20; actual heap/Java errors retain their original kind/pending.",
+  "scope": "Original Java Manifest parsing factory only. No host Java-field writes, fake Manifest/PD, package definition, class definition, registry publication, JVM execution or game admission.",
+  "Source_only_is_not_runtime_admission": true
+}

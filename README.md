@@ -2,6 +2,10 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
+新增[原版归档类的汇编加载接线](docs/CLASS_SHARED_ARCHIVE.md)，通过真实 Manifest 解析、原包检查与 SecureClassLoader 定义流程接通原 findLoadedClass0。403对象原版入口保留 Main 调用；最新只读观测确认归档已完成12项 App 定义，Object 发起加载记录正确，新增根槽已清空。通用继承家族选择再扩为同JAR资格批选，1203候选中准入393 App＋Object，810项明确排除；2735个原Code与实际机器源闭合，只重做两份数据。最新403镜像完整PE及原版入口运行已核对，当前停在ClassName converter所需LocationAware接口的原Source选择准入；该接口本来没有Code，不能冒充缺一个Native。所有加载覆盖仍为0，Main仍000，完整客户端／世界未启动。
+
+新增[Vulkan GUI 必需 uniform 字段的汇编检查](docs/VULKAN_JAVA_UNIFORM_PRESENCE.md)：按原字段映射检查真实 gfn 的三个引用与 faz 类型，六组来源／九拒例、完整 COFF／PE、六组36次原生读取及一次真实回收通过。它与矩阵、颜色读取器共同准备原版绘制适配；程序、线程、根作用域和原版 Vulkan 调用链仍需组合接入。
+
 新增[Vulkan UI 颜色的汇编读取器](docs/VULKAN_JAVA_COLOR_READ.md)，从真实管理堆的四元素 float 数组捕获颜色原始位，保留完整异常和失败输出。六组来源检查／八个拒例、完整 COFF／单对象 PE、七组50次实际读取及一次真实回收通过。它补齐矩阵之外的颜色读取能力；原 getter、渲染线程、程序身份、根作用域和绘制入口接线仍待完成，没有新增 GPU 或完整游戏启动结论。
 
 新增[原版内建加载器的汇编定义路径](docs/CLASS_DEFINE_BUILTIN.md)，按完整原 Class 字节、真实加载器／模块／父依赖和保护域协调预留、原 Java Class 保留与严格提交。隔离399对象夹具通过原定义和查询包装方法验证10个用例，目标 Class 保留数增加1，Main 标志和类初始化状态前后均为0。当前正式游戏镜像仍为389对象；任意 Class、模组、完整负查询、异常／并发等待与完整启动尚未完成。

@@ -1,0 +1,12 @@
+{
+  "schema": "class_loading_named_registry_probe_abi_v1",
+  "export": "boom_class_loading_probe",
+  "arguments": "RCX Context32*, RDX existing Core Pool128*, R8D exact initiating loader key, R9D fully compared canonical NameID",
+  "return": "RAX recorded canonical Class mirror or0. A healthy zero means only no record in this dictionary, never a Java findLoadedClass negative result.",
+  "pool": "Unmodified class-loading-abi.json Pool128/SourceBook32/TypeRow16/Control32; same shared SRW lock, same heap/cookie/epoch lifetime and same zero-or-one immutable coverage values.",
+  "guards": "Same complete Context, metadata, actual loader binding, current heap, named scalar TYPE, defining-entry and canonical mirror guards as boom_class_loading_find. Unprovided binding or loader remains kind20; corrupt metadata is kind7. First error and full pending QWORD are retained.",
+  "empty": "Coverage0 and coverage1 both permit internal no-record. No entry, coverage, mirror, reservation or Java field is changed.",
+  "caller": "A qualified archive acquisition may attempt a real definition while Context is healthy. Without a qualified acquisition or complete VM coverage it must retain an explicit unsupported request. Do not expose internal no-record as a native success or clear an earlier kind20 to retry.",
+  "generation": "Source projection retains the four private validators/error helper and full find FRAME from the exact already-admitted original Core Source. Only private namespace, exported name and the empty-coverage branch change; the complete inverse is retained with the generated unit.",
+  "scope": "Internal non-diagnostic record probe. No class loading, archive qualification, Java invocation, allocation, target clinit, negative-lookup coverage, GC or game readiness. Execution is x64 MASM."
+}

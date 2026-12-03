@@ -83,3 +83,12 @@ recognizer is a prerequisite, not a substitute for these operations.
 The current389 original-entry run remains unchanged at native41586; Main has
 not begun. A scalar adapter build, empty-ledger error, null-name result or
 recognition record is not a completed original class load or game startup.
+
+The later [shared original-JAR acquisition](CLASS_SHARED_ARCHIVE.md) has now
+linked the original facade/service into a403-object original-entry image.
+Its Source-qualified path performs real Manifest/package/security/definition
+work after an internal no-record probe. Actual execution has committed the
+Object root and six requested App definitions, including Json/Properties/XML/
+Yaml factories, while preserving coverage0. This supersedes the earlier
+facade-only machine scope for that bounded image; incomplete/unqualified
+requests and full original startup remain unfinished.

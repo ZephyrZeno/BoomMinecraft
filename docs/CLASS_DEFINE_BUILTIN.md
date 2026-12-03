@@ -60,8 +60,9 @@ dispatch 计数为0。解析器删除了误要求收到至少一个信号的条�
 | `.boom/class-define-builtin-v715-a/run-a/execution.json` | `44520f7364f3dcd0c5e2d4c4c080d832c67e3d8eccb8d8181f741e55af286b59` |
 | `.boom/class-define-builtin-v715-a/run-a/parsed-report-v2.json` | `c76c0da3d560172fc5d78cd9e507eb7ad79b11c541f3af52a7f319a7dccff57d` |
 
-当前正式原版入口仍是389对象镜像，Main 初始化、调用和返回均未完成；
-新的定义夹具不改变这一启动结论。它也不包含 Vulkan 图形、世界创建或性能测量。
+该夹具自身不改变游戏启动结论。后续[403对象原版归档加载镜像](CLASS_SHARED_ARCHIVE.md)
+保留原版 Main 调用并已实际提交 Object 与请求的 App 类，最新观察归档完成计数为12。
+Main 初始化、调用和返回仍未完成；完整客户端、世界和性能仍未验证。
 
 正式实现：
 

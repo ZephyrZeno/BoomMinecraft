@@ -136,3 +136,12 @@ loaded-state coverage. The current389 data tables also remain empty, with
 coverage0. The actual Java preDefine/native1/postDefine route has been located
 so future VM definition work can reuse original package/PD semantics rather
 than substituting an incomplete query-time archive activation.
+
+The later [403-object archive integration](CLASS_SHARED_ARCHIVE.md) now
+performs Source-qualified original Manifest/package/security acquisition and
+strict definition in the real original-entry image. An internal Source-derived
+probe leaves incomplete empty records non-diagnostic for this acquisition;
+the existing Core `find`, metadata ABI and coverage0 are unchanged. Actual
+observation records committed definitions and a genuine hierarchy E2, with
+archive root frames cleared. It does not grant arbitrary negative lookup,
+complete class loading, game startup or performance claims.
