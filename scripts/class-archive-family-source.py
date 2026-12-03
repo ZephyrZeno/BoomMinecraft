@@ -59,7 +59,7 @@ def dwords(text, label, end):
 
 
 def select_family(classes, base_cid, bootstrap_cid, type_rows, lookup, *, all_in_origin=False,
-                  eligibility=None):
+                  eligibility=None, bootstrap_interfaces=None):
     """No queried-name seed. Select inheritance descendants in the base origin."""
     base = classes[base_cid]
     need(base['origin']['loader'] == 'vanilla-application' and not base['origin'].get('generated'),
@@ -78,6 +78,9 @@ def select_family(classes, base_cid, bootstrap_cid, type_rows, lookup, *, all_in
         if cid == bootstrap_cid:
             need(origin['loader'] == 'bootstrap' and loader == 0 and not row['superclass']
                  and not row['interfaces'], 'Only separately qualified bootstrap Object root is admitted')
+        elif bootstrap_interfaces is not None and cid in bootstrap_interfaces:
+            need(origin['loader'] == 'bootstrap' and origin['source_id'] == 'jdk:java.base'
+                 and loader == 0, 'Only separately qualified original java.base interfaces')
         else:
             need(origin['source_id'] == source_id and origin['loader'] == 'vanilla-application'
                  and loader == 2, 'unprovided dependency domain/origin: ' + str(cid))
@@ -226,7 +229,8 @@ def qualify_origin_code(X, A, P, classes, raw, factory, objects, receipt_ref, *,
 
 
 def definition_projection(D, M, book, matcher_rows, blob, originals, type_rows, name_rows,
-                          name_units, jcls, members, aliases, types, class_names, parser, bootstrap):
+                          name_units, jcls, members, aliases, types, class_names, parser, bootstrap,
+                          bootstrap_interfaces=None):
     """Keep interface reflection parent separate from its VM Object dependency.
 
     The frozen native validates Row.parent against JCLS and independently
@@ -259,7 +263,8 @@ def definition_projection(D, M, book, matcher_rows, blob, originals, type_rows, 
              'Exact original interface bytes and matcher index')
         nameid, definer, flags, reserved = struct.unpack_from('<4I', type_rows, cid * 16)
         jr, mr, type_ = jcls[cid], members[cid], types[cid]
-        need((definer, flags, reserved) == (loader, 1, 0) and loader == 2
+        trusted_bootstrap = loader == 0 and bootstrap_interfaces is not None and cid in bootstrap_interfaces
+        need((definer, flags, reserved) == (loader, 1, 0) and (loader == 2 or trusted_bootstrap)
              and D.canonical_name(nameid, name_rows, name_units) == source.name == catalogue['name'] == item['name'],
              'Exact current named interface and complete canonical name')
         need(source.access == catalogue['access'] == mr['access'] and source.access & 0x200
@@ -283,11 +288,11 @@ def definition_projection(D, M, book, matcher_rows, blob, originals, type_rows, 
         owner = aliases[cid]
         need(0 <= owner < book['type_capacity'] and aliases[owner] == owner, 'Actual immutable interface PD alias owner')
         bycid[cid] = dict(class_id=cid, name=source.name, name_id=nameid, defining_loader=loader,
-            module=jr['module'], policy=1, parent=0xffffffff, dependency_first=0, dependency_count=len(deps),
+            module=jr['module'], policy=(2 if trusted_bootstrap else 1), parent=0xffffffff, dependency_first=0, dependency_count=len(deps),
             dependencies=deps, matcher_index=index, PD_alias_owner=owner, runtime_package=mr['runtime_package'],
             original_Class_SHA256=catalogue['origin']['sha256'], original_Class_access=source.access,
             original_interface=True, definition_state_initialized=False,
-            bootstrap_dependency_requires_actual_VM_definition=False,
+            bootstrap_dependency_requires_actual_VM_definition=trusted_bootstrap,
             superclass_views=dict(JCLS_reflective_parent=0xffffffff, Classfile_super=bootstrap,
                 TYPE_parent=bootstrap, MHRM_parent=bootstrap, VM_Object_acquisition_dependency=bootstrap,
                 rule='JVMS21 5.3.5 step3; null Java reflection superclass does not remove Object loading'))
@@ -330,8 +335,9 @@ def archive_projection(A, D, definition, book, matcher_rows, blob, classes, jar_
         attrs = A.manifest_attributes(manifest)
         for index, item in enumerate(book['classes']):
             cid = item['class_id']; row = bycid[cid]
-            if row['policy'] == 0:
-                need(cid == definition['bootstrap_root_ClassID'] and row['defining_loader'] == 0, 'Only qualified bootstrap root')
+            if row['defining_loader'] == 0:
+                need(cid == definition['bootstrap_root_ClassID'] and row['policy'] == 0 or row['policy'] == 2,
+                     'Only separately Source-qualified bootstrap definitions')
                 continue
             need(row['matcher_index'] == index and row['policy'] == 1 and row['defining_loader'] == 2,
                  'Exact original application definition/matcher index')
@@ -358,7 +364,9 @@ def archive_projection(A, D, definition, book, matcher_rows, blob, classes, jar_
                 internal_name=source.name, package=package, original_Class_SHA256=row['original_Class_SHA256'],
                 module=row['module'], runtime_package=row['runtime_package']))
             parsed[cid] = source, original
-    need(len(origins) == 1 and len(rows) + 1 == len(definition['rows']), 'One exact origin with separate bootstrap root')
+    boot_count = sum(row['defining_loader'] == 0 for row in definition['rows'])
+    need(len(origins) == 1 and len(rows) + boot_count == len(definition['rows']),
+         'One exact application origin with separately qualified bootstrap definitions')
     rows.sort(key=lambda row: (row['loader'], row['name_id'], row['class_id']))
     need(len({(row['loader'], row['name_id']) for row in rows}) == len(rows), 'Exact unique loader/name directory')
     return rows, deps, bytes(names), manifest, attrs, origins.pop(), parsed
@@ -500,7 +508,7 @@ def validate(source_ref):
     blob = X.pin('matcher_blob', book['blob']).read_bytes()
     names = X.pin('archive_names', a['outputs']['names']).read_bytes()
     expected_d = wrap_data_directives(D.data_assembly(dm, rows, blob, add_class_entry=dm['original_addClass_entry']))[0].encode()
-    expected_a = wrap_data_directives(A.data_assembly(am, names))[0].encode()
+    expected_a = wrap_data_directives(A.data_assembly(am, names, am.get('Source_symbol_overrides')))[0].encode()
     need(X.pin('definition_data', d['outputs']['data_assembly']).read_bytes() == expected_d
          and X.pin('archive_data', a['outputs']['data_assembly']).read_bytes() == expected_a,
          'Whole bounded two-data-TU Source replay')
@@ -558,6 +566,15 @@ def prepare(args):
     name_units = X.pin('current_NameUTF16', old_proof['inputs']['registry_table/name_units']).read_bytes()
     jar_ref = protocol['Json_factory']['CodeSource_archive']
     jar_bytes = X.pin('original_JAR', jar_ref).read_bytes()
+    bootstrap_interfaces = {}
+    if args.bootstrap_interfaces is not None:
+        B = X.module('bootstrap_interface_Source_API', ROOT / 'scripts/class-bootstrap-interface-source.py')
+        X.pin('bootstrap_interface_Source', args.bootstrap_interfaces)
+        bproof, bootstrap_interfaces = B.validate(args.bootstrap_interfaces,
+            namespace=old_proof['inputs']['namespace'], epoch=old_definition['Source_epoch'], actual_parent=old_proof['actual_parent'])
+        X.pin('bootstrap_interface_records', bproof['outputs']['selection'])
+        for key, ref in bproof['inputs'].items():
+            X.pin('bootstrap_interface_input/' + key, ref)
     eligibility, origin_methods, global_SourceV = None, None, None
     origin_raw = {}
     if args.all_admissible_in_origin:
@@ -596,7 +613,9 @@ def prepare(args):
             epoch=old_definition['Source_epoch'], origin=source_id)
         eligibility = {cid: (preliminary[cid] or reasons.get(cid, 'missing original Code qualification')) for cid in preliminary}
     selection = select_family(classes, args.base_class, old_definition['bootstrap_root_ClassID'], type_rows, lookup,
-        all_in_origin=args.all_admissible_in_origin, eligibility=eligibility)
+        all_in_origin=args.all_admissible_in_origin, eligibility=eligibility, bootstrap_interfaces=bootstrap_interfaces)
+    if bootstrap_interfaces:
+        selection['bootstrap_interface_Source'] = X.refs['bootstrap_interface_Source']
     if args.declaration_supplement is not None:
         need(args.all_admissible_in_origin, 'Declaration supplement belongs to individual all-origin qualification')
         selection['original_abstract_declaration_supplement'] = X.refs['original_abstract_declaration_supplement']
@@ -620,6 +639,10 @@ def prepare(args):
             row = classes[cid]
             if cid == old_definition['bootstrap_root_ClassID']:
                 ref = old_proof['inputs']['original_Class/' + str(cid)]
+                raw[cid] = X.pin('original_Class/' + str(cid), ref).read_bytes()
+                raw_refs[cid] = X.refs['original_Class/' + str(cid)]
+            elif cid in bootstrap_interfaces:
+                ref = bootstrap_interfaces[cid]['original_Class']
                 raw[cid] = X.pin('original_Class/' + str(cid), ref).read_bytes()
                 raw_refs[cid] = X.refs['original_Class/' + str(cid)]
             else:
@@ -711,7 +734,7 @@ def prepare(args):
             need(parents[cid] == (None if jvalues[1] == 0xffffffff else jvalues[1]), 'Exact original class superclass')
         jcls[cid] = dict(parent=jvalues[1], defining_loader=jvalues[2], module=jvalues[3], hidden=bool(jvalues[4] & 2))
         members[cid] = dict(parent=mvalues[0], access=mvalues[1], defining_loader=mvalues[2], runtime_package=mvalues[3], direct_interfaces=direct)
-        domain = None if cid == old_definition['bootstrap_root_ClassID'] else bindings[cid]
+        domain = None if cid == old_definition['bootstrap_root_ClassID'] or cid in bootstrap_interfaces else bindings[cid]
         need(domain is None or domain == old_archive_model['origins'][0]['PD_domain'], 'No unprovided new PD domain')
         target_rows.append(dict(class_id=cid, name=source.name, package=source.name.rpartition('/')[0],
             JCLS_Row48_Source=jsource[cid], MHRM_ClassRows64_Source=msource[cid], parent=jvalues[1],
@@ -759,7 +782,8 @@ def prepare(args):
     target_ref = A.save(output / 'target-joins.json', expanded_targets)
     rows, packed_rows, packed_deps = definition_projection(D, M, matcher_book, matcher_rows, matcher_blob,
         original, type_rows, name_rows, name_units, jcls, members, aliases, types,
-        {cid: row['name'] for cid, row in classes.items()}, P, old_definition['bootstrap_root_ClassID'])
+        {cid: row['name'] for cid, row in classes.items()}, P, old_definition['bootstrap_root_ClassID'],
+        bootstrap_interfaces=bootstrap_interfaces)
     definition = {**old_definition, 'rows': rows, 'dependencies': list(struct.unpack('<' + str(len(packed_deps) // 4) + 'I', packed_deps)),
         'actual_row_evidence': actual_rows, 'family_selection': selection}
     definition_dir = output / 'definition-source'
@@ -828,10 +852,13 @@ def prepare(args):
     archive = {**old_archive_model, 'rows': ar, 'dependencies': ad, 'UTF16_units': len(an) // 2,
         'actual_row_evidence': actual_rows, 'AOT_Java_Code': code, 'family_selection': selection,
         'Manifest_factory_definition_Source_bridge': bridge}
+    if bootstrap_interfaces:
+        archive['Source_symbol_overrides'] = dict(bootstrap='boom_class_define_bootstrap_named')
+        archive['bootstrap_interface_Source'] = X.refs['bootstrap_interface_Source']
     archive_dir = output / 'archive-source'
     archive_outputs = dict(model=A.save(archive_dir / 'model.json', archive), names=A.save(archive_dir / 'names-utf16.bin', an),
         dependencies=A.save(archive_dir / 'dependencies.bin', struct.pack('<' + str(len(ad)) + 'I', *ad)),
-        data_assembly=A.save(archive_dir / 'archive-data.asm', wrap_data_directives(A.data_assembly(archive, an))[0]))
+        data_assembly=A.save(archive_dir / 'archive-data.asm', wrap_data_directives(A.data_assembly(archive, an, archive.get('Source_symbol_overrides')))[0]))
     archive_inputs = {**old_archive['inputs'], **X.refs, 'definition_Source': definition_proof,
         'definition_model': definition_outputs['model'], 'definition_rows': definition_outputs['rows'],
         'definition_dependencies': definition_outputs['dependencies'], 'definition_data': definition_outputs['data_assembly'],
@@ -857,6 +884,7 @@ if __name__ == '__main__':
     parser.add_argument('--all-admissible-in-origin', action='store_true')
     parser.add_argument('--declaration-supplement', type=Path)
     parser.add_argument('--structural-supplement', type=Path)
+    parser.add_argument('--bootstrap-interfaces', type=Path)
     parser.add_argument('--retained-parent-selector', type=Path,
         default=ROOT / '.boom/class-archive-family-v719-a/selector-upgrade-a/class-archive-family-source-before.py')
     parser.add_argument('--rewrap-qualified-source', type=Path)

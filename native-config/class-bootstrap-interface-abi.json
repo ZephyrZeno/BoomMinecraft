@@ -1,0 +1,19 @@
+{
+  "schema": "java_base_fieldless_abstract_interface_Source_v1",
+  "abi": 1,
+  "scope": "Source eligibility data for a separate trusted bootstrap VM definition route; not the public native defineClass1 bootstrap/null-loader route",
+  "selection": "All original bootstrap jdk:java.base interfaces with no fields and complete original methods all abstract, nonstatic, non-native and without Code/clinit; fixed-point direct-superinterface closure, with only the independently qualified Object VM root as the non-interface exception",
+  "identity": ["locked JDK catalogue and complete original Class bytes", "complete compiler declaration UID/slot/descriptor inventory", "canonical NameBook/TypeRow16 loader0/named1", "actual TYPE kind2 and original hash", "JCLS loader0/module0/access and reflective parent FFFFFFFF", "Classfile/TYPE/MHRM Object superclass", "actual MHRM UID range/direct superinterface holders/CallerSensitive annotation", "actual NMTH name, flags, parameter/return/exception TYPEs, unavailable and backend0"],
+  "parent_contract": "JCLS reflective parent stays FFFFFFFF. Dependencies retain the actual VM Classfile Object superclass first, then direct superinterfaces. No instance RTYP or class allocation is fabricated for an interface.",
+  "module_contract": "The actual current-heap java.base Module at JCLS.Q64[0] must be bound by the original module provider. Numeric module0 and metadata existence alone do not satisfy this precondition.",
+  "PD_contract": "Source self-alias/bound1, initial Access root0 and no nonnull factory binding are checked. Trusted VM entry must read the unchanged original CLPD service and require a healthy NULL result; it must not write or fabricate a PD.",
+  "Core_contract": "Source Core BSS is initially all zero and coverage stays0. This does not claim live runtime cells are empty. Existing strict reserve/commit must read real loader0/name cells, reject duplicates, require real committed Object/superinterfaces and publish only after successful real definition.",
+  "root_contract": "Reuse the already registered JCLS Class-root slot CID*8 and java.base module root. Add no JavaID or oop root; metadata rows and mirror existence never establish loaded state.",
+  "outputs": "CID-sorted selection rows with original Class artifact, exact declarations, named/loader/module/PD facts and Object-plus-direct-superinterface dependency IDs. No runtime Pool ABI or successful VM implementation is asserted by this Source profile.",
+  "consumer_API": "validate(path, *, namespace, epoch, actual_parent) returns (proof, recordsByCID). Reopens all real Source inputs once, compares complete projected rows independently of their embedded strings, and reads every output original_Class artifact byte-for-byte against locked JDK bytes.",
+  "coverage": [0, 0, 0],
+  "new_Java_IDs": 0,
+  "new_oop_roots": 0,
+  "loaded_state_seeded": false,
+  "machine_or_runtime_executed": false
+}
