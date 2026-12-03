@@ -1,0 +1,75 @@
+{
+  "schema": "class_definition_named_state_abi_v1",
+  "runtime_source": "native/runtime/class_definition.asm",
+  "delivery_language": "x64 MASM",
+  "scope": "Strict named scalar VM definition reservation and E1 commit for one Source namespace and one attached Core/heap lifetime. This kernel neither defines a Java class nor treats a Source row, mirror, SALC state or reservation as a completed definition.",
+  "exports": ["boom_class_definition_reserve", "boom_class_definition_commit", "boom_class_definition_abort"],
+  "arguments": "RCX Context32*, RDX DefinitionStatePool64*, R8 DefinitionRequest96*. R9 is private operation dispatch, overwritten by each public entry.",
+  "status": {
+    "0": "Operation succeeded. Only reserve writes a new nonzero request token. Commit publishes exactly one E1. Abort clears only the caller's uncommitted reservation and its request token.",
+    "1": "Invalid/unavailable metadata or lifetime, or an incoming Context failure. Reserve/commit preserve the first kind and full pending QWORD; when clean they diagnose kind7 invalid or kind20 unavailable. Abort never modifies Context, including for malformed requests.",
+    "2": "Strict duplicate: an actual validated Core initiating-loader/name entry already exists. The same TYPE is also a duplicate, never idempotent success. Context and the existing entry are unchanged. A commit conflict leaves its own reservation for caller abort cleanup.",
+    "3": "A valid reservation already owns this loader/name. No E1 exists for this operation. Context is unchanged. Caller must wait/retry outside every SRW/Java callback boundary, or explicitly stop unsupported; busy is not a successful definition or a healthy query miss.",
+    "4": "Missing/stale/wrong-owner token, or a state that is no longer reserved (including committed). Context, entries and state are unchanged. A repeated commit is not idempotent success."
+  },
+  "DefinitionStatePool64": {
+    "symbol": "boom_class_definition_pool",
+    "alignment": 8,
+    "immutable": true,
+    "fields": {
+      "D0": "0x4A434446",
+      "D4": 1,
+      "D8": 64,
+      "D12": "Core.name_capacity * Core.loader_count, exactly; Core limit16777216 cells",
+      "Q16": "Exact existing class-loading Pool128*",
+      "Q24": "Live StateRow32[cell_count] bank, initially all zero",
+      "Q32": "Live DefinitionControl32*, initially all zero",
+      "Q40": "Exact Core.Pool.Q24/SourceBook Source epoch",
+      "Q48": 0,
+      "Q56": 0
+    }
+  },
+  "DefinitionControl32": {
+    "alignment": 8,
+    "fields": {"Q0": "Monotonic next-token counter; initial0, first issued1. Never decremented/reset. Exhaustion at UINT64_MAX is kind20.", "Q8": "Bound actual heap identity", "Q16": "Bound actual Core heap cookie", "Q24": 0},
+    "binding": "Under Core.Control.SRW, the first reserve verifies the Core is truly attached, its heap equals current *JCLS.heap_cell, and explicit request heap/cookie/epoch equal Core. It validates the entire actual StateRow bank is zero before binding this control. Every later operation compares both bound heap and cookie. No detach/reset/rebind is provided. Fresh VM lifetime needs fresh bank/control and a fresh Core cookie; discard only after quiescence.",
+    "initial_duplicate": "An already-loaded name may return duplicate without binding an otherwise all-zero DefinitionControl. A nonzero prior definition binding must still match the actual Core lifetime before duplicate is returned."
+  },
+  "StateRow32": {
+    "alignment": 8,
+    "index": "defining_loader_key * Core.name_capacity + canonical_name_id",
+    "fields": {"Q0": "Reservation token", "Q8": "Nonzero native transaction owner identity", "D16": "Source TYPE/ClassID (not type+1)", "D20": "phase0 empty,1 reserved,2 committed", "Q24": "Committed canonical Class mirror, otherwise0"},
+    "ownership": "Phase0 requires all32 bytes zero. Phase1 is uniquely bound to token, owner, CID and the loader/name cell. Phase2 is permanent for this VM lifetime. Its mirror is borrowed from the existing canonical JCLS Class-root slot, which the VM owner must keep strongly rooted; this bank does not acquire an additional Java root or heap lease.",
+    "not_loaded_state": "Phase1 is not visible to Core.find. Phase2 is set in the same Core exclusive critical section as its strict E1 entry write. No Source generator may seed either phase."
+  },
+  "DefinitionRequest96": {
+    "alignment": 8,
+    "caller_ownership": "A live exclusive native transaction buffer, disjoint from Context, heap and metadata/state banks. Caller keeps all request inputs stable while an operation runs; only Q48 is an output. The owner identity is a nonzero identity of this original native invocation, for example its live stack frame, not a fabricated Java oop.",
+    "fields": {"D0": "Source CID", "D4": "Actual defining-loader key; also the E1 initiating-loader key", "D8": "Canonical internal full-name ID, exactly matching TypeRow16.D0", "D12": 0, "Q16": "reserve:0; commit:real nonzero canonical JCLS Class mirror; abort:ignored", "Q24": "Actual currently attached heap identity", "Q32": "Exact Source epoch", "Q40": "Actual Core cookie", "Q48": "reserve input0/output unique token; commit/abort input issued token; successful abort writes0", "Q56": "Stable nonzero native transaction owner", "Q64": 0, "Q72": 0, "Q80": 0, "Q88": 0},
+    "not_Publication64": "The first48 bytes have related identities but D8 and Q48/Q56 have different meanings. Never pass this buffer to old boom_class_loading_publish or reinterpret it as Publication64."
+  },
+  "actual_validation": [
+    "Validate the full original Core Pool128/SourceBook/JCLS schema and counts, entry-cell bound, pointer alignment and reserved fields. Source ownership and live array lengths are caller/whole-image obligations, not arbitrary-address probes.",
+    "Validate requested named TypeRow16 flag exactly1, full canonical name/definer equality, actual JCLS Row48 definer and hidden exclusion, TYPE40 magic/ABI/kind1or2, and actual nonzero Java loader root for a used nonbootstrap key. Reserve deliberately does not require a mirror yet.",
+    "Acquire the very same Core.Control.SRW exclusively. Validate actual bound heap, nonzero cookie, current JCLS heap cell, request heap/cookie/epoch and separate DefinitionControl binding.",
+    "A nonzero actual Core entry is validated as a real named TYPE with this name, consistent JCLS definer/type metadata and a nonzero current canonical Class root. It may be an entry initiated from a parent definition; it still prohibits defining that name in the requested loader. Neither Source eligibility nor mirror existence alone is taken as an entry.",
+    "Commit requires the live reservation token/owner/CID, phase1 and its zero uncommitted mirror; the provided mirror must equal current JCLS.class_roots[CID]. A fully clean original Context is required before any of this work."
+  ],
+  "synchronization": {
+    "lock": "Core.Pool.Q64 points to Control32; its Q0 is the one SRWLOCK used by reserve/commit/abort and by all old Core publication/query operations.",
+    "imports": ["AcquireSRWLockExclusive", "ReleaseSRWLockExclusive"],
+    "critical_section": "Only metadata/entry/state validation and bounded zero-bank/transition writes. No Java callback, class load, mirror construction, memory allocation, PD construction, loader retention, initialization or GC occurs while held.",
+    "publication": "New commit is the sole additional strict E1 entry writer. It atomically checks entry==0, writes CID+1, records the canonical mirror and changes phase1 to phase2 under the common lock. It intentionally does not call old Core.publish: that function's same-TYPE idempotence is unsuitable for a new define request. Existing Core Source remains unchanged.",
+    "legacy_publisher_race": "If any old Core.publish E1/E2 path wins the actual dictionary entry after reservation, commit returns strict duplicate2 even for the same CID; it never reports that idempotent old publication as this definition's success. Abort can then clear only its own phase1 reservation and must preserve the other publisher's entry.",
+    "unwind": "Three public stackless leaf dispatchers tail-jump to one private FRAME body. The common body saves RBX/RSI/RDI/R12..R15, allocates96 bytes including Win64 shadow space, and releases the acquired lock on every ordinary return. No lock is retained across an exported operation."
+  },
+  "Root_orchestrator_order": [
+    "Validate original native argv, actual loader/name/bytes and exact Source bytes/namespace identity; resolve the canonical name/CID and borrow the real attached heap lifetime. Source matching only grants eligibility, not definition.",
+    "Reserve before mirror creation and before Java retention callbacks. A real existing entry returns duplicate2, which the original native boundary must convert to the proper Java LinkageError; it must not return a mirror as success.",
+    "Release the operation's SRW before all remaining work. Complete real verification, superclass/interface actual-defined dependency checks, loader constraints, module/package/PD identity, canonical mirror construction and actual loader retention. A parent mirror or initialized SALC alone is insufficient.",
+    "After all mandatory definition steps and actual nonnull Java loader addClass have succeeded with both Context channels clean, call commit once with the real canonical mirror. For bootstrap key0, an explicitly reviewed trusted VM bootstrap-definition path must complete the equivalent real definition/link/module/PD/retention obligations; do not invent a null-loader Java callback or seed a Core entry from metadata.",
+    "On any precommit failure or conflict, call abort with the original token/owner even if Context already holds kind/pending. Abort preserves that error and never clears another token or any Core entry; root-owned speculative resources require their own correct cleanup.",
+    "After commit succeeds, run optional postDefine bookkeeping outside the lock. Its failure, a later clinit failure, or a later Java exception cannot roll back phase2, the E1 entry, canonical root or required retention. Abort then returns4 without mutation."
+  ],
+  "coverage_and_scope": "No coverage array is changed and no coverage1 is inferred. This ASM kernel is not native41575 itself and proves no actual definition without the Source-reviewed Root orchestrator's successful real steps. No Class parsing, loading, Java callback, exception object construction, clinit, GC, unloading, archive/CDS admission, GUI/Vulkan or game execution occurs here. Machine and real-heap validation are pending."
+}

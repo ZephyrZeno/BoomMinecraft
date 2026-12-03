@@ -2,6 +2,10 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
+新增[Vulkan UI 颜色的汇编读取器](docs/VULKAN_JAVA_COLOR_READ.md)，从真实管理堆的四元素 float 数组捕获颜色原始位，保留完整异常和失败输出。六组来源检查／八个拒例、完整 COFF／单对象 PE、七组50次实际读取及一次真实回收通过。它补齐矩阵之外的颜色读取能力；原 getter、渲染线程、程序身份、根作用域和绘制入口接线仍待完成，没有新增 GPU 或完整游戏启动结论。
+
+新增[原版内建加载器的汇编定义路径](docs/CLASS_DEFINE_BUILTIN.md)，按完整原 Class 字节、真实加载器／模块／父依赖和保护域协调预留、原 Java Class 保留与严格提交。隔离399对象夹具通过原定义和查询包装方法验证10个用例，目标 Class 保留数增加1，Main 标志和类初始化状态前后均为0。当前正式游戏镜像仍为389对象；任意 Class、模组、完整负查询、异常／并发等待与完整启动尚未完成。
+
 自研编译器将 JVM 字节码翻译为 x86-64 汇编，目标是通过启动器运行完整原版 Minecraft。游戏逻辑、运行时及游戏执行中的多核、GPU、内存优化均以汇编实现。图形交付后端采用[自研汇编 Vulkan](docs/VULKAN_RENDERER.md)，原版渲染调用通过有来源记录的适配进入 Vulkan；着色器生成置于自动启动编译流程。翻译器使用 Rust，正式构建与生成工具使用 Python，启动器使用 C#。PowerShell 文件和一次性 Python 驱动只保留在本地。
 
 新增[Vulkan 适配的 Java 矩阵汇编读取器](docs/VULKAN_JAVA_MATRIX_READ.md)，从真实管理堆的 Matrix4f／Matrix4fStack 经16个原字段映射复制逻辑值，保留子类8字节引用前缀与原始浮点位。完整COFF／实际PE、七组Source检查、七组34次原生读取及一次真实GC通过，独立审查确认字段目标、完整异常表与权限。该CPU读取器仍需接入原版绘制、颜色／线程／程序登记和根引用；没有新增GPU绘制或游戏启动结论。

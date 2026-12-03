@@ -231,3 +231,11 @@ Class/Code、顶点格式和 uniform 上传来源。它保留全部 main 与 fog
 receiver，经原始字段映射取得完整16个binary32值，保留子类布局差异。机器／PE、
 原生CPU与独立审查分别通过；它只提供值读取，不完成线程、shader对象登记、
 uniform包或原Java绘制调用，也不增加GPU或游戏启动成功声明。
+
+## 原版 Java UI 颜色值读取
+
+[汇编颜色读取器](VULKAN_JAVA_COLOR_READ.md)已按原 `getShaderColor` 与静态初始化
+来源核实真实四元素 float 数组，在当前管理堆上读取四个原始 binary32 分量。
+六组来源检查、八个拒例、完整 COFF／单对象 PE，以及七组50次原生读取和一次真实
+静止回收通过。它与矩阵读取器都只提供 CPU 值读取；原 getter、渲染线程、根登记、
+程序／资源代次和实际绘制入口尚待组合接入，当前没有新增 GPU 绘制或游戏启动结论。
