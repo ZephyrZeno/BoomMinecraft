@@ -4,7 +4,11 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 自研编译器将 JVM 字节码翻译为 x86-64 汇编，目标是通过启动器运行完整原版 Minecraft。游戏逻辑、运行时及游戏执行中的多核、GPU、内存优化均以汇编实现。图形交付后端采用[自研汇编 Vulkan](docs/VULKAN_RENDERER.md)，原版渲染调用通过有来源记录的适配进入 Vulkan；着色器生成置于自动启动编译流程。翻译器使用 Rust，正式构建与生成工具使用 Python，启动器使用 C#。PowerShell 文件和一次性 Python 驱动只保留在本地。
 
-当前最新 [388 对象镜像](docs/VARHANDLE_BYTEARRAY_GET.md)已接入字节数组视图的通用 plain GET 汇编桥，六个原共享 CP 保留九处 Code/PC，按六种真实接收者类型调用原 Java getter，保留字节序、非对齐读取、边界和浮点位转换。新增两个对象、替换一个诊断对象，直接复用385个父对象；Java IDs、namespace及47段根引用保持，元数据角色113。三对汇编、实际 PE、九处原调用接线及严格入口运行均通过核对，运行已越过此前的ByteArray行810，停在PluginCache CP150／诊断行5088的三引用加两boolean捕获Function。System第三阶段已返回，Main初始化、调用和返回仍为0，资源清理及输入一致性通过。正式路径5组／31拒例重放与实测汇编相同；另有JVM的48值／48拒例开发对照，不能据此声称六family逐项ASM执行。完整原版、客户端及世界仍未启动。
+新增[静态引用／boolean 捕获 Lambda 汇编后端](docs/REF_Z_CAPTURE_LAMBDA.md)，按原 Class 自动生成 REF6、引用与 Z 捕获、引用 SAM／结果的包装代码，调用原私有实现的正常 Java 入口并保留原业务字节码。正式 API 完整生成的18,767字节汇编与实际机器构建输入相同；65个控制流用例、18处Context边界、6个域拒例、5个参数区边界、30个PC／入口检查和20个旧整数捕获回归通过，185个输入前后相同。该发布验证的是自动翻译规则与有限组件，完整原版启动仍需实际入口验证。
+
+当前最新 [389 对象镜像](docs/REF_Z_CAPTURE_LAMBDA.md)已接入 PluginCache 的三引用加两 boolean 捕获 Function。替换40个元数据对象及常量池ROM，新增一个Code对象，保留347个父对象；角色114，完整根引用48段。41对汇编、实际PE的42个对象以及原normal入口、五字段、构造参数和根引用接线均通过独立核对，原运行时DLL保持。严格原版入口运行已越过旧行5088，停在诊断行107252：ClassLoader.findLoadedClass0(String) 的原native声明。System第三阶段已返回，Main初始化、调用和返回仍为0，资源清理及完整输入一致性通过；不据此宣称新SAM逐项执行或完整原版、客户端、世界启动成功。
+
+此前的 [388 对象镜像](docs/VARHANDLE_BYTEARRAY_GET.md)已接入字节数组视图的通用 plain GET 汇编桥，六个原共享 CP 保留九处 Code/PC，按六种真实接收者类型调用原 Java getter，保留字节序、非对齐读取、边界和浮点位转换。新增两个对象、替换一个诊断对象，直接复用385个父对象；Java IDs、namespace及47段根引用保持，元数据角色113。三对汇编、实际 PE、九处原调用接线及严格入口运行均通过核对，运行已越过此前的ByteArray行810，停在PluginCache CP150／诊断行5088的三引用加两boolean捕获Function。System第三阶段已返回，Main初始化、调用和返回仍为0，资源清理及输入一致性通过。正式路径5组／31拒例重放与实测汇编相同；另有JVM的48值／48拒例开发对照，不能据此声称六family逐项ASM执行。完整原版、客户端及世界仍未启动。
 
 此前的 [386 对象镜像](docs/FINDOPS_SHARED_LAMBDA_RUNTIME.md)已批量接入 FindOps 的两个共享 Lambda，保留原 CP38／CP42 各两处调用位置。新增两个普通类和六个方法，不新增字段或 HCD 身份；容量为类型112009、方法536845、字段195138，元数据角色111、完整根快照47段。41 对实际／规范汇编、真实签名规范化器、聚合清单和实际 PE 均通过独立核对；原运行时 DLL、工厂和已有动态类槽位保持。严格原版入口运行已越过此前的6108／6109，停在诊断行810：JDK ByteArray 的共享 VarHandle.get(byte[], int) 调用。System 第三阶段已返回，Main 初始化、调用和返回仍为0，资源清理及输入一致性通过。完整原版、客户端与世界仍未启动，也不据此声称新构造器、SAM 或 StackWalker 回调已逐项执行验收。
 
