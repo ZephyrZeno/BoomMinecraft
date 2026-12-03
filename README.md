@@ -2,6 +2,8 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
+新增[原版 RenderSystem 初始化 Lambda 的汇编来源后端](docs/VULKAN_RENDER_SYSTEM_LAMBDAS.md)，从原 clinit 三个现场生成真实零捕获 Class、九个方法及三个绑定入口，支持引用＋int 参数、void 返回，并保留原静态方法与接口分派。六组／14拒例及完整来源重放通过；全局客户端元数据、根引用和实际初始化执行仍待接入，没有新增 GPU 或游戏启动结论。
+
 新增[Vulkan 适配的 Java 渲染线程身份检查](docs/VULKAN_JAVA_RENDER_THREAD.md)：汇编从实际线程注册表取得当前 Java 线程对象并执行引用比较，原版 renderThread 静态字段来源单独锁定。原版五个方法及静态根位置、完整 COFF／PE、七组29次 CPU 查询通过，包含第二个真实线程的不同对象与同对象结果。该组件为颜色和 uniform 捕获提供线程判断；客户端注册表、原静态根和原版异常／绘制入口仍待接线，本轮没有新增 GPU 或完整游戏启动结论。
 
 新增[类加载与按需符号链接](docs/DEFERRED_CLASS_LINKING.md)，区分类结构可加载与每个方法的执行资格。归档扩至936 App＋Object，保持4716个原Code资格，499个Code明确未准入；只更新两份数据，403对象镜像的实际PE与原版入口复测通过。CSV类及父类已真实定义，归档完成计数增至112，根槽与资源清理通过；下一停点是DeleteAction所需的bootstrap Runnable。自动翻译器另为两类全部11方法生成汇编Source，270项Rust库测试通过，缺失类解析helper仍未机器接入。所有加载覆盖保持0，Main仍000，完整客户端／世界未启动。
