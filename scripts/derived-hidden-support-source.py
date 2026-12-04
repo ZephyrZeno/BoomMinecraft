@@ -742,7 +742,8 @@ def definition_assembly_captured_reference_lambda(namespace, compiler_slots, epo
     _symbol(root_symbol)  # Shared API only; this NoWork domain has no root bank.
     profile = 'caller-captured-reference-lambda'
     _require(namespace.get('definition_profile') == profile and namespace.get('flags') == 7 and
-             namespace.get('initialize') == 1 and namespace.get('lookup_type') == 52041,
+             namespace.get('initialize') == 1 and type(namespace.get('lookup_type')) is int and
+             0 < namespace['lookup_type'] < namespace.get('old_type_capacity', 0),
              "An explicit captured-reference Lambda definition domain is required")
     _require(isinstance(compiler_slots, dict) and compiler_slots.get('profile') == profile and
              compiler_slots.get('definition_flags') == 7 and compiler_slots.get('initialize') == 1 and

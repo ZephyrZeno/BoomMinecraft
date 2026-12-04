@@ -281,3 +281,27 @@ This is a captured reference-lambda request, distinct from the504-byte
 InjectedInvoker. Its source qualification and translation remain pending.
 The owned capture exits naturally with70, closes its input stage and modifies
 no guest code, Java data or Context.
+
+The captured-reference reservation now accepts the complete mixed ledger via
+`scripts/derived-captured-mixed-namespace-source.py`. It revalidates the original
+Class, host, interface and request, and requires the effective metadata owners
+to belong exactly once to the actual parent image. The new domain reserves
+eight Classes, sixteen methods and sixteen reference fields after the entire
+192-hidden/12-ordinary tail. All earlier hidden and ordinary records remain
+exact. The reservation adds no static or failure roots and grants no loaded or
+initialized state.
+
+`tests/derived_captured_mixed_namespace_source.py` passes both the actual and
+fully rebound positive inputs and rejects26 semantic mutations. Its independent
+checks include the two-reference layout, constructor/SAM frame flags, UTF16 name
+increments, mixed identity collisions and gaps, owner substitution, altered
+request flags and non-final or primitive captures. The source support renderer
+also accepts any explicitly bound lookup host inside the original type capacity,
+with matching compiler, domain and slot identities. The earlier captured domain
+passes45 support cases, including six added lookup-domain rejection checks.
+
+Receipts are `.boom/thread-context-privileged-action-v731-a/namespace-tests-root-b.json`
+and `.boom/thread-context-privileged-action-v731-a/old-profile-support-root-b/verification.json`.
+These checks cover reservation and support generation. Translation, machine
+linking and actual original-entry execution for this new captured domain remain
+pending.

@@ -71,6 +71,12 @@ def run(args):
 
     rejected('old_flags10_policy', lambda n, m: n.update(flags=10))
     rejected('missing_explicit_profile', lambda n, m: n.pop('definition_profile'))
+    rejected('null_lookup_host', lambda n, m: n.update(lookup_type=0))
+    rejected('boolean_lookup_host', lambda n, m: n.update(lookup_type=True))
+    rejected('lookup_outside_original_namespace', lambda n, m: n.update(lookup_type=n['old_type_capacity']))
+    rejected('compiler_lookup_host_substitution', lambda n, m: m.update(lookup_type_id=n['lookup_type'] + 1))
+    rejected('domain_lookup_host_substitution', lambda n, m: m['definition_domain'].update(lookup_type_id=n['lookup_type'] + 1))
+    rejected('slot_lookup_host_substitution', lambda n, m: n['slots'][0].update(lookup_type=n['lookup_type'] + 1))
     rejected('different_slot_profile', lambda n, m: n['slots'][0].update(definition_profile='lambdaform-mh'))
     rejected('ClassData_not_NULL', lambda n, m: m.update(class_data_type_id=4925))
     rejected('definition_ClassData_not_NULL', lambda n, m: m['slots'][0]['definition'].update(class_data_present=True))
