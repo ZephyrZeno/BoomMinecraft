@@ -269,3 +269,15 @@ checks in the406-object image. The original entry again reaches the hidden-class
 definition call, with282 archive completions and first kind20 at UID47313/PC57.
 The remaining request still needs its own qualification; this does not by itself
 prove that the ThreadContextDataInjector invoker was defined.
+
+A subsequent full request capture identifies the current unsupported Class:
+558 bytes, SHA256 `fa54f16b360214881745f5caa08702337b38d6970026807c4ab553d0a536ca54`,
+named `org/apache/logging/log4j/core/impl/ThreadContextDataInjector$$Lambda`.
+It implements `java/security/PrivilegedAction`, with a constructor taking
+`Class` and `ClassLoader`, and an original `run()Object` method. The canonical
+lookup remains51302, loader2/module44; flags are7, initialize=true and ClassData
+is null. None of the24 admitted template Classfiles matches these bytes.
+This is a captured reference-lambda request, distinct from the504-byte
+InjectedInvoker. Its source qualification and translation remain pending.
+The owned capture exits naturally with70, closes its input stage and modifies
+no guest code, Java data or Context.
