@@ -376,6 +376,30 @@ boom_exception_init_failure PROC FRAME
     mov rbx,rcx
     test rbx,rbx
     jz exception_init_failure_no_context
+    ; SCEX160 is the source-batch initialization domain. Its callbacks use
+    ; original Java constructors and normal Throwable/Trace layouts.
+    mov rax,QWORD PTR [rbx+24]
+    test rax,rax
+    jz exception_init_failure_legacy
+    cmp DWORD PTR [rax],058454353h
+    jne exception_init_failure_legacy
+    cmp DWORD PTR [rax+4],1
+    jne exception_init_failure_source_bad
+    cmp DWORD PTR [rax+8],160
+    jne exception_init_failure_source_bad
+    cmp DWORD PTR [rax+12],0
+    jne exception_init_failure_source_bad
+    cmp QWORD PTR [rax+16],0
+    je exception_init_failure_source_bad
+    mov rdx,rax
+    call QWORD PTR [rax+16]
+    jmp exception_init_failure_return
+exception_init_failure_source_bad:
+    mov DWORD PTR [rbx],7
+    mov QWORD PTR [rbx+16],0
+    xor eax,eax
+    jmp exception_init_failure_return
+exception_init_failure_legacy:
     call boom_exception_materialize
     cmp DWORD PTR [rbx],16
     jne exception_init_failure_done
@@ -458,6 +482,24 @@ boom_exception_class_failed PROC FRAME
     mov rax,QWORD PTR [rbx+24]
     test rax,rax
     jz exception_class_failed_raw
+    cmp DWORD PTR [rax],058454353h
+    jne exception_class_failed_legacy
+    cmp DWORD PTR [rax+4],1
+    jne exception_class_failed_source_bad
+    cmp DWORD PTR [rax+8],160
+    jne exception_class_failed_source_bad
+    cmp DWORD PTR [rax+12],0
+    jne exception_class_failed_source_bad
+    cmp QWORD PTR [rax+24],0
+    je exception_class_failed_source_bad
+    mov r8,rax
+    call QWORD PTR [rax+24]
+    jmp exception_class_failed_done
+exception_class_failed_source_bad:
+    mov DWORD PTR [rbx],7
+    mov QWORD PTR [rbx+16],0
+    jmp exception_class_failed_done
+exception_class_failed_legacy:
     cmp DWORD PTR [rax],04558564Dh
     jne exception_class_failed_raw
     cmp DWORD PTR [rax+4],1

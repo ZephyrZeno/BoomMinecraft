@@ -405,3 +405,78 @@ Current receipts under `.boom/captured-reference-domain-v732-a` include
 `run-a/strict-reports.json`, `SignatureSource/canonical-a/verification.json`,
 `stackwalk-source-a/handoff.json`, `capture-c/capture-scope.json` and
 `capture-d/observation/register-RAX-managed-graph.json`.
+
+### Source-batch initialization exception domain
+
+`SCEX160/1` now provides an assembly class-initialization exception domain for
+the ordinary source-batch object layouts. Context32 offset24 selects its
+immutable 160-byte pool. The runtime dispatch checks its header and the assembly
+callbacks check their identity, required pointers and reserved cells. The old
+EXVM and absent-plan paths retain their behavior. SCEX is limited to class
+initialization; it does not implement implicit VM exception materialization.
+
+The source generator reads the locked original java.base classes and verifies
+their complete method inventories, inheritance, normal type identities and all
+six inherited Throwable fields. It binds original
+`ExceptionInInitializerError.<init>(Throwable)` UID41808,
+`NoClassDefFoundError.<init>()` UID42360 and synchronized
+`Throwable.initCause(Throwable)` UID44412. The generated model records the
+callback assembly digest and rejects a stale assembly body. This binding is
+source evidence; it does not by itself prove that a Java constructor ran.
+
+For a genuine pending Java Throwable, the assembly validates its live heap
+block and runtime type. An Error retains its identity. A non-Error is wrapped
+through the bound initializer-error constructor. A later access to a failed
+class constructs a fresh missing-class error and initializes its cause from the
+existing class root. Constructor exceptions must contain a valid Throwable;
+diagnostic failures must have no pending object. Invalid combinations produce
+the existing explicit verification diagnostic. Failed exception-factory classes
+and allocation exhaustion remain explicit diagnostics rather than manufactured
+Java exceptions. Existing raw diagnostic kinds are never made catchable here.
+
+Fourteen source regressions and 23 native groups pass. The native suite uses
+test-only assembly constructor substitutes, with synthetic types/layouts and
+the actual runtime allocation, type lookup, exception dispatch and class
+publication. It includes constructor failures, malformed pools, invalid
+Throwables, failed factories, allocation exhaustion, legacy EXVM behavior and
+256 callers on 16 OS threads sharing one initially uninitialized failing class.
+Exactly one caller initializes that class; subsequent callers receive distinct
+missing-class exceptions with the published cause. These are runtime concurrency
+tests, not game-integrated multicore performance results or proof of original
+constructor execution.
+
+The runtime rebuild retains 88 of 89 objects and replaces only `unwind.obj`.
+The entire previous object is reproduced from its original Source; the new
+actual/canonical objects compare completely and both DLL placements pass
+COFF-to-PE materialization. The executable binds SCEX after the clean
+class-loading attach boundary and before the original Main helper. Removing
+exactly that binding and its EXTERN declaration reproduces the entire prior
+Entry Source. Worker contexts are not yet bound to SCEX.
+
+The actual 409-object image retains 407 parent objects, replaces Entry and adds
+the exception callback object. It preserves the namespace and 51 root spans.
+Both changed objects and four retained objects are freshly materialized in the
+actual PE, including JCLS root boundaries and the archive dependencies. Named
+relocation closure, initial BSS and unwind checks pass. Original callback
+declarations resolve to their retained normal Java method wrappers and bodies;
+this run does not independently witness all three constructor/cause callbacks.
+
+The isolated original-entry run exits naturally with 86 and diagnostic 45057,
+UID290087/PC6, row69768. Main initialization/call/return changes from 000 to 110.
+Actual PE argv decoding confirms the unchanged `--help` argument. No help text
+or world startup is claimed. Strict input, root and resource checks pass with
+cleanup flags7, native error0 and zero held monitor acquisitions.
+
+The next original Source location is
+`InternalLoggerFactory.useLog4J2LoggerFactory(String)`, whose PC6 invokes the
+virtual `newInstance(String)` method. Its runtime dispatch still needs to be
+qualified and completed. Management-library support, implicit VM exceptions,
+worker propagation, original constructor execution coverage, full server/world
+startup, the client Vulkan call graph and game-integrated multicore work remain
+unfinished.
+
+Current receipts under `.boom/normal-exception-initialization-v733-a` include
+`components-b.json`, `source-tests-d/verification.json`,
+`native-tests-c/verification.json`, `image-b/verification.json`,
+`PE-b/verification.json`, `run-b/execution.json`, `run-b/strict-reports.json`,
+`callback-owners-a.json` and `next-source-a.json`.
