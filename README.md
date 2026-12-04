@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[Brigadier 原版代码与 Lambda 准备](docs/INJECTED_INVOKER_DOMAINS.md#brigadier-original-code-and-static-lambda-preparation)补入25个原始方法、57个汇编过程及其分派数据，堆栈目录扩至83,470条；416对象实际镜像及九对象PE核对、严格资源检查通过。同一初始化中的17个Lambda已生成51个方法，并完成19组运行时元数据的38次汇编比较；这批生成类仍待成员、签名、常量池及根消费者接线，尚未进入实际游戏图。实际停点仍是BuiltInExceptions的CP57，Main仍110。客户端、世界、完整游戏、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[Brigadier Lambda 完整镜像接线](docs/INJECTED_INVOKER_DOMAINS.md#brigadier-static-lambda-full-image-integration)已将17个生成类、51个汇编方法及其成员、签名、常量池、堆栈和GC根引用接入418对象镜像。47个新增／替换对象及三个保留依赖的实际PE核对通过；严格原版入口复测越过BuiltInExceptions的CP57，下一诊断为原版en初始化的CP197／row3757。Main仍110，资源清理通过。客户端画面、世界、完整游戏、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[Brigadier 原版代码与 Lambda 准备](docs/INJECTED_INVOKER_DOMAINS.md#brigadier-original-code-and-static-lambda-preparation)补入25个原始方法、57个汇编过程及其分派数据，堆栈目录扩至83,470条；416对象实际镜像及九对象PE核对、严格资源检查通过，随后准备上述17个Lambda。
 
 此前[引用字段 VarHandle 读写的汇编分派](docs/INJECTED_INVOKER_DOMAINS.md#original-reference-instance-varhandle-access)接通八种模式、25个原始调用点和12条原版实现绑定。21组汇编测试含四线程4096次调用，来源检查、415对象链接、八对象实际PE及严格资源检查通过；只读硬件观察确认原版ConcurrentLinkedQueue.Node构造器把实际非空参数写入item字段并正常返回。
 

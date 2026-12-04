@@ -948,3 +948,82 @@ Current receipts are under `.boom/brigadier-lambda-v738-a`:
 `source-c/verification.json`, `source-tests-a/verification.json`,
 `root-tests-a/verification.json`, `runtime-source-a/verification.json`,
 `runtime-machine-a/verification.json` and `batch-regression-b.log`.
+
+## Brigadier static Lambda full image integration
+
+The17 pending zero-capture Classes now enter the actual assembly image. The
+canonical namespace binds the exact416-object parent rather than its Source
+view. Types112027..112043 and methods536883..536933 are appended without
+changing old identities, fields,200 captured hidden definitions or25 templates.
+The new capacities are112044 types,536934 methods and195162 fields.
+
+`normal-lambda-batch-members-source.py` derives the member catalogues from
+independently decoded generated Classes and the actual current host tables.
+All51 declarations retain their real slots; the17 constructors continue to use
+the separate constructor provider, while34 factory/SAM methods enter NMTH and
+MHCT. ClassRows64 retains the actual lookup host's effective nest. The locked
+JDK factory bytecode independently proves the NESTMATE/STRONG options, matching
+the [original OpenJDK factory](https://github.com/openjdk/jdk21u/blob/jdk-21.0.13%2B3/src/java.base/share/classes/java/lang/invoke/InnerClassLambdaMetafactory.java).
+No nesting attributes or CallerSensitive authority are invented. Missing or
+non-hex factory identities, weak definitions, captures, stale frontiers,
+changed Code and missing descriptor bindings are rejected. Five replay groups,
+ten rejected inputs and23 existing member regressions pass.
+
+The19 runtime metadata pairs replay byte-for-byte against the canonical
+namespace. Another20 paired owners cover members, lexical information,
+signature/type capacities, the unchanged HCD occupancy with its new global
+bound, coupled MethodHandle/static-memory/allocation directories, constant-pool
+service and the four same-epoch archive/registry/definition/Manifest datasets.
+All204 ABI1 and one ABI2 signature packets are obtained from the existing real
+assembly canonicalizers. No new signature-polymorphic call is fabricated for
+these generated bodies. The complete CP ROM preserves every old entry and raw
+byte while adding the17 generated pools.
+
+StackWalker adds51 real rows and17 constructor flags, preserving the entire old
+packed-row and UTF16 prefixes. Three paired objects update its service guards,
+metadata and pool. All new frames carry the existing hidden flag, so the
+83,470 visible StackTraceElement records and their actual object remain exact.
+The current Unsafe static directory retains28278 rows and29330 ordinary roots.
+
+The actual Entry adds one physically qualified17-cell failure bank after all41
+old selected spans. The formal whole root consumer now covers52 total spans,
+42 selected spans and50061 selected cells, using FRAME888. Its old snapshot
+first regenerates exactly; every other Entry procedure, including the original
+Main call and resource lifecycle, remains unchanged. All17 PUBLIC cell aliases
+retain their proven bank offsets. Only the fulfilled17 factory diagnostics are
+retired; all other diagnostic procedures remain exact. Entry and diagnostics
+have two complete actual/canonical pairs. No replacement Main, JVM fallback or
+OpenGL path is introduced.
+
+The linked image has418 objects:371 retained,45 replaced and two added, with
+65270 PE exports. All47 changed objects and three retained observer dependencies
+are freshly materialized against the real PE, including complete Source-bound
+bytes, relocations, initial BSS, unwind and retained named-target closure. The
+image has no writable executable section. The assembly runtime DLL remains
+unchanged. Component assembly totals are40 new component runs, six StackWalker
+runs and four Entry/diagnostic runs; the already verified19 runtime and two
+Code/storage pairs are reused after the Source binding checks.
+
+The undebugged original-entry run exits naturally with86 after approximately
+1.05 seconds of execution. Strict reports pass: cleanup7, native error0 and no
+held monitors. The previous BuiltInExceptions CP57/row2932 stop is passed. The
+next actual diagnostic is row3757: original obfuscated class `en`, `<clinit>`,
+UID267490, CP197, `invokedynamic` at BCI4. This is another original
+Dynamic2CommandExceptionType.Function factory; the diagnostic's last186 value
+is the opcode, not a bytecode PC. Retained caller context is UID175260/PC130.
+No claim is made that every new SAM has independently executed.
+
+Main markers remain110: initialization and invocation have occurred, but the
+method has not completed. Help output, a world, original client Vulkan draws,
+a playable game, complete launcher startup and game-side multicore performance
+remain unfinished. Existing concurrent component tests do not establish game
+performance or complete startup. No account/session test is performed.
+
+Current receipts are under `.boom/brigadier-lambda-integration-v739-a`:
+`namespace-a/verification.json`, `runtime-replay-a/verification.json`,
+`members-source-b/verification.json`, `member-tests-b/verification.json`,
+`member-regression-a.log`, `components-machine-a/verification.json`,
+`stackwalk-machine-a/verification.json`, `support-machine-a/verification.json`,
+`cp-source-a/verification.json`, `image-a/verification.json`,
+`PE-a/verification.json`, `run-a/execution.json`, `run-a/strict-reports.json`,
+`context-source-c/handoff.json` and `next-frontier-b.json`.
