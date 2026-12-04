@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[Encoder／Decoder 原版方法族接线](docs/INJECTED_INVOKER_DOMAINS.md#original-encoder-and-decoder-code-family-integration)加入76个原方法、224个编译器汇编过程和14个类状态。436对象镜像、七个新增／替换对象与五个保留依赖的实际PE核对、严格入口复测通过；只读观察确认原版Encoder.comap确实返回Encoder$1对象，两个原参数按真实构造器字段映射保存。原版入口越过row64266，推进到Codec$20.toString／row64197。Main仍110；客户端画面、世界、完整游戏、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[Codec 原版方法族接线](docs/INJECTED_INVOKER_DOMAINS.md#original-codec-family-code-and-static-storage-integration)加入350个原方法、1019个编译器汇编过程、39个类状态和两个静态字符串字段。439对象镜像、七个新增／替换对象与五个保留依赖的实际PE核对、严格入口复测通过；只读观察确认原版Codec$20.toString实际返回原始常量“passthrough”。入口越过row64197，推进到axw的原clinit／CP1407／row2391。Main仍110；客户端画面、世界、完整游戏、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[Encoder／Decoder 原版方法族接线](docs/INJECTED_INVOKER_DOMAINS.md#original-encoder-and-decoder-code-family-integration)加入76个原方法、224个编译器汇编过程和14个类状态。436对象镜像的严格入口复测越过row64266；只读观察确认原版Encoder.comap返回Encoder$1对象，两个原参数按真实构造器字段映射保存。
 
 此前[axw 引用捕获 Function 完整接线](docs/INJECTED_INVOKER_DOMAINS.md#original-axw-reference-function-full-image-integration)加入10个原版方法、两个生成类及六个汇编方法。433对象镜像的严格入口复测越过axw的CP143／row2398，两个工厂均已实际保存非空原始DynamicOps参数，载荷及GC引用槽正确。
 

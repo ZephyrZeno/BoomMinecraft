@@ -1572,3 +1572,105 @@ Current receipts are under `.boom/encoder-comap-original-code-v744-a`:
 `next-frontier-a.json`, `capture-comap-c/verification.json`,
 `diagnostic-tests-a/verification.json`, `dispatch-tests-a/verification.json`,
 `concat-tests-a/verification.json` and `concat-regression-a/verification.json`.
+
+## Original Codec family Code and static storage integration
+
+The actual Codec$20.toString stop is covered with the original Codec, MapCodec,
+MapDecoder and MapEncoder families. The52-Class inventory requests331 missing
+Code methods; direct dependencies bring the delta to350 original methods,
+1019 cached self-backend procedures and39 original Class states. Original
+Class bytes, method Code, compiler provenance and all prior selection facts
+remain checked. No Java type/method/field ID or generated Lambda Class is added.
+
+The data delta contains249 original virtual/interface sites,79 complete
+receiver tables and328 dispatch fragments, plus32 original concat recipes and
+their read-only pools. Complete dispatch data passes four groups/eight refusals;
+the32-site concat cohort passes three groups/eleven refusals. The original
+String conversions, including empty conversion lists, remain source-derived.
+
+There are61 new unresolved invokedynamic sites: their bootstraps include both
+LambdaMetafactory.metafactory and ObjectMethods.bootstrap. Original protocol
+qualification passes five groups/thirteen refusals against their exact
+Class/CP, caller Code, cached binding and bootstrap declarations. There are
+also189 unselected original table targets. All receive honest canonical
+fail-stop entries. No receiver table is pruned and no missing path receives
+a Java implementation or successful result.
+
+`scripts/original-diagnostic-reuse-source.py` checks whether a qualified pending
+method already owns an exact original fail stop. Reuse requires the same
+method/class identity, category, complete row, Class/Code digest strings and
+canonical Context-stop control flow. A nonprocedure owner is rejected. It
+accounts for the entire qualified cohort without modifying existing procedures.
+This input has zero reusable entries and189 fresh entries; reuse behavior is
+separately exercised by a canonical Source-only fixture. Four source groups
+and eight refusals pass. That fixture is never counted as game execution.
+
+The61 protocol and189 method entries extend the global pool from132563 to132813
+rows.112 fulfilled method/initialization stop procedures are retired, with their
+catalogue rows and strings retained. All other old helpers/procedures remain
+exact. The current selected Source closure explicitly retains the250 new
+unprovided symbols. Across the current complete-table cohorts,293 original
+targets remain unselected; they are not a measured list of immediate startup
+requirements.
+
+Two new original private/static/final String fields named COMPRESSED_VALUE_KEY
+belong to classes26698 and26741. Original fields98775 and98841 retain their
+Field64 identities, access/kind/width/reference flags and initially unbound
+address functions. Their actual COFF rows are checked against the original
+field index. Storage is appended at ordinary-root indices29352 and29379.
+The39 original Class-failure cells and these two static reference cells extend
+the bank from29344 to29385 cells, with all old indices intact. No scalar static
+field is added.
+
+UFST is reprojected to29385 roots and the current selected-Source digest.
+Its28278 old field rows remain exact, with the two new genuine bindings bringing
+the directory to28280 rows. Strict actual-PE checks verify both original
+Field64 rows, the exact new storage/root positions, initial zeroes and the
+directory's current bounds and source identity. Neither Field64 cookies nor
+the Java namespace are changed.
+
+The original visible StackTraceElement directory adds350 records to83925.
+Namespace capacities remain112065 types,536997 methods,195167 fields and106179
+runtime rows, with50 normal additions and200 hidden definition slots. Signature
+packets, CP ROM, StackWalker guards, Entry and runtime DLL remain unchanged.
+Entry's existing FRAME952 snapshot still covers56 total root spans,46 selected
+spans and50082 selected cells; the ordinary-bank size is loaded dynamically.
+
+The439-object graph retains432 parent objects, replaces four and adds three.
+Seven actual/canonical pairs account for14 assembler runs. All seven changed
+objects and five retained dependencies are freshly materialized against the
+actual PE, including whole Source-bound bytes, relocations, BSS, unwind and
+retained named-target closure. The image has no writable executable section
+and retains65270 PE exports.
+
+The undebugged original-entry run naturally exits86 after passing old row64197.
+Strict reports pass with cleanup7, native error0, no held monitors and Main110.
+The next actual stop is row2391: original obfuscated `axw.<clinit>`, UID184397,
+CP1407 at BCI26. It requests a zero-capture Function from LambdaMetafactory;
+that request and subsequent startup remain unfinished.
+
+A separate owned-process hardware execute observation stops at the original
+toString epilogue. It confirms a real Codec$20 receiver and a returned original
+String whose value is exactly `passthrough`, matching original CP82's UTF16
+units. Context is clean. Only owned hardware debug registers are changed;
+no game data, Context, code or result is written. The child continues to natural
+exit. This proves that original method's literal return, not execution of all350
+methods, all39 initializers, encoding/decoding or moving GC.
+
+Main has not returned. Help output, world creation, original client Vulkan
+rendering, complete automatic launcher startup and game-side multicore/GPU/
+memory performance remain unfinished. No account/session test is performed.
+
+Current receipts are under `.boom/codec-family-original-code-v745-a`:
+`inspection-b.json`, `source-a/verification.json`, `source-b/verification.json`,
+`component-source-a/Class-state-source.json`,
+`component-source-a/diagnostic-source.json`,
+`component-source-a/existing-diagnostic-reuse.json`,
+`component-source-a/new-static-bindings.json`, `component-source-a/UFST-source.json`,
+`machine-a/verification.json`, `dispatch-source-a/verification.json`,
+`concat-source-a/verification.json`, `data-machine-a/verification.json`,
+`frame-machine-a/verification.json`, `image-a/verification.json`,
+`PE-a/verification.json`, `run-a/execution.json`, `run-a/strict-reports.json`,
+`next-frontier-a.json`, `capture-return-a/verification.json`,
+`diagnostic-tests-a/verification.json`, `reuse-tests-a/verification.json`,
+`dispatch-tests-a/verification.json` and `concat-tests-a/verification.json`.
