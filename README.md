@@ -2,7 +2,7 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-新增[混合命名空间中的 InjectedInvoker 定义域](docs/INJECTED_INVOKER_DOMAINS.md#captured-domain-after-the-mixed-namespace-tail)：按真实请求为 ThreadContextDataInjector 分配8个独立身份，翻译16个原始方法，并保持184个旧隐藏类和12个普通生成类的完整记录。18个拒绝用例、82次汇编、406对象链接、46对象实际PE核对及严格资源检查通过。原版入口仍未进入Main；首错为栈遍历路径的kind7，发生在归档加载之前，新隐藏类的实际定义仍待验证。后续正在补齐旧容量的StackWalker元数据；图形交付路线继续为自研汇编Vulkan。
+新增[混合命名空间中的 InjectedInvoker 定义域](docs/INJECTED_INVOKER_DOMAINS.md#captured-domain-after-the-mixed-namespace-tail)：按真实请求为 ThreadContextDataInjector 分配8个独立身份，翻译16个原始方法，并保持184个旧隐藏类和12个普通生成类的完整记录。18个拒绝用例、82次汇编、406对象链接、46对象实际PE核对及严格资源检查通过。随后同步StackWalker的容量、16条帧记录和Trace token，6次汇编及10对象PE检查通过；原版入口恢复到隐藏类定义的kind20，归档完成数为282，Main仍000。剩余请求仍在核对；图形交付路线继续为自研汇编Vulkan。
 
 新增[原始类初始化的批量运行时接线](docs/CLASS_INITIALIZER_RUNTIME.md)：为331个既有类补入真实描述符和失败原因根，保留155个原初始化工作及176个NULL入口；74个构造器站点独立核对Code资格，5个缺代码记录走真实未链接错误。仅替换三个对象，保留401个；完整根快照扩至51段，实际COFF／PE和独立接线审核通过。原版入口已越过旧row45416，首错转到隐藏类定义内核的kind20；严格清理检查通过，Main仍000，完整游戏尚未启动。
 

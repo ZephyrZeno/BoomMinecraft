@@ -252,8 +252,8 @@ UID43030/PC36, and a separate read-only observation captures the first kind7
 write at afterwrite RVA149945661. At that point the archive completion count
 is zero and lookup51302 has no mirror or committed definition. Consequently
 this run does not demonstrate that the earlier HCD request was passed.
-The general StackWalker service still compares against the earlier type and
-method capacities; its metadata extension remains required. System123,
+The general StackWalker service in that initial image compares against the
+earlier type and method capacities. System123,
 Signal, Reference, Wait, Parker, jimage, native memory ownership and
 protection-domain checks pass. The original Entry correctly skips fatal abort
 for kind7/held0, leaving its initialized abort status tail zero.
@@ -261,3 +261,11 @@ for kind7/held0, leaving its initialized abort status tail zero.
 Main flags remain000. No full Minecraft client, world or Vulkan game frame is
 established by this domain work. The delivery graphics route remains the
 separate authored assembly Vulkan implementation.
+
+The [subsequent StackWalker extension](stack-walk-general-mode0.md#hidden-invoker-namespace-extension)
+now synchronizes those guards, the16 additional frame rows and the Trace token.
+Its three-object replacement passes6 assembler invocations and10 complete PE
+checks in the406-object image. The original entry again reaches the hidden-class
+definition call, with282 archive completions and first kind20 at UID47313/PC57.
+The remaining request still needs its own qualification; this does not by itself
+prove that the ThreadContextDataInjector invoker was defined.

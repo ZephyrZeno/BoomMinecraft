@@ -16,4 +16,7 @@ native-config/class-lookup-cnfe-abi.json -text
 native/kernels/class_lookup_builtin64.asm.inc -text
 native/providers/class_lookup_builtin_throw.asm.inc -text
 native/providers/class_lookup_builtin_namespace.asm.inc -text
+native/providers/stack_walk_general.asm.inc -text
+native/providers/stack_walk_general_dispatch.asm.inc -text
+native/providers/stack_walk_general_abi.json -text
 native-config/class-lookup-builtin-abi.json -text

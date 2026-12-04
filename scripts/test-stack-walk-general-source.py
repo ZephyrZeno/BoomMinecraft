@@ -1,5 +1,6 @@
 """Pure Source regressions for explicit Trace rows, flags and native ABI."""
 import importlib.util
+import hashlib
 from pathlib import Path
 import json
 import struct
@@ -44,6 +45,13 @@ def main():
     positive('mode6 retained tail route',lambda:assert_equal(dispatch.count(
         'swg_dispatch_legacy:\n lea r8,boom_provider_stack_walk_pool\n jmp boom_provider_stack_walk_service\n'),1))
     domain=json.loads((HERE.parents[0]/'native/providers/stack_walk_general_abi.json').read_bytes())
+    positive('published service digest matches the actual assembly input',lambda:assert_equal(
+        hashlib.sha256((HERE.parents[0]/'native/providers/stack_walk_general.asm.inc').read_bytes()).hexdigest(),domain['service_SHA256']))
+    binding=domain['Source_capacity_binding']
+    for operand,key in (('[r10+12]','method_capacity'),('[r10+36]','type_capacity'),
+                        ('[r9+208]','type_capacity'),('[r9+212]','method_capacity')):
+        positive('kernel capacity bound matches the Source domain '+operand,lambda o=operand,k=key:assert_equal(
+            native.count(' cmp DWORD PTR '+o+','+str(binding[k])+'\n'),1))
     pool=S.pool_assembly(domain,0xc34e54f554f24ccd)
     positive('SWGP pool source has explicit metadata epoch',lambda:assert_equal(pool.count(' QWORD 0C34E54F554F24CCDh\n'),1))
     positive('busy close remains a real87',lambda:assert_equal(native.count(' mov eax,87\n'),1))

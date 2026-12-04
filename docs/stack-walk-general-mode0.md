@@ -123,3 +123,35 @@ files. An upstream Source phase must provide the locked intake described above.
 The real original Class readers and metadata/pool generation are migrated here;
 the temporary observer, integration, Root seal/run scripts and generated55MB
 metadata are deliberately excluded from this formal candidate.
+
+## Hidden-invoker namespace extension
+
+The current Source domain binds type capacity112019 and method capacity536867.
+After the captured eight-class InjectedInvoker append, an actual first-kind7
+observation identified the retained service's old MHRM type-capacity comparison.
+The Context's retained UID43030/PC36 was not the direct caller: the actual
+TraceMethod/SFM pointers identify original `StackLocator.getCallerClass` UID510985.
+Its complete row and bounds were valid; MHRM.D208 was112019 while the service
+still required112011. The exact failing compare, error branch and store were
+joined to the full360-byte private procedure in the actual PE.
+
+The updated assembly changes only four declared type/method capacity immediate
+operands. The published ABI file binds that exact assembly digest and current
+namespace. The existing formal producer adds16 source-qualified rows while
+preserving all536851 previous Row24 bytes and the complete UTF16 book prefix.
+The shared pool changes only its Trace Source token. The identity bank remains
+16384 cells, the original nine unwind functions remain, and no root span is added.
+
+Three actual/canonical object pairs, a three-object replacement in the406-object
+entry image and ten complete actual PE object checks pass. The ten objects are
+the three changed owners and seven retained owners needed for Entry, JCLS and
+the archive observer; the other396 objects receive the retained named-target
+closure check. This is an incremental PE gate, not a fresh full406-object audit.
+Entry's actual dynamic root counts remain112087/223754, with51 spans and FRAME872.
+The pure Source suite also checks the published digest and all four capacity
+guards against the ABI's capacity binding.
+
+The natural original-entry rerun exits70/kind20 and a read-only first-write
+observation reaches UID47313/PC57 with282 completed archive definitions. The
+former early kind7 capacity failure is resolved. Main remains000; the remaining
+hidden-class request and complete Minecraft/Vulkan startup still require work.
