@@ -80,6 +80,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 新增[七组 UI uniform 的汇编快照组件](docs/VULKAN_UI_UNIFORM_SNAPSHOT.md)，按原版矩阵、颜色与雾参数的完整显式输入生成独立 144／192 字节 std140 快照。输入校验后才原子认领输出，已发布的快照保持不可变。5 组源码检查、实际／规范 COFF、单份 DLL 链接和 5 组原生 CPU 测试通过；1,112 次 writer 调用包含 1,011 次拒绝后输出与守卫保持检查，以及四轮八生产者竞争的单胜结果。七种程序的实际输出逐字节匹配正式参考打包器；正式路径契约和完整 ASM 与实测输入相同。这些结果属于 CPU 快照组件，Java getter、Vulkan 上传、管线与原版 UI 接线仍待完成，尚无游戏画面或性能结论。
 
+新增[GUI 参数的汇编组合捕获](docs/VULKAN_GUI_UNIFORM_CAPTURE.md)，把真实客户端布局的渲染线程检查、必需字段、矩阵与静态颜色数组读取接到不可变 uniform 快照。9组／234次独立 CPU 捕获测试通过，包含228个保持输出不变的拒绝用例。十对象同一 DLL 随后使用三组实际堆捕获值完成真实 Vulkan 绘制，4×4 RGBA图像全部64字节与参考相同，资源完整关闭；实际代码、数据和87条运行时函数记录均重新核对。这证明有限的堆参数到 GPU 链路。生产 shader/resource 归属、真实静态根、安全点和原版绘制入口仍需接通；当前404对象游戏入口图尚未链接图形组件，完整游戏仍未启动。
+
 新增[原版 UI 参数适配来源工具](docs/VULKAN_UI_DRAW_ADAPTER_SOURCE.md)，从锁定的 gfn／faz、渲染队列及 JOML 字节码核对七组程序的矩阵、颜色和雾参数来源，确认按列存储、position0 和 transpose=false；原版回放时机及资源重载身份一并记录。14 组正式路径源码检查和 74 个拒绝用例通过，七种输入与既有 std140 参考完全相同。该工具只生成来源模型与受控输入参考，真实客户端字段／getter、根引用、程序登记及汇编捕获入口仍待实现；Y 方向、深度裁剪、管线和绘制另行验证，尚未出现原版游戏画面。
 
 新增[原版 GUI Vulkan 管线状态来源工具](docs/VULKAN_GUI_PIPELINE_SOURCE.md)，核对十八个原版 Class 及 setup／draw／clear 顺序，派生 POSITION_COLOR、144 字节 uniform 与四边形索引规则。明确区分原版强制的混合／LEQUAL 深度测试和继承的写入掩码、深度写入、剔除等状态；缺少明确状态时拒绝，不套用 blit 配置。正式路径通过 14 组源码检查、43 个拒绝用例，完整模型与候选相同。该工具尚不创建实际管线；GPU uniform 上传、深度附件、坐标转换、真实 Java 适配及游戏画面仍待接通。

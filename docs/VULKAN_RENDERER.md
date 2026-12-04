@@ -8,8 +8,14 @@
 [Java 渲染线程身份检查](VULKAN_JAVA_RENDER_THREAD.md)现已用汇编比较真实 Java
 线程对象；七组29次 CPU 查询验证同一对象、不同对象、未绑定和第二线程行为。
 它尚未取得生产客户端注册表与原静态根的绑定，原版 `assertOnRenderThread` 的
-异常路径和实际绘制调用仍待接入。当前403对象原版入口开发镜像没有链接图形组件，
+异常路径和实际绘制调用仍待接入。当前404对象原版入口开发镜像没有链接图形组件，
 完整客户端和世界尚未启动。
+
+新增[GUI 参数组合捕获](VULKAN_GUI_UNIFORM_CAPTURE.md)，由汇编依次核对真实 Java
+渲染线程、必需字段、矩阵及静态颜色数组，再发布 Vulkan uniform 快照。该入口
+已通过9组／234次独立 CPU 捕获测试。随后复用十个汇编对象组成同一 DLL，真实
+GPU 使用三次堆捕获值执行原版 GUI 着色器，4×4 RGBA图像的全部64字节与参考相同。
+它保持独立的有限契约；生产 shader/resource 归属、根作用域与原版绘制入口仍需接通。
 
 [RenderSystem 初始化的三个 Lambda 来源后端](VULKAN_RENDER_SYSTEM_LAMBDAS.md)继续补齐
 原 clinit 的编译接线，生成三个真实普通 Class、九个方法和原 PC41/59/77 的绑定入口。
