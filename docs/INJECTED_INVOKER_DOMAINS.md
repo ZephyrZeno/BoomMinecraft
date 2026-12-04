@@ -184,3 +184,80 @@ of the large metadata directories for that batch. All native policy2 guards
 remain in force for each individual request, with separate Class identities.
 No wildcard domain, speculative ID reservation or fabricated capture belongs
 to this design. This batch entry remains under development.
+
+## Captured domain after the mixed namespace tail
+
+The current404-object original-entry image also requests an invoker for
+`org/apache/logging/log4j/core/impl/ThreadContextDataInjector`, lookup51302.
+One owned read-only hardware observation captured the complete request at the
+source-qualified HCD6 error store. Its504-byte Classfile has the same digest
+as the two earlier invokers, but the requested name and lookup Class differ.
+The request retains loader2, module44, flags3, initialize=true and canonical
+lookup ClassData. It is outside the existing23 approved template domains.
+The process exits naturally with70; no guest code, Context or Java data is
+modified by the observation.
+
+The original host is re-read from the locked Log4j Core2.22.1 archive. It has
+no NestHost attribute and keeps itself as the effective nest host. Its
+source protection-domain recipe is51, independently qualified from that
+archive. This is distinct from both the Mojang logging domain and the older
+Log4j API host recipes. The observed nonnull ProtectionDomain object does not
+establish equivalence with the runtime query; that guard remains required.
+
+[The mixed-namespace reservation tool](../scripts/derived-injected-domain-source.py)
+accounts for184 existing hidden identities and12 ordinary generated classes
+together. Their complete type, method and field tails must be unique and
+gap-free before appending a domain. Eight independent identities reserve
+CID112011..112018 and16 methods, keeping all previous records and the field
+capacity195146. The resulting type/method capacities are112019/536867;
+the hidden bank has24 templates and192 slots. These reservations add no
+field, initializer or static/failure root span. They grant no loaded or
+initialized state.
+
+[The reservation tests](../tests/derived_injected_domain_namespace_source.py)
+pass the actual inputs and a fully rebound positive control, followed by18
+semantic rejection cases. Those cases cover mixed-tail collisions and gaps,
+method/field cursors, template source identity, duplicate domains, limits,
+parent/view/PE relations and actual metadata owners. Each rejected package
+has fresh digests and internally rebound references, and must fail with the
+intended ValueError; stale artifact hashes are not accepted as test coverage.
+
+The existing authored backend emits the16 original Java methods and preserves
+their Code digests, PCs and full Object[] identity58257. Paired assembly of
+the32 method entry/body procedures and the separate NoWork/Exact-site support
+passes complete COFF comparison. Source support has29 cases, including20
+rejections; independent inspection reproduces the complete support and both
+small object pairs. This proves these components, not their execution in the
+original entry.
+
+The compiler Source epoch is the original Source manifest digest
+`f967051ed958298db329b8041bef8f68cde7069c874ee1b0d72fb10bcc762ed5`.
+It is shared with the retained Object[] proof and loader-resolution source.
+The named registry's numeric epoch and the HCD bank's epoch/token serve
+different contracts. Intake attempts using the registry number were rejected
+and retained; the successful intake uses the manifest identity without
+weakening the compiler or changing original Class/Code bytes.
+
+The new406-object image replaces40 objects, adds the two independent Code
+and definition objects, and retains364. The41 actual/canonical object pairs
+use82 assembler invocations; the readonly ROM is a separate replacement.
+The actual PE gate materializes all42 changed objects and four retained
+owners, including Entry, and resolves the retained named relocation closure.
+This is a46-object incremental check, not a fresh406-object materialization.
+Entry keeps51 root spans; actual Class/name counts grow to112087/223754 and
+their complete initial BSS ranges are zero.
+
+The original entry exits naturally with70. Its final Context is kind7 at
+UID43030/PC36, and a separate read-only observation captures the first kind7
+write at afterwrite RVA149945661. At that point the archive completion count
+is zero and lookup51302 has no mirror or committed definition. Consequently
+this run does not demonstrate that the earlier HCD request was passed.
+The general StackWalker service still compares against the earlier type and
+method capacities; its metadata extension remains required. System123,
+Signal, Reference, Wait, Parker, jimage, native memory ownership and
+protection-domain checks pass. The original Entry correctly skips fatal abort
+for kind7/held0, leaving its initialized abort status tail zero.
+
+Main flags remain000. No full Minecraft client, world or Vulkan game frame is
+established by this domain work. The delivery graphics route remains the
+separate authored assembly Vulkan implementation.
