@@ -121,10 +121,13 @@ def append_constructor_sites(edit,slots,oldrows,N):
     edit.externs(imports)
 
 
-def append_dispatch(edit,namespace,slots,summary,N):
+def append_dispatch(edit,namespace,slots,summary,N,*,current_units=None):
     """Append receivers through the original table recipes, not a SAM shortcut."""
-    proof=N.read(namespace['definition_source']);parent=N.read(namespace['parent']);metadata=N.read(parent['metadata_candidate'])
-    owner,=[u for u in metadata['units']if u['role']=='mhn-method-pool-and-original-services']
+    proof=N.read(namespace['definition_source'])
+    if current_units is None:
+        parent=N.read(namespace['parent']);metadata=N.read(parent['metadata_candidate'])
+        current_units={u['role']:u for u in metadata['units']}
+    owner=current_units['mhn-method-pool-and-original-services']
     source=N.checked(owner['assembly']).read_text(encoding='utf8')
     ranges=source.split('mhmm_class_method_ranges LABEL DWORD\n',1)[1].split('ALIGN 4\nmhmm_method_facts LABEL BYTE\n',1)[0].splitlines()
     I=N._module('captured_dispatch_IR','verify-translation-ir.py');C=N._module('captured_dispatch_classes','constructor-provider-source.py')

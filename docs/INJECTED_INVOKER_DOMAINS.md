@@ -305,3 +305,50 @@ and `.boom/thread-context-privileged-action-v731-a/old-profile-support-root-b/ve
 These checks cover reservation and support generation. Translation, machine
 linking and actual original-entry execution for this new captured domain remain
 pending.
+
+### Captured-reference compilation and mixed runtime projection
+
+The original558-byte `ThreadContextDataInjector$$Lambda` has now passed the
+authored captured-reference backend. Eight independent definitions produce16
+original Java methods, with32 ordinary entry/body exports. Both original Code
+digests and every PC are retained. The original `Object` constructor and
+CallerSensitive `ServiceLoader.load` entries belong to the current406-object
+parent. The support generator passes45 cases for this domain.
+
+`derived-class-runtime-source.py` accepts an explicit `prior_ordinary` catalogue
+alongside the retained hidden definitions. It validates original Class bytes,
+method Code, frame policy, field IDs and scalar/reference layouts in combined
+identity order. Field ranges and names are reconstructed in that same order,
+including hidden definitions appended after ordinary generated Classes. An
+explicit effective member-table owner supplies captured dispatch projection.
+The existing hidden-only call signature remains supported. The targeted test
+passes18 semantic rejections and checks the legacy default against explicit
+empty ordinary input. Existing void, member, captured-policy and sparse-bank
+tests pass73 cases.
+
+The current candidate has200 hidden identities,12 retained ordinary additions
+and25 templates. Type/method/field capacities are112027/536883/195162, with106141
+runtime rows. The shared API produces all19 runtime projections, including16
+instance-field address callbacks, constructor invocation sites and interface
+dispatch rows. Member projection adds eight NMTH and eight ready MHCT rows;
+the eight real constructors use the separate constructor tables. BSPC, the
+byte-array GET domain and the sparse HCD6 bank also replay their previous
+complete sources before extending the domain.
+
+The Code,19 runtime units, independent definition data, three member units and
+three small units pass27 complete actual/canonical COFF comparisons. Their54
+assembler invocations are followed by three additional registrar inverse
+builds. The NIO, RAF and inflater registrars embed the increased type, field and
+field-name capacities as immediate constants. Restoring just those explicit
+EQU definitions reproduces each entire old COFF, including symbols and named
+relocations. This establishes the reason for the expected instruction changes.
+
+The component receipts are under `.boom/captured-reference-domain-v732-a`.
+`Code-source-handoff.json`, `code-machine-a/verification.json`,
+`runtime-machine-a/verification.json`, `members-machine-a/verification.json`,
+`small-machine-a/verification.json` and `mixed-runtime-tests-a.json` describe
+their respective scopes. The new components still require the remaining
+coupled tables, complete signature normalization, CP ROM, archive epoch,
+StackWalker metadata and entry-capacity/root binding before full-image linking
+and actual original-entry execution. The latest executed image remains the
+earlier406-object image. Complete Minecraft startup remains unfinished.

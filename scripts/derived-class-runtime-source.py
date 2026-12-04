@@ -70,10 +70,51 @@ def _append_static_fields(rows,arena,ranges,slots):
         arena.extend(units)
 
 
+def _retained_fields(slot):
+    return slot['layout']['fields'] if 'origin' in slot else C.fields(slot)
+
+
+def _ordinary_shape(slot,type_id,method_uid,field_uid):
+    I=R.module('verify-translation-ir')
+    U=R.module('normal-lambda-primitive-runtime-source')
+    blob=checked(slot['class_file']).read_bytes();raw=I.Source(blob)
+    require(slot['type_id']==slot['class_id']==slot['type']['id']==type_id and
+            raw.name==slot['type']['name'] and
+            hashlib.sha256(blob).hexdigest()==slot['origin']['sha256']==slot['type']['source_sha256'],
+            'Retained ordinary Class identity/source differs')
+    require(len(raw.methods)==len(slot['methods']),'Retained ordinary method count differs')
+    for index,(method,declared) in enumerate(zip(raw.methods,slot['methods'])):
+        code=raw.code(method)
+        require(code is not None and declared['id']==method_uid+index and declared['class_id']==type_id and
+                all(method[key]==declared[key] for key in ('name','descriptor','access')) and
+                declared['code_length']==len(code['bytes']) and
+                declared['code_sha256']==hashlib.sha256(code['bytes']).hexdigest() and
+                declared['frame_flags']==(4|16|int(method['name']=='<init>')),
+                'Retained ordinary method identity/Code/frame differs')
+    U.checked_layout(slot,raw.fields)
+    require([f['id'] for f in slot['layout']['fields']]==list(range(field_uid,field_uid+len(raw.fields))),
+            'Retained ordinary field cursor differs')
+
+
 def _field_inputs(summary,prefix,prior_slots,raw_reader):
     helper=R.module('normal-lambda-primitive-runtime-source')
     rows,arena,ranges=helper.field_inputs(summary,prefix,raw_reader)
-    _append_static_fields(rows,arena,ranges,prior_slots)
+    for slot in prior_slots:
+        if 'origin' not in slot:
+            _append_static_fields(rows,arena,ranges,[slot]);continue
+        raw=raw_reader.Source(checked(slot['class_file']).read_bytes())
+        shapes=helper.checked_layout(slot,raw.fields);begin=len(rows)
+        require(slot['type_id']==len(ranges),'Retained ordinary UFMP type cursor differs')
+        for field,declared,shape in zip(slot['layout']['fields'],raw.fields,shapes):
+            require(field['id']==len(rows),'Retained ordinary UFMP field cursor differs')
+            encoded=field['name'].encode('utf-16-le','surrogatepass')
+            units=[int.from_bytes(encoded[i:i+2],'little') for i in range(0,len(encoded),2)]
+            rows.append(dict(id=field['id'],class_id=slot['class_id'],class_sha256=slot['origin']['sha256'],
+                field_index=field['index'],name=field['name'],descriptor=field['descriptor'],access=declared['access'],
+                kind=shape['kind'],storage_bytes=shape['storage_bytes'],reference=shape['reference'],
+                name_offset=len(arena),name_units=len(units),address_map=field['id']))
+            arena.extend(units)
+        ranges.append([begin,len(raw.fields)])
     return rows,arena,ranges
 
 
@@ -138,11 +179,18 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
             field['descriptor']=='Ljava/lang/invoke/LambdaForm;','One static final LambdaForm reference required')
 
 
-def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units):
+def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units,*,prior_ordinary=None):
     require(isinstance(raw_class,bytes) and 0<len(raw_class)<=1048576,'Bounded original Classfile bytes required')
     require(raw_class[:8]==bytes.fromhex('cafebabe00000041'),'Known Java21 Classfile version required')
     require(isinstance(prior_slots,list) and isinstance(namespace['slots'],list) and namespace['slots'],
             'Explicit prior definitions and nonempty append required')
+    require('all_slots' not in namespace or namespace['all_slots']==prior_slots+namespace['slots'],
+            'Complete reserved-definition lineage differs')
+    if prior_ordinary is not None:
+        require(isinstance(prior_ordinary,(list,tuple)) and
+                list(prior_ordinary)==namespace.get('all_normal_additions',[]),
+                'Complete retained ordinary lineage differs')
+        prior_slots=sorted(prior_slots+list(prior_ordinary),key=lambda row:row['type_id'])
     injected=namespace.get('definition_profile')=='caller-sensitive-injected-invoker'
     generic=namespace.get('definition_profile')=='lambdaform-mh-static-entry'
     captured=namespace.get('definition_profile')==C.PROFILE
@@ -165,18 +213,18 @@ def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units):
     require(declared['sha256']==digest and declared['size']==len(raw_class),'Namespace and captured Classfile identity differ')
     if 'sha1'in declared:require(declared['sha1']==hashlib.sha1(raw_class).hexdigest(),'Captured Classfile SHA1 differs')
     basecaps={key:prefix['appended_ranges'][key][1]for key in ('types','fields','methods')}
-    oldcaps=dict(types=basecaps['types']+len(prior_slots),fields=basecaps['fields']+sum(len(C.fields(s))for s in prior_slots),
+    oldcaps=dict(types=basecaps['types']+len(prior_slots),fields=basecaps['fields']+sum(len(_retained_fields(s))for s in prior_slots),
                  methods=basecaps['methods']+sum(len(s['methods'])for s in prior_slots))
     slots=namespace['slots'];count=len(slots)
     method_uid,field_uid=basecaps['methods'],basecaps['fields']
     for i,slot in enumerate(prior_slots+slots):
-        _slot_shape(slot,basecaps['types']+i,method_uid,field_uid)
-        method_uid+=len(slot['methods']);field_uid+=len(C.fields(slot))
+        shape=_ordinary_shape if 'origin' in slot else _slot_shape
+        shape(slot,basecaps['types']+i,method_uid,field_uid)
+        method_uid+=len(slot['methods']);field_uid+=len(_retained_fields(slot))
     deltas=dict(types=count,fields=sum(len(C.fields(s))for s in slots),methods=sum(len(s['methods'])for s in slots))
     for kind,key in (('types','type_capacity'),('fields','field_capacity'),('methods','method_capacity')):
         require(namespace['old_'+key]==oldcaps[kind] and namespace[key]==oldcaps[kind]+deltas[kind],
                 'Namespace capacity is not the exact retained-prefix append: '+kind)
-    if 'all_slots'in namespace:require(namespace['all_slots']==prior_slots+slots,'Complete reserved-definition lineage differs')
     I=R.module('verify-translation-ir');M=R.module('normal-methods-source');F=R.module('verify-batch-frames')
     raw=I.Source(raw_class);name,access,methods=M.original_methods(raw_class);frame_name,frames=F.original_methods(raw_class)
     require(name==frame_name==raw.name and access==raw.access==(0x1030 if captured else 0x22 if injected else 0x30) and raw.parent=='java/lang/Object' and
@@ -214,7 +262,8 @@ def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units):
     require(set(ROLES)<=set(units) and all(units[role]['role']==role for role in ROLES),'All nineteen distinct current source roles required')
     effective=copy.deepcopy(prefix);effective['generated'].extend(copy.deepcopy(prior_slots))
     for kind,value in oldcaps.items():effective['appended_ranges'][kind][1]=value
-    return dict(summary=summary,prefix=effective,slots=slots,units=units,blob=raw_class,raw=raw),oldcaps
+    return dict(summary=summary,prefix=effective,slots=slots,units=units,blob=raw_class,raw=raw,
+                prior_slots=prior_slots),oldcaps
 
 
 def _registrar_dimension(edit,prefix,key,before,after):
@@ -222,15 +271,18 @@ def _registrar_dimension(edit,prefix,key,before,after):
     edit.replace(f'{prefix}_UFMP_{key} EQU {before}',f'{prefix}_UFMP_{key} EQU {after}','UFMP '+key+' dimension')
 
 
-def project_units(summary,prefix,prior_slots,namespace,raw_class,current_units,*,raw_reader=None,progress=None):
+def project_units(summary,prefix,prior_slots,namespace,raw_class,current_units,*,raw_reader=None,progress=None,prior_ordinary=None):
     """Return nineteen complete R.Edit plans and derived dimensions, without writes.
 
     prefix is the original generated-Class expansion before all hidden slots.
     prior_slots contains every retained hidden definition, in append order.
+    prior_ordinary contains every later ordinary generated Class in the namespace.
+    Their combined ID order is checked against original Class, Code and fields.
     current_units must refer to the actual current source graph; graph/PE proof,
     executable Java emission and definition-bank admission remain caller duties.
     """
-    c,caps=_prepare(summary,prefix,prior_slots,namespace,raw_class,current_units)
+    c,caps=_prepare(summary,prefix,prior_slots,namespace,raw_class,current_units,prior_ordinary=prior_ordinary)
+    prior_slots=c['prior_slots']
     base_prefix=prefix
     OLD_TYPES,OLD_FIELDS,OLD_METHODS=(caps[key]for key in ('types','fields','methods'))
     COUNT=len(c['slots']);CLASS_SHA=hashlib.sha256(raw_class).hexdigest()
@@ -312,7 +364,8 @@ def project_units(summary,prefix,prior_slots,namespace,raw_class,current_units,*
         N=R.module('derived-class-namespace-source')
         ctor_text=checked(units['normal-Constructors-capacity']['assembly']).read_text(encoding='utf8')
         old_ctor_rows=C.constructor_count(ctor_text,OLD_TYPES)
-        dispatch=C.append_dispatch(e,namespace,slots,summary,N);C.append_constructor_sites(e,slots,old_ctor_rows,N)
+        dispatch_units=units if 'mhn-method-pool-and-original-services' in units else None
+        dispatch=C.append_dispatch(e,namespace,slots,summary,N,current_units=dispatch_units);C.append_constructor_sites(e,slots,old_ctor_rows,N)
         emit(e,type_capacity=newcap,dispatch_tables=dispatch,real_constructor_site_rows=COUNT,old_dispatch_receiver_prefix_preserved=True)
     else:emit(e,type_capacity=newcap,dispatch_tables_unchanged=True)
     e=editor('contiguous-frames');oldcount=len(re.findall(r'(?m)^boom_trace_method\d+ DWORD',e.text));marker='.data\nALIGN 8\nPUBLIC boom_trace_pool\n'
