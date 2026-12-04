@@ -1312,6 +1312,9 @@ Current receipts are under `.boom/mapcodec-double-capture-v742-a`:
 
 ## Original axw reference Function source preparation
 
+This section records the preparation checkpoint before the full-image
+integration below.
+
 The next original method, obfuscated `axw.a(DynamicOps):Codec`, contains two
 reference-capturing Function factories, CP143 and CP150. Source discovery keeps
 both original sites rather than preparing only the first observed stop. They
@@ -1366,5 +1369,108 @@ Preparation receipts are under `.boom/axw-captured-function-v743-a`:
 `original-data-machine-a/verification.json`,
 `runtime-machine-a/verification.json`, `code-machine-a/verification.json`,
 `support-machine-a/verification.json`, `dispatch-tests-a/verification.json`,
+`member-tests-a/verification.json` and
+`double-capture-regression-a/verification.json`.
+
+## Original axw reference Function full image integration
+
+Both original `axw.a(DynamicOps):Codec` Function factories, CP143 and CP150,
+are now in the actual assembly image. Generated types112063 and112064 retain
+one DynamicOps capture each at offset0, payload8 and GC reference prefix1.
+Their methods are536991..536996 and fields195165..195166. New capacities are
+112065 types,536997 methods and195167 fields, with106179 runtime rows. All50
+normal additions and the existing200 hidden definition slots retain their
+distinct domains. The two generated SAMs call original implementations184396
+and184395; executing those SAMs is not established by factory construction.
+
+Ten original methods and46 compiler procedures include the required Dynamic
+operations. Twenty-five original virtual/interface sites use23 complete
+receiver tables and48 read-only dispatch fragments. A separate original concat
+data module belongs to `JsonOps.convertTo`, UID222096, CP153. Both data modules
+retain original Class/Code, cached Source and defining-loader qualification.
+The initial two implementation Code/body hashes remain exact in the expanded
+selection. No original Class state is added by that selection.
+
+The first link failed on101 table-target symbols. The incremental selector
+had preserved its full receiver tables while omitting the original selector's
+lazy-target diagnostic finalization. The new formal
+`scripts/original-pending-method-source.py` replays the complete qualified
+dispatch inventory, reopens each original Class and cached compiler record,
+and checks the original method descriptor, Code digest, compiler stage and
+absence from selected executable Code. It appends canonical existing fail-stop
+entries for these targets; it supplies no Java implementation. All old row
+bytes, helpers and procedures remain exact under a complete Source inverse.
+The global diagnostic row count grows from132447 to132548. The101 targets
+remain in the current Source closure's unprovided inventory. No receiver is
+removed and no successful result replaces missing Code.
+
+The pending-target tests pass five groups and ten refusals, including omitted
+targets, selected Code, altered dispatch data, duplicate/reordered or mismatched
+methods, shortened row counts and changed old helpers. Original dispatch data
+passes four groups/eight refusals. Concat data passes three groups/eleven
+refusals for both the new JsonOps site and the previous MapCodec site; the
+test derives its site from the actual selection. The two-Class capture and
+previous double-capture tests each pass five groups/twelve refusals. Static
+Lambda replay passes five groups/eight refusals, and physical root aliases
+pass eleven refusals.
+
+Nineteen runtime owners, twenty member/signature/archive/capacity owners,
+three StackWalker owners, two Entry/diagnostic owners, three original/generated
+Code/storage owners, two data modules, the original-frame ROM and the CP ROM
+form51 new or replaced objects. The final graph has50 actual/canonical
+assembler pairs; its CP ROM is independently replayed. The complete signature
+inventory still uses204 ABI1 and one ABI2 calls to the real assembly
+canonicalizers. Original visible frames grow by ten to83499, while the six
+generated frames keep their hidden flags.
+
+Entry consumes56 total root spans,46 selected spans and50082 selected cells
+through the formal FRAME952 snapshot. The new two-cell bank has two physically
+qualified aliases. Ordinary roots29330, static-memory rows28278, other Entry
+procedures, the original Main call and resource lifecycle remain exact. Only
+the two fulfilled factory diagnostics are retired; pending method diagnostics
+are added separately without changing existing procedures.
+
+The433-object image retains382 parent objects, replaces46 and adds five.
+All51 changed objects and three retained observer dependencies are freshly
+materialized against its actual PE, including complete Source-bound bytes,
+relocations, initial BSS, unwind and retained named-target closure. There is
+no writable executable section, no new PE export, and the65270-export inventory
+and assembly runtime DLL remain unchanged.
+
+The undebugged original-entry run exits naturally86 after passing the prior
+axw row2398. Strict reports pass with cleanup7, native error0, no held monitors
+and Main110. The next stop is existing diagnostic row64266, independently
+decoded as `com/mojang/serialization/Encoder.comap(Function):Encoder`, UID222069.
+It identifies an unselected original method, with CP0/opcode0 in the diagnostic
+record; it is not another identified invokedynamic instruction. This run
+does not establish execution of the101 newly added fail-stop targets.
+
+Two separate owned-process hardware execute observations stop at the two
+Source/COFF/PE-qualified factory completions. Each original DynamicOps argument
+is nonzero and equals the returned object's reference field exactly. The
+objects have their respective generated types, payload8 and reference prefix1;
+both original Contexts are clean. Each observer changes only owned hardware
+debug registers, writes no game data/Context/code/result, then continues to
+natural process exit. These are actual factory-construction witnesses, not
+SAM, moving-GC or full-game execution claims.
+
+Main has not returned. Help output, world creation, original client Vulkan
+rendering, complete automatic launcher startup and game-side multicore/GPU/
+memory performance remain unfinished. No account/session test is performed.
+
+Current receipts are under `.boom/axw-captured-function-v743-a`:
+`original-code-c/verification.json`, `original-code-d/verification.json`,
+`source-a/verification.json`, `dispatch-source-a/verification.json`,
+`concat-source-a/verification.json`, `original-data-machine-a/verification.json`,
+`pending-source-a/verification.json`, `pending-machine-a/verification.json`,
+`runtime-machine-a/verification.json`, `components-machine-a/verification.json`,
+`stackwalk-machine-a/verification.json`, `support-machine-b/verification.json`,
+`code-machine-a/verification.json`, `frame-machine-a/verification.json`,
+`image-b/verification.json`, `PE-a/verification.json`, `run-a/execution.json`,
+`run-a/strict-reports.json`, `next-frontier-a.json`,
+`capture-a/verification.json`, `capture-b/verification.json`,
+`pending-tests-a/verification.json`, `dispatch-tests-a/verification.json`,
+`concat-tests-a/verification.json`, `concat-regression-a/verification.json`,
+`source-tests-a/verification.json`, `root-tests-a/verification.json`,
 `member-tests-a/verification.json` and
 `double-capture-regression-a/verification.json`.

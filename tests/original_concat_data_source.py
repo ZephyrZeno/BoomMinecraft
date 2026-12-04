@@ -33,7 +33,7 @@ def run(args):
         assert result['assembly'].encode()==checked(metadata['assembly']).read_bytes()
         assert result['exports']==metadata['exports']and result['imports']==metadata['imports']and result['original_callers']==metadata['original_callers']
         for ref in result['inputs']:checked(ref)
-        assert len(result['sites'])==1 and result['sites'][0]=='boom_batch_call_26697_177_186'
+        assert len(result['sites'])==1 and set(result['sites'])==set(delta['source_map_additions']['selected_String_concat_sites'])
         assert result['exports']==[result['sites'][0]+'_pool']and not result['writable_data']and not result['Code_emitted']
         label=result['sites'][0]
         def reject(name,operation):
