@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[汇编类初始化异常接线](docs/INJECTED_INVOKER_DOMAINS.md#source-batch-initialization-exception-domain)已让原版服务器Main完成初始化并实际被调用，标志由000变为110。这次仍使用原有`--help`参数，尚未输出帮助信息，在Netty日志工厂虚调用处以明确诊断停止。14项来源检查、23组原生回归、409对象链接、六对象实际PE核对及严格资源检查通过；完整原版启动、客户端与游戏内多核优化继续待完成。
+最新[Netty 原始代码与静态根接线](docs/INJECTED_INVOKER_DOMAINS.md#original-netty-logger-code-and-static-root-cohort)已加入24个原始方法、61个汇编过程和四个类状态，补齐11个根引用及九个静态Unsafe绑定。四组COFF比较、410对象链接、九对象实际PE核对和严格资源检查通过。原版服务器`--help`入口的Main标志保持110；下一停点是数组复制目标为null，帮助输出、完整游戏、世界和游戏内多核优化尚未完成。
+
+此前[汇编类初始化异常接线](docs/INJECTED_INVOKER_DOMAINS.md#source-batch-initialization-exception-domain)已让原版服务器Main完成初始化并实际被调用，标志由000变为110。14项来源检查、23组原生回归、409对象链接、六对象实际PE核对及严格资源检查通过。
 
 新增[捕获引用 Lambda 的混合运行时投影](docs/INJECTED_INVOKER_DOMAINS.md#captured-reference-compilation-and-mixed-runtime-projection)，将实际 ThreadContextDataInjector 请求的16个原始方法生成汇编，补齐普通类与隐藏类交错后的19组运行时元数据。27组实际／规范COFF比较、三个注册器容量常量的源码还原重编译，以及针对性回归检查通过。完整镜像的签名、归档及入口接线仍待组合，完整Minecraft启动尚未完成。
 

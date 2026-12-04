@@ -50,6 +50,32 @@ def project(rows, *, type_capacity, field_capacity, root_cells, source_sha256):
         original_Field64_and_cookie_unchanged=True, new_storage_or_roots=False)
 
 
+def extend_bindings(previous, additions, *, root_cells, source_sha256):
+    """Reproject an unchanged namespace after a separately proved root append.
+
+    Callers must prove actual storage/Field64 identity for each addition and
+    the current root-bank extent. Existing bindings retain their exact root
+    indices and field identities. This function only emits immutable metadata.
+    """
+    check(previous.get('schema') == 'source_bound_UFST128_v1', 'Previous UFST model required')
+    old = []
+    for row in previous['rows']:
+        old.append(dict(field_id=row['field_id'], holder=row['holder'], field_index=row['field_index'],
+            kind=row['kind'], width=row['width'], reference=row['reference'], access=row['access'],
+            storage_symbol=row['storage_symbol'], registered_root_index=row['root_index'] if row['reference'] else None,
+            original_Field64_flags=2 | int(row['reference']), original_Field64_address_function=0))
+    canonical = project(old, type_capacity=previous['type_capacity'], field_capacity=previous['field_capacity'],
+                        root_cells=previous['root_cells'], source_sha256=previous['source_sha256'])
+    check(canonical == previous, 'Previous UFST facts are not canonical')
+    check(type(root_cells) is int and root_cells >= previous['root_cells'], 'Existing registered roots cannot shrink')
+    combined = sorted(old + list(additions), key=lambda row: row['field_id'])
+    current = project(combined, type_capacity=previous['type_capacity'], field_capacity=previous['field_capacity'],
+                      root_cells=root_cells, source_sha256=source_sha256)
+    by_id = {row['field_id']: row for row in current['rows']}
+    check(all(by_id[row['field_id']] == row for row in previous['rows']), 'An existing static binding changed')
+    return current
+
+
 def directory_assembly(model):
     check(model.get('schema') == 'source_bound_UFST128_v1', 'Explicit UFST source model required')
     rows = model['rows']

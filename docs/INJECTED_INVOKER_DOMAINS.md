@@ -480,3 +480,80 @@ Current receipts under `.boom/normal-exception-initialization-v733-a` include
 `native-tests-c/verification.json`, `image-b/verification.json`,
 `PE-b/verification.json`, `run-b/execution.json`, `run-b/strict-reports.json`,
 `callback-owners-a.json` and `next-source-a.json`.
+
+### Original Netty logger code and static root cohort
+
+The old row69768 is an actual unselected-method diagnostic for original
+`Log4J2LoggerFactory.newInstance(String)` UID290188. The virtual table already
+selected that receiver and target correctly. The next cohort admits the
+factory, Log4J2Logger and its two nested classes' available original Code, plus
+their dependencies: 24 original methods, 61 complete compiler procedures and four
+normal class states. Original numeric IDs and every previous source-selection
+fact remain unchanged. All new procedures replay from the self-authored
+bytecode backend's cached assembly and locked original Class/Code hashes.
+
+`original-source-delta.py` now reads application Classes from the original
+locked JAR. JDK Classes retain their system-image path. Both paths validate the
+Class digest and major version, return their backing input identities and
+reject generated/transformed origins. The previous reader incorrectly looked
+for application Classes in the JDK image. Twelve source cases cover the actual
+Netty/JDK split and malformed origins or archives. This is build-time tooling;
+the game executes the generated assembly.
+
+The metadata append adds four exact cached CLAS64 descriptors, nine original
+static cells and eleven rooted cells:seven reference statics and four class
+failure causes. The original contiguous ordinary root bank grows from 29319
+to 29330 cells. Its counter is loaded dynamically by the unchanged Entry;
+registration still uses 51 root spans. The four original initialization-map
+rows now select their actual descriptors. Every new reference cell, scalar
+exclusion, initializer address and cause-root pointer is verified in the actual
+COFF/PE. Nine new dispatch constraints, five full tables and two original
+handler tables are included. Six replaced diagnostic functions are removed;
+the remaining catalogue rows and strings retain their identities.
+
+The first complete image exposes a missing coupled update: the
+immutable static Unsafe directory still binds 29319 root cells, while the
+actual bank contains 29330. A read-only hardware watch captures kind7 in
+`boom_unsafe_static_memory_external` before Main initialization. The original
+guard is retained. The new `extend_bindings` source API reprojects a canonical
+UFST model after a separately proved root append. It preserves every old
+binding and root index, rejects shrink/replacement, and updates the source
+identity. Ten source cases pass.
+
+Nine added bindings are independently joined to the locked field index, actual
+unbound Field64 bytes, writable static storage and root membership. The28269
+old rows remain exact; the new sorted directory contains28278. The resulting
+pool's root bound, actual counter and source digest agree in the final PE.
+No runtime validation instruction is weakened or replaced.
+
+The final graph contains410 objects:406 retained, three replaced and one added
+relative to the prior409-object original-entry image. Four actual/canonical
+COFF pairs pass. All four changed objects and five retained dependencies are
+freshly materialized in the actual PE, including the unchanged Entry and JCLS.
+Complete named relocation closure, BSS, unwind and both kinds of root bounds
+pass. The assembly runtime DLL remains byte-identical to the prior image.
+
+The isolated run exits naturally with70 and raw kind4. Main initialization,
+call and return markers are110. The retained final fields record UID290188/PC0;
+they do not identify the initial writer. A separate hardware watch captures
+the first kind4 at DLL after-store RVA87889 in `boom_system_arraycopy`. Its
+complete retained system COFF is materialized against that actual DLL. The
+source argument is nonnull and the destination argument is NULL at the original
+prologue checks. Context then records UID62024/PC1; this retained location is
+not promoted to a caller trace. The eight-byte private primitive-shift constant
+is placed through its actual internal Code relocation and checked in full.
+
+Strict report/resource checks pass, with cleanup flags7, native error0 and no
+held monitor acquisitions. The embedded argument remains`--help`, and no help
+output, world startup or full game is claimed. The next work must trace the
+NULL destination producer and complete the required normal-runtime behavior.
+Original implicit exception coverage, automatic launcher integration, complete
+client Vulkan execution and game-integrated multicore optimization remain
+unfinished.
+
+Current receipts under `.boom/netty-logger-original-code-v734-a` include
+`source-b/verification.json`, `machine-b/verification.json`,
+`UFST-source-b/verification.json`, `UFST-machine-b/verification.json`,
+`image-b/verification.json`, `PE-b/verification.json`,
+`PE-b/ordinary-roots.json`, `run-b/execution.json`, `run-b/strict-reports.json`,
+`capture-b/static-Unsafe-Source.json` and `capture-c/null-arraycopy-source.json`.

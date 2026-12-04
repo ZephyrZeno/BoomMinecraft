@@ -101,6 +101,37 @@ def module(name):
     value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
 
 
+def original_class(summary,cls):
+    """Read a locked original Class and return every backing input reference.
+
+    Application Classes come from their original JAR, never the JDK image.
+    This is a build-time byte reader; parsing and Code admission follow in
+    project_code. Generated/transformed Classes require a different pipeline.
+    """
+    origin=cls['origin']
+    require(not origin.get('generated') and not origin.get('transformed'),
+            'Original untransformed Class required')
+    source=origin['source_id']
+    if source.startswith('jdk:'):
+        catalog=summary['frames']['original_system_catalog']
+        directory=(checked(catalog).parent/'image').resolve()
+        path=(directory/origin['jar_entry']).resolve()
+        require(path.is_relative_to(directory),'Original Class escaped system image')
+        require(origin['jar_entry'].startswith(source.removeprefix('jdk:')+'/'),
+                'Original system Class module differs')
+        backing=artifact(path);blob=checked(backing).read_bytes();inputs=[catalog,backing]
+    else:
+        backing=summary['frames'].get('original_input_files',{}).get(source)
+        require(isinstance(backing,dict),'Original application archive is not locked')
+        require(origin['jar_entry']==cls['name']+'.class', 'Original application Class entry differs')
+        with zipfile.ZipFile(checked(backing)) as archive:blob=archive.read(origin['jar_entry'])
+        inputs=[backing]
+    require(len(blob)>=8 and blob[:4]==bytes.fromhex('cafebabe') and
+            int.from_bytes(blob[6:8],'big')==origin['java_class_major'] and
+            hashlib.sha256(blob).hexdigest()==origin['sha256'],'Original Class bytes or version changed')
+    return blob,inputs
+
+
 def project_code(summary,classes,current,delta):
     """Re-read original Class/Code and cached self-backend procedures, not plans' text."""
     require(delta['verified_unchanged_prefix_and_explicit_additions'],'Checked source difference required')
@@ -119,7 +150,7 @@ def project_code(summary,classes,current,delta):
             for name in sorted(selected):
                 owner=json.loads(archive.read(name));ident=names[name];cls=catalog[ident]
                 require(owner['source_sha256']==cls['origin']['sha256'],'Cached original Class identity differs')
-                blob=C.S.original_class(summary,cls)
+                blob,original_inputs=original_class(summary,cls);inputs.extend(original_inputs)
                 require(hashlib.sha256(blob).hexdigest()==cls['origin']['sha256'],'Original Class bytes changed')
                 raw=C.I.Source(blob)
                 require(raw.name==cls['name'] and len(raw.methods)==len(cls['method_ids']),'Original Class method inventory differs')
