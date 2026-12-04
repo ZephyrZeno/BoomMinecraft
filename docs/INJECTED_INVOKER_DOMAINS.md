@@ -557,3 +557,61 @@ Current receipts under `.boom/netty-logger-original-code-v734-a` include
 `image-b/verification.json`, `PE-b/verification.json`,
 `PE-b/ordinary-roots.json`, `run-b/execution.json`, `run-b/strict-reports.json`,
 `capture-b/static-Unsafe-Source.json` and `capture-c/null-arraycopy-source.json`.
+
+## Reflection-array allocation with an exception domain
+
+The NULL array producer had two obsolete Context32 checks. Both normal
+`java.lang.reflect.Array` allocation facades and the RARP48/2 allocation service
+returned NULL when Context32+24 was nonzero, without setting a diagnostic kind.
+This slot now carries the caller's exception-domain pointer. The provider must
+preserve it opaquely; it does not own or validate that domain.
+
+The formal facade generator is `scripts/reflection-array-source.py`. It uses
+the shared class-initialization, depth and shadow-frame adapter, retaining the
+pending-exception guard. The assembly service removes only its obsolete domain
+guard. Complete inverse Source comparison preserves every other instruction
+and all current RARP type/capacity data. Heap bounds, exact canonical Class
+identity, RTYP2/JCLS identity, dimension/rank limits and error checks remain.
+Raw error kinds remain diagnostic evidence, not materialized Java Throwables.
+
+`tests/reflection_array_context_native.py` executes the actual assembly heap,
+canonical Class mirrors, RTYP2 index, typed-array allocator and shadow frames.
+Its metadata is controlled, and the declaring Class is already initialized;
+it does not execute original Java initializers. Twenty-one groups cover zero
+and nonzero domains, both facades and native leaves, primitive/reference and
+multidimensional allocation, a real nested shadow frame, pending failures,
+invalid metadata and four concurrent callers. The latter make256 allocations
+through one heap and trace pool, with distinct preserved Context/domain values.
+Two separate old-source variants reproduce the clean-NULL failure at each
+layer, while both still allocate with a zero domain.
+
+The actual410-object original-entry graph replaces only the two array objects,
+retaining408 objects, the namespace,51 root spans and the assembly runtime DLL.
+Two complete actual/canonical COFF pairs pass. Both changed objects and five
+retained dependencies are freshly materialized against the new PE, with full
+named relocation closure, initial BSS and unwind checks. The current UFST
+directory and29330 ordinary roots remain bound to their exact Source identity.
+
+The isolated original-entry run exits naturally with86 and raw kind45057,
+diagnostic row112718. Main initialization/call/return markers remain110,
+cleanup flags are7, native error is0 and no monitors remain held. Strict
+resource reports pass. The retained UID44172/PC57 belongs to the original
+`Thread.getStackTrace`; the diagnostic thunk names original native UID43127,
+`StackTraceElement.initStackTraceElements(StackTraceElement[],Object,int)`.
+The locked JDK Class confirms that declaration has no Java Code. This is a new
+native implementation requirement; another Java-body selection cannot supply
+it. No stack trace is fabricated, and no successful help output or game startup
+is claimed.
+
+The Context audit also found remaining legacy domain-zero checks in Inflater
+IDs/RW, Perf, RandomAccessFile IDs/IO and Windows NIO IDs/attributes/error
+providers. Those paths require their own qualified replacements and regression
+coverage; this change does not certify them. Automatic launcher integration,
+full original implicit exceptions, client Vulkan execution and game-integrated
+multicore optimization remain unfinished.
+
+Current receipts are under `.boom/reflection-array-exception-domain-v735-a`:
+`native-g/verification.json`, `machine-a/verification.json`,
+`image-a/verification.json`, `PE-a/verification.json`, `run-a/execution.json`,
+`run-a/strict-reports.json` and `next-original-c.json`. Historical receipts stay
+bound to their historical images.

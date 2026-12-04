@@ -4,6 +4,12 @@
   "architecture": "Windows_x64_pure_MASM",
   "service": "boom_provider_reflection_array_allocate",
   "signature": "RCX=Context32*, RDX=argv[Class oop,int or int[]], R8=RARP48*, R9D=operation; RAX=array oop/null",
+  "Context32": {
+    "entry_requires": "non-null Context with kind0 and pending16 zero",
+    "exception_domain_Q24": "caller-owned opaque pointer; neither read nor written by this provider",
+    "preserved": ["PC4", "method8", "depth12", "pending16", "exception_domain24"],
+    "raw_failure_kind_is_diagnostic_not_Java_Throwable": true
+  },
   "pool": {
     "bytes": 48,
     "magic": "0x50524152",

@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[Netty 原始代码与静态根接线](docs/INJECTED_INVOKER_DOMAINS.md#original-netty-logger-code-and-static-root-cohort)已加入24个原始方法、61个汇编过程和四个类状态，补齐11个根引用及九个静态Unsafe绑定。四组COFF比较、410对象链接、九对象实际PE核对和严格资源检查通过。原版服务器`--help`入口的Main标志保持110；下一停点是数组复制目标为null，帮助输出、完整游戏、世界和游戏内多核优化尚未完成。
+最新[反射数组与异常域接线](docs/INJECTED_INVOKER_DOMAINS.md#reflection-array-allocation-with-an-exception-domain)修复了两层汇编入口对Context32异常域指针的错误检查。21组原生回归、两个旧源码复现和四线程256次真实分配通过；410对象镜像仅替换两个对象，七对象实际PE和严格资源检查通过。原版服务器`--help`入口越过了空数组阻塞，下一停点为尚未实现的StackTraceElement.initStackTraceElements；Main仍110，帮助输出、完整游戏、世界和游戏内多核优化尚未完成。
+
+此前[Netty 原始代码与静态根接线](docs/INJECTED_INVOKER_DOMAINS.md#original-netty-logger-code-and-static-root-cohort)已加入24个原始方法、61个汇编过程和四个类状态，补齐11个根引用及九个静态Unsafe绑定。
 
 此前[汇编类初始化异常接线](docs/INJECTED_INVOKER_DOMAINS.md#source-batch-initialization-exception-domain)已让原版服务器Main完成初始化并实际被调用，标志由000变为110。14项来源检查、23组原生回归、409对象链接、六对象实际PE核对及严格资源检查通过。
 

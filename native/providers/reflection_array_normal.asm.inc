@@ -57,6 +57,7 @@ rfa_owned ENDP
 
 ; allocate(Context32,argv[Class,int/int[]],pool,op0=new/op1=multi)->array/null.
 ; Temporary counts/native references are live only with automatic GC disabled.
+; Context32+24 belongs to the caller's exception domain; preserve it opaquely.
 boom_provider_reflection_array_allocate PROC FRAME
     push rbx
     .pushreg rbx
@@ -84,8 +85,6 @@ boom_provider_reflection_array_allocate PROC FRAME
     cmp DWORD PTR [rbx],0
     jne rfa_new_zero
     cmp QWORD PTR [rbx+16],0
-    jne rfa_new_zero
-    cmp QWORD PTR [rbx+24],0
     jne rfa_new_zero
     test rsi,rsi
     jz rfa_new_bad
