@@ -347,8 +347,61 @@ The component receipts are under `.boom/captured-reference-domain-v732-a`.
 `Code-source-handoff.json`, `code-machine-a/verification.json`,
 `runtime-machine-a/verification.json`, `members-machine-a/verification.json`,
 `small-machine-a/verification.json` and `mixed-runtime-tests-a.json` describe
-their respective scopes. The new components still require the remaining
-coupled tables, complete signature normalization, CP ROM, archive epoch,
-StackWalker metadata and entry-capacity/root binding before full-image linking
-and actual original-entry execution. The latest executed image remains the
-earlier406-object image. Complete Minecraft startup remains unfinished.
+their respective scopes. At this component checkpoint the coupled tables,
+complete signature normalization, CP ROM, archive epoch, StackWalker metadata
+and full-image execution were pending. The following integration adds their
+actual machine evidence.
+
+### Complete image and original initialization exception
+
+The same cohort now includes the coupled MHVR/UFST/UAIP tables, lexical/constant
+pool support, readonly CP ROM and four archive/registry/Manifest data owners.
+The real assembly canonicalizers complete204 ABI1 calls and one ABI2 call.
+The captured constructor/SAM contain zero new Exact sites, so all188 existing
+ABI1 consumers and the single ABI2 normalization consumer retain their complete
+identity inventory. New MethodHandle declaration rows explicitly retain
+unsupported status, while the constructor and Java interface paths use their
+independent actual tables.
+
+The shared StackWalker producer projects the new Trace into536883 dense frame
+rows. Every old Row24 and UTF16 byte remains an exact prefix. Derived coverage
+increases by16 and constructor coverage by8. Four service capacity comparisons
+and the pool's actual Trace token are rebound. All44 actual/canonical component
+pairs pass88 assembler invocations, plus the three registrar inverse builds.
+
+The linked image contains408 objects, with43 replacements, two additions and363
+retained parent objects. Its unchanged assembly runtime DLL is the original
+verified input. The PE reader materializes all45 changed objects, plus the
+retained entry, archive engine, query and native facade. Complete named
+relocation closure, initial BSS, unwind and dynamically loaded Class/name root
+counts pass for the actual image. Entry registration retains51 root spans.
+
+The isolated original-entry run exits naturally with70 after1.375 seconds.
+Strict resource and input checks pass, with cleanup flags7, native error0 and
+zero held monitor acquisitions. Main initialization/call/return markers are
+all zero. The final Context records UID507885, but that retained field alone
+does not identify the original error writer.
+
+A separate owned hardware-write observation captures the first kind20 inside
+the assembly DLL's `boom_exception_init_failure`, at after-store RVA30963.
+Context records UID41623/PC71 and a zero VM-plan pointer. A second bounded
+read-only observation decodes the saved RAX object through the actual ready
+RTYP map and heap block headers. It has original type4744,
+`java/lang/UnsatisfiedLinkError`. Its original compact String message reports
+`no management in system library path` followed by the project's isolated
+server batch directory. The unbound EXVM branch explains the conversion from a
+pending Java exception to kind20. The observations modify only owned debug
+registers and leave Java objects, Context and executable bytes intact.
+
+The next work must bind complete exception initialization semantics and handle
+the actual management-library requirement. The ThreadContextDataInjector named
+definition cell is still empty at the observed stop, so this run does not prove
+that the newly compiled captured template was defined or executed. Full original
+startup, the client window, world creation and game-integrated multicore work
+remain unfinished.
+
+Current receipts under `.boom/captured-reference-domain-v732-a` include
+`image-a/verification.json`, `PE-a/verification.json`, `run-a/execution.json`,
+`run-a/strict-reports.json`, `SignatureSource/canonical-a/verification.json`,
+`stackwalk-source-a/handoff.json`, `capture-c/capture-scope.json` and
+`capture-d/observation/register-RAX-managed-graph.json`.

@@ -2,6 +2,8 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
+最新[408对象原版入口镜像](docs/INJECTED_INVOKER_DOMAINS.md#complete-image-and-original-initialization-exception)已完成完整签名、归档和StackWalker接线，44组COFF比较及49对象实际PE核对通过。原生运行与严格资源检查通过，但Main仍000；只读硬件观察确认原始UnsatisfiedLinkError涉及management库，当前完整异常VM接线仍缺失。新捕获模板的实际执行、完整原版启动和游戏内多核优化继续待完成。
+
 新增[捕获引用 Lambda 的混合运行时投影](docs/INJECTED_INVOKER_DOMAINS.md#captured-reference-compilation-and-mixed-runtime-projection)，将实际 ThreadContextDataInjector 请求的16个原始方法生成汇编，补齐普通类与隐藏类交错后的19组运行时元数据。27组实际／规范COFF比较、三个注册器容量常量的源码还原重编译，以及针对性回归检查通过。完整镜像的签名、归档及入口接线仍待组合，完整Minecraft启动尚未完成。
 
 新增[混合命名空间中的 InjectedInvoker 定义域](docs/INJECTED_INVOKER_DOMAINS.md#captured-domain-after-the-mixed-namespace-tail)：按真实请求为 ThreadContextDataInjector 分配8个独立身份，翻译16个原始方法，并保持184个旧隐藏类和12个普通生成类的完整记录。18个拒绝用例、82次汇编、406对象链接、46对象实际PE核对及严格资源检查通过。随后同步StackWalker的容量、16条帧记录和Trace token，6次汇编及10对象PE检查通过；原版入口恢复到隐藏类定义的kind20，归档完成数为282，Main仍000。剩余请求仍在核对；图形交付路线继续为自研汇编Vulkan。
