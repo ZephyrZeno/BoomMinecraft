@@ -1116,3 +1116,99 @@ Current receipts are under `.boom/game-exceptions-lambda-v740-a`:
 `root-tests-a/verification.json`, `member-tests-a/verification.json`,
 `discovery-tests-a/verification.json`, `member-regression-a.log`,
 `batch-regression-a.log` and `next-frontier-a.json`.
+
+## Decoder reference capture integration
+
+The observed `Decoder.unit(Object)` CP83 factory is now admitted through the
+formal method-discovery API. Its original method221802 is translated and
+independently replayed as two compiler procedures. This original implementation
+returns its Object argument; no replacement business method is supplied.
+The source delta introduces no original Class state, dispatch/handler/concat
+data or unresolved native dependency.
+
+One generated Class uses type112061, methods536985..536987 and reference
+field195162. New capacities are112062 types,536988 methods and195163 fields,
+with106176 runtime rows. The payload has one8-byte reference at offset0 and a
+one-reference GC prefix. Its real private/final/synthetic `c0` field, constructor
+assignment, factory argument and Supplier invocation are independently decoded
+from generated Class bytes. The original Java implementation remains the SAM
+target. The actual source invoke PC is4, after the capture field load.
+
+The member producer now has an explicit `reference_captures=True` mode. It
+accepts the existing original static-reference rule and validates exact field
+declaration order, width, offset, reference prefix, type binding and contiguous
+field-ID tail. The constructor retains its real slot and the separate
+constructor provider; only factory/SAM declarations enter NMTH and MHCT.
+Effective nest and loader/package metadata still come from the actual lookup
+host, including this interface host. Existing zero-capture callers keep their
+previous Source output. Five captured-member groups and ten rejected cases
+cover opt-in, policy type, primitive captures, payload/GC/reference mismatches,
+field bounds/boolean IDs, stale capacity and changed constructor Code. The
+previous zero-capture replay and its ten refusals also pass.
+
+All19 runtime roles bind the additional field and Type/method dimensions. The
+coupled static-memory directory updates its field capacity while preserving
+28278 original rows and29330 ordinary roots. The20 member/signature/archive and
+capacity owners, three StackWalker owners and both Entry/diagnostic owners are
+fully rebuilt. The current complete signature inventory still uses204 ABI1
+and one ABI2 calls to the real assembly canonicalizers. The CP ROM extends its
+old directory, entries and bytes with this one real generated pool; archive,
+registry, definition and Manifest data share their new Source epoch.
+
+The one-cell zeroed failure bank has one physically qualified PUBLIC alias.
+Entry consumes54 total root spans,44 selected spans and50079 selected cells
+through the formal FRAME920 snapshot. All previous spans, other Entry procedures,
+the original Main call and resource lifecycle remain exact. Only the fulfilled
+Decoder CP83 diagnostic is retired. The original method adds one visible
+StackTraceElement record, bringing that directory to83488; three generated
+hidden frames and one constructor flag extend StackWalker without changing
+any previous packed row or UTF16 byte.
+
+The resulting image has424 objects:375 retained,46 replaced and three added.
+Its48 actual/canonical pairs account for96 assembler runs; the read-only CP ROM
+is checked separately. All49 changed objects and three retained observer
+dependencies are freshly materialized against the actual PE, including complete
+bytes, relocations, initial BSS, unwind and retained named-target closure. The
+image has no writable executable section. No PE exports are added, so the
+65270-export inventory and assembly runtime DLL remain unchanged.
+
+The undebugged original-entry run naturally exits86 after passing row2962.
+Strict reports pass with cleanup7, native error0, no held monitors and Main110.
+The new stop is row2964, independently identified from the locked original
+Class as `com/mojang/serialization/MapCodec.of`, UID222314, CP18 at BCI4. It
+captures a MapEncoder and a MapDecoder into another Supplier. That separate
+request and the rest of original startup remain unfinished.
+
+A separate owned-process hardware execute observation stops on the fully
+Source/COFF/PE-qualified factory epilogue. It reads the unchanged original
+argument vector and the newly allocated object before stack unwind. The actual
+Object argument is nonzero, the returned object has type112061, payload8 and
+reference prefix1, and its field equals that original argument exactly. The
+original Context is clean. Only owned hardware debug registers are changed;
+no Java memory, Context, code or return value is written. The observed process
+continues to natural exit and closes. This proves real capture construction,
+without claiming that the Supplier SAM or moving GC has executed in that run.
+
+The static-batch source test now derives counts from the actual request list
+and uses a duplicate record for its collision case, so it checks both this
+one-site capture and the previous17-site batch. Both pass five groups/eight
+refusals. The physical alias tests pass eleven refusals for the real one-cell
+bank. The23 member and15 mixed-namespace regressions also pass. Original method
+discovery and all compilation remain build work; the game image executes the
+assembly backends and original translated methods.
+
+Main has not returned. Help output, a world, original client Vulkan rendering,
+complete automatic launcher startup and game-side multicore/GPU/memory benefits
+remain unproven. No account/session test is performed.
+
+Current receipts are under `.boom/decoder-captured-lambda-v741-a`:
+`original-code-a/verification.json`, `source-a/verification.json`,
+`runtime-machine-a/verification.json`, `components-machine-a/verification.json`,
+`stackwalk-machine-a/verification.json`, `support-machine-a/verification.json`,
+`code-machine-a/verification.json`, `frame-machine-a/verification.json`,
+`image-a/verification.json`, `PE-a/verification.json`, `run-a/execution.json`,
+`run-a/strict-reports.json`, `capture-a/verification.json`,
+`capture-a/observation/capture.json`, `source-tests-a/verification.json`,
+`batch-source-regression-a/verification.json`, `root-tests-a/verification.json`,
+`member-tests-a/verification.json`, `zero-capture-regression-a/verification.json`,
+`member-regression-a.log`, `batch-regression-a.log` and `next-frontier-a.json`.

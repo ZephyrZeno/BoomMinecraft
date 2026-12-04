@@ -1,8 +1,9 @@
-"""Pure member-table model for zero-capture Lambda records at an exact tail.
+"""Pure member-table model for Lambda records at an exact namespace tail.
 
 Constructors retain declared slots but use the separate constructor provider.
 Factory/SAM reflection and raw targets retain the actual generated Code.
 Effective nestmate metadata requires an explicit pinned JDK factory proof.
+Reference captures require explicit opt-in and a checked field/layout tail.
 """
 import hashlib
 import importlib.util
@@ -26,7 +27,8 @@ F = load('normal_batch_member_frames', 'verify-batch-frames.py')
 require = M.require
 
 
-def model(records, namespace, sources, type_ids, nestmate_proof):
+def model(records, namespace, sources, type_ids, nestmate_proof, *, reference_captures=False):
+    require(type(reference_captures) is bool, 'Explicit boolean reference-capture policy required')
     require('Ljava/lang/Object;' in type_ids and 'V' in type_ids, 'Explicit Object and void type bindings required')
     factory_sha = nestmate_proof.get('original_factory_Class_SHA256', '')
     require(records and nestmate_proof.get('verified') is True and nestmate_proof.get('NESTMATE') is True and
@@ -49,8 +51,14 @@ def model(records, namespace, sources, type_ids, nestmate_proof):
     offsets = list(map(int, header[1].split(',')))
     require(offsets[12] == len(holders), 'Original interface-holder count')
     classes, normal, targets, members, nests, interfaces = [], [], [], [], [], []
+    capture_fields = []
     for index, record in enumerate(records):
-        require(not record['contract']['captures'], 'Zero-capture generated Class required')
+        captures = record['contract']['captures']
+        if reference_captures:
+            require(record['contract']['rule'] == V.C.RULE and record['contract']['implementation']['reference_kind'] == 6 and
+                    all(V.C.reference(t) for t in captures), 'Only original static reference captures are admitted')
+        else:
+            require(not captures, 'Zero-capture generated Class required')
         blob = Path(record['class_file']['path']).read_bytes()
         require(hashlib.sha256(blob).hexdigest() == record['class_file']['digest']['sha256'], 'Exact generated Class')
         V.semantics(blob, record['contract'], record)
@@ -58,9 +66,21 @@ def model(records, namespace, sources, type_ids, nestmate_proof):
         owner, access, attrs = R.original_methods(blob)
         _, frames = F.original_methods(blob)
         plan, cid = record['contract'], record['type_id']
-        require((owner, access) == (raw.name, raw.access) and raw.attrs == [] and raw.fields == [] and
+        require((owner, access) == (raw.name, raw.access) and raw.attrs == [] and len(raw.fields) == len(captures) and
                 len(raw.methods) == len(record['methods']) == len(attrs) == len(frames) == 3,
                 'Independent generated declarations; no invented nesting attributes')
+        if reference_captures:
+            fields = record['layout']['fields']
+            expected_fields = [dict(id=field['id'],index=i,name='c'+str(i),descriptor=ty,offset=8*i,reference=True,storage_bytes=8)
+                               for i,(field,ty) in enumerate(zip(fields,captures))]
+            require(len(fields) == len(captures) and record['layout'] == dict(
+                abi=2,payload_bytes=8*len(captures),reference_prefix=len(captures),fields=expected_fields),
+                'Exact reference capture declaration order, storage and GC prefix required')
+            for i,(field,decl,ty) in enumerate(zip(fields,raw.fields,captures)):
+                require(type(field['id']) is int and ty in type_ids and decl['access'] == 0x1012,
+                        'Explicit capture field identity/type and original synthetic private final access')
+                capture_fields.append(dict(class_id=cid,declared_slot=i,field_id=field['id'],name=decl['name'],descriptor=ty,
+                    type_id=type_ids[ty],offset=field['offset'],access=decl['access'],reference=True,storage_bytes=8))
         host = plan['host']['class_id']
         if host not in hosts:
             hosts[host] = M.inspect_sources(sources, host)
@@ -93,9 +113,16 @@ def model(records, namespace, sources, type_ids, nestmate_proof):
                 exceptions=[type_ids['L' + name + ';'] for name in attributes['exceptions']], unavailable=False,
                 **{key: attributes[key] for key in ('signature', 'annotations', 'parameter_annotations', 'annotation_default', 'type_annotations')}))
             targets.append(dict(UID=allocated['id'], holder=cid, modifiers=method['access'], state=1, entry='boom_m' + str(allocated['id']), pending=None))
-    return dict(schema='ordinary_Lambda_batch_member_Source_v1', baseline=first, members=members, ClassRows64=classes,
+    if reference_captures:
+        require([f['field_id'] for f in capture_fields] == list(range(namespace['old_field_capacity'],namespace['field_capacity'])),
+                'Disjoint contiguous capture field tail required')
+    result = dict(schema='ordinary_Lambda_batch_member_Source_v1', baseline=first, members=members, ClassRows64=classes,
         NMTH_rows=normal, MHCT_rows=targets, new_type_capacity=namespace['type_capacity'], new_class_capacity=namespace['type_capacity'],
         new_method_capacity=namespace['method_capacity'], captured_interface_holders=interfaces, normal_interface_holders=interfaces,
         original_interface_holder_count=len(holders), interface_header_span=[header.start(1), header.end(1)], interface_header_values=offsets,
         interface_directory_end=interface_end, nest_facts=nests, nestmate_proof=nestmate_proof,
         constructors_excluded_from_NMTH_and_MHCT=True, required_new_compiled_raw_entries=[r['entry'] for r in targets])
+    if reference_captures:
+        result.update(reference_captures=True,capture_field_facts=capture_fields,new_field_capacity=namespace['field_capacity'],
+                      capture_field_runtime_projection_required=True)
+    return result
