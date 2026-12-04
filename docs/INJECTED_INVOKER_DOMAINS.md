@@ -1027,3 +1027,92 @@ Current receipts are under `.boom/brigadier-lambda-integration-v739-a`:
 `cp-source-a/verification.json`, `image-a/verification.json`,
 `PE-a/verification.json`, `run-a/execution.json`, `run-a/strict-reports.json`,
 `context-source-c/handoff.json` and `next-frontier-b.json`.
+
+## Original game exception Lambda integration
+
+The next17 factories belong to the original game class `en`, not to generated
+business replacements. Its original implementation methods267473..267489 are
+selected through the bytecode-to-assembly compiler and independently replayed
+against the locked server Class. The delta contains17 original methods and34
+compiler procedures, with no new Class state, dispatch/handler/concat data,
+native implementation or unresolved diagnostic. Existing original methods,
+selected metadata and source identities remain exact.
+
+The generated batch uses types112044..112060, methods536934..536984 and no new
+fields. Capacities become112061 types,536985 methods and195162 fields, with
+106175 runtime rows. All old ordinary and captured definitions remain intact.
+Original member descriptors, actual loader/module identity, lookup-host nest
+and constructor slots remain independently checked. Seventeen original visible
+frames extend the StackTraceElement directory from83470 to83487; the51 new
+generated Trace frames retain their hidden flags. The old frame facts and
+StackWalker row/string prefixes remain exact.
+
+The full assembly graph binds all19 runtime roles,20 member/signature/archive
+and capacity owners, three StackWalker owners, Entry, diagnostics, three
+original/generated-Code/storage owners and the original-frame ROM. These48
+actual/canonical pairs account for96 assembler runs. The CP ROM is independently
+replayed and extended as a read-only COFF object. The original static-memory
+directory keeps28278 rows and29330 ordinary roots; its new capacity receipt
+binds the actual current object and Source model.
+
+The17 failure aliases retain their physically checked offsets in a separate
+zeroed136-byte bank. Entry consumes53 total root spans,43 selected spans and
+50078 selected cells through the formal FRAME904 snapshot. All previous root
+spans, the original Main call, other Entry procedures and resource lifecycle
+remain exact. Only the17 fulfilled factory diagnostics are retired.
+
+The resulting image has421 objects:372 retained,46 replaced and three added.
+All49 changed objects and three retained observer dependencies are freshly
+materialized against its actual PE, including complete bytes, relocations,
+initial BSS, unwind and retained named-target closure. There are no writable
+executable sections. This batch adds no PE exports: existing exports and the
+source-bound relocation closure suffice to locate the new Code and bank.
+The bank's runtime check uses its fully materialized COFF definition rather
+than demanding another exported anchor. The65270-export inventory and assembly
+runtime DLL remain unchanged.
+
+The undebugged original-entry run naturally exits86, passes the previous
+en CP197/row3757 stop and reaches row2962. Independent original Class decoding
+identifies `com/mojang/serialization/Decoder.unit`, UID221799, CP83,
+`invokedynamic` at BCI1. The factory captures one Object reference and returns
+a Supplier. It is separate work from this completed zero-capture batch.
+Strict reports pass with cleanup7, native error0, no held monitors and unchanged
+Main markers110. No per-SAM execution claim is inferred from these reports.
+
+`normal-lambda-method-source.py` adds a formal build interface for discovering
+the whole supported Lambda cohort from one original method and a real trigger
+CP. It checks the original Source domain and retained prefix, exact method,
+Code digest and instruction PC, existing factory contracts and original
+implementation identities. It delegates every LambdaMetafactory site to the
+existing backend contract and never catches an unsupported site to skip it.
+Other invokedynamic bootstrap operations remain explicit separate records.
+It returns deterministic pending requests and implementation method requests,
+without allocating IDs, selecting dependencies, modifying the namespace,
+emitting Code or executing Java. It also accepts reference captures supported
+by that contract; zero-capture metadata integration remains separately scoped.
+
+The discovery tests replay both actual17-site initializers, prove that their
+requests/contracts match the compiled batches, and identify the real captured
+Decoder method at BCI1. Fourteen rejected inputs cover invalid identities,
+boolean CP/IDs, CPs outside the observed method, method-scoped scanning, already
+provided triggers and changed retained original Code. Existing source-batch
+tests pass five groups/eight rejections; root qualification passes eleven
+rejections, member replay passes five groups/ten rejections, and the23 member
+plus15 mixed-namespace regressions pass. Discovery is a build library, not
+evidence that the full automatic launcher pipeline has completed.
+
+Main has still not returned. Help output, a world, original client Vulkan
+rendering, complete launcher startup, full original game execution and
+game-side multicore/GPU/memory performance remain unfinished. No account or
+session test is performed.
+
+Current receipts are under `.boom/game-exceptions-lambda-v740-a`:
+`original-code-a/verification.json`, `source-a/verification.json`,
+`runtime-machine-a/verification.json`, `components-machine-a/verification.json`,
+`stackwalk-machine-a/verification.json`, `support-machine-a/verification.json`,
+`code-machine-a/verification.json`, `frame-machine-a/verification.json`,
+`image-a/verification.json`, `PE-a/verification.json`, `run-a/execution.json`,
+`run-a/strict-reports.json`, `source-tests-a/verification.json`,
+`root-tests-a/verification.json`, `member-tests-a/verification.json`,
+`discovery-tests-a/verification.json`, `member-regression-a.log`,
+`batch-regression-a.log` and `next-frontier-a.json`.

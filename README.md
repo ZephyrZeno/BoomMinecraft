@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[Brigadier Lambda 完整镜像接线](docs/INJECTED_INVOKER_DOMAINS.md#brigadier-static-lambda-full-image-integration)已将17个生成类、51个汇编方法及其成员、签名、常量池、堆栈和GC根引用接入418对象镜像。47个新增／替换对象及三个保留依赖的实际PE核对通过；严格原版入口复测越过BuiltInExceptions的CP57，下一诊断为原版en初始化的CP197／row3757。Main仍110，资源清理通过。客户端画面、世界、完整游戏、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[原版游戏命令异常 Lambda 接线](docs/INJECTED_INVOKER_DOMAINS.md#original-game-exception-lambda-integration)加入en的17个原始实现方法、51个生成方法及其完整元数据。421对象镜像、49个新增／替换对象与三个保留依赖的实际PE核对、严格原版入口复测通过，越过en的CP197／row3757；下一停点为Decoder.unit的单引用捕获Supplier，CP83／row2962。PE导出数量保持65270。新增正式接口按原方法字节码自动发现Lambda批次，两组原始初始化、真实捕获方法及14个拒绝用例通过。Main仍110；客户端画面、世界、完整游戏、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[Brigadier Lambda 完整镜像接线](docs/INJECTED_INVOKER_DOMAINS.md#brigadier-static-lambda-full-image-integration)已将17个生成类、51个汇编方法及其成员、签名、常量池、堆栈和GC根引用接入418对象镜像，越过BuiltInExceptions的CP57。资源清理通过。
 
 此前[Brigadier 原版代码与 Lambda 准备](docs/INJECTED_INVOKER_DOMAINS.md#brigadier-original-code-and-static-lambda-preparation)补入25个原始方法、57个汇编过程及其分派数据，堆栈目录扩至83,470条；416对象实际镜像及九对象PE核对、严格资源检查通过，随后准备上述17个Lambda。
 
