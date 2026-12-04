@@ -1212,3 +1212,100 @@ Current receipts are under `.boom/decoder-captured-lambda-v741-a`:
 `batch-source-regression-a/verification.json`, `root-tests-a/verification.json`,
 `member-tests-a/verification.json`, `zero-capture-regression-a/verification.json`,
 `member-regression-a.log`, `batch-regression-a.log` and `next-frontier-a.json`.
+
+## MapCodec double reference capture integration
+
+The observed `MapCodec.of(MapEncoder,MapDecoder)` CP18 factory now enters the
+actual assembly graph. Formal method discovery qualifies its original BCI4
+instruction and original implementation222342. The compiler delta introduces
+one original method, its normal envelope/body and one original concat thunk,
+with no new original Class state or unresolved native dependency.
+
+Generated type112062 has methods536988..536990 and fields195163..195164.
+Its two private/final/synthetic references retain declaration and argument
+order: MapEncoder at offset0, MapDecoder at offset8. The payload is16 bytes and
+the GC reference prefix is2. New capacities are112063 types,536991 methods and
+195165 fields, with106177 runtime rows. The original Supplier's instantiated
+return is String. Its generated SAM invokes the original implementation at
+BCI8, after both capture loads. The real constructor slot, two NMTH/MHCT
+targets, lookup-host nest, loader and module remain checked.
+
+The original implementation contains another invokedynamic operation, CP177,
+using StringConcatFactory.makeConcatWithConstants. Its original recipe
+constructs `MapCodec[` followed by the encoder, a space, the decoder and `]`.
+Both references use the actual original String.valueOf(Object) conversion.
+The original compiled thunk is retained with a separate read-only data module.
+No replacement formatting body is supplied.
+
+The new `original-concat-data-source.py` build interface re-reads the original
+Class/CP, method Code and instruction locations. It checks every original
+caller and the selected caller's full class/name/descriptor/Code/source
+identity, original bootstrap and conversion declarations, ABI/String layout,
+recipe order and the complete cached assembly data. Pool exports and imports
+are inferred from that qualified read-only Source. It emits data without
+emitting executable Code or introducing writable roots. Three source groups
+and eleven rejected cases cover unqualified deltas, absent sites, original
+Class/caller/descriptor mismatches, boolean data-unit indices, changed
+bootstrap constants, argument/conversion order and cached-data digests.
+
+All19 runtime roles and20 member/signature/archive/capacity owners are rebuilt
+for the new namespace. Three StackWalker and two Entry/diagnostic owners,
+three original/generated-Code/storage owners, one original-frame ROM and one
+concat-data owner complete49 actual/canonical pairs and98 assembler runs.
+The CP ROM is independently extended and replayed. Original static-memory
+rows28278 and ordinary roots29330 remain exact. The current signature inventory
+still obtains204 ABI1 and one ABI2 packets from the real assembly canonicalizers.
+The visible StackTraceElement directory grows to83489 original records;
+three generated frames retain their hidden flags.
+
+Entry's formal FRAME936 snapshot consumes55 total root spans,45 selected spans
+and50080 selected cells. The new one-cell failure bank and PUBLIC alias are
+physically qualified. Previous root spans, other Entry procedures, original
+Main call and resource lifecycle remain exact. Only the fulfilled MapCodec CP18
+factory diagnostic is retired.
+
+The428-object image retains378 parent objects, replaces46 and adds four. All50
+changed objects plus three retained observer dependencies are freshly
+materialized against its actual PE, including complete Source-bound bytes,
+relocations, initial BSS, unwind and retained named-target closure. There is
+no writable executable section and no new PE export; the65270-export inventory
+and assembly runtime DLL remain exact.
+
+The undebugged original-entry run exits naturally with86 after passing the old
+row2964. Strict reports pass with cleanup7, native error0, no held monitors and
+Main110. The next stop is row2398: original obfuscated class `axw`, method `a`,
+UID184290, CP143 at BCI4. That factory captures DynamicOps into a Function;
+its full execution remains separate work.
+
+A separate owned-process hardware execute observation reads the actual factory
+completion before stack unwind. Both original arguments are nonzero and
+distinct, both fields equal their respective arguments in original order,
+and the returned object has type112062, payload16 and reference prefix2.
+Context is clean. The observer changes only owned hardware debug registers,
+writes no game data, Context, code or result, then continues to natural exit.
+This proves the actual capture construction without claiming execution of the
+Supplier SAM, the original concat path or moving GC in that observation.
+
+Captured-member tests now derive field facts and counts from real declarations.
+The double-capture case passes five groups/twelve refusals, including swapped
+declarations and omission of the last GC reference. The previous single-capture
+case still passes five groups/ten refusals. Static-batch source replay passes
+five groups/eight refusals, physical root qualification eleven refusals, and
+the23 member plus15 mixed-namespace regressions pass.
+
+Main has not returned. Help output, world creation, original client Vulkan
+rendering, the complete automatic launcher startup and game-side multicore,
+GPU and memory performance remain unfinished. No account/session test is run.
+
+Current receipts are under `.boom/mapcodec-double-capture-v742-a`:
+`original-code-a/verification.json`, `source-a/verification.json`,
+`concat-source-a/verification.json`, `concat-tests-b/verification.json`,
+`concat-machine-a/verification.json`, `runtime-machine-a/verification.json`,
+`components-machine-a/verification.json`, `stackwalk-machine-a/verification.json`,
+`support-machine-a/verification.json`, `code-machine-a/verification.json`,
+`frame-machine-a/verification.json`, `image-a/verification.json`,
+`PE-a/verification.json`, `run-a/execution.json`, `run-a/strict-reports.json`,
+`capture-a/verification.json`, `capture-a/observation/capture.json`,
+`source-tests-a/verification.json`, `member-tests-a/verification.json`,
+`single-capture-regression-a/verification.json`, `root-tests-a/verification.json`,
+`member-regression-a.log`, `batch-regression-a.log` and `next-frontier-a.json`.
