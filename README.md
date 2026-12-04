@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[反射数组与异常域接线](docs/INJECTED_INVOKER_DOMAINS.md#reflection-array-allocation-with-an-exception-domain)修复了两层汇编入口对Context32异常域指针的错误检查。21组原生回归、两个旧源码复现和四线程256次真实分配通过；410对象镜像仅替换两个对象，七对象实际PE和严格资源检查通过。原版服务器`--help`入口越过了空数组阻塞，下一停点为尚未实现的StackTraceElement.initStackTraceElements；Main仍110，帮助输出、完整游戏、世界和游戏内多核优化尚未完成。
+最新[原版堆栈元素的汇编填充](docs/INJECTED_INVOKER_DOMAINS.md#original-stacktraceelement-materialization)已接通StackTraceElement.initStackTraceElements，按真实回溯填充类、加载器、模块、方法、文件和行号。83,445条帧记录、四组COFF比较、413对象链接、九对象实际PE及严格资源检查通过；只读硬件观察核对了原版实际生成的19个元素。16组原生测试含四线程128次调用，来源及多版本JAR检查通过。下一停点为ConcurrentLinkedQueue.Node构造器的VarHandle.set；Main仍110，帮助输出、完整游戏、世界和游戏内多核优化尚未完成。
+
+此前[反射数组与异常域接线](docs/INJECTED_INVOKER_DOMAINS.md#reflection-array-allocation-with-an-exception-domain)修复了两层汇编入口对Context32异常域指针的错误检查，并通过四线程256次真实分配回归。
 
 此前[Netty 原始代码与静态根接线](docs/INJECTED_INVOKER_DOMAINS.md#original-netty-logger-code-and-static-root-cohort)已加入24个原始方法、61个汇编过程和四个类状态，补齐11个根引用及九个静态Unsafe绑定。
 

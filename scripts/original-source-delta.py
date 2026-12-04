@@ -101,6 +101,62 @@ def module(name):
     value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
 
 
+_catalog_features={}
+
+
+def _archive_runtime_feature(summary):
+    """Bind MR-JAR selection to the same locked JDK as the source epoch."""
+    catalog=summary['frames']['original_system_catalog'];path=checked(catalog)
+    digest=catalog.get('digest',catalog);key=(str(path),digest['size'],digest['sha256'])
+    if key not in _catalog_features:
+        obj=json.loads(path.read_bytes())['classes']['java.lang.Object']
+        require(obj['source_id']=='jdk:java.base' and obj['binary_name']=='java.lang.Object' and
+                obj['java_class_major']>=53,'Locked JDK feature identity required for multi-release archive')
+        _catalog_features[key]=obj['java_class_major']-44
+    return _catalog_features[key],catalog
+
+
+def _manifest_main(raw):
+    """Read only main attributes, preserving manifest continuation semantics."""
+    attributes={};current=None
+    for line in raw.replace(b'\r\n',b'\n').replace(b'\r',b'\n').split(b'\n'):
+        if not line:break
+        if line.startswith(b' '):
+            require(current is not None,'Manifest continuation has no header')
+            attributes[current]+=line[1:]
+        else:
+            name,separator,value=line.partition(b': ')
+            require(separator and name and all(32<ch<127 for ch in name),'Invalid manifest main header')
+            current=name.lower()
+            require(current not in attributes,'Duplicate manifest main header')
+            attributes[current]=value
+    return attributes
+
+
+def _original_archive_entry(summary,cls,archive):
+    """Resolve the exact highest eligible MR entry, never a host filesystem path."""
+    entry=cls['origin']['jar_entry'];base=cls['name']+'.class'
+    pattern=r'META-INF/versions/([1-9][0-9]*)/'+re.escape(base)
+    require(entry==base or re.fullmatch(pattern,entry),'Original application Class entry differs')
+    names=archive.namelist();candidates=[]
+    for name in names:
+        match=re.fullmatch(pattern,name)
+        if match and int(match[1])>=9:candidates.append((int(match[1]),name))
+    refs=[];selected=base
+    if candidates or entry!=base:
+        require(names.count('META-INF/MANIFEST.MF')<=1,'Duplicate original manifest entry')
+        main=_manifest_main(archive.read('META-INF/MANIFEST.MF'))if 'META-INF/MANIFEST.MF'in names else{}
+        enabled=main.get(b'multi-release',b'').lower()==b'true'
+        require(entry==base or enabled,'Versioned Class requires main Multi-Release: true')
+        if enabled:
+            feature,catalog=_archive_runtime_feature(summary);refs.append(catalog)
+            eligible=[row for row in candidates if row[0]<=feature]
+            if eligible:selected=max(eligible)[1]
+    require(entry==selected,'Original application Class is not the highest eligible multi-release entry')
+    require(names.count(entry)==1,'One exact original archive Class entry required')
+    return entry,refs
+
+
 def original_class(summary,cls):
     """Read a locked original Class and return every backing input reference.
 
@@ -123,9 +179,9 @@ def original_class(summary,cls):
     else:
         backing=summary['frames'].get('original_input_files',{}).get(source)
         require(isinstance(backing,dict),'Original application archive is not locked')
-        require(origin['jar_entry']==cls['name']+'.class', 'Original application Class entry differs')
-        with zipfile.ZipFile(checked(backing)) as archive:blob=archive.read(origin['jar_entry'])
-        inputs=[backing]
+        with zipfile.ZipFile(checked(backing)) as archive:
+            entry,additional=_original_archive_entry(summary,cls,archive);blob=archive.read(entry)
+        inputs=[backing,*additional]
     require(len(blob)>=8 and blob[:4]==bytes.fromhex('cafebabe') and
             int.from_bytes(blob[6:8],'big')==origin['java_class_major'] and
             hashlib.sha256(blob).hexdigest()==origin['sha256'],'Original Class bytes or version changed')

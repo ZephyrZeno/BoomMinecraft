@@ -615,3 +615,113 @@ Current receipts are under `.boom/reflection-array-exception-domain-v735-a`:
 `image-a/verification.json`, `PE-a/verification.json`, `run-a/execution.json`,
 `run-a/strict-reports.json` and `next-original-c.json`. Historical receipts stay
 bound to their historical images.
+
+## Original StackTraceElement materialization
+
+The original private static native UID43127 now has a normal traced assembly
+facade and the handwritten `boom_stack_trace_elements_initialize` service.
+The intact original Java `StackTraceElement.of(Object,int)` still allocates the
+array and elements, and its original Java formatting pass still runs afterward.
+No empty trace, host-created game object, Java-body substitute or JVM fallback
+is used. The separate `initStackTraceElement(StackFrameInfo)` native remains
+outside this implementation.
+
+`scripts/stack-trace-elements-source.py` derives the native declaration,
+original Class/ClassLoader name callbacks and physical field aliases from six
+locked JDK Classes. It checks field widths, reference prefixes, bounds and
+overlap. The runtime consumes the existing private NTHP long[] backtrace: its
+magic, trace-pool identity, element count, actual heap membership and ordinary
+STE[]/STE layouts are checked. Each stored method ID and BCI is joined to the
+exact current Trace row and Code length before fields are written. Unknown
+methods fail with a diagnostic; they do not acquire invented names or lines.
+Context32+24 remains opaque, including across the original Java callbacks.
+
+The immutable Method64 directory contains83,445 records:83,197 eligible visible
+ordinary Java/native records plus248 visible methods from the current captured
+Class ledger. Each ordinary record is reread from its original Class bytes;
+captured records use their locked Classfile and explicit original ordinals.
+Class names come from actual canonical Class mirrors via the original Java
+`Class.getName`; loader names use the original base ClassLoader getter.
+Module fields and descriptor-backed versions use their source-qualified
+ordinary Java layouts. Method and source-file names use the existing assembly
+String constructor and interning service. No persistent native root span is
+added. This remains a fixed-image implementation with immutable loader/module
+bindings; class redefinition, unloading and arbitrary native module-peer
+mutation are not certified by it.
+
+Method lookup is a bounded binary search in assembly. The producer deduplicates
+UTF16 metadata, and the runtime preserves Java native/unknown line values-2/-1.
+Line tables require special handling: OpenJDK returns the first exact BCI match,
+and otherwise the last entry at the nearest lower BCI. Unsorted tables and
+duplicate BCIs therefore cannot simply be collapsed to the last value. The
+producer encodes the same results as sorted interval starts, introducing a
+BCI+1 boundary where required. A generated-Class development JVM oracle checks
+both cases independently, yielding20 for the exact match and22 between entries.
+Its JVM is used only as an oracle and is absent from the game graph. The
+reference rules are in the pinned OpenJDK21u
+[method implementation](https://github.com/openjdk/jdk21u/blob/jdk-21.0.13%2B3/src/hotspot/share/oops/method.cpp#L864)
+and [StackTraceElement materialization](https://github.com/openjdk/jdk21u/blob/jdk-21.0.13%2B3/src/hotspot/share/classfile/javaClasses.cpp#L2525).
+
+This projection also exposed the original reader's rejection of Log4j's real
+`META-INF/versions/9` Classes. `original-source-delta.py` now checks main-manifest
+`Multi-Release: true`, continuations, unique entries and the highest eligible
+version against the same locked JDK epoch. Version directories above that JDK
+are excluded. A named manifest section cannot enable multi-release behavior.
+The original archive and, when needed, JDK catalog remain explicit inputs.
+No Class is read from an unrelated image or silently replaced by a base entry.
+
+Validation includes21 source contract/line tests,12 multi-release tests, the12
+existing real-archive checks and18 source-delta regressions. Sixteen native
+groups use the actual assembly heap, canonical Class service, typed arrays,
+String construction and interning, with controlled metadata and name callbacks.
+They cover real field values, String identity, exact/in-between/native/unknown
+lines, empty/null/mismatched arrays, invalid BCIs, missing methods, incoming
+failures and callback failure. Four threads make128 calls with distinct
+preserved Context/domain values. These component callbacks are not presented
+as original Java execution. The live original-entry observation below provides
+separate evidence for the actual original Java callbacks.
+
+The final graph contains413 objects:409 retained, one diagnostic object replaced
+and three added objects for the native facade, assembly service and frame ROM.
+Only the real UID43127 diagnostic thunk is retired; all other diagnostic Source
+is preserved by complete inverse comparison. Four actual/canonical COFF pairs
+pass. All four changed objects and five retained dependencies are freshly
+materialized against the actual PE, including named relocation closure, initial
+BSS, unwind and dynamic root counts. The namespace,51 root spans,29330 ordinary
+roots and existing assembly runtime DLL remain exact. The PE has65239 exports.
+
+A read-only hardware execute watch stops at the Source-qualified common return
+after the field-fill loop. In the owned original process, Context kind and
+pending are zero, its exception-domain pointer is nonzero, and the completed
+count equals the requested19 elements. All19 actual objects have the canonical
+declaring Class and original method/file/line values. The first is
+`java.lang.Thread.getStackTrace(Thread.java:2451)`; application Log4j frames have
+their original method and file names. Observed java.base versions match the
+installed locked JDK's module version. The observer changes only debug registers,
+restores them after the capture and permits natural process termination. It
+does not change game Code, Context or Java fields.
+
+The undebugged isolated run exits naturally with86 at raw kind45057, row5644,
+UID68322/PC9. Main markers remain110. The new stop is the original
+`ConcurrentLinkedQueue$Node(Object)` call to signature-polymorphic
+`VarHandle.set(Node,Object)` at CP13/opcode182. Strict resource reports pass,
+with cleanup7, native error0 and no held monitors. Original SLF4J messages now
+reach stderr; they do not certify provider discovery or logging completeness.
+There is still no successful help output, world or full game startup.
+
+Error cases in this service currently retain raw diagnostic kinds; they do not
+establish complete original typed-Throwable behavior. The inherited128-frame
+capture bound, explicit/quiescent GC, launcher integration, complete client
+Vulkan execution and game-integrated multicore optimization remain unfinished.
+The frame directory and field aliases must be rebuilt with any future Code,
+layout or namespace change; adding modules or transformed Classes must not
+reuse this fixed image's metadata unqualified.
+
+Current receipts are under `.boom/stack-trace-elements-v736-a`:
+`source-c/verification.json`, `machine-a/verification.json`,
+`native-c/verification.json`, `line-reference-a/verification.json`,
+`module-reference.json`, `archive-tests-a/verification.json`,
+`image-a/verification.json`, `PE-a/verification.json`, `run-a/execution.json`,
+`run-a/strict-reports.json`, `capture-a/verification.json` and
+`next-original.json`. Source/COFF/PE verification does not imply that every
+directory record or every original game path has executed.
