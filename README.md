@@ -4,6 +4,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 最新[MapCodec 双引用捕获接线](docs/INJECTED_INVOKER_DOMAINS.md#mapcodec-double-reference-capture-integration)加入一个原版实现方法、三个生成方法、两个引用字段及原始字符串拼接数据。428对象镜像、50个新增／替换对象与三个保留依赖的实际PE核对、严格入口复测通过，越过MapCodec.of的CP18／row2964；只读硬件观察确认两个非空原参数按声明顺序保存，16字节载荷及两个GC引用槽正确。下一停点为原版axw.a的引用捕获Function，CP143／row2398。PE导出数量保持65270。Main仍110；客户端画面、世界、完整游戏、启动器完整启动闭环和游戏内多核优化尚未完成。
 
+正在准备[axw 引用捕获 Function](docs/INJECTED_INVOKER_DOMAINS.md#original-axw-reference-function-source-preparation)：两个现场、10个原版方法及其25处分派调用的数据已生成并通过相关来源、汇编和组件检查。新增正式工具保留23张完整分派表，另明确记录101个尚未选入Code的目标；本轮尚未完成新镜像链接或原版入口复测，实际启动进度仍以上述428对象镜像为准。
+
 此前[Decoder 引用捕获 Lambda 接线](docs/INJECTED_INVOKER_DOMAINS.md#decoder-reference-capture-integration)加入一个原版实现方法、三个生成方法和一个引用字段；424对象镜像的严格入口复测越过Decoder.unit的CP83，只读硬件观察确认实际非空原参数正确保存。
 
 此前[原版游戏命令异常 Lambda 接线](docs/INJECTED_INVOKER_DOMAINS.md#original-game-exception-lambda-integration)加入en的17个原始实现方法、51个生成方法及其完整元数据，并按原方法字节码自动发现Lambda批次。421对象镜像的严格入口复测越过en的CP197；两组原始初始化、真实捕获方法及14个拒绝用例通过。

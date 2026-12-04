@@ -37,16 +37,20 @@ def run(args):
     checked(artifact(__file__));types=proof['original_descriptor_types'];before=copy.deepcopy(records)
     model=api.model(records,ns,sources,types,nest,reference_captures=True)
     assert model==read(proof['model']) and records==before
-    assert len(records)==1
-    record=records[0];fields=record['layout']['fields'];captures=record['contract']['captures']
-    assert fields and len(fields)==len(captures) and all(api.V.C.reference(ty)for ty in captures)
-    assert model['capture_field_facts']==[dict(class_id=record['type_id'],declared_slot=i,field_id=field['id'],name='c'+str(i),
-        descriptor=ty,type_id=types[ty],offset=8*i,access=0x1012,reference=True,storage_bytes=8)
-        for i,(field,ty)in enumerate(zip(fields,captures))]
-    assert model['new_field_capacity']==ns['old_field_capacity']+len(fields)==ns['field_capacity']
-    assert len(model['members'])==3 and [r['slot']for r in model['NMTH_rows']]==[1,2]
-    assert [r['UID']for r in model['MHCT_rows']]==[m['id']for m in record['methods'][1:]]
-    assert model['ClassRows64'][0]['ClassRows64'][4]==model['nest_facts'][0]['original_host_ClassRows64'][4]
+    assert records
+    expected_fields=[]
+    for record in records:
+        declared=record['layout']['fields'];captures=record['contract']['captures']
+        assert declared and len(declared)==len(captures) and all(api.V.C.reference(ty)for ty in captures)
+        expected_fields.extend(dict(class_id=record['type_id'],declared_slot=i,field_id=field['id'],name='c'+str(i),
+            descriptor=ty,type_id=types[ty],offset=8*i,access=0x1012,reference=True,storage_bytes=8)
+            for i,(field,ty)in enumerate(zip(declared,captures)))
+    fields=records[0]['layout']['fields']
+    assert model['capture_field_facts']==expected_fields
+    assert model['new_field_capacity']==ns['old_field_capacity']+len(expected_fields)==ns['field_capacity']
+    assert len(model['members'])==3*len(records) and [r['slot']for r in model['NMTH_rows']]==[1,2]*len(records)
+    assert [r['UID']for r in model['MHCT_rows']]==[m['id']for record in records for m in record['methods'][1:]]
+    assert all(row['ClassRows64'][4]==fact['original_host_ClassRows64'][4]for row,fact in zip(model['ClassRows64'],model['nest_facts']))
     rendered,inverses=api.M.append_assemblies(model,sources)
     for kind,role in roles.items():
         assert rendered[kind].encode()==checked(plans[role]['assembly']).read_bytes()and inverses[kind]['complete_source_inverse_equal']
@@ -81,9 +85,15 @@ def run(args):
         reject('reordered_capture_declarations','capture declaration order',records=bad)
         bad=copy.deepcopy(records);bad[0]['layout']['reference_prefix']=len(fields)-1
         reject('omitted_last_capture_GC_root','capture declaration order',records=bad)
+    if len(records)>1:
+        bad=copy.deepcopy(records)
+        bad[0]['layout']['fields'][0]['id'],bad[1]['layout']['fields'][0]['id']=bad[1]['layout']['fields'][0]['id'],bad[0]['layout']['fields'][0]['id']
+        reject('swapped_cross_Class_field_identities','contiguous capture field tail',records=bad)
+        bad=copy.deepcopy(records);bad[-1]['layout']['reference_prefix']=0
+        reject('missing_later_Class_GC_prefix','capture declaration order',records=bad)
     out=args.output.resolve();assert out.is_relative_to(ROOT/'.boom')and not out.exists();out.mkdir(parents=True)
     for ref in inputs.values():assert artifact(ref['path'])==ref
-    receipt=dict(verified=True,capture_fields=len(fields),passed=['original_reference_field_and_GC_layout','exact_field_namespace_tail','real_constructor_slot_and_two_method_targets',
+    receipt=dict(verified=True,generated_Classes=len(records),capture_fields=len(expected_fields),passed=['original_reference_field_and_GC_layout','exact_field_namespace_tail','real_constructor_slots_and_method_targets',
         'host_nest_and_whole_Source_preserved','input_records_immutable'],rejected=rejected,inputs=list(inputs.values()),inputs_before_after_equal=True,
         Native_or_JVM_executed=False,full_game_ready=False)
     (out/'verification.json').write_text(json.dumps(receipt,indent=2),encoding='utf8')

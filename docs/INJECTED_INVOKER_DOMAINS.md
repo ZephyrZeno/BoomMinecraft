@@ -1309,3 +1309,62 @@ Current receipts are under `.boom/mapcodec-double-capture-v742-a`:
 `source-tests-a/verification.json`, `member-tests-a/verification.json`,
 `single-capture-regression-a/verification.json`, `root-tests-a/verification.json`,
 `member-regression-a.log`, `batch-regression-a.log` and `next-frontier-a.json`.
+
+## Original axw reference Function source preparation
+
+The next original method, obfuscated `axw.a(DynamicOps):Codec`, contains two
+reference-capturing Function factories, CP143 and CP150. Source discovery keeps
+both original sites rather than preparing only the first observed stop. They
+capture one DynamicOps reference each, with independent generated Classes,
+constructors, factories, SAMs and GC layouts. The two original implementations
+are184396 and184395. Their generated namespace adds two Classes, six methods
+and two reference fields.
+
+Selecting the implementations also requires original Dynamic operations.
+The current compiler delta contains ten original methods and46 compiler
+procedures, with no new original Class states or removed diagnostic records.
+It selects25 virtual/interface call sites,23 complete receiver tables and48
+read-only dispatch fragments, plus one original StringConcatFactory data
+fragment. The initial two implementation bodies remain the qualified inputs
+to Lambda generation; the expanded original-code selection is recorded
+separately. Selecting these methods does not establish full startup coverage.
+
+The formal `scripts/original-dispatch-data-source.py` interface replays complete
+tables and receiver constraints from the pinned original index and cached ASM.
+It checks original Class bytes, constant-pool member and descriptor, opcode,
+symbolic defining loader/owner, every original caller and the selected caller's
+full Code identity. Every new site/table must have its exact cached data
+fragment. Exports and imports are inferred from the complete read-only data;
+the interface emits neither executable Code nor writable roots.
+
+Receiver tables are never pruned to make the selection appear complete.
+The receipt records101 table targets whose original Code is not selected.
+These remain explicit pending targets: data qualification does not establish
+their machine execution, and any future linked image must retain honest
+diagnostics for unresolved execution paths. There is no replacement Java body
+or successful return supplied for these targets.
+
+The data tests pass four groups and eight refusals, covering unchecked deltas,
+missing sites, receiver pruning, original Class/caller/loader mismatches,
+changed cached digests and missing table fragments. Captured-member tests now
+handle multiple generated Classes; the two-Class case passes five groups and
+twelve refusals, including exchanged field identities and a missing later
+Class GC prefix. The previous two-reference single-Class case also passes
+five groups and twelve refusals.
+
+The original/generated Code, nineteen runtime roles, Entry/diagnostic support
+and both read-only data modules have paired assembler receipts. This is
+preparation only: the new complete metadata/signature/archive graph, linked
+image, actual PE qualification and undebugged original-entry rerun remain
+unfinished. The latest executed image is still the428-object MapCodec image,
+with Main110 and the stop at axw CP143. No new game, world, client-rendering,
+launcher-completion or game-side performance conclusion is made.
+
+Preparation receipts are under `.boom/axw-captured-function-v743-a`:
+`original-code-c/verification.json`, `source-a/verification.json`,
+`dispatch-source-a/verification.json`, `concat-source-a/verification.json`,
+`original-data-machine-a/verification.json`,
+`runtime-machine-a/verification.json`, `code-machine-a/verification.json`,
+`support-machine-a/verification.json`, `dispatch-tests-a/verification.json`,
+`member-tests-a/verification.json` and
+`double-capture-regression-a/verification.json`.
