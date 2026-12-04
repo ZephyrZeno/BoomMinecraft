@@ -33,8 +33,8 @@ def run(args):
         assert result['assembly'].encode()==checked(metadata['assembly']).read_bytes()
         assert result['exports']==metadata['exports']and result['imports']==metadata['imports']and result['original_callers']==metadata['original_callers']
         for ref in result['inputs']:checked(ref)
-        assert len(result['sites'])==1 and set(result['sites'])==set(delta['source_map_additions']['selected_String_concat_sites'])
-        assert result['exports']==[result['sites'][0]+'_pool']and not result['writable_data']and not result['Code_emitted']
+        assert result['sites']and set(result['sites'])==set(delta['source_map_additions']['selected_String_concat_sites'])
+        assert result['exports']==[site+'_pool'for site in result['sites']]and not result['writable_data']and not result['Code_emitted']
         label=result['sites'][0]
         def reject(name,operation):
             current=copy.deepcopy(selected);change=copy.deepcopy(delta);operation(current,change)
@@ -58,12 +58,15 @@ def run(args):
             plan=copy.deepcopy(c['selected_String_concat_sites'][label]['plan']);plan['parts'].reverse();alter(c,d,'plan',plan)
         reject('changed_original_literal_argument_order',wrong_parts)
         def wrong_conversion(c,d):
-            plan=copy.deepcopy(c['selected_String_concat_sites'][label]['plan']);plan['conversions'][0]['argument']=1;alter(c,d,'plan',plan)
-        reject('changed_original_conversion_order',wrong_conversion)
+            plan=copy.deepcopy(c['selected_String_concat_sites'][label]['plan'])
+            if plan['conversions']:plan['conversions'][0]['argument']+=1
+            else:plan['conversions'].append(dict(argument=0,method=-1))
+            alter(c,d,'plan',plan)
+        reject('changed_original_conversion_plan',wrong_conversion)
         reject('wrong_cached_data_digest',lambda c,d:d['source_map_additions']['selected_concat_data_sha256'].update({label:'0'*64}))
     out=args.output.resolve();assert out.is_relative_to(ROOT/'.boom')and not out.exists();out.mkdir(parents=True)
     for ref in inputs.values():assert artifact(ref['path'])==ref
-    receipt=dict(verified=True,passed=['original_Class_Code_and_instruction_replay','original_bootstrap_and_String_conversions','full_cached_readonly_data_and_exports'],
+    receipt=dict(verified=True,sites=len(result['sites']),passed=['original_Class_Code_and_instruction_replay','original_bootstrap_and_String_conversions','full_cached_readonly_data_and_exports'],
         rejected=rejected,inputs=list(inputs.values()),inputs_before_after_equal=True,Native_or_JVM_executed=False,full_game_ready=False)
     path=out/'verification.json';path.write_text(json.dumps(receipt,indent=2),encoding='utf8');print(json.dumps(dict(verified=True,passed=3,rejected=len(rejected))),flush=True)
 

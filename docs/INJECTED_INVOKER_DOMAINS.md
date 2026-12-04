@@ -1474,3 +1474,101 @@ Current receipts are under `.boom/axw-captured-function-v743-a`:
 `source-tests-a/verification.json`, `root-tests-a/verification.json`,
 `member-tests-a/verification.json` and
 `double-capture-regression-a/verification.json`.
+## Original Encoder and Decoder Code family integration
+
+The actual `Encoder.comap(Function):Encoder` stop is covered together with the
+original Encoder/Decoder family. Source selection requests74 unselected Code
+methods across19 original Classes. Direct dependency selection adds two methods,
+giving76 original methods and224 cached self-backend procedures. The original
+Class bytes, Code digests, cached compiler provenance and every previous
+selection remain independently checked. Fourteen original Class states are
+added, without changing Java type/method/field identities or generating a new
+normal Lambda Class.
+
+The new data includes46 virtual/interface call sites, nine complete receiver
+tables and55 dispatch fragments, plus12 original StringConcatFactory recipes
+and their data pools. These are replayed with the formal complete-data interfaces. Three
+table targets remain unselected:221716,221770 and221901. Twelve other new
+frontiers are original LambdaMetafactory sites. None of these fifteen missing
+paths is given an implementation or a healthy return.
+
+The new `scripts/original-protocol-diagnostic-source.py` checks each unresolved
+protocol against its original Class/CP, selected caller Code, exact cached
+compiler binding, opcode186 instruction, descriptor and bootstrap declaration.
+It only admits bindings explicitly marked unimplemented. Mixed canonical rows
+then append the twelve protocol and three original-method stops to the existing
+global diagnostic pool. Five source groups and thirteen refusals cover omitted
+sites, changed Class/caller/descriptor/bootstrap/bindings, falsely implemented
+bindings, duplicate/reordered records, categories, incomplete old tables and
+changed old helpers.
+
+Forty-five fulfilled original method/initialization stop procedures are retired.
+Their row bytes and strings remain historical catalogue entries. All other
+existing procedures and diagnostic helpers remain exact under the Source
+inverse. The append extends the pool from132548 to132563 rows. The selected
+Source closure records the new unprovided paths explicitly; no completeness
+claim follows from resolving their linker symbols.
+
+All fourteen genuine CLS2 descriptors and initialization-map entries come from
+the original Class-state index and cached compiler Source. Their zeroed failure
+references append to the existing ordinary root bank. No new original static
+field is introduced. Ordinary roots grow from29330 to29344, while every old
+root remains at its prior index. UFST is reprojected to the new bound and current
+selected-Source digest; its28278 field rows remain exact. Source inventory also
+retains real inline procedures and labels instead of inferring external imports
+for local Code.
+
+The original visible StackTraceElement directory adds76 records to83575.
+The full namespace remains112065 types,536997 methods,195167 fields and106179
+runtime rows, including the existing50 normal additions and200 hidden definition
+slots. Signature packets, CP ROM, StackWalker guards and runtime DLL remain
+unchanged. Entry and its FRAME952 snapshot remain the same actual object:
+56 total root spans,46 selected spans and50082 selected cells. Its ordinary-bank
+count is loaded through the dynamic Source symbol.
+
+The436-object graph retains429 parent objects, replaces four and adds three.
+Seven actual/canonical pairs cover14 assembler runs. All seven changed objects
+and five exact retained dependencies are freshly materialized against the new
+PE, including whole bytes, relocations, initial BSS, unwind and retained named
+target closure. The retained dependencies include the actual Entry and JCLS.
+The image has no writable executable section and preserves65270 PE exports.
+
+The undebugged original-entry run naturally exits86 after passing Encoder.comap
+row64266. Strict reports verify the new ordinary root bound, fourteen exact
+zeroed failure cells, current UFST source identity, retained Entry, resource
+cleanup7, native error0, no held monitors and Main110. The next real stop is
+row64197: original `com/mojang/serialization/Codec$20.toString():String`,
+UID221611/class26641. Its diagnostic denotes an unselected method with
+CP0/opcode0; it is not an identified invokedynamic instruction.
+
+A separate owned-process hardware execute observation stops at the actual
+original comap body epilogue. Original Class/Code and constructor stores are
+qualified separately: Encoder$1's `this$0` is at offset8 and `val$function` at
+offset0. Both original arguments are nonzero. The returned real object is
+type26676, payload16 and reference prefix2, with both fields equal to their
+respective original arguments. Context is clean. Only owned hardware debug
+registers are changed; no Java data, Context, code or result is written. The
+process continues to natural exit. This proves original construction and return,
+without claiming execution of all76 methods, encoding/decoding, SAMs or moving GC.
+
+The concat source tests now accept the complete actual multi-site cohort and
+also check sites whose conversions list is empty. An invalid conversion cannot
+become accepted merely because a site has no conversion. The twelve-site cohort
+and previous single-site MapCodec case each pass three groups/eleven refusals.
+Complete dispatch data passes four groups/eight refusals.
+
+Main has not returned. Help output, world creation, original client Vulkan
+rendering, complete automatic launcher startup and game-side multicore/GPU/
+memory performance remain unfinished. No account/session test is performed.
+
+Current receipts are under `.boom/encoder-comap-original-code-v744-a`:
+`inspection-b.json`, `source-a/verification.json`, `source-b/verification.json`,
+`component-source-a/Class-state-source.json`,
+`component-source-a/diagnostic-source.json`, `component-source-a/UFST-source.json`,
+`machine-a/verification.json`, `dispatch-source-a/verification.json`,
+`concat-source-a/verification.json`, `data-machine-a/verification.json`,
+`frame-machine-a/verification.json`, `image-a/verification.json`,
+`PE-a/verification.json`, `run-a/execution.json`, `run-a/strict-reports.json`,
+`next-frontier-a.json`, `capture-comap-c/verification.json`,
+`diagnostic-tests-a/verification.json`, `dispatch-tests-a/verification.json`,
+`concat-tests-a/verification.json` and `concat-regression-a/verification.json`.
