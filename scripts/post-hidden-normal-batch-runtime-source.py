@@ -403,9 +403,11 @@ def append_dispatch_rows(edit,records,declarations,tables,proof):
     edit.externs(imports);return changed
 
 
-def append_dispatch(edit,namespace,records,summary,N,proof):
-    parent=N.read(namespace['parent']);metadata=N.read(parent['metadata_candidate'])
-    owner,=[u for u in metadata['units']if u['role']=='mhn-method-pool-and-original-services']
+def append_dispatch(edit,namespace,records,summary,N,proof,*,current_units=None):
+    if current_units is None:
+        parent=N.read(namespace['parent']);metadata=N.read(parent['metadata_candidate'])
+        current_units={u['role']:u for u in metadata['units']}
+    owner=current_units['mhn-method-pool-and-original-services']
     source=N.checked(owner['assembly']).read_text(encoding='utf8')
     ranges=source.split('mhmm_class_method_ranges LABEL DWORD\n',1)[1].split('ALIGN 4\nmhmm_method_facts LABEL BYTE\n',1)[0].splitlines()
     declarations={}
@@ -465,17 +467,17 @@ def project_units(summary,prefix,prior,namespace,class_blobs,current_units,norma
         require(namespace['old_'+key]==prior[key],'Current capacity join');effective['appended_ranges'][kind][1]=prior[key]
     units=current_units if isinstance(current_units,dict)else{u['role']:u for u in current_units}
     require(set(ROLES)<=set(units),'All19 current Source roles')
-    def prepare(*args):
-        return dict(summary=summary,prefix=effective,slots=records,units=units,blob=class_blobs[0],raw=V.I.Source(class_blobs[0])),\
+    def prepare(*args,prior_ordinary=None):
+        require(prior_ordinary is None,'Batch preparation already includes the complete prior ordinary ledger')
+        return dict(summary=summary,prefix=effective,prior_slots=[g for _,g in historical],
+            slots=records,units=units,blob=class_blobs[0],raw=V.I.Source(class_blobs[0])),\
             dict(types=prior['type_capacity'],fields=prior['field_capacity'],methods=prior['method_capacity'])
     def field_inputs(summary_input,prefix_input,unused,reader):
-        helper=R.module('normal-lambda-primitive-runtime-source');rows,arena,ranges=helper.field_inputs(summary_input,prefix_input,reader)
-        for is_hidden,g in historical:
-            if is_hidden:D._append_static_fields(rows,arena,ranges,[g])
-            else:append_normal_fields(rows,arena,ranges,[g])
-        return rows,arena,ranges
+        # Reuse the current mixed-ledger reader for retained scalar/reference
+        # captures. The new batch still passes normal_record's reference rule.
+        return D._field_inputs(summary_input,prefix_input,[g for _,g in historical],reader)
     helpers=types.SimpleNamespace(PROFILE=D.C.PROFILE,fields=fields,constructor_count=D.C.constructor_count,
-        append_dispatch=lambda e,n,s,su,N:append_dispatch(e,n,s,su,N,normal_proof),
+        append_dispatch=lambda e,n,s,su,N,*,current_units=None:append_dispatch(e,n,s,su,N,normal_proof,current_units=current_units),
         append_constructors=lambda e,n,s,o,c,N:append_constructors(e,n,s,o,c,N,normal_proof),
         append_constructor_invoke=append_constructor_invoke,
         append_constructor_sites=lambda e,s,o,N:append_constructor_sites(e,s,o,N,normal_proof))

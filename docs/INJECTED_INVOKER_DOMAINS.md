@@ -832,3 +832,119 @@ Current receipts are under `.boom/varhandle-reference-access-v737-a`:
 `image-b/verification.json`, `PE-a/verification.json`, `run-a/execution.json`,
 `run-a/strict-reports.json`, `completion-location.json`,
 `capture-a/verification.json` and `next-original-b.json`.
+
+## Brigadier original Code and static Lambda preparation
+
+The stopped original `BuiltInExceptions.<clinit>` contains17 standard static
+LambdaMetafactory sites. Eight have a two-reference `Message` SAM; nine use
+`Function.apply(Object):Object` with a `Message` implementation result. All17
+capture no values. Original CP57 targets private static
+`lambda$static$0(Object,Object):Message`. The complete initializer cohort is
+qualified from the real bootstrap constants and original Class Code.
+
+The eligibility guard initially rejected all17 targets because their business
+method bodies had not been selected. The original dependency selector now
+selects those methods, the two dynamic exception factories' public create
+paths, the required CommandSyntaxException constructors, and LiteralMessage
+accessors. The final addition is25 original methods and57 original compiler
+procedures. Each Class, member, Code and cached self-backend procedure is
+independently rechecked. No original Java method is replaced by a handwritten
+business implementation, host callback or JVM execution.
+
+The original factory paths require actual interface dispatch data as well as
+Code. The new cached tables and constraints are appended to the current
+selected-dispatch owner. All old procedures remain exact, including its inline
+class-initialization procedure and local label; those local definitions are
+excluded from data-only import inference. Five newly supplied diagnostics are
+retired by whole-Source inverse comparison. A complete link exposed the
+otherwise unselected `LiteralMessage.getString`; both original accessors were
+then selected rather than supplying an invented return value.
+
+All25 newly selected visible methods are added to the original stack-trace ROM,
+bringing it from83,445 to83,470 records. Their original method names, Code
+lengths and line tables are qualified against the actual retained Trace rows;
+every previous frame record remains exact. This avoids leaving valid new
+original method IDs absent from StackTraceElement materialization.
+
+The resulting original-code image has416 objects:412 retained, three replaced
+and one added. Four actual/canonical COFF pairs cover original Code, selected
+metadata, diagnostics and frame ROM. The already completed metadata pair is
+reused only after whole Source byte equality. The four changed objects and
+five retained dependencies are freshly materialized against the actual PE,
+including named relocation closure, BSS and unwind. The old namespace,
+51 root spans,29330 ordinary roots and assembly runtime DLL remain exact.
+Only one new physical Code anchor is exported; the PE has65268 exports.
+
+The undebugged isolated run still exits naturally with86 at kind45057, row2932.
+Strict reports pass with cleanup7, native error0 and no held monitors. Main
+markers remain110. These original bodies and dispatch capabilities are now
+available, but the actual startup stop remains the separate missing Lambda
+factory at CP57. This run does not certify execution of every new method.
+
+The new pure `normal-lambda-static-batch-source.py` API proposes records at an
+explicit current namespace tail. It reuses the existing original static
+contract, Class writer, record projection and assembly backend. It verifies
+selected original constructor/implementation bodies and the original bootstrap
+Class's initialization eligibility. Supplied host mirrors must equal locked
+original loader/module metadata. Requests are sorted deterministically, and
+duplicate sites, existing factories and invalid identities are rejected.
+This is a source library, not the completed automatic launcher pipeline.
+
+The candidate batch has17 generated Classes,51 generated methods and no capture
+fields. Their proposed capacities are112044 types,536934 methods and195162
+fields. The existing1870-Class prefix,200 captured hidden definitions,
+25 templates and12 later ordinary Classes remain intact. All17 original
+implementation targets are retained; the generated SAMs still invoke their
+original normal Java envelopes in assembly. Reference casts and PCs follow the
+actual generated Code, including the reference result conversion for Function.
+
+Failure cells are emitted in one separate zeroed assembly bank, with17 exact
+PUBLIC cell aliases. The code module imports those canonical names and
+introduces no second storage definition. Complete Source inverses prove that
+only the old backend's failure-cell declarations were removed; all emitted
+backend procedures remain unchanged. Both the generated Code and bank have
+actual/canonical COFF equality. They remain candidate objects outside the
+416-object original-code image.
+
+`provider-native-roots.verify_object` accepts an explicit optional alias list.
+Each alias must match a unique real PUBLIC data symbol, original bank section,
+cell offset, Source EQU and PUBLIC declaration. The bank still requires aligned
+complete writable zero storage without relocations or unqualified labels.
+Default callers retain the previous rejection of foreign labels. Eleven
+negative cases cover missing qualification, omitted/duplicate aliases, wrong
+offsets or Source, bool offsets, unknown spans, and changed COFF offset,
+section or storage. The real17-cell bank and all aliases pass.
+
+The ordinary-batch runtime producer is updated for the current mixed-ledger
+projector interface. It passes complete prior occupancy, preserves retained
+scalar capture metadata through the existing mixed reader, and consumes an
+explicit current member owner when supplied. New-batch eligibility remains
+reference-only. Fifteen controlled regressions include a stale parent metadata
+reference that must not override supplied current owners. Five original-input
+test groups additionally re-read all17 contracts, independently decode all51
+generated methods, compare both complete compiled assembly modules, check
+determinism and reject eight invalid source/identity/storage inputs.
+
+All19 proposed runtime metadata roles have complete Source inverses and
+unchanged old procedure text. Their38 assembler runs and19 complete COFF pairs
+pass. Three registrar EQU capacity operands are intentionally reassembled; no
+unchanged-old-machine-byte claim is made for those guards. This candidate
+namespace plans52 root spans with one17-cell failure span; those are proposed
+dimensions, not the actual416-image namespace or root registration.
+
+Remaining work for this batch includes member catalogues, coupled MethodHandle
+and signature data, constant-pool ROM, definition-bank global bounds, StackWalker
+metadata/guards, actual root-consumer wiring, full linking/materialization and
+an original-entry execution through the new factories. No candidate-only check
+establishes completion of that work. Help output, a world, client Vulkan
+execution, a playable original game, automatic launcher startup and game-side
+multicore performance remain unproven.
+
+Current receipts are under `.boom/brigadier-lambda-v738-a`:
+`original-code-c/verification.json`, `original-machine-b/verification.json`,
+`original-frame-machine-b/verification.json`, `original-image-b/verification.json`,
+`original-PE-a/verification.json`, `original-run-a/execution.json`,
+`original-run-a/strict-reports.json`, `context-b/handoff.json`,
+`source-c/verification.json`, `source-tests-a/verification.json`,
+`root-tests-a/verification.json`, `runtime-source-a/verification.json`,
+`runtime-machine-a/verification.json` and `batch-regression-b.log`.

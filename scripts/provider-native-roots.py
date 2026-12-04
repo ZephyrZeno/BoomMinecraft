@@ -91,9 +91,27 @@ def coff(path):
     return raw,sections,symbols
 
 
-def verify_object(path,spans,*,assembly):
+def verify_object(path,spans,*,assembly,aliases=()):
     """Prove exact zero-initialized QWORD arrays, never a read-only metadata bank."""
     spans=declarations(spans);raw,sections,symbols=coff(path);text=Path(assembly).read_text(encoding='utf-8-sig')
+    check(isinstance(aliases,(list,tuple)),'Explicit native root alias declarations required')
+    span_by_name={row['symbol']:row for row in spans};allowed={};occupied=set()
+    for alias in aliases:
+        check(isinstance(alias,dict) and set(alias)=={'symbol','span','offset_cells'} and
+            isinstance(alias['symbol'],str) and SYMBOL.fullmatch(alias['symbol']) and
+            alias['symbol'] not in allowed and alias['symbol'] not in span_by_name and
+            isinstance(alias['span'],str) and alias['span'] in span_by_name and
+            type(alias['offset_cells']) is int and 0<=alias['offset_cells']<span_by_name[alias['span']]['count'] and
+            (alias['span'],alias['offset_cells'])not in occupied,'Invalid or duplicate native root alias')
+        base=[r for r in symbols if r['name']==alias['span']];found=[r for r in symbols if r['name']==alias['symbol']]
+        check(len(base)==len(found)==1,'Missing or duplicate actual root alias/base symbol')
+        actual=found[0]
+        check(actual['section']==base[0]['section'] and actual['value']==base[0]['value']+8*alias['offset_cells'] and
+            actual['storage']==2 and actual['type']==0 and actual['auxiliary']==0,'Native root alias must be exact PUBLIC QWORD cell identity')
+        expected=alias['symbol']+' EQU '+alias['span']+'+'+str(8*alias['offset_cells'])
+        check(len(re.findall(r'(?m)^'+re.escape(expected)+r'$',text))==1 and
+            len(re.findall(r'(?m)^PUBLIC '+re.escape(alias['symbol'])+r'$',text))==1,'Native root alias Source declaration differs')
+        allowed[alias['symbol']]=dict(alias);occupied.add((alias['span'],alias['offset_cells']))
     result=[];ranges=[]
     for row in spans:
         name=row['symbol'];found=[r for r in symbols if r['name']==name]
@@ -112,7 +130,9 @@ def verify_object(path,spans,*,assembly):
         for other in symbols:
             if other is symbol or other['section']!=symbol['section']:continue
             if other['name']==section['name'] and other['auxiliary']:continue
-            check(not start<=other['value']<end,'Another COFF label or metadata symbol intrudes into native root span: '+name)
+            admitted=allowed.get(other['name'])
+            check(not start<=other['value']<end or admitted is not None and admitted['span']==name,
+                'Another COFF label or metadata symbol intrudes into native root span: '+name)
         check(all(not (offset<end and start<offset+width) for offset,width,_ in section['relocations'] if width),
             'Native oop root contains a relocation or native metadata address: '+name)
         if flags&0x40:
@@ -125,6 +145,7 @@ def verify_object(path,spans,*,assembly):
         result.append(dict(**row,object=artifact(path),assembly=artifact(assembly),section=section['name'],section_index=symbol['section'],
             offset=start,bytes=length,section_bytes=section['size'],initial_zero=True,writable_data=True,
             relocations_in_span=0,foreign_labels_in_span=0,physical_QWORD_span_verified=True))
+        if aliases:result[-1]['qualified_cell_aliases']=[value for value in allowed.values()if value['span']==name]
     return result
 
 

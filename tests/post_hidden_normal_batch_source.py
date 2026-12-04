@@ -353,5 +353,19 @@ class BatchSource(unittest.TestCase):
             [[16,17,18,19,20,21],[16,17,20],[18],[19,21]])
         self.assertIn(' DWORD 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n DWORD 5,5,5,6,6,6\n',byrole['generated-access-context']['text'])
 
+    def test_projection_uses_explicit_current_member_owner(self):
+        summary,prior,namespace,proof,units=self.full_runtime_fixture()
+        parent=json.loads(Path(namespace['parent']['path']).read_bytes())
+        metadata=json.loads(Path(parent['metadata_candidate']['path']).read_bytes())
+        owner,=[row for row in metadata['units']if row['role']=='mhn-method-pool-and-original-services']
+        units=dict(units,**{'mhn-method-pool-and-original-services':owner})
+        # A stale parent metadata reference must not override supplied owners.
+        stale=self.write('stale-parent.json',dict(metadata_candidate=self.write('not-metadata',b'not JSON')))
+        namespace=dict(namespace,parent=stale)
+        plans,model=A.project_units(summary,self.prefix,prior,namespace,[r['class_bytes']for r in self.records],units,proof,
+            raw_reader=A.V.I)
+        self.assertEqual(tuple(plan['role']for plan in plans),A.ROLES)
+        self.assertEqual(model['new_ordinary_classes'],6)
+
 
 if __name__=='__main__':unittest.main()
