@@ -279,6 +279,7 @@ def render(result):
     text += ''.join('PUBLIC ' + name + '\n' + name + ' QWORD ?\n' for name in roots + primitives)
     text += '.data\nALIGN 8\n' + ''.join(descriptors) + '.code\n' + ''.join(procedures)
     defined = set(re.findall(r'(?m)^(boom_\w+)\s+(?:PROC|LABEL|DWORD|QWORD)\b', text))
+    defined.update(re.findall(r'(?m)^\s*(boom_\w+):', text))
     referenced = set(re.findall(r'\bboom_\w+\b', text)) - defined
     calls = set(re.findall(r'(?m)^\s*call (boom_\w+)', text))
     text = 'option casemap:none\n' + ''.join('EXTERN ' + name + ':' + ('PROC' if name in calls else 'BYTE') + '\n' for name in sorted(referenced)) + text + '\nEND\n'
