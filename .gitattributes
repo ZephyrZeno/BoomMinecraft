@@ -21,4 +21,5 @@ native/providers/stack_walk_general_dispatch.asm.inc -text
 native/providers/stack_walk_general_abi.json -text
 native/providers/normal_exception_initialization.asm.inc -text
 native/providers/stack_trace_elements.asm.inc -text
+native/providers/varhandle_reference_access.asm.inc -text
 native-config/class-lookup-builtin-abi.json -text

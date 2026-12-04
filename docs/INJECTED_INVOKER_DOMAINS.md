@@ -725,3 +725,110 @@ Current receipts are under `.boom/stack-trace-elements-v736-a`:
 `run-a/strict-reports.json`, `capture-a/verification.json` and
 `next-original.json`. Source/COFF/PE verification does not imply that every
 directory record or every original game path has executed.
+
+## Original reference-instance VarHandle access
+
+The original `ConcurrentLinkedQueue$Node(Object)` no longer stops at its
+signature-polymorphic `VarHandle.set(Node,Object)` call. A handwritten assembly
+dispatcher now supplies25 still-unprovided original CP sites for eight modes:
+`get`, `set`, `getVolatile`, `setVolatile`, `getAcquire`, `setRelease`,
+`getOpaque` and `setOpaque`. Its12 dispatch rows select four original getters
+for each of the normal read-only/read-write reference-instance families, and
+four original setters for the read/write family. Existing reference CAS,
+primitive comparison and byte-array view providers remain separate.
+
+`scripts/varhandle-reference-access-source.py` rereads the original native
+signature-polymorphic declarations and their actual annotation. Operations come
+from the original `AccessMode` enum constructor Code, including ordinal and
+GET/SET access type. Every shared CP and selected Code occurrence retains its
+original Class, Code and generated body digest. Receiver, argument and return
+coordinates resolve through the existing loader/type domain. Primitive
+conversions, static fields and indexed handles do not enter this new family.
+
+Inherited `exact`, `receiverType` and `fieldType` fields are joined independently
+to their original declaration, physical layout, UFMP row and FMAP receiver row
+for both runtime families. The dispatcher checks heap membership, normal object
+layout, the selected site and family shape. It leaves Context32+24 opaque.
+Exact invocation compares the source coordinates to represented canonical
+Class identities. Nonexact reference arguments pass unchanged to the original
+Java implementation, which retains its Class casts and receiver checks.
+Reference results additionally use the real assembly runtime cast; nonexact
+void reads perform the original read and discard its value. Exact void reads
+take the WrongMethodTypeException path instead.
+
+The immutable VRAP160/1 pool has its own magic, Site32 and Dispatch64 records.
+Sites use a tail jump into the dispatcher and add no invented Java frame.
+Pool fields bind the current heap cell, RTYP2, JCLS, original control-field
+address functions and selected original Java mode methods. Each mode calls its
+intact original static Java implementation compiled by the self backend.
+Original Unsafe wrapper dependencies are recursively checked down to a
+selected native terminal:
+
+| Modes | Original Java methods | Existing Unsafe terminal |
+| --- | --- | --- |
+| get | 49095 | getReference, operation9 |
+| set | 49106 | putReference, operation25 |
+| getVolatile, getAcquire, getOpaque | 49096,49098,49097 | getReferenceVolatile, operation41 |
+| setVolatile, setRelease, setOpaque | 49107,49109,49108 | putReferenceVolatile, operation57 |
+
+Acquire/release/opaque retain the original selected JDK wrappers. The existing
+Unsafe assembly implementation uses conservative volatile barriers and atomic
+stores for these terminal paths. This change does not weaken those operations
+or introduce a new memory-order optimization. The access-mode contract is
+described in the official
+[JDK21 VarHandle documentation](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/invoke/VarHandle.html).
+
+WrongMethodTypeException binds the selected original no-argument constructor
+and normal typed-throw protocol; its detailed JDK message is not reproduced.
+Unsupported families, read-only writes and several implicit failures still
+produce explicit diagnostic kinds. They do not establish complete original
+typed exceptions or all VarHandle behavior. No new persistent root span,
+native resource or lock is introduced; the existing explicit/quiescent GC
+limit remains.
+
+Eight source-test groups reread all25 sites, all12 original targets, both
+family layouts and the complete emitted assembly pair. They also exercise
+reference/array/void descriptors, exclude already-provided sites and reject
+eight changed-Class, annotation, enum, selected-Code/body or field-binding
+inputs. Twenty-one native groups use the real assembly heap, canonical Class,
+runtime cast and typed-throw services, with controlled mode/constructor
+callbacks. They cover exact/nonexact mode round trips, null references,
+reference-return adaptation, void reads, typed signature errors, incoming
+failures and opaque Context preservation. Four threads make4096 calls with
+distinct receivers and Context domains. These fixtures are not original Java
+memory-order or game performance acceptance.
+
+The complete image has415 objects:412 retained, one diagnostic object replaced,
+and two new routing/runtime objects. Exact Source inverse comparison proves
+that only the25 admitted diagnostic thunks were retired. Three actual/canonical
+COFF pairs pass. The three changed objects and five retained dependencies are
+freshly materialized against the actual PE, including named relocation closure,
+initial BSS and unwind. The namespace,51 root spans,29330 ordinary roots and
+runtime DLL remain exact. The PE has65267 exports.
+
+A read-only hardware execute watch observes the actual dispatcher's return in
+an owned original-entry process. Its original Node CP13 site selects the intact
+original setter UID49106. The actual nonnull argument equals Node.item, the
+return value is zero, Context kind/pending are zero, and UID68322/PC9 and the
+nonzero exception domain remain preserved. Only debug registers are changed;
+they are restored and the process terminates naturally. This proves this
+original constructor path, not live execution of all eight modes.
+
+The separate undebugged isolated run exits naturally with86 at kind45057,
+diagnostic row2932. Strict resource checks pass with cleanup7, native error0
+and no held monitors. Main initialization/call/return markers remain110.
+The retained Context UID175260/PC127 belongs to `ab.<clinit>` assigning
+`CommandSyntaxException.ENABLE_COMMAND_STACK_TRACES`; the actual diagnostic is
+in that initialization dependency: original `BuiltInExceptions.<clinit>`,
+UID218719, BCI4, CP57/opcode186. Its real LambdaMetafactory bootstrap targets
+`lambda$static$0(Object,Object):Message`. The Context caller and actual failing
+diagnostic method are recorded separately. No successful help output, world,
+client Vulkan path, full game startup or game-integrated multicore speedup is
+claimed. The automatic launcher startup chain remains incomplete.
+
+Current receipts are under `.boom/varhandle-reference-access-v737-a`:
+`source-c/verification.json`, `source-tests-a/verification.json`,
+`machine-b/verification.json`, `native-d/verification.json`,
+`image-b/verification.json`, `PE-a/verification.json`, `run-a/execution.json`,
+`run-a/strict-reports.json`, `completion-location.json`,
+`capture-a/verification.json` and `next-original-b.json`.

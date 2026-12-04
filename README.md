@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[原版堆栈元素的汇编填充](docs/INJECTED_INVOKER_DOMAINS.md#original-stacktraceelement-materialization)已接通StackTraceElement.initStackTraceElements，按真实回溯填充类、加载器、模块、方法、文件和行号。83,445条帧记录、四组COFF比较、413对象链接、九对象实际PE及严格资源检查通过；只读硬件观察核对了原版实际生成的19个元素。16组原生测试含四线程128次调用，来源及多版本JAR检查通过。下一停点为ConcurrentLinkedQueue.Node构造器的VarHandle.set；Main仍110，帮助输出、完整游戏、世界和游戏内多核优化尚未完成。
+最新[引用字段 VarHandle 读写的汇编分派](docs/INJECTED_INVOKER_DOMAINS.md#original-reference-instance-varhandle-access)接通八种模式、25个原始调用点和12条原版实现绑定。21组汇编测试含四线程4096次调用，来源检查、415对象链接、八对象实际PE及严格资源检查通过；只读硬件观察确认原版ConcurrentLinkedQueue.Node构造器把实际非空参数写入item字段并正常返回。下一停点是Brigadier BuiltInExceptions初始化的Lambda调用；Main仍110。客户端、世界、完整游戏、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[原版堆栈元素的汇编填充](docs/INJECTED_INVOKER_DOMAINS.md#original-stacktraceelement-materialization)已接通StackTraceElement.initStackTraceElements，按真实回溯填充类、加载器、模块、方法、文件和行号。83,445条帧记录、四组COFF比较、413对象链接、九对象实际PE及严格资源检查通过；只读硬件观察核对了原版实际生成的19个元素。16组原生测试含四线程128次调用，来源及多版本JAR检查通过。
 
 此前[反射数组与异常域接线](docs/INJECTED_INVOKER_DOMAINS.md#reflection-array-allocation-with-an-exception-domain)修复了两层汇编入口对Context32异常域指针的错误检查，并通过四线程256次真实分配回归。
 
