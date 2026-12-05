@@ -156,6 +156,16 @@ pub enum Binding {
         label: String,
         source_proof: Artifact,
     },
+    /// Original static linkToStatic with an immutable full kind2 signature key.
+    /// Every user argument is explicit; no MethodHandle receiver is inserted.
+    StaticKeySignaturePolymorphic {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        declaration_uid: u32,
+        label: String,
+        source_proof: Artifact,
+    },
 }
 impl Binding {
     fn constant(&self) -> u16 {
@@ -170,7 +180,8 @@ impl Binding {
             | Self::ExactSignaturePolymorphic { constant, .. }
             | Self::StaticSignaturePolymorphic { constant, .. }
             | Self::StaticSpecialSignaturePolymorphic { constant, .. }
-            | Self::StaticVirtualSignaturePolymorphic { constant, .. } => *constant,
+            | Self::StaticVirtualSignaturePolymorphic { constant, .. }
+            | Self::StaticKeySignaturePolymorphic { constant, .. } => *constant,
             Self::InstanceField(row) => row.constant,
         }
     }
@@ -1299,11 +1310,26 @@ impl StaticLinker for Environment<'_> {
                     label,
                     source_proof,
                     ..
+                }
+                | Binding::StaticKeySignaturePolymorphic {
+                    holder,
+                    declared_slot,
+                    declaration_uid,
+                    label,
+                    source_proof,
+                    ..
                 },
             ) => {
                 let virtual_entry =
                     matches!(binding, Binding::StaticVirtualSignaturePolymorphic { .. });
-                let signature_kind = if virtual_entry { 1 } else { 3 };
+                let static_key = matches!(binding, Binding::StaticKeySignaturePolymorphic { .. });
+                let signature_kind = if virtual_entry {
+                    1
+                } else if static_key {
+                    2
+                } else {
+                    3
+                };
                 ensure!(
                     opcode == 0xb8 && !interface,
                     "Static Special signature-polymorphic binding requires original invokestatic"
@@ -1315,6 +1341,13 @@ impl StaticLinker for Environment<'_> {
                             && name == "linkToVirtual"
                             && method.descriptor == "([Ljava/lang/Object;)Ljava/lang/Object;"),
                     "Virtual signature key requires the original MethodHandle.linkToVirtual declaration"
+                );
+                ensure!(
+                    !static_key
+                        || (owner == "java/lang/invoke/MethodHandle"
+                            && name == "linkToStatic"
+                            && method.descriptor == "([Ljava/lang/Object;)Ljava/lang/Object;"),
+                    "Static signature key requires the original MethodHandle.linkToStatic declaration"
                 );
                 ensure!(
                     method.access & 0x188 == 0x188
@@ -1593,7 +1626,8 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
             | Binding::ExactSignaturePolymorphic { source_proof, .. }
             | Binding::StaticSignaturePolymorphic { source_proof, .. }
             | Binding::StaticSpecialSignaturePolymorphic { source_proof, .. }
-            | Binding::StaticVirtualSignaturePolymorphic { source_proof, .. } => {
+            | Binding::StaticVirtualSignaturePolymorphic { source_proof, .. }
+            | Binding::StaticKeySignaturePolymorphic { source_proof, .. } => {
                 inputs.push(source_proof.clone())
             }
             _ => (),

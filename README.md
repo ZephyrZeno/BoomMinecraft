@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[DMH虚调用参数规则与完整接线](docs/LAMBDAFORM_VIRTUAL_ENTRY.md)已将899字节请求的八个独立身份、16个汇编方法和ClassData初始化接入470对象镜像。来源规则从原始局部变量与指令宽度推导参数和PC；899及936字节两种真实输入分别通过344项受控汇编、22项开发JDK对照、21个来源拒例和15个内联签名拒例，277项Rust库测试通过。205个完整签名记录、229次真实汇编规范化、51对象实际PE及严格入口检查通过。只读观察确认新类型112169已定义并初始化，真实ClassData非空、失败根为0；下一请求变为948字节的invokeStaticInit类。原版虚目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[DMH静态初始化包装类](docs/LAMBDAFORM_STATIC_INIT.md)已将948字节请求接入472对象汇编镜像，保留原internalMemberNameEnsureInit和独立kind2完整键。282项Rust库测试、344项受控ASM、26项开发JDK对照、七组／12次实际签名桥与静态分派请求、213个完整键及245次真实规范化通过；全部49个新增／替换对象和三个保留依赖通过实际PE核对。只读观察确认新类型112177已定义、初始化并保存真实ClassData，下一请求变为880字节的invokeStaticInit(Object,int,int)int。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[DMH虚调用参数规则与完整接线](docs/LAMBDAFORM_VIRTUAL_ENTRY.md)已将899字节请求的八个独立身份、16个汇编方法和ClassData初始化接入470对象镜像。来源规则从原始局部变量与指令宽度推导参数和PC；899及936字节两种真实输入分别通过344项受控汇编、22项开发JDK对照、21个来源拒例和15个内联签名拒例，277项Rust库测试通过。205个完整签名记录、229次真实汇编规范化、51对象实际PE及严格入口检查通过。只读观察确认新类型112169已定义并初始化，真实ClassData非空、失败根为0；下一请求变为948字节的invokeStaticInit类。原版虚目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
 此前[MethodHandle虚调用汇编分派](docs/METHOD_HANDLE_VIRTUAL_INTRINSIC.md)接通12,183个原声明的完整既有分派表，以及解析与缓存发布的两份独立登记。六组来源／15拒例、41组193次原生请求、466对象链接、十对象实际PE核对和严格入口检查通过。只读观察确认入口越过原resolveOrFail／UID45852／PC330，下一停点为ClassDefiner.defineClass／UID47313／PC57的新936字节LambdaForm$DMH；完整原始定义参数与Class已保存。原版虚目标的游戏内执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 

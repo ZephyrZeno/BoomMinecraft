@@ -118,7 +118,13 @@ def _field_inputs(summary,prefix,prior_slots,raw_reader):
     return rows,arena,ranges
 
 
-def _method_pair(methods,injected=False,generic=False,virtual=False):
+def _method_pair(methods,injected=False,generic=False,virtual=False,static_init=False):
+    if static_init:
+        require(len(methods)==2 and methods[0]['name']=='invokeStaticInit'and methods[0]['access']==8 and
+            re.fullmatch(r'\((?:Ljava/lang/Object;){1,32}\)I',methods[0]['descriptor'])is not None and
+            (methods[1]['name'],methods[1]['descriptor'],methods[1]['access'])==('<clinit>','()V',8),
+            'Original Object-argument initializing static int entry and ClassData initializer required')
+        return
     if virtual:
         require(len(methods)==2 and methods[0]['name']=='invokeVirtual'and methods[0]['access']==8 and
             re.fullmatch(r'\((?:Ljava/lang/Object;){2,32}\)I',methods[0]['descriptor'])is not None and
@@ -178,7 +184,7 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     if generic:
         require(name=='java.lang.invoke.LambdaForm$MH/0x'+format(type_id,'016x'),
                 'Generic static-entry source remains in the original MH Class domain')
-    _method_pair(methods,injected,generic,slot.get('definition_profile')=='lambdaform-dmh-virtual')
+    _method_pair(methods,injected,generic,slot.get('definition_profile')=='lambdaform-dmh-virtual',slot.get('definition_profile')=='lambdaform-dmh-static-init')
     if injected:return
     field=slot['static_field']
     require(field['id']==field_uid and field['index']==0 and field['access']==0x18 and
@@ -243,10 +249,10 @@ def _prepare(summary,prefix,prior_slots,namespace,raw_class,current_units,*,prio
         require(raw.name=='java/lang/invoke/LambdaForm$MH' and
                 all(s.get('definition_profile')=='lambdaform-mh-static-entry'for s in slots),
                 'Exact generic MH static-entry namespace/slot source profile required')
-    if namespace.get('definition_profile')=='lambdaform-dmh-virtual':
-        require(raw.name=='java/lang/invoke/LambdaForm$DMH'and all(s.get('definition_profile')=='lambdaform-dmh-virtual'for s in slots),
+    if namespace.get('definition_profile')in('lambdaform-dmh-virtual','lambdaform-dmh-static-init'):
+        require(raw.name=='java/lang/invoke/LambdaForm$DMH'and all(s.get('definition_profile')==namespace['definition_profile']for s in slots),
             'Actual DMH virtual profile and original class name required')
-    if not captured:_method_pair(methods,injected,generic,namespace.get('definition_profile')=='lambdaform-dmh-virtual')
+    if not captured:_method_pair(methods,injected,generic,namespace.get('definition_profile')=='lambdaform-dmh-virtual',namespace.get('definition_profile')=='lambdaform-dmh-static-init')
     declaration=None if injected or captured else raw.fields[0]
     if declaration is not None:
         require(declaration['access']==0x18 and declaration['descriptor']=='Ljava/lang/invoke/LambdaForm;',

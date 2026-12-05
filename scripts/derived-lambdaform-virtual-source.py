@@ -16,17 +16,18 @@ PROFILE='lambdaform-dmh-virtual'
 SCHEMA='source_bound_LambdaForm_virtual_entry_v1'
 
 
-def entry_arity(descriptor):
+def entry_arity(descriptor,*,minimum_arguments=2):
     match=re.fullmatch(r'\(((?:Ljava/lang/Object;)+)\)I',descriptor)
     require(match is not None,'Object parameters and an exact int virtual result required')
     count=len(match[1])//len('Ljava/lang/Object;')
-    require(2<=count<=32,'Virtual entry needs a MethodHandle, receiver and at most32 raw slots')
+    require(minimum_arguments in(1,2)and minimum_arguments<=count<=32,
+        'Original entry needs its MethodHandle/receiver domain and at most32 raw slots')
     return count
 
 
-def entry_shape(descriptor,program):
+def entry_shape(descriptor,program,*,minimum_arguments=2):
     """Follow original local operands; PCs depend on the source instruction widths."""
-    count=entry_arity(descriptor)
+    count=entry_arity(descriptor,minimum_arguments=minimum_arguments)
     require(len(program)==count+6,'Complete original virtual-entry instruction inventory required')
     def local(instruction,index,load):
         op=instruction['wide_opcode']or instruction['opcode']

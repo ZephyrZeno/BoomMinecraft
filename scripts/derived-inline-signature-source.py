@@ -14,6 +14,8 @@ V=load('inline_virtual_key_source','method-handle-link-virtual-source.py')
 S=load('inline_special_key_source','method-handle-link-special-source.py')
 R=load('inline_complete_packet_reader','derived-signature-rebase-source.py')
 F=load('inline_original_virtual_Code','derived-lambdaform-virtual-source.py')
+K=load('inline_original_static_keys','method-handle-link-static-key-source.py')
+T=load('inline_original_static_init_Code','derived-lambdaform-static-init-source.py')
 require=V.require
 
 
@@ -22,6 +24,7 @@ def validate_model(model):
     require(type(model.get('signature_kind'))is int,'Exact numeric signature kind required')
     if model.get('schema')==V.SCHEMA and model['signature_kind']==1:return V.validate_model(model)
     if model.get('schema')==S.SCHEMA and model['signature_kind']==3:return S.validate_model(model)
+    if model.get('schema')==K.SCHEMA and model['signature_kind']==2:return K.validate_model(model)
     raise ValueError('Unqualified inline key schema/kind')
 
 
@@ -69,3 +72,14 @@ def virtual_consumers(namespace,carrier,assembly,bspc,sorts):
     return dict(verified=True,schema='source_bound_virtual_inline_consumers_v1',consumers=rows,key_count=len(rows),
         BSPC_type_capacity=bspc['type_capacity'],source_epoch=bspc['source_epoch'],namespace_token=bspc['namespace_token'],
         native_calls_executed=0,new_complete_packets_generated=False,assembly_unchanged=True)
+
+
+static_init_consumers,STATIC_INIT_SOURCE_INVERSE=K.H.project(virtual_consumers,[
+    ("namespace['definition_profile']==carrier['profile']=='lambdaform-dmh-virtual'","namespace['definition_profile']==carrier['profile']=='lambdaform-dmh-static-init'"),
+    ("site['signature_kind']==1","site['signature_kind']==2"),
+    ("site['original_declaration_uid']==46747","site['original_declaration_uid']==46748"),
+    ("model['original_native_declaration']['UID']==46747","model['original_native_declaration']['UID']==46748"),
+    ("PC=shape['virtual_PC']","PC=shape['static_PC']"),
+    ("uses[0]['PCs']==[shape['virtual_PC']]","uses[0]['PCs']==[shape['static_PC']]"),
+    ('signature_kind=1,current_type_capacity','signature_kind=2,current_type_capacity'),
+    ("schema='source_bound_virtual_inline_consumers_v1'","schema='source_bound_static_init_inline_consumers_v1'")],dict(V=K,F=T))
