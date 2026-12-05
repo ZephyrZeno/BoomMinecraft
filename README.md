@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[原RecordCodecBuilder完整Lambda批次](docs/ORIGINAL_RECORD_CODEC_BUILDER.md)已接通全部六个现场、18个汇编方法与五个引用字段，复用已有资格的原实现。456对象完整链接、47个改变对象与三个保留依赖的实际PE核对、严格原版入口检查通过；只读观察确认原MapCodec参数正确保存。入口越过RecordCodecBuilder.of的CP33／row132624，下一停点为RecordCodecBuilder$Instance.ap2的CP31／row132963。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[多引用捕获私有nest Lambda汇编接线](docs/CAPTURED_PRIVATE_NEST_LAMBDA.md)已接通原Instance全部十个现场、30个方法和37个引用字段。六组来源／14拒例、712项受控原生测试、41项开发JDK对照、458对象链接、50对象实际PE核对与严格原版入口检查通过；只读观察确认三个原RecordCodecBuilder引用正确保存。入口越过Instance.ap2的CP31／row132963，下一停点为Codec.withAlternative的CP63／row2958。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[原RecordCodecBuilder完整Lambda批次](docs/ORIGINAL_RECORD_CODEC_BUILDER.md)已接通全部六个现场、18个汇编方法与五个引用字段，复用已有资格的原实现。456对象完整链接、47个改变对象与三个保留依赖的实际PE核对、严格原版入口检查通过；只读观察确认原MapCodec参数正确保存。入口越过RecordCodecBuilder.of的CP33／row132624，下一停点为RecordCodecBuilder$Instance.ap2的CP31／row132963。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
 此前[原版RecordCodecBuilder启动接线](docs/RECORD_BUILDER_LAMBDA_INTEGRATION.md)已将三个Lambda、九个生成汇编方法和四个原版依赖方法接入454对象镜像。完整链接、50个改变对象与三个保留依赖的实际PE核对、严格原版入口检查通过；只读硬件观察确认原CP1288工厂成功返回。入口越过原axw.d的CP1288／row132816，下一停点为RecordCodecBuilder.of的CP33／row132624。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 

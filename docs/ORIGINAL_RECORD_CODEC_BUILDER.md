@@ -1,5 +1,8 @@
 # Original RecordCodecBuilder Lambda batch
 
+后续[Instance私有nest接线](CAPTURED_PRIVATE_NEST_LAMBDA.md)已形成458对象实际镜像，
+越过本文CP31停点；本文保留456对象父阶段的实现与验证范围。
+
 原 `RecordCodecBuilder` 的完整六个Lambda现场已接入实际汇编镜像。原版入口已越过
 `of`／UID222738／CP33／row132624，下一停点为 `RecordCodecBuilder$Instance.ap2`／
 UID222769／CP31／row132963。Main仍为110：已初始化、已调用、尚未返回；完整原版、
