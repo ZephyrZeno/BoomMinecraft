@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[DMH静态调用的double参数](docs/LAMBDAFORM_STATIC_DOUBLE.md)已将868字节D/D请求接入484对象汇编镜像，保留原internalMemberName、完整64位参数和kind2完整键。四组来源／34拒例、456项受控ASM、26项开发JDK对照、F／J路径重跑及十五组／40次生产分派请求通过；Rust输入未变，复用此前287项库测试资格。261键、341次真实规范化、全部55个改变对象与三个保留依赖的实际PE核对通过。只读观察确认新类型112225已定义、初始化并保存真实ClassData，下一请求为882字节的invokeStaticInit(Object,double,double)int，来源已资格核对，尚未接线。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[DMH静态初始化的double参数](docs/LAMBDAFORM_STATIC_INIT_DOUBLE.md)已将882字节初始化D/D请求接入486对象汇编镜像，保留原EnsureInit helper、完整64位参数和kind2完整键。四组来源／34拒例、440项受控ASM及26项开发JDK初始化对照通过；既有资格逐项复核，Rust输入未变，复用此前287项库测试记录。269键、357次真实规范化、全部56个改变对象与三个保留依赖的实际PE核对通过。只读观察确认新类型112233已定义、初始化并保存真实ClassData，下一请求为863字节的invokeStatic(Object,long)int，来源已资格核对，尚未接线。Python和辅助进程已改为无窗口执行并写日志。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[DMH静态调用的double参数](docs/LAMBDAFORM_STATIC_DOUBLE.md)已将868字节D/D请求接入484对象汇编镜像，保留原internalMemberName、完整64位参数和kind2完整键。四组来源／34拒例、456项受控ASM、26项开发JDK对照、F／J路径重跑及十五组／40次生产分派请求通过；Rust输入未变，复用此前287项库测试资格。261键、341次真实规范化、全部55个改变对象与三个保留依赖的实际PE核对通过。只读观察确认新类型112225已定义、初始化并保存真实ClassData，下一请求为882字节的invokeStaticInit(Object,double,double)int，来源已资格核对，尚未接线。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
 此前[DMH静态初始化的浮点参数](docs/LAMBDAFORM_STATIC_INIT_FLOAT.md)已将880字节初始化F/F请求接入482对象汇编镜像，保留原EnsureInit helper、低32位浮点参数和独立kind2完整键。四组来源／32拒例、456项受控ASM、26项开发JDK延迟初始化及失败次序对照，以及既有引用／I／J和非初始化F路径回归通过；Rust输入未变，复用此前287项库测试资格。253键、325次真实规范化、全部54个改变对象与三个保留依赖的实际PE核对通过。只读观察确认新类型112217已定义、初始化并保存真实ClassData，下一请求为868字节的invokeStatic(Object,double,double)int，来源已资格核对，尚未接线。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
