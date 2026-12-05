@@ -20,6 +20,7 @@ run,RUN_SOURCE_INVERSE=H.project(V.run,[
             if scalar_slots:
                 parameters=F.entry_parameters(raw.methods[0]['descriptor'])
                 pairs=((0,0x80000000),(0x7f800000,0xff800000),(0x7fc00001,0xffc12345),(0x7f800001,0xff800001),(1,0x007fffff),(0x3f800000,0xbf800000),(0x1234567880000000,0xfedcba987fc54321))if'F'in parameters else((0,0x8000000000000000),(0x7ff0000000000000,0xfff0000000000000),(0x7ff8000000000001,0xfff8123456789abc),(0x7ff0000000000001,0xfff0000000000001),(1,0x000fffffffffffff),(0x3ff0000000000000,0xbff0000000000000),(0x7fefffffffffffff,0x0010000000000000))if'D'in parameters else((0,0),(1,0xffffffffffffffff),(0x8000000000000000,0x7fffffffffffffff),(0x100000000,0xfedcba9880000001),(0x7fffffffffffffff,0x8000000000000000),(0xffffffffffffffff,0xffffffff00000000))
+                if len(scalar_slots)==1:pairs=tuple(dict.fromkeys((value,)for pair in pairs for value in pair))
                 for pair in pairs:
                     arguments=(U64*count)(*argv)
                     for index,position in enumerate(scalar_slots):arguments[position]=pair[index%2]
