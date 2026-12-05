@@ -48,7 +48,6 @@ def run(args):
     prefix = read(namespace['base_prefix'])
     original_proof = read(proof['original_Code_projection'])
     selection = read(original_proof['new_source'])
-    old_selection = read(original_proof['previous_source'])
     records = namespace['new_normal_additions']
     paths = {record['type_id']: Path(record['class_file']['path']) for record in records}
     rejected, passed = [], []
@@ -89,7 +88,10 @@ def run(args):
         reverse = api.propose(sources, prior, selection, list(reversed(requests)), mirrors, lambda cid, plan: paths[cid])
         assert reverse['records'] == records and reverse['class_bytes'] == proposal['class_bytes']
         passed.append('request_order_is_deterministic')
-        reject('unselected_original_implementation_bodies', lambda: api.propose(sources, prior, old_selection, requests, mirrors, lambda cid, plan: paths[cid]))
+        missing_body = copy.deepcopy(selection)
+        implementation = records[0]['contract']['implementation_member']['method']
+        del missing_body['selected_function_sha256']['boom_m' + str(implementation) + '_body']
+        reject('missing_original_implementation_body', lambda: api.propose(sources, prior, missing_body, requests, mirrors, lambda cid, plan: paths[cid]))
         reject('duplicate_original_CP', lambda: api.propose(sources, prior, selection, requests + requests[:1], mirrors, lambda cid, plan: paths[cid]))
         changed = dict(prior, type_capacity=True)
         reject('bool_type_identity', lambda: api.propose(sources, changed, selection, requests, mirrors, lambda cid, plan: paths[cid]))

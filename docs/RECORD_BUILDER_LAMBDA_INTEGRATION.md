@@ -1,5 +1,8 @@
 # Original record-builder Lambda integration
 
+后续[原RecordCodecBuilder完整批次](ORIGINAL_RECORD_CODEC_BUILDER.md)已形成456对象实际
+镜像，越过本文CP33停点；本文保留454对象父阶段的实现和验证范围。
+
 原 `axw.d` 的三个 Lambda 和四个原版依赖方法已接入实际汇编镜像。原版入口运行已越过
 CP1288／row132816，下一停点为 `RecordCodecBuilder.of`／UID222738／CP33／row132624。
 Main 标记仍为110：已初始化、已调用、尚未返回。完整原版、世界和客户端均未启动成功。
