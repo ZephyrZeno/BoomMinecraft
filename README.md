@@ -4,6 +4,8 @@ An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java
 
 最新[私有接口 Lambda 汇编接线](docs/PRIVATE_INTERFACE_LAMBDA.md)补齐原Codec.fieldOf的REF9调用，新增一个闭包类、三个汇编方法和两个引用字段。七组来源／19拒例、105项原生夹具、19项开发JDK对照，以及450对象链接、50对象实际PE核对和严格原版入口检查通过；只读硬件观察确认原Codec和String参数按顺序保存。入口越过row132565，下一停点为原axw.d的CP1288／row132816。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
+新增[真实构造器的拆箱汇编后端](docs/UNBOXING_CONSTRUCTOR_LAMBDA.md)，为原axw.d的完整三个Lambda现场生成九个方法，补入四个原方法及真实Float拆箱调用。五组来源／14拒例、59项受控原生调用和13项开发JDK对照通过。该批次仍需接入完整游戏图；当前实际游戏权威保持上文450对象镜像，未将构建和组件检查计作原版启动推进。
+
 此前[原版 serialization.codecs 方法族接线](docs/ORIGINAL_SERIALIZATION_CODECS.md)将267个原方法、815个编译器汇编过程、12个原类状态和三个静态引用字段接入448对象镜像。七个新增／替换对象与五个保留依赖的完整PE核对、严格原版入口与清理检查通过；只读硬件观察确认原ListCodec.toString实际返回“ListCodec[Float]”。入口越过row64344，推进到Codec.fieldOf的CP179／row132565。后续进展见上文。
 
 此前[原版初始化 Lambda 完整镜像接线](docs/ORIGINAL_INITIALIZER_LAMBDA_INTEGRATION.md)将40个生成类、120个汇编方法与71个原版方法接入445对象镜像，补齐19个原类状态、71个静态字段及两个原异常表。52个新增／替换对象与三个保留依赖的完整PE核对、严格原版入口与清理检查通过；只读硬件观测确认CP1407工厂实际返回类型112065的零字段对象。入口已越过CP1407，推进到原ListCodec.toString／row64344。后续进展见上文。
