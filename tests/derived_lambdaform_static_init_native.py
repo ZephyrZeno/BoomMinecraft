@@ -9,6 +9,11 @@ def load(name,path):
 V=load('static_init_native_original_tests',ROOT/'tests/derived_lambdaform_virtual_native.py')
 F=load('static_init_native_original_Code',ROOT/'scripts/derived-lambdaform-static-init-source.py')
 H=V.H
+def _arguments(source,raw,values,integer,ffi):
+    parameters=source.entry_parameters(raw.methods[0]['descriptor'])
+    return(integer*len(parameters))(*(ffi.addressof(values[index])if kind!='I'else 0xffffffff80000001 if index%2 else 0xfedcba987fffffff for index,kind in enumerate(parameters)))
+def _expected_arguments(source,raw,arguments):
+    return[int(value)&0xffffffff if kind=='I'else value for kind,value in zip(source.entry_parameters(raw.methods[0]['descriptor'])[1:],list(arguments)[1:])]
 base_peers,PEER_DOMAIN_SOURCE_INVERSE=H.project(V.peers,[],dict(F=F))
 def peers(imports,slots):
     oldimports=[name.replace('boom_m45856','boom_m45855')for name in imports]
@@ -19,7 +24,18 @@ def peers(imports,slots):
 run,RUN_SOURCE_INVERSE=H.project(V.run,[
     ("ids['boom_m45855']","ids['boom_m45856']"),
     ("for helper in('boom_trace_enter','boom_m45855'","for helper in('boom_trace_enter','boom_m45856'"),
-    ("g['key_kind'].value==1","g['key_kind'].value==2")],dict(F=F,peers=peers,__file__=__file__))
+    ("g['key_kind'].value==1","g['key_kind'].value==2"),
+    ('argv=(U64*count)(*(T.addressof(v)for v in values[:count]))','argv=_arguments(F,raw,values,U64,T)'),
+    ('==list(argv)[1:]+[T.addressof(member)]','==_expected_arguments(F,raw,argv)+[T.addressof(member)]'),
+    ("            for field,value in(('kind',23),('pending',0x123456789ABC)):","""            integer_slots=[index for index,kind in enumerate(F.entry_parameters(raw.methods[0]['descriptor']))if kind=='I']
+            if integer_slots:
+                for pair in((0,0),(0xffffffff,1),(0x80000000,0x7fffffff),(0x100000000,0xfedcba9880000001),(0x7fffffff,0x80000000),(0xffffffffffffffff,0xffffffff00000000)):
+                    arguments=(U64*count)(*argv)
+                    for index,position in enumerate(integer_slots):arguments[position]=pair[index%2]
+                    reset();context=ctx();g['virtual_result'].value=0x80000001;result=call(name,context,arguments)
+                    good(name,'typed_int_arguments_'+str(pair),result==0x80000001 and context.kind==context.pending==0 and context.depth==3 and
+                        [g['arg'+str(index)].value for index in range(count)]==_expected_arguments(F,raw,arguments)+[T.addressof(member)])
+            for field,value in(('kind',23),('pending',0x123456789ABC)):""")],dict(F=F,peers=peers,_arguments=_arguments,_expected_arguments=_expected_arguments,__file__=__file__))
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     for name in('namespace','compiled','output'):parser.add_argument('--'+name,type=Path,required=True)

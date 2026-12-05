@@ -74,6 +74,19 @@ def run(args):
         def gc(f):
             member,signature=prepared(f);f.put32(f.typed_state,12,2);f.put64(f.typed_state,40,member);f.put64(f.typed_state,16,0x80000001);check(f.invoke_key(signature,[f.other,f.object_holder,member])&0xffffffff==0x80000001 and not f.ctx.kind,'Real callback collector and scalar return');check(U.from_address(C.addressof(f.typed_state)+48).value==1,'Actual control survives collector');return dict(requests=1,actual_collections=1)
         case('actual_callback_gc_and_non_oop_int',gc)
+        def integer_target(f):
+            ids=[f.canonical_ids['I']]*2;result=f.canonical_ids['I'];member=f.target(ids,result);signature=f.key(ids+[f.canonical_ids['MemberName']],result);f.legacy_publish(2,ids+[f.canonical_ids['MemberName']],result);return member,signature
+        def integer_arguments(f):
+            member,signature=integer_target(f);f.put64(f.typed_state,16,0x80000001)
+            pairs=[(0,0),(0xffffffff,1),(0x80000000,0x7fffffff),(0x7fffffff,0x80000000),(1,0xffffffff),(0xffffffff,0xffffffff)]
+            for a,b in pairs:
+                check(f.invoke_key(signature,[a,b,member])&0xffffffff==0x80000001 and not f.ctx.kind,'Actual I/I signature bridge and int result');check(list((Q*2).from_address(C.addressof(f.typed_state)+64))==[a,b],'Exact scalar argument order')
+            return dict(requests=len(pairs),integer_user_slots_are_not_receivers=True)
+        case('kind2_int_int_argument_flow',integer_arguments)
+        def integer_pointer_bits(f):
+            member,signature=integer_target(f);orphan=f.new_rmn();f.put32(f.typed_state,12,2);f.put64(f.typed_state,40,orphan);f.put64(f.typed_state,16,0x80000001)
+            check(f.invoke_key(signature,[orphan,0x80000001,member])&0xffffffff==0x80000001 and not f.ctx.kind,'Scalar bits resembling an oop must not be dereferenced');check(U.from_address(C.addressof(f.typed_state)+48).value==0,'Unrooted object is collected despite its address in an I slot');return dict(requests=1,actual_collections=1,oop_shaped_int_not_a_root=True)
+        case('int_bits_do_not_keep_heap_object_alive',integer_pointer_bits)
     for ref in inputs:assert artifact(ref['path'])==ref
     path=out/'verification.json';path.write_text(json.dumps(dict(verified=True,fixture=proofref,typed_unit=proof['typed_unit'],signature_bridge=proof['signature_bridge'],cases=cases,case_count=len(cases),request_count=sum(row['requests']for row in cases),actual_production_bridge_and_typed_dispatch_executed=True,all_owners_and_heaps_closed=True,controlled_metadata_and_target_callbacks=True,original_Java_or_game_executed=False,inputs=inputs,inputs_before_after_equal=True,full_game_ready=False),indent=2)+'\n',encoding='utf8');print(json.dumps(dict(verified=True,verification=artifact(path))),flush=True)
 

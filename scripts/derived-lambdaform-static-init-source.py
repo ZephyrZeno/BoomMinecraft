@@ -14,12 +14,30 @@ PROFILE='lambdaform-dmh-static-init'
 SCHEMA='source_bound_LambdaForm_static_init_entry_v1'
 
 def entry_arity(descriptor):
-    return V.entry_arity(descriptor,minimum_arguments=1)
+    return len(entry_parameters(descriptor))
+
+def entry_parameters(descriptor):
+    parameters,result=C.P.signature(descriptor)
+    require(result=='I'and 1<=len(parameters)<=32 and parameters[0]=='Ljava/lang/Object;'and
+        all(value in('Ljava/lang/Object;','I')for value in parameters),
+        'Initializing static entry requires its Object MethodHandle, exact Object/I slots and int result')
+    return parameters
 
 def entry_shape(descriptor,program):
-    shape=V.entry_shape(descriptor,program,minimum_arguments=1)
-    shape['static_PC']=shape.pop('virtual_PC')
-    return shape
+    parameters=entry_parameters(descriptor);count=len(parameters)
+    require(len(program)==count+6,'Complete original initializing-static instruction inventory required')
+    def local(instruction,index,kind):
+        op=instruction['wide_opcode']or instruction['opcode'];generic,short={'A':(25,42),'I':(21,26),'store':(58,75)}[kind]
+        return(op==generic or index<4 and op==short+index)and instruction['operand']==dict(Local=index)
+    require(local(program[0],0,'A')and program[1]['opcode']==184 and local(program[2],count,'store')and
+        all(local(instruction,index,'I'if index<count and parameters[index]=='I'else'A')for index,instruction in enumerate(program[3:-3],1))and
+        [instruction['opcode']for instruction in program[-3:]]==[192,184,172],
+        'Original initialized MemberName, typed ordered user loads, control cast and int return required')
+    require(program[0]['pc']==0 and all(a['next']==b['pc']for a,b in zip(program,program[1:])),
+        'Complete contiguous initializing-static Code required')
+    return dict(argument_count=count,input_reference_locals=[index for index,value in enumerate(parameters)if value!='I'],
+        cast_PC=program[-3]['pc'],static_PC=program[-2]['pc'],return_PC=program[-1]['pc'],
+        target_descriptor='('+''.join(parameters[1:])+'Ljava/lang/invoke/MemberName;)I')
 
 qualify,QUALIFIER_SOURCE_INVERSE=H.project(V.qualify,[
     ("methods[0]['name']=='invokeVirtual'","methods[0]['name']=='invokeStaticInit'"),

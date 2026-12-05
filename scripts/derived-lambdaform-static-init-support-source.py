@@ -14,6 +14,20 @@ require=F.require
 def _static_key(site):
     model=site['key_model'];return model,K.validate_model(model)
 
+def _reference_maps(namespace,carrier):
+    for reserved,compiled in zip(namespace['slots'],carrier['slots']):
+        descriptor=reserved['methods'][0]['descriptor'];parameters=F.entry_parameters(descriptor)
+        proof=F.N.read(namespace['definition_source']);shape=F.entry_shape(descriptor,proof['original_entry_program'])
+        rows=compiled['methods'][0]['reference_maps'];maps={row['pc']:row for row in rows};program=proof['original_entry_program']
+        inputs=shape['input_reference_locals'];locals_=inputs+[len(parameters)];expected={program[0]['pc']:(inputs,[]),program[1]['pc']:(inputs,[0]),program[2]['pc']:(inputs,[0])};operands=[]
+        for index,instruction in enumerate(program[3:-3],1):
+            expected[instruction['pc']]=(locals_,list(operands))
+            if index==len(parameters)or parameters[index]!='I':operands.append(index-1)
+        expected.update({shape['cast_PC']:(locals_,list(operands)),shape['static_PC']:(locals_,list(operands)),shape['return_PC']:(locals_,[])})
+        require(len(maps)==len(rows)==len(program)and maps.keys()==expected.keys()and
+            all((maps[pc]['local_slots'],maps[pc]['operand_values'])==value for pc,value in expected.items()),
+            'Original reference locals/control operands required; exact I slots and result cannot be GC roots')
+
 _validate,VALIDATOR_SOURCE_INVERSE=H.project(B._validated_slots,[
     ("'lambdaform-mh-static-entry'), \"Unknown hidden support compilation profile\"","'lambdaform-mh-static-entry', 'lambdaform-dmh-static-init'), \"Unknown hidden support compilation profile\""),
     ("special = compilation_profile == 'lambdaform-dmh-special'","static_init = compilation_profile == 'lambdaform-dmh-static-init'\n    special = static_init or compilation_profile == 'lambdaform-dmh-special'"),
@@ -34,7 +48,8 @@ validate,VALIDATE_SOURCE_INVERSE=H.project(V.validate,[
     ("'StaticVirtualSignaturePolymorphic'}and","'StaticKeySignaturePolymorphic'}and"),
     ("groups['StaticVirtualSignaturePolymorphic'][0]['constant']==proof['virtual_constant']","groups['StaticKeySignaturePolymorphic'][0]['constant']==proof['static_constant']"),
     ("site['constant']==proof['virtual_constant']","site['constant']==proof['static_constant']"),
-    ("PC=shape['virtual_PC']","PC=shape['static_PC']")],dict(F=F,_validate=_validate))
+    ("PC=shape['virtual_PC']","PC=shape['static_PC']"),
+    ("shape=F.entry_shape(namespace['slots'][0]['methods'][0]['descriptor'],proof['original_entry_program'])","_reference_maps(namespace,carrier)\n    shape=F.entry_shape(namespace['slots'][0]['methods'][0]['descriptor'],proof['original_entry_program'])")],dict(F=F,_validate=_validate,_reference_maps=_reference_maps))
 
 assembly,ASSEMBLY_SOURCE_INVERSE=H.project(V.assembly,[],dict(F=F,validate=validate,_render=_render,
     VALIDATOR_SOURCE_INVERSE=VALIDATOR_SOURCE_INVERSE,RENDERER_SOURCE_INVERSE=RENDERER_SOURCE_INVERSE))
