@@ -1,5 +1,8 @@
 # Original initializer Lambda full-image integration
 
+后续[原版 serialization.codecs 方法族接线](ORIGINAL_SERIALIZATION_CODECS.md)已越过本轮的
+ListCodec 停点。下文保留本轮 445 对象镜像的实际验证范围。
+
 原版 `axw.<clinit>()V` 的 40 个零捕获 Lambda 已作为真实汇编代码和普通类元数据
 接入完整的 445 对象候选镜像。原版入口实际越过此前的 BCI26／CP1407／row2391，
 下一处停止点为 `com/mojang/serialization/codecs/ListCodec.toString()Ljava/lang/String;`，
