@@ -729,6 +729,162 @@ fn static_special_key_does_not_accept_old_mode_or_different_provider() {
     }
 }
 
+fn replace_fixture_utf(bytes: &mut Vec<u8>, before: &str, after: &str) {
+    let mut needle = vec![1];
+    u2(&mut needle, before.len() as u16);
+    needle.extend(before.as_bytes());
+    let positions: Vec<_> = bytes
+        .windows(needle.len())
+        .enumerate()
+        .filter_map(|(at, value)| (value == needle).then_some(at))
+        .collect();
+    assert_eq!(positions.len(), 1);
+    let mut replacement = vec![1];
+    u2(&mut replacement, after.len() as u16);
+    replacement.extend(after.as_bytes());
+    bytes.splice(positions[0]..positions[0] + needle.len(), replacement);
+}
+
+fn virtual_result_fixture(result: &str, opcode: u8) -> Fixture {
+    let mut f = static_sigpoly_result_fixture(result, opcode);
+    let Binding::StaticSignaturePolymorphic {
+        constant,
+        holder,
+        declared_slot,
+        declaration_uid,
+        label,
+        source_proof,
+    } = f.plan.bindings.remove(0)
+    else {
+        unreachable!()
+    };
+    let mut caller = f.template.input.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut caller, "p/Native", "java/lang/invoke/MethodHandle");
+    replace_fixture_utf(&mut caller, "dispatch", "linkToVirtual");
+    rebind_fixture_capture(&mut f, &caller);
+    let target = f
+        .plan
+        .original_types
+        .iter_mut()
+        .find(|t| t.runtime_type_id == holder)
+        .unwrap();
+    let mut bytes = target.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut bytes, "p/Native", "java/lang/invoke/MethodHandle");
+    replace_fixture_utf(&mut bytes, "dispatch", "linkToVirtual");
+    target.class_file = write(f.dir.path(), "VirtualMethodHandle.class", &bytes);
+    let mut proof: serde_json::Value =
+        serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof
+        .as_object_mut()
+        .unwrap()
+        .remove("source_callsite_mode");
+    proof["source_signature_kind"] = serde_json::json!(1);
+    proof["entry_point"] = serde_json::json!("boom_mhn_intrinsic_signature_invoke");
+    let source_proof = write(
+        f.dir.path(),
+        "virtual-key-site.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    f.plan
+        .bindings
+        .push(Binding::StaticVirtualSignaturePolymorphic {
+            constant,
+            holder,
+            declared_slot,
+            declaration_uid,
+            label,
+            source_proof,
+        });
+    f
+}
+
+#[test]
+fn static_virtual_key_preserves_exact_i_and_explicit_receiver() {
+    let f = virtual_result_fixture("I", 0xac);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_static_sigpoly_test\n"));
+    assert!(!out.assembly.contains("_external_receiver"));
+    assert!(!out.assembly.contains("call boom_m77"));
+    assert_eq!(out.methods[0].original_pcs, vec![0, 1, 2, 3, 6]);
+    assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0, 2]);
+    assert!(
+        out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 6)
+            .unwrap()
+            .operand_values
+            .is_empty()
+    );
+    assert!(!out.runtime_admission_complete);
+}
+
+#[test]
+fn static_virtual_key_keeps_reference_and_void_returns() {
+    for (result, opcode) in [("Ljava/lang/Object;", 0xb0), ("V", 0xb1)] {
+        let f = virtual_result_fixture(result, opcode);
+        emit(&f.template, &f.definition, &f.plan).unwrap();
+    }
+}
+
+#[test]
+fn static_virtual_key_rejects_special_mode_provider_and_opcode() {
+    for (key, value) in [
+        ("source_signature_kind", serde_json::json!(3)),
+        ("source_callsite_mode", serde_json::json!(3)),
+        ("source_opcode", serde_json::json!(182)),
+        (
+            "entry_point",
+            serde_json::json!("boom_mhn_link_static_external"),
+        ),
+    ] {
+        let mut f = virtual_result_fixture("I", 0xac);
+        let Binding::StaticVirtualSignaturePolymorphic { source_proof, .. } =
+            &mut f.plan.bindings[0]
+        else {
+            unreachable!()
+        };
+        let mut proof: serde_json::Value =
+            serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+        proof[key] = value;
+        *source_proof = write(
+            f.dir.path(),
+            "wrong-virtual-key.json",
+            &serde_json::to_vec(&proof).unwrap(),
+        );
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
+
+#[test]
+fn static_virtual_key_requires_original_link_to_virtual_name() {
+    let mut f = virtual_result_fixture("I", 0xac);
+    let mut caller = f.template.input.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut caller, "linkToVirtual", "linkToStatic");
+    rebind_fixture_capture(&mut f, &caller);
+    let target = f
+        .plan
+        .original_types
+        .iter_mut()
+        .find(|t| t.runtime_type_id == 40001)
+        .unwrap();
+    let mut bytes = target.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut bytes, "linkToVirtual", "linkToStatic");
+    target.class_file = write(f.dir.path(), "WrongMethodHandle.class", &bytes);
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
+#[test]
+fn static_virtual_key_rejects_unprovided_scalar_results() {
+    for (result, opcode) in [("Z", 0xac), ("J", 0xad), ("F", 0xae), ("D", 0xaf)] {
+        let f = virtual_result_fixture(result, opcode);
+        assert!(
+            emit(&f.template, &f.definition, &f.plan).is_err(),
+            "{result}"
+        );
+    }
+}
+
 fn rebind_fixture_capture(f: &mut Fixture, bytes: &[u8]) {
     let path = f.dir.path();
     let class_file = write(path, "VirtualCaller.class", bytes);

@@ -146,6 +146,16 @@ pub enum Binding {
         label: String,
         source_proof: Artifact,
     },
+    /// Original static linkToVirtual with a full kind1 signature key.
+    /// The existing receiver is explicit; the native declaration has no Code.
+    StaticVirtualSignaturePolymorphic {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        declaration_uid: u32,
+        label: String,
+        source_proof: Artifact,
+    },
 }
 impl Binding {
     fn constant(&self) -> u16 {
@@ -159,7 +169,8 @@ impl Binding {
             | Self::SignaturePolymorphic { constant, .. }
             | Self::ExactSignaturePolymorphic { constant, .. }
             | Self::StaticSignaturePolymorphic { constant, .. }
-            | Self::StaticSpecialSignaturePolymorphic { constant, .. } => *constant,
+            | Self::StaticSpecialSignaturePolymorphic { constant, .. }
+            | Self::StaticVirtualSignaturePolymorphic { constant, .. } => *constant,
             Self::InstanceField(row) => row.constant,
         }
     }
@@ -1280,13 +1291,31 @@ impl StaticLinker for Environment<'_> {
                     label,
                     source_proof,
                     ..
+                }
+                | Binding::StaticVirtualSignaturePolymorphic {
+                    holder,
+                    declared_slot,
+                    declaration_uid,
+                    label,
+                    source_proof,
+                    ..
                 },
             ) => {
+                let virtual_entry =
+                    matches!(binding, Binding::StaticVirtualSignaturePolymorphic { .. });
+                let signature_kind = if virtual_entry { 1 } else { 3 };
                 ensure!(
                     opcode == 0xb8 && !interface,
                     "Static Special signature-polymorphic binding requires original invokestatic"
                 );
                 let method = self.original_member(*holder, *declared_slot, owner, name)?;
+                ensure!(
+                    !virtual_entry
+                        || (owner == "java/lang/invoke/MethodHandle"
+                            && name == "linkToVirtual"
+                            && method.descriptor == "([Ljava/lang/Object;)Ljava/lang/Object;"),
+                    "Virtual signature key requires the original MethodHandle.linkToVirtual declaration"
+                );
                 ensure!(
                     method.access & 0x188 == 0x188
                         && method.code.is_none()
@@ -1301,13 +1330,19 @@ impl StaticLinker for Environment<'_> {
                     proof["declaration_uid"].as_u64() == Some(u64::from(*declaration_uid))
                         && proof["invocation_descriptor"] == *descriptor
                         && proof["source_opcode"] == 0xb8
-                        && proof["source_signature_kind"] == 3
+                        && proof["source_signature_kind"] == signature_kind
                         && proof.get("source_callsite_mode").is_none()
                         && proof["entry_point"] == "boom_mhn_intrinsic_signature_invoke"
                         && proof["label"] == *label,
                     "Static Special signature-polymorphic source-site binding differs"
                 );
                 let signature = self.descriptor(descriptor, None)?;
+                ensure!(
+                    !virtual_entry
+                        || (signature.arguments.len() >= 2
+                            && matches!(signature.arguments.first(), Some(Type::LinkedObject(_)))),
+                    "Virtual signature-polymorphic call requires its explicit reference receiver"
+                );
                 ensure!(
                     !signature.arguments.is_empty()
                         && signature.arguments.len() <= 32
@@ -1557,7 +1592,8 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
             | Binding::SignaturePolymorphic { source_proof, .. }
             | Binding::ExactSignaturePolymorphic { source_proof, .. }
             | Binding::StaticSignaturePolymorphic { source_proof, .. }
-            | Binding::StaticSpecialSignaturePolymorphic { source_proof, .. } => {
+            | Binding::StaticSpecialSignaturePolymorphic { source_proof, .. }
+            | Binding::StaticVirtualSignaturePolymorphic { source_proof, .. } => {
                 inputs.push(source_proof.clone())
             }
             _ => (),
