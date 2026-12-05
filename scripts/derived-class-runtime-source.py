@@ -127,9 +127,9 @@ def _method_pair(methods,injected=False,generic=False,virtual=False,static_init=
         return
     if static_init:
         require(len(methods)==2 and methods[0]['name']=='invokeStaticInit'and methods[0]['access']==8 and
-            re.fullmatch(r'\(Ljava/lang/Object;(?:Ljava/lang/Object;|I){0,31}\)I',methods[0]['descriptor'])is not None and
+            re.fullmatch(r'\(Ljava/lang/Object;(?:Ljava/lang/Object;|I|J){0,31}\)I',methods[0]['descriptor'])is not None and
             (methods[1]['name'],methods[1]['descriptor'],methods[1]['access'])==('<clinit>','()V',8),
-            'Original Object/I initializing static int entry and ClassData initializer required')
+            'Original Object/I/J initializing static int entry and ClassData initializer required')
         return
     if virtual:
         require(len(methods)==2 and methods[0]['name']=='invokeVirtual'and methods[0]['access']==8 and

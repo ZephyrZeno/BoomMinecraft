@@ -1,5 +1,7 @@
 # DMH 静态初始化的整数参数
 
+后续[初始化long入口](LAMBDAFORM_STATIC_INIT_LONG.md)扩展了精确J参数，复用参数槽、引用图和独立类型编号检查，并回归本页的Object/I/I输入。以下保留本阶段的原始验证范围。
+
 本文保留474对象检查点的范围；后续非初始化long入口与476对象镜像结果见[静态long参数](LAMBDAFORM_STATIC_LONG.md)。
 
 原版启动实际请求的880字节 `LambdaForm$DMH.invokeStaticInit(Object,int,int)int` 已接入474对象汇编镜像。只读观察确认类型112185已定义、初始化并保存真实LambdaForm4925 ClassData，失败根为0；其余七个新槽本次尚未定义。首次停止仍位于原 `ClassDefiner.defineClass`／UID47313／PC57，但请求已变为868字节的 `invokeStatic(Object,long,long)int`。

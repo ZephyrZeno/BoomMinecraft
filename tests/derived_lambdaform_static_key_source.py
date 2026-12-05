@@ -35,6 +35,7 @@ def _map_refusals(sources,namespace,carrier,reject):
 run,SOURCE_INVERSE=S.H.project(V.run,[
     ("shape['virtual_PC']","shape['static_PC']"),("b['kind']=='StaticVirtualSignaturePolymorphic'","b['kind']=='StaticKeySignaturePolymorphic'"),
     ('all eight kind1 keys replay','all eight kind2 keys replay'),('missing virtual call','missing static call'),
+    ('S.__file__,F.__file__','S.__file__,S.T.__file__,F.__file__'),
     ("    key=carrier['slots'][0]['call_sites'][0]['key_model']","        _map_refusals(sources,ns,carrier,reject)\n    key=carrier['slots'][0]['call_sites'][0]['key_model']")],dict(S=S,F=S.F,C=S.F.C,K=S.K,_map_refusals=_map_refusals,__file__=__file__))
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
