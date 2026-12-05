@@ -16,6 +16,7 @@ R=load('inline_complete_packet_reader','derived-signature-rebase-source.py')
 F=load('inline_original_virtual_Code','derived-lambdaform-virtual-source.py')
 K=load('inline_original_static_keys','method-handle-link-static-key-source.py')
 T=load('inline_original_static_init_Code','derived-lambdaform-static-init-source.py')
+U=load('inline_original_static_key_Code','derived-lambdaform-static-key-source.py')
 require=V.require
 
 
@@ -83,3 +84,7 @@ static_init_consumers,STATIC_INIT_SOURCE_INVERSE=K.H.project(virtual_consumers,[
     ("uses[0]['PCs']==[shape['virtual_PC']]","uses[0]['PCs']==[shape['static_PC']]"),
     ('signature_kind=1,current_type_capacity','signature_kind=2,current_type_capacity'),
     ("schema='source_bound_virtual_inline_consumers_v1'","schema='source_bound_static_init_inline_consumers_v1'")],dict(V=K,F=T))
+
+static_key_consumers,STATIC_KEY_SOURCE_INVERSE=K.H.project(virtual_consumers,[
+    (row['before'],row['after'].replace('lambdaform-dmh-static-init','lambdaform-dmh-static-key').replace('source_bound_static_init_inline_consumers_v1','source_bound_static_key_inline_consumers_v1'))
+    for row in STATIC_INIT_SOURCE_INVERSE['edits']],dict(V=K,F=U))

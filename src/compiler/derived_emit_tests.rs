@@ -1027,6 +1027,134 @@ fn static_full_key_rejects_other_scalar_result_descriptors() {
     }
 }
 
+fn static_key_long_fixture(result: &str, opcode: u8) -> Fixture {
+    let mut f = static_key_result_fixture(result, opcode);
+    let descriptor = format!("(Ljava/lang/Object;JLjava/lang/invoke/MemberName;){result}");
+    let mut bytes = f.template.input.class_file.read_verified().unwrap();
+    replace_fixture_utf(
+        &mut bytes,
+        &format!("(Ljava/lang/Object;ILjava/lang/invoke/MemberName;){result}"),
+        &descriptor,
+    );
+    let at = bytes.len() - 13;
+    assert_eq!(&bytes[at - 8..at], &[0, 3, 0, 3, 0, 0, 0, 7]);
+    assert_eq!(&bytes[at..at + 4], &[0x2a, 0x1b, 0x2c, 0xb8]);
+    bytes[at - 7] = 4;
+    bytes[at - 5] = 4;
+    bytes[at + 1] = 0x1f;
+    bytes[at + 2] = 0x2d;
+    rebind_fixture_capture(&mut f, &bytes);
+    let Binding::StaticKeySignaturePolymorphic { source_proof, .. } = &mut f.plan.bindings[0]
+    else {
+        unreachable!()
+    };
+    let mut proof: serde_json::Value =
+        serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof["invocation_descriptor"] = serde_json::json!(descriptor);
+    *source_proof = write(
+        f.dir.path(),
+        "static-long-site.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    f
+}
+
+#[test]
+fn static_full_key_long_keeps_category2_local_and_non_oop_operand_maps() {
+    let f = static_key_long_fixture("I", 0xac);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert_eq!(out.methods[0].original_pcs, vec![0, 1, 2, 3, 6]);
+    for map in &out.methods[0].reference_maps {
+        assert_eq!(map.local_slots, vec![0, 3]);
+    }
+    let call = out.methods[0]
+        .reference_maps
+        .iter()
+        .find(|m| m.pc == 3)
+        .unwrap();
+    assert_eq!(call.operand_values, vec![0, 2]);
+    assert!(
+        out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 6)
+            .unwrap()
+            .operand_values
+            .is_empty()
+    );
+    assert!(out.assembly.contains("call boom_static_sigpoly_test\n"));
+    assert!(!out.assembly.contains("_external_receiver"));
+}
+
+#[test]
+fn static_full_key_long_does_not_widen_virtual_or_special_keys() {
+    for kind in [1, 3] {
+        let mut f = static_key_long_fixture("I", 0xac);
+        let Binding::StaticKeySignaturePolymorphic {
+            constant,
+            holder,
+            declared_slot,
+            declaration_uid,
+            label,
+            source_proof,
+        } = f.plan.bindings.remove(0)
+        else {
+            unreachable!()
+        };
+        let name = if kind == 1 {
+            "linkToVirtual"
+        } else {
+            "linkToSpecial"
+        };
+        let mut caller = f.template.input.class_file.read_verified().unwrap();
+        replace_fixture_utf(&mut caller, "linkToStatic", name);
+        rebind_fixture_capture(&mut f, &caller);
+        let target = f
+            .plan
+            .original_types
+            .iter_mut()
+            .find(|t| t.runtime_type_id == holder)
+            .unwrap();
+        let mut bytes = target.class_file.read_verified().unwrap();
+        replace_fixture_utf(&mut bytes, "linkToStatic", name);
+        target.class_file = write(f.dir.path(), "OtherLongKey.class", &bytes);
+        let mut proof: serde_json::Value =
+            serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+        proof["source_signature_kind"] = serde_json::json!(kind);
+        let source_proof = write(
+            f.dir.path(),
+            "other-long-key.json",
+            &serde_json::to_vec(&proof).unwrap(),
+        );
+        f.plan.bindings.push(if kind == 1 {
+            Binding::StaticVirtualSignaturePolymorphic {
+                constant,
+                holder,
+                declared_slot,
+                declaration_uid,
+                label,
+                source_proof,
+            }
+        } else {
+            Binding::StaticSpecialSignaturePolymorphic {
+                constant,
+                holder,
+                declared_slot,
+                declaration_uid,
+                label,
+                source_proof,
+            }
+        });
+        assert!(
+            emit(&f.template, &f.definition, &f.plan)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("exact J arguments only for kind2")
+        );
+    }
+}
+
 fn rebind_fixture_capture(f: &mut Fixture, bytes: &[u8]) {
     let path = f.dir.path();
     let class_file = write(path, "VirtualCaller.class", bytes);

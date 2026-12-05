@@ -1,5 +1,7 @@
 # DMH 静态初始化的整数参数
 
+本文保留474对象检查点的范围；后续非初始化long入口与476对象镜像结果见[静态long参数](LAMBDAFORM_STATIC_LONG.md)。
+
 原版启动实际请求的880字节 `LambdaForm$DMH.invokeStaticInit(Object,int,int)int` 已接入474对象汇编镜像。只读观察确认类型112185已定义、初始化并保存真实LambdaForm4925 ClassData，失败根为0；其余七个新槽本次尚未定义。首次停止仍位于原 `ClassDefiner.defineClass`／UID47313／PC57，但请求已变为868字节的 `invokeStatic(Object,long,long)int`。
 
 严格入口检查通过：System三阶段完成，Main110，自然退出70，无超时，清理7、native error0、退出持有monitor0。完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。方法生成数量、受控测试数和链接对象数均不能换算为游戏完成百分比。
