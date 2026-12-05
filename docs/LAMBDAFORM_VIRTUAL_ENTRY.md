@@ -1,10 +1,36 @@
 # 原始 DMH 虚调用包装类
 
-本轮已将原版启动实际请求的936字节 `java/lang/invoke/LambdaForm$DMH` 接入完整汇编镜像。八个独立隐藏身份、16个原始方法及 ClassData 初始化均已完成链接；只读观察确认首个新类型112161已定义、初始化并保存真实 LambdaForm ClassData。
+最新一轮已将899字节 `invokeVirtual(Object,Object)int` 接入470对象完整汇编镜像。只读观察确认新类型112169已定义、初始化并保存真实 LambdaForm4925 ClassData，失败根为0；其余七个新槽尚未定义。下一停点仍为原 `ClassDefiner.defineClass`／UID47313／PC57，但实际请求已推进到另一份948字节 `invokeStaticInit` Class。Main仍110、自然退出70；完整游戏、画面、世界、启动器完整启动闭环和游戏内多核优化均未完成。
+
+## 不同参数数量的来源规则
+
+[来源器](../scripts/derived-lambdaform-virtual-source.py)按原始局部变量操作数核对MethodHandle、保存的MemberName、接收者和用户参数的完整顺序，从原始指令宽度推导调用、转换和返回PC。[支持段](../scripts/derived-lambdaform-virtual-support-source.py)、[运行时元数据](../scripts/derived-class-runtime-source.py)和[内联签名清单](../scripts/derived-inline-signature-source.py)使用这些事实。准入语法限于2至32个Object参数及int结果；本轮完整证明范围为899及936字节两种真实输入，不宣称其他参数形态已执行验证。
+
+899字节原Class的SHA256为 `065d205fed3cf61f85455224ecc853c954c5947b1e69544de67c1e5c734a261f`。转换、原静态多态调用和返回分别在PC7、10、13；原 `linkToVirtual(Object,MemberName)int` 继续使用kind1及原Code0声明UID46747。八个独立定义新增16个方法和16格ClassData／失败根。旧216个隐藏身份及138个普通生成类保持，隐藏定义库为224槽／28模板。
+
+| 当前验证 | 结果与范围 |
+| --- | --- |
+| 原899及936字节来源回归 | 每种四组接受／21拒例，原Code、CP、局部变量顺序、参数、ClassData和int引用图均核对 |
+| 实际生成汇编与开发JDK对照 | 每种344项受控汇编与22项JDK参考通过；受控回调不作为原版MethodHandle目标执行证据 |
+| 内联签名 | 每种八键／15拒例；当前全部205个完整记录为204个ABI1及一个ABI2，真实规范化229次 |
+| 完整机器构建 | 47组成对汇编，共94次；直接生成的常量池ROM另行核对。替换46对象、新增两个、保留422个，共470对象 |
+| 实际PE与原版入口 | 全部48个新增／替换对象及三个保留依赖完整核对；严格报告通过，System三阶段完成，诊断行0、清理7、native error0、退出持有monitor0，无超时 |
+
+类型、方法、字段和运行时容量现为112177、537309、195272和106291，容量不是已加载数量。提供者根目录为55段／50218格，完整根快照65段，FRAME1096字节。所有六个签名来源均按当前容量核对；上一种kind1内联来源与两种原kind3来源分别保留。MHVD的12,183个声明、约束、表编号和叶入口保持，容量及完整接收者行同步更新。
+
+构建同时修正了父镜像回执超过32 MiB时的工具拒绝。[父级封印](../src/derived_source.rs)改用64 KiB缓冲区流式核对完整SHA256，父回执上限512 MiB；Class和其他输入原有界限保持。分析、编号账本和最终汇编发射均重新核对父级封印。277项Rust库测试通过，包含大回执、尾部篡改、尺寸不符、伪造摘要和超限拒绝。首次旧编译器的失败回执保留。
+
+下一948字节Class的SHA256为 `709120cf3268382bb719141fcef135a814f6bc648b0a4a3c7c8bcaf4577b31cd`，入口为 `invokeStaticInit(Object,Object,Object)int`。它调用原 `internalMemberNameEnsureInit`，再调用 `linkToStatic(Object,Object,MemberName)int`；需要独立保留静态调用与类初始化语义。原版虚目标、整数getter成功返回及ObjectMethods初始化完成仍未证明。
+
+本轮回执在忽略目录 `.boom/lambdaform-virtual-arity-v761-a`，包括新旧来源／汇编／JDK／内联回归、277项Rust库测试、`component-audit-a.json`、`SignatureSource/qualified-b`、`image-a`、`PE-a`、`run-a`、`frontier-a` 和 `next-frontier-a.json`。以下保留936字节输入的先前证明。
+
+## 936字节包装类的先前接线
+
+此前已将原版启动实际请求的936字节 `java/lang/invoke/LambdaForm$DMH` 接入完整汇编镜像。八个独立隐藏身份、16个原始方法及 ClassData 初始化均已完成链接；只读观察确认首个新类型112161已定义、初始化并保存真实 LambdaForm ClassData。
 
 组件的来源检查、344项受控汇编检查、22项开发JDK对照和275项Rust库测试通过。两个Code／支持单元和十九个运行时元数据单元完成42次实际／规范汇编，完整COFF核对通过。
 
-当前镜像为468对象，完整链接、50对象实际PE核对及无调试严格入口检查通过。Main仍110、自然退出70；首次kind20仍在 `ClassDefiner.defineClass`／UID47313／PC57，但实际请求已从936字节变成另一份899字节Class。方法位置相同不能当作请求没有推进。完整游戏、世界、客户端画面、启动器完整启动闭环和游戏内多核优化均未完成。
+该阶段镜像为468对象，完整链接、50对象实际PE核对及无调试严格入口检查通过。Main仍110、自然退出70；首次kind20仍在 `ClassDefiner.defineClass`／UID47313／PC57，但实际请求已从936字节变成另一份899字节Class。方法位置相同不能当作请求没有推进。完整游戏、世界、客户端画面、启动器完整启动闭环和游戏内多核优化均未完成。
 
 ## 原始程序和后端
 

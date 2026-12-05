@@ -37,26 +37,29 @@ def run(args):
         assert F.qualify(sources,ns['parent'],ns['capture'])==proof;accepted.append('complete actual definition arguments and original Code/CP/helpers')
         reserved=F.reserve(sources,ns['parent'],ns['old_namespace'],ns['capture'],ns['definition_source'],ns['metadata_context'],capacity=8);assert reserved==ns and ns['all_slots'][:-8]==old['all_slots']and ns['all_normal_additions']==old['all_normal_additions'];accepted.append('all retained hidden/ordinary identities and eight independent appends')
         result=S.assembly(sources,ns,carrier,ns['definition_source'],support['source_epoch'],support['namespace_token'],support['root_span']['symbol']);assert result['assembly']==F.N.checked(support['assembly']).read_text(encoding='utf8');accepted.append('entire actual ClassData/type/literal support and all eight kind1 keys replay')
-        assert all(s['methods'][0]['original_PC_sequence']==[0,1,4,5,6,7,8,11,14]and s['methods'][1]['original_PC_sequence']==[0,2,5,8,11]for s in carrier['slots']);accepted.append('all original method PC sequences and integer result maps')
+        program=proof['original_entry_program'];shape=F.entry_shape(ns['slots'][0]['methods'][0]['descriptor'],program)
+        assert all(s['methods'][0]['original_PC_sequence']==[i['pc']for i in program]and s['methods'][1]['original_PC_sequence']==[i['pc']for i in proof['original_initializer_program']]for s in carrier['slots']);accepted.append('all original method PC sequences and integer result maps')
         request=read(ns['capture'])
-        for field,value in(('definition_flags',7),('initialize',0),('offset',1),('length',935)):
+        for field,value in(('definition_flags',7),('initialize',0),('offset',1),('length',request['length']-1)):
             bad=copy.deepcopy(request);bad[field]=value;ref=save_request(bad);reject(field,lambda ref=ref:F.qualify(sources,ns['parent'],ref))
         for role in('lookup_class','class_data'):
             bad=copy.deepcopy(request);bad[role]['represented_type_id'if role=='lookup_class'else'type_id']=4939;ref=save_request(bad);reject(role,lambda ref=ref:F.qualify(sources,ns['parent'],ref))
-        blob=F.N.checked(request['classfile']).read_bytes();code=bytes.fromhex('2ab800104e2b2c2dc00012b80018ac');assert blob.count(code)==1
-        for offset,value in((11,182),(14,176),(4,77)):
+        blob=F.N.checked(request['classfile']).read_bytes();raw=F.C.I.Source(blob);code=raw.code(raw.methods[0])['bytes'];assert blob.count(code)==1
+        store=program[2];store_offset=store['pc']if 75<=store['opcode']<=78 else store['pc']+1
+        store_value=75+(shape['argument_count']+1)%4 if 75<=store['opcode']<=78 else shape['argument_count']-1
+        for offset,value in((shape['virtual_PC'],182),(shape['return_PC'],176),(store_offset,store_value),(program[3]['pc'],42)):
             changed=bytearray(code);changed[offset]=value;file=out/('changed-'+str(offset)+'.class');file.write_bytes(blob.replace(code,changed,1));bad=copy.deepcopy(request);bad['classfile']=artifact(file);ref=save_request(bad);reject('changed original opcode '+str(offset),lambda ref=ref:F.qualify(sources,ns['parent'],ref))
         for name,change in[
             ('foreign helper UID',lambda m:next(b for b in m['slots'][0]['bindings']if b['kind']=='NormalStatic'and b['constant']==proof['internal_constant']).update(method_uid=47111)),
             ('missing virtual call',lambda m:m['slots'][0]['call_sites'].clear()),
             ('wrong original PC',lambda m:m['slots'][0]['call_sites'][0]['occurrences'][0].update(PC=8)),
-            ('implicit MH receiver',lambda m:m['slots'][0]['call_sites'][0].update(raw_argument_count=4)),
+            ('implicit MH receiver',lambda m:m['slots'][0]['call_sites'][0].update(raw_argument_count=shape['argument_count']+1)),
             ('special kind substitution',lambda m:m['slots'][0]['call_sites'][0].update(signature_kind=3)),
             ('ordinary Code0 substitution',lambda m:next(b for b in m['slots'][0]['bindings']if b['kind']=='StaticVirtualSignaturePolymorphic').update(kind='NormalStatic')),
-            ('integer rooted as oop',lambda m:next(r for r in m['slots'][0]['methods'][0]['reference_maps']if r['pc']==14).update(operand_values=[0]))]:
+            ('integer rooted as oop',lambda m:next(r for r in m['slots'][0]['methods'][0]['reference_maps']if r['pc']==shape['return_PC']).update(operand_values=[0]))]:
             bad=copy.deepcopy(carrier);change(bad);reject(name,lambda bad=bad:S.validate(sources,ns,bad,ns['definition_source']))
     key=carrier['slots'][0]['call_sites'][0]['key_model']
-    for name,value in(('signature_kind',3),('name','linkToSpecial'),('full_return_type_ID',4591),('user_argument_count',3)):
+    for name,value in(('signature_kind',3),('name','linkToSpecial'),('full_return_type_ID',4591),('user_argument_count',key['user_argument_count']+1)):
         bad=copy.deepcopy(key);bad[name]=value;reject('key '+name,lambda bad=bad:K.validate_model(bad))
     for ref in inputs:assert artifact(ref['path'])==ref
     for path in(__file__,S.__file__,F.__file__,F.L.__file__,K.__file__,K.S.__file__,K.H.__file__):pin(path)

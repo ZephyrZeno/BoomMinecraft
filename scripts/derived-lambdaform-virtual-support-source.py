@@ -38,6 +38,7 @@ def validate(sources,namespace,carrier,definition_source):
         'Complete actual DMH virtual source required')
     require(namespace['definition_profile']==carrier['profile']==F.PROFILE and F.N.read(carrier['namespace'])==namespace,
         'Exact DMH virtual namespace and compiler carrier required')
+    shape=F.entry_shape(namespace['slots'][0]['methods'][0]['descriptor'],proof['original_entry_program'])
     for compiled,reserved in zip(carrier['slots'],namespace['slots']):
         require(compiled['definition']['runtime_type_id']==reserved['type_id']and len(compiled['methods'])==2 and len(compiled['call_sites'])==1 and
             not compiled.get('retained_arrays')and not compiled.get('ordinary_virtual_calls'),
@@ -55,10 +56,11 @@ def validate(sources,namespace,carrier,definition_source):
             'Original CP binding coverage differs')
         require(compiled['methods'][0]['code_sha256']==proof['entry_Code_SHA256']and compiled['methods'][1]['code_sha256']==proof['initializer_Code_SHA256'],
             'Complete original virtual and initializer Code required')
-        site=compiled['call_sites'][0];require(site['occurrences']==[dict(method_ordinal=0,PC=11,opcode=184)]and site['constant']==proof['virtual_constant'],
+        site=compiled['call_sites'][0];require(site['occurrences']==[dict(method_ordinal=0,PC=shape['virtual_PC'],opcode=184)]and site['constant']==proof['virtual_constant']and
+            site['invocation_descriptor']==shape['target_descriptor']and site['raw_argument_count']==shape['argument_count'],
             'Exact original virtual call PC required')
         maps={r['pc']:r for r in compiled['methods'][0]['reference_maps']}
-        require(maps[0]['local_slots']==[0,1,2]and maps[14]['operand_values']==[],
+        require(maps[0]['local_slots']==shape['input_reference_locals']and maps[shape['return_PC']]['operand_values']==[],
             'Original input roots and non-reference integer result required')
     return _validate(namespace,carrier,compilation_profile=F.PROFILE)
 

@@ -1,5 +1,55 @@
 use super::*;
 
+#[test]
+fn large_parent_receipt_keeps_full_hash_and_small_class_input_limit() {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = fixture(false, None);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(&f.parent.source_seal.path)
+        .unwrap();
+    file.set_len(MAX_ARTIFACT + 123).unwrap();
+    let digest = files::digest(&f.parent.source_seal.path).unwrap();
+    f.parent.source_seal.digest = Digest {
+        size: digest.size,
+        sha256: digest.sha256,
+    };
+    f.provenance.parent_seal_sha256 = f.parent.source_seal.digest.sha256.clone();
+    f.request.provenance = write(
+        f._dir.path(),
+        "large-seal-provenance.json",
+        &serde_json::to_vec(&f.provenance).unwrap(),
+    );
+    assert!(f.parent.source_seal.read_verified().is_err());
+    let template = analyze_captured(&f.request, &f.parent).unwrap();
+    reserve_definition(&ledger(&f.parent), &template).unwrap();
+    file.seek(SeekFrom::End(-1)).unwrap();
+    file.write_all(&[1]).unwrap();
+    file.flush().unwrap();
+    assert!(f.parent.verify_source_seal().is_err());
+    assert!(analyze_captured(&f.request, &f.parent).is_err());
+}
+
+#[test]
+fn parent_receipt_rejects_over_limit_size_mismatch_and_forged_hash() {
+    let f = fixture(false, None);
+    let mut parent = f.parent.clone();
+    parent.source_seal.digest.size = MAX_PARENT_SEAL + 1;
+    assert!(
+        parent
+            .verify_source_seal()
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds limit")
+    );
+    parent = f.parent.clone();
+    parent.source_seal.digest.size += 1;
+    assert!(parent.verify_source_seal().is_err());
+    parent = f.parent.clone();
+    parent.source_seal.digest.sha256 = "0".repeat(64);
+    assert!(parent.verify_source_seal().is_err());
+}
+
 fn u2(out: &mut Vec<u8>, value: u16) {
     out.extend(value.to_be_bytes());
 }

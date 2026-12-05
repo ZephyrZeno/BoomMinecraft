@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import types
 import hashlib
+import re
 
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -13,6 +14,33 @@ C,N,M,F=L.C,L.N,L.M,L.F
 require=N.require
 PROFILE='lambdaform-dmh-virtual'
 SCHEMA='source_bound_LambdaForm_virtual_entry_v1'
+
+
+def entry_arity(descriptor):
+    match=re.fullmatch(r'\(((?:Ljava/lang/Object;)+)\)I',descriptor)
+    require(match is not None,'Object parameters and an exact int virtual result required')
+    count=len(match[1])//len('Ljava/lang/Object;')
+    require(2<=count<=32,'Virtual entry needs a MethodHandle, receiver and at most32 raw slots')
+    return count
+
+
+def entry_shape(descriptor,program):
+    """Follow original local operands; PCs depend on the source instruction widths."""
+    count=entry_arity(descriptor)
+    require(len(program)==count+6,'Complete original virtual-entry instruction inventory required')
+    def local(instruction,index,load):
+        op=instruction['wide_opcode']or instruction['opcode']
+        return (op==(25 if load else 58)or(index<4 and op==(42 if load else 75)+index))and instruction['operand']==dict(Local=index)
+    require(local(program[0],0,True)and program[1]['opcode']==184 and
+        local(program[2],count,False)and
+        all(local(instruction,index,True)for index,instruction in enumerate(program[3:-3],1))and
+        [instruction['opcode']for instruction in program[-3:]]==[192,184,172],
+        'Original internalMemberName, saved local, ordered receiver/arguments/MemberName, cast and virtual int return required')
+    require(program[0]['pc']==0 and all(a['next']==b['pc']for a,b in zip(program,program[1:])),
+        'Complete contiguous original virtual-entry Code required')
+    return dict(argument_count=count,input_reference_locals=list(range(count)),
+        cast_PC=program[-3]['pc'],virtual_PC=program[-2]['pc'],return_PC=program[-1]['pc'],
+        target_descriptor='('+'Ljava/lang/Object;'*(count-1)+'Ljava/lang/invoke/MemberName;)I')
 
 
 def qualify(sources,parent,capture):
@@ -28,18 +56,15 @@ def qualify(sources,parent,capture):
     require(raw.fields==[dict(name='_D_0',descriptor='Ljava/lang/invoke/LambdaForm;',access=24,constant_value=None)],
         'One original final ClassData reference required')
     N.static_entry_pair(methods)
-    require(methods[0]['name']=='invokeVirtual'and methods[0]['descriptor']=='(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)I',
-        'Original Object/Object/Object to int virtual entry required')
+    require(methods[0]['name']=='invokeVirtual','Original virtual entry required')
     entry,initializer=[list(C.I.stream(raw.code(m)['bytes']))for m in raw.methods]
-    require([i['opcode']for i in entry]==[42,184,78,43,44,45,192,184,172]and
-        [i['pc']for i in entry]==[0,1,4,5,6,7,8,11,14],
-        'Complete internalMemberName, saved local, original arguments, cast, virtual call and ireturn required')
+    shape=entry_shape(methods[0]['descriptor'],entry)
     require([i['opcode']for i in initializer]in([18,184,192,179,177],[19,184,192,179,177]),
         'Complete ClassData initializer required')
     cp=lambda i:i['operand']['Constant']
     internal=dict(owner='java/lang/invoke/DirectMethodHandle',name='internalMemberName',descriptor='(Ljava/lang/Object;)Ljava/lang/Object;',interface=False)
-    target=dict(owner='java/lang/invoke/MethodHandle',name='linkToVirtual',descriptor='(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/invoke/MemberName;)I',interface=False)
-    require(raw.member(cp(entry[1]))==internal and raw.class_name(cp(entry[6]))=='java/lang/invoke/MemberName'and raw.member(cp(entry[7]))==target,
+    target=dict(owner='java/lang/invoke/MethodHandle',name='linkToVirtual',descriptor=shape['target_descriptor'],interface=False)
+    require(raw.member(cp(entry[1]))==internal and raw.class_name(cp(entry[-3]))=='java/lang/invoke/MemberName'and raw.member(cp(entry[-2]))==target,
         'Exact original internalMemberName/cast/linkToVirtual operands required')
     require(raw.class_name(cp(initializer[0]))==raw.name and raw.member(cp(initializer[1]))==dict(owner='java/lang/invoke/MethodHandles',name='classData',descriptor='(Ljava/lang/Class;)Ljava/lang/Object;',interface=False)and
         raw.class_name(cp(initializer[2]))=='java/lang/invoke/LambdaForm'and raw.member(cp(initializer[3]))==dict(owner=raw.name,name='_D_0',descriptor='Ljava/lang/invoke/LambdaForm;'),
@@ -61,7 +86,7 @@ def qualify(sources,parent,capture):
         'Original Code0 annotated virtual intrinsic provenance required')
     return dict(schema=SCHEMA,verified=True,parent_build=parent,capture=capture,class_file=request['classfile'],profile=PROFILE,raw_class_name=raw.name,
         definition_flags=10,initialize=1,lookup_type=4925,class_data_type=4925,internal_member=original[0],classdata_member=original[1],
-        internal_constant=cp(entry[1]),cast_constant=cp(entry[6]),virtual_constant=cp(entry[7]),classdata_constant=cp(initializer[1]),
+        internal_constant=cp(entry[1]),cast_constant=cp(entry[-3]),virtual_constant=cp(entry[-2]),classdata_constant=cp(initializer[1]),
         self_class_constant=cp(initializer[0]),static_field_constant=cp(initializer[3]),
         virtual_declaration=dict(holder=holder['id'],declared_slot=ordinal,declaration_uid=46747,access=declaration['access'],Code=None,Class_SHA256=holder['origin']['sha256']),
         original_entry_program=entry,original_initializer_program=initializer,entry_Code_SHA256=hashlib.sha256(raw.code(raw.methods[0])['bytes']).hexdigest(),initializer_Code_SHA256=hashlib.sha256(raw.code(raw.methods[1])['bytes']).hexdigest(),

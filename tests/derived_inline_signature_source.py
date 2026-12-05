@@ -43,7 +43,8 @@ def run(args):
     reject('unlisted complete packet',lambda:S.virtual_consumers(ns,carrier,asm.replace('END\n',extraasm+'END\n'),bspc,sorts))
     bad=dict(bspc,type_capacity=bspc['type_capacity']-1);reject('stale BSPC capacity',lambda:S.virtual_consumers(ns,carrier,asm,bad,sorts))
     out=args.output.resolve();assert out.is_relative_to(ROOT/'.boom')and not out.exists();out.mkdir(parents=True)
-    for p in(__file__,S.__file__,S.V.__file__,S.S.__file__,S.R.__file__):inputs.append(artifact(p))
+    for p in(__file__,S.__file__,S.V.__file__,S.S.__file__,S.R.__file__,S.F.__file__):inputs.append(artifact(p))
+    inputs.append(ns['class_file'])
     for ref in inputs:assert artifact(ref['path'])==ref
     path=out/'verification.json';path.write_text(json.dumps(dict(verified=True,key_count=8,rejected=rejected,model=model,namespace=nsref,carrier=carrierref,support=supportref,BSPC=bref,inputs=inputs,inputs_before_after_equal=True,Native_or_JVM_or_Game_executed=False,full_game_ready=False),indent=2)+'\n',encoding='utf8');print(json.dumps(dict(verified=True,keys=8,rejected=len(rejected),verification=artifact(path))),flush=True)
 if __name__=='__main__':

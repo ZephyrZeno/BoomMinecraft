@@ -1600,7 +1600,11 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
         }
     }
     for input in &inputs {
-        input.read_verified()?;
+        if input == &template.parent.source_seal {
+            template.parent.verify_source_seal()?;
+        } else {
+            input.read_verified()?;
+        }
     }
     Ok(Emission {
         schema: 1,

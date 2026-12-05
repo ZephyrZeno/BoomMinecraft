@@ -9,6 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as ShaDigest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -17,6 +18,7 @@ use std::{
 };
 
 const MAX_ARTIFACT: u64 = 32 * 1024 * 1024;
+const MAX_PARENT_SEAL: u64 = 512 * 1024 * 1024;
 const MAX_CLASS: usize = 16 * 1024 * 1024;
 
 fn bounded_read(path: &Path) -> Result<Vec<u8>> {
@@ -84,6 +86,45 @@ pub struct ParentScope {
     pub source_epoch: String,
     pub namespace: String,
     pub source_seal: Artifact,
+}
+
+impl ParentScope {
+    /// Parent receipts are hashed as opaque bytes, never parsed as Class inputs.
+    pub fn verify_source_seal(&self) -> Result<()> {
+        let seal = &self.source_seal;
+        files::validate_hash(&seal.digest.sha256, 64)?;
+        ensure!(
+            seal.digest.size <= MAX_PARENT_SEAL,
+            "Derived parent seal exceeds limit"
+        );
+        let file = fs::File::open(&seal.path)?;
+        ensure!(
+            file.metadata()?.len() == seal.digest.size,
+            "Derived parent seal size changed"
+        );
+        let mut reader = file.take(seal.digest.size + 1);
+        let mut hash = Sha256::new();
+        let mut buffer = [0_u8; 65536];
+        let mut size = 0_u64;
+        loop {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            size += count as u64;
+            hash.update(&buffer[..count]);
+        }
+        ensure!(
+            size == seal.digest.size && reader.get_ref().metadata()?.len() == size,
+            "Derived parent seal size changed while hashing"
+        );
+        ensure!(
+            format!("{:x}", hash.finalize()) == seal.digest.sha256,
+            "Derived parent seal digest changed: {}",
+            seal.path.display()
+        );
+        Ok(())
+    }
 }
 
 /// A separately locked source statement, joined to actual capture and raw Code.
@@ -227,7 +268,7 @@ fn analyze_captured_source(
         !parent.source_epoch.is_empty() && !parent.namespace.is_empty(),
         "Missing parent namespace"
     );
-    parent.source_seal.read_verified()?;
+    parent.verify_source_seal()?;
     let bytes = input.class_file.read_verified()?;
     ensure!(bytes.len() <= MAX_CLASS, "Captured Classfile exceeds limit");
     let capture: serde_json::Value = serde_json::from_slice(&input.capture.read_verified()?)?;
@@ -418,8 +459,8 @@ fn analyze_captured_source(
     let symbolic_decode_complete = methods
         .iter()
         .all(|m| m.code_sha256.is_none() || m.body.is_some());
+    parent.verify_source_seal()?;
     for artifact in [
-        &parent.source_seal,
         &input.class_file,
         &input.capture,
         &input.provenance,
@@ -512,7 +553,7 @@ impl Ledger {
                 && !self.parent.namespace.is_empty(),
             "Invalid derived ledger scope"
         );
-        self.parent.source_seal.read_verified()?;
+        self.parent.verify_source_seal()?;
         ensure!(
             unique_below(&self.classes, self.next.class)
                 && unique_below(&self.types, self.next.runtime_type)

@@ -13,6 +13,7 @@ def load(name,file):
 V=load('inline_virtual_key_source','method-handle-link-virtual-source.py')
 S=load('inline_special_key_source','method-handle-link-special-source.py')
 R=load('inline_complete_packet_reader','derived-signature-rebase-source.py')
+F=load('inline_original_virtual_Code','derived-lambdaform-virtual-source.py')
 require=V.require
 
 
@@ -30,6 +31,9 @@ def virtual_consumers(namespace,carrier,assembly,bspc,sorts):
         'Complete current virtual-entry namespace and carrier required')
     require(len(sorts)==bspc['type_capacity']==namespace['type_capacity']and
         all(value in range(11)for value in sorts),'Exact current BSPC source domain required')
+    raw=F.C.I.Source(F.N.checked(namespace['class_file']).read_bytes())
+    original=raw.methods[0];code=raw.code(original)['bytes'];shape=F.entry_shape(original['descriptor'],list(F.C.I.stream(code)))
+    code_sha=hashlib.sha256(code).hexdigest()
     blocks=R._blocks(assembly.encode('utf8'));found=set();labels=set();rows=[]
     for slot,reserved in zip(carrier['slots'],namespace['slots']):
         cid=reserved['type_id'];require(slot['definition']['runtime_type_id']==cid and len(slot['call_sites'])==1,
@@ -40,7 +44,10 @@ def virtual_consumers(namespace,carrier,assembly,bspc,sorts):
             site['source_opcode']==184 and site['entry_point']==V.HANDLER and site['original_declaration_uid']==46747 and
             model['original_native_declaration']['UID']==46747 and model['original_native_declaration']['Code']is None,
             'Original kind1 Code0 declaration and static site required')
-        require(site['occurrences']==[dict(method_ordinal=0,PC=11,opcode=184)]and
+        require(reserved['source_sha256']==namespace['class_file']['digest']['sha256']and
+            reserved['methods'][0]['descriptor']==original['descriptor']and reserved['methods'][0]['code_sha256']==code_sha and
+            site['occurrences']==[dict(method_ordinal=0,PC=shape['virtual_PC'],opcode=184)]and
+            site['invocation_descriptor']==shape['target_descriptor']and site['raw_argument_count']==shape['argument_count']and
             model['full_parameter_type_IDs']==site['raw_parameter_type_ids']and
             model['user_parameter_type_IDs']==site['user_parameter_type_ids']and
             model['full_return_type_ID']==site['return_type_id']and
@@ -51,7 +58,7 @@ def virtual_consumers(namespace,carrier,assembly,bspc,sorts):
         require(key in blocks and blocks[key][0]==raw,'Complete stored key differs from source model')
         wrapper=f'{label} PROC FRAME\n .endprolog\n lea r8,{key}\n jmp {V.HANDLER}\n{label} ENDP\n'
         require(assembly.count(wrapper)==1,'Original raw-argv tail wrapper required')
-        uses=model['original_selected_uses'];require(len(uses)==1 and uses[0]['UID']==reserved['methods'][0]['id']and uses[0]['PCs']==[11]and
+        uses=model['original_selected_uses'];require(len(uses)==1 and uses[0]['UID']==reserved['methods'][0]['id']and uses[0]['PCs']==[shape['virtual_PC']]and
             uses[0]['class_id']==cid and uses[0]['source_sha256']==reserved['source_sha256']and uses[0]['code_sha256']==reserved['methods'][0]['code_sha256'],
             'Inline key must originate in this exact original captured Code')
         found.add(key);labels.add(label);rows.append(dict(ABI=1,role='derived-Class-TYPE-static-init-literal-template'+str(reserved['template_index']),symbol=key,

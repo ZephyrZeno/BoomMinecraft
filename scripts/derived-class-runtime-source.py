@@ -120,9 +120,10 @@ def _field_inputs(summary,prefix,prior_slots,raw_reader):
 
 def _method_pair(methods,injected=False,generic=False,virtual=False):
     if virtual:
-        require([(m['name'],m['descriptor'],m['access'])for m in methods]==[
-            ('invokeVirtual','(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)I',8),
-            ('<clinit>','()V',8)],'Exact original DMH virtual entry and initializer required')
+        require(len(methods)==2 and methods[0]['name']=='invokeVirtual'and methods[0]['access']==8 and
+            re.fullmatch(r'\((?:Ljava/lang/Object;){2,32}\)I',methods[0]['descriptor'])is not None and
+            (methods[1]['name'],methods[1]['descriptor'],methods[1]['access'])==('<clinit>','()V',8),
+            'Original Object-argument DMH virtual int entry and initializer required')
         return
     if injected:
         require(len(methods)==2 and [(m['name'],m['descriptor'],m['access'])for m in methods]==[
