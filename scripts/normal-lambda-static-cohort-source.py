@@ -1,0 +1,84 @@
+"""Original static reference/int-capture cohorts with complete shared-CP origin.
+
+Single sites retain their existing reference or exact-primitive source rule.
+The additive shared branch requires every original method/Code/PC occurrence
+and preserves one factory identity. Only reference SAM/results and exact int
+captures are admitted by this profile; no numeric adaptation or boxing occurs.
+"""
+import copy
+import importlib.util
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def load(name,filename):
+    spec=importlib.util.spec_from_file_location(name,ROOT/'scripts'/filename)
+    value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
+
+
+H=load('static_cohort_existing_reference','normal-lambda-initializer-source.py')
+E=load('static_cohort_existing_exact_int','normal-lambda-exact-primitive-source.py')
+X=load('static_cohort_original_occurrences','normal-lambda-shared-cp-source.py')
+C=H.C
+require=C.require
+SHARED_RULE='normal-lambda-shared-static-reference-v1'
+_shared,SHARED_SOURCE_INVERSE=H.project(C.site,[
+    ("require(len(occurrences)==1,'shared_constant_pool_entry_multiple_instructions_deferred')",
+     "require(len(occurrences)>1,'Real shared original CP required')"),
+    ('source_instruction=occurrences[0],binding_label=',
+     'source_instruction=occurrences[0],source_instructions=occurrences,binding_label=')],dict(RULE=SHARED_RULE))
+
+
+def domain(plan):
+    return (plan['rule']in(C.RULE,SHARED_RULE,E.RULE)and plan['implementation']['reference_kind']==6
+        and all(C.reference(t)or t=='I'for t in plan['captures'])
+        and all(C.reference(t)for t in plan['sam_arguments']+plan['instantiated_arguments'])
+        and all(C.reference(plan[k])for k in('sam_result','instantiated_result','implementation_result'))
+        and len(plan['captures'])<=15 and len(plan['implementation_arguments'])<=16)
+
+
+def site(sources,host,constant):
+    raw=sources.raw(host);tag,(bootstrap,_)=raw.cp[constant];require(tag==18,'Original InvokeDynamic required');_,args=raw.bootstraps[bootstrap]
+    require(len(args)==3,'Original standard metafactory required');impl=C.handle(raw,args[1]);require(impl['reference_kind']==6,'Original static handle required')
+    rows=X.occurrences(sources,host,constant)
+    if len(rows)>1:
+        plan=_shared(sources,host,constant);require(plan['source_instructions']==rows,'Complete original shared CP occurrences required')
+    else:
+        params,_=C.P.signature(raw.symbol(constant)['InvokeDynamic']['descriptor'])
+        plan=E.primitive_site(sources,host,constant)if any(not C.reference(t)for t in params)else H.MODULE.site(sources,host,constant)
+    require(domain(plan),'Only static reference SAM/results and exact int captures within16 value cells are admitted')
+    return plan
+
+
+def instructions(plan):
+    primary=plan['source_instruction'];rows=plan.get('source_instructions')
+    if rows is None:
+        require(plan['rule']!=SHARED_RULE,'Shared rule needs complete original occurrences');return[primary]
+    require(plan['rule']==SHARED_RULE and len(rows)>1 and rows[0]==primary and len({(r['method'],r['pc'])for r in rows})==len(rows),
+        'Complete unique shared instructions and primary required')
+    return rows
+
+
+def verify_contract(sources,plan):
+    require(site(sources,sources.classes[plan['host']['class_id']],plan['constant'])==plan,'Complete original static-cohort contract differs')
+    require(instructions(plan)==X.occurrences(sources,sources.classes[plan['host']['class_id']],plan['constant']),'Every original occurrence must be preserved')
+    return True
+
+
+def instruction_origin(plan):
+    rows=instructions(plan);primary=rows[0]
+    result=dict(host_method=primary['method'],host_Code_sha256=primary['code_sha256'],site=plan['constant'],pc=primary['pc'])
+    if len(rows)>1:result['host_instructions']=copy.deepcopy(rows)
+    return result
+
+
+def generated_class(plan):
+    require(domain(plan),'Qualified static reference/int Class program required');instructions(plan)
+    return E.generated_class(plan)if plan['rule']==E.RULE else C.generated_class(plan)
+
+
+def capture_layout(plan):
+    if plan['rule']==E.RULE:return E.capture_layout(plan['captures'])
+    fields=[dict(index=i,name='c'+str(i),descriptor=t,offset=8*i,reference=True,storage_bytes=8)for i,t in enumerate(plan['captures'])]
+    return dict(abi=2,payload_bytes=8*len(fields),reference_prefix=len(fields),fields=fields)

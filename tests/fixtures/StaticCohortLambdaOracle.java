@@ -1,0 +1,94 @@
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.MapCodec;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/** Development-only reference for shared static and exact-int captured Class programs. */
+public final class StaticCohortLambdaOracle {
+    private record Outcome(Object value, Class<?> failure) {}
+
+    private static Outcome original(MethodHandle target, Object[] captures, Object argument, boolean hasArgument, Class<?> argumentType) {
+        try {
+            List<Object> values = new ArrayList<>(Arrays.asList(captures));
+            if (hasArgument) values.add(argumentType.cast(argument));
+            return new Outcome(target.invokeWithArguments(values), null);
+        }
+        catch (Throwable error) { return new Outcome(null, error.getClass()); }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Outcome generated(Object closure, Object argument, boolean hasArgument) {
+        try {
+            return new Outcome(hasArgument ? ((Function<Object, Object>) closure).apply(argument)
+                    : ((Supplier<?>) closure).get(), null);
+        } catch (Throwable error) { return new Outcome(null, error.getClass()); }
+    }
+
+    private static Object comparable(Object value) {
+        if (value instanceof DataResult.Success<?> success)
+            return Arrays.asList(value.getClass(), success.value());
+        if (value instanceof DataResult<?> result)
+            return Arrays.asList(value.getClass(), result.result().orElse(null),
+                    result.error().map(error -> error.message()).orElse(null));
+        return value;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(Codec.class, MethodHandles.lookup());
+        MethodHandles.Lookup hidden = lookup.defineHiddenClass(Files.readAllBytes(Path.of(args[0])), true,
+                MethodHandles.Lookup.ClassOption.NESTMATE, MethodHandles.Lookup.ClassOption.STRONG);
+        Method declaration = Arrays.stream(hidden.lookupClass().getDeclaredMethods())
+                .filter(m -> m.getName().equals("$capture")).findFirst().orElseThrow();
+        MethodHandle factory = hidden.findStatic(hidden.lookupClass(), "$capture",
+                MethodType.methodType(declaration.getReturnType(), declaration.getParameterTypes()));
+        Class<?> owner = Class.forName(args[1].replace('/', '.'));
+        MethodHandle target = lookup.findStatic(owner, args[2],
+                MethodType.fromMethodDescriptorString(args[3], owner.getClassLoader()));
+        boolean hasArgument = declaration.getReturnType() == Function.class;
+        Class<?> argumentType = hasArgument ? MethodType.fromMethodDescriptorString("(" + args[4] + ")V",
+                owner.getClassLoader()).parameterType(0) : null;
+        boolean hasInts = Arrays.stream(declaration.getParameterTypes()).anyMatch(type -> type == int.class);
+        int[] patterns = {0, -1, Integer.MIN_VALUE, Integer.MAX_VALUE, 1, 0x12345678};
+        int cases = 0;
+        for (int variant = 0; variant < (hasInts ? patterns.length : 1); ++variant) {
+            Object[] captures = new Object[declaration.getParameterCount()];
+            for (int i = 0; i < captures.length; ++i) {
+                Class<?> type = declaration.getParameterTypes()[i];
+                if (type == int.class) captures[i] = patterns[(variant + i) % patterns.length];
+                else if (type == String.class) captures[i] = "captured-中文";
+                else throw new AssertionError("Unsupported reference capture fixture: " + type);
+            }
+            Object closure = factory.invokeWithArguments(captures);
+            if (factory.invokeWithArguments(captures) == closure) throw new AssertionError("Factory reused an object");
+            for (int i = 0; i < captures.length; ++i) {
+                Field field = hidden.lookupClass().getDeclaredField("c" + i);
+                field.setAccessible(true);
+                if (!Objects.equals(field.get(closure), captures[i])) throw new AssertionError("Capture width/order changed");
+            }
+            Object[] values = !hasArgument ? new Object[]{null} : argumentType == MapCodec.class
+                    ? new Object[]{null, Codec.STRING.fieldOf("value"), "wrong-type", 1}
+                    : new Object[]{null, "", "value", "中文"};
+            for (Object value : values) {
+                Outcome actual = generated(closure, value, hasArgument);
+                Outcome expected = original(target, captures, value, hasArgument, argumentType);
+                if (actual.failure != expected.failure
+                        || actual.failure == null && !Objects.equals(comparable(actual.value), comparable(expected.value)))
+                    throw new AssertionError("Original static result/failure differs");
+                cases++;
+            }
+        }
+        System.out.println("{\"verified\":true,\"cases\":" + cases + ",\"reference_only\":true}");
+    }
+}
