@@ -1,5 +1,8 @@
 # Original serialization.codecs assembly integration
 
+后续[私有接口 Lambda 汇编接线](PRIVATE_INTERFACE_LAMBDA.md)已越过本轮的 Codec.fieldOf
+停点。下文保留本轮 448 对象镜像的实际验证范围。
+
 自研字节码到汇编后端已把 `com/mojang/serialization/codecs/` 方法族及其原始依赖
 接入 448 对象候选镜像。实际原版入口越过此前的 `ListCodec.toString()`／row64344；
 只读硬件返回点观察确认原方法返回真实管理堆字符串 `ListCodec[Float]`，Context 无错误。
