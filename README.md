@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[DMH静态调用的单个long参数](docs/LAMBDAFORM_STATIC_UNARY_LONG.md)已将863字节invokeStatic(Object,long)int请求接入488对象汇编镜像。修正单参数边界值和无变化store负例，四组来源／32拒例、472项受控ASM、30项开发JDK及受影响旧路径回归通过；Rust输入未变，复用此前287项库测试记录。277键、373次真实规范化、全部57个改变对象与三个保留依赖的实际PE核对通过。只读观察确认该隐藏类已定义、初始化并保存真实ClassData，下一请求为863字节的invokeStatic(Object,float)int，来源已资格核对，尚未接线。已清理3,529个旧产物、释放89.04 GiB，当前构建文件散列保持一致。辅助进程继续无窗口执行。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[DMH静态调用的单个float参数](docs/LAMBDAFORM_STATIC_UNARY_FLOAT.md)已将863字节invokeStatic(Object,float)int请求接入490对象汇编镜像。四组来源／31拒例、568项受控ASM、38项开发JDK及双参数浮点回归通过；Rust输入未变，复用此前287项库测试记录。修正连续非初始化请求的接线模式后，285键、389次真实规范化、全部58个改变对象与三个保留依赖的实际PE核对通过。只读观察确认该隐藏类已定义、初始化并保存真实ClassData，下一请求为863字节的invokeStatic(Object,double)int，来源已资格核对，尚未接线。辅助进程继续无窗口执行，保留已核验清理记录。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[DMH静态调用的单个long参数](docs/LAMBDAFORM_STATIC_UNARY_LONG.md)已将863字节invokeStatic(Object,long)int请求接入488对象汇编镜像。修正单参数边界值和无变化store负例，四组来源／32拒例、472项受控ASM、30项开发JDK及受影响旧路径回归通过；Rust输入未变，复用此前287项库测试记录。277键、373次真实规范化、全部57个改变对象与三个保留依赖的实际PE核对通过。只读观察确认该隐藏类已定义、初始化并保存真实ClassData，下一请求为863字节的invokeStatic(Object,float)int，来源已资格核对，尚未接线。已清理3,529个旧产物、释放89.04 GiB，当前构建文件散列保持一致。辅助进程继续无窗口执行。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
 此前[DMH静态初始化的double参数](docs/LAMBDAFORM_STATIC_INIT_DOUBLE.md)已将882字节初始化D/D请求接入486对象汇编镜像，保留原EnsureInit helper、完整64位参数和kind2完整键。四组来源／34拒例、440项受控ASM及26项开发JDK初始化对照通过；既有资格逐项复核，Rust输入未变，复用此前287项库测试记录。269键、357次真实规范化、全部56个改变对象与三个保留依赖的实际PE核对通过。只读观察确认新类型112233已定义、初始化并保存真实ClassData，下一请求为863字节的invokeStatic(Object,long)int，来源已资格核对，尚未接线。Python和辅助进程已改为无窗口执行并写日志。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
