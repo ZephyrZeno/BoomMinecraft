@@ -2,6 +2,8 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
+新增[原版初始化 Lambda 汇编后端](docs/NORMAL_LAMBDA_INITIALIZER_ASSEMBLY.md)：完整发现 axw 初始化中的40个现场，生成120个方法与独立操作数栈汇编，保留真实构造、拆装箱和私有 nest 调用。来源／汇编重放、21个拒例、240项开发JVM对照及508项受控汇编调用检查通过；十九个元数据单元完成38次实际／规范汇编和完整COFF比较。已修复辅助函数非零结果伴随Context错误时的漏检。原版实现依赖与完整镜像尚待组合，实际入口仍停在此前的CP1407；未新增完整游戏启动或游戏性能结论。
+
 最新[Codec 原版方法族接线](docs/INJECTED_INVOKER_DOMAINS.md#original-codec-family-code-and-static-storage-integration)加入350个原方法、1019个编译器汇编过程、39个类状态和两个静态字符串字段。439对象镜像、七个新增／替换对象与五个保留依赖的实际PE核对、严格入口复测通过；只读观察确认原版Codec$20.toString实际返回原始常量“passthrough”。入口越过row64197，推进到axw的原clinit／CP1407／row2391。Main仍110；客户端画面、世界、完整游戏、启动器完整启动闭环和游戏内多核优化尚未完成。
 
 此前[Encoder／Decoder 原版方法族接线](docs/INJECTED_INVOKER_DOMAINS.md#original-encoder-and-decoder-code-family-integration)加入76个原方法、224个编译器汇编过程和14个类状态。436对象镜像的严格入口复测越过row64266；只读观察确认原版Encoder.comap返回Encoder$1对象，两个原参数按真实构造器字段映射保存。
