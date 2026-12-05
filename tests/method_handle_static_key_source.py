@@ -31,7 +31,7 @@ def run(args):
         try:K.validate_model(bad)
         except(ValueError,AssertionError):refusals.append(name)
         else:raise AssertionError('Accepted wrong static key: '+name)
-    if 'J'in sample['canonical_type_ids']and sample['canonical_type_ids']['J']in sample['full_parameter_type_IDs']:
+    if any(sample['canonical_type_ids'].get(kind)in sample['full_parameter_type_IDs']for kind in('J','D')):
         import struct
         bad=copy.deepcopy(sample);raw=bytearray.fromhex(bad['canonical_BSGN_hex']);struct.pack_into('<I',raw,24,len(bad['full_parameter_type_IDs']));bad['canonical_BSGN_hex']=raw.hex();bad['canonical_BSGN_SHA256']=hashlib.sha256(raw).hexdigest()
         try:K.validate_model(bad)
