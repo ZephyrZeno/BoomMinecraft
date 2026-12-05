@@ -1,10 +1,10 @@
 # 原始 DMH 虚调用包装类
 
-本轮完成原版启动实际请求的936字节 `java/lang/invoke/LambdaForm$DMH` 的汇编翻译组件，为八个独立隐藏身份生成16个原始方法，保留 ClassData 初始化和完整原始字节码。
+本轮已将原版启动实际请求的936字节 `java/lang/invoke/LambdaForm$DMH` 接入完整汇编镜像。八个独立隐藏身份、16个原始方法及 ClassData 初始化均已完成链接；只读观察确认首个新类型112161已定义、初始化并保存真实 LambdaForm ClassData。
 
 组件的来源检查、344项受控汇编检查、22项开发JDK对照和275项Rust库测试通过。两个Code／支持单元和十九个运行时元数据单元完成42次实际／规范汇编，完整COFF核对通过。
 
-这些产物尚未接入完整原版镜像。当前实际原版仍为上一轮466对象，Main110，首次kind20仍在 `ClassDefiner.defineClass`／UID47313／PC57。完整游戏、世界、客户端画面、启动器完整启动闭环和游戏内多核优化均未完成。
+当前镜像为468对象，完整链接、50对象实际PE核对及无调试严格入口检查通过。Main仍110、自然退出70；首次kind20仍在 `ClassDefiner.defineClass`／UID47313／PC57，但实际请求已从936字节变成另一份899字节Class。方法位置相同不能当作请求没有推进。完整游戏、世界、客户端画面、启动器完整启动闭环和游戏内多核优化均未完成。
 
 ## 原始程序和后端
 
@@ -30,8 +30,20 @@
 | Rust库 | 全部275项通过，其中包含43项字节码发射检查；新增虚调用绑定保持原静态和特殊调用规则 |
 | 运行时元数据 | 十九个完整单元按新命名空间生成并成对汇编；旧完整过程文本保持。三处注册器容量EQU会改变机器指令立即数，不能说所有旧指令字节保持 |
 
-组件为新身份预留 type112161至112168、method537277至537292、field195256至195263。拟议容量为 type112169、method537293、field195264、runtime106283；这不是实际已加载数量。全部208个旧隐藏身份、138个普通生成类及其记录保持。
+已接入身份为 type112161至112168、method537277至537292、field195256至195263。实际镜像容量为 type112169、method537293、field195264、runtime106283；容量不是实际已加载数量。全部208个旧隐藏身份、138个普通生成类及其记录保持。
 
-新增ClassData／失败根为16格，仍需接入实际完整根快照。完整镜像还需同步隐藏定义库、成员和签名目录、常量池、归档、StackWalker及上一轮MHVD虚分派目录的容量，随后进行完整链接、实际PE核对和原版入口复测。新包装类定义成功与原版虚目标实际执行尚未证明。
+## 完整镜像和实际观察
 
-本地回执保存在忽略目录 `.boom/lambdaform-virtual-entry-v759-a`：`compiler-build-a.json`、`source-preparation-a.json`、`emit-b`、`code-machine-a`、`runtime-source-a`、`runtime-machine-a`、`source-tests-a`、`native-tests-a`、`jdk-tests-a` 和 `cargo-tests-a.log`。失败的空 `emit-a` 不作为成功证据。全部游戏执行产物均为汇编，不使用账号、Computer Use或JVM回退。
+隐藏定义库扩至216槽、27模板，HDCP6内核保持原对象。成员目录、BSPC、MHVR、UFST、UAIP、常量池、归档和StackWalker同步更新；UFST保持29428格原静态根，未为新隐藏字段虚授Unsafe权限。新增16格ClassData／失败根完成真实COFF物理核对，提供者根目录变为54段／50202格，完整快照为64段，FRAME为1080字节。
+
+[内联签名来源器](../scripts/derived-inline-signature-source.py)独立核对八个新kind1键及其原调用PC、声明、参数、包装入口和完整存储字节。[边界测试](../tests/derived_inline_signature_source.py)通过15个拒例。所有197个完整签名记录均按当前容量核对，其中196个ABI1、一个ABI2；真实汇编规范化调用共213次。新增键已经包含在原支持对象中，不重复链接该对象。MHVD的12,183个声明、原分派表编号、约束和叶入口保持，仅更新容量头；原分派表完整接收者行扩展到新类型。
+
+本轮复用上轮21对已验证对象，另为25个消费者执行50次汇编。最终替换45对象、新增两个、保留421个，共468对象；PE导出仍为65270项，154624字节汇编运行时DLL保持。50对象PE证据覆盖全部47个新／替换对象和三个保留观察依赖，完整核对字节、重定位、BSS、unwind及命名闭包，不宣称468对象全部重新物化。
+
+无调试运行通过完整原始报告检查：System三个阶段完成、Main110、退出70、kind20、诊断行0、无超时，清理标志7、native error0、退出持有monitor为0。独立观察只改变本项目自有进程的硬件调试寄存器，不写Java对象、Context或代码。
+
+实际类型112161的Class状态为已初始化，Class镜像与LambdaForm4925 ClassData均非空，失败根为0；其余七个槽本次尚未定义。原版虚目标、整数getter成功返回及ObjectMethods初始化完成仍未证明。
+
+下一份899字节Class的SHA256为 `065d205fed3cf61f85455224ecc853c954c5947b1e69544de67c1e5c734a261f`，原入口为 `invokeVirtual(Object,Object)int`，原静态多态调用签名为 `(Object,MemberName)int`。它比本轮包装类少一个用户参数，已保存完整定义参数与Class，需继续扩展对应来源准入和元数据接线。
+
+组件回执保存在忽略目录 `.boom/lambdaform-virtual-entry-v759-a`；完整镜像接线、213次规范化、PE、严格运行及观察回执保存在 `.boom/lambdaform-virtual-integration-v760-a`，主要为 `inline-tests-a`、`SignatureSource/qualified-b`、`consumers-machine-a`、`image-a`、`PE-a`、`run-a`、`frontier-a` 和 `next-frontier-a.json`。失败的空组件 `emit-a`、旧见证路径导致的预检失败及未完成的 `qualified-a` 保留为历史，不作成功证据。全部游戏执行产物均为汇编，不使用账号、Computer Use或JVM回退。

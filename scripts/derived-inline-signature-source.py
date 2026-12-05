@@ -1,0 +1,64 @@
+"""Inventory new virtual-entry BSGN consumers separately from retained keys.
+
+Pure source validation: no packet generation, native calls, cache publication
+or assembly mutation. The caller separately compares production ASM outputs.
+"""
+import importlib.util
+from pathlib import Path
+import hashlib
+
+ROOT=Path(__file__).resolve().parents[1]
+def load(name,file):
+    s=importlib.util.spec_from_file_location(name,ROOT/'scripts'/file);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+V=load('inline_virtual_key_source','method-handle-link-virtual-source.py')
+S=load('inline_special_key_source','method-handle-link-special-source.py')
+R=load('inline_complete_packet_reader','derived-signature-rebase-source.py')
+require=V.require
+
+
+def validate_model(model):
+    """Keep each original key schema and signature kind independent."""
+    require(type(model.get('signature_kind'))is int,'Exact numeric signature kind required')
+    if model.get('schema')==V.SCHEMA and model['signature_kind']==1:return V.validate_model(model)
+    if model.get('schema')==S.SCHEMA and model['signature_kind']==3:return S.validate_model(model)
+    raise ValueError('Unqualified inline key schema/kind')
+
+
+def virtual_consumers(namespace,carrier,assembly,bspc,sorts):
+    require(namespace['definition_profile']==carrier['profile']=='lambdaform-dmh-virtual'and
+        carrier['actual_parent']==namespace['parent']and len(carrier['slots'])==len(namespace['slots'])>0,
+        'Complete current virtual-entry namespace and carrier required')
+    require(len(sorts)==bspc['type_capacity']==namespace['type_capacity']and
+        all(value in range(11)for value in sorts),'Exact current BSPC source domain required')
+    blocks=R._blocks(assembly.encode('utf8'));found=set();labels=set();rows=[]
+    for slot,reserved in zip(carrier['slots'],namespace['slots']):
+        cid=reserved['type_id'];require(slot['definition']['runtime_type_id']==cid and len(slot['call_sites'])==1,
+            'One original virtual instruction per reserved definition required')
+        site=slot['call_sites'][0];model=site['key_model'];raw=validate_model(model);R._record(raw,bspc,sorts)
+        require(model['schema']==V.SCHEMA and model['caller']['id']==site['caller_type_id']==cid and
+            model['constant']==site['constant']and site['signature_kind']==1 and 'mode'not in site and
+            site['source_opcode']==184 and site['entry_point']==V.HANDLER and site['original_declaration_uid']==46747 and
+            model['original_native_declaration']['UID']==46747 and model['original_native_declaration']['Code']is None,
+            'Original kind1 Code0 declaration and static site required')
+        require(site['occurrences']==[dict(method_ordinal=0,PC=11,opcode=184)]and
+            model['full_parameter_type_IDs']==site['raw_parameter_type_ids']and
+            model['user_parameter_type_IDs']==site['user_parameter_type_ids']and
+            model['full_return_type_ID']==site['return_type_id']and
+            model['source_epoch']==bspc['source_epoch']and model['namespace_token']==bspc['namespace_token'],
+            'Complete original PC, parameters, result and namespace required')
+        key=model['signature_symbol'];label=model['label'];require(key==site['key_symbol']and label==site['label']and key not in found and label not in labels,
+            'Unique source-bound inline key and wrapper symbols required')
+        require(key in blocks and blocks[key][0]==raw,'Complete stored key differs from source model')
+        wrapper=f'{label} PROC FRAME\n .endprolog\n lea r8,{key}\n jmp {V.HANDLER}\n{label} ENDP\n'
+        require(assembly.count(wrapper)==1,'Original raw-argv tail wrapper required')
+        uses=model['original_selected_uses'];require(len(uses)==1 and uses[0]['UID']==reserved['methods'][0]['id']and uses[0]['PCs']==[11]and
+            uses[0]['class_id']==cid and uses[0]['source_sha256']==reserved['source_sha256']and uses[0]['code_sha256']==reserved['methods'][0]['code_sha256'],
+            'Inline key must originate in this exact original captured Code')
+        found.add(key);labels.add(label);rows.append(dict(ABI=1,role='derived-Class-TYPE-static-init-literal-template'+str(reserved['template_index']),symbol=key,
+            caller_type_id=cid,constant=site['constant'],signature_kind=1,current_type_capacity=bspc['type_capacity'],
+            full_argument_ids=model['full_parameter_type_IDs'],full_return_id=model['full_return_type_ID'],complete_packet_hex=raw.hex(),
+            complete_packet_SHA256=hashlib.sha256(raw).hexdigest(),key_model=model))
+    require(found=={name for name,(raw,_)in blocks.items()if raw[:4]==b'BSGN'},'Every stored BSGN consumer must be inventoried')
+    return dict(verified=True,schema='source_bound_virtual_inline_consumers_v1',consumers=rows,key_count=len(rows),
+        BSPC_type_capacity=bspc['type_capacity'],source_epoch=bspc['source_epoch'],namespace_token=bspc['namespace_token'],
+        native_calls_executed=0,new_complete_packets_generated=False,assembly_unchanged=True)

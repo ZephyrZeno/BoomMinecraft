@@ -2,9 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-新增[原始DMH虚调用包装类组件](docs/LAMBDAFORM_VIRTUAL_ENTRY.md)，为实际936字节请求生成八个独立身份的16个汇编方法，保留原internalMemberName、kind1虚调用和ClassData初始化。四组来源／20拒例、344项受控汇编、22项开发JDK对照及275项Rust库测试通过；Code／支持与十九个运行时单元完成21组成对汇编（42次）和完整COFF核对。完整镜像的定义库、签名、根引用等接线仍待完成，未计作原版启动推进。实际镜像继续为下述466对象，Main110，完整游戏尚未启动。
+最新[原始DMH虚调用包装类接线](docs/LAMBDAFORM_VIRTUAL_ENTRY.md)已将936字节请求的八个独立身份、16个汇编方法和ClassData初始化接入468对象镜像。197个完整签名记录、213次真实汇编规范化、新增16格根引用、50对象实际PE及严格入口检查通过；只读观察确认新类型112161已定义并初始化，真实ClassData非空、失败根为0。下一停点仍在ClassDefiner.defineClass／UID47313／PC57，但实际请求已变成另一份899字节的较少参数invokeVirtual类。原版虚目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
-当前原版镜像的[MethodHandle虚调用汇编分派](docs/METHOD_HANDLE_VIRTUAL_INTRINSIC.md)接通12,183个原声明的完整既有分派表，以及解析与缓存发布的两份独立登记。六组来源／15拒例、41组193次原生请求、466对象链接、十对象实际PE核对和严格入口检查通过。只读观察确认入口越过原resolveOrFail／UID45852／PC330，下一停点为ClassDefiner.defineClass／UID47313／PC57的新936字节LambdaForm$DMH；完整原始定义参数与Class已保存。原版虚目标的游戏内执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+此前[MethodHandle虚调用汇编分派](docs/METHOD_HANDLE_VIRTUAL_INTRINSIC.md)接通12,183个原声明的完整既有分派表，以及解析与缓存发布的两份独立登记。六组来源／15拒例、41组193次原生请求、466对象链接、十对象实际PE核对和严格入口检查通过。只读观察确认入口越过原resolveOrFail／UID45852／PC330，下一停点为ClassDefiner.defineClass／UID47313／PC57的新936字节LambdaForm$DMH；完整原始定义参数与Class已保存。原版虚目标的游戏内执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
 此前[原始整数返回 LambdaForm 隐藏类](docs/LAMBDAFORM_INTEGER_GETTER.md)已为实际678字节请求接通八个独立身份、16个汇编方法及ClassData初始化。六组来源／18拒例、360项受控原生检查、30项开发JDK对照、465对象链接、49对象实际PE核对与严格入口检查通过。只读观察确认新类112153已定义、初始化并保存真实ClassData；首次kind20越过ClassDefiner.defineClass，移到DirectMethodHandle.makePreparedLambdaForm的resolveOrFail调用／UID45852／PC330。游戏内getter成功返回尚未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
