@@ -13,7 +13,7 @@ def _arguments(source,raw,values,integer,ffi):
     parameters=source.entry_parameters(raw.methods[0]['descriptor'])
     return(integer*len(parameters))(*(ffi.addressof(values[index])if kind=='Ljava/lang/Object;'else 0xffffffff80000001 if index%2 else 0xfedcba987fffffff for index,kind in enumerate(parameters)))
 def _expected_arguments(source,raw,arguments):
-    return[int(value)&0xffffffff if kind=='I'else value for kind,value in zip(source.entry_parameters(raw.methods[0]['descriptor'])[1:],list(arguments)[1:])]
+    return[int(value)&0xffffffff if kind in('I','F')else value for kind,value in zip(source.entry_parameters(raw.methods[0]['descriptor'])[1:],list(arguments)[1:])]
 base_peers,PEER_DOMAIN_SOURCE_INVERSE=H.project(V.peers,[],dict(F=F))
 def peers(imports,slots):
     oldimports=[name.replace('boom_m45856','boom_m45855')for name in imports]
@@ -30,7 +30,7 @@ run,RUN_SOURCE_INVERSE=H.project(V.run,[
     ('==list(argv)[1:]+[T.addressof(member)]','==_expected_arguments(F,raw,argv)+[T.addressof(member)]'),
     ("            for field,value in(('kind',23),('pending',0x123456789ABC)):","""            parameters=F.entry_parameters(raw.methods[0]['descriptor']);integer_slots=[index for index,kind in enumerate(parameters)if kind!='Ljava/lang/Object;']
             if integer_slots:
-                pairs=((0,0),(1,0xffffffffffffffff),(0x8000000000000000,0x7fffffffffffffff),(0x100000000,0xfedcba9880000001),(0x7fffffffffffffff,0x8000000000000000),(0xffffffffffffffff,0xffffffff00000000))if'J'in parameters else((0,0),(0xffffffff,1),(0x80000000,0x7fffffff),(0x100000000,0xfedcba9880000001),(0x7fffffff,0x80000000),(0xffffffffffffffff,0xffffffff00000000))
+                pairs=((0,0x80000000),(0x7f800000,0xff800000),(0x7fc00001,0xffc12345),(0x7f800001,0xff800001),(1,0x007fffff),(0x3f800000,0xbf800000),(0x1234567880000000,0xfedcba987fc54321))if'F'in parameters else((0,0x8000000000000000),(0x7ff0000000000000,0xfff0000000000000),(0x7ff8000000000001,0xfff8123456789abc),(0x7ff0000000000001,0xfff0000000000001),(1,0x000fffffffffffff),(0x3ff0000000000000,0xbff0000000000000))if'D'in parameters else((0,0),(1,0xffffffffffffffff),(0x8000000000000000,0x7fffffffffffffff),(0x100000000,0xfedcba9880000001),(0x7fffffffffffffff,0x8000000000000000),(0xffffffffffffffff,0xffffffff00000000))if'J'in parameters else((0,0),(0xffffffff,1),(0x80000000,0x7fffffff),(0x100000000,0xfedcba9880000001),(0x7fffffff,0x80000000),(0xffffffffffffffff,0xffffffff00000000))
                 for pair in pairs:
                     arguments=(U64*count)(*argv)
                     for index,position in enumerate(integer_slots):arguments[position]=pair[index%2]
