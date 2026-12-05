@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[原Codec静态Lambda批次](docs/CODEC_STATIC_LAMBDA_COHORT.md)已接通28个现场、84个汇编方法、29个引用捕获字段和8个int捕获字段，保留共享CP的全部原始调用位置。六组来源／13拒例、700项受控原生检查、48项开发JDK对照、462对象链接、53对象实际PE核对与严格入口检查通过；只读观察确认原CP63工厂成功返回。入口越过Codec.withAlternative的CP63／row2958，下一停点为EitherCodec.toString的ObjectMethods.bootstrap／CP91／row132919。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[引用组件record基本方法汇编适配](docs/RECORD_REFERENCE_OBJECT_METHODS.md)接通EitherCodec的toString、hashCode、equals三个原现场。五组来源／16拒例、107项受控原生检查、67项开发JDK对照、463对象链接、7对象实际PE核对与严格入口检查通过。实际入口在ObjectMethods初始化中遇到新的kind20；已保存678字节的LambdaForm$MH隐藏类请求，下一步需接通其读取Species_I.argI0并返回int的实现。record在游戏中的成功返回尚未验证。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[原Codec静态Lambda批次](docs/CODEC_STATIC_LAMBDA_COHORT.md)已接通28个现场、84个汇编方法、29个引用捕获字段和8个int捕获字段，保留共享CP的全部原始调用位置。六组来源／13拒例、700项受控原生检查、48项开发JDK对照、462对象链接、53对象实际PE核对与严格入口检查通过；只读观察确认原CP63工厂成功返回。入口越过Codec.withAlternative的CP63／row2958，下一停点为EitherCodec.toString的ObjectMethods.bootstrap／CP91／row132919。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
 此前[多引用捕获私有nest Lambda汇编接线](docs/CAPTURED_PRIVATE_NEST_LAMBDA.md)已接通原Instance全部十个现场、30个方法和37个引用字段。六组来源／14拒例、712项受控原生测试、41项开发JDK对照、458对象链接、50对象实际PE核对与严格原版入口检查通过；只读观察确认三个原RecordCodecBuilder引用正确保存。入口越过Instance.ap2的CP31／row132963，下一停点为Codec.withAlternative的CP63／row2958。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
