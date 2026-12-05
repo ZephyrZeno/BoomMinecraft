@@ -1,5 +1,8 @@
 # Private interface Lambda assembly and original Codec integration
 
+后续[RecordCodecBuilder接线](RECORD_BUILDER_LAMBDA_INTEGRATION.md)已形成454对象实际镜像，
+越过本文阶段的原CP1288停点。本文保留450对象父阶段的实现与验证范围。
+
 原版 `Codec.fieldOf(String)` 的 CP179 已接入自研汇编后端，实际原版入口越过此前
 row132565，推进到 `axw.d(RecordCodecBuilder$Instance)App` 的 CP1288／row132816。
 450 对象候选镜像通过实际链接、50 个对象的完整 COFF→PE 核对和严格资源清理检查。

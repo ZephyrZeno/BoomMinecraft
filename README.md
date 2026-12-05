@@ -2,9 +2,11 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[私有接口 Lambda 汇编接线](docs/PRIVATE_INTERFACE_LAMBDA.md)补齐原Codec.fieldOf的REF9调用，新增一个闭包类、三个汇编方法和两个引用字段。七组来源／19拒例、105项原生夹具、19项开发JDK对照，以及450对象链接、50对象实际PE核对和严格原版入口检查通过；只读硬件观察确认原Codec和String参数按顺序保存。入口越过row132565，下一停点为原axw.d的CP1288／row132816。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[原版RecordCodecBuilder启动接线](docs/RECORD_BUILDER_LAMBDA_INTEGRATION.md)已将三个Lambda、九个生成汇编方法和四个原版依赖方法接入454对象镜像。完整链接、50个改变对象与三个保留依赖的实际PE核对、严格原版入口检查通过；只读硬件观察确认原CP1288工厂成功返回。入口越过原axw.d的CP1288／row132816，下一停点为RecordCodecBuilder.of的CP33／row132624。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
-新增[真实构造器的拆箱汇编后端](docs/UNBOXING_CONSTRUCTOR_LAMBDA.md)，为原axw.d的完整三个Lambda现场生成九个方法，补入四个原方法及真实Float拆箱调用。五组来源／14拒例、59项受控原生调用和13项开发JDK对照通过。该批次仍需接入完整游戏图；当前实际游戏权威保持上文450对象镜像，未将构建和组件检查计作原版启动推进。
+此前[私有接口 Lambda 汇编接线](docs/PRIVATE_INTERFACE_LAMBDA.md)补齐原Codec.fieldOf的REF9调用，新增一个闭包类、三个汇编方法和两个引用字段。七组来源／19拒例、105项原生夹具、19项开发JDK对照，以及450对象链接、50对象实际PE核对和严格原版入口检查通过；只读硬件观察确认原Codec和String参数按顺序保存。入口越过row132565，下一停点为原axw.d的CP1288／row132816。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+新增[真实构造器的拆箱汇编后端](docs/UNBOXING_CONSTRUCTOR_LAMBDA.md)，为原axw.d的完整三个Lambda现场生成九个方法，补入四个原方法及真实Float拆箱调用。五组来源／14拒例、59项受控原生调用和13项开发JDK对照通过。组件阶段没有单独记作原版启动推进；后续完整接线和实际运行结果见上文454对象镜像。
 
 此前[原版 serialization.codecs 方法族接线](docs/ORIGINAL_SERIALIZATION_CODECS.md)将267个原方法、815个编译器汇编过程、12个原类状态和三个静态引用字段接入448对象镜像。七个新增／替换对象与五个保留依赖的完整PE核对、严格原版入口与清理检查通过；只读硬件观察确认原ListCodec.toString实际返回“ListCodec[Float]”。入口越过row64344，推进到Codec.fieldOf的CP179／row132565。后续进展见上文。
 
