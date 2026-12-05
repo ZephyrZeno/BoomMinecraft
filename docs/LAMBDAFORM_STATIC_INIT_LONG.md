@@ -1,5 +1,7 @@
 # DMH 静态初始化的 long 参数
 
+后续[浮点静态入口](LAMBDAFORM_STATIC_FLOAT.md)已将本页末尾的866字节F/F请求接入480对象镜像，同时补齐F／D参数规则和生产汇编分派验证。以下保留本阶段的原始验证范围。
+
 原版实际请求的882字节 `LambdaForm$DMH.invokeStaticInit(Object,long,long)int` 已接入478对象汇编镜像。只读观察确认类型112201已定义、初始化并保存真实LambdaForm4925 ClassData，失败根为0；其余七个新槽本次尚未定义。下一请求为866字节的 `invokeStatic(Object,float,float)int`，仍由原 `ClassDefiner.defineClass`／UID47313／PC57触发。
 
 严格入口检查通过：System三阶段完成，Main110，自然退出70，无超时，清理7、native error0、退出持有monitor0。完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。

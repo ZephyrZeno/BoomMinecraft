@@ -1381,13 +1381,13 @@ impl StaticLinker for Environment<'_> {
                         && signature.arguments.len() <= 32
                         && signature.arguments.iter().all(|ty| {
                             matches!(ty, Type::I32 | Type::LinkedObject(_))
-                                || static_key && matches!(ty, Type::I64)
+                                || static_key && matches!(ty, Type::I64 | Type::F32 | Type::F64)
                         })
                         && matches!(
                             signature.result,
                             Type::LinkedObject(_) | Type::Void | Type::I32
                         ),
-                    "Signature keys support reference/I arguments, exact J arguments only for kind2, and a reference, void or exact I result"
+                    "Signature keys support reference/I arguments, exact J arguments only for kind2, exact F/D arguments only for kind2, and a reference, void or exact I result"
                 );
                 let method_type = symbolic::MethodType::parse(descriptor)?;
                 ensure!(
@@ -1398,9 +1398,15 @@ impl StaticLinker for Environment<'_> {
                 ensure!(
                     method_type.parameters.iter().all(|ty| {
                         matches!(ty, symbolic::JavaType::Int | symbolic::JavaType::Object(_))
-                            || static_key && matches!(ty, symbolic::JavaType::Long)
+                            || static_key
+                                && matches!(
+                                    ty,
+                                    symbolic::JavaType::Long
+                                        | symbolic::JavaType::Float
+                                        | symbolic::JavaType::Double
+                                )
                     }),
-                    "Signature-key primitive arguments require exact I, or exact J for kind2"
+                    "Signature-key primitive arguments require exact I, or exact J/F/D for kind2"
                 );
                 ensure!(
                     matches!(method_type.parameters.last(), Some(symbolic::JavaType::Object(name))

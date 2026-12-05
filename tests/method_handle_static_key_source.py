@@ -37,6 +37,12 @@ def run(args):
         try:K.validate_model(bad)
         except(ValueError,AssertionError):refusals.append('category2 Java slot count replaced by raw argument count')
         else:raise AssertionError('Accepted incomplete category2 slot count')
+    if sample['canonical_type_ids'].get('F')in sample['full_parameter_type_IDs']:
+        import struct
+        bad=copy.deepcopy(sample);raw=bytearray.fromhex(bad['canonical_BSGN_hex']);struct.pack_into('<I',raw,24,len(bad['full_parameter_type_IDs'])+1);bad['canonical_BSGN_hex']=raw.hex();bad['canonical_BSGN_SHA256']=hashlib.sha256(raw).hexdigest()
+        try:K.validate_model(bad)
+        except(ValueError,AssertionError):refusals.append('float incorrectly counted as category2 Java slots')
+        else:raise AssertionError('Accepted incorrect float Java slot count')
     for ref in inputs:assert artifact(ref['path'])==ref
     out=args.output.resolve();assert out.is_relative_to(ROOT/'.boom')and not out.exists();out.mkdir(parents=True);path=out/'verification.json';path.write_text(json.dumps(dict(verified=True,carrier=carrierref,keys=8,refusals=refusals,inputs=inputs,inputs_before_after_equal=True,Native_or_JVM_or_Game_executed=False,full_game_ready=False),indent=2)+'\n',encoding='utf8');print(json.dumps(dict(verified=True,keys=8,refusals=len(refusals),verification=artifact(path))),flush=True)
 if __name__=='__main__':

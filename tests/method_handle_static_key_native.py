@@ -100,6 +100,22 @@ def run(args):
             member,signature=long_target(f);orphan=f.new_rmn();f.put32(f.typed_state,12,2);f.put64(f.typed_state,40,orphan);f.put64(f.typed_state,16,0x80000001)
             check(f.invoke_key(signature,[orphan,0x8000000000000000,member])&0xffffffff==0x80000001 and not f.ctx.kind,'Long bits resembling an oop are scalar');check(U.from_address(C.addressof(f.typed_state)+48).value==0,'Unrooted object collected despite address in J slot');return dict(requests=1,actual_collections=1,oop_shaped_long_not_a_root=True)
         case('long_bits_do_not_keep_heap_object_alive',long_pointer_bits)
+        def floating_target(f,kind):
+            ids=[f.canonical_ids[kind]]*2;result=f.canonical_ids['I'];member=f.target(ids,result);signature=f.key(ids+[f.canonical_ids['MemberName']],result);f.legacy_publish(2,ids+[f.canonical_ids['MemberName']],result);return member,signature
+        def floating_arguments(f,kind):
+            member,signature=floating_target(f,kind);f.put64(f.typed_state,16,0x80000001)
+            pairs=[(0,0x80000000),(0x7f800000,0xff800000),(0x7fc00001,0xffc12345),(0x7f800001,0xff800001),(1,0x007fffff),(0x3f800000,0xbf800000)]if kind=='F'else[(0,0x8000000000000000),(0x7ff0000000000000,0xfff0000000000000),(0x7ff8000000000001,0xfff8123456789abc),(0x7ff0000000000001,0xfff0000000000001),(1,0x000fffffffffffff),(0x3ff0000000000000,0xbff0000000000000)]
+            before=bytes(signature)
+            for a,b in pairs:
+                check(f.invoke_key(signature,[a,b,member])&0xffffffff==0x80000001 and not f.ctx.kind,'Actual floating signature bridge and I result');check(list((Q*2).from_address(C.addressof(f.typed_state)+64))==[a,b],'Floating raw bits, NaN payloads and argument order')
+            check(bytes(signature)==before,'Floating full signature key unchanged');return dict(requests=len(pairs),floating_type=kind,raw_bits_and_signed_zero_and_infinities_and_NaN_payloads_checked=True)
+        for kind in('F','D'):
+            case('kind2_'+kind+'_raw_argument_flow',lambda f,kind=kind:floating_arguments(f,kind))
+        def floating_pointer_bits(f,kind):
+            member,signature=floating_target(f,kind);orphan=f.new_rmn();f.put32(f.typed_state,12,2);f.put64(f.typed_state,40,orphan);f.put64(f.typed_state,16,0x80000001)
+            check(f.invoke_key(signature,[orphan,0x80000000 if kind=='F'else 0x8000000000000000,member])&0xffffffff==0x80000001 and not f.ctx.kind,'Floating scalar slots are never references');check(U.from_address(C.addressof(f.typed_state)+48).value==0,'Object collected despite its address-shaped floating scalar slot');return dict(requests=1,actual_collections=1,floating_type=kind,oop_shaped_floating_bits_not_a_root=True)
+        for kind in('F','D'):
+            case(kind+'_bits_do_not_keep_heap_object_alive',lambda f,kind=kind:floating_pointer_bits(f,kind))
     for ref in inputs:assert artifact(ref['path'])==ref
     path=out/'verification.json';path.write_text(json.dumps(dict(verified=True,fixture=proofref,typed_unit=proof['typed_unit'],signature_bridge=proof['signature_bridge'],cases=cases,case_count=len(cases),request_count=sum(row['requests']for row in cases),actual_production_bridge_and_typed_dispatch_executed=True,all_owners_and_heaps_closed=True,controlled_metadata_and_target_callbacks=True,original_Java_or_game_executed=False,inputs=inputs,inputs_before_after_equal=True,full_game_ready=False),indent=2)+'\n',encoding='utf8');print(json.dumps(dict(verified=True,verification=artifact(path))),flush=True)
 

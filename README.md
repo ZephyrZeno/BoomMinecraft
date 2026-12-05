@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[DMH静态初始化的long参数](docs/LAMBDAFORM_STATIC_INIT_LONG.md)已将882字节请求接入478对象汇编镜像，保留原internalMemberNameEnsureInit、两个64位参数和独立kind2完整键。四组来源／32拒例、440项受控ASM、26项开发JDK初始化顺序对照及三种已有参数路径回归通过；Rust输入未变，复用此前284项库测试资格。237键、293次真实规范化及全部52个改变对象与三个保留依赖的实际PE核对通过。只读观察确认新类型112201已定义、初始化并保存真实ClassData，下一请求变为866字节的invokeStatic(Object,float,float)int。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[DMH静态调用的浮点参数](docs/LAMBDAFORM_STATIC_FLOAT.md)已将866字节F/F请求接入480对象汇编镜像，补齐精确F／D参数、Java槽宽及独立类型编号，保留原internalMemberName和kind2完整键。287项Rust库测试、四组来源／32拒例、456项受控ASM、26项开发JDK对照和十五组／40次生产分派请求通过；既有J/J及初始化路径回归通过。245键、309次真实规范化、全部53个改变对象与三个保留依赖的实际PE核对通过。跨区域读取修正后，只读观察确认新类型112209已定义、初始化并保存真实ClassData；下一请求为880字节的invokeStaticInit(Object,float,float)int，来源已资格核对，尚未接线。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[DMH静态初始化的long参数](docs/LAMBDAFORM_STATIC_INIT_LONG.md)已将882字节请求接入478对象汇编镜像，保留原internalMemberNameEnsureInit、两个64位参数和独立kind2完整键。四组来源／32拒例、440项受控ASM、26项开发JDK初始化顺序对照及三种已有参数路径回归通过；Rust输入未变，复用此前284项库测试资格。237键、293次真实规范化及全部52个改变对象与三个保留依赖的实际PE核对通过。只读观察确认新类型112201已定义、初始化并保存真实ClassData，下一请求变为866字节的invokeStatic(Object,float,float)int。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
 此前[DMH静态调用的long参数](docs/LAMBDAFORM_STATIC_LONG.md)已将868字节请求接入476对象汇编镜像，保留原internalMemberName、两个64位参数和独立kind2完整键，区分Java槽数5与原始参数数3。284项Rust库测试、四组来源／32拒例、440项受控ASM、26项开发JDK对照及十一组／26次实际签名桥与静态分派请求通过；原int初始化路径的来源、440项ASM及26项JDK回归通过。229键、277次真实规范化及全部51个改变对象与三个保留依赖的实际PE核对通过。只读观察确认新类型112193已定义、初始化并保存真实ClassData，下一请求变为882字节的invokeStaticInit(Object,long,long)int。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 

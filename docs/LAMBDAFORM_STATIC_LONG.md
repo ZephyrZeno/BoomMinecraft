@@ -1,5 +1,7 @@
 # DMH 静态调用的 long 参数
 
+后续[浮点静态入口](LAMBDAFORM_STATIC_FLOAT.md)扩展了本页的参数和完整键规则，保留J/J路径回归，并将866字节原版F/F请求接入480对象镜像。
+
 后续[初始化long入口](LAMBDAFORM_STATIC_INIT_LONG.md)已接通本页末尾记录的882字节请求，并完成478对象镜像、严格入口及只读观察验证。以下保留本阶段的原始验证范围和当时停点。
 
 原版实际请求的868字节 `LambdaForm$DMH.invokeStatic(Object,long,long)int` 已接入476对象汇编镜像。只读观察确认类型112193已定义、初始化并保存真实LambdaForm4925 ClassData，失败根为0；其余七个新槽本次尚未定义。首次停止仍在原 `ClassDefiner.defineClass`／UID47313／PC57，但请求已推进到882字节的 `invokeStaticInit(Object,long,long)int`。
