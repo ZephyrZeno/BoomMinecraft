@@ -25,32 +25,11 @@ An experimental Java bytecode-to-assembly compiler, assembly runtime, and launch
 
 See the [latest implementation record](docs/STATIC_MODULE_REFERENCE_COHORT.md) for the verified scope and remaining work. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
-## Development
-
-Requires Rust 1.88+, Java 21, and MSVC x64 tools. In this project's development environment, new tools go in `D:\Dev`; caches and generated artifacts go in the ignored `.boom`, `target`, and `dist` directories.
-
-```powershell
-cargo build --release --locked --bin boom
-cargo test --locked --lib
-.\target\release\boom.exe --help
-```
-
-These commands are development entry points. The launcher cannot yet start the complete game. Game execution does not fall back to a JVM or GraalVM.
-
 ## Documentation (Chinese)
 
+- [Development environment, commands, and layout](docs/DEVELOPMENT.md)
 - [Design and milestones](docs/DESIGN.md)
 - [Automatic translation and launch flow](docs/AUTOMATIC_TRANSLATION.md)
 - [Vulkan renderer design](docs/VULKAN_RENDERER.md)
 - [Implementation and validation records](docs/IMPLEMENTATION.md)
 - [Historical progress and development commands](docs/README_HISTORY.md)
-
-## Repository layout
-
-| Path | Contents |
-| --- | --- |
-| `src/` | Rust translator and development tools |
-| `native/` | Assembly runtime and graphics implementation |
-| `launcher/` | Launcher |
-| `scripts/`, `tests/` | Builds, source validation, and tests |
-| `docs/` | Design, implementation records, and validation scope |
