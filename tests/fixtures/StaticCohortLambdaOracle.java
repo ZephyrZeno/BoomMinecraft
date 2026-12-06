@@ -1,3 +1,5 @@
+package boom.development;
+
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
@@ -8,9 +10,11 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.HexFormat;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -45,29 +49,52 @@ public final class StaticCohortLambdaOracle {
         return value;
     }
 
+    private static Outcome observed(Outcome outcome) {
+        if (outcome.failure != null) return outcome;
+        try { return new Outcome(comparable(outcome.value), null); }
+        catch (Throwable error) { return new Outcome(null, error.getClass()); }
+    }
+
+    private static String classHash(Class<?> type) throws Exception {
+        try (var input = type.getResourceAsStream("/" + type.getName().replace('.', '/') + ".class")) {
+            if (input == null) throw new AssertionError("Original Class resource unavailable");
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input.readAllBytes()));
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
-        MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(Codec.class, MethodHandles.lookup());
+        Class<?> host = Class.forName(args[5].replace('/', '.'), false,
+                StaticCohortLambdaOracle.class.getClassLoader());
+        Class<?> owner = Class.forName(args[1].replace('/', '.'), false, host.getClassLoader());
+        MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(host, MethodHandles.lookup());
         MethodHandles.Lookup hidden = lookup.defineHiddenClass(Files.readAllBytes(Path.of(args[0])), true,
                 MethodHandles.Lookup.ClassOption.NESTMATE, MethodHandles.Lookup.ClassOption.STRONG);
         Method declaration = Arrays.stream(hidden.lookupClass().getDeclaredMethods())
                 .filter(m -> m.getName().equals("$capture")).findFirst().orElseThrow();
         MethodHandle factory = hidden.findStatic(hidden.lookupClass(), "$capture",
                 MethodType.methodType(declaration.getReturnType(), declaration.getParameterTypes()));
-        Class<?> owner = Class.forName(args[1].replace('/', '.'));
         MethodHandle target = lookup.findStatic(owner, args[2],
                 MethodType.fromMethodDescriptorString(args[3], owner.getClassLoader()));
         boolean hasArgument = declaration.getReturnType() == Function.class;
+        if (!hasArgument && declaration.getReturnType() != Supplier.class)
+            throw new AssertionError("Reference fixture requires exactly Function or Supplier");
         Class<?> argumentType = hasArgument ? MethodType.fromMethodDescriptorString("(" + args[4] + ")V",
                 owner.getClassLoader()).parameterType(0) : null;
         boolean hasInts = Arrays.stream(declaration.getParameterTypes()).anyMatch(type -> type == int.class);
+        boolean hasFunctions = Arrays.stream(declaration.getParameterTypes()).anyMatch(type -> type == Function.class);
         int[] patterns = {0, -1, Integer.MIN_VALUE, Integer.MAX_VALUE, 1, 0x12345678};
         int cases = 0;
         for (int variant = 0; variant < (hasInts ? patterns.length : 1); ++variant) {
+          for (int referenceVariant = 0; referenceVariant < (hasFunctions ? 3 : 1); ++referenceVariant) {
             Object[] captures = new Object[declaration.getParameterCount()];
             for (int i = 0; i < captures.length; ++i) {
                 Class<?> type = declaration.getParameterTypes()[i];
                 if (type == int.class) captures[i] = patterns[(variant + i) % patterns.length];
                 else if (type == String.class) captures[i] = "captured-中文";
+                else if (type == Integer.class) captures[i] = Integer.valueOf(5);
+                else if (type == Function.class) captures[i] = referenceVariant == 1 ? null
+                        : referenceVariant == 2 ? (Function<Integer, String>) value -> { throw new IllegalStateException("capture-target"); }
+                        : (Function<Integer, String>) value -> "captured-" + value;
                 else throw new AssertionError("Unsupported reference capture fixture: " + type);
             }
             Object closure = factory.invokeWithArguments(captures);
@@ -79,16 +106,20 @@ public final class StaticCohortLambdaOracle {
             }
             Object[] values = !hasArgument ? new Object[]{null} : argumentType == MapCodec.class
                     ? new Object[]{null, Codec.STRING.fieldOf("value"), "wrong-type", 1}
+                    : argumentType == Integer.class ? new Object[]{null, 0, 8, "wrong-type"}
                     : new Object[]{null, "", "value", "中文"};
             for (Object value : values) {
-                Outcome actual = generated(closure, value, hasArgument);
-                Outcome expected = original(target, captures, value, hasArgument, argumentType);
+                Outcome actual = observed(generated(closure, value, hasArgument));
+                Outcome expected = observed(original(target, captures, value, hasArgument, argumentType));
                 if (actual.failure != expected.failure
-                        || actual.failure == null && !Objects.equals(comparable(actual.value), comparable(expected.value)))
+                        || actual.failure == null && !Objects.equals(actual.value, expected.value))
                     throw new AssertionError("Original static result/failure differs");
                 cases++;
             }
+          }
         }
-        System.out.println("{\"verified\":true,\"cases\":" + cases + ",\"reference_only\":true}");
+        System.out.println("{\"verified\":true,\"cases\":" + cases + ",\"reference_only\":true,"
+                + "\"lookup_host_sha256\":\"" + classHash(host) + "\","
+                + "\"implementation_owner_sha256\":\"" + classHash(owner) + "\"}");
     }
 }

@@ -14,6 +14,7 @@ F=load('static_cohort_assembly_source','normal-lambda-static-cohort-source.py')
 STATIC=load('static_cohort_assembly_reference','normal-lambda-bulk-static-assembly.py')
 INT=load('static_cohort_assembly_int','normal-lambda-int-reference-assembly.py')
 P=load('static_cohort_checked_reference_template','normal-lambda-private-interface-assembly.py')
+REFERENCE=load('static_cohort_reference_context','normal-lambda-reference-context-assembly.py')
 _lower,SHARED_LOWER_INVERSE=F.H.project(P.lower,[
     ('elif opcode==185:','elif opcode==184:'),
     ("operand=op['operand']['Interface'];member=raw.member(operand['constant']);target=p['implementation_member']",
@@ -35,4 +36,4 @@ def body(g,sources):
     if p['rule']==F.SHARED_RULE:
         text,proof=_shared(g,sources)
         return text,dict(proof,complete_shared_original_instructions=F.instructions(p),shared_Source_inverse=SHARED_ASM_INVERSE,shared_lower_inverse=SHARED_LOWER_INVERSE)
-    return STATIC.body(g,sources)
+    return REFERENCE.body(g,sources)

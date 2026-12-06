@@ -44,7 +44,12 @@ def run(args):
             assert F.generated_class(p)==blob;counts[p['rule']]=counts.get(p['rule'],0)+1
             text,proof=A.body(g,sources);assert proof==source['assembly_proofs']['backend_proofs'][records.index(g)]
             if p['rule']==F.C.RULE:
-                assert(text,proof)==A.STATIC.body(g,sources)
+                if proof.get('capability')=='ordinary-static-reference-full-Context32-v1':
+                    assert proof['recorded_rule']==p['rule'] and proof['recorded_contract_and_provenance_unchanged']
+                    assert proof['full_incoming_kind_and_pending_guard'] and proof['first_Context32_preserved_through_cleanup']
+                    assert proof['failure_returns_zero'] and proof['reference_body_Source_inverse']['whole_previous_function_inverse']
+                else:
+                    assert(text,proof)==A.STATIC.body(g,sources)
                 assert p==F.H.MODULE.site(sources,sources.classes[p['host']['class_id']],p['constant'])
             elif p['rule']==F.SHARED_RULE:
                 shared.append(g);rows=F.instructions(p);assert g['origin']['generated']['host_instructions']==rows
@@ -56,7 +61,7 @@ def run(args):
                 assert all(f['storage_bytes']==4 and not f['reference']for f in g['layout']['fields']if f['descriptor']=='I')
                 if not p['sam_arguments']:assert text==A.INT.B.BASE.body(g,sources,None)[0]
         assert len(shared)==3 and len(scalar)==3 and counts[F.C.RULE]==22
-        passed+=['all_original_contracts_and_single_rule_delegation','independent_Class_record_and_typed_capture_layout','complete_shared_Code_PC_and_selected_callers','all_ASM_and_old_noarg_byte_delegation']
+        passed+=['all_original_contracts_and_single_rule_delegation','independent_Class_record_and_typed_capture_layout','complete_shared_Code_PC_and_selected_callers','all_ASM_and_reference_Context_boundaries']
         rendered=R.render(records,sources,source['root_storage_plan']['spans'][0]['symbol'])
         assert rendered['code'].encode()==pin(source['code_assembly']).read_bytes()and rendered['failure_storage'].encode()==pin(source['failure_storage_assembly']).read_bytes()
         passed.append('whole_Code_and_failure_bank_replay')

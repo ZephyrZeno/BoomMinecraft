@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[DMH静态调用的单个double参数](docs/LAMBDAFORM_STATIC_UNARY_DOUBLE.md)已将863字节invokeStatic(Object,double)int请求接入492对象汇编镜像。四组来源／32拒例、568项受控ASM和38项开发JDK检查通过；正式工具未改动，既有资格复核后保留原执行范围。293键、405次真实规范化、全部59个改变对象与三个保留依赖的实际PE核对通过。只读观察确认该隐藏类已定义、初始化并保存真实ClassData；原版入口推进到axw.a的PC6，遇到捕获两个int和一个Function的Lambda工厂，当前来源已资格核对，尚未接线。本次自然退出86，Main仍110。辅助进程继续无窗口执行，并按依赖清理旧产物、核对散列。完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+最新[原axw双int与Function捕获Lambda](docs/AXW_INT_RANGE_LAMBDA.md)已接入496对象汇编镜像，补入两个原Java方法和两个生成闭包。六组来源／八拒例、259项受控ASM、75项开发JDK及六个旧现场48项JDK回归通过；修复普通引用包装代码对pending入口的漏检。全部64个改变对象及三个保留依赖的实际PE核对通过。只读观察确认工厂按宽度保存原始两个int和Function引用并成功返回；原版入口越过旧CP326，下一停点为同原类的双float与Function捕获工厂CP357，来源已核对、后端尚未接线。本轮按依赖清理19个旧产物并复核保留对象，辅助进程继续无窗口执行。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
+
+此前[DMH静态调用的单个double参数](docs/LAMBDAFORM_STATIC_UNARY_DOUBLE.md)已将863字节invokeStatic(Object,double)int请求接入492对象汇编镜像。四组来源／32拒例、568项受控ASM和38项开发JDK检查通过；正式工具未改动，既有资格复核后保留原执行范围。293键、405次真实规范化、全部59个改变对象与三个保留依赖的实际PE核对通过。只读观察确认该隐藏类已定义、初始化并保存真实ClassData；原版入口推进到axw.a的PC6，遇到捕获两个int和一个Function的Lambda工厂，当前来源已资格核对，尚未接线。本次自然退出86，Main仍110。辅助进程继续无窗口执行，并按依赖清理旧产物、核对散列。完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
 此前[DMH静态调用的单个float参数](docs/LAMBDAFORM_STATIC_UNARY_FLOAT.md)已将863字节invokeStatic(Object,float)int请求接入490对象汇编镜像。四组来源／31拒例、568项受控ASM、38项开发JDK及双参数浮点回归通过；Rust输入未变，复用此前287项库测试记录。修正连续非初始化请求的接线模式后，285键、389次真实规范化、全部58个改变对象与三个保留依赖的实际PE核对通过。只读观察确认该隐藏类已定义、初始化并保存真实ClassData，下一请求为863字节的invokeStatic(Object,double)int，来源已资格核对，尚未接线。辅助进程继续无窗口执行，保留已核验清理记录。原版目标执行仍未证明。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
