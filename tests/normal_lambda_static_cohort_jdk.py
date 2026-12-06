@@ -1,4 +1,4 @@
-"""Development JDK comparisons for actual shared and exact-int Class programs."""
+"""Development JDK comparisons for shared and exact int/float Class programs."""
 import argparse
 import hashlib
 import json
@@ -38,8 +38,11 @@ def run(args):
     for g in records:
         plan=g['contract'];generated=pin(g['class_file']);cp=plan['constant'];impl=plan['implementation']
         result=json.loads(command([str(java),'-cp',str(classes)+';'+classpath,'boom.development.StaticCohortLambdaOracle',str(generated),impl['owner'],impl['name'],impl['descriptor'],plan['instantiated_arguments'][0]if plan['instantiated_arguments']else'',plan['host']['name']],'run-'+str(cp)).strip())
-        expected=(6 if any(t=='I'for t in plan['captures'])else 1)*(4 if plan['sam_arguments']else 1)*(3 if 'Ljava/util/function/Function;'in plan['captures']else 1)
+        capture_variants=12 if 'F'in plan['captures']else 6 if 'I'in plan['captures']else 1
+        SAM_variants=14 if plan['instantiated_arguments']==['Ljava/lang/Float;']else 4 if plan['sam_arguments']else 1
+        expected=capture_variants*SAM_variants*(3 if 'Ljava/util/function/Function;'in plan['captures']else 1)
         assert result['verified']and result['reference_only']and result['cases']==expected
+        assert result['float_capture_raw_bits_checked']==('F'in plan['captures'])
         assert result['lookup_host_sha256']==plan['host']['origin']['sha256']and result['implementation_owner_sha256']==plan['implementation_member']['class_sha256']
         cases.append(dict(CP=cp,cases=expected,generated_Class=g['class_file'],loaded_original_Class_hashes_checked=True))
     for ref in inputs:pin(ref)

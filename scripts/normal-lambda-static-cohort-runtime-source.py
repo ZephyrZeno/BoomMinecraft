@@ -1,4 +1,4 @@
-"""Runtime Source for mixed single/shared static reference and exact-int Classes."""
+"""Runtime Source for single/shared reference and exact int/float Classes."""
 import importlib.util
 from pathlib import Path
 import types
@@ -107,7 +107,8 @@ def constructor_params(g,row,ids):
     for descriptor,tid in zip(descriptors,ids):
         if C.reference(descriptor):result+=f' DWORD 8,{tid}\n QWORD OFFSET boom_t{tid}\n'
         else:
-            require(descriptor=='I','Only exact int scalar CINV admitted');result+=f' DWORD 4,{tid}\n QWORD 0\n'
+            require(descriptor in('I','F'),'Only exact int/float scalar CINV admitted')
+            kind='ZBCSIJFD'.index(descriptor);result+=f' DWORD {kind},{tid}\n QWORD 0\n'
     return result
 
 

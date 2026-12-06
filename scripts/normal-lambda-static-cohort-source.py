@@ -1,8 +1,8 @@
-"""Original static reference/int-capture cohorts with complete shared-CP origin.
+"""Original static reference/int/float cohorts with complete shared-CP origin.
 
 Single sites retain their existing reference or exact-primitive source rule.
 The additive shared branch requires every original method/Code/PC occurrence
-and preserves one factory identity. Only reference SAM/results and exact int
+and preserves one factory identity. Only reference SAM/results and exact int/float
 captures are admitted by this profile; no numeric adaptation or boxing occurs.
 """
 import copy
@@ -32,7 +32,7 @@ _shared,SHARED_SOURCE_INVERSE=H.project(C.site,[
 
 def domain(plan):
     return (plan['rule']in(C.RULE,SHARED_RULE,E.RULE)and plan['implementation']['reference_kind']==6
-        and all(C.reference(t)or t=='I'for t in plan['captures'])
+        and all(C.reference(t)or t in('I','F')for t in plan['captures'])
         and all(C.reference(t)for t in plan['sam_arguments']+plan['instantiated_arguments'])
         and all(C.reference(plan[k])for k in('sam_result','instantiated_result','implementation_result'))
         and len(plan['captures'])<=15 and len(plan['implementation_arguments'])<=16)
@@ -47,7 +47,7 @@ def site(sources,host,constant):
     else:
         params,_=C.P.signature(raw.symbol(constant)['InvokeDynamic']['descriptor'])
         plan=E.primitive_site(sources,host,constant)if any(not C.reference(t)for t in params)else H.MODULE.site(sources,host,constant)
-    require(domain(plan),'Only static reference SAM/results and exact int captures within16 value cells are admitted')
+    require(domain(plan),'Only static reference SAM/results and exact int/float captures within16 value cells are admitted')
     return plan
 
 
@@ -74,7 +74,7 @@ def instruction_origin(plan):
 
 
 def generated_class(plan):
-    require(domain(plan),'Qualified static reference/int Class program required');instructions(plan)
+    require(domain(plan),'Qualified static reference/int/float Class program required');instructions(plan)
     return E.generated_class(plan)if plan['rule']==E.RULE else C.generated_class(plan)
 
 

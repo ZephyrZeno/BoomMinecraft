@@ -1,4 +1,4 @@
-"""Actual shared/static-int ASM with controlled Java/heap/type/trace peers."""
+"""Actual static reference/int/float ASM with controlled execution peers."""
 import argparse
 import ctypes
 import importlib.util
@@ -28,9 +28,12 @@ def run(args):
         if ref not in inputs:inputs.append(ref)
         return Path(ref['path'])
     source=json.loads(pin(artifact(args.source)).read_bytes());ns=json.loads(pin(source['namespace']).read_bytes());records=ns['new_normal_additions']
-    selected=[g for g in records if g['contract']['rule']in(F.SHARED_RULE,F.E.RULE)];assert len(selected)==6
+    include_all=getattr(args,'all_sites',False)
+    selected=records if include_all else[g for g in records if g['contract']['rule']in(F.SHARED_RULE,F.E.RULE)]
+    assert selected if include_all else len(selected)==6
     machine=json.loads(pin(artifact(args.compiled)).read_bytes());assert machine['namespace']==source['namespace']and machine['complete_COFF_equal']
-    code=next(u for u in machine['units']if u['role']=='codec-alternative-Lambda-Code');bank=next(u for u in machine['units']if u['role']=='codec-alternative-Lambda-failure-roots')
+    code,=[u for u in machine['units']if u['role'].endswith('Lambda-Code')]
+    bank,=[u for u in machine['units']if u['role'].endswith('Lambda-failure-roots')]
     for unit in(code,bank):
         for key in('assembly','object','canonical_assembly','canonical_object'):pin(unit[key])
     for g in records:pin(g['class_file'])
@@ -61,17 +64,23 @@ def run(args):
         p=g['contract'];cp=p['constant'];n=len(p['captures']);ctor,factory,sam=[m['id']for m in g['methods']];target=p['implementation_member']['method'];fields=g['layout']['fields']
         def good(name,condition):assert condition,(cp,name);cases.append(dict(CP=cp,case=name))
         refs=[U64(0xA000+i)for i in range(n)];dynamic_objects=[U64(0xB000+i)for i in range(len(p['sam_arguments']))];dynamic=[ctypes.addressof(v)for v in dynamic_objects]
-        def arguments(bits):return[(0xDEADBEEF00000000|bits)if t=='I'else ctypes.addressof(refs[i])for i,t in enumerate(p['captures'])]
-        for bits in(0,0xFFFFFFFF,0x7FFFFFFF,0x80000000,1,0x12345678):
+        float_bits=(0,0x80000000,0x3F800000,0xBF800000,0x7F800000,0xFF800000,0x7FC01234,0x7FA00001,1,0x007FFFFF,0x00800000,0x7F7FFFFF)
+        patterns=float_bits if 'F'in p['captures']else(0,0xFFFFFFFF,0x7FFFFFFF,0x80000000,1,0x12345678)
+        assert all(F.C.reference(t)or t in('I','F')for t in p['captures'])
+        def arguments(bits):
+            return[(0xDEADBEEF00000000|bits)if t=='I'else
+                (0xBAADF00D00000000|float_bits[(float_bits.index(bits)+i)%len(float_bits)])if t=='F'else ctypes.addressof(refs[i])
+                for i,t in enumerate(p['captures'])]
+        for bits in patterns:
             captured=arguments(bits);argv=(U64*n)(*captured)if n else None;reset();ctypes.memset(ctypes.addressof(allocations),0xCC,ctypes.sizeof(allocations));ctx=context();closure=invoke(factory,ctx,argv);factory_events=events()
-            expected=[v&0xFFFFFFFF if t=='I'else v for t,v in zip(p['captures'],captured)]
+            expected=[v&0xFFFFFFFF if t in('I','F')else v for t,v in zip(p['captures'],captured)]
             good('factory_'+hex(bits),closure and ctx.kind==ctx.pending==0 and ctx.depth==3)
             for f,value in zip(fields,expected):good('field_'+str((bits,f['index'])),int.from_bytes(ctypes.string_at(closure+f['offset'],f['storage_bytes']),'little')==value)
             good('payload_tail_canary_'+hex(bits),ctypes.string_at(closure+g['layout']['payload_bytes'],64-g['layout']['payload_bytes'])==bytes([0xCC])*(64-g['layout']['payload_bytes']))
             sam_args=(U64*(1+len(dynamic)))(closure,*dynamic);reset();ctx=context();result=invoke(sam,ctx,sam_args);sam_events=events()
             good('target_arguments_'+hex(bits),result==globals_['result'].value and list(target_argv)[:n+len(dynamic)]==expected+dynamic and sum(e[0]==target for e in sam_events)==1 and ctx.kind==ctx.pending==0 and ctx.depth==3)
         # Keep a valid closure and samples for all following boundary injections.
-        captured=arguments(0xFFFFFFFF);argv=(U64*n)(*captured)if n else None;reset();ctx=context();closure=invoke(factory,ctx,argv);factory_events=events();sam_args=(U64*(1+len(dynamic)))(closure,*dynamic)
+        captured=arguments(patterns[-1]);argv=(U64*n)(*captured)if n else None;reset();ctx=context();closure=invoke(factory,ctx,argv);factory_events=events();sam_args=(U64*(1+len(dynamic)))(closure,*dynamic)
         reset();ctx=context();invoke(sam,ctx,sam_args);sam_events=events()
         if dynamic:
             reset();ctx=context();result=invoke(sam,ctx,(U64*(1+len(dynamic)))(closure,*([0]*len(dynamic))))
@@ -101,4 +110,5 @@ def run(args):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     for name in('source','compiled','output'):parser.add_argument('--'+name,type=Path,required=True)
+    parser.add_argument('--all-sites',action='store_true')
     run(parser.parse_args())

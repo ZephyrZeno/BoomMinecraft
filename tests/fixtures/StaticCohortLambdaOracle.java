@@ -19,7 +19,7 @@ import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/** Development-only reference for shared static and exact-int captured Class programs. */
+/** Development-only reference for shared static and exact int/float captured Class programs. */
 public final class StaticCohortLambdaOracle {
     private record Outcome(Object value, Class<?> failure) {}
 
@@ -81,20 +81,25 @@ public final class StaticCohortLambdaOracle {
         Class<?> argumentType = hasArgument ? MethodType.fromMethodDescriptorString("(" + args[4] + ")V",
                 owner.getClassLoader()).parameterType(0) : null;
         boolean hasInts = Arrays.stream(declaration.getParameterTypes()).anyMatch(type -> type == int.class);
+        boolean hasFloats = Arrays.stream(declaration.getParameterTypes()).anyMatch(type -> type == float.class);
         boolean hasFunctions = Arrays.stream(declaration.getParameterTypes()).anyMatch(type -> type == Function.class);
         int[] patterns = {0, -1, Integer.MIN_VALUE, Integer.MAX_VALUE, 1, 0x12345678};
+        int[] floatPatterns = {0, 0x80000000, 0x3F800000, 0xBF800000, 0x7F800000, 0xFF800000,
+                0x7FC01234, 0x7FA00001, 1, 0x007FFFFF, 0x00800000, 0x7F7FFFFF};
         int cases = 0;
-        for (int variant = 0; variant < (hasInts ? patterns.length : 1); ++variant) {
+        for (int variant = 0; variant < (hasFloats ? floatPatterns.length : hasInts ? patterns.length : 1); ++variant) {
           for (int referenceVariant = 0; referenceVariant < (hasFunctions ? 3 : 1); ++referenceVariant) {
             Object[] captures = new Object[declaration.getParameterCount()];
             for (int i = 0; i < captures.length; ++i) {
                 Class<?> type = declaration.getParameterTypes()[i];
                 if (type == int.class) captures[i] = patterns[(variant + i) % patterns.length];
+                else if (type == float.class) captures[i] = Float.intBitsToFloat(floatPatterns[(variant + i) % floatPatterns.length]);
                 else if (type == String.class) captures[i] = "captured-中文";
                 else if (type == Integer.class) captures[i] = Integer.valueOf(5);
+                else if (type == Float.class) captures[i] = Float.valueOf(5.0f);
                 else if (type == Function.class) captures[i] = referenceVariant == 1 ? null
-                        : referenceVariant == 2 ? (Function<Integer, String>) value -> { throw new IllegalStateException("capture-target"); }
-                        : (Function<Integer, String>) value -> "captured-" + value;
+                        : referenceVariant == 2 ? (Function<Object, String>) value -> { throw new IllegalStateException("capture-target"); }
+                        : (Function<Object, String>) value -> "captured-" + value;
                 else throw new AssertionError("Unsupported reference capture fixture: " + type);
             }
             Object closure = factory.invokeWithArguments(captures);
@@ -102,12 +107,21 @@ public final class StaticCohortLambdaOracle {
             for (int i = 0; i < captures.length; ++i) {
                 Field field = hidden.lookupClass().getDeclaredField("c" + i);
                 field.setAccessible(true);
-                if (!Objects.equals(field.get(closure), captures[i])) throw new AssertionError("Capture width/order changed");
+                if (field.getType() == float.class) {
+                    if (Float.floatToRawIntBits(field.getFloat(closure)) != Float.floatToRawIntBits((Float) captures[i]))
+                        throw new AssertionError("Float capture raw bits changed");
+                } else if (!Objects.equals(field.get(closure), captures[i])) throw new AssertionError("Capture width/order changed");
             }
             Object[] values = !hasArgument ? new Object[]{null} : argumentType == MapCodec.class
                     ? new Object[]{null, Codec.STRING.fieldOf("value"), "wrong-type", 1}
                     : argumentType == Integer.class ? new Object[]{null, 0, 8, "wrong-type"}
                     : new Object[]{null, "", "value", "中文"};
+            if (argumentType == Float.class) {
+                values = new Object[floatPatterns.length + 2];
+                values[0] = null;
+                values[1] = "wrong-type";
+                for (int i = 0; i < floatPatterns.length; ++i) values[i + 2] = Float.intBitsToFloat(floatPatterns[i]);
+            }
             for (Object value : values) {
                 Outcome actual = observed(generated(closure, value, hasArgument));
                 Outcome expected = observed(original(target, captures, value, hasArgument, argumentType));
@@ -119,6 +133,7 @@ public final class StaticCohortLambdaOracle {
           }
         }
         System.out.println("{\"verified\":true,\"cases\":" + cases + ",\"reference_only\":true,"
+                + "\"float_capture_raw_bits_checked\":" + hasFloats + ","
                 + "\"lookup_host_sha256\":\"" + classHash(host) + "\","
                 + "\"implementation_owner_sha256\":\"" + classHash(owner) + "\"}");
     }
