@@ -2,7 +2,7 @@
 
 进入本阶段前，实际原版入口在 `com/mojang/serialization/MapCodec.xmap` 的 UID222322、PC11、CP79 停止。原始句柄为 `REF_invokeVirtual`，指向同一原始类的私有合成方法 `lambda$xmap$1()String`（UID222341），工厂捕获 `MapCodec` 接收者并返回 `Supplier`。
 
-259 处引用已接入 534 对象映像并执行原版入口，实际观察到 MapCodec 工厂正常返回，接收者捕获正确。首次停止已前进至原版 `yv.b` 的 CP156，接口分派进入尚未接入的 `yx.a(Function, Function)` 默认方法。完整原版、世界、客户端、Vulkan 和游戏内性能优化仍未完成。
+259 处引用已接入 534 对象映像并执行原版入口，实际观察到 MapCodec 工厂正常返回，接收者捕获正确。本阶段首次停止前进至原版 `yv.b` 的 CP156，接口分派进入尚未接入的 `yx.a(Function, Function)` 默认方法。后续[默认方法接入验证](INTERFACE_DEFAULT_JAVA_CODE.md)已越过该位置。完整原版、世界、客户端、Vulkan 和游戏内性能优化仍未完成。
 
 ## 方法选择与来源边界
 
