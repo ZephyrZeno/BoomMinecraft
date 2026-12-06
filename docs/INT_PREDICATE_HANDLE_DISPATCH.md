@@ -1,0 +1,33 @@
+# 整数谓词 Lambda 汇编后端
+
+2026-12-07：本页记录已验证的编译组件及正在进行的映像接入。当前实际原版入口仍以[接口默认方法验证](INTERFACE_DEFAULT_JAVA_CODE.md)为准；完整原版、世界创建、客户端界面和游戏内性能优化尚未完成。
+
+## 本次实现
+
+新增独立的静态整数谓词规则：SAM 与实例化签名均为 `(I)Z`，实现目标为原始 `REF_invokeStatic` 方法。捕获值支持引用和 `int`，分别保留八字节和四字节宽度；不引入装箱或数值类型转换。
+
+该规则覆盖当前来源清单中的 50 个调用点、57 个原始调用者，其中七个常量池条目由多个指令共享。保留每个调用者的原始 Code 摘要与 PC，核对引导参数、私有静态目标、加载器、模块和生成 Class 身份。新增 50 个普通生成类、150 个方法、两个引用字段和五个整数字段，已有类型及字段编号保持不变。
+
+生成的汇编通过原始方法的正常入口调用目标，保留声明类初始化，不直接跳入方法体。参数取整数低 32 位，布尔返回值取低位；完整检查 Context 的错误种类和待处理异常，并在清理过程中保留首个错误。此规则尚不提供活动帧或并发 GC 支持。
+
+## 验证范围
+
+| 检查 | 本次结果与范围 |
+| --- | --- |
+| 来源及生成 Class | 50 个类、完整共享调用者；17 项拒绝检查通过 |
+| 原始调用绑定 | 50 个静态目标；12 项缺失入口、Code 或类初始化状态的拒绝检查通过 |
+| 受控原生执行 | 10,106 项检查通过，覆盖整数参数、布尔返回、字段宽度、空引用捕获及异常清理 |
+| 开发 JDK 对照 | ASCII 数字谓词的 272 项比较通过，核对原始宿主与生成 Class 摘要 |
+| 元数据依赖 | 继承解析、成员目录、常量池及根登记已通过相应来源检查；完整候选映像接入仍在进行 |
+
+受控原生检查使用真实生成汇编及明确声明的堆、目标方法和跟踪服务夹具，不能证明原始 Java 业务已经在完整映像中运行。JDK 对照只用于开发验证：辅助类加入本次测试的 `java.base` 模块视图，未修改已安装 JDK，也未接入交付运行时。
+
+本批包含当前实际首次停止处 `CharPredicates.ASCII_DIGIT` 的静态谓词工厂。其原始目标为 `lambda$ASCII_DIGIT$18(I)Z`；后续必须通过重新链接、实际入口执行和独立回执证明该停止点已被越过，组件通过不算实际启动推进。
+
+## 实现与回执
+
+- [来源规则](../scripts/normal-lambda-int-predicate-cohort-source.py)、[元数据适配](../scripts/normal-lambda-int-predicate-cohort-runtime-source.py)、[汇编后端](../scripts/normal-lambda-int-predicate-cohort-assembly.py)。
+- [来源检查](../tests/normal_lambda_int_predicate_cohort_source.py)、[绑定拒绝检查](../tests/normal_lambda_int_predicate_binding_source.py)、[受控原生检查](../tests/normal_lambda_int_predicate_cohort_native.py)、[JDK 对照](../tests/normal_lambda_int_predicate_cohort_jdk.py)。
+- 本地回执位于忽略目录 `.boom/int-predicate-cohort-v783-a/`，包括 `source-tests-a`、`binding-tests-a`、`native-tests-a`、`jdk-reference-b`、`inherited-tests-a`、`indexed-members-tests-a` 与 `CP-binding-tests-b`。失败尝试日志另行保留。
+
+README 保持简短导航；后续实际映像与入口结果在本页补充，不能将本次组件范围记作完整原版启动或性能提升。
