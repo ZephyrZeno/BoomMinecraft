@@ -1,8 +1,8 @@
 # 私有实例方法引用的汇编后端
 
-当前实际原版入口在 `com/mojang/serialization/MapCodec.xmap` 的 UID222322、PC11、CP79 停止。原始句柄为 `REF_invokeVirtual`，指向同一原始类的私有合成方法 `lambda$xmap$1()String`（UID222341），工厂捕获 `MapCodec` 接收者并返回 `Supplier`。
+进入本阶段前，实际原版入口在 `com/mojang/serialization/MapCodec.xmap` 的 UID222322、PC11、CP79 停止。原始句柄为 `REF_invokeVirtual`，指向同一原始类的私有合成方法 `lambda$xmap$1()String`（UID222341），工厂捕获 `MapCodec` 接收者并返回 `Supplier`。
 
-本阶段实现该类引用的来源规则、生成 Class 与汇编后端。259 处引用已通过来源及受控原生检查，尚未接入新的实际游戏映像。当前已执行基线仍为[构造引用阶段](REFERENCE_CONSTRUCTOR_COHORT.md)的 529 对象映像；完整原版、世界、客户端、Vulkan 和游戏内性能优化仍未完成。
+259 处引用已接入 534 对象映像并执行原版入口，实际观察到 MapCodec 工厂正常返回，接收者捕获正确。首次停止已前进至原版 `yv.b` 的 CP156，接口分派进入尚未接入的 `yx.a(Function, Function)` 默认方法。完整原版、世界、客户端、Vulkan 和游戏内性能优化仍未完成。
 
 ## 方法选择与来源边界
 
@@ -28,9 +28,23 @@
 
 开发 JDK 对照直接加载实际生成的 MapCodec Class，通过原始宿主 lookup 定义隐藏 nestmate，执行原始私有方法并比较五个真实 MapCodec 接收者的字符串结果、引用捕获与新对象身份，另检查结构和空接收者，共七例。该 JVM 仅用于独立对照，不接入交付游戏运行时，也不替代汇编实际原版执行证据。
 
-依赖选择先补入 87 个不同的原版方法根，再补齐两个原始 SAM 调用者，当前得到 219 个新选原始方法、691 个过程和 38 个 Class 状态；新增原始过程已通过完整 COFF 对照。19 个运行时模块及 36 个消费者对象也已通过双次汇编比对。113 张自研 SAM 表按全部 5,838 个派生候选重新核验，来源字节与实际旧对象一致，因此保留原对象；新增 259 个 SAM 由原版表覆盖，不把空的表增量记为新编译对象。完整链接和真实入口执行仍待完成。
+依赖选择先补入 87 个不同的原版方法根，再补齐两个原始 SAM 调用者，当前得到 219 个新选原始方法、691 个过程和 38 个 Class 状态；新增原始过程已通过完整 COFF 对照。19 个运行时模块及 38 个最终消费者对象也已通过双次汇编比对。113 张自研 SAM 表按全部 5,838 个派生候选重新核验，来源字节与实际旧对象一致，因此保留原对象；新增 259 个 SAM 由原版表覆盖，不把空的表增量记为新编译对象。
 
 新增依赖中，原始 `jdk/jfr/internal/JVM.shouldRotateDisk()Z` 由 `invokevirtual` 调用，但尚无汇编 native 实现。诊断规则现同时接受有原始 Class／Code／CP 证明的静态或实例 native 调用：静态分支保持原规则，实例分支核验实际 opcode182、非静态 native 声明及不存在 Java Code。三个来源检查组和十项拒绝检查通过，仍保留明确停止诊断，不补返回值、实现体或可捕获异常。另有 36 处新引导协议和 115 个尚未接入的方法保留来源限定的诊断。
+
+## 实际映像与原版入口
+
+新映像保留 469 个旧对象，替换 60 个并新增五个，共 534 个对象、252 个元数据所有者。65 个变更对象及三个保留依赖完成 COFF 到 PE 的代码、数据、重定位、初始 BSS 和栈展开核对；其他对象通过实际引用和命名重定位闭包核验，不声称所有 534 个对象均重新逐字物化。变更中包含 64 对完整实际／规范 COFF 和一个只读常量池对象。
+
+根区间由 84 个增至 85 个，普通根由 34,021 增至 34,112 单元。选定 provider 根目录包含 75 个区间、53,912 单元，新失败根为 259 个；旧根和 UFST 索引保持不变，53 个新静态引用字段及 15 个标量字段已核对原始 Field64、实际存储与根注册。原版可见帧记录增至 90,377 条，新增 777 个生成方法的 StackWalker 元数据单独计数。
+
+无需账号的原版入口自然退出，退出码 86，没有超时。System123 完成，Main 初始化／调用／返回标记为 `1/1/0`，清理标志为 7，native 错误与持有监视器数均为零。UFST、根目录、信号、资源、引用等待和原生内存报告通过严格检查。该入口仍是开发用原版服务器帮助路径，不代表完整服务器、世界或客户端启动。
+
+只读硬件断点观察到 MapCodec CP79 工厂 UID547806 正常返回生成类型 115705；对象有一个 8 字节引用字段，字段值等于原始接收者，接收者的实际类型 26744 具有原始 MapCodec 祖先。Context 错误与待处理异常均为零。观察仅改变所属进程的调试寄存器，没有修改 Java、Context 或代码；它不证明原始 `lambda$xmap$1` 的业务 SAM 已执行。
+
+首个真实停止为 `yv.b(Ljava/util/function/Supplier;)Lyx;`，UID530365、PC14、CP156、opcode185。接口调用对应原始表 107865，目标为 `yx.a(Ljava/util/function/Function;Ljava/util/function/Function;)Lyx;`（类 53610、UID530569）。该表的 53 行都在实际 PE 中核对到目标的明确停止函数。原始方法 Code SHA256 为 `3f107d53dd29f71f63dffd4b9f8cf2eb0499ba5afdac45876d2e7d8b04894e23`；缓存汇编已生成、操作数已验证且无诊断，但当前方法选择尚未纳入它。下一步接入该真实默认方法及依赖。最终清理 Context 的 UID175260、PC130 继续与首个停止分别记录。
+
+可执行文件大小为 843,003,392 字节，SHA256 为 `68a95615e55da9a63fdcbff394713603ed651d755db95dfaecbd4eedb2815698`。实际回执位于本地忽略目录 `.boom/private-instance-cohort-v781-a/`：`image-a/verification.json`、`PE-a/verification.json`、`run-a/execution.json`、`run-a/strict-reports.json`、`factory-observation-a/verification.json`、`frontier-a/verification.json`、`next-source-stop-a.json`、`next-unselected-details-b.json` 和 `context-current/verification.json`。
 
 类身份、加载器、成员、Class／Code 或命名空间变化后，必须重做来源和调用资格检查；后续模组变换不能复用旧资格。启动器仍仅面向玩家提供启动操作，生成和编译属于自动启动流程。
 
