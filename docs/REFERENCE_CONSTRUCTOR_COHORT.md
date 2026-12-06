@@ -41,6 +41,7 @@
 - [实际指令到汇编的转换](../scripts/normal-lambda-reference-constructor-assembly.py)
 - [原始来源、旧 Class 一致性与镜像身份检查](../tests/normal_lambda_reference_constructor_source.py)
 - [完整对象的原生 ABI 与异常执行检查](../tests/normal_lambda_reference_constructor_native.py)
+- [构造引用接口的完整继承分派检查](../tests/normal_lambda_reference_constructor_dispatch_source.py)
 
 本地回执位于忽略目录 `.boom/reference-constructor-cohort-v780-a/`：`discovery-b.json`、`source-a/verification.json`、`source-tests-a/verification.json`、`code-machine-a/verification.json` 和 `native-tests-a/verification.json`。
 
@@ -49,3 +50,7 @@
 候选引用需要补入 375 个尚未选择的原版构造或调用方法，以及 151 个分配类初始化根。原版依赖选择已进一步推导出 739 个原始方法、1,893 个原始函数和 318 个类状态；原有来源事实保持不变，新依赖未获得额外原生实现授权。
 
 这些原始方法也已通过实际与规范对象的完整 COFF 比较，回执为 `original-code-machine-a/verification.json`。下一步需要完成运行时目录和分派扩展、物理根注册及完整启动图接入，再观察首次真实停止现场。候选 Class、单独原生用例或依赖选择均不替代这一步。
+
+接入资格检查已核对全部 615 个原始调用位置及其入口、方法体或初始化状态，并固定 717 个原始 Class 和一个原始数组类型的来源。继承选择检查通过 7,007 个实际解析用例及五项拒绝检查。本批接口没有超出 `Object` 和声明接口的额外具体继承目标，验证据实记录零个额外目标，同时保留抽象遮蔽、默认方法歧义和伪造祖先的检查。
+
+相应回执为 `source-qualified-a/verification.json`、`source-qualified-a/normal-proof.json`、`inherited-tests-b/verification.json` 和 `inherited-tests-b/constructor-profile-verification.json`。它们属于接入前的来源与选择资格证明，尚未证明新路径在实际原版映像中执行。
