@@ -2,7 +2,23 @@
 
 本阶段补充 Java 字节码中公共 `REF_invokeVirtual` / `REF_invokeInterface` 方法引用的来源校验和汇编生成。目标输入仍为 Minecraft Java 版 1.21.1。
 
-这是启动依赖的编译组件。它不代表完整原版启动、进入世界、Vulkan 渲染或游戏内性能优化完成。当前已验证的完整链接图仍见[上一份实现记录](STATIC_MODULE_REFERENCE_COHORT.md)；本组件接入该图后的验证需要单独记录。
+本组件已接入实际原版入口的汇编启动图，并通过下文限定范围的运行验证。它不代表完整原版启动、进入世界、Vulkan 渲染或游戏内性能优化完成。此前的静态引用阶段见[上一份实现记录](STATIC_MODULE_REFERENCE_COHORT.md)。
+
+## 实际启动图验证
+
+本轮实际映像含 524 个对象和 242 个有效来源拥有者。变更的 69 个对象包括 68 对经过完整非调试 COFF、符号及重定位比较的对象，以及常量池 ROM。PE 验证物化了其中 72 个对象；该数字不表示全部 524 个对象都在本轮重新物化。
+
+实际原版入口运行时，`kg.<clinit>` 的 CP312 工厂已经返回，生成对象的类型为 114876，返回时错误和待处理异常均为零。这证明该工厂完成，不证明其业务 SAM 已执行。原生进程自然退出，退出码为 86，启动标记仍为 `Main110`。
+
+首次停止现场来自硬件断点观测，并已与原始 Class、Code、常量池和实际 PE 行核对：
+
+- 原版 `axw.b`，方法 UID184324，PC43，CP698，`invokedynamic`。
+- 标准 `LambdaMetafactory.metafactory`，无捕获的 `BiFunction` 工厂。
+- 实现句柄为 `REF_newInvokeSpecial`，目标是原始 `com/mojang/authlib/GameProfile.<init>(UUID, String)V`。
+
+进程清理会改写最终 VM 报告的停止位置，因此下一步使用上述首次现场；不把清理后的 UID175260、PC130 当作最初阻塞。下一阶段的[构造方法引用后端](REFERENCE_CONSTRUCTOR_COHORT.md)需要保留原始构造入口、分配布局和类初始化资格。
+
+本地验证回执位于忽略目录 `.boom/public-instance-cohort-v779-a/`：`image-a/verification.json`、`PE-a/verification.json`、`run-a/execution.json`、`run-a/strict-reports.json`、`factory-observation-a/verification.json`、`frontier-a/verification.json` 和 `next-source-stop-a.json`。清理后的完整性核对另见 `.boom/readme-bilingual-20261206-a/post-cleanup-verification.json`，保留的实际对象和变更对象对摘要均匹配。
 
 ## 编译范围
 
