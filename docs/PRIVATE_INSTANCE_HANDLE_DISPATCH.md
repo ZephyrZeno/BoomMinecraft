@@ -28,7 +28,9 @@
 
 开发 JDK 对照直接加载实际生成的 MapCodec Class，通过原始宿主 lookup 定义隐藏 nestmate，执行原始私有方法并比较五个真实 MapCodec 接收者的字符串结果、引用捕获与新对象身份，另检查结构和空接收者，共七例。该 JVM 仅用于独立对照，不接入交付游戏运行时，也不替代汇编实际原版执行证据。
 
-依赖选择补入 87 个不同的原版方法根，推导得到 208 个新选原始方法、654 个过程和 32 个 Class 状态；新增原始过程已通过完整 COFF 对照。该选择不授权新增 native 实现。运行时目录、旧分派表失效、根注册、完整链接和真实入口执行需要继续完成。
+依赖选择先补入 87 个不同的原版方法根，再补齐两个原始 SAM 调用者，当前得到 219 个新选原始方法、691 个过程和 38 个 Class 状态；新增原始过程已通过完整 COFF 对照。19 个运行时模块及 36 个消费者对象也已通过双次汇编比对。113 张自研 SAM 表按全部 5,838 个派生候选重新核验，来源字节与实际旧对象一致，因此保留原对象；新增 259 个 SAM 由原版表覆盖，不把空的表增量记为新编译对象。完整链接和真实入口执行仍待完成。
+
+新增依赖中，原始 `jdk/jfr/internal/JVM.shouldRotateDisk()Z` 由 `invokevirtual` 调用，但尚无汇编 native 实现。诊断规则现同时接受有原始 Class／Code／CP 证明的静态或实例 native 调用：静态分支保持原规则，实例分支核验实际 opcode182、非静态 native 声明及不存在 Java Code。三个来源检查组和十项拒绝检查通过，仍保留明确停止诊断，不补返回值、实现体或可捕获异常。另有 36 处新引导协议和 115 个尚未接入的方法保留来源限定的诊断。
 
 类身份、加载器、成员、Class／Code 或命名空间变化后，必须重做来源和调用资格检查；后续模组变换不能复用旧资格。启动器仍仅面向玩家提供启动操作，生成和编译属于自动启动流程。
 
@@ -41,5 +43,7 @@
 - [完整编译对象的受控原生检查](../tests/normal_lambda_private_instance_cohort_native.py)
 - [原始正常入口资格拒绝检查](../tests/normal_lambda_private_instance_cohort_assembly.py)
 - [生成 Class 的开发 JDK 对照](../tests/normal_lambda_private_instance_cohort_jdk.py)
+- [原始静态及实例 native 停止诊断](../scripts/original-native-call-declaration-diagnostic-source.py)
+- [native 调用来源与拒绝检查](../tests/original_native_declaration_call_diagnostic_source.py)
 
-本地回执位于忽略目录 `.boom/private-instance-cohort-v781-a/`：`discovery-b.json`、`source-a/records-only.json`、`source-a/verification.json`、`source-tests-a/verification.json`、`code-machine-a/verification.json`、`native-tests-a/verification.json`、`original-code-b/verification.json`、`original-code-machine-a/verification.json`、`source-qualified-a/verification.json`、`binding-tests-a/verification.json` 和 `jdk-reference-b/verification.json`。
+本地回执位于忽略目录 `.boom/private-instance-cohort-v781-a/`：`discovery-b.json`、`source-a/records-only.json`、`source-a/verification.json`、`source-tests-a/verification.json`、`code-machine-a/verification.json`、`native-tests-a/verification.json`、`original-code-c/verification.json`、`original-code-machine-b/verification.json`、`source-qualified-b/verification.json`、`binding-tests-a/verification.json`、`jdk-reference-b/verification.json`、`runtime-machine-a/verification.json`、`consumers-machine-preflight-a/verification.json`、`source-owned-table-tests-a/verification.json`、`source-owned-epoch-a/verification.json`、`native-declaration-tests-c/verification.json` 和 `pending-available-tests-a/verification.json`。
