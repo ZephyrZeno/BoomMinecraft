@@ -10,6 +10,10 @@
 
 生成的汇编通过原始方法的正常入口调用目标，保留声明类初始化，不直接跳入方法体。参数取整数低 32 位，布尔返回值取低位；完整检查 Context 的错误种类和待处理异常，并在清理过程中保留首个错误。此规则尚不提供活动帧或并发 GC 支持。
 
+首次完整链接发现 `IntPredicate` 的正常初始化状态尚未纳入。新增[初始化依赖来源检查](../scripts/normal-lambda-int-predicate-initialization-source.py)，从原始接口继承关系、默认方法和静态目标声明推导依赖，覆盖全部 50 个生成类所需的 10 个原始类。初始化生成类时需处理声明默认方法的父接口，依据 [Java 21 初始化规则](https://docs.oracle.com/javase/specs/jls/se21/html/jls-12.html#jls-12.4.1)。
+
+原始 `IntPredicate` 没有 `<clinit>` 和静态字段。本次使用原有编译链选择其正常状态及失败根，没有新增或代替 Java 方法体；完整来源重放确认已有两段原始 Java 汇编逐字节不变。[依赖测试](../tests/normal_lambda_int_predicate_initialization_source.py)分别确认原缺项和补入后的完整依赖，并通过五项伪造、遗漏检查。物理对象和实际入口仍需单独验收。
+
 ## 验证范围
 
 | 检查 | 本次结果与范围 |
