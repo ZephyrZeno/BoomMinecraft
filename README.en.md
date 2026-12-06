@@ -4,15 +4,9 @@
 
 An experimental Java bytecode-to-assembly compiler, assembly runtime, and launcher for **Minecraft: Java Edition 1.21.1 on Windows x64**.
 
+The goal is to run complete vanilla Minecraft through an in-house x86-64 assembly backend and a Vulkan renderer written in assembly, with all game logic, runtime services, and in-game optimizations also written in assembly. The launcher prepares, translates, and compiles automatically during launch. Mod compatibility follows completion of vanilla support.
+
 > **In development. The project cannot yet fully launch vanilla Minecraft or enter a world.**
-
-## Project goals
-
-- Use an in-house Java bytecode-to-x86-64-assembly backend.
-- Implement game logic, the runtime, and in-game multicore, GPU, and memory optimizations in assembly. The translator, build tools, and launcher may use other languages.
-- Use a custom Vulkan backend written in assembly, with shader translation and compilation included in the launch process.
-- Keep the player-facing launcher focused on starting the game. Prepare inputs, translate, and compile automatically during launch.
-- Complete vanilla before adding mod compatibility. Plan for class loading, transformations, and invalidating cached optimizations from the start.
 
 ## Current status
 
