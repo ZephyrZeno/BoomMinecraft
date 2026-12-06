@@ -2,7 +2,9 @@
 
 An experimental AOT compiler, assembly runtime, and launcher for Minecraft: Java Edition 1.21.1 on Windows x64.
 
-最新[原axw双float与Function捕获Lambda](docs/AXW_FLOAT_RANGE_LAMBDA.md)已接入499对象汇编镜像，补齐float原始位模式传递和反射构造参数kind6。六组来源／13拒例、295项受控ASM、507项开发JDK通过；旧整数／引用输出保持相同，259项原生及75、48项JDK回归通过。全部63个改变对象及三个保留依赖完成实际PE核对；只读观察确认原浮点工厂成功返回。入口下一停点为捕获DateTimeFormatter的CP416，来源和后端已资格核对，尚未接线。本轮清理16个旧产物并复核实际图散列。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核／GPU／内存优化尚未完成。
+最新[原axw静态引用工厂批量集成](docs/AXW_STATIC_REFERENCE_COHORT.md)已将40个工厂、51个原方法和五个原类状态接入504对象汇编镜像。六组来源／七拒例、四组索引／六拒例、4,652项受控ASM及312项开发JDK通过；全部66个改变对象和三个保留依赖完成实际PE核对。只读观察确认原CP416工厂成功返回并保存真实DateTimeFormatter引用。下一停点是CP430的实例format引用，公开实例Source已资格核对，原虚分派尚未选择，未预留或编译下一工厂。本轮清理84个旧产物，回收约0.66 GiB，重核对当前图散列相同。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核／GPU／内存优化尚未完成。
+
+此前[原axw双float与Function捕获Lambda](docs/AXW_FLOAT_RANGE_LAMBDA.md)已接入499对象汇编镜像，补齐float原始位模式传递和反射构造参数kind6。六组来源／13拒例、295项受控ASM、507项开发JDK通过；旧整数／引用输出保持相同，259项原生及75、48项JDK回归通过。全部63个改变对象及三个保留依赖完成实际PE核对；只读观察确认原浮点工厂成功返回。入口下一停点为捕获DateTimeFormatter的CP416，来源和后端已资格核对，尚未接线。本轮清理16个旧产物并复核实际图散列。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核／GPU／内存优化尚未完成。
 
 此前[原axw双int与Function捕获Lambda](docs/AXW_INT_RANGE_LAMBDA.md)已接入496对象汇编镜像，补入两个原Java方法和两个生成闭包。六组来源／八拒例、259项受控ASM、75项开发JDK及六个旧现场48项JDK回归通过；修复普通引用包装代码对pending入口的漏检。全部64个改变对象及三个保留依赖的实际PE核对通过。只读观察确认工厂按宽度保存原始两个int和Function引用并成功返回；原版入口越过旧CP326，下一停点为同原类的双float与Function捕获工厂CP357，来源已核对、后端尚未接线。本轮按依赖清理19个旧产物并复核保留对象，辅助进程继续无窗口执行。Main仍110；完整原版、世界、客户端画面、启动器完整启动闭环和游戏内多核优化尚未完成。
 
