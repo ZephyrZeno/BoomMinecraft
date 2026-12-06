@@ -1,5 +1,7 @@
 # BoomMinecraft
 
+**简体中文** | [English](README.en.md)
+
 面向 **Minecraft Java 版 1.21.1 · Windows x64** 的实验性字节码到汇编编译器、汇编运行时与启动器。
 
 > **开发中，尚不能完整启动原版游戏或进入世界。**
