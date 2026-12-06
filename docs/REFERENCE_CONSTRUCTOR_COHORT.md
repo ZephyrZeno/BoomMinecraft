@@ -2,7 +2,7 @@
 
 本阶段针对[实际启动记录](INSTANCE_HANDLE_DISPATCH.md)中 `axw.b` 的 CP698 阻塞，实现标准 `LambdaMetafactory.metafactory` 的公开 `REF_newInvokeSpecial` 构造方法引用。该位置的原始目标是 `com/mojang/authlib/GameProfile.<init>(UUID, String)V`。
 
-这是编译组件与接入准备。当前已运行的实际启动图仍是上一阶段的 524 对象映像；本阶段的新构造路径尚未接入并执行该完整图。完整游戏、世界创建、Vulkan 渲染及游戏内性能优化仍未完成。
+该后端已接入 529 对象映像并执行原版入口，实际越过 `axw.b` CP698 的工厂调用。观察到类型正确的无捕获闭包返回，错误和待处理异常均为零。这里证明的是构造引用工厂执行，尚未证明原版构造函数的业务调用。完整游戏、世界创建、Vulkan 渲染及游戏内性能优化仍未完成。
 
 ## 来源与边界
 
@@ -12,7 +12,7 @@
 - 保留原始宿主的加载器、模块和隐藏类身份；来自 Java 命名引导模块的记录需要原始镜像索引证明。
 - 超出本规则的非公开构造函数、基本类型参数或其他引导协议继续保留诊断。该规则不把这些位置改成成功返回。
 
-本轮盘点得到 578 处引用，涉及 572 个原始构造函数；对应候选尾部为 578 个类、1,734 个方法，不新增捕获字段。它们是候选身份，尚未成为已运行游戏映像的一部分。
+本轮盘点得到 578 处引用，涉及 572 个原始构造函数；对应尾部为 578 个类、1,734 个方法，不新增捕获字段。它们已接入实际映像，实际原版运行证据目前覆盖下文记录的工厂路径。
 
 ## 汇编执行顺序
 
@@ -36,7 +36,7 @@
 
 原版依赖的逻辑选择与映像中的物理所有权分别核对。`SystemMillisClock` 的无 `<clinit>` 初始化过程已由早先的真实对象提供：本轮重新核验原始 Class、依赖顺序、完整编译过程、现有异常保护适配、未初始化的 Class 描述符，以及实际 COFF 中的失败根。根位于已注册的 331 单元存储内，实际入口只注册该区间一次。
 
-核验通过后，仅建立用于计算物理增量的基线视图，保留原始逻辑清单和保护过程，不重复分配 Class、根或初始化帮助函数。构造依赖仍包含 742 个新选原版方法；物理增量为 1,909 个过程、318 个 Class 状态。来源检查通过 17 项拒绝用例，覆盖保护丢失、预置初始化状态、重复根注册、越界根、重复对象和错误过程哈希。这是接入校验，尚未得到新的完整映像执行结果。
+核验通过后，仅建立用于计算物理增量的基线视图，保留原始逻辑清单和保护过程，不重复分配 Class、根或初始化帮助函数。构造依赖包含 742 个新选原版方法；物理增量为 1,909 个过程、318 个 Class 状态。来源检查通过 17 项拒绝用例，覆盖保护丢失、预置初始化状态、重复根注册、越界根、重复对象和错误过程哈希。该过程已随完整当前映像接入，不将来源检查记作 Java 业务执行。
 
 这部分由 [既有初始化来源核验](../scripts/original-retained-initializer-source.py) 与 [实际来源及拒绝检查](../tests/original_retained_initializer_source.py) 实现；不新增 Java 方法体或编号，也不运行 JVM 回退。
 
@@ -51,18 +51,18 @@
 
 本地回执位于忽略目录 `.boom/reference-constructor-cohort-v780-a/`：`discovery-b.json`、`source-a/verification.json`、`source-tests-a/verification.json`、`code-machine-a/verification.json` 和 `native-tests-a/verification.json`。
 
-## 启动图接入准备
+## 实际启动图与下一处阻塞
 
-候选引用需要补入 375 个尚未选择的原版构造或调用方法，以及 151 个分配类初始化根。原版依赖选择已进一步推导出 739 个原始方法、1,893 个原始函数和 318 个类状态；原有来源事实保持不变，新依赖未获得额外原生实现授权。
+来源资格检查覆盖全部 615 个原始调用位置，固定 717 个原始 Class 和一个原始数组类型。继承检查通过 7,007 个解析用例及五项拒绝检查。本批没有额外具体接口继承目标，检查据实记录零个额外目标，并保留抽象遮蔽、默认方法歧义和伪造祖先的拒绝边界。两个真实原版 SAM 调用方法及已有生成调用者所用的旧表也已接入，详见[自研 SAM 分派记录](SOURCE_OWNED_SAM_DISPATCH.md)。
 
-这些原始方法也已通过实际与规范对象的完整 COFF 比较，回执为 `original-code-machine-a/verification.json`。下一步需要完成运行时目录和分派扩展、物理根注册及完整启动图接入，再观察首次真实停止现场。候选 Class、单独原生用例或依赖选择均不替代这一步。
+19 个运行时模块与 38 个消费者完成实际／规范对象比较。成员目录包含 1,156 条 NMTH 行、1,156 条 MHCT 行和 1,734 个声明方法，360 个原始宿主的索引检查通过。常量池核对 2,796 个实际绑定并保留旧 ROM 字节；StackWalker、归档及 293 个完整签名键已接入，保留 413 次真实汇编规范化调用的证据。原版可见栈追踪记录为 90,158 条，新生成方法元数据单独计数。
 
-接入资格检查已核对全部 615 个原始调用位置及其入口、方法体或初始化状态，并固定 717 个原始 Class 和一个原始数组类型的来源。继承选择检查通过 7,007 个实际解析用例及五项拒绝检查。本批接口没有超出 `Object` 和声明接口的额外具体继承目标，验证据实记录零个额外目标，同时保留抽象遮蔽、默认方法歧义和伪造祖先的检查。
+当前映像保留 462 个旧对象，替换 62 个并新增五个，共 529 个对象、247 个元数据所有者。67 个变更对象及三个保留依赖完成完整 COFF 到 PE 的代码、数据、重定位、初始 BSS 和展开信息核对；其余对象通过实际引用与命名重定位闭包核验，不声称 529 个对象均重新逐字物化。根区间为 84 个，普通根为 34,021 单元；新增 308 个静态引用字段和 232 个标量字段的原始 Field64 来源及存储已核对。
 
-相应回执为 `source-qualified-a/verification.json`、`source-qualified-a/normal-proof.json`、`inherited-tests-b/verification.json` 和 `inherited-tests-b/constructor-profile-verification.json`。它们属于接入前的来源与选择资格证明，尚未证明新路径在实际原版映像中执行。
+无需账号的原版入口运行自然退出，退出码为 86，没有超时。System123 完成，Main 初始化／调用／返回标记为 `1/1/0`；清理标志为 7，原生错误和最终持有监视器数为零。根目录、UFST、信号、资源、引用等待与原生内存报告通过严格检查。该入口仍是开发用原版服务器帮助路径，不是完整原版、世界或客户端启动。
 
-完整分派接入随后补入两个真实原版 SAM 调用方法，累计依赖为 742 个原始方法、1,910 个函数和 319 个类状态。另一个接口由已有生成代码调用，需要重建旧自研表；该来源、完整接收者失效边界及验证见[自研 SAM 分派记录](SOURCE_OWNED_SAM_DISPATCH.md)。
+对所属进程使用硬件调试寄存器观察到 `axw.b` CP698 的构造引用工厂正常返回，生成类型为 114974，工厂 UID 为 545613，Context 错误与待处理异常均为零。观察没有修改 Java、Context 或代码。它不证明 `GameProfile` 构造函数或业务 SAM 已完成。
 
-19 个运行时模块的来源投影已完成，原有过程文本保持一致。原版可见栈追踪记录增加至 90,158 条，新生成方法的 StackWalker 元数据仍需单独接入；原版帧对象已通过完整 COFF 比较。常量池已核对 2,796 个实际绑定（含一个数组绑定）并保留全部旧 ROM 字节，失败复跑留下的无引用 ROM 副本在与新副本摘要完全匹配后已清理。
+首次真实诊断已前进至 `com/mojang/serialization/MapCodec.xmap`，UID222322、PC11、CP79、opcode186。其原始句柄是 `REF_invokeVirtual` 的私有合成方法 `lambda$xmap$1()String`（UID222341、访问标志 4098），工厂捕获 `MapCodec` 接收者并返回 `Supplier`。原始 Class SHA256 为 `7447fe19609f4dc73086a88a15438d2503170b2550908734f7d2a9804d35e73d`；目标 Code SHA256 为 `4b28daf003d7d6fd5d6cad8ba2bb6461e8841c12b6c9b64da93a2b1cc1cb8164`。下一步需要补齐该私有实例句柄来源与调用规则。清理覆盖后的最终 Context（UID175260、PC130）不是第一处阻塞。
 
-19 个运行时模块的实际／规范对象比较已通过。成员目录来源投影也已完成，包含 1,156 条 NMTH 行、1,156 条 MHCT 行和 1,734 个声明方法；360 个原始宿主的索引检查通过。成员目录对象及其余消费者、归档、StackWalker、签名、根目录和完整映像仍需继续接入，以上均不记作新的原版入口运行结果。
+实际回执位于上述本地目录：`original-code-machine-c/verification.json`、`original-components-machine-a/verification.json`、`consumers-machine-a/verification.json`、`SignatureSource/qualified-a/handoff.json`、`image-a/verification.json`、`PE-a/verification.json`、`run-a/strict-reports.json`、`factory-observation-a/verification.json`、`frontier-a/verification.json`、`next-source-stop-a.json`、`next-handle-details-a.json` 及 `context-current/verification.json`。可执行文件大小为 841,092,608 字节，SHA256 为 `2e6ba58383019a3162ace18e3c40869309c7fe89cd2fe72379a595653ecdd6bc`。

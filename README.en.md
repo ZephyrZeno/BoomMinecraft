@@ -23,7 +23,7 @@ An experimental Java bytecode-to-assembly compiler, assembly runtime, and launch
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [latest implementation record](docs/INSTANCE_HANDLE_DISPATCH.md) for the verified scope and remaining work. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See the [latest implementation record](docs/REFERENCE_CONSTRUCTOR_COHORT.md) for the verified scope and remaining work. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 

@@ -23,7 +23,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-验证范围与未完成项见[最新实现记录](docs/INSTANCE_HANDLE_DISPATCH.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
+验证范围与未完成项见[最新实现记录](docs/REFERENCE_CONSTRUCTOR_COHORT.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
 
 ## 文档
 
