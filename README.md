@@ -1,6 +1,6 @@
 # BoomMinecraft
 
-**简体中文** | [English](README.en.md)
+**简体中文（默认）** | [English](README.en.md)
 
 面向 **Minecraft Java 版 1.21.1 · Windows x64** 的实验性字节码到汇编编译器、汇编运行时与启动器。
 
@@ -23,7 +23,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-验证范围与未完成项见[最新实现记录](docs/REFERENCE_CONSTRUCTOR_COHORT.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
+最近一次原版入口验证及未完成项见[启动验证记录](docs/REFERENCE_CONSTRUCTOR_COHORT.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
 
 ## 文档
 

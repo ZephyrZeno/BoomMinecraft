@@ -1,6 +1,6 @@
 # BoomMinecraft
 
-[简体中文](README.md) | **English**
+[简体中文（默认）](README.md) | **English**
 
 An experimental Java bytecode-to-assembly compiler, assembly runtime, and launcher for **Minecraft: Java Edition 1.21.1 on Windows x64**.
 
@@ -23,7 +23,7 @@ An experimental Java bytecode-to-assembly compiler, assembly runtime, and launch
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [latest implementation record](docs/REFERENCE_CONSTRUCTOR_COHORT.md) for the verified scope and remaining work. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See the [latest original-entry verification record](docs/REFERENCE_CONSTRUCTOR_COHORT.md) for the verified scope and remaining work. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 
