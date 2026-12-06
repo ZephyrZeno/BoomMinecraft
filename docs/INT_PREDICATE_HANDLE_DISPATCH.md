@@ -26,6 +26,10 @@
 
 ## 实现与回执
 
+成员目录汇编暴露了原格式化器的边界：它仅按 512 字符拆行，未覆盖一条 256 字符、含 50 项的声明触发 MASM `A2042` 的情况。新增[按操作数拆行的格式化器](../scripts/normal-lambda-member-data-operands-source.py)，将每行限制为 16 项；保留旧格式化器及完整恢复链。
+
+[独立检查](../tests/normal_lambda_member_data_operands_source.py)确认实际目录的 125,024 个数值顺序和全部过程不变，覆盖短行、重复行、溢出及恢复偏移错误。六条声明被拆行；修正后的成员目录成对汇编通过，另外 35 对已完成对象保持原样并重新核对。相关回执为 `member-operand-tests-a`、`members-source-c` 和 `consumers-machine-preflight-b`。
+
 - [来源规则](../scripts/normal-lambda-int-predicate-cohort-source.py)、[元数据适配](../scripts/normal-lambda-int-predicate-cohort-runtime-source.py)、[汇编后端](../scripts/normal-lambda-int-predicate-cohort-assembly.py)。
 - [来源检查](../tests/normal_lambda_int_predicate_cohort_source.py)、[绑定拒绝检查](../tests/normal_lambda_int_predicate_binding_source.py)、[受控原生检查](../tests/normal_lambda_int_predicate_cohort_native.py)、[JDK 对照](../tests/normal_lambda_int_predicate_cohort_jdk.py)。
 - 本地回执位于忽略目录 `.boom/int-predicate-cohort-v783-a/`，包括 `source-tests-a`、`binding-tests-a`、`native-tests-a`、`jdk-reference-b`、`inherited-tests-a`、`indexed-members-tests-a` 与 `CP-binding-tests-b`。失败尝试日志另行保留。
