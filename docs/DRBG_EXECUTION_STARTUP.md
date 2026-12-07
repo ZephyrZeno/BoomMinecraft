@@ -46,7 +46,7 @@ COFF 到 PE 的逐段验证覆盖这 8 个对象及 8 个保留对象，核对�
 | 原版类 | `sun/security/provider/NativeSeedGenerator`，Class 15483 |
 | 未实现的 native 方法 | `nativeGenerateSeed([B)Z`，UID 141783 |
 | 原版常量池调用 | CP 7，`invokestatic`（184） |
-| 诊断符号 | `boom_batch_call_15483_7_184` |
+| 诊断入口 | `boom_m141783`（原版 native 方法入口） |
 | 首次观察的 Context | kind 45057，UID 142062，PC 13，深度 15，pending 0 |
 | 退出报告的 Context | kind 45057，UID 141165，PC 87 |
 
