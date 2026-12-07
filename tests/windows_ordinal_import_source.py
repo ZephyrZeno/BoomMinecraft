@@ -14,8 +14,24 @@ def run(args):
         else:raise AssertionError('Accepted '+label)
     with A.checked(build['EXE']).open('rb')as f,mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ)as raw,A.checked(dr).open('rb')as sf,mmap.mmap(sf.fileno(),0,access=mmap.ACCESS_READ)as system:
         image=E.PE(raw);sysimage=E.PE(system);aliases,proof=F.resolve(image,library,sysimage,NAMES);records=F.short_imports(library);imports=F.ordinal_iats(image);dll,exports=F.dll_exports(sysimage);image.iats.update(aliases);targets=[]
+        # A materializer that already knows the qualified ordinal aliases may
+        # resolve these imports immediately, leaving no pending entries. Derive
+        # every occurrence from the original COFF relocation and fresh PE bases.
+        assert physical['materialization']['all_source_bound_COFF_sections_bytes_relocations_initial_BSS_and_unwind_materialized']
+        obj=A.checked(physical['object']);coff=E.COFF(obj)
+        try:
+            bases=physical['materialization']['section_bases']
+            for section in coff.sections.values():
+                if section['name']not in bases:continue
+                for offset,kind,width,symbol in coff.relocations(section):
+                    name=symbol[0]
+                    if name not in NAMES:continue
+                    address=E.target(image,coff,section,bases[section['name']],offset,kind,width)
+                    assert E.named_target(image,name,address)=='import_thunk'
+                    targets.append(dict(name=name,thunk_RVA=address,IAT_RVA=aliases[name]))
+        finally:coff.close()
         for name,address,role in physical['pending']:
-            if name in NAMES:assert E.named_target(image,name,address)=='import_thunk';targets.append(dict(name=name,thunk_RVA=address,IAT_RVA=aliases[name]))
+            if name in NAMES:assert dict(name=name,thunk_RVA=address,IAT_RVA=aliases[name])in targets
         assert {r['name']for r in targets}==set(NAMES)
         row=next(r for r in records if r['name']=='WSAStartup');bad=bytearray(library);struct.pack_into('<H',bad,row['payload_offset']+16,row['ordinal']+1);refuse('different SDK ordinal',lambda:F.resolve(image,bytes(bad),sysimage,NAMES))
         bad=bytearray(library);struct.pack_into('<H',bad,row['payload_offset']+6,0x14c);refuse('x86 short import object',lambda:F.short_imports(bytes(bad)))
@@ -25,7 +41,7 @@ def run(args):
         refuse('wrong DLL identity',lambda:F.join(NAMES,records,imports,'foreign.dll',exports))
         refuse('duplicate requested symbol',lambda:F.join(NAMES+('socket',),records,imports,dll,exports))
         refuse('interior import thunk address',lambda:E.named_target(image,targets[0]['name'],targets[0]['thunk_RVA']+1))
-    out=args.output.resolve();assert out.is_relative_to(ROOT/'.boom')and not out.exists();out.mkdir(parents=True);inputs=[br,build['EXE'],lr,dr,pr,A.artifact(__file__),A.artifact(F.__file__),A.artifact(E.__file__)]
+    out=args.output.resolve();assert out.is_relative_to(ROOT/'.boom')and not out.exists();out.mkdir(parents=True);inputs=[br,build['EXE'],lr,dr,pr,physical['object'],A.artifact(__file__),A.artifact(F.__file__),A.artifact(E.__file__)]
     for r in inputs:A.checked(r)
     path=out/'verification.json';path.write_text(json.dumps(dict(verified=True,actual_build=br,actual_EXE=build['EXE'],SDK_library=lr,system_DLL=dr,ordinal_resolution=proof,all_current_generated_import_thunks_verified=targets,rejected=rejected,inputs=inputs,inputs_before_after_equal=True,PE_or_system_code_modified=False,full_game_ready=False),indent=2)+'\n',encoding='utf8');print(json.dumps(dict(verified=True,receipt=A.artifact(path),aliases=aliases,refusals=len(rejected))),flush=True)
 if __name__=='__main__':
