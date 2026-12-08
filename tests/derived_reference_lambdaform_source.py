@@ -11,8 +11,10 @@ def run(args):
     ref=A.artifact(args.source);source=F.N.read(ref);ns=F.N.read(source['namespace']);proof=F.N.read(source['definition_source'])
     prefix=F.N.read(ns['base_prefix']);capture_ref=source['capture'];request=F.N.read(capture_ref)
     blob=A.checked(request['classfile']).read_bytes();raw=F.C.I.Source(blob);shape=F.entry_shape(raw)
-    assert shape==proof['entry_shape']and shape['dropped_parameter_locals']==[1]and shape['used_parameter_locals']==[0,2]
-    assert shape['invoke_PCs']==[15,33]and shape['return_PC']==36 and len(shape['fields'])==2
+    assert shape==proof['entry_shape']and shape['fields']and shape['invoke_PCs']
+    assert set(shape['used_parameter_locals']).isdisjoint(shape['dropped_parameter_locals'])
+    assert sorted(shape['used_parameter_locals']+shape['dropped_parameter_locals'])==list(range(shape['parameter_count']))
+    assert shape['return_PC']==shape['program'][-1]['pc']and shape['result_expression']
     regressions=[];inputs=[ref,source['definition_source'],source['namespace'],capture_ref,request['classfile'],A.artifact(__file__),A.artifact(F.__file__)]
     for path in args.regression_source:
         rr=A.artifact(path);previous=F.N.read(rr);pr=previous['capture'];capture=F.N.read(pr);br=capture['classfile'];oldraw=F.C.I.Source(A.checked(br).read_bytes());old=F.entry_shape(oldraw)
@@ -30,13 +32,29 @@ def run(args):
     def changed(at,value):return F.C.I.Source(blob[:start+at]+bytes(value)+blob[start+at+len(value):])
     # Changing a legal forwarded input is valid bytecode, not a template error:
     # it must change the discovered expression and cannot reuse the old proof.
-    legal=F.entry_shape(changed(14,[43]));assert legal!=shape and legal['used_parameter_locals']==[0,1]and legal['dropped_parameter_locals']==[2]
+    program=shape['program'];assigned=set();loads=[]
+    for op in program:
+        if op['opcode']in(58,75,76,77,78):assigned.add(op['operand']['Local'])
+        elif op['opcode']in(25,42,43,44,45)and op['operand']['Local']not in assigned and 0<op['operand']['Local']<shape['parameter_count']:
+            loads.append(op)
+    forwarded=next(op for op in loads if op['operand']['Local']in shape['used_parameter_locals'])
+    old_parameter=forwarded['operand']['Local'];new_parameter=next(iter(shape['dropped_parameter_locals']),0)
+    at=forwarded['pc']+(1 if forwarded['opcode']==25 else 0)
+    replacement=new_parameter if forwarded['opcode']==25 else 42+new_parameter
+    assert 0<=replacement<=255 and(forwarded['opcode']==25 or new_parameter<4)
+    legal=F.entry_shape(changed(at,[replacement]));assert legal!=shape and new_parameter in legal['used_parameter_locals']
+    if sum(op['operand']['Local']==old_parameter for op in loads)==1:
+        assert old_parameter not in legal['used_parameter_locals']and old_parameter in legal['dropped_parameter_locals']
+    cast=next(op for op in program if op['opcode']==192);field=next(op for op in program if op['opcode']==180)
+    invoke=next(op for op in program if op['opcode']==182)
+    handle_cast=next(op for op in program if op['opcode']==192 and raw.class_name(op['operand']['Constant'])=='java/lang/invoke/MethodHandle')
+    field_index=field['operand']['Constant'].to_bytes(2,'big');class_index=cast['operand']['Constant'].to_bytes(2,'big')
     for label,at,value in [
         ('uninitialized reference local',0,[25,250]),('stack underflow',0,[75]),
-        ('cast CP has field tag',3,[16]),('holder cast erased',1,[0]),
-        ('field CP has Class tag',8,[12]),('invoke CP has field tag',17,[16]),
-        ('untyped invoke receiver',11,[0]),('static instead of original invoke',15,[184]),
-        ('primitive return',36,[172]),('unsupported branch',0,[167,0,3])]:
+        ('cast CP has field tag',cast['pc']+1,field_index),('holder cast erased',cast['pc'],[0]),
+        ('field CP has Class tag',field['pc']+1,class_index),('invoke CP has field tag',invoke['pc']+1,field_index),
+        ('untyped invoke receiver',handle_cast['pc'],[0]),('static instead of original invoke',invoke['pc'],[184]),
+        ('primitive return',shape['return_PC'],[172]),('unsupported branch',0,[167,0,3])]:
         reject(label,lambda at=at,value=value:F.entry_shape(changed(at,value)))
     altered=copy.deepcopy(raw);altered.methods[0]['descriptor']='(I)Ljava/lang/Object;'
     reject('primitive entry signature',lambda:F.entry_shape(altered))
@@ -46,7 +64,7 @@ def run(args):
         def __init__(self,patch):self.patch=patch
         def __getattr__(self,key):return getattr(raw,key)
         def code(self,method):value=copy.deepcopy(raw.code(method));value.update(self.patch);return value
-    for label,patch in [('insufficient locals',dict(max_locals=2)),('insufficient stack',dict(max_stack=0)),('exception handler needs CFG qualification',dict(handlers=[dict(start=0,end=1,target=1,catch_type=None)]))]:
+    for label,patch in [('insufficient locals',dict(max_locals=shape['parameter_count']-1)),('insufficient stack',dict(max_stack=0)),('exception handler needs CFG qualification',dict(handlers=[dict(start=0,end=1,target=1,catch_type=None)]))]:
         reject(label,lambda patch=patch:F.entry_shape(CodeProxy(patch)))
     with F.C.S.base_scope(Path(prefix['base']['batch']),Path(prefix['base']['plan'])):
         sources=F.C.Sources(Path(prefix['base']['batch']),Path(prefix['base']['plan']))

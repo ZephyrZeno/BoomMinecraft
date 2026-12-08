@@ -28,3 +28,5 @@
 实际错误输出还暴露出虚拟 `java.home/lib/tzdb.dat` 缺失。后续需把原始时区数据纳入自动启动准备，而不是伪造时区规则、忽略文件错误或引入 JVM 回退。
 
 完整原版启动、世界创建、Vulkan 游戏渲染和游戏侧多核／GPU／内存优化仍未完成。回执在本机忽略目录 `.boom/reference-weak-cas-v843-a/`。所有辅助进程隐藏启动，未读取账号或修改现有世界。
+
+后续隐藏类的翻译、定义及未完成范围见[四参数引用 LambdaForm](REFERENCE_BINARY_PROJECTION.md)。
