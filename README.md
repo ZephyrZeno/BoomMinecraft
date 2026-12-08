@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-最新实现与隔离入口验证见[引导类定义记录](docs/BOOTSTRAP_ORDINARY_CLASS_DEFINITION.md)，最近的生产图入口验证见[数组反射接入记录](docs/REFLECTION_ARRAY_READ_INTEGRATION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
+最新实现见[代理类依赖扩展记录](docs/PROXY_PROVIDER_CLOSURE.md)，最近的隔离入口验证见[引导类定义记录](docs/BOOTSTRAP_ORDINARY_CLASS_DEFINITION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
 
 ## 文档
 
