@@ -177,6 +177,78 @@ class NamedNamespaceTests(unittest.TestCase):
         self.args[7][2]['origin']['sha256'] = ref['digest']['sha256']
         self.assertEqual(self.reserve()['named_additions'][0]['initialization_interfaces'], [2])
 
+    def application_domain(self):
+        self.args[1]['provenance'].update(loader='application',module='66:jdk.proxy2')
+        self.args[2]['definition']['loader']='application'
+        self.args[7][2]['origin']['loader']='application'
+        capture=self.args[3]
+        capture.update(ClassLoader_NULL=False,bootstrap_loader_key=2,actual_loader_root_matches=[2],
+            argv=[4096],ClassLoader_object=dict(oop=4096))
+        capture['published_dynamic_Modules']=[dict(module_id=66,loader_id=2,loader_oop=4096,
+            Module=dict(oop=8192),actual_loader_matches_request=True,name=dict(text='jdk.proxy2'),
+            packages=[dict(name='p')])]
+        self.args[4]=dict(module_id=66,loader_id=2,canonical_Module=8192,name='jdk.proxy2',
+            loader_oop=4096,publication_observed_in_clean_request=True,packages=['p'])
+
+    def test_application_loader_keeps_bootstrap_parent_and_application_interface(self):
+        self.application_domain();row=self.reserve()['named_additions'][0]
+        self.assertEqual((row['class_mirror']['loader'],row['class_mirror']['module']),(2,66))
+        self.assertEqual(row['type']['defining_loader'],'application')
+        self.assertEqual(row['type']['ancestors'],[0,1,2])
+        self.assertFalse(row['runtime_admission_complete'])
+
+    def test_application_loader_requires_actual_canonical_module_and_package(self):
+        self.application_domain()
+        for container,key,value in [(3,'actual_loader_root_matches',[1]),(3,'ClassLoader_object',dict(oop=4097)),
+                                    (4,'canonical_Module',8193),(4,'loader_oop',0),
+                                    (4,'publication_observed_in_clean_request',False),(4,'packages',['other'])]:
+            saved=copy.deepcopy(self.args[container]);self.args[container][key]=value
+            with self.assertRaises(ValueError,msg=key):self.reserve()
+            self.args[container]=saved
+
+    def test_second_named_append_preserves_first_class_and_identity_ledgers(self):
+        first=self.reserve();retained=copy.deepcopy(first['all_named_additions'])
+        self.args[0]=first;self.application_domain()
+        definition=self.args[2]['definition'];definition.update(runtime_type_id=5,logical_class_id=5,
+            methods=[14,15,16],fields=[23,24])
+        self.args[2]['runtime_type_id']=5
+        for ordinal,method in enumerate(self.args[2]['methods']):method['method_uid']=14+ordinal
+        second=self.reserve()
+        self.assertEqual(second['all_named_additions'][:-1],retained)
+        self.assertEqual((second['type_capacity'],second['method_capacity'],second['field_capacity']),(6,17,25))
+        self.assertEqual(second['all_slots'],first['all_slots'])
+        # Identical binary names are separate only in distinct defining loaders.
+        self.assertEqual([r['class_mirror']['loader']for r in second['all_named_additions']],[0,2])
+
+
+class OriginalResolverTests(unittest.TestCase):
+    def catalogue(self):
+        return [dict(id=i,name=name,origin=dict(loader=loader))for i,(name,loader)in enumerate([
+            ('p/Base','bootstrap'),('p/Base','application'),('p/I','application')])]
+
+    def test_parent_first_resolution_uses_complete_loader_qualified_catalogue(self):
+        resolve=API.original_resolver(self.catalogue())
+        self.assertEqual(resolve('p/Base',2),0)
+        self.assertEqual(resolve('p/I',2),2)
+        with self.assertRaises(ValueError):resolve('p/I',0)
+
+    def test_unknown_custom_loaders_and_duplicate_names_are_rejected(self):
+        rows=self.catalogue();rows[1]['origin']['loader']='custom'
+        with self.assertRaises(ValueError):API.original_resolver(rows)
+        rows=self.catalogue();rows[1]['origin']['loader']='bootstrap'
+        with self.assertRaises(ValueError):API.original_resolver(rows)
+
+    def test_invalid_caller_loader_ids_are_rejected(self):
+        resolve=API.original_resolver(self.catalogue())
+        for lid in(-1,3,True,'application'):
+            with self.assertRaises(ValueError):resolve('p/Base',lid)
+
+    def test_original_inventory_application_alias_is_the_same_loader_domain(self):
+        rows=self.catalogue();rows[2]['origin']['loader']='vanilla-application'
+        self.assertEqual(API.original_resolver(rows)('p/I',2),2)
+        rows.append(dict(id=3,name='p/I',origin=dict(loader='application')))
+        with self.assertRaises(ValueError):API.original_resolver(rows)
+
 
 if __name__ == '__main__':
     unittest.main()

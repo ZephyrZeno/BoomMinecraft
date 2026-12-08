@@ -73,10 +73,12 @@ def append_directories(*,namespace,record,members,tables,definition,book,matcher
          type(epoch)is int and 0<epoch<2**64 and epoch!=book['Source_epoch'],
          'One ordinary visible Class and fresh immutable source epoch required')
     cid=record['type_id'];cap=book['type_capacity'];mirror=record['class_mirror']
+    lid=mirror['loader']
     need(cid==cap==namespace['old_type_capacity']and namespace['type_capacity']==cap+1 and
-         record['class_id']==cid and mirror['type_id']==cid and mirror['loader']==0 and
+         record['class_id']==cid and mirror['type_id']==cid and type(lid)is int and lid in(0,1,2)and
+         N.LOADERS.get(record['type']['defining_loader'])==lid and
          0<=mirror['module']<128 and mirror['flags']==int(mirror['module']==0),
-         'Exact bootstrap ordinary named Class at the current type tail required')
+         'Exact loader-qualified ordinary named Class at the current type tail required')
     raw=N.A.checked(record['class_file']).read_bytes();source=N.I.Source(raw)
     need(hashlib.sha256(raw).hexdigest()==record['source_sha256']and
          source.name==record['raw_class_name']and source.name.replace('/','.')==record['runtime_class_name']and
@@ -102,25 +104,34 @@ def append_directories(*,namespace,record,members,tables,definition,book,matcher
         names+=struct.pack('<4I',len(units)//2,len(values),h,0);units+=encoded
     need(len(names)//16<=1048576 and len(units)//2<=268435456,'Named registry capacity bound exceeded')
     indices=validate_matcher(book,matcher_rows,matcher_blob);validate_definition(definition,book,indices)
-    need(cid not in indices and not any(row['loader']==0 and row['name']==source.name for row in book['classes']),
+    need(cid not in indices and not any(row['loader']==lid and row['name']==source.name for row in book['classes']),
          'Generated loader/name or Class identity is already in the byte book')
     member_rows=members['ClassRows64'];joined,=[row for row in member_rows if row['type_id']==cid]
     mr=joined['ClassRows64'];parent=mirror['superclass']
     need(members['Class_SHA256']==record['source_sha256']and members['class_name']==source.name and
-         members['lookup_loader']==0 and members['lookup_module']==mirror['module']and
+         members['lookup_loader']==lid and members['lookup_module']==mirror['module']and
          members['effective_nest_host']==cid and len(mr)==12 and
          (mr[0],mr[1],mr[2],mr[3],mr[4],mr[5],mr[9])==
-         (parent,source.access,0,members['package_identity']['id'],cid,1,1),
+         (parent,source.access,lid,members['package_identity']['id'],cid,1,1),
          'Exact complete JCLS/member/package/nest/loader/module source join required')
     ancestry=set(record['type']['ancestors']);direct_names=([source.parent]if source.parent else[])+source.interfaces
     by_name={}
     for ident in ancestry:
         need(type(ident)is int and 0<=ident<cap,'Original dependency must be below the retained namespace boundary')
         nid,loader,flags,reserved=struct.unpack_from('<4I',tables['type_rows'],ident*16)
-        need((loader,flags,reserved)==(0,1,0),'Direct hierarchy requires ordinary bootstrap named type identities')
+        need(type(loader)is int and 0<=loader<=lid and(flags,reserved)==(1,0),
+             'Direct hierarchy requires visible retained ordinary named type identities')
         name=D.canonical_name(nid,tables['name_rows'],tables['name_units'])
-        need(name not in by_name,'Dependency names must resolve uniquely within the bootstrap loader')
+        need(name not in by_name,'Reserved ancestry must have unambiguous source-bound hierarchy names')
         by_name[name]=ident
+        # Bind ancestry to the actual complete registry's parent-first lookup,
+        # not just a sparse set that could omit a bootstrap shadow.
+        candidates=[]
+        for other in range(cap):
+            oname,ol,of,orr=struct.unpack_from('<4I',tables['type_rows'],other*16)
+            if of==1 and orr==0 and ol<=lid and oname==nid:candidates.append((ol,other))
+        need(candidates and min(candidates)==(loader,ident),
+             'Hierarchy type differs from the locked parent-first loader resolution')
     need(all(name in by_name for name in direct_names),'Complete original direct hierarchy source join required')
     direct=[by_name[name]for name in direct_names]
     need(direct and direct[0]==parent and len(set(direct))==len(direct)and
@@ -128,7 +139,7 @@ def append_directories(*,namespace,record,members,tables,definition,book,matcher
          'Original superclass and declaration-ordered direct interfaces must agree')
     offset=(len(matcher_blob)+7)&~7
     blob=matcher_blob+bytes(offset-len(matcher_blob))+raw
-    added=dict(class_id=cid,loader=0,name=source.name,source_id='generated:'+record['source_sha256'],
+    added=dict(class_id=cid,loader=lid,name=source.name,source_id='generated:'+record['source_sha256'],
         length=len(raw),FNV64=B.fnv64(raw),original_sha256=record['source_sha256'],offset=offset,
         ordinary_generated=True,definition_profile=N.PROFILE,Classfile=record['class_file'])
     records=copy.deepcopy(book['classes'])+[added];records.sort(key=matcher_key)
@@ -137,7 +148,7 @@ def append_directories(*,namespace,record,members,tables,definition,book,matcher
         row['FNV64'],row['offset'],0)for row in records)
     defs=copy.deepcopy(definition)
     for row in defs['rows']:row['matcher_index']=new_indices[row['class_id']]
-    row=dict(class_id=cid,name=source.name,name_id=name_id,defining_loader=0,module=mirror['module'],policy=0,
+    row=dict(class_id=cid,name=source.name,name_id=name_id,defining_loader=lid,module=mirror['module'],policy=0,
         parent=parent,dependency_first=len(defs['dependencies']),dependency_count=len(direct),dependencies=direct,
         matcher_index=new_indices[cid],PD_alias_owner=cid,runtime_package=members['package_identity']['id'],
         original_Class_SHA256=record['source_sha256'],original_Class_access=source.access,original_interface=False,
@@ -146,7 +157,7 @@ def append_directories(*,namespace,record,members,tables,definition,book,matcher
     defs['rows'].append(row);defs['dependencies'].extend(direct)
     defs.update(Source_epoch=epoch,type_capacity=cap+1,name_capacity=len(names)//16)
     need(len(defs['dependencies'])<=1048576,'Definition dependency bound exceeded')
-    new_tables=dict(tables,type_rows=tables['type_rows']+struct.pack('<4I',name_id,0,1,0),
+    new_tables=dict(tables,type_rows=tables['type_rows']+struct.pack('<4I',name_id,lid,1,0),
         name_rows=names,name_units=units)
     new_book=dict(book,schema='source_named_class_bytes_book_v2',Source_epoch=epoch,type_capacity=cap+1,
         row_count=len(records),classes=records,ordinary_generated_classes_defined=False,
@@ -155,7 +166,7 @@ def append_directories(*,namespace,record,members,tables,definition,book,matcher
     new_book.pop('rows',None);new_book.pop('blob',None)
     validate_matcher(new_book,packed,blob);validate_definition(defs,new_book,new_indices)
     proof=dict(class_id=cid,name_id=name_id,new_name=appended,previous_name_capacity=definition['name_capacity'],
-        name_capacity=defs['name_capacity'],new_type_row=[name_id,0,1,0],
+        name_capacity=defs['name_capacity'],new_type_row=[name_id,lid,1,0],
         matcher_index=new_indices[cid],reindexed_existing_matcher_rows=sum(indices[k]!=new_indices[k]for k in indices),
         previous_blob_bytes=len(matcher_blob),blob_prefix_byte_equal=blob[:len(matcher_blob)]==matcher_blob,
         old_type_name_UTF16_prefix_byte_equal=True,G_maps_byte_equal=True,

@@ -117,5 +117,20 @@ class LoadingSourceTests(unittest.TestCase):
         result=self.project();archive=dict(Source_epoch=10,rows=[dict(class_id=0,matcher_index=999)])
         with self.assertRaises(ValueError):A.reindex_archive(archive,self.definition,result['definition'])
 
+    def test_application_class_uses_its_loader_in_every_directory(self):
+        self.record['class_mirror']['loader']=2;self.record['type']['defining_loader']='application'
+        self.members['lookup_loader']=2;self.members['ClassRows64'][0]['ClassRows64'][2]=2
+        result=self.project();cid=self.record['type_id']
+        self.assertEqual(result['definition']['rows'][-1]['defining_loader'],2)
+        self.assertEqual(next(r for r in result['book']['classes']if r['class_id']==cid)['loader'],2)
+        self.assertEqual(struct.unpack_from('<4I',result['tables']['type_rows'],cid*16)[1],2)
+        self.assertEqual(result['proof']['new_type_row'][1],2)
+        self.assertEqual(result['proof']['definition_policy'],0)
+
+    def test_child_only_hierarchy_type_is_not_visible_to_bootstrap_class(self):
+        changed=bytearray(self.tables['type_rows']);struct.pack_into('<I',changed,2*16+4,2)
+        self.tables['type_rows']=bytes(changed)
+        with self.assertRaises(ValueError):self.project()
+
 
 if __name__=='__main__':unittest.main()

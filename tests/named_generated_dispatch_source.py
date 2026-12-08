@@ -72,5 +72,16 @@ END
         changed=self.source().replace(' DWORD 1,0\n QWORD OFFSET boom_m0',' DWORD 4,0\n QWORD OFFSET boom_m0')
         with self.assertRaises(ValueError):API.append_receiver(self.edit(changed),self.record,self.tables(),self.model)
 
+    def test_application_receiver_resolves_original_bootstrap_and_application_ancestry(self):
+        self.record['class_mirror']['loader']=2;self.record['type']['defining_loader']='application'
+        self.args[7][2]['origin']['loader']='application'
+        model,facts=API.receiver_model(self.record,self.args[7],self.args[5])
+        self.assertEqual(model.classes[4]['origin']['loader'],'application')
+        self.assertEqual(model.select(4,1,True),(12,0))
+
+    def test_dispatch_rejects_receiver_loader_substitution(self):
+        self.record['class_mirror']['loader']=2
+        with self.assertRaises(ValueError):API.receiver_model(self.record,self.args[7],self.args[5])
+
 
 if __name__=='__main__':unittest.main()

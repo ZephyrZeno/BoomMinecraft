@@ -21,27 +21,31 @@ N=load('named-generated-class-namespace-source');D=load('verify-batch-dispatch')
 def receiver_model(record,original_classes,original_sources):
     typ=record['type_id'];needed=set(record['type']['ancestors']);sources={s['runtime_type_id']:s['class_file']for s in original_sources}
     need(len(sources)==len(original_sources)and needed<=sources.keys(),'Unique complete original ancestry sources required')
-    rows={};parsed={};source_facts=[]
+    rows={};parsed={};source_facts=[];resolve=N.original_resolver(original_classes)
+    loader=record['type']['defining_loader'];need(loader in N.LOADERS,'Qualified generated receiver loader required')
+    need(record['class_mirror']['loader']==N.LOADERS[loader],'Receiver loader metadata differs')
     for cid in sorted(needed|{typ}):
         if cid==typ:
-            ref=record['class_file'];origin=dict(loader='bootstrap',sha256=record['source_sha256'])
+            ref=record['class_file'];origin=dict(loader=loader,sha256=record['source_sha256'])
             ids=[m['id']for m in record['methods']]
         else:
-            ref=sources[cid];cls=original_classes[cid];need(cls['id']==cid and cls['origin']['loader']=='bootstrap','Exact retained bootstrap hierarchy identity required')
+            ref=sources[cid];cls=original_classes[cid];need(cls['id']==cid and cls['origin']['loader']in N.LOADERS,'Exact retained loader-qualified hierarchy identity required')
             origin=cls['origin'];ids=cls['method_ids'];need(ref['digest']['sha256']==origin['sha256'],'Original hierarchy Source differs')
         blob=N.A.checked(ref).read_bytes();raw=N.I.Source(blob);parsed[cid]=raw
         need(len(raw.methods)==len(ids),'Complete actual declared method ownership required')
         rows[cid]=dict(id=cid,name=raw.name,access=raw.access,superclass=raw.parent,interfaces=raw.interfaces,method_ids=ids,origin=origin)
         if cid!=typ:need(all(rows[cid][key]==original_classes[cid][key]for key in('name','access','superclass','interfaces')),'Original hierarchy header differs')
         source_facts.append(dict(class_id=cid,class_file=ref,method_ids=ids))
-    names={row['name']:cid for cid,row in rows.items()};need(len(names)==len(rows),'Unique source hierarchy names required')
+    names={row['name']:cid for cid,row in rows.items()};need(len(names)==len(rows),'Unambiguous source hierarchy names required')
     model=object.__new__(D.Model);model.classes=rows;model.parents={};model.ancestry={};model.inventory={};model.indices={};model.methods={cid:{}for cid in rows}
     def ancestry(cid,active=()):
         need(cid not in active,'Acyclic complete original hierarchy required')
         if cid in model.ancestry:return model.ancestry[cid]
         raw=parsed[cid];result={cid};parents=([raw.parent]if raw.parent else[])+raw.interfaces
         for name in parents:
-            need(name in names,'Complete original hierarchy name required');result|=ancestry(names[name],active+(cid,))
+            resolved=resolve(name,N.LOADERS[rows[cid]['origin']['loader']])
+            need(name in names and names[name]==resolved,'Complete correctly delegated original hierarchy name required')
+            result|=ancestry(resolved,active+(cid,))
         model.parents[cid]=names[raw.parent]if raw.parent else None;model.ancestry[cid]=result;return result
     for cid in rows:ancestry(cid)
     need(model.ancestry[typ]==needed|{typ},'Reserved complete ancestry must equal raw source closure')

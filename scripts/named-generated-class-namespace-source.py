@@ -23,6 +23,10 @@ F=_module('verify-batch-frames')
 SHAPES={'Z':(1,1,False),'B':(2,1,False),'C':(3,2,False),'S':(4,2,False),
         'I':(5,4,False),'J':(6,8,False),'F':(7,4,False),'D':(8,8,False)}
 PROFILE='ordinary-generated-named-Class-v1'
+# The locked original inventory names root 2 "vanilla-application"; the
+# compiler's generated-definition provenance calls the same canonical root
+# "application". They are aliases, never separate defining domains.
+LOADERS={'bootstrap':0,'platform':1,'application':2,'vanilla-application':2}
 
 
 def need(condition,message):
@@ -33,6 +37,30 @@ def shape(descriptor):
     if descriptor.startswith(('L','[')):return 9,8,True
     need(descriptor in SHAPES,'Exact Java field descriptor required')
     return SHAPES[descriptor]
+
+
+def original_resolver(original_classes):
+    """Resolve the locked built-in parent-first domains, never by bare name.
+
+    Resolve in the complete catalogue before requesting sparse Class bytes.
+    Otherwise an omitted parent source could silently select a child shadow.
+    Custom/transforming loaders need a separate, source-qualified policy.
+    """
+    need([r['id']for r in original_classes]==list(range(len(original_classes))),
+         'Dense immutable original Class directory required')
+    directory={}
+    for row in original_classes:
+        loader=row['origin']['loader']
+        need(loader in LOADERS,'Unqualified original Class loader')
+        key=LOADERS[loader],row['name']
+        need(key not in directory,'Duplicate loader-qualified original Class name')
+        directory[key]=row['id']
+    def resolve(name,loader):
+        need(type(loader)is int and loader in LOADERS.values(),'Explicit built-in loader ID required')
+        for parent in range(loader+1):
+            if (parent,name)in directory:return directory[parent,name]
+        raise ValueError('Unprovided original hierarchy type: '+name)
+    return resolve
 
 
 def occupancy(namespace):
@@ -81,29 +109,45 @@ def reserve(old,template,emission,capture,module,original_types,parent_layout,or
          template['interfaces']==raw.interfaces and template['access']==raw.access and
          template['major']==int.from_bytes(blob[6:8],'big')and not raw.access&0xa200,
          'Ordinary concrete Class declaration differs')
-    need(capture['verified']and capture['ClassLoader_NULL']and capture['bootstrap_loader_key']==0 and
+    loader=template['provenance']['loader'];need(loader in LOADERS,'Explicit built-in generated-Class loader required')
+    lid=LOADERS[loader]
+    need(capture['verified']and capture['ClassLoader_NULL']is(lid==0)and capture['bootstrap_loader_key']==lid and
          capture['Context_kind']==0 and capture['pending_clear']and not capture['Context_or_Java_or_code_writes']and
          capture['class_name']['text']==raw.name.replace('/','.')and
          capture['expected_Classfile']['digest']==template['input']['class_file']['digest'],
-         'Actual clean bootstrap named-Class request must match original bytes/name')
-    need(template['provenance']['loader']=='bootstrap'and module['loader_id']==0 and
+         'Actual clean named-Class request must match original bytes/name/loader')
+    need(module['loader_id']==lid and
          type(module['module_id'])is int and 0<=module['module_id']<128 and module['canonical_Module']and
-         module['publication_retained_at_next_failure']and module['owned_buffers']==0 and
          template['provenance']['module']==str(module['module_id'])+':'+module['name'],
-         'Observed canonical bootstrap module identity differs')
+         'Observed canonical loader/module identity differs')
+    if lid==0:
+        need(module['publication_retained_at_next_failure']and module['owned_buffers']==0,
+             'Retained canonical bootstrap module publication required')
+    else:
+        need(capture.get('actual_loader_root_matches')==[lid]and
+             type(module.get('loader_oop'))is int and module['loader_oop']!=0 and
+             capture['argv'][0]==capture['ClassLoader_object']['oop']==module['loader_oop']and
+             module.get('publication_observed_in_clean_request')is True,
+             'Actual canonical nonnull loader/module publication required')
+        matches=[row for row in capture.get('published_dynamic_Modules',[])
+                 if row['module_id']==module['module_id']and row['loader_id']==lid and
+                 row['Module']['oop']==module['canonical_Module']and row['loader_oop']==module['loader_oop']and
+                 row['actual_loader_matches_request']and row['name']['text']==module['name']]
+        need(len(matches)==1 and module.get('packages')==[p['name']for p in matches[0]['packages']]and
+             raw.name.rpartition('/')[0]in module['packages'],
+             'Requested runtime package must belong to the observed canonical Module')
     typ,first_method,first_field=(old[key]for key in('type_capacity','method_capacity','field_capacity'))
     definition=emission['definition'];need(definition['runtime_type_id']==definition['logical_class_id']==typ and
          emission['runtime_type_id']==typ and definition['template']==template['key']and
-         definition['loader']=='bootstrap'and not definition['class_data_present']and
+         definition['loader']==loader and not definition['class_data_present']and
          definition['methods']==list(range(first_method,first_method+len(raw.methods)))and
          definition['fields']==list(range(first_field,first_field+len(raw.fields))),
          'Compiler identities must equal the current complete namespace tail')
-    need([row['id']for row in original_classes]==list(range(len(original_classes))),
-         'Dense immutable original Class directory required')
-    need(not any(row['origin']['loader']=='bootstrap'and row['name']==raw.name for row in original_classes)and
-         not any(row['runtime_class_name']==raw.name.replace('/','.')for row in prior_named),
+    resolve=original_resolver(original_classes)
+    need(not any(LOADERS[row['origin']['loader']]==lid and row['name']==raw.name for row in original_classes)and
+         not any(row['class_mirror']['loader']==lid and row['runtime_class_name']==raw.name.replace('/','.')for row in prior_named),
          'Ordinary binary name already exists in this loader')
-    types={};names={};qualified_names=set()
+    types={};qualified_names=set()
     for source in original_types:
         ident=source['runtime_type_id'];parsed=I.Source(A.checked(source['class_file']).read_bytes())
         need(ident not in types,'Unique original source type identities required')
@@ -115,27 +159,28 @@ def reserve(old,template,emission,capture,module,original_types,parent_layout,or
              source['class_file']['digest']['sha256']==row['origin']['sha256'],
              f'Original source type differs: {ident} {parsed.name} / {row["name"]} loader={row["origin"]["loader"]}')
         types[ident]=parsed
-        if row['origin']['loader']=='bootstrap':names[parsed.name]=ident
-    def ancestry(name,active=()):
-        need(name in names and name not in active,'Complete acyclic original hierarchy required')
-        source=types[names[name]];result={names[name]}
+    def ancestry(ident,active=()):
+        need(ident in types and ident not in active,'Complete acyclic original hierarchy required')
+        source=types[ident];result={ident};owner_loader=LOADERS[original_classes[ident]['origin']['loader']]
         for parent in ([source.parent]if source.parent else[])+source.interfaces:
-            result|=ancestry(parent,active+(name,))
+            result|=ancestry(resolve(parent,owner_loader),active+(ident,))
         return result
-    parent_id=names.get(raw.parent);need(parent_id is not None and not types[parent_id].access&0x210,
+    parent_id=resolve(raw.parent,lid);need(parent_id in types and not types[parent_id].access&0x210,
         'Source-bound nonfinal ordinary superclass required')
-    ancestors=ancestry(raw.parent)
+    ancestors=ancestry(parent_id)
     initialization_interfaces=[];visited_interfaces=set()
-    def initialize_interface(name):
-        if name in visited_interfaces:return
-        visited_interfaces.add(name);source=types[names[name]]
-        for inherited_name in source.interfaces:initialize_interface(inherited_name)
+    def initialize_interface(ident):
+        if ident in visited_interfaces:return
+        visited_interfaces.add(ident);source=types[ident]
+        owner_loader=LOADERS[original_classes[ident]['origin']['loader']]
+        for inherited_name in source.interfaces:initialize_interface(resolve(inherited_name,owner_loader))
         if any(not method['access']&0x40a and not method['name'].startswith('<')
-               for method in source.methods):initialization_interfaces.append(names[name])
+               for method in source.methods):initialization_interfaces.append(ident)
     for name in raw.interfaces:
-        need(name in names and types[names[name]].access&0x200,'Original interface source required')
-        ancestors|=ancestry(name)
-        initialize_interface(name)
+        ident=resolve(name,lid)
+        need(ident in types and types[ident].access&0x200,'Original interface source required')
+        ancestors|=ancestry(ident)
+        initialize_interface(ident)
     need(parent_layout['class_id']==parent_id and parent_layout['candidate']is not None and
          parent_layout['source_sha256']==original_classes[parent_id]['origin']['sha256'],
          'Exact original superclass layout required')
@@ -143,7 +188,7 @@ def reserve(old,template,emission,capture,module,original_types,parent_layout,or
     need(layout['class']==parent_id and 0<=layout['reference_prefix']*8<=layout['payload_bytes'],
          'Original parent layout header differs')
     expected_inherited={}
-    for owner in ancestry(raw.parent):
+    for owner in ancestry(parent_id):
         for index,field in enumerate(types[owner].fields):
             if not field['access']&8:expected_inherited[owner,index]=field
     found_inherited=set();intervals=[];reference_offsets=[]
@@ -199,10 +244,10 @@ def reserve(old,template,emission,capture,module,original_types,parent_layout,or
     record=dict(type_id=typ,class_id=typ,definition_profile=PROFILE,class_file=template['input']['class_file'],
         source_sha256=template['input']['class_file']['digest']['sha256'],raw_class_name=raw.name,
         runtime_class_name=raw.name.replace('/','.'),defined_name=raw.name.replace('/','.'),
-        class_mirror=dict(component=None,flags=int(module['module_id']==0),loader=0,module=module['module_id'],major=template['major'],
+        class_mirror=dict(component=None,flags=int(module['module_id']==0),loader=lid,module=module['module_id'],major=template['major'],
             raw_access=raw.access,superclass=parent_id,type_id=typ),
         type=dict(id=typ,kind=1,marker_flags=0,parent_component=parent_id,ancestors=sorted(ancestors),
-            defining_loader='bootstrap',name=raw.name,source_sha256=template['input']['class_file']['digest']['sha256']),
+            defining_loader=loader,name=raw.name,source_sha256=template['input']['class_file']['digest']['sha256']),
         fields=fields,static_fields=static,own_instance_fields=instance,inherited_fields=inherited,
         layout=dict(abi=2,payload_bytes=offset,reference_prefix=refs,fields=inherited+copy.deepcopy(instance)),
         methods=methods,initializer=initializers[0]if initializers else None,access_domain_alias=typ,
@@ -224,5 +269,6 @@ def reserve(old,template,emission,capture,module,original_types,parent_layout,or
         source_refs=copy.deepcopy(source_refs),source_only=True,compiled=False,linked=False,executed=False,fullGame=False)
     occupancy(result)
     need(result['all_slots']==old['all_slots']and result['templates']==old['templates']and
-         result['all_normal_additions']==old['all_normal_additions'],'Previous hidden/ordinary records changed')
+         result['all_normal_additions']==old['all_normal_additions']and
+         result['all_named_additions'][:-1]==prior_named,'Previous hidden/ordinary/named records changed')
     return result

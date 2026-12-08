@@ -23,7 +23,7 @@ def project_units(summary,prefix,old,namespace,emission,members,current_units,*,
     P=load('normal-lambda-retained-int-predicate-fields-source');MD=load('dynamic-modules-source');I=load('jcls-indexed-name-source')
     need=D.require;units=current_units if isinstance(current_units,dict)else{u['role']:u for u in current_units}
     N.occupancy(old);N.occupancy(namespace);g,=namespace['named_additions'];typ=g['type_id']
-    need(not old.get('all_named_additions')and namespace['all_named_additions']==[g]and
+    need(namespace['all_named_additions']==old.get('all_named_additions',[])+[g]and
          namespace['all_slots']==old['all_slots']and namespace['all_normal_additions']==old['all_normal_additions']and
          namespace['templates']==old['templates'],'One complete ordinary named append after unchanged retained ledgers required')
     need(g['type_id']==old['type_capacity']and namespace['type_capacity']==old['type_capacity']+1 and
@@ -34,7 +34,7 @@ def project_units(summary,prefix,old,namespace,emission,members,current_units,*,
     support_text,support_model=S.render(namespace,emission,root_symbol=root_symbol,external_storage=True)
     K.declarations(namespace,members)
     old_ctor_rows=K.C.constructor_count(D.checked(units['normal-Constructors-capacity']['assembly']).read_text(encoding='utf8'),old['type_capacity'])
-    prior=sorted(old['all_slots']+old['all_normal_additions'],key=lambda r:r['type_id'])
+    prior=sorted(old['all_slots']+old['all_normal_additions']+old.get('all_named_additions',[]),key=lambda r:r['type_id'])
     caps={key:old[value]for key,value in [('types','type_capacity'),('methods','method_capacity'),('fields','field_capacity')]}
     need([r['type_id']for r in prior]==list(range(prefix['appended_ranges']['types'][1],old['type_capacity'])),
          'Exact complete retained type prefix required')
@@ -60,7 +60,7 @@ def project_units(summary,prefix,old,namespace,emission,members,current_units,*,
             for field in record['fields']:
                 need(field['id']==len(rows)and field['access']&8 and field['reference'],'Complete reference-static declaration tail required')
                 data=field['name'].encode('utf-16-le','surrogatepass');encoded=[int.from_bytes(data[i:i+2],'little')for i in range(0,len(data),2)]
-                rows.append(dict(id=field['id'],class_id=typ,class_sha256=record['source_sha256'],field_index=field['index'],
+                rows.append(dict(id=field['id'],class_id=record['type_id'],class_sha256=record['source_sha256'],field_index=field['index'],
                     name=field['name'],descriptor=field['descriptor'],access=field['access'],kind=9,storage_bytes=8,reference=True,
                     name_offset=len(arena),name_units=len(encoded),address_map=None));arena.extend(encoded)
     D._append_static_fields=append_fields
