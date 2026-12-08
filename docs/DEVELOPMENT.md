@@ -22,6 +22,18 @@ cargo test --locked --lib
 
 配对汇编可使用 `scripts/paired-assembly-inputs.py` 创建共享存储的不可变输入；实际与规范路径仍分别执行汇编并保留独立对象。该工具只创建新路径，不覆盖或删除已有文件。
 
+运行时生成的 Classfile 可通过正式工具 `boom-derived-source` 进入同一自研后端：
+
+```powershell
+cargo build --offline --locked --bin boom-derived-source
+.\target\debug\boom-derived-source.exe analyze REQUEST.json PARENT.json TEMPLATE.json
+.\target\debug\boom-derived-source.exe emit TEMPLATE.json RESERVATION.json LINK_PLAN.json EMISSION.json
+```
+
+请求、父回执、保留身份和链接计划都必须已有来源验证；命令创建新输出，不覆盖旧回执。父回执按不透明文件进行流式哈希，保留独立的大小上限；它不会放宽 Classfile 或普通编译输入的限制。`analyze-named` 用于具有独立定义名称来源的类，`reserve` 用于显式编译器身份账本。以上命令只生成翻译结果，不能代替实际运行时准入或游戏启动验证。
+
+捕获类的字段输入可由 `scripts/derived-instance-field-metadata-source.py` 提取新槽视图，保留完整命名空间的引用和全部新字段布局。纯定义渲染器接受此类视图时，调用者须先锁定其实际文件，再通过 `field_metadata_views` 显式传入；视图中的命名空间、原始 Class 和每个新槽必须与已验证保留记录完全一致。
+
 辅助构建与测试进程须无窗口启动，输出写入日志。构建、测试后先核对当前依赖，再清理确认无引用的旧生成产物；保留源码、原版输入、存档和必要验证回执。
 
 ## 目录

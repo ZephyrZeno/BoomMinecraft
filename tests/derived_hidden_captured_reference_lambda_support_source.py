@@ -28,7 +28,11 @@ def run(args):
     spec.loader.exec_module(api)
     namespace = json.loads(args.namespace.read_bytes())
     carrier = json.loads(args.compiler_model.read_bytes())
-    render = api.definition_assembly_captured_reference_lambda
+    field_metadata = getattr(args, 'field_metadata', [])
+    views = [dict(artifact=artifact(path), document=json.loads(path.read_bytes())) for path in field_metadata]
+    original_render = api.definition_assembly_captured_reference_lambda
+    def render(*values):
+        return original_render(*values, field_metadata_views=views)
     text = render(namespace, carrier, args.epoch, args.token, args.root_symbol)
     cases = []
     for slot, compiled in zip(namespace['slots'], carrier['slots']):
@@ -110,12 +114,35 @@ def run(args):
     for fn in (api.definition_assembly, api.definition_assembly_mh_mixed,
                api.definition_assembly_mh_static_entry, api.definition_assembly_injected_invoker):
         rejected('old_domain_' + fn.__name__, lambda n, m: None, fn)
+    if views:
+        legacy = copy.deepcopy(carrier)
+        for compiled in legacy['slots']:
+            for binding in compiled['bindings']:
+                if binding['kind'] == 'OwnInstanceField':
+                    binding['metadata'] = legacy['namespace']
+        check(original_render(namespace, legacy, args.epoch, args.token, args.root_symbol) == text,
+              'Bounded view changed legacy NoWork assembly')
+        rejected('bounded_view_not_supplied', lambda n, m: None, original_render)
+        mutations = [
+            ('bounded_view_namespace_substitution', lambda v: v[0]['document']['namespace']['digest'].update(sha256='0'*64)),
+            ('bounded_view_missing_slot', lambda v: v[0]['document']['slots'].pop()),
+            ('bounded_view_aliased_slot', lambda v: v[0]['document']['slots'][1].update(type_id=v[0]['document']['slots'][0]['type_id'])),
+            ('bounded_view_different_Class', lambda v: v[0]['document']['original_captured_Class']['digest'].update(sha256='0'*64)),
+            ('bounded_view_wrong_layout', lambda v: v[0]['document']['slots'][0]['layout'].update(reference_prefix=0)),
+            ('bounded_view_duplicate_authority', lambda v: v.append(copy.deepcopy(v[0]))),
+        ]
+        for name, mutate in mutations:
+            altered=copy.deepcopy(views);mutate(altered)
+            def alternate(n,m,epoch,token,root):
+                return original_render(n,m,epoch,token,root,field_metadata_views=altered)
+            rejected(name, lambda n,m: None, alternate)
     return text, cases
 
 
 def main(args):
     args.output.mkdir(parents=True, exist_ok=False)
-    inputs = [artifact(p) for p in (__file__, args.api, args.namespace, args.compiler_model)]
+    paths = [__file__, args.api, args.namespace, args.compiler_model, *getattr(args, 'field_metadata', [])]
+    inputs = [artifact(p) for p in paths]
     text, cases = run(args)
     check(inputs == [artifact(ref['path']) for ref in inputs], 'Direct source inputs changed')
     asm = args.output / 'definition-data.asm'
@@ -134,6 +161,7 @@ if __name__ == '__main__':
     parser.add_argument('--api', type=Path, default=ROOT / 'scripts/derived-hidden-support-source.py')
     for name in ('namespace', 'compiler-model', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--field-metadata', type=Path, action='append', default=[])
     parser.add_argument('--epoch', type=int, required=True)
     parser.add_argument('--token', type=int, required=True)
     parser.add_argument('--root-symbol', required=True)

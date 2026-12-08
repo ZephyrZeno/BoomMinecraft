@@ -38,6 +38,8 @@
 
 捕获的类有两个 final 引用字段 `arg$1: Class` 和 `arg$2: ClassLoader`，构造器保存两个捕获值。其 `run()Object` 调用原版 `ServiceLoader.load(Class, ClassLoader)`。下一步将这份实际捕获绑定到原版 invokedynamic 来源，再接入已有捕获 Lambda 翻译流程；尚未为它授予命名空间或机器码执行资格。
 
+后续来源核对确认：该类来自 `ServiceLoaderUtil.callServiceLoader` 对 metafactory 的普通 Java 调用，lookup 由 `WatchManager` 转交。后续定义和执行结果见[服务加载 Lambda 记录](WATCH_MANAGER_SERVICE_LOADER.md)。
+
 最终 Context 的 `ClassLoaderContextSelector.createContext` 并不是最早的错误来源，不能仅凭最终 UID 推断阻塞。实际写入观测和失败请求捕获共同确定上述位置。
 
 ## 正式工具与本地回执

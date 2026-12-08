@@ -729,7 +729,8 @@ PUBLIC {label}
     return ''.join(data)
 
 
-def definition_assembly_captured_reference_lambda(namespace, compiler_slots, epoch, token, root_symbol):
+def definition_assembly_captured_reference_lambda(namespace, compiler_slots, epoch, token, root_symbol,
+                                                 *, field_metadata_views=()):
     """Source-bound captured instance fields, real ctor/run and NULL initializer.
 
     This explicit application-loader domain does not emit method bodies, a
@@ -837,9 +838,24 @@ def definition_assembly_captured_reference_lambda(namespace, compiler_slots, epo
         for binding in own:
             field = fields[binding['declared_slot']]
             _require(binding['field_id'] == field['id'] and binding['offset'] == field['offset'] and
-                     binding['storage_bytes'] == 8 and binding['metadata'] == compiler_slots['namespace'] and
+                     binding['storage_bytes'] == 8 and
                      binding['metadata_pointer'] == '/slots/' + str(slot_index),
                      "Compiled field binding differs from the reserved instance layout")
+            if binding['metadata'] != compiler_slots['namespace']:
+                # Models are supplied explicitly so this renderer remains pure.
+                # The caller locks their Artifact bytes before invoking the API.
+                views = [view['document'] for view in field_metadata_views
+                         if view['artifact'] == binding['metadata']]
+                _require(len(views) == 1, "One explicitly locked instance-field metadata view required")
+                view = views[0]
+                _require(view.get('schema') == 'source_bound_captured_field_metadata_view_v1' and
+                         view.get('namespace') == compiler_slots['namespace'] and
+                         view.get('slots') == namespace['slots'] and
+                         view.get('original_captured_Class') == namespace['class_file'] and
+                         view.get('only_new_slots') is True and view.get('Source_only') is True and
+                         view.get('all_slot_fields_and_layouts_exact') is True and
+                         view.get('identity_allocation_or_runtime_admission') is False,
+                         "Bounded field view must preserve every exact reserved slot and original Class")
             _sha(binding['metadata']['digest']['sha256'])
         constructors = [b for b in bindings if b['kind'] == 'NormalConstructor']
         statics = [b for b in bindings if b['kind'] == 'NormalStatic']
