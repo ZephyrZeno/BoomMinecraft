@@ -17,6 +17,8 @@ import zipfile
 ROOT=Path(__file__).resolve().parents[1]
 ABI_FILE=ROOT/'native-config/varhandle-reference-cas-abi.json'
 FRAGMENT=ROOT/'native/providers/varhandle_reference_cas.asm.inc'
+OPERATIONS={'compareAndSet':1,'weakCompareAndSetPlain':2,'weakCompareAndSet':3,
+            'weakCompareAndSetAcquire':4,'weakCompareAndSetRelease':5}
 
 def check(ok,message):
     if not ok:raise ValueError(message)
@@ -39,6 +41,27 @@ def reference_parameters(descriptor):
     if not descriptor.startswith('(') or not descriptor.endswith(')Z'):return None
     text=descriptor[1:-2];items=re.findall(r'\[*(?:L[^;]+;|[ZBCSIJFD])',text)
     return items if ''.join(items)==text and len(items)==3 and all(x.startswith(('L','[')) for x in items) else None
+
+
+def operation_contracts(abi):
+    """The stable VRCB ABI admits only these original reference field modes."""
+    operations=abi['operations']
+    check(operations and len(operations)<=len(OPERATIONS) and
+          len({op['id']for op in operations})==len(operations) and
+          len({op['name']for op in operations})==len(operations),'Unique reference CAS operations required')
+    for op in operations:
+        check(op['id']==OPERATIONS.get(op['name']) and op['owner']=='java/lang/invoke/VarHandle' and
+              op['native_descriptor']=='([Ljava/lang/Object;)Z' and op['opcode']==182 and
+              op['coordinates']=='three_reference_arguments' and op['return_descriptor']=='Z',
+              'Only original reference CAS/weak-CAS modes and three reference coordinates are admitted')
+        check(len(op['active_families'])==1,'One original reference-instance family per mode required')
+        family=op['active_families'][0]
+        check(family['owner']=='java/lang/invoke/VarHandleReferences$FieldInstanceReadWrite' and
+              family['method']==op['name'] and
+              family['descriptor']=='(Ljava/lang/invoke/VarHandle;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z' and
+              family['fields']==dict(exact='exact',receiver_class='receiverType',field_class='fieldType'),
+              'Original reference-instance mode target and fields required')
+    return operations
 
 def index(summary,classes,selection,diagnostic,layouts,frame,abi=None):
     """Project original declarations, eligible CP sites, Class identities and fields."""
@@ -71,9 +94,7 @@ def index(summary,classes,selection,diagnostic,layouts,frame,abi=None):
     native_declarations={r['id']:r for r in frame['source']['original_native_declarations']}
     try:
         operations=[];families=[]
-        for op in abi['operations']:
-            check(op['id']==1 and op['opcode']==182 and op['coordinates']=='three_reference_arguments' and op['return_descriptor']=='Z',
-                'This ABI activates only the verified reference CAS argument shape')
+        for op in operation_contracts(abi):
             cls=lookup[op['owner']];raw=original(cls['id']);mid,method=method_tables[cls['id']][op['name'],op['native_descriptor']]
             decl=native_declarations.get(mid)
             check(raw.code(method) is None and method['access']&0x180==0x180 and decl and decl['class_id']==cls['id'] and
@@ -133,10 +154,11 @@ def index(summary,classes,selection,diagnostic,layouts,frame,abi=None):
             check(f['exact']['field']['storage_bytes']==1 and f['exact']['field']['member']['descriptor']=='Z' and
                 all(f[k]['field']['storage_bytes']==8 and f[k]['field']['member']['descriptor']=='Ljava/lang/Class;' for k in ('receiver_class','field_class')),
                 'Active reference family fields do not match the shared dispatch ABI')
-            dispatch.append(dict(operation=family['operation'],name='compareAndSet',runtime_class=clsid,target=family['target']['symbol'],
+            dispatch.append(dict(operation=family['operation'],name=family['spec']['method'],runtime_class=clsid,target=family['target']['symbol'],
                 layout='boom_layout'+str(clsid),exact_field_address=f['exact']['source_address_function'],receiver_class_field_address=f['receiver_class']['source_address_function'],
                 field_class_field_address=f['field_class']['source_address_function'],original_Java_target=family['target'],source_fields=f))
-        check(len(dispatch)==1,'Only the tested one-row active family is enabled by this source policy')
+        check(len(dispatch)==len(operations) and len({(d['operation'],d['runtime_class'])for d in dispatch})==len(dispatch),
+              'Exactly one distinct original reference-instance family per operation required')
         w=abi['wrong_method_type'];wmt=provided(w['owner'],'<init>',w['constructor']);throwable=resolve('bootstrap','Ljava/lang/Throwable;')
         check(throwable is not None,'Original Throwable TYPE missing')
         u=abi['existing_unsafe'];uc=lookup[u['owner']];ur=original(uc['id']);uid,um=method_tables[uc['id']][u['method'],u['descriptor']]
@@ -154,7 +176,7 @@ def index(summary,classes,selection,diagnostic,layouts,frame,abi=None):
 
 def render(metadata,fragment=None):
     """Emit ordinary Win64 tail sites and the immutable operation/family service."""
-    symbols=metadata['symbols'];sites=metadata['sites'];dispatch=metadata['dispatch'][0]
+    symbols=metadata['symbols'];sites=metadata['sites'];dispatch=metadata['dispatch']
     native=['; Verified original CP sites. Tail bridges add no Java frame.','option casemap:none',
         'EXTERN boom_varhandle_reference_cas:PROC','EXTERN boom_varhandle_reference_cas_pool:BYTE','EXTERN boom_varhandle_reference_cas_sites:BYTE']
     for row in sites:
@@ -164,20 +186,23 @@ def render(metadata,fragment=None):
     native+=['END','']
     imports={'boom_heap_contains':'PROC','boom_runtime_row':'PROC','boom_object_check':'PROC','boom_java_class_typeid':'PROC',
         'boom_class_ensure32':'PROC','boom_object_new':'PROC','boom_exception_set32':'PROC'}
-    for name in symbols.values():imports[name]='PROC' if name in (dispatch['target'],dispatch['exact_field_address'],dispatch['receiver_class_field_address'],
-        dispatch['field_class_field_address'],symbols['WMT_ctor']) else 'BYTE'
-    source=['; Immutable Source model for one active operation/runtime-family row.','option casemap:none']
+    callbacks={symbols['WMT_ctor']}|{d[k]for d in dispatch for k in ('target','exact_field_address','receiver_class_field_address','field_class_field_address')}
+    for name in list(symbols.values())+list(callbacks):imports[name]='PROC' if name in callbacks else 'BYTE'
+    source=['; Immutable Source model for original reference CAS operation/runtime-family rows.','option casemap:none']
     source+=['EXTERN '+name+':'+kind for name,kind in sorted(imports.items())]
     source+=['PUBLIC boom_varhandle_reference_cas_pool','PUBLIC boom_varhandle_reference_cas_sites','PUBLIC boom_varhandle_reference_cas_dispatch',
         '.const','ALIGN 8','boom_varhandle_reference_cas_pool DWORD 042435256h,1,160,'+str(len(sites)),
         ' QWORD '+','.join(symbols[k] for k in ('heap_cell','runtime_map','class_pool')),
-        ' QWORD boom_varhandle_reference_cas_sites,boom_varhandle_reference_cas_dispatch',' DWORD 1,32,64,0',
+        ' QWORD boom_varhandle_reference_cas_sites,boom_varhandle_reference_cas_dispatch',' DWORD '+str(len(dispatch))+',32,64,0',
         ' QWORD '+','.join(symbols[k] for k in ('WMT_class','WMT_layout','WMT_ctor','Throwable_type')),
         ' QWORD 7 DUP(0)','ALIGN 8','boom_varhandle_reference_cas_sites LABEL BYTE']
     for row in sites:source+=[' DWORD '+','.join(str(n) for n in [row['caller_class'],row['constant'],row['opcode'],row['operation'],*row['argument_type_ids'],1])]
-    source+=['ALIGN 8','boom_varhandle_reference_cas_dispatch DWORD 1,'+str(dispatch['runtime_class']),
-        ' QWORD '+','.join(dispatch[k] for k in ('target','layout','exact_field_address','receiver_class_field_address','field_class_field_address')),
-        ' DWORD 3,1,1,0',FRAGMENT.read_text(encoding='utf-8') if fragment is None else fragment,'END','']
+    source+=['ALIGN 8','boom_varhandle_reference_cas_dispatch LABEL BYTE']
+    for row in dispatch:
+        source+=[' DWORD '+str(row['operation'])+','+str(row['runtime_class']),
+            ' QWORD '+','.join(row[k] for k in ('target','layout','exact_field_address','receiver_class_field_address','field_class_field_address')),
+            ' DWORD 3,1,1,0']
+    source+=[FRAGMENT.read_text(encoding='utf-8') if fragment is None else fragment,'END','']
     return dict(zip(('varhandle-reference-cas-sites','varhandle-reference-cas-service'),('\n'.join(native),'\n'.join(source))))
 
 def project(summary_file,classes_file,selection_file,diagnostic_file,layouts_file,frame_file,source_verification=None,abi=None):

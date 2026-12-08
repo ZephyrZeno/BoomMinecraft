@@ -37,4 +37,6 @@
 
 完整原版启动、世界、Vulkan 游戏渲染及游戏侧多核／GPU／内存优化仍未完成。
 
+后续已完成该队列 weak-CAS 调用的接线和真实返回观测，见[引用字段 CAS 与原版队列](REFERENCE_WEAK_CAS.md)；时区规则数据的自动打包仍待补齐。
+
 本机回执在忽略目录 `.boom/hashcode-dispatch-v842-a/`；名称沿用最初调用者调查，实际目标以诊断 Row48 和原始 native 声明为准。长期代码与测试分别为 `scripts/windows-timezone-source.py`、`tests/windows_timezone_source.py`、`tests/windows_timezone_native.py` 及其汇编测试对等体。所有辅助进程隐藏启动；未读取账号，也未接触现有世界。

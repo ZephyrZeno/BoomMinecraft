@@ -118,8 +118,10 @@ vrc_exception_pointers:
  jae vrc_bad
  cmp DWORD PTR [r14+8],182
  jne vrc_bad
- cmp DWORD PTR [r14+12],1
- jne vrc_unsupported
+ mov r9d,DWORD PTR [r14+12]
+ dec r9d
+ cmp r9d,4
+ ja vrc_unsupported
  cmp DWORD PTR [r14+28],1
  jne vrc_unsupported
  cmp DWORD PTR [r14+16],eax

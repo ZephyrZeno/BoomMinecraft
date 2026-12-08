@@ -18,11 +18,67 @@
       "descriptor": "(Ljava/lang/invoke/VarHandle;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z",
       "fields": {"exact": "exact", "receiver_class": "receiverType", "field_class": "fieldType"}
     }]
+  }, {
+    "id": 2,
+    "name": "weakCompareAndSetPlain",
+    "owner": "java/lang/invoke/VarHandle",
+    "native_descriptor": "([Ljava/lang/Object;)Z",
+    "opcode": 182,
+    "coordinates": "three_reference_arguments",
+    "return_descriptor": "Z",
+    "active_families": [{
+      "owner": "java/lang/invoke/VarHandleReferences$FieldInstanceReadWrite",
+      "method": "weakCompareAndSetPlain",
+      "descriptor": "(Ljava/lang/invoke/VarHandle;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z",
+      "fields": {"exact": "exact", "receiver_class": "receiverType", "field_class": "fieldType"}
+    }]
+  }, {
+    "id": 3,
+    "name": "weakCompareAndSet",
+    "owner": "java/lang/invoke/VarHandle",
+    "native_descriptor": "([Ljava/lang/Object;)Z",
+    "opcode": 182,
+    "coordinates": "three_reference_arguments",
+    "return_descriptor": "Z",
+    "active_families": [{
+      "owner": "java/lang/invoke/VarHandleReferences$FieldInstanceReadWrite",
+      "method": "weakCompareAndSet",
+      "descriptor": "(Ljava/lang/invoke/VarHandle;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z",
+      "fields": {"exact": "exact", "receiver_class": "receiverType", "field_class": "fieldType"}
+    }]
+  }, {
+    "id": 4,
+    "name": "weakCompareAndSetAcquire",
+    "owner": "java/lang/invoke/VarHandle",
+    "native_descriptor": "([Ljava/lang/Object;)Z",
+    "opcode": 182,
+    "coordinates": "three_reference_arguments",
+    "return_descriptor": "Z",
+    "active_families": [{
+      "owner": "java/lang/invoke/VarHandleReferences$FieldInstanceReadWrite",
+      "method": "weakCompareAndSetAcquire",
+      "descriptor": "(Ljava/lang/invoke/VarHandle;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z",
+      "fields": {"exact": "exact", "receiver_class": "receiverType", "field_class": "fieldType"}
+    }]
+  }, {
+    "id": 5,
+    "name": "weakCompareAndSetRelease",
+    "owner": "java/lang/invoke/VarHandle",
+    "native_descriptor": "([Ljava/lang/Object;)Z",
+    "opcode": 182,
+    "coordinates": "three_reference_arguments",
+    "return_descriptor": "Z",
+    "active_families": [{
+      "owner": "java/lang/invoke/VarHandleReferences$FieldInstanceReadWrite",
+      "method": "weakCompareAndSetRelease",
+      "descriptor": "(Ljava/lang/invoke/VarHandle;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z",
+      "fields": {"exact": "exact", "receiver_class": "receiverType", "field_class": "fieldType"}
+    }]
   }],
   "wrong_method_type": {"owner": "java/lang/invoke/WrongMethodTypeException", "constructor": "()V", "detailed_message_exact": false},
   "existing_unsafe": {"owner": "jdk/internal/misc/Unsafe", "method": "compareAndSetReference", "descriptor": "(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z", "packed_operation": 73},
   "behavior": {
-    "nonexact": "Delegate unchanged four-slot argv to the original selected static Java reference CAS method.",
+    "nonexact": "Delegate unchanged four-slot argv to the matching original selected static Java reference CAS or weak-CAS method; preserve its cast/null/Unsafe atomic and memory-order semantics.",
     "exact": "Require all three source CP coordinate TYPE IDs to equal the represented receiver/field/field Class identities, then delegate.",
     "unmatched_family_or_operation": 20,
     "malformed_metadata": 7,
@@ -31,5 +87,5 @@
     "null_varhandle": "Original invokevirtual receiver check precedes the bridge; direct native fallback is builtin Context4."
   },
   "resource_contract": {"persistent_oop_roots": 0, "native_resources": 0, "close_hook": false, "Java_callbacks_under_locks": false, "GC_scope": "existing explicit quiescent collection"},
-  "scope": "One active reference-instance CAS dispatch family. Other VarHandle shapes, static/indexed/primitive families and MethodHandle invocation remain unsupported. No complete game acceptance is implied."
+  "scope": "Five comparison modes in the original reference-instance read-write family. Other VarHandle shapes, static/indexed/primitive families and MethodHandle invocation are outside this bridge. No complete game acceptance is implied."
 }
