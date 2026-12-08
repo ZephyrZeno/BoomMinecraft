@@ -19,17 +19,19 @@ def symbol(value):
     return value
 
 
-def render(namespace, emission, *, root_symbol):
+def render(namespace, emission, *, root_symbol, external_storage=False):
     """Return a standalone ASM unit and its registration requirements.
 
     The initial executable storage profile accepts reference static fields and
     inherited instance layouts. Own instance fields need independent FMAP
     integration and therefore are rejected here rather than silently omitted.
     """
+    need(type(external_storage) is bool, 'Explicit static-storage ownership policy required')
     N.occupancy(namespace)
     record, = namespace['named_additions']
     need(record['definition_profile'] == N.PROFILE and not record['hidden'] and
-         record['runtime_admission_complete'] is False and record['class_mirror']['flags'] == 1 and
+         record['runtime_admission_complete'] is False and
+         record['class_mirror']['flags'] == int(record['class_mirror']['module'] == 0) and
          record['access_domain_alias'] == record['type_id'], 'Unpublished ordinary bootstrap Class required')
     typ = record['type_id']; root_symbol = symbol(root_symbol)
     definition = emission['definition']
@@ -81,16 +83,18 @@ def render(namespace, emission, *, root_symbol):
          'Actual original initializer required')
     static_symbols = [f'boom_s{typ}_{f["index"]}' for f in record['fields']]
     failure = f'boom_named_failure{typ}'
-    exports = [root_symbol, *static_symbols, failure, f'boom_layout{typ}', f'boom_t{typ}', f'boom_class{typ}', *labels]
+    exports = ([] if external_storage else [root_symbol, *static_symbols, failure]) + [f'boom_layout{typ}', f'boom_t{typ}', f'boom_class{typ}', *labels]
     need(len(exports) == len(set(exports)), 'Support symbol collision')
     procs = {'boom_class_ensure32', 'boom_java_class_load'}
     if initializer is not None: procs.add(f'boom_m{initializer}_body')
     imports = {'boom_java_class_pool'} | {f'boom_class{i}' for i in dependencies} | {f'boom_t{i}' for i in ancestors}
+    if external_storage: imports |= set(static_symbols + [failure])
     need(not set(exports) & (procs | imports), 'Support export/import collision')
     out = ['option casemap:none\n', ''.join(f'EXTERN {s}:PROC\n' for s in sorted(procs)),
-           ''.join(f'EXTERN {s}:BYTE\n' for s in sorted(imports)), '.data?\nALIGN 8\n',
-           f'PUBLIC {root_symbol}\n{root_symbol} LABEL QWORD\n']
-    for label in [*static_symbols, failure]:out.append(f'PUBLIC {label}\n{label} QWORD ?\n')
+           ''.join(f'EXTERN {s}:BYTE\n' for s in sorted(imports))]
+    if not external_storage:
+        out.extend(['.data?\nALIGN 8\n', f'PUBLIC {root_symbol}\n{root_symbol} LABEL QWORD\n'])
+        for label in [*static_symbols, failure]:out.append(f'PUBLIC {label}\n{label} QWORD ?\n')
     layout = record['layout']
     out.append(f'''.const
 ALIGN 8
@@ -136,6 +140,7 @@ boom_named_initialize{typ} PROC PRIVATE FRAME
     model = dict(profile=N.PROFILE, type_id=typ, original_Class=record['class_file'],
         static_fields=len(static_symbols), inherited_fields=len(record['inherited_fields']),
         root_symbol=root_symbol, root_cells=len(static_symbols)+1, root_registration_required=True,
+        external_static_storage=external_storage,
         failure_root=failure, static_symbols=static_symbols, exports=exports,
         superclass_and_default_interface_initialization=dependencies, initializer_body=None if initializer is None else f'boom_m{initializer}_body',
         class_literals=[dict(constant=b['constant'], label=b['label'], represented_type=b['represented_type']) for b in literals],

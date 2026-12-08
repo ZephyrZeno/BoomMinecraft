@@ -177,7 +177,8 @@ def main(args):
                 ordinal=uid-c['method_ids'][0]
                 I.need(c['method_ids'][ordinal]==uid and uid not in facts,'Actual original MethodID/declared ordinal')
                 facts[uid]=(cid,r['access'],r['name'],r['descriptor'],r['code_length'],ordinal,c['access'])
-        generated=prefix['generated']+namespace['normal_additions']+namespace['all_slots']
+        generated=(prefix['generated']+namespace['normal_additions']+namespace['all_slots']+
+                   namespace.get('all_named_additions',[]))
         for g in generated:
             cid=g['type_id'];access=g['class_mirror']['raw_access']
             for ordinal,m in enumerate(g['methods']):

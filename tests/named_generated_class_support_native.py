@@ -54,6 +54,15 @@ def build(out, proof, ns, model, fieldmap):
                'PUBLIC fixture_literal_id\nfixture_literal_id DWORD 0\nALIGN 8\nPUBLIC fixture_literal_pool\nfixture_literal_pool QWORD 0\n',
                'PUBLIC fixture_parent_failure\nfixture_parent_failure QWORD 0\nPUBLIC boom_java_class_pool\nboom_java_class_pool BYTE 144 DUP(0)\n',
                f'PUBLIC boom_class{parent}\nboom_class{parent} DWORD 0434C4153h,2,0,0\n QWORD OFFSET fixture_parent_init\n DWORD {parent},0\n QWORD 0,0,0,OFFSET fixture_parent_failure\n', '.const\n']
+    if model.get('external_static_storage'):
+        storage = A.checked(proof['external_storage_source']).read_text(encoding='utf8')
+        label = f'PUBLIC {model["root_symbol"]}\n{model["root_symbol"]} LABEL QWORD\n'
+        check(storage.count(label) == 1, 'Unique current source-owned static/failure tail')
+        at = storage.index(label); end = storage.index('.const\nboom_probe_static_root_count', at)
+        fragment = storage[at:end]
+        expected = label + ''.join(f'PUBLIC {name}\n{name} QWORD ?\n' for name in model['static_symbols']+[model['failure_root']])
+        check(fragment == expected, 'Exact full-source tail for every isolated static/failure cell')
+        fixture.extend(['.data?\nALIGN 8\n', fragment, '.const\n'])
     for ancestor in row['type']['ancestors']:
         fixture.append(f'ALIGN 8\nPUBLIC boom_t{ancestor}\nboom_t{ancestor} DWORD 054595045h,1,1,0\n QWORD 0,0\n DWORD 0,0\n')
     fixture.extend([f'EXTERN boom_layout{typ}:BYTE\nEXTERN boom_t{typ}:BYTE\n',
@@ -109,6 +118,7 @@ END
     run('fixture', [TOOLS/'ml64.exe', '/nologo', '/c', '/Fo'+str(fixture_object), fixture_source])
     exports = model['exports'] + ['fixture_counts', 'fixture_literal_id', 'fixture_literal_pool', 'boom_java_class_pool',
         f'boom_class{parent}', 'boom_runtime_type_map', 'fixture_parent_layout', 'fixture_unrelated_layout', 'boom_field_map29878']
+    if model.get('external_static_storage'):exports += [model['root_symbol'],*model['static_symbols'],model['failure_root']]
     dlls = []
     for name, key in [('actual', 'object'), ('canonical', 'canonical_object')]:
         dll = out/(name+'.dll')
@@ -241,6 +251,9 @@ def main(args):
         failure_exception_materialization_verified=False, isolated_GC_root_span_lifetime_verified=True,
         actual_game_GC_root_registration_verified=False,
         actual_game_graph_changed=False, Class_defined=False, full_game=False)
+    if model.get('external_static_storage'):
+        result.update(external_storage_fragment_source=proof['external_storage_source'],
+            test_only_isolated_static_root_tail=True,full_original_static_bank_registration_executed=False)
     with (out/'verification.json').open('x',encoding='utf8') as stream:json.dump(result,stream,indent=2);stream.write('\n')
     print(json.dumps(dict(verified=True,verification=A.artifact(out/'verification.json'),cases_per_binary=len(cases['actual']))),flush=True)
 

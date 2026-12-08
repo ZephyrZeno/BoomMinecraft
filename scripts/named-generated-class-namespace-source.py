@@ -199,7 +199,7 @@ def reserve(old,template,emission,capture,module,original_types,parent_layout,or
     record=dict(type_id=typ,class_id=typ,definition_profile=PROFILE,class_file=template['input']['class_file'],
         source_sha256=template['input']['class_file']['digest']['sha256'],raw_class_name=raw.name,
         runtime_class_name=raw.name.replace('/','.'),defined_name=raw.name.replace('/','.'),
-        class_mirror=dict(component=None,flags=1,loader=0,module=module['module_id'],major=template['major'],
+        class_mirror=dict(component=None,flags=int(module['module_id']==0),loader=0,module=module['module_id'],major=template['major'],
             raw_access=raw.access,superclass=parent_id,type_id=typ),
         type=dict(id=typ,kind=1,marker_flags=0,parent_component=parent_id,ancestors=sorted(ancestors),
             defining_loader='bootstrap',name=raw.name,source_sha256=template['input']['class_file']['digest']['sha256']),

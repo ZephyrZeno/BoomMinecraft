@@ -110,6 +110,7 @@ class NamedNamespaceTests(unittest.TestCase):
         self.assertEqual([m['frame_flags'] for m in row['methods']], [1, 0, 0])
         self.assertEqual(row['initializer'], 13)
         self.assertFalse(row['class_mirror']['flags'] & 2)
+        self.assertEqual(row['class_mirror']['flags'], 0)
         self.assertEqual((len(row['static_fields']), len(row['own_instance_fields'])), (2, 0))
         self.assertEqual((row['layout']['payload_bytes'], row['layout']['reference_prefix']), (8, 1))
         self.assertEqual(row['type']['ancestors'], [0, 1, 2])

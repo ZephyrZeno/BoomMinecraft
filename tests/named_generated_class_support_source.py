@@ -88,6 +88,16 @@ class NamedSupportTests(unittest.TestCase):
         for label in ('fixture_roots\nEND', 'boom_s4_0', 'boom_java_class_pool'):
             with self.assertRaises(ValueError): API.render(ns, self.args[2], root_symbol=label)
 
+    def test_external_storage_preserves_initializer_but_requires_separate_cells(self):
+        ns=self.reserve()
+        text,model=API.render(ns,self.args[2],root_symbol='fixture_roots',external_storage=True)
+        self.assertTrue(model['external_static_storage'])
+        self.assertIn('EXTERN boom_s4_0:BYTE',text)
+        self.assertNotIn('boom_s4_0 QWORD ?',text)
+        self.assertNotIn('fixture_roots LABEL',text)
+        self.assertNotIn('boom_s4_0',model['exports'])
+        self.assertIn('call boom_m13_body',text)
+
 
 if __name__ == '__main__':
     unittest.main()
