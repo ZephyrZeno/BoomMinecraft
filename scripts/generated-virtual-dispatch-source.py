@@ -108,7 +108,7 @@ class VirtualDispatchProjector:
             self.raw_class_facts[cid] = dict(class_id=cid, name=row['name'], origin=row['origin'],
                 raw_bytes=len(blob), complete_declared_methods=len(source.methods))
 
-    def project(self, symbolic_owner, name, descriptor, *, receiver_constraint=None):
+    def project(self, symbolic_owner, name, descriptor, *, receiver_constraint=None, interface=False):
         """Return complete nominal virtual(false) rows and raw target facts.
 
         Private, static and special declarations are outside this ordinary
@@ -118,9 +118,9 @@ class VirtualDispatchProjector:
         """
         model = self._model
         owner = symbolic_owner
-        _require(isinstance(owner, int) and owner in model.ancestry and
-                 not self.classes[owner]['access'] & 0x200,
-                 'Original symbolic class owner required')
+        _require(type(interface) is bool and isinstance(owner, int) and owner in model.ancestry and
+                 bool(self.classes[owner]['access'] & 0x200) == interface,
+                 'Original symbolic owner must match the virtual/interface invocation kind')
         _require(not name.startswith('<'), 'Special invocation requires its own protocol')
         constraint = owner if receiver_constraint is None else receiver_constraint
         if constraint in self.array_type_ids:
@@ -135,12 +135,13 @@ class VirtualDispatchProjector:
         _require(receivers, 'No original normal-layout receiver domain')
         relevant = set().union(*(model.ancestry[cid] for cid in receivers), model.ancestry[owner])
         self._include(relevant)
-        resolved = model.resolve(owner, name, descriptor, False)
+        _require(type(interface) is bool, 'Explicit virtual/interface invocation kind required')
+        resolved = model.resolve(owner, name, descriptor, interface)
         _require(not model.access(resolved) & (2 | 8),
                  'Private/static declaration requires its own protocol')
         rows = []
         for receiver in receivers:
-            target, error = model.select(receiver, resolved, False)
+            target, error = model.select(receiver, resolved, interface)
             _require(target is None or model.inventory[target] is not None,
                      'An unread target declaration cannot be interpreted')
             rows.append(dict(receiver=receiver, target=target, error=error))
@@ -153,7 +154,7 @@ class VirtualDispatchProjector:
             unread_method_records_never_interpreted=True,
             normal_layout_domain_unpruned_by_selection=True,
             array_target=resolved if model.owner(resolved) == model.root and
-                         not model.access(resolved) & (8 | 0x400) else None,
+                         not model.access(resolved) & (8 | 0x400) and (not interface or model.access(resolved) & 1) else None,
             target_declarations=[self.method_fact(mid) for mid in targets])
 
     def method_fact(self, method):

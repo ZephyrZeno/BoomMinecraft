@@ -212,6 +212,7 @@ fn fixture(descriptor: &str, code: &[u8], store: Option<&str>) -> Fixture {
         retained_arrays: vec![],
         bindings,
         domain_contract: domain,
+        allow_pending_provider_dependencies: false,
     };
     Fixture {
         dir,
@@ -1146,11 +1147,11 @@ fn static_full_key_long_does_not_widen_virtual_or_special_keys() {
             }
         });
         assert!(
-            emit(&f.template, &f.definition, &f.plan)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("exact J arguments only for kind2")
+            format!(
+                "{:#}",
+                emit(&f.template, &f.definition, &f.plan).err().unwrap()
+            )
+            .contains("exact J arguments only for kind2")
         );
     }
 }
@@ -1316,11 +1317,11 @@ fn static_full_key_fp_does_not_widen_virtual_or_special_keys() {
                 }
             });
             assert!(
-                emit(&f.template, &f.definition, &f.plan)
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("exact F/D arguments only for kind2")
+                format!(
+                    "{:#}",
+                    emit(&f.template, &f.definition, &f.plan).err().unwrap()
+                )
+                .contains("exact F/D arguments only for kind2")
             );
         }
     }
@@ -1365,6 +1366,10 @@ fn rebind_fixture_capture(f: &mut Fixture, bytes: &[u8]) {
 }
 
 fn virtual_caller(typed: bool) -> (Vec<u8>, u16) {
+    dispatch_caller(typed, false)
+}
+
+fn dispatch_caller(typed: bool, interface: bool) -> (Vec<u8>, u16) {
     let mut cp = Cp(vec![]);
     let name = cp.utf("p/Generated");
     let this = cp.words(7, &[name]);
@@ -1388,18 +1393,22 @@ fn virtual_caller(typed: bool) -> (Vec<u8>, u16) {
         "()Ljava/lang/Object;"
     });
     let nat = cp.words(12, &[name, call_desc]);
-    let reference = cp.words(10, &[owner, nat]);
+    let reference = cp.words(if interface { 11 } else { 10 }, &[owner, nat]);
     let mut code = if typed {
         vec![0x2a, 0x2b, 0x1c, 0x2d]
     } else {
         vec![0x2a]
     };
     code.extend([
-        0xb6,
+        if interface { 0xb9 } else { 0xb6 },
         (reference >> 8) as u8,
         reference as u8,
-        if typed { 0xb1 } else { 0xb0 },
     ]);
+    if interface {
+        assert!(!typed);
+        code.extend([1, 0]);
+    }
+    code.push(if typed { 0xb1 } else { 0xb0 });
     let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
     for n in [0, 65, cp.0.len() as u16 + 1] {
         u2(&mut bytes, n);
@@ -1755,14 +1764,19 @@ fn retained_array_length_and_array_to_object_keep_stable_identity() {
     assert_eq!(array, Type::MetadataReference(58257));
     assert!(env.assignable(array, Type::LinkedObject(40000)).unwrap());
     assert!(!env.assignable(Type::LinkedObject(40000), array).unwrap());
-    assert!(
+    let caller = ClassFile::parse(&f.template.input.class_file.read_verified().unwrap()).unwrap();
+    let array_id = f.plan.retained_arrays[0].runtime_type_id as usize;
+    assert_eq!(
         env.typed_array(
             &ClassFile::parse(&f.template.input.class_file.read_verified().unwrap()).unwrap(),
             "[Ljava/lang/Object;",
             1
         )
-        .is_err()
+        .unwrap(),
+        (array_id, Type::MetadataReference(array_id))
     );
+    assert!(env.typed_array(&caller, "[Ljava/lang/Object;", 2).is_err());
+    assert!(env.typed_array(&caller, "[Ljava/lang/String;", 1).is_err());
 }
 
 #[test]
@@ -2551,4 +2565,295 @@ fn captured_constructor_requires_real_public_original_code_and_entry_body_proof(
         }
         assert!(emit(&f.template, &f.definition, &f.plan).is_err());
     }
+}
+
+#[test]
+fn protected_direct_super_constructor_requires_exact_source_contract() {
+    let mut f = instance_capture_fixture(false, true, false);
+    f.plan.original_types[0].class_file = write(
+        f.dir.path(),
+        "ProtectedObjectCtor.class",
+        &public_object_constructor(4),
+    );
+    let Binding::NormalConstructor { source_proof, .. } = &f.plan.bindings[0] else {
+        unreachable!()
+    };
+    let mut proof: serde_json::Value =
+        serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof["class_sha256"] = serde_json::json!(f.plan.original_types[0].class_file.digest.sha256);
+    let missing = write(
+        f.dir.path(),
+        "protected-missing-contract.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    if let Binding::NormalConstructor { source_proof, .. } = &mut f.plan.bindings[0] {
+        *source_proof = missing;
+    }
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    proof["direct_super_constructor"] = serde_json::json!(true);
+    proof["generated_superclass"] = serde_json::json!("java/lang/Object");
+    let valid = write(
+        f.dir.path(),
+        "protected-contract.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    if let Binding::NormalConstructor { source_proof, .. } = &mut f.plan.bindings[0] {
+        *source_proof = valid;
+    }
+    let result = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(result.assembly_emitted);
+}
+
+fn string_literal_fixture() -> Fixture {
+    let mut f = fixture("()Ljava/lang/String;", &[1, 0xb0], None);
+    let mut cp = Cp(vec![]);
+    let n = cp.utf("p/Generated");
+    let this = cp.words(7, &[n]);
+    let n = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[n]);
+    let run = cp.utf("run");
+    let desc = cp.utf("()Ljava/lang/String;");
+    let attr = cp.utf("Code");
+    let text = cp.utf("literal");
+    let constant = cp.words(8, &[text]);
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for e in cp.0 {
+        bytes.extend(e);
+    }
+    for n in [0x21, this, parent, 0, 0, 1, 9, run, desc, 1, attr] {
+        u2(&mut bytes, n);
+    }
+    let code = [0x12, constant as u8, 0xb0];
+    u4(&mut bytes, 12 + code.len() as u32);
+    u2(&mut bytes, 1);
+    u2(&mut bytes, 0);
+    u4(&mut bytes, code.len() as u32);
+    bytes.extend(code);
+    for n in [0, 0, 0] {
+        u2(&mut bytes, n);
+    }
+    rebind_fixture_capture(&mut f, &bytes);
+    f.definition.fields.clear();
+    f.plan.original_types.push(OriginalType {
+        runtime_type_id: 40001,
+        class_file: write(
+            f.dir.path(),
+            "String.class",
+            &class(
+                "java/lang/String",
+                "java/lang/Object",
+                "unused",
+                "()V",
+                &[0xb1],
+                false,
+            ),
+        ),
+    });
+    let proof=write(f.dir.path(),"string-literal.json",&serde_json::to_vec(&serde_json::json!({"verified":true,"schema":"source_bound_generated_String_literal_v1","template_key":f.template.key,"class_file_sha256":f.template.input.class_file.digest.sha256,"constant":constant,"utf16_units":"literal".encode_utf16().collect::<Vec<_>>(),"string_type":40001,"label":"boom_test_string_literal"})).unwrap());
+    f.plan.bindings = vec![Binding::StringLiteral {
+        constant,
+        string_type: 40001,
+        label: "boom_test_string_literal".into(),
+        source_proof: proof,
+    }];
+    f
+}
+
+#[test]
+fn exact_string_literal_uses_normal_typed_getter_and_rejects_changed_units() {
+    let mut f = string_literal_fixture();
+    let result = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(result.assembly.contains("call boom_test_string_literal"));
+    let Binding::StringLiteral { source_proof, .. } = &f.plan.bindings[0] else {
+        unreachable!()
+    };
+    let mut proof: serde_json::Value =
+        serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof["utf16_units"] = serde_json::json!([1, 2, 3]);
+    let changed = write(
+        f.dir.path(),
+        "wrong-string.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    if let Binding::StringLiteral { source_proof, .. } = &mut f.plan.bindings[0] {
+        *source_proof = changed;
+    }
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
+#[test]
+fn interface_invocation_keeps_interface_constant_and_complete_dispatch_contract() {
+    let mut f = virtual_fixture(false);
+    let (bytes, _) = dispatch_caller(false, true);
+    rebind_fixture_capture(&mut f, &bytes);
+    let mut cp = Cp(vec![]);
+    let n = cp.utf("p/Native");
+    let this = cp.words(7, &[n]);
+    let n = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[n]);
+    let name = cp.utf("dispatch");
+    let desc = cp.utf("()Ljava/lang/Object;");
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] {
+        u2(&mut bytes, n);
+    }
+    for e in cp.0 {
+        bytes.extend(e);
+    }
+    for n in [0x601, this, parent, 0, 0, 1, 0x401, name, desc, 0, 0] {
+        u2(&mut bytes, n);
+    }
+    f.plan
+        .original_types
+        .iter_mut()
+        .find(|t| t.runtime_type_id == 40001)
+        .unwrap()
+        .class_file = write(f.dir.path(), "Interface.class", &bytes);
+    let Binding::NormalVirtual { source_proof, .. } = &f.plan.bindings[0] else {
+        unreachable!()
+    };
+    let mut proof: serde_json::Value =
+        serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof["source_opcode"] = serde_json::json!(185);
+    let changed = write(
+        f.dir.path(),
+        "interface-proof.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    if let Binding::NormalVirtual { source_proof, .. } = &mut f.plan.bindings[0] {
+        *source_proof = changed;
+    }
+    let result = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(result.assembly.contains("call boom_virtual_dispatch_test"));
+    proof["source_opcode"] = serde_json::json!(182);
+    let wrong = write(
+        f.dir.path(),
+        "wrong-interface-opcode.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    if let Binding::NormalVirtual { source_proof, .. } = &mut f.plan.bindings[0] {
+        *source_proof = wrong;
+    }
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
+#[test]
+fn caller_sensitive_contract_requires_the_generated_type_and_frame_abi() {
+    let f = fixture("()I", &[3, 0xac], None);
+    let env = Environment::new(&f.template, &f.definition, &f.plan).unwrap();
+    let mut raw = ClassFile::parse(&f.template.input.class_file.read_verified().unwrap()).unwrap();
+    let method = &mut raw.methods[0];
+    method
+        .runtime_visible_annotations
+        .push("Ljdk/internal/reflect/CallerSensitive;".into());
+    assert!(
+        env.caller_frame_contract(method, &serde_json::json!({}))
+            .is_err()
+    );
+    let mut proof = serde_json::json!({"preserve_original_caller_sensitive_Code":true,"caller_frame_abi":3,"caller_type_id":f.definition.runtime_type_id});
+    assert!(env.caller_frame_contract(method, &proof).is_ok());
+    proof["caller_type_id"] = serde_json::json!(f.definition.runtime_type_id + 1);
+    assert!(env.caller_frame_contract(method, &proof).is_err());
+}
+
+fn ordinary_named_fixture(mut f: Fixture) -> Fixture {
+    let capture=write(f.dir.path(),"normal-capture.json",&serde_json::to_vec(&serde_json::json!({"verified":true,"class_file":f.template.input.class_file,"class_name":{"text":f.template.name.replace('/',".")},"ClassLoader_NULL":true,"bootstrap_loader_key":0,"Context_kind":0,"pending_clear":true,"Context_or_Java_or_code_writes":false})).unwrap());
+    let mut provenance = f.template.provenance.clone();
+    provenance.hidden = false;
+    provenance.definition_flags = 0;
+    provenance.capture_sha256 = capture.digest.sha256.clone();
+    let pref = write(
+        f.dir.path(),
+        "normal-provenance.json",
+        &serde_json::to_vec(&provenance).unwrap(),
+    );
+    let proof=write(f.dir.path(),"normal-definition.json",&serde_json::to_vec(&serde_json::json!({"verified":true,"schema":"captured_named_generated_class_source_v1","source_epoch":f.template.parent.source_epoch,"namespace":f.template.parent.namespace,"parent_seal_sha256":f.template.parent.source_seal.digest.sha256,"class_file_sha256":f.template.input.class_file.digest.sha256,"capture_sha256":capture.digest.sha256,"lookup_host_sha256":provenance.lookup_host.digest.sha256,"loader":provenance.loader,"module":provenance.module,"raw_class_name":f.template.name,"requested_binary_name":f.template.name.replace('/',"."),"hidden":false,"definition_flags":0})).unwrap());
+    f.template = derived_source::analyze_named_generated(
+        &CapturedInput {
+            class_file: f.template.input.class_file.clone(),
+            capture,
+            provenance: pref,
+        },
+        &f.template.parent,
+        &proof,
+    )
+    .unwrap();
+    f.definition.template = f.template.key.clone();
+    f.plan.template_key = f.template.key.clone();
+    let domain=write(f.dir.path(),"normal-domain.json",&serde_json::to_vec(&serde_json::json!({"template_key":f.template.key,"loader":f.template.provenance.loader,"module":f.template.provenance.module,"lookup_host_sha256":f.template.provenance.lookup_host.digest.sha256,"definition_flags":0})).unwrap());
+    f.plan.domain_contract = domain;
+    f
+}
+
+#[test]
+fn named_build_can_report_pending_bodies_without_link_or_runtime_admission() {
+    let mut f = ordinary_named_fixture(virtual_fixture(false));
+    let Binding::NormalVirtual { source_proof, .. } = &f.plan.bindings[0] else {
+        unreachable!()
+    };
+    let mut proof: serde_json::Value =
+        serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof["all_concrete_target_entry_and_body_sources_provided"] = serde_json::json!(false);
+    proof["missing_target_methods"] = serde_json::json!([88]);
+    proof["projection"] = serde_json::json!({"rows":[{"receiver":40001,"target":88}],"target_declarations":[{"method":88}]});
+    let changed = write(
+        f.dir.path(),
+        "pending-dispatch.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    if let Binding::NormalVirtual { source_proof, .. } = &mut f.plan.bindings[0] {
+        *source_proof = changed;
+    }
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    f.plan.allow_pending_provider_dependencies = true;
+    let result = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert_eq!(result.pending_provider_methods, vec![88]);
+    assert!(
+        result.assembly_emitted
+            && !result.native_providers_linked
+            && !result.runtime_admission_complete
+    );
+    proof["missing_target_methods"] = serde_json::json!([99]);
+    let wrong = write(
+        f.dir.path(),
+        "wrong-pending-dispatch.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    if let Binding::NormalVirtual { source_proof, .. } = &mut f.plan.bindings[0] {
+        *source_proof = wrong;
+    }
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
+#[test]
+fn sibling_exception_handlers_join_at_their_real_common_superclass() {
+    let mut f = fixture("()V", &[0xb1], None);
+    for (id, name, parent) in [
+        (40001, "java/lang/Throwable", "java/lang/Object"),
+        (40002, "java/lang/RuntimeException", "java/lang/Throwable"),
+        (40003, "java/lang/Error", "java/lang/Throwable"),
+    ] {
+        f.plan.original_types.push(OriginalType {
+            runtime_type_id: id,
+            class_file: write(
+                f.dir.path(),
+                &format!("Join{id}.class"),
+                &class(name, parent, "unused", "()V", &[0xb1], false),
+            ),
+        });
+    }
+    let env = Environment::new(&f.template, &f.definition, &f.plan).unwrap();
+    assert_eq!(
+        env.reference_join(Type::LinkedObject(40002), Type::LinkedObject(40003))
+            .unwrap(),
+        Some(Type::LinkedObject(40001))
+    );
+    assert_eq!(
+        env.reference_join(Type::LinkedObject(40003), Type::LinkedObject(40002))
+            .unwrap(),
+        Some(Type::LinkedObject(40001))
+    );
 }

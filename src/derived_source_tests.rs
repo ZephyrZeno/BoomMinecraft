@@ -212,6 +212,120 @@ fn update_provenance(f: &mut Input) {
     f.request.provenance = Artifact::lock(&f.request.provenance.path).unwrap();
 }
 
+fn generated_named_fixture() -> (Input, Artifact) {
+    let mut f = fixture(false, None);
+    f.request.class_file = write(
+        f._dir.path(),
+        "NamedGenerated.class",
+        &class_bytes("generated/Normal", &[3, 0xac], false),
+    );
+    f.request.capture = write(f._dir.path(), "generated-capture.json", &serde_json::to_vec(&serde_json::json!({
+        "verified":true,"class_file":f.request.class_file,"class_name":{"text":"generated.Normal"},
+        "ClassLoader_NULL":true,"bootstrap_loader_key":0,"Context_kind":0,"pending_clear":true,
+        "Context_or_Java_or_code_writes":false
+    })).unwrap());
+    f.provenance.class_file_sha256 = f.request.class_file.digest.sha256.clone();
+    f.provenance.capture_sha256 = f.request.capture.digest.sha256.clone();
+    f.provenance.hidden = false;
+    f.provenance.definition_flags = 0;
+    f.provenance.module = "dynamic.fixture".into();
+    update_provenance(&mut f);
+    let proof = serde_json::json!({"verified":true,"schema":"captured_named_generated_class_source_v1",
+        "source_epoch":f.parent.source_epoch,"namespace":f.parent.namespace,
+        "parent_seal_sha256":f.parent.source_seal.digest.sha256,
+        "class_file_sha256":f.request.class_file.digest.sha256,"capture_sha256":f.request.capture.digest.sha256,
+        "lookup_host_sha256":f.provenance.lookup_host.digest.sha256,"loader":f.provenance.loader,
+        "module":f.provenance.module,"raw_class_name":"generated/Normal","requested_binary_name":"generated.Normal",
+        "hidden":false,"definition_flags":0});
+    let source = write(
+        f._dir.path(),
+        "generated-definition.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    (f, source)
+}
+
+#[test]
+fn ordinary_generated_intake_keeps_normal_name_and_every_method_without_hidden_alias() {
+    let (f, proof) = generated_named_fixture();
+    assert!(analyze_captured(&f.request, &f.parent).is_err());
+    assert!(analyze_captured_named(&f.request, &f.parent, &proof).is_err());
+    let t = analyze_named_generated(&f.request, &f.parent, &proof).unwrap();
+    assert_eq!(t.name, "generated/Normal");
+    assert_eq!(
+        t.definition_name.as_ref().unwrap().requested_binary_name,
+        "generated.Normal"
+    );
+    assert_eq!(t.methods.len(), 1);
+    assert_eq!(
+        t.methods[0].code_sha256,
+        Some(files::digest_bytes(&[3, 0xac]).sha256)
+    );
+    assert!(!t.provenance.hidden && t.symbolic_decode_complete && !t.runtime_admission_complete);
+}
+
+#[test]
+fn ordinary_generated_intake_rejects_changed_parent_name_domain_and_hidden_profile() {
+    for (key, value) in [
+        ("class_file_sha256", serde_json::json!("0".repeat(64))),
+        ("capture_sha256", serde_json::json!("0".repeat(64))),
+        ("parent_seal_sha256", serde_json::json!("0".repeat(64))),
+        ("namespace", serde_json::json!("other")),
+        ("requested_binary_name", serde_json::json!("other.Normal")),
+        ("module", serde_json::json!("other.module")),
+        ("loader", serde_json::json!("vanilla-application")),
+        ("hidden", serde_json::json!(true)),
+        ("definition_flags", serde_json::json!(2)),
+    ] {
+        let (f, proof) = generated_named_fixture();
+        let mut p: serde_json::Value =
+            serde_json::from_slice(&proof.read_verified().unwrap()).unwrap();
+        p[key] = value;
+        let changed = write(
+            f._dir.path(),
+            "changed-generated.json",
+            &serde_json::to_vec(&p).unwrap(),
+        );
+        assert!(
+            analyze_named_generated(&f.request, &f.parent, &changed).is_err(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn ordinary_generated_intake_rejects_unverified_loader_observation_and_classdata() {
+    for key in ["verified", "pending_clear", "ClassLoader_NULL"] {
+        let (mut f, proof) = generated_named_fixture();
+        let mut capture: serde_json::Value =
+            serde_json::from_slice(&f.request.capture.read_verified().unwrap()).unwrap();
+        capture[key] = serde_json::json!(false);
+        f.request.capture = write(
+            f._dir.path(),
+            "wrong-observation.json",
+            &serde_json::to_vec(&capture).unwrap(),
+        );
+        f.provenance.capture_sha256 = f.request.capture.digest.sha256.clone();
+        update_provenance(&mut f);
+        let mut p: serde_json::Value =
+            serde_json::from_slice(&proof.read_verified().unwrap()).unwrap();
+        p["capture_sha256"] = serde_json::json!(f.request.capture.digest.sha256);
+        let changed = write(
+            f._dir.path(),
+            "wrong-observation-proof.json",
+            &serde_json::to_vec(&p).unwrap(),
+        );
+        assert!(
+            analyze_named_generated(&f.request, &f.parent, &changed).is_err(),
+            "{key}"
+        );
+    }
+    let (mut f, proof) = generated_named_fixture();
+    f.provenance.class_data_present = true;
+    update_provenance(&mut f);
+    assert!(analyze_named_generated(&f.request, &f.parent, &proof).is_err());
+}
+
 fn named_fixture() -> (Input, Artifact) {
     let mut f = fixture(false, None);
     f.request.class_file = write(

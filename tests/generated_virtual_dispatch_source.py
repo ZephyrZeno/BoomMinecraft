@@ -12,7 +12,7 @@ API = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(API)
 
 
-def class_bytes(name, parent, access, methods):
+def class_bytes(name, parent, access, methods, interfaces=()):
     entries, indices = [], {}
     def add(key, payload):
         if key not in indices:
@@ -26,6 +26,7 @@ def class_bytes(name, parent, access, methods):
         value = utf(text)
         return add(('class', text), b'\7' + struct.pack('>H', value))
     this, super_ = cls(name), cls(parent) if parent else 0
+    interface_ids = [cls(name) for name in interfaces]
     code_name = utf('Code')
     encoded = []
     for method_name, flags in methods:
@@ -36,7 +37,7 @@ def class_bytes(name, parent, access, methods):
             body = struct.pack('>HHI', 1, 0 if flags & 8 else 1, 1) + b'\xb1\0\0\0\0'
             encoded.append(struct.pack('>5HI', flags, mname, descriptor, 1, code_name, len(body)) + body)
     return (b'\xca\xfe\xba\xbe\0\0\0A' + struct.pack('>H', len(entries) + 1) + b''.join(entries) +
-            struct.pack('>6H', access, this, super_, 0, 0, len(methods)) + b''.join(encoded) + b'\0\0')
+            struct.pack('>4H', access, this, super_, len(interface_ids)) + b''.join(struct.pack('>H',i)for i in interface_ids) + struct.pack('>2H',0,len(methods)) + b''.join(encoded) + b'\0\0')
 
 
 def fixture():
@@ -64,6 +65,12 @@ def fixture():
 
 
 class VirtualSourceTests(unittest.TestCase):
+    def test_interface_resolution_preserves_public_target_requirement(self):
+        definitions=[('java/lang/Object','',0x21,[],[]),('p/I','java/lang/Object',0x601,[('m',0x401)],[]),('p/Good','java/lang/Object',0x21,[('m',1)],['p/I']),('p/Bad','java/lang/Object',0x21,[('m',0)],['p/I'])];classes=[];raw={};mid=0
+        for cid,(name,parent,access,methods,interfaces)in enumerate(definitions):
+            blob=class_bytes(name,parent,access,methods,interfaces);raw[cid]=blob;ids=list(range(mid,mid+len(methods)));mid+=len(methods);classes.append(dict(id=cid,name=name,access=access,superclass=parent,interfaces=interfaces,fields=[],method_ids=ids,origin=dict(loader='bootstrap',source_id='fixture',sha256=hashlib.sha256(blob).hexdigest())))
+        projector=API.VirtualDispatchProjector(classes,[dict(class_id=i,candidate=None if i==1 else{})for i in range(4)],lambda row:raw[row['id']]);plan=projector.project(1,'m','()V',interface=True);rows={r['receiver']:r for r in plan['rows']};self.assertEqual(rows[2]['target'],classes[2]['method_ids'][0]);self.assertEqual(rows[3]['error'],15)
+        with self.assertRaises(ValueError):projector.project(1,'m','()V')
     def setUp(self):
         self.classes, self.layouts, self.raw = fixture()
         self.reads = []

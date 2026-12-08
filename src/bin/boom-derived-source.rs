@@ -35,6 +35,13 @@ enum Command {
         name_source: PathBuf,
         output: PathBuf,
     },
+    /// Decode an ordinary generated Class with a separate native-domain proof.
+    AnalyzeGenerated {
+        request: PathBuf,
+        parent: PathBuf,
+        definition_source: PathBuf,
+        output: PathBuf,
+    },
     Reserve {
         template: PathBuf,
         ledger: PathBuf,
@@ -88,6 +95,22 @@ fn execute(command: Command) -> Result<(PathBuf, Value)> {
                     &input,
                     &parent,
                     &name_source,
+                )?)?,
+            )
+        }
+        Command::AnalyzeGenerated {
+            request,
+            parent,
+            definition_source,
+            output,
+        } => {
+            let input: CapturedInput = read_json(&request)?;
+            let parent: ParentScope = read_json(&parent)?;
+            let proof: Artifact = read_json(&definition_source)?;
+            (
+                output,
+                serde_json::to_value(derived_source::analyze_named_generated(
+                    &input, &parent, &proof,
                 )?)?,
             )
         }

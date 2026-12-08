@@ -64,6 +64,14 @@ pub enum Binding {
         class_type: u32,
         label: String,
     },
+    /// Exact normal String literal getter; construction/roots are separate
+    /// runtime metadata obligations, never a host String or opaque constant.
+    StringLiteral {
+        constant: u16,
+        string_type: u32,
+        label: String,
+        source_proof: Artifact,
+    },
     InstanceField(InstanceField),
     /// A field declared by this captured definition, never an original Class.
     /// metadata_pointer identifies the entire reserved slot, including LOUT.
@@ -99,7 +107,7 @@ pub enum Binding {
         code_sha256: String,
         source_proof: Artifact,
     },
-    /// Ordinary virtual metadata and its complete existing dispatcher.
+    /// Ordinary virtual/interface metadata and its complete dispatcher.
     /// An abstract declaration is provenance, never a direct body target.
     NormalVirtual {
         constant: u16,
@@ -171,6 +179,7 @@ impl Binding {
     fn constant(&self) -> u16 {
         match self {
             Self::ClassLiteral { constant, .. }
+            | Self::StringLiteral { constant, .. }
             | Self::OwnInstanceField { constant, .. }
             | Self::OwnStaticField { constant, .. }
             | Self::NormalStatic { constant, .. }
@@ -201,6 +210,10 @@ pub struct LinkPlan {
     pub retained_arrays: Vec<RetainedReferenceArray>,
     pub bindings: Vec<Binding>,
     pub domain_contract: Artifact,
+    /// Build-only named-Class emission may report unresolved bodies explicitly.
+    /// This never authorizes linking/VM admission and is rejected for hidden profiles.
+    #[serde(default)]
+    pub allow_pending_provider_dependencies: bool,
 }
 
 #[derive(Serialize)]
@@ -235,6 +248,7 @@ pub struct Emission {
     pub assembly_emitted: bool,
     pub native_providers_linked: bool,
     pub runtime_admission_complete: bool,
+    pub pending_provider_methods: Vec<u32>,
     pub remaining: Vec<String>,
 }
 
@@ -651,6 +665,26 @@ impl<'a> Environment<'a> {
         ensure!(method.name == name, "Original method name differs");
         Ok(method)
     }
+
+    fn caller_frame_contract(
+        &self,
+        method: &super::classfile::Method,
+        proof: &serde_json::Value,
+    ) -> Result<()> {
+        if method
+            .runtime_visible_annotations
+            .iter()
+            .any(|a| a == "Ljdk/internal/reflect/CallerSensitive;")
+        {
+            ensure!(
+                proof["preserve_original_caller_sensitive_Code"] == true
+                    && proof["caller_frame_abi"] == 3
+                    && proof["caller_type_id"] == self.definition.runtime_type_id,
+                "Caller-sensitive invocation requires its own generated caller Frame contract"
+            );
+        }
+        Ok(())
+    }
 }
 impl StaticLinker for Environment<'_> {
     fn context_bytes(&self) -> usize {
@@ -674,6 +708,22 @@ impl StaticLinker for Environment<'_> {
             "Derived owner identity differs"
         );
         Ok(self.definition.runtime_type_id as usize)
+    }
+    fn object_class(&self, _: &ClassFile, name: &str) -> Result<usize> {
+        Ok(self.id(name)? as usize)
+    }
+    fn allocate_class(&self, caller: &ClassFile, name: &str) -> Result<usize> {
+        let id = self.object_class(caller, name)?;
+        let access = if id == self.definition.runtime_type_id as usize {
+            self.template.access
+        } else {
+            self.classes[&u32::try_from(id)?].access
+        };
+        ensure!(
+            access & 0x600 == 0,
+            "Derived allocation of abstract/interface type requires an instantiation-error provider"
+        );
+        Ok(id)
     }
     fn signature(&self, _: &ClassFile, method: &super::classfile::Method) -> Result<Signature> {
         self.descriptor(
@@ -739,6 +789,22 @@ impl StaticLinker for Environment<'_> {
     fn covariant_arrays(&self) -> bool {
         !self.plan.retained_arrays.is_empty()
     }
+    fn typed_array(
+        &self,
+        _: &ClassFile,
+        descriptor: &str,
+        dimensions: u8,
+    ) -> Result<(usize, Type)> {
+        ensure!(
+            dimensions == 1,
+            "Generated array allocation needs one source-bound reference dimension"
+        );
+        let ty = self.array_type(descriptor)?;
+        let Type::MetadataReference(id) = ty else {
+            unreachable!()
+        };
+        Ok((id, ty))
+    }
     fn is_array(&self, ty: Type) -> Result<bool> {
         Ok(
             matches!(ty, Type::MetadataReference(id) if self.plan.retained_arrays.iter()
@@ -763,6 +829,29 @@ impl StaticLinker for Environment<'_> {
         if self.assignable(b, a)? {
             return Ok(Some(a));
         }
+        if let (Type::LinkedObject(left), Type::LinkedObject(right)) = (a, b) {
+            let right_ancestors = self.ancestors(u32::try_from(right)?)?;
+            let mut current = Some(u32::try_from(left)?);
+            while let Some(id) = current {
+                let (access, parent) = if id == self.definition.runtime_type_id {
+                    (self.template.access, self.template.superclass.as_str())
+                } else {
+                    let source = self
+                        .classes
+                        .get(&id)
+                        .context("Sparse reference join has no source Class")?;
+                    (source.access, source.super_name.as_str())
+                };
+                if access & 0x200 == 0 && right_ancestors.contains(&id) {
+                    return Ok(Some(Type::LinkedObject(id as usize)));
+                }
+                current = if parent.is_empty() {
+                    None
+                } else {
+                    self.names.get(parent).copied()
+                };
+            }
+        }
         Ok((a.is_reference() && b.is_reference())
             .then_some(Type::LinkedObject(self.plan.object_type as usize)))
     }
@@ -781,6 +870,49 @@ impl StaticLinker for Environment<'_> {
             .get(&cp)
             .with_context(|| format!("Unbound captured CP{cp}/opcode{opcode:02x}"))?;
         Ok(match (value, binding) {
+            (
+                C::StringUtf16(units),
+                Binding::StringLiteral {
+                    string_type,
+                    label,
+                    source_proof,
+                    ..
+                },
+            ) => {
+                ensure!(
+                    matches!(opcode, 0x12 | 0x13),
+                    "String literal requires ldc/ldc_w"
+                );
+                ensure!(
+                    self.classes
+                        .get(string_type)
+                        .is_some_and(|c| c.name == "java/lang/String"),
+                    "String literal result is not original String"
+                );
+                let proof: serde_json::Value =
+                    serde_json::from_slice(&source_proof.read_verified()?)?;
+                ensure!(
+                    proof["verified"] == true
+                        && proof["schema"] == "source_bound_generated_String_literal_v1"
+                        && proof["template_key"] == self.template.key
+                        && proof["class_file_sha256"]
+                            == self.template.input.class_file.digest.sha256
+                        && proof["constant"] == cp
+                        && proof["utf16_units"] == serde_json::to_value(units)?
+                        && proof["string_type"] == *string_type
+                        && proof["label"] == *label,
+                    "Normal String literal source binding differs"
+                );
+                symbol(label)?;
+                SymbolicReference::ExternalCall(
+                    label.clone(),
+                    Signature {
+                        arguments: vec![],
+                        result: Type::LinkedObject(*string_type as usize),
+                    },
+                    false,
+                )
+            }
             (
                 C::Class(name),
                 Binding::ClassLiteral {
@@ -856,6 +988,30 @@ impl StaticLinker for Environment<'_> {
                     row.storage_bytes as usize == type_width(descriptor)?,
                     "Field width differs from exact descriptor"
                 );
+                let mut receiver = row.holder;
+                if !self.template.provenance.hidden && field.access & 1 == 0 {
+                    let package =
+                        |name: &str| name.rsplit_once('/').map(|p| p.0).unwrap_or("").to_owned();
+                    if field.access & 4 != 0
+                        && field.access & 2 == 0
+                        && package(owner) != package(&self.template.name)
+                    {
+                        ensure!(
+                            self.ancestors(self.definition.runtime_type_id)?
+                                .contains(&row.holder)
+                                && meta["protected_receiver"] == self.definition.runtime_type_id,
+                            "Named generated protected field requires its subclass receiver constraint"
+                        );
+                        receiver = self.definition.runtime_type_id;
+                    } else {
+                        ensure!(
+                            field.access & 2 == 0
+                                && package(owner) == package(&self.template.name)
+                                && meta["same_runtime_package_access"] == true,
+                            "Named generated nonpublic field access is not source-authorized"
+                        );
+                    }
+                }
                 SymbolicReference::InstanceField(numeric::LinkedInstanceField {
                     owner: row.holder as usize,
                     index: row.declared_slot as usize,
@@ -863,7 +1019,7 @@ impl StaticLinker for Environment<'_> {
                     ty: self.ty(&symbolic::JavaType::field(descriptor)?)?,
                     access: field.access,
                     narrow: descriptor.as_bytes()[0],
-                    receiver: Type::LinkedObject(row.holder as usize),
+                    receiver: Type::LinkedObject(receiver as usize),
                     mapping: None,
                     storage_bytes: row.storage_bytes as usize,
                 })
@@ -990,6 +1146,7 @@ impl StaticLinker for Environment<'_> {
                 );
                 let proof: serde_json::Value =
                     serde_json::from_slice(&source_proof.read_verified()?)?;
+                self.caller_frame_contract(method, &proof)?;
                 ensure!(
                     proof["method_uid"].as_u64() == Some(u64::from(*method_uid))
                         && proof["code_sha256"] == *code_sha256
@@ -1026,12 +1183,14 @@ impl StaticLinker for Environment<'_> {
                     "Normal constructor requires original invokespecial <init>"
                 );
                 let method = self.original_member(*holder, *declared_slot, owner, name)?;
+                let protected_super = method.access & (1 | 2 | 4 | 8 | 0x500) == 4
+                    && self.template.superclass == *owner;
                 ensure!(
                     method.descriptor == *descriptor
-                        && method.access & (1 | 2 | 4 | 8 | 0x500) == 1
+                        && (method.access & (1 | 2 | 4 | 8 | 0x500) == 1 || protected_super)
                         && symbolic::MethodType::parse(descriptor)?.result
                             == symbolic::JavaType::Void,
-                    "Normal constructor must be a source-bound public Java constructor"
+                    "Normal constructor must be public or the exact protected direct-super constructor"
                 );
                 let code = method
                     .code
@@ -1062,12 +1221,19 @@ impl StaticLinker for Environment<'_> {
                         && proof["normal_body_provided"] == true,
                     "Normal constructor entry/body source binding missing"
                 );
+                ensure!(
+                    !protected_super
+                        || proof["direct_super_constructor"] == true
+                            && proof["generated_superclass"] == self.template.superclass,
+                    "Protected constructor needs its direct-super source contract"
+                );
                 SymbolicReference::DirectCall {
                     method: *method_uid as usize,
                     signature: self.descriptor(descriptor, Some(*holder))?,
                     is_static: false,
                     constructor: true,
-                    protected_receiver: None,
+                    protected_receiver: protected_super
+                        .then_some(self.definition.runtime_type_id as usize),
                 }
             }
             (
@@ -1087,8 +1253,13 @@ impl StaticLinker for Environment<'_> {
                 },
             ) => {
                 ensure!(
-                    opcode == 0xb6 && !interface && !name.starts_with('<'),
-                    "Ordinary virtual binding requires original invokevirtual"
+                    ((opcode == 0xb6 && !interface) || (opcode == 0xb9 && *interface))
+                        && !name.starts_with('<'),
+                    "Ordinary dispatch binding requires original virtual/interface invocation"
+                );
+                ensure!(
+                    (self.classes[holder].access & 0x200 != 0) == *interface,
+                    "Original dispatch owner kind differs from invocation constant"
                 );
                 let method = self.original_member(*holder, *declared_slot, owner, name)?;
                 ensure!(
@@ -1096,25 +1267,56 @@ impl StaticLinker for Environment<'_> {
                     "Private, static or different virtual declaration"
                 );
                 ensure!(
-                    !method.runtime_visible_annotations.iter().any(|value| value
-                        == "Ljava/lang/invoke/MethodHandle$PolymorphicSignature;"
-                        || value == "Ljdk/internal/reflect/CallerSensitive;"),
+                    !method.runtime_visible_annotations.iter().any(
+                        |value| value == "Ljava/lang/invoke/MethodHandle$PolymorphicSignature;"
+                    ),
                     "Special adaptation cannot be replaced by ordinary virtual dispatch"
                 );
                 let proof: serde_json::Value =
                     serde_json::from_slice(&source_proof.read_verified()?)?;
+                self.caller_frame_contract(method, &proof)?;
                 ensure!(
                     proof["declaration_uid"].as_u64() == Some(u64::from(*declaration_uid))
                         && proof["symbolic_owner"].as_u64() == Some(u64::from(*holder))
                         && proof["receiver_constraint"].as_u64() == Some(u64::from(*holder))
                         && proof["invocation_descriptor"] == *descriptor
-                        && proof["source_opcode"] == 0xb6
+                        && proof["source_opcode"] == opcode
                         && proof["label"] == *label
                         && proof["complete_ordinary_virtual_dispatch"] == true
-                        && proof["all_concrete_target_entry_and_body_sources_provided"] == true
                         && proof["abstract_declaration_called_directly"] == false,
                     "Complete ordinary virtual dispatcher source binding missing"
                 );
+                if proof["all_concrete_target_entry_and_body_sources_provided"] != true {
+                    ensure!(
+                        self.plan.allow_pending_provider_dependencies
+                            && !self.template.provenance.hidden,
+                        "Incomplete dispatcher bodies require explicit build-only named-Class dependency tracking"
+                    );
+                    let missing = proof["missing_target_methods"]
+                        .as_array()
+                        .context("Missing dispatcher dependency list")?;
+                    let rows = proof["projection"]["rows"]
+                        .as_array()
+                        .context("Missing complete dispatcher rows")?;
+                    let declarations = proof["projection"]["target_declarations"]
+                        .as_array()
+                        .context("Missing target declarations")?;
+                    ensure!(
+                        !missing.is_empty(),
+                        "Incomplete dispatch must retain its exact nonempty dependency set"
+                    );
+                    for target in missing {
+                        let uid = target
+                            .as_u64()
+                            .filter(|id| *id <= u32::MAX as u64)
+                            .context("Invalid pending method identity")?;
+                        ensure!(
+                            rows.iter().any(|r| r["target"] == uid)
+                                && declarations.iter().any(|d| d["method"] == uid),
+                            "Pending method is not in the complete source dispatcher"
+                        );
+                    }
+                }
                 ensure!(
                     method.access & 1 != 0 || proof["same_runtime_package_access"] == true,
                     "Nonpublic ordinary virtual access is not source-bound"
@@ -1426,11 +1628,19 @@ impl StaticLinker for Environment<'_> {
 /// explicit independent admission obligations.
 pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Result<Emission> {
     let actual = if let Some(name) = &template.definition_name {
-        derived_source::analyze_captured_named(
-            &template.input,
-            &template.parent,
-            &name.source_proof,
-        )?
+        if !template.provenance.hidden {
+            derived_source::analyze_named_generated(
+                &template.input,
+                &template.parent,
+                &name.source_proof,
+            )?
+        } else {
+            derived_source::analyze_captured_named(
+                &template.input,
+                &template.parent,
+                &name.source_proof,
+            )?
+        }
     } else {
         derived_source::analyze_captured(&template.input, &template.parent)?
     };
@@ -1561,7 +1771,13 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
                 }
             }
         }
-        let prepared = numeric::prepare_symbolic_method(&class, ordinal, &unit, &links)?;
+        let prepared = numeric::prepare_symbolic_method(&class, ordinal, &unit, &links)
+            .with_context(|| {
+                format!(
+                    "Verify generated method {ordinal}: {}{}",
+                    method.name, method.descriptor
+                )
+            })?;
         let (raw, count) = numeric::emit_prepared_linked_function(
             &class,
             ordinal,
@@ -1626,7 +1842,8 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
         match binding {
             Binding::InstanceField(f) => inputs.push(f.metadata.clone()),
             Binding::OwnInstanceField { metadata, .. } => inputs.push(metadata.clone()),
-            Binding::NormalStatic { source_proof, .. }
+            Binding::StringLiteral { source_proof, .. }
+            | Binding::NormalStatic { source_proof, .. }
             | Binding::NormalConstructor { source_proof, .. }
             | Binding::NormalVirtual { source_proof, .. }
             | Binding::SignaturePolymorphic { source_proof, .. }
@@ -1647,6 +1864,22 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
             input.read_verified()?;
         }
     }
+    let mut pending_provider_methods = BTreeSet::new();
+    for binding in &plan.bindings {
+        if let Binding::NormalVirtual { source_proof, .. } = binding {
+            let proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified()?)?;
+            if proof["all_concrete_target_entry_and_body_sources_provided"] != true {
+                for target in proof["missing_target_methods"]
+                    .as_array()
+                    .context("Missing pending provider list")?
+                {
+                    pending_provider_methods.insert(u32::try_from(
+                        target.as_u64().context("Invalid pending method")?,
+                    )?);
+                }
+            }
+        }
+    }
     Ok(Emission {
         schema: 1,
         template_key: template.key.clone(),
@@ -1662,6 +1895,7 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
         assembly_emitted: true,
         native_providers_linked: false,
         runtime_admission_complete: false,
+        pending_provider_methods: pending_provider_methods.into_iter().collect(),
         remaining: vec![
             "actual ASM/COFF and native provider imports/definitions".into(),
             "per-definition expanded Class/TYPE/LOUT/static/initializer/FieldMap metadata".into(),
