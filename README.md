@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-最新实现与隔离验证见[缺失类异常构造记录](docs/MISSING_CLASS_RUNTIME_CONSTRUCTION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
+最新实现见[锁定类路径核对记录](docs/LOCKED_CLASSPATH_NEGATIVES.md)，最近的隔离运行验证见[缺失类异常构造记录](docs/MISSING_CLASS_RUNTIME_CONSTRUCTION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
 
 ## 文档
 
