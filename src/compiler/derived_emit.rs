@@ -1012,6 +1012,15 @@ impl StaticLinker for Environment<'_> {
                         );
                     }
                 }
+                let mapping = if self.template.provenance.hidden {
+                    None
+                } else {
+                    ensure!(
+                        meta["address_map_id"].as_u64() == Some(u64::from(row.field_id)),
+                        "Named generated inherited fields require their exact subclass address map"
+                    );
+                    Some(row.field_id as usize)
+                };
                 SymbolicReference::InstanceField(numeric::LinkedInstanceField {
                     owner: row.holder as usize,
                     index: row.declared_slot as usize,
@@ -1020,7 +1029,7 @@ impl StaticLinker for Environment<'_> {
                     access: field.access,
                     narrow: descriptor.as_bytes()[0],
                     receiver: Type::LinkedObject(receiver as usize),
-                    mapping: None,
+                    mapping,
                     storage_bytes: row.storage_bytes as usize,
                 })
             }

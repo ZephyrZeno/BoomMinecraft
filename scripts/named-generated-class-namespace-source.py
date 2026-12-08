@@ -1,0 +1,228 @@
+"""Reserve ordinary named generated-Class metadata without hidden-Class slots.
+
+Inputs are immutable source views qualified by the caller against one actual
+graph. This operation checks raw declarations, original parent/interface types,
+compiler identities and the observed loader/module domain. It does not publish
+a Class, link code, grant package access or claim runtime dependency closure.
+"""
+import copy
+import hashlib
+import importlib.util
+from pathlib import Path
+
+
+def _module(name):
+    spec=importlib.util.spec_from_file_location('named_namespace_'+name,
+        Path(__file__).with_name(name+'.py'))
+    value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
+
+
+A=_module('original-source-delta')
+I=_module('verify-translation-ir')
+F=_module('verify-batch-frames')
+SHAPES={'Z':(1,1,False),'B':(2,1,False),'C':(3,2,False),'S':(4,2,False),
+        'I':(5,4,False),'J':(6,8,False),'F':(7,4,False),'D':(8,8,False)}
+PROFILE='ordinary-generated-named-Class-v1'
+
+
+def need(condition,message):
+    if not condition:raise ValueError(message)
+
+
+def shape(descriptor):
+    if descriptor.startswith(('L','[')):return 9,8,True
+    need(descriptor in SHAPES,'Exact Java field descriptor required')
+    return SHAPES[descriptor]
+
+
+def occupancy(namespace):
+    hidden=namespace.get('all_slots',namespace['slots'])
+    ordinary=namespace.get('all_normal_additions',namespace.get('normal_additions',[]))
+    named=namespace.get('all_named_additions',[])
+    types=[row['type_id']for row in [*hidden,*ordinary,*named]]
+    need(len(types)==len(set(types))and sorted(types)==list(range(namespace['definition_type_base'],namespace['type_capacity'])),
+         'Complete mixed type identity suffix required')
+    methods=[method['id']for row in [*hidden,*ordinary,*named]for method in row['methods']]
+    fields=[]
+    for row in hidden:
+        fields.extend(row['fields']if row.get('definition_profile')=='caller-captured-reference-lambda'
+                      else [row['static_field']]if 'static_field'in row else [])
+    fields.extend(field for row in ordinary for field in row['layout']['fields'])
+    fields.extend(field for row in named for field in row['fields'])
+    for ids,capacity,label in [(methods,namespace['method_capacity'],'method'),
+                               ([field['id']for field in fields],namespace['field_capacity'],'field')]:
+        need(ids and len(ids)==len(set(ids))and sorted(ids)==list(range(min(ids),capacity)),
+             'Complete mixed '+label+' identity suffix required')
+    need(len(hidden)==namespace['definition_capacity']and
+         [row['index']for row in namespace['templates']]==list(range(len(namespace['templates']))),
+         'Hidden reservation/template ledger must remain separate')
+    return hidden,ordinary,named
+
+
+def reserve(old,template,emission,capture,module,original_types,parent_layout,original_classes,*,source_refs):
+    """Append one complete ordinary Class record; no files or runtime writes.
+
+    parent_layout is the locked original layout candidate. original_types are
+    sparse source-bound Classfile/ID records from the same compiler epoch.
+    source_refs binds the actual graph, capture, module and compiler receipts;
+    the caller must verify those receipts and current object ownership first.
+    """
+    hidden,ordinary,prior_named=occupancy(old)
+    need(template['schema']==1 and template['symbolic_decode_complete']and
+         template['provenance']['hidden']is False and template['provenance']['definition_flags']==0 and
+         not template['provenance']['class_data_present'],'Ordinary named source profile required')
+    need(emission['bytecode_type_verified']and emission['assembly_emitted']and
+         not emission['runtime_admission_complete']and emission['template_key']==template['key'],
+         'Actual type-verified compiler emission required')
+    need(source_refs and all(isinstance(value,dict)and'path'in value and'digest'in value for value in source_refs.values()),
+         'Explicit immutable source receipt references required')
+    blob=A.checked(template['input']['class_file']).read_bytes();raw=I.Source(blob)
+    need(template['name']==raw.name and template['superclass']==raw.parent and
+         template['interfaces']==raw.interfaces and template['access']==raw.access and
+         template['major']==int.from_bytes(blob[6:8],'big')and not raw.access&0xa200,
+         'Ordinary concrete Class declaration differs')
+    need(capture['verified']and capture['ClassLoader_NULL']and capture['bootstrap_loader_key']==0 and
+         capture['Context_kind']==0 and capture['pending_clear']and not capture['Context_or_Java_or_code_writes']and
+         capture['class_name']['text']==raw.name.replace('/','.')and
+         capture['expected_Classfile']['digest']==template['input']['class_file']['digest'],
+         'Actual clean bootstrap named-Class request must match original bytes/name')
+    need(template['provenance']['loader']=='bootstrap'and module['loader_id']==0 and
+         type(module['module_id'])is int and 0<=module['module_id']<128 and module['canonical_Module']and
+         module['publication_retained_at_next_failure']and module['owned_buffers']==0 and
+         template['provenance']['module']==str(module['module_id'])+':'+module['name'],
+         'Observed canonical bootstrap module identity differs')
+    typ,first_method,first_field=(old[key]for key in('type_capacity','method_capacity','field_capacity'))
+    definition=emission['definition'];need(definition['runtime_type_id']==definition['logical_class_id']==typ and
+         emission['runtime_type_id']==typ and definition['template']==template['key']and
+         definition['loader']=='bootstrap'and not definition['class_data_present']and
+         definition['methods']==list(range(first_method,first_method+len(raw.methods)))and
+         definition['fields']==list(range(first_field,first_field+len(raw.fields))),
+         'Compiler identities must equal the current complete namespace tail')
+    need([row['id']for row in original_classes]==list(range(len(original_classes))),
+         'Dense immutable original Class directory required')
+    need(not any(row['origin']['loader']=='bootstrap'and row['name']==raw.name for row in original_classes)and
+         not any(row['runtime_class_name']==raw.name.replace('/','.')for row in prior_named),
+         'Ordinary binary name already exists in this loader')
+    types={};names={};qualified_names=set()
+    for source in original_types:
+        ident=source['runtime_type_id'];parsed=I.Source(A.checked(source['class_file']).read_bytes())
+        need(ident not in types,'Unique original source type identities required')
+        row=original_classes[ident]
+        key=row['origin']['loader'],parsed.name
+        need(key not in qualified_names,'Unique loader-qualified original source names required')
+        qualified_names.add(key)
+        need(parsed.name==row['name']and
+             source['class_file']['digest']['sha256']==row['origin']['sha256'],
+             f'Original source type differs: {ident} {parsed.name} / {row["name"]} loader={row["origin"]["loader"]}')
+        types[ident]=parsed
+        if row['origin']['loader']=='bootstrap':names[parsed.name]=ident
+    def ancestry(name,active=()):
+        need(name in names and name not in active,'Complete acyclic original hierarchy required')
+        source=types[names[name]];result={names[name]}
+        for parent in ([source.parent]if source.parent else[])+source.interfaces:
+            result|=ancestry(parent,active+(name,))
+        return result
+    parent_id=names.get(raw.parent);need(parent_id is not None and not types[parent_id].access&0x210,
+        'Source-bound nonfinal ordinary superclass required')
+    ancestors=ancestry(raw.parent)
+    initialization_interfaces=[];visited_interfaces=set()
+    def initialize_interface(name):
+        if name in visited_interfaces:return
+        visited_interfaces.add(name);source=types[names[name]]
+        for inherited_name in source.interfaces:initialize_interface(inherited_name)
+        if any(not method['access']&0x40a and not method['name'].startswith('<')
+               for method in source.methods):initialization_interfaces.append(names[name])
+    for name in raw.interfaces:
+        need(name in names and types[names[name]].access&0x200,'Original interface source required')
+        ancestors|=ancestry(name)
+        initialize_interface(name)
+    need(parent_layout['class_id']==parent_id and parent_layout['candidate']is not None and
+         parent_layout['source_sha256']==original_classes[parent_id]['origin']['sha256'],
+         'Exact original superclass layout required')
+    layout=parent_layout['candidate'];inherited=copy.deepcopy(layout['fields'])
+    need(layout['class']==parent_id and 0<=layout['reference_prefix']*8<=layout['payload_bytes'],
+         'Original parent layout header differs')
+    expected_inherited={}
+    for owner in ancestry(raw.parent):
+        for index,field in enumerate(types[owner].fields):
+            if not field['access']&8:expected_inherited[owner,index]=field
+    found_inherited=set();intervals=[];reference_offsets=[]
+    for field in inherited:
+        member=field['member'];key=member['owner'],member['index']
+        need(key in expected_inherited and key not in found_inherited and
+             all(member[name]==expected_inherited[key][name]for name in('name','descriptor','access')),
+             'Complete unique original inherited field declarations required')
+        found_inherited.add(key);kind,width,reference=shape(member['descriptor']);at=field['offset']
+        need(field['storage_bytes']==width and field['reference']is reference and
+             type(at)is int and at>=0 and at%width==0 and at+width<=layout['payload_bytes'],
+             'Inherited field storage shape or offsets differ')
+        intervals.append((at,at+width))
+        if reference:reference_offsets.append(at)
+        else:need(at>=layout['reference_prefix']*8,'Inherited scalar overlaps the reference prefix')
+    need(found_inherited==set(expected_inherited)and
+         sorted(reference_offsets)==list(range(0,layout['reference_prefix']*8,8))and
+         all(left[1]<=right[0]for left,right in zip(sorted(intervals),sorted(intervals)[1:])),
+         'Complete nonoverlapping inherited layout and reference prefix required')
+    need(len(raw.fields)==len(template['fields'])and
+         all(all(field[key]==declared[key]for key in('name','descriptor','access'))and declared['ordinal']==ordinal
+             for ordinal,(field,declared)in enumerate(zip(raw.fields,template['fields']))),
+         'Every original declared field and ordinal must be preserved')
+    fields=[];instance=[];static=[];offset=layout['payload_bytes'];refs=layout['reference_prefix']
+    for ordinal,field in enumerate(raw.fields):
+        kind,width,reference=shape(field['descriptor'])
+        row=dict(id=first_field+ordinal,class_id=typ,index=ordinal,name=field['name'],descriptor=field['descriptor'],
+            access=field['access'],kind=kind,storage_bytes=width,width=width,reference=reference)
+        fields.append(row);(static if field['access']&8 else instance).append(row)
+    new_refs=[field for field in instance if field['reference']]
+    need(not new_refs or offset==8*refs,'New reference-prefix fields require preserved inherited reference offsets')
+    for field in new_refs+[field for field in instance if not field['reference']]:
+        width=field['width'];offset=(offset+width-1)//width*width;field['offset']=offset;offset+=width
+    refs+=len(new_refs)
+    frame_owner,frames=F.original_methods(blob);need(frame_owner==raw.name,'Original method Frame source differs')
+    methods=[];initializers=[]
+    need(len(raw.methods)==len(template['methods'])==len(emission['methods']),'All original methods required')
+    for ordinal,(method,symbolic,compiled,frame)in enumerate(zip(raw.methods,template['methods'],emission['methods'],frames)):
+        code=raw.code(method);need(code is not None and not method['access']&0x500,'All concrete original Code bodies required')
+        sha=hashlib.sha256(code['bytes']).hexdigest();uid=first_method+ordinal
+        need(all(method[key]==symbolic[key]==compiled[key]for key in('name','descriptor','access'))and
+             compiled['ordinal']==symbolic['ordinal']==ordinal and compiled['method_uid']==uid and
+             compiled['original_code_sha256']==symbolic['code_sha256']==sha,
+             'Original method declaration/ordinal/Code/compiler identity differs')
+        methods.append(dict(id=uid,class_id=typ,ordinal=ordinal,name=method['name'],descriptor=method['descriptor'],
+            access=method['access'],code_length=len(code['bytes']),code_sha256=sha,
+            # Ordinary generated bytecode is visible. Compiler-owned hidden
+            # Lambda classification must not hide this named Class's frames.
+            frame_flags=F.flags(raw.name,frame,True,False,False)))
+        if method['name']=='<clinit>':initializers.append(uid)
+    need(len(initializers)<=1 and max(typ+1,first_method+len(methods),first_field+len(fields))<2**32,
+         'Valid initializer and native uint32 identity limits required')
+    record=dict(type_id=typ,class_id=typ,definition_profile=PROFILE,class_file=template['input']['class_file'],
+        source_sha256=template['input']['class_file']['digest']['sha256'],raw_class_name=raw.name,
+        runtime_class_name=raw.name.replace('/','.'),defined_name=raw.name.replace('/','.'),
+        class_mirror=dict(component=None,flags=1,loader=0,module=module['module_id'],major=template['major'],
+            raw_access=raw.access,superclass=parent_id,type_id=typ),
+        type=dict(id=typ,kind=1,marker_flags=0,parent_component=parent_id,ancestors=sorted(ancestors),
+            defining_loader='bootstrap',name=raw.name,source_sha256=template['input']['class_file']['digest']['sha256']),
+        fields=fields,static_fields=static,own_instance_fields=instance,inherited_fields=inherited,
+        layout=dict(abi=2,payload_bytes=offset,reference_prefix=refs,fields=inherited+copy.deepcopy(instance)),
+        methods=methods,initializer=initializers[0]if initializers else None,access_domain_alias=typ,
+        initialization_interfaces=initialization_interfaces,
+        ordinary_name_has_no_hidden_suffix=True,hidden=False,class_data_present=False,
+        source_refs=copy.deepcopy(source_refs),compiler_definition_key=definition['key'],
+        pending_provider_methods=copy.deepcopy(emission['pending_provider_methods']),
+        module_package_admission_pending=True,runtime_admission_complete=False)
+    result=copy.deepcopy(old)
+    name_units=sum(len(field['name'].encode('utf-16-le','surrogatepass'))//2 for field in fields)
+    result.update(schema=4,definition_profile=PROFILE,scope='One complete ordinary named generated Class reservation; not a hidden definition',
+        old_type_capacity=typ,type_capacity=typ+1,old_method_capacity=first_method,method_capacity=first_method+len(methods),
+        old_field_capacity=first_field,field_capacity=first_field+len(fields),
+        old_runtime_rows=old['runtime_rows'],runtime_rows=old['runtime_rows']+1,
+        old_name_units=old['name_units'],name_units=old['name_units']+name_units,
+        pages=(first_field+len(fields)+1023)//1024,named_additions=[record],
+        all_named_additions=copy.deepcopy(prior_named)+[record],new_named_classes=1,new_named_methods=len(methods),
+        new_named_fields=len(fields),new_HCD_slots=0,new_HCD_templates=0,
+        source_refs=copy.deepcopy(source_refs),source_only=True,compiled=False,linked=False,executed=False,fullGame=False)
+    occupancy(result)
+    need(result['all_slots']==old['all_slots']and result['templates']==old['templates']and
+         result['all_normal_additions']==old['all_normal_additions'],'Previous hidden/ordinary records changed')
+    return result

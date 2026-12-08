@@ -2788,6 +2788,141 @@ fn ordinary_named_fixture(mut f: Fixture) -> Fixture {
     f
 }
 
+fn named_inherited_field_fixture() -> Fixture {
+    fn raw_class(name: &str, parent: &str, declares_field: bool) -> (Vec<u8>, u16) {
+        let mut cp = Cp(vec![]);
+        let name = cp.utf(name);
+        let this = cp.words(7, &[name]);
+        let parent = cp.utf(parent);
+        let parent = cp.words(7, &[parent]);
+        let owner = cp.utf("q/Base");
+        let owner = cp.words(7, &[owner]);
+        let field = cp.utf("h");
+        let field_type = cp.utf("Ljava/lang/Object;");
+        let nt = cp.words(12, &[field, field_type]);
+        let reference = cp.words(9, &[owner, nt]);
+        let method = cp.utf("load");
+        let descriptor = cp.utf("(Lp/Generated;)Ljava/lang/Object;");
+        let code_name = cp.utf("Code");
+        let code = [0x2a, 0xb4, (reference >> 8) as u8, reference as u8, 0xb0];
+        let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+        for value in [0, 65, cp.0.len() as u16 + 1] {
+            u2(&mut bytes, value);
+        }
+        for entry in cp.0 {
+            bytes.extend(entry);
+        }
+        for value in [0x21, this, parent, 0, u16::from(declares_field)] {
+            u2(&mut bytes, value);
+        }
+        if declares_field {
+            for value in [4, field, field_type, 0] {
+                u2(&mut bytes, value);
+            }
+        }
+        for value in [1, 9, method, descriptor, 1, code_name] {
+            u2(&mut bytes, value);
+        }
+        u4(&mut bytes, 12 + code.len() as u32);
+        u2(&mut bytes, 1);
+        u2(&mut bytes, 1);
+        u4(&mut bytes, code.len() as u32);
+        bytes.extend(code);
+        for value in [0, 0, 0] {
+            u2(&mut bytes, value);
+        }
+        (bytes, reference)
+    }
+    let mut f = fixture(
+        "(Ljava/lang/Object;)Ljava/lang/Object;",
+        &[0x2a, 0xb0],
+        None,
+    );
+    let (raw, constant) = raw_class("p/Generated", "q/Base", false);
+    let class_file = write(f.dir.path(), "InheritedGenerated.class", &raw);
+    let capture = write(
+        f.dir.path(),
+        "inherited-capture.json",
+        &serde_json::to_vec(&serde_json::json!({"class_file":class_file})).unwrap(),
+    );
+    let mut provenance = f.template.provenance.clone();
+    provenance.class_file_sha256 = class_file.digest.sha256.clone();
+    provenance.capture_sha256 = capture.digest.sha256.clone();
+    let source = write(
+        f.dir.path(),
+        "inherited-provenance.json",
+        &serde_json::to_vec(&provenance).unwrap(),
+    );
+    f.template = derived_source::analyze_captured(
+        &CapturedInput {
+            class_file,
+            capture,
+            provenance: source,
+        },
+        &f.template.parent,
+    )
+    .unwrap();
+    f.definition.fields.clear();
+    let (base, _) = raw_class("q/Base", "java/lang/Object", true);
+    f.plan.original_types.push(OriginalType {
+        runtime_type_id: 40001,
+        class_file: write(f.dir.path(), "Base.class", &base),
+    });
+    f = ordinary_named_fixture(f);
+    let metadata = write(
+        f.dir.path(),
+        "inherited-field.json",
+        &serde_json::to_vec(&serde_json::json!({"field":{
+            "field_id":81,"holder":40001,"declared_slot":0,"offset":0,"storage_bytes":8,
+            "protected_receiver":4000001,"address_map_id":81
+        }}))
+        .unwrap(),
+    );
+    f.plan.bindings = vec![Binding::InstanceField(InstanceField {
+        constant,
+        holder: 40001,
+        declared_slot: 0,
+        field_id: 81,
+        offset: 0,
+        storage_bytes: 8,
+        metadata,
+        metadata_pointer: "/field".into(),
+    })];
+    f
+}
+
+#[test]
+fn named_inherited_field_uses_subclass_address_map_instead_of_exact_parent_layout() {
+    let f = named_inherited_field_fixture();
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("call boom_field_map81\n"));
+    assert!(!out.assembly.contains("call boom_object_check\n"));
+    assert_eq!(out.methods[0].original_pcs, vec![0, 1, 4]);
+}
+
+#[test]
+fn named_inherited_field_requires_exact_map_and_protected_subclass_constraint() {
+    for (key, value) in [
+        ("address_map_id", serde_json::Value::Null),
+        ("address_map_id", serde_json::json!(82)),
+        ("protected_receiver", serde_json::json!(40001)),
+    ] {
+        let mut f = named_inherited_field_fixture();
+        let Binding::InstanceField(binding) = &mut f.plan.bindings[0] else {
+            unreachable!()
+        };
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&binding.metadata.read_verified().unwrap()).unwrap();
+        metadata["field"][key] = value;
+        binding.metadata = write(
+            f.dir.path(),
+            "changed-inherited-field.json",
+            &serde_json::to_vec(&metadata).unwrap(),
+        );
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
+
 #[test]
 fn named_build_can_report_pending_bodies_without_link_or_runtime_admission() {
     let mut f = ordinary_named_fixture(virtual_fixture(false));

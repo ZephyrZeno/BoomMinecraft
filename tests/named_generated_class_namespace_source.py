@@ -1,0 +1,181 @@
+"""Raw Classfile metadata fixtures; these are not game execution tests."""
+import copy
+import hashlib
+import importlib.util
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('named_namespace_test_api', ROOT / 'scripts/named-generated-class-namespace-source.py')
+API = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(API)
+
+
+def class_bytes(name, parent, access, fields=(), methods=(), interfaces=()):
+    entries, indices = [], {}
+    def utf(value):
+        raw = value.encode('utf-8')
+        key = ('utf', value)
+        if key not in indices:
+            indices[key] = len(entries) + 1
+            entries.append(b'\1' + struct.pack('>H', len(raw)) + raw)
+        return indices[key]
+    def cls(value):
+        key = ('class', value)
+        if key not in indices:
+            text = utf(value)
+            indices[key] = len(entries) + 1
+            entries.append(b'\7' + struct.pack('>H', text))
+        return indices[key]
+    this, super_ = cls(name), cls(parent) if parent else 0
+    itfs = [cls(value) for value in interfaces]
+    encoded_fields = [struct.pack('>4H', flags, utf(field), utf(desc), 0) for field, desc, flags in fields]
+    encoded_methods = []
+    for method, flags in methods:
+        mname, desc, attribute = utf(method), utf('()V'), utf('Code')
+        code = struct.pack('>HHI', 0, 0 if flags & 8 else 1, 1) + b'\xb1\0\0\0\0'
+        encoded_methods.append(struct.pack('>5HI', flags, mname, desc, 1, attribute, len(code)) + code)
+    return (b'\xca\xfe\xba\xbe\0\0\0A' + struct.pack('>H', len(entries) + 1) + b''.join(entries) +
+            struct.pack('>4H', access, this, super_, len(itfs)) + b''.join(struct.pack('>H', i) for i in itfs) +
+            struct.pack('>H', len(fields)) + b''.join(encoded_fields) + struct.pack('>H', len(methods)) +
+            b''.join(encoded_methods) + b'\0\0')
+
+
+class NamedNamespaceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        def source(name, blob):
+            path = Path(self.temp.name) / name
+            path.write_bytes(blob)
+            return dict(path=str(path), digest=dict(size=len(blob), sha256=hashlib.sha256(blob).hexdigest()))
+        declarations = [('java/lang/Object', '', 0x21, []),
+                        ('p/Base', 'java/lang/Object', 0x21, [('h', 'Ljava/lang/Object;', 4)]),
+                        ('p/I', 'java/lang/Object', 0x601, [])]
+        originals, classes = [], []
+        for cid, (name, parent, flags, fields) in enumerate(declarations):
+            ref = source(str(cid) + '.class', class_bytes(name, parent, flags, fields))
+            originals.append(dict(runtime_type_id=cid, class_file=ref))
+            classes.append(dict(id=cid, name=name, origin=dict(loader='bootstrap', sha256=ref['digest']['sha256'])))
+        inherited = dict(member=dict(owner=1, index=0, name='h', descriptor='Ljava/lang/Object;', access=4),
+                         offset=0, reference=True, storage_bytes=8)
+        layout = dict(class_id=1, source_sha256=classes[1]['origin']['sha256'],
+                      candidate=dict(class_=1, payload_bytes=8, reference_prefix=1, fields=[inherited]))
+        layout['candidate']['class'] = layout['candidate'].pop('class_')
+        old = dict(slots=[dict(type_id=3, methods=[dict(id=10)], static_field=dict(id=20))],
+                   all_normal_additions=[], templates=[dict(index=0)], definition_capacity=1,
+                   definition_type_base=3, type_capacity=4, method_capacity=11, field_capacity=21,
+                   runtime_rows=4, name_units=1)
+        old['all_slots'] = copy.deepcopy(old['slots'])
+        ref = source('generated.class', class_bytes('p/Generated', 'p/Base', 0x31,
+            [('m0', 'Ljava/lang/reflect/Method;', 0x1a), ('m1', 'I', 0x0a)],
+            [('<init>', 1), ('run', 1), ('<clinit>', 8)], ['p/I']))
+        raw = API.I.Source(Path(ref['path']).read_bytes())
+        sha = hashlib.sha256(b'\xb1').hexdigest()
+        template = dict(schema=1, symbolic_decode_complete=True, key='fixture-key',
+            provenance=dict(hidden=False, definition_flags=0, class_data_present=False, loader='bootstrap', module='65:jdk.proxy1'),
+            input=dict(class_file=ref), name=raw.name, superclass=raw.parent, interfaces=raw.interfaces,
+            access=raw.access, major=65,
+            fields=[dict(field, ordinal=i) for i, field in enumerate(raw.fields)],
+            methods=[dict(method, ordinal=i, code_sha256=sha) for i, method in enumerate(raw.methods)])
+        definition = dict(runtime_type_id=4, logical_class_id=4, template='fixture-key', key='definition-key',
+            loader='bootstrap', class_data_present=False, methods=[11, 12, 13], fields=[21, 22])
+        emission = dict(bytecode_type_verified=True, assembly_emitted=True, runtime_admission_complete=False,
+            template_key='fixture-key', runtime_type_id=4, definition=definition,
+            methods=[dict(method, ordinal=i, method_uid=11+i, original_code_sha256=sha) for i, method in enumerate(raw.methods)],
+            pending_provider_methods=[])
+        capture = dict(verified=True, ClassLoader_NULL=True, bootstrap_loader_key=0, Context_kind=0,
+            pending_clear=True, Context_or_Java_or_code_writes=False, class_name=dict(text='p.Generated'), expected_Classfile=ref)
+        module = dict(loader_id=0, module_id=65, canonical_Module=1, name='jdk.proxy1',
+                      publication_retained_at_next_failure=True, owned_buffers=0)
+        self.args = [old, template, emission, capture, module, originals, layout, classes]
+        self.sources = dict(fixture=ref)
+
+    def reserve(self):
+        return API.reserve(*self.args, source_refs=self.sources)
+
+    def test_complete_visible_named_class_has_separate_ledger(self):
+        old = copy.deepcopy(self.args[0])
+        ns = self.reserve()
+        row, = ns['named_additions']
+        self.assertEqual((ns['type_capacity'], ns['method_capacity'], ns['field_capacity']), (5, 14, 23))
+        self.assertEqual((ns['new_HCD_slots'], ns['new_HCD_templates']), (0, 0))
+        self.assertEqual(ns['all_slots'], old['all_slots'])
+        self.assertEqual(ns['templates'], old['templates'])
+        self.assertEqual(self.args[0], old)
+        self.assertEqual(row['runtime_class_name'], 'p.Generated')
+        self.assertEqual(row['access_domain_alias'], 4)
+        self.assertEqual([m['frame_flags'] for m in row['methods']], [1, 0, 0])
+        self.assertEqual(row['initializer'], 13)
+        self.assertFalse(row['class_mirror']['flags'] & 2)
+        self.assertEqual((len(row['static_fields']), len(row['own_instance_fields'])), (2, 0))
+        self.assertEqual((row['layout']['payload_bytes'], row['layout']['reference_prefix']), (8, 1))
+        self.assertEqual(row['type']['ancestors'], [0, 1, 2])
+
+    def test_all_method_and_field_ordinals_are_checked(self):
+        for index, key, value in [(1, 'ordinal', 0), (0, 'access', 8), (2, 'original_code_sha256', '0'*64)]:
+            saved = copy.deepcopy(self.args[2])
+            self.args[2]['methods'][index][key] = value
+            with self.assertRaises(ValueError): self.reserve()
+            self.args[2] = saved
+        self.args[1]['fields'][1]['ordinal'] = 0
+        with self.assertRaises(ValueError): self.reserve()
+
+    def test_exact_compiler_identity_tail_is_required(self):
+        self.args[2]['definition']['fields'][1] += 1
+        with self.assertRaises(ValueError): self.reserve()
+
+    def test_inherited_field_completeness_and_offsets_are_checked(self):
+        for mutation in ('missing', 'duplicate', 'offset', 'width', 'declaration', 'prefix'):
+            saved = copy.deepcopy(self.args[6])
+            candidate = self.args[6]['candidate']
+            if mutation == 'missing': candidate['fields'] = []
+            elif mutation == 'duplicate': candidate['fields'] *= 2
+            elif mutation == 'offset': candidate['fields'][0]['offset'] = 1
+            elif mutation == 'width': candidate['fields'][0]['storage_bytes'] = 4
+            elif mutation == 'declaration': candidate['fields'][0]['member']['access'] = 1
+            else: candidate['reference_prefix'] = 0
+            with self.assertRaises(ValueError, msg=mutation): self.reserve()
+            self.args[6] = saved
+
+    def test_observed_loader_name_module_and_bytes_are_checked(self):
+        for container, key, value in [(3, 'ClassLoader_NULL', False), (3, 'pending_clear', False),
+                                      (3, 'Context_or_Java_or_code_writes', True), (4, 'loader_id', 1),
+                                      (4, 'module_id', 64), (4, 'owned_buffers', 1)]:
+            saved = copy.deepcopy(self.args[container])
+            self.args[container][key] = value
+            with self.assertRaises(ValueError): self.reserve()
+            self.args[container] = saved
+        self.args[3]['class_name']['text'] = 'p.Other'
+        with self.assertRaises(ValueError): self.reserve()
+
+    def test_raw_class_hash_mismatch_is_rejected(self):
+        path = Path(self.args[1]['input']['class_file']['path'])
+        path.write_bytes(path.read_bytes() + b'\0')
+        with self.assertRaises((ValueError, AssertionError)): self.reserve()
+
+    def test_original_binary_name_collision_is_rejected(self):
+        self.args[7].append(dict(id=3, name='p/Generated', origin=dict(loader='bootstrap', sha256='0'*64)))
+        with self.assertRaises(ValueError): self.reserve()
+
+    def test_previous_identity_gap_is_rejected(self):
+        self.args[0]['type_capacity'] += 1
+        with self.assertRaises(ValueError): self.reserve()
+
+    def test_source_receipts_are_required(self):
+        self.sources = {}
+        with self.assertRaises(ValueError): self.reserve()
+
+    def test_default_interface_initialization_is_source_derived(self):
+        ref = self.args[5][2]['class_file']
+        blob = class_bytes('p/I', 'java/lang/Object', 0x601, methods=[('defaultMethod', 1)])
+        Path(ref['path']).write_bytes(blob)
+        ref['digest'] = dict(size=len(blob), sha256=hashlib.sha256(blob).hexdigest())
+        self.args[7][2]['origin']['sha256'] = ref['digest']['sha256']
+        self.assertEqual(self.reserve()['named_additions'][0]['initialization_interfaces'], [2])
+
+
+if __name__ == '__main__':
+    unittest.main()
