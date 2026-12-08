@@ -1,0 +1,29 @@
+{
+  "schema": "class_archive_dependency_ABI_v1",
+  "extends": "class-shared-archive-abi.json",
+  "symbol": "boom_class_shared_archive_dependency",
+  "arguments": "RCX Context32*, RDX actual CorePool128*, R8D Source direct-super/interface ClassID, R9D actual nonnull child defining-loader key1/2",
+  "scope": "Internal VM acquisition for a Source-qualified direct dependency of an ordinary builtin nonnull-loader definition. The caller binds the actual native loader/module and complete original hierarchy before calling. Not an arbitrary Java lookup or a custom-loader adapter.",
+  "return": "Canonical actually defined Class oop, or zero preserving the first existing/new Context error. Does not initialize the target or grant an incomplete negative lookup.",
+  "runtime": {
+    "implementation": "x86-64 assembly",
+    "metadata": "Same immutable Core/Definition/Find/Archive/Manifest Source epoch and actual VM heap/cookie as the original engine",
+    "owner": "Exact existing thread owner, bounded recursive root frames and failure cleanup; no new control or root bank",
+    "acquisition": "Existing csar_dependency: read-only current Core probe; actual original JAR acquisition or independently admitted bootstrap operation when required",
+    "Java_protocol": "Existing original Manifest construction, AppClassLoader package/sealing checks, SecureClassLoader definition and PD cache, native reserve/commit/abort and addClass retention remain unchanged",
+    "delegation": "E2 publication only after actual successful dependency acquisition and genuine canonical E1; an existing mirror alone never grants definition",
+    "locks": "No Core/Access SRW lock held across original Java callbacks; cross-thread archive ownership remains explicitly unprovided",
+    "coverage": [0, 0, 0],
+    "new_mutable_state": false,
+    "new_oop_roots": 0
+  },
+  "definition_caller": {
+    "changed_procedure": "cdb_dependencies_and_module",
+    "bootstrap_definitions": "Original strict Core lookup unchanged",
+    "nonnull_definitions": "Pass original dependency ClassID and current child defining loader, then retain all Context/pending/canonical Class checks",
+    "other_definition_procedures": "Unchanged, including protection-domain validation and reserve/commit/abort"
+  },
+  "validation": "Reversible current-source derivation, complete original procedure and root-bank preservation, independent paired assembly and whole COFF, exact linked PE and actual unchanged original-entry execution are separate obligations. Source tests do not prove native negative/race behavior or game startup.",
+  "invalidation": "Changed Class bytes, original Java callbacks, hierarchy, loader/module/package/PD origin, metadata, runtime or transformation profile requires new Source and image qualification.",
+  "full_game_ready": false
+}
