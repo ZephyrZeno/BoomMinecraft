@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "name": "RARR48/1",
+  "architecture": "Windows_x64_pure_MASM",
+  "service": "boom_provider_reflection_array_read",
+  "signature": "RCX=Context32*, RDX=argv[array oop,index int for get], R8=pool*, R9D=operation; RAX=length or element oop",
+  "operations": {"getLength": 0, "get": 1},
+  "pool": {
+    "bytes": 48,
+    "magic": "0x52524152",
+    "abi": 1,
+    "offsets": {"heap_cell_Q": 8, "RTYP_Q": 16, "original_box_entries_Q": 24, "box_count_D": 32, "reserved_D": 36, "reserved_Q": 40},
+    "box_count": 8,
+    "reserved": 0
+  },
+  "primitive_order": ["boolean", "byte", "char", "short", "int", "long", "float", "double"],
+  "boxing": "source-bound original normal Java valueOf(Context32*,argv[bits]); no host boxing or synthetic Java wrapper",
+  "reference_elements": "return original element oop including null; multidimensional arrays are reference arrays",
+  "validation": ["incoming kind and pending preserved", "real heap contains", "validated runtime row", "exact component kind and element shift", "signed int index and Java length bounds"],
+  "Context32": {"entry": "kind0 and pending16 clear", "opaque24": "never read or written", "raw_failures": {"null_array": 4, "not_array": 18, "bad_index": 2, "bad_protocol": 7, "missing_box_entry": 20}, "callback_failure": "propagate kind/pending unchanged", "Java_Throwable_materialization": "separate caller exception domain"},
+  "automatic_GC": false,
+  "additional_native_oop_roots": 0,
+  "runtime_admission_complete": false,
+  "unsupported": ["set", "primitive getters and setters"]
+}

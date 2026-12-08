@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-最新编译进展见[生成类依赖记录](docs/GENERATED_PROVIDER_DEPENDENCIES.md)，最近一次实际入口运行见[启动验证记录](docs/BOOTSTRAP_CLASS_DEFINITION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
+最新实现进展见[数组反射汇编记录](docs/REFLECTION_ARRAY_READ.md)，最近一次实际入口运行见[启动验证记录](docs/BOOTSTRAP_CLASS_DEFINITION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
 
 ## 文档
 
