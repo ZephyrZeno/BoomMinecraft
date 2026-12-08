@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-最新实现与验证见[引用型字节码自动绑定](docs/REFERENCE_DATAFLOW_LAMBDAFORM.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
+最新实现与验证见[Windows 时区原生桥接](docs/WINDOWS_TIMEZONE_NATIVE.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
 
 ## 文档
 
