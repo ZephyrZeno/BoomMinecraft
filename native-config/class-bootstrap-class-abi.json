@@ -1,0 +1,26 @@
+{
+  "schema": "original_java_base_class_definition_abi_v1",
+  "abi": 1,
+  "kernel": "native/providers/class_define_bootstrap_class.asm.inc",
+  "composition": "Append to the exact source-owned builtin definition TU after its existing Object/interface operations; reuse the unchanged private validators, canonical mirror/PD helpers and strict transaction.",
+  "exports": {
+    "boom_class_define_bootstrap_class": "RCX Context32*, RDX Pool192*, R8D original ClassID, R9D operation0; mirror or0",
+    "boom_class_define_bootstrap_acquire": "Same arguments; recursively acquire qualified bootstrap dependencies, or return an already committed canonical Class",
+    "boom_class_define_bootstrap_dependencies": "Same arguments; requested child must carry independently qualified native policy4; acquire only its dependencies, returning EAX0 success/1 failure"
+  },
+  "policy5": "VM-only structural definition of an immutable original bootstrap jdk:java.base ordinary class. Exact original declarations, fields, ConstantValues, initializer inventory, TYPE, instance layout, current RTYP, JCLS, MHRM/NMTH, module/package and original null-PD binding must be source-qualified. This profile grants no Java Code execution, initialization, native implementation or instance-allocation admission.",
+  "policy4": "The existing public defineClass1 NULL-loader route still requires independently qualified executable policy4. A new precheck acquires qualified original dependencies before the unchanged dependency/module/PD/transaction checks. This extension produces no policy4 records.",
+  "native_policy5": "The public Java native defineClass1 route continues to reject5; metadata and a null loader do not grant it public definition admission.",
+  "identity": "Policy5 requires definer0/module0, self PD alias, a nonroot ordinary TYPE kind1, JCLS flags1 and the actual TYPE superclass pointer. The immutable byte-book CID/loader/flags/range and direct dependency list must agree. Dependencies are actual superclass first, then original direct interfaces.",
+  "acquisition": "Probe the real current Core registry first. A positive result must equal the canonical current JCLS Class-root slot. Otherwise recursively acquire only Object policy0, qualified interface policies2/3 or ordinary policy5; then run the corresponding existing/new trusted definition entry.",
+  "recursion": "Per-invocation depth bound128, no global depth counter. Source producer independently rejects cycles, incomplete closure and unsupported dependency policies. Native metadata self-edges are invalid; unsupported depth or absent policy/record is explicit kind20.",
+  "transaction": "Use original cdb_dependencies_and_module and cdb_define_transaction: actual parent/interface E1 entries, live java.base Module, bootstrap loader root0, real canonical Class mirror, healthy native-null PD and strict reserve/commit/abort. Source state remains zero; no Class or dictionary entry is fabricated.",
+  "initialization": "No represented constructor or class initializer is called by these operations; original fields and initializer metadata are preserved. Existing definitions return their exact canonical Class rather than creating a second definition.",
+  "Context": "Null Context returns without dereference. Incoming nonzero kind or any nonzero pending QWORD is preserved. Clear-context malformed metadata uses7; unprovided policy/domain/closure uses20. A parent failure prevents child publication.",
+  "synchronization": "The existing Core SRW lock and definition transaction own state/publication synchronization. No Java callback runs while that lock is held. A reservation race remains an explicit existing transaction failure; no multi-core gameplay speedup is claimed.",
+  "qualification_API": "scripts/bootstrap-original-class-source.py",
+  "projection_API": "scripts/class-define-bootstrap-class-source.py",
+  "coverage": [0, 0, 0],
+  "loaded_state_seeded": false,
+  "full_game_ready": false
+}
