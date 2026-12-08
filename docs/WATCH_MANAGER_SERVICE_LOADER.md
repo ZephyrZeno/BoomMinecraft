@@ -44,6 +44,6 @@
 
 最早的诊断写入位于已核对机器码的 `boom_diagnostic_stop`，对应原版私有原生方法 `Class.getRawAnnotations()byte[]`，UID 41438、诊断行 106782。原生入口观测到的接收者表示 `AbstractStyleNameConverter$Black`，类型 51562；其锁定原版 Classfile 包含 28 字节 `RuntimeVisibleAnnotations`。
 
-最终 Context 为 `PatternParser` 构造器（UID 507705）、PC 117；该 PC 对应最后检查过的 `ConverterKeys` Class 字面量，实际原生接收者通过单独观测确定。下一步实现汇编原生注解字节读取，返回原版真实属性内容，并保留缺失属性的 NULL 语义及原始常量池归属。
+最终 Context 为 `PatternParser` 构造器（UID 507705）、PC 117；该 PC 对应最后检查过的 `ConverterKeys` Class 字面量，实际原生接收者通过单独观测确定。后续已实现并实际观测该汇编原生入口返回真实注解字节，见[Class 注解字节读取](CLASS_RAW_ANNOTATIONS.md)，其中记录了新的阻塞。
 
 本地 `.boom/watch-manager-service-loader-v815-a` 保留来源、编译、配对汇编、PE、原版入口及构造器/方法观测回执；关键入口为 `Code-source-handoff.json`、`PE-a/verification.json`、`run-a/strict-reports.json`、`run-defined-state-a/verification.json` 和 `next-original-Source-a.json`。开发命令见[开发文档](DEVELOPMENT.md)。所有辅助进程无窗口运行；本轮没有账号、世界、桌面操作或图形启动测试。
