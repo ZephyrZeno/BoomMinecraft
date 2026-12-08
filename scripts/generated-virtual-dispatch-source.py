@@ -166,7 +166,7 @@ class VirtualDispatchProjector:
                     Class_SHA256=row[3], Code_SHA256=row[4], normal_entry=f'boom_m{method}')
 
 
-def dispatch_symbols(projection, *, label=None):
+def dispatch_symbols(projection, *, label=None, scope=None):
     """Deterministic declaration table and per-constraint thunk names."""
     resolved = projection['resolved_method']
     owner, constraint = projection['symbolic_owner'], projection['receiver_constraint']
@@ -179,14 +179,21 @@ def dispatch_symbols(projection, *, label=None):
     result = dict(label=label or f'boom_generated_virtual_dispatch_{suffix}',
         table=f'boom_generated_virtual_table_{resolved}', rows=f'boom_generated_virtual_rows_{resolved}',
         constraints=f'boom_generated_virtual_constraints_{suffix}')
+    # Multiple generated Classes may refer to the same original declaration.
+    # Their entry labels alone do not disambiguate an exported table. Preserve
+    # the legacy API by default; explicit scopes qualify all internal symbols.
+    if scope is not None:
+        _require(isinstance(scope,str)and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*',scope),
+                 'Explicit valid generated dispatch scope required')
+        result.update(table=scope+'_table',rows=scope+'_rows',constraints=scope+'_constraints')
     _require(all(re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name) for name in result.values()),
              'Invalid compiler-owned assembly symbol')
     return result
 
 
-def render_virtual_dispatch(projection, *, label=None):
+def render_virtual_dispatch(projection, *, label=None, scope=None):
     """Render one DSPV1/constraints/leaf-thunk module; no direct-call fallback."""
-    names = dispatch_symbols(projection, label=label)
+    names = dispatch_symbols(projection, label=label, scope=scope)
     owner, constraint = projection['symbolic_owner'], projection['receiver_constraint']
     rows, array_target = projection['rows'], projection['array_target']
     _require(rows and [row['receiver'] for row in rows] == sorted({row['receiver'] for row in rows}),

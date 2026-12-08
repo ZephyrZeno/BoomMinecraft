@@ -1,0 +1,31 @@
+{
+  "schema": "observed_application_named_structure_definition_ABI_v1",
+  "extends": "class-define-builtin-abi.json",
+  "policy": 7,
+  "scope": "Exact self-backend verified ordinary generated Class with a canonical nonnull built-in loader, actual dynamic Module and runtime package, and the original native NULL PD argument. Structural definition is separate from Java execution/provider admission.",
+  "required_source": [
+    "Actual clean native request, complete raw Class bytes and original binary name",
+    "All declared methods, original Code/PC/CFG/handlers, actual compiler identities, and every field declaration",
+    "One source epoch for the current registry, matcher, definition, archive and all coupled capacities",
+    "Complete metadata, static/failure and new literal roots before linking/execution"
+  ],
+  "runtime": {
+    "nonnull_loader_ids": [1, 2],
+    "NULL_PD_only_for_exact_owned_policy7_record": true,
+    "canonical_loader_root_and_Module_loader_directory_and_actual_Class_fields_required": true,
+    "Core_owned_phase1_token_cookie_heap_epoch_CID_NameID_required": true,
+    "Core_ledger_slot": "defining_loader * Core.name_capacity + NameID (both definition phase/token rows and E1 entries)",
+    "ClassLoader_addClass": "Original Java callback, outside Core/Access locks, before native commit",
+    "parents": "Existing genuine committed parent ledger checks; no application type is sent through bootstrap-only acquire",
+    "lock_order": "Core.Control.SRW exclusive -> Access.RW exclusive",
+    "publisher_writes": "Only own raw NULL PD root and own bound flag; no Context/Class/E1/definition phase writes",
+    "generic_Access_binder_and_PD_reader": "Unchanged"
+  },
+  "execution": {
+    "policy4_granted": false,
+    "Java_execution_admitted": false,
+    "pending_provider_diagnostics_retained": true
+  },
+  "invalidation": "Any Class, loader/module/package, namespace, verifier, compiler, metadata/root, provider or runtime change requires source and actual-image requalification.",
+  "full_game_ready": false
+}

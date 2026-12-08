@@ -18,16 +18,17 @@ require = B.require
 def extend_reference_sort(model, sorts, record, qualification, new_sort_artifact):
     B.pool_assembly(model, sorts)
     cid = record['type_id']
-    require(qualification['verified'] is True and qualification['policy'] == 6
+    require(qualification['verified'] is True and
+            (qualification['loader'],qualification['policy'])in((0,6),(1,7),(2,7))
             and qualification['bytecode_type_verification_complete'] is True
             and qualification['class_id'] == cid == model['type_capacity']
             and qualification['original_Class_SHA256'] == record['source_sha256']
             and qualification['name'] == record['raw_class_name'], 'Exact verified ordinary Class at the sort tail required')
     mirror = record['class_mirror']
     require(record['hidden'] is False and mirror['flags'] == 0 and mirror['type_id'] == cid
-            and mirror['loader'] == qualification['loader'] == 0
+            and mirror['loader'] == qualification['loader']
             and mirror['module'] == qualification['module'] > 0,
-            'Concrete ordinary bootstrap reference in its dynamic module required')
+            'Concrete ordinary reference in its qualified loader and dynamic module required')
     extended = sorts + bytes([1])
     require(new_sort_artifact['digest'] == dict(size=len(extended), sha256=hashlib.sha256(extended).hexdigest()),
             'Complete extended sort bytes must be pinned')

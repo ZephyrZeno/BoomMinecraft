@@ -22,8 +22,11 @@ V = module('verify-translation-ir')
 need = N.need
 
 
-def qualify(record, template, emission, raw):
+def qualify(record, template, emission, raw, *, expected_loader=0, policy=6):
     """Pure source checks; callers also pin/review all coupled metadata objects."""
+    need(type(expected_loader)is int and type(policy)is int and
+         (expected_loader,policy)in((0,6),(1,7),(2,7)),
+         'Explicit bootstrap or nonnull built-in structural definition profile required')
     need(record['definition_profile'] == N.PROFILE and record['hidden'] is False
          and record['class_data_present'] is False and record['runtime_admission_complete'] is False,
          'Unadmitted ordinary generated Class required')
@@ -32,10 +35,10 @@ def qualify(record, template, emission, raw):
     need(record['class_id'] == cid and record['source_sha256'] == sha
          and source.name == record['raw_class_name'] == template['name']
          and source.name.replace('/', '.') == record['runtime_class_name'] == record['defined_name']
-         and mirror['type_id'] == cid and mirror['loader'] == 0
+         and mirror['type_id'] == cid and mirror['loader'] == expected_loader
          and mirror['module'] > 0 and mirror['flags'] == 0
          and record['access_domain_alias'] == cid and record['ordinary_name_has_no_hidden_suffix'] is True,
-         'Exact bootstrap/dynamic-module named identity required')
+         'Exact loader/dynamic-module named identity required')
     need(int.from_bytes(raw[6:8], 'big') == mirror['major'] == template['major'] == 65
          and source.access == mirror['raw_access'] == template['access'] and not source.access & 0xa200
          and source.parent == template['superclass'] and source.interfaces == template['interfaces'],
@@ -69,7 +72,7 @@ def qualify(record, template, emission, raw):
     need(emission['assembly'] == ''.join(m['assembly'] for m in emission['methods'])
          and hashlib.sha256(emission['assembly'].encode()).hexdigest() == emission['assembly_sha256'], 'Complete generated emission differs')
     return dict(verified=True, Source_only=True, class_id=cid, original_Class_SHA256=sha,
-                name=source.name, loader=0, module=mirror['module'], policy=6,
+                name=source.name, loader=expected_loader, module=mirror['module'], policy=policy,
                 bytecode_type_verification_complete=True, methods=methods, Code_bytes=code_bytes, handlers=handlers,
                 field_count=len(source.fields), pending_provider_methods=copy.deepcopy(emission['pending_provider_methods']),
                 Java_execution_admitted=False, class_initialization_admitted=False,
@@ -77,7 +80,8 @@ def qualify(record, template, emission, raw):
 
 
 def admit_definition(definition, qualification):
-    need(qualification['verified'] is True and qualification['policy'] == 6
+    need(qualification['verified'] is True and
+         (qualification['loader'],qualification['policy'])in((0,6),(1,7),(2,7))
          and qualification['bytecode_type_verification_complete'] is True
          and qualification['Java_execution_admitted'] is False and qualification['executable_policy4_granted'] is False,
          'Separate structural source qualification required')
@@ -86,10 +90,10 @@ def admit_definition(definition, qualification):
     need(len(rows) == 1, 'One original generated definition row required')
     row = rows[0]
     need(row['policy'] == 0 and row['ordinary_generated'] is True and row['executable_admission_pending'] is True
-         and row['name'] == qualification['name'] and row['defining_loader'] == 0 and row['module'] == qualification['module']
+         and row['name'] == qualification['name'] and row['defining_loader'] == qualification['loader'] and row['module'] == qualification['module']
          and row['original_Class_SHA256'] == qualification['original_Class_SHA256'] and row['definition_state_initialized'] is False,
-         'Only the exact uninitialized ordinary generated row can receive structural policy6')
-    row.update(policy=6, verified_generated_structure=True, bytecode_type_verification_complete=True,
+         'Only the exact uninitialized ordinary generated row can receive its structural policy')
+    row.update(policy=qualification['policy'], verified_generated_structure=True, bytecode_type_verification_complete=True,
                target_Java_initialization_admitted=False, target_Java_execution_admitted=False)
     return result
 

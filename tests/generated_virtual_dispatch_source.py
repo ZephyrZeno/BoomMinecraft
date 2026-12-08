@@ -153,6 +153,18 @@ class VirtualSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             API.VirtualDispatchProjector(duplicate, self.layouts, lambda row: self.raw[row['id']])
 
+    def test_explicit_scopes_disambiguate_same_declaration_tables_without_changing_rows(self):
+        plan=self.projector.project(1,'clear','()V')
+        legacy=API.render_virtual_dispatch(plan,label='entry_a')
+        scoped=API.render_virtual_dispatch(plan,label='entry_a',scope='proxy_a_cp1')
+        old=API.dispatch_symbols(plan,label='entry_a');new=API.dispatch_symbols(plan,label='entry_a',scope='proxy_a_cp1')
+        restored=scoped
+        for key in('table','rows','constraints'):restored=restored.replace(new[key],old[key])
+        self.assertEqual(restored,legacy)
+        other=API.dispatch_symbols(plan,label='entry_b',scope='proxy_b_cp1')
+        self.assertNotEqual(new['table'],other['table'])
+        with self.assertRaises(ValueError):API.render_virtual_dispatch(plan,scope='invalid:scope')
+
 
 if __name__ == '__main__':
     unittest.main()

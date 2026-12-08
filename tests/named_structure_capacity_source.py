@@ -68,6 +68,13 @@ class ReferenceSortExtensionTests(unittest.TestCase):
         self.model['type_sort_table'] = self.ref(self.sorts)
         with self.assertRaises(ValueError): self.project()
 
+    def test_application_reference_tail_requires_its_distinct_structural_profile(self):
+        self.record['class_mirror']['loader']=2;self.qualification.update(loader=2,policy=7,module=65)
+        model,sorts=self.project();self.assertEqual(model['type_capacity'],13)
+        self.assertEqual(sorts,self.sorts+b'\1')
+        self.qualification['policy']=6
+        with self.assertRaises(ValueError):self.project()
+
 
 if __name__ == '__main__':
     unittest.main()

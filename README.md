@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-最新实现与验证见[应用加载器代理类翻译](docs/APPLICATION_PROXY_TRANSLATION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
+最新实现与验证见[代理类合流与定义链路](docs/APPLICATION_PROXY_TRANSLATION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
 
 ## 文档
 
