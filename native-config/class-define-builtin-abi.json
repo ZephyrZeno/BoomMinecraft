@@ -49,9 +49,9 @@
   "Row64": {
     "D0_ClassID": "source original Class/type ID below current capacity",
     "D4_NameID": "current complete canonical internal-name directory index",
-    "D8_defining_loader_key": "0 bootstrap,1 platform,2 application; native1 accepts nonnull actual singleton only for1/2",
+    "D8_defining_loader_key": "0 bootstrap (NULL native loader),1 platform,2 application; nonnull arguments must equal the original singleton for1/2",
     "D12_module_key": "exact current JCLS Row48 module ID",
-    "D16_policy": "1 exact original nonhidden named Java defineClass1 builtinNonnull profile, only definer1/2; 0 Source-proven bootstrap dependency-only reference, rejected by this native. Other values invalid. The complete profile evidence accompanies each row.",
+    "D16_policy": "1 exact original nonhidden named Java defineClass1 builtinNonnull profile, only definer1/2; 4 separately Source-qualified executable named Class for NULL/bootstrap native definer0. Policy0 remains a bootstrap dependency-only reference, rejected by this native. Policies2/3 belong to their separate trusted VM interface entry and are rejected here. Policy4 requires complete byte/Code/TYPE/metadata/module/dependency qualification before a producer may emit it; NULL alone never grants admission.",
     "D20_parent_ClassID": "exact original direct superclass, orFFFFFFFF for absent parent",
     "D24_dependency_first": "DWORD index into Pool.Q88",
     "D28_dependency_count": "direct parent if present followed by direct interfaces in original Classfile order",
@@ -65,13 +65,13 @@
   },
   "native1_policy": {
     "accepted_loaders": "nonnull actual PLATFORM_LOADER or APP_LOADER, Source key1/2; verify original SALC publication/static identity, use original runtime bind_loader to publish that same actual loader, and recheck JCLS identity. For app unnamed module only, obtain the real module via original JCLG.Q104 getUnnamedModule, then original bind_module. All this precedes reservation and holds no definition lock; every other module requires its actual existing root.",
-    "bootstrap_or_null_loader": "kind20; bootstrap predefinition is a separate trustworthy VM operation with its own actual completion proof",
+    "bootstrap_or_null_loader": "NULL identifies bootstrap key0 without calling or initializing ClassLoaders. JCLS loader-root0 must remain NULL. The complete original byte slice still passes the matcher and exact loader/name/row joins. Native bootstrap definitions require separately qualified policy4; policy0 and trusted VM interface policies remain rejected. This adds no policy4 Source rows by itself.",
     "custom_loader": "kind20, never borrow parent-loader identity",
     "bytes": "Real current-heap byte[], exact bounded original slice through boom_class_bytes_match; hash alone cannot establish identity",
     "name": "Null derives name from the matched original Class. Nonnull uses real original String layout/heap ownership, complete compact-string decode, dot-to-slash normalization, hash and every UTF16 unit compared with the matched Source NameID. Arrays/unprovided/mismatched names are explicit failure, never healthy success.",
-    "PD": "Before Java retention or publication, call existing boom_class_protection_domain_service with the actual canonical mirror and CLPD pool. Require nonnull current PD exactly equal original argv+40. Read only; no root/bound/alias writes and no legacy/startup binder calls.",
+    "PD": "Before Java retention or publication, call existing boom_class_protection_domain_service with the actual canonical mirror and CLPD pool. Require the current PD exactly equal original argv+40; nonnull loaders additionally require a nonnull PD, while native bootstrap permits exact NULL equality. Read only; no root/bound/alias writes and no legacy/startup binder calls.",
     "module_package": "Preserve actual original Java package/sealing protocol and Source-proven module/loader/package identities. Row numbers alone do not publish runtime packages or modules.",
-    "retention": "Call source-bound original addClass with actual nonnull loader and canonical mirror after reservation and all validation. No Java callback while Core/Access locks are held. No fake callback or host Java field writes.",
+    "retention": "Call source-bound original addClass with actual nonnull loader and canonical mirror after reservation and all validation. Bootstrap has no Java loader receiver and retains its canonical mirror in the registered JCLS bank. No NULL-receiver addClass, Java callback while Core/Access locks are held, fake callback or host Java field writes.",
     "commit": "DefinitionState owns reserve/commit/abort and duplicate rejection. Reserve before raw mirror/retention; actual parents/interfaces already defined; commit only after all definition work succeeds. Successful commit publishes exactly E1 to Core. Core publication idempotence is not permission for duplicate defineClass success.",
     "failure": "Abort a still-owned uncommitted reservation while preserving the original Context and existing PD/ledger. A successful definition is retained if later postDefineClass or clinit fails; those later failures never undo definition.",
     "initiating_loader": "This native establishes the defining loader only. Delegated child initiation comes from a separate real successful Java loadClass operation, not parent definition or Source parent links."

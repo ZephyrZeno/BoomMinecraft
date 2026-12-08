@@ -653,6 +653,8 @@ cdb_t_zero_request:
  jne cdb_t_fail
  test rdi,rdi
  jz cdb_t_boot_PD
+ test r15,r15
+ jz cdb_t_native_boot_PD
  test rax,rax
  jz cdb_t_gap
  cmp rax,QWORD PTR [rdi+40]
@@ -666,6 +668,11 @@ cdb_t_zero_request:
  jne cdb_t_fail
  cmp QWORD PTR [rbx+16],0
  jne cdb_t_fail
+ jmp cdb_t_commit
+cdb_t_native_boot_PD:
+ ; Match the original explicit PD, including NULL; no NULL addClass receiver.
+ cmp rax,QWORD PTR [rdi+40]
+ jne cdb_t_gap
  jmp cdb_t_commit
 cdb_t_boot_PD:
  test rax,rax
@@ -770,7 +777,7 @@ boom_class_define_builtin PROC FRAME
  jz cdb_gap
  mov rdx,QWORD PTR [rdi]
  test rdx,rdx
- jz cdb_gap
+ jz cdb_native_bootstrap_loader
  mov rcx,r14
  call boom_heap_contains
  test eax,eax
@@ -796,6 +803,17 @@ boom_class_define_builtin PROC FRAME
  test eax,eax
  jz cdb_gap
  mov r13d,eax
+ jmp cdb_native_loader_ready
+cdb_native_bootstrap_loader:
+ ; NULL is the real bootstrap definer; no ClassLoaders Java state is required.
+ mov rax,QWORD PTR [rsi+56]
+ cmp DWORD PTR [rax+84],0
+ je cdb_bad
+ mov rax,QWORD PTR [rax+56]
+ cmp QWORD PTR [rax],0
+ jne cdb_bad
+ xor r13d,r13d
+cdb_native_loader_ready:
  ; The matcher consumes exactly the original byte[] slice and actual definer.
  mov rax,QWORD PTR [rdi+16]
  mov QWORD PTR [rsp+32],rax
@@ -828,8 +846,17 @@ boom_class_define_builtin PROC FRAME
  jne cdb_bad
  cmp DWORD PTR [r12+16],0
  je cdb_gap
+ cmp DWORD PTR [r12+16],4
+ je cdb_native_bootstrap_policy
  cmp DWORD PTR [r12+16],1
  jne cdb_bad
+ test r13d,r13d
+ jz cdb_bad
+ jmp cdb_native_policy_ready
+cdb_native_bootstrap_policy:
+ test r13d,r13d
+ jnz cdb_bad
+cdb_native_policy_ready:
  mov eax,DWORD PTR [r12+32]
  imul rax,rax,40
  mov r10,QWORD PTR [rsi+32]
