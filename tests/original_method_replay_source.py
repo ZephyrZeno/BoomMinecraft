@@ -1,0 +1,165 @@
+"""Source-reader regressions, not runtime or missing-Class execution tests."""
+import copy
+import hashlib
+import importlib.util
+from pathlib import Path
+import struct
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('original_replay_test_API', ROOT / 'scripts/original-method-replay-source.py')
+API = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(API)
+
+
+def fixture(interface=False):
+    def utf(value):
+        raw = value.encode('utf8')
+        return b'\1' + struct.pack('>H', len(raw)) + raw
+    cp = [utf('p/Owner'), b'\7\0\1', utf('java/lang/Object'), b'\7\0\3',
+          utf('run'), utf('()V'), utf('Code'), utf('p/Missing'), b'\7\0\10',
+          utf('absent'), b'\14\0\12\0\6', b'\12\0\11\0\13']
+    if interface:
+        cp[-1] = b'\13\0\11\0\13'
+    code = b'\xb9\0\x0c\1\0\xb1' if interface else b'\xb8\0\x0c\xb1'
+    attribute = struct.pack('>HHI', 0, 0, len(code)) + code + b'\0\0\0\0'
+    blob = (b'\xca\xfe\xba\xbe\0\0\0A' + struct.pack('>H', len(cp) + 1) + b''.join(cp)
+            + struct.pack('>7H', 33, 2, 4, 0, 0, 1, 9)
+            + struct.pack('>4HI', 5, 6, 1, 7, len(attribute)) + attribute + b'\0\0')
+    return blob, code
+
+
+class ReplaySourceTests(unittest.TestCase):
+    def setUp(self):
+        self.blob, code = fixture()
+        digest = hashlib.sha256(self.blob).hexdigest()
+        code_sha = hashlib.sha256(code).hexdigest()
+        self.classes = [dict(id=0, name='p/Owner', access=33, superclass='java/lang/Object',
+                             interfaces=[], method_ids=[0], origin=dict(sha256=digest, java_class_major=65))]
+        self.requests = [dict(class_id=0, method_id=0, class_sha256=digest, code_sha256=code_sha,
+                              name='run', descriptor='()V')]
+        self.binding = dict(label='boom_batch_missing_class_0_12_184', kind='missing_class_resolution',
+                            caller_class=0, caller_method=0, constant=12, opcode=184,
+                            descriptor='()V', implemented=False, protocol='p/Missing')
+        self.report = dict(schema=1, mode='original_method_replay_unlinked',
+                           locked_original_inputs_rechecked=True, nominal_ids_preserved=True,
+                           runtime_admission_complete=False, full_game_ready=False,
+                           requests=1, nominal_classes=1, nominal_methods=1, assembly_emitted=1, failed_methods=0,
+                           methods=[dict(class_id=0, class_sha256=digest, original_method_index=0,
+                           original_code_bytes=4, assembly=dict(path='pinned-by-caller'),
+                           method=dict(id=0, name='run', descriptor='()V', code_sha256=code_sha,
+                           assembly_emitted=True, operand_verified=True, stage='assembly_emitted_unlinked',
+                           diagnostic=None, references=[dict(pc=0)], bindings=[self.binding], deferred_types=[]))])
+        self.asm = '''option casemap:none
+EXTERN boom_batch_missing_class_0_12_184:PROC
+PUBLIC boom_m0
+PUBLIC boom_m0_body
+.code
+boom_m0 PROC
+    jmp boom_m0_body
+boom_m0 ENDP
+boom_m0_body PROC FRAME
+boom_m0_body_L0:
+    mov DWORD PTR [rcx+4],0
+    mov DWORD PTR [rcx+8],0
+    call boom_batch_missing_class_0_12_184
+    ret
+boom_m0_body ENDP
+END
+'''
+    def qualify(self):
+        return API.qualify(self.report, self.requests, self.classes, lambda row: self.blob, lambda ref: self.asm)
+
+    def test_original_code_and_sites_keep_global_identity_without_runtime_claim(self):
+        before = copy.deepcopy((self.report, self.requests, self.classes))
+        out = self.qualify()
+        self.assertEqual(out['original_methods'][0]['Code_hex'], 'b8000cb1')
+        self.assertEqual(out['missing_class_call_sites'][0]['PC'], 0)
+        self.assertFalse(out['complete_classpath_negative_proven'])
+        self.assertFalse(out['method_machine_admitted'])
+        self.assertEqual(before, (self.report, self.requests, self.classes))
+
+    def test_changed_raw_source_is_rejected(self):
+        self.blob = self.blob[:-1] + b'\1'
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_serializer_may_omit_an_empty_deferred_type_list(self):
+        self.report['methods'][0]['method'].pop('deferred_types')
+        self.assertEqual(self.qualify()['original_methods'][0]['deferred_types'], [])
+
+    def test_code_and_owner_are_not_taken_on_trust_from_receipt(self):
+        self.requests[0]['code_sha256'] = '0' * 64
+        with self.assertRaises(ValueError): self.qualify()
+        self.requests[0]['code_sha256'] = self.report['methods'][0]['method']['code_sha256']
+        self.classes[0]['method_ids'] = [1]
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_duplicate_or_omitted_request_result_is_rejected(self):
+        self.report['methods'].append(copy.deepcopy(self.report['methods'][0]))
+        with self.assertRaises(ValueError): self.qualify()
+        self.report['methods'] = []
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_missing_class_binding_never_becomes_implemented(self):
+        self.binding['implemented'] = True
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_binding_must_match_original_constant_pool(self):
+        self.binding['protocol'] = 'p/Invented'
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_interface_operand_uses_original_constant_and_preserves_its_encoding(self):
+        self.blob, code = fixture(interface=True)
+        digest, code_sha = hashlib.sha256(self.blob).hexdigest(), hashlib.sha256(code).hexdigest()
+        self.classes[0]['origin']['sha256'] = digest
+        self.requests[0].update(class_sha256=digest, code_sha256=code_sha)
+        row = self.report['methods'][0]
+        row.update(class_sha256=digest, original_code_bytes=len(code))
+        row['method']['code_sha256'] = code_sha
+        self.binding.update(label='boom_batch_missing_class_0_12_185', opcode=185)
+        self.asm = self.asm.replace('_12_184', '_12_185')
+        self.assertEqual(self.qualify()['missing_class_call_sites'][0]['binding']['opcode'], 185)
+
+    def test_identical_repeated_binding_is_retained_but_contradictions_fail(self):
+        bindings = self.report['methods'][0]['method']['bindings']
+        bindings.append(copy.deepcopy(self.binding))
+        self.assertEqual(len(self.qualify()['original_methods'][0]['bindings']), 2)
+        bindings[-1]['descriptor'] = '(I)V'
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_missing_class_call_must_remain_at_its_original_pc(self):
+        self.asm = self.asm.replace('_body_L0:', '_body_L3:')
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_context_uid_and_pc_cannot_be_rewritten(self):
+        self.asm = self.asm.replace('[rcx+8],0', '[rcx+8],99')
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_missing_extern_or_unrecognized_procedure_is_rejected(self):
+        self.asm = self.asm.replace('EXTERN boom_batch_missing_class_0_12_184:PROC', '')
+        with self.assertRaises(ValueError): self.qualify()
+        self.setUp()
+        self.asm += '\ninvented PROC\n ret\ninvented ENDP\n'
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_false_runtime_claim_and_count_are_rejected(self):
+        self.report['runtime_admission_complete'] = True
+        with self.assertRaises(ValueError): self.qualify()
+        self.report['runtime_admission_complete'] = False
+        self.report['assembly_emitted'] = 2
+        with self.assertRaises(ValueError): self.qualify()
+
+    def test_failed_methods_stay_explicit_and_contribute_no_code(self):
+        row = self.report['methods'][0]
+        row['assembly'] = None
+        row['method'].update(assembly_emitted=False, diagnostic='original verifier failure')
+        self.report.update(assembly_emitted=0, failed_methods=1)
+        out = self.qualify()
+        self.assertEqual(out['original_methods'], [])
+        self.assertEqual(out['failed_methods'], [dict(UID=0, diagnostic='original verifier failure')])
+        row['method']['diagnostic'] = None
+        with self.assertRaises(ValueError): self.qualify()
+
+
+if __name__ == '__main__':
+    unittest.main()

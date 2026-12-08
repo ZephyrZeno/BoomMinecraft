@@ -1,0 +1,446 @@
+//! Recompile finite original methods against the complete locked nominal world.
+//! This build tool emits unlinked assembly and unresolved contracts, never a VM.
+use super::{
+    batch_catalog::{Catalog, Header},
+    batch_compile::{MethodResult, Symbols, context32_initialization_calls},
+    batch_types::{Environment, Universe},
+    classfile::ClassFile,
+    numeric, symbolic,
+    translation_ir::{Class, Store},
+    translation_plan::Artifact,
+};
+use crate::{bytecode::ClassArchives, files, jdk_classes, lock::InputLock, parallel};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, fs, path::Path};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub class_id: usize,
+    pub method_id: usize,
+    pub class_sha256: String,
+    pub code_sha256: String,
+    pub name: String,
+    pub descriptor: String,
+}
+
+#[derive(Serialize)]
+pub struct ReplayedMethod {
+    pub class_id: usize,
+    pub class_sha256: String,
+    pub original_method_index: usize,
+    pub original_code_bytes: usize,
+    pub method: MethodResult,
+    pub assembly: Option<Artifact>,
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    pub schema: u32,
+    pub mode: &'static str,
+    pub input_fingerprint: String,
+    pub ir_identity: String,
+    pub nominal_classes: usize,
+    pub nominal_methods: usize,
+    pub requests: usize,
+    pub assembly_emitted: usize,
+    pub failed_methods: usize,
+    pub methods: Vec<ReplayedMethod>,
+    pub locked_original_inputs_rechecked: bool,
+    pub nominal_ids_preserved: bool,
+    pub runtime_admission_complete: bool,
+    pub full_game_ready: bool,
+}
+
+fn check_original(class: &Class, bytes: &[u8]) -> Result<ClassFile> {
+    ensure!(
+        files::digest_bytes(bytes).sha256 == class.origin.sha256
+            && bytes.len() >= 8
+            && u16::from_be_bytes([bytes[6], bytes[7]]) == class.origin.java_class_major,
+        "Original Class bytes or version differ from the locked IR"
+    );
+    let source = ClassFile::parse(bytes)?;
+    ensure!(
+        source.name == class.name
+            && source.access == class.access
+            && source.super_name == class.superclass
+            && source.interface_names == class.interfaces
+            && source.nest_host == class.nest_host
+            && source.nest_members == class.nest_members
+            && source.field_info.len() == class.fields.len()
+            && source.field_info.iter().zip(&class.fields).all(|(a, b)| {
+                a.name == b.name
+                    && a.descriptor == b.descriptor
+                    && a.access == b.access
+                    && a.constant_value == b.constant_value
+            })
+            && source.methods.len() == class.methods.len()
+            && source.methods.iter().zip(&class.methods).all(|(a, b)| {
+                a.name == b.name
+                    && a.descriptor == b.descriptor
+                    && a.access == b.access
+                    && a.code
+                        .as_ref()
+                        .map(|c| files::digest_bytes(&c.bytes).sha256)
+                        == b.code_sha256
+            }),
+        "Complete original Class declarations differ from the locked IR"
+    );
+    for (index, value) in &class.constants {
+        ensure!(
+            symbolic::constant(&source, *index)? == *value,
+            "Original symbolic constant differs from the locked IR"
+        );
+    }
+    Ok(source)
+}
+
+fn request_index(
+    request: &Request,
+    class: &Class,
+    node: &super::batch_catalog::Node,
+) -> Result<usize> {
+    ensure!(
+        class.class_id == request.class_id
+            && node.origin == class.origin
+            && request.class_sha256 == class.origin.sha256,
+        "Requested original Class identity differs"
+    );
+    let index = node
+        .method_ids
+        .iter()
+        .position(|id| *id == request.method_id)
+        .context("Requested original method belongs to another class")?;
+    let method = class
+        .methods
+        .get(index)
+        .context("Missing original IR method")?;
+    ensure!(
+        method.id == request.method_id
+            && method.name == request.name
+            && method.descriptor == request.descriptor
+            && method.code_sha256.as_deref() == Some(request.code_sha256.as_str())
+            && method.access & 0x500 == 0,
+        "Requested original declaration or Code differs; native/abstract needs another provider"
+    );
+    Ok(index)
+}
+
+fn validate_requests(requests: &[Request]) -> Result<()> {
+    ensure!(
+        (1..=4096).contains(&requests.len()),
+        "Replay request budget is 1..=4096"
+    );
+    let ids: BTreeSet<_> = requests.iter().map(|r| r.method_id).collect();
+    ensure!(
+        ids.len() == requests.len(),
+        "Duplicate original method replay request"
+    );
+    for request in requests {
+        for digest in [&request.class_sha256, &request.code_sha256] {
+            ensure!(
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "Exact lowercase source SHA256 required"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn replay(
+    inputs: &InputLock,
+    jdk_path: &Path,
+    ir_path: &Path,
+    requests: &[Request],
+    output: &Path,
+    workers: usize,
+) -> Result<Report> {
+    validate_requests(requests)?;
+    ensure!(
+        (1..=64).contains(&workers),
+        "Replay worker budget is 1..=64"
+    );
+    ensure!(!output.exists(), "Replay output must be fresh");
+    inputs.verify()?;
+    let base = jdk_classes::ClassInputs::read(jdk_path, inputs)?;
+    let store = Store::open(ir_path, &inputs.fingerprint)?;
+    ensure!(
+        store.jdk_fingerprint == base.fingerprint(),
+        "Locked IR JDK identity differs"
+    );
+    let headers = parallel::ordered_map(&store.shards, workers, |index, _| {
+        store.read_shard::<Header>(index)
+    })?
+    .results
+    .into_iter()
+    .collect::<Result<Vec<_>>>()?
+    .into_iter()
+    .flatten()
+    .collect();
+    let catalog = Catalog::with_packages(headers, base.packages()?)?;
+    ensure!(
+        catalog.nodes.len() == store.classes && catalog.methods == store.methods,
+        "Whole nominal identity coverage differs"
+    );
+    let universe = Universe::new(&catalog)?;
+    let layouts = catalog.layouts();
+    let archives = ClassArchives::default();
+    let symbols = Symbols::new()?;
+    let wanted: BTreeSet<_> = requests.iter().map(|r| r.class_id).collect();
+    ensure!(
+        wanted.iter().all(|id| *id < catalog.nodes.len()),
+        "Requested class is outside the nominal world"
+    );
+    fs::create_dir_all(output)?;
+    let output = files::absolute(output)?;
+    let mut results = vec![];
+    for shard in &store.shards {
+        if !shard
+            .entries
+            .iter()
+            .any(|entry| wanted.contains(&entry.class_id))
+        {
+            continue;
+        }
+        for class in store.read_shard::<Class>(shard.id)? {
+            if !wanted.contains(&class.class_id) {
+                continue;
+            }
+            let node = &catalog.nodes[class.class_id];
+            let bytes = if jdk_classes::is_system(&class.origin) {
+                let (bytes, origin) = base.read_class(jdk_path, &class.origin.binary_name)?;
+                ensure!(origin == class.origin, "Original JDK source changed");
+                bytes
+            } else {
+                archives.read(&inputs.file(&class.origin.source_id)?.path, &class.origin)?
+            };
+            let source = check_original(&class, &bytes)?;
+            for request in requests.iter().filter(|r| r.class_id == class.class_id) {
+                let index = request_index(request, &class, node)?;
+                let code_bytes = source.methods[index]
+                    .code
+                    .as_ref()
+                    .context("Original Java Code required")?
+                    .bytes
+                    .len();
+                let env = Environment::new(&catalog, &universe, &layouts, class.class_id, index);
+                let mut method = MethodResult {
+                    id: request.method_id,
+                    name: request.name.clone(),
+                    descriptor: request.descriptor.clone(),
+                    code_sha256: Some(request.code_sha256.clone()),
+                    stage: "operand_verification".into(),
+                    operand_verified: false,
+                    assembly_emitted: false,
+                    assembly_unit: None,
+                    diagnostic: None,
+                    references: vec![],
+                    bindings: vec![],
+                    deferred_types: vec![],
+                };
+                let attempt = (|| -> Result<Artifact> {
+                    let prepared = numeric::prepare_symbolic_method(&source, index, &class, &env)?;
+                    method.operand_verified = true;
+                    method.references = prepared.reference_maps();
+                    method.stage = "assembly_generation".into();
+                    let (body, _) = numeric::emit_prepared_linked_function(
+                        &source,
+                        index,
+                        request.method_id,
+                        &env,
+                        &prepared,
+                    )?;
+                    let body = context32_initialization_calls(&body);
+                    let (text, _, _) = symbols.module(&body);
+                    let path = output.join(format!("method-{}.asm", request.method_id));
+                    files::write_atomic(&path, text.as_bytes())?;
+                    method.assembly_emitted = true;
+                    method.stage = "assembly_emitted_unlinked".into();
+                    Ok(Artifact {
+                        path: path.display().to_string(),
+                        digest: files::digest(&path)?,
+                    })
+                })();
+                let assembly = match attempt {
+                    Ok(artifact) => Some(artifact),
+                    Err(error) => {
+                        method.diagnostic = Some(format!("{error:#}"));
+                        None
+                    }
+                };
+                method.bindings = env.bindings.into_inner();
+                method.deferred_types = env.deferred_types.into_inner();
+                results.push(ReplayedMethod {
+                    class_id: class.class_id,
+                    class_sha256: class.origin.sha256.clone(),
+                    original_method_index: index,
+                    original_code_bytes: code_bytes,
+                    method,
+                    assembly,
+                });
+            }
+        }
+    }
+    ensure!(
+        results.len() == requests.len(),
+        "Missing original method replay result"
+    );
+    results.sort_by_key(|r| r.method.id);
+    inputs.verify()?;
+    let report = Report {
+        schema: 1,
+        mode: "original_method_replay_unlinked",
+        input_fingerprint: inputs.fingerprint.clone(),
+        ir_identity: store.identity,
+        nominal_classes: store.classes,
+        nominal_methods: store.methods,
+        requests: requests.len(),
+        assembly_emitted: results.iter().filter(|r| r.method.assembly_emitted).count(),
+        failed_methods: results
+            .iter()
+            .filter(|r| !r.method.assembly_emitted)
+            .count(),
+        methods: results,
+        locked_original_inputs_rechecked: true,
+        nominal_ids_preserved: true,
+        runtime_admission_complete: false,
+        full_game_ready: false,
+    };
+    files::write_atomic(
+        &output.join("report.json"),
+        &serde_json::to_vec_pretty(&report)?,
+    )?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn original_fixture() -> (Vec<u8>, Class, Catalog) {
+        // Complete Class bytes go through the ordinary parser/decoder. The
+        // nominal ID stays 0 rather than being renumbered by the request list.
+        let bytes = symbolic::fixture(&[(5, 6, &[0x1a, 0xac])]);
+        let source = ClassFile::parse(&bytes).unwrap();
+        let method = &source.methods[0];
+        let mut decoder = symbolic::Decoder::new(&source);
+        let body = decoder.method(method).unwrap();
+        let class: Class = serde_json::from_value(serde_json::json!({
+            "schema": 1, "class_id": 0,
+            "origin": {"loader": "vanilla-application", "binary_name": "p.IR",
+                "source_id": "fixture", "jar_entry": "p/IR.class",
+                "java_class_major": 65, "sha256": files::digest_bytes(&bytes).sha256,
+                "generated": null},
+            "name": source.name, "access": source.access, "superclass": source.super_name,
+            "interfaces": source.interface_names, "fields": [], "nest_host": null,
+            "nest_members": null, "record_components": null, "source_file": null,
+            "constants": decoder.constants,
+            "methods": [{"id": 0, "name": method.name, "descriptor": method.descriptor,
+                "access": method.access, "signature": symbolic::MethodType::parse(&method.descriptor).unwrap(),
+                "code_sha256": files::digest_bytes(&method.code.as_ref().unwrap().bytes).sha256,
+                "body_kind": "java", "body": body, "line_numbers": [], "diagnostic": null}],
+            "diagnostic": null, "type_layout_and_link_verified": false, "assembly_emitted": false
+        })).unwrap();
+        let catalog = Catalog::new(vec![
+            serde_json::from_value(serde_json::to_value(&class).unwrap()).unwrap(),
+        ])
+        .unwrap();
+        (bytes, class, catalog)
+    }
+    fn exact_request(class: &Class) -> Request {
+        Request {
+            class_id: class.class_id,
+            method_id: class.methods[0].id,
+            class_sha256: class.origin.sha256.clone(),
+            code_sha256: class.methods[0].code_sha256.clone().unwrap(),
+            name: class.methods[0].name.clone(),
+            descriptor: class.methods[0].descriptor.clone(),
+        }
+    }
+    fn request(id: usize) -> Request {
+        Request {
+            class_id: 1,
+            method_id: id,
+            class_sha256: "1".repeat(64),
+            code_sha256: "2".repeat(64),
+            name: "m".into(),
+            descriptor: "()V".into(),
+        }
+    }
+    #[test]
+    fn rejects_duplicate_requests_before_any_input_or_output_work() {
+        assert!(validate_requests(&[request(7), request(7)]).is_err());
+        assert!(validate_requests(&[]).is_err());
+        assert!(validate_requests(&[request(7), request(8)]).is_ok());
+    }
+    #[test]
+    fn source_digest_must_be_exact_and_canonical() {
+        let mut r = request(1);
+        r.class_sha256 = "ABC".repeat(22);
+        assert!(validate_requests(&[r]).is_err());
+        let mut r = request(1);
+        r.code_sha256 = "z".repeat(64);
+        assert!(validate_requests(&[r]).is_err());
+    }
+    #[test]
+    fn original_bytes_and_complete_declarations_are_rechecked() {
+        let (bytes, mut class, _) = original_fixture();
+        assert!(check_original(&class, &bytes).is_ok());
+        let mut changed = bytes.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(check_original(&class, &changed).is_err());
+        class.methods[0].access ^= 0x0008;
+        assert!(check_original(&class, &bytes).is_err());
+        class.methods[0].access ^= 0x0008;
+        class.nest_host = Some("forged/Host".into());
+        assert!(check_original(&class, &bytes).is_err());
+    }
+    #[test]
+    fn full_code_digest_not_only_declaration_must_match() {
+        let (bytes, mut class, _) = original_fixture();
+        class.methods[0].code_sha256 = Some("0".repeat(64));
+        assert!(check_original(&class, &bytes).is_err());
+    }
+    #[test]
+    fn global_owner_and_method_ids_cannot_be_rebased() {
+        let (_, class, catalog) = original_fixture();
+        let mut request = exact_request(&class);
+        assert_eq!(
+            request_index(&request, &class, &catalog.nodes[0]).unwrap(),
+            0
+        );
+        request.method_id = 1;
+        assert!(request_index(&request, &class, &catalog.nodes[0]).is_err());
+        request = exact_request(&class);
+        request.class_id = 1;
+        assert!(request_index(&request, &class, &catalog.nodes[0]).is_err());
+        request = exact_request(&class);
+        request.descriptor = "()V".into();
+        assert!(request_index(&request, &class, &catalog.nodes[0]).is_err());
+    }
+    #[test]
+    fn native_and_abstract_declarations_are_not_java_code() {
+        let (_, mut class, catalog) = original_fixture();
+        let request = exact_request(&class);
+        for access in [0x0100, 0x0400] {
+            let before = class.methods[0].access;
+            class.methods[0].access |= access;
+            assert!(request_index(&request, &class, &catalog.nodes[0]).is_err());
+            class.methods[0].access = before;
+        }
+    }
+    #[test]
+    fn unknown_request_fields_cannot_silently_change_the_protocol() {
+        assert!(
+            serde_json::from_str::<Request>(
+                r#"{"class_id":0,"method_id":0,
+            "class_sha256":"a","code_sha256":"b","name":"m","descriptor":"()V",
+            "implemented":true}"#
+            )
+            .is_err()
+        );
+    }
+}

@@ -61,6 +61,7 @@ pub mod modules;
 pub mod monitors;
 pub mod nests;
 pub mod numeric;
+pub mod original_replay;
 pub mod program;
 pub mod protected_constructors;
 pub mod records;
