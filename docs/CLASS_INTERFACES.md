@@ -31,7 +31,7 @@
 
 无调试器的原版入口自然退出 86，未超时；System 初始化完成，Main 标记仍为 000。清理标志为 7、原生错误为 0、最终持有监视器为 0，目录句柄和缓冲区租约已释放。完整帮助输出、世界创建、客户端启动仍未完成。
 
-新的阻塞是 `Class.getPermittedSubclasses0()Class[]`（UID 41503），诊断行 107003。原生入口单独观测到的接收者仍为 `Retention`；其锁定 Classfile 没有 `PermittedSubclasses` 属性。后续实现需覆盖完整的来源目录及 sealed 类型语义，不能只对这个接收者返回 NULL。最终 Context 的 `Proxy$ProxyBuilder.validateProxyInterfaces`（UID 50657、PC 34）与导致诊断的原生方法分开记录。
+本次验证的下一阻塞是 `Class.getPermittedSubclasses0()Class[]`（UID 41503），诊断行 107003。原生入口单独观测到的接收者仍为 `Retention`；其锁定 Classfile 没有 `PermittedSubclasses` 属性。最终 Context 的 `Proxy$ProxyBuilder.validateProxyInterfaces`（UID 50657、PC 34）与导致诊断的原生方法分开记录。后续已实现通用来源目录和汇编服务，见[sealed 类型原生查询](PERMITTED_SUBCLASSES.md)。
 
 本地 `.boom/class-interfaces-v817-a` 保留回执，主要入口为 `source-a/verification.json`、`machine-a/verification.json`、`PE-a/verification.json`、`return-observation-a/verification.json`、`run-a/strict-reports.json` 和 `next-original-with-receiver-a.json`。
 
