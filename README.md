@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-最新实现见[普通生成类运行时记录](docs/NAMED_GENERATED_CLASS_RUNTIME.md)，最近一次实际入口运行见[数组反射接入记录](docs/REFLECTION_ARRAY_READ_INTEGRATION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
+最新实现见[普通生成类加载记录](docs/NAMED_GENERATED_CLASS_LOADING.md)，最近一次实际入口运行见[数组反射接入记录](docs/REFLECTION_ARRAY_READ_INTEGRATION.md)。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
 
 ## 文档
 
