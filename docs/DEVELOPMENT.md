@@ -32,6 +32,8 @@ cargo build --offline --locked --bin boom-derived-source
 
 请求、父回执、保留身份和链接计划都必须已有来源验证；命令创建新输出，不覆盖旧回执。父回执按不透明文件进行流式哈希，保留独立的大小上限；它不会放宽 Classfile 或普通编译输入的限制。`analyze-named` 用于具有独立定义名称来源的隐藏类；`analyze-generated REQUEST.json PARENT.json DEFINITION_SOURCE_REF.json TEMPLATE.json` 用于普通具名生成类，保留原始完整名称和独立的原生定义合同。`reserve` 用于显式编译器身份账本。以上命令只生成翻译结果，不能代替实际运行时准入或游戏启动验证；详见[普通生成类编译记录](NAMED_GENERATED_CLASS_COMPILATION.md)。
 
+`scripts/generated-provider-roots-source.py` 的 `discover` 可从发射结果中的待提供方法集合及完整分派来源提取原始 Code 根，核对原始声明与摘要后供依赖选择器批量处理。该接口不执行 guest Java，也不宣称递归闭包或运行时准入；验证范围见[生成类依赖记录](GENERATED_PROVIDER_DEPENDENCIES.md)。
+
 捕获类的字段输入可由 `scripts/derived-instance-field-metadata-source.py` 提取新槽视图，保留完整命名空间的引用和全部新字段布局。纯定义渲染器接受此类视图时，调用者须先锁定其实际文件，再通过 `field_metadata_views` 显式传入；视图中的命名空间、原始 Class 和每个新槽必须与已验证保留记录完全一致。
 
 辅助构建与测试进程须无窗口启动，输出写入日志。构建、测试后先核对当前依赖，再清理确认无引用的旧生成产物；保留源码、原版输入、存档和必要验证回执。
