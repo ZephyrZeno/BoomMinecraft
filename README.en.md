@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [locked classpath verification record](docs/LOCKED_CLASSPATH_NEGATIVES.md) for the latest implementation and the [missing-class exception construction record](docs/MISSING_CLASS_RUNTIME_CONSTRUCTION.md) for the latest isolated execution validation. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See the [generated proxy class definition record](docs/NAMED_STRUCTURE_DEFINITION.md) for the latest implementation and validation. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 

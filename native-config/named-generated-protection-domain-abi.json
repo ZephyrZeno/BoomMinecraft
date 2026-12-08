@@ -1,0 +1,19 @@
+{
+  "schema": "owned_policy6_bootstrap_NULL_domain_v1",
+  "extends": "named-structure-definition-abi.json",
+  "native_fragment": "native/providers/named_generated_bootstrap_domain.asm.inc",
+  "private_entry": "cdb_bind_generated_bootstrap_null",
+  "arguments": "RCX verified CBDF Pool192*, RDX exact immutable policy6 Row64*, R8 live DefinitionRequest96*, R9 original native argv64[7]*",
+  "result": "status0 actual matching domain binding; status7 invalid identity/lifetime/token; status20 unsupported nonbootstrap or nonnull domain input; never writes Context",
+  "admission": [
+    "Only the exact policy6 ordinary generated row, bootstrap definer0, dynamic module and self PD alias",
+    "Actual original native loader and ProtectionDomain arguments both NULL",
+    "Current canonical Class mirror and identical JCLS/Access/heap/type-capacity cohort",
+    "Current source epoch, attached heap/cookie and DefinitionControl lifetime",
+    "Owned phase1 reservation with exact token, transaction owner, CID and loader/name cell, and no E1 or committed mirror",
+    "Core exclusive SRW followed by the existing Access exclusive RW lock; no Java callbacks or allocation under either"
+  ],
+  "publication": "Only that Class's own Access NULL root and bound1 state. This is a real runtime definition step, never a source seed. An already bound nonnull domain, another alias owner, stale token or completed definition is never overwritten. A speculative NULL binding may remain after definition abort; it is immutable and is not definition or E1 evidence.",
+  "unchanged": "Generic nonnull-only Access binder, raw Class PD reader, policy4, other definition policies, Class clinit state, loaded entries, definition phase, source coverage and Java provider admission",
+  "full_game_ready": false
+}

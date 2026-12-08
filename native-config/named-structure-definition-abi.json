@@ -1,0 +1,23 @@
+{
+  "schema": "verified_named_structure_definition_ABI_v1",
+  "extends": "class-define-builtin-abi.json",
+  "policy": 6,
+  "scope": "Exact ordinary generated Class, bootstrap definer0, dynamic module, complete source Class/Code verification and coupled metadata. Structural native defineClass1 transaction only; not executable policy4.",
+  "required_source": [
+    "Original native request and exact Class bytes/name/loader/module/PD identity",
+    "Every declared Java method verified by the self-authored nominal bytecode backend, with complete original Code/PC/handler evidence and unchanged original declarations",
+    "Complete TYPE/RTYP/JCLS/inherited layout/member/package/nest/static storage/root/frame metadata joined to one immutable current namespace",
+    "Original bootstrap superclass and direct interfaces obtained through the existing real VM acquire/definition transactions",
+    "Whole changed Source/COFF/PE and actual original native entry validation before any definition success claim"
+  ],
+  "runtime": "The existing matcher, name checks, module/loader/PD binding, parent checks and reserve/commit/abort transaction remain unchanged. NULL alone and policy0 do not grant this policy. No Class initialization, constructor, method provider, coverage bit or loaded ledger is seeded.",
+  "execution": {
+    "Java_execution_admitted": false,
+    "class_initialization_admitted": false,
+    "pending_providers_preserved": true,
+    "policy4_semantics_unchanged": true,
+    "rule": "Definition and lazy execution/linkage are separate. An unavailable execution provider remains explicit and must not be presented as implemented or as complete game startup."
+  },
+  "invalidation": "Any original Class, namespace, hierarchy, module, loader, metadata, verifier or field/storage/frame change requires requalification and a new shared source epoch.",
+  "full_game_ready": false
+}
