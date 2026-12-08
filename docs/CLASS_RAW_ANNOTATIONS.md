@@ -29,7 +29,7 @@
 
 无调试器的原版入口自然退出 86，未超时。System 初始化完成，Main 标记仍为 000；清理标志为 7、原生错误为 0、最终持有监视器为 0，目录句柄与缓冲区租约均已释放。尚无完整帮助输出、世界或客户端启动成功证据。
 
-下一阻塞为 `Class.getInterfaces0()Class[]`（UID 41376），诊断行 106565。单独的原生入口观测确认，真实接收者表示 `java/lang/annotation/Retention`（类型 4770）；其原始直接接口为 `java/lang/annotation/Annotation`。最终 Context 的 `Class.reflectionData`（UID 41433、PC 15）是保留的调用路径信息，不能冒充导致诊断的原生方法。
+本次验证的下一阻塞为 `Class.getInterfaces0()Class[]`（UID 41376），诊断行 106565。单独的原生入口观测确认，真实接收者表示 `java/lang/annotation/Retention`（类型 4770）；其原始直接接口为 `java/lang/annotation/Annotation`。最终 Context 的 `Class.reflectionData`（UID 41433、PC 15）是保留的调用路径信息，不能冒充导致诊断的原生方法。后续该接口读取已实现并在原版路径验证，见[直接接口反射](CLASS_INTERFACES.md)。
 
 本地回执位于 `.boom/class-raw-annotations-v816-a`，主要入口为 `source-d/verification.json`、`machine-b/verification.json`、`PE-b/verification.json`、`return-observation-a/verification.json`、`run-a/strict-reports.json` 和 `next-original-with-receiver-a.json`。
 
