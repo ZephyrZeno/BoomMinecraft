@@ -1,0 +1,17 @@
+{
+  "abi": "DNSM320/1",
+  "service": "boom_inet_resolver_managed_service(Context32 RCX, Java argv RDX, immutable pool R8, operation R9D) -> InetAddress[] oop or zero",
+  "argv": "instance receiver at0, actual original String host at8, IPv6 policy jint at16; IPv4 ignores policy",
+  "pool_bytes": 320,
+  "pool": {"header": [0,"DNSM,1,320,0"],"heap_cell":16,"NETM80":24,"HNAM128_codec_8_rules":32,"RTYP":40,"Throwable_TYPE":48,"InetAddress_array_TYPE":56,"String_getBytes":64,"String_concat":72,"holder_layout":80,"holder6_layout":88,"Class_layout_constructor_records": [96,"IPv4,IPv6,NPE,IAE,OOME,UnknownHostException; six 24-byte records"],"source_field_offsets": [240,"holder,originalHostName,hostName,address,family,holder6,ipaddress,scope_id,scope_id_set,zero"],"InetAddress_stage32_array":280,"native_resource_bank":288,"InetAddress_prepare_callback":296,"reserved_zero":[304,16]},
+  "native_owner_bytes":128,
+  "native_owner": {"next":0,"process_heap":8,"encoded_hostname":16,"message_scratch":24,"DNSR64_query_result":32,"hostname_length":96,"reserved_zero":[100,28]},
+  "resource_bank": {"bytes":32,"header":[0,"DSNR,1"],"atomic_head":8,"atomic_outstanding_count":16,"reserved_zero":24},
+  "ownership": "Every temporary process-heap allocation belongs to a native owner. Cleanup retries all still-owned buffers. Failed owners are atomically retained, not discarded; the next service call and explicit drain retry the detached list once. No managed references are stored in this bank.",
+  "drain": "boom_inet_resolver_drain_resources(resource_bank RCX) -> EAX 0 when empty, 1 for retained ownership or malformed bank. Shutdown integration and abnormal-exit coverage must be explicitly verified by the caller.",
+  "encoding": "Source JNU eight fast aliases, Latin1 UTF8 expansion, UTF16-unit replacement for Latin1/ASCII/CP1252, strict encoded-NUL rejection. Other conversion calls original ASM Charset.forName and String.getBytes(Charset); only balanced Java charset lookup exceptions may be cleared before UTF8 retry.",
+  "objects": "Original ASM no-arg constructors and complete inherited layouts; both hostname fields retain original Java host identity; IPv4 ntohl; IPv6 16-byte address plus signed-positive scope_id_set; typed reference array",
+  "errors": "Original String constructors of NPE,IAE,OOME,UnknownHostException; real Context32 Throwable publication. Win32 text and lenient JNI modified-UTF8 suffix are source-bound; concat uses original ASM String.concat. Backend diagnostics never become successful empty arrays.",
+  "collector": "Existing explicit quiescent nonmoving collector. No automatic GC overlaps these callbacks; stack temporaries are not registered moving-GC roots.",
+  "scope": "Binding/emission does not prove original Java callback execution or a successful full game launch; those require current graph and actual entry evidence."
+}

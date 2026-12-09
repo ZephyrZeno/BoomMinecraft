@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [assembly address-query core](docs/INET_RESOLVER_QUERY.md) for the latest implementation and validation; original object/exception integration is still in progress. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See the [original address-resolver integration](docs/INET_RESOLVER_MANAGED.md) for the latest implementation and validation; startup now reaches the next original array-factory dependency. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 

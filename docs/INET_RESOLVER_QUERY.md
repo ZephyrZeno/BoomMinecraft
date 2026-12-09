@@ -44,6 +44,8 @@
 
 时区资源自动准备仍待完成。完整原版／客户端启动、世界创建、汇编 Vulkan 及游戏内多核／GPU／内存优化验收仍未完成。前阶段见[主机名查询原生服务](INET_LOCAL_HOSTNAME.md)。本地证据目录：`.boom/inet-resolver-v853-a/`，以 `query-source-b`、`query-machine-b`、`query-native-d` 为有效查询核心回执；失败实验保留日志，不混入通过结论。
 
+后续接线与真实原版返回见[原版地址解析 native](INET_RESOLVER_MANAGED.md)。本页描述的是查询核心独立阶段，不把后续游戏图验证追记为本阶段已经完成。
+
 ### English summary
 
 Added a source-qualified ASM address-query core: original policy bits, stable deduplication/ordering, one owned native buffer, retained Winsock lifetime and retryable release failures. Passed 291 portable checks, 60 native cases, 256 randomized provider cases and 4096 real numeric-loopback queries across eight threads. The frozen 670-object development entry was rerun and remains at the same unresolved Java native. JNU encoding, original managed objects/exceptions and game-graph integration are still required; full game startup and performance acceptance remain incomplete.
