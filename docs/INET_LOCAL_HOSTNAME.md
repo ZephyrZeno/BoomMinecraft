@@ -31,6 +31,8 @@
 
 辅助进程隐藏启动，无账号／令牌读取、Computer Use 或 JVM 游戏回退。本轮保留来源及必要回执，并清理无引用链接产物、合并旧重复汇编文件的物理存储而保留路径与摘要。前阶段见[原版 DOM 执行闭包](DOM_EXECUTION_CLOSURE.md)；本地回执目录为 `.boom/hostname-v852-a/`。
 
+后续进展见[地址解析汇编核心](INET_RESOLVER_QUERY.md)：已实现并独立验证原生查询／去重／排序／所有权，尚未接入完整 Java 地址 native，真实入口仍未推进。
+
 ### English summary
 
 Added source-qualified ASM local-hostname natives for both original IP implementations, with retained Winsock ownership and original ASM charset callbacks. Passed 274 portable checks, 58 controlled native cases and 8192 concurrent service queries. The actual IPv6 native return matches an independent JDK reference with the complete Context unchanged. The entry advanced to the missing native address resolver; full vanilla launch, worlds, Vulkan rendering and game-performance acceptance remain unfinished.

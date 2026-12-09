@@ -1,0 +1,13 @@
+{
+  "name": "Windows native address query core",
+  "abi": "DNSQ64/1 -> DNSR64/1",
+  "game_native_entry_bound": false,
+  "request": {"bytes": 64, "alignment": 8, "fields": {"magic": [0,"0x51534e44"], "version": [4,1], "size": [8,64], "operation": [12,"0: IPv4 implementation; 1: IPv6 policy implementation"], "encoded_hostname": [16,"QWORD, immutable NUL-terminated native bytes, not Java String"], "NETM_owner": [24,"QWORD NETM80/2"], "characteristics": [32,"DWORD original policy bits"], "reserved_zero": [36,28]}},
+  "result": {"bytes": 64, "alignment": 8, "fields": {"status": [0,"DWORD"], "Win32_error": [4,"DWORD captured immediately after getaddrinfo failure"], "owned_rows": [8,"QWORD"], "owning_process_heap": [16,"QWORD"], "count": [24,"DWORD"], "IPv4_count": [28,"DWORD"], "IPv6_count": [32,"DWORD"], "requested_family": [36,"DWORD"], "allocated_bytes": [40,"QWORD"], "getaddrinfo_status": [48,"DWORD"], "NETM_status": [52,"DWORD"], "HeapFree_error": [56,"DWORD"], "primary_status_before_free_failure": [60,"DWORD"]}},
+  "row": {"bytes": 40, "fields": {"family": [0,"DWORD AF_INET=2 or AF_INET6=23"], "sockaddr_bytes": [4,"DWORD 16 or 28"], "address": [8,"16 bytes, IPv4 network-order first 4 then zero padding"], "scope": [24,"DWORD raw IPv6 scope, no signed conversion yet"], "reserved_zero": [28,12]}},
+  "status": {"0":"success (including an OS-successful empty list)", "1":"getaddrinfo error", "2":"native allocation failure", "3":"bad request or malformed provider", "4":"NETM lease failure", "5":"HeapFree failure, owned allocation retained for retry"},
+  "query": "boom_inet_resolver_query(RCX request*, RDX result*) -> EAX status",
+  "release": "boom_inet_resolver_release(RCX result*) -> EAX 0/3/5",
+  "ownership": "Thread-confined result. Initialize rows to zero before first query; never overwrite a live result. Successful query owns one native allocation until release. After failure, inspect rows too: a failed HeapFree retains ownership. Inputs, hostname and output must not overlap. No Java roots or managed objects here.",
+  "scope": "Native query/dedup/order/ownership only. JNU strict encoding, original Java constructors, typed exceptions, trace boundary and actual game graph integration remain separate required work. Not full game startup or game-performance evidence."
+}
