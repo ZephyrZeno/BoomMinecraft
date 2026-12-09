@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [complete reference call-graph verification record](docs/REFERENCE_CALL_GRAPH.md) for the latest implementation and validation. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See the [three-call variant and original-entry progress record](docs/REFERENCE_FORK_JOIN.md) for the latest implementation and validation. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 
