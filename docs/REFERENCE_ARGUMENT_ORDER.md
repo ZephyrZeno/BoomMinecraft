@@ -31,3 +31,5 @@
 完整原版启动、世界创建、Vulkan 游戏渲染及游戏侧多核／GPU／内存优化仍未完成；虚拟 `java.home` 的原始时区数据自动准备也仍待补齐。未使用账号、Computer Use、JVM 回退或现有世界。辅助进程隐藏启动，已清理本轮结束测试的无引用中间文件并保留必要验证证据。
 
 上一阶段见[多签名引用调用绑定](REFERENCE_MULTIDOMAIN.md)。本机回执位于忽略目录 `.boom/reference-order-v846-a/`。
+
+后续三调用图的集成、完整调用轨迹验证及不同原始字节变体的实际观测见[完整引用调用图验证](REFERENCE_CALL_GRAPH.md)。
