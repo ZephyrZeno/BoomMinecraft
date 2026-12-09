@@ -277,23 +277,7 @@ fn check_derived_ledger(request: &Request) -> Result<(usize, usize)> {
     let method_capacity = ns["method_capacity"]
         .as_u64()
         .context("Namespace method capacity")? as usize;
-    let mut expected = BTreeMap::new();
-    for records in [
-        &base["generated"],
-        &ns["all_slots"],
-        &ns["all_normal_additions"],
-    ] {
-        for g in records
-            .as_array()
-            .context("Complete derived ledger array required")?
-        {
-            let id = g["type_id"].as_u64().context("Derived type ID")? as usize;
-            ensure!(
-                expected.insert(id, g).is_none(),
-                "Duplicate derived ledger identity"
-            );
-        }
-    }
+    let mut expected = derived_ledger(&base, &ns)?;
     ensure!(
         expected.len() == request.derived.len(),
         "Complete derived receiver ledger required"
@@ -322,11 +306,11 @@ fn check_derived_ledger(request: &Request) -> Result<(usize, usize)> {
         } else {
             let id = g["class_mirror"]["loader"]
                 .as_u64()
-                .context("Hidden mirror loader ID")? as usize;
+                .context("Generated mirror loader ID")? as usize;
             loaders
                 .get(id)
                 .and_then(|v| v.as_str())
-                .context("Canonical hidden defining loader")?
+                .context("Canonical generated defining loader")?
         };
         ensure!(d.loader == loader, "Actual derived defining loader differs");
         let parent = g["type"]["parent_component"]
@@ -340,6 +324,54 @@ fn check_derived_ledger(request: &Request) -> Result<(usize, usize)> {
     }
     ensure!(expected.is_empty(), "Derived receiver ledger truncated");
     Ok((type_capacity, method_capacity))
+}
+
+fn derived_ledger<'a>(
+    base: &'a serde_json::Value,
+    ns: &'a serde_json::Value,
+) -> Result<BTreeMap<usize, &'a serde_json::Value>> {
+    let mut expected = BTreeMap::new();
+    let named = match ns.get("all_named_additions") {
+        Some(value) => value
+            .as_array()
+            .context("Named derived ledger array required")?
+            .as_slice(),
+        None => &[],
+    };
+    let mut arrays = Vec::new();
+    for records in [
+        &base["generated"],
+        &ns["all_slots"],
+        &ns["all_normal_additions"],
+    ] {
+        arrays.push(
+            records
+                .as_array()
+                .context("Complete derived ledger array required")?
+                .as_slice(),
+        );
+    }
+    arrays.push(named);
+    for records in arrays {
+        for g in records {
+            let id = g["type_id"].as_u64().context("Derived type ID")? as usize;
+            ensure!(
+                expected.insert(id, g).is_none(),
+                "Duplicate derived ledger identity"
+            );
+        }
+    }
+    let first = base["original_ranges"]["types"]
+        .as_u64()
+        .context("Original type boundary")? as usize;
+    let end = ns["type_capacity"]
+        .as_u64()
+        .context("Complete namespace type capacity")? as usize;
+    ensure!(
+        first < end && expected.keys().copied().eq(first..end),
+        "Complete generated type identity coverage required"
+    );
+    Ok(expected)
 }
 fn prepare(request_path: &Path) -> Result<Artifact> {
     let request_path = files::absolute(request_path)?;
@@ -593,6 +625,34 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_ledger_includes_named_classes_without_relabelling() {
+        let base = serde_json::json!({"original_ranges":{"types":10},"generated":[{"type_id":10}]});
+        let mut ns = serde_json::json!({"all_slots":[{"type_id":11}],"all_normal_additions":[{"type_id":12}],
+            "all_named_additions":[{"type_id":13,"raw_class_name":"p/Named"}],"type_capacity":14});
+        let rows = derived_ledger(&base, &ns).unwrap();
+        assert_eq!(
+            rows.keys().copied().collect::<Vec<_>>(),
+            vec![10, 11, 12, 13]
+        );
+        assert_eq!(rows[&13]["raw_class_name"], "p/Named");
+        ns.as_object_mut().unwrap().remove("all_named_additions");
+        assert!(derived_ledger(&base, &ns).is_err());
+        ns["type_capacity"] = 13.into();
+        assert_eq!(derived_ledger(&base, &ns).unwrap().len(), 3);
+    }
+    #[test]
+    fn mixed_ledger_rejects_named_duplicates_gaps_and_wrong_shape() {
+        let base = serde_json::json!({"original_ranges":{"types":10},"generated":[{"type_id":10}]});
+        for named in [
+            serde_json::json!([{"type_id":10}]),
+            serde_json::json!([{"type_id":12}]),
+            serde_json::json!(null),
+        ] {
+            let ns = serde_json::json!({"all_slots":[],"all_normal_additions":[],"all_named_additions":named,"type_capacity":12});
+            assert!(derived_ledger(&base, &ns).is_err());
+        }
+    }
     #[test]
     fn errors_keep_the_original_runtime_codes_and_no_callee() {
         for (selection, code) in [

@@ -1,5 +1,7 @@
 # 原版地址解析 native：对象、编码与异常接线
 
+后续进展见[原版地址数组工厂](INET_ARRAY_FACTORY.md)。本页保留地址解析阶段的原始验证范围。
+
 ## 实现范围
 
 为原版 `Inet4AddressImpl.lookupAllHostAddr(String)`（UID 51765）与 `Inet6AddressImpl.lookupAllHostAddr(String,int)`（UID 51830）接入汇编服务。地址查询仍使用[上一阶段的汇编核心](INET_RESOLVER_QUERY.md)；原版 Java 回调由自研后端编译的汇编执行，不接入 JVM、GraalVM 或宿主语言游戏实现。
