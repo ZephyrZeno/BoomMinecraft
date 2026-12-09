@@ -55,7 +55,7 @@
 
 首次 kind20 仍在 UID 50646、PC 122，现在对应另一个真实生成请求：`jdk.proxy2.$Proxy6`，实现 `org/apache/logging/log4j/core/config/plugins/PluginFactory`；7 个方法、4 个字段、286 字节 Code。
 
-捕获 Classfile 为 2,665 字节，SHA-256 `d5c94ebdc6154c9151b329c1a469980c1115ebbc0e036536874e399711102ffe`，同次请求核对为 app loader 2、Module 66 `jdk.proxy2`。此类尚未分配全局 ID、编译或接入图；不能把当前的 bootstrap profile 直接套过去。
+捕获 Classfile 为 2,665 字节，SHA-256 `d5c94ebdc6154c9151b329c1a469980c1115ebbc0e036536874e399711102ffe`，同次请求核对为 app loader 2、Module 66 `jdk.proxy2`。本阶段结束时尚未为此类分配全局 ID、编译或接入图；后续接线与验证见 [PluginFactory 代理](PLUGIN_FACTORY_PROXY.md)，没有直接套用 bootstrap profile。
 
 自动准备来源绑定的 JDK 时区资源仍未完成，日志继续报告冻结 java.home 缺少 `lib/tzdb.dat`；没有手工复制文件掩盖启动流程缺项。异常退出资源 drain、早期 hostname kind16 一致性、完整客户端／世界／汇编 Vulkan 和游戏侧多核／GPU／内存优化也仍未完成。
 
