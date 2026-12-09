@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [original PluginFactory proxy](docs/PLUGIN_FACTORY_PROXY.md) for the latest implementation and validation. The current assembly program passes original annotation-proxy definition and initialization checks; subsequent generated-class dependencies remain. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See the [original PluginBuilderFactory proxy](docs/PLUGIN_BUILDER_FACTORY_PROXY.md) for the latest implementation and validation. The current assembly program passes original annotation-proxy definition and initialization checks; subsequent generated-class dependencies remain. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 

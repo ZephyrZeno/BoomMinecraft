@@ -36,7 +36,7 @@
 
 当前首次 kind20 仍位于 UID 50646、PC 122，但现在对应新的真实生成类 `jdk.proxy2.$Proxy7`，实现 `org/apache/logging/log4j/core/config/plugins/PluginBuilderFactory`。不是把相同调用位置误认为上一代理仍失败，也不是声称 `JavaLangAccess.defineClass` 的全部行为已经覆盖。
 
-下一 Classfile 为 2,679 字节，SHA-256 `226004564b2fa2ca0be75bb43a6bc8454db89b536d92fd01a913913469db6dd3`；7 个方法、4 个字段、286 字节 Code、14 行异常处理器；同次请求为 app loader 2、Module 66。这里只捕获并核对来源，尚未为它分配全局 ID、编译或接入图。
+下一 Classfile 为 2,679 字节，SHA-256 `226004564b2fa2ca0be75bb43a6bc8454db89b536d92fd01a913913469db6dd3`；7 个方法、4 个字段、286 字节 Code、14 行异常处理器；同次请求为 app loader 2、Module 66。本阶段结束时仅捕获并核对来源；后续编译、接线与实际验证见 [PluginBuilderFactory 代理](PLUGIN_BUILDER_FACTORY_PROXY.md)。
 
 启动流程自动准备来源绑定的 JDK 时区资源仍未完成，冻结 java.home 缺少 `lib/tzdb.dat` 的问题未用手工复制掩盖。异常退出资源 drain、早期 hostname kind16 一致性、完整客户端／世界、汇编 Vulkan 及游戏侧多核／GPU／内存优化仍未完成。
 
