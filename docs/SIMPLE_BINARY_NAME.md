@@ -1,5 +1,7 @@
 # Class 简单二进制名原生查询
 
+后续已接入本文末尾的 DOM 方法缺失点，当前入口进展见[原版 DOM 执行闭包](DOM_EXECUTION_CLOSURE.md)。以下保留本阶段的独立实现与验证范围。
+
 ## 实现
 
 新增 `Class.getSimpleBinaryName0()Ljava/lang/String;` 的汇编实现。它查询本类原始 `InnerClasses` 项的 `inner_name_index`，不是 Java 层 `getSimpleName` 的二进制名截取逻辑；不加载外部类，也不初始化被查询的类。原生语义依据 [OpenJDK 21 的 JVM 入口](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/prims/jvm.cpp)及[本类属性查找](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/oops/instanceKlass.cpp)，并以本机锁定 JDK 的受控测试复核。
