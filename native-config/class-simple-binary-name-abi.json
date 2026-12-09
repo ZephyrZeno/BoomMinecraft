@@ -1,0 +1,26 @@
+{
+  "schema": "SIBN96_v1",
+  "pool_bytes": 96,
+  "row_bytes": 16,
+  "pool": {
+    "0": "DWORD magic 0x4e424953, ABI1, bytes96, logical type capacity",
+    "16": "QWORD actual JCLS, heap cell, Row16 directory, UTF16 arena",
+    "48": "QWORD arena units, original String layout",
+    "64": "DWORD String.value offset0, coder offset, payload bytes, compact Strings0/1",
+    "80": "DWORD Row16 bytes16, reserved0; QWORD reserved0"
+  },
+  "row": {
+    "0": "DWORD state0 unqualified, state1 qualified NULL, state2 original inner name",
+    "4": "DWORD UTF16 units",
+    "8": "QWORD UTF16 arena unit offset; length and offset zero for state0/1"
+  },
+  "semantics": {
+    "query": "Only the own InnerClasses entry and its nonzero inner_name_index; never split a binary name or consult an outer Class",
+    "null": "Primitives, arrays, absent own attribute and anonymous zero name index",
+    "result": "Fresh noninterned String; lossless UTF16 and compact Latin1 when enabled",
+    "unknown": "Error20, distinct from qualified NULL",
+    "allocation": "Existing nonmoving quiescent heap, no Java callback or automatic GC retry, no new persistent oop roots",
+    "extension": "Rebuild the source-qualified directory when the logical type namespace changes; stale capacity is error7",
+    "scope": "No queried-Class initialization, no outer-Class loading, no JVM runtime fallback"
+  }
+}

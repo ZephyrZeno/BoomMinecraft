@@ -25,3 +25,5 @@
 完整原版启动、世界创建、Vulkan 游戏渲染及游戏内多核／GPU／内存优化均未完成。原始时区数据的自动准备仍待补齐；当前隔离镜像仍出现 `tzdb.dat` 缺失报告。未使用 JVM／GraalVM 回退、账号、Computer Use 或现有世界，辅助进程均隐藏启动。
 
 上阶段见[三调用变体与原版停点推进](REFERENCE_FORK_JOIN.md)。本机原始输入、汇编、镜像、日志和验证回执位于忽略目录 `.boom/order-proxy-v849-a/`；仅清理已核对无引用的本轮中间产物。
+
+后续 Class 原生查询的完整属性来源、汇编实现及真实返回见 [Class 原生名称查询](SIMPLE_BINARY_NAME.md)。
