@@ -34,7 +34,7 @@ Classfile 实现 `org/apache/logging/log4j/core/config/plugins/PluginBuilderFact
 
 首次 kind20 仍在 UID 50646、PC 122，现在对应 `jdk.proxy2.$Proxy8`，实现 `org/apache/logging/log4j/core/config/plugins/PluginBuilderAttribute`。Classfile 为 2,986 字节，SHA-256 `ac70d79947ea5d3134a3e5d3b4d1d775e81b1abe0f2cb7f5de67e5cf6ef06b84`；9 个方法、6 个字段、385 字节 Code、20 行异常处理器；同次请求为 app loader 2、Module 66。
 
-下一类仅完成实际捕获和来源核对，尚未分配全局 ID、编译或接入图。相同 UID／PC 是通用定义调用位置，不能据此认定上一个代理仍失败，也不代表完整动态类行为已覆盖。
+本阶段结束时下一类仅完成实际捕获和来源核对；后续编译、接线与验证见 [PluginBuilderAttribute 代理](PLUGIN_BUILDER_ATTRIBUTE_PROXY.md)。相同 UID／PC 是通用定义调用位置，不能据此认定上一个代理仍失败，也不代表完整动态类行为已覆盖。
 
 来源绑定的 JDK 时区资源自动准备、异常退出资源 drain、早期 hostname kind16 一致性、完整客户端／世界、汇编 Vulkan 及游戏侧多核／GPU／内存优化仍未完成。
 
