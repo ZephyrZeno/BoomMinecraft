@@ -190,6 +190,38 @@ class NamedNamespaceTests(unittest.TestCase):
         self.args[4]=dict(module_id=66,loader_id=2,canonical_Module=8192,name='jdk.proxy2',
             loader_oop=4096,publication_observed_in_clean_request=True,packages=['p'])
 
+    def clean_bootstrap_domain(self):
+        self.args[3].update(actual_loader_root_matches=[0],argv=[0],ClassLoader_object=dict(oop=0),
+            published_dynamic_Modules=[dict(module_id=65,loader_id=0,loader_oop=0,Module=dict(oop=8192),
+                actual_loader_matches_request=True,name=dict(text='jdk.proxy1'),packages=[dict(name='p')])])
+        self.args[4]=dict(module_id=65,loader_id=0,canonical_Module=8192,name='jdk.proxy1',loader_oop=0,
+            publication_observed_in_clean_request=True,packages=['p'])
+
+    def test_clean_bootstrap_module_does_not_require_invented_post_failure_receipt(self):
+        self.clean_bootstrap_domain();row=self.reserve()['named_additions'][0]
+        self.assertEqual((row['class_mirror']['loader'],row['class_mirror']['module']),(0,65))
+        self.assertNotIn('publication_retained_at_next_failure',self.args[4])
+        self.assertFalse(row['runtime_admission_complete'])
+
+    def test_clean_bootstrap_module_loader_and_package_must_match_same_request(self):
+        self.clean_bootstrap_domain()
+        for container,key,value in [(3,'actual_loader_root_matches',[2]),(3,'ClassLoader_object',dict(oop=4096)),
+                                    (4,'canonical_Module',8193),(4,'loader_oop',4096),(4,'packages',['other']),
+                                    (4,'publication_observed_in_clean_request',False)]:
+            saved=copy.deepcopy(self.args[container]);self.args[container][key]=value
+            with self.assertRaises(ValueError,msg=key):self.reserve()
+            self.args[container]=saved
+
+    def test_failed_clean_observation_cannot_downgrade_to_legacy_publication(self):
+        self.clean_bootstrap_domain()
+        self.args[4].update(publication_observed_in_clean_request=False,publication_retained_at_next_failure=True,owned_buffers=0)
+        with self.assertRaises(ValueError):self.reserve()
+
+    def test_clean_bootstrap_duplicate_observed_module_is_rejected(self):
+        self.clean_bootstrap_domain()
+        self.args[3]['published_dynamic_Modules']*=2
+        with self.assertRaises(ValueError):self.reserve()
+
     def test_application_loader_keeps_bootstrap_parent_and_application_interface(self):
         self.application_domain();row=self.reserve()['named_additions'][0]
         self.assertEqual((row['class_mirror']['loader'],row['class_mirror']['module']),(2,66))

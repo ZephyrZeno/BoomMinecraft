@@ -49,6 +49,31 @@ def qualify(record,template,emission,raw,capture,module):
     return result
 
 
+def qualify_bootstrap(record,template,emission,raw,capture,module):
+    """Policy6 using a canonical bootstrap Module seen in the clean request."""
+    need(record['class_mirror']['loader']==0 and type(module['module_id'])is int and
+         65<=module['module_id']<128 and record['class_mirror']['module']==module['module_id'],
+         'Explicit bootstrap generated-Class and dynamic Module domain required')
+    need(capture['verified']is True and capture['Context_kind']==0 and capture['pending_clear']is True and
+         capture['Context_or_Java_or_code_writes']is False and capture['bootstrap_loader_key']==0 and
+         capture['class_name']['text']==record['defined_name']and
+         capture['expected_Classfile']['digest']['sha256']==hashlib.sha256(raw).hexdigest()and
+         capture['ProtectionDomain']['oop']==capture['argv'][5]==0,
+         'Exact clean bootstrap name/bytes and native NULL PD request required')
+    S.N.qualify_clean_module(capture,module,loader=0,raw_class_name=record['raw_class_name'])
+    provenance=template['provenance'];definition=emission['definition']
+    need(provenance['loader']==definition['loader']=='bootstrap'and
+         definition['runtime_type_id']==record['type_id']and
+         provenance['module']==str(module['module_id'])+':'+module['name'],
+         'Compiler definition must retain the actual bootstrap Module domain')
+    result=S.qualify(record,template,emission,raw,expected_loader=0,policy=6)
+    result.update(native_NULL_PD_required=True,actual_canonical_Module=module['canonical_Module'],
+        actual_clean_bootstrap_Module_required=True,application_policy7_not_used=True,
+        original_bootstrap_definition_transaction_required=True,
+        module_package=record['raw_class_name'].rpartition('/')[0])
+    return result
+
+
 def project(previous,fragment):
     """Reversible extension of the current policy6 service, not its base copy."""
     need(previous.endswith('END\n')and 'cdb_bind_generated_bootstrap_null PROC PRIVATE FRAME\n'in previous and

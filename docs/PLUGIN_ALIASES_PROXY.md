@@ -59,7 +59,7 @@
 - `jdk.proxy1.$Proxy5`，实现 `java/lang/Deprecated`，共 9 个方法、6 个字段，原始 Code 385 字节。
 - Classfile 2,893 字节，SHA-256 为 `b4d89debbe582fce8e2eced4dc117c96211bbe54c3adec523efb209c409e4668`。
 - **bootstrap loader 0、Module 65 `jdk.proxy1`、NULL ProtectionDomain**。下一阶段应使用 bootstrap policy6，不能照搬本阶段 app loader 的 policy7。
-- 仅捕获并核对来源，尚未给此类分配全局 ID、编译或接入实际图。
+- 本阶段仅捕获并核对来源；后续已完成其编译、原版接口定义补全和实际初始化验证，见 [Deprecated 代理](DEPRECATED_PROXY.md)。以下回执仍保留本阶段范围。
 
 自动部署来源绑定的 JDK 时区资源、最终异常退出资源 drain、早期 hostname kind16 的处理一致性、完整客户端 / 世界 / Vulkan 和游戏内优化仍未完成。实际日志仍会报告冻结 java.home 下缺少 `lib/tzdb.dat`；没有手工复制文件掩盖启动流程缺项。
 

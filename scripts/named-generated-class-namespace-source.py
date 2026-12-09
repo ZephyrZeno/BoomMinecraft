@@ -87,6 +87,34 @@ def occupancy(namespace):
     return hidden,ordinary,named
 
 
+def qualify_clean_module(capture,module,*,loader,raw_class_name):
+    """Bind a built-in Module/package to the same clean native request.
+
+    A bootstrap loader is represented by a NULL oop, not by a borrowed app
+    loader or a fabricated legacy post-failure publication receipt.
+    """
+    need(type(loader)is int and loader in(0,1,2)and
+         module.get('loader_id')==loader and module.get('publication_observed_in_clean_request')is True and
+         type(module.get('canonical_Module'))is int and module['canonical_Module']>0,
+         'Actual clean canonical built-in Module publication required')
+    argv=capture.get('argv');oop=module.get('loader_oop')
+    need(type(oop)is int and (oop==0 if loader==0 else oop>0)and
+         capture.get('ClassLoader_NULL')is(loader==0)and capture.get('actual_loader_root_matches')==[loader]and
+         isinstance(argv,list)and bool(argv)and argv[0]==capture.get('ClassLoader_object',{}).get('oop')==oop,
+         'Same actual canonical loader root and native loader oop required')
+    packages=module.get('packages');observed=capture.get('published_dynamic_Modules')
+    need(isinstance(packages,list)and bool(packages)and all(isinstance(p,str)and p for p in packages)and
+         len(packages)==len(set(packages))and isinstance(observed,list)and all(isinstance(row,dict)for row in observed),
+         'Complete source-bound clean Module package directory required')
+    matches=[row for row in observed if row.get('module_id')==module.get('module_id')and
+             row.get('loader_id')==loader and row.get('Module',{}).get('oop')==module['canonical_Module']and
+             row.get('loader_oop')==oop and row.get('actual_loader_matches_request')is True and
+             row.get('name',{}).get('text')==module.get('name')]
+    need(len(matches)==1 and packages==[p['name']for p in matches[0]['packages']]and
+         raw_class_name.rpartition('/')[0]in packages,
+         'Requested package must belong to the same observed canonical Module')
+
+
 def reserve(old,template,emission,capture,module,original_types,parent_layout,original_classes,*,source_refs):
     """Append one complete ordinary Class record; no files or runtime writes.
 
@@ -121,8 +149,11 @@ def reserve(old,template,emission,capture,module,original_types,parent_layout,or
          template['provenance']['module']==str(module['module_id'])+':'+module['name'],
          'Observed canonical loader/module identity differs')
     if lid==0:
-        need(module['publication_retained_at_next_failure']and module['owned_buffers']==0,
-             'Retained canonical bootstrap module publication required')
+        if 'publication_observed_in_clean_request'in module:
+            qualify_clean_module(capture,module,loader=0,raw_class_name=raw.name)
+        else:
+            need(module['publication_retained_at_next_failure']and module['owned_buffers']==0,
+                 'Retained canonical bootstrap module publication required')
     else:
         need(capture.get('actual_loader_root_matches')==[lid]and
              type(module.get('loader_oop'))is int and module['loader_oop']!=0 and

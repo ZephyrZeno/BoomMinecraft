@@ -67,6 +67,39 @@ class ApplicationDefinitionTests(unittest.TestCase):
         with self.assertRaises(ValueError):A.S.admit_definition(old,q)
 
 
+class BootstrapDefinitionTests(unittest.TestCase):
+    def setUp(self):
+        ApplicationDefinitionTests.setUp(self)
+        self.record['class_mirror'].update(loader=0,module=65)
+        self.template['provenance']=dict(loader='bootstrap',module='65:jdk.proxy1')
+        self.emission['definition']=dict(loader='bootstrap',runtime_type_id=3)
+        self.capture.update(ClassLoader_NULL=True,bootstrap_loader_key=0,actual_loader_root_matches=[0],
+                            argv=[0,0,0,0,0,0,0],ClassLoader_object=dict(oop=0))
+        self.capture['published_dynamic_Modules'][0].update(module_id=65,loader_id=0,loader_oop=0,name=dict(text='jdk.proxy1'))
+        self.module.update(module_id=65,loader_id=0,loader_oop=0,name='jdk.proxy1')
+    def qualify(self):return A.qualify_bootstrap(self.record,self.template,self.emission,self.raw,self.capture,self.module)
+    def test_clean_bootstrap_definition_keeps_policy6_and_pending_code(self):
+        q=self.qualify()
+        self.assertEqual((q['loader'],q['module'],q['policy']),(0,65,6))
+        self.assertEqual(q['pending_provider_methods'],[77]);self.assertFalse(q['Java_execution_admitted'])
+        self.assertTrue(q['actual_clean_bootstrap_Module_required']);self.assertTrue(q['application_policy7_not_used'])
+    def test_actual_null_loader_pd_module_and_package_cannot_be_substituted(self):
+        for target,key,value in [('capture','ClassLoader_NULL',False),('capture','actual_loader_root_matches',[2]),
+            ('capture','ClassLoader_object',dict(oop=4096)),('capture','ProtectionDomain',dict(oop=1)),
+            ('capture','Context_kind',20),('module','loader_oop',4096),('module','canonical_Module',8193),
+            ('module','module_id',66),('module','packages',['other'])]:
+            container=getattr(self,target);old=copy.deepcopy(container);container[key]=value
+            with self.assertRaises(ValueError,msg=key):self.qualify()
+            setattr(self,target,old)
+    def test_bootstrap_request_is_not_an_application_profile(self):
+        with self.assertRaises(ValueError):A.qualify(self.record,self.template,self.emission,self.raw,self.capture,self.module)
+        self.template['provenance']['module']='66:jdk.proxy2'
+        with self.assertRaises(ValueError):self.qualify()
+    def test_clean_bootstrap_qualification_still_checks_complete_original_code(self):
+        self.template['methods'][0]['body']['instructions'][0]['opcode']=0
+        with self.assertRaises(ValueError):self.qualify()
+
+
 class ApplicationProjectionTests(unittest.TestCase):
     def setUp(self):
         self.before=('OPTION CASEMAP:NONE\n.code\n'
