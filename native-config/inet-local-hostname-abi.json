@@ -1,0 +1,24 @@
+{
+  "schema": "HNAM128_v1",
+  "pool_bytes": 128,
+  "encoding_row_bytes": 16,
+  "pool": {
+    "0": "DWORD magic 0x4d414e48, ABI1, bytes128, hostname buffer bytes256",
+    "16": "QWORD current heap cell, NETM80/2 owner, original String layout, original String ClassDescriptor64",
+    "48": "QWORD original String(byte[],Charset), StaticProperty.jnuEncoding, Charset.forName, encoding Row16 directory",
+    "80": "DWORD rules7, String.value offset, coder offset, payload bytes",
+    "96": "DWORD compact Strings0/1, primitive byte[] flags264",
+    "104": "QWORD UTF8 fallback name bytes; DWORD length5,reserved0; QWORD reserved0"
+  },
+  "semantics": {
+    "declarations": "Original public instance natives of Inet4AddressImpl and Inet6AddressImpl, operation0/1",
+    "query": "gethostname with 256 bytes; only SOCKET_ERROR selects the original localhost fallback",
+    "platform_encoding": "Original initialized StaticProperty.jnuEncoding and exact JNU fast rules; original Java-to-ASM callbacks for general decoding",
+    "alias": "The original lower-case utf-16le JNU alias uses CP1252, not UTF16 decoding",
+    "charset_failure": "Only Java lookup exceptions may be cleared for the original UTF8 fallback; backend diagnostics and unrelated constructor failures remain",
+    "lifetime": "Existing libnet owner leased only during the OS query, no startup/cleanup reference invented by this service",
+    "allocation": "Fresh managed String and byte[]; no new persistent roots; current explicit quiescent nonmoving collector boundary",
+    "heap_validation": "Original heap lock8 serializes used/end snapshots; released before allocation or Java callbacks",
+    "scope": "No JVM, CRT, Python, Rust or host-language runtime in game execution; unavailable initialization remains error20"
+  }
+}

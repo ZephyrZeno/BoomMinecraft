@@ -1,5 +1,7 @@
 # 原版 DOM 执行闭包
 
+本文停点的主机名查询已在后续接入，当前验证见[主机名查询原生服务](INET_LOCAL_HOSTNAME.md)。以下保留本阶段的独立范围。
+
 ## 实现
 
 以实际停点 `AttributeMap.setNamedItem(Node)Node` 为入口，按整个原版 Xerces DOM 包检查已选代码及遗漏方法。75 个类共有 1125 个带 Code 的方法：此前已选 1100 个，本次补选 25 个；另有 3 个原生或抽象声明，未当作 Java 实现。
