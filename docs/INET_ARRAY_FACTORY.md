@@ -58,7 +58,7 @@ Context 的 kind／pending 和调用深度平衡。生成方法会更新诊断 P
 - 2,862 字节，8 个方法、5 个字段；非空 loader，空 ProtectionDomain。
 - SHA-256：`db67fc1170169bd730ad800c5b382f74d5101974ec67bb57701f9ec89daa4605`。
 
-**尚未为该代理保留新的全局 ID、编译或接入实际图。** 下一步先补齐同次请求的 canonical loader／Module 身份证明，再复用生成 Class 编译与接线流程。
+**本阶段当时尚未为该代理保留新的全局 ID、编译或接入实际图。** 后续已补齐同次请求的 canonical loader／Module 身份、编译和实际定义验证，见 [PluginAliases 代理](PLUGIN_ALIASES_PROXY.md)。以下回执仍描述本阶段的地址数组工厂验证范围。
 
 自动部署来源绑定的 JDK 时区资源、最终异常退出资源 drain、早期 hostname helper 的 kind 16 字符集异常处理一致性仍为独立未完成项。没有手工复制时区文件来掩盖启动流程缺项。
 
