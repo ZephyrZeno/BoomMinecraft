@@ -37,3 +37,5 @@
 完整原版启动、世界创建、Vulkan 游戏渲染及游戏侧多核／GPU／内存优化仍未完成。虚拟 `java.home` 的原始时区数据自动准备仍待补齐。辅助进程保持无窗口；未使用账号、Computer Use、JVM 回退或现有世界。
 
 上阶段记录见[四参数引用 LambdaForm](REFERENCE_BINARY_PROJECTION.md)。本机详细回执保留在忽略目录 `.boom/reference-multidomain-v845-a/`。本轮已清理结束测试的无引用中间文件，保留汇编来源、执行 DLL、日志和必要回执。
+
+后续参数重排类的集成、构建核验优化及 PE 导出容量处理见[原始参数顺序与核验构建链](REFERENCE_ARGUMENT_ORDER.md)。
