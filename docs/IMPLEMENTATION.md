@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## PluginVisitorStrategy代理与加载器请求限定 v878（2026-12-11）
+
+实际汇编入口已完成十二类代理的定义和初始化，越过Log4j代理卡点到Class.getGenericSignature0原始native缺口。新增应用/引导请求域限定工具与受GC跟踪的字符串银行，15组163项检查通过；827对象图核对86个变更对象。完整原版、客户端/世界及游戏内性能验收仍未完成，详见[Log4j代理接入](PLUGIN_VISITOR_PROXY_INTEGRATION.md)。
+
 ## Target代理与查询代际门控 v877（2026-12-11）
 
 实际汇编入口已完成十一类代理的定义和初始化；新增8个生成方法，类型/名称/epoch门控在链接前阻止旧查询数据进入新图。13组142项测试通过，814对象图核对85个变更对象；下一处为应用加载器的PluginVisitorStrategy代理。完整原版、客户端/世界及游戏内性能验收仍未完成，详见[Target代理接入](TARGET_PROXY_INTEGRATION.md)。
