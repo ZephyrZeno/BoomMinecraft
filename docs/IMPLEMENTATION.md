@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 原版语言服务代码 v868（2026-12-10）
+
+原版JRELocaleProviderAdapter.getLocaleServiceProvider（150151、451字节）与13张完整分派表已接入合流镜像，真实入口执行该方法后继续到getCalendarProvider（150163、诊断54218）。补齐四个明确lazy停点，STE增加一行，MHCT在真实Code资格后更新。
+
+752对象合流镜像的5变更对象完整PE通过；原版入口自然退出86、清理标志7，Main仍未进入。27根自动Source探测另有47方法候选与13工厂协议待接入，不计作运行成功。详见[原版语言服务代码接入](JRE_LOCALE_PROVIDER_CODE.md)。
+
 ## 原版平台类定义提交 v867（2026-12-10）
 
 CLDR原版提供类21048与必需接口16818在真实汇编运行中提交定义，phase2、Core加载项和规范Class根两次一致。仅更新两个数据对象，保留原保护域检查与Java Code；原版入口继续至未选入的JRELocaleProviderAdapter.getLocaleServiceProvider（150151、诊断54210）。System返回，Main仍未进入，完整游戏及性能验收未完成。
