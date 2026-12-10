@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 原版平台类定义提交 v867（2026-12-10）
+
+CLDR原版提供类21048与必需接口16818在真实汇编运行中提交定义，phase2、Core加载项和规范Class根两次一致。仅更新两个数据对象，保留原保护域检查与Java Code；原版入口继续至未选入的JRELocaleProviderAdapter.getLocaleServiceProvider（150151、诊断54210）。System返回，Main仍未进入，完整游戏及性能验收未完成。
+
+两变更对象的完整PE及原版入口验证通过；自然退出86，清理标志7。本轮整理重复汇编与无引用输出释放126,830,565字节。详见[JRT类查询与直接缓冲区定义](RUNTIME_IMAGE_CLASS_DEFINITION.md)。
+
 ## JRT 查询与直接缓冲区定义 v866（2026-12-10）
 
 原版启动链已通过有限 JRT loaded-query 继续执行自身模块与保护域路径，并实际调用新的汇编 `ClassLoader.defineClass2`。真实租约复制出的8,810字节与原 CLDR 提供类完全相等，当前停在缺少该平台类记录的严格字节匹配器。Main仍未进入；完整游戏、世界及性能验收未完成。

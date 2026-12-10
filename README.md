@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-最新实现与验证见[JRT 类查询与直接缓冲区定义](docs/RUNTIME_IMAGE_CLASS_DEFINITION.md)。原版启动链已调用汇编 `defineClass2`，继续补齐平台类的严格定义记录。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
+最新实现与验证见[JRT 类查询与直接缓冲区定义](docs/RUNTIME_IMAGE_CLASS_DEFINITION.md)。原版 CLDR 提供类及其必需接口已通过汇编定义事务，继续补齐原版 Java 启动代码。子集测试、开发探针和 JDK 对照不代表完整游戏启动成功。
 
 ## 文档
 
