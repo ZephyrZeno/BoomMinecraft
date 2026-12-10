@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 日历构建批量原版Code v871（2026-12-11）
+
+新增28个原版方法与JulianCalendar状态，补齐静态字段、分派、构造目录及堆栈记录。759对象映像的7个变更对象完成PE核对，实际入口继续到toLocaleArray的CP202动态工厂停点。
+
+构造回调在LINK前自动闭合，新增9项回归通过；去重约268MB。清理正常、native error为零，Main及完整游戏/性能验收仍未完成，详见[日历构建批量接入](CALENDAR_BUILDER_CODE_BATCH.md)。
+
 ## 语言服务批量原版Code v870（2026-12-11）
 
 新增402个原版方法、13个原版Class状态及配套静态存储、分派、构造调用和堆栈记录；758对象映像的8个变更对象完成PE核对，实际入口继续到Calendar.Builder.setLocale（62399）。
