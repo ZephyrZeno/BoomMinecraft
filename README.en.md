@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [locale-service dynamic-factory batch integration](docs/LOCALE_INTFUNCTION_FACTORY_BATCH.md) for the latest implementation and validation. The original assembly entry has passed the previous dynamic-call boundary; calendar-service dependencies are still being completed. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See [CLDR calendar-code batch integration](docs/CLDR_CALENDAR_CODE_BATCH.md) for the latest implementation and validation. The original assembly entry has passed the previous calendar-method boundary; locale resource-data dependencies are still being completed. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 
