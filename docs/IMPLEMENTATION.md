@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JRT 查询与直接缓冲区定义 v866（2026-12-10）
+
+原版启动链已通过有限 JRT loaded-query 继续执行自身模块与保护域路径，并实际调用新的汇编 `ClassLoader.defineClass2`。真实租约复制出的8,810字节与原 CLDR 提供类完全相等，当前停在缺少该平台类记录的严格字节匹配器。Main仍未进入；完整游戏、世界及性能验收未完成。
+
+40项来源测试、62项独立汇编用例和751对象合流镜像的8个变更对象完整PE检查通过；原版入口自然退出70、清理标志7。具体范围、回执和后续定义条件见[JRT类查询与直接缓冲区定义](RUNTIME_IMAGE_CLASS_DEFINITION.md)。
+
 ## ClassLoader 断言快照候选（2026-11-26）
 
 原始 ClassLoader 的两个 native 已由汇编实现登记与无覆盖规则的断言快照。九组候选执行及正式第 23 包的八组冷测覆盖原始初始化、四种启动默认值、八个 OS 线程、错误／重复调用、真实堆耗尽及正常根图 GC；两个配置单元测试通过。正式 source 选择由依赖纳入 AssertionStatusDirectives 及标准失败根，没有 scratch。详见[正常 ClassLoader 实现与验收](CLASS_LOADER_ASSERTIONS.md)。

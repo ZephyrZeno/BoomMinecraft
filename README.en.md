@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [CLDR mixed Lambda factories](docs/CLDR_MIXED_LAMBDAS.md) for the latest implementation and validation. These factories are integrated into the real assembly program; investigation continues at a hash-call boundary in the original startup chain. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See [JRT class queries and direct-buffer definition](docs/RUNTIME_IMAGE_CLASS_DEFINITION.md) for the latest implementation and validation. The original startup chain now calls assembly `defineClass2`; strict platform-class definition records are still being completed. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 
