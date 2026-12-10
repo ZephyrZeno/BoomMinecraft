@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [automatic resource preparation before launch](docs/JDK_RUNTIME_RESOURCES.md) for the latest implementation and validation. The real assembly program now reads original timezone resources; CRC32 and other startup dependencies remain. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See the [original CRC32 assembly implementation](docs/CRC32_NATIVE.md) for the latest implementation and validation. The real assembly program now prepares timezone resources automatically and executes the CRC32 path; original locale providers and other startup dependencies remain. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 
