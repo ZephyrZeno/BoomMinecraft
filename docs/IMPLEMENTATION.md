@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 语言服务动态工厂批量接入 v872（2026-12-11）
+
+新增8个静态Lambda工厂及配套24个生成方法、6个引用捕获字段；761对象映像的68个变更对象完成PE核对，实际入口越过toLocaleArray的CP202，继续到CLDR日历提供器getFirstDayOfWeek（149645）。
+
+目录前缀兼容9项、Class查询15项及STE10项回归通过；去重约950MB。Main及完整游戏/性能验收仍未完成，详见[语言服务动态工厂批量接入](LOCALE_INTFUNCTION_FACTORY_BATCH.md)。
+
 ## 日历构建批量原版Code v871（2026-12-11）
 
 新增28个原版方法与JulianCalendar状态，补齐静态字段、分派、构造目录及堆栈记录。759对象映像的7个变更对象完成PE核对，实际入口继续到toLocaleArray的CP202动态工厂停点。
