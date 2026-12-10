@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [original PluginBuilderAttribute proxy](docs/PLUGIN_BUILDER_ATTRIBUTE_PROXY.md) for the latest implementation and validation. The current assembly program passes original annotation-proxy definition and initialization checks; subsequent generated-class dependencies remain. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See [automatic resource preparation before launch](docs/JDK_RUNTIME_RESOURCES.md) for the latest implementation and validation. The real assembly program now reads original timezone resources; CRC32 and other startup dependencies remain. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 

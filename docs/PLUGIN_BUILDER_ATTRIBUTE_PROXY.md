@@ -33,6 +33,8 @@ Classfile 实现 `org/apache/logging/log4j/core/config/plugins/PluginBuilderAttr
 
 ## 下一实际请求
 
+本节描述时区资源尚未准备时的历史运行。后续[启动前资源自动准备](JDK_RUNTIME_RESOURCES.md)已进入此前未覆盖的 CRC32 路径，当前实际首次缺口以该文档为准；下面捕获的代理保留为后续候选。
+
 首次 kind20 仍在 UID 50646、PC 122，现在对应 `jdk.proxy1.$Proxy9`，实现 `java/lang/annotation/Documented`。Classfile 为 2,611 字节，SHA-256 `0e26b364c18e319b069cbfbcef0deef39ca3edabc010d2141f1355b14981a9a2`；7 个方法、4 个字段、286 字节 Code、14 行异常处理器。同次请求为 bootstrap loader 0、Module 65 `jdk.proxy1`、NULL ProtectionDomain，后续应按该来源核对 bootstrap profile。
 
 下一类仅完成捕获和来源核对，尚未分配全局 ID、编译或接入图。来源绑定的 JDK 时区资源自动准备、异常退出资源 drain、早期 hostname kind16 一致性、完整客户端／世界、汇编 Vulkan 和游戏内多核／GPU／内存优化仍未完成。

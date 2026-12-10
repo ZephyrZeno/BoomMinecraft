@@ -1,0 +1,110 @@
+"""Startup ordering and failure behavior with real resource fixtures and a mock child."""
+from pathlib import Path
+import importlib.util
+import json
+import os
+import subprocess
+import unittest
+from unittest import mock
+
+ROOT=Path(__file__).resolve().parents[1]
+def load(name,path):
+    spec=importlib.util.spec_from_file_location(name,path)
+    result=importlib.util.module_from_spec(spec);spec.loader.exec_module(result)
+    return result
+F=load('entry_resource_fixtures',ROOT/'tests/stage_jdk_runtime_resources.py')
+A=load('entry_startup_API',ROOT/'scripts/launch-assembly-entry.py')
+
+class Child:
+    pid=123456
+    def __init__(self,timeout=False):self.timeout=timeout;self.killed=False
+    def wait(self,timeout):
+        if self.timeout and not self.killed:raise subprocess.TimeoutExpired('fixture',timeout)
+        return -1 if self.killed else 70
+    def kill(self):self.killed=True
+    def poll(self):return -1 if self.killed else None
+
+class Startup(unittest.TestCase):
+    def setUp(self):
+        self.f=F.Fixture()
+        self.image=self.f.root/'image';self.image.mkdir()
+        (self.image/'entry.exe').write_bytes(b'MZ-opaque-fixture-not-a-game')
+        (self.image/'boom-runtime.dll').write_bytes(b'opaque-fixture-runtime')
+        b=json.loads(Path(self.f.build_ref['path']).read_bytes())
+        b.update(EXE=A.R.artifact(self.image/'entry.exe'),runtime_copy=A.R.artifact(self.image/'boom-runtime.dll'),full_game_ready=False)
+        self.f.build_ref=F.save(Path(self.f.build_ref['path']),b)
+        self.pe=F.save(self.f.meta/'pe.json',dict(verified=True,actual_build=self.f.build_ref,EXE=b['EXE'],complete_named_relocation_closure=True))
+    def tearDown(self):self.f.cleanup()
+    def run_entry(self,**kwargs):
+        return A.launch(self.f.build_ref,self.pe,self.f.ver_ref,self.f.output('launch'),development_prefix=True,**kwargs)
+    def assert_absent(self):
+        self.assertFalse(self.f.output('launch').exists())
+        self.assertTrue(all(not (self.f.home/r).exists()for r in A.R.RESOURCES))
+    def test_resources_are_verified_before_owned_hidden_child_starts(self):
+        child=Child()
+        def create(command,**kwargs):
+            self.assertEqual(command,[str(self.image/'entry.exe')])
+            self.assertTrue((self.f.output('launch')/'resources/receipt.json').is_file())
+            for relative in A.R.RESOURCES:self.assertEqual((self.f.home/relative).read_bytes(),self.f.data[relative])
+            self.assertEqual(kwargs['creationflags'],subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+            self.assertEqual(kwargs['cwd'],self.f.output('launch')/'run')
+            return child
+        with mock.patch.object(A.subprocess,'Popen',side_effect=create)as started:
+            result=self.run_entry()
+        self.assertEqual(started.call_count,1)
+        self.assertTrue(result['natural_termination'])
+        self.assertEqual(result['process_exit'],70)
+        self.assertFalse(result['native_report_semantics_validated'])
+        self.assertFalse(result['full_game_ready'])
+        self.assertTrue(result['preparation_completed_before_process_creation'])
+    def test_development_acknowledgement_is_required_before_any_mutation(self):
+        with mock.patch.object(A.subprocess,'Popen')as started:
+            with self.assertRaisesRegex(ValueError,'development-prefix'):
+                A.launch(self.f.build_ref,self.pe,self.f.ver_ref,self.f.output('launch'))
+        started.assert_not_called();self.assert_absent()
+    def test_resource_conflict_stops_before_process_creation(self):
+        target=self.f.home/A.R.RESOURCES[1];target.write_bytes(b'preexisting-different')
+        with mock.patch.object(A.subprocess,'Popen')as started:
+            with self.assertRaisesRegex(ValueError,'different runtime resource'):self.run_entry()
+        started.assert_not_called()
+        self.assertEqual(target.read_bytes(),b'preexisting-different')
+        self.assertFalse((self.f.home/A.R.RESOURCES[0]).exists())
+        self.assertFalse(self.f.output('launch').exists())
+    def test_unbound_PE_stops_before_resource_preparation(self):
+        v=json.loads(Path(self.pe['path']).read_bytes());v['actual_build']=A.R.artifact(self.image/'entry.exe')
+        self.pe=F.save(Path(self.pe['path']),v)
+        with mock.patch.object(A.subprocess,'Popen')as started:
+            with self.assertRaisesRegex(ValueError,'PE/build bindings differ'):self.run_entry()
+        started.assert_not_called();self.assert_absent()
+    def test_timeout_terminates_only_the_owned_child_and_records_it(self):
+        child=Child(timeout=True)
+        with mock.patch.object(A.subprocess,'Popen',return_value=child):result=self.run_entry(timeout=1)
+        self.assertTrue(child.killed)
+        self.assertTrue(result['timed_out'])
+        self.assertFalse(result['natural_termination'])
+        self.assertEqual(result['owned_PID'],child.pid)
+        self.assertFalse(result['full_game_ready'])
+    def test_changed_runtime_after_child_exit_has_no_success_receipt(self):
+        child=Child()
+        def wait(timeout):
+            (self.image/'boom-runtime.dll').write_bytes(b'changed-runtime')
+            return 70
+        child.wait=wait
+        with mock.patch.object(A.subprocess,'Popen',return_value=child):
+            with self.assertRaisesRegex(ValueError,'Artifact digest changed'):self.run_entry()
+        self.assertFalse((self.f.output('launch')/'execution.json').exists())
+    def test_invalid_timeout_stops_before_any_mutation(self):
+        for value in (0,3601,True):
+            with self.assertRaisesRegex(ValueError,'Timeout'):self.run_entry(timeout=value)
+        self.assert_absent()
+    def test_failed_owned_process_receipt_stops_its_child(self):
+        child=Child();original=A.R.write_json
+        def fail_owned(path,value):
+            if Path(path).name=='owned-process.json':raise OSError('fixture receipt write failed')
+            return original(path,value)
+        with mock.patch.object(A.subprocess,'Popen',return_value=child),mock.patch.object(A.R,'write_json',side_effect=fail_owned):
+            with self.assertRaisesRegex(OSError,'receipt write failed'):self.run_entry()
+        self.assertTrue(child.killed)
+        self.assertFalse((self.f.output('launch')/'execution.json').exists())
+
+if __name__=='__main__':unittest.main(verbosity=2)
