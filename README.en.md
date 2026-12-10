@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [original locale-service code integration](docs/JRE_LOCALE_PROVIDER_CODE.md) for the latest implementation and validation. Original CLDR class definition and subsequent locale-service dispatch have executed in the assembly entry; calendar-service support is being completed. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See [calendar-service batch integration](docs/JRE_LOCALE_PROVIDER_FACTORIES.md) for the latest implementation and validation. The original calendar getter and its capturing factory have executed in the assembly entry; subsequent locale-service methods are being completed. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 

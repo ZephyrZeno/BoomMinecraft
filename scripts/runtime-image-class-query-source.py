@@ -194,3 +194,64 @@ def data_assembly(model):
         need(row['loader']==1 and row['flags']==1 and 0<=row['name_id']<model['name_capacity']and 0<=row['class_id']<model['type_capacity']and 0<=row['module']<model['module_count'],'Exact original platform query row bounds')
         text+=' DWORD '+','.join(str(row[k])for k in('loader','name_id','class_id','module'))+',1,0\n QWORD 0\n'
     return text+'END\n'
+
+
+def append_namespace(previous, previous_assembly, *, previous_tables,
+                     catalogue_ref, selection_ref, original_reader, table_refs,
+                     jcls_ref, Source_epoch, literal_ref):
+    """Requalify the finite query when its registry namespace is extended.
+
+    The current original Class/Code/JCLS joins are replayed. A namespace change
+    never carries an old epoch or dimensions forward, enlarges the finite query
+    family, or turns a query into a definition. Existing registry cells keep
+    their exact identities; a different family needs separate qualification.
+    """
+    keys=('type_rows','name_rows','name_units')
+    need(set(previous_tables)==set(table_refs)==set(keys),
+         'Complete old/current registry table family required')
+    need(previous['verified']and previous['Source_only']
+         and data_assembly(previous)==previous_assembly,
+         'Whole current query data must replay its qualified Source model')
+    need(previous['inputs'][-3:]==[previous_tables[k]for k in keys],
+         'Previous registry tables must belong to the qualified query model')
+    widths=dict(type_rows=16,name_rows=16,name_units=2);prefixes={}
+    for key in keys:
+        old=checked(previous_tables[key]).read_bytes()
+        new=checked(table_refs[key]).read_bytes()
+        need(len(old)%widths[key]==len(new)%widths[key]==0
+             and len(new)>=len(old)and new[:len(old)]==old,
+             'Every retained registry table byte must remain exact: '+key)
+        prefixes[key]=dict(previous_bytes=len(old),current_bytes=len(new),
+                           retained_prefix_SHA256=hashlib.sha256(old).hexdigest())
+    need(type(Source_epoch)is int and 0<Source_epoch<2**64
+         and Source_epoch!=previous['Source_epoch'],
+         'A fresh actual registry Source epoch is required')
+    current=qualify_family(catalogue_ref,selection_ref,original_reader,table_refs,jcls_ref,
+        source_id=previous['source_id'],service_name=previous['service_name'],
+        Source_epoch=Source_epoch,literal_ref=literal_ref)
+    for key in('profile','source_id','service_name','service_class_id',
+               'candidate_class_ids','rows','excluded'):
+        need(current[key]==previous[key],
+             'Namespace extension must retain the exact finite original query family: '+key)
+    # JSON serializes integer Class-ID keys as decimal strings. Compare the
+    # complete literal rows after restoring only that representational change.
+    literals=lambda value:{int(k):v for k,v in value['original_Class_literals'].items()}
+    need(literals(current)==literals(previous),
+         'Every original Class literal must remain exact across serialization')
+    for key in('type_capacity','name_capacity','loader_count','module_count'):
+        need(current[key]>=previous[key], 'Namespace dimensions cannot contract: '+key)
+    need(prefixes['type_rows']['previous_bytes']==previous['type_capacity']*16
+         and prefixes['type_rows']['current_bytes']==current['type_capacity']*16
+         and prefixes['name_rows']['previous_bytes']==previous['name_capacity']*16
+         and prefixes['name_rows']['current_bytes']==current['name_capacity']*16,
+         'Query dimensions must match the entire original/current registry tables')
+    assembly=data_assembly(current)
+    proof=dict(verified=True,previous_Source_epoch=previous['Source_epoch'],
+        Source_epoch=current['Source_epoch'],registry_prefixes=prefixes,
+        previous_dimensions={k:previous[k]for k in('type_capacity','name_capacity','loader_count','module_count')},
+        current_dimensions={k:current[k]for k in('type_capacity','name_capacity','loader_count','module_count')},
+        complete_original_Class_Code_and_JCLS_qualification_replayed=True,
+        finite_query_rows_and_exclusions_unchanged=True,query_kernel_unchanged=True,
+        Source_only=True,definition_admitted=False,coverage_changed=False,
+        negative_is_not_permanent=True,actual_admission_pending=True)
+    return current,assembly,proof

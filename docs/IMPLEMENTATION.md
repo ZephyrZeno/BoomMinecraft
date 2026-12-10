@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JRE 日历服务批量接入 v869（2026-12-11）
+
+新增46个原版方法与13个捕获工厂，原版日历getter及工厂已在汇编入口实际执行；类加载查询随目录版本扩展重新验证，修正陈旧版本绑定。最终756对象映像的71个变更对象完成PE核验，清理正常，下一处为CalendarProviderImpl.isSupportedLocale（149998）。
+
+Main仍未进入，完整游戏及性能验收未完成；已去重约1GB重复汇编。详见[日历服务与捕获工厂](JRE_LOCALE_PROVIDER_FACTORIES.md)。
+
 ## 原版语言服务代码 v868（2026-12-10）
 
 原版JRELocaleProviderAdapter.getLocaleServiceProvider（150151、451字节）与13张完整分派表已接入合流镜像，真实入口执行该方法后继续到getCalendarProvider（150163、诊断54218）。补齐四个明确lazy停点，STE增加一行，MHCT在真实Code资格后更新。
