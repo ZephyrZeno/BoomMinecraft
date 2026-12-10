@@ -1,5 +1,7 @@
 # 原版 CRC32 字节数组 native 的汇编实现
 
+本文记录 CRC32 接入时的验证范围；后续实际停点已前进到 CLDR 构造器的 Lambda 工厂，当前进展见[原版 CLDR 执行闭包](CLDR_ORIGINAL_CODE.md)。
+
 `CRC32.updateBytes0(I[BII)I` 已通过来源核对、独立配对汇编及实际对象图验证。新的 **739 对象**汇编镜像在时区资源准备后执行，首次停点从 CRC32 诊断行 131173 前进至原版 CLDR locale provider 的类初始化缺口。**Main 尚未进入，完整原版、客户端和世界仍未完成。**
 
 ## 实现边界

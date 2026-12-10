@@ -14,9 +14,13 @@ def run(args):
     metadata=json.loads(A.checked(context['metadata']).read_bytes());owner=next(u for u in metadata['units']if u['role']=='selected-dispatch')
     text=A.checked(owner['assembly']).read_text(encoding='utf8')
     summary_ref=A.artifact(args.summary);summary=json.loads(A.checked(summary_ref).read_bytes())
-    states=source['source_delta']['new_Class_states'];wanted={states[0]['class_id'],states[-1]['class_id'],15387}
+    states=source['source_delta']['new_Class_states'];assert states
+    wanted={states[0]['class_id'],states[-1]['class_id']}
     for predicate in (lambda r:any(f['reference']for f in r['fields']),lambda r:any(not f['reference']for f in r['fields'])):
-        wanted.add(next(r['class_id']for r in states if predicate(r)))
+        representative=next((r for r in states if predicate(r)),None)
+        if representative is not None:wanted.add(representative['class_id'])
+    all_classes=getattr(args,'all_classes',False)
+    if all_classes:wanted={r['class_id']for r in states}
     small=[r for r in states if r['class_id']in wanted]
     current=dict(previous,selected_classes=previous['selected_classes']+small)
     pins={}
@@ -63,6 +67,9 @@ def run(args):
     out=args.output.resolve();assert out.is_relative_to(ROOT/'.boom')and not out.exists();out.mkdir(parents=True)
     proof_ref=out/'verification.json';proof_ref.write_text(json.dumps(dict(verified=True,source=ref,context=A.artifact(args.context),
         summary=summary_ref,previous_owner=owner,comparison_Class_ids=sorted(wanted),frozen_output_byte_equal=True,
+        cohort_has_reference_statics=any(f['reference']for r in states for f in r['fields']),
+        cohort_has_scalar_statics=any(not f['reference']for r in states for f in r['fields']),
+        comparison_scope='all_added_Class_states'if all_classes else'representative_added_Class_states',
         complete_old_source_inverse=True,old_map_rows_and_root_prefix_exact=True,rejected=rejected,
         inputs=[ref,A.artifact(args.context),summary_ref,owner['assembly'],source['previous_source'],*[v for v,p in pins.values()],
             A.artifact(__file__),A.artifact(F.__file__),A.artifact(LEGACY.__file__),A.artifact(J.__file__)],
@@ -72,4 +79,5 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('source','context','summary','output'):parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--roots',type=int,required=True)
+    parser.add_argument('--all-classes',action='store_true',help='Compare every added Class against the frozen implementation')
     run(parser.parse_args())
