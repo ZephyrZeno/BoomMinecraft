@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [original CLDR execution closure](docs/CLDR_ORIGINAL_CODE.md) for the latest implementation and validation. The real assembly program prepares timezone resources automatically and now reaches the original CLDR constructor; Lambda factories and other startup dependencies remain. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See the [CLDR mixed Lambda factories](docs/CLDR_MIXED_LAMBDAS.md) for the latest implementation and validation. These factories are integrated into the real assembly program; investigation continues at a hash-call boundary in the original startup chain. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 

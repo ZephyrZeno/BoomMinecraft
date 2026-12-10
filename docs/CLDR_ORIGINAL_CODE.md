@@ -1,5 +1,7 @@
 # 原版 CLDR locale provider 执行闭包
 
+此页记录 v864 阶段。后续 8 个工厂的实际接入与当前入口边界见 [CLDR 混合 Lambda 工厂](CLDR_MIXED_LAMBDAS.md)。
+
 原版 CLDR locale provider 及其依赖新增 **68 个 Java 方法、13 个 Class 状态**，已由自研后端的来源绑定汇编接入实际对象图。新的 **742 对象**镜像已执行原版入口，首次停点从 CLDR 类初始化缺口前进到构造器中的 Lambda 工厂。**原版 Main 尚未进入，完整原版、客户端和世界仍未完成。**
 
 ## 实现范围
