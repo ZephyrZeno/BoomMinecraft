@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See the [resource-constructor batch](docs/RESOURCE_CONSTRUCTOR_BATCH.md) and [platform-module class loading](docs/RUNTIME_MODULE_CLASS_DEFINITION.md): the constructor cohort is integrated; the JRT definition path still awaits integration. Full-game, world, and in-game performance acceptance remain incomplete.
+See [platform-module class loading](docs/RUNTIME_MODULE_CLASS_DEFINITION.md): the assembly JRT entry has performed real class definitions; subsequent locale-resource dependencies are still being implemented. Full-game, world, and in-game performance acceptance remain incomplete.
 
 ## Documentation (Chinese)
 
