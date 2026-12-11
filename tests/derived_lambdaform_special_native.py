@@ -1,0 +1,79 @@
+"""Execute emitted special/void Code with controlled ASM peers, not real MH/GC."""
+from pathlib import Path
+import argparse,importlib.util,json,types
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def load(name,path):
+    spec=importlib.util.spec_from_file_location(name,path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+
+
+V=load('special_native_existing',ROOT/'tests/derived_lambdaform_virtual_native.py')
+F=load('special_native_contract',ROOT/'scripts/derived-lambdaform-special-source.py')
+H=V.H
+peer_f=types.SimpleNamespace(**dict(F.__dict__,entry_arity=lambda descriptor:len(F.entry_parameters(descriptor))))
+peers,PEER_SOURCE_INVERSE=H.project(V.peers,[],dict(F=peer_f))
+
+
+def arguments(source,raw,values,integer,ffi):
+    return(integer*len(source.entry_parameters(raw.methods[0]['descriptor'])))(*(ffi.addressof(values[i])if kind==source.OBJECT else 0xfedcba9880000001 for i,kind in enumerate(source.entry_parameters(raw.methods[0]['descriptor']))))
+
+
+def expected_arguments(source,raw,argv):
+    """Independent value replay discovers actual receiver/user forwarding order."""
+    parameters=source.entry_parameters(raw.methods[0]['descriptor']);locals_=dict(enumerate(int(value)&0xffffffff if kind=='I'else value for kind,value in zip(parameters,argv)));stack=[];member=object()
+    for op in source.C.I.stream(raw.code(raw.methods[0])['bytes']):
+        opcode=op['opcode']
+        if opcode in(25,42,43,44,45,21,26,27,28,29):stack.append(locals_[op['operand']['Local']])
+        elif opcode in(58,75,76,77,78,54,59,60,61,62):locals_[op['operand']['Local']]=stack.pop()
+        elif opcode==1:stack.append(0)
+        elif 2<=opcode<=8:stack.append((opcode-3)&0xffffffff)
+        elif opcode==89:stack.append(stack[-1])
+        elif opcode==192:pass
+        elif opcode==184:
+            call=raw.member(op['operand']['Constant']);types_,result=source.C.P.signature(call['descriptor']);args=[stack.pop()for _ in types_][::-1]
+            if call['name']=='internalMemberName':stack.append(member)
+            else:
+                assert call['name']=='linkToSpecial'and args[-1]is member
+                return args[:-1]
+        else:raise AssertionError('Unsupported oracle instruction '+str(opcode))
+    raise AssertionError('Original special call was not replayed')
+
+
+SCALARS="""            integer_slots=[i for i,kind in enumerate(F.entry_parameters(raw.methods[0]['descriptor']))if kind=='I']
+            for position in integer_slots:
+                for bits in(0,1,0xffffffff,0x7fffffff,0x80000000,0xffffffff00000000,0xfedcba9880000001):
+                    changed=(U64*count)(*argv);changed[position]=bits
+                    reset();context=ctx();g['virtual_result'].value=0xfeedbeef12345678;result=call(name,context,changed)
+                    good(name,'exact_I_argument_'+str(position)+'_'+str(bits),result==0 and context.kind==context.pending==0 and context.depth==3 and
+                        [g['arg'+str(i)].value for i in range(count)]==expected_arguments(F,raw,changed)+[T.addressof(member)])
+            for field,value in(('kind',23),('pending',0x123456789ABC)):"""
+_run,RUN_SOURCE_INVERSE=H.project(V.run,[
+    ("shape=F.entry_shape(raw.methods[0]['descriptor'],list(F.C.I.stream(raw.code(raw.methods[0])['bytes'])))","shape=F.entry_shape(raw)"),
+    ('argv=(U64*count)(*(T.addressof(v)for v in values[:count]))','argv=arguments(F,raw,values,U64,T)'),
+    ("good(name,'int_bits_'+str(bits),result==bits&0xffffffff",
+     "good(name,'void_ignores_result_bits_'+str(bits),result==0"),
+    ('==list(argv)[1:]+[T.addressof(member)]','==expected_arguments(F,raw,argv)+[T.addressof(member)]'),
+    ("g['key_kind'].value==1","g['key_kind'].value==3"),
+    ("g['key_return'].value==109940","g['key_return'].value==109944"),
+    ("            for field,value in(('kind',23),('pending',0x123456789ABC)):",SCALARS),
+    ("call(entry,context)==0x80000001","call(entry,context)==0"),
+    ("'cold_ClassData_then_virtual'","'cold_ClassData_then_special_void'"),
+],dict(F=F,peers=peers,arguments=arguments,expected_arguments=expected_arguments,__file__=__file__))
+
+
+def run(args):
+    ns=F.N.read(F.A.artifact(args.namespace));proof=F.N.read(ns['definition_source']);assert proof['entry_result_descriptor']=='V'
+    _run(args);path=args.output/'verification.json';receipt=json.loads(path.read_bytes())
+    receipt.update(native_suite_Source_inverse=RUN_SOURCE_INVERSE,peer_domain_Source_inverse=PEER_SOURCE_INVERSE,
+                   original_instruction_argument_replay=True,exact_int_user_arguments_and_real_void_result=True,
+                   original_MethodHandles_managed_heap_or_GC_executed=False)
+    receipt['inputs'] += [F.A.artifact(V.__file__)]
+    for ref in receipt['inputs']:F.A.checked(ref)
+    path.write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf8');print(json.dumps(dict(verified=True,final_native_receipt=F.A.artifact(path))),flush=True)
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    for name in('namespace','compiled','output'):parser.add_argument('--'+name,type=Path,required=True)
+    run(parser.parse_args())
