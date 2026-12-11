@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 反射字段汇编初始化（v880）
+
+已接入原版 Field 到 MemberName 的汇编元数据初始化，真实入口越过旧停点，捕获下一份隐藏 LambdaForm 请求；204 项源码回归及 60 项原生服务检查通过。完整游戏与游戏性能验收仍未完成，详见[实现与验证](REFLECTIVE_FIELD_INITIALIZATION.md)。
+
 ## Class 泛型签名汇编查询（v879）
 
 已补齐真实 Classfile Signature 到汇编 String 查询，原版入口越过旧缺失原生方法，继续到 MethodHandle 初始化边界；完整游戏、世界与游戏性能验收仍未完成。详见[实现与验证](CLASS_GENERIC_SIGNATURE.md)。
