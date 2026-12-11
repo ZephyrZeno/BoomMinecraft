@@ -1,10 +1,12 @@
 # 六参数、引用返回的原始隐藏类（v915 候选）
 
+本页保留 v915 候选的来源与夹具验证；后续实际链接和跨进程请求差异见 [v916 启动边界](REFERENCE_TEMPLATE_IMAGE.md)。
+
 ## 状态与实际边界
 
-当前已发布的实际映像仍是 [v914 PluginAttribute 接入](PLUGIN_ATTRIBUTE_PROXY_INTEGRATION.md)：
+v915 候选验证时已发布的实际映像是 [v914 PluginAttribute 接入](PLUGIN_ATTRIBUTE_PROXY_INTEGRATION.md)：
 926 个对象、17 个具名代理，原版入口已定义并初始化它们；System `111`、Main `000`。
-本阶段翻译的是其后真实捕获的隐藏类，**尚未把候选模板接入、链接或在原版入口中定义**。
+本阶段翻译的是其后真实捕获的隐藏类；**v915 当时尚未把候选模板接入、链接或在原版入口中定义**。
 完整游戏、客户端、世界、Vulkan 游戏渲染和多核性能验收均未完成。
 
 Classfile 是原始 `java/lang/invoke/LambdaForm$MH`，1102 字节，SHA256：
