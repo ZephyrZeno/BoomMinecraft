@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [Log4j proxy and loader-request qualification](docs/PLUGIN_VISITOR_PROXY_INTEGRATION.md) for the latest implementation and validation. Original startup dependencies are still being completed and checked through the actual assembly entry. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See [Class generic-signature assembly query](docs/CLASS_GENERIC_SIGNATURE.md) for the latest implementation and validation. Original startup dependencies are still being completed and checked through the actual assembly entry. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 

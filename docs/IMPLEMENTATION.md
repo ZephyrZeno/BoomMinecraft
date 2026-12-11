@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Class 泛型签名汇编查询（v879）
+
+已补齐真实 Classfile Signature 到汇编 String 查询，原版入口越过旧缺失原生方法，继续到 MethodHandle 初始化边界；完整游戏、世界与游戏性能验收仍未完成。详见[实现与验证](CLASS_GENERIC_SIGNATURE.md)。
+
 ## PluginVisitorStrategy代理与加载器请求限定 v878（2026-12-11）
 
 实际汇编入口已完成十二类代理的定义和初始化，越过Log4j代理卡点到Class.getGenericSignature0原始native缺口。新增应用/引导请求域限定工具与受GC跟踪的字符串银行，15组163项检查通过；827对象图核对86个变更对象。完整原版、客户端/世界及游戏内性能验收仍未完成，详见[Log4j代理接入](PLUGIN_VISITOR_PROXY_INTEGRATION.md)。
