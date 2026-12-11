@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 普通字段 LambdaForm 真实接入（v882）
+
+已完成 832 对象整图链接及 69 个变更组件的 PE 核对。原版真实执行新增隐藏类的 12 字节初始化方法，ClassData 发布成功，继续到新的 void 字段写入 LambdaForm；完整游戏尚未启动。详见[当前验证](ORDINARY_FIELD_LAMBDAFORM.md)。
+
 ## 普通字段 LambdaForm 汇编翻译（v881）
 
 已补齐原版静态字段读取绑定与引用/long 类型流分析，8 个定义槽完成自研后端翻译，352 项受控原生检查通过；候选仍待完整图接入，实际启动状态未推进。详见[实现与验证](ORDINARY_FIELD_LAMBDAFORM.md)。

@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [ordinary-field LambdaForm translation](docs/ORDINARY_FIELD_LAMBDAFORM.md) for the latest progress (translation validated; full-graph integration pending). Original startup dependencies remain incomplete. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See [ordinary-field LambdaForm assembly integration](docs/ORDINARY_FIELD_LAMBDAFORM.md) for the latest progress. The real original entry has defined and initialized this hidden Class; startup dependencies remain incomplete. Subset tests and development probes do not establish complete game startup.
 
 ## Documentation (Chinese)
 

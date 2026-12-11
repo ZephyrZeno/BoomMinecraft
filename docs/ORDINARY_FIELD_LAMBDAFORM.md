@@ -1,10 +1,18 @@
 # 普通字段 LambdaForm 的汇编翻译
 
-## 状态（v881）
+## 当前状态（v882）
 
-已把真实原版入口捕获的一份字段读取 LambdaForm 完整翻译为汇编，并完成候选代码、支持层及容量元数据的配对汇编验证。**本轮尚未把候选接入完整游戏图，也未重新运行原版入口；没有宣告越过当前启动停点。**
+已完成候选的整图接入，并通过真实原版汇编入口验证：新增隐藏 Class `116146` 已提交、完成初始化，原有 12 个代理也全部保持已提交与初始化完成。
 
-实际游戏图仍为 v880 的 829 个对象、49 个隐藏模板与 392 个独立定义槽；上一轮实际入口仍停在 `MethodHandles$Lookup$ClassDefiner.defineClass` 的隐藏模板边界。候选的第 50 个模板、400 个槽与新增身份仅属于未链接命名空间。
+实际图现在为 **832 个对象、50 个隐藏模板与 400 个独立槽**，不再是未链接候选。69 个变更组件完成 COFF/PE 字节、符号与命名重定位闭包核对；两个只读单字节损坏视图分别修改新指令和新签名元数据行，均被同一验证器拒绝，未修改实际 EXE。
+
+硬件执行断点直接观察到自研后端生成的 `<clinit>`（UID `549112`，原始 Code 12 字节）进入并正常返回：原有 ClassData 来自真实 Class 镜像，`_D_0` 由零写入同一 LambdaForm 对象，Context 的 kind/pending 保持零且调用深度恢复。没有观察器代调定义/初始化，没有写入游戏代码、Context 或 Java 数据。
+
+这不等同于证明 36 字节 getter 已在原版入口被调用，更不代表完整游戏启动。原版继续到下一份 **1,092 字节、49 字节 Code** 的隐藏 LambdaForm 请求：入口为 `invoke(Object,Object,Object)V`，包含 `Unsafe.putReference(Object,long,Object)V`。该请求与现有全部 50 份模板均不相等；新模板仍有 7 个槽未使用，边界不是槽耗尽。
+
+下一份 Classfile SHA256：`06d20fa8772d7862ff04cc2a37145826d98206ce1b0bf07be15835aa7ef9c2da`。当前 Object 返回值的规则显式拒绝该 void 入口，下一步扩展 void 字段写入的自动翻译。虽然外层仍显示 `ClassDefiner.defineClass` 的同一 PC，这次请求已经是新的 Classfile，不是旧边界未通过。
+
+原版 System 阶段为 `111`、Main 为 `000`，自然退出 70、清理标志 7、native error 0。完整原版、客户端、世界、Vulkan 游戏渲染与游戏性能验收仍未完成。
 
 ## 实现
 
@@ -24,7 +32,7 @@
 
 调用链保留原版 `DirectMethodHandle.fieldOffset/checkBase/checkCast` 与 `MethodHandles.classData`。`Unsafe.getReference(Object,long)` 仍是原版 Code0 原生声明，绑定到现有汇编实现及其静态/实例内存路由，不标记为已提供 Java Code。普通虚调用使用完整、未按当前选择结果裁剪的接收者投影；此处原版 holder 是 public final Unsafe。
 
-## 验证范围
+## 翻译器与候选回归（v881）
 
 | 检查 | 结果 |
 | --- | --- |
@@ -40,9 +48,11 @@
 
 编译器改动前已保存两份原始 Rust 文件的逐字节副本；逆向移除新增绑定分支及测试，可还原全部旧源码。旧游戏对象保持原样，本轮没有把保留的旧对象标记为由新编译器重新生成。
 
-## 后续接入
+## 整图接入（v882）
 
-下一步完成候选的全图闭包：方法目录与调用目标、CP-ROM、注册表/归档及查询代际、Class 简名与泛型签名、栈帧/栈轨迹、签名容量和物理根注册。随后执行完整链接、PE 字节/重定位核对及真实原版汇编入口，记录实际越过的边界和下一停点。
+已接入方法目录/调用目标、CP-ROM、注册表/归档及查询代际、Class 简名/泛型签名、栈帧/栈轨迹、签名容量与物理根注册。旧指令仅在明确的栈遍历容量保护与根快照胶水处变化，其余保留程序不因元数据扩展重写。
+
+当前为 114 个根跨度、其中 104 个显式选择跨度/55,117 个单元；普通静态根 73,136 个、Class/module/loader 根 116,285 个。新增 16 个 ClassData/失败单元已物理注册，生成类的初始 BSS 均为零。泛型签名目录保留全部旧行与 UTF16，新增无 Signature 的 Classfile 仍与“元数据未知”区别处理。
 
 完整原版启动、世界创建、玩家启动流程、游戏内多核/GPU/内存性能验收与 Vulkan 游戏渲染均未完成；模组加载/变换链失效边界继续保留。
 
@@ -52,4 +62,4 @@
 - 自动发现与保留账本：`scripts/derived-lambdaform-ordinary-field-source.py`。
 - ASM 边界与元数据：同前缀的 `context-source.py`、`support-source.py`、`runtime-source.py`。
 - 可复跑检查：`tests/derived_lambdaform_ordinary_field_{source,support_source,native}.py`；各脚本 `--help` 显示所需原版输入/候选参数，原版文件与生成物不提交仓库。
-- 本地忽略目录：`.boom/field-lambdaform-v881-a/`。当前回执以该目录的 `final-verification-a.json` 与发布后状态为准。
+- 翻译与受控回归：`.boom/field-lambdaform-v881-a/`；真实接入与当前回执：`.boom/field-lambdaform-integration-v882-a/`，以其 `final-verification-a.json` 和发布后状态为准。
