@@ -1,0 +1,58 @@
+"""Validate typed BMH invokeBasic vectors and retain the ASM initializer."""
+from pathlib import Path
+import importlib.util,types
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def load(name,file):
+    spec=importlib.util.spec_from_file_location(name,ROOT/'scripts'/file)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+
+
+F=load('bound_typed_support_contract','derived-lambdaform-bound-typed-source.py')
+BASE=load('bound_typed_support_retained','derived-reference-lambdaform-multidomain-support-source.py')
+T=load('bound_typed_support_sort_table','derived-reference-lambdaform-int-support-source.py')
+B,L,H,require=BASE.B,BASE.L,BASE.H,F.require
+TYPE_IDS,check_current_types=T.TYPE_IDS,T.check_current_types
+
+
+def argument_types(descriptor,*,allow_zero_user=False):
+    return [TYPE_IDS['Object'if p==F.OBJECT else'I']for p in F.signature(descriptor,allow_zero_user=allow_zero_user)[0]]
+
+
+def return_type_id(descriptor):
+    return TYPE_IDS[{F.OBJECT:'Object','I':'I','V':'V'}[F.signature(descriptor,allow_zero_user=True)[1]]]
+
+
+_validated,VALIDATOR_SOURCE_INVERSE=H.project(B._validated_slots,[
+    ("109940 if special and site['invocation_descriptor'].endswith(')I')","109940 if (special or static_entry) and site['invocation_descriptor'].endswith(')I')"),
+    ("(dmh or delegate) and site['invocation_descriptor'].endswith(')V')","(dmh or delegate or static_entry) and site['invocation_descriptor'].endswith(')V')"),
+],dict(_mh_mixed_descriptor=argument_types))
+validate_sites,SITE_SOURCE_INVERSE=H.project(BASE.validate_sites,[
+    ('len(expected)>1','len(expected)>=1'),
+    ("argc=F.object_parameters(original['invocation_descriptor'])","types=argument_types(original['invocation_descriptor'],allow_zero_user=True);argc=len(types)"),
+    ('user_parameter_type_ids=[4591]*argc','user_parameter_type_ids=types'),
+    ('raw_parameter_type_ids=[4941]+[4591]*argc','raw_parameter_type_ids=[4941]+types'),
+    ('return_type_id=4591',"return_type_id=return_type_id(original['invocation_descriptor'])"),
+],dict(F=F,argument_types=argument_types,return_type_id=return_type_id))
+_validate=types.FunctionType(BASE.validate.__code__,dict(BASE.__dict__,F=F,validate_sites=validate_sites,
+    B=types.SimpleNamespace(_validated_slots=_validated)),BASE.validate.__name__)
+
+
+def validate(sources,namespace,carrier,definition_source):
+    return _validate(sources,namespace,carrier,definition_source)
+
+
+_assembly,INITIALIZER_SOURCE_INVERSE=H.project(L.assembly,[],dict(F=F,validate=validate,VALIDATOR_INVERSE=VALIDATOR_SOURCE_INVERSE))
+
+
+def assembly(sources,namespace,carrier,definition_source,epoch,token,root_symbol):
+    result=_assembly(sources,namespace,carrier,definition_source,epoch,token,root_symbol)
+    for key in('no_polymorphic_call_sites','int_result_is_GC_reference','validator_Source_inverse'):result.pop(key)
+    proof=F.N.read(definition_source)
+    result.update(validator_source=F.A.artifact(__file__),maintained_validator_source=F.A.artifact(B.__file__),
+        initializer_adapter_Source=INITIALIZER_SOURCE_INVERSE,call_site_Source_inverse=SITE_SOURCE_INVERSE,
+        validator_Source_inverse=VALIDATOR_SOURCE_INVERSE,entry_result_descriptor=proof['entry_result_descriptor'],
+        int_arguments_are_GC_references=False,reference_result_is_GC_reference=proof['entry_result_descriptor']==F.OBJECT,
+        synthetic_reference_result=False,ordered_call_expressions_preserved=True)
+    return result

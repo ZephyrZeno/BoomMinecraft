@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [DMH special assembly integration](docs/DMH_SPECIAL_LAMBDAFORM.md) for the latest milestone. The new special call is translated and linked, and the actual vanilla entry defined and initialized its hidden class. Full-game, world, and in-game performance acceptance remain incomplete.
+See [typed BMH assembly integration](docs/BMH_TYPED_LAMBDAFORM.md) for the latest milestone. The original bound-call bytecode is translated and integrated, and the actual vanilla entry initialized its new hidden class. Full-game, world, and in-game performance acceptance remain incomplete.
 
 ## Documentation (Chinese)
 

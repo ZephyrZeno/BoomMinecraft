@@ -1,0 +1,106 @@
+"""Execute original BMH ASM with typed argv/signature capture and ASM peers.
+
+Peers are controlled, not original MH objects, a managed heap, GC or the game.
+An independent instruction replay checks every value/CP and Java int truncation.
+"""
+from pathlib import Path
+import argparse,importlib.util,json
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def load(name,path):
+    spec=importlib.util.spec_from_file_location(name,path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+
+
+BASE=load('bound_native_controlled_suite',ROOT/'tests/derived_reference_lambdaform_void_native.py')
+F=load('bound_native_dataflow',ROOT/'scripts/derived-lambdaform-bound-typed-source.py')
+S=load('bound_native_types',ROOT/'scripts/derived-lambdaform-bound-typed-support-source.py')
+U64,MAX_RAW=BASE.U64,BASE.MAX_RAW
+
+
+def expected_calls(shape,bindings,parameters,results,caller):
+    locals_,stack,records=dict(enumerate(parameters)),[],[];fields={r['constant']:r for r in bindings};sites={r['constant']:r for r in shape['invoke_sites']}
+    for op in shape['program']:
+        opcode=op['opcode']
+        if opcode in(25,42,43,44,45,21,26,27,28,29):
+            value=locals_[op['operand']['Local']];stack.append(value&0xffffffff if opcode in(21,26,27,28,29)else value)
+        elif opcode in(58,75,76,77,78,54,59,60,61,62):
+            value=stack.pop();locals_[op['operand']['Local']]=value&0xffffffff if opcode in(54,59,60,61,62)else value
+        elif opcode==1:stack.append(0)
+        elif 2<=opcode<=8:stack.append((opcode-3)&0xffffffff)
+        elif opcode==89:stack.append(stack[-1])
+        elif opcode==192:pass
+        elif opcode==180:
+            field,receiver=fields[op['operand']['Constant']],stack.pop();assert receiver==parameters[0]
+            stack.append(U64.from_address(receiver+field['offset']).value)
+        elif opcode==182:
+            cp=op['operand']['Constant'];descriptor=sites[cp]['invocation_descriptor'];types,result=F.signature(descriptor,allow_zero_user=True)
+            args=[stack.pop()for _ in types][::-1];receiver=stack.pop();ret=S.return_type_id(descriptor)
+            records.append([receiver,len(types),ret,caller,cp,2,len(types)+1,0,receiver,*args])
+            if result!='V':stack.append(results[len(records)-1]&0xffffffff if result=='I'else results[len(records)-1])
+        elif opcode==177:assert not stack
+        else:raise AssertionError('Separate native replay required for opcode '+str(opcode))
+    return records
+
+
+def peers(imports,slots):
+    text,ids,names,inverse=BASE.peers(imports,slots)
+    before='PUBLIC test_poly_results\n';after=f'PUBLIC test_poly_types\ntest_poly_types QWORD {BASE.MAX_CALLS*MAX_RAW} DUP(0)\n'+before
+    assert text.count(before)==1;text=text.replace(before,after)
+    before2='poly_select_failure:\n';after2=f'''poly_select_failure:
+ mov r8,QWORD PTR [rsp+48]
+ mov r10d,DWORD PTR [r8+16]
+ mov rdx,QWORD PTR [r8+32]
+ mov rax,QWORD PTR [test_poly_count]
+ dec rax
+ imul rax,rax,{MAX_RAW*8}
+ lea r8,test_poly_types
+ add r8,rax
+ xor r9d,r9d
+poly_copy_types:
+ cmp r9,r10
+ jae poly_choose_failure
+ mov eax,DWORD PTR [rdx+r9*4]
+ mov QWORD PTR [r8+r9*8],rax
+ inc r9
+ jmp poly_copy_types
+poly_choose_failure:
+'''
+    assert text.count(before2)==1;text=text.replace(before2,after2)
+    return text,ids,names+['poly_types'],dict(parent=inverse,typed_capture=[dict(before=before,after=after),dict(before=before2,after=after2)])
+
+
+def types_match(g,shape):
+    sites={site['constant']:site for site in shape['invoke_sites']}
+    for i,pc in enumerate(shape['invoke_PCs']):
+        cp=next(op['operand']['Constant']for op in shape['program']if op['pc']==pc);wanted=S.argument_types(sites[cp]['invocation_descriptor'],allow_zero_user=True)
+        for j,value in enumerate(wanted):
+            if U64.from_address(BASE.T.addressof(g['poly_types'])+8*(i*MAX_RAW+j)).value!=value:return False
+    return True
+
+
+VARIATIONS="""variations=[(parameters,defaults)]
+    for index,descriptor in enumerate(shape['parameter_descriptors']):
+        if descriptor=='I':
+            for value in(0,1,-1,0x7fffffff,-0x80000000,0x12345678,0xfeedbeef80000001):
+                changed=parameters[:];changed[index]=value&0xffffffffffffffff;variations.append((changed,defaults))"""
+_run,SUITE_SOURCE_INVERSE=F.H.project(BASE.run,[
+    ('variations=[(parameters,defaults)]',VARIATIONS),
+    ("return g['poly_count'].value==len(expected)and all(list(records[i*RECORD_WORDS:i*RECORD_WORDS+len(row)])==row for i,row in enumerate(expected))",
+     "return g['poly_count'].value==len(expected)and all(list(records[i*RECORD_WORDS:i*RECORD_WORDS+len(row)])==row for i,row in enumerate(expected))and types_match(g,shape)")
+],dict(F=F,expected_calls=expected_calls,peers=peers,types_match=types_match,__file__=__file__))
+
+
+def run(args):
+    _run(args);file=args.output/'verification.json';value=json.loads(file.read_bytes())
+    value.update(exact_int_argument_bits_and_type_vectors_checked=True,original_Object_and_int_GC_maps_separately_checked=True,
+                 real_void_result_ignores_peer_RAX=True,native_suite_Source_inverse=SUITE_SOURCE_INVERSE)
+    value['inputs'] += [F.A.artifact(BASE.__file__),F.A.artifact(S.__file__),F.A.artifact(F.__file__)]
+    for ref in value['inputs']:F.A.checked(ref)
+    file.write_text(json.dumps(value,indent=2)+'\n',encoding='utf8');print(json.dumps(dict(verified=True,native_proof=F.A.artifact(file))),flush=True)
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    for name in('namespace','compiled','output'):parser.add_argument('--'+name,type=Path,required=True)
+    run(parser.parse_args())

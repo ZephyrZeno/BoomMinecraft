@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 当前推进（v901–v902，BMH 整数参数汇编接入）
+
+原始 `BMH.reinvoke(Object,Object,int)V` 已按完整类型数据流绑定原版 Species_L 字段、invokeBasic 签名和 ClassData 初始化，经现有自研后端生成汇编并接入 875 对象映像。真实原版入口已定义并初始化 Class 116212，保留全部 14 个具名代理及线程/GC/监视器/资源报告回归。
+
+27 项数据流、18 项支持绑定拒绝、520 项受控汇编、23 项准备器结构及 10 项观察绑定拒绝、25 项集成检查通过；69 个变更对象通过完整 COFF/PE 与重定位闭包验证。int 参数位值、类型向量和非引用根映射分别核对，void 不返回残留 RAX；没有修改 Rust 后端或汇编运行时。System 111 / Main 000，完整游戏与性能验收仍未完成。详见[实现与下一真实边界](BMH_TYPED_LAMBDAFORM.md)。
+
 ## 当前推进（v899–v900，DMH special 汇编接入）
 
 原始 `invokeSpecial(Object,Object,Object,int)V` 的完整类型数据流、MemberName 控制尾参和真实 void 返回已通过自研后端生成汇编，并完成 873 对象整图接入。68 个变更对象通过完整 COFF/PE 与重定位闭包核对；真实原版入口已定义并初始化 Class 116204，保留全部 14 个具名代理及线程/GC/监视器/资源回归。
