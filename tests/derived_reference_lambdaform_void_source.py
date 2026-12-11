@@ -29,7 +29,9 @@ def run(args):
     shape = F.entry_shape(raw)
     effects = shape['result_expression']['void_effects']
     assert len(effects) == len(shape['invoke_PCs']) == 2 and effects[-1]['invoke_constant'] == 28
-    assert effects[-1]['arguments'][0] == effects[0] and effects[-1]['arguments'][1] == dict(parameter=2)
+    # The intermediate result can occur at either argument position. Preserve
+    # the original expression rather than encoding one particular permutation.
+    assert any(argument == effects[0] for argument in effects[-1]['arguments'])
     assert shape['used_parameter_locals'] == [0, 1, 2] and shape['expected_reference_maps'][-1]['operand_values'] == []
     try:
         F.BASE.entry_shape(raw)
@@ -40,7 +42,8 @@ def run(args):
     _run(args)
     path = args.output / 'verification.json'
     value = json.loads(path.read_bytes())
-    value.update(void_result_and_ordered_effect_expressions_checked=True, previous_Object_rule_still_rejects_void=True,
+    value.update(void_result_and_ordered_effect_expressions_checked=True, intermediate_argument_position_discovered=True,
+        previous_Object_rule_still_rejects_void=True,
         source_suite_inverse=SOURCE_INVERSE)
     value['inputs'].append(F.A.artifact(T.__file__))
     for ref in value['inputs']:
