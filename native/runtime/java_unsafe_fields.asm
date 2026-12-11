@@ -9,6 +9,10 @@
 ; Each ABI2 field has its own virtual byte slot, independent of its position
 ; in a receiver. Original JDK byte/short CAS may align that slot to a DWORD;
 ; its virtual carrier has zero high bits and touches only the actual field.
+; DirectMethodHandle$Accessor stores the offset as int then widens with i2l.
+; Accept that exact signed-int projection only for an ordinary heap object;
+; arrays retain byte offsets. Field64 and its checked address callback still
+; establish the declaring field, physical receiver layout, width and flags.
 option casemap:none
 EXTERN boom_heap_contains:PROC
 EXTERN boom_object_check:PROC
@@ -374,6 +378,41 @@ uf_done:
  ret
 boom_java_unsafe_field ENDP
 
+; RAX candidate, RSI base, R13 validated UFMP, RBX clean Context -> EAX bool.
+; This classifies the int-projected domain, not the field address. It never
+; adds a tag to an arbitrary array offset or accepts a noncanonical long.
+uf_int_instance_cookie PROC FRAME
+ sub rsp,40
+ .allocstack 40
+ .endprolog
+ cmp DWORD PTR [r13+4],2
+ jne uf_int_cookie_no
+ movsxd r10,eax
+ cmp rax,r10
+ jne uf_int_cookie_no
+ mov rcx,QWORD PTR [r13+16]
+ mov rcx,QWORD PTR [rcx]
+ mov rdx,rsi
+ call boom_heap_contains
+ test eax,eax
+ jz uf_int_cookie_no
+ mov rcx,rsi
+ mov rdx,QWORD PTR [r13+32]
+ mov r8,rbx
+ call boom_runtime_row
+ test rax,rax
+ jz uf_int_cookie_no
+ cmp DWORD PTR [rax+20],0
+ sete al
+ movzx eax,al
+ jmp uf_int_cookie_done
+uf_int_cookie_no:
+ xor eax,eax
+uf_int_cookie_done:
+ add rsp,40
+ ret
+uf_int_instance_cookie ENDP
+
 ; address(Context32 RCX,pool RDX,object R8,cookie R9) -> checked address.
 ; No static/base/off-heap/array address is silently accepted by this helper.
 boom_java_unsafe_field_address PROC FRAME
@@ -396,6 +435,8 @@ boom_java_unsafe_field_address PROC FRAME
  jz ufa_zero
  cmp DWORD PTR [rbx],0
  jne ufa_zero
+ cmp QWORD PTR [rbx+16],0
+ jne ufa_zero
  call uf_pool_valid
  test eax,eax
  jz ufa_bad
@@ -408,7 +449,14 @@ boom_java_unsafe_field_address PROC FRAME
  xor rax,QWORD PTR [r13+112]
  shr rax,32
  test rax,rax
- jnz ufa_bad
+ jz ufa_cookie_ready
+ mov rax,rdi
+ call uf_int_instance_cookie
+ cmp DWORD PTR [rbx],0
+ jne ufa_zero
+ test eax,eax
+ jz ufa_bad
+ufa_cookie_ready:
  mov ecx,edi
  cmp DWORD PTR [r13+4],1
  je ufa_decode_id
@@ -496,6 +544,8 @@ boom_java_unsafe_memory PROC FRAME
  jz um_zero
  cmp DWORD PTR [rbx],0
  jne um_zero
+ cmp QWORD PTR [rbx+16],0
+ jne um_zero
  call uf_pool_valid
  test eax,eax
  jz um_bad
@@ -552,7 +602,14 @@ um_width:
  xor rax,QWORD PTR [r13+112]
  shr rax,32
  test rax,rax
- jnz um_array
+ jz um_field_cookie
+ mov rax,QWORD PTR [r12+16]
+ call uf_int_instance_cookie
+ cmp DWORD PTR [rbx],0
+ jne um_zero
+ test eax,eax
+ jz um_array
+um_field_cookie:
  mov ecx,DWORD PTR [r12+16]
  cmp DWORD PTR [r13+4],1
  je um_decode_id

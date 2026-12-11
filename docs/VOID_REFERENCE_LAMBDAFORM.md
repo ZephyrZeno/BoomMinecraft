@@ -1,6 +1,8 @@
 # void 引用组合 LambdaForm：翻译与真实启动边界
 
-## 当前状态（v890）
+最新的运行时修复及启动边界见 [字段偏移记录（v892）](UNSAFE_FIELD_OFFSETS.md)。以下保留此前阶段的实际验证范围。
+
+## 阶段记录（v890）
 
 969 字节的三字段组合已保留原始 Code，通过自研后端翻译并接入实际汇编映像；SHA256 为 `bbd3480cb14ea223e6984e2274803f62a738a3c30f26a8934e3a8d090205d6e3`。入口 `invoke(Object,Object,Object)V` 为 56 字节，初始化为 12 字节，读取 `Species_LLL.argL2/argL1/argL0`。CP22 在 PC15、PC32 各调用一次，void CP31 在 PC52 调用；没有为这一序列新增固定 PC/opcode 翻译规则或修改 Rust 后端。
 

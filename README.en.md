@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [void composition translation and the startup boundary](docs/VOID_REFERENCE_LAMBDAFORM.md) for the latest progress. The three-field composition has passed assembly integration and regression checks; actual startup now reaches an Unsafe field-offset compatibility issue. Partial tests and class initialization do not establish complete game startup.
+See [field-offset repair and the startup boundary](docs/UNSAFE_FIELD_OFFSETS.md) for the latest progress. The assembly runtime now supports the original JDK's int-projected field offsets, and the original entry has exposed another hidden-class request. Partial tests and independent reruns do not establish complete game startup.
 
 ## Documentation (Chinese)
 
