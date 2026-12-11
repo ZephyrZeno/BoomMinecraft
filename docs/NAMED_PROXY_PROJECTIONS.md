@@ -1,6 +1,6 @@
 # 声明驱动的具名代理投影与原版执行边界
 
-以下保留 v896 的实现与验证记录；后续 v912 的实际映像、当前编译器来源与启动边界见 [Required 代理接入](REQUIRED_PROXY_INTEGRATION.md)。
+以下保留 v896 的实现与验证记录；当前实际映像、编译器来源与启动边界见 [Constraint 代理接入](CONSTRAINT_PROXY_INTEGRATION.md)，上一轮见 [Required 代理接入](REQUIRED_PROXY_INTEGRATION.md)。
 
 ## 本阶段已实现
 
