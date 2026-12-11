@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## v884：原版 void 字段写入隐藏类已整图接入
+
+真实原版汇编入口已定义并初始化 setter 隐藏类，保留全部旧图并推进至新的 void invokeBasic 组合请求；完整原版启动仍未完成。实现、实际执行范围与回归见[字段读写 LambdaForm](ORDINARY_FIELD_LAMBDAFORM.md)。
+
 ## 普通字段 LambdaForm 真实接入（v882）
 
 已完成 832 对象整图链接及 69 个变更组件的 PE 核对。原版真实执行新增隐藏类的 12 字节初始化方法，ClassData 发布成功，继续到新的 void 字段写入 LambdaForm；完整游戏尚未启动。详见[当前验证](ORDINARY_FIELD_LAMBDAFORM.md)。

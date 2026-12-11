@@ -1,6 +1,36 @@
 # 普通字段 LambdaForm 的汇编翻译
 
-## 当前状态（v882）
+## 当前状态（v884）
+
+已补齐 `invoke(Object,Object,Object)V` 字段写入 LambdaForm 的自动翻译与整图接入。原版请求的 Classfile 为 1,092 字节（SHA256 `06d20fa8772d7862ff04cc2a37145826d98206ce1b0bf07be15835aa7ef9c2da`）；37 字节入口和 12 字节初始化 Code 原样交由自研字节码后端翻译，没有补造 Object/null 返回值或丢弃写入调用。
+
+原版汇编入口实际定义并初始化隐藏 Class `116154`；硬件断点观察 `<clinit>` UID `549128` 正常返回，`_D_0` 从零写入真实 Class 镜像携带的同一 LambdaForm 对象，kind/pending 为零且调用深度恢复。此证据只覆盖类定义与原始初始化 Code，不推断 37 字节 setter 已被入口调用，也不推断完整游戏启动。
+
+### 实现与回归
+
+- 新增独立 void 类型流、ClassData 支持和完整混合命名空间扩展；现有 Object 返回规则保持不变。保留原始 Code、CP、PC、全部旧隐藏/普通/具名类身份。
+- 保留原版 `DirectMethodHandle.fieldOffset/checkBase/checkCast`、`MethodHandles.classData` 和 `MethodHandleStatics.UNSAFE` 静态单元。`Unsafe.putReference(Object,long,Object)V` 绑定到实际保留的汇编原生所有者，Code0 声明不冒充 Java 方法体。
+- `long` 的局部槽 3/4 不进入 GC 引用图；原始 PC 33 的引用操作数为值编号 `[0,1,3]`，void return 的操作数引用图为空。包含值参数的调用顺序和完整 64 位偏移由受控 ASM 测试另行检查。
+- 源码拒绝用例 31 项、支持绑定拒绝用例 23 项通过；8 个独立槽共 352 项受控原生测试通过。受控 peers 不是实际 Unsafe、收集器或整游戏执行证据。
+- 重用仍与全部 447 项 Rust/native 编译输入匹配的当前编译器；本阶段没有修改 Rust 后端或新增原生运行时实现。
+
+实际图现在为 **835 个对象、51 份隐藏模板、408 个槽**。69 个变更组件完成全量 COFF/PE 字节、重定位与闭包核对；指令和签名目录的只读单字节损坏视图均被验证器拒绝。原有 12 个代理仍全部提交并初始化，旧原版方法选择没有扩张。
+
+### 下一个真实边界
+
+入口已继续请求新的 932 字节 Classfile，SHA256：
+
+```text
+a1e261c5ebbf15791b734a6bdcaa6cfe7210b21f42230c25a923768feae41551
+```
+
+其入口仍为 `invoke(Object,Object,Object)V`，Code 38 字节，另有初始化 Code 12 字节；它读取 `BoundMethodHandle$Species_LL.argL1/argL0`，组合 `invokeBasic(Object)Object` 与 `invokeBasic(Object,Object)V`。这不是另一份 Unsafe setter；普通字段规则在 PC 4 的 `dup` 处明确停止，下一步应扩展已有引用捕获/签名多态组合路径的 void 结果边界。请求与当前全部 51 份模板均不同，新增模板仍有 7 个空槽，未把模板缺失误记为槽耗尽。
+
+原版 System 仍为 `111`，Main 仍为 `000`，自然退出 70、清理标志 7、native error 0。完整原版、客户端、世界、Vulkan 游戏渲染、多核性能与玩家启动流程均未完成；没有 JVM/GraalVM 回退，也没有使用 Computer Use 或账号会话。
+
+本机回执：`.boom/void-field-lambdaform-v883-a/`（翻译与回归）、`.boom/void-field-lambdaform-integration-v884-a/`（实际映像与原版入口观察）。生成物保持忽略，不提交到 Git。
+
+## 历史状态（v882）
 
 已完成候选的整图接入，并通过真实原版汇编入口验证：新增隐藏 Class `116146` 已提交、完成初始化，原有 12 个代理也全部保持已提交与初始化完成。
 

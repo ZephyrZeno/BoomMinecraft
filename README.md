@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-最新进展见[普通字段 LambdaForm 汇编接入](docs/ORDINARY_FIELD_LAMBDAFORM.md)。该隐藏类已由真实原版入口定义并初始化；原版启动依赖仍在补齐，子集测试和开发探针不代表完整游戏启动成功。
+最新进展见[字段读写 LambdaForm 汇编接入](docs/ORDINARY_FIELD_LAMBDAFORM.md)。读写两类隐藏 Class 均已由真实原版入口定义并初始化，当前继续补齐 void 组合调用；子集测试和开发探针不代表完整游戏启动成功。
 
 ## 文档
 
