@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [field-offset repair and the startup boundary](docs/UNSAFE_FIELD_OFFSETS.md) for the latest progress. The assembly runtime now supports the original JDK's int-projected field offsets, and the original entry has exposed another hidden-class request. Partial tests and independent reruns do not establish complete game startup.
+See [reference-composition intake and startup boundaries](docs/REFERENCE_VOID_INTAKE.md) for the latest progress. Another hidden-class variant is linked into the assembly image; the next qualified gap is dynamic proxy definition. Complete game startup, worlds, and game performance remain unverified.
 
 ## Documentation (Chinese)
 
