@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## v886：void 组合翻译与同进程启动边界
+
+已接入 Object 中间结果与 void 尾调用的泛化汇编翻译；关联观察表明首个原版失败点仍需另一字节码变体注册，不将独立初始化复跑当作启动推进。实现、验证与范围见[void 引用组合](VOID_REFERENCE_LAMBDAFORM.md)。
+
 ## v884：原版 void 字段写入隐藏类已整图接入
 
 真实原版汇编入口已定义并初始化 setter 隐藏类，保留全部旧图并推进至新的 void invokeBasic 组合请求；完整原版启动仍未完成。实现、实际执行范围与回归见[字段读写 LambdaForm](ORDINARY_FIELD_LAMBDAFORM.md)。

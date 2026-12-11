@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [field read/write LambdaForm assembly integration](docs/ORDINARY_FIELD_LAMBDAFORM.md) for the latest progress. The real original entry has defined and initialized both hidden Classes; void composition calls are the next dependency. Subset tests and development probes do not establish complete game startup.
+See [void composition translation and the startup boundary](docs/VOID_REFERENCE_LAMBDAFORM.md) for the latest progress. The rules have passed assembly checks and image integration; actual startup still needs another bytecode variant registered. Independent tests and initialization observations do not establish complete game startup.
 
 ## Documentation (Chinese)
 
