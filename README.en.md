@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [typed MH composition integration](docs/MH_TYPED_COMPOSITION.md) for the latest milestone. The original composition bytecode is translated and integrated, and the actual vanilla entry initialized its new hidden class. Full-game, world, and in-game performance acceptance remain incomplete.
+See the [original resource-constructor batch](docs/RESOURCE_CONSTRUCTOR_BATCH.md). A cohort of 680 constructors is integrated, and the actual vanilla entry advanced to a later shared-archive acquisition boundary. Full-game, world, and in-game performance acceptance remain incomplete.
 
 ## Documentation (Chinese)
 
