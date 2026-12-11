@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [platform-module class loading](docs/RUNTIME_MODULE_CLASS_DEFINITION.md): the Chinese locale-resource class and its parents have been defined and initialized by the real runtime; base locale-data methods are next. Full-game, world, and in-game performance acceptance remain incomplete.
+See [batched locale-resource bodies](docs/CORE_RESOURCE_BODY_BATCH.md): base and Chinese resource methods have returned normally in the original call chain; dynamic-class startup dependencies are next. Full-game, world, and in-game performance acceptance remain incomplete.
 
 ## Documentation (Chinese)
 
