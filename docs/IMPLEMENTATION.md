@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 当前推进（v910，原始区域方法与真实父类闭包）
+
+FormatData_zh 的 17549 字节 getContents 经当前自研后端双路重发射、完整原始 Class/Code/PC 核对及独立成对汇编，接入 880 对象实际映像。新增普通方法就绪工具完整核对 entry/body 哈希并只退休对应诊断；字段来源工具按原始 owner/声明槽建立完整双射，修正将引用优先内存排列误作字段声明顺序的问题，不改布局或偏移。
+
+独立首错进程确认 FormatData_zh、ListResourceBundle、ResourceBundle 均已真实提交 E1 并初始化。10 个变更对象的完整 COFF/PE、所有重定位、1099 行定义目录和六个 epoch 消费者通过核对；14 个具名代理和完整 VM 报告回归通过。下一实际诊断为基础 FormatData.getContents（UID149227），不是 Context 中已经执行的调用者 UID64989。新翻译的中文方法体尚无实际进入证据；System 111 / Main 000，完整游戏与性能验收未完成。详见[当前实测与来源边界](RUNTIME_MODULE_CLASS_DEFINITION.md)。
+
 ## 当前推进（v909，JRT 真实定义与原生用例）
 
 独立 JRT 汇编入口完成 879 对象接入，8 个变更对象的完整 COFF/PE 与重定位闭包通过。真实原版入口提交并初始化 LocaleDataProvider，三个新增 bootstrap 依赖亦完成 E1；12 个真实 VM 正负例、14 个具名代理及完整引用/线程/监视器/资源报告回归通过。
