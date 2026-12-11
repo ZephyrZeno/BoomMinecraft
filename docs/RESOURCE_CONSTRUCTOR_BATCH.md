@@ -53,8 +53,11 @@ Class 116220 已初始化，不据此推断特定非 clinit 方法或整个游�
 
 当前 COFF 的完整物化、实际写入指令、真实调用返回地址和当前过程符号，把写入归到
 共享归档引擎的私有 `csar_error`，其调用方为 `boom_class_shared_archive_find`。
-具体哪一个归档获取条件未满足仍待只读观察确认；不把上下文调用者当成根因，
-不假设这是新隐藏 Classfile 请求或槽位耗尽。下一步核对实际请求名称、加载器与归档来源。
+后续只读观察已解码到平台加载器对 `jdk.localedata` 中 `LocaleDataProvider` 的请求，
+其真实加载器、模块与非空保护域已建立，但缺少定义/归档目录行。
+来源闭包和候选数据已核对，新的 JRT 定义入口尚未接入；
+详见[平台运行时模块的来源与实际边界](RUNTIME_MODULE_CLASS_DEFINITION.md)。
+不把上下文调用者当成根因，也不假设是新隐藏 Classfile 请求或槽位耗尽。
 
 本机详细回执在忽略的 `.boom/original-formatdata-code-v905-a` 和
 `.boom/resource-constructor-integration-v906-a`，不上传原版输入、运行输出或二进制。
