@@ -28,10 +28,12 @@ def run(args):
     raw = F.C.I.Source(F.A.checked(proof['class_file']).read_bytes())
     shape = F.entry_shape(raw)
     effects = shape['result_expression']['void_effects']
-    assert len(effects) == len(shape['invoke_PCs']) == 2 and effects[-1]['invoke_constant'] == 28
+    assert len(effects) == len(shape['invoke_PCs']) >= 2
+    sites = {site['constant']: site for site in shape['invoke_sites']}
+    assert sites[effects[-1]['invoke_constant']]['invocation_descriptor'].endswith(')V')
     # The intermediate result can occur at either argument position. Preserve
     # the original expression rather than encoding one particular permutation.
-    assert any(argument == effects[0] for argument in effects[-1]['arguments'])
+    assert any(argument in effects[:-1] for argument in effects[-1]['arguments'])
     assert shape['used_parameter_locals'] == [0, 1, 2] and shape['expected_reference_maps'][-1]['operand_values'] == []
     try:
         F.BASE.entry_shape(raw)

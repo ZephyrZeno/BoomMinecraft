@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 当前推进（v890）
+
+三字段、三次引用调用的原始 LambdaForm 已接入 841 对象汇编映像，重复 CP 逐次记录及旧输入回归共 1,480 项受控执行通过。首错同进程观察确认新 Class 116178 已提交并初始化；原版仍为 System 111、Main 000。当前阻塞是已翻译字段 setter 在 Unsafe.putReference 的偏移域兼容问题，非完整原版启动；详细边界见 [void 组合翻译与启动边界](VOID_REFERENCE_LAMBDAFORM.md)。
+
 ## v888：void 参数顺序变体已完成映像接入
 
 同一规则完成两种参数顺序的翻译，832 项受控汇编回归通过；同进程入口观察捕获新的三字段、三调用闭包，未将新增槽的未使用状态记作类初始化成功。详见[void 引用组合](VOID_REFERENCE_LAMBDAFORM.md)。

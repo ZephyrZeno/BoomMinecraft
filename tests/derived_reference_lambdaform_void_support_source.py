@@ -39,6 +39,7 @@ def run(args):
         shape = proof['entry_shape']
         maps = {r['pc']: r for r in shape['expected_reference_maps']}
         pc = shape['invoke_PCs'][0]
+        second_cp = shape['invoke_sites'][1]['constant']
         extra = """('second signature domain erased',lambda s:s['call_sites'].pop()),
             ('second domain CP aliased',lambda s:s['call_sites'][1].update(constant=22)),
             ('void descriptor collapsed',lambda s:s['call_sites'][1].update(invocation_descriptor=s['call_sites'][0]['invocation_descriptor'])),
@@ -48,8 +49,9 @@ def run(args):
             ('second caller aliased',lambda s:s['call_sites'][1].update(caller_type_id=4591)),
             ('second call label aliased',lambda s:s['call_sites'][1].update(label=s['call_sites'][0]['label'])),
             ('second original PC erased',lambda s:s['call_sites'][1]['occurrences'].clear()),
-            ('second CP binding lost',lambda s:s['bindings'].pop(next(i for i,b in enumerate(s['bindings'])if b['kind']=='SignaturePolymorphic'and b['constant']==28))),
-            ('invokeBasic mode changed',lambda s:s['call_sites'][0].update(mode=1))"""
+            ('second CP binding lost',lambda s:s['bindings'].pop(next(i for i,b in enumerate(s['bindings'])if b['kind']=='SignaturePolymorphic'and b['constant']==SECOND_CP))),
+            ('repeated CP occurrence erased',lambda s:s['call_sites'][0]['occurrences'].pop()),
+            ('invokeBasic mode changed',lambda s:s['call_sites'][0].update(mode=1))""".replace('SECOND_CP', str(second_cp))
         run_, inverse = F.H.project(T.run, [
             ("text.count('    call '+slot['call_sites'][0]['label']+'\\n')==1", "all(text.count('    call '+site['label']+'\\n')==len(site['occurrences'])for site in slot['call_sites'])"),
             ('map_(s,0).update(local_slots=[0,2])', 'map_(s,0).update(local_slots=' + repr(maps[0]['local_slots'][:-1]) + ')'),
