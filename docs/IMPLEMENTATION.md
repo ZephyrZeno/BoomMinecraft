@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 当前推进（v898，整图与真实入口）
+
+int 返回引用组合已接入 871 对象汇编映像，68 个变更对象完成完整 COFF/PE 物化与重定位闭包核对。真实入口已定义并初始化 Class 116196；全部 14 个旧具名代理、线程/GC/监视器/资源回归通过。32 项声明驱动集成检查通过，保留原有 552 项受控汇编证据；本次没有修改 Rust 后端或汇编运行时。
+
+下一份原始请求为 `LambdaForm$DMH.invokeSpecial(Object,Object,Object,int)V`：941 字节 Classfile，18 字节入口与 12 字节初始化 Code，仍待按既有 special 调用域核对和接入。System 111 / Main 000，完整原版、世界、Vulkan 游戏渲染、多核性能及玩家启动流程均未完成。详见[int 返回组合的真实接入边界](INT_REFERENCE_LAMBDAFORM.md)。
+
 ## 当前推进（v897，翻译与候选元数据阶段）
 
 新增精确 int 返回的引用数据流规则：按原始字节码推导调用、局部变量类型和 GC 引用映射，不以固定 PC 或指令序列套模板。实际捕获的 `invoke(Object,Object)I` 已保留 Object 中间结果、两份独立 invokeBasic 签名及 ireturn，经原有自研后端生成汇编并通过 552 项受控原生执行。

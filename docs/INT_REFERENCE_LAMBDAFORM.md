@@ -4,7 +4,7 @@
 
 原版实际生成的 `invoke(Object,Object)I` 已通过自研 Java 字节码后端翻译为 x86-64 汇编；Object 中间结果、真实 int 返回值、原始 ClassData 初始化以及异常传播均保留。8 个独立预约槽完成 actual/canonical 两次翻译和完整 COFF 配对核对。
 
-**本阶段是翻译、受控执行及候选元数据阶段，不是完整原版启动。** 当前实际运行图仍为 v896；它已定义并初始化 14 个具名代理，停在这份新隐藏类请求。候选尚未完成整图闭包、链接、PE 验证和原版入口复跑，不能据此声称原版已使用新增 Class。
+**完整原版启动仍未完成。** 下面保留 v897 翻译阶段的输入与边界；v898 已完成整图闭包、链接、PE 验证及原版入口复跑。实际定义并初始化的是 Class 116196，不将 8 个预约槽全部记作定义成功，也不据此声称已启动游戏。
 
 ## 机制与范围
 
@@ -51,4 +51,20 @@
 
 正式测试入口位于 `tests/derived_reference_lambdaform_int_{source,support_source,native}.py` 和 `tests/generated_reference_int_prepare.py`。它们接受 hash 固定的本地输入和新的 `.boom` 输出目录；本机通过既有无窗口运行器执行，日志和进程回执位于 `.boom/int-reference-result-v897-a/`。生成物、临时 Python 和 PowerShell 文件不提交 Git。
 
-下一步是将候选接入完整汇编映像并复跑原版入口，而不是绕过 MethodHandle 或将测试输出冒充启动成功。完整原版、客户端、世界、汇编 Vulkan 游戏渲染、多核性能与完整玩家启动流程均未完成。
+v897 的候选整图接入步骤已在下面的 v898 验证中完成。后续继续保留原始 MethodHandle 调用，不以测试输出冒充启动成功。完整原版、客户端、世界、汇编 Vulkan 游戏渲染、多核性能与完整玩家启动流程均未完成。
+
+## 整图与真实入口（v898）
+
+- 871 个链接对象；68 个变更对象为 2 个新增、66 个替换，全部完成当前 PE 的完整 COFF 字节、符号及重定位物化。未声称重新物化全部保留对象。
+- 当前命名空间 116204 types / 549238 methods / 196646 fields / 110318 runtime rows；56 模板、448 槽，保留全部 14 个具名代理及旧隐藏身份。
+- 实际根范围：122 总 span、112 selected span、55217 selected cell；普通静态根 73147、Class/module/loader cell 116335；新增 ClassData/failure cell 16，文件初始 BSS 均为零。
+- 原始返回类型不同的 16 份 MHSI 请求在 PE 中逐项核对，其中 8 份请求返回真正的 I；没有将它们改称完整 BSGN。
+- 真实原版入口完整解码并核对 14 个代理；保留旧线程、堆/GC、监视器、资源及清理协议检查。System 111 / Main 000，进程自然退出 70、cleanup 7、native error 0。
+- 独立首错观察在同一进程中确认 Class 116196 的 HCD 状态 4、Class 初始化状态 2、真实 mirror 与 ClassData 非空、failure 为零，其余 7 槽未使用。另一份新请求捕获保留其自身进程的 Class 状态，不将独立进程拼接成一条执行轨迹，也不推断特定非初始化方法已经完整执行。
+- 声明驱动的 `scripts/hidden-reference-integration-source.py` 同时核对当前父图、追加声明、原始 CP/调用点、精确返回类型、根增量和原始参数向量。32 项纯结构/报文检查通过；它是构建工具，不是游戏运行时或游戏性能测试。
+
+下一份实际捕获为 `java/lang/invoke/LambdaForm$DMH`，Classfile 941 字节，SHA256 `c023ff611dab16ccd8d0efb805957f0eeba5a6d1315c4ad690cce5f024926ef4`。入口 `invokeSpecial(Object,Object,Object,int)V` 保留 `DirectMethodHandle.internalMemberName`、带 I 参数和末尾 MemberName 的 `MethodHandle.linkToSpecial(Object,Object,int,MemberName)V`；不是 int 返回的 MH 组合，应按已有 DMH/special 域核对。
+
+该输入与全部 56 份既有模板逐字节不同，不是槽耗尽证据。捕获仍是已验证 HCD kind20 store 之后的原始参数，不将其改称干净入口；本阶段未预约、翻译或链接这份后续输入，也不把单一 MH 限定规则的拒绝当作整个编译器缺少 special 支持。
+
+生成物继续位于忽略目录 `.boom/int-reference-result-integration-v898-a/`。仅对本轮 hash 完全相同的汇编输入进行硬链接去重，41 个路径及全部内容哈希保留，观察到约 0.528 GiB 空间回收；独立 actual/canonical 对象、源代码、原版输入和世界未删除。这不属于游戏内存或性能优化。
