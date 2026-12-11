@@ -222,6 +222,133 @@ fn fixture(descriptor: &str, code: &[u8], store: Option<&str>) -> Fixture {
     }
 }
 
+fn original_static_reader(opcode: u8) -> (Vec<u8>, u16) {
+    let mut cp = Cp(vec![]);
+    let name = cp.utf("p/Generated");
+    let this = cp.words(7, &[name]);
+    let name = cp.utf("java/lang/Object");
+    let parent = cp.words(7, &[name]);
+    let run = cp.utf("read");
+    let desc = cp.utf("()Ljava/lang/Object;");
+    let attr = cp.utf("Code");
+    let name = cp.utf("p/Statics");
+    let owner = cp.words(7, &[name]);
+    let name = cp.utf("value");
+    let ty = cp.utf("Ljava/lang/Object;");
+    let nt = cp.words(12, &[name, ty]);
+    let field = cp.words(9, &[owner, nt]);
+    let code = if opcode == 0xb2 {
+        vec![opcode, (field >> 8) as u8, field as u8, 0xb0]
+    } else {
+        vec![1, opcode, (field >> 8) as u8, field as u8, 1, 0xb0]
+    };
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    for n in [0, 65, cp.0.len() as u16 + 1] { u2(&mut bytes, n); }
+    for entry in cp.0 { bytes.extend(entry); }
+    for n in [0x21, this, parent, 0, 0, 1, 9, run, desc, 1, attr] { u2(&mut bytes, n); }
+    u4(&mut bytes, code.len() as u32 + 12);
+    u2(&mut bytes, 1); u2(&mut bytes, 0); u4(&mut bytes, code.len() as u32);
+    bytes.extend(code);
+    for n in [0, 0, 0] { u2(&mut bytes, n); }
+    (bytes, field)
+}
+
+fn original_static_fixture(opcode: u8) -> Fixture {
+    let mut f = fixture("()Ljava/lang/Object;", &[1, 0xb0], None);
+    let (bytes, constant) = original_static_reader(opcode);
+    rebind_fixture_capture(&mut f, &bytes);
+    f.definition.fields.clear();
+    let original = write(f.dir.path(), "Statics.class",
+        &class("p/Statics", "java/lang/Object", "run", "()I", &[3, 0xac], false));
+    f.plan.original_types.push(OriginalType { runtime_type_id: 40001, class_file: original.clone() });
+    let proof = write(f.dir.path(), "original-static.json", &serde_json::to_vec(&serde_json::json!({
+        "verified":true,"schema":"source_bound_original_static_field_read_v1",
+        "template_key":f.template.key,"source_epoch":f.template.parent.source_epoch,
+        "class_file_sha256":f.template.input.class_file.digest.sha256,
+        "initiating_loader":"bootstrap","initiating_module":"java.base",
+        "defining_loader":"bootstrap","defining_module":"java.base",
+        "original_Class_SHA256":original.digest.sha256,
+        "normal_static_storage_provided":true,"Class_state_provided":true,
+        "read_only":true,"same_runtime_package_access":true,
+        "rows":[{"constant":constant,"holder":40001,"declared_slot":0,"field_id":60001,
+                 "name":"value","descriptor":"Ljava/lang/Object;","access":24,
+                 "storage_symbol":"boom_s40001_0","Class_state_symbol":"boom_class40001"}]
+    })).unwrap());
+    f.plan.bindings = vec![Binding::OriginalStaticField {
+        constant, holder:40001, declared_slot:0, field_id:60001,
+        source_proof:proof, metadata_pointer:"/rows/0".into(),
+    }];
+    f
+}
+
+#[test]
+fn original_static_read_uses_retained_storage_and_class_state() {
+    let f = original_static_fixture(0xb2);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.assembly.contains("boom_s40001_0"));
+    assert!(out.assembly.contains("boom_class40001"));
+    assert!(out.assembly.contains("call boom_class_ensure"));
+    assert!(!out.assembly.contains("boom_s4000001_0"));
+    assert!(out.methods[0].reference_maps.iter().any(|r| r.pc == 3 && r.operand_values == [0]));
+    let Binding::OriginalStaticField { source_proof, .. } = &f.plan.bindings[0] else { unreachable!() };
+    assert!(out.inputs.contains(source_proof));
+}
+
+#[test]
+fn original_static_read_rejects_unbound_or_changed_provenance() {
+    for (key, value) in [
+        ("verified", serde_json::json!(false)),
+        ("source_epoch", serde_json::json!("stale")),
+        ("class_file_sha256", serde_json::json!("0".repeat(64))),
+        ("original_Class_SHA256", serde_json::json!("0".repeat(64))),
+        ("initiating_loader", serde_json::json!("application")),
+        ("defining_module", serde_json::json!("other")),
+        ("normal_static_storage_provided", serde_json::json!(false)),
+        ("Class_state_provided", serde_json::json!(false)),
+        ("same_runtime_package_access", serde_json::json!(false)),
+        ("read_only", serde_json::json!(false)),
+    ] {
+        let mut f = original_static_fixture(0xb2);
+        let Binding::OriginalStaticField { source_proof, .. } = &mut f.plan.bindings[0] else { unreachable!() };
+        let mut proof:serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+        proof[key] = value;
+        *source_proof = write(f.dir.path(), "bad-original-static.json", &serde_json::to_vec(&proof).unwrap());
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn original_static_read_rejects_changed_field_identity() {
+    for (key, value) in [
+        ("constant", serde_json::json!(1)), ("holder", serde_json::json!(40000)),
+        ("field_id", serde_json::json!(1)), ("declared_slot", serde_json::json!(1)),
+        ("name", serde_json::json!("other")), ("descriptor", serde_json::json!("I")),
+        ("access", serde_json::json!(25)), ("storage_symbol", serde_json::json!("boom_s40000_0")),
+        ("Class_state_symbol", serde_json::json!("boom_class40000")),
+    ] {
+        let mut f = original_static_fixture(0xb2);
+        let Binding::OriginalStaticField { source_proof, .. } = &mut f.plan.bindings[0] else { unreachable!() };
+        let mut proof:serde_json::Value = serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+        proof["rows"][0][key] = value;
+        *source_proof = write(f.dir.path(), "bad-field-identity.json", &serde_json::to_vec(&proof).unwrap());
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn original_static_read_never_admits_putstatic() {
+    let f = original_static_fixture(0xb3);
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
+#[test]
+fn original_static_read_requires_exact_metadata_pointer() {
+    let mut f = original_static_fixture(0xb2);
+    let Binding::OriginalStaticField { metadata_pointer, .. } = &mut f.plan.bindings[0] else { unreachable!() };
+    *metadata_pointer = "/rows/9".into();
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
 #[test]
 fn sparse_runtime_type_is_emitted_while_logical_class_id_is_retained() {
     let f = fixture(

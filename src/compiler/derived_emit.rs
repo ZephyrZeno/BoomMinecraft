@@ -89,6 +89,16 @@ pub enum Binding {
         declared_slot: u32,
         field_id: u32,
     },
+    /// Read an existing original static storage cell. Its initializer and
+    /// loader/module-qualified access remain runtime/source obligations.
+    OriginalStaticField {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        field_id: u32,
+        source_proof: Artifact,
+        metadata_pointer: String,
+    },
     NormalStatic {
         constant: u16,
         holder: u32,
@@ -182,6 +192,7 @@ impl Binding {
             | Self::StringLiteral { constant, .. }
             | Self::OwnInstanceField { constant, .. }
             | Self::OwnStaticField { constant, .. }
+            | Self::OriginalStaticField { constant, .. }
             | Self::NormalStatic { constant, .. }
             | Self::NormalConstructor { constant, .. }
             | Self::NormalVirtual { constant, .. }
@@ -1119,6 +1130,64 @@ impl StaticLinker for Environment<'_> {
                 })
             }
             (
+                C::Field {
+                    owner,
+                    name,
+                    descriptor,
+                },
+                Binding::OriginalStaticField {
+                    holder,
+                    declared_slot,
+                    field_id,
+                    source_proof,
+                    metadata_pointer,
+                    ..
+                },
+            ) => {
+                ensure!(opcode == 0xb2, "Original static binding is read-only getstatic");
+                let class = self.classes.get(holder).context("Original static holder is not source-bound")?;
+                let field = class.field_info.get(*declared_slot as usize).context("Original static field slot missing")?;
+                ensure!(class.name == *owner && field.name == *name && field.descriptor == *descriptor && field.access & 8 != 0,
+                        "Original static declaration differs");
+                let original = self.plan.original_types.iter().find(|r|r.runtime_type_id == *holder).unwrap();
+                let proof: serde_json::Value = serde_json::from_slice(&source_proof.read_verified()?)?;
+                let row = proof.pointer(metadata_pointer).context("Original static metadata row missing")?;
+                let storage = format!("boom_s{holder}_{declared_slot}");
+                ensure!(proof["verified"] == true
+                    && proof["schema"] == "source_bound_original_static_field_read_v1"
+                    && proof["template_key"] == self.template.key
+                    && proof["source_epoch"] == self.template.parent.source_epoch
+                    && proof["class_file_sha256"] == self.template.input.class_file.digest.sha256
+                    && proof["initiating_loader"] == self.template.provenance.loader
+                    && proof["initiating_module"] == self.template.provenance.module
+                    && proof["defining_loader"] == "bootstrap" && proof["defining_module"] == "java.base"
+                    && proof["original_Class_SHA256"] == original.class_file.digest.sha256
+                    && proof["normal_static_storage_provided"] == true
+                    && proof["Class_state_provided"] == true
+                    && proof["read_only"] == true
+                    && row["constant"] == cp && row["holder"] == *holder
+                    && row["declared_slot"] == *declared_slot && row["field_id"] == *field_id
+                    && row["name"] == *name && row["descriptor"] == *descriptor
+                    && row["access"].as_u64() == Some(u64::from(field.access))
+                    && row["storage_symbol"] == storage
+                    && row["Class_state_symbol"] == format!("boom_class{holder}"),
+                    "Original static storage, Class state or source domain differs");
+                ensure!(field.access & 2 == 0, "Private original static fields need a separate nest contract");
+                if class.access & 1 == 0 || field.access & 1 == 0 {
+                    let package = |s: &str| s.rsplit_once('/').map_or("", |v|v.0).to_owned();
+                    ensure!(package(owner) == package(&self.template.name)
+                        && self.template.provenance.loader == "bootstrap"
+                        && self.template.provenance.module == "java.base"
+                        && proof["same_runtime_package_access"] == true,
+                        "Nonpublic original static access requires the same defining runtime package");
+                }
+                SymbolicReference::StaticField(numeric::LinkedField {
+                    owner: *holder as usize, index: *declared_slot as usize,
+                    ty: self.ty(&symbolic::JavaType::field(descriptor)?)?,
+                    access: field.access, narrow: descriptor.as_bytes()[0],
+                })
+            }
+            (
                 C::Method {
                     owner,
                     name,
@@ -1852,6 +1921,7 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
             Binding::InstanceField(f) => inputs.push(f.metadata.clone()),
             Binding::OwnInstanceField { metadata, .. } => inputs.push(metadata.clone()),
             Binding::StringLiteral { source_proof, .. }
+            | Binding::OriginalStaticField { source_proof, .. }
             | Binding::NormalStatic { source_proof, .. }
             | Binding::NormalConstructor { source_proof, .. }
             | Binding::NormalVirtual { source_proof, .. }

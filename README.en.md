@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [Reflective Field assembly initialization](docs/REFLECTIVE_FIELD_INITIALIZATION.md) for the latest implementation and validation. Original startup dependencies are still being completed and checked through the actual assembly entry. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
+See [ordinary-field LambdaForm translation](docs/ORDINARY_FIELD_LAMBDAFORM.md) for the latest progress (translation validated; full-graph integration pending). Original startup dependencies remain incomplete. Subset tests, development probes, and JDK comparisons do not establish complete game startup.
 
 ## Documentation (Chinese)
 

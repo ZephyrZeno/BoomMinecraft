@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 普通字段 LambdaForm 汇编翻译（v881）
+
+已补齐原版静态字段读取绑定与引用/long 类型流分析，8 个定义槽完成自研后端翻译，352 项受控原生检查通过；候选仍待完整图接入，实际启动状态未推进。详见[实现与验证](ORDINARY_FIELD_LAMBDAFORM.md)。
+
 ## 反射字段汇编初始化（v880）
 
 已接入原版 Field 到 MemberName 的汇编元数据初始化，真实入口越过旧停点，捕获下一份隐藏 LambdaForm 请求；204 项源码回归及 60 项原生服务检查通过。完整游戏与游戏性能验收仍未完成，详见[实现与验证](REFLECTIVE_FIELD_INITIALIZATION.md)。
