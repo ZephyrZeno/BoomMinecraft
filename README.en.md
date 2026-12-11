@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [assembly runtime capacity](docs/HIDDEN_TEMPLATE_CAPACITY.md): real requests are translated in batches and integrated into the image. Runtime coverage and further startup dependencies are being extended. Full-game, world, and performance acceptance remain incomplete.
+See [original-bytecode image integration](docs/HIDDEN_ORIGINAL_TYPED_INTEGRATION.md): another real variant has been translated to assembly and integrated into the actual image. Further dynamic requests are being covered. Full-game, world, and performance acceptance remain incomplete.
 
 ## Documentation (Chinese)
 
