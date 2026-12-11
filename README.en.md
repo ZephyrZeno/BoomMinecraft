@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [assembly integration of an original dynamic proxy](docs/PLUGIN_ELEMENT_PROXY.md) for the latest progress. The original entry has defined and initialized another proxy; startup dependencies are still being completed. Complete game startup, worlds, and game performance remain unverified.
+See [declaration-driven proxy assembly integration](docs/NAMED_PROXY_PROJECTIONS.md) for the latest progress. The original entry has defined and initialized 14 proxies; a new hidden-class translation gap remains. Complete game startup, worlds, and game performance are still unverified.
 
 ## Documentation (Chinese)
 
