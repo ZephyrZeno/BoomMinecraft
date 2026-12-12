@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [dynamic-class collection and mixed batching](docs/HIDDEN_MIXED_BATCH.md) for current progress: multiple real dynamic-class requests have been automatically collected and integrated; the vanilla entry is still in system initialization. Full startup, worlds and game-performance acceptance are still pending.
+See [automatic integration and runtime observations](docs/HIDDEN_AUTOMATED_INTAKE.md) for current progress: further real dynamic classes have been integrated and the vanilla startup chain is being validated. Full startup, worlds and game-performance acceptance are still pending.
 
 ## Documentation (Chinese)
 
