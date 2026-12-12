@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/WINDOWS_NIO_CREATE_DIRECTORY.md) · The assembly `CreateDirectory0` service can create the log directory. The server still stops during read/write file opening or dynamic class definition.
+[Latest progress](docs/RAF_REGULAR_OPEN.md) · The assembly `RandomAccessFile` service can create an empty `latest.log`. Server startup still stops during dynamic class definition.
 
 ## Documentation (Chinese)
 

@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## RandomAccessFile 普通文件读写打开（v964）
+
+3 次正常启动中有 2 次创建了空的 `logs/latest.log`，另一次在创建日志目录前停止。
+三次都在动态类定义处退出，尚未完成服务端 `Main` 的静态初始化。
+详见[打开模式、汇编验证与下一次类请求](RAF_REGULAR_OPEN.md)。
+
 ## Windows 目录创建与日志文件打开（v963）
 
 原版服务端启动流程已调用新增的 `CreateDirectory0` 汇编实现。6 次正常运行中有 5 次创建了 `logs`，

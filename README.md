@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/WINDOWS_NIO_CREATE_DIRECTORY.md) · 汇编 `CreateDirectory0` 已能创建日志目录。服务端仍可能在文件读写打开或动态类定义时停止。
+[最新进展](docs/RAF_REGULAR_OPEN.md) · 汇编 `RandomAccessFile` 已能创建空的 `latest.log`。服务端启动仍停在动态类定义阶段。
 
 ## 文档
 
