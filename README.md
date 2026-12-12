@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/BOUND_METHOD_HANDLE_SPECIES.md) · 已接入 `Species_LI` 字段查询。原版启动仍停在新的隐藏类定义请求。
+[最新进展](docs/BOUND_METHOD_HANDLE_SPECIES.md) · 已接入读取 `Species_LI` 字段并返回 `long` 的隐藏类。启动仍停在游戏 Main 前的类定义阶段。
 
 ## 文档
 

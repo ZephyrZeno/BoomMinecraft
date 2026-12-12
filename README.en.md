@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/BOUND_METHOD_HANDLE_SPECIES.md) · Field lookup for `Species_LI` is integrated. Vanilla startup still stops at a new hidden class definition request.
+[Latest progress](docs/BOUND_METHOD_HANDLE_SPECIES.md) · The hidden class that reads `Species_LI` fields and returns a `long` is integrated. Startup still stops during class definition before the game’s Main entry.
 
 ## Documentation (Chinese)
 
