@@ -17,13 +17,14 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-当前进展见[动态类接入与日志启动](docs/STARTUP_SPREAD_AND_LOGGING.md)：日志 lambda 已接入汇编映像，最新实际入口仍停在动态类定义；完整启动、世界与游戏性能验收仍未完成。
+当前进展见[动态类接入与日志启动](docs/STARTUP_SPREAD_AND_LOGGING.md)：原始动态类与日志 lambda 持续接入汇编映像，最新实际入口仍停在动态类定义；完整启动、世界与游戏性能验收仍未完成。
 
 ## 文档
 
 - [开发环境、命令与目录](docs/DEVELOPMENT.md)
 - [设计与阶段安排](docs/DESIGN.md)
 - [自动翻译与启动流程](docs/AUTOMATIC_TRANSLATION.md)
+- [离线构建上下文视图](docs/ASSEMBLY_BUILD_VIEWS.md)
 - [Vulkan 渲染设计](docs/VULKAN_RENDERER.md)
 - [实现与验证记录](docs/IMPLEMENTATION.md)
 - [历史进度与开发命令](docs/README_HISTORY.md)

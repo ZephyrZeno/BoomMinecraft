@@ -17,13 +17,14 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [dynamic class integration and logging startup](docs/STARTUP_SPREAD_AND_LOGGING.md) for current progress: the logging lambda is linked into the assembly image; the latest actual entry still stops during hidden-class definition. Full startup, worlds and game-performance acceptance are still pending.
+See [dynamic class integration and logging startup](docs/STARTUP_SPREAD_AND_LOGGING.md) for current progress: captured original classes and the logging lambda are being integrated into the assembly image; the latest actual entry still stops during hidden-class definition. Full startup, worlds and game-performance acceptance are still pending.
 
 ## Documentation (Chinese)
 
 - [Development environment, commands, and layout](docs/DEVELOPMENT.md)
 - [Design and milestones](docs/DESIGN.md)
 - [Automatic translation and launch flow](docs/AUTOMATIC_TRANSLATION.md)
+- [Offline build context views](docs/ASSEMBLY_BUILD_VIEWS.md)
 - [Vulkan renderer design](docs/VULKAN_RENDERER.md)
 - [Implementation and validation records](docs/IMPLEMENTATION.md)
 - [Historical progress and development commands](docs/README_HISTORY.md)
