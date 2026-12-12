@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/LOOKUP_FLOW_CALL_PLAN.md) · The compiler now derives call records from `LambdaForm` bytecode. Server startup still stops during dynamic class definition.
+[Latest progress](docs/LOOKUP_FLOW_ASSEMBLY.md) · The compiler now assembles `LambdaForm` batches and compares independent object files. Server startup still stops during dynamic class definition.
 
 ## Documentation (Chinese)
 
