@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/BOUND_METHOD_HANDLE_SPECIES.md) · 两组 `LambdaForm` 已接入。服务端 `Main` 静态初始化推进到目录创建，尚未调用 `main`。
+[最新进展](docs/WINDOWS_NIO_CREATE_DIRECTORY.md) · 汇编 `CreateDirectory0` 已能创建日志目录。服务端仍可能在文件读写打开或动态类定义时停止。
 
 ## 文档
 
