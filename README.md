@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/BOUND_METHOD_HANDLE_SPECIES.md) · 原版入口已初始化 `Species_LI`，启动仍受方法句柄所需的隐藏类阻塞。
+[最新进展](docs/BOUND_METHOD_HANDLE_SPECIES.md) · 两种隐藏类模板已接入。原版启动仍会停在动态类定义或实例字段解析。
 
 ## 文档
 

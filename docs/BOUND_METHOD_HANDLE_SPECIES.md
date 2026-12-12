@@ -1,5 +1,45 @@
 # 带名动态类 BoundMethodHandle$Species_LI
 
+## v959 的三次免登录运行
+
+**新映像已经过真实入口验证，尚未进入游戏 Main。** 同一映像在三个独立工作目录运行，
+均为 `System111 / Main000`，自然退出码 70，清理标志 7，原生错误码 0，标准错误为空。
+17 组已有代理类均已初始化。没有启动 JVM、使用登录会话或进入客户端界面。
+
+| 运行 | `Species_LI` 状态 | 错误 20 的原始调用位置 |
+| --- | --- | --- |
+| A、C | 已定义，初始化状态 2 | `Lookup.resolveOrFail` 的 UID 47270、PC 43，调用 `MemberName$Factory.resolveOrFail` |
+| B | 四条相关加载记录均为空 | `Lookup$ClassDefiner.defineClass` 的 UID 47313、PC 57，调用 `JavaLangAccess.defineClass` |
+
+两个调用方的原始 Code 都已选入。B 的具体请求仍待确认，不能根据相同 PC 认定它与 v954 的请求相同。
+这三次运行无法证明两个新模板都被使用，也不能据此估算启动成功率。
+
+### 字段解析的边界
+
+[独立诊断版](../tests/lookup_field_limit_entry.py) 只替换字段解析对象，其余 991 个对象保持一致。
+原始越界分支设置错误 20 后，诊断版才写出首条 32 字节记录，保留失败返回值。该版复现了 A、C 的停点，
+记录到 `resolve` 请求的声明类为 116440，即 `Species_LI`，访问种类为 1（`REF_getField`）。
+原始字段服务和查询索引只覆盖前 53660 个类。接下来需要验证动态类的字段名称、描述符和实际布局，
+并将已提交的声明接入查询。此记录未包含字段名，也未解释 B 的提前停止。
+
+### 映像和签名核对
+
+[合并生成器](../scripts/lookup-hidden-coupling-source.py) 将两个模板对应的 16 个类身份和 32 个方法接入成员、
+常量池、查询、栈帧和引用根目录。当前共有 87 个隐藏类模板和 696 个槽位。157 段引用根包含两个新模板的
+32 个类数据及初始化失败引用单元。新映像保留 919 个原有对象，替换 69 个，新增 4 个，共 992 个。
+对全部 73 个变更对象核对了链接后的内容与重定位，未重新编译全部保留对象。
+
+[调用来源检查](../scripts/lookup-hidden-signature-review-source.py) 分开处理 8 份完整静态签名和 16 份
+数组展开参数记录。[映像检查](../scripts/lookup-hidden-linked-signatures.py) 从调用入口读取实际地址，
+复核参数、返回类型、命名空间及原始指令位置。96 处单独修改的内存副本均被拒绝。329 项 Python 回归测试通过。
+链接器提示入口 `boom_process_entry` 已导出，链接成功。此次没有验证世界、Vulkan 画面或游戏内多核性能。
+
+本地回执位于 `.boom/lookup-hidden-integration-v959-a/`。原始构建与映像核对见 `image-a/` 和 `PE-b/`，
+三个原始进程见 `run-a/`、`run-b/`、`run-c/` 的 `observation.json`。独立诊断见
+`field-PE-a/verification.json` 和 `field-run-a/observation.json`，不计入三次原始运行。
+
+## v954 的原始停点
+
 **v954 的三次无账号原版入口运行均确认该类已经定义并初始化。游戏仍未到达主菜单。**
 进程自然退出，退出码 70，`System111 / Main000`。与 [v951](DMH_STATIC_LONG_RESULT.md) 一样，
 最后的错误位置为 `kind 20`、`UID 47313`、`PC 57`。这个位置可以对应不同的动态类请求。

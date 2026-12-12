@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/BOUND_METHOD_HANDLE_SPECIES.md) · The vanilla entry point initialized `Species_LI`. Hidden classes used by method handles still block startup.
+[Latest progress](docs/BOUND_METHOD_HANDLE_SPECIES.md) · Two hidden class templates are integrated. Vanilla startup still stops at dynamic class definition or instance field resolution.
 
 ## Documentation (Chinese)
 
