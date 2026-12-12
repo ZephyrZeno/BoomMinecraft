@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 带名 Species 在原版入口完成定义和初始化（v954）
+
+三次无账号启动均确认 `BoundMethodHandle$Species_LI` 已完成定义和初始化，17 个既有代理类也全部通过检查。
+程序仍在 `defineClass0` 请求处退出，尚未进入主菜单。独立诊断复跑发现两种缺失的隐藏类，
+分别是 `LambdaForm$DMH` 和 `LambdaForm$MH`。详见[运行时接入和复跑记录](BOUND_METHOD_HANDLE_SPECIES.md)。
+
 ## 带名 Species 的汇编翻译与隔离执行（v953）
 
 自研后端已翻译原始 `BoundMethodHandle$Species_LI` 的全部九个方法。

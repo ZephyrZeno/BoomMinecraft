@@ -68,6 +68,22 @@ class ReferenceSortExtensionTests(unittest.TestCase):
         self.model['type_sort_table'] = self.ref(self.sorts)
         with self.assertRaises(ValueError): self.project()
 
+    def test_bootstrap_lookup_requires_an_exact_unnested_named_reference(self):
+        name = 'java/lang/invoke/BoundMethodHandle$Species_LI'
+        self.record.update(raw_class_name=name, definition_flags=4, class_data_present=False)
+        self.record['class_mirror'].update(module=0, flags=1, raw_access=0x30, superclass=1, major=65)
+        self.qualification.update(name=name, policy=8, module=0, lookup_type_id=1, lookup_strong_link_required=True)
+        self.assertEqual(self.project()[1], self.sorts+b'\1')
+        for data, field, wrong in ((self.record, 'definition_flags', 10), (self.record, 'class_data_present', True),
+                                   (self.record['class_mirror'], 'module', 65), (self.record['class_mirror'], 'flags', 0),
+                                   (self.qualification, 'lookup_type_id', 2), (self.qualification, 'policy', 6),
+                                   (self.qualification, 'lookup_strong_link_required', False)):
+            with self.subTest(field=field):
+                original, data[field] = data[field], wrong
+                with self.assertRaises(ValueError):
+                    self.project()
+                data[field] = original
+
     def test_application_reference_tail_requires_its_distinct_structural_profile(self):
         self.record['class_mirror']['loader']=2;self.qualification.update(loader=2,policy=7,module=65)
         model,sorts=self.project();self.assertEqual(model['type_capacity'],13)

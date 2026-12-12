@@ -17,6 +17,40 @@ def load(name):
     value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
 
 
+def append_named_fields(rows, arena, ranges, record, namespace_api):
+    """Append UFMP declarations in classfile order, including compact instance fields."""
+    need = namespace_api.need
+    typ = record['type_id']
+    fields = record['fields']
+    instance = [f for f in fields if not f['access'] & 8]
+    need(typ == len(ranges) and record['own_instance_fields'] == instance and
+         record['static_fields'] == [f for f in fields if f['access'] & 8],
+         'Exact static and instance declaration partitions required')
+    if instance:
+        need(record.get('definition_flags') == 4 and
+             record['raw_class_name'].startswith('java/lang/invoke/BoundMethodHandle$Species_') and
+             namespace_api.subclass_layout(typ, fields, record['parent_layout']) == record['compact_layout'],
+             'Verified compact Species layout required')
+        slots = {s['member']['index']: s for s in record['compact_layout']['fields'] if s['member']['owner'] == typ}
+        need(set(slots) == {f['index'] for f in instance} and
+             all(slots[f['index']]['offset'] == f['offset'] for f in instance),
+             'Every instance map must identify its own exact compact offset')
+    ranges.append([len(rows), len(fields)])
+    for i, field in enumerate(fields):
+        kind, width, reference = namespace_api.shape(field['descriptor'])
+        static = bool(field['access'] & 8)
+        need(field['id'] == len(rows) and field['class_id'] == typ and field['index'] == i and
+             (field['kind'], field['storage_bytes'], field['reference']) == (kind, width, reference) and
+             (not static or reference), 'Named field identity or descriptor differs')
+        data = field['name'].encode('utf-16-le', 'surrogatepass')
+        encoded = [int.from_bytes(data[j:j+2], 'little') for j in range(0, len(data), 2)]
+        rows.append(dict(id=field['id'], class_id=typ, class_sha256=record['source_sha256'], field_index=i,
+                         name=field['name'], descriptor=field['descriptor'], access=field['access'], kind=kind,
+                         storage_bytes=width, reference=reference, name_offset=len(arena), name_units=len(encoded),
+                         address_map=None if static else field['id']))
+        arena.extend(encoded)
+
+
 def project_units(summary,prefix,old,namespace,emission,members,current_units,*,dispatch_append=None,progress=None):
     D=load('derived-class-runtime-source');N=load('named-generated-class-namespace-source')
     S=load('named-generated-class-support-source');K=load('named-generated-class-constructors-source')
@@ -29,7 +63,9 @@ def project_units(summary,prefix,old,namespace,emission,members,current_units,*,
     need(g['type_id']==old['type_capacity']and namespace['type_capacity']==old['type_capacity']+1 and
          namespace['method_capacity']==old['method_capacity']+len(g['methods'])and
          namespace['field_capacity']==old['field_capacity']+len(g['fields'])and
-         not g['own_instance_fields'],'Exact ordinary inherited-instance/reference-static tail required')
+         (not g['own_instance_fields'] or g.get('definition_flags')==4),'Exact named field tail required')
+    static=g['static_fields']
+    instance=g['own_instance_fields']
     root_symbol=f'boom_named_static_and_failure_roots_{typ}'
     support_text,support_model=S.render(namespace,emission,root_symbol=root_symbol,external_storage=True)
     K.declarations(namespace,members)
@@ -55,14 +91,7 @@ def project_units(summary,prefix,old,namespace,emission,members,current_units,*,
         for record in records:
             if record.get('definition_profile')!=N.PROFILE:
                 append_old_fields(rows,arena,ranges,[record]);continue
-            need(record['type_id']==len(ranges),'Exact ordinary UFMP type tail required')
-            ranges.append([len(rows),len(record['fields'])])
-            for field in record['fields']:
-                need(field['id']==len(rows)and field['access']&8 and field['reference'],'Complete reference-static declaration tail required')
-                data=field['name'].encode('utf-16-le','surrogatepass');encoded=[int.from_bytes(data[i:i+2],'little')for i in range(0,len(data),2)]
-                rows.append(dict(id=field['id'],class_id=record['type_id'],class_sha256=record['source_sha256'],field_index=field['index'],
-                    name=field['name'],descriptor=field['descriptor'],access=field['access'],kind=9,storage_bytes=8,reference=True,
-                    name_offset=len(arena),name_units=len(encoded),address_map=None));arena.extend(encoded)
+            append_named_fields(rows,arena,ranges,record,N)
     D._append_static_fields=append_fields
     helper=D.R.module('normal-lambda-primitive-runtime-source');helper.checked_layout=P.checked_layout
     original_jcls,jcls_inverse=I.project(D.R.jcls_body)
@@ -75,7 +104,17 @@ def project_units(summary,prefix,old,namespace,emission,members,current_units,*,
     class OrdinaryEdit(BaseEdit):
         def plan(self,**detail):
             role=self.unit['role']
-            if role=='normal-Constructors-capacity':
+            if role=='runtime-globals' and instance:
+                marker='.data?\nALIGN 8\nboom_batch_runtime_slots'
+                maps=''.join(' QWORD 0\n' if f['access']&8 else
+                             f' QWORD OFFSET boom_batch_field_record{f["id"]}\n' for f in g['fields'])
+                self.replace(' QWORD 0\n'*len(g['fields'])+marker,maps+marker,
+                             'Named instance fields use their compiled FMAP records')
+                self.externs(f'boom_batch_field_record{f["id"]}' for f in instance)
+                detail.update(instance_address_maps=[f['id'] for f in instance])
+            elif role=='Unsafe-field-pool' and instance:
+                self.externs(f'boom_field_map{f["id"]}' for f in instance)
+            elif role=='normal-Constructors-capacity':
                 self.text=self.original;self.edits=[];self.extern_prefix=''
                 before,after=K.append_catalogue(self,namespace,members)
                 need(before==old_ctor_rows,'Same RTCN and selected-site ordinal domain')
@@ -95,13 +134,13 @@ def project_units(summary,prefix,old,namespace,emission,members,current_units,*,
                 need(sum(1 for line in body.splitlines()if re.fullmatch(r'boom_\w+ QWORD \?',line))==root_count,
                      'Every current physical ordinary root cell must remain exact')
                 added=f'PUBLIC {root_symbol}\n{root_symbol} LABEL QWORD\n'
-                for field in g['fields']:added+=f'PUBLIC boom_s{typ}_{field["index"]}\nboom_s{typ}_{field["index"]} QWORD ?\n'
+                for field in static:added+=f'PUBLIC boom_s{typ}_{field["index"]}\nboom_s{typ}_{field["index"]} QWORD ?\n'
                 failure=f'boom_named_failure{typ}';added+=f'PUBLIC {failure}\n{failure} QWORD ?\n'
-                self.replace('.const\n'+count_label+str(root_count)+'\n',added+'.const\n'+count_label+str(root_count+len(g['fields'])+1)+'\n',
+                self.replace('.const\n'+count_label+str(root_count)+'\n',added+'.const\n'+count_label+str(root_count+len(static)+1)+'\n',
                     'Actual contiguous ordinary static/failure root cells append')
-                root_model.update(previous_cells=root_count,cells=root_count+len(g['fields'])+1,
-                    static_indices=[root_count+i for i in range(len(g['fields']))],failure_index=root_count+len(g['fields']),
-                    appended_root_cells=len(g['fields'])+1,new_root_span=False,root_symbol=root_symbol,actual_root_registration_pending=True)
+                root_model.update(previous_cells=root_count,cells=root_count+len(static)+1,
+                    static_indices=[root_count+i for i in range(len(static))],failure_index=root_count+len(static),
+                    appended_root_cells=len(static)+1,new_root_span=False,root_symbol=root_symbol,actual_root_registration_pending=True)
                 if dispatch_append is not None:dispatch_facts.extend(dispatch_append(self))
                 detail=dict(type_capacity=namespace['type_capacity'],real_constructor_rows=len(members['constructors']),
                     static_and_failure_roots=root_model,dispatch_tables=dispatch_facts,dispatch_extension_pending=dispatch_append is None)

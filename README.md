@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/BOUND_METHOD_HANDLE_SPECIES.md) · 带名动态类 `Species_LI` 已通过隔离汇编测试，仍需接入原版启动流程。
+[最新进展](docs/BOUND_METHOD_HANDLE_SPECIES.md) · 原版入口已初始化 `Species_LI`，启动仍受方法句柄所需的隐藏类阻塞。
 
 ## 文档
 
