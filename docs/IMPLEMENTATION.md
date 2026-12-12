@@ -1,5 +1,10 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Netty 日志分派与下一处动态调用（v972）
+
+2 次启动越过 Netty 日志调用并停在 JDK 的 Lambda 工厂，另 4 次停在动态类定义。
+候选 Lambda 已汇编，等待接入。详见[启动验证与候选代码](NETTY_DEBUG_DISPATCH.md)。
+
 ## 服务端启动时的 Netty 日志初始化（v971）
 
 6 次独立运行中，5 次进入原版服务端主方法并创建日志对象，随后停在 `debug(String)`。
