@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 返回对象引用的静态方法句柄（v955）
+
+两种隐藏类的原始请求均已复核。自研后端已为返回引用的 `LambdaForm$DMH` 生成汇编，
+受控执行验证了完整指针、参数和异常状态。新代码尚待接入 v954 启动映像，另一种
+`LambdaForm$MH` 已通过来源检查。详见[输入与执行范围](BOUND_METHOD_HANDLE_SPECIES.md)。
+
 ## 带名 Species 在原版入口完成定义和初始化（v954）
 
 三次无账号启动均确认 `BoundMethodHandle$Species_LI` 已完成定义和初始化，17 个既有代理类也全部通过检查。

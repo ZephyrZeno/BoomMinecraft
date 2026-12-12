@@ -42,11 +42,37 @@
 | B、C | 已提交且初始化完成 | `LambdaForm$DMH` | 1,011 | `invokeStatic`，四个引用参数和一个 int，返回引用 |
 
 B、C 的类字节完全相同。诊断样本与上面的三次常规运行来自不同进程，不能给常规运行指定某个请求。
-诊断记录也未保留全部引用对象，后续需要分别核实名称、ClassData 与宿主绑定，再做自动翻译和接入。
+这批诊断记录没有保存完整的定义参数。v955 用独立样本补齐了这部分信息。
 
 本地回执在忽略目录 `.boom/bmh-species-lookup-v954-a/`。主映像和链接核对见 `image-b/`、`PE-b/`，
 常规复跑见 `run-b/`、`run-c/`、`run-d/`。独立样本见 `run-diag-a/`、`run-diag-b/`、`run-diag-c/`
 中的 `next-definition.json`。类文件和构建产物仅留在本地。
+
+## v955 隐藏类的输入和引用返回值
+
+**实际启动映像仍是 v954。** 新一轮的三次诊断运行使用了[独立汇编报告程序](../tests/lookup_hidden_request_entry.py)。
+报告只在校验过字节数组范围且出现种类 20 的错误后写入。三次记录都通过了
+[参数检查](../scripts/lookup-hidden-request-source.py)，并与上一轮对应类的字节完全相同。
+其中两次请求 `LambdaForm$DMH`，一次请求 `LambdaForm$MH`。查找宿主和 ClassData 的类型编号均为 4925。
+采集映像和编译目标各自保留独立的来源记录。报告中的进程内对象地址只供验证，不能用作生成代码的常量。
+
+[容量检查](../scripts/lookup-named-class-capacity-source.py) 重新核对当前映像中定义入口、配套服务和两者之间的调用。
+新增带名类路径完整保留了原有的隐藏类数量检查。旧上限 64 与当前上限 512 的验证程序在受控目录中共通过
+44 项检查。实际映像仍装有 85 个模板和 680 个槽位。
+
+[引用返回规则](../scripts/derived-lambdaform-static-reference-source.py) 检查 `invokeStatic` 的参数顺序、
+保存的 MemberName、完整调用签名和 `areturn`。编译器为同一份 1,011 字节的类文件预留了八个独立身份。
+每个身份都有原始的 20 字节入口和 12 字节初始化器。原始 PC 序列和引用图经过复核。
+PC 19 的返回对象保留在操作数栈的第 0 个位置，局部变量 4 中的整数不属于引用根。
+
+生成代码和调用支持分别完成两次独立汇编。[受控原生测试](../tests/derived_lambdaform_static_reference_native.py)
+通过 520 项检查，覆盖空引用、超过 32 位的对象地址、标量参数、类初始化和异常状态。
+方法句柄目标使用汇编测试替身，完整托管堆和垃圾回收尚待整图验证。另有 237 项源码测试通过。
+1,279 字节的 `LambdaForm$MH` 已完成来源和参数展开检查，仍需编译接入。
+
+这一轮的输入、目标文件和测试回执保存在上述忽略目录下的 `hidden-intake/`。
+`captures-a/` 为三份新样本，`pre-ref-a/`、`emit-ref-a/`、`pair-ref-a/` 和 `native-ref-a/`
+分别保存预留、编译、汇编和受控执行结果。
 
 ## v953 输入与编译
 

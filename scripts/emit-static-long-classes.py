@@ -1,4 +1,4 @@
-"""Emit source-qualified static-long Classes through the self-authored backend."""
+"""Emit source-qualified static long and reference Classes through the self-authored backend."""
 import ctypes as CT
 import importlib.util
 from pathlib import Path
@@ -25,11 +25,20 @@ require = F.require
 
 def emit(io, context, preparation, output):
     prep = io.read(preparation)
+    if prep['kind'] == 'current_actual_static_reference_intake':
+        family = load('static_reference_emit_source', ROOT/'scripts/derived-lambdaform-static-reference-source.py')
+        keys = load('static_reference_emit_keys', ROOT/'scripts/method-handle-link-static-key-source.py')
+        return _emit(io, context, preparation, output, prep, family, keys, 'Object')
+    require(prep['kind'] == 'current_actual_static_long_intake', 'Unknown static compilation family')
+    return _emit(io, context, preparation, output, prep, F, K, 'J')
+
+
+def _emit(io, context, preparation, output, prep, F, K, result_kind):
     ns, template, proof, originals = [io.read(prep[key]) for key in
                                       ('namespace', 'template', 'definition_source', 'original_bindings')]
     require(prep['verified'] and prep['actual_parent'] == context['actual_parent_ref'] and
             ns['old_namespace'] == context['namespace_ref'] and ns['definition_profile'] == F.PROFILE,
-            'Complete current actual static-long preparation required')
+            'Complete current static preparation for the selected return type required')
     paths = [ROOT/'Cargo.toml', ROOT/'Cargo.lock'] + sorted((ROOT/'src').rglob('*.rs'))
     paths += sorted((ROOT/'native').rglob('*.inc')) + sorted((ROOT/'native').rglob('*.asm'))
     compiler = io.read(prep['compiler_receipt'])
@@ -83,7 +92,7 @@ def emit(io, context, preparation, output):
         sources = F.C.Sources(Path(context['prefix']['base']['batch']),
                               Path(context['prefix']['base']['plan']))
         require(F.qualify(sources, context['actual_parent_ref'], prep['capture']) == proof,
-                'Complete original static-long qualification must replay')
+                'Complete original static qualification must replay')
         handle = sources.lookup('bootstrap', 'java/lang/invoke/MethodHandle')
         raw_handle = F.C.S.original_class(context['summary'], handle)
         type_ids = {F.OBJECT: model['canonical_type_ids']['Object'],
@@ -99,7 +108,8 @@ def emit(io, context, preparation, output):
                 fields=[reserved['static_field']['id']], symbols=[], class_data_present=True)
             reservation = io.save(output/f'reservation-{ordinal}.json',
                 dict(definition=definition, namespace=prep['namespace'],
-                     scope='Independent original static long definition after complete mixed ledger'))
+                     scope=('Independent original static long definition after complete mixed ledger'
+                            if result_kind == 'J' else 'Independent original static reference definition')))
             caller = dict(id=typ, name=template['name'], access=0x30, method_ids=definition['methods'],
                 origin=dict(loader='bootstrap', source_id='captured-runtime',
                             sha256=ns['class_file']['digest']['sha256']))
@@ -112,6 +122,9 @@ def emit(io, context, preparation, output):
                 resolve_type=lambda loader, descriptor: type_ids[descriptor], canonicalize=canonicalize)
             key['label'] = f'boom_derived_static_key_{typ}_{proof["static_constant"]}'
             K.validate_model(key)
+            require(key['full_return_type_ID'] == model['canonical_type_ids'][result_kind] and
+                    key['descriptor'] == proof['entry_shape']['target_descriptor'],
+                    'Complete key must preserve the exact original result and call descriptor')
             key_ref = io.save(output/f'key-{ordinal}.json', key)
             site_proof = io.save(output/f'site-{ordinal}.json', dict(declaration_uid=46748,
                 invocation_descriptor=key['descriptor'], source_opcode=184, source_signature_kind=2,
@@ -174,7 +187,7 @@ def emit(io, context, preparation, output):
                 bindings=bindings, retained_arrays=[], ordinary_static_calls=[], call_sites=[site],
                 static_symbol=f'boom_s{typ}_0', class_literal_symbol=f'boom_derived_class_literal{typ}',
                 initializer_body=f'boom_m{reserved["methods"][1]["id"]}_body'))
-            print('Emitted original static-long Class '+str(typ), flush=True)
+            print('Emitted original static '+result_kind+' Class '+str(typ), flush=True)
     view = io.read(prep['metadata_view'])
     carrier = io.save(output/'slots.json', dict(schema=2, profile=F.PROFILE,
         actual_parent=context['actual_parent_ref'], raw_Classfile=ns['class_file'],

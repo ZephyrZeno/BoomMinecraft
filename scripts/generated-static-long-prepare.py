@@ -1,4 +1,4 @@
-"""Reserve actual static-long Classfile identities using a current compiler.
+"""Reserve original static Classfile identities using a current compiler.
 
 Current PE, selected owners, native bank capacity, original observations and
 compiler source gates are independent prerequisites. No game code runs here.
@@ -28,8 +28,22 @@ require = F.require
 
 
 def prepare(io, context, output, capture, compiler_receipt,
-            parent_prototype, provenance_prototype, *, capacity=8):
-    binding = CAP.admit(io, context)
+            parent_prototype, provenance_prototype, *, capacity=8, reference_result=False):
+    require(type(reference_result) is bool, 'Explicit result family required')
+    if reference_result:
+        family = load('static_reference_source', 'derived-lambdaform-static-reference-source.py')
+        capacity_api = load('static_reference_capacity', 'lookup-named-class-capacity-source.py')
+        result, slot_key, kind = family.OBJECT, 'static_reference_source', 'current_actual_static_reference_intake'
+    else:
+        family, capacity_api = F, CAP
+        result, slot_key, kind = 'J', 'static_long_source', 'current_actual_static_long_intake'
+    return _prepare(io, context, output, capture, compiler_receipt, parent_prototype, provenance_prototype,
+                    capacity, family, capacity_api, result, slot_key, kind)
+
+
+def _prepare(io, context, output, capture, compiler_receipt, parent_prototype, provenance_prototype,
+             capacity, F, capacity_api, result_descriptor, slot_key, kind):
+    binding = capacity_api.admit(io, context)
     require(type(capacity) is int and 1 <= capacity <= 4096 and
             len(context['namespace']['templates']) < binding['template_limit'] and
             len(context['namespace']['all_slots']) + capacity <= binding['slot_limit'],
@@ -72,9 +86,11 @@ def prepare(io, context, output, capture, compiler_receipt,
         namespace.pop('batch_groups', None)
         namespace.pop('batch_only', None)
         for slot in namespace['slots']:
-            slot['static_long_source'] = slot.pop('leaf_integer_getter_source')
-        namespace['templates'][-1]['static_long_source'] = namespace['templates'][-1].pop('leaf_integer_getter_source')
-        namespace.update(scope='Original static long entry after the complete current namespace',
+            slot[slot_key] = slot.pop('leaf_integer_getter_source')
+        namespace['templates'][-1][slot_key] = namespace['templates'][-1].pop('leaf_integer_getter_source')
+        scope = ('Original static long entry after the complete current namespace' if result_descriptor == 'J'
+                 else 'Original static reference entry after the complete current namespace')
+        namespace.update(scope=scope,
             native_capacity_binding=binding, native_capacity_reservation_Source_inverse=inverse,
             named_additions=[], new_named_classes=0, new_named_methods=0, new_named_fields=0)
         require(namespace.get('all_named_additions', []) == context['namespace'].get('all_named_additions', []),
@@ -132,15 +148,16 @@ def prepare(io, context, output, capture, compiler_receipt,
     template_ref = io.artifact(template_path)
     template = io.read(template_ref)
     require(template['input']['class_file'] == request['classfile'] and
-            template['methods'][0]['descriptor'].endswith(')J'), 'Exact original static long template required')
+            template['methods'][0]['descriptor'].endswith(')' + result_descriptor),
+            'Exact original static return descriptor required')
     inputs = [parent, previous, context['current_PE'], compiler_receipt, capture, view,
               metadata, definition, namespace_ref, originals_ref, template_ref, *prototypes]
-    inputs += [io.artifact(module.__file__) for module in (F, CAP, G, J, MIX)]
+    inputs += [io.artifact(module.__file__) for module in (F, capacity_api, G, J, MIX)]
     inputs.append(io.artifact(__file__))
     for ref in inputs:
         io.checked(ref)
     return io.save(output/'verification.json', dict(verified=True,
-        kind='current_actual_static_long_intake', actual_parent=parent, namespace=namespace_ref,
+        kind=kind, actual_parent=parent, namespace=namespace_ref,
         capture=capture, definition_source=definition, metadata_view=view,
         original_bindings=originals_ref, template=template_ref,
         compiler=compiler['tool'], compiler_receipt=compiler_receipt, compiler_gate=gate,
