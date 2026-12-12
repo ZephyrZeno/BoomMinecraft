@@ -199,6 +199,7 @@ pub fn configure_msvc(command: &mut Command) -> Result<()> {
         let vswhere =
             PathBuf::from(program_files).join("Microsoft Visual Studio/Installer/vswhere.exe");
         let output = Command::new(&vswhere)
+            .creation_flags(0x08000000)
             .args([
                 "-latest",
                 "-products",
@@ -225,6 +226,7 @@ pub fn configure_msvc(command: &mut Command) -> Result<()> {
             "Unsupported character in MSVC installation path"
         );
         let output = Command::new("cmd.exe")
+            .creation_flags(0x08000000)
             .args(["/d", "/s", "/c"])
             .raw_arg(format!(
                 "\"chcp 65001 >nul && call \"{}\" x64 >nul && set\"",

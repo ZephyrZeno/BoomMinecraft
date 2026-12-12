@@ -1146,13 +1146,327 @@ fn static_full_key_requires_original_link_to_static_declaration() {
 
 #[test]
 fn static_full_key_rejects_other_scalar_result_descriptors() {
-    for (result, opcode) in [("Z", 0xac), ("J", 0xad), ("F", 0xae), ("D", 0xaf)] {
+    for (result, opcode) in [
+        ("Z", 0xac),
+        ("B", 0xac),
+        ("C", 0xac),
+        ("S", 0xac),
+        ("F", 0xae),
+        ("D", 0xaf),
+    ] {
         let f = static_key_result_fixture(result, opcode);
         assert!(
             emit(&f.template, &f.definition, &f.plan).is_err(),
             "{result}"
         );
     }
+}
+
+#[test]
+fn static_full_key_long_result_keeps_original_pcs_and_scalar_roots() {
+    for long_argument in [false, true] {
+        let f = if long_argument {
+            static_key_long_fixture("J", 0xad)
+        } else {
+            static_key_result_fixture("J", 0xad)
+        };
+        let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+        assert!(out.methods[0].descriptor.ends_with(")J"));
+        assert_eq!(out.methods[0].original_pcs, vec![0, 1, 2, 3, 6]);
+        let member_slot = if long_argument { 3 } else { 2 };
+        for map in &out.methods[0].reference_maps {
+            assert_eq!(map.local_slots, vec![0, member_slot]);
+        }
+        assert_eq!(
+            out.methods[0]
+                .reference_maps
+                .iter()
+                .find(|m| m.pc == 3)
+                .unwrap()
+                .operand_values,
+            vec![0, 2]
+        );
+        assert!(
+            out.methods[0]
+                .reference_maps
+                .iter()
+                .find(|m| m.pc == 6)
+                .unwrap()
+                .operand_values
+                .is_empty()
+        );
+        assert!(!out.runtime_admission_complete);
+    }
+}
+
+#[test]
+fn static_full_key_long_result_rejects_wrong_return_width() {
+    for long_argument in [false, true] {
+        let f = if long_argument {
+            static_key_long_fixture("J", 0xac)
+        } else {
+            static_key_result_fixture("J", 0xac)
+        };
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn static_full_key_long_result_executes_64bit_asm_and_error_paths() {
+    use std::{
+        ffi::{CString, c_void},
+        os::windows::{ffi::OsStrExt, process::CommandExt},
+    };
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn FreeLibrary(module: *mut c_void) -> i32;
+    }
+    struct Library(*mut c_void);
+    impl Library {
+        unsafe fn symbol(&self, name: &str) -> *mut c_void {
+            let name = CString::new(name).unwrap();
+            let address = unsafe { GetProcAddress(self.0, name.as_ptr().cast()) };
+            assert!(!address.is_null(), "Missing controlled export {name:?}");
+            address
+        }
+    }
+    impl Drop for Library {
+        fn drop(&mut self) {
+            unsafe {
+                FreeLibrary(self.0);
+            }
+        }
+    }
+    #[repr(C)]
+    struct Context {
+        kind: u32,
+        pc: u32,
+        method: u32,
+        depth: u32,
+        pending: u64,
+        aux: u64,
+    }
+    let mut cases = 0;
+    for long_argument in [false, true] {
+        let f = if long_argument {
+            static_key_long_fixture("J", 0xad)
+        } else {
+            static_key_result_fixture("J", 0xad)
+        };
+        let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+        let code = f.dir.path().join("original-emission.asm");
+        let mut defined = std::collections::BTreeSet::new();
+        for line in out.assembly.lines().map(str::trim) {
+            if line.contains(" PROC") || line.contains(" LABEL") || line.ends_with(':') {
+                defined.insert(
+                    line.split_whitespace()
+                        .next()
+                        .unwrap()
+                        .trim_end_matches(':')
+                        .to_owned(),
+                );
+            }
+        }
+        let symbols = regex::Regex::new(r"\bboom_[A-Za-z0-9_]+\b").unwrap();
+        let calls = regex::Regex::new(r"(?m)^\s*(?:call|jmp)\s+(boom_[A-Za-z0-9_]+)\s*$").unwrap();
+        let functions: std::collections::BTreeSet<_> = calls
+            .captures_iter(&out.assembly)
+            .map(|c| c[1].to_owned())
+            .collect();
+        let imports: std::collections::BTreeSet<_> = symbols
+            .find_iter(&out.assembly)
+            .map(|m| m.as_str().to_owned())
+            .filter(|name| !defined.contains(name))
+            .collect();
+        let mut header = String::from("option casemap:none\n");
+        for name in &imports {
+            header.push_str(&format!(
+                "EXTERN {name}:{}\n",
+                if functions.contains(name) {
+                    "PROC"
+                } else {
+                    "QWORD"
+                }
+            ));
+        }
+        let label = format!("boom_m{}", out.methods[0].method_uid);
+        let labels = [label.clone(), format!("{label}_body")];
+        for name in &labels {
+            header.push_str(&format!("PUBLIC {name}\n"));
+        }
+        fs::write(&code, header + ".code\n" + &out.assembly + "END\n").unwrap();
+        // Peers exercise generated Code and its ABI; they do not execute
+        // original MethodHandle objects, managed allocation or GC.
+        let mut data = String::from(
+            "option casemap:none\nEXTERN boom_mhn_intrinsic_signature_invoke:PROC\n.data\n",
+        );
+        let mut bodies = String::from(".code\n");
+        let controls = ["result", "kind", "pending", "calls", "arg0", "arg1", "arg2"];
+        for name in controls {
+            data.push_str(&format!("PUBLIC test_{name}\ntest_{name} QWORD 0\n"));
+        }
+        for name in &imports {
+            if functions.contains(name) {
+                bodies.push_str(&format!("PUBLIC {name}\n{name} PROC\n"));
+                if name == "boom_static_sigpoly_test" {
+                    bodies.push_str(" lea r8,test_key\n jmp boom_mhn_intrinsic_signature_invoke\n");
+                } else {
+                    bodies.push_str(" xor eax,eax\n");
+                }
+                bodies.push_str(&format!(" ret\n{name} ENDP\n"));
+            } else {
+                data.push_str(&format!(
+                    "ALIGN 16\nPUBLIC {name}\n{name} QWORD 32 DUP(0)\n"
+                ));
+            }
+        }
+        data.push_str("PUBLIC boom_mhn_intrinsic_owner\nboom_mhn_intrinsic_owner QWORD 16 DUP(0)\ntest_key QWORD 8 DUP(0)\ntest_record QWORD 5 DUP(0), OFFSET test_target\n");
+        bodies.push_str("PUBLIC boom_mhn_intrinsic_owner_enter\nboom_mhn_intrinsic_owner_enter PROC\n xor eax,eax\n ret\nboom_mhn_intrinsic_owner_enter ENDP\nPUBLIC boom_mhn_intrinsic_owner_leave\nboom_mhn_intrinsic_owner_leave PROC\n xor eax,eax\n ret\nboom_mhn_intrinsic_owner_leave ENDP\nPUBLIC boom_mhn_intrinsic_owner_find_signature\nboom_mhn_intrinsic_owner_find_signature PROC\n lea rax,test_record\n ret\nboom_mhn_intrinsic_owner_find_signature ENDP\ntest_target PROC\n");
+        for i in 0..3 {
+            bodies.push_str(&format!(
+                " mov rax,QWORD PTR [rdx+{}]\n mov QWORD PTR [test_arg{i}],rax\n",
+                i * 8
+            ));
+        }
+        bodies.push_str(" inc QWORD PTR [test_calls]\n mov eax,DWORD PTR [test_kind]\n mov DWORD PTR [rcx],eax\n mov rax,QWORD PTR [test_pending]\n mov QWORD PTR [rcx+16],rax\n mov rax,QWORD PTR [test_result]\n ret\ntest_target ENDP\n");
+        let peers = f.dir.path().join("controlled-peers.asm");
+        fs::write(&peers, data + &bodies + "END\n").unwrap();
+        let bridge = f.dir.path().join("retained-signature-bridge.asm");
+        fs::write(&bridge, String::from("option casemap:none\nEXTERN boom_mhn_intrinsic_owner:QWORD\nEXTERN boom_mhn_intrinsic_owner_enter:PROC\nEXTERN boom_mhn_intrinsic_owner_leave:PROC\nEXTERN boom_mhn_intrinsic_owner_find_signature:PROC\n") +
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/native/kernels/mhn_intrinsic_signature.asm.inc")) + "\nEND\n").unwrap();
+        let mut objects = Vec::new();
+        for source in [&code, &peers, &bridge] {
+            let object = source.with_extension("obj");
+            let output = crate::tools::msvc_command("ml64.exe")
+                .unwrap()
+                .creation_flags(0x08000000)
+                .args(["/nologo", "/c"])
+                .arg(format!("/Fo{}", object.display()))
+                .arg(source)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            objects.push(object);
+        }
+        let dll = f.dir.path().join("controlled-long-result.dll");
+        let mut command = crate::tools::msvc_command("link.exe").unwrap();
+        command
+            .creation_flags(0x08000000)
+            .args([
+                "/nologo",
+                "/DLL",
+                "/NOENTRY",
+                "/NODEFAULTLIB",
+                "/MACHINE:X64",
+            ])
+            .arg(format!("/OUT:{}", dll.display()))
+            .args(&objects);
+        for name in &labels {
+            command.arg(format!("/EXPORT:{name}"));
+        }
+        for name in controls {
+            command.arg(format!("/EXPORT:test_{name},DATA"));
+        }
+        let linked = command.output().unwrap();
+        assert!(
+            linked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&linked.stdout)
+        );
+        let wide: Vec<u16> = dll.as_os_str().encode_wide().chain(Some(0)).collect();
+        let library =
+            Library(unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0x1100) });
+        assert!(!library.0.is_null(), "{}", std::io::Error::last_os_error());
+        for name in labels {
+            let call: unsafe extern "C" fn(*mut Context, *const u64) -> u64 =
+                unsafe { std::mem::transmute(library.symbol(&name)) };
+            let arguments = [0x1234567812345678, 0xfedcba9880000001, 0x2345678923456789];
+            for bits in [
+                0,
+                1,
+                0xffff_ffff,
+                0x1_0000_0000,
+                0xffff_ffff_0000_0000,
+                0x7fff_ffff_ffff_ffff,
+                0x8000_0000_0000_0000,
+                u64::MAX,
+                0xfedc_ba98_8000_0001,
+            ] {
+                unsafe {
+                    *library.symbol("test_result").cast::<u64>() = bits;
+                }
+                for (kind, pending) in [(0, 0), (20, 0), (0, 0xcafe1234), (20, 0xcafe1234)] {
+                    unsafe {
+                        *library.symbol("test_kind").cast::<u64>() = kind;
+                        *library.symbol("test_pending").cast::<u64>() = pending;
+                    }
+                    let mut context = Context {
+                        kind: 0,
+                        pc: 0,
+                        method: 0,
+                        depth: 3,
+                        pending: 0,
+                        aux: 0xabcdef,
+                    };
+                    let result = unsafe { call(&mut context, arguments.as_ptr()) };
+                    assert_eq!(
+                        result,
+                        if kind == 0 && pending == 0 { bits } else { 0 },
+                        "{name}, {bits:x}"
+                    );
+                    assert_eq!(
+                        (context.kind, context.pending, context.depth),
+                        (kind as u32, pending, 3)
+                    );
+                    for (i, expected) in arguments.into_iter().enumerate() {
+                        let expected = if !long_argument && i == 1 {
+                            expected & 0xffff_ffff
+                        } else {
+                            expected
+                        };
+                        assert_eq!(
+                            unsafe { *library.symbol(&format!("test_arg{i}")).cast::<u64>() },
+                            expected
+                        );
+                    }
+                    cases += 1;
+                }
+            }
+            for (kind, pending) in [(23, 0), (0, 0xbeef1234)] {
+                let before = unsafe { *library.symbol("test_calls").cast::<u64>() };
+                let mut context = Context {
+                    kind,
+                    pc: 17,
+                    method: 19,
+                    depth: 3,
+                    pending,
+                    aux: 0xabcdef,
+                };
+                assert_eq!(unsafe { call(&mut context, arguments.as_ptr()) }, 0);
+                assert_eq!(
+                    (context.kind, context.pending, context.depth),
+                    (kind, pending, 3)
+                );
+                assert_eq!(
+                    unsafe { *library.symbol("test_calls").cast::<u64>() },
+                    before
+                );
+                cases += 1;
+            }
+        }
+        // Library drops before the fixture; all generated files are temporary.
+    }
+    assert_eq!(cases, 152);
+    eprintln!(
+        "{cases} controlled ASM long-result cases passed; no original game execution claimed"
+    );
 }
 
 fn static_key_long_fixture(result: &str, opcode: u8) -> Fixture {
