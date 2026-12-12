@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-当前进展见[动态类与64位调用接入](docs/MH_LONG_DATAFLOW.md)和[静态调用 long 返回](docs/DMH_STATIC_LONG_RESULT.md)：部分原始动态类已接入汇编映像，最新原版入口仍停在动态类定义；完整启动、世界与游戏性能验收仍未完成。
+当前进展见[动态类与64位调用接入](docs/MH_LONG_DATAFLOW.md)和[静态调用 long 返回](docs/DMH_STATIC_LONG_RESULT.md)：原始 long 返回动态类已接入汇编映像，下一缺口为带名动态类；完整启动、世界与游戏性能验收仍未完成。
 
 ## 文档
 
