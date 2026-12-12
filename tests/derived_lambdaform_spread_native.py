@@ -220,6 +220,11 @@ def run(args):
                 for j,v in enumerate(results):returned[j]=v
                 ctx=context();before=(bytes(receiver),bytes(array));expected=replay(shape,fields,parameters,results,cid,{arrayptr:elements})
                 good(name,'ordered_original_effects_'+str(i),call(name,ctx)==expected['result'] and ctx.kind==ctx.pending==0 and ctx.depth==3 and before==(bytes(receiver),bytes(array)) and match(parameters,results,cid))
+            for parameter in range(1,argc):
+                if parameter==array_parameter:continue
+                reset();params=parameters[:];params[parameter]=0;ctx=context()
+                expected=replay(shape,fields,params,defaults,cid,{arrayptr:values})
+                good(name,'null_nonarray_parameter_'+str(parameter),call(name,ctx,params)==expected['result'] and ctx.kind==ctx.pending==0 and ctx.depth==3 and match(params,defaults,cid))
             for field,value in [('kind',23),('pending',0x123456789ABC)]:
                 reset();ctx=context();setattr(ctx,field,value);before=bytes(ctx);good(name,'incoming_'+field,call(name,ctx)==0 and bytes(ctx)==before and not g['count'].value)
             reset();good(name,'null_Context',call(name,None)==0 and not g['count'].value)
@@ -227,9 +232,11 @@ def run(args):
             reset();ctx=context();ctx.depth=128;good(name,'stack_limit',call(name,ctx)==0 and ctx.kind==10 and ctx.depth==128 and not g['static_count'].value)
             for type_id,pc in [(proof['retained_array']['runtime_type_id'],shape['array_casts'][0]['PC']),(fields[0]['holder'],next(op['pc'] for op in shape['program'] if op['opcode']==192 and op['pc']>shape['array_loads'][-1]['PC']))]:
                 reset();ctx=context();g['bad_cast_type'].value=type_id;good(name,'cast_'+str(type_id),call(name,ctx)==0 and (ctx.kind,ctx.pc,ctx.method,ctx.depth)==(11,pc,uid,3) and not g['poly_count'].value)
-            for label,changed,n,kind in [('null_array',[parameters[0],0],1,7),('short_array',parameters,3,8)]:
+            null_array=parameters[:];null_array[array_parameter]=0;short_length=length-1
+            first_bounds=next(i+1 for i,row in enumerate(shape['array_loads']) if row['index']['integer']>=short_length)
+            for label,changed,n,kind in [('null_array',null_array,1,7),('short_array',parameters,first_bounds,8)]:
                 reset();ctx=context()
-                if label=='short_array':g['array_length'].value=2
+                if label=='short_array':g['array_length'].value=short_length
                 good(name,label,call(name,ctx,changed)==0 and (ctx.kind,ctx.pc,ctx.method,ctx.depth)==(kind,shape['array_loads'][n-1]['PC'],uid,3) and g['array_count'].value==n and not g['poly_count'].value)
             for family,count in [('static',1),('array',len(shape['array_loads'])),('poly',calls)]:
                 for stage in range(1,count+1):
