@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/BOUND_METHOD_HANDLE_SPECIES.md) · The hidden class that reads `Species_LI` fields and returns a `long` is integrated. Startup still stops during class definition before the game’s Main entry.
+[Latest progress](docs/BOUND_METHOD_HANDLE_SPECIES.md) · Two `LambdaForm` groups are integrated. Server `Main` now reaches directory creation during static initialization. The `main` method has yet to run.
 
 ## Documentation (Chinese)
 

@@ -1,5 +1,37 @@
 # 带名动态类 BoundMethodHandle$Species_LI
 
+## v962 的两组隐藏类与目录创建
+
+**5 次免登录运行都越过了 v961 的类定义停点，进入原版服务端 `Main` 的静态初始化。**
+`System` 三个阶段、17 组既有代理类和 `Species_LI` 均完成初始化。日志栈中出现
+`net.minecraft.server.Main.<clinit>`。5 个进程都在目录创建所需的原生方法处停止，
+`Main` 的类初始化未完成，`main(String[])` 尚未被调用。退出码均为 86，清理标志为 7，
+原生错误码为 0。标准错误为空，标准输出仍有 Log4j 的 JMX 和管理库加载警告。
+
+[批量翻译入口](../scripts/lookup-flow-batch-source.py) 按 v961 诊断进程捕获的原始类文件
+逐组检查字节码和来源，再为两组方法分配互不重叠的类型、字段和方法编号。
+[汇编生成](../scripts/emit-lookup-flow-batch.py) 复用同一个编译器和原版类表。
+下表的字节码位置来自对应的 `LambdaForm$MH.invoke`。
+
+| 原始类文件 | 调用链 | 原始字节码位置 |
+| --- | --- | --- |
+| 913 字节，`Species_LL` | 对象转 `long`，再转回对象 | 15、33 |
+| 1259 字节，`Species_LLLL` | 检查数组长度，展开五个参数，保留 `Object[]` 的原有类型 | 2 为检查，51、72、80、88、106、132 为调用 |
+
+[运行时表](../scripts/lookup-flow-runtime-source.py) 和[类定义表](../scripts/lookup-flow-tables-source.py)
+增加 16 个槽位、32 个方法和 48 个持久根单元，共 90 个模板、720 个槽位。原有 18 个带名类的布局保持不变。
+998 个链接对象中有 924 个沿用上一版，70 个替换，4 个新增。74 个替换或新增对象的链接结果已逐一核对。
+[映像核对](../scripts/lookup-flow-linked-source.py) 从实际指令读取 32 个新请求和 64 处原始调用位置的对应关系，
+并复核旧的长整数与引用签名。370 项回归通过，512 次对内存视图的单项改动均被检出。
+
+### 本轮停点
+
+原版 `sun.nio.fs.WindowsNativeDispatcher.CreateDirectory(String, long)` 已编译。
+主线程记录的 UID 138175、PC 11 是 `NativeBuffer.address()`。同一方法在 PC 15 通过常量池第 48 项
+调用 `CreateDirectory0(JJ)V`。诊断行 52962 指向后者的 UID 138176。
+这个方法声明为 `private static native`，没有 Java 方法体，仍需接入汇编实现。
+以上验证覆盖免登录服务端开发入口，未验证世界创建、客户端画面或游戏内性能。
+
 ## v961 的长整数返回值与启动结果
 
 **5 次免登录运行均完成了 `System` 和 17 组既有代理类的初始化，仍未进入游戏 `Main`。**

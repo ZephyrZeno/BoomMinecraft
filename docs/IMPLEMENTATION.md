@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 隐藏类批量翻译与目录创建停点（v962）
+
+两组 `LambdaForm$MH` 一同接入汇编程序。5 次免登录运行均越过上一轮的类定义停点，在服务端
+`Main` 静态初始化期间停在尚未实现的 `WindowsNativeDispatcher.CreateDirectory0`。
+详见[调用位置与映像验证](BOUND_METHOD_HANDLE_SPECIES.md#v962-的两组隐藏类与目录创建)。
+
 ## 动态类的长整数返回值（v961）
 
 已将读取 `Species_LI` 整数和引用字段的隐藏类编入汇编程序。5 次免登录运行均在游戏 Main 前的类定义处停止。
