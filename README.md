@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/LOOKUP_FLOW_HISTORY.md) · 两份 `LambdaForm` 已编入汇编程序。服务端能创建空日志，仍在动态类定义阶段停止。
+[最新进展](docs/LOOKUP_FLOW_CALL_PLAN.md) · 编译器已能从 `LambdaForm` 自动提取调用记录。服务端仍停在动态类定义阶段。
 
 ## 文档
 
