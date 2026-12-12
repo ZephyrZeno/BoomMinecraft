@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/LOOKUP_FLOW_REFERENCE_OPERANDS.md) · The native build has reached the original server’s `main(String[])` in multiple runs. Startup still stops during dynamic class definition or Netty logger initialization.
+[Latest progress](docs/NETTY_LOGGER_STARTUP.md) · The native build has entered the original server’s `main(String[])` and created a Netty logger. Startup can still stop at a logging call or during dynamic class definition.
 
 ## Documentation (Chinese)
 

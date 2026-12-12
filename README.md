@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/LOOKUP_FLOW_REFERENCE_OPERANDS.md) · 原生程序已多次进入原版服务端的 `main(String[])`，启动仍会在动态类定义或 Netty 日志初始化时中断。
+[最新进展](docs/NETTY_LOGGER_STARTUP.md) · 原生程序已进入原版服务端的 `main(String[])` 并创建 Netty 日志对象。启动仍可能停在日志调用或动态类定义。
 
 ## 文档
 
