@@ -50,6 +50,31 @@ def context():
         require(text.count(name)==1,'One exact authority literal required');text=text.replace(name,repr(value),1)
     compile(text,'collected-actual-outcome-context','exec');return text
 
+def parent_native_exit(io,c):
+    """Bind either entry-report shape to its actual owned execution receipt."""
+    entry=io.read(c['current_entry'])
+    require(entry.get('verified')is True and entry.get('actual_PE')==c['current_PE'],
+            'Verified entry report must bind the current actual PE')
+    if 'actual_build'in entry:
+        require(entry['actual_build']==c['actual_parent_ref'],'Entry report belongs to another build')
+    execution_ref=entry.get('execution')
+    require(isinstance(execution_ref,dict),'Entry report needs its pinned native execution receipt')
+    execution=io.read(execution_ref)
+    require(execution.get('verified')is True and execution.get('actual_build')==c['actual_parent_ref']and
+            execution.get('actual_PE')==c['current_PE']and execution.get('EXE')==c['build']['EXE'],
+            'Native execution must bind the exact current build, PE and executable')
+    require(type(execution.get('owned_PID'))is int and execution['owned_PID']>0 and
+            execution.get('Native_executed')is True and execution.get('natural_termination')is True and
+            execution.get('timed_out')is False and execution.get('input_artifacts_verified_before_and_after')is True,
+            'Owned natural native completion with rechecked inputs required')
+    code=execution.get('process_exit')
+    require(type(code)is int and code in(0,70),'Known actual parent native exit required')
+    if 'process_exit'in entry:
+        require(type(entry['process_exit'])is int and entry['process_exit']==code,
+                'Entry summary and actual native exit disagree')
+    return code,execution_ref
+
+
 def run(args):
     for path in [args.context,args.writer,args.capture_driver,args.qualifier_driver]:
         require(path.is_absolute()and path.resolve(strict=True).is_relative_to(ROOT),'Existing project input required: '+str(path))
@@ -58,13 +83,13 @@ def run(args):
             'Fresh ignored output, 1..32 observations and 1..4 workers required')
     io=load('current_outcome_actual_IO',args.context);c=io.context();writer=io.artifact(args.writer);w=io.read(writer)
     require(w['verified']and w['actual_build']==c['actual_parent_ref'],'Writer proof must bind the exact actual image')
-    expected_exit=io.read(c['current_entry'])['process_exit'];require(expected_exit in (0,70),'Known actual parent native exit required')
+    expected_exit,parent_execution=parent_native_exit(io,c)
     indices=observation_indices(args.samples,getattr(args,'indices',None))
     capture,capture_inverse=project_capture_driver(args.capture_driver.read_text('utf8'))
     qualifier,qualifier_inverse=BASE.project_driver(args.qualifier_driver.read_text('utf8'),ROOT);G.capture_guard_line(capture)
     wrapper=context_wrapper(args.context,c);entry=ROOT/'.boom/windowless-tools-v769-a/entry.py'
     inputs=[io.artifact(__file__),io.artifact(BASE.__file__),io.artifact(G.__file__),writer,io.artifact(entry),
-            *[io.artifact(path)for path in [args.context,args.capture_driver,args.qualifier_driver]],c['state_ref'],c['actual_parent_ref'],c['current_PE'],c['namespace_ref'],c['current_entry']]
+            *[io.artifact(path)for path in [args.context,args.capture_driver,args.qualifier_driver]],c['state_ref'],c['actual_parent_ref'],c['current_PE'],c['namespace_ref'],c['current_entry'],parent_execution]
     for ref in inputs:io.checked(ref)
     output.mkdir(parents=True);lock=threading.Lock();outcomes=[];failures=[];started=[]
     with (output/'children.jsonl').open('x',encoding='utf8')as children,(output/'outcomes.jsonl').open('x',encoding='utf8')as ledger:
