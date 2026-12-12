@@ -246,6 +246,18 @@ fn generated_named_fixture() -> (Input, Artifact) {
 }
 
 #[test]
+fn named_reservation_replays_the_source_and_rejects_duplicate_binary_names() {
+    let (f, proof) = generated_named_fixture();
+    let t = analyze_named_generated(&f.request, &f.parent, &proof).unwrap();
+    let old = ledger(&f.parent);
+    let (new, d) = reserve_definition(&old, &t).unwrap();
+    assert_eq!(d.runtime_type_id, old.next.runtime_type);
+    assert!(reserve_definition(&new, &t).is_err());
+    fs::write(proof.path, b"{}").unwrap();
+    assert!(reserve_definition(&old, &t).is_err());
+}
+
+#[test]
 fn ordinary_generated_intake_keeps_normal_name_and_every_method_without_hidden_alias() {
     let (f, proof) = generated_named_fixture();
     assert!(analyze_captured(&f.request, &f.parent).is_err());

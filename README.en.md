@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-See [dynamic classes and 64-bit call integration](docs/MH_LONG_DATAFLOW.md) and [static-call long results](docs/DMH_STATIC_LONG_RESULT.md) for current progress: original dynamic classes with long results are integrated into the assembly image; the next gap is a named dynamic class. Full startup, worlds and game-performance acceptance are still pending.
+[Latest progress](docs/BOUND_METHOD_HANDLE_SPECIES.md) · The named dynamic class `Species_LI` passed isolated assembly tests. Integration into vanilla startup is pending.
 
 ## Documentation (Chinese)
 

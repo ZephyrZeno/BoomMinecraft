@@ -489,7 +489,38 @@ pub fn storage_bytes(descriptor: &str) -> Result<usize> {
 /// Layout ABI2: eight-byte reference prefix, then naturally aligned scalar
 /// groups. Distinct byte/boolean fields retain distinct byte addresses.
 pub fn compact_layout(registry: &(impl Metadata + ?Sized), owner: usize) -> Result<Layout> {
-    let mut result = layout(registry, owner)?;
+    pack_compact(layout(registry, owner)?)
+}
+
+/// Pack a full root-to-leaf declaration stream. A sparse generated subclass
+/// must move inherited scalars when its own references extend the GC prefix.
+pub(crate) fn compact_members(
+    owner: usize,
+    members: impl IntoIterator<Item = Member>,
+) -> Result<Layout> {
+    let mut fields = Vec::new();
+    for member in members {
+        ensure!(member.access & 8 == 0, "Static field in instance layout");
+        ensure!(
+            fields.len() < 65536,
+            "Inherited object field count exceeds budget"
+        );
+        fields.push(FieldSlot {
+            reference: member.descriptor.starts_with(['L', '[']),
+            storage_bytes: 0,
+            member,
+            offset: 0,
+        });
+    }
+    pack_compact(Layout {
+        class: owner,
+        payload_bytes: 0,
+        reference_prefix: fields.iter().filter(|f| f.reference).count(),
+        fields,
+    })
+}
+
+fn pack_compact(mut result: Layout) -> Result<Layout> {
     for field in &mut result.fields {
         field.storage_bytes = storage_bytes(&field.member.descriptor)?;
     }
@@ -510,6 +541,36 @@ pub fn compact_layout(registry: &(impl Metadata + ?Sized), owner: usize) -> Resu
     result.payload_bytes = cursor;
     Ok(result)
 }
+
+#[test]
+fn compact_subclass_preserves_reference_order_and_repacks_inherited_scalars() {
+    let member = |owner, index, descriptor: &str| Member {
+        owner,
+        index,
+        name: format!("field{index}"),
+        descriptor: descriptor.into(),
+        access: 0,
+    };
+    let layout = compact_members(
+        3,
+        [
+            member(2, 0, "Ljava/lang/Object;"),
+            member(2, 1, "B"),
+            member(2, 2, "Z"),
+            member(3, 0, "[I"),
+            member(3, 1, "I"),
+        ],
+    )
+    .unwrap();
+    let offsets: Vec<_> = layout
+        .fields
+        .iter()
+        .map(|f| (f.member.owner, f.member.index, f.offset))
+        .collect();
+    assert_eq!(offsets, [(2, 0, 0), (3, 0, 8), (3, 1, 16), (2, 1, 20), (2, 2, 21)]);
+    assert_eq!((layout.reference_prefix, layout.payload_bytes), (2, 22));
+}
+
 pub fn initialization_dependencies(
     registry: &(impl Metadata + ?Sized),
     owner: usize,

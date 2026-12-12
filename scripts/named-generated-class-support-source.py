@@ -22,9 +22,9 @@ def symbol(value):
 def render(namespace, emission, *, root_symbol, external_storage=False):
     """Return a standalone ASM unit and its registration requirements.
 
-    The initial executable storage profile accepts reference static fields and
-    inherited instance layouts. Own instance fields need independent FMAP
-    integration and therefore are rejected here rather than silently omitted.
+    Only static references and the initialization failure cell are roots.
+    A named Species uses its packed receiver layout for the other fields.
+    Its address maps are independently verified before installation.
     """
     need(type(external_storage) is bool, 'Explicit static-storage ownership policy required')
     N.occupancy(namespace)
@@ -57,9 +57,33 @@ def render(namespace, emission, *, root_symbol, external_storage=False):
     for ordinal, (field, declared) in enumerate(zip(raw.fields, record['fields'])):
         need(all(field[key] == declared[key] for key in ('name', 'descriptor', 'access')) and declared['index'] == ordinal,
              'Original field declaration differs')
-    need(not record['own_instance_fields'] and record['fields'] == record['static_fields'] and
-         all(f['access'] & 8 and f['reference'] and f['storage_bytes'] == 8 for f in record['fields']),
-         'This support storage profile requires reference static fields and inherited instance fields')
+    static = record['static_fields']
+    need(static == [f for f in record['fields'] if f['access'] & 8] and
+         all(f['reference'] and f['storage_bytes'] == 8 and N.shape(f['descriptor'])[2] for f in static),
+         'Only static reference fields may use this Class storage')
+    if record.get('definition_flags') == 4:
+        packed = N.subclass_layout(typ, raw.fields, record['parent_layout'])
+        own = {f['member']['index']: f for f in packed['fields'] if f['member']['owner'] == typ}
+        expected = [f for f in record['fields'] if not f['access'] & 8]
+        need(raw.name.startswith('java/lang/invoke/BoundMethodHandle$Species_') and
+             raw.access & 0x10 and own and record['compact_layout'] == packed and
+             record['inherited_fields'] == [f for f in packed['fields'] if f['member']['owner'] != typ] and
+             record['own_instance_fields'] == expected and record['layout'] == dict(abi=2,
+                 payload_bytes=packed['payload_bytes'], reference_prefix=packed['reference_prefix'],
+                 fields=record['inherited_fields'] + expected), 'Exact packed Species layout required')
+        seen = set()
+        for binding in emission['bindings']:
+            if binding['kind'] != 'OwnInstanceField':
+                continue
+            i = binding['declared_slot']
+            need(i in own and binding['field_id'] == record['fields'][i]['id'] and
+                 all(own[i][k] == binding[k] == record['fields'][i][k] for k in ('offset', 'storage_bytes')),
+                 'Instance field binding differs from compact layout')
+            seen.add(i)
+        need(seen == set(own), 'Missing Species field binding')
+    else:
+        need(not record['own_instance_fields'] and record['fields'] == static,
+             'Unqualified declared instance fields')
     own_bindings = [b for b in emission['bindings'] if b['kind'] == 'OwnStaticField']
     seen = set()
     for binding in own_bindings:
@@ -67,7 +91,7 @@ def render(namespace, emission, *, root_symbol, external_storage=False):
         need(type(index) is int and 0 <= index < len(record['fields']) and
              record['fields'][index]['id'] == binding['field_id'], 'Static binding differs from declaration')
         seen.add(index)
-    need(seen == set(range(len(record['fields']))), 'Every declared static field requires its compiler binding')
+    need(seen == {f['index'] for f in static}, 'Every declared static field requires its compiler binding')
     literals = [b for b in emission['bindings'] if b['kind'] == 'ClassLiteral']
     labels = [symbol(b['label']) for b in literals]
     need(len(set(labels)) == len(labels) and all(b['class_type'] == 4484 and type(b['represented_type']) is int and
@@ -81,7 +105,7 @@ def render(namespace, emission, *, root_symbol, external_storage=False):
     initializer = record['initializer']
     need([m['id'] for m in record['methods'] if m['name'] == '<clinit>'] == ([] if initializer is None else [initializer]),
          'Actual original initializer required')
-    static_symbols = [f'boom_s{typ}_{f["index"]}' for f in record['fields']]
+    static_symbols = [f'boom_s{typ}_{f["index"]}' for f in static]
     failure = f'boom_named_failure{typ}'
     exports = ([] if external_storage else [root_symbol, *static_symbols, failure]) + [f'boom_layout{typ}', f'boom_t{typ}', f'boom_class{typ}', *labels]
     need(len(exports) == len(set(exports)), 'Support symbol collision')

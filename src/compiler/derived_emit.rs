@@ -5,6 +5,7 @@
 //! arrays, selects Java methods, or turns a missing provider into a stub.
 use super::{
     classfile::ClassFile,
+    hierarchy::{self, Member},
     numeric::{self, Signature, StaticLinker, SymbolicReference, Type},
     symbolic, translation_ir,
 };
@@ -117,6 +118,22 @@ pub enum Binding {
         code_sha256: String,
         source_proof: Artifact,
     },
+    /// Invokespecial targeting this exact definition's original constructor.
+    OwnConstructor {
+        constant: u16,
+        declared_slot: u32,
+        method_uid: u32,
+    },
+    /// An inherited implementation on a final symbolic receiver. Keep the
+    /// verifier constraint on the symbolic class, not on its superclass.
+    FinalReceiverVirtual {
+        constant: u16,
+        receiver: u32,
+        holder: u32,
+        declared_slot: u32,
+        method_uid: u32,
+        source_proof: Artifact,
+    },
     /// Ordinary virtual/interface metadata and its complete dispatcher.
     /// An abstract declaration is provenance, never a direct body target.
     NormalVirtual {
@@ -195,6 +212,8 @@ impl Binding {
             | Self::OriginalStaticField { constant, .. }
             | Self::NormalStatic { constant, .. }
             | Self::NormalConstructor { constant, .. }
+            | Self::OwnConstructor { constant, .. }
+            | Self::FinalReceiverVirtual { constant, .. }
             | Self::NormalVirtual { constant, .. }
             | Self::SignaturePolymorphic { constant, .. }
             | Self::ExactSignaturePolymorphic { constant, .. }
@@ -558,6 +577,50 @@ impl<'a> Environment<'a> {
         visit(self, id, &mut seen, &mut active)?;
         Ok(seen)
     }
+    fn named_layout(&self) -> Result<hierarchy::Layout> {
+        let owner = self.definition.runtime_type_id;
+        let mut chain = Vec::new();
+        let mut parent = self.template.superclass.as_str();
+        while !parent.is_empty() {
+            ensure!(chain.len() < 127, "Named instance hierarchy too deep");
+            let id = self.id(parent)?;
+            let class = self.classes.get(&id).context("Missing named superclass")?;
+            ensure!(class.access & 0x210 == 0, "Invalid named superclass");
+            chain.push((id, class));
+            parent = &class.super_name;
+        }
+        ensure!(
+            chain.last().map(|(id, _)| *id) == Some(self.plan.object_type),
+            "Named layout requires complete original Object ancestry"
+        );
+        let mut fields = Vec::new();
+        for (id, class) in chain.into_iter().rev() {
+            for (index, field) in class.field_info.iter().enumerate() {
+                if field.access & 8 == 0 {
+                    fields.push(Member {
+                        owner: id as usize,
+                        index,
+                        name: field.name.clone(),
+                        descriptor: field.descriptor.clone(),
+                        access: field.access,
+                    });
+                }
+            }
+        }
+        for (index, field) in self.template.fields.iter().enumerate() {
+            if field.access & 8 == 0 {
+                fields.push(Member {
+                    owner: owner as usize,
+                    index,
+                    name: field.name.clone(),
+                    descriptor: field.descriptor.clone(),
+                    access: field.access,
+                });
+            }
+        }
+        hierarchy::compact_members(owner as usize, fields)
+    }
+
     fn own_field_metadata(
         &self,
         declared_slot: u32,
@@ -577,6 +640,31 @@ impl<'a> Environment<'a> {
                 && slot["source_sha256"] == self.template.input.class_file.digest.sha256,
             "Derived instance-field metadata belongs to another definition/source"
         );
+        if !self.template.provenance.hidden {
+            ensure!(
+                self.template.access & 0x10 != 0 && slot["abi"] == 2,
+                "Named fixed-offset field needs a final receiver and compact ABI"
+            );
+            let layout = self.named_layout()?;
+            ensure!(
+                slot["layout"] == serde_json::to_value(&layout)?,
+                "Named layout must match all inherited and declared instance fields"
+            );
+            let field = layout
+                .fields
+                .iter()
+                .find(|f| {
+                    f.member.owner == layout.class && f.member.index == declared_slot as usize
+                })
+                .context("Named instance field absent from packed layout")?;
+            ensure!(
+                self.definition.fields.get(declared_slot as usize) == Some(&field_id)
+                    && field.offset == offset as usize
+                    && field.storage_bytes == storage_bytes as usize,
+                "Named instance field reservation or offset differs"
+            );
+            return Ok(());
+        }
         let rows = slot["fields"]
             .as_array()
             .context("Derived instance-field records missing")?;
@@ -675,6 +763,20 @@ impl<'a> Environment<'a> {
             .context("Original method slot is missing")?;
         ensure!(method.name == name, "Original method name differs");
         Ok(method)
+    }
+
+    fn same_bootstrap_package(&self, owner: &str, proof: &serde_json::Value) -> bool {
+        let provenance = &self.template.provenance;
+        !provenance.hidden
+            && provenance.loader == "bootstrap"
+            && provenance.module == "java.base"
+            && provenance.loader_generation == 0
+            && proof["same_runtime_package_access"] == true
+            && proof["loader"] == provenance.loader
+            && proof["module"] == provenance.module
+            && proof["template_key"] == self.template.key
+            && owner.rsplit_once('/').map(|v| v.0)
+                == self.template.name.rsplit_once('/').map(|v| v.0)
     }
 
     fn caller_frame_contract(
@@ -1182,9 +1284,11 @@ impl StaticLinker for Environment<'_> {
                         "Nonpublic original static access requires the same defining runtime package");
                 }
                 SymbolicReference::StaticField(numeric::LinkedField {
-                    owner: *holder as usize, index: *declared_slot as usize,
+                    owner: *holder as usize,
+                    index: *declared_slot as usize,
                     ty: self.ty(&symbolic::JavaType::field(descriptor)?)?,
-                    access: field.access, narrow: descriptor.as_bytes()[0],
+                    access: field.access,
+                    narrow: descriptor.as_bytes()[0],
                 })
             }
             (
@@ -1247,6 +1351,136 @@ impl StaticLinker for Environment<'_> {
                     descriptor,
                     interface,
                 },
+                Binding::OwnConstructor {
+                    declared_slot,
+                    method_uid,
+                    ..
+                },
+            ) => {
+                let ordinal = *declared_slot as usize;
+                let ctor = self
+                    .template
+                    .methods
+                    .get(ordinal)
+                    .context("Unknown own constructor")?;
+                ensure!(
+                    opcode == 0xb7
+                        && !interface
+                        && owner == &self.template.name
+                        && name == "<init>"
+                        && ctor.name == *name
+                        && ctor.descriptor == *descriptor
+                        && ctor.ordinal == *declared_slot
+                        && ctor.body.is_some()
+                        && ctor.access & 0x508 == 0
+                        && symbolic::MethodType::parse(descriptor)?.result
+                            == symbolic::JavaType::Void
+                        && self.definition.methods.get(ordinal) == Some(method_uid),
+                    "Own constructor requires its exact reserved invokespecial declaration"
+                );
+                SymbolicReference::DirectCall {
+                    method: *method_uid as usize,
+                    signature: self
+                        .descriptor(descriptor, Some(self.definition.runtime_type_id))?,
+                    is_static: false,
+                    constructor: true,
+                    protected_receiver: None,
+                }
+            }
+            (
+                C::Method {
+                    owner,
+                    name,
+                    descriptor,
+                    interface,
+                },
+                Binding::FinalReceiverVirtual {
+                    receiver,
+                    holder,
+                    declared_slot,
+                    method_uid,
+                    source_proof,
+                    ..
+                },
+            ) => {
+                let class = self
+                    .classes
+                    .get(receiver)
+                    .context("Original receiver missing")?;
+                ensure!(
+                    opcode == 0xb6
+                        && !interface
+                        && !name.starts_with('<')
+                        && class.name == *owner
+                        && class.access & 0x610 == 0x10
+                        && self.id(&class.super_name)? == *holder
+                        && !class
+                            .methods
+                            .iter()
+                            .any(|m| m.name == *name && m.descriptor == *descriptor),
+                    "Final receiver must inherit the exact direct-parent virtual target"
+                );
+                let parent = self
+                    .classes
+                    .get(holder)
+                    .context("Missing original direct parent")?;
+                let method = self.original_member(*holder, *declared_slot, &parent.name, name)?;
+                let proof: serde_json::Value =
+                    serde_json::from_slice(&source_proof.read_verified()?)?;
+                let code = method
+                    .code
+                    .as_ref()
+                    .context("Inherited target missing original Code")?;
+                self.caller_frame_contract(method, &proof)?;
+                let hash = |id: &u32| {
+                    &self
+                        .plan
+                        .original_types
+                        .iter()
+                        .find(|t| t.runtime_type_id == *id)
+                        .unwrap()
+                        .class_file
+                        .digest
+                        .sha256
+                };
+                ensure!(
+                    method.descriptor == *descriptor
+                        && method.access & 0x50a == 0
+                        && !method
+                            .runtime_visible_annotations
+                            .iter()
+                            .any(|a| a == "Ljava/lang/invoke/MethodHandle$PolymorphicSignature;")
+                        && self.same_bootstrap_package(owner, &proof)
+                        && self.same_bootstrap_package(&parent.name, &proof)
+                        && proof["receiver"] == *receiver
+                        && proof["holder"] == *holder
+                        && proof["receiver_sha256"] == *hash(receiver)
+                        && proof["class_sha256"] == *hash(holder)
+                        && proof["method_uid"] == *method_uid
+                        && proof["declared_slot"] == *declared_slot
+                        && proof["name"] == *name
+                        && proof["descriptor"] == *descriptor
+                        && proof["code_sha256"] == files::digest_bytes(&code.bytes).sha256
+                        && proof["entry_symbol"] == format!("boom_m{method_uid}")
+                        && proof["normal_entry_provided"] == true
+                        && proof["normal_body_provided"] == true,
+                    "Inherited final-receiver target needs exact original Code and domain"
+                );
+                SymbolicReference::DirectCall {
+                    method: *method_uid as usize,
+                    signature: self.descriptor(descriptor, Some(*receiver))?,
+                    is_static: false,
+                    constructor: false,
+                    protected_receiver: None,
+                }
+            }
+            (
+                C::Method {
+                    owner,
+                    name,
+                    descriptor,
+                    interface,
+                },
                 Binding::NormalConstructor {
                     holder,
                     declared_slot,
@@ -1263,12 +1497,19 @@ impl StaticLinker for Environment<'_> {
                 let method = self.original_member(*holder, *declared_slot, owner, name)?;
                 let protected_super = method.access & (1 | 2 | 4 | 8 | 0x500) == 4
                     && self.template.superclass == *owner;
+                let proof: serde_json::Value =
+                    serde_json::from_slice(&source_proof.read_verified()?)?;
+                let package_super = method.access & (1 | 2 | 4 | 8 | 0x500) == 0
+                    && self.template.superclass == *owner
+                    && self.same_bootstrap_package(owner, &proof);
                 ensure!(
                     method.descriptor == *descriptor
-                        && (method.access & (1 | 2 | 4 | 8 | 0x500) == 1 || protected_super)
+                        && (method.access & (1 | 2 | 4 | 8 | 0x500) == 1
+                            || protected_super
+                            || package_super)
                         && symbolic::MethodType::parse(descriptor)?.result
                             == symbolic::JavaType::Void,
-                    "Normal constructor must be public or the exact protected direct-super constructor"
+                    "Normal constructor must be public or accessible on the exact direct superclass"
                 );
                 let code = method
                     .code
@@ -1284,8 +1525,6 @@ impl StaticLinker for Environment<'_> {
                     .iter()
                     .find(|row| row.runtime_type_id == *holder)
                     .unwrap();
-                let proof: serde_json::Value =
-                    serde_json::from_slice(&source_proof.read_verified()?)?;
                 ensure!(
                     proof["holder"] == *holder
                         && proof["declared_slot"] == *declared_slot
@@ -1300,17 +1539,17 @@ impl StaticLinker for Environment<'_> {
                     "Normal constructor entry/body source binding missing"
                 );
                 ensure!(
-                    !protected_super
+                    !(protected_super || package_super)
                         || proof["direct_super_constructor"] == true
                             && proof["generated_superclass"] == self.template.superclass,
-                    "Protected constructor needs its direct-super source contract"
+                    "Nonpublic constructor needs its direct-super source contract"
                 );
                 SymbolicReference::DirectCall {
                     method: *method_uid as usize,
                     signature: self.descriptor(descriptor, Some(*holder))?,
                     is_static: false,
                     constructor: true,
-                    protected_receiver: protected_super
+                    protected_receiver: (protected_super || package_super)
                         .then_some(self.definition.runtime_type_id as usize),
                 }
             }
@@ -1710,23 +1949,7 @@ impl StaticLinker for Environment<'_> {
 /// an offline compilation result; required native providers and metadata remain
 /// explicit independent admission obligations.
 pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Result<Emission> {
-    let actual = if let Some(name) = &template.definition_name {
-        if !template.provenance.hidden {
-            derived_source::analyze_named_generated(
-                &template.input,
-                &template.parent,
-                &name.source_proof,
-            )?
-        } else {
-            derived_source::analyze_captured_named(
-                &template.input,
-                &template.parent,
-                &name.source_proof,
-            )?
-        }
-    } else {
-        derived_source::analyze_captured(&template.input, &template.parent)?
-    };
+    let actual = derived_source::replay_template(template)?;
     ensure!(
         serde_json::to_value(&actual)? == serde_json::to_value(template)?,
         "Captured template was modified after intake"
@@ -1929,6 +2152,7 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
             | Binding::OriginalStaticField { source_proof, .. }
             | Binding::NormalStatic { source_proof, .. }
             | Binding::NormalConstructor { source_proof, .. }
+            | Binding::FinalReceiverVirtual { source_proof, .. }
             | Binding::NormalVirtual { source_proof, .. }
             | Binding::SignaturePolymorphic { source_proof, .. }
             | Binding::ExactSignaturePolymorphic { source_proof, .. }

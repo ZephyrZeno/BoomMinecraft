@@ -2891,6 +2891,67 @@ fn instance_capture_fixture(store_in_run: bool, initialize: bool, twice: bool) -
 }
 
 #[test]
+fn named_field_requires_complete_compact_layout_and_final_receiver() {
+    let mut f = instance_capture_fixture(false, true, false);
+    f.template.provenance.hidden = false;
+    f.template.access |= 0x10;
+    let env = Environment::new(&f.template, &f.definition, &f.plan).unwrap();
+    let mut slot = serde_json::json!({
+        "type_id":4000001, "class_id":4000001, "abi":2,
+        "source_sha256":f.template.input.class_file.digest.sha256,
+        "layout":env.named_layout().unwrap()
+    });
+    let save = |name: &str, value: &serde_json::Value| {
+        write(f.dir.path(), name, &serde_json::to_vec(value).unwrap())
+    };
+    let metadata = save("packed.json", &slot);
+    env.own_field_metadata(1, 250002, 8, 8, &metadata, "").unwrap();
+    assert!(env.own_field_metadata(1, 250001, 8, 8, &metadata, "").is_err());
+    assert!(env.own_field_metadata(1, 250002, 0, 8, &metadata, "").is_err());
+    slot["layout"]["fields"][0]["offset"] = 8.into();
+    let corrupted = save("overlap.json", &slot);
+    assert!(env.own_field_metadata(1, 250002, 8, 8, &corrupted, "").is_err());
+    f.template.access &= !0x10;
+    let env = Environment::new(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(env.own_field_metadata(1, 250002, 8, 8, &metadata, "").is_err());
+}
+
+#[test]
+fn own_constructor_requires_exact_class_opcode_and_reserved_identity() {
+    let mut f = instance_capture_fixture(false, true, false);
+    f.plan.bindings.push(Binding::OwnConstructor {
+        constant: 60000,
+        declared_slot: 0,
+        method_uid: f.definition.methods[0],
+    });
+    let operand = symbolic::Constant::Method {
+        owner: f.template.name.clone(),
+        name: "<init>".into(),
+        descriptor: f.template.methods[0].descriptor.clone(),
+        interface: false,
+    };
+    let env = Environment::new(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(matches!(
+        env.symbolic_reference(&operand, 60000, 0xb7).unwrap(),
+        SymbolicReference::DirectCall {
+            method: 550001,
+            constructor: true,
+            is_static: false,
+            ..
+        }
+    ));
+    assert!(env.symbolic_reference(&operand, 60000, 0xb6).is_err());
+    let mut changed = operand.clone();
+    if let symbolic::Constant::Method { owner, .. } = &mut changed {
+        *owner = "java/lang/Object".into();
+    }
+    assert!(env.symbolic_reference(&changed, 60000, 0xb7).is_err());
+    f.definition.methods.swap(0, 1);
+    let env = Environment::new(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(env.symbolic_reference(&operand, 60000, 0xb7).is_err());
+}
+
+#[test]
 fn captured_instance_constructor_and_fields_use_original_generic_emitter() {
     let f = instance_capture_fixture(false, true, false);
     let out = emit(&f.template, &f.definition, &f.plan).unwrap();

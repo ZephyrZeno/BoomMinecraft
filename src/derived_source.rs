@@ -270,6 +270,106 @@ pub fn analyze_named_generated(
     analyze_captured_source(input, parent, Some(definition_source), true)
 }
 
+/// ClassSpecializer uses Lookup.defineClass (defineClass0, STRONG_LOADER_LINK).
+/// This observation is after the unsupported-definition store. It carries
+/// neither a clean Context nor permission to publish the Class at runtime.
+fn lookup_species(
+    capture: &serde_json::Value,
+    proof: &serde_json::Value,
+    input: &CapturedInput,
+    parent: &ParentScope,
+    provenance: &Provenance,
+    class: &ClassFile,
+) -> Result<()> {
+    const HOST: &str = "java/lang/invoke/BoundMethodHandle";
+    let suffix = class
+        .name
+        .strip_prefix("java/lang/invoke/BoundMethodHandle$Species_")
+        .context("Expected a BoundMethodHandle Species name")?;
+    ensure!(
+        !suffix.is_empty()
+            && suffix.bytes().all(|c| b"LIJFD".contains(&c))
+            && class.major == 65
+            && class.access & 0x610 == 0x10
+            && class.super_name == HOST
+            && class.interface_names.is_empty()
+            && provenance.lookup_host_name == HOST
+            && provenance.generator_name == "java/lang/invoke/ClassSpecializer$Factory"
+            && provenance.generator_method == "generateConcreteSpeciesCodeFile"
+            && provenance.generator_descriptor
+                == "(Ljava/lang/String;Ljava/lang/invoke/ClassSpecializer$SpeciesData;)[B"
+            && provenance.loader == "bootstrap"
+            && provenance.loader_generation == 0
+            && provenance.module == "java.base"
+            && !provenance.hidden
+            && provenance.definition_flags == 4
+            && !provenance.class_data_present,
+        "Named Species must preserve its bootstrap host, generator and definition flags"
+    );
+    let argv = capture["argv"]
+        .as_array()
+        .context("Missing original defineClass0 arguments")?;
+    ensure!(
+        argv.len() == 10
+            && argv.iter().all(|v| v.is_u64())
+            && argv[0] == 0
+            && argv[0] == capture["loader_argument"]["oop"]
+            && argv[1] != 0
+            && argv[1] == capture["lookup_class"]["oop"]
+            && argv[2] != 0
+            && argv[2] == capture["name"]["oop"]
+            && argv[3] != 0
+            && argv[3] == capture["source_byte_array"]["oop"]
+            && argv[4] == 0
+            && argv[4] == capture["offset"]
+            && argv[5] == input.class_file.digest.size
+            && argv[5] == capture["length"]
+            && argv[5] == capture["source_byte_array"]["payload"]
+            && argv[6] == 0
+            && argv[6] == capture["protection_domain"]["oop"]
+            && argv[7] == 0
+            && argv[7] == capture["initialize"]
+            && argv[8] == 4
+            && argv[8] == capture["definition_flags"]
+            && argv[9] == 0
+            && capture["class_data"] == serde_json::json!({"oop":0}),
+        "Original bootstrap defineClass0 argument vector differs"
+    );
+    ensure!(
+        capture["verified"] == true
+            && capture["complete_original_arguments_observed"] == true
+            && capture["classfile"] == serde_json::to_value(&input.class_file)?
+            && capture["parent_build"] == serde_json::to_value(&parent.source_seal)?
+            && capture["name"]["text"] == class.name
+            && capture["lookup_class"]["loader_index"] == 0
+            && capture["lookup_class"]["module_index"] == 0
+            && capture["lookup_class"]["represented_type_id"].is_u64()
+            && capture["lookup_class"]["represented_type_id"] == proof["lookup_type_id"]
+            && capture["captured_after_only_Context_kind_store"] == true
+            && capture["captured_Context_kind"] == 20
+            && capture["clean_Context_not_claimed"] == true
+            && capture["request_uses_entry_Context"] == true
+            && capture["guest_code_Context_and_data_written"] == false
+            && proof["verified"] == true
+            && proof["schema"] == "captured_lookup_species_v1"
+            && proof["source_epoch"] == parent.source_epoch
+            && proof["namespace"] == parent.namespace
+            && proof["parent_seal_sha256"] == parent.source_seal.digest.sha256
+            && proof["class_file_sha256"] == input.class_file.digest.sha256
+            && proof["capture_sha256"] == input.capture.digest.sha256
+            && proof["lookup_host_sha256"] == provenance.lookup_host.digest.sha256
+            && proof["generator_code_sha256"] == provenance.generator_code_sha256
+            && proof["loader"] == provenance.loader
+            && proof["module"] == provenance.module
+            && proof["raw_class_name"] == class.name
+            && proof["hidden"] == false
+            && proof["definition_flags"] == 4
+            && proof["runtime_admission_complete"] == false,
+        "Named Species request does not bind the exact Class, host, parent and observation"
+    );
+    Ok(())
+}
+
 fn analyze_captured_source(
     input: &CapturedInput,
     parent: &ParentScope,
@@ -339,14 +439,17 @@ fn analyze_captured_source(
     );
     let definition_name = if let Some(source) = definition_name_source {
         let proof: serde_json::Value = serde_json::from_slice(&source.read_verified()?)?;
-        let requested = capture[if named_generated {
+        let is_species = named_generated && provenance.definition_flags == 4;
+        let requested = capture[if named_generated && !is_species {
             "class_name"
         } else {
             "name"
         }]["text"]
             .as_str()
             .context("Named definition capture has no actual binary-name argument")?;
-        if named_generated {
+        if is_species {
+            lookup_species(&capture, &proof, input, parent, &provenance, &class)?;
+        } else if named_generated {
             ensure!(
                 capture["verified"] == true
                     && capture["Context_kind"] == 0
@@ -410,7 +513,11 @@ fn analyze_captured_source(
         }
         Some(DefinitionName {
             raw_class_name: class.name.clone(),
-            requested_binary_name: requested.into(),
+            requested_binary_name: if is_species {
+                requested.replace('/', ".")
+            } else {
+                requested.into()
+            },
             source_proof: source.clone(),
         })
     } else {
@@ -688,6 +795,17 @@ fn reserve(map: &mut BTreeMap<String, u32>, cursor: &mut u32, key: String) -> Re
     map.insert(key, id);
     Ok(id)
 }
+/// Reservation and emission must replay the same intake domain and proof.
+pub(crate) fn replay_template(template: &Template) -> Result<Template> {
+    let input = &template.input;
+    let parent = &template.parent;
+    match (&template.definition_name, template.provenance.hidden) {
+        (Some(name), false) => analyze_named_generated(input, parent, &name.source_proof),
+        (Some(name), true) => analyze_captured_named(input, parent, &name.source_proof),
+        (None, _) => analyze_captured(input, parent),
+    }
+}
+
 /// Pure append transaction. Failed validation never mutates the supplied ledger.
 pub fn reserve_definition(ledger: &Ledger, template: &Template) -> Result<(Ledger, Definition)> {
     ledger.validate()?;
@@ -697,12 +815,27 @@ pub fn reserve_definition(ledger: &Ledger, template: &Template) -> Result<(Ledge
             && template.symbolic_decode_complete,
         "Template/ledger parent or symbolic decode mismatch"
     );
-    let actual = analyze_captured(&template.input, &template.parent)?;
+    let actual = replay_template(template)?;
     ensure!(
         serde_json::to_value(&actual)? == serde_json::to_value(template)?,
         "Derived template changed after intake"
     );
     let mut next = ledger.clone();
+    if !template.provenance.hidden {
+        ensure!(
+            !ledger
+                .definitions
+                .iter()
+                .any(|d| d.loader == template.provenance.loader
+                    && d.loader_generation == template.provenance.loader_generation
+                    && d.key
+                        == format!(
+                            "definition:{}:{}:{}:{}",
+                            d.loader, d.loader_generation, d.nonce, template.name
+                        )),
+            "Duplicate named definition in this loader generation"
+        );
+    }
     let nonce = next.next.definition;
     next.next.definition = nonce
         .checked_add(1)
