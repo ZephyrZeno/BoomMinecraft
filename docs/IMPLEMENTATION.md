@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 默认值与构造函数诊断（v1007）
+
+原版 `NativeMappedConverter.defaultValue()` 已接入汇编程序。启动时最早报告的错误指向 `WinDef.DWORD()`，其原始字节码已单独翻译，待链接。详见[虚调用验证与构造函数定位](JNA_MAPPED_DEFAULT.md)。
+
 ## JNA 结构体与直接父类调用（v1006）
 
 自研后端新增 44 个原版依赖方法。六次无账号启动均越过 `Structure.setStringEncoding`，停在 `NativeMappedConverter.defaultValue`。后者已在独立验证中生成汇编，尚未链接到这次运行的程序。详见[结构体调用与启动验证](JNA_STRUCTURE.md)。
