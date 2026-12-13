@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/SHA384_INITIALIZATION.md) · The native server has reached the original `main(String[])`. With SHA-384 initialization linked, startup still stops at dynamic class definition or the `SHA384withRSA` constructor.
+[Latest progress](docs/FORWARDING_CONSTRUCTORS.md) · The assembly server image now includes the RSA signature constructors. Some runs reach the original `main(String[])` and stop during signature verification setup. Others stop at dynamic class definition.
 
 ## Documentation (Chinese)
 

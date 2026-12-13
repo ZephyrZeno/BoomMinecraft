@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/SHA384_INITIALIZATION.md) · 原生服务端已进入原版 `main(String[])`。接入 SHA-384 初始化后，启动仍会在动态类定义或 `SHA384withRSA` 构造器处中断。
+[最新进展](docs/FORWARDING_CONSTRUCTORS.md) · 服务端汇编镜像已接入 RSA 签名构造器。部分运行进入原版 `main(String[])` 后停在验签初始化，其他运行停在动态类定义。
 
 ## 文档
 
