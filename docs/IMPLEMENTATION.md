@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 初始化与原版结构体依赖（v1005）
+
+六次无账号服务端启动中，五次进入 JNA 初始化后停在 `Structure.setStringEncoding`，一次在主方法前的类定义阶段退出。另有 43 个原版方法已翻译，待链接。详见[初始化和调用分派验证](JNA_INIT_IDS.md)。
+
 ## Windows 文件删除与 JNA 初始化依赖（v1004）
 
 六次无账号服务端启动均生成延后清理标记，随后停在 `Native.initIDs`。已批量翻译 73 个相关原版方法，尚未链接。详见[文件删除与批量翻译验证](WINDOWS_FILE_DELETE.md)。

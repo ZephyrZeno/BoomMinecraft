@@ -5,8 +5,8 @@ jna_encoding_key WORD 102,105,108,101,46,101,110,99,111,100,105,110,103
 .data
 ALIGN 8
 PUBLIC boom_jna_dispatch_module
-; State 0 cold, 1 loading, 2 live, 3 unloading, 4 failed pin release.
-; JNI version, read-only file pin, immutable ID table addresses, encoding units.
+; State 0 cold, 1 loading, 2 live, 3 unloading, 4 failed pin release, 5 binding IDs.
+; JNI version, read-only file pin, core tables, encoding units, initIDs readiness.
 ; All Class references go through the existing class roots and TYPE cells.
 boom_jna_dispatch_module DWORD 0,0
  QWORD 0,0,0,0
@@ -169,6 +169,7 @@ jnu_clear:
  mov QWORD PTR [boom_jna_dispatch_module+24],rax
  mov QWORD PTR [boom_jna_dispatch_module+32],rax
  mov DWORD PTR [boom_jna_dispatch_module+40],eax
+ mov DWORD PTR [boom_jna_dispatch_module+44],eax
  mov WORD PTR [jna_library_path],ax
  mov WORD PTR [jna_file_encoding],ax
  xchg DWORD PTR [boom_jna_dispatch_module],eax

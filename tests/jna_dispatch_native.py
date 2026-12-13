@@ -24,14 +24,45 @@ def load(name, path):
 
 F = load('jna_dispatch_source', 'scripts/jna-dispatch-source.py')
 M = load('jna_dispatch_tools', 'tests/native_memory_owner.py')
+IDS = load('jna_ids_provider', 'scripts/jna-init-ids-assembly.py')
 A = F.A
 
 
-def peers(unit, proof):
+def peers(unit, proof, ids=None):
     """Supply Java-only peers. Keep the loader, hash, heap, object and exception code intact."""
     names = set(unit['imports'])
     data = []
     procs = []
+    if ids:
+        ctor, peer = IDS.validate(ids)
+        callback = f"boom_m{ctor['method']}"
+        names.remove(callback)
+        layouts = {}
+        for row in ids['fields']:
+            cid = row['class_id']
+            layouts[cid] = max(layouts.get(cid, 0), row['offset'] + row['width'])
+        for cid, size in layouts.items():
+            data.append(f'PUBLIC boom_layout{cid}\nboom_layout{cid} DWORD 04F424A43h,2\n QWORD {size}\n DWORD 0,1\n')
+        data.append('PUBLIC failCtor,calledCtor\nfailCtor DWORD 0\ncalledCtor DWORD 0\n')
+        procs.append(f"""PUBLIC {callback}
+{callback} PROC
+ inc calledCtor
+ mov eax,calledCtor
+ cmp eax,failCtor
+ je fail_pointer
+ mov rax,[rdx]
+ mov r8,[rdx+8]
+ mov [rax+{peer['offset']}],r8
+ xor eax,eax
+ ret
+fail_pointer:
+ mov DWORD PTR [rcx],16
+ mov rax,[rdx]
+ mov QWORD PTR [rcx+16],rax
+ xor eax,eax
+ ret
+{callback} ENDP
+""")
     for name in sorted(names):
         if re.fullmatch(r'boom_t\d+', name):
             data.append(f'PUBLIC {name}\n{name} DWORD 054595045h,1,1,0\n QWORD 0,0,0\n')
@@ -165,7 +196,7 @@ END
 """
 
 
-def exercise(dll, root, proof, raw):
+def exercise(dll, root, proof, raw, ids=None):
     lib = c.WinDLL(str(dll))
     ptr, dword, qword = c.c_void_p, c.c_uint32, c.c_uint64
 
@@ -184,6 +215,9 @@ def exercise(dll, root, proof, raw):
     alloc = proc('boom_heap_alloc', ptr, ptr, qword, dword, ptr)
     destroy = proc('boom_heap_destroy', None, ptr)
     native = {uid: proc(f'boom_m{uid}_native', qword, ptr, ptr) for uid in (111941, 111942, 223761, 223762)}
+    if ids:
+        init = ids['entry']['method']
+        native[init] = proc(f'boom_m{init}_native', qword, ptr, ptr)
     module = addr('boom_jna_dispatch_module')
     roots = addr('boom_java_class_roots')
     heap = create_heap(4 << 20)
@@ -270,6 +304,8 @@ def exercise(dll, root, proof, raw):
         path = directory/'jna01234567890123456789.dll'
         src = string(path)
         cold()
+        if ids:
+            call('init before load', init, kind=20)
         call('version before load', 223762, kind=20)
         call('sizeof before load', 223761, 0, kind=20)
         call('prior error', 111941, 0, 0, 0, 1, pending=7, kind=7)
@@ -329,8 +365,54 @@ def exercise(dll, root, proof, raw):
             assert not result and ctx[0] == 16 and ctx[2] and read(ctx[2]-8) == addr('boom_layout4546'), ctx
             assert decode(read(ctx[2])) == 'Invalid sizeof type ' + str(index)
             results.append('invalid size '+str(index))
+        if ids:
+            cells = [addr(f"boom_s{r['class_id']}_{r['index']}") for r in ids['pointers']]
+            sizes = [addr(f"boom_s{r['class_id']}_{r['index']}") for r in ids['sizes']]
+            mirrors = [mirror(r['class_id']) for r in ids['classes']]
+            assert all(mirrors) and len(set(cells)) == 13
+            called = dword.in_dll(lib, 'calledCtor')
+            fail = dword.in_dll(lib, 'failCtor')
+            ready = dword.from_address(module+44)
+            call('prior init error', init, pending=7, kind=7)
+            for i, size in enumerate(proof['release']['sizes']):
+                call('missing ABI size '+str(i), init, kind=20)
+                dword.from_address(sizes[i]).value = size
+            dword.in_dll(lib, 'missClass').value = ids['classes'][-1]['class_id']
+            call('missing FFITypes', init, kind=20)
+            dword.in_dll(lib, 'missClass').value = 0xffffffff
+            write(cells[-1], mirrors[-1])
+            call('occupied destination', init, kind=20)
+            assert read(cells[-1]) == mirrors[-1] and called.value == ready.value == 0
+            write(cells[-1], 0)
+            for i in (1, 7, 13):
+                called.value = 0
+                fail.value = i
+                result, ctx = invoke(init)
+                assert not result and ctx[0] == 16 and ctx[2] and called.value == i, ctx
+                assert read(ctx[2]-8) == addr('boom_layout' + str(ids['classes'][0]['class_id']))
+                assert not ready.value and not any(map(read, cells)) and read(module) == (0x10004 << 32) + 2
+                results.append('rollback constructor failure '+str(i))
+            called.value = fail.value = 0
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                runs = list(pool.map(lambda _: invoke(init), range(8)))
+            assert runs.count((0, [0, 0, 0, 0])) == 1 and runs.count((0, [20, 0, 0, 0])) == 7, runs
+            assert ready.value == 1 and called.value == 13
+            results.append('concurrent initIDs')
+            objects = list(map(read, cells))
+            assert all(objects) and len(set(objects)) == 13
+            _, peer = IDS.validate(ids)
+            for p, t in zip(objects, ids['types'], strict=True):
+                descriptor = read(p + peer['offset'])
+                assert descriptor == addr('jna_id_ffi_types') + 24 * t['storage']
+                assert read(descriptor) == t['size'] and read(descriptor+8) == t['alignment'] + (t['kind'] << 16)
+                assert read(descriptor+16) == 0
+                results.append('ffi_type_' + t['name'])
+            call('repeat initIDs', init, kind=20)
+            assert list(map(read, cells)) == objects and ready.value == 1 and called.value == 13
         call('unload', 111942, string(path), 0, module)
         cold()
+        if ids:
+            call('init after unload', init, kind=20)
         call('after unload', 223761, 3, kind=20)
         items = [instance(src) for _ in range(8)]
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -361,14 +443,23 @@ def run(machine, output):
     selection = json.loads(A.checked(data['selection_source']).read_bytes())
     unit, = [u for u in data['units'] if u['role'] == 'JNA-Context32-shared-library']
     assert data['verified'] and unit['complete_COFF_equal'] and selection['native_Source'] == data['native_Source']
-    assert A.checked(unit['assembly']).read_text('utf8') == F.project(
-        A.checked(unit['original_assembly']).read_text('utf8'), native)
+    ids = native if 'entry' in native else None
+    extra = []
+    if ids:
+        native = json.loads(A.checked(ids['prior']).read_bytes())
+        carrier = json.loads(A.checked(native['inputs'][0]).read_bytes())
+        prior = F.project(A.checked(carrier['assembly']).read_text('utf8'), native)
+        expected = IDS.project(prior, ids)
+        extra.extend([ids['prior'], native['inputs'][0], carrier['assembly'], A.artifact(IDS.KERNEL)])
+    else:
+        expected = F.project(A.checked(unit['original_assembly']).read_text('utf8'), native)
+    assert A.checked(unit['assembly']).read_text('utf8') == expected
     jar, = {r['path']: r for r in native['inputs'] if r['digest']['sha256'] == F.JAR_SHA}.values()
     with zipfile.ZipFile(A.checked(jar)) as archive:
         payload = archive.read(F.PAYLOAD)
     out.mkdir(parents=True)
     libs = [M.SDK, *(M.SDK.with_name(n+'.lib') for n in ('synchronization', 'ws2_32', 'bcrypt'))]
-    pins = [ref, data['native_Source'], data['selection_source'], jar]
+    pins = [ref, data['native_Source'], data['selection_source'], jar, A.artifact(IDS.__file__), *extra]
     for key in ('object', 'assembly', 'original_assembly', 'canonical_object', 'canonical_assembly'):
         A.checked(unit[key])
         pins.append(unit[key])
@@ -384,7 +475,7 @@ def run(machine, output):
         pins.append(A.artifact(log))
 
     fixture = out/'fixture.asm'
-    fixture.write_text(peers(unit, native), encoding='utf8', newline='\n')
+    fixture.write_text(peers(unit, native, ids), encoding='utf8', newline='\n')
     objects = []
     modules = ['heap', 'objects', 'exceptions']
     for path in [fixture, *(ROOT/'native/runtime'/(m + '.asm') for m in modules)]:
@@ -400,6 +491,11 @@ def run(machine, output):
                    'boom_provider_thread_registry', 'boom_jna_dispatch_module', 'encodingPeer', 'ensureCount',
                    'jna_core_classes', 'jna_core_methods', 'jna_core_fields',
                    *(f"boom_s{r['class_id']}_{r['static_field']}" for r in native['mirrors'] if r['primitive'] is not None)])
+    if ids:
+        exports.append(f"boom_m{ids['entry']['method']}_native")
+        exports.extend(name + ',DATA' for name in ('calledCtor', 'failCtor', 'jna_id_ffi_types',
+                       'boom_layout' + str(ids['classes'][0]['class_id'])))
+        exports.extend(f"boom_s{r['class_id']}_{r['index']},DATA" for r in ids['sizes'] + ids['pointers'])
     invoke('link', [M.TOOLS/'link.exe', '/nologo', '/dll', '/noentry', '/machine:x64', '/nodefaultlib',
                     '/out:' + str(dll), A.checked(unit['object']), *objects,
                     *libs, *['/export:' + n for n in exports]])
@@ -410,7 +506,7 @@ def run(machine, output):
             os.environ.update(TMP=directory, TEMP=directory)
             buf = c.create_unicode_buffer(32768)
             assert c.WinDLL('kernel32').GetTempPathW(len(buf), buf) and Path(buf.value) == Path(directory)
-            results = exercise(dll, Path(directory), native, payload)
+            results = exercise(dll, Path(directory), native, payload, ids)
         finally:
             for key, value in previous.items():
                 if value is None:

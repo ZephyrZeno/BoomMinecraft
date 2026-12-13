@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/WINDOWS_FILE_DELETE.md) · 原版服务端能打印帮助并正常返回。`nogui` 已通过临时库清理步骤，随后停在 JNA 的 `Native.initIDs`。
+[最新进展](docs/JNA_INIT_IDS.md) · 原版服务端能打印帮助并正常返回。`nogui` 已进入 JNA 初始化，停在 `Structure.setStringEncoding`。部分运行会在进入主方法前退出。
 
 ## 文档
 

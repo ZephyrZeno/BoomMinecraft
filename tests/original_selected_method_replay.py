@@ -132,6 +132,40 @@ class MethodReplay(unittest.TestCase):
         with self.assertRaises(ValueError):
             V.verify(*args)
 
+    def mixed_batch(self):
+        delta, methods, individual, combined = self.explicit_batch()
+        child = delta['new_Class_states'][1]
+        digest = hashlib.sha256(b'child-init').hexdigest()
+        child['initializer'] = dict(method=13, code_sha256=digest, assembly_emitted=True)
+        delta['new_method_ids'].append(13)
+        delta['source_map_additions']['selected_methods']['13'] = dict(
+            class_id=5, source_sha256=child['source_sha256'], code_sha256=digest, name='<clinit>', descriptor='()V')
+        methods.append(dict(UID=13, name='<clinit>', Class=5, descriptor='()V', access=8,
+                            Class_SHA256=child['source_sha256'], Code_SHA256=digest, bindings=[]))
+        individual[13] = {name: proc(name) for name in ('boom_m13', 'boom_m13_body')}
+        combined['boom_m13_body'] = individual[13]['boom_m13_body']
+        combined['boom_batch_initialize_5'] = V.STATE.initialization_body(child) + '\n'
+        delta['new_original_function_sha256'] = hashes(combined)
+        return delta, methods, individual, combined
+
+    def test_explicit_parent_and_implicit_child(self):
+        args = self.mixed_batch()
+        result = V.verify(*args, explicit_initializer_ids=[11])
+        self.assertEqual((result['initializers'], result['procedures']), (2, 11))
+        for ids in ([], [13], [11, 13], [11, 12], [11, 11], [11, True]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                V.verify(*args, explicit_initializer_ids=ids)
+        with self.assertRaises(ValueError):
+            V.verify(*args, explicit_initializers=True, explicit_initializer_ids=[11])
+
+    def test_implicit_child_still_checks_dependency_order(self):
+        delta, methods, individual, combined = self.mixed_batch()
+        child = delta['new_Class_states'][1]
+        combined['boom_batch_initialize_5'] = V.STATE.initialization_body(dict(child, dependencies=[])) + '\n'
+        delta['new_original_function_sha256'] = hashes(combined)
+        with self.assertRaises(ValueError):
+            V.verify(delta, methods, individual, combined, explicit_initializer_ids=[11])
+
     def test_body_only_initializer_and_child_without_code(self):
         delta, methods, individual, combined = self.explicit_batch()
         del combined['boom_m11']

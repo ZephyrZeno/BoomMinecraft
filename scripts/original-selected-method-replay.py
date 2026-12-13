@@ -67,7 +67,8 @@ def _concat_entries(added, methods, combined, contract):
     return set(sites)
 
 
-def verify(delta, methods, replayed, combined, *, explicit_initializers=False, concat_contract=None):
+def verify(delta, methods, replayed, combined, *, explicit_initializers=False, explicit_initializer_ids=None,
+           concat_contract=None):
     """Bind every ordinary, initializer and dispatch procedure to the same source selection."""
     require(delta['verified_unchanged_prefix_and_explicit_additions'] is True, 'Unverified source additions')
     added = delta['source_map_additions']
@@ -78,9 +79,20 @@ def verify(delta, methods, replayed, combined, *, explicit_initializers=False, c
             and set(ids) == set(replayed) == {r['UID'] for r in methods}
             and {str(uid) for uid in ids} == selected.keys(), 'Incomplete or repeated method selection')
     initializers, thunks = {}, set()
+    # Directly requested <clinit> methods have public entries. Classes reached
+    # only through initialization dependencies can supply their bodies alone.
+    mixed = explicit_initializer_ids is not None
+    require(type(explicit_initializers) is bool and (not mixed or not explicit_initializers),
+            'Choose either all initializers or a set of explicit initializer IDs')
+    requested = set()
+    if mixed:
+        requested = set(explicit_initializer_ids)
+        require(len(requested) == len(explicit_initializer_ids)
+                and all(type(uid) is int and uid >= 0 for uid in explicit_initializer_ids),
+                'Distinct original initializer IDs required')
     for state in delta['new_Class_states']:
         init = state['initializer']
-        if explicit_initializers or init is None:
+        if explicit_initializers or mixed or init is None:
             # Even a batch that uses only <clinit> bodies needs a class
             # thunk for a child without its own initializer. The dependency
             # calls and constant assignments are the entire initialization.
@@ -97,6 +109,7 @@ def verify(delta, methods, replayed, combined, *, explicit_initializers=False, c
                 'Class initializer must have one new method body')
         initializers[uid] = (state['class_id'], state['source_sha256'], init['code_sha256'])
 
+    require(requested <= initializers.keys(), 'Explicit entry must belong to a new Class initializer')
     expected = set(thunks)
     clone_calls = {}
     for method in methods:
@@ -114,7 +127,7 @@ def verify(delta, methods, replayed, combined, *, explicit_initializers=False, c
         if method['name'] == '<clinit>':
             require(method['descriptor'] == '()V' and method['access'] & 8
                     and initializers.get(uid) == owned, 'Initializer belongs to another class or method')
-            if explicit_initializers:
+            if explicit_initializers or uid in requested:
                 require(_body(pair, entry) == _body(combined, entry),
                         'Explicit initializer entry differs from fresh assembly')
                 expected.add(entry)
