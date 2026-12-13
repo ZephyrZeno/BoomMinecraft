@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/FILE_OUTPUT_REGULAR.md) · The original server prints help and returns normally. The `nogui` path writes the complete temporary JNA library, then stops during library loading.
+[Latest progress](docs/JNA_DISPATCH.md) · The original server prints help and returns normally. The `nogui` path passes the JNA library load and stops when it tries to delete the temporary file.
 
 ## Documentation (Chinese)
 

@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 临时库加载（v1003）
+
+六次独立的无账号服务端启动均通过 JNA 临时库加载，随后停在 `WinNTFileSystem.delete0`。两个 ABI 查询入口已单独验证。详见[加载范围与验证记录](JNA_DISPATCH.md)。
+
 ## 普通文件输出（v1002）
 
 六次无账号服务端启动都写出了与锁定原包逐字节一致的 JNA 临时库，随后停在库加载阶段。详见[文件写入与退出位置验证](FILE_OUTPUT_REGULAR.md)。
