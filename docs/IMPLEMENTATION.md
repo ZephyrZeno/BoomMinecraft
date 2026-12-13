@@ -1,5 +1,10 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Gson 适配器赋值与 JSON 读取（v981）
+
+接入原版 `FutureTypeAdapter.setDelegate` 后，八次无账号启动中四次停在 `TypeAdapter.read`，
+四次停在动态类定义。详见[实际启动与两组候选对象](GSON_DELEGATE.md)。
+
 ## Gson 类型适配器与服务端启动（v980）
 
 接入 12 个原版适配器工厂及依赖。八次无账号启动中，三次进入原版服务端主方法并停在

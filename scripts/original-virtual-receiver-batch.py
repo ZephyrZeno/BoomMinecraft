@@ -1,0 +1,125 @@
+"""Collect original Code from a virtual call and the observed implementation's virtual calls.
+
+The original receiver tables determine which implementations can be requested.
+Collect each implementation once, preserve all receiver and error rows and
+leave target selection to the generated runtime. This is a compiler input.
+"""
+from pathlib import Path
+import importlib.util
+
+
+path = Path(__file__).with_name('original-entry-interface-batch.py')
+spec = importlib.util.spec_from_file_location('original_virtual_reader', path)
+I = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(I)
+V, require = I.V, I.require
+
+
+def _site(sources, selection, cache, caller, raw, op):
+    cp = op['operand']['Constant']
+    label = f"boom_batch_call_{caller['ClassID']}_{cp}_182"
+    member = raw.member(cp)
+    site = cache.site(label)
+    require(site['label'] == label and site['caller_class'] == caller['ClassID']
+            and site['opcode'] == 182 and site['constant'] == cp
+            and site['caller_methods'].count(caller['UID']) == 1
+            and site['class_sha256'] == caller['origin']['sha256']
+            and site['descriptor'] == member['descriptor'] and site['diagnostic'] is None
+            and not member['interface'], 'Wrong original virtual call')
+    host = sources.lookup(caller['origin']['loader'], caller['Class'])
+    require(len(site['caller_methods']) == len(set(site['caller_methods'])),
+            'Duplicate caller in virtual site')
+    for uid in site['caller_methods']:
+        require(uid in host['method_ids'], 'Caller belongs to another class')
+        _, _, body = V.CALLS._method(sources, host, host['method_ids'].index(uid),
+                                     selection['selected_methods'])
+        require(body and any(ins['opcode'] == 182 and ins['operand']['Constant'] == cp
+                for ins in V.CALLS.IR.stream(body['bytes'])), 'Caller lacks this virtual invocation')
+    owner = sources.lookup(caller['origin']['loader'], member['owner'])
+    dispatch = site['dispatch']
+    require(owner and owner['id'] == dispatch['symbolic_owner'] == dispatch['resolved_owner']
+            and not owner['access'] & 0x200 and not dispatch['interface'],
+            'A direct virtual declaration is required')
+    slot = dispatch['resolved_index']
+    require(type(slot) is int and 0 <= slot < len(owner['method_ids'])
+            and site['resolved_method'] == owner['method_ids'][slot], 'Wrong declaration slot')
+    method = sources.raw(owner).methods[slot]
+    require((method['name'], method['descriptor']) == (member['name'], member['descriptor'])
+            and not method['access'] & 0xA, 'Wrong virtual declaration')
+    table = cache.table(site['table'])
+    require(table['id'] == site['table'] and table['resolved_method'] == site['resolved_method']
+            and not table['interface'] and table['diagnostic'] is None and table['array_target'] is None,
+            'Unexpected virtual receiver table')
+    current = selection['selected_dispatch_sites'].get(label)
+    installed = selection['selected_dispatch_tables'].get(str(site['table']))
+    require((current is None or (current == site and installed is not None))
+            and (installed is None or table == installed), 'Retained dispatch differs from original')
+    groups = {}
+    for receiver, uid in V._receivers(table).items():
+        if uid is not None:
+            groups.setdefault(uid, []).append(receiver)
+    return dict(caller=caller['UID'], PC=op['pc'], site=label, table=site['table'],
+                member=member, site_selected=current is not None, table_selected=installed is not None,
+                groups=groups, error_rows=[r for r in table['rows'] if r['target'] is None])
+
+
+def discover(sources, selection, stop):
+    """Validate the observed target, then include one level of its virtual dependencies."""
+    require(stop.get('verified') is True and stop.get('next_is_original_Java_Code_gap') is True
+            and selection['dispatch_rows_pruned'] is False, 'Unpruned original stop required')
+    cache = I._cache(sources)
+    selected = selection['selected_methods']
+    host = stop['caller']['original']
+    target = stop['target']
+    _, _, outer, host_code = V._original(sources, host, selected)
+    _, _, inner, code = V._original(sources, target, selected)
+    ctx = stop['original_Context']
+    require(host['UID'] == ctx['UID'] and host['already_selected_Code']
+            and not target['already_selected_Code']
+            and stop['diagnostic']['canonical_symbol'] == 'boom_m' + str(target['UID']),
+            'Unexpected virtual diagnostic')
+    op = next((o for o in V.CALLS.IR.stream(host_code['bytes']) if o['pc'] == ctx['PC']), None)
+    require(op and op == stop['caller']['operation'] and op['opcode'] == 182
+            and outer.member(op['operand']['Constant']) == stop['caller']['member'],
+            'Observed caller must contain this exact invokevirtual')
+    sites = [_site(sources, selection, cache, host, outer, op)]
+    require(sites[0]['site_selected'] and target['UID'] in sites[0]['groups'],
+            'Observed method missing from original call')
+    for op in V.CALLS.IR.stream(code['bytes']):
+        if op['opcode'] != 182:
+            continue
+        edge, _ = V.CALLS._resolve(sources, selected, target, inner, op)
+        if edge['kind'] == 'virtual-dispatch':
+            sites.append(_site(sources, selection, cache, target, inner, op))
+    wanted = {uid for site in sites for uid in site['groups']}
+    owners = {}
+    for cls in sources.classes:
+        for slot, uid in enumerate(cls['method_ids']):
+            if uid in wanted:
+                require(uid not in owners, 'Ambiguous virtual target')
+                owners[uid] = cls, slot
+    require(owners.keys() == wanted, 'Missing virtual target')
+    roots, evidence, methods = {}, [], {}
+    for site in sites:
+        signature = site['member']
+        for uid, receivers in site.pop('groups').items():
+            if uid not in methods:
+                cls, slot = owners[uid]
+                item, _, body = V.CALLS._method(sources, cls, slot, selected)
+                methods[uid] = item, body
+            item, body = methods[uid]
+            require((item['name'], item['descriptor']) == (signature['name'], signature['descriptor'])
+                    and not item['access'] & 0x40a, 'Invalid virtual implementation')
+            status = 'request'
+            if item['already_selected_Code']:
+                status = 'selected'
+            elif body is None:
+                status = 'native'
+            else:
+                roots[uid] = dict(item, loader=item['origin']['loader'], owner=item['Class'])
+            evidence.append(dict(caller=site['caller'], PC=site['PC'], site=site['site'],
+                                 table=site['table'], UID=uid, receivers=receivers, status=status))
+    first = roots.pop(target['UID'])
+    return dict(verified=True, original_method_roots=[first, *roots.values()], sites=sites,
+                dispatch_sources=evidence, source_only=True, compiled=False, linked=False,
+                executed=False, actual_graph_installed=False, full_game_ready=False)
