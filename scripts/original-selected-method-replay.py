@@ -29,7 +29,45 @@ def _body(procedures, name):
     return text
 
 
-def verify(delta, methods, replayed, combined, *, explicit_initializers=False):
+def _concat_entries(added, methods, combined, contract):
+    """Bind selected StringConcatFactory procedures to their caller and read-only data."""
+    sites = added.get('selected_String_concat_sites', {})
+    digests = added.get('selected_concat_data_sha256', {})
+    require(sites.keys() == digests.keys(), 'Concat procedure and data selection differ')
+    if not sites:
+        return set()
+    require(contract and contract['abi'] == 1 and contract['context_bytes'] == 32
+            and contract['pool_bytes'] == 80, 'Original concat ABI required')
+    source = Path(__file__).with_name('verify-batch-concat.py')
+    loader = importlib.util.spec_from_file_location('replay_concat', source)
+    concat = importlib.util.module_from_spec(loader)
+    loader.loader.exec_module(concat)
+    bindings = {name: set() for name in sites}
+    for method in methods:
+        for call in method['bindings']:
+            name = call['label']
+            if name not in sites:
+                continue
+            row = sites[name]
+            require(call['kind'] == 'invokedynamic' and call['caller_method'] == method['UID']
+                    and call['caller_class'] == method['Class'] == row['caller_class']
+                    and method['Class_SHA256'] == row['class_sha256']
+                    and call['constant'] == row['constant'] and call['opcode'] == row['opcode'] == 186
+                    and call['descriptor'] == row['descriptor'], 'Mismatched original concat call')
+            bindings[name].add(method['UID'])
+    for name, row in sites.items():
+        require(name == row['label'] == f"boom_batch_call_{row['caller_class']}_{row['constant']}_186"
+                and row['diagnostic'] is None and bindings[name]
+                and bindings[name] == set(row['caller_methods']).intersection(m['UID'] for m in methods),
+                'Missing or unexpected concat caller')
+        text = concat.body(name, row['plan'], contract['bootstrap']['class_id'], contract['source_layout'])
+        data, code = text.split('.code\n')
+        require(hashlib.sha256(data.encode('ascii')).hexdigest() == digests[name]
+                and _body(combined, name) == code, 'Concat data or invocation procedure differs')
+    return set(sites)
+
+
+def verify(delta, methods, replayed, combined, *, explicit_initializers=False, concat_contract=None):
     """Bind every ordinary, initializer and dispatch procedure to the same source selection."""
     require(delta['verified_unchanged_prefix_and_explicit_additions'] is True, 'Unverified source additions')
     added = delta['source_map_additions']
@@ -121,6 +159,9 @@ def verify(delta, methods, replayed, combined, *, explicit_initializers=False):
                          name + ' ENDP'], 'Array clone must use the selected array type')
         expected.add(name)
 
+    concat = _concat_entries(added, methods, combined, concat_contract)
+    require(not concat & expected, 'Conflicting concat procedure')
+    expected.update(concat)
     hashes = delta['new_original_function_sha256']
     require(expected == combined.keys() == hashes.keys(), 'Unexpected or missing selected procedure')
     for name in expected:

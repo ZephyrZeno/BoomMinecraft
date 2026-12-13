@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/RESOURCE_ACTION.md) · The server reaches the original `main(String[])` and exits at the `clone()` call while creating the break iterator cache.
+[Latest progress](docs/ITERATOR_CLONE.md) · The server can enter the original `main(String[])` and exits while formatting help text. Some runs exit before reaching the main method.
 
 ## Documentation (Chinese)
 
