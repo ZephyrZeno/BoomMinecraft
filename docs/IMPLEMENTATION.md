@@ -1,5 +1,10 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Gson 读取方法与动态类联合链接（v982）
+
+合并原版读取方法与两组动态类后，八次无账号服务端启动都进入了原版主方法，
+随后在调用 `TypeAdapters$28.read` 时退出。详见[运行结果与链接验证](READER_FLOW.md)。
+
 ## Gson 适配器赋值与 JSON 读取（v981）
 
 接入原版 `FutureTypeAdapter.setDelegate` 后，八次无账号启动中四次停在 `TypeAdapter.read`，
