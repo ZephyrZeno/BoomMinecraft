@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/SERVER_NOGUI.md) · The original server `main(String[])` prints help and returns normally. With `nogui`, server startup begins but does not yet finish.
+[Latest progress](docs/SUPPLIER_LINK.md) · The original server prints help and returns normally. With `nogui`, startup currently stops at the hardware information query.
 
 ## Documentation (Chinese)
 
