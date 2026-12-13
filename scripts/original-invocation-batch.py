@@ -78,9 +78,38 @@ def _interface_site(sources, selection, cache, caller, raw, op):
                 groups=groups, error_rows=[r for r in table['rows'] if r['target'] is None])
 
 
-def discover(sources, selection, stop, *, max_methods):
-    """Collect each unselected body once and report any work beyond the batch limit."""
+def _related_calls(sources, selected, host, observed, owner):
+    """Find other calls on the same symbolic owner in the selected caller class."""
+    cls = sources.lookup(host['origin']['loader'], host['Class'])
+    for slot, uid in enumerate(cls['method_ids']):
+        if str(uid) not in selected:
+            continue
+        method, raw, code = C._method(sources, cls, slot, selected)
+        require(code is not None, 'Selected caller lacks original Code')
+        for op in C.IR.stream(code['bytes']):
+            if op['opcode'] != observed['opcode'] or (uid == host['UID'] and op['pc'] == observed['pc']):
+                continue
+            cp = (op['operand']['Interface']['constant'] if op['opcode'] == 185
+                  else op['operand']['Constant'])
+            if raw.member(cp)['owner'] != owner:
+                continue
+            edge, _ = C._resolve(sources, selected, method, raw, op)
+            if edge['kind'] in ('virtual-dispatch', 'interface-dispatch'):
+                yield method, raw, op
+
+
+def discover(sources, selection, stop, *, max_methods, include_related=False,
+             max_retained_targets=None):
+    """Expand a call and optional installed peers without modifying dispatch.
+
+    A large table already present in the image can introduce many unrelated
+    implementations. Report those separately when a limit is requested. A
+    direct call or a narrower table can still schedule any of them later.
+    """
     require(type(max_methods) is int and max_methods > 0, 'Positive batch size required')
+    require(type(include_related) is bool, 'Boolean peer discovery setting required')
+    require(max_retained_targets is None or type(max_retained_targets) is int
+            and max_retained_targets > 0, 'Positive retained table limit required')
     require(stop.get('verified') is True and stop.get('next_is_original_Java_Code_gap') is True
             and selection['dispatch_rows_pruned'] is False, 'Verified unpruned Java stop required')
     selected = selection['selected_methods']
@@ -102,6 +131,7 @@ def discover(sources, selection, stop, *, max_methods):
             require(mid not in owners, 'Ambiguous original method identity')
             owners[mid] = (cls, index)
     pending, seen = deque(), set()
+    retained = {}
     roots, calls, sites, evidence = [], [], [], []
 
     def schedule(mid):
@@ -109,10 +139,12 @@ def discover(sources, selection, stop, *, max_methods):
             seen.add(mid)
             pending.append(mid)
 
-    def dispatch(caller, raw, op, *, first=False):
+    def dispatch(caller, raw, op, *, first=False, nested=False):
         resolve = _interface_site if op['opcode'] == 185 else V._site
         site = resolve(sources, selection, cache, caller, raw, op)
         groups = site.pop('groups')
+        defer = (nested and site['table_selected'] and max_retained_targets is not None
+                 and len(groups) > max_retained_targets)
         sites.append(site)
         member = site['member']
         if first:
@@ -127,11 +159,20 @@ def discover(sources, selection, stop, *, max_methods):
                     'Invalid instance implementation')
             status = 'selected' if item['already_selected_Code'] else 'native' if code is None else 'request'
             if status == 'request':
-                schedule(mid)
+                if defer:
+                    retained[mid] = None
+                else:
+                    schedule(mid)
             evidence.append(dict(caller=caller['UID'], PC=op['pc'], site=site['site'],
                                  table=site['table'], UID=mid, receivers=receivers, status=status))
 
     dispatch(host, outer, observed, first=True)
+    if include_related:
+        owner = sites[0]['member']['owner']
+        for caller, raw, op in _related_calls(sources, selected, host, observed, owner):
+            dispatch(caller, raw, op)
+            require(sites[-1]['site_selected'] and sites[-1]['table_selected'],
+                    'Related call missing from the installed selection')
     while pending and len(roots) < max_methods:
         mid = pending.popleft()
         item, raw, code = C._method(sources, *owners[mid], selected)
@@ -146,8 +187,9 @@ def discover(sources, selection, stop, *, max_methods):
                 require(owners.get(edge['target']) == direct, 'Direct method owner differs')
                 schedule(edge['target'])
             elif edge['kind'] in ('interface-dispatch', 'virtual-dispatch'):
-                dispatch(item, raw, op)
+                dispatch(item, raw, op, nested=True)
     return dict(verified=True, original_method_roots=roots, calls=calls, sites=sites,
                 dispatch_sources=evidence, deferred_UIDs=list(pending), source_only=True,
+                deferred_retained_UIDs=[mid for mid in retained if mid not in seen],
                 compiled=False, linked=False, executed=False, actual_graph_installed=False,
                 full_game_ready=False)

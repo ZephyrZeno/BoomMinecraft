@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/ITERATOR_CLONE.md) · The server can enter the original `main(String[])` and exits while formatting help text. Some runs exit before reaching the main method.
+[Latest progress](docs/SERVER_NOGUI.md) · The original server `main(String[])` prints help and returns normally. With `nogui`, server startup begins but does not yet finish.
 
 ## Documentation (Chinese)
 

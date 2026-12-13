@@ -70,9 +70,95 @@ class InvocationBatch(unittest.TestCase):
         if loader == 'bootstrap' and name in self.files:
             return self.files[name].cls
 
-    def scan(self, limit=10):
+    def scan(self, limit=10, **options):
         with patch.object(M.V.I, '_cache', return_value=self.cache):
-            return M.discover(self, self.selection, self.stop, max_methods=limit)
+            return M.discover(self, self.selection, self.stop, max_methods=limit, **options)
+
+    def install_peer(self):
+        host, base = self.files['Host'], self.files['Base']
+        base.cls['method_ids'].append(8)
+        base.methods.append(dict(name='step', descriptor='()V', access=1025))
+        base.bodies.append(None)
+        impl = ClassFile('Step', 9, [(9, 'step', '()V', 1, 'b80002 b1'),
+                                     (10, 'advance', '()V', 10, 'b1')])
+        impl.refs[2] = dict(owner='Step', name='advance', descriptor='()V', interface=False)
+        self.classes.append(impl.cls)
+        self.files[impl.name] = impl
+        host.refs[4] = dict(owner='Base', name='step', descriptor='()V', interface=False)
+        host.bodies[0] = bytes.fromhex('2a b60001 2a b60004 2a b60004 b1')
+        self.selection['selected_methods']['0'] = host.selection(0)
+        label = 'boom_batch_call_0_4_182'
+        dispatch = dict(self.sites[self.first]['dispatch'], resolved_index=1)
+        site = dict(self.sites[self.first], label=label, constant=4, resolved_method=8,
+                    dispatch=dispatch, table=8)
+        table = dict(self.tables[1], id=8, resolved_method=8, rows=[dict(receiver=9, target=9, error=0)])
+        self.tables[8] = table
+        self.sites[label] = site
+        self.selection['selected_dispatch_sites'][label] = deepcopy(site)
+        self.selection['selected_dispatch_tables']['8'] = deepcopy(table)
+        self.stop = self.observe(host, self.files['Impl'])
+        return label
+
+    def test_peer_queue_expands_nested_calls_and_keeps_both_positions(self):
+        label = self.install_peer()
+        self.assertEqual([r['UID'] for r in self.scan()['original_method_roots']], [2, 4, 5])
+        result = self.scan(include_related=True)
+        self.assertEqual([r['UID'] for r in result['original_method_roots']], [2, 9, 4, 10, 5])
+        self.assertEqual([r['PC'] for r in result['sites'] if r['site'] == label], [5, 9])
+        self.assertEqual([r['UID'] for r in result['dispatch_sources'] if r['site'] == label], [9, 9])
+        self.assertFalse(result['deferred_UIDs'] or result['executed'])
+
+    def test_peer_queue_has_one_limit(self):
+        self.install_peer()
+        result = self.scan(2, include_related=True)
+        self.assertEqual([r['UID'] for r in result['original_method_roots']], [2, 9])
+        self.assertEqual(result['deferred_UIDs'], [4, 10])
+
+    def test_peer_requires_installed_site(self):
+        label = self.install_peer()
+        del self.selection['selected_dispatch_sites'][label]
+        with self.assertRaises(ValueError):
+            self.scan(include_related=True)
+
+    def test_peer_in_another_selected_method(self):
+        label = self.install_peer()
+        host = self.files['Host']
+        host.cls['method_ids'].append(11)
+        host.methods.append(dict(name='other', descriptor='(LBase;)V', access=9))
+        host.bodies.append(bytes.fromhex('2a b60004 b1'))
+        self.sites[label]['caller_methods'] = [0, 11]
+        self.selection['selected_dispatch_sites'][label] = deepcopy(self.sites[label])
+        self.assertEqual(sum(r['site'] == label for r in self.scan(include_related=True)['sites']), 2)
+        self.selection['selected_methods']['11'] = host.selection(1)
+        result = self.scan(include_related=True)
+        self.assertEqual([(r['caller'], r['PC']) for r in result['sites'] if r['site'] == label],
+                         [(0, 5), (0, 9), (11, 1)])
+
+    def test_peer_scope_and_setting(self):
+        self.install_peer()
+        host = self.files['Host']
+        host.bodies[0] = bytes.fromhex('2a b60001 2a b60005 b1')
+        host.refs[5] = dict(host.refs[4], owner='Unrelated')
+        self.selection['selected_methods']['0'] = host.selection(0)
+        self.stop = self.observe(host, self.files['Impl'])
+        self.assertEqual(self.scan(include_related=True), self.scan())
+        with self.assertRaises(ValueError):
+            self.scan(include_related=1)
+
+    def test_interface_peers_validate_each_operand(self):
+        impl = self.files['Impl']
+        impl.bodies[0] = bytes.fromhex('2a b900020100 2a b900020100 b1')
+        self.selection['selected_methods']['2'] = impl.selection(0)
+        self.selection['selected_dispatch_sites'][self.inner] = deepcopy(self.sites[self.inner])
+        self.stop = self.observe(impl, self.files['Recursive'])
+        result = self.scan(include_related=True)
+        self.assertEqual([r['PC'] for r in result['sites'] if r['caller'] == 2], [1, 7])
+        self.assertEqual([r['UID'] for r in result['original_method_roots']], [4, 5])
+        impl.bodies[0] = bytes.fromhex('2a b900020100 2a b900020101 b1')
+        self.selection['selected_methods']['2'] = impl.selection(0)
+        self.stop = self.observe(impl, self.files['Recursive'])
+        with self.assertRaises(ValueError):
+            self.scan(include_related=True)
 
     def test_cycle_retained_table_and_direct_dependency(self):
         prior = deepcopy((self.selection, self.sites, self.tables))
@@ -103,6 +189,47 @@ class InvocationBatch(unittest.TestCase):
     def test_new_table(self):
         self.selection['selected_dispatch_tables'].pop('3')
         self.assertFalse(self.scan()['sites'][1]['table_selected'])
+
+    def test_wide_retained_table_defers_only_unselected_bytecode(self):
+        result = self.scan(max_retained_targets=2)
+        self.assertEqual([r['UID'] for r in result['original_method_roots']], [2])
+        self.assertEqual(result['deferred_retained_UIDs'], [4])
+        self.assertFalse(result['deferred_UIDs'])
+        self.assertEqual([r['status'] for r in result['dispatch_sources'][1:]],
+                         ['request', 'native', 'selected'])
+        self.assertEqual(result['dispatch_sources'][1]['receivers'], [4, 7])
+        self.assertEqual(result['sites'][1]['error_rows'], [self.tables[3]['rows'][-1]])
+        self.assertEqual(self.scan(max_retained_targets=3), self.scan())
+
+    def test_uninstalled_tables_always_expand(self):
+        self.selection['selected_dispatch_tables'].pop('3')
+        self.assertEqual(self.scan(max_retained_targets=1), self.scan())
+
+    def test_observed_table_takes_priority(self):
+        impl = self.files['Impl']
+        self.selection['selected_methods']['2'] = impl.selection(0)
+        self.selection['selected_dispatch_sites'][self.inner] = deepcopy(self.sites[self.inner])
+        self.stop = self.observe(impl, self.files['Recursive'])
+        result = self.scan(max_retained_targets=1)
+        self.assertFalse(result['deferred_retained_UIDs'])
+        self.assertEqual([r['UID'] for r in result['original_method_roots']], [4, 5])
+
+    def test_narrower_call_still_requests_deferred_target(self):
+        impl = self.files['Impl']
+        impl.refs[4] = impl.refs[2]
+        impl.bodies[0] = bytes.fromhex('2a b900020100 2a b900040100 b1')
+        self.stop = self.observe(self.files['Host'], impl)
+        label = 'boom_batch_call_2_4_185'
+        self.sites[label] = dict(self.sites[self.inner], label=label, constant=4, table=9)
+        self.tables[9] = dict(self.tables[3], id=9, rows=[self.tables[3]['rows'][0]])
+        result = self.scan(max_retained_targets=1)
+        self.assertFalse(result['deferred_retained_UIDs'])
+        self.assertEqual([r['UID'] for r in result['original_method_roots']], [2, 4, 5])
+
+    def test_invalid_retained_table_limit(self):
+        for limit in (True, False, 0, -2, 1.5):
+            with self.assertRaises(ValueError):
+                self.scan(max_retained_targets=limit)
 
     def test_count_and_reserved_byte(self):
         for suffix in ('0000', '0200', '0101'):
