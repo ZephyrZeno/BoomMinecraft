@@ -132,6 +132,32 @@ class MethodReplay(unittest.TestCase):
         with self.assertRaises(ValueError):
             V.verify(*args)
 
+    def test_body_only_initializer_and_child_without_code(self):
+        delta, methods, individual, combined = self.explicit_batch()
+        del combined['boom_m11']
+        delta['new_original_function_sha256'] = hashes(combined)
+        actual = V.verify(delta, methods, individual, combined)
+        self.assertEqual((actual['initializers'], actual['procedures']), (1, 9))
+
+    def test_body_only_batch_must_retain_dependency_only_thunk(self):
+        for change in ('missing', 'skipped_parent', 'duplicate', 'diagnostic'):
+            with self.subTest(change=change):
+                delta, methods, individual, combined = self.explicit_batch()
+                del combined['boom_m11']
+                child = delta['new_Class_states'][1]
+                name = 'boom_batch_initialize_5'
+                if change == 'missing':
+                    del combined[name]
+                elif change == 'skipped_parent':
+                    combined[name] = V.STATE.initialization_body(dict(child, dependencies=[])) + '\n'
+                elif change == 'duplicate':
+                    delta['new_Class_states'].append(child)
+                else:
+                    child['diagnostic'] = 'unavailable'
+                delta['new_original_function_sha256'] = hashes(combined)
+                with self.assertRaises(ValueError):
+                    V.verify(delta, methods, individual, combined)
+
     def test_explicit_entry_must_match_fresh_result(self):
         delta, methods, individual, combined = self.explicit_batch()
         combined['boom_m11'] = proc('boom_m11', ' nop')

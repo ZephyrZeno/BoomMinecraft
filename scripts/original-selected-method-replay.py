@@ -80,9 +80,10 @@ def verify(delta, methods, replayed, combined, *, explicit_initializers=False, c
     initializers, thunks = {}, set()
     for state in delta['new_Class_states']:
         init = state['initializer']
-        if explicit_initializers:
-            # A subclass can require an ordered superclass call without
-            # declaring any Java initializer of its own.
+        if explicit_initializers or init is None:
+            # Even a batch that uses only <clinit> bodies needs a class
+            # thunk for a child without its own initializer. The dependency
+            # calls and constant assignments are the entire initialization.
             name = 'boom_batch_initialize_' + str(state['class_id'])
             require(name not in thunks and state.get('diagnostic') is None,
                     'Expected one executable initialization procedure per Class')
