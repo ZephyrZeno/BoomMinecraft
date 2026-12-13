@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/INT_CAPTURE_PREDICATE.md) · The native build has entered the original server’s `main(String[])` and progressed past the JDK lambda factory. Startup still stops during logging initialization or dynamic class definition.
+[Latest progress](docs/STATIC_VARHANDLE_CAS.md) · The native server has entered the original `main(String[])` and progressed past the atomic update during logging setup. Startup still stops at dynamic class definition or SHA-384 class initialization.
 
 ## Documentation (Chinese)
 

@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/INT_CAPTURE_PREDICATE.md) · 原生程序已进入原版服务端的 `main(String[])` 并越过 JDK 的 Lambda 工厂。启动仍会在日志初始化或动态类定义处中断。
+[最新进展](docs/STATIC_VARHANDLE_CAS.md) · 原生服务端已进入原版 `main(String[])`，并越过日志初始化中的原子更新调用。启动仍会在动态类定义或 SHA-384 类初始化时中断。
 
 ## 文档
 
