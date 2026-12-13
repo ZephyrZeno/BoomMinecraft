@@ -25,6 +25,38 @@ def _interface_operand(op, code, descriptor):
     return operand['constant']
 
 
+def _declaring_interface(sources, symbolic, member):
+    """Find one unambiguous declaration through the original superinterfaces."""
+    signature = member['name'], member['descriptor']
+    active, done, declarations = set(), set(), {}
+
+    def visit(cls):
+        cid = cls['id']
+        require(cid not in active, 'Cyclic interface hierarchy')
+        if cid in done:
+            return
+        active.add(cid)
+        raw = sources.raw(cls)
+        matches = [m for m in raw.methods if (m['name'], m['descriptor']) == signature]
+        require(len(matches) <= 1, 'Duplicate interface declaration')
+        if matches:
+            require(matches[0]['access'] & 1 and not matches[0]['access'] & 0xA,
+                    'Expected a public instance declaration')
+            declarations[cid] = cls
+        else:
+            for name in raw.interfaces:
+                parent = sources.lookup(cls['origin']['loader'], name)
+                require(parent and parent['name'] == name and parent['access'] & 0x200,
+                        'Missing original superinterface')
+                visit(parent)
+        active.remove(cid)
+        done.add(cid)
+
+    visit(symbolic)
+    require(len(declarations) == 1, 'One inherited interface declaration required')
+    return next(iter(declarations.values()))
+
+
 def _interface_site(sources, selection, cache, caller, raw, op):
     cp = op['operand']['Interface']['constant']
     member = raw.member(cp)
@@ -52,8 +84,11 @@ def _interface_site(sources, selection, cache, caller, raw, op):
     owner = sources.lookup(caller['origin']['loader'], member['owner'])
     dispatch = site['dispatch']
     require(owner and owner['access'] & 0x200 and dispatch['interface']
-            and owner['id'] == dispatch['symbolic_owner'] == dispatch['resolved_owner'],
-            'Direct interface declaration required')
+            and owner['id'] == dispatch['symbolic_owner'], 'Symbolic interface differs')
+    if owner['id'] != dispatch['resolved_owner']:
+        require(dispatch['receiver_constraint'] == owner['id'], 'Original receiver constraint required')
+        owner = _declaring_interface(sources, owner, member)
+        require(owner['id'] == dispatch['resolved_owner'], 'Inherited interface declaration differs')
     slot = dispatch['resolved_index']
     require(type(slot) is int and 0 <= slot < len(owner['method_ids'])
             and owner['method_ids'][slot] == site['resolved_method'], 'Interface slot differs')
@@ -105,6 +140,8 @@ def discover(sources, selection, stop, *, max_methods, include_related=False,
     A large table already present in the image can introduce many unrelated
     implementations. Report those separately when a limit is requested. A
     direct call or a narrower table can still schedule any of them later.
+    The observed implementation always enters the queue first, even when
+    its own table exceeds the requested limit.
     """
     require(type(max_methods) is int and max_methods > 0, 'Positive batch size required')
     require(type(include_related) is bool, 'Boolean peer discovery setting required')
@@ -139,11 +176,11 @@ def discover(sources, selection, stop, *, max_methods, include_related=False,
             seen.add(mid)
             pending.append(mid)
 
-    def dispatch(caller, raw, op, *, first=False, nested=False):
+    def dispatch(caller, raw, op, *, first=False):
         resolve = _interface_site if op['opcode'] == 185 else V._site
         site = resolve(sources, selection, cache, caller, raw, op)
         groups = site.pop('groups')
-        defer = (nested and site['table_selected'] and max_retained_targets is not None
+        defer = (site['table_selected'] and max_retained_targets is not None
                  and len(groups) > max_retained_targets)
         sites.append(site)
         member = site['member']
@@ -159,7 +196,7 @@ def discover(sources, selection, stop, *, max_methods, include_related=False,
                     'Invalid instance implementation')
             status = 'selected' if item['already_selected_Code'] else 'native' if code is None else 'request'
             if status == 'request':
-                if defer:
+                if defer and mid not in seen:
                     retained[mid] = None
                 else:
                     schedule(mid)
@@ -187,7 +224,7 @@ def discover(sources, selection, stop, *, max_methods, include_related=False,
                 require(owners.get(edge['target']) == direct, 'Direct method owner differs')
                 schedule(edge['target'])
             elif edge['kind'] in ('interface-dispatch', 'virtual-dispatch'):
-                dispatch(item, raw, op, nested=True)
+                dispatch(item, raw, op)
     return dict(verified=True, original_method_roots=roots, calls=calls, sites=sites,
                 dispatch_sources=evidence, deferred_UIDs=list(pending), source_only=True,
                 deferred_retained_UIDs=[mid for mid in retained if mid not in seen],

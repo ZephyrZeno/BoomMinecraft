@@ -226,6 +226,61 @@ class InvocationBatch(unittest.TestCase):
         self.assertFalse(result['deferred_retained_UIDs'])
         self.assertEqual([r['UID'] for r in result['original_method_roots']], [2, 4, 5])
 
+    def test_wide_observed_table_keeps_actual_target_and_nested_calls(self):
+        impl = self.files['Impl']
+        self.selection['selected_methods']['2'] = impl.selection(0)
+        del self.selection['selected_methods']['7']
+        self.selection['selected_dispatch_sites'][self.inner] = deepcopy(self.sites[self.inner])
+        self.stop = self.observe(impl, self.files['Recursive'])
+        before = deepcopy(self.tables)
+        bounded = self.scan(max_retained_targets=1)
+        self.assertEqual([m['UID'] for m in bounded['original_method_roots']], [4, 5])
+        self.assertEqual(bounded['deferred_retained_UIDs'], [7])
+        self.assertEqual(self.tables, before)
+        complete = self.scan()
+        self.assertEqual({m['UID'] for m in complete['original_method_roots']}, {4, 5, 7})
+        self.assertEqual(complete['dispatch_sources'], bounded['dispatch_sources'])
+        self.assertEqual(complete['sites'], bounded['sites'])
+
+    def inherited_site(self):
+        for index, name, parents in ((9, 'Child', ['Middle']), (10, 'Middle', ['API'])):
+            row = ClassFile(name, index, [])
+            row.cls['access'] = row.access = 0x601
+            row.interfaces = parents
+            self.files[name] = row
+            self.classes.append(row.cls)
+        impl = self.files['Impl']
+        impl.refs[2] = dict(impl.refs[2], owner='Child')
+        d = self.sites[self.inner]['dispatch']
+        d.update(symbolic_owner=9, receiver_constraint=9)
+        return d
+
+    def test_inherited_interface_keeps_symbolic_receiver(self):
+        d = self.inherited_site()
+        result = self.scan()
+        self.assertEqual(result['sites'][1]['member']['owner'], 'Child')
+        self.assertEqual(result['sites'][1]['table'], 3)
+        self.assertEqual([m['UID'] for m in result['original_method_roots']], [2, 4, 5])
+        for key, value in [('resolved_owner', 10), ('receiver_constraint', 3), ('symbolic_owner', 3)]:
+            with self.subTest(key=key), patch.dict(d, {key: value}), self.assertRaises(ValueError):
+                self.scan()
+
+    def test_diamond_with_the_same_declaration(self):
+        self.inherited_site()
+        self.files['Child'].interfaces.append('API')
+        self.assertEqual(self.scan()['sites'][1]['table'], 3)
+
+    def test_ambiguous_missing_or_cyclic_declaration(self):
+        self.inherited_site()
+        another = ClassFile('OtherAPI', 11, [(8, 'invoke', '()V', 1025, None)])
+        another.cls['access'] = another.access = 0x601
+        self.files[another.name] = another
+        self.classes.append(another.cls)
+        for parents in (['Missing'], ['Child'], ['API', 'OtherAPI'], ['Done'], []):
+            with self.subTest(parents=parents), self.assertRaises(ValueError):
+                self.files['Middle'].interfaces = parents
+                self.scan()
+
     def test_invalid_retained_table_limit(self):
         for limit in (True, False, 0, -2, 1.5):
             with self.assertRaises(ValueError):

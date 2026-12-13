@@ -1,4 +1,4 @@
-"""Replay retained Object dispatch tables with their generated receivers.
+"""Replay retained Object and interface dispatch tables with generated receivers.
 
 Source discovery uses the original table. The executable also has receivers
 added by later Class definitions. Reconstruct those rows from the published
@@ -81,11 +81,95 @@ def extension(table, declaration, object_id, records):
     return rows
 
 
+def interface_method(sources, table, sites):
+    """Bind every invokeinterface site to its original instance declaration."""
+    routes = [s for s in sites.values() if s['table'] == table['id']]
+    require(table['interface'] and routes and table['diagnostic'] is None,
+            'Selected interface table and original callers required')
+    dispatch = routes[0]['dispatch']
+    owner = sources.classes[dispatch['resolved_owner']]
+    raw = sources.raw(owner)
+    index = dispatch['resolved_index']
+    require(raw.access & 0x200 and type(index) is int and 0 <= index < len(raw.methods)
+            and owner['method_ids'][index] == table['resolved_method'],
+            'Resolved method must belong to its original declaring interface')
+    member = raw.methods[index]
+    abstract = bool(member['access'] & 0x400)
+    require(member['access'] & 0x10f == 1 and (raw.code(member) is None) == abstract,
+            'A public interface instance declaration with matching Code is required')
+    signature = member['name'], member['descriptor']
+    for site in routes:
+        d = site['dispatch']
+        caller = sources.classes[site['caller_class']]
+        ref = sources.raw(caller).member(site['constant'])
+        require(site['opcode'] == 185 and d['interface'] and ref['interface']
+                and d['resolved_owner'] == owner['id'] and d['resolved_index'] == index
+                and site['resolved_method'] == table['resolved_method']
+                and (ref['name'], ref['descriptor']) == signature,
+                'All retained sites must call the original interface method')
+    return owner['id'], signature, abstract
+
+
+def interface_extension(sources, table, sites, records):
+    """Reconstruct generated implementations without filtering the original receiver set."""
+    owner, signature, abstract = interface_method(sources, table, sites)
+    last = max((r['receiver'] for r in table['rows']), default=-1)
+    inputs, rows, targets = [], [], set()
+    for record in records:
+        typ = record['type']
+        cid = record['type_id']
+        plan = record.get('contract', {})
+        direct = plan.get('interface', {})
+        declared = direct.get('class_id')
+        compatible = owner in typ['ancestors']
+        if declared is not None:
+            require(compatible == (declared == owner or owner in sources.types[declared]['ancestors']),
+                    'Interface ancestry differs from the declared functional interface')
+        if not compatible:
+            continue
+        # Default methods with no new receiver keep the original table. A
+        # matching receiver would need Java default-method resolution first.
+        require(abstract, 'Generated default-method dispatch requires separate resolution')
+        require(declared is not None and typ['id'] == cid == record['class_id'] and cid > last
+                and typ['kind'] == 1 and declared in typ['ancestors']
+                and record['class_mirror']['type_id'] == cid,
+                'Expected ordered generated receivers with a functional interface')
+        last = cid
+        resolved = sources.lookup(typ['defining_loader'], direct['name'])
+        require(resolved is not None and resolved['id'] == declared and sources.raw(resolved).access & 0x200
+                and resolved['origin']['sha256'] == direct['source_sha256']
+                and (plan['sam_name'], plan['sam_descriptor']) == signature,
+                'Generated receiver must resolve the declared interface and SAM')
+        ref = record['class_file']
+        raw = T.C.I.Source(T.A.checked(ref).read_bytes())
+        require(typ['source_sha256'] == ref['digest']['sha256'] and raw.name == typ['name']
+                and not raw.access & 0x600 and raw.interfaces == [direct['name']],
+                'Generated Class identity or interface list differs')
+        matches = [m for m in record['methods'] if (m['name'], m['descriptor']) == signature]
+        definitions = [m for m in raw.methods if (m['name'], m['descriptor']) == signature]
+        require(len(matches) == len(definitions) == 1, 'One declared generated SAM is required')
+        target, method = matches[0], definitions[0]
+        code = raw.code(method)
+        uid = target['id']
+        require(type(uid) is int and uid >= 0 and uid not in targets and target['class_id'] == cid
+                and not target['original'] and target['access'] == method['access']
+                and method['access'] & 0x50f == 1 and code and code['bytes']
+                and len(code['bytes']) == target['code_length']
+                and hashlib.sha256(code['bytes']).hexdigest() == target['code_sha256'],
+                'Generated target must be the actual concrete instance method')
+        targets.add(uid)
+        rows.append(dict(receiver=cid, target=uid, error=0))
+        inputs.append(ref)
+    return rows, inputs
+
+
 def project(sources, current, delta, table_owners, actual_objects, prefix, namespace):
     """Compare the exact current assembly while keeping the cache check on the original rows."""
     records = receivers(prefix, namespace)
     root = sources.lookup('bootstrap', 'java/lang/Object')
     rows_by_table = {}
+    class_files = {}
+    sites = delta['source_map_additions']['selected_dispatch_sites']
 
     def render(table):
         key = str(table['id'])
@@ -93,6 +177,11 @@ def project(sources, current, delta, table_owners, actual_objects, prefix, names
         rows = []
         if not table['interface'] and declaration and declaration['class_id'] == root['id']:
             rows = extension(table, declaration, root['id'], records)
+        elif table['interface'] and any(r['table'] == table['id'] and
+                                        r['dispatch']['resolved_owner'] != root['id'] for r in sites.values()):
+            rows, refs = interface_extension(sources, table, sites, records)
+            for ref in refs:
+                require(class_files.setdefault(ref['path'], ref) == ref, 'Conflicting generated Class input')
         rows_by_table[key] = rows
         return T.D.table_source(dict(table, rows=table['rows'] + rows))
 
@@ -111,6 +200,7 @@ def project(sources, current, delta, table_owners, actual_objects, prefix, names
             text[len(prefix_text):].encode()).hexdigest()
         item['extension_rows'] = rows_by_table[str(item['table_id'])]
     result['inputs'].append(T.A.artifact(__file__))
+    result['inputs'].extend(class_files.values())
     return dict(result, generated_receiver_count=sum(map(len, rows_by_table.values())),
                 runtime_projection_inverse=inverse, linked_receiver_check_required=True)
 
