@@ -6,7 +6,15 @@ Inputs here are the qualified source delta, replay records and parsed MASM
 procedure maps. Object identity and relocation checks remain link-time checks.
 """
 import hashlib
+import importlib.util
+from pathlib import Path
 import re
+
+
+spec = importlib.util.spec_from_file_location(
+    'replayed_class_state', Path(__file__).with_name('verify-batch-class-state.py'))
+STATE = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(STATE)
 
 
 def require(condition, message):
@@ -21,7 +29,7 @@ def _body(procedures, name):
     return text
 
 
-def verify(delta, methods, replayed, combined):
+def verify(delta, methods, replayed, combined, *, explicit_initializers=False):
     """Bind every ordinary, initializer and dispatch procedure to the same source selection."""
     require(delta['verified_unchanged_prefix_and_explicit_additions'] is True, 'Unverified source additions')
     added = delta['source_map_additions']
@@ -31,9 +39,18 @@ def verify(delta, methods, replayed, combined):
             and len(set(ids)) == len(ids) == len(methods)
             and set(ids) == set(replayed) == {r['UID'] for r in methods}
             and {str(uid) for uid in ids} == selected.keys(), 'Incomplete or repeated method selection')
-    initializers = {}
+    initializers, thunks = {}, set()
     for state in delta['new_Class_states']:
         init = state['initializer']
+        if explicit_initializers:
+            # A subclass can require an ordered superclass call without
+            # declaring any Java initializer of its own.
+            name = 'boom_batch_initialize_' + str(state['class_id'])
+            require(name not in thunks and state.get('diagnostic') is None,
+                    'Expected one executable initialization procedure per Class')
+            actual = '\n'.join(line.strip() for line in _body(combined, name).splitlines())
+            require(actual == STATE.initialization_body(state), 'Class initialization sequence differs')
+            thunks.add(name)
         if init is None:
             continue
         uid = init['method']
@@ -41,7 +58,7 @@ def verify(delta, methods, replayed, combined):
                 'Class initializer must have one new method body')
         initializers[uid] = (state['class_id'], state['source_sha256'], init['code_sha256'])
 
-    expected = set()
+    expected = set(thunks)
     clone_calls = {}
     for method in methods:
         uid = method['UID']
@@ -56,8 +73,14 @@ def verify(delta, methods, replayed, combined):
         require(_body(pair, body) == _body(combined, body), 'Method body differs from fresh assembly')
         expected.add(body)
         if method['name'] == '<clinit>':
-            require(method['descriptor'] == '()V' and method['access'] & 8 and entry not in combined
+            require(method['descriptor'] == '()V' and method['access'] & 8
                     and initializers.get(uid) == owned, 'Initializer belongs to another class or method')
+            if explicit_initializers:
+                require(_body(pair, entry) == _body(combined, entry),
+                        'Explicit initializer entry differs from fresh assembly')
+                expected.add(entry)
+            else:
+                require(entry not in combined, 'Unexpected initializer entry')
             thunk = 'boom_batch_initialize_' + str(method['Class'])
             calls = re.findall(r'(?m)^\s*call[ \t]+(boom_m[0-9]+_body)[ \t]*$', _body(combined, thunk))
             require(calls == [body], 'Class initialization must call its own body exactly once')

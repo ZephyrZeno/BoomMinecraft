@@ -63,6 +63,56 @@ class MethodReplay(unittest.TestCase):
                           result['dispatch_sites'], result['procedures']), (2, 1, 1, 1, 8))
         self.assertFalse(result['linked'] or result['executed'])
 
+    def explicit_batch(self):
+        delta, methods, individual, combined = copy.deepcopy(self.args)
+        parent = delta['new_Class_states'][0]
+        parent.update(fields=[], dependencies=[1, 2])
+        child = dict(class_id=5, source_sha256='b' * 64, fields=[], initializer=None, dependencies=[4])
+        delta['new_Class_states'].append(child)
+        combined['boom_m11'] = individual[11]['boom_m11']
+        for state in (parent, child):
+            name = 'boom_batch_initialize_' + str(state['class_id'])
+            combined[name] = V.STATE.initialization_body(state) + '\n'
+        delta['new_original_function_sha256'] = hashes(combined)
+        return delta, methods, individual, combined
+
+    def test_explicit_initializers_are_separate_from_the_entry(self):
+        args = self.explicit_batch()
+        result = V.verify(*args, explicit_initializers=True)
+        self.assertEqual((result['initializers'], result['procedures']), (1, 10))
+        with self.assertRaises(ValueError):
+            V.verify(*args)
+
+    def test_explicit_entry_must_match_fresh_result(self):
+        delta, methods, individual, combined = self.explicit_batch()
+        combined['boom_m11'] = proc('boom_m11', ' nop')
+        delta['new_original_function_sha256'] = hashes(combined)
+        with self.assertRaises(ValueError):
+            V.verify(delta, methods, individual, combined, explicit_initializers=True)
+
+    def test_dependency_order_is_observable(self):
+        args = self.explicit_batch()
+        args[0]['new_Class_states'][0]['dependencies'].reverse()
+        with self.assertRaises(ValueError):
+            V.verify(*args, explicit_initializers=True)
+
+    def test_child_without_initializer_must_still_initialize_parent(self):
+        for change in ('omit', 'redirect', 'diagnostic', 'duplicate'):
+            with self.subTest(change=change):
+                delta, methods, individual, combined = self.explicit_batch()
+                key = 'boom_batch_initialize_5'
+                if change == 'omit':
+                    del combined[key]
+                elif change == 'redirect':
+                    combined[key] = combined[key].replace('boom_class4', 'boom_class1')
+                elif change == 'diagnostic':
+                    delta['new_Class_states'][1]['diagnostic'] = 'unimplemented'
+                else:
+                    delta['new_Class_states'].append(delta['new_Class_states'][1])
+                delta['new_original_function_sha256'] = hashes(combined)
+                with self.assertRaises(ValueError):
+                    V.verify(delta, methods, individual, combined, explicit_initializers=True)
+
     def test_reject_changed_code_even_with_recomputed_hash(self):
         for name in self.args[-1]:
             with self.subTest(procedure=name):
