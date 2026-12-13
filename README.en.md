@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/GSON_LOOKUP.md) · Some server runs enter the original `main(String[])` and stop when Gson tries to create a type adapter. Others stop at dynamic class definition.
+[Latest progress](docs/GSON_ADAPTERS.md) · Some server runs enter the original `main(String[])` and stop when Gson assigns a type adapter. Others stop at dynamic class definition.
 
 ## Documentation (Chinese)
 
