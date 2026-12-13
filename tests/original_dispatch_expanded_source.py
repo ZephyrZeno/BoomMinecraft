@@ -1,0 +1,96 @@
+"""Retained ordinary and hidden receivers in original Object tables."""
+import hashlib
+import importlib.util
+from pathlib import Path
+import unittest
+
+
+path = Path(__file__).resolve().parents[1] / 'scripts' / 'original-dispatch-expanded-source.py'
+spec = importlib.util.spec_from_file_location('test_expanded_source', path)
+D = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(D)
+
+
+def receiver(cid, parent=1, *methods):
+    return dict(type_id=cid, class_id=cid, class_mirror=dict(superclass=parent), methods=list(methods))
+
+
+class ExpandedDispatch(unittest.TestCase):
+    def setUp(self):
+        self.table = dict(id=4, resolved_method=8, interface=False, array_target=8, array_error=0,
+                          rows=[dict(receiver=1, target=8, error=0), dict(receiver=3, target=9, error=0)])
+        self.method = dict(class_id=1, name='equals', descriptor='(Ljava/lang/Object;)Z')
+        self.override = dict(self.method, class_id=10, access=17, id=21, code_length=8)
+        self.generated = [receiver(10, 1, self.override), receiver(11, 10), receiver(12, 3), receiver(13)]
+
+    def expand(self):
+        return D.extension(self.table, self.method, 1, self.generated)
+
+    def test_declared_and_inherited_targets(self):
+        self.assertEqual([(r['receiver'], r['target']) for r in self.expand()],
+                         [(10, 21), (11, 21), (12, 9), (13, 8)])
+        self.assertEqual(len(self.table['rows']), 2)
+
+    def test_hash_code_uses_its_own_descriptor(self):
+        self.method.update(name='hashCode', descriptor='()I')
+        self.assertEqual([r['target'] for r in self.expand()], [8, 8, 9, 8])
+
+    def test_unknown_parent(self):
+        self.generated.append(receiver(14, 999))
+        with self.assertRaises(ValueError):
+            self.expand()
+
+    def test_duplicate_and_out_of_order_receiver(self):
+        for cid in (1, 10, 13):
+            with self.subTest(cid=cid), self.assertRaises(ValueError):
+                D.extension(self.table, self.method, 1, self.generated + [receiver(cid)])
+
+    def test_wrong_override_owner_or_flags(self):
+        for patch in (dict(access=9), dict(access=0x101), dict(access=0x401), dict(access=2),
+                      dict(class_id=11), dict(code_length=0), dict(id=-1)):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                D.extension(self.table, self.method, 1, [receiver(10, 1, dict(self.override, **patch))])
+
+    def test_duplicate_method_descriptor(self):
+        self.generated[0]['methods'].append(self.override)
+        with self.assertRaises(ValueError):
+            self.expand()
+
+    def test_wrong_declaration_array_and_interface(self):
+        for patch in (dict(interface=True), dict(array_error=13), dict(array_target=None),
+                      dict(resolved_method=99, array_target=99)):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                D.extension(dict(self.table, **patch), self.method, 1, self.generated)
+        self.method.update(name='toString')
+        with self.assertRaises(ValueError):
+            self.expand()
+
+    def test_only_ordinary_layouts_receive_rows(self):
+        captures = dict(receiver(30), definition_profile='caller-captured-reference-lambda',
+                        type={}, fields=[])
+        slots = [dict(receiver(28), static_field={}), captures,
+                 dict(receiver(33), definition_profile='caller-sensitive-injected-invoker', fields=[])]
+        ns = dict(all_slots=slots, all_named_additions=[receiver(29)],
+                  all_normal_additions=[receiver(34)], type_capacity=35)
+        prefix = dict(generated=[receiver(25)])
+        self.assertEqual([r['type_id'] for r in D.receivers(prefix, ns)], [25, 29, 30, 34])
+        self.assertEqual(len(prefix['generated']), 1)
+        slots.append(dict(captures))
+        with self.assertRaises(ValueError):
+            D.receivers(prefix, ns)
+        slots.pop()
+        del captures['type']
+        with self.assertRaises(ValueError):
+            D.receivers(prefix, ns)
+
+    def test_runtime_replay_rejects_lost_or_changed_rows(self):
+        extra = self.expand()
+        rendered = D.T.D.table_source(dict(self.table, rows=self.table['rows'] + extra))
+        prefix = '.const\nALIGN 8\nPUBLIC boom_batch_vtable4\n'
+        item = dict(table_id=4, original_table=self.table, extension_rows=extra,
+                    canonical_section_alignment_and_export_prefix=prefix,
+                    complete_runtime_table_Source_SHA256=hashlib.sha256(rendered[len(prefix):].encode()).hexdigest())
+        self.assertEqual(D.T.D.table_source(D.runtime_table(item)), rendered)
+        for rows in (extra[:-1], [dict(extra[0], target=8), *extra[1:]], extra[::-1]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                D.runtime_table(dict(item, extension_rows=rows))
