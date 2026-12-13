@@ -71,6 +71,51 @@ class LinkedInitializer(unittest.TestCase):
     def test_linked(self):
         self.assertEqual(self.check_image(), dict(classes=1, new_roots=2, static_bindings=2, constructors=1))
 
+    def dependency_only(self):
+        reference = path.with_name('verify-batch-class-state.py')
+        loader = importlib.util.spec_from_file_location('reference_class_init', reference)
+        state_source = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(state_source)
+        self.states[0].update(initializer=None, dependencies=[5, 6])
+        for field in self.states[0]['fields']:
+            field.update(constant=None)
+        self.exports.remove('boom_m2_body')
+        self.names.update(boom_class5=768, boom_class6=832)
+        return {'boom_batch_initialize_1': state_source.initialization_body(self.states[0])}
+
+    def plan_with_procedures(self, procedures):
+        return M.plan(self.states, self.storage, self.ctors, [0], self.fields, self.exports,
+                      initializer_procedures=procedures)
+
+    def test_class_without_own_initializer(self):
+        model = self.plan_with_procedures(self.dependency_only())
+        self.assertEqual(M.verify_linked(self.image, self.names, model)['classes'], 1)
+
+    def test_delegation_needs_actual_procedure(self):
+        self.dependency_only()
+        with self.assertRaises(ValueError):
+            self.plan()
+        with self.assertRaises(ValueError):
+            self.plan_with_procedures({})
+
+    def test_ordered_dependencies(self):
+        procedures = self.dependency_only()
+        self.states[0]['dependencies'].reverse()
+        with self.assertRaises(ValueError):
+            self.plan_with_procedures(procedures)
+
+    def test_diagnostic_is_not_a_class_initializer(self):
+        procedures = self.dependency_only()
+        self.states[0]['diagnostic'] = 'unavailable'
+        with self.assertRaises(ValueError):
+            self.plan_with_procedures(procedures)
+
+    def test_delegation_needs_all_class_symbols(self):
+        model = self.plan_with_procedures(self.dependency_only())
+        del self.names['boom_class5']
+        with self.assertRaises(ValueError):
+            M.verify_linked(self.image, self.names, model)
+
     def test_missing_body(self):
         self.exports.remove('boom_m2_body')
         with self.assertRaises(ValueError):

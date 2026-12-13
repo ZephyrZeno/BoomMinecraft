@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/LOCALE_INITIALIZATION.md) · 本轮 8 次服务端测试均进入原版 `main(String[])`，在请求初始化断词资源类时退出。
+[最新进展](docs/RESOURCE_ACTION.md) · 服务端已进入原版 `main(String[])`，目前在创建断词器缓存、调用 `clone()` 时退出。
 
 ## 文档
 

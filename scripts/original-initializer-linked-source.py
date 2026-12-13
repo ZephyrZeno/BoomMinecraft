@@ -4,6 +4,8 @@ The caller resolves public symbols against the selected COFF owners. New Java
 procedures and storage must already be source-qualified. This reader checks
 their relationships in the linked image and never runs an initializer.
 """
+import importlib.util
+from pathlib import Path
 import struct
 
 
@@ -20,20 +22,43 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def plan(states, storage, constructors, ready_indices, static_model, code_exports):
+def _check_procedures(states, procedures):
+    path = Path(__file__).with_name('verify-batch-class-state.py')
+    spec = importlib.util.spec_from_file_location('linked_initializer_state', path)
+    state_source = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(state_source)
+    for state in states:
+        name = f"boom_batch_initialize_{state['class_id']}"
+        require(name in procedures and state.get('diagnostic') is None,
+                'Missing or diagnostic initialization procedure')
+        actual = '\n'.join(line.strip() for line in procedures[name].splitlines())
+        require(actual == state_source.initialization_body(state),
+                'Class initialization dependencies or procedure differ')
+
+
+def plan(states, storage, constructors, ready_indices, static_model, code_exports, *,
+         initializer_procedures=None):
     """Index only bindings for the added classes against the complete source directories."""
     by_id = {row['class_id']: row for row in states}
     require(states and len(states) == len(by_id) and list(by_id) == storage['added_class_ids'],
             'Added classes must agree with the ordered storage delta')
     exports = set(code_exports)
+    if initializer_procedures is not None:
+        _check_procedures(states, initializer_procedures)
     required = {CLASS_MAP, ROOTS, COUNT, CTORS, FIELDS, POOL}
     roots, expected, descriptors = [], {}, []
     for cid, state in by_id.items():
         initializer = state['initializer']
         call = f'boom_batch_initialize_{cid}'
         failure = f'boom_batch_class_failure_root{cid}'
-        require(initializer and call in exports and f"boom_m{initializer['method']}_body" in exports,
-                'Each Class needs its original initialization procedure and method body')
+        require(call in exports, 'Missing Class initialization procedure')
+        if initializer is None:
+            require(initializer_procedures is not None and state['dependencies'],
+                    'A Class without <clinit> needs a verified dependency sequence')
+            required.update(f'boom_class{dep}' for dep in state['dependencies'])
+        else:
+            require(f"boom_m{initializer['method']}_body" in exports,
+                    'Missing original Class initialization method body')
         descriptors.append(dict(cid=cid, call=call, failure=failure))
         required.update((f'boom_class{cid}', call, failure))
         for field in state['fields']:
