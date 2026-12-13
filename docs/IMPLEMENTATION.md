@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 普通文件输出（v1002）
+
+六次无账号服务端启动都写出了与锁定原包逐字节一致的 JNA 临时库，随后停在库加载阶段。详见[文件写入与退出位置验证](FILE_OUTPUT_REGULAR.md)。
+
 ## 独占创建文件（v1001）
 
 五次独立运行在隔离目录创建了空文件，随后停在 `FileOutputStream.open0`。一次更早停在动态类定义。详见[文件与异常路径验证](WINDOWS_FILE_EXCLUSIVE.md)。
