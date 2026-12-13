@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 文件名过滤器（v999）
+
+已链接原始 `Native$5.accept`，每次开发启动使用独立的临时目录。五次运行停在创建目录，一次更早停在动态类定义。详见[分派地址和启动结果](JNA_FILE_FILTER.md)。
+
 ## Windows 目录枚举（v998）
 
 汇编运行时已接入 `WinNTFileSystem.list0`。六次无账号服务端运行都停在 JNA 文件名过滤器，尚未进入世界。详见[目录枚举与实际启动结果](WINDOWS_FILE_LIST.md)。

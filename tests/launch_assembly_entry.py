@@ -62,6 +62,35 @@ class Startup(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'development-prefix'):
                 A.launch(self.f.build_ref,self.pe,self.f.ver_ref,self.f.output('launch'))
         started.assert_not_called();self.assert_absent()
+    def test_child_temp_uses_the_launch_directory_without_changing_the_parent(self):
+        output=self.f.output('launch')
+        run=output/'run'
+        keys=('TMP','TEMP','TMPDIR')
+        inherited={key:'unrelated-'+key for key in keys}
+        def create(command,**kwargs):
+            self.assertEqual({key:os.environ[key] for key in keys},inherited)
+            self.assertEqual({kwargs['env'][key] for key in keys},{str(run)})
+            self.assertEqual(kwargs['env']['BOOM_TEST_KEEP'],'preserved')
+            self.assertTrue((run/'stdout.log').is_file())
+            self.assertTrue((run/'stderr.log').is_file())
+            intent=json.loads((output/'intent.json').read_bytes())
+            self.assertEqual(intent['temporary_directory'],str(run))
+            self.assertNotIn('BOOM_TEST_KEEP',json.dumps(intent))
+            return Child()
+        with mock.patch.dict(os.environ,**inherited,BOOM_TEST_KEEP='preserved'), \
+                mock.patch.object(A.subprocess,'Popen',side_effect=create):
+            result=self.run_entry()
+            self.assertEqual({key:os.environ[key] for key in keys},inherited)
+        self.assertEqual(result['temporary_directory'],str(run))
+        self.assertNotIn('BOOM_TEST_KEEP',json.dumps(result))
+    def test_child_temp_is_private_even_with_no_parent_temp_variables(self):
+        with mock.patch.dict(os.environ),mock.patch.object(A.subprocess,'Popen',return_value=Child())as started:
+            for key in ('TMP','TEMP','TMPDIR'):os.environ.pop(key,None)
+            result=self.run_entry()
+            for key in ('TMP','TEMP','TMPDIR'):
+                self.assertNotIn(key,os.environ)
+                self.assertEqual(started.call_args.kwargs['env'][key],str(self.f.output('launch')/'run'))
+        self.assertEqual(json.loads((self.f.output('launch')/'execution.json').read_bytes()),result)
     def test_resource_conflict_stops_before_process_creation(self):
         target=self.f.home/A.R.RESOURCES[1];target.write_bytes(b'preexisting-different')
         with mock.patch.object(A.subprocess,'Popen')as started:

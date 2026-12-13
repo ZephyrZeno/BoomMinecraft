@@ -45,8 +45,14 @@ def launch(build_ref, pe_ref, owner_ref, output, *, development_prefix=False, ti
     R.snapshots(inputs + [resource_ref] + target_inputs)
     run = output / 'run'
     run.mkdir()
+    # The assembly System properties provider queries GetTempPathW. Keep JNA's
+    # temporary file discovery inside this child process's fresh run directory.
+    temp = str(R.destination(run))
+    child_env = os.environ.copy()
+    child_env.update(TMP=temp, TEMP=temp, TMPDIR=temp)
     command = [str(executable)]
     R.write_json(output / 'intent.json', dict(argv=command, cwd=str(run), timeout_seconds=timeout,
+        temporary_directory=temp,
         resource_preparation=resource_ref, preparation_completed_before_process_creation=True,
         scope='development_assembly_entry' if development_prefix else 'assembly_game_entry',
         inputs=inputs, resource_targets=target_inputs, full_game_ready=ready))
@@ -55,7 +61,7 @@ def launch(build_ref, pe_ref, owner_ref, output, *, development_prefix=False, ti
     with (run / 'stdout.log').open('xb') as stdout, (run / 'stderr.log').open('xb') as stderr:
         child = None
         try:
-            child = subprocess.Popen(command, cwd=run, stdout=stdout, stderr=stderr,
+            child = subprocess.Popen(command, cwd=run, env=child_env, stdout=stdout, stderr=stderr,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
             R.write_json(output / 'owned-process.json', dict(pid=child.pid, EXE=build['EXE'],
                 CreateNoWindow=os.name == 'nt', resource_preparation=resource_ref))
@@ -74,6 +80,7 @@ def launch(build_ref, pe_ref, owner_ref, output, *, development_prefix=False, ti
     reports = [R.artifact(p) for p in sorted(run.glob('*.bin'))]
     result = dict(verified=True, scope='development_assembly_entry' if development_prefix else 'assembly_game_entry',
         actual_build=build_ref, actual_PE=pe_ref, EXE=build['EXE'], owned_PID=child.pid,
+        temporary_directory=temp,
         resource_preparation=resource_ref, preparation_completed_before_process_creation=True,
         process_exit=exit_code, natural_termination=not timed_out, timed_out=timed_out,
         elapsed_seconds=time.monotonic() - start, Native_executed=True,

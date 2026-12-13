@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/WINDOWS_FILE_LIST.md) · The original server prints help and returns normally. Recent `nogui` runs progressed past Windows directory listing and stopped at JNA’s filename filter.
+[Latest progress](docs/JNA_FILE_FILTER.md) · The original server prints help and returns normally. Most `nogui` runs passed filename filtering and stopped at Windows directory creation. Some stopped earlier during dynamic class definition.
 
 ## Documentation (Chinese)
 
