@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/NETTY_DEBUG_DISPATCH.md) · 原生程序已进入原版服务端的 `main(String[])` 并越过 Netty 日志调用。启动仍会在 JDK 的 Lambda 工厂或动态类定义处中断。
+[最新进展](docs/INT_CAPTURE_PREDICATE.md) · 原生程序已进入原版服务端的 `main(String[])` 并越过 JDK 的 Lambda 工厂。启动仍会在日志初始化或动态类定义处中断。
 
 ## 文档
 

@@ -1,5 +1,10 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 整数捕获的 Predicate 与服务端启动验证（v973）
+
+原生程序已接入 `DerInputStream` 的 Lambda 工厂。六次启动中，三次进入原版主方法并停在
+`VarHandle.compareAndSet`，三次停在动态类定义。详见[调用点与链接复核](INT_CAPTURE_PREDICATE.md)。
+
 ## Netty 日志分派与下一处动态调用（v972）
 
 2 次启动越过 Netty 日志调用并停在 JDK 的 Lambda 工厂，另 4 次停在动态类定义。
