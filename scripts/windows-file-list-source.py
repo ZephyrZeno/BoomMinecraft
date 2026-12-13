@@ -1,4 +1,4 @@
-"""Bind the legacy File.list wrapper to the Win64 assembly directory service."""
+"""Bind the WinNTFileSystem list and createDirectory wrappers to Win64 assembly."""
 import copy
 import hashlib
 import importlib.util
@@ -13,6 +13,9 @@ QUERIES = ROOT / 'native/providers/windows_file_queries.asm.inc'
 OWNER = 'java/io/WinNTFileSystem'
 DESC = '(Ljava/io/File;)[Ljava/lang/String;'
 SERVICE = 'boom_windows_file_list'
+CREATE_DESC = '(Ljava/io/File;)Z'
+CREATE_SERVICE = 'boom_windows_file_create_directory'
+OPERATIONS = {7: ('list', DESC, SERVICE), 8: ('createDirectory', CREATE_DESC, CREATE_SERVICE)}
 
 
 def load(name):
@@ -29,25 +32,30 @@ D = load('windows-directory-source')
 A, I, R, Z, require = D.A, D.I, D.R, D.Z, D.check
 
 
-def call_site(raw, method):
+def call_site(raw, method, operation=7):
+    require(operation in OPERATIONS, 'Unknown Windows directory operation')
+    wrapper, descriptor, _ = OPERATIONS[operation]
     code = raw.code(method)
-    require(method['access'] == 1 and method['name'] == 'list' and method['descriptor'] == DESC and code,
-            'Original File.list wrapper required')
+    require(method['access'] == 1 and method['name'] == wrapper and method['descriptor'] == descriptor and code,
+            'Original WinNTFileSystem wrapper required')
     ops = list(I.stream(code['bytes']))
     sites = []
     for i, op in enumerate(ops):
         if op['opcode'] != 182:
             continue
         index = op['operand']['Constant']
-        if raw.member(index) == dict(owner=OWNER, name='list0', descriptor=DESC, interface=False):
+        if raw.member(index) == dict(owner=OWNER, name=wrapper + '0', descriptor=descriptor, interface=False):
             require(i >= 2 and [x['opcode'] for x in ops[i-2:i]] == [42, 43],
                     'Expected this and the original File argument')
             sites.append(dict(PC=op['pc'], CP=index, opcode=182))
-    require(len(sites) == 1, 'Expected one list0 invocation')
+    require(len(sites) == 1, 'Expected one ' + wrapper + '0 invocation')
     return sites[0], hashlib.sha256(code['bytes']).hexdigest()
 
 
-def qualify(summary, classes, selection, trace, diagnostics, observation, pack):
+def qualify(summary, classes, selection, trace, diagnostics, observation, pack, *, operation=7):
+    require(operation in OPERATIONS, 'Unknown Windows directory operation')
+    wrapper_name, desc, _ = OPERATIONS[operation]
+    native_name = wrapper_name + '0'
     provider = json.loads(A.checked(pack).read_bytes())
     require(provider['family'] == 'normal-windows-file-queries-v1', 'Expected installed File query provider')
     metadata = provider['windows_file_queries_metadata']
@@ -70,14 +78,14 @@ def qualify(summary, classes, selection, trace, diagnostics, observation, pack):
     binary, backing = A.original_class(summary, cls)
     raw = I.Source(binary)
     require(raw.name == OWNER and hashlib.sha256(binary).hexdigest() == origin['sha256'], 'Wrong source class')
-    members = [(u, m) for u, m in zip(cls['method_ids'], raw.methods, strict=True) if m['descriptor'] == DESC]
-    wrappers = [(u, m) for u, m in members if m['name'] == 'list']
-    natives = [(u, m) for u, m in members if m['name'] == 'list0']
+    members = [(u, m) for u, m in zip(cls['method_ids'], raw.methods, strict=True) if m['descriptor'] == desc]
+    wrappers = [(u, m) for u, m in members if m['name'] == wrapper_name]
+    natives = [(u, m) for u, m in members if m['name'] == native_name]
     require(len(wrappers) == len(natives) == 1, 'Unique wrapper and native declaration required')
     caller, wrapper = wrappers[0]
     uid, method = natives[0]
-    site, digest = call_site(raw, wrapper)
-    require(selection['selected_methods'].get(str(caller)) == dict(class_id=cid, name='list', descriptor=DESC,
+    site, digest = call_site(raw, wrapper, operation)
+    require(selection['selected_methods'].get(str(caller)) == dict(class_id=cid, name=wrapper_name, descriptor=desc,
             code_sha256=digest, source_sha256=origin['sha256']), 'Original Java wrapper is missing')
     name = f'boom_m{uid}'
     require(method['access'] == 0x102 and raw.code(method) is None and str(uid) not in selection['selected_methods']
@@ -101,9 +109,9 @@ def qualify(summary, classes, selection, trace, diagnostics, observation, pack):
     require(len(rows) == 1 and rows[0]['kind'] == 3 and rows[0]['name'] == '[Ljava/lang/String;'
             and rows[0]['parent_component'] == meta['source_classes']['java/lang/String']
             and rows[0]['defining_loader'] == 'bootstrap', 'Expected the original String array type')
-    native = dict(method=uid, class_id=cid, owner=OWNER, name='list0', descriptor=DESC, access=258,
+    native = dict(method=uid, class_id=cid, owner=OWNER, name=native_name, descriptor=desc, access=258,
                   loader='bootstrap', source_id='jdk:java.base', class_sha256=origin['sha256'],
-                  operation=7, diagnostic_row=row)
+                  operation=operation, diagnostic_row=row)
     return dict(verified=True, native=native, caller=caller, site=site, array=rows[0], aliases=aliases,
                 path_field=meta['path_field']['id'], query_object=provider['object'],
                 inputs=[pack, metadata, provider['assembly'], provider['object'], types, *backing,
@@ -113,11 +121,26 @@ def qualify(summary, classes, selection, trace, diagnostics, observation, pack):
                 new_registered_root_cells=0, new_original_Java_Code=0, full_game_ready=False)
 
 
-def project(proof):
-    """Use the same extended-path conversion and source-derived aliases as the query provider."""
+def validate_native(proof, operation):
+    require(operation in OPERATIONS, 'Unknown Windows directory operation')
+    wrapper, desc, _ = OPERATIONS[operation]
     n = proof['native']
     require(proof['verified'] and (n['owner'], n['name'], n['descriptor'], n['access'], n['operation'])
-            == (OWNER, 'list0', DESC, 258, 7), 'Unexpected native entry')
+            == (OWNER, wrapper + '0', desc, 258, operation), 'Unexpected native entry')
+    return n
+
+
+def project(proof, *, create=None):
+    """Use the same extended-path conversion and source-derived aliases as the query provider."""
+    n = validate_native(proof, 7)
+    natives = [n]
+    if create is not None:
+        other = validate_native(create, 8)
+        require(other['method'] != n['method'] and other['diagnostic_row'] != n['diagnostic_row']
+                and all(n[k] == other[k] for k in ('class_id', 'class_sha256', 'loader', 'source_id'))
+                and all(proof[k] == create[k] for k in ('path_field', 'query_object', 'aliases', 'array')),
+                'Directory methods must use distinct entries and the same original File layout')
+        natives.append(other)
     uid, cid = n['method'], n['class_id']
     names = ('WFQ_FS_LAYOUT', 'WFQ_FILE_LAYOUT', 'WFQ_FILE_CLASS', 'WFQ_PATH_OFFSET',
              'WFQ_PATH_INDEX', 'WFQ_STRING_LAYOUT', 'WFQ_LENGTH', 'WFQ_CHARS')
@@ -131,29 +154,38 @@ def project(proof):
              aliases['WFQ_LENGTH'], aliases['WFQ_CHARS'], 'GetProcessHeap', 'HeapAlloc', 'HeapFree',
              'GetFullPathNameW', 'GetDriveTypeW', 'GetCurrentDirectoryW', 'GetFileAttributesW',
              'FindFirstFileW', 'FindNextFileW', 'FindClose', 'GetLastError']
-    header = 'option casemap:none\n' + ''.join(f'EXTERN {name}:BYTE\n' for name in data)
+    header = 'option casemap:none\n'
+    if create is not None:
+        header += 'WFL_ENABLE_CREATE EQU 1\n'
+        data.append(f"boom_trace_method{other['method']}")
+        procs.append('CreateDirectoryW')
+    header += ''.join(f'EXTERN {name}:BYTE\n' for name in data)
     header += ''.join(f'EXTERN {name}:PROC\n' for name in procs)
     header += ''.join(f'{name} TEXTEQU <{value}>\n' for name, value in aliases.items())
     text = QUERIES.read_text('utf8')
     start, end = 'wfq_nt_path PROC PRIVATE FRAME\n', 'wfq_nt_path ENDP\n'
     require(text.count(start) == text.count(end) == 1, 'Unique shared Windows path converter required')
     converter = text[text.index(start):text.index(end) + len(end)]
-    adapter = R.native_adapter(uid, cid, W.POOL, SERVICE, n['operation'])
-    return (header + '.code\n' + converter + KERNEL.read_text('utf8') + '\n'
-            + f'PUBLIC boom_m{uid}\nPUBLIC boom_m{uid}_native\n' + adapter + 'END\n')
+    adapters = []
+    for entry in natives:
+        method, op = entry['method'], entry['operation']
+        adapters.append(f'PUBLIC boom_m{method}\nPUBLIC boom_m{method}_native\n')
+        adapters.append(R.native_adapter(method, cid, W.POOL, OPERATIONS[op][2], op))
+    return header + '.code\n' + converter + KERNEL.read_text('utf8') + '\n' + ''.join(adapters) + 'END\n'
 
 
 def install(selection, diagnostics, proof, reference):
-    n = proof['native']
+    n = validate_native(proof, proof['native']['operation'])
     uid = str(n['method'])
     symbol = 'boom_m' + uid
     require(proof['verified'] and uid not in selection['selected_runtime_provider_natives']
-            and symbol in selection['unprovided_diagnostic_symbols'], 'Original list0 stop required')
+            and symbol in selection['unprovided_diagnostic_symbols'], 'Original directory stop required')
     updated = copy.deepcopy(selection)
     after, retirement = Z.retire(diagnostics, [symbol], factories=set(), allowed_missing=set())
     require(Z.restore(after, retirement) == diagnostics
             and retirement['retired'][0]['row'] == n['diagnostic_row'], 'Wrong native diagnostic')
-    updated['selected_runtime_provider_natives'][uid] = dict(n, family='Windows_File_list', qualified_Source=reference)
+    family = 'Windows_File_' + OPERATIONS[n['operation']][0]
+    updated['selected_runtime_provider_natives'][uid] = dict(n, family=family, qualified_Source=reference)
     updated['unprovided_diagnostic_symbols'] = sorted(set(selection['unprovided_diagnostic_symbols']) - {symbol})
     delta = A.source_difference(selection, updated)
     require(not delta['new_method_ids'] and not delta['new_Class_states']

@@ -24,10 +24,14 @@ M = load('file_list_tools', 'tests/native_memory_owner.py')
 A = F.A
 
 
-def peers(proof):
+def peers(proof, create=None):
     """Only the Java callbacks, source layouts, field map and already initialized pool are fixtures."""
     a = proof['aliases']
     uid = proof['native']['method']
+    extra_trace = ''
+    if create is not None:
+        trace = 'boom_trace_method' + str(create['native']['method'])
+        extra_trace = f'PUBLIC {trace}\n{trace} QWORD 0\n'
     field = 'boom_field_map' + str(proof['path_field'])
     array = 'boom_t' + str(proof['array']['id'])
     fs, file, string = (a[k] for k in ('WFQ_FS_LAYOUT', 'WFQ_FILE_LAYOUT', 'WFQ_STRING_LAYOUT'))
@@ -40,6 +44,7 @@ PUBLIC boom_heap_ptr, boom_trace_pool, boom_trace_method{uid}, boom_class{proof[
 boom_heap_ptr QWORD 0
 boom_trace_pool QWORD 0
 boom_trace_method{uid} QWORD 0
+{extra_trace}
 boom_class{proof['native']['class_id']} QWORD 0
 PUBLIC {fs}, {file}, {string}, {array}
 {fs} DWORD 04F424A43h,2
@@ -130,7 +135,7 @@ END
 """
 
 
-def exercise(dll, proof, root):
+def exercise(dll, proof, root, create=None):
     lib = c.WinDLL(str(dll))
     ptr, dword, qword = c.c_void_p, c.c_uint32, c.c_uint64
 
@@ -145,11 +150,12 @@ def exercise(dll, proof, root):
     def read(p):
         return qword.from_address(p).value
 
-    create = proc('boom_heap_create', ptr, qword)
+    create_heap = proc('boom_heap_create', ptr, qword)
     alloc = proc('boom_heap_alloc', ptr, ptr, qword, dword, ptr)
     destroy = proc('boom_heap_destroy', None, ptr)
     call = proc('boom_m' + str(proof['native']['method']) + '_native', ptr, ptr, ptr)
-    heap = create(16 << 20)
+    mkdir = None if create is None else proc('boom_m' + str(create['native']['method']) + '_native', qword, ptr, ptr)
+    heap = create_heap(16 << 20)
     assert heap
     qword.in_dll(lib, 'boom_heap_ptr').value = heap
     results = []
@@ -158,7 +164,7 @@ def exercise(dll, proof, root):
         array_type = addr('boom_t' + str(proof['array']['id']))
         assert fs
 
-        def run(label, path, expected, *, error=0, pending=0):
+        def run(label, path, expected, *, error=0, pending=0, create_dir=False):
             ctx = (qword * 4)(pending, 0, 0, 71)
             file = 0
             if path is not None:
@@ -172,8 +178,11 @@ def exercise(dll, proof, root):
                 qword.from_address(text + 8).value = len(encoded) // 2
                 qword.from_address(file).value = text
             argv = (qword * 2)(fs, file)
-            result = call(ctx, argv)
+            result = (mkdir if create_dir else call)(ctx, argv)
             assert list(ctx) == [error, 0, 0, 71], (label, list(ctx))
+            if create_dir:
+                assert result in (0, 1) and (expected is None or result == expected), (label, result)
+                return result
             if expected is None:
                 assert result is None, label
             else:
@@ -223,6 +232,50 @@ def exercise(dll, proof, root):
         fail.value = 0
         with ThreadPoolExecutor(max_workers=4) as pool:
             results.extend(pool.map(lambda i: run('parallel-' + str(i), root, names), range(24)))
+        if mkdir is not None:
+            def check(label, path, expected, **kwargs):
+                run(label, path, expected, create_dir=True, **kwargs)
+                results.append(label)
+
+            check('mkdir-null', None, False, error=4)
+            check('mkdir-pending', root/'pending', False, pending=17, error=17)
+            check('mkdir-empty', '', False)
+            check('mkdir-file', root/'single', False)
+            check('mkdir-existing', root/'subdir', False)
+            check('mkdir-missing-parent', root/'absent'/'child', False)
+            check('mkdir-invalid', str(root/'truncated') + '\0ignored', False)
+            assert all(not (root/n).exists() for n in ('pending', 'absent', 'truncated'))
+            assert (root/'single').is_file()
+            new = root/'测试目录-\U0001f600'
+            check('mkdir-unicode', new, True)
+            assert new.is_dir()
+            check('mkdir-repeat', new, False)
+            results.append(run('mkdir-list', new, []))
+            long_parent = new/('x' * 120)
+            wide = Path('\\\\?\\' + str(long_parent))
+            wide.mkdir()
+            leaf = 'y' * 120
+            try:
+                check('mkdir-extended', long_parent/leaf, True)
+                assert (wide/leaf).is_dir()
+                check('mkdir-extended-existing', long_parent/leaf, False)
+            finally:
+                if (wide/leaf).is_dir():
+                    (wide/leaf).rmdir()
+                wide.rmdir()
+            # All workers call the actual assembly service with independent contexts.
+            from threading import Barrier
+            start = Barrier(4, timeout=10)
+
+            def compete(i):
+                start.wait()
+                return run('mkdir-concurrent-' + str(i), new/'shared', None, create_dir=True)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                winners = list(pool.map(compete, range(4)))
+            assert sum(winners) == 1 and (new/'shared').is_dir()
+            results.append('mkdir-one-winner')
+            results.append(run('mkdir-list-after-race', new, ['shared']))
     finally:
         destroy(heap)
     return results
@@ -234,12 +287,17 @@ def run(machine, output):
     assert out.is_relative_to(ROOT / '.boom') and not out.exists()
     ref = A.artifact(machine)
     data = json.loads(A.checked(ref).read_bytes())
-    proof = json.loads(A.checked(data['native_Source']).read_bytes())
+    native = json.loads(A.checked(data['native_Source']).read_bytes())
+    create = native if native['native']['operation'] == 8 else None
+    selection = json.loads(A.checked(data['selection_source']).read_bytes())
+    list_ref = selection['previous_list_binding'] if create else data['native_Source']
+    proof = json.loads(A.checked(list_ref).read_bytes())
     unit, = [r for r in data['units'] if r['role'] == 'WinNTFileSystem-list-native']
     assert data['verified'] and unit['complete_COFF_equal'] and proof['path_field'] >= 0
     assert proof['aliases']['WFQ_PATH_OFFSET'] == 0
+    assert A.checked(unit['assembly']).read_text('utf8') == F.project(proof, create=create)
     out.mkdir(parents=True)
-    pins = [ref, data['native_Source'], unit['object'], unit['assembly'], unit['canonical_object']]
+    pins = [ref, data['native_Source'], data['selection_source'], list_ref, unit['object'], unit['assembly'], unit['canonical_object']]
     pins.extend(A.artifact(p) for p in (__file__, M.__file__, F.__file__, F.KERNEL,
                                         M.TOOLS/'ml64.exe', M.TOOLS/'link.exe', M.SDK))
 
@@ -252,7 +310,7 @@ def run(machine, output):
         pins.append(A.artifact(log))
 
     fixture = out/'fixture.asm'
-    fixture.write_text(peers(proof), encoding='utf8', newline='\n')
+    fixture.write_text(peers(proof, create), encoding='utf8', newline='\n')
     objects = []
     for path in (fixture, ROOT/'native/runtime/heap.asm', ROOT/'native/runtime/objects.asm'):
         obj = out/(path.stem + '.obj')
@@ -262,17 +320,20 @@ def run(machine, output):
     dll = out/'list-test.dll'
     exports = ['boom_heap_create', 'boom_heap_alloc', 'boom_heap_destroy',
                'boom_m' + str(proof['native']['method']) + '_native']
+    if create:
+        exports.append('boom_m' + str(create['native']['method']) + '_native')
     exports.extend(n + ',DATA' for n in ['boom_heap_ptr', 'fail_string', 'boom_t' + str(proof['array']['id']),
                    *[proof['aliases'][k] for k in ('WFQ_FS_LAYOUT', 'WFQ_STRING_LAYOUT', 'WFQ_FILE_LAYOUT')]])
     invoke('link', [M.TOOLS/'link.exe', '/nologo', '/dll', '/noentry', '/machine:x64', '/nodefaultlib',
                     '/out:' + str(dll), A.checked(unit['object']), *objects, M.SDK, *['/export:' + n for n in exports]])
     pins.append(A.artifact(dll))
     with tempfile.TemporaryDirectory(dir=out) as directory:
-        results = exercise(dll, proof, Path(directory))
+        results = exercise(dll, proof, Path(directory), create)
     for item in pins:
         A.checked(item)
     M.write(out/'verification.json', dict(verified=True, native_results=results, machine=ref,
-            real_assembly_heap=True, real_Win32_enumeration=True, fixture_Java_callbacks=True,
+            real_assembly_heap=True, real_Win32_enumeration=True, real_Win32_mkdir=create is not None,
+            fixture_Java_callbacks=True,
             inputs=pins, full_game_ready=False))
     print('Native cases', len(results), flush=True)
 

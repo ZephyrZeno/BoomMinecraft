@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 创建目录（v1000）
+
+六次无账号启动都创建了隔离的 JNA 子目录，下一处缺失方法为 `createFileExclusively0`。详见[汇编实现与原版运行结果](WINDOWS_FILE_MKDIR.md)。
+
 ## JNA 文件名过滤器（v999）
 
 已链接原始 `Native$5.accept`，每次开发启动使用独立的临时目录。五次运行停在创建目录，一次更早停在动态类定义。详见[分派地址和启动结果](JNA_FILE_FILTER.md)。

@@ -1,8 +1,21 @@
-; WinNTFileSystem.list0(Context32, argv, WFQ40, operation).
+; WinNTFileSystem.list0 and createDirectory0(Context32, argv, WFQ40, operation).
 ; The existing query provider owns the published File.path field and String factory.
 .code
 PUBLIC boom_windows_file_list
-boom_windows_file_list PROC FRAME
+boom_windows_file_list PROC
+ mov r10d,7
+ jmp wfl_path
+boom_windows_file_list ENDP
+
+IFDEF WFL_ENABLE_CREATE
+PUBLIC boom_windows_file_create_directory
+boom_windows_file_create_directory PROC
+ mov r10d,8
+ jmp wfl_path
+boom_windows_file_create_directory ENDP
+ENDIF
+
+wfl_path PROC PRIVATE FRAME
  push rbx
  .pushreg rbx
  push rsi
@@ -29,8 +42,9 @@ boom_windows_file_list PROC FRAME
  jz wfl_return
  cmp DWORD PTR [rbx],0
  jne wfl_return
- cmp r9d,7
+ cmp r9d,r10d
  jne wfl_bad
+ mov DWORD PTR [rsp+40],r10d
  test rsi,rsi
  jz wfl_bad
  cmp DWORD PTR [rsi],059514657h
@@ -158,7 +172,13 @@ wfl_copy:
  jae wfl_copied
  mov ax,WORD PTR [r12+rdx*2]
  test ax,ax
- jz wfl_copied
+ jnz wfl_copy_unit
+ ; Do not create a directory from a truncated path, even if the caller
+ ; bypassed the invalid-path check in the original File.mkdir method.
+ cmp DWORD PTR [rsp+40],7
+ jne wfl_release
+ jmp wfl_copied
+wfl_copy_unit:
  mov WORD PTR [rdi+rdx*2],ax
  inc edx
  jmp wfl_copy
@@ -167,11 +187,25 @@ wfl_copied:
  mov rcx,rdi
  lea r8,[rdi+r15*2+32]
  call wfq_nt_path
+IFDEF WFL_ENABLE_CREATE
+ cmp DWORD PTR [rsp+40],8
+ jne wfl_list
+ ; One request, no parent creation or preflight. Only the winning caller
+ ; gets true when several workers request the same directory.
+ mov rcx,rax
+ xor edx,edx
+ call CreateDirectoryW
+ test eax,eax
+ setnz r13b
+ jmp wfl_release
+wfl_list:
+ENDIF
  mov rcx,rbx
  mov rdx,QWORD PTR [rsi+32]
  mov r8,rax
  call wfl_enumerate
  mov r13,rax
+wfl_release:
  mov rcx,r14
  xor edx,edx
  mov r8,rdi
@@ -203,7 +237,7 @@ wfl_return:
  pop rsi
  pop rbx
  ret
-boom_windows_file_list ENDP
+wfl_path ENDP
 
 ; Allocate an exact typed String[] and copy the initialized prefix.
 ; RCX = Context32, EDX = capacity, R8 = previous array, R9D = used length.
