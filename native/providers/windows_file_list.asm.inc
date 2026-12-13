@@ -1,4 +1,4 @@
-; WinNTFileSystem.list0 and createDirectory0(Context32, argv, WFQ40, operation).
+; WinNTFileSystem paths (Context32, argv, WFQ40, operation).
 ; The existing query provider owns the published File.path field and String factory.
 .code
 PUBLIC boom_windows_file_list
@@ -13,6 +13,14 @@ boom_windows_file_create_directory PROC
  mov r10d,8
  jmp wfl_path
 boom_windows_file_create_directory ENDP
+ENDIF
+
+IFDEF WFL_ENABLE_EXCLUSIVE
+PUBLIC boom_windows_file_create_exclusive
+boom_windows_file_create_exclusive PROC
+ mov r10d,9
+ jmp wfl_path
+boom_windows_file_create_exclusive ENDP
 ENDIF
 
 wfl_path PROC PRIVATE FRAME
@@ -71,6 +79,14 @@ wfl_path PROC PRIVATE FRAME
  call boom_object_check
  test rax,rax
  jz wfl_return
+IFDEF WFL_ENABLE_EXCLUSIVE
+ ; createFileExclusively0 takes a String directly.
+ cmp DWORD PTR [rsp+40],9
+ jne wfl_from_file
+ mov r15,QWORD PTR [r12+8]
+ jmp wfl_string
+wfl_from_file:
+ENDIF
  ; initIDs publishes a checked field record. Subclasses use the inherited field map.
  mov rcx,QWORD PTR [rsi+16]
  test rcx,rcx
@@ -114,6 +130,7 @@ wfl_path PROC PRIVATE FRAME
  test rax,rax
  jz wfl_return
  mov r15,QWORD PTR [rax]
+wfl_string:
  test r15,r15
  jz wfl_null
  mov rcx,QWORD PTR [boom_heap_ptr]
@@ -173,8 +190,7 @@ wfl_copy:
  mov ax,WORD PTR [r12+rdx*2]
  test ax,ax
  jnz wfl_copy_unit
- ; Do not create a directory from a truncated path, even if the caller
- ; bypassed the invalid-path check in the original File.mkdir method.
+ ; Never create a file or directory from a truncated path.
  cmp DWORD PTR [rsp+40],7
  jne wfl_release
  jmp wfl_copied
@@ -187,6 +203,17 @@ wfl_copied:
  mov rcx,rdi
  lea r8,[rdi+r15*2+32]
  call wfq_nt_path
+IFDEF WFL_ENABLE_EXCLUSIVE
+ cmp DWORD PTR [rsp+40],9
+ jne wfl_from_object
+ mov rcx,rbx
+ mov rdx,rsi
+ mov r8,rax
+ call wfx_create
+ mov r13,rax
+ jmp wfl_release
+wfl_from_object:
+ENDIF
 IFDEF WFL_ENABLE_CREATE
  cmp DWORD PTR [rsp+40],8
  jne wfl_list

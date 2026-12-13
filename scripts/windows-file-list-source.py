@@ -1,4 +1,4 @@
-"""Bind the WinNTFileSystem list and createDirectory wrappers to Win64 assembly."""
+"""Bind WinNTFileSystem listing, directory creation and exclusive file creation."""
 import copy
 import hashlib
 import importlib.util
@@ -9,13 +9,17 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / 'native/providers/windows_file_list.asm.inc'
+EXCLUSIVE = ROOT / 'native/providers/windows_file_exclusive.asm.inc'
 QUERIES = ROOT / 'native/providers/windows_file_queries.asm.inc'
 OWNER = 'java/io/WinNTFileSystem'
 DESC = '(Ljava/io/File;)[Ljava/lang/String;'
 SERVICE = 'boom_windows_file_list'
 CREATE_DESC = '(Ljava/io/File;)Z'
 CREATE_SERVICE = 'boom_windows_file_create_directory'
-OPERATIONS = {7: ('list', DESC, SERVICE), 8: ('createDirectory', CREATE_DESC, CREATE_SERVICE)}
+EXCLUSIVE_DESC = '(Ljava/lang/String;)Z'
+EXCLUSIVE_SERVICE = 'boom_windows_file_create_exclusive'
+OPERATIONS = {7: ('list', DESC, SERVICE), 8: ('createDirectory', CREATE_DESC, CREATE_SERVICE),
+              9: ('createFileExclusively', EXCLUSIVE_DESC, EXCLUSIVE_SERVICE)}
 
 
 def load(name):
@@ -46,7 +50,7 @@ def call_site(raw, method, operation=7):
         index = op['operand']['Constant']
         if raw.member(index) == dict(owner=OWNER, name=wrapper + '0', descriptor=descriptor, interface=False):
             require(i >= 2 and [x['opcode'] for x in ops[i-2:i]] == [42, 43],
-                    'Expected this and the original File argument')
+                    'Expected this and the original path argument')
             sites.append(dict(PC=op['pc'], CP=index, opcode=182))
     require(len(sites) == 1, 'Expected one ' + wrapper + '0 invocation')
     return sites[0], hashlib.sha256(code['bytes']).hexdigest()
@@ -65,12 +69,18 @@ def qualify(summary, classes, selection, trace, diagnostics, observation, pack, 
     source = A.checked(provider['assembly']).read_text('utf8')
     require(W.data(meta) in source and QUERIES.read_text('utf8').strip() in source,
             'File query pool or path implementation differs')
-    for item in meta['original_java'][:2]:
+    callbacks = meta['original_java'][:3 if operation == 9 else 2]
+    if operation == 9:
+        error = callbacks[2]
+        require((error['owner'], error['name'], error['descriptor']) == W.JAVA[2]
+                and any(c['class_id'] == error['class_id'] for c in selection['selected_classes']),
+                'Selected IOException class and original constructor required')
+    for item in callbacks:
         uid = item['method']
         require(selection['selected_methods'].get(str(uid)) == dict(
             class_id=item['class_id'], name=item['name'], descriptor=item['descriptor'],
             source_sha256=item['class_sha256'], code_sha256=item['code_sha256']),
-            'Original String callback must already be selected')
+            'Original Windows path callback must already be selected')
     cls = classes[meta['owner']]
     origin, cid = cls['origin'], cls['id']
     require(cls['name'] == OWNER and origin['loader'] == 'bootstrap' and origin['source_id'] == 'jdk:java.base'
@@ -115,6 +125,7 @@ def qualify(summary, classes, selection, trace, diagnostics, observation, pack, 
     return dict(verified=True, native=native, caller=caller, site=site, array=rows[0], aliases=aliases,
                 path_field=meta['path_field']['id'], query_object=provider['object'],
                 inputs=[pack, metadata, provider['assembly'], provider['object'], types, *backing,
+                        *([A.artifact(EXCLUSIVE)] if operation == 9 else []),
                         *meta['native_sources'].values(), *[A.artifact(p) for p in (
                             __file__, KERNEL, QUERIES, W.__file__, S.__file__, D.__file__,
                             A.__file__, I.__file__, R.__file__, Z.__file__)]],
@@ -130,16 +141,19 @@ def validate_native(proof, operation):
     return n
 
 
-def project(proof, *, create=None):
+def project(proof, *, create=None, exclusive=None):
     """Use the same extended-path conversion and source-derived aliases as the query provider."""
     n = validate_native(proof, 7)
     natives = [n]
-    if create is not None:
-        other = validate_native(create, 8)
-        require(other['method'] != n['method'] and other['diagnostic_row'] != n['diagnostic_row']
+    for op, binding in ((8, create), (9, exclusive)):
+        if binding is None:
+            continue
+        other = validate_native(binding, op)
+        require(all(other['method'] != entry['method'] and other['diagnostic_row'] != entry['diagnostic_row']
+                    for entry in natives)
                 and all(n[k] == other[k] for k in ('class_id', 'class_sha256', 'loader', 'source_id'))
-                and all(proof[k] == create[k] for k in ('path_field', 'query_object', 'aliases', 'array')),
-                'Directory methods must use distinct entries and the same original File layout')
+                and all(proof[k] == binding[k] for k in ('path_field', 'query_object', 'aliases', 'array')),
+                'File operations require distinct entries and the same original layouts')
         natives.append(other)
     uid, cid = n['method'], n['class_id']
     names = ('WFQ_FS_LAYOUT', 'WFQ_FILE_LAYOUT', 'WFQ_FILE_CLASS', 'WFQ_PATH_OFFSET',
@@ -155,10 +169,18 @@ def project(proof, *, create=None):
              'GetFullPathNameW', 'GetDriveTypeW', 'GetCurrentDirectoryW', 'GetFileAttributesW',
              'FindFirstFileW', 'FindNextFileW', 'FindClose', 'GetLastError']
     header = 'option casemap:none\n'
+    data.extend(f"boom_trace_method{entry['method']}" for entry in natives[1:])
     if create is not None:
         header += 'WFL_ENABLE_CREATE EQU 1\n'
-        data.append(f"boom_trace_method{other['method']}")
         procs.append('CreateDirectoryW')
+    if exclusive is not None:
+        header += 'WFL_ENABLE_EXCLUSIVE EQU 1\n'
+        aliases.update({name: proof['aliases'][name] for name in (
+            'WFQ_ERROR_CLASS', 'WFQ_ERROR_LAYOUT', 'WFQ_ERROR_CTOR', 'WFQ_THROWABLE_TYPE')})
+        data.extend([aliases['WFQ_ERROR_CLASS'], aliases['WFQ_ERROR_LAYOUT'], aliases['WFQ_THROWABLE_TYPE'],
+                     'boom_runtime_type_map'])
+        procs.extend(['CreateFileW', 'CloseHandle', 'FormatMessageW', 'boom_exception_set32',
+                      'boom_object_new', aliases['WFQ_ERROR_CTOR']])
     header += ''.join(f'EXTERN {name}:BYTE\n' for name in data)
     header += ''.join(f'EXTERN {name}:PROC\n' for name in procs)
     header += ''.join(f'{name} TEXTEQU <{value}>\n' for name, value in aliases.items())
@@ -171,7 +193,8 @@ def project(proof, *, create=None):
         method, op = entry['method'], entry['operation']
         adapters.append(f'PUBLIC boom_m{method}\nPUBLIC boom_m{method}_native\n')
         adapters.append(R.native_adapter(method, cid, W.POOL, OPERATIONS[op][2], op))
-    return header + '.code\n' + converter + KERNEL.read_text('utf8') + '\n' + ''.join(adapters) + 'END\n'
+    extra = EXCLUSIVE.read_text('utf8') if exclusive is not None else ''
+    return header + '.code\n' + converter + extra + KERNEL.read_text('utf8') + '\n' + ''.join(adapters) + 'END\n'
 
 
 def install(selection, diagnostics, proof, reference):

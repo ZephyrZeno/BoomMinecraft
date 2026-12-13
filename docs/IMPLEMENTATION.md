@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 独占创建文件（v1001）
+
+五次独立运行在隔离目录创建了空文件，随后停在 `FileOutputStream.open0`。一次更早停在动态类定义。详见[文件与异常路径验证](WINDOWS_FILE_EXCLUSIVE.md)。
+
 ## Windows 创建目录（v1000）
 
 六次无账号启动都创建了隔离的 JNA 子目录，下一处缺失方法为 `createFileExclusively0`。详见[汇编实现与原版运行结果](WINDOWS_FILE_MKDIR.md)。

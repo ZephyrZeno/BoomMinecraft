@@ -24,14 +24,59 @@ M = load('file_list_tools', 'tests/native_memory_owner.py')
 A = F.A
 
 
-def peers(proof, create=None):
+def exception_peers(aliases):
+    """A one-row type map for the real exception, type lookup and assignability routines."""
+    layout, cls, ctor, throwable = (aliases['WFQ_' + name] for name in (
+        'ERROR_LAYOUT', 'ERROR_CLASS', 'ERROR_CTOR', 'THROWABLE_TYPE'))
+    return f"""
+.data
+ALIGN 8
+PUBLIC {layout},{cls},{throwable},boom_runtime_type_map
+{cls} QWORD 0
+{layout} DWORD 04F424A43h,2
+ QWORD 8
+ DWORD 1,1
+{throwable} DWORD 054595045h,1,1,0
+ QWORD 0,0,0
+ioParents QWORD OFFSET {throwable}
+ioType DWORD 054595045h,1,1,0
+ QWORD OFFSET {throwable},OFFSET ioParents
+ DWORD 1,0
+ioRow QWORD OFFSET {layout},OFFSET ioType
+ DWORD 0,0
+ QWORD 8
+ DWORD 1,0
+boom_runtime_type_map DWORD 052545950h,1,1,1
+ QWORD OFFSET ioRow,0
+.code
+PUBLIC {ctor},boom_mirror_load,boom_mirror_typeid,boom_runtime_lookup_indexed
+{ctor} PROC
+ mov rax,[rdx]
+ mov r8,[rdx+8]
+ mov [rax],r8
+ ret
+{ctor} ENDP
+boom_mirror_load PROC
+ ud2
+boom_mirror_load ENDP
+boom_mirror_typeid PROC
+ ud2
+boom_mirror_typeid ENDP
+boom_runtime_lookup_indexed PROC
+ ud2
+boom_runtime_lookup_indexed ENDP
+"""
+
+
+def peers(proof, create=None, exclusive=None):
     """Only the Java callbacks, source layouts, field map and already initialized pool are fixtures."""
     a = proof['aliases']
     uid = proof['native']['method']
     extra_trace = ''
-    if create is not None:
-        trace = 'boom_trace_method' + str(create['native']['method'])
-        extra_trace = f'PUBLIC {trace}\n{trace} QWORD 0\n'
+    for binding in (create, exclusive):
+        if binding is not None:
+            trace = 'boom_trace_method' + str(binding['native']['method'])
+            extra_trace += f'PUBLIC {trace}\n{trace} QWORD 0\n'
     field = 'boom_field_map' + str(proof['path_field'])
     array = 'boom_t' + str(proof['array']['id'])
     fs, file, string = (a[k] for k in ('WFQ_FS_LAYOUT', 'WFQ_FILE_LAYOUT', 'WFQ_STRING_LAYOUT'))
@@ -71,7 +116,7 @@ fail_string DWORD 0
 .code
 PUBLIC boom_class_ensure32,boom_trace_enter,boom_trace_leave
 boom_class_ensure32 PROC
- ud2
+ {'ret' if exclusive else 'ud2'}
 boom_class_ensure32 ENDP
 boom_trace_enter PROC
  ud2
@@ -131,11 +176,12 @@ fixture_return:
  pop rbx
  ret
 boom_java_property_copy ENDP
+{exception_peers(a) if exclusive else ''}
 END
 """
 
 
-def exercise(dll, proof, root, create=None):
+def exercise(dll, proof, root, create=None, exclusive=None):
     lib = c.WinDLL(str(dll))
     ptr, dword, qword = c.c_void_p, c.c_uint32, c.c_uint64
 
@@ -155,6 +201,7 @@ def exercise(dll, proof, root, create=None):
     destroy = proc('boom_heap_destroy', None, ptr)
     call = proc('boom_m' + str(proof['native']['method']) + '_native', ptr, ptr, ptr)
     mkdir = None if create is None else proc('boom_m' + str(create['native']['method']) + '_native', qword, ptr, ptr)
+    create_file = None if not exclusive else proc('boom_m' + str(exclusive['native']['method']) + '_native', qword, ptr, ptr)
     heap = create_heap(16 << 20)
     assert heap
     qword.in_dll(lib, 'boom_heap_ptr').value = heap
@@ -164,9 +211,9 @@ def exercise(dll, proof, root, create=None):
         array_type = addr('boom_t' + str(proof['array']['id']))
         assert fs
 
-        def run(label, path, expected, *, error=0, pending=0, create_dir=False):
+        def run(label, path, expected, *, error=0, pending=0, create_dir=False, create_new=False):
             ctx = (qword * 4)(pending, 0, 0, 71)
-            file = 0
+            file = text = 0
             if path is not None:
                 encoded = str(path).encode('utf-16le')
                 buf = alloc(heap, len(encoded), 0, 261)
@@ -177,10 +224,19 @@ def exercise(dll, proof, root, create=None):
                 qword.from_address(text).value = buf
                 qword.from_address(text + 8).value = len(encoded) // 2
                 qword.from_address(file).value = text
-            argv = (qword * 2)(fs, file)
-            result = (mkdir if create_dir else call)(ctx, argv)
-            assert list(ctx) == [error, 0, 0, 71], (label, list(ctx))
-            if create_dir:
+            argv = (qword * 2)(fs, text if create_new else file)
+            target = create_file if create_new else mkdir if create_dir else call
+            result = target(ctx, argv)
+            if error == 16:
+                assert list(ctx) == [16, 0, ctx[2], 71] and ctx[2], (label, list(ctx))
+                assert read(ctx[2] - 8) == addr(proof['aliases']['WFQ_ERROR_LAYOUT'])
+                message = read(ctx[2])
+                assert message and read(message - 8) == 261
+                value = c.string_at(message, read(message - 16)).decode('utf-16le')
+                assert value == c.FormatError(3).rstrip('\r\n.'), (label, value)
+            else:
+                assert list(ctx) == [error, 0, 0, 71], (label, list(ctx))
+            if create_dir or create_new:
                 assert result in (0, 1) and (expected is None or result == expected), (label, result)
                 return result
             if expected is None:
@@ -276,6 +332,49 @@ def exercise(dll, proof, root, create=None):
             assert sum(winners) == 1 and (new/'shared').is_dir()
             results.append('mkdir-one-winner')
             results.append(run('mkdir-list-after-race', new, ['shared']))
+        if exclusive:
+            def check_file(label, path, expected, **kwargs):
+                run(label, path, expected, create_new=True, **kwargs)
+                results.append(label)
+
+            check_file('file-null', None, False, error=4)
+            check_file('file-pending', root/'pending', False, pending=17, error=17)
+            check_file('file-invalid', str(root/'truncated') + '\0extra', False)
+            assert not (root/'truncated').exists() and not (root/'pending').exists()
+            check_file('file-directory', root/'subdir', False)
+            check_file('file-no-parent', root/'absent'/'leaf', False, error=16)
+            fail.value = 1
+            check_file('file-message-oom', root/'absent'/'leaf', False, error=3)
+            fail.value = 0
+            assert not (root/'absent').exists()
+            leaf = root/'文件-\U0001f680.tmp'
+            check_file('file-unicode', leaf, True)
+            assert leaf.is_file() and leaf.stat().st_size == 0
+            leaf.write_bytes(b'unchanged')
+            check_file('file-no-replace', leaf, False)
+            assert leaf.read_bytes() == b'unchanged'
+            parent = root/('x' * 110)
+            wide = Path('\\\\?\\' + str(parent))
+            wide.mkdir()
+            name = 'z' * 120
+            try:
+                check_file('file-long', parent/name, True)
+                check_file('file-long-existing', parent/name, False)
+                assert (wide/name).is_file()
+            finally:
+                (wide/name).unlink(missing_ok=True)
+                wide.rmdir()
+            from threading import Barrier
+            barrier = Barrier(4, timeout=10)
+
+            def create_once(i):
+                barrier.wait()
+                return run('create-once-' + str(i), root/'single-winner', None, create_new=True)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                winners = list(pool.map(create_once, range(4)))
+            assert sum(winners) == 1 and (root/'single-winner').is_file()
+            results.append('file-one-winner')
     finally:
         destroy(heap)
     return results
@@ -288,14 +387,17 @@ def run(machine, output):
     ref = A.artifact(machine)
     data = json.loads(A.checked(ref).read_bytes())
     native = json.loads(A.checked(data['native_Source']).read_bytes())
-    create = native if native['native']['operation'] == 8 else None
     selection = json.loads(A.checked(data['selection_source']).read_bytes())
-    list_ref = selection['previous_list_binding'] if create else data['native_Source']
+    exclusive = native if native['native']['operation'] == 9 else None
+    create = native if native['native']['operation'] == 8 else None
+    if exclusive:
+        create = json.loads(A.checked(selection['previous_mkdir_binding']).read_bytes())
+    list_ref = selection.get('previous_list_binding', data['native_Source'])
     proof = json.loads(A.checked(list_ref).read_bytes())
     unit, = [r for r in data['units'] if r['role'] == 'WinNTFileSystem-list-native']
     assert data['verified'] and unit['complete_COFF_equal'] and proof['path_field'] >= 0
     assert proof['aliases']['WFQ_PATH_OFFSET'] == 0
-    assert A.checked(unit['assembly']).read_text('utf8') == F.project(proof, create=create)
+    assert A.checked(unit['assembly']).read_text('utf8') == F.project(proof, create=create, exclusive=exclusive)
     out.mkdir(parents=True)
     pins = [ref, data['native_Source'], data['selection_source'], list_ref, unit['object'], unit['assembly'], unit['canonical_object']]
     pins.extend(A.artifact(p) for p in (__file__, M.__file__, F.__file__, F.KERNEL,
@@ -310,9 +412,13 @@ def run(machine, output):
         pins.append(A.artifact(log))
 
     fixture = out/'fixture.asm'
-    fixture.write_text(peers(proof, create), encoding='utf8', newline='\n')
+    fixture.write_text(peers(proof, create, exclusive), encoding='utf8', newline='\n')
     objects = []
-    for path in (fixture, ROOT/'native/runtime/heap.asm', ROOT/'native/runtime/objects.asm'):
+    modules = ['heap', 'objects']
+    if exclusive:
+        pins.extend([A.artifact(F.EXCLUSIVE), selection['previous_mkdir_binding']])
+        modules.extend(['exceptions', 'runtime_types', 'types'])
+    for path in [fixture, *(ROOT/'native/runtime'/(m + '.asm') for m in modules)]:
         obj = out/(path.stem + '.obj')
         invoke(path.stem, [M.TOOLS/'ml64.exe', '/nologo', '/c', '/Fo' + str(obj), path])
         objects.append(obj)
@@ -322,17 +428,21 @@ def run(machine, output):
                'boom_m' + str(proof['native']['method']) + '_native']
     if create:
         exports.append('boom_m' + str(create['native']['method']) + '_native')
+    if exclusive:
+        exports.append('boom_m' + str(exclusive['native']['method']) + '_native')
+        exports.append(proof['aliases']['WFQ_ERROR_LAYOUT'] + ',DATA')
     exports.extend(n + ',DATA' for n in ['boom_heap_ptr', 'fail_string', 'boom_t' + str(proof['array']['id']),
                    *[proof['aliases'][k] for k in ('WFQ_FS_LAYOUT', 'WFQ_STRING_LAYOUT', 'WFQ_FILE_LAYOUT')]])
     invoke('link', [M.TOOLS/'link.exe', '/nologo', '/dll', '/noentry', '/machine:x64', '/nodefaultlib',
                     '/out:' + str(dll), A.checked(unit['object']), *objects, M.SDK, *['/export:' + n for n in exports]])
     pins.append(A.artifact(dll))
     with tempfile.TemporaryDirectory(dir=out) as directory:
-        results = exercise(dll, proof, Path(directory), create)
+        results = exercise(dll, proof, Path(directory), create, exclusive)
     for item in pins:
         A.checked(item)
     M.write(out/'verification.json', dict(verified=True, native_results=results, machine=ref,
             real_assembly_heap=True, real_Win32_enumeration=True, real_Win32_mkdir=create is not None,
+            real_Win32_exclusive=exclusive is not None, assembly_exception_propagation=exclusive is not None,
             fixture_Java_callbacks=True,
             inputs=pins, full_game_ready=False))
     print('Native cases', len(results), flush=True)
