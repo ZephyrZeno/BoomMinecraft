@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/HARDWARE_LINK.md) · The original server prints help and returns normally. With `nogui`, it now gets past hardware factory initialization and stops at the call to retrieve processor information.
+[Latest progress](docs/PROCESSOR_GETTERS.md) · The original server prints help and returns normally. With `nogui`, it now reaches Windows processor creation and stops while JNA sets structure alignment.
 
 ## Documentation (Chinese)
 

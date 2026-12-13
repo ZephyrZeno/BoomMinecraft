@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 处理器和内存查询（v996）
+
+原版服务端已链接 `getProcessor()` 和 `getMemory()`。六次独立运行均进入 Windows 处理器创建流程，首个缺失方法是 JNA 的 `Structure.setAlignType(int)`。详见[处理器查询与字段验证](PROCESSOR_GETTERS.md)。
+
 ## 接入硬件工厂（v995）
 
 原版服务端已接入四个捕获当前对象的工厂及 88 个原始方法。六次独立运行均越过之前的构造方法，停在调用 `HardwareAbstractionLayer.getProcessor()` 的位置。详见[服务端链接与首次处理器查询](HARDWARE_LINK.md)。
