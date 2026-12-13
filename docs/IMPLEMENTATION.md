@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 整数构造函数与反射入口（v1008）
+
+52 个原版构造函数及其反射入口已接入汇编程序。六次独立启动均越过 `WinDef.DWORD()` 的旧诊断，停在 `IntegerType.setValue(long)`。详见[批量翻译与反射验证](JNA_INTEGER_CONSTRUCTORS.md)。
+
 ## JNA 默认值与构造函数诊断（v1007）
 
 原版 `NativeMappedConverter.defaultValue()` 已接入汇编程序。启动时最早报告的错误指向 `WinDef.DWORD()`，其原始字节码已单独翻译，待链接。详见[虚调用验证与构造函数定位](JNA_MAPPED_DEFAULT.md)。
