@@ -1,0 +1,133 @@
+"""Mixed method-directory gaps and ordinary diagnostic replacements."""
+from copy import deepcopy
+from hashlib import sha256
+import importlib.util
+from pathlib import Path
+import unittest
+
+import original_stack_trace_delta_source as frames
+
+
+spec = importlib.util.spec_from_file_location(
+    'ready_batch', Path(__file__).resolve().parents[1] / 'scripts' / 'original-ready-batch.py')
+B = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(B)
+
+
+def stop(uid):
+    name = f'boom_m{uid}'
+    return (f'PUBLIC {name}\n{name} PROC\n lea rdx,boom_diagnostic_row{uid}\n'
+            f' lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\n{name} ENDP\n')
+
+
+class ReadyBatchTests(unittest.TestCase):
+    def setUp(self):
+        fixture = frames.OriginalFrameDeltaTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.frame_unit = fixture.owner
+        self.contracts = []
+        self.methods = []
+        self.replayed = {}
+        selected = {}
+        units = []
+        for cid, name in [(10, 'caller'), (11, 'callee')]:
+            uid = cid * 100
+            code = b'\xb1'
+            contract = frames.F.record(f'example/C{cid}', cid, [],
+                                       [dict(name=name, descriptor='()V', access=9, code=code)])
+            contract['traces'] = [dict(id=uid, class_id=cid, flags=0, code_length=len(code))]
+            self.contracts.append(contract)
+            origin = contract['Class']['origin']['sha256']
+            digest = sha256(code).hexdigest()
+            self.methods.append(dict(UID=uid, Class=cid, access=9, name=name, descriptor='()V',
+                                     Class_SHA256=origin, Code_SHA256=digest, bindings=[]))
+            selected[str(uid)] = dict(class_id=cid, name=name, descriptor='()V',
+                                      code_sha256=digest, source_sha256=origin)
+            entry = f'boom_m{uid}'
+            body = entry + '_body'
+            call = ' call boom_m1100\n' if cid == 10 else ''
+            self.replayed[uid] = {entry: f'{entry} PROC\n jmp {body}\n{entry} ENDP\n',
+                                  body: f'{body} PROC\n{call} ret\n{body} ENDP\n'}
+            units.append(dict(UID=uid, imports=['boom_m1100'] if cid == 10 else ['boom_trace_enter'],
+                              exports=[entry, body], complete_COFF_equal=True))
+        self.combined = {name: proc for table in self.replayed.values() for name, proc in table.items()}
+        hashes = {name: B.DIRECTORY.sha(text) for name, text in self.combined.items()}
+        self.selection = dict(selected_methods=selected, selected_function_sha256=hashes,
+                              selected_classes=[dict(class_id=i) for i in (10, 11)])
+        self.delta = dict(new_method_ids=[1000, 1100], verified_unchanged_prefix_and_explicit_additions=True,
+                          new_Class_states=[], original_numeric_namespaces_unchanged=True,
+                          ordinary_root_cells_before=4, ordinary_root_cells_after=4,
+                          new_static_reference_fields=[], new_static_scalar_fields=[], new_diagnostic_symbols=[],
+                          source_map_additions=dict(selected_methods=selected, selected_dispatch_sites={},
+                                                    selected_array_clone_contracts={}, selected_function_sha256=hashes),
+                          new_original_function_sha256=hashes, removed_diagnostic_symbols=['boom_m1000'])
+        self.machine = dict(verified=True, complete_COFF_equal=True, all_imports_resolved=True, assembly_emitted=2,
+                            units=units, available_imports=['boom_trace_enter'], absent_imports=[],
+                            diagnostic_imports=[], diagnostic_replacements_required=['boom_m1000'])
+        self.directory = dict(schema='mhn_raw_Java_call_target_source_v1', ABI=1, pool_bytes=128, row_bytes=32,
+                              source_epoch=9, namespace_token=7, original_method_capacity=2000,
+                              original_Class_count=20, row_counts=dict(ready=0, pending=0, gap=2),
+                              rows=[[1000, 10, 9, 0, None, None], [1100, 11, 9, 0, None, None]])
+        self.diagnostics = stop(1000) + stop(1500)
+
+    def project(self):
+        return B.project(self.delta, self.machine, self.methods, self.selection, self.replayed, self.combined,
+                         directory_source=B.DIRECTORY.M.render(self.directory)[0], directory=self.directory,
+                         diagnostics=self.diagnostics, frame_unit=self.frame_unit, contracts=self.contracts)
+
+    def test_gap_can_have_a_dispatch_stop(self):
+        original = deepcopy(self.directory)
+        result = self.project()
+        self.assertEqual(self.directory, original)
+        self.assertEqual(result['diagnostics'], stop(1500))
+        self.assertEqual(result['directory']['row_counts'], dict(ready=2, pending=0, gap=0))
+        self.assertEqual(result['batch']['internal_calls'], ['boom_m1100'])
+        self.assertEqual(result['batch']['new_entries'], ['boom_m1100'])
+        self.assertEqual([r['uid'] for r in result['records']], [1000, 1100])
+
+    def test_pending_entry_promoted(self):
+        self.directory['rows'][0][3:] = [2, None, 'boom_m1000']
+        self.directory['row_counts'].update(gap=1, pending=1)
+        self.assertEqual(self.project()['diagnostics'], stop(1500))
+
+    def test_pending_entry_must_be_retired(self):
+        self.directory['rows'][1][3:] = [2, None, 'boom_m1100']
+        self.directory['row_counts'].update(gap=1, pending=1)
+        with self.assertRaisesRegex(ValueError, 'Pending'):
+            self.project()
+
+    def test_unexpected_or_missing_diagnostic(self):
+        for text in [stop(1500), self.diagnostics + stop(1100), self.diagnostics + stop(1000)]:
+            self.diagnostics = text
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.project()
+
+    def test_unresolved_or_incomplete_imports(self):
+        for key, value in [('diagnostic_imports', ['boom_trace_enter']), ('available_imports', []),
+                           ('absent_imports', ['boom_missing']), ('diagnostic_replacements_required', [])]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                B.plan(self.delta, dict(self.machine, **{key: value}), self.methods)
+
+    def test_other_projections_must_run_before_admission(self):
+        for key, value in [('new_Class_states', [10]), ('new_diagnostic_symbols', ['boom_m700']),
+                           ('ordinary_root_cells_after', 5), ('new_static_reference_fields', [88])]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                B.plan(dict(self.delta, **{key: value}), self.machine, self.methods)
+        self.delta['source_map_additions']['selected_dispatch_sites']['site'] = {}
+        with self.assertRaises(ValueError):
+            self.project()
+
+    def test_wrong_entry_or_body(self):
+        self.combined['boom_m1000_body'] = self.combined['boom_m1100_body']
+        with self.assertRaises(ValueError):
+            self.project()
+
+    def test_missing_frame(self):
+        self.contracts.pop()
+        with self.assertRaisesRegex(ValueError, 'Frame delta'):
+            self.project()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 结构体对齐（v997）
+
+已批量接入两个原始方法。六次独立运行中，五次在创建 Windows 处理器时遇到 `WinNTFileSystem.list0`，一次在进入主方法前停在动态类定义。详见[批量接入与两条启动路径](STRUCTURE_ALIGNMENT.md)。
+
 ## 处理器和内存查询（v996）
 
 原版服务端已链接 `getProcessor()` 和 `getMemory()`。六次独立运行均进入 Windows 处理器创建流程，首个缺失方法是 JNA 的 `Structure.setAlignType(int)`。详见[处理器查询与字段验证](PROCESSOR_GETTERS.md)。
