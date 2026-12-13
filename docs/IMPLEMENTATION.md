@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 目录枚举（v998）
+
+汇编运行时已接入 `WinNTFileSystem.list0`。六次无账号服务端运行都停在 JNA 文件名过滤器，尚未进入世界。详见[目录枚举与实际启动结果](WINDOWS_FILE_LIST.md)。
+
 ## JNA 结构体对齐（v997）
 
 已批量接入两个原始方法。六次独立运行中，五次在创建 Windows 处理器时遇到 `WinNTFileSystem.list0`，一次在进入主方法前停在动态类定义。详见[批量接入与两条启动路径](STRUCTURE_ALIGNMENT.md)。
