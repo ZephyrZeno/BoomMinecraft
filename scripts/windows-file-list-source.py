@@ -1,4 +1,4 @@
-"""Bind WinNTFileSystem listing, directory creation and exclusive file creation."""
+"""Bind WinNTFileSystem listing, creation and nonrecursive deletion."""
 import copy
 import hashlib
 import importlib.util
@@ -18,8 +18,11 @@ CREATE_DESC = '(Ljava/io/File;)Z'
 CREATE_SERVICE = 'boom_windows_file_create_directory'
 EXCLUSIVE_DESC = '(Ljava/lang/String;)Z'
 EXCLUSIVE_SERVICE = 'boom_windows_file_create_exclusive'
+DELETE_DESC = '(Ljava/io/File;)Z'
+DELETE_SERVICE = 'boom_windows_file_delete'
 OPERATIONS = {7: ('list', DESC, SERVICE), 8: ('createDirectory', CREATE_DESC, CREATE_SERVICE),
-              9: ('createFileExclusively', EXCLUSIVE_DESC, EXCLUSIVE_SERVICE)}
+              9: ('createFileExclusively', EXCLUSIVE_DESC, EXCLUSIVE_SERVICE),
+              10: ('delete', DELETE_DESC, DELETE_SERVICE)}
 
 
 def load(name):
@@ -141,11 +144,11 @@ def validate_native(proof, operation):
     return n
 
 
-def project(proof, *, create=None, exclusive=None):
+def project(proof, *, create=None, exclusive=None, delete=None):
     """Use the same extended-path conversion and source-derived aliases as the query provider."""
     n = validate_native(proof, 7)
     natives = [n]
-    for op, binding in ((8, create), (9, exclusive)):
+    for op, binding in ((8, create), (9, exclusive), (10, delete)):
         if binding is None:
             continue
         other = validate_native(binding, op)
@@ -181,6 +184,9 @@ def project(proof, *, create=None, exclusive=None):
                      'boom_runtime_type_map'])
         procs.extend(['CreateFileW', 'CloseHandle', 'FormatMessageW', 'boom_exception_set32',
                       'boom_object_new', aliases['WFQ_ERROR_CTOR']])
+    if delete is not None:
+        header += 'WFL_ENABLE_DELETE EQU 1\n'
+        procs.extend(['SetFileAttributesW', 'DeleteFileW', 'RemoveDirectoryW'])
     header += ''.join(f'EXTERN {name}:BYTE\n' for name in data)
     header += ''.join(f'EXTERN {name}:PROC\n' for name in procs)
     header += ''.join(f'{name} TEXTEQU <{value}>\n' for name, value in aliases.items())

@@ -1,4 +1,4 @@
-"""Exercise the linked File.list0 object with real Win32 searches and the assembly heap."""
+"""Exercise the linked Windows file operations with real files and the assembly heap."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as c
@@ -68,12 +68,12 @@ boom_runtime_lookup_indexed ENDP
 """
 
 
-def peers(proof, create=None, exclusive=None):
+def peers(proof, create=None, exclusive=None, delete=None):
     """Only the Java callbacks, source layouts, field map and already initialized pool are fixtures."""
     a = proof['aliases']
     uid = proof['native']['method']
     extra_trace = ''
-    for binding in (create, exclusive):
+    for binding in (create, exclusive, delete):
         if binding is not None:
             trace = 'boom_trace_method' + str(binding['native']['method'])
             extra_trace += f'PUBLIC {trace}\n{trace} QWORD 0\n'
@@ -181,7 +181,7 @@ END
 """
 
 
-def exercise(dll, proof, root, create=None, exclusive=None):
+def exercise(dll, proof, root, create=None, exclusive=None, delete=None):
     lib = c.WinDLL(str(dll))
     ptr, dword, qword = c.c_void_p, c.c_uint32, c.c_uint64
 
@@ -202,6 +202,7 @@ def exercise(dll, proof, root, create=None, exclusive=None):
     call = proc('boom_m' + str(proof['native']['method']) + '_native', ptr, ptr, ptr)
     mkdir = None if create is None else proc('boom_m' + str(create['native']['method']) + '_native', qword, ptr, ptr)
     create_file = None if not exclusive else proc('boom_m' + str(exclusive['native']['method']) + '_native', qword, ptr, ptr)
+    remove = None if not delete else proc('boom_m' + str(delete['native']['method']) + '_native', qword, ptr, ptr)
     heap = create_heap(16 << 20)
     assert heap
     qword.in_dll(lib, 'boom_heap_ptr').value = heap
@@ -211,7 +212,7 @@ def exercise(dll, proof, root, create=None, exclusive=None):
         array_type = addr('boom_t' + str(proof['array']['id']))
         assert fs
 
-        def run(label, path, expected, *, error=0, pending=0, create_dir=False, create_new=False):
+        def run(label, path, expected, *, error=0, pending=0, create_dir=False, create_new=False, deleting=False):
             ctx = (qword * 4)(pending, 0, 0, 71)
             file = text = 0
             if path is not None:
@@ -225,7 +226,7 @@ def exercise(dll, proof, root, create=None, exclusive=None):
                 qword.from_address(text + 8).value = len(encoded) // 2
                 qword.from_address(file).value = text
             argv = (qword * 2)(fs, text if create_new else file)
-            target = create_file if create_new else mkdir if create_dir else call
+            target = remove if deleting else create_file if create_new else mkdir if create_dir else call
             result = target(ctx, argv)
             if error == 16:
                 assert list(ctx) == [16, 0, ctx[2], 71] and ctx[2], (label, list(ctx))
@@ -236,7 +237,7 @@ def exercise(dll, proof, root, create=None, exclusive=None):
                 assert value == c.FormatError(3).rstrip('\r\n.'), (label, value)
             else:
                 assert list(ctx) == [error, 0, 0, 71], (label, list(ctx))
-            if create_dir or create_new:
+            if create_dir or create_new or deleting:
                 assert result in (0, 1) and (expected is None or result == expected), (label, result)
                 return result
             if expected is None:
@@ -375,6 +376,84 @@ def exercise(dll, proof, root, create=None, exclusive=None):
                 winners = list(pool.map(create_once, range(4)))
             assert sum(winners) == 1 and (root/'single-winner').is_file()
             results.append('file-one-winner')
+        if delete:
+            from threading import Barrier
+
+            def check_delete(label, path, expected, **kwargs):
+                run(label, path, expected, deleting=True, **kwargs)
+                results.append(label)
+
+            folder = root/'删除-\U0001f680'
+            folder.mkdir()
+            leaf = folder/'测试.tmp'
+            leaf.write_bytes(b'untouched')
+            sibling = root/'keep.tmp'
+            sibling.write_bytes(b'keep')
+            check_delete('delete-null', None, False, error=4)
+            check_delete('delete-empty', '', False)
+            check_delete('delete-pending', leaf, False, pending=17, error=17)
+            check_delete('delete-invalid', str(leaf) + '\0tail', False)
+            check_delete('delete-missing', folder/'missing', False)
+            check_delete('delete-nonempty', folder, False)
+            assert leaf.read_bytes() == b'untouched'
+            # Match the JNA module's read handle with FILE_SHARE_READ only.
+            win = c.WinDLL('kernel32', use_last_error=True)
+            pin = win.CreateFileW
+            pin.restype, pin.argtypes = ptr, [c.c_wchar_p, dword, dword, ptr, dword, dword, ptr]
+            close = win.CloseHandle
+            close.restype, close.argtypes = c.c_int, [ptr]
+            handle = pin(str(leaf), 0x80000000, 1, None, 3, 0x00200080, None)
+            assert handle not in (None, ptr(-1).value), c.get_last_error()
+            try:
+                check_delete('delete-pinned', leaf, False)
+                assert leaf.is_file()
+            finally:
+                assert close(handle)
+            assert leaf.read_bytes() == b'untouched'
+            check_delete('delete-released', leaf, True)
+            assert not leaf.exists()
+            check_delete('delete-repeated', leaf, False)
+            check_delete('delete-directory', folder, True)
+            assert not folder.exists()
+            readonly = root/'readonly.tmp'
+            readonly.touch()
+            readonly.chmod(0o444)
+            try:
+                assert readonly.stat().st_file_attributes & 1
+                check_delete('delete-readonly', readonly, True)
+                assert not readonly.exists()
+            finally:
+                if readonly.exists():
+                    readonly.chmod(0o666)
+            parent = root/('d' * 110)
+            wide = Path('\\\\?\\' + str(parent))
+            wide.mkdir()
+            name = 'u' * 120
+            try:
+                (wide/name).touch()
+                check_delete('delete-long-file', parent/name, True)
+                assert not (wide/name).exists()
+                (wide/name).mkdir()
+                check_delete('delete-long-directory', parent/name, True)
+                assert not (wide/name).exists()
+            finally:
+                if (wide/name).is_file():
+                    (wide/name).unlink()
+                if (wide/name).is_dir():
+                    (wide/name).rmdir()
+                wide.rmdir()
+            race = root/'delete-once'
+            race.touch()
+            ready = Barrier(4, timeout=10)
+
+            def delete_once(i):
+                ready.wait()
+                return run('delete-concurrent-' + str(i), race, None, deleting=True)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                winners = list(pool.map(delete_once, range(4)))
+            assert sum(winners) == 1 and not race.exists() and sibling.read_bytes() == b'keep'
+            results.append('delete-one-winner')
     finally:
         destroy(heap)
     return results
@@ -388,7 +467,10 @@ def run(machine, output):
     data = json.loads(A.checked(ref).read_bytes())
     native = json.loads(A.checked(data['native_Source']).read_bytes())
     selection = json.loads(A.checked(data['selection_source']).read_bytes())
+    delete = native if native['native']['operation'] == 10 else None
     exclusive = native if native['native']['operation'] == 9 else None
+    if delete:
+        exclusive = json.loads(A.checked(selection['previous_exclusive_binding']).read_bytes())
     create = native if native['native']['operation'] == 8 else None
     if exclusive:
         create = json.loads(A.checked(selection['previous_mkdir_binding']).read_bytes())
@@ -397,7 +479,8 @@ def run(machine, output):
     unit, = [r for r in data['units'] if r['role'] == 'WinNTFileSystem-list-native']
     assert data['verified'] and unit['complete_COFF_equal'] and proof['path_field'] >= 0
     assert proof['aliases']['WFQ_PATH_OFFSET'] == 0
-    assert A.checked(unit['assembly']).read_text('utf8') == F.project(proof, create=create, exclusive=exclusive)
+    assert A.checked(unit['assembly']).read_text('utf8') == F.project(
+        proof, create=create, exclusive=exclusive, delete=delete)
     out.mkdir(parents=True)
     pins = [ref, data['native_Source'], data['selection_source'], list_ref, unit['object'], unit['assembly'], unit['canonical_object']]
     pins.extend(A.artifact(p) for p in (__file__, M.__file__, F.__file__, F.KERNEL,
@@ -412,7 +495,7 @@ def run(machine, output):
         pins.append(A.artifact(log))
 
     fixture = out/'fixture.asm'
-    fixture.write_text(peers(proof, create, exclusive), encoding='utf8', newline='\n')
+    fixture.write_text(peers(proof, create, exclusive, delete), encoding='utf8', newline='\n')
     objects = []
     modules = ['heap', 'objects']
     if exclusive:
@@ -428,6 +511,9 @@ def run(machine, output):
                'boom_m' + str(proof['native']['method']) + '_native']
     if create:
         exports.append('boom_m' + str(create['native']['method']) + '_native')
+    if delete:
+        exports.append('boom_m' + str(delete['native']['method']) + '_native')
+        pins.append(selection['previous_exclusive_binding'])
     if exclusive:
         exports.append('boom_m' + str(exclusive['native']['method']) + '_native')
         exports.append(proof['aliases']['WFQ_ERROR_LAYOUT'] + ',DATA')
@@ -437,13 +523,13 @@ def run(machine, output):
                     '/out:' + str(dll), A.checked(unit['object']), *objects, M.SDK, *['/export:' + n for n in exports]])
     pins.append(A.artifact(dll))
     with tempfile.TemporaryDirectory(dir=out) as directory:
-        results = exercise(dll, proof, Path(directory), create, exclusive)
+        results = exercise(dll, proof, Path(directory), create, exclusive, delete)
     for item in pins:
         A.checked(item)
     M.write(out/'verification.json', dict(verified=True, native_results=results, machine=ref,
             real_assembly_heap=True, real_Win32_enumeration=True, real_Win32_mkdir=create is not None,
             real_Win32_exclusive=exclusive is not None, assembly_exception_propagation=exclusive is not None,
-            fixture_Java_callbacks=True,
+            real_Win32_delete=delete is not None, fixture_Java_callbacks=True,
             inputs=pins, full_game_ready=False))
     print('Native cases', len(results), flush=True)
 

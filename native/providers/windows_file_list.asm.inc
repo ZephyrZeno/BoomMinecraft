@@ -23,6 +23,14 @@ boom_windows_file_create_exclusive PROC
 boom_windows_file_create_exclusive ENDP
 ENDIF
 
+IFDEF WFL_ENABLE_DELETE
+PUBLIC boom_windows_file_delete
+boom_windows_file_delete PROC
+ mov r10d,10
+ jmp wfl_path
+boom_windows_file_delete ENDP
+ENDIF
+
 wfl_path PROC PRIVATE FRAME
  push rbx
  .pushreg rbx
@@ -190,7 +198,7 @@ wfl_copy:
  mov ax,WORD PTR [r12+rdx*2]
  test ax,ax
  jnz wfl_copy_unit
- ; Never create a file or directory from a truncated path.
+ ; Never change the filesystem using a truncated path.
  cmp DWORD PTR [rsp+40],7
  jne wfl_release
  jmp wfl_copied
@@ -203,6 +211,34 @@ wfl_copied:
  mov rcx,rdi
  lea r8,[rdi+r15*2+32]
  call wfq_nt_path
+IFDEF WFL_ENABLE_DELETE
+ cmp DWORD PTR [rsp+40],10
+ jne wfl_keep
+ ; Match WinNTFileSystem.delete0. An attribute change can fail on a
+ ; directory that Windows still permits us to remove. Query it either way.
+ mov r12,rax
+ cmp WORD PTR [r12],0
+ je wfl_release
+ mov rcx,r12
+ mov edx,80h
+ call SetFileAttributesW
+ mov rcx,r12
+ call GetFileAttributesW
+ cmp eax,-1
+ je wfl_release
+ mov rcx,r12
+ test eax,10h
+ jnz wfl_rmdir
+ call DeleteFileW
+ jmp wfl_deleted
+wfl_rmdir:
+ call RemoveDirectoryW
+wfl_deleted:
+ test eax,eax
+ setnz r13b
+ jmp wfl_release
+wfl_keep:
+ENDIF
 IFDEF WFL_ENABLE_EXCLUSIVE
  cmp DWORD PTR [rsp+40],9
  jne wfl_from_object

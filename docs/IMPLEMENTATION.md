@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 文件删除与 JNA 初始化依赖（v1004）
+
+六次无账号服务端启动均生成延后清理标记，随后停在 `Native.initIDs`。已批量翻译 73 个相关原版方法，尚未链接。详见[文件删除与批量翻译验证](WINDOWS_FILE_DELETE.md)。
+
 ## JNA 临时库加载（v1003）
 
 六次独立的无账号服务端启动均通过 JNA 临时库加载，随后停在 `WinNTFileSystem.delete0`。两个 ABI 查询入口已单独验证。详见[加载范围与验证记录](JNA_DISPATCH.md)。

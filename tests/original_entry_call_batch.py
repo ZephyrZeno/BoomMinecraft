@@ -56,6 +56,24 @@ class EntryCalls(unittest.TestCase):
     def discover(self, **kwargs):
         return M.discover(self.src, self.selection, self.stop, **kwargs)
 
+    def test_multiple_roots_precede_shared_direct_calls(self):
+        first = self.stop['target']
+        last, _, _ = M._method(self.src, self.src.cls, 2, {})
+        roots = [first, last]
+        result = M.discover_roots(self.src, self.selection, roots)
+        self.assertEqual([r['UID'] for r in result['original_method_roots']], [10, 12, 11])
+        self.assertEqual(len(result['calls']), 4)
+        partial = M.discover_roots(self.src, self.selection, roots, max_methods=2)
+        self.assertEqual(partial['deferred_UIDs'], [11])
+        self.assertFalse(partial['linked'] or partial['executed'])
+
+    def test_all_roots_checked_before_applying_batch_limit(self):
+        first = self.stop['target']
+        last, _, _ = M._method(self.src, self.src.cls, 2, {})
+        for targets in ([], [first, first], [first, dict(last, Code_SHA256='0'*64)]):
+            with self.subTest(targets=targets), self.assertRaises(ValueError):
+                M.discover_roots(self.src, self.selection, targets, max_methods=1)
+
     def test_cycle_keeps_all_sites_without_recompiling(self):
         batch = self.discover()
         self.assertEqual([r['UID'] for r in batch['original_method_roots']], [10, 11, 12])

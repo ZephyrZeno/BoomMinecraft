@@ -95,16 +95,28 @@ def discover(sources, selection, stop, *, max_methods=None):
     uid = target['UID']
     require(type(uid) is int and uid >= 0 and stop['diagnostic']['canonical_symbol'] == 'boom_m' + str(uid),
             'Diagnostic entry and original target differ')
-    cls = sources.lookup(target['origin']['loader'], target['Class'])
-    require(cls is not None and cls['id'] == target['ClassID'] and cls['method_ids'].count(uid) == 1,
-            'Original root owner or method differs')
+    return discover_roots(sources, selection, [target], max_methods=max_methods)
+
+
+def discover_roots(sources, selection, targets, *, max_methods=None):
+    """Validate all original roots before walking shared dependencies in breadth-first order."""
+    require(max_methods is None or type(max_methods) is int and max_methods > 0,
+            'Positive batch size required')
     selected = selection['selected_methods']
-    start = cls['method_ids'].index(uid)
-    root, _, body = _method(sources, cls, start, selected)
-    require(root == target and body is not None and not root['already_selected_Code'],
-            'Unselected original root identity required')
-    queue = deque([(cls, start)])
-    seen = {uid: (cls['id'], start)}
+    queue, seen = deque(), {}
+    for target in targets:
+        uid = target['UID']
+        require(type(uid) is int and uid >= 0 and uid not in seen, 'Distinct original method IDs required')
+        cls = sources.lookup(target['origin']['loader'], target['Class'])
+        require(cls is not None and cls['id'] == target['ClassID'] and cls['method_ids'].count(uid) == 1,
+                'Original root owner or method differs')
+        start = cls['method_ids'].index(uid)
+        root, _, body = _method(sources, cls, start, selected)
+        require(root == target and body is not None and not root['already_selected_Code'],
+                'Unselected original root identity required')
+        queue.append((cls, start))
+        seen[uid] = (cls['id'], start)
+    require(queue, 'At least one original method required')
     roots = []
     calls = []
     while queue and (max_methods is None or len(roots) < max_methods):
