@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JSON_ELEMENT.md) · Some server runs reached the original `main(String[])` and stopped while reading JSON. Others exited during dynamic class definition before `main`.
+[Latest progress](docs/GSON_TOKENS.md) · Several server runs reached the original `main(String[])` and a JSON type check. Some runs still exit during dynamic class definition before `main`.
 
 ## Documentation (Chinese)
 
