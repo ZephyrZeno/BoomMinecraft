@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/READER_FLOW.md) · 本轮服务端测试均进入原版 `main(String[])`，随后停在 Gson 读取 JSON 时的一次方法调用。
+[最新进展](docs/JSON_ELEMENT.md) · 部分服务端测试进入原版 `main(String[])` 后停在 JSON 读取，另一些在主方法前的动态类定义处退出。
 
 ## 文档
 
