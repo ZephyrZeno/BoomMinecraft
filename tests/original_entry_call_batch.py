@@ -131,6 +131,64 @@ class EntryCalls(unittest.TestCase):
         self.src.methods[1]['access'] = 1
         self.assertEqual(self.discover()['calls'][0]['kind'], 'special-resolution')
 
+    def test_explicit_super_call_preserves_source_identity_and_reuses_code(self):
+        parent = self.super_call()
+        batch = self.discover()
+        self.assertEqual([r['UID'] for r in batch['original_method_roots']], [10, 20])
+        self.assertEqual([e['direct_superclass'] for e in batch['calls']], [2, 2])
+        self.assertEqual([e['target'] for e in batch['calls']], [20, 20])
+        self.assertEqual(batch['calls'][0]['kind'], 'original-code')
+        self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+        self.selection['selected_methods']['20'] = dict(class_id=2, name='parent', descriptor='()V',
+            code_sha256=hashlib.sha256(parent.bodies[0]).hexdigest(), source_sha256=parent.origin['sha256'])
+        self.assertEqual([e['kind'] for e in self.discover()['calls']], ['selected', 'selected'])
+
+    def super_call(self, *, symbolic='lib/Base', direct='lib/Base', interface=False, access=4):
+        self.src.parent = direct
+        self.src.access = self.src.cls['access'] = 0x21
+        parent = Fixture()
+        parent.name = parent.cls['name'] = symbolic
+        parent.cls.update(id=2, method_ids=[20])
+        parent.methods = [dict(name='parent', descriptor='()V', access=access)]
+        parent.bodies = [None if access & 0x500 else b'\xb1']
+        self.src.lookup = lambda loader, name: parent.cls if name == symbolic else self.src.cls
+        self.src.raw = lambda cls: parent if cls['id'] == 2 else self.src
+        self.src.member = lambda index: dict(owner=symbolic, name='parent', descriptor='()V', interface=interface)
+        self.root(bytes.fromhex('2a b70001 2a b70001 b1'))
+        self.src.methods[0]['access'] = self.stop['target']['access'] = 1
+        return parent
+
+    def test_super_call_does_not_guess_inherited_or_interface_resolution(self):
+        for options in [dict(direct='lib/Intermediate'), dict(interface=True), dict(access=0)]:
+            self.super_call(**options)
+            with self.subTest(options=options):
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'special-resolution')
+        parent = self.super_call()
+        parent.methods[0]['name'] = 'unrelated'
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_package_super_call_requires_same_runtime_package(self):
+        parent = self.super_call(symbolic='app/Base', direct='app/Base', access=0)
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'original-code')
+        parent.origin['loader'] = 'platform'
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'special-resolution')
+
+    def test_super_call_requires_explicit_class_evidence(self):
+        parent = self.super_call(access=1)
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'original-code')
+        parent.access = parent.cls['access'] = 0x601
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'special-resolution')
+        self.super_call()
+        self.src.access = self.src.cls['access'] = 1
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'special-resolution')
+
+    def test_super_call_keeps_non_code_edges_separate(self):
+        for access, kind in [(0x101, 'native'), (0x401, 'abstract'), (9, 'incompatible-invocation')]:
+            self.super_call(access=access)
+            result = self.discover()
+            self.assertEqual([r['UID'] for r in result['original_method_roots']], [10])
+            self.assertEqual(result['calls'][0]['kind'], kind)
+
     def test_requires_real_original_input(self):
         self.src.origin['generated'] = True
         with self.assertRaises(ValueError):

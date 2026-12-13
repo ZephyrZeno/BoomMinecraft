@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 结构体与直接父类调用（v1006）
+
+自研后端新增 44 个原版依赖方法。六次无账号启动均越过 `Structure.setStringEncoding`，停在 `NativeMappedConverter.defaultValue`。后者已在独立验证中生成汇编，尚未链接到这次运行的程序。详见[结构体调用与启动验证](JNA_STRUCTURE.md)。
+
 ## JNA 初始化与原版结构体依赖（v1005）
 
 六次无账号服务端启动中，五次进入 JNA 初始化后停在 `Structure.setStringEncoding`，一次在主方法前的类定义阶段退出。另有 43 个原版方法已翻译，待链接。详见[初始化和调用分派验证](JNA_INIT_IDS.md)。

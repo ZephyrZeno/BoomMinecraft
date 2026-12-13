@@ -77,7 +77,16 @@ def _resolve(sources, selected, caller, raw, op):
     if opcode == 182 and not (flags & (2 | 16) or cls['access'] & 16):
         return dict(edge, kind='virtual-dispatch'), None
     if opcode == 183 and item['name'] != '<init>' and not flags & 2:
-        return dict(edge, kind='special-resolution'), None
+        # JVMS 6.5 invokespecial. When the direct superclass itself declares
+        # the referenced instance method, lookup starts and ends there.
+        # Other special calls still need a separate resolution decision.
+        same_package = (caller['origin']['loader'] == cls['origin']['loader']
+                        and raw.name.rpartition('/')[0] == cls['name'].rpartition('/')[0])
+        if not (raw.access & 0x20 and not (raw.access | cls['access']) & 0x200
+                and ref.get('interface') is False and raw.parent == cls['name'] != raw.name
+                and (flags & 5 or same_package)):
+            return dict(edge, kind='special-resolution'), None
+        edge['direct_superclass'] = cls['id']
     if code is None:
         return dict(edge, kind='native' if flags & 0x100 else 'abstract'), None
     if item['already_selected_Code']:
