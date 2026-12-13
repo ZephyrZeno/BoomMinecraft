@@ -56,6 +56,7 @@ def target(stop, observation, build, owner, text):
 
 
 def requests(sources, selection, states, cid):
+    """Plan missing class state even when the target declares no <clinit>."""
     selected = {r['class_id'] for r in selection['selected_classes']}
     require(cid not in selected, 'A selected Class requires separate initialization analysis')
     done, visiting, retained = set(), set(), set()
@@ -94,8 +95,9 @@ def requests(sources, selection, states, cid):
     visit(cid)
     ids = {request['method_id'] for request in work}
     require(len(ids) == len(work) and 0 < len(ids) <= 4096, 'Unique bounded original Code batch required')
-    require(states[cid]['initializer'] and states[cid]['initializer']['method'] in ids,
-            'A missing initializer Code body is required')
+    # A class with no initializer still needs its JVM state and ordered
+    # superclass dependencies. Never synthesize an initializer for it.
+    require(set(initializers) <= ids, 'Every declared initializer needs its original Code')
     return dict(verified=True, target=cid, new_class_order=order, retained_dependencies=sorted(retained),
                 original_initializers=initializers, requests=work, declarations_without_Code=deferred,
                 runtime_admission_complete=False, linked=False, executed=False, full_game_ready=False)

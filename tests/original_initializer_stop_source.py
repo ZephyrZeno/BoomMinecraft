@@ -99,6 +99,39 @@ class Requests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plan()
 
+    def remove_initializer(self, cid):
+        cls = self.sources.classes[cid]
+        self.sources.raw(cls).methods.pop(0)
+        cls['method_ids'].pop(0)
+        self.states[cid]['initializer'] = None
+
+    def test_no_initializer_still_requires_parent(self):
+        self.remove_initializer(2)
+        plan = self.plan()
+        self.assertEqual(plan['new_class_order'], [1, 2])
+        self.assertEqual(plan['original_initializers'], [3])
+        self.assertEqual([row['method_id'] for row in plan['requests']], [3, 7])
+
+    def test_no_class_in_chain_declares_an_initializer(self):
+        self.remove_initializer(1)
+        self.remove_initializer(2)
+        plan = self.plan()
+        self.assertEqual(plan['original_initializers'], [])
+        self.assertEqual([row['method_id'] for row in plan['requests']], [7])
+        self.assertEqual(plan['retained_dependencies'], [0])
+        self.assertFalse(plan['runtime_admission_complete'])
+
+    def test_missing_parent_initializer_cannot_be_skipped(self):
+        self.remove_initializer(2)
+        self.selected['selected_methods']['3'] = {}
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_metadata_cannot_hide_a_declared_initializer(self):
+        self.states[2]['initializer'] = None
+        with self.assertRaises(ValueError):
+            self.plan()
+
     def test_unresolved_dependency(self):
         del self.states[1]
         with self.assertRaises(ValueError):
