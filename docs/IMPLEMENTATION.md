@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 结构体写入与调用分派（v1025）
+
+链接 `Structure.write()` 及其 8 个依赖后，6 次无账号运行都进入了原版 `Main`，停在 `Structure$2.initialValue()`。下一批 3 个方法已生成汇编，尚待链接。详见[运行结果与分派表验证](JNA_STRUCTURE_WRITE.md)。
+
 ## JNA 的 64 位原生返回值（v1024）
 
 汇编运行时已接入 `Kernel32.VerSetConditionMask`。七次无账号运行中，六次停在 `Structure.write()`，一次在进入 `Main` 前退出。详见[系统调用、两种退出路径和下一批方法](JNA_INVOKE_LONG.md)。

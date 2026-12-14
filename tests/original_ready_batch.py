@@ -404,6 +404,172 @@ class ReadyBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Selected table'):
             self.project(retained_dispatch=proof)
 
+    def mixed_sites(self):
+        proof = self.with_retained_site()
+        caller = self.methods[0]
+        code = bytes.fromhex(caller['Code_hex'])[:-1] + b'\x01\xb6\x00\x08\xb1'
+        contract = frames.F.record('example/C10', 10, [], [dict(name='caller', descriptor='()V', access=9, code=code)])
+        contract['traces'] = [dict(id=1000, class_id=10, flags=0, code_length=len(code))]
+        self.contracts[0] = contract
+        digest, origin = sha256(code).hexdigest(), contract['Class']['origin']['sha256']
+        caller.update(Code_hex=code.hex(), Code_SHA256=digest, Class_SHA256=origin)
+        self.selection['selected_methods']['1000'].update(code_sha256=digest, source_sha256=origin)
+        old, = proof['sites']
+        additions = self.delta['source_map_additions']
+        for entry in (caller['bindings'][0], additions['selected_dispatch_sites'][old],
+                      self.selection['selected_dispatch_sites'][old]):
+            entry['class_sha256'] = origin
+        proof['original_callers'][0]['Code_SHA256'] = digest
+
+        retained, = proof['retained_tables']
+        table = retained['original_table']
+        extra = [dict(receiver=7, target=1100, error=0)]
+        full = B.DISPATCH.table_source(dict(table, rows=table['rows'] + extra))
+        prefix = '.const\nALIGN 8\nPUBLIC boom_batch_vtable12\n'
+        retained.update(extension_rows=extra, canonical_section_alignment_and_export_prefix=prefix,
+                        complete_runtime_table_Source_SHA256=sha256(full.removeprefix(prefix).encode()).hexdigest())
+
+        label = 'boom_batch_call_10_8_182'
+        key = 'boom_batch_vconstraints_' + label
+        site = dict(deepcopy(additions['selected_dispatch_sites'][old]), label=label, constant=8, opcode=182, table=13)
+        site['dispatch']['interface'] = False
+        new = dict(deepcopy(table), id=13, interface=False)
+        caller['bindings'].append(dict(deepcopy(site), caller_method=1000, kind='virtual_dispatch'))
+        additions['selected_dispatch_sites'][label] = site
+        additions['selected_dispatch_tables'] = {'13': new}
+        self.selection['selected_dispatch_sites'][label] = deepcopy(site)
+        self.selection['selected_dispatch_tables']['13'] = deepcopy(new)
+        data, constraint = B.DISPATCH.table_source(new), B.DISPATCH.constraint_source(site)
+        additions['selected_dispatch_data_sha256'].update(
+            {key: sha256(constraint.encode()).hexdigest(), 'boom_batch_vtable13': sha256(data.encode()).hexdigest()})
+        self.machine['absent_imports'].append(label)
+        self.machine['units'][0]['imports'].append(label)
+        self.combined[label] = (f'{label} PROC\n lea r8,boom_batch_vtable13\n lea r9,{key}\n'
+                                f' jmp boom_batch_virtual_invoke\n{label} ENDP\n')
+        body = 'boom_m1000_body'
+        self.combined[body] = self.replayed[1000][body] = self.combined[body].replace(' ret', f' call {label}\n ret')
+        for name in (body, label):
+            self.delta['new_original_function_sha256'][name] = B.DIRECTORY.sha(self.combined[name])
+        proof.update(mode='mixed', retained_sites=[old], sites=[old, label], new_tables=1, tables=['13'],
+                     generated_receiver_count=1, linked_receiver_check_required=True, unselected_target_UIDs=[],
+                     target_Code_selection=[dict(UID=1100, original_Code_selected=True)], imports=['boom_m1100'])
+        proof['exports'].extend([key, 'boom_batch_vtable13'])
+        proof['assembly'] += data + constraint.replace(key, f'PUBLIC {key}\n{key}', 1)
+        proof['original_callers'].append(dict(label=label, UID=1000, PCs=[7], Code_SHA256=digest))
+        return proof
+
+    def test_mixed_dispatch_keeps_extended_receivers_and_new_table(self):
+        result = self.project(retained_dispatch=self.mixed_sites())
+        self.assertEqual(result['replay']['dispatch_sites'], 2)
+        self.assertTrue({'boom_batch_vtable12', 'boom_batch_vtable13'} <= set(result['batch']['imports']))
+        self.assertEqual(result['directory']['row_counts']['ready'], 2)
+
+    def test_changed_generated_receiver_is_rejected(self):
+        proof = self.mixed_sites()
+        proof['retained_tables'][0]['extension_rows'][0]['target'] = 1000
+        with self.assertRaisesRegex(ValueError, 'Retained dispatch data'):
+            self.project(retained_dispatch=proof)
+
+    def test_new_receiver_table_requires_exact_assembly(self):
+        proof = self.mixed_sites()
+        proof['assembly'] = proof['assembly'].replace('PUBLIC boom_batch_vtable13', 'PUBLIC boom_batch_vtable12')
+        with self.assertRaisesRegex(ValueError, 'New receiver table'):
+            self.project(retained_dispatch=proof)
+
+    def test_new_dispatch_targets_require_selected_code_and_imports(self):
+        original = self.mixed_sites()
+        for key, value in [('target_Code_selection', []), ('imports', []), ('unselected_target_UIDs', [1100]),
+                           ('retained_sites', []), ('generated_receiver_count', 0)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.project(retained_dispatch=dict(original, **{key: value}))
+
+    def test_new_tables_must_match_selected_receivers(self):
+        proof = self.mixed_sites()
+        self.selection['selected_dispatch_tables']['13']['rows'].pop()
+        with self.assertRaisesRegex(ValueError, 'Selected new table'):
+            self.project(retained_dispatch=proof)
+
+    def separate_handlers(self, code=' lea r8,boom_handlers1000\n lea rcx,boom_runtime_type_map\n'):
+        evidence = self.inline_table()
+        evidence['separate_object'] = True
+        names = ['boom_runtime_type_map', 'boom_t90']
+        evidence['projection'].update(exports=['boom_handlers1000'], imports=names)
+        self.machine['units'][0]['imports'].extend(names)
+        self.machine['available_imports'].extend(names)
+        text = 'EXTERN boom_t90:BYTE\n' + evidence['assemblies'][1000] + code
+        evidence['assemblies'][1000] = text
+        digest = sha256(text.encode()).hexdigest()
+        self.methods[0]['assembly_SHA256'] = digest
+        self.machine['units'][0]['assembly']['digest']['sha256'] = digest
+        return evidence
+
+    def test_separate_handlers_keep_only_code_dependencies(self):
+        evidence = self.separate_handlers()
+        result = B.plan(self.delta, self.machine, self.methods, inline_handlers=evidence)
+        self.assertEqual(result['imports'], ['boom_handlers1000', 'boom_runtime_type_map', 'boom_trace_enter'])
+
+    def test_separate_handlers_keep_import_used_by_other_method(self):
+        evidence = self.separate_handlers()
+        self.machine['units'][1]['imports'].append('boom_t90')
+        result = B.plan(self.delta, self.machine, self.methods, inline_handlers=evidence)
+        self.assertIn('boom_t90', result['imports'])
+
+    def test_handler_name_in_comment_is_not_a_code_reference(self):
+        evidence = self.separate_handlers(' ; lea r8,boom_handlers1000\n')
+        with self.assertRaisesRegex(ValueError, 'own exception table'):
+            B.plan(self.delta, self.machine, self.methods, inline_handlers=evidence)
+
+    def test_separate_handler_requires_correct_export(self):
+        evidence = self.separate_handlers()
+        evidence['projection']['exports'] = ['boom_handlers1100']
+        with self.assertRaisesRegex(ValueError, 'projected tables'):
+            B.plan(self.delta, self.machine, self.methods, inline_handlers=evidence)
+
+    def constructor_sources(self):
+        contract = frames.F.record('example/C11', 11, [], [dict(name='<init>', descriptor='()V', access=1, code=b'\xb1')])
+        contract['traces'] = self.contracts[1]['traces']
+        self.contracts[1] = contract
+        origin = contract['Class']['origin']['sha256']
+        self.methods[1].update(name='<init>', Class_SHA256=origin, access=1)
+        self.selection['selected_methods']['1100'].update(name='<init>', source_sha256=origin)
+        self.machine['diagnostic_replacements_required'].append('boom_m1100')
+        digest = self.methods[1]['Code_SHA256']
+        directory = dict(records=[dict(method=1100, owner=11, slot=0, descriptor='()V', source_sha256=origin,
+                                       code_sha256=digest, modifiers=1, parameters=[], noninstantiable=False,
+                                       target_emitted=True, available=True)])
+        source = 'option casemap:none\n' + B.CINV.C.selected_sites(directory, [11], {})[0] + 'END\n'
+        rows = [dict(UID=1100, Class=11, slot=0, symbol='boom_m1100', descriptor='()V',
+                     original_Class_SHA256=origin, original_Code_SHA256=digest, Java_implementation_supplied=False)]
+        pending = dict(verified=True, diagnostic_only=True, provided_Java_methods=0, rows=rows)
+        return dict(directory=directory, directory_source=source, pending=pending,
+                    pending_source=B.PENDING.CANONICAL._canonical_pending(rows))
+
+    def test_constructor_retired_separately_from_ordinary_method(self):
+        sources = self.constructor_sources()
+        result = self.project(constructor_sources=sources)
+        self.assertEqual(result['batch']['retired'], ['boom_m1000'])
+        self.assertEqual(result['batch']['constructor_retired'], ['boom_m1100'])
+        self.assertEqual(result['constructors']['update']['added_ready_indices'], [0])
+        self.assertEqual(result['directory']['row_counts']['ready'], 1)
+        self.assertEqual([row['uid'] for row in result['records']], [1000, 1100])
+
+    def test_constructor_needs_pending_and_directory_proof(self):
+        self.constructor_sources()
+        with self.assertRaisesRegex(ValueError, 'constructor evidence'):
+            self.project()
+
+    def test_constructor_slot_must_be_the_same_in_both_sources(self):
+        sources = self.constructor_sources()
+        sources['directory']['records'][0]['slot'] = 1
+        with self.assertRaisesRegex(ValueError, 'Constructor source'):
+            self.project(constructor_sources=sources)
+
+    def test_constructor_must_replace_its_pending_symbol(self):
+        sources = self.constructor_sources()
+        self.machine['diagnostic_replacements_required'].remove('boom_m1100')
+        with self.assertRaisesRegex(ValueError, 'constructor replacement'):
+            self.project(constructor_sources=sources)
+
 
 if __name__ == '__main__':
     unittest.main()
