@@ -1,5 +1,6 @@
 """Check class identity and linked dispatch for more than one captured Supplier."""
 from copy import deepcopy
+import hashlib
 import importlib.util
 from pathlib import Path
 import struct
@@ -38,6 +39,32 @@ def record(index):
 
 
 class Consumers(unittest.TestCase):
+    def test_join_receiver_tail_preserves_original_prefix_and_other_tables(self):
+        table = dict(id=90, resolved_method=70, array_target=None, array_error=13,
+                     rows=[dict(receiver=1, target=2, error=0)])
+        text = L.B.S.table_prefix(L.B.writer.table_source(table), 90, 1)
+        change = dict(id=90, method=70, old_rows=1, new_rows=3,
+                      prefix_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                      appended=[dict(receiver=5, target=32), dict(receiver=6, target=35)])
+        plan = dict(receivers=[5, 6], tables=[change, dict(change, id=91)])
+        original = {'90': table, '92': dict(table, id=92)}
+        before = deepcopy(original)
+        result = L.B.extend_original_tables(original, plan)
+        self.assertEqual(original, before)
+        self.assertEqual(result.keys(), original.keys())
+        self.assertEqual(result['92'], original['92'])
+        self.assertEqual(result['90']['rows'], table['rows'] + [
+            dict(receiver=5, target=32, error=0), dict(receiver=6, target=35, error=0)])
+        with self.assertRaises(ValueError):
+            L.B.extend_original_tables(result, plan)
+        for row, changes in [(table['rows'][0], dict(target=9)), (table, dict(array_error=0)),
+                             (change, dict(method=11)), (change, dict(new_rows=4)),
+                             (change['appended'][1], dict(receiver=5)),
+                             (change['appended'][0], dict(target=None)),
+                             (plan, dict(tables=[change, change]))]:
+            with patch.dict(row, changes), self.assertRaises(ValueError):
+                L.B.extend_original_tables(original, plan)
+
     def setUp(self):
         self.rows = [record(0), record(1)]
         self.old = dict(type_capacity=5, field_capacity=20, method_capacity=30)
@@ -79,6 +106,27 @@ class Consumers(unittest.TestCase):
                              (g['layout']['fields'][0], dict(descriptor='Lp/Other;'))]:
             with patch.dict(row, changes), self.assertRaises(ValueError):
                 C.check_tail(self.rows, self.old, self.new)
+
+    def test_boxed_result_adds_exactly_the_bootstrap_long_binding(self):
+        case = source.ProtectedSupplierTests()
+        case.setUp()
+        row = deepcopy(self.rows[0])
+        plan = row['contract'] = case.long_plan()
+        plan['interface']['class_id'] = 2
+        plan['boxing_member']['class_id'] = 4
+        names = {'p/Base': 3, 'java/lang/Object': 1, 'java/util/function/Supplier': 2,
+                 plan['generated_name']: row['type_id']}
+        bindings = dict(names, **{'java/lang/Long': 4})
+        with self.assertRaises(ValueError):
+            C.check_bindings(row, bindings, self.proof)
+        self.facts['type_ids']['Ljava/lang/Long;'] = 4
+        self.assertEqual(C.check_bindings(row, bindings, self.proof), bindings)
+        for wrong in [names, dict(bindings, **{'java/lang/Long': 3}),
+                      dict(bindings, **{'java/lang/Integer': 4})]:
+            with self.subTest(bindings=wrong), self.assertRaises(ValueError):
+                C.check_bindings(row, wrong, self.proof)
+        with self.assertRaises(ValueError):
+            C.check_bindings(self.rows[0], bindings, self.proof)
 
     def test_class_constant_pool_and_mirror_owners(self):
         for row in self.rows:

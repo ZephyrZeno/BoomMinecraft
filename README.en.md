@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_NATIVE_MAPPED.md) · The account-free server run now gets through JNA native value conversion and stops during processor initialization.
+[Latest progress](docs/PROCESSOR_SUPPLIERS.md) · The account-free server run passed seven dynamic calls and stopped while initializing Windows processor counts.
 
 ## Documentation (Chinese)
 

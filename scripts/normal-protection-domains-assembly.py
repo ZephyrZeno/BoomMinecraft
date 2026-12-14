@@ -58,33 +58,21 @@ def checked(path, sha):
 
 
 def selected_facts(path, wanted_methods, wanted_classes):
-    """Read only relevant original selections; do not construct Sources/graph."""
-    selected, classes = {}, set()
-    section = block = method = None
-    with Path(path).open(encoding='utf-8') as stream:
-        for line in stream:
-            if line.startswith('  "selected_classes": ['):
-                section = 'classes'
-                continue
-            if line.startswith('  "selected_methods": {'):
-                section = 'methods'
-                continue
-            if section == 'classes' and line.startswith('      "class_id": '):
-                ident = int(line.split(':', 1)[1].strip().rstrip(','))
-                if ident in wanted_classes:
-                    classes.add(ident)
-            elif section == 'methods':
-                if line.startswith('  },'):
-                    break
-                if block is not None:
-                    block += line
-                    if line.startswith('    }'):
-                        selected[method] = json.loads('{' + block.rstrip().rstrip(',') + '}')[str(method)]
-                        block = None
-                else:
-                    match = re.match(r'    "(\d+)": \{', line)
-                    if match and int(match[1]) in wanted_methods:
-                        method, block = int(match[1]), line
+    """Select original declarations from either compact or indented build output."""
+    with Path(path).open('rb') as stream:
+        selection = json.load(stream)
+    methods = selection['selected_methods']
+    rows = selection['selected_classes']
+    check(isinstance(methods, dict) and isinstance(rows, list), 'Expected method map and class list')
+    # Release unrelated dispatch and metadata sections before selecting the records.
+    del selection
+    selected = {uid: methods[str(uid)] for uid in wanted_methods if str(uid) in methods}
+    classes = set()
+    for row in rows:
+        ident = row['class_id']
+        check(type(ident) is int, 'Expected a numeric original class ID')
+        if ident in wanted_classes:
+            classes.add(ident)
     return dict(methods=selected, classes=classes)
 
 

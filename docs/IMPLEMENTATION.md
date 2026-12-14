@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 处理器查询函数与 Windows 处理器计数（v1038）
+
+6 次无账号服务端实跑均越过 7 处动态调用，停在 `WindowsCentralProcessor.initProcessorCounts()`。下一批 33 个方法已完成汇编核对，仍缺 43 个链接符号。详见[实际启动与后续依赖](PROCESSOR_SUPPLIERS.md)。
+
 ## JNA 原生值转换与处理器信息初始化（v1037）
 
 6 次无账号服务端实跑均越过 `NativeMappedConverter.fromNative()`，停在 OSHI 处理器构造器的第一处动态调用。7 个查询函数及 167 个相关原始方法已完成候选编译，仍待接入服务端。详见[运行记录与验证范围](JNA_NATIVE_MAPPED.md)。

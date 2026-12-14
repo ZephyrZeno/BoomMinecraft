@@ -9,8 +9,8 @@ Q = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(Q)
 
 
-def retained_calls(sources, selection, plan):
-    """Return every validated invokeinterface site, or None if a new table must be built."""
+def interface_calls(sources, selection, plan):
+    """Validate every invokeinterface instruction, including calls needing new tables."""
     Q.require(plan['verified'] and not plan['deferred_UIDs'] and plan['dispatch_rows_pruned'] is False
               and selection['dispatch_rows_pruned'] is False, 'Incomplete original method batch')
     expected = {}
@@ -21,7 +21,6 @@ def retained_calls(sources, selection, plan):
             expected[key] = row
     cache = Q.V.I._cache(sources)
     found = []
-    missing_table = False
     for caller in plan['original_method_roots']:
         cls = sources.lookup(caller['loader'], caller['owner'])
         raw = sources.raw(cls)
@@ -37,11 +36,41 @@ def retained_calls(sources, selection, plan):
             site = Q.J._interface_site(sources, selection, cache, caller, raw, op)
             Q.require(site['member'] == edge['member'] and site['caller'] == edge['caller']
                       and site['PC'] == edge['PC'], 'Different interface source')
-            if not site['table_selected']:
-                missing_table = True
             found.append(site)
     Q.require(not expected, 'Interface edge without original bytecode')
-    return None if missing_table else found
+    return found
+
+
+def retained_calls(sources, selection, plan):
+    """Return every validated invokeinterface site, or None if a new table must be built."""
+    calls = interface_calls(sources, selection, plan)
+    return calls if all(site['table_selected'] for site in calls) else None
+
+
+def partition(sources, selection, stop, *, max_methods=512):
+    """Prepare Code first and record separate work for new interface tables.
+
+    A table can have more implementations than a single compilation batch.
+    Keep every caller, receiver and exception row. A target ID alone does not
+    establish whether the target has Java Code or requires a native provider.
+    """
+    plan = Q.discover(sources, selection, stop, max_methods=max_methods, follow_new_tables=True)
+    calls = interface_calls(sources, selection, plan)
+    tables = {}
+    scheduled = {m['UID'] for m in plan['original_method_roots']}
+    for site in calls:
+        if site['table_selected']:
+            continue
+        Q.require(not site['site_selected'], 'Installed interface call without its table')
+        tid = site['table']
+        data = dict(groups=site['groups'], error_rows=site['error_rows'])
+        Q.require(tables.setdefault(tid, data) == data, 'Inconsistent interface receiver inventory')
+    targets = {uid for data in tables.values() for uid in data['groups']
+               if uid not in scheduled and str(uid) not in selection['selected_methods']}
+    return dict(plan, verified_interface_calls=calls,
+                required_interface_sites=sorted({s['site'] for s in calls if not s['site_selected']}),
+                required_interface_tables=sorted(tables),
+                pending_interface_targets=sorted(targets), link_ready=False)
 
 
 def discover(sources, selection, stop, *, max_methods=512):

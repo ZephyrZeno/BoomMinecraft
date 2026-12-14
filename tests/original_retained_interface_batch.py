@@ -53,6 +53,42 @@ class RetainedInterfaces(unittest.TestCase):
             result = M.discover(self.sources, self.selection, {})
         self.assertEqual(result['required_interface_sites'], [])
 
+    def test_partition_keeps_calls_and_all_rows_without_scheduling_known_targets_twice(self):
+        self.selection['selected_methods'] = {'93': {}}
+        for site in self.sites:
+            site.update(table_selected=False, groups={81: [1], 90: [3, 4], 93: [6]})
+        before = deepcopy(self.sites)
+        with patch.object(M.Q, 'discover', return_value=self.plan) as walker:
+            result = M.partition(self.sources, self.selection, {}, max_methods=1)
+        self.assertEqual(walker.call_count, 1)
+        self.assertEqual(result['verified_interface_calls'], before)
+        self.assertEqual(result['required_interface_tables'], [42])
+        self.assertEqual(result['required_interface_sites'], ['site'])
+        self.assertEqual(result['pending_interface_targets'], [90])
+        self.assertFalse(result['link_ready'])
+        self.assertFalse(result['dispatch_rows_pruned'])
+        self.assertEqual(self.sites, before)
+
+    def test_partition_preserves_retained_calls_beside_new_tables(self):
+        self.selection['selected_methods'] = {}
+        self.sites[0].update(site_selected=True)
+        self.sites[1].update(table=43, site='other', table_selected=False, groups={96: [2]})
+        with patch.object(M.Q, 'discover', return_value=self.plan):
+            result = M.partition(self.sources, self.selection, {})
+        self.assertEqual(result['required_interface_tables'], [43])
+        self.assertEqual(result['required_interface_sites'], ['other'])
+        self.assertEqual(result['pending_interface_targets'], [96])
+        self.assertEqual(len(result['verified_interface_calls']), 2)
+
+    def test_partition_rejects_missing_or_inconsistent_table(self):
+        self.selection['selected_methods'] = {}
+        for site in self.sites:
+            site['table_selected'] = False
+        for changes in [dict(site_selected=True), dict(groups={90: [3]}), dict(error_rows=[])]:
+            with patch.object(M.Q, 'discover', return_value=self.plan), patch.dict(self.sites[0], changes):
+                with self.assertRaises(ValueError):
+                    M.partition(self.sources, self.selection, {})
+
     def test_unselected_table_uses_full_discovery(self):
         self.sites[1]['table_selected'] = False
         with patch.object(M.Q, 'discover', side_effect=[self.plan, {'full': True}]) as walker:

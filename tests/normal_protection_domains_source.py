@@ -26,6 +26,36 @@ def class_bytes(name):
             text('java/lang/Object') + b'\x07\x00\x03' + struct.pack('>HHHHHHH', 33, 2, 4, 0, 0, 0, 0))
 
 
+class OriginalSelectionTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            'domain_selection', ROOT / 'scripts/normal-protection-domains-assembly.py')
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / 'selection.json'
+
+    def test_compact_and_indented_selection_match_in_either_order(self):
+        target = dict(class_id=20, name='读取', descriptor='()J', detail={'class_id': 40})
+        source = dict(selected_methods={'11': target, '12': {'class_id': 40}},
+                      other={'selected_classes': [{'class_id': 40}]},
+                      selected_classes=[{'class_id': 20}, {'class_id': 30}])
+        for entries in (source, dict(reversed(list(source.items())))):
+            for options in [dict(separators=(',', ':')), dict(indent=2), dict(indent=4)]:
+                with self.subTest(options=options, order=list(entries)):
+                    self.path.write_text(json.dumps(entries, ensure_ascii=False, **options), encoding='utf8')
+                    self.assertEqual(self.api.selected_facts(self.path, {11, 99}, {20, 40}),
+                                     dict(methods={11: target}, classes={20}))
+
+    def test_invalid_selections_do_not_supply_provider_ids(self):
+        for raw in ['{"selected_methods":{}', '{"selected_methods":[],"selected_classes":[]}',
+                    '{"selected_methods":{},"selected_classes":[{"class_id":true}]}']:
+            self.path.write_text(raw, encoding='utf8')
+            with self.assertRaises(ValueError):
+                self.api.selected_facts(self.path, {1}, {1})
+
+
 class ProtectionDomainSourceTests(unittest.TestCase):
     def setUp(self):
         (ROOT / '.boom').mkdir(exist_ok=True)

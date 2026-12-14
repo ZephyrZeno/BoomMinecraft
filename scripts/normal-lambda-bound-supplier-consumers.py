@@ -28,7 +28,7 @@ def check_tail(records, old, new):
     labels, names = set(), set()
     for index, record in enumerate(records):
         plan = record['contract']
-        require(SOURCE.domain(plan), 'Expected protected abstract Supplier')
+        require(SOURCE.domain(plan), 'Expected protected Supplier')
         cid = old['type_capacity'] + index
         start = old['method_capacity'] + index * 3
         capture = 'L' + plan['host']['name'] + ';'
@@ -67,12 +67,19 @@ def check_bindings(record, bindings, normal):
     expected = {plan['generated_name']: cid, host['name']: host['class_id'],
                 'java/lang/Object': record['object_constructor']['class_id'],
                 SOURCE.F.SUPPLIER: plan['interface']['class_id']}
-    require(len(set(expected.values())) == len(expected) == 4 and bindings == expected
+    count = 4
+    if plan['rule'] == SOURCE.F.BOX_RULE:
+        box = plan['boxing_member']
+        require(facts['type_ids'].get(plan['instantiated_result']) == box['class_id'],
+                'Supplier boxing result must resolve to the original Long class')
+        expected[box['owner']] = box['class_id']
+        count += 1
+    require(len(set(expected.values())) == len(expected) == count and bindings == expected
             and facts['host_type_id'] == host['class_id'] == plan['implementation_member']['class_id']
             and facts['interface_type_id'] == expected[SOURCE.F.SUPPLIER]
             and facts['type_ids']['Ljava/lang/Object;'] == expected['java/lang/Object']
             and facts['type_ids'][plan['captures'][0]] == host['class_id'],
-            'Supplier Class constants differ from the original host, Object, interface or self')
+            'Supplier Class constants differ from the original bindings')
     return expected
 
 

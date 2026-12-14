@@ -11,6 +11,11 @@ S = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(S)
 require = S.require
 
+writer_spec = importlib.util.spec_from_file_location(
+    'bound_supplier_dispatch_writer', Path(__file__).with_name('select-batch-dispatch.py'))
+writer = importlib.util.module_from_spec(writer_spec)
+writer_spec.loader.exec_module(writer)
+
 
 def project(records, normal, changes, inherited, selection, before, after):
     ids = [g['type_id'] for g in records]
@@ -67,6 +72,36 @@ def project(records, normal, changes, inherited, selection, before, after):
     require(Counter(expected) == Counter((r['type_id'], r['resolved_UID'], r['entry']) for r in inherited),
             'Incomplete inherited method set')
     return dict(receivers=ids, interface=interface, tables=list(tables.values()))
+
+
+def extend_original_tables(tables, plan):
+    """Join overlapping original and generated dispatch projections before PE readback."""
+    result = dict(tables)
+    ids = plan['receivers']
+    require(ids and ids == sorted(set(ids)), 'Ordered generated receivers required')
+    seen = set()
+    for change in plan['tables']:
+        tid = change['id']
+        require(tid not in seen, 'Duplicate Supplier table')
+        seen.add(tid)
+        key = str(tid)
+        if key not in tables:
+            continue
+        table = tables[key]
+        rows, extra = table['rows'], change['appended']
+        require(table['id'] == tid and table['resolved_method'] == change['method']
+                and len(rows) == change['old_rows'] and len(rows) + len(ids) == change['new_rows']
+                and all(r['receiver'] < ids[0] for r in rows)
+                and [r['receiver'] for r in extra] == ids,
+                'Original table and Supplier receiver interval differ')
+        prefix = S.table_prefix(writer.table_source(table), tid, len(rows))
+        require(hashlib.sha256(prefix.encode()).hexdigest() == change['prefix_sha256'],
+                'Original dispatch prefix differs from Supplier source')
+        require(all(type(r['target']) is int and r['target'] >= 0 for r in extra),
+                'Concrete Supplier target required')
+        result[key] = dict(table, rows=rows + [
+            dict(receiver=r['receiver'], target=r['target'], error=0) for r in extra])
+    return result
 
 
 def verify(image, symbols, plan):
