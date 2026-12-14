@@ -311,8 +311,56 @@ def project_constructors(selection, methods, *, directory_source, directory, pen
                 retirement=removal)
 
 
+def _retained_replacements(selection, delta, machine, methods, diagnostics, incoming):
+    """Prove canonical Java stops referenced by tables outside the source frontier."""
+    require(incoming['verified'] and not incoming['execution_inferred']
+            and incoming['actual_parent'] == machine['actual_build'], 'Incorrect incoming dispatch source')
+    selected = selection['selected_methods']
+    old = set(delta['removed_diagnostic_symbols'])
+    extra = set(machine['diagnostic_replacements_required']) - old
+    by_name = {'boom_m' + str(m['UID']): m for m in methods if m['name'] != '<init>'}
+    require(extra and extra <= by_name.keys(), 'Expected additional ordinary method stops')
+    tables = selection['selected_dispatch_tables']
+    new = delta['source_map_additions'].get('selected_dispatch_tables', {})
+    hits = set()
+    for hit in incoming['targets']:
+        key = str(hit['table'])
+        if key in new:
+            continue
+        table = incoming['tables'][key]
+        require(tables.get(key) == table and table['id'] == hit['table'] and table['diagnostic'] is None,
+                'Wrong retained dispatch table')
+        if hit['receiver'] is None:
+            require(table['array_target'] == hit['target'] and table['array_error'] == 0, 'Invalid array target')
+        else:
+            require(any(row['receiver'] == hit['receiver'] and row['target'] == hit['target']
+                        and row['error'] == 0 for row in table['rows']), 'Invalid retained receiver')
+        hits.add('boom_m' + str(hit['target']))
+    require(extra <= hits, 'Missing retained receiver for diagnostic')
+    entries = {}
+    for stub in DIAGNOSTICS.STUB.finditer(diagnostics):
+        if stub[1] in extra:
+            require(stub[1] not in entries, 'Duplicate retained diagnostic')
+            entries[stub[1]] = int(stub[2])
+    require(entries.keys() == extra and len(set(entries.values())) == len(extra), 'Missing or shared retained stop')
+    rows = {row: name for name, row in entries.items()}
+    found = set()
+    for match in re.finditer(r'^boom_diagnostic_row(\d+) DWORD (.*)$', diagnostics, re.M):
+        row = int(match[1])
+        if row not in rows:
+            continue
+        method = by_name[rows[row]]
+        uid, cid = method['UID'], method['Class']
+        state = selected[str(uid)]
+        require((state['class_id'], state['name'], state['descriptor']) == (cid, method['name'], method['descriptor'])
+                and row not in found and match[2] == f'{row},1,{cid},{uid},0,0', 'Wrong retained diagnostic identity')
+        found.add(row)
+    require(found == rows.keys(), 'Missing retained diagnostic metadata')
+    return sorted(extra)
+
+
 def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=None,
-         observed_stop=None, retained_dispatch=None, constructors=None):
+         observed_stop=None, retained_dispatch=None, constructors=None, incoming_context=None):
     """Separate internal calls, existing imports, pending entries and new definitions."""
     ids = delta['new_method_ids']
     require(ids and all(type(uid) is int and uid >= 0 for uid in ids)
@@ -375,6 +423,9 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
     expected = list(delta['removed_diagnostic_symbols'])
     if observed_stop is not None:
         expected.append(_observed_replacement(observed_stop, machine, methods))
+    if incoming_context is not None:
+        selection, diagnostics, incoming = incoming_context
+        expected.extend(_retained_replacements(selection, delta, machine, methods, diagnostics, incoming))
     require(retired == sorted(set(retired)) == sorted(expected)
             and set(retired) <= entries, 'Unexpected diagnostic replacements')
     return dict(methods=ids, exports=sorted(exports), imports=sorted(external),
@@ -384,14 +435,16 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
 
 def project(delta, machine, methods, selection, replayed, combined, *,
             directory_source, directory, diagnostics, frame_unit, contracts, retained_literals=None,
-            inline_handlers=None, observed_stop=None, retained_dispatch=None, constructor_sources=None):
+            inline_handlers=None, observed_stop=None, retained_dispatch=None, constructor_sources=None,
+            incoming_dispatch=None):
     """Produce one coherent change to the method directory, diagnostic bank and frame data."""
     constructors = None
     if constructor_sources is not None:
         constructors = project_constructors(selection, methods, **constructor_sources)
     batch = plan(delta, machine, methods, retained_literals=retained_literals,
                  inline_handlers=inline_handlers, observed_stop=observed_stop, retained_dispatch=retained_dispatch,
-                 constructors=constructors)
+                 constructors=constructors, incoming_context=(selection, diagnostics, incoming_dispatch)
+                 if incoming_dispatch is not None else None)
     replay = REPLAY.verify(delta, methods, replayed, combined)
     for label, site in delta['source_map_additions']['selected_dispatch_sites'].items():
         require(selection['selected_dispatch_sites'].get(label) == site, 'Selected dispatch site differs')

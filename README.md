@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_MAPPED_CONVERTER.md) · 无账号服务端 `nogui` 已进入原版 `Main`，目前停在 JNA 的 `Memory.setInt()`。
+[最新进展](docs/JNA_SCALAR_STORE.md) · 无账号服务端 `nogui` 已进入原版 `Main` 并执行整数写入，当前停在 JNA 字符数组写入。偶尔会在进入 `Main` 前退出。
 
 ## 文档
 
