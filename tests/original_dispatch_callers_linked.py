@@ -4,6 +4,7 @@ from hashlib import sha256
 import importlib.util
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 import unittest
 
 
@@ -62,6 +63,81 @@ class DispatchCallers(unittest.TestCase):
     def verify(self):
         owner = dict(runtime_functions=[(4096, 4096 + len(self.body), 0)])
         return D.verify(self, self.symbols, owner, self.plan)
+
+    def inherited_case(self):
+        member = dict(owner='Child', name='value', descriptor='()V', interface=False)
+        self.calls[1].update(kind='inherited-or-special-resolution', member=member.copy())
+        self.site = self.selection['selected_dispatch_sites']['boom_batch_call_12_2_182']
+        dispatch = dict(symbolic_owner=12, resolved_owner=10, resolved_index=0, interface=False)
+        self.site['dispatch'] = dispatch
+        self.method['bindings'][1]['dispatch'] = dispatch
+        classes = {}
+        for cid, name, parent, digest in [(12, 'Child', 'Middle', 'a'), (11, 'Middle', 'Base', 'b'),
+                                          (10, 'Base', None, 'c')]:
+            raw = SimpleNamespace(name=name, parent=parent, methods=[], member=lambda cp: member,
+                                  code=lambda m: {'bytes': b'\xb1'})
+            classes[cid] = dict(id=cid, name=name, origin=dict(loader='test', sha256=digest * 64),
+                                access=1, method_ids=[], raw=raw)
+        classes[10]['method_ids'].append(102)
+        classes[10]['raw'].methods.append(dict(name='value', descriptor='()V', access=4))
+        self.selection['selected_methods']['102'] = dict(class_id=10, name='value', descriptor='()V',
+                                                         code_sha256=sha256(b'\xb1').hexdigest(),
+                                                         source_sha256='c' * 64)
+        self.sources = SimpleNamespace(classes=classes, raw=lambda cls: cls['raw'],
+            lookup=lambda loader, name: next((v for v in classes.values() if v['name'] == name), None))
+
+    def inherited_plan(self, retained=None):
+        return D.qualify([self.method], self.selection, self.calls, sources=self.sources,
+                         retained_dispatch=retained)
+
+    def test_inherited_call_checks_original_declaration(self):
+        self.inherited_case()
+        self.plan = self.inherited_plan()
+        inherited = self.verify()[1]['inherited']
+        self.assertEqual((inherited['owner'], inherited['method'], inherited['selected']), (10, 102, True))
+        self.selection['selected_methods']['102']['code_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_changed_symbolic_owner_or_resolved_slot(self):
+        for key in ('symbolic_owner', 'resolved_owner', 'resolved_index'):
+            with self.subTest(key=key):
+                self.inherited_case()
+                self.site['dispatch'][key] += 1
+                self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_nearer_declaration_cannot_be_skipped(self):
+        self.inherited_case()
+        middle = self.sources.classes[11]
+        middle['method_ids'].append(77)
+        middle['raw'].methods.append(dict(name='value', descriptor='()V', access=1))
+        self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_reject_missing_or_cyclic_original_hierarchy(self):
+        self.inherited_case()
+        self.assertRaises(ValueError, self.qualify)
+        self.sources.classes[11]['raw'].parent = 'Child'
+        self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_inherited_member_must_match_constant_pool(self):
+        self.inherited_case()
+        self.calls[1]['member']['name'] = 'different'
+        self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_unselected_target_requires_its_own_retained_table(self):
+        self.inherited_case()
+        del self.selection['selected_methods']['102']
+        table = dict(rows=[dict(receiver=12, target=102)])
+        self.selection['selected_dispatch_tables'] = {'7': table}
+        retained = dict(verified=True, receiver_pruning=False, retained_unselected_target_UIDs=[102],
+                        retained_tables=[dict(table_id=7, original_table=deepcopy(table))])
+        self.assertRaises(ValueError, self.inherited_plan)
+        self.assertFalse(self.inherited_plan(retained)[1]['inherited']['selected'])
+        self.assertRaises(ValueError, self.inherited_plan, dict(retained, receiver_pruning=True))
+        retained['retained_tables'][0]['table_id'] = 8
+        self.assertRaises(ValueError, self.inherited_plan, retained)
+        retained['retained_tables'][0]['table_id'] = 7
+        table['rows'][0]['target'] = 999
+        self.assertRaises(ValueError, self.inherited_plan, retained)
 
     def test_repeated_constant_distinct_calls(self):
         rows = self.verify()

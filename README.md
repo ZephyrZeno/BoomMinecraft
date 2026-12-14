@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_SCALAR_LOAD.md) · JNA 标量读取器已接入。无账号服务端 `nogui` 仍在原版 `Main` 中的 `Pointer.getValue()` 停下。
+[最新进展](docs/JNA_VALUE_DISPATCH.md) · 无账号服务端已执行汇编 `getInt`，随后在 `NativeMappedConverter.fromNative()` 停下。
 
 ## 文档
 

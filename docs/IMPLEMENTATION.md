@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 指针取值与继承调用（v1036）
+
+7 次无账号服务端启动中，6 次进入原版 `Main`，执行汇编 `getInt` 后停在 `NativeMappedConverter.fromNative()`。另 1 次在类定义时提前退出。详见[指针取值与继承调用](JNA_VALUE_DISPATCH.md)。
+
 ## JNA 标量读取（v1035）
 
 接入 7 个汇编读取器及其 14 个原始 Java 调用方法。6 次无账号启动均停在 `Pointer.getValue()`，尚未调用新增读取器。详见[原生测试、启动记录与剩余依赖](JNA_SCALAR_LOAD.md)。

@@ -12,7 +12,63 @@ def require(value, message):
         raise ValueError(message)
 
 
-def qualify(methods, selection, calls):
+def _inherited_virtual(sources, method, call, site, selection, retained_dispatch):
+    """Resolve a Methodref whose symbolic class inherits the named instance method."""
+    require(sources is not None, 'Original hierarchy required for inherited virtual calls')
+    caller = sources.classes[method['Class']]
+    member = call['member']
+    require(caller['origin']['sha256'] == method['Class_SHA256']
+            and not caller['origin'].get('generated')
+            and sources.raw(caller).member(call['constant']) == member,
+            'Inherited call does not match the original constant pool')
+    dispatch = site['dispatch']
+    cls = sources.lookup(caller['origin']['loader'], member['owner'])
+    require(cls and cls['id'] == dispatch['symbolic_owner'], 'Wrong symbolic owner')
+    visited = set()
+    while cls is not None:
+        cid, origin = cls['id'], cls['origin']
+        require(cid not in visited and not origin.get('generated') and not cls['access'] & 0x200,
+                'Expected an acyclic chain of original classes')
+        visited.add(cid)
+        raw = sources.raw(cls)
+        require(raw.name == cls['name'] and len(raw.methods) == len(cls['method_ids']),
+                'Inherited class inventory differs')
+        hits = [(i, m) for i, m in enumerate(raw.methods)
+                if (m['name'], m['descriptor']) == (member['name'], member['descriptor'])]
+        if hits:
+            require(len(hits) == 1 and len(visited) > 1, 'Expected a unique inherited declaration')
+            slot, target = hits[0]
+            uid = cls['method_ids'][slot]
+            require(not target['access'] & (2 | 8)
+                    and (cid, slot, uid) == (dispatch['resolved_owner'], dispatch['resolved_index'],
+                                              site['resolved_method']),
+                    'Inherited method resolution differs')
+            code = raw.code(target)
+            chosen = selection['selected_methods'].get(str(uid))
+            require(code, 'Expected an original Java declaration')
+            digest = sha256(code['bytes']).hexdigest()
+            if chosen is not None:
+                require(chosen == dict(class_id=cid, name=target['name'], descriptor=target['descriptor'],
+                                       code_sha256=digest, source_sha256=origin['sha256']),
+                        'Inherited target differs from selected code')
+            else:
+                # Some complete tables predate the current method group. An inherited
+                # declaration in one of them can still lead to an unresolved entry.
+                require(retained_dispatch and retained_dispatch['verified']
+                        and not retained_dispatch['receiver_pruning']
+                        and uid in retained_dispatch['retained_unselected_target_UIDs'],
+                        'Unselected inherited target needs retained dispatch evidence')
+                table = selection['selected_dispatch_tables'][str(site['table'])]
+                require([t['original_table'] for t in retained_dispatch['retained_tables']
+                         if t['table_id'] == site['table']] == [table]
+                        and any(r['target'] == uid for r in table['rows']),
+                        'Inherited target does not belong to this retained table')
+            return dict(owner=cid, method=uid, Code_SHA256=digest, selected=chosen is not None)
+        cls = sources.lookup(origin['loader'], raw.parent) if raw.parent else None
+    raise ValueError('Missing inherited method declaration')
+
+
+def qualify(methods, selection, calls, *, sources=None, retained_dispatch=None):
     """Account for repeated constant-pool references separately at every source PC."""
     by_uid = {method['UID']: method for method in methods}
     require(len(by_uid) == len(methods) and selection['dispatch_rows_pruned'] is False,
@@ -42,12 +98,13 @@ def qualify(methods, selection, calls):
 
     positions = {}
     for call in calls:
-        if call['kind'] not in KINDS:
+        inherited = call['kind'] == 'inherited-or-special-resolution' and call['opcode'] == 182
+        if not inherited and call['kind'] not in KINDS:
             continue
         uid, pc = call['caller'], call['PC']
         require(uid in bodies and (uid, pc) not in positions, 'Unknown or repeated bytecode site')
         code, pcs = bodies[uid]
-        opcode, cp = KINDS[call['kind']], call['constant']
+        opcode, cp = (182 if inherited else KINDS[call['kind']]), call['constant']
         end = pc + (5 if opcode == 185 else 3)
         require(call['opcode'] == opcode and pc in pcs and end in pcs and 0 <= pc < end < len(code)
                 and code[pc] == opcode and int.from_bytes(code[pc+1:pc+3], 'big') == cp
@@ -59,6 +116,9 @@ def qualify(methods, selection, calls):
                 and call['member']['interface'] is (opcode == 185), 'Different original invocation signature')
         bindings[uid, label] -= 1
         positions[uid, pc] = dict(caller=uid, PC=pc, end_PC=end, label=label, table=site['table'])
+        if inherited:
+            positions[uid, pc]['inherited'] = _inherited_virtual(
+                sources, by_uid[uid], call, site, selection, retained_dispatch)
     require(positions and not any(bindings.values()), 'Incomplete virtual or interface call set')
     return [positions[key] for key in sorted(positions)]
 
