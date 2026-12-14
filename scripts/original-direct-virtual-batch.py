@@ -10,7 +10,7 @@ spec.loader.exec_module(J)
 V, B, require = J.V, J.C, J.require
 
 
-def _dispatch_layer(sources, selection, cache, callers, include_interfaces):
+def _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited):
     selected = selection['selected_methods']
     sites = []
     for caller in callers:
@@ -24,8 +24,10 @@ def _dispatch_layer(sources, selection, cache, callers, include_interfaces):
             if op['opcode'] != 182:
                 continue
             edge, _ = B._resolve(sources, selected, caller, raw, op)
-            if edge['kind'] == 'virtual-dispatch':
-                site = V._site(sources, selection, cache, caller, raw, op, reuse_object_table=True)
+            inherited = follow_inherited and edge['kind'] == 'inherited-or-special-resolution'
+            if edge['kind'] == 'virtual-dispatch' or inherited:
+                site = V._site(sources, selection, cache, caller, raw, op,
+                               reuse_object_table=True, inherited=inherited)
                 if 'retained_object_table' in site:
                     # Reuse the full table. An unselected override still reaches its
                     # original diagnostic when the runtime chooses that receiver.
@@ -48,7 +50,8 @@ def _dispatch_layer(sources, selection, cache, callers, include_interfaces):
     return sites, methods
 
 
-def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False, follow_new_tables=False):
+def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False,
+             follow_new_tables=False, follow_inherited=False):
     """Expand original dispatch targets without substituting direct calls.
 
     Optionally follow calls inside newly discovered bodies until every new
@@ -59,6 +62,7 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
             'Unpruned dispatch and a positive batch limit required')
     require(type(include_interfaces) is bool, 'Boolean interface discovery setting required')
     require(type(follow_new_tables) is bool, 'Boolean nested dispatch setting required')
+    require(type(follow_inherited) is bool, 'Boolean inherited dispatch setting required')
     direct = B.discover(sources, selection, stop, max_methods=max_methods)
     require(not direct['deferred_UIDs'], 'Direct dependency batch exceeds the limit')
     cache = V.I._cache(sources)
@@ -68,7 +72,7 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     known = set(direct_ids)
     callers = direct['original_method_roots']
     while callers:
-        layer, methods = _dispatch_layer(sources, selection, cache, callers, include_interfaces)
+        layer, methods = _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited)
         sites.extend(layer)
         previous_count = len(requested)
         for site in layer:

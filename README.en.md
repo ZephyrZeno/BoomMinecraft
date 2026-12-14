@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/GROUP_AFFINITY.md) · The server build now includes the processor group constructor. Parsing stops at a pointer sharing call.
+[Latest progress](docs/POINTER_SHARE.md) · The account-free server run now passes pointer sharing and stops while reading processor relationships.
 
 ## Documentation (Chinese)
 

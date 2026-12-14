@@ -38,7 +38,35 @@ def _object_target(selection, owner, raw, method, uid):
             and (selected['name'], selected['descriptor']) == signature)
 
 
-def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=False):
+def _inherited_owner(sources, symbolic, member, caller):
+    """Find the first class declaration without changing the symbolic receiver."""
+    cls, seen = symbolic, set()
+    package = (caller['origin']['loader'], caller['Class'].rpartition('/')[0])
+    same_package = True
+    while cls is not None:
+        origin = cls['origin']
+        require(cls['id'] not in seen and not origin.get('generated') and not cls['access'] & 0x200,
+                'Expected an acyclic chain of original classes')
+        seen.add(cls['id'])
+        same_package &= package == (origin['loader'], cls['name'].rpartition('/')[0])
+        raw = sources.raw(cls)
+        require(raw.name == cls['name'] and raw.access == cls['access']
+                and len(raw.methods) == len(cls['method_ids']), 'Wrong superclass inventory')
+        hits = [m for m in raw.methods if (m['name'], m['descriptor']) ==
+                (member['name'], member['descriptor'])]
+        if hits:
+            flags = hits[0]['access']
+            # Across packages, only accept a protected call on the caller's
+            # own class. The original receiver constraint is checked below.
+            visible = same_package or flags & 1 or (flags & 4 and caller['ClassID'] == symbolic['id'])
+            require(len(seen) > 1 and len(hits) == 1 and visible
+                    and not flags & 0x1a, 'Expected an accessible inherited virtual method')
+            return cls
+        cls = sources.lookup(origin['loader'], raw.parent) if raw.parent else None
+    raise ValueError('Missing inherited class declaration')
+
+
+def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=False, inherited=False):
     cp = op['operand']['Constant']
     label = f"boom_batch_call_{caller['ClassID']}_{cp}_182"
     member = raw.member(cp)
@@ -58,11 +86,14 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
                                      selection['selected_methods'])
         require(body and any(ins['opcode'] == 182 and ins['operand']['Constant'] == cp
                 for ins in V.CALLS.IR.stream(body['bytes'])), 'Caller lacks this virtual invocation')
-    owner = sources.lookup(caller['origin']['loader'], member['owner'])
+    symbolic = sources.lookup(caller['origin']['loader'], member['owner'])
     dispatch = site['dispatch']
-    require(owner and owner['id'] == dispatch['symbolic_owner'] == dispatch['resolved_owner']
-            and not owner['access'] & 0x200 and not dispatch['interface'],
-            'A direct virtual declaration is required')
+    require(symbolic and symbolic['id'] == dispatch['symbolic_owner']
+            and not symbolic['access'] & 0x200 and not dispatch['interface'], 'Wrong symbolic class')
+    owner = _inherited_owner(sources, symbolic, member, caller) if inherited else symbolic
+    require(owner['id'] == dispatch['resolved_owner'], 'Wrong declaring class')
+    if inherited:
+        require(dispatch['receiver_constraint'] == symbolic['id'], 'Wrong inherited receiver constraint')
     slot = dispatch['resolved_index']
     require(type(slot) is int and 0 <= slot < len(owner['method_ids'])
             and site['resolved_method'] == owner['method_ids'][slot], 'Wrong declaration slot')
@@ -96,6 +127,9 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
                   groups=groups, error_rows=[r for r in table['rows'] if r['target'] is None])
     if retained is not None:
         result['retained_object_table'] = retained
+    if inherited:
+        result['inherited'] = dict(symbolic_owner=symbolic['id'], resolved_owner=owner['id'],
+                                   resolved_index=slot, resolved_method=site['resolved_method'])
     return result
 
 

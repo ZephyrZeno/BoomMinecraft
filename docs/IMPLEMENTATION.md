@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 指针共享与继承方法的批量翻译（v1044）
+
+已接入 `Pointer.share(long)`。6 次无账号服务端运行中，5 次到达 `PROCESSOR_RELATIONSHIP.read()`，1 次在进入 `Main` 前退出。批量翻译器已为下一步生成 4 个方法的汇编。详见[实跑与验证](POINTER_SHARE.md)。
+
 ## 处理器组构造器与指针共享（v1043）
 
 已接入 `GROUP_AFFINITY(Pointer)` 并核对数组字段写入。6 次无账号服务端运行中，5 次到达 `Pointer.share(long)`，1 次在进入 `Main` 前退出。详见[实跑与验证](GROUP_AFFINITY.md)。

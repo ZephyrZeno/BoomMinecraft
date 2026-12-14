@@ -1,0 +1,123 @@
+"""Inherited invokevirtual discovery with retained and newly requested receiver tables."""
+from copy import deepcopy
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from original_entry_dispatch_batch import ClassFile
+
+
+path = Path(__file__).resolve().parents[1] / 'scripts' / 'original-retained-interface-batch.py'
+spec = importlib.util.spec_from_file_location('inherited_batch', path)
+M = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(M)
+
+
+class InheritedBatch(unittest.TestCase):
+    def setUp(self):
+        self.base = ClassFile('api/Base', 0, [(11, 'read', '()V', 1, 'b1')])
+        self.middle = ClassFile('api/Middle', 1, [])
+        self.child = ClassFile('app/Child', 2, [(12, 'run', '()V', 1, '2a b60004 2a b60004 2a b70005 b1')])
+        override = ClassFile('app/Override', 3, [(13, 'read', '()V', 1, 'b1')])
+        existing = ClassFile('app/Existing', 4, [(14, 'read', '()V', 1, 'b1')])
+        native = ClassFile('app/Native', 5, [(15, 'read', '()V', 257, None)])
+        raw = [self.base, self.middle, self.child, override, existing, native]
+        self.classes = [r.cls for r in raw]
+        self.files = {r.name: r for r in raw}
+        for cls, parent in zip(raw, [None, self.base, self.middle, self.child, self.child, self.child]):
+            cls.parent = parent.name if parent else None
+        self.child.refs[4] = dict(owner=self.child.name, name='read', descriptor='()V', interface=False)
+        self.child.refs[5] = dict(self.child.refs[4], owner=self.middle.name)
+        self.selection = dict(selected_methods={'14': existing.selection(0)}, selected_dispatch_sites={},
+                              selected_dispatch_tables={}, dispatch_rows_pruned=False)
+        self.site = dict(label='boom_batch_call_2_4_182', caller_class=2, caller_methods=[12],
+                         class_sha256=self.child.cls['origin']['sha256'], constant=4, opcode=182,
+                         descriptor='()V', resolved_method=11, diagnostic=None, table=8,
+                         dispatch=dict(symbolic_owner=2, receiver_constraint=2, resolved_owner=0,
+                                       resolved_index=0, interface=False))
+        self.table = dict(id=8, interface=False, diagnostic=None, resolved_method=11, array_target=None,
+                          array_error=13, rows=[dict(receiver=i, target=t, error=0)
+                                                for i, t in [(2, 11), (3, 13), (4, 14), (5, 15)]])
+        self.table['rows'].append(dict(receiver=6, target=None, error=13))
+        self.cache = SimpleNamespace(site={self.site['label']: self.site}.__getitem__,
+                                     table={8: self.table}.__getitem__)
+        target = M.Q.B._method(self, self.child.cls, 0, self.selection['selected_methods'])[0]
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True,
+                         target=target, diagnostic=dict(canonical_symbol='boom_m12'))
+
+    def raw(self, cls):
+        return self.files[cls['name']]
+
+    def lookup(self, loader, name):
+        if loader == 'bootstrap' and name in self.files:
+            return self.files[name].cls
+
+    def plan(self, **options):
+        with patch.object(M.Q.V.I, '_cache', return_value=self.cache):
+            return M.partition(self, self.selection, self.stop, **options)
+
+    def test_complete_table_and_repeated_calls(self):
+        before = deepcopy((self.selection, self.site, self.table))
+        plan = self.plan()
+        self.assertEqual([m['UID'] for m in plan['original_method_roots']], [12, 11, 13])
+        self.assertEqual([s['PC'] for s in plan['virtual_sites']], [1, 5])
+        self.assertEqual([e['opcode'] for e in plan['calls']], [182, 182, 183])
+        for site in plan['virtual_sites']:
+            self.assertEqual(site['inherited'], dict(symbolic_owner=2, resolved_owner=0,
+                                                     resolved_index=0, resolved_method=11))
+            self.assertEqual(site['error_rows'], [self.table['rows'][-1]])
+        self.assertEqual([e['status'] for e in plan['dispatch_sources']],
+                         ['request', 'request', 'selected', 'native'] * 2)
+        self.assertEqual(before, (self.selection, self.site, self.table))
+        self.assertFalse(plan['execution_inferred'] or plan['link_ready'] or plan['dispatch_rows_pruned'])
+
+    def test_protected_on_own_class(self):
+        self.base.methods[0]['access'] = 4
+        self.assertEqual(self.plan()['additional_virtual_ids'], [11, 13])
+
+    def test_visibility_and_nonvirtual_methods(self):
+        for access in (0, 2, 9, 17):
+            with self.subTest(access=access):
+                self.base.methods[0]['access'] = access
+                self.assertRaises(ValueError, self.plan)
+
+    def test_nearer_declaration_wins(self):
+        self.middle.methods.append(dict(self.base.methods[0]))
+        self.middle.cls['method_ids'].append(16)
+        self.middle.bodies.append(bytes.fromhex('b1'))
+        self.assertRaises(ValueError, self.plan)
+
+    def test_wrong_resolution_or_receiver_constraint(self):
+        for field, new in [('resolved_index', 1), ('resolved_owner', 1),
+                           ('symbolic_owner', 1), ('receiver_constraint', 0)]:
+            with self.subTest(field=field), patch.dict(self.site['dispatch'], {field: new}):
+                self.assertRaises(ValueError, self.plan)
+
+    def test_incomplete_or_cyclic_hierarchy(self):
+        for name in ['app/Child', 'api/Missing', None]:
+            with self.subTest(name=name):
+                self.middle.parent = name
+                self.assertRaises(ValueError, self.plan)
+
+    def test_generated_superclass_is_not_original(self):
+        self.middle.cls['origin']['generated'] = True
+        self.assertRaises(ValueError, self.plan)
+
+    def test_retained_table_and_budget(self):
+        self.selection['selected_dispatch_tables']['8'] = deepcopy(self.table)
+        self.assertTrue(self.plan()['virtual_sites'][0]['table_selected'])
+        self.assertRaises(ValueError, self.plan, max_methods=2)
+        self.selection['selected_dispatch_tables']['8']['rows'].pop()
+        self.assertRaises(ValueError, self.plan)
+
+    def test_explicit_direct_only_comparison(self):
+        plan = self.plan(follow_inherited=False)
+        self.assertEqual([m['UID'] for m in plan['original_method_roots']], [12])
+        self.assertFalse(plan['virtual_sites'])
+        self.assertRaises(ValueError, self.plan, follow_inherited=1)
+
+
+if __name__ == '__main__':
+    unittest.main()
