@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 处理器组信息构造器（v1050）
+
+已接入 `PROCESSOR_GROUP_INFO(Pointer)`。6 次无账号启动均进入原版 `Main`，随后在 `GROUP_RELATIONSHIP.read()` 退出。已生成下一方法的汇编，尚缺一个虚调用入口。详见[实跑与验证](PROCESSOR_GROUP_INFO.md)。
+
 ## NUMA 节点读取与构造器定位（v1049）
 
 接入 `NUMA_NODE_RELATIONSHIP.read()` 后，6 次无账号启动均到达 `PROCESSOR_GROUP_INFO(Pointer)`。另 3 次诊断运行中有 1 次在 `Main` 前退出。详见[实跑与验证](NUMA_READ.md)。

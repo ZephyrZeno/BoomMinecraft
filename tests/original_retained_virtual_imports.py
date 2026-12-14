@@ -1,0 +1,131 @@
+"""Regression tests for unresolved virtual adapters in replayed original methods."""
+from copy import deepcopy
+from hashlib import sha256
+import importlib.util
+from pathlib import Path
+import unittest
+
+
+spec = importlib.util.spec_from_file_location(
+    'retained_imports', Path(__file__).resolve().parents[1] / 'scripts/original-retained-virtual-imports.py')
+V = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(V)
+
+
+class VirtualImports(unittest.TestCase):
+    def setUp(self):
+        self.label = 'boom_batch_call_12_7_182'
+        self.dispatch = dict(symbolic_owner=12, resolved_owner=6, resolved_index=4,
+                             receiver_constraint=12, interface=False)
+        binding = dict(kind='virtual_dispatch', opcode=182, constant=7, label=self.label, caller_class=12,
+                       caller_method=80, descriptor='()V', dispatch=self.dispatch, resolved_method=85)
+        code = bytes.fromhex('2ab600072ab60007b1')
+        digest = sha256(code).hexdigest()
+        self.method = dict(UID=80, Class=12, Class_SHA256='a' * 64, Code_SHA256=digest, Code_hex=code.hex(),
+                           emitted_PCs=[0, 1, 4, 5, 8], bindings=[binding, deepcopy(binding)], assembly_SHA256='b' * 64)
+        root = dict(UID=80, ClassID=12, origin=dict(sha256='a' * 64), Code_SHA256=digest)
+        self.table = dict(id=11, interface=False, diagnostic=None, resolved_method=85, array_target=None,
+                          array_error=13, rows=[dict(receiver=12, target=85, error=0),
+                                                dict(receiver=15, target=87, error=0),
+                                                dict(receiver=17, target=None, error=13)])
+        self.selection = dict(dispatch_rows_pruned=False, selected_dispatch_tables={'11': self.table},
+                              selected_dispatch_sites={}, selected_methods={'85': {}, '87': {}})
+        self.batch = dict(verified=True, original_method_roots=[root], virtual_sites=[], dispatch_sources=[],
+                          deferred_UIDs=[], dispatch_rows_pruned=False)
+        for pc in (1, 5):
+            site = dict(caller=80, PC=pc, table=11, site=self.label, table_selected=True, site_selected=False,
+                        member=dict(name='read', descriptor='()V', owner='Child', interface=False),
+                        inherited=dict(symbolic_owner=12, resolved_owner=6, resolved_index=4, resolved_method=85),
+                        error_rows=[dict(receiver=17, target=None, error=13)])
+            self.batch['virtual_sites'].append(site)
+            for uid, receiver in [(85, 12), (87, 15)]:
+                self.batch['dispatch_sources'].append(dict(caller=80, PC=pc, table=11, site=self.label,
+                    UID=uid, receivers=[receiver], status='selected'))
+        unit = dict(UID=80, imports=[self.label, 'other'], complete_COFF_equal=True,
+                    assembly=dict(digest=dict(sha256='b' * 64)))
+        self.machine = dict(verified=True, complete_COFF_equal=True, linked=False, executed=False, units=[unit],
+                            absent_imports=[self.label, 'other'], available_imports=[], diagnostic_imports=[])
+
+    def plan(self):
+        return V.plan(self.batch, [self.method], self.selection, self.machine)
+
+    def test_repeat_needs_one_adapter_and_preserves_errors(self):
+        original = deepcopy(self.table)
+        result = self.plan()
+        self.assertEqual([r['PC'] for r in result['calls']], [1, 5])
+        self.assertEqual([r['label'] for r in result['adapters']], [self.label])
+        self.assertEqual(result['tables'], {'11': original})
+        self.assertEqual(result['other_missing'], ['other'])
+        self.assertFalse(result['linked'] or result['execution_inferred'])
+
+    def test_reuse_installed_adapter(self):
+        self.selection['selected_dispatch_sites'][self.label] = dict(table=11, dispatch=self.dispatch,
+                                                                     caller_methods=[80])
+        for site in self.batch['virtual_sites']:
+            site['site_selected'] = True
+        self.machine.update(absent_imports=['other'], available_imports=[self.label])
+        self.assertEqual(self.plan()['adapters'], [])
+        self.selection['selected_dispatch_sites'][self.label]['caller_methods'] = [75]
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_missing_override(self):
+        self.batch['dispatch_sources'].pop()
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_wrong_receiver_or_error_row(self):
+        self.batch['dispatch_sources'][1]['receivers'] = [16]
+        with self.assertRaises(ValueError):
+            self.plan()
+        self.batch['dispatch_sources'][1]['receivers'] = [15]
+        self.table['rows'][-1]['error'] = 2
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_unresolved_target_and_inherited_owner(self):
+        self.batch['dispatch_sources'][1]['status'] = 'retained'
+        with self.assertRaises(ValueError):
+            self.plan()
+        self.batch['dispatch_sources'][1]['status'] = 'selected'
+        self.batch['virtual_sites'][0]['inherited']['resolved_owner'] = 12
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_wrong_position_or_reused_binding(self):
+        self.batch['virtual_sites'][1]['PC'] = 1
+        with self.assertRaises(ValueError):
+            self.plan()
+        self.batch['virtual_sites'][1]['PC'] = 5
+        self.method['bindings'].pop()
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_caller_and_machine_must_match(self):
+        self.machine['units'][0]['assembly']['digest']['sha256'] = 'd' * 64
+        with self.assertRaises(ValueError):
+            self.plan()
+        self.machine['units'][0]['assembly']['digest']['sha256'] = 'b' * 64
+        self.machine['units'][0]['imports'].remove(self.label)
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_other_table_kinds_need_their_own_plans(self):
+        self.table['array_target'] = 85
+        with self.assertRaises(ValueError):
+            self.plan()
+        self.table.update(array_target=None, interface=True)
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_conflicting_imports(self):
+        self.machine['available_imports'].append(self.label)
+        with self.assertRaises(ValueError):
+            self.plan()
+        self.machine.update(available_imports=[], diagnostic_imports=['placeholder'])
+        with self.assertRaises(ValueError):
+            self.plan()
+
+
+if __name__ == '__main__':
+    unittest.main()
