@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 处理器组构造器与指针共享（v1043）
+
+已接入 `GROUP_AFFINITY(Pointer)` 并核对数组字段写入。6 次无账号服务端运行中，5 次到达 `Pointer.share(long)`，1 次在进入 `Main` 前退出。详见[实跑与验证](GROUP_AFFINITY.md)。
+
 ## Windows 处理器查询与原版重试（v1042）
 
 6 次无账号服务端运行均按系统返回长度重试成功，随后停在 `GROUP_AFFINITY(Pointer)`。详见[汇编入口与验证范围](PROCESSOR_RETRY.md)。
