@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 哈希方法与同类批量编译（v1052）
+
+接入 3 个 JNA 哈希方法后，6 次无账号启动均到达 OSHI 的 `ProcessorCache.hashCode()`。下一批已自动编译同类的 7 个方法。详见[实跑与验证](JNA_HASH_CODES.md)。
+
 ## Windows 处理器组关系读取（v1051）
 
 接入 `GROUP_RELATIONSHIP.read()` 后，6 次无账号启动均到达 `Structure.hashCode()`。自动翻译器已为下一批 3 个方法生成汇编，尚未链接。详见[实跑与验证](GROUP_READ.md)。
