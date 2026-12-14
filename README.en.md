@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/CONDITIONAL_READ.md) · The account-free server run passes conditional reading and stops at structure array conversion.
+[Latest progress](docs/STRUCTURE_ARRAY.md) · The account-free server run passes structure array conversion and stops while reading the NUMA node field list.
 
 ## Documentation (Chinese)
 
