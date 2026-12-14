@@ -312,14 +312,15 @@ def project_constructors(selection, methods, *, directory_source, directory, pen
 
 
 def _retained_replacements(selection, delta, machine, methods, diagnostics, incoming):
-    """Prove canonical Java stops referenced by tables outside the source frontier."""
+    """Validate retained dispatch stops and return only those absent from the source frontier."""
     require(incoming['verified'] and not incoming['execution_inferred']
             and incoming['actual_parent'] == machine['actual_build'], 'Incorrect incoming dispatch source')
     selected = selection['selected_methods']
     old = set(delta['removed_diagnostic_symbols'])
-    extra = set(machine['diagnostic_replacements_required']) - old
+    required = set(machine['diagnostic_replacements_required'])
+    extra = required - old
     by_name = {'boom_m' + str(m['UID']): m for m in methods if m['name'] != '<init>'}
-    require(extra and extra <= by_name.keys(), 'Expected additional ordinary method stops')
+    require(extra <= by_name.keys(), 'Expected ordinary method stops')
     tables = selection['selected_dispatch_tables']
     new = delta['source_map_additions'].get('selected_dispatch_tables', {})
     hits = set()
@@ -337,12 +338,16 @@ def _retained_replacements(selection, delta, machine, methods, diagnostics, inco
                         and row['error'] == 0 for row in table['rows']), 'Invalid retained receiver')
         hits.add('boom_m' + str(hit['target']))
     require(extra <= hits, 'Missing retained receiver for diagnostic')
+    # A method can already be on the source frontier and still be referenced by
+    # a retained table. Verify its canonical row even when no extra stop exists.
+    covered = hits & required & by_name.keys()
+    require(covered, 'No retained receiver for a replaced ordinary method')
     entries = {}
     for stub in DIAGNOSTICS.STUB.finditer(diagnostics):
-        if stub[1] in extra:
+        if stub[1] in covered:
             require(stub[1] not in entries, 'Duplicate retained diagnostic')
             entries[stub[1]] = int(stub[2])
-    require(entries.keys() == extra and len(set(entries.values())) == len(extra), 'Missing or shared retained stop')
+    require(entries.keys() == covered and len(set(entries.values())) == len(covered), 'Missing or shared retained stop')
     rows = {row: name for name, row in entries.items()}
     found = set()
     for match in re.finditer(r'^boom_diagnostic_row(\d+) DWORD (.*)$', diagnostics, re.M):

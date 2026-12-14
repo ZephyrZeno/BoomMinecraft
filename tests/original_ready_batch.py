@@ -76,6 +76,48 @@ class ReadyBatchTests(unittest.TestCase):
                          directory_source=B.DIRECTORY.M.render(self.directory)[0], directory=self.directory,
                          diagnostics=self.diagnostics, frame_unit=self.frame_unit, contracts=self.contracts, **kwargs)
 
+    def incoming(self, *, additional=False):
+        self.machine['actual_build'] = 'image'
+        ids = [1000]
+        if additional:
+            ids.append(1100)
+            self.machine['diagnostic_replacements_required'].append('boom_m1100')
+            self.diagnostics += stop(1100)
+        tables = {'6': dict(id=6, diagnostic=None, rows=[])}
+        hits = []
+        for uid in ids:
+            self.diagnostics += f'boom_diagnostic_row{uid} DWORD {uid},1,{uid // 100},{uid},0,0\n'
+            hits.append(dict(table=6, receiver=uid // 100, target=uid))
+            tables['6']['rows'].append(dict(receiver=uid // 100, target=uid, error=0))
+        self.selection['selected_dispatch_tables'] = tables
+        return dict(verified=True, actual_parent='image', execution_inferred=False,
+                    tables=deepcopy(tables), targets=hits)
+
+    def test_retained_dispatch_can_share_the_only_frontier_stop(self):
+        result = self.project(incoming_dispatch=self.incoming())
+        self.assertEqual(result['batch']['retired'], ['boom_m1000'])
+        self.assertEqual(result['batch']['new_entries'], ['boom_m1100'])
+
+    def test_matched_and_additional_stops_retire_once(self):
+        incoming = self.incoming(additional=True)
+        result = self.project(incoming_dispatch=incoming)
+        self.assertEqual(result['batch']['retired'], ['boom_m1000', 'boom_m1100'])
+        incoming['targets'].pop()
+        with self.assertRaisesRegex(ValueError, 'Missing retained receiver'):
+            self.project(incoming_dispatch=incoming)
+
+    def test_shared_frontier_stop_still_requires_its_row(self):
+        incoming = self.incoming()
+        self.diagnostics = self.diagnostics.replace('1000,1,10,1000', '1000,1,11,1000')
+        with self.assertRaisesRegex(ValueError, 'Wrong retained diagnostic identity'):
+            self.project(incoming_dispatch=incoming)
+
+    def test_no_extra_stops_does_not_admit_unrelated_receivers(self):
+        incoming = self.incoming()
+        incoming['targets'].clear()
+        with self.assertRaisesRegex(ValueError, 'No retained receiver'):
+            self.project(incoming_dispatch=incoming)
+
     def test_gap_can_have_a_dispatch_stop(self):
         original = deepcopy(self.directory)
         result = self.project()

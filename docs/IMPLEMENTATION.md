@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 结构体指针与分派表（v1030）
+
+修正同一方法同时出现在待替换清单和既有分派表时的处理。6 次无账号运行均越过 `Structure.getPointer()`，停在 `W32APITypeMapper$2.nativeType()`。详见[分派表校验、实际运行与跨盘构建](JNA_STRUCTURE_POINTER.md)。
+
 ## JNA 基本类型数组读写（v1029）
 
 接入 28 个 Java 方法和 14 个汇编读写入口。6 次无账号运行均完成 256 字节的字符数组写入，随后停在 `Structure.getPointer()`。详见[实际启动、并发读写验证和下一步](JNA_ARRAY_TRANSFER.md)。
