@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## NUMA 节点字段筛选与自动编译请求（v1048）
+
+接入 `getFieldList()` 后，6 次无账号启动中 5 次到达 NUMA 节点的 `read()`，1 次在 `Main` 前退出。下一批编译请求已根据实际停点自动生成。详见[实跑与验证](NUMA_FIELDS.md)。
+
 ## 结构体数组转换与 NUMA 节点字段（v1047）
 
 接入 `Structure.toArray(int)` 后，6 次无账号运行都进入了原版 `Main`，停在 `NUMA_NODE_RELATIONSHIP.getFieldList()`。详见[实跑与验证](STRUCTURE_ARRAY.md)。
