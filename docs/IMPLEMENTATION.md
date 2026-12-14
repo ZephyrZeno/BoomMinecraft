@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 结构体数组的条件读取（v1046）
+
+已接入 `Structure.conditionalAutoRead()`。6 次无账号运行中，5 次到达 `Structure.toArray(int)`，1 次在进入 `Main` 前退出。详见[实跑与验证](CONDITIONAL_READ.md)。
+
 ## 处理器关系与字符串常量（v1045）
 
 已接入 4 个原始 JNA 方法并核对字符串常量。6 次无账号实跑中，5 次到达 `Structure.conditionalAutoRead()`，1 次在进入 `Main` 前退出。详见[实跑与验证](PROCESSOR_RELATIONSHIP.md)。
