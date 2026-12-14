@@ -287,7 +287,12 @@ def _method_procedures(selection, combined, proof, new):
 def project_constructors(selection, methods, *, directory_source, directory, pending_source, pending):
     """Promote original constructors in CINV while retaining the separate ordinary MHCT directory."""
     constructors = {m['UID']: m for m in methods if m['name'] == '<init>'}
-    require(constructors and len(constructors) < len(methods), 'Expected constructors with ordinary methods')
+    require(constructors and len(constructors) == sum(m['name'] == '<init>' for m in methods),
+            'Expected distinct original constructors')
+    classes = {row['class_id'] for row in selection['selected_classes']}
+    require(len(classes) == len(selection['selected_classes'])
+            and all(m['Class'] in classes for m in constructors.values()),
+            'Constructor owner requires a selected Class state')
     symbols = [f'boom_m{uid}' for uid in sorted(constructors)]
     remaining, removal = PENDING.retire(pending_source, pending, symbols)
     require(PENDING.restore(remaining, removal) == pending_source
@@ -460,11 +465,19 @@ def project(delta, machine, methods, selection, replayed, combined, *,
         procedures = dict(procedures)
         for entry in batch['constructor_retired']:
             del procedures[entry], procedures[entry + '_body']
-    text, model, promotion = DIRECTORY.project(directory_source, directory, selection, ordinary, procedures)
-    require(DIRECTORY.restore(text, model, promotion) == directory_source, 'Directory inverse differs')
+    if ordinary:
+        text, model, promotion = DIRECTORY.project(directory_source, directory, selection, ordinary, procedures)
+        require(DIRECTORY.restore(text, model, promotion) == directory_source, 'Directory inverse differs')
+    else:
+        # Constructors use CINV exclusively. Keep the validated ordinary
+        # directory and its existing object without synthesizing an MHCT edit.
+        require(constructors and not procedures and not batch['retired'] and not batch['new_entries'],
+                'Constructor batch must replace only pending constructors')
+        DIRECTORY.validated_prefix(directory_source, directory)
+        text, model, promotion = directory_source, directory, None
     # The method-handle directory can have an empty row even when an ordinary
     # dispatch table already points at a diagnostic for this method.
-    pending = {row['old_row'][5] for row in promotion['promoted'] if row['old_row'][3] == 2}
+    pending = {row['old_row'][5] for row in promotion['promoted'] if row['old_row'][3] == 2} if promotion else set()
     require(pending <= set(batch['retired']), 'Pending call target would retain a diagnostic')
     provided = set(batch['exports'])
     existing = sorted(m[1] for m in DIAGNOSTICS.PUBLIC.finditer(diagnostics) if m[1] in provided)

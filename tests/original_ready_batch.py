@@ -595,6 +595,51 @@ class ReadyBatchTests(unittest.TestCase):
         self.assertEqual(result['directory']['row_counts']['ready'], 1)
         self.assertEqual([row['uid'] for row in result['records']], [1000, 1100])
 
+    def only_constructor(self):
+        sources = self.constructor_sources()
+        self.methods.pop(0)
+        self.contracts.pop(0)
+        del self.selection['selected_methods']['1000']
+        for name in self.replayed.pop(1000):
+            del self.combined[name], self.selection['selected_function_sha256'][name]
+        self.machine['units'].pop(0)
+        self.machine.update(assembly_emitted=1, diagnostic_replacements_required=['boom_m1100'])
+        self.delta.update(new_method_ids=[1100], removed_diagnostic_symbols=[])
+        return sources
+
+    def test_constructor_only_preserves_ordinary_directory_and_stops(self):
+        sources = self.only_constructor()
+        before = deepcopy(self.directory)
+        result = self.project(constructor_sources=sources)
+        self.assertIsNone(result['promotion'])
+        self.assertEqual(result['directory'], before)
+        self.assertEqual(result['directory_source'], B.DIRECTORY.M.render(before)[0])
+        self.assertEqual(result['diagnostics'], self.diagnostics)
+        self.assertEqual(result['retirement']['retired'], [])
+        self.assertEqual(result['batch']['constructor_retired'], ['boom_m1100'])
+        self.assertEqual(result['constructors']['update']['added_ready_indices'], [0])
+        self.assertEqual([r['uid'] for r in result['records']], [1100])
+
+    def test_constructor_only_rejects_missing_owner_class(self):
+        sources = self.only_constructor()
+        self.selection['selected_classes'].pop()
+        with self.assertRaisesRegex(ValueError, 'selected Class state'):
+            self.project(constructor_sources=sources)
+
+    def test_constructor_only_rejects_duplicate_ordinary_stop(self):
+        sources = self.only_constructor()
+        self.diagnostics += stop(1100)
+        with self.assertRaisesRegex(ValueError, 'Diagnostic bank'):
+            self.project(constructor_sources=sources)
+
+    def test_constructor_only_requires_unchanged_method_directory(self):
+        sources = self.only_constructor()
+        with self.assertRaisesRegex(ValueError, 'existing call-target row'):
+            B.project(self.delta, self.machine, self.methods, self.selection, self.replayed,
+                      self.combined, directory_source=B.DIRECTORY.M.render(self.directory)[0] + '\n',
+                      directory=self.directory, diagnostics=self.diagnostics,
+                      frame_unit=self.frame_unit, contracts=self.contracts, constructor_sources=sources)
+
     def test_constructor_needs_pending_and_directory_proof(self):
         self.constructor_sources()
         with self.assertRaisesRegex(ValueError, 'constructor evidence'):

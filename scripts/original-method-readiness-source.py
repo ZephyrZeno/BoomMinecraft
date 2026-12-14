@@ -38,6 +38,18 @@ def counts(rows):
             for name, state in (('ready', 1), ('pending', 2), ('gap', 0))}
 
 
+def validated_prefix(previous, model):
+    """Check the entire current owner, including batches that keep it unchanged."""
+    need(isinstance(previous, str) and '\r' not in previous
+         and previous.count('.const\n') == 1, 'Complete LF call-target owner required')
+    canonical, _ = M.render(model)
+    prefix, data = previous.split('.const\n', 1)
+    need('.const\n' + data == canonical[canonical.index('.const\n'):],
+         'Every existing call-target row must match its current model')
+    need(not A.inventory(previous)['missing'], 'Existing imports must be complete')
+    return prefix
+
+
 def project(previous, model, selection, originals, procedures):
     """Bind ordinary original method facts to exact selected entry/body hashes.
 
@@ -46,13 +58,7 @@ def project(previous, model, selection, originals, procedures):
     ``procedures`` contains the complete LF entry/body texts to be assembled.
     A selection or a symbol declaration alone is never sufficient.
     """
-    need(isinstance(previous, str) and '\r' not in previous
-         and previous.count('.const\n') == 1, 'Complete LF call-target owner required')
-    canonical, _ = M.render(model)
-    prefix, data = previous.split('.const\n', 1)
-    need('.const\n' + data == canonical[canonical.index('.const\n'):],
-         'Every existing call-target row must match its current model')
-    need(not A.inventory(previous)['missing'], 'Existing imports must be complete')
+    prefix = validated_prefix(previous, model)
     need(isinstance(originals, list) and originals, 'Nonempty original Code cohort required')
     need(isinstance(procedures, dict), 'Explicit complete original procedures required')
     selected = selection['selected_methods']

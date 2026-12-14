@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 无参构造器与 Windows 处理器查询（v1041）
+
+批量工具已支持单独接入构造器。6 次无账号服务端运行均越过 `DWORDByReference()`，停在 `GetLogicalProcessorInformationEx`。详见[实跑记录与 Windows 对照](PROCESSOR_QUERY.md)。
+
 ## 处理器查询参数与服务端启动阶段（v1040）
 
 接入 `DWORDByReference.setValue()`，修正启动阶段判定。8 次无账号运行都进入原版服务端 `Main`，两次独立跟踪确认下一处停止位置为无参构造器。详见[运行与对照记录](DWORD_REFERENCE.md)。
