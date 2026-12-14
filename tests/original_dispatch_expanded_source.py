@@ -3,6 +3,8 @@ import hashlib
 import importlib.util
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 path = Path(__file__).resolve().parents[1] / 'scripts' / 'original-dispatch-expanded-source.py'
@@ -34,6 +36,26 @@ class ExpandedDispatch(unittest.TestCase):
     def test_hash_code_uses_its_own_descriptor(self):
         self.method.update(name='hashCode', descriptor='()I')
         self.assertEqual([r['target'] for r in self.expand()], [8, 8, 9, 8])
+
+    def test_native_declaration_and_proxy_override(self):
+        origin = dict(loader='bootstrap', source_id='jdk:java.base', sha256='a' * 64)
+        root = dict(name='java/lang/Object', id=1, origin=origin, method_ids=[8])
+        method = dict(name='hashCode', descriptor='()I', access=0x101)
+        raw = SimpleNamespace(methods=[method], code=lambda m: None)
+        sources = SimpleNamespace(raw=lambda owner: raw)
+        native = dict(method=8, class_id=1, class_sha256=origin['sha256'],
+                      owner=root['name'], loader='bootstrap', source_id='jdk:java.base',
+                      operation=0, **method)
+        selection = dict(selected_methods={}, selected_runtime_provider_natives={'8': native})
+        self.method = D.object_declaration(sources, selection, root, 8)
+        self.override.update(name='hashCode', descriptor='()I')
+        self.assertEqual([r['target'] for r in self.expand()], [21, 21, 9, 8])
+        for key, value in [('method', 9), ('descriptor', '()J'), ('class_sha256', 'c' * 64),
+                           ('source_id', 'other'), ('operation', 1)]:
+            with self.subTest(key=key), patch.dict(native, {key: value}):
+                self.assertRaises(ValueError, D.object_declaration, sources, selection, root, 8)
+        selection['selected_methods']['8'] = method
+        self.assertRaises(ValueError, D.object_declaration, sources, selection, root, 8)
 
     def test_unknown_parent(self):
         self.generated.append(receiver(14, 999))

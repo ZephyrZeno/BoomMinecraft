@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 调用与隐藏类定义（v1020）
+
+六次无账号运行均越过此前的 JNA 调用停点。独立诊断定位到一份尚无匹配模板的 `LambdaForm$MH` 类文件。详见[依赖补齐与原版入口验证](JNA_HANDLER.md)。
+
 ## 内置类加载器的数组查找（v1019）
 
 六次无账号运行均完成了 `Kernel32` 代理初始化，随后停在 JNA 的 `Library$Handler.invoke`。详见[汇编查找逻辑、实跑结果与后续候选方法](BUILTIN_ARRAY_LOOKUP.md)。

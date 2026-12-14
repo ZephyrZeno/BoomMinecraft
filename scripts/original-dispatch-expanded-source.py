@@ -10,15 +10,16 @@ import importlib.util
 from pathlib import Path
 
 
-def _load():
-    path = Path(__file__).with_name('original-dispatch-retained-table-source.py')
-    spec = importlib.util.spec_from_file_location('expanded_dispatch_retained', path)
+def _load(name):
+    path = Path(__file__).with_name(name + '.py')
+    spec = importlib.util.spec_from_file_location('expanded_' + name, path)
     value = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(value)
     return value
 
 
-BASE = _load()
+BASE = _load('original-dispatch-retained-table-source')
+VIRTUAL = _load('original-virtual-receiver-batch')
 T, require = BASE.T, BASE.require
 SIGNATURES = {('equals', '(Ljava/lang/Object;)Z'), ('hashCode', '()I')}
 
@@ -163,6 +164,22 @@ def interface_extension(sources, table, sites, records):
     return rows, inputs
 
 
+def object_declaration(sources, current, root, uid):
+    """Resolve the original Object declaration, including the native hash provider."""
+    key = str(uid)
+    code = current['selected_methods'].get(key)
+    native = current.get('selected_runtime_provider_natives', {}).get(key)
+    if native is None or native['class_id'] != root['id']:
+        return code
+    require(code is None and root['method_ids'].count(uid) == 1,
+            'Ambiguous native Object declaration')
+    raw = sources.raw(root)
+    method = raw.methods[root['method_ids'].index(uid)]
+    require(VIRTUAL._object_target(current, root, raw, method, uid),
+            'Native Object array target does not match original declaration')
+    return native
+
+
 def project(sources, current, delta, table_owners, actual_objects, prefix, namespace):
     """Compare the exact current assembly while keeping the cache check on the original rows."""
     records = receivers(prefix, namespace)
@@ -173,7 +190,7 @@ def project(sources, current, delta, table_owners, actual_objects, prefix, names
 
     def render(table):
         key = str(table['id'])
-        declaration = current['selected_methods'].get(str(table['resolved_method']))
+        declaration = object_declaration(sources, current, root, table['resolved_method'])
         rows = []
         if not table['interface'] and declaration and declaration['class_id'] == root['id']:
             rows = extension(table, declaration, root['id'], records)
@@ -200,6 +217,7 @@ def project(sources, current, delta, table_owners, actual_objects, prefix, names
             text[len(prefix_text):].encode()).hexdigest()
         item['extension_rows'] = rows_by_table[str(item['table_id'])]
     result['inputs'].append(T.A.artifact(__file__))
+    result['inputs'].append(T.A.artifact(VIRTUAL.__file__))
     result['inputs'].extend(class_files.values())
     return dict(result, generated_receiver_count=sum(map(len, rows_by_table.values())),
                 runtime_projection_inverse=inverse, linked_receiver_check_required=True)

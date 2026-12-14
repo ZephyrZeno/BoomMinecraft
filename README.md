@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/BUILTIN_ARRAY_LOOKUP.md) · 无账号服务端 `nogui` 已完成 JNA 的 `Kernel32` 代理初始化，当前停在 `Library$Handler.invoke`。
+[最新进展](docs/JNA_HANDLER.md) · 无账号服务端 `nogui` 已越过 JNA 调用入口，当前停在 JDK 定义 `LambdaForm$MH` 隐藏类时。
 
 ## 文档
 
