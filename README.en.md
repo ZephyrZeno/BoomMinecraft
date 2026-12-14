@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PROCESSOR_QUERY.md) · The account-free server reached the Windows processor topology query. Its assembly binding is pending.
+[Latest progress](docs/PROCESSOR_RETRY.md) · The server can query Windows processor topology without an account. Parsing the results is still in progress.
 
 ## Documentation (Chinese)
 

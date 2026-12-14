@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 处理器查询与原版重试（v1042）
+
+6 次无账号服务端运行均按系统返回长度重试成功，随后停在 `GROUP_AFFINITY(Pointer)`。详见[汇编入口与验证范围](PROCESSOR_RETRY.md)。
+
 ## 无参构造器与 Windows 处理器查询（v1041）
 
 批量工具已支持单独接入构造器。6 次无账号服务端运行均越过 `DWORDByReference()`，停在 `GetLogicalProcessorInformationEx`。详见[实跑记录与 Windows 对照](PROCESSOR_QUERY.md)。

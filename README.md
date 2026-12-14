@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/PROCESSOR_QUERY.md) · 无账号服务端已进入 Windows 处理器拓扑查询，汇编接口待接入。
+[最新进展](docs/PROCESSOR_RETRY.md) · 无账号服务端已完成 Windows 处理器查询，正在补齐结果解析。
 
 ## 文档
 
