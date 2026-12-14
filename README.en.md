@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_NATIVE_MAPPED_TYPES.md) · The account-free `nogui` server passes `IntegerType.nativeType()` and stops while defining the proxy for JNA’s `Structure.FieldOrder`. Intermittent exits before main remain under investigation.
+[Latest progress](docs/JNA_FIELD_ORDER.md) · The account-free `nogui` server initializes the proxy for JNA’s `Structure.FieldOrder` and stops at `Native.malloc(long)`. Intermittent exits before main remain under investigation.
 
 ## Documentation (Chinese)
 

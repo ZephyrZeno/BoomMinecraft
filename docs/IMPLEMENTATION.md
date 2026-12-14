@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 字段顺序注解代理（v1011）
+
+修复静态方法句柄签名和跨目标文件的接口分派后，六次独立启动都完成了 `Structure.FieldOrder` 代理初始化，随后停在 `Native.malloc(long)`。详见[三版程序的验证记录与原始调用点](JNA_FIELD_ORDER.md)。
+
 ## NativeMapped 接口与类字面量（v1010）
 
 三个 `nativeType()` 实现覆盖了整张接口表的 207 条记录。六次普通启动均进入原版主方法，另行定位到 `Structure.FieldOrder` 的动态代理尚未接入。详见[接口验证与代理请求](JNA_NATIVE_MAPPED_TYPES.md)。
