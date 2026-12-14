@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_FIELD_ORDER.md) · 无账号服务端 `nogui` 已完成 JNA 的 `Structure.FieldOrder` 代理初始化，当前停在 `Native.malloc(long)`。偶发的主方法前退出仍待查。
+[最新进展](docs/JNA_MEMORY.md) · 无账号服务端 `nogui` 已通过 JNA 原生内存分配，当前停在 `Cleaner.register`。偶发的主方法前退出仍待查。
 
 ## 文档
 

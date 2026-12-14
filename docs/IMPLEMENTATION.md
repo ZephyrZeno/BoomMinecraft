@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 原生内存（v1012）
+
+汇编实现已接入 JNA 的分配、释放和填充入口。六次无账号启动都越过了内存分配，随后停在 `Cleaner.register`。详见[内存管理与清理回调验证](JNA_MEMORY.md)。
+
 ## JNA 字段顺序注解代理（v1011）
 
 修复静态方法句柄签名和跨目标文件的接口分派后，六次独立启动都完成了 `Structure.FieldOrder` 代理初始化，随后停在 `Native.malloc(long)`。详见[三版程序的验证记录与原始调用点](JNA_FIELD_ORDER.md)。
