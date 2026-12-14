@@ -1,0 +1,106 @@
+"""Verify original, non-capturing static reference lambda batches before runtime admission."""
+import importlib.util
+from pathlib import Path
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(
+        'static_consumer_' + name.replace('-', '_'), Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+M = _load('normal-lambda-mixed-after-named-runtime-source')
+Q = _load('normal-lambda-mixed-class-queries-source')
+require = M.require
+
+
+def check_tail(records, old, new):
+    """Allocate a constructor, factory and erased SAM per site, preserving every existing ID."""
+    count = len(records)
+    require(count and new['new_capture_fields'] == new['new_reference_fields'] == new['new_scalar_fields'] == 0,
+            'Expected a non-capturing batch')
+    for key, step in (('type_capacity', 1), ('method_capacity', 3), ('field_capacity', 0)):
+        require(new['old_' + key] == old[key] and new[key] == old[key] + count * step,
+                'Original namespace mismatch for ' + key)
+    labels, names = set(), set()
+    for index, record in enumerate(records):
+        plan = record['contract']
+        cid = old['type_capacity'] + index
+        start = old['method_capacity'] + index * 3
+        label = f"boom_batch_call_{plan['host']['class_id']}_{plan['constant']}_186"
+        require(plan['rule'] == M.C.RULE and not plan['captures'] and not record['layout']['fields']
+                and plan['implementation']['reference_kind'] == 6 and record['type_id'] == record['class_id'] == cid
+                and plan['factory_descriptor'] == '()L' + plan['interface']['name'] + ';'
+                and plan['binding_label'] == label and label not in labels and plan['generated_name'] not in names,
+                'Invalid static reference factory or duplicate identity')
+        labels.add(label)
+        names.add(plan['generated_name'])
+        require([(m['class_id'], m['id'], m['name'], m['descriptor']) for m in record['methods']] == [
+            (cid, start, '<init>', '()V'),
+            (cid, start + 1, '$capture', plan['factory_descriptor']),
+            (cid, start + 2, plan['sam_name'], plan['sam_descriptor'])],
+            'Unexpected generated class, method range or erased signature')
+        M.member_layout(record)
+    return [g['type_id'] for g in records]
+
+
+def check_archive_tail(sources, prefix, old, new):
+    M._source_domain(sources, prefix, old)
+    M.validate_lineage(prefix, old, new)
+    records = new['new_normal_additions']
+    ids = check_tail(records, old, new)
+    end = M._validate_records(sources, records, old)
+    require(end == (new['type_capacity'], new['method_capacity'], new['field_capacity']),
+            'Incomplete generated class tail')
+    return ids
+
+
+def check_bindings(record, bindings, normal):
+    """Compare all CONSTANT_Class entries to the owners and casts required by the generated Code."""
+    cid, plan = record['type_id'], record['contract']
+    proof = normal['per_record'][str(cid)]
+    host = plan['host']
+    member = plan['implementation_member']
+    require(plan['rule'] == M.C.RULE and not plan['captures'] and plan['implementation']['reference_kind'] == 6
+            and member['owner'] == plan['implementation']['owner'] and member['access'] & 8
+            and proof['host_type_id'] == host['class_id']
+            and proof['interface_type_id'] == plan['interface']['class_id']
+            and proof['type_ids']['Ljava/lang/Object;'] == record['object_constructor']['class_id'],
+            'Different original host, interface, Object or static implementation')
+    expected = {}
+
+    def add(name, ident):
+        require(type(ident) is int and ident >= 0 and expected.setdefault(name, ident) == ident,
+                'Conflicting constant pool Class identity')
+
+    add(plan['generated_name'], cid)
+    add('java/lang/Object', record['object_constructor']['class_id'])
+    add(plan['interface']['name'], plan['interface']['class_id'])
+    add(member['owner'], member['class_id'])
+    if member['owner'] == host['name']:
+        require(member['class_id'] == host['class_id'], 'Original lookup host identity changed')
+    casts = list(zip(plan['sam_arguments'], plan['instantiated_arguments'], strict=True))
+    casts.append((plan['implementation_result'], plan['instantiated_result']))
+    for declared, actual in casts:
+        if declared == actual or not M.C.reference(actual):
+            continue
+        target = proof['type_ids'].get(actual)
+        if actual.startswith('['):
+            arrays = [r for r in normal['original_array_types'] if r['name'] == actual and r['id'] == target]
+            require(len(arrays) == 1 and arrays[0]['kind'] == 3, 'Missing original array cast type')
+            name = actual
+        else:
+            require(actual.endswith(';'), 'Invalid reference descriptor')
+            name = actual[1:-1]
+        add(name, target)
+    require(len(set(expected.values())) == len(expected) and bindings == expected,
+            'Factory Class constants differ from the original owners or casts')
+    return expected
+
+
+def queries(sources, prefix, old, new, proof, units):
+    check_archive_tail(sources, prefix, old, new)
+    return Q.project_units(new, proof, sources.summary['class_literals']['index'], units,
+                           sources=sources, prefix=prefix, prior=old)

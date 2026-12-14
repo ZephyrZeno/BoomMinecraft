@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/PROCESSOR_CACHE.md) · 无账号服务端已越过 `ProcessorCache.hashCode()`，当前停在 OSHI 创建 Lambda 的位置，偶尔会更早退出。
+[最新进展](docs/TOPOLOGY_LAMBDAS.md) · 无账号服务端已越过 OSHI 的 Lambda 工厂，目前停在创建排序比较器的位置，偶尔会更早退出。
 
 ## 文档
 

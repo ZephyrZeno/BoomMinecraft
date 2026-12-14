@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 处理器拓扑查询与比较器工厂（v1054）
+
+接入三个 OSHI 函数工厂后，6 次无账号启动中有 5 次停在 `Comparator.comparing()`，1 次在进入 `Main` 前退出。详见[调用位置与实跑记录](TOPOLOGY_LAMBDAS.md)。
+
 ## 处理器缓存与动态调用（v1053）
 
 接入 OSHI 的 7 个方法后，7 次无账号启动中有 6 次到达逻辑处理器信息查询中的 Lambda 工厂，1 次在进入 `Main` 前退出。详见[实跑与验证](PROCESSOR_CACHE.md)。

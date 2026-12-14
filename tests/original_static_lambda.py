@@ -1,0 +1,212 @@
+"""Source and PE checks for a non-capturing reference Function factory."""
+from copy import deepcopy
+import importlib.util
+from pathlib import Path
+import struct
+import unittest
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(
+        name, Path(__file__).resolve().parents[1] / 'scripts' / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+S = load('original-static-lambda-consumers')
+L = load('original-static-lambda-linked')
+OBJ = 'Ljava/lang/Object;'
+ARRAY = '[Lexample/Group;'
+FUNCTION = 'java/util/function/Function'
+FACTORY = f'()L{FUNCTION};'
+LABEL = 'boom_batch_call_4_9_186'
+
+
+def sample():
+    contract = dict(rule=S.M.C.RULE, captures=[], host=dict(name='example/Host', class_id=4),
+                    implementation=dict(owner='example/Host', reference_kind=6),
+                    implementation_member=dict(owner='example/Host', class_id=4, method=13, access=10),
+                    interface=dict(name=FUNCTION, class_id=3), generated_name='example/Host$Fn',
+                    source_instruction=dict(method=12, pc=5, code_sha256='original'),
+                    constant=9, binding_label=LABEL, factory_descriptor=FACTORY, sam_name='apply',
+                    sam_descriptor=L.APPLY[1], sam_arguments=[OBJ], instantiated_arguments=[ARRAY],
+                    sam_result=OBJ, implementation_arguments=[ARRAY], implementation_result=OBJ,
+                    instantiated_result=OBJ)
+    methods = [dict(id=i, class_id=20, name=name, descriptor=d)
+               for i, (name, d) in enumerate([('<init>', '()V'), ('$capture', FACTORY), L.APPLY], 40)]
+    record = dict(type_id=20, class_id=20, contract=contract, methods=methods,
+                  layout=dict(abi=2, payload_bytes=0, reference_prefix=0, fields=[]),
+                  object_constructor=dict(method=7, class_id=2))
+    facts = dict(host_type_id=4, interface_type_id=3, SAM_original_UID=16, type_ids={OBJ: 2, ARRAY: 8})
+    normal = dict(per_record={'20': facts}, original_array_types=[dict(id=8, name=ARRAY, kind=3)])
+    return record, normal
+
+
+class Metadata(unittest.TestCase):
+    def setUp(self):
+        self.rec, self.normal = sample()
+        self.old = dict(type_capacity=20, method_capacity=40, field_capacity=10)
+        self.new = dict(type_capacity=21, method_capacity=43, field_capacity=10, new_capture_fields=0,
+                        new_reference_fields=0, new_scalar_fields=0, **{'old_' + k: v for k, v in self.old.items()})
+        self.bindings = {'example/Host$Fn': 20, 'example/Host': 4, 'java/lang/Object': 2, FUNCTION: 3, ARRAY: 8}
+
+    def test_append_and_array_class(self):
+        self.assertEqual(S.check_tail([self.rec], self.old, self.new), [20])
+        self.assertEqual(S.check_bindings(self.rec, self.bindings, self.normal), self.bindings)
+
+    def test_tail_identity_and_captures(self):
+        for part, field, value in [('methods', 'id', 43), ('contract', 'captures', [OBJ]),
+                                   ('contract', 'binding_label', 'other'), ('contract', 'sam_name', 'get')]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                r = deepcopy(self.rec)
+                (r['methods'][2] if part == 'methods' else r[part])[field] = value
+                S.check_tail([r], self.old, self.new)
+        with self.assertRaises(ValueError):
+            S.check_tail([self.rec], self.old, dict(self.new, field_capacity=11))
+
+    def test_array_evidence(self):
+        for rows in [[], self.normal['original_array_types'] * 2, [dict(name=ARRAY, id=8, kind=1)]]:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                S.check_bindings(self.rec, self.bindings, dict(self.normal, original_array_types=rows))
+
+    def test_constant_pool_owner_or_cast(self):
+        for key in self.bindings:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                S.check_bindings(self.rec, {**self.bindings, key: 999}, self.normal)
+        self.rec['contract']['implementation_member']['access'] = 2
+        with self.assertRaises(ValueError):
+            S.check_bindings(self.rec, self.bindings, self.normal)
+
+
+def dispatch(tid, rows):
+    return (f'\nboom_batch_vtable{tid} DWORD 056445350h,1,{len(rows)},0\n'
+            f' QWORD OFFSET boom_batch_vrows{tid},0\n QWORD 0\nboom_batch_vrows{tid} LABEL BYTE\n'
+            + ''.join(f' DWORD {i},0\n QWORD OFFSET boom_m{uid}\n' for i, uid in rows))
+
+
+def batch():
+    record, normal = sample()
+    selection = dict(selected_methods={'12': dict(class_id=4, code_sha256='original')}, selected_dispatch_tables={})
+    changes, inherited, before, after = [], [], '', ''
+    for tid, method in enumerate((16, 9, 9, 17), 1):
+        selection['selected_dispatch_tables'][str(tid)] = dict(id=tid, resolved_method=method, interface=tid != 2)
+        changes.append(dict(id=tid, resolved_method=method, old_rows=1, new_rows=2, appended_receiver_types=[20]))
+        before += dispatch(tid, [(5, 19)])
+        after += dispatch(tid, [(5, 19), (20, 42 if tid == 1 else method)])
+        if tid != 1:
+            kind = 'original-maximally-specific-interface' if tid == 4 else 'original-Object-superclass'
+            inherited.append(dict(type_id=20, host=4, CP=9, resolved_UID=method, entry=f'boom_m{method}',
+                                  normal_entry_not_body=True, selected_target=dict(UID=method, holder=3 if tid == 4 else 2,
+                                                                                 access=1),
+                                  selection=dict(kind=kind, maximal=[method], candidates=[method])))
+    return [[record], normal, changes, inherited, selection, before, after]
+
+
+class Projection(unittest.TestCase):
+    def test_inherited_object_bridge_and_default(self):
+        p = L.project(*batch())
+        self.assertEqual([t['appended'][0]['target'] for t in p['tables']], [42, 9, 9, 17])
+        self.assertEqual(p['edges'], [(40, 7), (41, 40), (42, 13)])
+
+    def test_inherited_rows_require_multiplicity_and_owner(self):
+        for mutation in ('missing', 'wrong owner', 'ambiguous'):
+            data = batch()
+            inherited = data[3]
+            if mutation == 'missing':
+                inherited.pop(0)
+            elif mutation == 'wrong owner':
+                inherited[-1]['selected_target']['holder'] = 2
+            else:
+                inherited[-1]['selection']['maximal'].append(7)
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                L.project(*data)
+
+    def test_old_and_new_rows_are_exact(self):
+        for symbol in ('boom_m19', 'boom_m42', 'boom_m17'):
+            data = batch()
+            data[-1] = data[-1].replace(symbol, 'boom_m77', 1)
+            with self.subTest(symbol=symbol), self.assertRaises(ValueError):
+                L.project(*data)
+
+    def test_wrong_code_or_missing_apply(self):
+        data = batch()
+        data[4]['selected_methods']['12']['code_sha256'] = 'changed'
+        with self.assertRaises(ValueError):
+            L.project(*data)
+        data = batch()
+        data[2].pop(0)
+        with self.assertRaises(ValueError):
+            L.project(*data)
+
+
+class Image:
+    base = 0x140000000
+
+    def __init__(self):
+        self.data = bytearray(1024)
+        self.frames = [(32, 64, 0)]
+        self.symbols = {'boom_m12_body': 32, LABEL: 80, 'boom_class20': 512,
+                        'boom_lambda_failure_root20': 576, 'boom_m7': 350, 'boom_m13': 360,
+                        'boom_m9': 370, 'boom_m17': 380}
+        marker = b'\xc7\x44\x24\x18'
+        struct.pack_into('<4sIBi4sI', self.data, 32, marker, 5, 232, 80 - 45, marker, 10)
+        struct.pack_into('<Bi', self.data, 80, 233, 160 - 85)
+        struct.pack_into('<4IQ2I4Q', self.data, 512, 0x434c4153, 2, 0, 0, self.base + 96, 20, 0,
+                         0, 0, 0, self.base + 576)
+        self.plan = L.project(*batch())
+        self.materialized = dict(runtime_functions=[(96, 111, 0)])
+        for i, (uid, target) in enumerate(self.plan['edges']):
+            at = 120 + 40 * i
+            self.symbols[f'boom_m{uid}'] = at
+            self.symbols[f'boom_m{uid}_body'] = at + 4
+            struct.pack_into('<BB', self.data, at, 235, 2)
+            struct.pack_into('<Bi', self.data, at + 4, 232, self.symbols[f'boom_m{target}'] - at - 9)
+            self.materialized['runtime_functions'].append((at + 4, at + 16, 0))
+        for i, table in enumerate(self.plan['tables']):
+            at = 640 + 80 * i
+            self.symbols[f"boom_batch_vtable{table['id']}"] = at
+            target = self.symbols[f"boom_m{table['appended'][0]['target']}"]
+            struct.pack_into('<4IQ', self.data, at, 0x56445350, 1, 2, 0, self.base + at + 40)
+            struct.pack_into('<IIQ', self.data, at + 56, 20, 0, self.base + target)
+
+    def at(self, offset, length):
+        return bytes(self.data[offset:offset + length])
+
+    def virtual_section(self, start, size):
+        return dict(flags=0x20000000 if 0 < start < 400 else 0)
+
+    def check(self):
+        return L.verify(self, self.symbols, self.plan, self.materialized)
+
+
+class Linked(unittest.TestCase):
+    def test_calls_and_private_initializer(self):
+        result = Image().check()
+        self.assertEqual(result['initializer_RVAs'], [96])
+        self.assertEqual(result['calls'][0]['call_RVA'], 40)
+        self.assertEqual([e['callee'] for e in result['edges']], [7, 40, 13])
+        self.assertEqual(len(result['receiver_rows']), 4)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_changed_source_and_target_edges(self):
+        for offset in [36, 41, 81, 121, 125, 165, 205, 528, 568, 696, 704]:
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                image = Image()
+                image.data[offset] ^= 1
+                image.check()
+
+    def test_extra_or_missing_frames(self):
+        for frame in [None, (310, 315, 0)]:
+            with self.subTest(frame=frame), self.assertRaises(ValueError):
+                image = Image()
+                frames = image.materialized['runtime_functions']
+                if frame is None:
+                    frames.pop(0)
+                else:
+                    frames.append(frame)
+                image.check()
+
+
+if __name__ == '__main__':
+    unittest.main()
