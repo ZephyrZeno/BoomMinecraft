@@ -1,0 +1,82 @@
+"""Exercise virtual call collection inside direct dependencies of an original stop."""
+from copy import deepcopy
+import importlib.util
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import original_virtual_receiver_batch as fixtures
+
+
+path = Path(__file__).resolve().parents[1] / 'scripts' / 'original-direct-virtual-batch.py'
+spec = importlib.util.spec_from_file_location('test_direct_virtual', path)
+M = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(M)
+
+
+class NestedCalls(unittest.TestCase):
+    def setUp(self):
+        f = self.sources = fixtures.VirtualGroup()
+        f.setUp()
+        root = fixtures.ClassFile('Root', 6, [(8, 'enter', '(LBase;)V', 9, '2a b80001 b1')])
+        helper = fixtures.ClassFile('Helper', 7, [(9, 'apply', '(LBase;)V', 9, '2a b60002 b1')])
+        root.refs[1] = dict(owner='Helper', name='apply', descriptor='(LBase;)V', interface=False)
+        helper.refs[2] = f.files['Impl'].refs[2]
+        for cls in [root, helper]:
+            f.files[cls.name] = cls
+            f.classes.append(cls.cls)
+        self.label = 'boom_batch_call_7_2_182'
+        f.sites[self.label] = dict(f.sites[f.inner], label=self.label, caller_class=7,
+                                   caller_methods=[9], class_sha256=helper.cls['origin']['sha256'])
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True,
+                         diagnostic=dict(canonical_symbol='boom_m8'),
+                         target=M.B._method(f, root.cls, 0, f.selection['selected_methods'])[0])
+
+    def scan(self, limit=16):
+        f = self.sources
+        with patch.object(M.V.I, '_cache', return_value=f.reader):
+            return M.discover(f, f.selection, self.stop, max_methods=limit)
+
+    def test_nonroot_calls_preserve_all_choices(self):
+        before = deepcopy(self.sources.selection)
+        plan = self.scan()
+        self.assertEqual(before, self.sources.selection)
+        self.assertEqual(plan['direct_method_ids'], [8, 9])
+        self.assertEqual(set(plan['additional_virtual_ids']), {4, 5})
+        self.assertCountEqual([m['UID'] for m in plan['original_method_roots']], [4, 5, 8, 9])
+        self.assertEqual([r['site'] for r in plan['virtual_sites']], [self.label])
+        choices = {r['UID']: r for r in plan['dispatch_sources']}
+        self.assertEqual(choices[5]['receivers'], [3, 6])
+        self.assertEqual(choices[6]['status'], 'native')
+        self.assertEqual(choices[7]['status'], 'selected')
+        self.assertEqual(plan['virtual_sites'][0]['error_rows'], [dict(receiver=7, target=None, error=13)])
+        self.assertFalse(plan['execution_inferred'] or plan['linked'])
+
+    def test_calls_in_new_virtual_targets_remain_visible(self):
+        calls = self.scan()['calls']
+        self.assertEqual({e['caller'] for e in calls if e['kind'] == 'virtual-dispatch'}, {4, 9})
+
+    def test_selection_limits(self):
+        for limit in [False, 0, 1, 2, 3]:
+            with self.subTest(limit=limit):
+                self.assertRaises(ValueError, self.scan, limit)
+
+    def test_conflicting_original_method(self):
+        self.sources.files['Other'].methods[0]['name'] = 'write'
+        self.assertRaises(ValueError, self.scan)
+
+    def test_retained_table_mismatch(self):
+        self.sources.selection['selected_dispatch_tables']['8']['rows'].pop()
+        self.assertRaises(ValueError, self.scan)
+
+    def test_missing_target(self):
+        self.sources.classes[3] = dict(self.sources.classes[3], method_ids=[])
+        self.assertRaises(ValueError, self.scan)
+
+    def test_pruned_rows(self):
+        self.sources.selection['dispatch_rows_pruned'] = True
+        self.assertRaises(ValueError, self.scan)
+
+
+if __name__ == '__main__':
+    unittest.main()
