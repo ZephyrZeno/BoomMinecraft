@@ -1,0 +1,148 @@
+"""Entry report, factory identity, companion selection and dependency tests."""
+from copy import deepcopy
+from hashlib import sha256
+import importlib.util
+from pathlib import Path
+import struct
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location(
+    'lambda_entry', Path(__file__).resolve().parents[1] / 'scripts/original-entry-lambda-batch.py')
+M = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(M)
+
+
+def stub(row, cp):
+    label = f'boom_batch_call_0_{cp}_186'
+    return (f'boom_diagnostic_row{row} DWORD {row},3,0,10,{cp},186\n'
+            f' QWORD OFFSET boom_diagnostic_label{row},OFFSET boom_diagnostic_source{row},0\n'
+            f'PUBLIC {label}\n{label} PROC\n lea rdx,boom_diagnostic_row{row}\n'
+            f' lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\n{label} ENDP\n')
+
+
+class LambdaEntry(unittest.TestCase):
+    def setUp(self):
+        self.classes = [dict(id=0, name='p/Host', access=1, method_ids=[10, 11],
+                             origin=dict(loader='vanilla-application', sha256='a' * 64))]
+        self.code = b'\xba\x00\x08\x00\x00\x57\xba\x00\x09\x00\x00\x57\xb1'
+        self.impl = b'\x2a\xb0'
+        self.methods = [dict(name='run', descriptor='()V', access=9),
+                        dict(name='identity', descriptor='(Ljava/lang/Object;)Ljava/lang/Object;', access=10)]
+        self.symbol = dict(name='apply', descriptor='()Lp/Function;', bootstrap=dict(name='metafactory'))
+        self.selection = dict(dispatch_rows_pruned=False, selected_methods={})
+        self.select_caller()
+        self.report = bytearray(576)
+        struct.pack_into('<2I', self.report, 0, 0x52454d56, 14)
+        struct.pack_into('<6I', self.report, 12, 0xb001, 6, 10, 0, 2, 55)
+        struct.pack_into('<I', self.report, 312, 55)
+        self.obs = dict(verified=True, natural_termination=True, timed_out=False, process_exit=86,
+                        main_source_row=55, first_diagnostic_row=55, context_row_drops=0, Main_stages=[1, 1, 0],
+                        actual_build='image', actual_PE='linked', execution='run',
+                        original_Context=dict(kind=0xb001, UID=10, PC=6, depth=0))
+        self.text = stub(54, 8) + stub(55, 9)
+        # The static inventory has its own classfile tests. Keep the report and Code walker real here.
+        checker = SimpleNamespace(site=self.site, verify_contract=lambda sources, contract: True,
+                                  instructions=lambda contract: [contract['source_instruction']])
+        for mock in (patch.object(M, 'STATIC', checker), patch.object(M.Q.V.I, '_cache', return_value={})):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def select_caller(self):
+        self.selection['selected_methods']['10'] = dict(class_id=0, name='run', descriptor='()V',
+            code_sha256=sha256(self.code).hexdigest(), source_sha256='a' * 64)
+
+    def raw(self, cls):
+        return SimpleNamespace(name=cls['name'], access=1, methods=self.methods,
+                               symbol=lambda cp: dict(InvokeDynamic=self.symbol),
+                               code=lambda method: dict(bytes=self.code if method['name'] == 'run' else self.impl))
+
+    def lookup(self, loader, name):
+        return self.classes[0] if (loader, name) == ('vanilla-application', 'p/Host') else None
+
+    def site(self, sources, host, cp):
+        return dict(binding_label=f'boom_batch_call_0_{cp}_186', constant=cp, sam_name='apply',
+                    factory_descriptor='()Lp/Function;', bootstrap=dict(name='metafactory'),
+                    source_instruction=dict(method=10, pc={8: 0, 9: 6}[cp], name='run', descriptor='()V',
+                                            code_sha256=sha256(self.code).hexdigest()),
+                    implementation_member=dict(method=11, class_id=0, class_sha256='a' * 64,
+                                               code_sha256=sha256(self.impl).hexdigest()))
+
+    def resolve(self):
+        return M.resolve(self.report, self.obs, 'receipt', dict(role='remaining-original-diagnostics'),
+                         self.text, self, self.selection)
+
+    def test_observed_site_first_and_shared_implementation_once(self):
+        before = deepcopy(self.selection)
+        stop = self.resolve()
+        self.assertIsNone(stop['target'])
+        self.assertFalse(stop['next_is_original_Java_Code_gap'])
+        self.assertEqual([(r['contract']['constant'], r['observed']) for r in stop['factories']],
+                         [(9, True), (8, False)])
+        batch = M.prepare(self, self.selection, stop)
+        self.assertEqual(batch['implementation_ids'], [11])
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [11])
+        self.assertFalse(batch['execution_inferred'] or batch['factories_installed'] or batch['compiled'])
+        self.assertEqual(self.selection, before)
+
+    def test_different_factory_signature_is_not_batched(self):
+        self.symbol['descriptor'] = '()Lp/Other;'
+        self.assertEqual(len(self.resolve()['factories']), 1)
+
+    def test_changed_diagnostic_is_rejected(self):
+        original = self.text
+        for text in (original + stub(56, 9), original.replace('55,3,0,10,9', '55,3,0,10,8'),
+                     original.replace('source55,0', 'source54,0'), original.replace('55,3,0', '55,1,0'),
+                     original.replace('55,3,0,10', '55,3,0,11'), stub(54, 8)):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.text = text
+                self.resolve()
+
+    def test_report_cannot_name_another_site_or_thread(self):
+        for first, main in ((54, 54), (55, 54)):
+            struct.pack_into('<I', self.report, 32, first)
+            struct.pack_into('<I', self.report, 312, main)
+            self.obs.update(first_diagnostic_row=first, main_source_row=main)
+            with self.assertRaises(ValueError):
+                self.resolve()
+
+    def test_reject_nonzero_reserved_bytes(self):
+        self.code = self.code[:9] + b'\x00\x01' + self.code[11:]
+        self.select_caller()
+        with self.assertRaises(ValueError):
+            self.resolve()
+
+    def test_context_must_point_to_the_original_invocation(self):
+        struct.pack_into('<I', self.report, 16, 5)
+        self.obs['original_Context']['PC'] = 5
+        with self.assertRaises(ValueError):
+            self.resolve()
+
+    def test_replay_rejects_changed_implementation_or_missing_companion(self):
+        stop = self.resolve()
+        for field in ('implementation', 'companion', 'observed', 'diagnostic'):
+            item = deepcopy(stop)
+            if field == 'implementation':
+                item['factories'][0]['contract']['implementation_member']['method'] = 12
+            elif field == 'companion':
+                item['factories'].pop()
+            elif field == 'observed':
+                item['factories'][1]['observed'] = True
+            else:
+                item['factories'][1]['diagnostic']['DWORDs'][-2] = 9
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                M.prepare(self, self.selection, item)
+
+    def test_reject_pruned_dispatch_and_empty_budget(self):
+        stop = self.resolve()
+        with self.assertRaises(ValueError):
+            M.prepare(self, self.selection, stop, max_methods=0)
+        self.selection['dispatch_rows_pruned'] = True
+        with self.assertRaises(ValueError):
+            M.prepare(self, self.selection, stop)
+
+
+if __name__ == '__main__':
+    unittest.main()

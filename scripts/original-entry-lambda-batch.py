@@ -1,0 +1,186 @@
+"""Resolve a stopped invokedynamic instruction and batch its static lambda implementations.
+
+The diagnostic names an original factory call. An implementation method can be
+scheduled from the metafactory contract, but is never treated as an observed
+method stop. Installing the generated classes and factories is a separate step.
+"""
+import importlib.util
+from pathlib import Path
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location('entry_lambda_' + name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+D = _load('original-entry-diagnostic-batch')
+STATIC = _load('normal-lambda-static-inventory-source')
+Q = D.BATCH.Q
+require = D.require
+
+
+def _diagnostics(text, owner, labels):
+    """Only an exact, still installed canonical stop can identify a factory."""
+    require(owner['role'] == 'remaining-original-diagnostics', 'Wrong diagnostic source owner')
+    seen, rows = set(), {}
+    for match in D.STUBS.PUBLIC.finditer(text):
+        name = match[1]
+        if name in labels:
+            require(name not in seen, 'Duplicate factory public symbol')
+            seen.add(name)
+    for match in D.STUBS.STUB.finditer(text):
+        label, row = match[1], int(match[2])
+        if label in labels:
+            require(row not in rows, 'Aliased factory stop')
+            rows[row] = dict(row=row, canonical_symbol=label, canonical_stop=match[0], actual_owner=owner)
+    require(len(rows) == len(labels) and {v['canonical_symbol'] for v in rows.values()} == seen == set(labels),
+            'Missing canonical factory stop')
+    found = {}
+    for match in D.ROW.finditer(text):
+        row = int(match[1])
+        if row in rows:
+            record = rows[row]
+            name = record['canonical_symbol']
+            words = [int(w) for w in match[2].split(',')]
+            require(name not in found and words == [row, 3, *labels[name], 186]
+                    and match[3] == f'OFFSET boom_diagnostic_label{row},OFFSET boom_diagnostic_source{row},0',
+                    'Different factory source row, class, method or constant')
+            found[name] = dict(record, DWORDs=words, pointers=match[3])
+    require(found.keys() == seen, 'Factory row missing')
+    return found
+
+
+def _calls(sources, selection, uid, pc):
+    selected = selection['selected_methods']
+    require(str(uid) in selected, 'Original caller must already be selected')
+    host = sources.classes[selected[str(uid)]['class_id']]
+    require(host['method_ids'].count(uid) == 1, 'Ambiguous original caller')
+    caller, raw, body = D.CODE._method(sources, host, host['method_ids'].index(uid), selected)
+    require(body is not None and not host['origin'].get('generated'), 'Expected original Java Code')
+    code = body['bytes']
+    ops = [op for op in D.CODE.IR.stream(code) if op['opcode'] == 186]
+    observed = [op for op in ops if op['pc'] == pc]
+    require(len(observed) == 1, 'Stopped instruction is not invokedynamic')
+    result = []
+    for op in [*observed, *(op for op in ops if op['pc'] != pc)]:
+        cp = op['operand']['Constant']
+        at = op['pc']
+        require(op['next'] == at + 5 and code[at:at+5] == b'\xba' + cp.to_bytes(2, 'big') + b'\0\0',
+                'Malformed invokedynamic instruction')
+        if result:
+            symbol = raw.symbol(cp)['InvokeDynamic']
+            first = result[0]['contract']
+            if (symbol['name'], symbol['descriptor'], symbol['bootstrap']) != (
+                    first['sam_name'], first['factory_descriptor'], first['bootstrap']):
+                continue
+        contract = STATIC.site(sources, host, cp)
+        STATIC.verify_contract(sources, contract)
+        require(STATIC.instructions(contract) == [dict(method=uid, name=caller['name'],
+                descriptor=caller['descriptor'], pc=at, code_sha256=caller['Code_SHA256'])]
+                and contract['binding_label'] == f"boom_batch_call_{host['id']}_{cp}_186",
+                'A unique factory instruction in the selected caller is required')
+        result.append(dict(operation=op, contract=contract, observed=at == pc))
+    return caller, result
+
+
+def resolve(report, observation, receipt, owner, assembly, sources, selection):
+    """Accept a matching original Main and process report and preserve the exact PC."""
+    fields = D.ROUTE.rows(report)
+    context = observation['original_Context']
+    require(observation['verified'] and observation['natural_termination'] and not observation['timed_out']
+            and observation['Main_stages'] == [1, 1, 0] and observation['process_exit'] == 86
+            and not observation['context_row_drops'] and not fields['distinct']
+            and observation['main_source_row'] == observation['first_diagnostic_row'] == fields['main']
+            and all(context[k] == v for k, v in fields['context'].items()),
+            'Conflicting or incomplete original run diagnostics')
+    caller, calls = _calls(sources, selection, context['UID'], context['PC'])
+    labels = {c['contract']['binding_label']: [caller['ClassID'], caller['UID'], c['contract']['constant']]
+              for c in calls}
+    require(len(labels) == len(calls), 'Repeated factory instruction')
+    records = _diagnostics(assembly, owner, labels)
+    for call in calls:
+        call['diagnostic'] = records[call['contract']['binding_label']]
+    first = calls[0]
+    require(first['diagnostic']['row'] == fields['main'], 'Observed factory differs from context PC')
+    return dict(verified=True, actual_build=observation['actual_build'], actual_PE=observation['actual_PE'],
+                actual_observation=receipt, actual_execution=observation['execution'], original_Context=context,
+                diagnostic=first['diagnostic'], caller=dict(original=caller, operation=first['operation']),
+                factories=calls, target=None, next_is_original_Java_Code_gap=False,
+                next_source_kind='original-static-lambda-factory', routing=fields,
+                selected_caller_not_misclassified_as_missing_Code=True, full_game_ready=False)
+
+
+def _implementations(sources, selection, stop):
+    require(stop['verified'] and stop['next_source_kind'] == 'original-static-lambda-factory'
+            and stop['target'] is None and not stop['next_is_original_Java_Code_gap'],
+            'A verified factory stop is required')
+    context = stop['original_Context']
+    caller, calls = _calls(sources, selection, context['UID'], context['PC'])
+    require(stop['caller'] == dict(original=caller, operation=calls[0]['operation'])
+            and len(stop['factories']) == len(calls) and stop['diagnostic'] == stop['factories'][0]['diagnostic']
+            and stop['diagnostic']['row'] == stop['routing']['main'] == stop['routing']['first_process'],
+            'Factory origin differs from the observed source')
+    targets = {}
+    for record, call in zip(stop['factories'], calls):
+        plan = call['contract']
+        diag = record['diagnostic']
+        require(record == dict(call, diagnostic=diag) and diag['canonical_symbol'] == plan['binding_label']
+                and diag['DWORDs'] == [diag['row'], 3, caller['ClassID'], caller['UID'], plan['constant'], 186],
+                'Factory contract or diagnostic changed')
+        member = plan['implementation_member']
+        host = sources.classes[member['class_id']]
+        uid = member['method']
+        require(host['method_ids'].count(uid) == 1, 'Missing original static implementation')
+        method, _, code = D.CODE._method(sources, host, host['method_ids'].index(uid), selection['selected_methods'])
+        require(code and method['access'] & 8 and method['Code_SHA256'] == member['code_sha256']
+                and method['origin']['sha256'] == member['class_sha256'], 'Different implementation body')
+        if not method['already_selected_Code']:
+            require(targets.setdefault(uid, method) == method, 'Conflicting implementation identity')
+    return list(targets.values())
+
+
+def prepare(sources, selection, stop, *, max_methods=512):
+    """Walk direct and retained virtual edges from distinct implementation IDs."""
+    require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
+            'Full dispatch and a positive compiler budget required')
+    roots = _implementations(sources, selection, stop)
+    require(roots, 'No unselected implementation bodies')
+    cache = Q.V.I._cache(sources)
+    extra, visited, sites, evidence = {}, set(), [], []
+    while True:
+        batch = D.CODE.discover_roots(sources, selection, [*roots, *extra.values()], max_methods=max_methods)
+        require(not batch['deferred_UIDs'], 'Incomplete implementation dependency batch')
+        layer = [m for m in batch['original_method_roots'] if m['UID'] not in visited]
+        visited.update(m['UID'] for m in layer)
+        calls, methods = Q._dispatch_layer(sources, selection, cache, layer, True, True)
+        previous = len(extra)
+        for site in calls:
+            require(site['table_selected'] and site['site_selected'], 'New virtual adapter required')
+            for uid, receivers in site.pop('groups').items():
+                item, code = methods[uid]
+                require((item['name'], item['descriptor']) == (site['member']['name'], site['member']['descriptor'])
+                        and not item['access'] & 0x40a, 'Invalid original dispatch target')
+                if item['already_selected_Code']:
+                    status = 'selected'
+                elif code is None:
+                    status = 'native'
+                elif uid in visited:
+                    status = 'direct' if uid not in extra else 'request'
+                else:
+                    require(extra.setdefault(uid, item) == item, 'Conflicting receiver method')
+                    status = 'request'
+                evidence.append(dict(caller=site['caller'], PC=site['PC'], site=site['site'], table=site['table'],
+                                     UID=uid, receivers=receivers, status=status))
+            sites.append(site)
+        if len(extra) == previous:
+            break
+    requests = [dict(class_id=m['ClassID'], method_id=m['UID'], name=m['name'], descriptor=m['descriptor'],
+                     class_sha256=m['origin']['sha256'], code_sha256=m['Code_SHA256'])
+                for m in batch['original_method_roots']]
+    require(len(requests) == len(visited) and set(extra) <= visited, 'Missing or duplicate dependency')
+    return dict(batch, implementation_ids=[m['UID'] for m in roots], additional_virtual_ids=list(extra),
+                virtual_sites=sites, dispatch_sources=evidence, dispatch_rows_pruned=False, compiler_requests=requests,
+                actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                execution_inferred=False, actual_graph_installed=False, factories_installed=False)
