@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 结构体读取（v1034）
+
+接入 `Structure.read()` 等 4 个方法。7 次无账号启动中，1 次在进入 `Main` 前退出，随后 6 次都在 `Pointer.getValue()` 停下。详见[调用点核对、启动记录与下一批依赖](JNA_STRUCTURE_READ.md)。
+
 ## JNA 布尔值转换（v1033）
 
 接入原始 `W32APITypeMapper$2.fromNative()`。6 次无账号启动均越过该转换，停在 `Structure.read()`。详见[返回分支、分派表与启动记录](JNA_BOOLEAN_RETURN.md)。
