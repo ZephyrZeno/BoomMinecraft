@@ -1,0 +1,122 @@
+"""Exercise class-return discovery with independent constant pools and shared receivers."""
+from copy import deepcopy
+import importlib.util
+from pathlib import Path
+import unittest
+
+
+spec = importlib.util.spec_from_file_location('returns', Path(__file__).resolve().parents[1] /
+                                              'scripts/original-class-return-batch.py')
+B = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(B)
+
+
+class Owner:
+    def __init__(self, index, literal, body=b'\x12\x01\xb0'):
+        self.name, self.access, self.body = f'app/C{index}', 1, body
+        self.cp = [None, (7, literal)]
+        self.methods = [dict(name='type', descriptor=B.DESCRIPTOR, access=1)]
+        self.cls = dict(id=index, access=self.access, name=self.name, method_ids=[10 * index],
+                        origin=dict(sha256=str(index) * 64, loader='vanilla-application'))
+
+    def class_name(self, i):
+        return self.cp[i][1]
+
+    def code(self, method):
+        return dict(bytes=self.body)
+
+
+class ReturnBatch(unittest.TestCase):
+    def setUp(self):
+        self.owners = {1: Owner(1, 'java/lang/Integer'), 2: Owner(2, 'app/Wide'),
+                       3: Owner(3, 'java/lang/Integer', b'\x13\x00\x01\xb0')}
+        self.classes = {k: v.cls for k, v in self.owners.items()}
+        table = dict(id=6, diagnostic=None, rows=[
+            dict(receiver=r, target=t, error=0) for r, t in [(1, 10), (2, 20), (3, 30), (4, 20)]])
+        self.selection = dict(selected_methods={}, dispatch_rows_pruned=False, selected_dispatch_tables={'6': table},
+            selected_classes=[dict(class_id=k, name=c['name'], source_sha256=c['origin']['sha256'])
+                              for k, c in self.classes.items()])
+        self.observed = B.CALLS._method(self, self.classes[2], 0, {})[0]
+
+    def raw(self, cls):
+        return self.owners[cls['id']]
+
+    def lookup(self, loader, name):
+        return next((c for c in self.classes.values() if (c['name'], c['origin']['loader']) == (name, loader)), None)
+
+    def discover(self, **kwargs):
+        return B.discover(self, self.selection, self.observed, **kwargs)
+
+    def test_same_bytes_can_mean_different_classes(self):
+        before = deepcopy(self.selection)
+        batch = self.discover()
+        self.assertEqual([(r['UID'], r['opcode'], r['name']) for r in batch['class_returns']],
+                         [(20, 18, 'app/Wide'), (10, 18, 'java/lang/Integer'), (30, 19, 'java/lang/Integer')])
+        self.assertEqual(self.selection, before)
+        self.assertFalse(batch['execution_inferred'])
+        self.assertFalse(batch['linked'])
+        self.assertFalse(batch['dispatch_rows_pruned'])
+
+    def test_shared_receivers_do_not_duplicate_compiler_requests(self):
+        other = deepcopy(self.selection['selected_dispatch_tables']['6'])
+        other['id'] = 7
+        self.selection['selected_dispatch_tables']['7'] = other
+        result = self.discover()
+        self.assertEqual(result['retained_tables'], [6, 7])
+        self.assertEqual([m['UID'] for m in result['original_method_roots']], [20, 10, 30])
+
+    def test_budget_keeps_observed_method_first(self):
+        self.assertEqual(self.discover(max_methods=1)['untouched_targets'], [10, 30])
+        for budget in (True, 0, -1):
+            with self.assertRaises(ValueError):
+                self.discover(max_methods=budget)
+
+    def test_selected_and_unavailable_targets_remain_unchanged(self):
+        self.selection['selected_methods']['10'] = {}
+        self.selection['selected_classes'].pop()
+        result = self.discover()
+        self.assertEqual(result['already_selected_targets'], [10])
+        self.assertEqual(result['untouched_targets'], [30])
+
+    def test_non_literals_and_string_constants_are_not_class_returns(self):
+        owner = self.owners[1]
+        for data in (b'', b'\x12', b'\x12\x00\xb0', b'\x12\x02\xb0', b'\x12\x01\xac',
+                     b'\x12\x01\x00\xb0', b'\x01\xb0'):
+            with self.subTest(body=data):
+                owner.body = data
+                self.assertEqual(self.discover()['untouched_targets'], [10])
+        owner.body = b'\x12\x01\xb0'
+        owner.cp[1] = (8, 'not a class')
+        self.assertEqual(self.discover()['untouched_targets'], [10])
+        self.assertIsNone(B.literal(self.owners[2], dict(bytes=owner.body, handlers=[{}])))
+
+    def test_only_same_instance_signature_is_admitted(self):
+        for field, value in [('access', 9), ('access', 33), ('name', 'other'), ('descriptor', '(I)Ljava/lang/Class;')]:
+            method = self.owners[1].methods[0]
+            old, method[field] = method[field], value
+            with self.subTest(field=field, value=value):
+                self.assertEqual(self.discover()['untouched_targets'], [10])
+            method[field] = old
+
+    def test_rejects_bad_origin_or_changed_observation(self):
+        for target, key, value in [(self.observed, 'Code_SHA256', 'other'),
+                                   (self.selection['selected_classes'][0], 'source_sha256', 'other'),
+                                   (self.observed, 'already_selected_Code', True),
+                                   (self.selection, 'dispatch_rows_pruned', True)]:
+            old, target[key] = target[key], value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.discover()
+            target[key] = old
+
+    def test_unrelated_or_erroneous_receivers_do_not_trigger_discovery(self):
+        rows = self.selection['selected_dispatch_tables']['6']['rows']
+        rows[1]['error'] = 1
+        with self.assertRaises(ValueError):
+            self.discover()
+        rows[:] = [rows[0]]
+        with self.assertRaises(ValueError):
+            self.discover()
+
+
+if __name__ == '__main__':
+    unittest.main()

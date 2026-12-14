@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_STRUCTURE_POINTER.md) · 无账号服务端 `nogui` 已进入原版 `Main` 并越过结构体指针读取，当前停在 JNA 的 `W32APITypeMapper$2.nativeType()`。此前偶发的提前退出仍待排查。
+[最新进展](docs/JNA_CLASS_RETURNS.md) · 无账号服务端 `nogui` 已进入原版 `Main`，当前停在 JNA 通过 `Native.invokeInt()` 请求的 Windows 版本检查。此前偶发的提前退出仍待排查。
 
 ## 文档
 

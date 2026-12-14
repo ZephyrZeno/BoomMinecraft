@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 接口方法与类字面量（v1031）
+
+批量接入 3 个 `nativeType()` 实现。6 次无账号运行都停在 `Native.invokeInt()`，独立观察定位到 Windows 版本检查。详见[类常量核对、启动结果与原生调用来源](JNA_CLASS_RETURNS.md)。
+
 ## JNA 结构体指针与分派表（v1030）
 
 修正同一方法同时出现在待替换清单和既有分派表时的处理。6 次无账号运行均越过 `Structure.getPointer()`，停在 `W32APITypeMapper$2.nativeType()`。详见[分派表校验、实际运行与跨盘构建](JNA_STRUCTURE_POINTER.md)。
