@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 的 64 位原生返回值（v1024）
+
+汇编运行时已接入 `Kernel32.VerSetConditionMask`。七次无账号运行中，六次停在 `Structure.write()`，一次在进入 `Main` 前退出。详见[系统调用、两种退出路径和下一批方法](JNA_INVOKE_LONG.md)。
+
 ## JNA 类型转换器与接口分派（v1023）
 
 三个类型转换器方法已链接。六次无账号运行都停在 `Native.invokeLong`，两次独立诊断确认请求的是 `kernel32` 的 `VerSetConditionMask`。详见[接口分派、实际运行与下一处原生调用](JNA_CONVERTERS.md)。

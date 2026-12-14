@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_CONVERTERS.md) · The account-free `nogui` server now gets past JNA type converter lookup and stops at `Native.invokeLong`.
+[Latest progress](docs/JNA_INVOKE_LONG.md) · The account-free `nogui` server has called a Windows version-check API from assembly and reached `Structure.write()`. Some runs still exit earlier.
 
 ## Documentation (Chinese)
 
