@@ -16,6 +16,8 @@ REPLAY = load('original-selected-method-replay')
 DIRECTORY = load('original-method-readiness-source')
 DIAGNOSTICS = load('original-diagnostic-retirement-source')
 FRAMES = load('original-stack-trace-delta-source')
+DISPATCH = load('select-batch-dispatch')
+IR = load('verify-translation-ir')
 require = DIRECTORY.need
 
 
@@ -116,7 +118,104 @@ def _observed_replacement(stop, machine, methods):
     return name
 
 
-def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=None, observed_stop=None):
+def _check_callers(label, site, callers, methods, units):
+    """Cross-check the original invocation offsets, replay bindings and per-object imports."""
+    imports = {u['UID']: u['imports'] for u in units}
+    caller_ids = [r['UID'] for r in callers]
+    require(caller_ids == site['caller_methods'] and len(caller_ids) == len(set(caller_ids)),
+            'Retained dispatch caller list differs')
+    require(set(caller_ids) & imports.keys(), 'Missing original caller in this batch')
+    for method in methods:
+        uid = method['UID']
+        bindings = [b for b in method['bindings'] if b['label'] == label]
+        require((uid in caller_ids) == bool(bindings) == (label in imports[uid]),
+                'Dispatch binding and object import must belong to the same method')
+        if not bindings:
+            continue
+        row = callers[caller_ids.index(uid)]
+        code = bytes.fromhex(method['Code_hex'])
+        require(method['Class'] == site['caller_class'] and method['Class_SHA256'] == site['class_sha256']
+                and sha256(code).hexdigest() == row['Code_SHA256'] == method['Code_SHA256'],
+                'Mismatched original dispatch caller')
+        pcs = []
+        for op in IR.stream(code):
+            if op['opcode'] != site['opcode']:
+                continue
+            operand = op['operand']['Interface'] if op['opcode'] == 185 else op['operand']
+            index = operand['constant'] if op['opcode'] == 185 else operand['Constant']
+            if index == site['constant']:
+                pcs.append(op['pc'])
+        require(pcs and pcs == row['PCs'], 'Dispatch positions differ from original Code')
+        for binding in bindings:
+            require(binding['kind'] == 'virtual_dispatch' and binding['caller_method'] == uid
+                    and all(binding[k] == site[k] for k in
+                            ('caller_class', 'constant', 'opcode', 'descriptor', 'resolved_method', 'dispatch')),
+                    'Dispatch binding differs from selected site')
+
+
+def _dispatch_imports(additions, proof, methods, units):
+    """Consume the original-dispatch-retained-table-source projection without replacing tables."""
+    sites = additions.get('selected_dispatch_sites', {})
+    if not sites:
+        require(proof is None, 'Unexpected dispatch evidence')
+        return set()
+    require(proof and proof['verified'] and proof['complete_cached_data_replay']
+            and proof['complete_retained_table_Source_replayed'] and proof['retained_whole_owner_PE_required']
+            and not proof['receiver_pruning'] and not proof['writable_data'] and not proof['Code_emitted']
+            and not proof['tables'] and not proof['new_tables'] and proof['sites'] == sorted(sites),
+            'Complete retained dispatch proof required')
+    records = proof['retained_tables']
+    tables = {r['table_id']: r for r in records}
+    require(len(tables) == len(records) and tables.keys() == {s['table'] for s in sites.values()},
+            'Missing, extra or duplicate retained table')
+    for key, record in tables.items():
+        table = record['original_table']
+        symbol = f'boom_batch_vtable{key}'
+        prefix = f'.const\nALIGN 8\nPUBLIC {symbol}\n'
+        body = DISPATCH.table_source(table).removeprefix(prefix)
+        require(table['id'] == key and record['symbol'] == symbol and table['diagnostic'] is None
+                and sha256(body.encode()).hexdigest() == record['complete_original_table_Source_SHA256'],
+                'Retained receiver rows or array fallback differ')
+    constraints = additions['selected_dispatch_data_sha256']
+    require(sorted(constraints) == sorted(proof['exports'])
+            and set(constraints) == {'boom_batch_vconstraints_' + name for name in sites},
+            'Expected one receiver constraint per call site')
+    require({r['label'] for r in proof['original_callers']} == sites.keys(), 'Wrong original caller evidence')
+    for label, site in sites.items():
+        opcode, key = site['opcode'], site['table']
+        table = tables[key]['original_table']
+        require(label == site['label'] == f"boom_batch_call_{site['caller_class']}_{site['constant']}_{opcode}"
+                and site['diagnostic'] is None and opcode in (182, 185)
+                and site['dispatch']['interface'] is (opcode == 185) and table['interface'] is (opcode == 185)
+                and table['resolved_method'] == site['resolved_method'], 'Wrong dispatch target')
+        constraint = 'boom_batch_vconstraints_' + label
+        data = DISPATCH.constraint_source(site)
+        require(sha256(data.encode()).hexdigest() == constraints[constraint]
+                and proof['assembly'].count(data.replace(constraint, f'PUBLIC {constraint}\n{constraint}', 1)) == 1,
+                'Wrong receiver constraints')
+        callers = [r for r in proof['original_callers'] if r['label'] == label]
+        _check_callers(label, site, callers, methods, units)
+    return set(constraints) | {r['symbol'] for r in records} | {'boom_batch_virtual_invoke'}
+
+
+def _method_procedures(selection, combined, proof):
+    """Keep call stubs out of the method directory and check their complete dispatch sequence."""
+    if proof is None:
+        return combined
+    for record in proof['retained_tables']:
+        key = str(record['table_id'])
+        require(selection['selected_dispatch_tables'].get(key) == record['original_table'],
+                'Selected table differs from retained table')
+    for label in proof['sites']:
+        site = selection['selected_dispatch_sites'][label]
+        expected = [label + ' PROC', ' lea r8,boom_batch_vtable' + str(site['table']),
+                    ' lea r9,boom_batch_vconstraints_' + label, ' jmp boom_batch_virtual_invoke', label + ' ENDP']
+        require(combined[label].splitlines() == expected, 'Expected complete receiver dispatch procedure')
+    return {k: v for k, v in combined.items() if k not in proof['sites']}
+
+
+def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=None,
+         observed_stop=None, retained_dispatch=None):
     """Separate internal calls, existing imports, pending entries and new definitions."""
     ids = delta['new_method_ids']
     require(ids and all(type(uid) is int and uid >= 0 for uid in ids)
@@ -132,6 +231,9 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
     literals = additions.get('selected_Class_literals', {})
     handlers = additions.get('selected_handler_data_sha256', {})
     allowed = {'selected_methods', 'selected_function_sha256'}
+    sites = additions.get('selected_dispatch_sites', {})
+    if sites:
+        allowed.update(('selected_dispatch_sites', 'selected_dispatch_data_sha256'))
     if handlers:
         allowed.add('selected_handler_data_sha256')
     if literals:
@@ -142,12 +244,13 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
             'Expected only original method and assembly additions')
     require(all(m['name'] not in ('<init>', '<clinit>') and not m['access'] & 0x500 for m in methods),
             'Only ordinary Java methods may use this projection')
-    require(machine['verified'] and machine['complete_COFF_equal'] and machine['all_imports_resolved']
-            and not machine['absent_imports'] and not machine['diagnostic_imports']
+    require(machine['verified'] and machine['complete_COFF_equal'] and not machine['diagnostic_imports']
+            and machine['all_imports_resolved'] is (not sites)
+            and sorted(machine['absent_imports']) == sorted(sites)
             and machine['assembly_emitted'] == len(ids)
             and sorted(u['UID'] for u in machine['units']) == ids, 'Incomplete machine evidence')
     entries = {f'boom_m{uid}' for uid in ids}
-    exports = entries | {name + '_body' for name in entries}
+    exports = entries | {name + '_body' for name in entries} | sites.keys()
     require(exports == delta['new_original_function_sha256'].keys(), 'Unexpected code outside the batch')
     imports = set()
     for unit in machine['units']:
@@ -157,6 +260,7 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
         imports.update(unit['imports'])
     external = imports - exports
     require(sorted(external) == sorted(machine['available_imports']), 'Incomplete external import closure')
+    external.update(_dispatch_imports(additions, retained_dispatch, methods, machine['units']))
     _check_literal_imports(literals, retained_literals, methods, machine['units'])
     _check_inline_handlers(handlers, inline_handlers, methods, machine['units'])
     retired = sorted(machine['diagnostic_replacements_required'])
@@ -172,12 +276,15 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
 
 def project(delta, machine, methods, selection, replayed, combined, *,
             directory_source, directory, diagnostics, frame_unit, contracts, retained_literals=None,
-            inline_handlers=None, observed_stop=None):
+            inline_handlers=None, observed_stop=None, retained_dispatch=None):
     """Produce one coherent change to the method directory, diagnostic bank and frame data."""
     batch = plan(delta, machine, methods, retained_literals=retained_literals,
-                 inline_handlers=inline_handlers, observed_stop=observed_stop)
+                 inline_handlers=inline_handlers, observed_stop=observed_stop, retained_dispatch=retained_dispatch)
     replay = REPLAY.verify(delta, methods, replayed, combined)
-    text, model, promotion = DIRECTORY.project(directory_source, directory, selection, methods, combined)
+    for label, site in delta['source_map_additions']['selected_dispatch_sites'].items():
+        require(selection['selected_dispatch_sites'].get(label) == site, 'Selected dispatch site differs')
+    procedures = _method_procedures(selection, combined, retained_dispatch)
+    text, model, promotion = DIRECTORY.project(directory_source, directory, selection, methods, procedures)
     require(DIRECTORY.restore(text, model, promotion) == directory_source, 'Directory inverse differs')
     # The method-handle directory can have an empty row even when an ordinary
     # dispatch table already points at a diagnostic for this method.

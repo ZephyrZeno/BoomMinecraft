@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 类型转换器与接口分派（v1023）
+
+三个类型转换器方法已链接。六次无账号运行都停在 `Native.invokeLong`，两次独立诊断确认请求的是 `kernel32` 的 `VerSetConditionMask`。详见[接口分派、实际运行与下一处原生调用](JNA_CONVERTERS.md)。
+
 ## JNA 函数查找与类型转换（v1022）
 
 已接入 `NativeLibrary.getFunction` 及两条异常处理记录。六次运行均到达 JNA 的 `DefaultTypeMapper.getToNativeConverter`。详见[异常表、接口分派与原版入口验证](JNA_FUNCTION.md)。

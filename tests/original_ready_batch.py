@@ -283,6 +283,127 @@ class ReadyBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Retired diagnostic'):
             self.project(observed_stop=observed)
 
+    def with_retained_site(self, opcode=185):
+        caller = self.methods[0]
+        code = b'\x01' + bytes([opcode, 0, 7]) + (b'\x01\x00' if opcode == 185 else b'') + b'\xb1'
+        contract = frames.F.record('example/C10', 10, [], [dict(name='caller', descriptor='()V', access=9, code=code)])
+        contract['traces'] = [dict(id=1000, class_id=10, flags=0, code_length=len(code))]
+        self.contracts[0] = contract
+        digest, origin = sha256(code).hexdigest(), contract['Class']['origin']['sha256']
+        caller.update(Code_hex=code.hex(), Code_SHA256=digest, Class_SHA256=origin)
+        self.selection['selected_methods']['1000'].update(code_sha256=digest, source_sha256=origin)
+        label = f'boom_batch_call_10_7_{opcode}'
+        key = 'boom_batch_vconstraints_' + label
+        site = dict(label=label, caller_class=10, constant=7, opcode=opcode, class_sha256=origin,
+                    descriptor='()V', resolved_method=19, table=12, caller_methods=[1000], diagnostic=None,
+                    dispatch=dict(symbolic_owner=20, receiver_constraint=21, interface=opcode == 185))
+        table = dict(id=12, resolved_method=19, interface=opcode == 185, diagnostic=None,
+                     rows=[dict(receiver=5, target=1100, error=0), dict(receiver=6, target=None, error=7)],
+                     array_target=None, array_error=13)
+        caller['bindings'] = [dict(deepcopy(site), caller_method=1000, kind='virtual_dispatch')]
+        self.selection.update(selected_dispatch_sites={label: deepcopy(site)}, selected_dispatch_tables={'12': table})
+        constraint = B.DISPATCH.constraint_source(site)
+        self.delta['source_map_additions'].update(selected_dispatch_sites={label: site},
+                                                  selected_dispatch_data_sha256={key: sha256(constraint.encode()).hexdigest()})
+        self.machine.update(absent_imports=[label], all_imports_resolved=False)
+        self.machine['units'][0]['imports'].append(label)
+        self.combined[label] = (f'{label} PROC\n lea r8,boom_batch_vtable12\n lea r9,{key}\n'
+                                f' jmp boom_batch_virtual_invoke\n{label} ENDP\n')
+        body = 'boom_m1000_body'
+        self.combined[body] = self.replayed[1000][body] = self.combined[body].replace(' ret', f' call {label}\n ret')
+        for name in (body, label):
+            self.delta['new_original_function_sha256'][name] = B.DIRECTORY.sha(self.combined[name])
+        text = B.DISPATCH.table_source(table).split('PUBLIC boom_batch_vtable12\n')[1]
+        record = dict(table_id=12, symbol='boom_batch_vtable12', original_table=deepcopy(table),
+                      complete_original_table_Source_SHA256=sha256(text.encode()).hexdigest())
+        return dict(verified=True, complete_cached_data_replay=True, complete_retained_table_Source_replayed=True,
+                    retained_whole_owner_PE_required=True, receiver_pruning=False, writable_data=False,
+                    Code_emitted=False, tables=[], new_tables=0, sites=[label], exports=[key],
+                    original_callers=[dict(label=label, UID=1000, PCs=[1], Code_SHA256=digest)],
+                    retained_tables=[record], assembly=constraint.replace(key, f'PUBLIC {key}\n{key}', 1))
+
+    def test_interface_dispatch_reuses_complete_table(self):
+        proof = self.with_retained_site()
+        result = self.project(retained_dispatch=proof)
+        label, = proof['sites']
+        self.assertEqual(result['batch']['imports'], sorted(['boom_batch_vtable12', 'boom_trace_enter',
+                         'boom_batch_virtual_invoke', 'boom_batch_vconstraints_' + label]))
+        self.assertEqual(result['replay']['dispatch_sites'], 1)
+        self.assertEqual(result['directory']['row_counts']['ready'], 2)
+        self.assertNotIn(label, result['directory_source'])
+        self.assertIn(label, result['batch']['exports'])
+
+    def test_virtual_dispatch_uses_the_original_constant(self):
+        proof = self.with_retained_site(opcode=182)
+        result = self.project(retained_dispatch=proof)
+        self.assertIn('boom_batch_call_10_7_182', result['batch']['exports'])
+
+    def test_no_unproven_or_unrelated_imports(self):
+        proof = self.with_retained_site()
+        with self.assertRaises(ValueError):
+            self.project()
+        for imports in ([], proof['sites'] + ['boom_missing'], proof['sites'] * 2):
+            with self.subTest(imports=imports), self.assertRaises(ValueError):
+                B.plan(self.delta, dict(self.machine, absent_imports=imports), self.methods, retained_dispatch=proof)
+
+    def test_retained_table_does_not_allow_pruning_or_new_data(self):
+        proof = self.with_retained_site()
+        for field, value in [('receiver_pruning', True), ('new_tables', 1), ('tables', [12]),
+                             ('retained_tables', []), ('retained_tables', proof['retained_tables'] * 2),
+                             ('retained_whole_owner_PE_required', False), ('writable_data', True)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.project(retained_dispatch=dict(proof, **{field: value}))
+
+    def test_retained_receiver_errors_and_array_fallback_are_preserved(self):
+        proof = self.with_retained_site()
+        for change in ('target', 'error', 'array_error', 'resolved_method'):
+            altered = deepcopy(proof)
+            table = altered['retained_tables'][0]['original_table']
+            if change in ('target', 'error'):
+                table['rows'][int(change == 'error')][change] += 1
+            else:
+                table[change] += 1
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.project(retained_dispatch=altered)
+
+    def test_replay_binding_and_bytecode_offsets_must_match(self):
+        proof = self.with_retained_site()
+        for key, value in [('constant', 8), ('opcode', 182), ('caller_method', 1100),
+                           ('resolved_method', 29), ('descriptor', '(J)V')]:
+            methods = deepcopy(self.methods)
+            methods[0]['bindings'][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                B.plan(self.delta, self.machine, methods, retained_dispatch=proof)
+        proof['original_callers'][0]['PCs'] = [2]
+        with self.assertRaisesRegex(ValueError, 'positions'):
+            self.project(retained_dispatch=proof)
+
+    def test_dispatch_import_cannot_move_to_another_method(self):
+        proof = self.with_retained_site()
+        self.machine['units'][1]['imports'].append(self.machine['units'][0]['imports'].pop())
+        with self.assertRaisesRegex(ValueError, 'same method'):
+            self.project(retained_dispatch=proof)
+
+    def test_dispatch_requires_original_constraints(self):
+        proof = self.with_retained_site()
+        proof['assembly'] = proof['assembly'].replace('boom_t21', 'boom_t22')
+        with self.assertRaisesRegex(ValueError, 'constraints'):
+            self.project(retained_dispatch=proof)
+
+    def test_site_cannot_substitute_a_direct_target_even_if_rehashed(self):
+        proof = self.with_retained_site()
+        label, = proof['sites']
+        self.combined[label] = self.combined[label].replace('jmp boom_batch_virtual_invoke', 'jmp boom_m1100')
+        self.delta['new_original_function_sha256'][label] = B.DIRECTORY.sha(self.combined[label])
+        with self.assertRaisesRegex(ValueError, 'dispatch procedure'):
+            self.project(retained_dispatch=proof)
+
+    def test_selection_must_retain_the_certified_table(self):
+        proof = self.with_retained_site()
+        self.selection['selected_dispatch_tables']['12']['rows'].pop()
+        with self.assertRaisesRegex(ValueError, 'Selected table'):
+            self.project(retained_dispatch=proof)
+
 
 if __name__ == '__main__':
     unittest.main()
