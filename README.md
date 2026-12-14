@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_TYPED_LAMBDA.md) · 无账号服务端 `nogui` 已通过此前的隐藏类初始化，当前停在 JNA 的 `NativeLibrary.getFunction`。
+[最新进展](docs/JNA_FUNCTION.md) · 无账号服务端 `nogui` 已越过 JNA 函数查找入口，当前停在 `DefaultTypeMapper.getToNativeConverter`。
 
 ## 文档
 

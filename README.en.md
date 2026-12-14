@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_TYPED_LAMBDA.md) · The account-free `nogui` server now initializes the previously missing hidden class and stops at JNA’s `NativeLibrary.getFunction`.
+[Latest progress](docs/JNA_FUNCTION.md) · The account-free `nogui` server now gets past the JNA function lookup entry and stops at `DefaultTypeMapper.getToNativeConverter`.
 
 ## Documentation (Chinese)
 

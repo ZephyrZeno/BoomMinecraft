@@ -71,10 +71,10 @@ class ReadyBatchTests(unittest.TestCase):
                               rows=[[1000, 10, 9, 0, None, None], [1100, 11, 9, 0, None, None]])
         self.diagnostics = stop(1000) + stop(1500)
 
-    def project(self):
+    def project(self, **kwargs):
         return B.project(self.delta, self.machine, self.methods, self.selection, self.replayed, self.combined,
                          directory_source=B.DIRECTORY.M.render(self.directory)[0], directory=self.directory,
-                         diagnostics=self.diagnostics, frame_unit=self.frame_unit, contracts=self.contracts)
+                         diagnostics=self.diagnostics, frame_unit=self.frame_unit, contracts=self.contracts, **kwargs)
 
     def test_gap_can_have_a_dispatch_stop(self):
         original = deepcopy(self.directory)
@@ -175,6 +175,113 @@ class ReadyBatchTests(unittest.TestCase):
         for key in ('new_functions', 'new_Class_rows', 'new_namespace_IDs'):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 B.plan(self.delta, self.machine, self.methods, retained_literals=dict(proof, **{key: 1}))
+
+    def inline_table(self):
+        method, unit = self.methods[0], self.machine['units'][0]
+        handlers = [dict(start=0, end=3, target=5, catch_type=None),
+                    dict(start=5, end=6, target=5, catch_type=None)]
+        table = ('.const\nALIGN 8\nboom_handlers1000 DWORD 045584348h, 1, 2, 0\n'
+                 '    QWORD OFFSET boom_handler_rows1000, OFFSET boom_runtime_type_map, OFFSET boom_t90\n'
+                 'boom_handler_rows1000 LABEL BYTE\n'
+                 '    DWORD 0, 3, 5, 0\n    QWORD 0\n    DWORD 5, 6, 5, 0\n    QWORD 0\n')
+        text = table + '.code\n' + self.replayed[1000]['boom_m1000_body']
+        method.update(original_handlers=handlers, assembly_SHA256=sha256(text.encode()).hexdigest())
+        unit['assembly'] = dict(digest=dict(sha256=method['assembly_SHA256']))
+        self.delta['source_map_additions']['selected_handler_data_sha256'] = {'1000': sha256(table.encode()).hexdigest()}
+        row = dict(UID=1000, original_Class=dict(sha256=method['Class_SHA256']),
+                   Code_SHA256=method['Code_SHA256'], handlers=deepcopy(handlers))
+        return dict(assemblies={1000: text}, projection=dict(assembly=table, methods=[row],
+                    original_handler_order_preserved=True, complete_cached_data_replay=True,
+                    writable_data=False, Code_emitted=False))
+
+    def test_private_exception_table_matches_both_sources(self):
+        inline = self.inline_table()
+        result = B.plan(self.delta, self.machine, self.methods, inline_handlers=inline)
+        self.assertEqual(result['imports'], ['boom_trace_enter'])
+        self.assertNotIn('boom_handlers1000', result['exports'])
+
+    def test_exception_table_evidence_is_required(self):
+        inline = self.inline_table()
+        with self.assertRaises(ValueError):
+            B.plan(self.delta, self.machine, self.methods)
+        del self.delta['source_map_additions']['selected_handler_data_sha256']
+        with self.assertRaises(ValueError):
+            B.plan(self.delta, self.machine, self.methods, inline_handlers=inline)
+
+    def test_mismatched_handler_cohort_or_row_order(self):
+        for key in ('method', 'order', 'assembly', 'writable', 'source', 'duplicate'):
+            inline = self.inline_table()
+            row = inline['projection']['methods'][0]
+            if key == 'method':
+                row['UID'] = 1100
+            elif key == 'order':
+                row['handlers'].reverse()
+            elif key == 'assembly':
+                inline['assemblies'][1000] += '\n'
+            elif key == 'writable':
+                inline['projection']['writable_data'] = True
+            elif key == 'source':
+                row['Code_SHA256'] = '0' * 64
+            else:
+                inline['projection']['assembly'] *= 2
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                B.plan(self.delta, self.machine, self.methods, inline_handlers=inline)
+
+    def test_rehashed_method_cannot_change_exception_range(self):
+        inline = self.inline_table()
+        edited = inline['assemblies'][1000].replace('0, 3, 5', '0, 4, 5')
+        inline['assemblies'][1000] = edited
+        digest = sha256(edited.encode()).hexdigest()
+        self.methods[0]['assembly_SHA256'] = digest
+        self.machine['units'][0]['assembly']['digest']['sha256'] = digest
+        with self.assertRaises(ValueError):
+            B.plan(self.delta, self.machine, self.methods, inline_handlers=inline)
+
+    def observed(self):
+        method = self.methods[0]
+        self.delta['removed_diagnostic_symbols'] = []
+        self.machine.update(actual_build='build', actual_PE='pe')
+        return dict(verified=True, next_is_original_Java_Code_gap=True, actual_build='build', actual_PE='pe',
+                    target=dict(UID=1000, ClassID=10, name='caller', descriptor='()V', already_selected_Code=False,
+                                origin=dict(sha256=method['Class_SHA256']), Code_SHA256=method['Code_SHA256']),
+                    diagnostic=dict(canonical_stop=stop(1000), row=1000, canonical_symbol='boom_m1000',
+                                    actual_owner=dict(role='remaining-original-diagnostics')))
+
+    def test_observed_dispatch_diagnostic_absent_from_source_delta(self):
+        observed = self.observed()
+        with self.assertRaises(ValueError):
+            self.project()
+        self.assertEqual(self.project(observed_stop=observed)['diagnostics'], stop(1500))
+
+    def test_observed_stop_does_not_override_source_retirement(self):
+        observed = self.observed()
+        self.delta['removed_diagnostic_symbols'] = ['boom_m1000']
+        with self.assertRaises(ValueError):
+            self.project(observed_stop=observed)
+
+    def test_observed_stop_requires_the_exact_link_and_method(self):
+        for key in ('build', 'PE', 'selected', 'source', 'symbol', 'row', 'owner'):
+            observed = self.observed()
+            if key in ('build', 'PE'):
+                observed['actual_' + key] = 'stale'
+            elif key == 'selected':
+                observed['target']['already_selected_Code'] = True
+            elif key == 'source':
+                observed['target']['Code_SHA256'] = '0' * 64
+            elif key == 'symbol':
+                observed['diagnostic']['canonical_symbol'] = 'boom_m1100'
+            elif key == 'row':
+                observed['diagnostic']['row'] = 1500
+            else:
+                observed['diagnostic']['actual_owner']['role'] = 'another-bank'
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.project(observed_stop=observed)
+
+    def test_observed_row_must_be_the_one_retired(self):
+        observed = self.observed()
+        self.diagnostics = self.diagnostics.replace('row1000', 'row1010')
+        with self.assertRaisesRegex(ValueError, 'Retired diagnostic'):
+            self.project(observed_stop=observed)
 
 
 if __name__ == '__main__':

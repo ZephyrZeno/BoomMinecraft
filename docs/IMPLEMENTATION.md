@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 函数查找与类型转换（v1022）
+
+已接入 `NativeLibrary.getFunction` 及两条异常处理记录。六次运行均到达 JNA 的 `DefaultTypeMapper.getToNativeConverter`。详见[异常表、接口分派与原版入口验证](JNA_FUNCTION.md)。
+
 ## 隐藏类初始化与 JNA 函数查找（v1021）
 
 六次无账号运行均停在 `NativeLibrary.getFunction`。两次独立诊断确认此前缺少的隐藏类已初始化。详见[参数类型校验、启动结果和下一步](JNA_TYPED_LAMBDA.md)。

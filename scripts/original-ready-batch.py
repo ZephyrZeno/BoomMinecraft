@@ -1,4 +1,5 @@
 """Build incremental MASM sources for ordinary methods with resolved dependencies."""
+from hashlib import sha256
 import importlib.util
 from pathlib import Path
 
@@ -57,7 +58,65 @@ def _check_literal_imports(sites, proof, methods, units):
         require(callers and callers == set(row['selected_callers']), 'Incomplete literal caller coverage')
 
 
-def plan(delta, machine, methods, *, retained_literals=None):
+def _check_inline_handlers(digests, evidence, methods, units):
+    """Match original-handler-data-source output to each assembled method's private table."""
+    owners = {m['UID']: m for m in methods if m.get('original_handlers')}
+    require({str(uid) for uid in owners} == digests.keys(), 'Incomplete exception table selection')
+    if not owners:
+        require(evidence is None, 'Unexpected exception table evidence')
+        return
+    require(evidence is not None, 'Original exception tables and assembled sources required')
+    projection, texts = evidence['projection'], evidence['assemblies']
+    require(projection['original_handler_order_preserved'] and projection['complete_cached_data_replay']
+            and not projection['writable_data'] and not projection['Code_emitted']
+            and [r['UID'] for r in projection['methods']] == sorted(owners)
+            and texts.keys() == owners.keys(), 'Wrong exception table cohort')
+    by_id = {unit['UID']: unit for unit in units}
+    for row in projection['methods']:
+        uid = row['UID']
+        method, unit, text = owners[uid], by_id[uid], texts[uid]
+        original = [{k: h[k] for k in ('start', 'end', 'target', 'catch_type')} for h in row['handlers']]
+        require(row['original_Class']['sha256'] == method['Class_SHA256']
+                and row['Code_SHA256'] == method['Code_SHA256'] and original == method['original_handlers'],
+                'Original exception handlers differ from replay')
+        digest = sha256(text.encode()).hexdigest()
+        require(digest == method['assembly_SHA256'] == unit['assembly']['digest']['sha256'],
+                'Exception table source differs from assembled input')
+        symbol = f'boom_handlers{uid}'
+        prefix = f'.const\nALIGN 8\n{symbol} DWORD '
+        require(symbol not in unit['imports'] and symbol not in unit['exports']
+                and text.count(prefix) == 1 and text.count('.const\n') == 1,
+                'Expected a single private exception table')
+        start = text.index(prefix)
+        end = text.find('.code\n', start)
+        require(end > start and sha256(text[start:end].encode()).hexdigest() == digests[str(uid)]
+                and projection['assembly'].count(text[start:end]) == 1,
+                'Private exception table differs from original data')
+
+
+def _observed_replacement(stop, machine, methods):
+    """Identify a lazy dispatch diagnostic omitted from the ordinary source delta."""
+    require(stop['verified'] and stop['next_is_original_Java_Code_gap']
+            and stop['actual_build'] == machine['actual_build']
+            and stop['actual_PE'] == machine['actual_PE'], 'Wrong observed diagnostic build')
+    target, diagnostic = stop['target'], stop['diagnostic']
+    matches = [m for m in methods if m['UID'] == target['UID']]
+    require(len(matches) == 1 and not target['already_selected_Code'], 'Unexpected diagnostic target')
+    method = matches[0]
+    require((target['ClassID'], target['origin']['sha256'], target['Code_SHA256'],
+             target['name'], target['descriptor']) ==
+            (method['Class'], method['Class_SHA256'], method['Code_SHA256'],
+             method['name'], method['descriptor']), 'Observed method source differs')
+    name = f"boom_m{method['UID']}"
+    match = DIAGNOSTICS.STUB.fullmatch(diagnostic['canonical_stop'])
+    require(match and match[1] == name == diagnostic['canonical_symbol']
+            and int(match[2]) == diagnostic['row']
+            and diagnostic['actual_owner']['role'] == 'remaining-original-diagnostics',
+            'Expected the observed canonical Java diagnostic')
+    return name
+
+
+def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=None, observed_stop=None):
     """Separate internal calls, existing imports, pending entries and new definitions."""
     ids = delta['new_method_ids']
     require(ids and all(type(uid) is int and uid >= 0 for uid in ids)
@@ -71,7 +130,10 @@ def plan(delta, machine, methods, *, retained_literals=None):
             'Class, root or unresolved dependency needs a separate projection')
     additions = delta['source_map_additions']
     literals = additions.get('selected_Class_literals', {})
+    handlers = additions.get('selected_handler_data_sha256', {})
     allowed = {'selected_methods', 'selected_function_sha256'}
+    if handlers:
+        allowed.add('selected_handler_data_sha256')
     if literals:
         allowed.add('selected_Class_literals')
     require({k for k, v in additions.items() if v} == allowed
@@ -96,8 +158,12 @@ def plan(delta, machine, methods, *, retained_literals=None):
     external = imports - exports
     require(sorted(external) == sorted(machine['available_imports']), 'Incomplete external import closure')
     _check_literal_imports(literals, retained_literals, methods, machine['units'])
+    _check_inline_handlers(handlers, inline_handlers, methods, machine['units'])
     retired = sorted(machine['diagnostic_replacements_required'])
-    require(retired == sorted(set(retired)) == sorted(delta['removed_diagnostic_symbols'])
+    expected = list(delta['removed_diagnostic_symbols'])
+    if observed_stop is not None:
+        expected.append(_observed_replacement(observed_stop, machine, methods))
+    require(retired == sorted(set(retired)) == sorted(expected)
             and set(retired) <= entries, 'Unexpected diagnostic replacements')
     return dict(methods=ids, exports=sorted(exports), imports=sorted(external),
                 internal_calls=sorted(imports & exports), retired=retired,
@@ -105,9 +171,11 @@ def plan(delta, machine, methods, *, retained_literals=None):
 
 
 def project(delta, machine, methods, selection, replayed, combined, *,
-            directory_source, directory, diagnostics, frame_unit, contracts, retained_literals=None):
+            directory_source, directory, diagnostics, frame_unit, contracts, retained_literals=None,
+            inline_handlers=None, observed_stop=None):
     """Produce one coherent change to the method directory, diagnostic bank and frame data."""
-    batch = plan(delta, machine, methods, retained_literals=retained_literals)
+    batch = plan(delta, machine, methods, retained_literals=retained_literals,
+                 inline_handlers=inline_handlers, observed_stop=observed_stop)
     replay = REPLAY.verify(delta, methods, replayed, combined)
     text, model, promotion = DIRECTORY.project(directory_source, directory, selection, methods, combined)
     require(DIRECTORY.restore(text, model, promotion) == directory_source, 'Directory inverse differs')
@@ -119,6 +187,10 @@ def project(delta, machine, methods, selection, replayed, combined, *,
     existing = sorted(m[1] for m in DIAGNOSTICS.PUBLIC.finditer(diagnostics) if m[1] in provided)
     require(existing == batch['retired'], 'Diagnostic bank does not match the replacement list')
     remaining, retirement = DIAGNOSTICS.retire(diagnostics, existing, factories=set(), allowed_missing=set())
+    if observed_stop is not None:
+        observed = observed_stop['diagnostic']
+        require(any(row['old_Source'] == observed['canonical_stop'] and row['row'] == observed['row']
+                    for row in retirement['retired']), 'Retired diagnostic differs from observed stop')
     require(DIAGNOSTICS.restore(remaining, retirement) == diagnostics, 'Diagnostic inverse differs')
     frame_plan, records = FRAMES.project(frame_unit, contracts)
     require([r['uid'] for r in records] == batch['methods'] and frame_plan['exact_complete_source_inverse']
