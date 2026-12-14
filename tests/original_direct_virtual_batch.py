@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import original_virtual_receiver_batch as fixtures
+import original_invocation_batch as invocation
 
 
 path = Path(__file__).resolve().parents[1] / 'scripts' / 'original-direct-virtual-batch.py'
@@ -143,6 +144,49 @@ class NestedCalls(unittest.TestCase):
         self.sources.table['array_target'] = 7
         self.sources.selection['selected_dispatch_tables']['8']['array_target'] = 7
         self.assertRaises(ValueError, self.scan)
+
+
+class InterfaceDependencies(unittest.TestCase):
+    def setUp(self):
+        self.sources = invocation.InvocationBatch()
+        self.sources.setUp()
+
+    def scan(self, enabled=True, limit=8):
+        s = self.sources
+        with patch.object(M.V.I, '_cache', return_value=s.cache):
+            return M.discover(s, s.selection, s.stop, max_methods=limit, include_interfaces=enabled)
+
+    def test_repeated_receiver_targets_scheduled_once(self):
+        before = deepcopy(self.sources.selection)
+        result = self.scan()
+        self.assertEqual(result['direct_method_ids'], [2])
+        self.assertEqual(result['additional_virtual_ids'], [4])
+        self.assertEqual([m['UID'] for m in result['original_method_roots']], [2, 4, 5])
+        rows = {r['UID']: r for r in result['dispatch_sources']}
+        self.assertEqual(rows[4]['receivers'], [4, 7])
+        self.assertEqual(rows[6]['status'], 'native')
+        self.assertEqual(rows[7]['status'], 'selected')
+        self.assertEqual(result['virtual_sites'][0]['error_rows'], [dict(receiver=8, target=None, error=13)])
+        self.assertEqual(before, self.sources.selection)
+
+    def test_optional_expansion_is_explicit(self):
+        self.assertEqual(self.scan(False)['additional_virtual_ids'], [])
+        with self.assertRaisesRegex(ValueError, 'Boolean'):
+            self.scan(1)
+
+    def test_interface_implementation_must_be_public(self):
+        self.sources.files['Recursive'].methods[0]['access'] = 0
+        with self.assertRaisesRegex(ValueError, 'implementation'):
+            self.scan()
+
+    def test_new_direct_dependencies_count_toward_limit(self):
+        with self.assertRaisesRegex(ValueError, 'Combined'):
+            self.scan(limit=2)
+
+    def test_interface_cache_must_agree_with_selected_rows(self):
+        self.sources.selection['selected_dispatch_tables']['3']['rows'].pop()
+        with self.assertRaisesRegex(ValueError, 'dispatch differs'):
+            self.scan()
 
 
 if __name__ == '__main__':

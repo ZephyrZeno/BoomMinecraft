@@ -13,11 +13,16 @@ def load(name):
 
 DISPATCH = load('original-mixed-dispatch-source')
 DIRECTORY = load('original-method-group-linked')
+INVOCATION = load('original-invocation-batch')
 require = DIRECTORY.require
 
 
 def collect(selection, method_ids):
     """Use the complete selected tables, including any qualified receiver expansions."""
+    return _collect(selection, method_ids, None)
+
+
+def _collect(selection, method_ids, check_site):
     ids = list(method_ids)
     require(ids and all(type(i) is int and i >= 0 for i in ids) and len(ids) == len(set(ids)),
             'Distinct original target IDs required')
@@ -50,13 +55,74 @@ def collect(selection, method_ids):
                 and site['dispatch']['interface'] == table['interface']
                 and site['opcode'] == (185 if table['interface'] else 182)
                 and descriptors[key] == {site['descriptor']}, 'Incompatible original virtual call')
-        require(site['caller_methods'] and all(
-            str(uid) in selected and selected[str(uid)]['class_id'] == site['caller_class']
-            and selected[str(uid)]['source_sha256'] == site['class_sha256']
-            for uid in site['caller_methods']), 'Unqualified original caller')
+        if check_site is not None:
+            check_site(site, table)
+        else:
+            require(site['caller_methods'] and all(
+                str(uid) in selected and selected[str(uid)]['class_id'] == site['caller_class']
+                and selected[str(uid)]['source_sha256'] == site['class_sha256']
+                for uid in site['caller_methods']), 'Unqualified original caller')
         sites[label] = site
     require(set(affected) == {str(s['table']) for s in sites.values()}, 'Missing call site for a target table')
     return affected, sites, matches
+
+
+def qualify(sources, selection, method_ids):
+    """Replay shared constant-pool calls even when only some callers were compiled.
+
+    The cache describes the entire declaring class. Compare the original
+    bytecode for every caller, but count only the selected methods as linked.
+    """
+    require(selection['dispatch_rows_pruned'] is False, 'Unpruned receiver data required')
+    cache = INVOCATION.V.I._cache(sources)
+    selected = selection['selected_methods']
+    checked, selected_calls, pending_calls = set(), [], []
+    hosts = {}
+
+    def check_site(site, table):
+        label, key, host_id = site['label'], site['table'], site['caller_class']
+        require(cache.site(label) == site, 'Original dispatch site differs')
+        if key not in checked:
+            require(cache.table(key) == table, 'Original dispatch table differs')
+            checked.add(key)
+        if host_id not in hosts:
+            host = sources.classes[host_id]
+            require(host['id'] == host_id, 'Unexpected caller class')
+            raw = sources.raw(host)
+            calls = {}
+            for uid, method in zip(host['method_ids'], raw.methods, strict=True):
+                body = raw.code(method)
+                if not body:
+                    continue
+                for op in INVOCATION.C.IR.stream(body['bytes']):
+                    opcode = op['opcode']
+                    if opcode in (182, 185):
+                        constant = (op['operand']['Constant'] if opcode == 182 else
+                                    op['operand']['Interface']['constant'])
+                        calls.setdefault((opcode, constant), {}).setdefault(uid, []).append(op)
+            hosts[host_id] = host, raw, calls
+        host, raw, calls = hosts[host_id]
+        cp, opcode = site['constant'], site['opcode']
+        member = raw.member(cp)
+        owner = sources.lookup(host['origin']['loader'], member['owner'])
+        require(site['class_sha256'] == host['origin']['sha256'] and owner
+                and site['dispatch']['symbolic_owner'] == owner['id']
+                and site['descriptor'] == member['descriptor']
+                and member['interface'] == (opcode == 185), 'Caller class or symbolic member differs')
+        methods = calls.get((opcode, cp), {})
+        require(list(methods) == site['caller_methods'] and any(str(i) in selected for i in methods),
+                'Complete original caller list and a selected caller required')
+        for uid, ops in methods.items():
+            item, _, body = INVOCATION.C._method(sources, host, host['method_ids'].index(uid), selected)
+            if opcode == 185:
+                for op in ops:
+                    INVOCATION._interface_operand(op, body['bytes'], member['descriptor'])
+            records = selected_calls if item['already_selected_Code'] else pending_calls
+            records.append(dict(label=label, UID=uid, PCs=[op['pc'] for op in ops], Code_SHA256=item['Code_SHA256']))
+
+    tables, sites, hits = _collect(selection, method_ids, check_site)
+    return dict(tables=tables, sites=sites, targets=hits, selected_calls=selected_calls,
+                unselected_calls=pending_calls, execution_inferred=False)
 
 
 def verify(image, symbols, selection, directory, method_ids):

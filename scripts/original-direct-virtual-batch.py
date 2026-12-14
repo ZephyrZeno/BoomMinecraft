@@ -1,19 +1,20 @@
-"""Expand a direct bytecode batch with the original targets of its virtual calls."""
+"""Expand a direct bytecode batch with the original virtual and interface targets."""
 import importlib.util
 from pathlib import Path
 
 
 spec = importlib.util.spec_from_file_location(
-    'batch_virtual_sites', Path(__file__).with_name('original-virtual-receiver-batch.py'))
-V = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(V)
-B, require = V.V.CALLS, V.require
+    'batch_virtual_sites', Path(__file__).with_name('original-invocation-batch.py'))
+J = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(J)
+V, B, require = J.V, J.C, J.require
 
 
-def discover(sources, selection, stop, *, max_methods=512):
-    """Add one virtual layer across all direct dependencies and retain the receiver choices."""
+def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False):
+    """Collect one dispatch layer without replacing runtime receiver selection."""
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and max_methods > 0,
             'Unpruned dispatch and a positive batch limit required')
+    require(type(include_interfaces) is bool, 'Boolean interface discovery setting required')
     direct = B.discover(sources, selection, stop, max_methods=max_methods)
     require(not direct['deferred_UIDs'], 'Direct dependency batch exceeds the limit')
     selected = selection['selected_methods']
@@ -24,6 +25,9 @@ def discover(sources, selection, stop, *, max_methods=512):
         raw = sources.raw(cls)
         body = raw.code(raw.methods[cls['method_ids'].index(caller['UID'])])
         for op in B.IR.stream(body['bytes']):
+            if include_interfaces and op['opcode'] == 185:
+                sites.append(J._interface_site(sources, selection, cache, caller, raw, op))
+                continue
             if op['opcode'] != 182:
                 continue
             edge, _ = B._resolve(sources, selected, caller, raw, op)
@@ -55,7 +59,8 @@ def discover(sources, selection, stop, *, max_methods=512):
         for uid, receivers in site.pop('groups').items():
             item, code = methods[uid]
             require((item['name'], item['descriptor']) == (signature['name'], signature['descriptor'])
-                    and not item['access'] & 0x40a, 'Incompatible virtual implementation')
+                    and not item['access'] & 0x40a and (not signature['interface'] or item['access'] & 1),
+                    'Incompatible virtual or interface implementation')
             if item['already_selected_Code']:
                 status = 'selected'
             elif code is None:

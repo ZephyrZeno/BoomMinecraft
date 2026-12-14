@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 集合方法与接口分派（v1026）
+
+从 3 个直接依赖扩展到 9 个方法并链接后，6 次无账号运行都停在 `NativeMappedConverter.toNative()`。下一批 4 个方法已生成汇编，还缺 2 个分派入口。详见[工厂方法、共享调用点与运行结果](JNA_STRUCTURE_SET.md)。
+
 ## JNA 结构体写入与调用分派（v1025）
 
 链接 `Structure.write()` 及其 8 个依赖后，6 次无账号运行都进入了原版 `Main`，停在 `Structure$2.initialValue()`。下一批 3 个方法已生成汇编，尚待链接。详见[运行结果与分派表验证](JNA_STRUCTURE_WRITE.md)。

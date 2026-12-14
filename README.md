@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_STRUCTURE_WRITE.md) · 无账号服务端 `nogui` 已进入原版 `Main`，目前停在 JNA 的 `Structure$2.initialValue()`。
+[最新进展](docs/JNA_STRUCTURE_SET.md) · 无账号服务端 `nogui` 已进入原版 `Main`，目前停在 JNA 的 `NativeMappedConverter.toNative()`。
 
 ## 文档
 

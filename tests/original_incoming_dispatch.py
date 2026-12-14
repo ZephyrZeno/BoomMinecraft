@@ -4,6 +4,10 @@ import importlib.util
 from pathlib import Path
 import struct
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from original_entry_dispatch_batch import ClassFile
 
 import original_mixed_dispatch_source as fixtures
 
@@ -83,6 +87,78 @@ class IncomingTests(unittest.TestCase):
         for ids in ([], [True], [31, 31], [31, 345]):
             with self.subTest(ids=ids), self.assertRaises(ValueError):
                 D.collect(self.selection, ids)
+
+
+class SharedCallers(unittest.TestCase):
+    def setUp(self):
+        host = ClassFile('Host', 0, [(10, 'first', '(LApi;)V', 9, '2a b900080100 b1'),
+                                     (11, 'second', '(LApi;)V', 9, '2a b900080100 2a b900080100 b1')])
+        api = ClassFile('Api', 1, [(20, 'use', '()V', 1025, None)])
+        impl = ClassFile('Impl', 2, [(30, 'use', '()V', 1, 'b1')])
+        host.refs[8] = dict(owner='Api', name='use', descriptor='()V', interface=True)
+        self.classes = [c.cls for c in (host, api, impl)]
+        self.host = host
+        self.label = 'boom_batch_call_0_8_185'
+        self.site = dict(label=self.label, table=3, opcode=185, constant=8, descriptor='()V',
+                         caller_methods=[10, 11], diagnostic=None, resolved_method=20,
+                         dispatch=dict(interface=True, symbolic_owner=1), caller_class=0,
+                         class_sha256=host.cls['origin']['sha256'])
+        self.table = dict(id=3, diagnostic=None, resolved_method=20, interface=True, array_target=None,
+                          rows=[dict(receiver=2, target=30, error=0)])
+        self.selection = dict(dispatch_rows_pruned=False, selected_methods={'11': host.selection(1), '30': impl.selection(0)},
+                              selected_dispatch_tables={'3': deepcopy(self.table)},
+                              selected_dispatch_sites={self.label: deepcopy(self.site)})
+
+    def raw(self, host):
+        return self.host
+
+    def lookup(self, loader, name):
+        return self.classes[1] if name == 'Api' else None
+
+    def scan(self):
+        cache = SimpleNamespace(site=lambda _: self.site, table=lambda _: self.table)
+        with patch.object(D.INVOCATION.V.I, '_cache', return_value=cache):
+            return D.qualify(self, self.selection, [30])
+
+    def test_distinguishes_selected_and_unselected_callers(self):
+        with self.assertRaisesRegex(ValueError, 'Unqualified'):
+            D.collect(self.selection, [30])
+        before = deepcopy(self.selection)
+        result = self.scan()
+        self.assertEqual([(r['UID'], r['PCs']) for r in result['selected_calls']], [(11, [1, 7])])
+        self.assertEqual([(r['UID'], r['PCs']) for r in result['unselected_calls']], [(10, [1])])
+        self.assertFalse(result['execution_inferred'])
+        self.assertEqual(self.selection, before)
+
+    def test_requires_at_least_one_compiled_caller(self):
+        del self.selection['selected_methods']['11']
+        with self.assertRaisesRegex(ValueError, 'selected caller'):
+            self.scan()
+
+    def test_pending_caller_still_needs_a_real_call(self):
+        self.host.bodies[0] = b'\xb1'
+        with self.assertRaisesRegex(ValueError, 'caller list'):
+            self.scan()
+
+    def test_invalid_interface_operand_in_pending_caller(self):
+        self.host.bodies[0] = bytes.fromhex('2a b900080200 b1')
+        with self.assertRaisesRegex(ValueError, 'slot count'):
+            self.scan()
+
+    def test_wrong_compiled_caller_code(self):
+        self.host.bodies[1] = bytes.fromhex('2a b900080100 b1')
+        with self.assertRaisesRegex(ValueError, 'selection'):
+            self.scan()
+
+    def test_must_preserve_whole_receiver_table(self):
+        self.table['rows'].append(dict(receiver=5, target=None, error=13))
+        with self.assertRaisesRegex(ValueError, 'table differs'):
+            self.scan()
+
+    def test_changed_cached_site(self):
+        self.site['caller_methods'].pop()
+        with self.assertRaisesRegex(ValueError, 'site differs'):
+            self.scan()
 
 
 if __name__ == '__main__':
