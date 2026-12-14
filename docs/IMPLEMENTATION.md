@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## NUMA 节点读取与构造器定位（v1049）
+
+接入 `NUMA_NODE_RELATIONSHIP.read()` 后，6 次无账号启动均到达 `PROCESSOR_GROUP_INFO(Pointer)`。另 3 次诊断运行中有 1 次在 `Main` 前退出。详见[实跑与验证](NUMA_READ.md)。
+
 ## NUMA 节点字段筛选与自动编译请求（v1048）
 
 接入 `getFieldList()` 后，6 次无账号启动中 5 次到达 NUMA 节点的 `read()`，1 次在 `Main` 前退出。下一批编译请求已根据实际停点自动生成。详见[实跑与验证](NUMA_FIELDS.md)。

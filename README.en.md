@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/NUMA_FIELDS.md) · The account-free server run passes NUMA field filtering and stops at the node data read.
+[Latest progress](docs/NUMA_READ.md) · The account-free server run passes the NUMA node read and stops at the processor group information constructor.
 
 ## Documentation (Chinese)
 
