@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_SYSTEM_LIBRARY.md) · The account-free `nogui` server opens `kernel32.dll`. The main thread stops at `NativeLibrary.getSymbolAddress`. The background cleaner still needs `CleanerThread.run`.
+[Latest progress](docs/JNA_SYMBOL_LOOKUP.md) · The account-free `nogui` server resolves a function in `kernel32.dll` and stops while defining JNA’s `Kernel32` dynamic proxy class.
 
 ## Documentation (Chinese)
 
