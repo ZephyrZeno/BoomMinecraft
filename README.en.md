@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/KERNEL32_PROXY.md) · The account-free `nogui` server defines JNA’s `Kernel32` proxy class and stops while looking up `byte[]` during static initialization.
+[Latest progress](docs/BUILTIN_ARRAY_LOOKUP.md) · The account-free `nogui` server initializes JNA’s `Kernel32` proxy and stops at `Library$Handler.invoke`.
 
 ## Documentation (Chinese)
 

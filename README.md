@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/KERNEL32_PROXY.md) · 无账号服务端 `nogui` 已定义 JNA 的 `Kernel32` 代理类，当前停在静态初始化时的 `byte[]` 类型查找。
+[最新进展](docs/BUILTIN_ARRAY_LOOKUP.md) · 无账号服务端 `nogui` 已完成 JNA 的 `Kernel32` 代理初始化，当前停在 `Library$Handler.invoke`。
 
 ## 文档
 

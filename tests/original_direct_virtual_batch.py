@@ -77,17 +77,44 @@ class NestedCalls(unittest.TestCase):
         self.sources.selection['dispatch_rows_pruned'] = True
         self.assertRaises(ValueError, self.scan)
 
-    def object_table(self):
+    def object_table(self, name='toString', desc='()Ljava/lang/String;', access=1, body='01 b0'):
         f = self.sources
-        desc = '()Ljava/lang/String;'
-        root = fixtures.ClassFile('java/lang/Object', 1, [(3, 'toString', desc, 1, '01 b0')])
+        root = fixtures.ClassFile('java/lang/Object', 1, [(3, name, desc, access, body)])
         f.classes[1] = root.cls
         f.files[root.name] = root
-        f.files['Helper'].refs[2] = dict(owner=root.name, name='toString', descriptor=desc, interface=False)
+        f.files['Helper'].refs[2] = dict(owner=root.name, name=name, descriptor=desc, interface=False)
         f.sites[self.label]['descriptor'] = desc
-        f.selection['selected_methods']['3'] = root.selection(0)
+        if body is not None:
+            f.selection['selected_methods']['3'] = root.selection(0)
+        else:
+            root.cls['origin']['source_id'] = 'jdk:java.base'
+            f.selection['selected_runtime_provider_natives'] = {'3': dict(
+                method=3, class_id=1, class_sha256=root.cls['origin']['sha256'], owner=root.name,
+                name=name, descriptor=desc, loader='bootstrap', source_id='jdk:java.base',
+                access=access, operation=0)}
         f.table.update(array_target=3, array_error=0)
         f.selection['selected_dispatch_tables']['8'] = deepcopy(f.table)
+
+    def test_object_hash_code_uses_native_metadata(self):
+        self.object_table('hashCode', '()I', 0x101, None)
+        site, = self.scan()['virtual_sites']
+        self.assertEqual(site['retained_object_table']['array_target'], 3)
+        self.assertNotIn('3', self.sources.selection['selected_methods'])
+
+    def test_native_hash_code_must_match_the_provider(self):
+        self.object_table('hashCode', '()I', 0x101, None)
+        natives = self.sources.selection['selected_runtime_provider_natives']
+        for key in list(natives['3']):
+            with self.subTest(field=key), patch.dict(natives['3'], {key: None}):
+                self.assertRaises(ValueError, self.scan)
+        natives.clear()
+        self.assertRaises(ValueError, self.scan)
+
+    def test_retained_equals_checks_selected_class(self):
+        self.object_table('equals', '(Ljava/lang/Object;)Z', 1, '03 ac')
+        self.assertEqual(len(self.scan()['virtual_sites']), 1)
+        self.sources.selection['selected_methods']['3']['source_sha256'] = 'f' * 64
+        self.assertRaises(ValueError, self.scan)
 
     def test_retain_full_object_table(self):
         self.object_table()

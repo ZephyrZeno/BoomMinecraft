@@ -24,7 +24,6 @@ boom_java_class_lookup_builtin PROC FRAME
  mov r13,r8
  mov DWORD PTR [rsp+40],r9d
  mov DWORD PTR [rsp+48],0
- mov DWORD PTR [rsp+52],0
  test rbx,rbx
  jz jfn_zero
  cmp DWORD PTR [rbx],0
@@ -163,8 +162,7 @@ boom_java_class_lookup_builtin PROC FRAME
 jfn_string_ready:
  cmp DWORD PTR [rsp+40],0
  jne jfn_hash
- ; Non-null loader dispatch must remain a real Java loading operation. Validate
- ; the source type before reporting that unprovided domain.
+ ; Only published platform and application loaders have known delegation rules.
  mov rdx,QWORD PTR [r12+16]
  test rdx,rdx
  jz jfn_caller
@@ -201,75 +199,24 @@ jfn_caller:
 jfn_hash:
  cmp r15,65535
  ja jfn_missing
- cmp DWORD PTR [rsp+48],0
- je jfn_g_scalar
- test r15,r15
- jz jfn_g_scalar
- test ebp,ebp
- jnz jfn_g_array_wide
- movzx eax,BYTE PTR [r14]
- jmp jfn_g_array_check
-jfn_g_array_wide:
- movzx eax,WORD PTR [r14]
-jfn_g_array_check:
- cmp eax,91
- je jfn_unbound
-jfn_g_scalar:
- xor eax,eax
- xor r10d,r10d
-jfn_g_hash_loop:
- cmp r10,r15
- jae jfn_g_hash_done
- test ebp,ebp
- jnz jfn_g_hash_wide
- movzx edx,BYTE PTR [r14+r10]
- jmp jfn_g_hash_unit
-jfn_g_hash_wide:
- movzx edx,WORD PTR [r14+r10*2]
-jfn_g_hash_unit:
- imul eax,eax,31
- add eax,edx
- inc r10d
- jmp jfn_g_hash_loop
-jfn_g_hash_done:
- mov DWORD PTR [rsp+44],eax
- mov DWORD PTR [rsp+52],0
-jfn_g_domain:
- mov eax,DWORD PTR [rsp+44]
- mov QWORD PTR [rsp+32],rax
  mov rcx,r14
  mov rdx,r15
  mov r8d,ebp
- mov r9d,DWORD PTR [rsp+52]
- call jfn_find_domain
+ mov r9d,DWORD PTR [rsp+48]
+ call jfn_lookup_builtin_name
+ cmp edx,20
+ je jfn_unbound
  test edx,edx
  jnz jfn_bad
- test rax,rax
- jnz jfn_g_domain_found
- inc DWORD PTR [rsp+52]
- mov eax,DWORD PTR [rsp+52]
- cmp eax,DWORD PTR [rsp+48]
- jbe jfn_g_domain
- jmp jfn_array_missing
-jfn_g_domain_found:
- mov rdi,rax
- jmp jfn_found
-jfn_found:
- cmp DWORD PTR [rdi+20],0
- jne jfn_bad
- cmp QWORD PTR [rdi+24],0
- jne jfn_bad
- test DWORD PTR [rdi+16],1
- jz jfn_unbound
- mov r8d,DWORD PTR [rdi+12]
- cmp r8d,DWORD PTR [r13+8]
+ cmp eax,-1
+ je jfn_missing
+ cmp eax,DWORD PTR [r13+8]
  jae jfn_bad
- mov DWORD PTR [rsp+32],r8d
- mov eax,r8d
- imul rax,48
+ mov edi,eax
+ mov DWORD PTR [rsp+44],r9d
+ imul rax,rax,48
  add rax,QWORD PTR [rsi+24]
- mov r8d,DWORD PTR [rax+16]
- cmp r8d,DWORD PTR [rsp+52]
+ cmp r8d,DWORD PTR [rax+16]
  jne jfn_bad
  mov r9d,DWORD PTR [rax+20]
  mov rcx,rbx
@@ -279,7 +226,7 @@ jfn_found:
  jz jfn_zero
  cmp DWORD PTR [rbx],0
  jne jfn_zero
- mov r8d,DWORD PTR [rsp+32]
+ mov r8d,edi
  mov rcx,rbx
  mov rdx,rsi
  call boom_java_class_load
@@ -290,9 +237,9 @@ jfn_found:
  je jfn_result
  cmp BYTE PTR [r12+8],0
  je jfn_result
- test DWORD PTR [rdi+16],2
+ test DWORD PTR [rsp+44],2
  jnz jfn_result
- mov eax,DWORD PTR [rdi+12]
+ mov eax,edi
  shl rax,4
  add rax,QWORD PTR [r13+48]
  mov rcx,QWORD PTR [rax]
@@ -302,7 +249,7 @@ jfn_found:
  jne jfn_bad
  cmp DWORD PTR [rcx+4],2
  jne jfn_bad
- mov edx,DWORD PTR [rdi+12]
+ mov edx,edi
  cmp edx,DWORD PTR [rcx+24]
  jne jfn_bad
  mov rdx,rbx
@@ -324,21 +271,6 @@ jfn_init_request:
 jfn_result:
  mov rax,QWORD PTR [rsp+32]
  jmp jfn_done
-jfn_array_missing:
- ; Missing array identities may be created in a future runtime registry. Keep
- ; their domain explicitly unprovided rather than return a false CNFE.
- test r15,r15
- jz jfn_missing
- test ebp,ebp
- jnz jfn_array_wide
- movzx eax,BYTE PTR [r14]
- jmp jfn_array_first
-jfn_array_wide:
- movzx eax,WORD PTR [r14]
-jfn_array_first:
- cmp eax,91
- jne jfn_missing
- jmp jfn_unbound
 jfn_missing:
  cmp DWORD PTR [rsp+40],1
  je jfn_zero
@@ -370,3 +302,179 @@ jfn_done:
  pop rbx
  ret
 boom_java_class_lookup_builtin ENDP
+
+; RCX bytes, RDX units (0..65535), R8D coder, R9D initiating loader.
+; On success EAX type or -1 for an ordinary miss, R8D defining loader,
+; R9D name flags (bit 1 skips initialization). EDX 7 malformed metadata,
+; 20 unavailable array or component. Does not allocate or publish a Class.
+jfn_lookup_builtin_name PROC PRIVATE FRAME
+ push rbx
+ .pushreg rbx
+ push rsi
+ .pushreg rsi
+ push rdi
+ .pushreg rdi
+ push rbp
+ .pushreg rbp
+ push r12
+ .pushreg r12
+ push r14
+ .pushreg r14
+ push r15
+ .pushreg r15
+ sub rsp,48
+ .allocstack 48
+ .endprolog
+ mov r14,rcx
+ mov r15,rdx
+ mov ebp,r8d
+ mov r12d,r9d
+ xor edi,edi
+ cmp r12d,2
+ ja jfn_name_bad
+ cmp ebp,1
+ ja jfn_name_bad
+ cmp r15,65535
+ ja jfn_name_bad
+ test r15,r15
+ jz jfn_name_hash
+
+ ; Peel '[' prefixes while keeping the original managed String untouched.
+jfn_name_rank:
+ cmp rdi,r15
+ jae jfn_name_gap
+ test ebp,ebp
+ jnz jfn_name_rank_wide
+ movzx eax,BYTE PTR [r14+rdi]
+ jmp jfn_name_rank_unit
+jfn_name_rank_wide:
+ movzx eax,WORD PTR [r14+rdi*2]
+jfn_name_rank_unit:
+ cmp eax,91
+ jne jfn_name_leaf
+ inc edi
+ cmp edi,255
+ jbe jfn_name_rank
+ jmp jfn_name_gap
+jfn_name_leaf:
+ test edi,edi
+ jz jfn_name_hash
+ cmp eax,76
+ je jfn_name_reference
+ ; Primitive descriptors are indexed in full, only by bootstrap.
+ xor r12d,r12d
+ mov edi,-1
+ jmp jfn_name_hash
+jfn_name_reference:
+ ; Resolve the binary name between 'L' and ';' with the usual parent order.
+ lea eax,[rdi+2]
+ cmp r15,rax
+ jbe jfn_name_gap
+ test ebp,ebp
+ jnz jfn_name_reference_wide
+ cmp BYTE PTR [r14+r15-1],59
+ jne jfn_name_gap
+ lea r14,[r14+rdi+1]
+ jmp jfn_name_strip
+jfn_name_reference_wide:
+ cmp WORD PTR [r14+r15*2-2],59
+ jne jfn_name_gap
+ lea r14,[r14+rdi*2+2]
+jfn_name_strip:
+ sub r15,rax
+jfn_name_hash:
+ xor ebx,ebx
+ xor r10d,r10d
+jfn_name_hash_loop:
+ cmp r10,r15
+ jae jfn_name_hash_done
+ test ebp,ebp
+ jnz jfn_name_hash_wide
+ movzx edx,BYTE PTR [r14+r10]
+ jmp jfn_name_hash_unit
+jfn_name_hash_wide:
+ movzx edx,WORD PTR [r14+r10*2]
+jfn_name_hash_unit:
+ imul ebx,ebx,31
+ add ebx,edx
+ inc r10d
+ jmp jfn_name_hash_loop
+jfn_name_hash_done:
+ xor esi,esi
+jfn_name_domain:
+ mov QWORD PTR [rsp+32],rbx
+ mov rcx,r14
+ mov rdx,r15
+ mov r8d,ebp
+ mov r9d,esi
+ call jfn_find_domain
+ test edx,edx
+ jnz jfn_name_bad
+ test rax,rax
+ jnz jfn_name_found
+ inc esi
+ cmp esi,r12d
+ jbe jfn_name_domain
+ test edi,edi
+ jnz jfn_name_gap
+ mov eax,-1
+ xor edx,edx
+ jmp jfn_name_done
+jfn_name_found:
+ cmp DWORD PTR [rax+20],0
+ jne jfn_name_bad
+ cmp QWORD PTR [rax+24],0
+ jne jfn_name_bad
+ mov r9d,DWORD PTR [rax+16]
+ test r9d,1
+ jz jfn_name_gap
+ mov eax,DWORD PTR [rax+12]
+ cmp eax,DWORD PTR [boom_class_lookup_loader_config+84]
+ jae jfn_name_bad
+ cmp edi,-1
+ je jfn_name_primitive
+ cmp r9d,1
+ jne jfn_name_gap
+ test edi,edi
+ jz jfn_name_ok
+ ; One read per dimension. A missing outer array cannot fall through to a
+ ; different definition of the leaf class in a child loader.
+ lea r11,boom_class_lookup_array_next
+ mov ecx,DWORD PTR [r11]
+ cmp ecx,DWORD PTR [boom_class_lookup_loader_config+84]
+ ja jfn_name_bad
+jfn_name_next:
+ cmp eax,ecx
+ jae jfn_name_gap
+ mov eax,DWORD PTR [r11+rax*4+4]
+ cmp eax,-1
+ je jfn_name_gap
+ cmp eax,ecx
+ jae jfn_name_bad
+ dec edi
+ jnz jfn_name_next
+ mov r9d,3
+ jmp jfn_name_ok
+jfn_name_primitive:
+ cmp r9d,3
+ jne jfn_name_gap
+jfn_name_ok:
+ mov r8d,esi
+ xor edx,edx
+ jmp jfn_name_done
+jfn_name_gap:
+ mov edx,20
+ jmp jfn_name_done
+jfn_name_bad:
+ mov edx,7
+jfn_name_done:
+ add rsp,48
+ pop r15
+ pop r14
+ pop r12
+ pop rbp
+ pop rdi
+ pop rsi
+ pop rbx
+ ret
+jfn_lookup_builtin_name ENDP

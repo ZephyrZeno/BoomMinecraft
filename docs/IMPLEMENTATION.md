@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 内置类加载器的数组查找（v1019）
+
+六次无账号运行均完成了 `Kernel32` 代理初始化，随后停在 JNA 的 `Library$Handler.invoke`。详见[汇编查找逻辑、实跑结果与后续候选方法](BUILTIN_ARRAY_LOOKUP.md)。
+
 ## Kernel32 代理定义与数组类查找（v1018）
 
 六次无账号运行均已定义代理类。两次独立诊断将初始化失败定位到 `ReadFile` 参数中的 `byte[]` 类型查找。详见[生成代码、原始接口和运行验证](KERNEL32_PROXY.md)。

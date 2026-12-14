@@ -15,6 +15,29 @@ spec.loader.exec_module(I)
 V, require = I.V, I.require
 
 
+def _object_target(selection, owner, raw, method, uid):
+    """Match an existing array dispatch target to its original Object declaration."""
+    origin = owner['origin']
+    if owner['name'] != 'java/lang/Object' or origin['loader'] != 'bootstrap':
+        return False
+    signature = method['name'], method['descriptor']
+    if signature == ('hashCode', '()I'):
+        native = selection.get('selected_runtime_provider_natives', {}).get(str(uid))
+        return (method['access'] == 0x101 and raw.code(method) is None
+                and origin.get('source_id') == 'jdk:java.base'
+                and str(uid) not in selection['selected_methods']
+                and native == dict(method=uid, class_id=owner['id'], class_sha256=origin['sha256'],
+                                   owner=owner['name'], name=method['name'], descriptor=method['descriptor'],
+                                   loader=origin['loader'], source_id=origin['source_id'],
+                                   access=method['access'], operation=0))
+    if signature not in (('toString', '()Ljava/lang/String;'), ('equals', '(Ljava/lang/Object;)Z')):
+        return False
+    selected = selection['selected_methods'].get(str(uid))
+    return (selected is not None and selected['class_id'] == owner['id']
+            and selected['source_sha256'] == origin['sha256']
+            and (selected['name'], selected['descriptor']) == signature)
+
+
 def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=False):
     cp = op['operand']['Constant']
     label = f"boom_batch_call_{caller['ClassID']}_{cp}_182"
@@ -43,7 +66,8 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
     slot = dispatch['resolved_index']
     require(type(slot) is int and 0 <= slot < len(owner['method_ids'])
             and site['resolved_method'] == owner['method_ids'][slot], 'Wrong declaration slot')
-    method = sources.raw(owner).methods[slot]
+    declaration = sources.raw(owner)
+    method = declaration.methods[slot]
     require((method['name'], method['descriptor']) == (member['name'], member['descriptor'])
             and not method['access'] & 0xA, 'Wrong virtual declaration')
     table = cache.table(site['table'])
@@ -57,12 +81,10 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
     retained = None
     if table['array_target'] is not None:
         require(reuse_object_table and installed is not None
-                and owner['origin']['loader'] == 'bootstrap'
-                and (member['owner'], member['name'], member['descriptor'])
-                == ('java/lang/Object', 'toString', '()Ljava/lang/String;')
+                and member['owner'] == owner['name']
                 and table['array_target'] == site['resolved_method'] and table['array_error'] == 0
-                and str(table['array_target']) in selection['selected_methods'],
-                'Expected an existing Object.toString table with a selected array target')
+                and _object_target(selection, owner, declaration, method, table['array_target']),
+                'Expected a retained Object table with its original array target')
         retained = dict(table=table['id'], rows=len(table['rows']), array_target=table['array_target'],
                         array_error=table['array_error'], linked_receiver_check_required=True)
     groups = {}
