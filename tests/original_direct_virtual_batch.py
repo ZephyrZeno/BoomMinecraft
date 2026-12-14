@@ -151,10 +151,11 @@ class InterfaceDependencies(unittest.TestCase):
         self.sources = invocation.InvocationBatch()
         self.sources.setUp()
 
-    def scan(self, enabled=True, limit=8):
+    def scan(self, enabled=True, limit=8, *, follow=False):
         s = self.sources
         with patch.object(M.V.I, '_cache', return_value=s.cache):
-            return M.discover(s, s.selection, s.stop, max_methods=limit, include_interfaces=enabled)
+            return M.discover(s, s.selection, s.stop, max_methods=limit,
+                              include_interfaces=enabled, follow_new_tables=follow)
 
     def test_repeated_receiver_targets_scheduled_once(self):
         before = deepcopy(self.sources.selection)
@@ -187,6 +188,57 @@ class InterfaceDependencies(unittest.TestCase):
         self.sources.selection['selected_dispatch_tables']['3']['rows'].pop()
         with self.assertRaisesRegex(ValueError, 'dispatch differs'):
             self.scan()
+
+    def nested_virtual(self):
+        s = self.sources
+        impl = s.files['Recursive']
+        impl.bodies[0] = bytes.fromhex('2a b900020100 b80003 2a b60004 b1')
+        impl.refs[4] = dict(owner='Recursive', name='step', descriptor='()V', interface=False)
+        impl.methods.append(dict(name='step', descriptor='()V', access=1))
+        impl.bodies.append(bytes.fromhex('2a b60004 b1'))
+        impl.cls['method_ids'].append(8)
+        label = 'boom_batch_call_4_4_182'
+        s.sites[label] = dict(label=label, caller_class=4, constant=4, opcode=182, caller_methods=[4, 8],
+                              class_sha256=impl.cls['origin']['sha256'], descriptor='()V', resolved_method=8,
+                              diagnostic=None, table=4, dispatch=dict(symbolic_owner=4, resolved_owner=4,
+                                                                   resolved_index=2, interface=False))
+        s.tables[4] = dict(id=4, resolved_method=8, diagnostic=None, interface=False, array_target=None,
+                           rows=[dict(receiver=r, target=8, error=0) for r in (4, 7)])
+
+    def test_new_nested_virtual_table_schedules_target_and_terminates_on_cycle(self):
+        self.nested_virtual()
+        before = deepcopy(self.sources.selection)
+        self.assertEqual(self.scan()['additional_virtual_ids'], [4])
+        result = self.scan(follow=True)
+        self.assertEqual(result['additional_virtual_ids'], [4, 8])
+        self.assertCountEqual([r['UID'] for r in result['original_method_roots']], [2, 4, 5, 8])
+        edges = [row for row in result['dispatch_sources'] if row['table'] == 4]
+        self.assertEqual([(r['caller'], r['receivers']) for r in edges], [(4, [4, 7]), (8, [4, 7])])
+        self.assertEqual(before, self.sources.selection)
+
+    def test_retained_inner_table_does_not_enqueue_all_overrides(self):
+        self.nested_virtual()
+        s = self.sources
+        s.selection['selected_dispatch_tables']['4'] = deepcopy(s.tables[4])
+        result = self.scan(follow=True)
+        self.assertEqual(result['additional_virtual_ids'], [4])
+        edge, = [r for r in result['dispatch_sources'] if r['table'] == 4]
+        self.assertEqual((edge['UID'], edge['status']), (8, 'retained'))
+
+    def test_nested_layer_requires_combined_budget(self):
+        self.nested_virtual()
+        with self.assertRaisesRegex(ValueError, 'Combined'):
+            self.scan(limit=3, follow=True)
+
+    def test_reject_wrong_nested_method(self):
+        self.nested_virtual()
+        self.sources.tables[4]['rows'][1]['target'] = 7
+        with self.assertRaisesRegex(ValueError, 'implementation'):
+            self.scan(follow=True)
+
+    def test_nested_expansion_setting_is_boolean(self):
+        with self.assertRaisesRegex(ValueError, 'Boolean'):
+            self.scan(follow=1)
 
 
 if __name__ == '__main__':

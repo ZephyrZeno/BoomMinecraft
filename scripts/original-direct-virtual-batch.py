@@ -10,17 +10,10 @@ spec.loader.exec_module(J)
 V, B, require = J.V, J.C, J.require
 
 
-def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False):
-    """Collect one dispatch layer without replacing runtime receiver selection."""
-    require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and max_methods > 0,
-            'Unpruned dispatch and a positive batch limit required')
-    require(type(include_interfaces) is bool, 'Boolean interface discovery setting required')
-    direct = B.discover(sources, selection, stop, max_methods=max_methods)
-    require(not direct['deferred_UIDs'], 'Direct dependency batch exceeds the limit')
+def _dispatch_layer(sources, selection, cache, callers, include_interfaces):
     selected = selection['selected_methods']
-    cache = V.I._cache(sources)
     sites = []
-    for caller in direct['original_method_roots']:
+    for caller in callers:
         cls = sources.lookup(caller['loader'], caller['owner'])
         raw = sources.raw(cls)
         body = raw.code(raw.methods[cls['method_ids'].index(caller['UID'])])
@@ -52,33 +45,65 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
                 item, _, code = B._method(sources, cls, index, selected)
                 methods[uid] = item, code
     require(wanted == methods.keys(), 'Missing receiver method')
-    direct_ids = [m['UID'] for m in direct['original_method_roots']]
-    requested, evidence = {}, []
-    for site in sites:
-        signature = site['member']
-        for uid, receivers in site.pop('groups').items():
-            item, code = methods[uid]
-            require((item['name'], item['descriptor']) == (signature['name'], signature['descriptor'])
-                    and not item['access'] & 0x40a and (not signature['interface'] or item['access'] & 1),
-                    'Incompatible virtual or interface implementation')
-            if item['already_selected_Code']:
-                status = 'selected'
-            elif code is None:
-                status = 'native'
-            elif uid in direct_ids:
-                status = 'direct'
-            else:
-                status = 'request'
-                requested[uid] = item
-            evidence.append(dict(caller=site['caller'], PC=site['PC'], site=site['site'], table=site['table'],
-                                 UID=uid, receivers=receivers, status=status))
+    return sites, methods
 
-    # Run the normal traversal again so direct callees of the new implementations
-    # are checked by the same rules as the initially observed method.
-    result = B.discover_roots(sources, selection, [stop['target'], *requested.values()], max_methods=max_methods)
-    require(not result['deferred_UIDs'], 'Combined dependency batch exceeds the limit')
-    final_ids = {m['UID'] for m in result['original_method_roots']}
-    require(final_ids.issuperset(direct_ids) and final_ids.issuperset(requested), 'Partial combined batch')
+
+def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False, follow_new_tables=False):
+    """Expand original dispatch targets without substituting direct calls.
+
+    Optionally follow calls inside newly discovered bodies until every new
+    table has been visited. Existing tables still choose their actual receiver
+    at run time, including any overrides that remain diagnostic entries.
+    """
+    require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and max_methods > 0,
+            'Unpruned dispatch and a positive batch limit required')
+    require(type(include_interfaces) is bool, 'Boolean interface discovery setting required')
+    require(type(follow_new_tables) is bool, 'Boolean nested dispatch setting required')
+    direct = B.discover(sources, selection, stop, max_methods=max_methods)
+    require(not direct['deferred_UIDs'], 'Direct dependency batch exceeds the limit')
+    cache = V.I._cache(sources)
+    direct_ids = [m['UID'] for m in direct['original_method_roots']]
+    requested, evidence, sites = {}, [], []
+    result = direct
+    known = set(direct_ids)
+    callers = direct['original_method_roots']
+    while callers:
+        layer, methods = _dispatch_layer(sources, selection, cache, callers, include_interfaces)
+        sites.extend(layer)
+        previous_count = len(requested)
+        for site in layer:
+            signature = site['member']
+            for uid, receivers in site.pop('groups').items():
+                item, code = methods[uid]
+                require((item['name'], item['descriptor']) == (signature['name'], signature['descriptor'])
+                        and not item['access'] & 0x40a and (not signature['interface'] or item['access'] & 1),
+                        'Incompatible virtual or interface implementation')
+                if item['already_selected_Code']:
+                    status = 'selected'
+                elif code is None:
+                    status = 'native'
+                elif uid in known:
+                    status = 'direct' if uid not in requested else 'request'
+                elif result is not direct and site['table_selected']:
+                    status = 'retained'
+                else:
+                    status = 'request'
+                    requested[uid] = item
+                evidence.append(dict(caller=site['caller'], PC=site['PC'], site=site['site'], table=site['table'],
+                                     UID=uid, receivers=receivers, status=status))
+        if len(requested) == previous_count:
+            break
+        # Reuse the direct walker so each newly scheduled implementation also
+        # contributes its private, static and constructor calls.
+        roots = [stop['target'], *requested.values()]
+        result = B.discover_roots(sources, selection, roots, max_methods=max_methods)
+        require(not result['deferred_UIDs'], 'Combined dependency batch exceeds the limit')
+        final_ids = {m['UID'] for m in result['original_method_roots']}
+        require(known <= final_ids and requested.keys() <= final_ids, 'Partial combined batch')
+        if not follow_new_tables:
+            break
+        callers = [m for m in result['original_method_roots'] if m['UID'] not in known]
+        known = final_ids
     return dict(result, direct_method_ids=direct_ids, additional_virtual_ids=list(requested),
                 virtual_sites=sites, dispatch_sources=evidence, dispatch_rows_pruned=False,
                 actual_graph_installed=False, execution_inferred=False)

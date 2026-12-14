@@ -195,14 +195,20 @@ def _dispatch_imports(additions, proof, methods, units):
         require(proof is None and not new, 'Unexpected dispatch evidence')
         return set()
     require(proof and proof['verified'] and proof['complete_cached_data_replay']
-            and proof['complete_retained_table_Source_replayed'] and proof['retained_whole_owner_PE_required']
             and not proof['receiver_pruning'] and not proof['writable_data'] and not proof['Code_emitted']
             and proof['tables'] == sorted(new) and proof['new_tables'] == len(new)
             and proof['sites'] == sorted(sites), 'Complete dispatch proof required')
     records = proof['retained_tables']
     tables = {r['table_id']: r['original_table'] for r in records}
     needed = {site['table'] for site in sites.values()}
-    require(records and len(tables) == len(records) and set(new) == {str(k) for k in needed - tables.keys()}
+    if records:
+        require(proof['complete_retained_table_Source_replayed'] and proof['retained_whole_owner_PE_required'],
+                'Existing tables need complete source replay and linked owner checks')
+    else:
+        require(new and proof.get('mode') == 'new' and not proof.get('retained_sites')
+                and proof.get('retained_whole_owner_PE_required') is False,
+                'Expected only newly emitted dispatch tables')
+    require(len(tables) == len(records) and set(new) == {str(k) for k in needed - tables.keys()}
             and tables.keys() <= needed, 'Missing, extra or duplicate retained table')
     for record in records:
         key, table = record['table_id'], record['original_table']
@@ -223,8 +229,9 @@ def _dispatch_imports(additions, proof, methods, units):
         RUNTIME.runtime_tables(new, records)
     if new:
         retained = {name for name, site in sites.items() if site['table'] in tables}
-        require(proof['mode'] == 'mixed' and sorted(proof['retained_sites']) == sorted(retained)
-                and not proof['unselected_target_UIDs'], 'Unqualified mixed dispatch sites')
+        require(proof['mode'] == ('mixed' if records else 'new')
+                and sorted(proof['retained_sites']) == sorted(retained)
+                and not proof['unselected_target_UIDs'], 'Unqualified dispatch sites')
         targets = set()
         for key, table in new.items():
             label = 'boom_batch_vtable' + key

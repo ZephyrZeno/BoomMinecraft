@@ -570,6 +570,43 @@ class ReadyBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'constructor replacement'):
             self.project(constructor_sources=sources)
 
+    def new_table(self):
+        proof = self.with_retained_site()
+        table = proof['retained_tables'][0]['original_table']
+        additions = self.delta['source_map_additions']
+        additions['selected_dispatch_tables'] = {'12': table}
+        text = B.DISPATCH.table_source(table)
+        additions['selected_dispatch_data_sha256']['boom_batch_vtable12'] = sha256(text.encode()).hexdigest()
+        proof['assembly'] += text
+        proof['exports'].append('boom_batch_vtable12')
+        del proof['complete_retained_table_Source_replayed']
+        proof.update(mode='new', retained_whole_owner_PE_required=False, retained_tables=[], retained_sites=[],
+                     tables=['12'], new_tables=1, generated_receiver_count=0, linked_receiver_check_required=True,
+                     target_Code_selection=[dict(UID=1100, original_Code_selected=True)],
+                     unselected_target_UIDs=[], imports=['boom_m1100'])
+        return proof
+
+    def test_new_only_tables_require_no_retained_owner(self):
+        result = self.project(retained_dispatch=self.new_table())
+        self.assertIn('boom_batch_vtable12', result['batch']['imports'])
+        self.assertIn('boom_batch_virtual_invoke', result['batch']['imports'])
+        self.assertEqual(result['replay']['dispatch_sites'], 1)
+
+    def test_new_only_tables_require_all_target_and_link_evidence(self):
+        proof = self.new_table()
+        for field, value in [('mode', 'mixed'), ('retained_sites', proof['sites']),
+                             ('retained_whole_owner_PE_required', True), ('generated_receiver_count', 1),
+                             ('unselected_target_UIDs', [1100]), ('linked_receiver_check_required', False),
+                             ('target_Code_selection', []), ('imports', []), ('assembly', proof['assembly'] * 2)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.project(retained_dispatch=dict(proof, **{field: value}))
+
+    def test_new_only_table_must_be_in_the_selection(self):
+        proof = self.new_table()
+        self.selection['selected_dispatch_tables'].clear()
+        with self.assertRaisesRegex(ValueError, 'Selected new table'):
+            self.project(retained_dispatch=proof)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 类型转换与嵌套调用（v1027）
+
+编译器沿接口实现中的虚方法调用找到第 5 个依赖方法。链接这批方法后，6 次无账号运行都进入原版 `Main`，停在 `Memory.setInt()`。详见[调用目标、运行记录和下一批依赖](JNA_MAPPED_CONVERTER.md)。
+
 ## JNA 集合方法与接口分派（v1026）
 
 从 3 个直接依赖扩展到 9 个方法并链接后，6 次无账号运行都停在 `NativeMappedConverter.toNative()`。下一批 4 个方法已生成汇编，还缺 2 个分派入口。详见[工厂方法、共享调用点与运行结果](JNA_STRUCTURE_SET.md)。
