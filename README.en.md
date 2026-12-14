@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/POINTER_SHARE.md) · The account-free server run now passes pointer sharing and stops while reading processor relationships.
+[Latest progress](docs/PROCESSOR_RELATIONSHIP.md) · The account-free server run reaches structure arrays and stops at `conditionalAutoRead()`.
 
 ## Documentation (Chinese)
 
