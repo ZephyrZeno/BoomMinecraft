@@ -92,7 +92,7 @@ class VirtualBridge(unittest.TestCase):
         self.symbols = {self.label: 400, 'boom_batch_virtual_invoke': 256,
                         M.TABLE + '2': 832, M.CONSTRAINT + self.label: 144}
         self.sites = {self.label: dict(label=self.label, table=2, caller_class=13, constant=7,
-                                      opcode=182, diagnostic=None)}
+                                      opcode=182, dispatch=dict(interface=False), diagnostic=None)}
         self.image.memory[400:419] = struct.pack('<3si3sibi', b'\x4c\x8d\x05', 832 - 407,
                                                   b'\x4c\x8d\x0d', 144 - 414, -23, 256 - 419)
 
@@ -120,6 +120,29 @@ class VirtualBridge(unittest.TestCase):
 
     def test_wrong_constant(self):
         self.sites[self.label]['constant'] = 3
+        self.assertRaises(ValueError, self.check)
+
+    def test_shared_interface_bridge(self):
+        label = 'boom_batch_call_13_7_185'
+        self.sites = {label: dict(self.sites[self.label], opcode=185, label=label,
+                                  caller_methods=[11, 12], dispatch=dict(interface=True))}
+        self.symbols[label] = self.symbols.pop(self.label)
+        self.symbols[M.CONSTRAINT + label] = self.symbols.pop(M.CONSTRAINT + self.label)
+        result, = self.check()
+        self.assertEqual((result['opcode'], result['label']), (185, label))
+        self.sites[label]['dispatch']['interface'] = False
+        self.assertRaises(ValueError, self.check)
+
+    def test_virtual_opcode_with_interface_metadata(self):
+        self.sites[self.label]['dispatch']['interface'] = True
+        self.assertRaises(ValueError, self.check)
+
+    def test_interface_opcode_with_virtual_label(self):
+        self.sites[self.label].update(opcode=185, dispatch=dict(interface=True))
+        self.assertRaises(ValueError, self.check)
+
+    def test_diagnostic_site(self):
+        self.sites[self.label]['diagnostic'] = 'unresolved'
         self.assertRaises(ValueError, self.check)
 
 

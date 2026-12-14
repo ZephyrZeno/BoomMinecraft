@@ -28,7 +28,15 @@ def discover(sources, selection, stop, *, max_methods=512):
                 continue
             edge, _ = B._resolve(sources, selected, caller, raw, op)
             if edge['kind'] == 'virtual-dispatch':
-                site = V._site(sources, selection, cache, caller, raw, op)
+                site = V._site(sources, selection, cache, caller, raw, op, reuse_object_table=True)
+                if 'retained_object_table' in site:
+                    # Reuse the full table. An unselected override still reaches its
+                    # original diagnostic when the runtime chooses that receiver.
+                    groups = site.pop('groups')
+                    site['retained_object_table'].update(
+                        target_count=len(groups),
+                        unselected_targets=sorted(uid for uid in groups if str(uid) not in selected))
+                    site['groups'] = {}
                 sites.append(site)
 
     wanted = {uid for site in sites for uid in site['groups']}

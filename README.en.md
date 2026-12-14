@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_POINTER.md) · The account-free `nogui` server passes JNA memory clearing and stops at `DefaultTypeMapper.addTypeConverter`. Intermittent exits before main remain under investigation.
+[Latest progress](docs/JNA_TYPE_MAPPER.md) · The account-free `nogui` server passes JNA type converter registration. The main thread stops at `Native.open`. The process also reports missing code for `CleanerThread.run`.
 
 ## Documentation (Chinese)
 

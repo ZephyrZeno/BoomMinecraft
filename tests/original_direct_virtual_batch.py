@@ -77,6 +77,46 @@ class NestedCalls(unittest.TestCase):
         self.sources.selection['dispatch_rows_pruned'] = True
         self.assertRaises(ValueError, self.scan)
 
+    def object_table(self):
+        f = self.sources
+        desc = '()Ljava/lang/String;'
+        root = fixtures.ClassFile('java/lang/Object', 1, [(3, 'toString', desc, 1, '01 b0')])
+        f.classes[1] = root.cls
+        f.files[root.name] = root
+        f.files['Helper'].refs[2] = dict(owner=root.name, name='toString', descriptor=desc, interface=False)
+        f.sites[self.label]['descriptor'] = desc
+        f.selection['selected_methods']['3'] = root.selection(0)
+        f.table.update(array_target=3, array_error=0)
+        f.selection['selected_dispatch_tables']['8'] = deepcopy(f.table)
+
+    def test_retain_full_object_table(self):
+        self.object_table()
+        before = deepcopy(self.sources.selection)
+        result = self.scan()
+        self.assertEqual(before, self.sources.selection)
+        site, = result['virtual_sites']
+        self.assertEqual(site['retained_object_table']['array_target'], 3)
+        self.assertEqual(site['retained_object_table']['rows'], 6)
+        self.assertEqual(site['retained_object_table']['unselected_targets'], [4, 5, 6])
+        self.assertEqual(site['error_rows'], [dict(receiver=7, target=None, error=13)])
+        self.assertEqual(result['additional_virtual_ids'], [])
+
+    def test_missing_object_table(self):
+        self.object_table()
+        self.sources.selection['selected_dispatch_tables'].clear()
+        self.assertRaises(ValueError, self.scan)
+
+    def test_unselected_array_fallback(self):
+        self.object_table()
+        del self.sources.selection['selected_methods']['3']
+        self.assertRaises(ValueError, self.scan)
+
+    def test_foreign_array_fallback(self):
+        self.object_table()
+        self.sources.table['array_target'] = 7
+        self.sources.selection['selected_dispatch_tables']['8']['array_target'] = 7
+        self.assertRaises(ValueError, self.scan)
+
 
 if __name__ == '__main__':
     unittest.main()

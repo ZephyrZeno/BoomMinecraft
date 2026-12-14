@@ -15,7 +15,7 @@ spec.loader.exec_module(I)
 V, require = I.V, I.require
 
 
-def _site(sources, selection, cache, caller, raw, op):
+def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=False):
     cp = op['operand']['Constant']
     label = f"boom_batch_call_{caller['ClassID']}_{cp}_182"
     member = raw.member(cp)
@@ -48,19 +48,33 @@ def _site(sources, selection, cache, caller, raw, op):
             and not method['access'] & 0xA, 'Wrong virtual declaration')
     table = cache.table(site['table'])
     require(table['id'] == site['table'] and table['resolved_method'] == site['resolved_method']
-            and not table['interface'] and table['diagnostic'] is None and table['array_target'] is None,
+            and not table['interface'] and table['diagnostic'] is None,
             'Unexpected virtual receiver table')
     current = selection['selected_dispatch_sites'].get(label)
     installed = selection['selected_dispatch_tables'].get(str(site['table']))
     require((current is None or (current == site and installed is not None))
             and (installed is None or table == installed), 'Retained dispatch differs from original')
+    retained = None
+    if table['array_target'] is not None:
+        require(reuse_object_table and installed is not None
+                and owner['origin']['loader'] == 'bootstrap'
+                and (member['owner'], member['name'], member['descriptor'])
+                == ('java/lang/Object', 'toString', '()Ljava/lang/String;')
+                and table['array_target'] == site['resolved_method'] and table['array_error'] == 0
+                and str(table['array_target']) in selection['selected_methods'],
+                'Expected an existing Object.toString table with a selected array target')
+        retained = dict(table=table['id'], rows=len(table['rows']), array_target=table['array_target'],
+                        array_error=table['array_error'], linked_receiver_check_required=True)
     groups = {}
     for receiver, uid in V._receivers(table).items():
         if uid is not None:
             groups.setdefault(uid, []).append(receiver)
-    return dict(caller=caller['UID'], PC=op['pc'], site=label, table=site['table'],
-                member=member, site_selected=current is not None, table_selected=installed is not None,
-                groups=groups, error_rows=[r for r in table['rows'] if r['target'] is None])
+    result = dict(caller=caller['UID'], PC=op['pc'], site=label, table=site['table'],
+                  member=member, site_selected=current is not None, table_selected=installed is not None,
+                  groups=groups, error_rows=[r for r in table['rows'] if r['target'] is None])
+    if retained is not None:
+        result['retained_object_table'] = retained
+    return result
 
 
 def discover(sources, selection, stop):
