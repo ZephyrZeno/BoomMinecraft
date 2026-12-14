@@ -1,6 +1,35 @@
 """Accept only the complete one-argument-per-line LINK responses we generate."""
 from pathlib import Path
 import re
+import struct
+import xml.etree.ElementTree as ET
+
+
+ENTRY_MANIFEST = Path(__file__).resolve().parents[1] / 'native/entry/boom-vm-entry.manifest'
+
+
+def native_manifest_options():
+    return ['/MANIFEST:EMBED,ID=1', '/MANIFESTUAC:NO', '/MANIFESTINPUT:"' + path_text(ENTRY_MANIFEST) + '"']
+
+
+def verify_native_manifest(resources, rva):
+    """Follow the native entry's single RT_MANIFEST / CREATEPROCESS_MANIFEST_RESOURCE_ID."""
+    check(rva > 0 and len(resources) >= 88, 'Missing native compatibility manifest')
+    offset = 0
+    for level, expected in enumerate((24, 1, None)):
+        check(offset <= len(resources) - 24, 'Truncated resource directory')
+        named, ids, key, target = struct.unpack_from('<HHII', resources, offset + 12)
+        check((named, ids) == (0, 1) and key <= 0xffff and (expected is None or key == expected),
+              'Expected one application manifest resource')
+        check(bool(target & 0x80000000) == (level < 2), 'Unexpected resource directory depth')
+        offset = target & 0x7fffffff
+    check(offset <= len(resources) - 16, 'Truncated manifest data entry')
+    address, size = struct.unpack_from('<II', resources, offset)
+    start = address - rva
+    check(size and start >= offset + 16 and start + size <= len(resources), 'Invalid manifest extent')
+    xml = resources[start:start + size].decode('utf-8-sig').rstrip('\0')
+    check(ET.canonicalize(xml, strip_text=True) ==
+          ET.canonicalize(from_file=ENTRY_MANIFEST, strip_text=True), 'Embedded compatibility manifest differs')
 
 
 PREFIXES = {
@@ -75,7 +104,8 @@ def verify(response, *, profile, output, objects, library_choices, exports):
     symbols = sorted(set(exports))
     check(all(re.fullmatch(r'boom_\w+', symbol, flags=re.ASCII) for symbol in symbols),
           'Canonical LINK response contains an unsupported export name')
-    prefix = [*PREFIXES[profile], '/OUT:"'+path_text(output)+'"']
+    options = native_manifest_options() if profile == 'native' else []
+    prefix = [*PREFIXES[profile], *options, '/OUT:"'+path_text(output)+'"']
     quoted_objects = ['"'+path+'"' for path in object_paths]
     tail = ['/EXPORT:'+symbol for symbol in symbols]
     raw = Path(response).read_bytes()

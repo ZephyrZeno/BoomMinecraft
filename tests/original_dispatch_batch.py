@@ -59,6 +59,54 @@ class Batch(unittest.TestCase):
         with self.assertRaises(ValueError):
             M.classify(self.f.delta, self.f.owners)
 
+    def test_generated_receiver_on_empty_new_interface(self):
+        self.make_new()
+        table = self.f.tables['2']
+        rows = table.pop('rows')
+        table.update(interface=True, rows=[])
+        original = M.R.T.D.table_source(table)
+        data = dict(tables=['1', '2'], sites=list(self.f.sites), complete_cached_data_replay=True,
+                    receiver_pruning=False, writable_data=False, Code_emitted=False,
+                    exports=list(self.changes['selected_dispatch_data_sha256']), inputs=[],
+                    imports=['boom_m33'], assembly='option casemap:none\nEXTERN boom_m33:BYTE\n' + original + '\nEND\n')
+        with patch.object(M.R.T, 'project', return_value=data), \
+                patch.object(M.R.EXPANDED, 'receivers', return_value=['proxy']), \
+                patch.object(M.R.EXPANDED, 'interface_extension', return_value=(rows, [])) as resolve:
+            proof = M.project(None, {}, self.f.delta, {}, [], {}, {})
+        resolve.assert_called_once_with(None, table, self.f.sites, ['proxy'])
+        self.assertEqual(table['rows'], [])
+        self.assertEqual(proof['new_interface_rows'], {'2': rows})
+        self.assertEqual(proof['imports'], ['boom_m32', 'boom_m33'])
+        self.assertIn('EXTERN boom_m32:BYTE\n', proof['assembly'])
+        self.assertIn(M.R.T.D.table_source(dict(table, rows=rows)), proof['assembly'])
+        self.assertEqual(proof['generated_receiver_count'], 1)
+        self.assertEqual(M.verify_linked(self.f.image, self.f.symbols, proof, self.changes)['rows'], 3)
+        self.f.image.memory[208] ^= 1
+        with self.assertRaises(ValueError):
+            M.verify_linked(self.f.image, self.f.symbols, proof, self.changes)
+
+    def test_preserve_errors_and_reject_aliases(self):
+        table = dict(self.f.tables['1'], interface=True)
+        new = {'1': table}
+        row = dict(receiver=28, target=35, error=0)
+        merged = M._extended_tables(new, {'1': [row]})
+        self.assertEqual(merged['1']['rows'], table['rows'] + [row])
+        self.assertEqual(merged['1']['rows'][1]['error'], 14)
+        for extra in ([row, row], [dict(row, receiver=25)], [dict(row, target=None)],
+                      [dict(row, error=14)], [dict(row, target=True)], []):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                M._extended_tables(new, {'1': extra})
+        with self.assertRaises(ValueError):
+            M._extended_tables({'1': dict(table, interface=False)}, {'1': [row]})
+
+    def test_interface_requires_exactly_one_original_fragment(self):
+        table = dict(self.f.tables['1'], interface=True)
+        original = M.R.T.D.table_source(table)
+        for body in ('', original * 2, original.replace('DWORD 24,0', 'DWORD 26,0')):
+            result = dict(imports=[], assembly='option casemap:none\n' + body, generated_receiver_count=0)
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                M._emit_interfaces(result, {'1': table}, {'1': [dict(receiver=28, target=35, error=0)]})
+
     def test_new_projection_and_actual_bytes(self):
         self.make_new()
         data = dict(tables=['1', '2'], sites=list(self.f.sites), complete_cached_data_replay=True,

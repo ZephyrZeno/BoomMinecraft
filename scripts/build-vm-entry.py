@@ -14,6 +14,7 @@ S = M.S
 def build(directory, accepted_sha, output, assembler, linker, synchronization, kernel32, include_system, construct_child=False, start_child=False, child_task_main_thread=False, signal_control=False, system_phase2=False, parallel_assembly=False, system_phase3=False, server_help=False):
     directory, output = Path(directory).resolve(), Path(output).resolve()
     S.check(output.is_relative_to(S.ART/'vm-entry-images') and not output.exists(), 'Use a fresh native entry output directory')
+    link = M.module('vm_entry_ordered_response', 'canonical-link-response.py')
     closure, proof, old = M.accepted(directory, accepted_sha)
     selected_families={S.read(S.checked(closure['runtime_provider_packs'][i]['manifest']))['family']
         for i in closure.get('selected_runtime_provider_packs',[])}
@@ -37,7 +38,8 @@ def build(directory, accepted_sha, output, assembler, linker, synchronization, k
         assembler, linker, synchronization, kernel32, Path(__file__), M.ROOT/'scripts/vm-entry-source.py',
         M.ROOT/'scripts/runtime-provider-source.py', M.ROOT/'scripts/provider-tool-manifest.py',
         M.ROOT/'scripts/run-vm-entry.py', M.ROOT/'scripts/decode-vm-entry-report.py',
-        M.ROOT/'scripts/verify-vm-entry.py', M.ROOT/'scripts/canonical-link-response.py', M.ROOT/'native/entry/vm_process.asm.inc')]
+        M.ROOT/'scripts/verify-vm-entry.py', M.ROOT/'scripts/canonical-link-response.py', link.ENTRY_MANIFEST,
+        *M.manifest_tools(kernel32), M.ROOT/'native/entry/vm_process.asm.inc')]
     winsock_libraries=[]
     if winsock:
         winsock_libraries=[S.artifact(Path(kernel32).with_name('ws2_32.lib'))]
@@ -90,18 +92,19 @@ def build(directory, accepted_sha, output, assembler, linker, synchronization, k
         obj = output/(name+'.obj')
         asm=(output if name=='vm-entry' else directory)/(name+'.asm')
         with (output/(name+'-assembler.log')).open('wb') as log:
-            r = subprocess.run([str(assembler), '/nologo', '/c', '/Fo'+str(obj), str(asm)], stdout=log, stderr=subprocess.STDOUT)
+            r = subprocess.run([str(assembler), '/nologo', '/c', '/Fo'+str(obj), str(asm)], stdout=log,
+                               stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
         S.check(r.returncode == 0, 'Native entry assembly failed: '+name)
         objects.append(S.artifact(obj))
     target = output/'boom-vm-entry.exe'
-    rsp = ['/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/ENTRY:boom_process_entry', '/NODEFAULTLIB',
-           '/DYNAMICBASE', '/NXCOMPAT', '/HIGHENTROPYVA', '/BREPRO', '/STACK:8388608', '/OUT:"'+str(target)+'"']
+    rsp = [*link.PREFIXES['native'], *link.native_manifest_options(), '/OUT:"'+str(target)+'"']
     link_objects = [r['path'] for r in reused+objects+original_objects]
     rsp += ['"'+p+'"' for p in link_objects+[str(runtime_lib), str(synchronization), str(kernel32)]+[r['path'] for r in winsock_libraries]]
     rsp += ['/EXPORT:'+s for s in sorted(set(closure['exports']) | M.entry_exports(model))]
     (output/'link.rsp').write_text('\n'.join(rsp)+'\n', encoding='utf-8')
     with (output/'link.log').open('wb') as log:
-        r = subprocess.run([str(linker), '@'+str(output/'link.rsp')], stdout=log, stderr=subprocess.STDOUT)
+        r = subprocess.run([str(linker), '@'+str(output/'link.rsp')], stdout=log, stderr=subprocess.STDOUT,
+                           creationflags=subprocess.CREATE_NO_WINDOW, env=M.native_link_environment(kernel32))
     S.check(r.returncode == 0, 'Native VM entry link failed; inspect link.log')
     shutil.copyfile(runtime, output/'boom-runtime.dll')
     for record in inputs:

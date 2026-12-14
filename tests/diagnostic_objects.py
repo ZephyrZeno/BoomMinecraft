@@ -213,10 +213,10 @@ class DiagnosticObjectConsumers(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         native_rsp=['/NOLOGO','/MACHINE:X64','/SUBSYSTEM:CONSOLE','/ENTRY:boom_process_entry','/NODEFAULTLIB',
                     '/DYNAMICBASE','/NXCOMPAT','/HIGHENTROPYVA','/BREPRO','/STACK:8388608',
-                    '/OUT:"'+str(self.directory/'boom-vm-entry.exe')+'"']
+                    *R.native_manifest_options(),'/OUT:"'+str(self.directory/'boom-vm-entry.exe')+'"']
         native_rsp+=['"'+u['object']['path']+'"' for u in sealed['units']]+['"'+str(native_obj)+'"']
         native_rsp+=['"'+str(p)+'"' for p in self.libraries]+['/EXPORT:boom_process_entry']
-        native_manifest=dict(reassembled_objects=[D.artifact(native_obj)],inputs=[D.artifact(p) for p in [Path(R.__file__),*self.libraries]],
+        native_manifest=dict(reassembled_objects=[D.artifact(native_obj)],inputs=[D.artifact(p) for p in [Path(R.__file__),R.ENTRY_MANIFEST,*self.libraries]],
             executable=dict(path=str(self.directory/'boom-vm-entry.exe')))
         records=[]
         for profile,original in (('diagnostic',path.read_text(encoding='utf-8')),('native','\n'.join(native_rsp)+'\n')):
@@ -237,13 +237,27 @@ class DiagnosticObjectConsumers(unittest.TestCase):
                 duplicate_output=original+next(line for line in lines if line.startswith('/OUT:'))+'\n',
                 duplicate_export=original+next(line for line in lines if line.startswith('/EXPORT:'))+'\n',
                 extra_library=original+'"'+str(lib)+'"\n')
+            if profile == 'native':
+                cases['missing_manifest'] = '\n'.join(line for line in lines if not line.startswith('/MANIFEST')) + '\n'
             for name,response in [('canonical',original),*cases.items()]:
                 with self.subTest(profile=profile,form=name):
                     path.write_text(response,encoding='utf-8')
-                    result=subprocess.run([str(ML64.with_name('link.exe')),'@'+str(path)],capture_output=True)
+                    env=N.M.native_link_environment(self.libraries[2]) if profile == 'native' else None
+                    result=subprocess.run([str(ML64.with_name('link.exe')),'@'+str(path)],capture_output=True,
+                                          creationflags=subprocess.CREATE_NO_WINDOW,env=env)
                     (self.directory/(profile+'-'+name+'-link.log')).write_bytes(result.stdout+result.stderr)
                     if name=='canonical':
                         self.assertEqual(result.returncode,0,result.stdout+result.stderr);verify()
+                        if profile == 'native':
+                            target = self.directory/'boom-vm-entry.exe'
+                            N.M.pe(target, manifest_verifier=R.verify_native_manifest)
+                            raw = target.read_bytes()
+                            marker = b'8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a'
+                            self.assertEqual(raw.count(marker), 1)
+                            altered = self.directory/'wrong-os.exe'
+                            altered.write_bytes(raw.replace(marker, b'0' * len(marker)))
+                            with self.assertRaisesRegex(ValueError, 'compatibility manifest differs'):
+                                N.M.pe(altered, manifest_verifier=R.verify_native_manifest)
                     else:
                         if name not in {'nested_response','whole_archive_object'}:self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                         with self.assertRaisesRegex(ValueError,'Canonical LINK response'):verify()

@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -452,7 +453,29 @@ def source_objects(closure):
     return result
 
 
-def pe(path):
+def manifest_tools(kernel32):
+    """Use the x64 tools from the SDK that supplied the native import library."""
+    library = Path(kernel32).resolve()
+    if library.name.lower() != 'kernel32.lib' or len(library.parents) < 5:
+        raise ValueError('Expected an x64 Windows SDK kernel32.lib')
+    version = library.parents[2]
+    if library.relative_to(version).as_posix().lower() != 'um/x64/kernel32.lib' or version.parent.name.lower() != 'lib':
+        raise ValueError('Expected the selected SDK Lib/<version>/um/x64 directory')
+    folder = version.parent.parent / 'bin' / version.name / 'x64'
+    tools = [folder / name for name in ('mt.exe', 'rc.exe')]
+    for tool in tools:
+        if not tool.is_file():
+            raise FileNotFoundError(tool)
+    return tools
+
+
+def native_link_environment(kernel32):
+    env = os.environ.copy()
+    env['PATH'] = str(manifest_tools(kernel32)[0].parent) + os.pathsep + env.get('PATH', '')
+    return env
+
+
+def pe(path, *, manifest_verifier=None):
     data = Path(path).read_bytes()
     S.check(data[:2] == b'MZ', 'Expected native PE image')
     h = struct.unpack_from('<I', data, 60)[0]
@@ -466,7 +489,14 @@ def pe(path):
         for virtual_size, virtual, raw_size, raw in sections:
             if virtual <= rva < virtual+raw_size:
                 return raw+rva-virtual
-        raise ValueError('PE import outside raw sections')
+        raise ValueError('PE data outside raw sections')
+    if manifest_verifier is not None:
+        rva, length = struct.unpack_from('<II', data, optional+128)
+        S.check(rva and length, 'Missing native entry manifest')
+        start = pos(rva)
+        S.check(start + length <= len(data) and pos(rva + length - 1) == start + length - 1,
+                'Invalid native entry resource directory')
+        manifest_verifier(data[start:start+length], rva)
     def name(rva):
         at = pos(rva);end = data.find(b'\0', at, at+4096)
         S.check(end >= at, 'Unterminated PE import')

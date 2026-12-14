@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 版本检查与处理器计数（v1039）
+
+接入 Windows 处理器计数依赖和 `PointerType.setPointer()`，并修复缺少应用清单导致的版本误判。最终程序 6 次运行中，5 次停在 `DWORDByReference.setValue()`，1 次在进入 `Main` 前退出。详见[对照测试和实跑记录](PROCESSOR_COUNTS.md)。
+
 ## 处理器查询函数与 Windows 处理器计数（v1038）
 
 6 次无账号服务端实跑均越过 7 处动态调用，停在 `WindowsCentralProcessor.initProcessorCounts()`。下一批 33 个方法已完成汇编核对，仍缺 43 个链接符号。详见[实际启动与后续依赖](PROCESSOR_SUPPLIERS.md)。

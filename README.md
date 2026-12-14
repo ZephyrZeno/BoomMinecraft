@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/PROCESSOR_SUPPLIERS.md) · 无账号服务端已越过 7 处动态调用，目前停在 Windows 处理器数量初始化。
+[最新进展](docs/PROCESSOR_COUNTS.md) · 已修复 Windows 版本检查。无账号服务端进入处理器查询参数初始化阶段。
 
 ## 文档
 

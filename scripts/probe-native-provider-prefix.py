@@ -287,7 +287,10 @@ def run(state_file,baseline,candidate_specs,component_proofs,output):
         runtime_exports=module('native_prefix_runtime_exports','diagnostic-closure.py').pe_exports(checked(native['runtime']))
         S.check(not definitions&runtime_exports,'Prototype PUBLIC overrides an existing runtime export')
         objects=[p for old in original_objects for p in ([str(obj),*[str(p) for p in candidate_objects]] if Path(old)==old_obj else [old])]
-        target=output/'boom-vm-entry.exe';lines=[*R.PREFIXES['native'],'/OUT:"'+str(target)+'"']
+        remember(R.ENTRY_MANIFEST)
+        for tool in M.manifest_tools(libraries[2]):
+            remember(tool)
+        target=output/'boom-vm-entry.exe';lines=[*R.PREFIXES['native'],*R.native_manifest_options(),'/OUT:"'+str(target)+'"']
         lines+=['"'+str(p)+'"' for p in [*objects,*libraries]];lines+=['/EXPORT:'+s for s in sorted(exports)]
         rsp=output/'link.rsp';rsp.write_text('\n'.join(lines)+'\n',encoding='utf-8');remember(rsp)
         R.verify(rsp,profile='native',output=target,objects=objects,library_choices=[libraries],exports=exports)
@@ -304,7 +307,9 @@ def run(state_file,baseline,candidate_specs,component_proofs,output):
             original_ordered_objects=original_objects,actual_ordered_objects=objects,libraries=[str(p) for p in libraries],
             exports_unchanged=True,full_selection_reverified=False,prototype_native_added=len(targets),inputs=list(records.values())))
         link_start=time.monotonic()
-        with (output/'link.log').open('xb') as log:result=subprocess.run([str(linker),'@'+str(rsp)],stdout=log,stderr=log)
+        with (output/'link.log').open('xb') as log:
+            result=subprocess.run([str(linker),'@'+str(rsp)],stdout=log,stderr=log,
+                                  creationflags=subprocess.CREATE_NO_WINDOW,env=M.native_link_environment(libraries[2]))
         S.check(result.returncode==0,'Canonical development prefix link failed')
         remember(target);remember(output/'link.log')
         link_seconds=time.monotonic()-link_start
@@ -313,7 +318,8 @@ def run(state_file,baseline,candidate_specs,component_proofs,output):
         S.check(new_pe['exports']==old_pe['exports'] and new_pe['machine']==old_pe['machine']==0x8664 and
                 new_pe['subsystem']==3 and not new_pe['is_dll'] and new_pe['dll_characteristics']==old_pe['dll_characteristics'],
                 'Development EXE changed exports, ABI, subsystem or native security flags')
-        old_imports=M.pe(baseline/'boom-vm-entry.exe')['imports'];new_imports=M.pe(target)['imports']
+        old_imports=M.pe(baseline/'boom-vm-entry.exe',manifest_verifier=R.verify_native_manifest)['imports']
+        new_imports=M.pe(target,manifest_verifier=R.verify_native_manifest)['imports']
         candidate_runtime_imports=runtime_exports&{name for row in candidates for name in row['imports']}
         allowed_imports={dll:set(names)|foreign|(candidate_runtime_imports if dll.lower()==runtime.name.lower() else set())
                          for dll,names in old_imports.items()}

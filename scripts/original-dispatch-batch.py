@@ -36,6 +36,54 @@ def classify(delta, table_owners):
     return 'mixed' if new else 'retained'
 
 
+def _new_interfaces(sources, new, sites, prefix, namespace):
+    """Resolve generated receivers even when a new interface has no original implementations."""
+    rows, refs = {}, []
+    interfaces = {k: t for k, t in new.items() if t.get('interface')}
+    if interfaces:
+        records = R.EXPANDED.receivers(prefix, namespace)
+        for key, table in interfaces.items():
+            extra, inputs = R.EXPANDED.interface_extension(sources, table, sites, records)
+            if extra:
+                rows[key] = extra
+                refs.extend(inputs)
+    return rows, refs
+
+
+def _extended_tables(new, extensions):
+    tables = dict(new)
+    for key, rows in extensions.items():
+        require(key in new and new[key]['interface'] and rows, 'Expected new interface table')
+        table = new[key]
+        last = max((row['receiver'] for row in table['rows']), default=-1)
+        for row in rows:
+            require(type(row['receiver']) is int and row['receiver'] > last
+                    and type(row['target']) is int and row['target'] >= 0 and row['error'] == 0,
+                    'Expected ordered generated interface implementations')
+            last = row['receiver']
+        tables[key] = dict(table, rows=table['rows'] + rows)
+    return tables
+
+
+def _emit_interfaces(result, new, extensions):
+    """Change only verified table fragments and add the exact additional method imports."""
+    tables = _extended_tables(new, extensions)
+    imports = set(result['imports'])
+    header = 'option casemap:none\n'
+    def declarations():
+        return header + ''.join('EXTERN ' + name + ':BYTE\n' for name in sorted(imports))
+    prefix = declarations()
+    require(result['assembly'].startswith(prefix), 'Unexpected dispatch import header')
+    body = result['assembly'][len(prefix):]
+    for key, rows in extensions.items():
+        original = R.T.D.table_source(new[key])
+        require(body.count(original) == 1, 'Expected one complete original table fragment')
+        body = body.replace(original, R.T.D.table_source(tables[key]), 1)
+        imports.update('boom_m' + str(row['target']) for row in rows)
+    return dict(result, assembly=declarations() + body, imports=sorted(imports),
+                generated_receiver_count=result['generated_receiver_count'] + sum(map(len, extensions.values())))
+
+
 def project(sources, current, delta, table_owners, actual_objects, prefix, namespace):
     mode = classify(delta, table_owners)
     changes = delta['source_map_additions']
@@ -61,13 +109,18 @@ def project(sources, current, delta, table_owners, actual_objects, prefix, names
     require(set(result['retained_sites']) == reused and
             (not reused or result['complete_retained_table_Source_replayed']),
             'Unverified retained call sites')
-    tables = R.runtime_tables(new, result['retained_tables'])
+    extensions, refs = _new_interfaces(sources, new, sites, prefix, namespace)
+    if extensions:
+        result = _emit_interfaces(result, new, extensions)
+    tables = R.runtime_tables(_extended_tables(new, extensions), result['retained_tables'])
     require(tables.keys() == new.keys() | table_owners.keys(), 'Runtime table coverage differs')
     inputs = {item['path']: item for item in result['inputs']}
-    for module in (R, R.MIXED, R.T, R.EXPANDED):
-        ref = R.T.A.artifact(module.__file__)
+    for module in (R, R.MIXED, R.T, R.EXPANDED, R.EXPANDED.VIRTUAL):
+        refs.append(R.T.A.artifact(module.__file__))
+    for ref in refs:
         require(inputs.setdefault(ref['path'], ref) == ref, 'Dispatch source changed')
     return dict(result, verified=True, mode=mode, new_tables=len(new), inputs=list(inputs.values()),
+                new_interface_rows=extensions,
                 linked_receiver_check_required=True, Source_only=True, actual_runtime_graph_installed=False)
 
 
@@ -75,7 +128,8 @@ def verify_linked(image, symbols, proof, changes):
     """Reconstruct all new and reused receiver rows before reading the linked tables."""
     require(proof['verified'] and proof['linked_receiver_check_required'], 'Dispatch replay required')
     sites = changes['selected_dispatch_sites']
-    tables = R.runtime_tables(changes['selected_dispatch_tables'], proof['retained_tables'])
+    new = _extended_tables(changes['selected_dispatch_tables'], proof.get('new_interface_rows', {}))
+    tables = R.runtime_tables(new, proof['retained_tables'])
     require(set(proof['sites']) == sites.keys() and
             tables.keys() == {str(site['table']) for site in sites.values()}, 'Incomplete receiver set')
     return R.MIXED.verify_linked(image, symbols, tables, sites)

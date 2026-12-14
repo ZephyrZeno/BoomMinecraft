@@ -14,6 +14,7 @@ def verify_link(manifest, runtime_dll, exports, assembly_inputs, sealed=None, *,
     S.check(len(set(names))==len(names), 'Native entry contains duplicate assembly object names')
     link=M.module('native_vm_entry_canonical_link','canonical-link-response.py')
     S.check(S.artifact(link.__file__) in manifest['inputs'],'Native entry omitted its canonical LINK verifier source')
+    S.check(S.artifact(link.ENTRY_MANIFEST) in manifest['inputs'], 'Native entry omitted its Windows manifest')
     if sealed is not None:
         promoted={symbol for unit in sealed['logical_units'] for symbol in unit['promoted_data']}
         S.check(not promoted.intersection(exports),'Native entry must not export promoted internal data')
@@ -96,7 +97,8 @@ def verify(directory):
                     'Reassembled original Java or diagnostic source changed')
     image, runtime = S.checked(manifest['executable']), S.checked(manifest['runtime'])
     S.check(S.digest(runtime)['sha256'] == S.digest(old['runtime'])['sha256'], 'Native runtime copy differs')
-    parsed = M.pe(image)
+    link = M.module('native_entry_windows_manifest', 'canonical-link-response.py')
+    parsed = M.pe(image, manifest_verifier=link.verify_native_manifest)
     S.check(not parsed['dll'] and parsed['entry_rva'] != 0 and parsed['subsystem'] == 3, 'Native process entry is not a console EXE')
     modules = set(parsed['imports'])
     allowed_modules={'boom-runtime.dll','kernel32.dll'} | ({'ws2_32.dll'} if winsock else set())
