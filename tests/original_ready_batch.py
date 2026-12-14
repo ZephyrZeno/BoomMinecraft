@@ -128,6 +128,54 @@ class ReadyBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Frame delta'):
             self.project()
 
+    def with_class_literal(self):
+        label = 'boom_batch_literal_load_10_7'
+        method = self.methods[0]
+        self.machine['units'][0]['imports'].append(label)
+        self.machine['available_imports'].append(label)
+        site = dict(label=label, caller_class=10, caller_methods=[1000], constant=7, type_id=42,
+                    diagnostic=None, class_sha256=method['Class_SHA256'])
+        self.delta['source_map_additions']['selected_Class_literals'] = {label: site}
+        method['bindings'].append(dict(label=label, kind='literal_resolution', opcode=18,
+            caller_method=1000, caller_class=10, constant=7, literal_type=42,
+            descriptor='Ljava/lang/Class;'))
+        record = dict(site=deepcopy(site), original_Class=dict(sha256=site['class_sha256']),
+                      represented_type=dict(id=42), original_Class_row=dict(type_id=42),
+                      selected_callers=[1000], original_instructions=[
+                          dict(UID=1000, PCs=[0], Code_SHA256=method['Code_SHA256'])])
+        return dict(verified=True, Source_only=True, requires_actual_retained_Class_owner_PE=True,
+                    new_Class_rows=0, new_functions=0, new_namespace_IDs=0,
+                    selected_original_sites=1, sites=[record])
+
+    def test_retained_class_literal_requires_proof(self):
+        proof = self.with_class_literal()
+        with self.assertRaises(ValueError):
+            B.plan(self.delta, self.machine, self.methods)
+        result = B.plan(self.delta, self.machine, self.methods, retained_literals=proof)
+        self.assertIn('boom_batch_literal_load_10_7', result['imports'])
+        self.assertNotIn('boom_batch_literal_load_10_7', result['exports'])
+
+    def test_literal_owner_and_real_import_must_agree(self):
+        proof = self.with_class_literal()
+        self.machine['units'][0]['imports'].pop()
+        self.machine['units'][1]['imports'].append('boom_batch_literal_load_10_7')
+        with self.assertRaises(ValueError):
+            B.plan(self.delta, self.machine, self.methods, retained_literals=proof)
+
+    def test_literal_evidence_rejects_wrong_type_or_code(self):
+        proof = self.with_class_literal()
+        for field, change in [('represented_type', dict(id=41)), ('selected_callers', [1100]),
+                              ('original_Class_row', dict(type_id=99)), ('original_instructions', [])]:
+            altered = dict(proof, sites=[dict(proof['sites'][0], **{field: change})])
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                B.plan(self.delta, self.machine, self.methods, retained_literals=altered)
+
+    def test_literal_new_metadata_not_admissible(self):
+        proof = self.with_class_literal()
+        for key in ('new_functions', 'new_Class_rows', 'new_namespace_IDs'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                B.plan(self.delta, self.machine, self.methods, retained_literals=dict(proof, **{key: 1}))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,4 +1,4 @@
-"""Check ready original invokevirtual batches against the final executable."""
+"""Check original virtual and interface batches against the final executable."""
 import importlib.util
 from pathlib import Path
 
@@ -18,6 +18,9 @@ def verify(image, symbols, directory, previous, current, plan):
     addresses. A verified route makes no claim about which receivers ran.
     """
     roots, witnesses = plan['original_method_roots'], plan['witnesses']
+    opcode = plan.get('invocation_opcode', 182)
+    require(opcode in (182, 185), 'Expected invokevirtual or invokeinterface')
+    interface = opcode == 185
     ids = [r['UID'] for r in roots]
     require(plan['verified'] and plan['source_only'] and not plan['deferred_UIDs']
             and not plan['receiver_pruning'] and not plan['direct_call_substitution']
@@ -44,20 +47,28 @@ def verify(image, symbols, directory, previous, current, plan):
         require(site and site == current['selected_dispatch_sites'].get(label) and method
                 and method == new.get(str(caller)) and method['class_id'] == site['caller_class']
                 and method['source_sha256'] == site['class_sha256'] and method['code_sha256']
-                and caller in site['caller_methods'] and site['opcode'] == 182
-                and label == site['label'] == f"boom_batch_call_{site['caller_class']}_{site['constant']}_182"
+                and caller in site['caller_methods'] and site['opcode'] == opcode
+                and label == site['label'] == f"boom_batch_call_{site['caller_class']}_{site['constant']}_{opcode}"
                 and site['descriptor'] == root['descriptor'] and site['table'] == witness['table']
-                and not site['diagnostic'] and not site['dispatch']['interface'],
+                and not site['diagnostic'] and site['dispatch']['interface'] is interface,
                 'Changed original caller or call site')
         table_key = str(site['table'])
         table = previous['selected_dispatch_tables'].get(table_key)
         require(table and table == current['selected_dispatch_tables'].get(table_key)
                 and table['id'] == site['table'] and table['resolved_method'] == site['resolved_method']
+                and table.get('interface', False) is interface
                 and witness['receivers'] and witness['receivers'] == [
                     r['receiver'] for r in table['rows'] if r['target'] == root['UID'] and not r['error']],
                 'Changed receiver table or incomplete implementation coverage')
         tables[table_key], sites[label] = table, site
         executable.update((name, name + '_body', label))
+
+    if interface:
+        require(len(tables) == len(sites) == 1, 'Expected one retained interface site')
+        table, = tables.values()
+        targets = {r['target'] for r in table['rows'] if r['target'] is not None and not r['error']}
+        pending = {uid for uid in targets if f'boom_m{uid}' in before}
+        require(set(ids) == pending, 'Missing pending interface implementation')
 
     for symbol in executable:
         rva = symbols.get(symbol)

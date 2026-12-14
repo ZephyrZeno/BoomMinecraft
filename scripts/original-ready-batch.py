@@ -18,7 +18,46 @@ FRAMES = load('original-stack-trace-delta-source')
 require = DIRECTORY.need
 
 
-def plan(delta, machine, methods):
+def _check_literal_imports(sites, proof, methods, units):
+    """Join original-class-literal-admission-source evidence to the replayed COFF imports."""
+    if not sites:
+        require(proof is None, 'Unexpected retained literal proof')
+        return
+    require(proof and proof['verified'] and proof['Source_only']
+            and proof['requires_actual_retained_Class_owner_PE']
+            and proof['new_functions'] == proof['new_Class_rows'] == proof['new_namespace_IDs'] == 0
+            and proof['selected_original_sites'] == len(proof['sites']) == len(sites),
+            'Qualified retained Class-literal sites required')
+    qualified = {r['site']['label']: r for r in proof['sites']}
+    require(qualified.keys() == sites.keys(), 'Literal cohort differs')
+    imports = {u['UID']: set(u['imports']) for u in units}
+    for label, site in sites.items():
+        row = qualified[label]
+        owner, cp, target = site['caller_class'], site['constant'], site['type_id']
+        require(site == row['site'] and label == f'boom_batch_literal_load_{owner}_{cp}'
+                and site['diagnostic'] is None and row['represented_type']['id'] == target
+                and row['original_Class_row']['type_id'] == target
+                and row['original_Class']['sha256'] == site['class_sha256'],
+                'Retained Class literal differs from its original type or caller')
+        callers = set()
+        for method in methods:
+            uid = method['UID']
+            bindings = [b for b in method['bindings'] if b['label'] == label]
+            require(bool(bindings) == (label in imports[uid]), 'Literal binding and COFF import differ')
+            for binding in bindings:
+                require(binding['kind'] == 'literal_resolution' and binding['opcode'] in (18, 19)
+                        and binding['caller_class'] == method['Class'] == owner
+                        and binding['caller_method'] == uid and uid in site['caller_methods']
+                        and binding['constant'] == cp and binding['literal_type'] == target
+                        and binding['descriptor'] == 'Ljava/lang/Class;'
+                        and method['Class_SHA256'] == site['class_sha256']
+                        and any(i['UID'] == uid and i['PCs'] and i['Code_SHA256'] == method['Code_SHA256']
+                                for i in row['original_instructions']), 'Wrong original literal binding')
+                callers.add(uid)
+        require(callers and callers == set(row['selected_callers']), 'Incomplete literal caller coverage')
+
+
+def plan(delta, machine, methods, *, retained_literals=None):
     """Separate internal calls, existing imports, pending entries and new definitions."""
     ids = delta['new_method_ids']
     require(ids and all(type(uid) is int and uid >= 0 for uid in ids)
@@ -31,7 +70,11 @@ def plan(delta, machine, methods):
             and delta['ordinary_root_cells_before'] == delta['ordinary_root_cells_after'],
             'Class, root or unresolved dependency needs a separate projection')
     additions = delta['source_map_additions']
-    require({k for k, v in additions.items() if v} == {'selected_methods', 'selected_function_sha256'}
+    literals = additions.get('selected_Class_literals', {})
+    allowed = {'selected_methods', 'selected_function_sha256'}
+    if literals:
+        allowed.add('selected_Class_literals')
+    require({k for k, v in additions.items() if v} == allowed
             and {str(uid) for uid in ids} == additions['selected_methods'].keys()
             and additions['selected_function_sha256'] == delta['new_original_function_sha256'],
             'Expected only original method and assembly additions')
@@ -52,6 +95,7 @@ def plan(delta, machine, methods):
         imports.update(unit['imports'])
     external = imports - exports
     require(sorted(external) == sorted(machine['available_imports']), 'Incomplete external import closure')
+    _check_literal_imports(literals, retained_literals, methods, machine['units'])
     retired = sorted(machine['diagnostic_replacements_required'])
     require(retired == sorted(set(retired)) == sorted(delta['removed_diagnostic_symbols'])
             and set(retired) <= entries, 'Unexpected diagnostic replacements')
@@ -61,9 +105,9 @@ def plan(delta, machine, methods):
 
 
 def project(delta, machine, methods, selection, replayed, combined, *,
-            directory_source, directory, diagnostics, frame_unit, contracts):
+            directory_source, directory, diagnostics, frame_unit, contracts, retained_literals=None):
     """Produce one coherent change to the method directory, diagnostic bank and frame data."""
-    batch = plan(delta, machine, methods)
+    batch = plan(delta, machine, methods, retained_literals=retained_literals)
     replay = REPLAY.verify(delta, methods, replayed, combined)
     text, model, promotion = DIRECTORY.project(directory_source, directory, selection, methods, combined)
     require(DIRECTORY.restore(text, model, promotion) == directory_source, 'Directory inverse differs')

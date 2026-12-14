@@ -58,6 +58,54 @@ class InterfaceBatch(unittest.TestCase):
         with patch.object(M, '_cache', return_value=self.reader):
             return M.discover(self, self.selection, self.stop)
 
+    def retained(self):
+        self.stop.update(actual_build='before', actual_PE='linked', original_Context=dict(UID=88, PC=0))
+        self.selection.update(selected_classes=[
+            dict(class_id=c['id'], source_sha256=c['origin']['sha256']) for c in self.classes],
+            unprovided_diagnostic_symbols=['boom_m4', 'boom_m3'])
+        call = dict(label=self.site['label'], Class='Host', UID=1, name='run', PCs=[1], CP=1,
+                    member=self.files['Host'].member(1), table=7, receivers=[3],
+                    Code_SHA256=self.selection['selected_methods']['1']['code_sha256'])
+        return dict(verified=True, actual_build='before', actual_PE='linked', pending_diagnostic='boom_m4',
+                    linked_new_body=False, incoming=call, dispatch=dict(tables=1, sites=1, rows=6))
+
+    def scan_retained(self, route):
+        with patch.object(M, '_cache', return_value=self.reader):
+            return M.discover_retained(self, self.selection, self.stop, route)
+
+    def test_retained_route_preserves_outer_context(self):
+        route = self.retained()
+        original = deepcopy(self.stop)
+        result = self.scan_retained(route)
+        self.assertEqual(original, self.stop)
+        self.assertEqual([w['UID'] for w in result['witnesses']], [4, 3])
+        self.assertEqual(result['witnesses'][1]['receivers'], [2, 6])
+        self.assertEqual(result['invocation_opcode'], 185)
+        self.assertEqual(len(result['error_rows']), 1)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_stale_linked_route(self):
+        route = self.retained()
+        for key, value in [('actual_PE', 'other'), ('actual_build', 'old'),
+                           ('pending_diagnostic', 'boom_m3'), ('linked_new_body', True)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.scan_retained(dict(route, **{key: value}))
+
+    def test_retained_caller_coordinates(self):
+        route = self.retained()
+        for key, value in [('PCs', [0]), ('CP', 2), ('UID', 6), ('Code_SHA256', 'stale'),
+                           ('receivers', [2]), ('table', 8)]:
+            call = dict(route['incoming'], **{key: value})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.scan_retained(dict(route, incoming=call))
+
+    def test_missing_class_state_or_diagnostic(self):
+        for key in ('selected_classes', 'unprovided_diagnostic_symbols'):
+            route = self.retained()
+            self.selection[key].clear()
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.scan_retained(route)
+
     def test_observed_first_with_distinct_inherited_receivers(self):
         before = deepcopy(self.selection)
         result = self.scan()

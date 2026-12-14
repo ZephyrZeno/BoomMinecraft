@@ -53,6 +53,42 @@ class LinkedDispatch(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def as_interface(self):
+        c = self.case
+        old, label = c.label, 'boom_batch_call_3_23_185'
+        c.symbols[label] = c.symbols.pop(old)
+        prefix = M.V.DISPATCH.CONSTRAINT
+        c.symbols[prefix + label] = c.symbols.pop(prefix + old)
+        for selection in (c.before, c.after):
+            site = selection['selected_dispatch_sites'].pop(old)
+            site.update(opcode=185, label=label)
+            site['dispatch']['interface'] = True
+            selection['selected_dispatch_sites'][label] = site
+            selection['selected_dispatch_tables']['4']['interface'] = True
+        self.plan['invocation_opcode'] = 185
+        for witness in self.plan['witnesses']:
+            witness['label'] = label
+
+    def test_interface_covers_all_pending_targets(self):
+        self.as_interface()
+        self.assertEqual(self.verify()['dispatch'], dict(tables=1, sites=1, rows=2))
+        self.plan['witnesses'].pop()
+        self.plan['original_method_roots'].pop()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_virtual_site_cannot_substitute_for_interface(self):
+        self.plan['invocation_opcode'] = 185
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_interface_table_kind(self):
+        self.as_interface()
+        for selection in (self.case.before, self.case.after):
+            selection['selected_dispatch_tables']['4']['interface'] = False
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_owner_substitution(self):
         self.case.after['selected_methods']['9']['class_id'] = 3
         with self.assertRaises(ValueError):

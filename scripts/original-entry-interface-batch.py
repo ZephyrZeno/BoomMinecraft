@@ -46,6 +46,12 @@ def discover(sources, selection, stop):
     signature = member['name'], member['descriptor']
     require(member == stop['caller']['member'] and member['interface']
             and signature == (target['name'], target['descriptor']), 'Interface signature differs')
+    return _implementations(sources, selection, host, caller, cp, member, target)
+
+
+def _implementations(sources, selection, host, caller, cp, member, target):
+    selected, uid = selection['selected_methods'], target['UID']
+    signature = member['name'], member['descriptor']
     label = f"boom_batch_call_{host['id']}_{cp}_185"
     cache = _cache(sources)
     site = selection['selected_dispatch_sites'][label]
@@ -94,3 +100,61 @@ def discover(sources, selection, stop):
     return dict(verified=True, original_method_roots=roots, dispatch_sources=evidence,
                 error_rows=[r for r in table['rows'] if r['target'] is None],
                 source_only=True, compiled=False, linked=False, executed=False, full_game_ready=False)
+
+
+def discover_retained(sources, selection, stop, route):
+    """Compile all pending implementations at a separately verified interface site.
+
+    Exception propagation can leave an outer caller in the final Context.
+    Keep that observation intact. Use a selected caller's original Code and
+    the previous image's linked table to establish a possible incoming route.
+    """
+    target = stop['target']
+    uid = target['UID']
+    require(stop['verified'] and stop['next_is_original_Java_Code_gap']
+            and type(uid) is int and uid >= 0 and not target['already_selected_Code']
+            and route['verified'] and route['actual_build'] == stop['actual_build']
+            and route['actual_PE'] == stop['actual_PE'] and not route['linked_new_body']
+            and route['pending_diagnostic'] == stop['diagnostic']['canonical_symbol'] == f'boom_m{uid}'
+            and selection['dispatch_rows_pruned'] is False, 'Wrong retained interface diagnostic')
+    call = route['incoming']
+    selected = selection['selected_methods']
+    old = selected.get(str(call['UID']))
+    require(old and old['code_sha256'] == call['Code_SHA256'], 'Missing original caller')
+    host = sources.classes[old['class_id']]
+    require(host['method_ids'].count(call['UID']) == 1 and host['name'] == call['Class'],
+            'Different original caller owner')
+    slot = host['method_ids'].index(call['UID'])
+    caller, raw, code = V.CALLS._method(sources, host, slot, selected)
+    require(code and caller['name'] == call['name'] and caller['already_selected_Code'],
+            'Expected selected caller with Code')
+    cp = call['CP']
+    pcs = [op['pc'] for op in V.CALLS.IR.stream(code['bytes'])
+           if op['opcode'] == 185 and op['operand']['Interface']['constant'] == cp]
+    require(pcs and pcs == call['PCs'] and call['label'] == f"boom_batch_call_{host['id']}_{cp}_185",
+            'Incomplete original invokeinterface evidence')
+    member = raw.member(cp)
+    require(member == call['member'] and member['interface']
+            and (member['name'], member['descriptor']) == (target['name'], target['descriptor']),
+            'Wrong retained interface member')
+    plan = _implementations(sources, selection, host, caller, cp, member, target)
+    rows = plan['dispatch_sources']
+    require(rows[0]['receivers'] == call['receivers'] and rows[0]['table'] == call['table']
+            and route['dispatch'] == dict(tables=1, sites=1, rows=len(plan['error_rows'])
+                                         + sum(len(r['receivers']) for r in rows)),
+            'Previous linked route and original receivers differ')
+    states = {r['class_id']: r['source_sha256'] for r in selection['selected_classes']}
+    pending = set(selection['unprovided_diagnostic_symbols'])
+    roots = []
+    for root in plan['original_method_roots']:
+        require(states.get(root['ClassID']) == root['origin']['sha256']
+                and f"boom_m{root['UID']}" in pending, 'Missing Class state or diagnostic')
+        roots.append({k: v for k, v in root.items() if k not in ('owner', 'loader')})
+    deps = V.CALLS.discover_roots(sources, selection, roots, max_methods=len(roots))
+    require(not deps['deferred_UIDs'] and deps['original_method_roots'] == plan['original_method_roots'],
+            'Additional original dependencies require separate preparation')
+    witnesses = [dict(UID=r['UID'], label=r['site'], table=r['table'], receivers=r['receivers'],
+                      caller=caller['UID'], PC=pcs[0]) for r in rows if r['status'] == 'request']
+    return dict(plan, observed_uid=uid, invocation_opcode=185, witnesses=witnesses,
+                calls=deps['calls'], deferred_UIDs=[], incoming_invocations=[call],
+                receiver_pruning=False, direct_call_substitution=False, execution_inferred=False)

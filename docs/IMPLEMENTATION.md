@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## NativeMapped 接口与类字面量（v1010）
+
+三个 `nativeType()` 实现覆盖了整张接口表的 207 条记录。六次普通启动均进入原版主方法，另行定位到 `Structure.FieldOrder` 的动态代理尚未接入。详见[接口验证与代理请求](JNA_NATIVE_MAPPED_TYPES.md)。
+
 ## JNA 整数赋值与虚调用批量翻译（v1009）
 
 一次链接接入了 45 个原版方法。六次独立启动均越过 `IntegerType.setValue(long)`，停在 `IntegerType.nativeType()`。详见[虚调用批量翻译与链接验证](JNA_INTEGER_VALUES.md)。
