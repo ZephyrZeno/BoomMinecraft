@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA Windows 版本检查（v1032）
+
+6 次无账号启动均通过汇编 `VerifyVersionInfoW` 调用，随后停在 `W32APITypeMapper$2.fromNative()`。详见[实际调用、系统对照及并发测试](JNA_INVOKE_INT.md)。
+
 ## JNA 接口方法与类字面量（v1031）
 
 批量接入 3 个 `nativeType()` 实现。6 次无账号运行都停在 `Native.invokeInt()`，独立观察定位到 Windows 版本检查。详见[类常量核对、启动结果与原生调用来源](JNA_CLASS_RETURNS.md)。
