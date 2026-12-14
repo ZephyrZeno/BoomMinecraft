@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_CLEANER.md) · 无账号服务端 `nogui` 已越过 JNA 清理注册，当前停在 `Pointer.clear(long)`。部分运行仍会在进入主方法前退出。
+[最新进展](docs/JNA_POINTER.md) · 无账号服务端 `nogui` 已越过 JNA 内存清零，当前停在 `DefaultTypeMapper.addTypeConverter`。主方法前偶发退出仍待查。
 
 ## 文档
 

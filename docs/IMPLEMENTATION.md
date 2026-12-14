@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 指针清零与虚调用入口（v1014）
+
+六次无账号启动均越过了 `Pointer.clear(long)`，随后停在 Windows 类型转换注册。详见[汇编调用路径与运行记录](JNA_POINTER.md)。
+
 ## JNA 清理注册与虚调用依赖（v1013）
 
 翻译器从直接依赖中找到了两个额外的虚方法实现。六次无账号启动中，五次越过 `Cleaner.register`，一次在进入主方法前退出。详见[原版方法编译、分派验证及下一处调用](JNA_CLEANER.md)。
