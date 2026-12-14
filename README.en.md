@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_SCALAR_STORE.md) · The account-free `nogui` server reaches vanilla `Main`, writes integers and stops at a JNA character array write. Some runs exit before `Main`.
+[Latest progress](docs/JNA_ARRAY_TRANSFER.md) · The account-free `nogui` server reaches vanilla `Main`, writes a character array and stops at JNA’s `Structure.getPointer()`. Intermittent earlier exits remain under investigation.
 
 ## Documentation (Chinese)
 

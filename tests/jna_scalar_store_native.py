@@ -116,21 +116,21 @@ def exercise(path, binding):
     return results, totals
 
 
-def run(machine, output):
+def run_fixture(machine, output, provider, exercise_case, test_source, *, heap=False):
     out = output.resolve()
     assert __debug__ and out.is_relative_to(ROOT / '.boom') and not out.exists()
     ref = A.artifact(machine)
     info = json.loads(A.checked(ref).read_bytes())
     binding = json.loads(A.checked(info['native_Source']).read_bytes())
-    unit, = [u for u in info['units'] if u['role'] == 'JNA-scalar-store']
+    unit, = [u for u in info['units'] if u['role'] == provider.ROLE]
     assert info['verified'] and unit['complete_COFF_equal']
-    assert A.checked(unit['assembly']).read_text('utf8') == F.project(binding)
+    assert A.checked(unit['assembly']).read_text('utf8') == provider.project(binding)
     assert COFF.normalized_coff(A.checked(unit['object'])) == COFF.normalized_coff(A.checked(unit['canonical_object']))
     core = info['native_memory_object']
     out.mkdir(parents=True)
     libs = [M.SDK, M.SDK.with_name('synchronization.lib')]
     pins = [ref, core, info['native_Source'], *[unit[k] for k in ('object', 'canonical_object', 'assembly')],
-            *[A.artifact(p) for p in (__file__, COFF.__file__, F.__file__, F.KERNEL, D.__file__, M.__file__,
+            *[A.artifact(p) for p in (__file__, test_source, COFF.__file__, provider.__file__, provider.KERNEL, D.__file__, M.__file__,
                                       M.TOOLS/'ml64.exe', M.TOOLS/'link.exe', *libs)]]
 
     def invoke(name, args):
@@ -145,7 +145,7 @@ def run(machine, output):
     fixture = out / 'fixture.asm'
     text = ['option casemap:none', '.data']
     for symbol in unit['imports']:
-        if symbol == F.M.MEMORY:
+        if symbol == provider.M.MEMORY or (heap and symbol == 'boom_heap_contains'):
             continue
         if symbol in ('boom_class_ensure32', 'boom_trace_enter', 'boom_trace_leave'):
             text += ['.code', 'PUBLIC ' + symbol, symbol + ' PROC', ' int 3', ' ret', symbol + ' ENDP', '.data']
@@ -154,21 +154,35 @@ def run(machine, output):
     fixture.write_text('\n'.join(text + ['END', '']), encoding='utf8', newline='\n')
     obj = out / 'fixture.obj'
     invoke('fixture', [M.TOOLS/'ml64.exe', '/nologo', '/c', '/Fo'+str(obj), fixture])
-    dll = out / 'scalar-test.dll'
-    exports = [F.SERVICE, F.REPORT+',DATA', F.J.MODULE+',DATA', F.M.OWNER+',DATA', F.M.MEMORY,
+    extra = []
+    if heap:
+        for name in ('heap', 'arrays'):
+            source = ROOT / 'native/runtime' / (name + '.asm')
+            target = out / (name + '.obj')
+            invoke(name, [M.TOOLS/'ml64.exe', '/nologo', '/c', '/Fo'+str(target), source])
+            extra.append(target)
+            pins.extend([A.artifact(source), A.artifact(target)])
+    dll = out / ('array-test.dll' if heap else 'scalar-test.dll')
+    exports = [provider.SERVICE, provider.REPORT+',DATA', provider.J.MODULE+',DATA', provider.M.OWNER+',DATA', provider.M.MEMORY,
                'boom_native_memory_init', 'boom_native_memory_close',
                *(f"boom_m{r['method']}_native" for r in binding['entries'])]
+    if heap:
+        exports += ['boom_heap_ptr,DATA', 'boom_heap_create', 'boom_heap_destroy', 'boom_array_new']
     invoke('link', [M.TOOLS/'link.exe', '/nologo', '/dll', '/noentry', '/machine:x64', '/nodefaultlib',
-                    '/out:'+str(dll), A.checked(unit['object']), A.checked(core), obj, *libs,
+                    '/out:'+str(dll), A.checked(unit['object']), A.checked(core), obj, *extra, *libs,
                     *['/export:'+n for n in exports]])
     pins.extend(A.artifact(p) for p in (fixture, obj, dll))
-    results, totals = exercise(dll, binding)
+    results, totals = exercise_case(dll, binding)
     for item in pins:
         A.checked(item)
     M.write(out/'verification.json', dict(verified=True, native_results=results, totals=totals, machine=ref,
-            original_COFF=True, original_memory_core=True, fixture_Java_callbacks=True, fixture_module_state=True,
+            original_COFF=True, original_memory_core=True, assembly_heap=heap, fixture_Java_callbacks=True, fixture_module_state=True,
             fixture_owner_storage=True, inputs=pins, full_game_ready=False))
     print('Native cases', len(results), totals, flush=True)
+
+
+def run(machine, output):
+    run_fixture(machine, output, F, exercise, __file__)
 
 
 if __name__ == '__main__':

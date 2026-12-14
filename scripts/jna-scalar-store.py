@@ -11,6 +11,11 @@ spec.loader.exec_module(M)
 J, require = M.J, M.require
 KERNEL = J.PROVIDERS / 'jna_scalar_store.asm.inc'
 POINTER = 'com/sun/jna/Pointer'
+ROLE = 'JNA-scalar-store'
+JAVA_ROLE = 'original-jna-scalar-store'
+EVIDENCE = 'scalar'
+OWNER_CALLS = 1
+REPORT_SIZE = 64
 SERVICE = 'boom_jna_scalar_store_service'
 REPORT = 'boom_jna_scalar_store_report'
 REPORT_FILE = 'boom-jna-scalar-store.bin'
@@ -19,7 +24,16 @@ TYPES = (('Byte', 'B', 1, 0x1d), ('Short', 'S', 2, 0x1d), ('Char', 'C', 2, 0x1d)
          ('Int', 'I', 4, 0x1d), ('Long', 'J', 8, 0x21), ('Float', 'F', 4, 0x25), ('Double', 'D', 8, 0x29))
 
 
+# Wrapper name, descriptor tail after the offset, size and bytecode loading
+# the remaining argument slots. The array bindings reuse the same verifier.
+SIGNATURES = tuple(('set' + name, letter, size, bytes((load,))) for name, letter, size, load in TYPES)
+
+
 def qualify(summary, sources, selection, library, memory, trace, intake):
+    return qualify_group(summary, sources, selection, library, memory, trace, intake, SIGNATURES)
+
+
+def qualify_group(summary, sources, selection, library, memory, trace, intake, signatures):
     """Check the locked Native declarations and Pointer.peer/offset/value call sequence."""
     M.validate(memory)
     require(library['digest']['sha256'] == J.JAR_SHA and intake['verified'] and not intake['deferred_UIDs'],
@@ -47,8 +61,7 @@ def qualify(summary, sources, selection, library, memory, trace, intake):
     require(cid == memory['class_id'] and cls['origin']['sha256'] == memory['class_sha256'],
             'Mismatched JNA Native class')
     entries, calls = [], []
-    for op, (suffix, letter, width, load) in enumerate(TYPES, 1):
-        name = 'set' + suffix
+    for op, (name, letter, width, loads) in enumerate(signatures, 1):
         descriptor = f'(L{POINTER};JJ{letter})V'
         uid, method = M._unique(cls, raw, name, descriptor)
         require(method['access'] == 264 and raw.code(method) is None and str(uid) not in selection['selected_methods']
@@ -59,14 +72,15 @@ def qualify(summary, sources, selection, library, memory, trace, intake):
         signature = f'(J{letter})V'
         caller, body = M._unique(pointer, wrapper, name, signature)
         code = wrapper.code(body)
-        require(body['access'] == 1 and code, 'Original instance setter required')
+        require(body['access'] == 1 and code, 'Original instance wrapper required')
         invocation, member = M._call(wrapper, code, name, descriptor)
         data = code['bytes']
-        require(len(data) == 11 and data[:3] == b'\x2a\x2a\xb4'
+        pc = 6 + len(loads)
+        require(len(data) == pc + 4 and data[:3] == b'\x2a\x2a\xb4'
                 and wrapper.member(int.from_bytes(data[3:5], 'big')) == dict(owner=POINTER, name='peer', descriptor='J')
-                and data[5:8] == bytes((0x1f, load, 0xb8)) and invocation['pc'] == 7 and data[10] == 0xb1,
+                and data[5:pc] == b'\x1f' + loads and invocation['pc'] == pc and data[pc + 3] == 0xb1,
                 'Wrong Pointer.peer or packed arguments')
-        edge = dict(PC=7, opcode=184, constant=invocation['operand']['Constant'], member=member, target=uid,
+        edge = dict(PC=pc, opcode=184, constant=invocation['operand']['Constant'], member=member, target=uid,
                     defining_class=cid, kind='native', caller=caller)
         digest = hashlib.sha256(data).hexdigest()
         require(intake['calls'].count(edge) == 1 and
@@ -79,29 +93,33 @@ def qualify(summary, sources, selection, library, memory, trace, intake):
     result = dict(verified=True, entries=entries, calls=calls, class_id=cid, class_sha256=memory['class_sha256'],
                   pointer_id=pointer['id'], pointer_sha256=pointer['origin']['sha256'],
                   native_executed=False, full_game_ready=False)
-    validate(result)
+    validate_group(result, signatures)
     return result
 
 
 def validate(proof):
+    validate_group(proof, SIGNATURES)
+
+
+def validate_group(proof, signatures):
     rows = proof['entries']
-    require(proof['verified'] and len(rows) == len(proof['calls']) == len(TYPES)
+    require(proof['verified'] and len(rows) == len(proof['calls']) == len(signatures)
             and len({r['method'] for r in rows} | {c['edge']['caller'] for c in proof['calls']}) == 2 * len(rows)
-            and proof['class_id'] != proof['pointer_id'], 'Distinct scalar setters and callers required')
-    for op, (r, call, spec) in enumerate(zip(rows, proof['calls'], TYPES, strict=True), 1):
-        suffix, letter, width, _ = spec
-        name, desc = 'set' + suffix, f'(L{POINTER};JJ{letter})V'
+            and proof['class_id'] != proof['pointer_id'], 'Distinct native methods and callers required')
+    for op, (r, call, spec) in enumerate(zip(rows, proof['calls'], signatures, strict=True), 1):
+        name, letter, width, loads = spec
+        desc = f'(L{POINTER};JJ{letter})V'
         uid, edge = r['method'], call['edge']
         require(type(uid) is int and uid > 0 and type(r['operation']) is int and type(r['width']) is int
                 and r == dict(method=uid, class_id=proof['class_id'], owner=J.OWNER, name=name, descriptor=desc,
                               access=264, class_sha256=proof['class_sha256'], loader='vanilla-application',
-                              source_id=J.JAR, operation=op, width=width), 'Incorrect scalar setter binding')
+                              source_id=J.JAR, operation=op, width=width), 'Incorrect native binding')
         require(call['class_id'] == proof['pointer_id'] and call['descriptor'] == f'(J{letter})V'
                 and type(edge['caller']) is int and edge['caller'] > 0 and 0 < edge['constant'] <= 65535
-                and edge == dict(PC=7, opcode=184, constant=edge['constant'], target=uid, caller=edge['caller'],
+                and edge == dict(PC=6 + len(loads), opcode=184, constant=edge['constant'], target=uid, caller=edge['caller'],
                                  defining_class=proof['class_id'], kind='native',
                                  member=dict(owner=J.OWNER, name=name, descriptor=desc, interface=False)),
-                'Incorrect setter call')
+                'Incorrect wrapper call')
 
 
 def providers(proof, reference):
@@ -111,32 +129,45 @@ def providers(proof, reference):
 
 def project(proof):
     validate(proof)
+    return render_adapters(proof, KERNEL, SERVICE)
+
+
+def render_adapters(proof, kernel, service, **additional_imports):
     imports = {M.OWNER: 'BYTE', M.MEMORY: 'PROC', J.MODULE: 'BYTE', 'boom_class_ensure32': 'PROC',
                'boom_trace_pool': 'BYTE', 'boom_trace_enter': 'PROC', 'boom_trace_leave': 'PROC',
                f"boom_class{proof['class_id']}": 'BYTE'}
+    imports.update(additional_imports)
     blocks = []
     for item in proof['entries']:
         uid = item['method']
         imports[f'boom_trace_method{uid}'] = 'BYTE'
         blocks.append(f'PUBLIC boom_m{uid},boom_m{uid}_native\n')
-        blocks.append(J.R.native_adapter(uid, item['class_id'], J.MODULE, SERVICE, item['operation']))
+        blocks.append(J.R.native_adapter(uid, item['class_id'], J.MODULE, service, item['operation']))
     declarations = ''.join(f'EXTERN {name}:{kind}\n' for name, kind in sorted(imports.items()))
-    return 'option casemap:none\n' + declarations + KERNEL.read_text('utf8') + '\n' + ''.join(blocks) + 'END\n'
+    return 'option casemap:none\n' + declarations + kernel.read_text('utf8') + '\n' + ''.join(blocks) + 'END\n'
 
 
 def project_entry(previous):
     """Reuse the verified 64-byte report writer. Never persist addresses or values."""
-    start, end = ' lea rcx,jil_report_name\n', ' call boom_main_jimage_write_report\n'
+    return append_writer(previous, 'jil_report_name', 'boom_jna_invoke_long_report',
+                         'jstore_report_name', REPORT, REPORT_FILE, 64)
+
+
+def append_writer(previous, old_label, original, label, report, filename, size):
+    start, end = f' lea rcx,{old_label}\n', ' call boom_main_jimage_write_report\n'
     require(previous.count(start) == previous.count(end) == 1 and previous.index(start) < previous.index(end)
-            and previous.endswith('\nEND\n') and REPORT not in previous, 'Unexpected report owner')
+            and previous.endswith('\nEND\n') and report not in previous and label not in previous, 'Unexpected report owner')
     template = previous[previous.index(start):previous.index(end)]
-    original = 'boom_jna_invoke_long_report'
     require(template.count(' call WriteFile\n') == 1 and template.count(',64\n') == 2
             and template.count(' lea rdx,' + original + '\n') == 1, 'Unknown invocation report ABI')
-    write = template.replace('jil_report_name', 'jstore_report_name').replace(original, REPORT)
-    units = ','.join(str(ord(ch)) for ch in REPORT_FILE)
-    return (f'EXTERN {REPORT}:BYTE\n' + previous[:-4].replace(end, write + end)
-            + f'.const\njstore_report_name WORD {units},0\nEND\n')
+    write = template.replace(old_label, label).replace(original, report).replace(',64\n', f',{size}\n')
+    units = ','.join(str(ord(ch)) for ch in filename)
+    return (f'EXTERN {report}:BYTE\n' + previous[:-4].replace(end, write + end)
+            + f'.const\n{label} WORD {units},0\nEND\n')
+
+
+def empty_report():
+    return dict(completed={'set' + t[0]: 0 for t in TYPES}, rejected=0)
 
 
 def decode(data):
