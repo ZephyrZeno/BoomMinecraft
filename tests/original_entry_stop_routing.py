@@ -74,3 +74,21 @@ class StopRouting(unittest.TestCase):
     def test_wrong_context(self):
         self.obs['original_Context']['UID'] = 6
         self.assertRaises(ValueError, self.plan)
+
+    def test_progress_rejects_invalid_order_levels_and_game_context(self):
+        struct.pack_into('<II', self.report, 76, 1, 86)
+        struct.pack_into('<6I', self.report, 272, 1, 1, 1, 0, 1, 2)
+        struct.pack_into('<4I', self.report, 512, 1, 1, 2, 4)
+        struct.pack_into('<4I', self.report, 544, 1, 1, 0, 1)
+        for offset in (296, 560):
+            struct.pack_into('<4I', self.report, offset, 0xb001, 10, 5, 0)
+        heap = dict(kind=0xb001, PC=10, UID=5, diagnostic=44, Main=[1, 1, 0],
+                    cleanup=0, native_error=0, exit_before_reports=86)
+        self.assertTrue(M.progress(self.report, heap, 1)['main_called'])
+        for offset, value in [(76, 0), (280, 0), (284, 1), (288, 0), (292, 1),
+                              (512, 0), (520, 1), (524, 3), (528, 1), (540, 1),
+                              (544, 0), (548, 2), (552, 1), (556, 0), (568, 8)]:
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                data = self.report.copy()
+                struct.pack_into('<I', data, offset, value)
+                M.progress(data, heap, 1)

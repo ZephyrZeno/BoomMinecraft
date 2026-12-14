@@ -3,6 +3,7 @@ from pathlib import Path
 import importlib.util
 import json
 import os
+import struct
 import subprocess
 import unittest
 from unittest import mock
@@ -54,9 +55,76 @@ class Startup(unittest.TestCase):
         self.assertEqual(started.call_count,1)
         self.assertTrue(result['natural_termination'])
         self.assertEqual(result['process_exit'],70)
+        self.assertIsNone(result['entry_progress'])
         self.assertFalse(result['native_report_semantics_validated'])
         self.assertFalse(result['full_game_ready'])
         self.assertTrue(result['preparation_completed_before_process_creation'])
+    def launch_with_reports(self, main=(1, 1, 0), *, returned=False, patch=None):
+        budget = 128 << 20
+        pe = A.R.load(self.pe)
+        pe.update(heap=dict(budget=budget), server_argv=dict(argc=1))
+        self.pe = F.save(Path(self.pe['path']), pe)
+        status = bytearray(576)
+        struct.pack_into('<II', status, 0, 0x52454D56, 14)
+        struct.pack_into('<4I', status, 12, 20, 0, 7, 0)
+        for offset in (296, 560):
+            struct.pack_into('<4I', status, offset, 0 if returned else 20, 0, 7, 0)
+        struct.pack_into('<II', status, 76, 1, 70)
+        struct.pack_into('<6I', status, 272, 1, 1, 1, 0, 1, 2)
+        struct.pack_into('<4I', status, 512, 1, 1, 2, 4)
+        struct.pack_into('<4I', status, 544, *main, 1)
+        if patch:
+            patch(status)
+        heap = struct.pack('<4I6Q12I', 0x50454842, 1, 112, budget,
+                           (budget - 128) // 5 * 4 & ~15, 0, 0, 0, 0, 0,
+                           20, 0, 7, 0, *main, 0, 0, 70, 0, 0)
+
+        def create(command, **kwargs):
+            (kwargs['cwd'] / 'vm-entry-status.bin').write_bytes(status)
+            (kwargs['cwd'] / 'entry-heap.bin').write_bytes(heap)
+            return Child()
+
+        with mock.patch.object(A.subprocess, 'Popen', side_effect=create):
+            result = self.run_entry()
+        self.assertEqual(result['process_exit'], 70)
+        self.assertFalse(result['full_game_ready'])
+        return result
+
+    def test_exit_70_inside_main(self):
+        result = self.launch_with_reports()
+        self.assertIsNone(result['entry_progress_error'])
+        progress = result['entry_progress']
+        self.assertEqual(progress['System_stages'], [1, 1, 1])
+        self.assertTrue(progress['main_called'])
+        self.assertFalse(progress['main_returned'])
+
+    def test_exit_70_before_main(self):
+        progress = self.launch_with_reports((0, 0, 0))['entry_progress']
+        self.assertFalse(progress['main_called'])
+        self.assertEqual(progress['main_context']['UID'], 7)
+
+    def test_reference_processing_does_not_prove_system_completion(self):
+        def partial(status):
+            struct.pack_into('<3I', status, 320, 1, 1, 1)
+            struct.pack_into('<I', status, 280, 0)
+            status[512:] = bytes(64)
+
+        progress = self.launch_with_reports((0, 0, 0), patch=partial)['entry_progress']
+        self.assertEqual(progress['System_stages'], [1, 0, 0])
+        self.assertIsNone(progress['main_context'])
+
+    def test_main_can_return_before_a_worker_error(self):
+        progress = self.launch_with_reports((1, 1, 1), returned=True)['entry_progress']
+        self.assertTrue(progress['main_returned'])
+        self.assertEqual(progress['main_context']['kind'], 0)
+        self.assertEqual(progress['process_context']['kind'], 20)
+        self.assertFalse(progress['full_game_ready'])
+
+    def test_mismatched_snapshots_preserve_only_the_exit_record(self):
+        result = self.launch_with_reports(patch=lambda data: struct.pack_into('<I', data, 20, 8))
+        self.assertIsNone(result['entry_progress'])
+        self.assertIn('disagree', result['entry_progress_error'])
+
     def test_development_acknowledgement_is_required_before_any_mutation(self):
         with mock.patch.object(A.subprocess,'Popen')as started:
             with self.assertRaisesRegex(ValueError,'development-prefix'):

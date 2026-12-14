@@ -11,10 +11,28 @@ from pathlib import Path
 import subprocess
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('assembly_entry_resources', ROOT / 'scripts/stage-jdk-runtime-resources.py')
-R = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(R)
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+R = load('stage-jdk-runtime-resources')
+HEAP = load('entry-heap-budget-source')
+ROUTE = load('original-entry-stop-routing')
+
+
+def entry_progress(pe, reports):
+    """Cross-check this launch's optional ABI 14 snapshot without inferring game success."""
+    if not pe.get('heap') or not pe.get('server_argv'):
+        return None
+    files = {Path(ref['path']).name: ref for ref in reports}
+    if not {'entry-heap.bin', 'vm-entry-status.bin'} <= files.keys():
+        return None
+    heap = HEAP.decode(R.checked(files['entry-heap.bin']).read_bytes(), pe['heap']['budget'])
+    status = R.checked(files['vm-entry-status.bin']).read_bytes()
+    return ROUTE.progress(status, heap, pe['server_argv']['argc'])
 
 
 def launch(build_ref, pe_ref, owner_ref, output, *, development_prefix=False, timeout=65):
@@ -35,7 +53,7 @@ def launch(build_ref, pe_ref, owner_ref, output, *, development_prefix=False, ti
     R.require(executable.suffix.lower() == '.exe' and runtime.parent == executable.parent,
         'Assembly EXE and its runtime must be in the same directory')
     inputs = R.snapshots([build_ref, pe_ref, owner_ref, build['EXE'], build['runtime_copy'], *build['objects'],
-        R.artifact(Path(__file__))])
+        R.artifact(Path(__file__)), R.artifact(Path(HEAP.__file__)), R.artifact(Path(ROUTE.__file__))])
     output.mkdir(parents=True, exist_ok=False)
     R.destination(output)
     resource_receipt = R.prepare(build_ref, owner_ref, output / 'resources')
@@ -78,6 +96,14 @@ def launch(build_ref, pe_ref, owner_ref, output, *, development_prefix=False, ti
             raise
     after = R.snapshots(inputs + [resource_ref] + target_inputs)
     reports = [R.artifact(p) for p in sorted(run.glob('*.bin'))]
+    progress = None
+    progress_error = None
+    if not timed_out:
+        try:
+            progress = entry_progress(pe, reports)
+        except ValueError as error:
+            # Preserve the exit record for diagnostics, even on inconsistent reports.
+            progress_error = str(error)
     result = dict(verified=True, scope='development_assembly_entry' if development_prefix else 'assembly_game_entry',
         actual_build=build_ref, actual_PE=pe_ref, EXE=build['EXE'], owned_PID=child.pid,
         temporary_directory=temp,
@@ -86,6 +112,7 @@ def launch(build_ref, pe_ref, owner_ref, output, *, development_prefix=False, ti
         elapsed_seconds=time.monotonic() - start, Native_executed=True,
         input_artifacts_verified_before_and_after=True, checked_after=after, reports=reports,
         stdout=R.artifact(run / 'stdout.log'), stderr=R.artifact(run / 'stderr.log'),
+        entry_progress=progress, entry_progress_error=progress_error,
         native_report_semantics_validated=False, account_or_token_files_read=False,
         full_game_ready=ready)
     R.write_json(output / 'execution.json', result)

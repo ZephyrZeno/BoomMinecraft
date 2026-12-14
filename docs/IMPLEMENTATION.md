@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 处理器查询参数与服务端启动阶段（v1040）
+
+接入 `DWORDByReference.setValue()`，修正启动阶段判定。8 次无账号运行都进入原版服务端 `Main`，两次独立跟踪确认下一处停止位置为无参构造器。详见[运行与对照记录](DWORD_REFERENCE.md)。
+
 ## Windows 版本检查与处理器计数（v1039）
 
 接入 Windows 处理器计数依赖和 `PointerType.setPointer()`，并修复缺少应用清单导致的版本误判。最终程序 6 次运行中，5 次停在 `DWORDByReference.setValue()`，1 次在进入 `Main` 前退出。详见[对照测试和实跑记录](PROCESSOR_COUNTS.md)。
