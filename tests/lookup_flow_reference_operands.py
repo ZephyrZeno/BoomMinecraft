@@ -1,4 +1,4 @@
-"""Source and emitted-operand checks for the reference-only MH flow."""
+"""Source and emitted-operand checks for reference and integer MH flows."""
 from pathlib import Path
 import importlib.util
 import unittest
@@ -31,13 +31,25 @@ class Raw:
                     descriptor=descriptor({22: 1, 23: 2}[index]))
 
 
-def fixture():
-    plan = M.plan(Raw())
+class Mixed(Raw):
+    def __init__(self):
+        super().__init__()
+        self.body['bytes'] = bytes([42, 25, 2, 182, 0, 22, 62, 42, 29, 43, 182, 0, 23, 176])
+        self.signatures = {22: '('+OBJ+')I', 23: '(I'+OBJ+')'+OBJ}
+
+    def member(self, index):
+        return dict(super().member(index), descriptor=self.signatures[index])
+
+
+def fixture(mixed=False):
+    plan = M.plan(Mixed() if mixed else Raw())
     pcs = [0, 1, 3, 6, 7, 8, 9, 10, 13]
     heights = [0, 1, 2, 1, 0, 1, 2, 3, 1]
+    operands = {6: [], 9: [0], 10: [0, 2]} if mixed else {}
     method = dict(method_uid=9, ordinal=0, descriptor=descriptor(3), code_sha256=plan['sha256'],
                   original_PC_sequence=pcs, reference_maps=[
-                      dict(pc=p, operand_values=list(range(h))) for p, h in zip(pcs, heights)])
+                      dict(pc=p, local_slots=[0, 1, 2] if p <= 6 or mixed else [0, 1, 2, 3],
+                           operand_values=operands.get(p, list(range(h)))) for p, h in zip(pcs, heights)])
     slot = dict(definition=dict(runtime_type_id=11), methods=[method], call_sites=[])
     body = ['boom_m9_body PROC FRAME']
     for i in range(3):
@@ -50,9 +62,11 @@ def fixture():
             body += [f'mov DWORD PTR [rsp+280], {pc}', '; source comment',
                      f'mov rax, QWORD PTR [rsp+{src}]', f'mov QWORD PTR [rsp+{dst}], rax']
         if pc in (3, 10):
+            raw = Mixed() if mixed else Raw()
             cp, count = (22, 1) if pc == 3 else (23, 2)
             label = f'boom_derived_basic_11_{cp}'
             slot['call_sites'].append(dict(label=label, caller_type_id=11, constant=cp, user_argument_count=count,
+                                           invocation_descriptor=raw.member(cp)['descriptor'],
                                            occurrences=[dict(PC=pc, opcode=182, method_ordinal=0)]))
             body.append(f'boom_m9_body_P{pc}_external_receiver:')
             for i in range(count+1):
@@ -63,6 +77,50 @@ def fixture():
 
 
 class ReferenceOperandTests(unittest.TestCase):
+    def test_int_between_reference_calls(self):
+        plan, slot, asm = fixture(mixed=True)
+        self.assertEqual(M.verify_slot(plan, slot, asm)['calls'], 2)
+        self.assertEqual(plan['calls'][1]['arguments'], [3, 1])
+        self.assertEqual(plan['depths'][10], 3)
+        self.assertEqual(plan['reference_maps'][-2]['operand_values'], [0, 2])
+
+    def test_reject_int_marked_as_reference(self):
+        for pc, key, index in [(6, 'operand_values', 0), (7, 'local_slots', 3), (9, 'operand_values', 1)]:
+            plan, slot, asm = fixture(mixed=True)
+            row = next(r for r in slot['methods'][0]['reference_maps'] if r['pc'] == pc)
+            row[key].append(index)
+            with self.subTest(pc=pc), self.assertRaises(ValueError):
+                M.verify_slot(plan, slot, asm)
+
+    def test_wrong_int_store_load_or_receiver(self):
+        for pc, opcode in [(6, 78), (8, 45), (7, 29), (9, 27)]:
+            raw = Mixed()
+            code = bytearray(raw.body['bytes'])
+            code[pc] = opcode
+            raw.body['bytes'] = bytes(code)
+            with self.subTest(pc=pc), self.assertRaises(ValueError):
+                M.plan(raw)
+
+    def test_wrong_intermediate_signatures(self):
+        for index, desc in [(22, '('+OBJ+')J'), (22, '('+OBJ+')V'), (23, descriptor(2)), (23, '(I'+OBJ+')I')]:
+            raw = Mixed()
+            raw.signatures[index] = desc
+            with self.subTest(desc=desc), self.assertRaises(ValueError):
+                M.plan(raw)
+
+    def test_call_signature_with_same_argument_count(self):
+        plan, slot, asm = fixture(mixed=True)
+        slot['call_sites'][1]['invocation_descriptor'] = descriptor(2)
+        with self.assertRaisesRegex(ValueError, 'signature'):
+            M.verify_slot(plan, slot, asm)
+
+    def test_explicit_int_indices_and_local_reuse(self):
+        raw = Mixed()
+        raw.body['bytes'] = bytes([42, 25, 2, 182, 0, 22, 54, 2, 42, 21, 2, 43, 182, 0, 23, 176])
+        plan = M.plan(raw)
+        self.assertEqual(plan['calls'][1]['arguments'], [2, 1])
+        self.assertEqual(plan['reference_maps'][-2], dict(pc=12, local_slots=[0, 1], operand_values=[0, 2]))
+
     def test_original_argument_order(self):
         plan, slot, asm = fixture()
         self.assertEqual([(r['receiver'], r['arguments']) for r in plan['calls']], [(0, [2]), (0, [3, 1])])

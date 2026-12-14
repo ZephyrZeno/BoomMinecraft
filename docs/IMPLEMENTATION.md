@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 隐藏类初始化与 JNA 函数查找（v1021）
+
+六次无账号运行均停在 `NativeLibrary.getFunction`。两次独立诊断确认此前缺少的隐藏类已初始化。详见[参数类型校验、启动结果和下一步](JNA_TYPED_LAMBDA.md)。
+
 ## JNA 调用与隐藏类定义（v1020）
 
 六次无账号运行均越过此前的 JNA 调用停点。独立诊断定位到一份尚无匹配模板的 `LambdaForm$MH` 类文件。详见[依赖补齐与原版入口验证](JNA_HANDLER.md)。

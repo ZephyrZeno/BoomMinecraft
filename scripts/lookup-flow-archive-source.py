@@ -33,6 +33,30 @@ def profiles(io, groups, namespace, compiled, plan):
     return result
 
 
+def archive_names(io, source_ref):
+    """Resolve the newest recorded archive names, including later named proxies."""
+    inputs = []
+    while True:
+        require(source_ref and source_ref not in inputs, 'Missing or cyclic archive history')
+        source = io.read(source_ref)
+        require(source.get('verified') is True, 'Unverified class archive source')
+        inputs.append(source_ref)
+        outputs = source['outputs']
+        if 'archive_names' in outputs:
+            names = outputs['archive_names']
+            break
+        if 'parent_family' in source:
+            family_ref = source['parent_family']
+            archive_ref = io.read(family_ref)['archive_Source']
+            names = io.read(archive_ref)['outputs']['names']
+            inputs.extend([family_ref, archive_ref])
+            break
+        source_ref = source.get('previous_Source') or source.get('previous_loading_Source')
+    require(names, 'Missing recorded archive names')
+    io.checked(names)
+    return names, [*inputs, names]
+
+
 def project(io, context, plan_ref):
     plan = io.read(plan_ref)
     compiled = io.read(plan['compilation'])

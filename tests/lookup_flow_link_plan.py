@@ -19,6 +19,36 @@ class ArchiveTests(unittest.TestCase):
     def read(self, ref):
         return self.sources[ref]
 
+    def checked(self, ref):
+        if ref not in self.sources:
+            raise ValueError('Missing names file')
+
+    def test_archive_names_from_latest_named_extension(self):
+        self.sources = {'new': dict(verified=True, outputs=dict(archive_names='extended'),
+                                    parent_family='unused'), 'extended': b'new names'}
+        self.assertEqual(A.archive_names(self, 'new'), ('extended', ['new', 'extended']))
+
+    def test_retain_archive_names_across_hidden_extensions(self):
+        self.sources = {'second': dict(verified=True, outputs={}, previous_Source='first'),
+                        'first': dict(verified=True, outputs={}, previous_loading_Source='named'),
+                        'named': dict(verified=True, outputs=dict(archive_names='names')), 'names': b'names'}
+        self.assertEqual(A.archive_names(self, 'second'), ('names', ['second', 'first', 'named', 'names']))
+
+    def test_original_archive_family(self):
+        self.sources = {'base': dict(verified=True, outputs={}, parent_family='family'),
+                        'family': dict(archive_Source='archive'),
+                        'archive': dict(outputs=dict(names='names')), 'names': b'original'}
+        self.assertEqual(A.archive_names(self, 'base'), ('names', ['base', 'family', 'archive', 'names']))
+
+    def test_archive_history_must_resolve(self):
+        for change in (dict(previous_Source='current'), dict(verified=False),
+                       dict(outputs=dict(archive_names='missing')), dict(outputs=dict(archive_names=None))):
+            self.sources = {'current': dict(verified=True, outputs={}, previous_Source='prior'),
+                            'prior': dict(verified=True, outputs=dict(archive_names='names')), 'names': b'old'}
+            self.sources['current'].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                A.archive_names(self, 'current')
+
     def batch(self, count):
         self.sources = {}
         groups, slots, compiled = [], [], []

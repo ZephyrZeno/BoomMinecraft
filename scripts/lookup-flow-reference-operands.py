@@ -1,4 +1,4 @@
-"""Independently check reference operands emitted for straight-line MH adapters.
+"""Check reference and int operands emitted for straight-line MH adapters.
 
 The x64 frame layout follows numeric.rs. Read local numbers from the original
 Code attribute, never from assembly comments or a different template's PCs.
@@ -24,6 +24,13 @@ def reference_count(descriptor):
     return len(sig['parameters'])
 
 
+def operand_kind(ty):
+    if isinstance(ty, dict) and 'Object' in ty:
+        return 'reference'
+    require(ty == 'Int', 'Only object and int intermediate values are supported')
+    return 'int'
+
+
 def plan(raw):
     """Derive local transfers and the ordered argument sources for each invocation."""
     method = raw.methods[0]
@@ -35,50 +42,59 @@ def plan(raw):
     base = ARGS + 8*max(16, body['max_stack'])
     stack = base + 8*body['max_locals']
     require(count <= body['max_locals'], 'Missing parameter locals')
-    defined = set(range(count))
-    values, calls, moves, depths = [], [], {}, {}
+    locals_ = dict.fromkeys(range(count), 'reference')
+    values, calls, moves, maps, depths = [], [], {}, [], {}
     for op in IR.stream(code):
         pc, kind = op['pc'], op['opcode']
         depths[pc] = len(values)
-        if kind == 25 or 42 <= kind <= 45:
+        maps.append(dict(pc=pc, local_slots=sorted(i for i, t in locals_.items() if t == 'reference'),
+                         operand_values=[i for i, (t, _) in enumerate(values) if t == 'reference']))
+        if kind in (21, 25) or 26 <= kind <= 29 or 42 <= kind <= 45:
             index = op['operand']['Local']
-            require(index in defined, 'Load of undefined local')
+            expected = 'reference' if kind == 25 or 42 <= kind <= 45 else 'int'
+            require(locals_.get(index) == expected, f'Undefined or mistyped local at PC {pc}')
             moves[pc] = (base+8*index, stack+8*len(values))
-            values.append(index)
-        elif kind == 58 or 75 <= kind <= 78:
+            values.append((expected, index))
+        elif kind in (54, 58) or 59 <= kind <= 62 or 75 <= kind <= 78:
             index = op['operand']['Local']
-            require(values and index < body['max_locals'], 'Invalid local store')
+            expected = 'reference' if kind == 58 or 75 <= kind <= 78 else 'int'
+            require(values and values[-1][0] == expected and index < body['max_locals'],
+                    f'Invalid local store at PC {pc}')
             values.pop()
-            defined.add(index)
+            locals_[index] = expected
             moves[pc] = (stack+8*len(values), base+8*index)
         elif kind == 89:
             require(values, 'Missing dup input')
             moves[pc] = (stack+8*(len(values)-1), stack+8*len(values))
             values.append(values[-1])
         elif kind in (180, 192):
-            require(values, 'Missing field or cast receiver')
+            require(values and values[-1][0] == 'reference', 'Field or cast needs a reference')
             if kind == 180:
                 field = raw.member(op['operand']['Constant'])
                 require(field['descriptor'].startswith('L'), 'Non-reference field')
-                values[-1] = None
+                values[-1] = ('reference', None)
         elif kind == 182:
             cp = op['operand']['Constant']
             member = raw.member(cp)
             require((member['owner'], member['name']) == ('java/lang/invoke/MethodHandle', 'invokeBasic'),
                     'Expected an original invokeBasic')
-            n = reference_count(member['descriptor'])
-            require(len(values) == n+1 and None not in values, 'Expected exactly receiver and argument locals')
-            calls.append(dict(pc=pc, constant=cp, receiver=values[0], arguments=values[1:]))
-            values = [None]
+            sig = IR.descriptor(member['descriptor'])
+            kinds = ['reference', *map(operand_kind, sig['parameters'])]
+            require([t for t, _ in values] == kinds and all(i is not None for _, i in values),
+                    f'Wrong receiver or argument locals at PC {pc}')
+            calls.append(dict(pc=pc, constant=cp, receiver=values[0][1],
+                              arguments=[i for _, i in values[1:]], descriptor=member['descriptor']))
+            values = [(operand_kind(sig['result']), None)]
         elif kind == 176:
-            require(pc == len(code)-1 and len(values) == 1, 'Invalid reference return')
+            require(pc == len(code)-1 and len(values) == 1 and values[0][0] == 'reference',
+                    'Invalid reference return')
             values.pop()
         else:
             raise ValueError(f'Unsupported opcode {kind} at PC {pc}')
         require(len(values) <= body['max_stack'], 'Operand stack too deep')
     require(calls and code[-1] == 176 and not values, 'Incomplete MH entry')
     return dict(descriptor=method['descriptor'], sha256=hashlib.sha256(code).hexdigest(), parameters=count,
-                locals_base=base, stack_base=stack, depths=depths, moves=moves, calls=calls)
+                locals_base=base, stack_base=stack, depths=depths, reference_maps=maps, moves=moves, calls=calls)
 
 
 def instructions(text):
@@ -90,12 +106,11 @@ def verify_slot(expected, slot, assembly):
     method = slot['methods'][0]
     uid = method['method_uid']
     name = f'boom_m{uid}_body'
-    pcs = list(expected['depths'])
+    pcs = [row['pc'] for row in expected['reference_maps']]
     require(method['ordinal'] == 0 and method['descriptor'] == expected['descriptor']
             and method['code_sha256'] == expected['sha256'] and method['original_PC_sequence'] == pcs
-            and [(m['pc'], m['operand_values']) for m in method['reference_maps']]
-            == [(pc, list(range(depth))) for pc, depth in expected['depths'].items()],
-            'Mismatched Code, bytecode positions or stack depths')
+            and method['reference_maps'] == expected['reference_maps'],
+            'Mismatched Code, bytecode positions or reference maps')
     start, end = name+' PROC FRAME\n', name+' ENDP'
     require(assembly.count(start) == assembly.count(end) == 1, 'Expected one body per slot')
     body, found, _ = assembly.split(start, 1)[1].partition(end)
@@ -130,7 +145,9 @@ def verify_slot(expected, slot, assembly):
         label = f"boom_derived_basic_{caller}_{call['constant']}"
         count = len(call['arguments'])
         require(site['label'] == label and site['constant'] == call['constant']
-                and site['user_argument_count'] == count, 'Wrong call target or argument count')
+                and site['user_argument_count'] == count
+                and site.get('invocation_descriptor') == call['descriptor'],
+                'Wrong call target, signature or argument count')
         rows = blocks[pc]
         anchor = f'{name}_P{pc}_external_receiver:'
         require(rows.count(anchor) == 1, 'Missing receiver block')
