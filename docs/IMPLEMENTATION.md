@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 标量读取（v1035）
+
+接入 7 个汇编读取器及其 14 个原始 Java 调用方法。6 次无账号启动均停在 `Pointer.getValue()`，尚未调用新增读取器。详见[原生测试、启动记录与剩余依赖](JNA_SCALAR_LOAD.md)。
+
 ## JNA 结构体读取（v1034）
 
 接入 `Structure.read()` 等 4 个方法。7 次无账号启动中，1 次在进入 `Main` 前退出，随后 6 次都在 `Pointer.getValue()` 停下。详见[调用点核对、启动记录与下一批依赖](JNA_STRUCTURE_READ.md)。

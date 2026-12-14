@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_STRUCTURE_READ.md) · 无账号服务端 `nogui` 已进入原版 `Main` 并执行到 JNA 的 `Pointer.getValue()`，偶尔在进入 `Main` 前退出。
+[最新进展](docs/JNA_SCALAR_LOAD.md) · JNA 标量读取器已接入。无账号服务端 `nogui` 仍在原版 `Main` 中的 `Pointer.getValue()` 停下。
 
 ## 文档
 

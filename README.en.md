@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_STRUCTURE_READ.md) · The account-free `nogui` server has reached JNA’s `Pointer.getValue()` in vanilla `Main`. Some runs exit before `Main`.
+[Latest progress](docs/JNA_SCALAR_LOAD.md) · The JNA scalar readers are linked. The account-free `nogui` server still stops at `Pointer.getValue()` in vanilla `Main`.
 
 ## Documentation (Chinese)
 

@@ -33,8 +33,17 @@ def qualify(summary, sources, selection, library, memory, trace, intake):
     return qualify_group(summary, sources, selection, library, memory, trace, intake, SIGNATURES)
 
 
-def qualify_group(summary, sources, selection, library, memory, trace, intake, signatures):
-    """Check the locked Native declarations and Pointer.peer/offset/value call sequence."""
+def _descriptors(tail, getter):
+    """Getter types follow the closing parenthesis. Other operations take extra arguments."""
+    if getter:
+        ret = {'B': 0xac, 'S': 0xac, 'C': 0xac, 'I': 0xac, 'J': 0xad, 'F': 0xae, 'D': 0xaf,
+               'Ljava/lang/String;': 0xb0}[tail]
+        return f'(L{POINTER};JJ){tail}', f'(J){tail}', ret
+    return f'(L{POINTER};JJ{tail})V', f'(J{tail})V', 0xb1
+
+
+def qualify_group(summary, sources, selection, library, memory, trace, intake, signatures, *, getter=False):
+    """Check the locked Native declarations and Pointer.peer/offset call sequence."""
     M.validate(memory)
     require(library['digest']['sha256'] == J.JAR_SHA and intake['verified'] and not intake['deferred_UIDs'],
             'Locked JNA library and complete Java batch required')
@@ -62,14 +71,13 @@ def qualify_group(summary, sources, selection, library, memory, trace, intake, s
             'Mismatched JNA Native class')
     entries, calls = [], []
     for op, (name, letter, width, loads) in enumerate(signatures, 1):
-        descriptor = f'(L{POINTER};JJ{letter})V'
+        descriptor, signature, ret = _descriptors(letter, getter)
         uid, method = M._unique(cls, raw, name, descriptor)
         require(method['access'] == 264 and raw.code(method) is None and str(uid) not in selection['selected_methods']
                 and str(uid) not in selection['selected_runtime_provider_natives']
                 and f'boom_m{uid}' not in selection['unprovided_diagnostic_symbols'], 'Unexpected native selection')
         require(trace.count(f'boom_trace_method{uid} DWORD {uid},32\n QWORD OFFSET boom_t{cid}\n'
                             f' DWORD 0,{cid}\n QWORD 0\n') == 1, 'Missing original native frame')
-        signature = f'(J{letter})V'
         caller, body = M._unique(pointer, wrapper, name, signature)
         code = wrapper.code(body)
         require(body['access'] == 1 and code, 'Original instance wrapper required')
@@ -78,7 +86,7 @@ def qualify_group(summary, sources, selection, library, memory, trace, intake, s
         pc = 6 + len(loads)
         require(len(data) == pc + 4 and data[:3] == b'\x2a\x2a\xb4'
                 and wrapper.member(int.from_bytes(data[3:5], 'big')) == dict(owner=POINTER, name='peer', descriptor='J')
-                and data[5:pc] == b'\x1f' + loads and invocation['pc'] == pc and data[pc + 3] == 0xb1,
+                and data[5:pc] == b'\x1f' + loads and invocation['pc'] == pc and data[pc + 3] == ret,
                 'Wrong Pointer.peer or packed arguments')
         edge = dict(PC=pc, opcode=184, constant=invocation['operand']['Constant'], member=member, target=uid,
                     defining_class=cid, kind='native', caller=caller)
@@ -93,7 +101,7 @@ def qualify_group(summary, sources, selection, library, memory, trace, intake, s
     result = dict(verified=True, entries=entries, calls=calls, class_id=cid, class_sha256=memory['class_sha256'],
                   pointer_id=pointer['id'], pointer_sha256=pointer['origin']['sha256'],
                   native_executed=False, full_game_ready=False)
-    validate_group(result, signatures)
+    validate_group(result, signatures, getter=getter)
     return result
 
 
@@ -101,20 +109,20 @@ def validate(proof):
     validate_group(proof, SIGNATURES)
 
 
-def validate_group(proof, signatures):
+def validate_group(proof, signatures, *, getter=False):
     rows = proof['entries']
     require(proof['verified'] and len(rows) == len(proof['calls']) == len(signatures)
             and len({r['method'] for r in rows} | {c['edge']['caller'] for c in proof['calls']}) == 2 * len(rows)
             and proof['class_id'] != proof['pointer_id'], 'Distinct native methods and callers required')
     for op, (r, call, spec) in enumerate(zip(rows, proof['calls'], signatures, strict=True), 1):
         name, letter, width, loads = spec
-        desc = f'(L{POINTER};JJ{letter})V'
+        desc, signature, _ = _descriptors(letter, getter)
         uid, edge = r['method'], call['edge']
         require(type(uid) is int and uid > 0 and type(r['operation']) is int and type(r['width']) is int
                 and r == dict(method=uid, class_id=proof['class_id'], owner=J.OWNER, name=name, descriptor=desc,
                               access=264, class_sha256=proof['class_sha256'], loader='vanilla-application',
                               source_id=J.JAR, operation=op, width=width), 'Incorrect native binding')
-        require(call['class_id'] == proof['pointer_id'] and call['descriptor'] == f'(J{letter})V'
+        require(call['class_id'] == proof['pointer_id'] and call['descriptor'] == signature
                 and type(edge['caller']) is int and edge['caller'] > 0 and 0 < edge['constant'] <= 65535
                 and edge == dict(PC=6 + len(loads), opcode=184, constant=edge['constant'], target=uid, caller=edge['caller'],
                                  defining_class=proof['class_id'], kind='native',
@@ -153,14 +161,14 @@ def project_entry(previous):
                          'jstore_report_name', REPORT, REPORT_FILE, 64)
 
 
-def append_writer(previous, old_label, original, label, report, filename, size):
+def append_writer(previous, old_label, original, label, report, filename, size, *, old_size=64):
     start, end = f' lea rcx,{old_label}\n', ' call boom_main_jimage_write_report\n'
     require(previous.count(start) == previous.count(end) == 1 and previous.index(start) < previous.index(end)
             and previous.endswith('\nEND\n') and report not in previous and label not in previous, 'Unexpected report owner')
     template = previous[previous.index(start):previous.index(end)]
-    require(template.count(' call WriteFile\n') == 1 and template.count(',64\n') == 2
+    require(template.count(' call WriteFile\n') == 1 and template.count(f',{old_size}\n') == 2
             and template.count(' lea rdx,' + original + '\n') == 1, 'Unknown invocation report ABI')
-    write = template.replace(old_label, label).replace(original, report).replace(',64\n', f',{size}\n')
+    write = template.replace(old_label, label).replace(original, report).replace(f',{old_size}\n', f',{size}\n')
     units = ','.join(str(ord(ch)) for ch in filename)
     return (f'EXTERN {report}:BYTE\n' + previous[:-4].replace(end, write + end)
             + f'.const\n{label} WORD {units},0\nEND\n')
