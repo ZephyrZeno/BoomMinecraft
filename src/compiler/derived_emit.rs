@@ -25,11 +25,14 @@ pub struct OriginalType {
     pub class_file: Artifact,
 }
 
-/// An existing reference-array identity, independently bound to its original
+#[path = "derived_arrays.rs"]
+mod arrays;
+
+/// An existing array identity, independently bound to its original
 /// runtime metadata. Arrays do not have an ordinary Classfile or fixed LOUT.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RetainedReferenceArray {
+pub struct RetainedArray {
     pub descriptor: String,
     pub runtime_type_id: u32,
     pub component_type_id: u32,
@@ -237,7 +240,7 @@ pub struct LinkPlan {
     pub object_type: u32,
     pub original_types: Vec<OriginalType>,
     #[serde(default)]
-    pub retained_arrays: Vec<RetainedReferenceArray>,
+    pub retained_arrays: Vec<RetainedArray>,
     pub bindings: Vec<Binding>,
     pub domain_contract: Artifact,
     /// Build-only named-Class emission may report unresolved bodies explicitly.
@@ -288,6 +291,7 @@ struct Environment<'a> {
     plan: &'a LinkPlan,
     classes: BTreeMap<u32, ClassFile>,
     names: BTreeMap<String, u32>,
+    arrays: BTreeMap<String, (usize, Type)>,
     bindings: BTreeMap<u16, &'a Binding>,
 }
 fn symbol(label: &str) -> Result<()> {
@@ -383,94 +387,7 @@ impl<'a> Environment<'a> {
                 .is_some_and(|c| c.name == "java/lang/Object" && c.super_name.is_empty()),
             "Root Object source identity is missing"
         );
-        let mut array_ids = BTreeSet::new();
-        let mut array_names = BTreeSet::new();
-        for row in &plan.retained_arrays {
-            let symbolic::JavaType::Array {
-                dimensions: 1,
-                element,
-            } = symbolic::JavaType::field(&row.descriptor)?
-            else {
-                bail!("Retained arrays currently require one reference dimension")
-            };
-            let symbolic::JavaType::Object(component_name) = element.as_ref() else {
-                bail!("Retained primitive arrays require a separate source contract")
-            };
-            ensure!(
-                row.runtime_type_id != definition.runtime_type_id
-                    && !classes.contains_key(&row.runtime_type_id)
-                    && array_ids.insert(row.runtime_type_id)
-                    && array_names.insert(row.descriptor.clone()),
-                "Duplicate or colliding retained array identity"
-            );
-            let component = classes
-                .get(&row.component_type_id)
-                .context("Retained array component has no original Class source")?;
-            ensure!(
-                component.name == *component_name,
-                "Retained array descriptor and component Class differ"
-            );
-            let proof: serde_json::Value =
-                serde_json::from_slice(&row.source_proof.read_verified()?)?;
-            let source = proof
-                .pointer(&row.metadata_pointer)
-                .context("Retained array metadata pointer is missing")?;
-            let component_source = plan
-                .original_types
-                .iter()
-                .find(|t| t.runtime_type_id == row.component_type_id)
-                .unwrap();
-            ensure!(
-                proof["verified"] == true
-                    && proof["schema"] == "source_bound_retained_original_reference_array_v1"
-                    && proof["source_epoch"] == template.parent.source_epoch
-                    && source["descriptor"] == row.descriptor
-                    && source["runtime_type_id"] == row.runtime_type_id
-                    && source["component_type_id"] == row.component_type_id
-                    && source["kind"] == 2
-                    && source["shift"] == 3
-                    && source["dimensions"] == 1
-                    && source["reference_array"] == true
-                    && source["loader"] == "bootstrap"
-                    && source["module"] == "java.base"
-                    && source["metadata_pointer"] == format!("boom_t{}", row.runtime_type_id)
-                    && source["ordinary_LOUT"].is_null()
-                    && proof["original_component_Class"]["id"] == row.component_type_id
-                    && proof["original_component_Class"]["name"] == component.name
-                    && proof["original_component_Class"]["origin"]["loader"] == "bootstrap"
-                    && proof["original_component_Class"]["origin"]["source_id"] == "jdk:java.base"
-                    && proof["original_component_Class"]["origin"]["sha256"]
-                        == component_source.class_file.digest.sha256,
-                "Retained array source identity, namespace or metadata differs"
-            );
-            if template.provenance.loader != "bootstrap" {
-                let resolution = row.loader_resolution.as_ref().context(
-                    "Non-bootstrap array reference needs an explicit loader-resolution source",
-                )?;
-                let dependency: serde_json::Value =
-                    serde_json::from_slice(&resolution.read_verified()?)?;
-                ensure!(
-                    dependency["verified"] == true
-                        && dependency["schema"] == "source_bound_bootstrap_reference_dependency_v1"
-                        && dependency["source_epoch"] == template.parent.source_epoch
-                        && dependency["capture_sha256"] == template.input.capture.digest.sha256
-                        && dependency["class_file_sha256"]
-                            == template.input.class_file.digest.sha256
-                        && dependency["lookup_host_sha256"]
-                            == template.provenance.lookup_host.digest.sha256
-                        && dependency["initiating_loader"] == template.provenance.loader
-                        && dependency["initiating_module"] == template.provenance.module
-                        && dependency["descriptor"] == row.descriptor
-                        && dependency["runtime_type_id"] == row.runtime_type_id
-                        && dependency["component_type_id"] == row.component_type_id
-                        && dependency["resolved_loader"] == "bootstrap"
-                        && dependency["resolved_module"] == "java.base"
-                        && dependency["array_source_proof"]
-                            == serde_json::to_value(&row.source_proof)?,
-                    "Retained array loader-resolution source differs"
-                );
-            }
-        }
+        let arrays = arrays::validate(template, definition.runtime_type_id, plan, &classes)?;
         let mut bindings = BTreeMap::new();
         for row in &plan.bindings {
             ensure!(
@@ -484,6 +401,7 @@ impl<'a> Environment<'a> {
             plan,
             classes,
             names,
+            arrays,
             bindings,
         };
         // Detect loops without assuming dense IDs, including the new definition.
@@ -510,23 +428,15 @@ impl<'a> Environment<'a> {
             J::Array {
                 dimensions: 1,
                 element,
-            } => {
-                let J::Object(name) = element.as_ref() else {
-                    bail!("Unbound primitive array in captured descriptor")
-                };
-                self.array_type(&format!("[L{name};"))?
-            }
+            } => self.array_type(&arrays::descriptor(element)?)?.1,
             J::Array { .. } => bail!("Unbound multidimensional array in captured descriptor"),
         })
     }
-    fn array_type(&self, descriptor: &str) -> Result<Type> {
-        let row = self
-            .plan
-            .retained_arrays
-            .iter()
-            .find(|r| r.descriptor == descriptor)
-            .context("Captured-array emission needs explicit retained array TypeID metadata")?;
-        Ok(Type::MetadataReference(row.runtime_type_id as usize))
+    fn array_type(&self, descriptor: &str) -> Result<(usize, Type)> {
+        self.arrays
+            .get(descriptor)
+            .copied()
+            .with_context(|| format!("Missing retained array TypeID for {descriptor}"))
     }
     fn descriptor(&self, descriptor: &str, receiver: Option<u32>) -> Result<Signature> {
         let mt = symbolic::MethodType::parse(descriptor)?;
@@ -858,11 +768,7 @@ impl StaticLinker for Environment<'_> {
     }
     fn type_target(&self, _: &ClassFile, name: &str) -> Result<(usize, Type)> {
         if name.starts_with('[') {
-            let ty = self.array_type(name)?;
-            let Type::MetadataReference(id) = ty else {
-                unreachable!()
-            };
-            return Ok((id, ty));
+            return self.array_type(name);
         }
         let id = self.id(name)? as usize;
         Ok((id, Type::LinkedObject(id)))
@@ -872,12 +778,17 @@ impl StaticLinker for Environment<'_> {
             return Ok(true);
         }
         Ok(match (from, to) {
+            (Type::Array(kind), Type::LinkedObject(b)) => {
+                b == self.plan.object_type as usize && self.arrays.contains_key(kind.descriptor())
+            }
             (Type::MetadataReference(a), Type::MetadataReference(b)) => {
                 let component = |id| {
                     self.plan
                         .retained_arrays
                         .iter()
-                        .find(|r| r.runtime_type_id as usize == id)
+                        .find(|r| {
+                            r.runtime_type_id as usize == id && r.descriptor.starts_with("[L")
+                        })
                         .map(|r| Type::LinkedObject(r.component_type_id as usize))
                 };
                 match (component(a), component(b)) {
@@ -885,13 +796,8 @@ impl StaticLinker for Environment<'_> {
                     _ => false,
                 }
             }
-            (Type::MetadataReference(a), Type::LinkedObject(b)) => {
-                b == self.plan.object_type as usize
-                    && self
-                        .plan
-                        .retained_arrays
-                        .iter()
-                        .any(|r| r.runtime_type_id as usize == a)
+            (Type::MetadataReference(_), Type::LinkedObject(b)) => {
+                b == self.plan.object_type as usize && self.is_array(from)?
             }
             (Type::LinkedObject(a), Type::LinkedObject(b)) => self
                 .ancestors(u32::try_from(a)?)?
@@ -910,26 +816,19 @@ impl StaticLinker for Environment<'_> {
     ) -> Result<(usize, Type)> {
         ensure!(
             dimensions == 1,
-            "Generated array allocation needs one source-bound reference dimension"
+            "Generated array allocation needs one source-bound dimension"
         );
-        let ty = self.array_type(descriptor)?;
-        let Type::MetadataReference(id) = ty else {
-            unreachable!()
-        };
-        Ok((id, ty))
+        self.array_type(descriptor)
     }
     fn is_array(&self, ty: Type) -> Result<bool> {
-        Ok(
-            matches!(ty, Type::MetadataReference(id) if self.plan.retained_arrays.iter()
-            .any(|r| r.runtime_type_id as usize == id)),
-        )
+        Ok(self.arrays.values().any(|&(_, array)| ty == array))
     }
     fn array_component(&self, ty: Type) -> Result<Option<Type>> {
         Ok(if let Type::MetadataReference(id) = ty {
             self.plan
                 .retained_arrays
                 .iter()
-                .find(|r| r.runtime_type_id as usize == id)
+                .find(|r| r.runtime_type_id as usize == id && r.descriptor.starts_with("[L"))
                 .map(|r| Type::LinkedObject(r.component_type_id as usize))
         } else {
             None
@@ -1036,7 +935,12 @@ impl StaticLinker for Environment<'_> {
                 },
             ) => {
                 ensure!(
-                    matches!(opcode, 0x12 | 0x13) && self.id(name)? == *represented_type,
+                    matches!(opcode, 0x12 | 0x13)
+                        && if name.starts_with('[') {
+                            self.array_type(name)?.0 == *represented_type as usize
+                        } else {
+                            self.id(name)? == *represented_type
+                        },
                     "Class literal source mismatch"
                 );
                 ensure!(

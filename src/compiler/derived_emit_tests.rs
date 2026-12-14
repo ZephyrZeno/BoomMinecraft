@@ -2069,7 +2069,7 @@ fn retain_object_array(f: &mut Fixture) {
             "origin":{"loader":"bootstrap","source_id":"jdk:java.base",
                 "sha256":component.class_file.digest.sha256}}
     });
-    f.plan.retained_arrays.push(RetainedReferenceArray {
+    f.plan.retained_arrays.push(RetainedArray {
         descriptor: "[Ljava/lang/Object;".into(),
         runtime_type_id: 58257,
         component_type_id: 40000,
@@ -2447,7 +2447,10 @@ fn invoke_exact_rejects_basic_mode_wrong_opcode_or_provider() {
 }
 
 fn nonbootstrap_array_fixture() -> Fixture {
-    let mut f = exact_array_fixture();
+    in_application(exact_array_fixture())
+}
+
+fn in_application(mut f: Fixture) -> Fixture {
     let mut provenance = f.template.provenance.clone();
     provenance.loader = "application".into();
     provenance.module = "named.module".into();
@@ -2471,6 +2474,203 @@ fn nonbootstrap_array_fixture() -> Fixture {
         &serde_json::to_vec(&domain).unwrap(),
     );
     f
+}
+
+fn retain_primitive(f: &mut Fixture, desc: &str, marker: u32, tag: u32, shift: u32) {
+    let id = 51000 + marker;
+    let component = 61000 + marker;
+    let proof = serde_json::json!({
+        "verified":true, "schema":"source_bound_retained_primitive_array_v1",
+        "source_epoch": f.template.parent.source_epoch,
+        "primitive_component":{"id":component, "kind":0, "marker_flags":marker,
+            "name":&desc[1..], "defining_loader":"bootstrap", "parent_component":null},
+        "row":{"descriptor":desc, "runtime_type_id":id, "component_type_id":component,
+            "dimensions":1, "reference_array":false, "primitive_tag":tag,
+            "kind":1, "shift":shift, "loader":"bootstrap", "module":"java.base",
+            "loader_slot":0, "module_slot":0, "ordinary_LOUT":null,
+            "metadata_pointer":format!("boom_t{id}")}
+    });
+    f.plan.retained_arrays.push(RetainedArray {
+        descriptor: desc.into(),
+        runtime_type_id: id,
+        component_type_id: component,
+        source_proof: write(
+            f.dir.path(),
+            &format!("primitive-{marker}.json"),
+            &serde_json::to_vec(&proof).unwrap(),
+        ),
+        metadata_pointer: "/row".into(),
+        loader_resolution: None,
+    });
+}
+
+#[test]
+fn primitive_array_descriptors_use_exact_stack_types_and_original_class_ids() {
+    use numeric::ArrayKind as K;
+    for (desc, kind, marker, tag, shift) in [
+        ("[Z", K::Boolean, 0, 260, 0),
+        ("[B", K::Byte, 1, 264, 0),
+        ("[C", K::Char, 2, 261, 1),
+        ("[S", K::Short, 3, 265, 1),
+        ("[I", K::Int, 4, 266, 2),
+        ("[J", K::Long, 5, 267, 3),
+        ("[F", K::Float, 6, 262, 2),
+        ("[D", K::Double, 7, 263, 3),
+    ] {
+        let mut f = fixture(&format!("({desc}){desc}"), &[0x2a, 0xb0], None);
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+        retain_primitive(&mut f, desc, marker, tag, shift);
+        let env = Environment::new(&f.template, &f.definition, &f.plan).unwrap();
+        let ty = Type::Array(kind);
+        assert_eq!(env.array_type(desc).unwrap(), (51000 + marker as usize, ty));
+        assert!(env.is_array(ty).unwrap());
+        assert_eq!(env.array_component(ty).unwrap(), None);
+        assert!(env.assignable(ty, Type::LinkedObject(40000)).unwrap());
+        assert!(
+            !env.is_array(Type::MetadataReference(51000 + marker as usize))
+                .unwrap()
+        );
+        let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+        assert!(out.inputs.contains(&f.plan.retained_arrays[0].source_proof));
+        assert_eq!(out.methods[0].reference_maps[0].local_slots, vec![0]);
+    }
+}
+
+#[test]
+fn primitive_array_access_and_covariance_do_not_confuse_bytes_chars_or_references() {
+    for (opcode, pass) in [(0x33, true), (0x34, false), (0x32, false)] {
+        let mut f = fixture("([B)I", &[0x2a, 3, opcode, 0xac], None);
+        retain_primitive(&mut f, "[B", 1, 264, 0);
+        assert_eq!(emit(&f.template, &f.definition, &f.plan).is_ok(), pass);
+    }
+    let mut f = fixture("([B)[C", &[0x2a, 0xb0], None);
+    retain_primitive(&mut f, "[B", 1, 264, 0);
+    retain_primitive(&mut f, "[C", 2, 261, 1);
+    retain_object_array(&mut f);
+    let env = Environment::new(&f.template, &f.definition, &f.plan).unwrap();
+    let byte = env.array_type("[B").unwrap().1;
+    let objects = env.array_type("[Ljava/lang/Object;").unwrap().1;
+    assert!(!env.assignable(byte, objects).unwrap());
+    assert!(!env.assignable(objects, byte).unwrap());
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
+#[test]
+fn primitive_array_rejects_wrong_layout_component_and_loader() {
+    for (path, value) in [
+        ("/row/shift", serde_json::json!(0)),
+        ("/row/primitive_tag", serde_json::json!(264)),
+        ("/row/module_slot", serde_json::json!(44)),
+        ("/row/loader", serde_json::json!("vanilla-application")),
+        ("/primitive_component/name", serde_json::json!("B")),
+        ("/primitive_component/marker_flags", serde_json::json!(1)),
+        ("/primitive_component/id", serde_json::json!(40000)),
+    ] {
+        let mut f = fixture("([C)[C", &[0x2a, 0xb0], None);
+        retain_primitive(&mut f, "[C", 2, 261, 1);
+        let a = &mut f.plan.retained_arrays[0];
+        let mut proof: serde_json::Value =
+            serde_json::from_slice(&a.source_proof.read_verified().unwrap()).unwrap();
+        *proof.pointer_mut(path).unwrap() = value;
+        a.source_proof = write(
+            f.dir.path(),
+            "wrong-array.json",
+            &serde_json::to_vec(&proof).unwrap(),
+        );
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn application_array_requires_exact_original_component_and_loader_resolution() {
+    let mut f = in_application(fixture(
+        "([Lp/Item;)Ljava/lang/Object;",
+        &[0x2a, 3, 0x32, 0xb0],
+        None,
+    ));
+    let file = write(
+        f.dir.path(),
+        "Item.class",
+        &class(
+            "p/Item",
+            "java/lang/Object",
+            "run",
+            "()I",
+            &[3, 0xac],
+            false,
+        ),
+    );
+    f.plan.original_types.push(OriginalType {
+        runtime_type_id: 40001,
+        class_file: file.clone(),
+    });
+    let proof = serde_json::json!({
+        "verified":true, "schema":"source_bound_retained_application_array_v1",
+        "source_epoch":f.template.parent.source_epoch,
+        "row":{"descriptor":"[Lp/Item;", "runtime_type_id":83000, "component_type_id":40001,
+            "kind":2,"shift":3,"dimensions":1,"reference_array":true,"ordinary_LOUT":null,
+            "metadata_pointer":"boom_t83000","loader":"vanilla-application","module":"<unnamed>",
+            "loader_slot":2,"module_slot":44},
+        "component_module":{"id":44,"loader":2,"name":null},
+        "original_component_Class":{"id":40001,"name":"p/Item",
+            "origin":{"source_id":"some.jar","loader":"vanilla-application","jar_entry":"p/Item.class",
+                "binary_name":"p.Item","sha256":file.digest.sha256}}
+    });
+    for (path, value) in [
+        ("", serde_json::Value::Null),
+        ("/component_module/id", serde_json::json!(66)),
+        (
+            "/original_component_Class/origin/loader",
+            serde_json::json!("bootstrap"),
+        ),
+        (
+            "/original_component_Class/origin/jar_entry",
+            serde_json::json!("p/Other.class"),
+        ),
+        (
+            "/original_component_Class/origin/sha256",
+            serde_json::json!("0".repeat(64)),
+        ),
+        ("/row/component_type_id", serde_json::json!(40000)),
+    ] {
+        let mut v = proof.clone();
+        if !path.is_empty() {
+            *v.pointer_mut(path).unwrap() = value;
+        }
+        let src = write(
+            f.dir.path(),
+            "app-array.json",
+            &serde_json::to_vec(&v).unwrap(),
+        );
+        f.plan.retained_arrays = vec![RetainedArray {
+            descriptor: "[Lp/Item;".into(),
+            runtime_type_id: 83000,
+            component_type_id: 40001,
+            source_proof: src.clone(),
+            metadata_pointer: "/row".into(),
+            loader_resolution: None,
+        }];
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+        let dep = serde_json::json!({"verified":true,"schema":"source_bound_application_reference_dependency_v1",
+            "source_epoch":f.template.parent.source_epoch, "capture_sha256":f.template.input.capture.digest.sha256,
+            "class_file_sha256":f.template.input.class_file.digest.sha256,
+            "lookup_host_sha256":f.template.provenance.lookup_host.digest.sha256,
+            "initiating_loader":"application","initiating_module":"named.module","descriptor":"[Lp/Item;",
+            "runtime_type_id":83000,"component_type_id":40001,
+            "resolved_loader":"vanilla-application","resolved_module":"<unnamed>","array_source_proof":src});
+        f.plan.retained_arrays[0].loader_resolution = Some(write(
+            f.dir.path(),
+            "dep.json",
+            &serde_json::to_vec(&dep).unwrap(),
+        ));
+        let compiled = emit(&f.template, &f.definition, &f.plan);
+        assert_eq!(
+            compiled.is_ok(),
+            path.is_empty(),
+            "{path} {:?}",
+            compiled.err()
+        );
+    }
 }
 
 #[test]
