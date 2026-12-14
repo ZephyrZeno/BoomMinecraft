@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_INVOKE_INT.md) · 无账号服务端 `nogui` 已进入原版 `Main`，通过 Windows 版本检查，当前停在 JNA 的 `fromNative()` 类型转换。
+[最新进展](docs/JNA_BOOLEAN_RETURN.md) · 无账号服务端 `nogui` 已进入原版 `Main`，通过 Windows 版本检查和布尔值转换，当前停在 JNA 的 `Structure.read()`。
 
 ## 文档
 

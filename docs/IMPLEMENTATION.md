@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 布尔值转换（v1033）
+
+接入原始 `W32APITypeMapper$2.fromNative()`。6 次无账号启动均越过该转换，停在 `Structure.read()`。详见[返回分支、分派表与启动记录](JNA_BOOLEAN_RETURN.md)。
+
 ## JNA Windows 版本检查（v1032）
 
 6 次无账号启动均通过汇编 `VerifyVersionInfoW` 调用，随后停在 `W32APITypeMapper$2.fromNative()`。详见[实际调用、系统对照及并发测试](JNA_INVOKE_INT.md)。
