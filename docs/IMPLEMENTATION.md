@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 原生值转换与处理器信息初始化（v1037）
+
+6 次无账号服务端实跑均越过 `NativeMappedConverter.fromNative()`，停在 OSHI 处理器构造器的第一处动态调用。7 个查询函数及 167 个相关原始方法已完成候选编译，仍待接入服务端。详见[运行记录与验证范围](JNA_NATIVE_MAPPED.md)。
+
 ## JNA 指针取值与继承调用（v1036）
 
 7 次无账号服务端启动中，6 次进入原版 `Main`，执行汇编 `getInt` 后停在 `NativeMappedConverter.fromNative()`。另 1 次在类定义时提前退出。详见[指针取值与继承调用](JNA_VALUE_DISPATCH.md)。

@@ -1,6 +1,7 @@
 """Retained ordinary and hidden receivers in original Object tables."""
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 from types import SimpleNamespace
@@ -15,6 +16,78 @@ spec.loader.exec_module(D)
 
 def receiver(cid, parent=1, *methods):
     return dict(type_id=cid, class_id=cid, class_mirror=dict(superclass=parent), methods=list(methods))
+
+
+class NamedInterfaceDispatch(unittest.TestCase):
+    def setUp(self):
+        digest = 'a' * 64
+        self.signature = ('readNative', '(Lpkg/Data;)V')
+        self.raw_methods = [dict(name=n, descriptor=self.signature[1], access=17)
+                            for n in ('read', 'readNative')]
+        self.methods = [dict(m, id=40+i, class_id=20, ordinal=i, code_length=1,
+                             code_sha256=hashlib.sha256(b'\xb1').hexdigest())
+                        for i, m in enumerate(self.raw_methods)]
+        self.record = dict(
+            definition_profile='ordinary-generated-named-Class-v1', type_id=20, class_id=20,
+            raw_class_name='pkg/Proxy', defined_name='pkg.Proxy', runtime_class_name='pkg.Proxy',
+            hidden=False, compiler_definition_key='named-proxy', source_sha256=digest, methods=self.methods,
+            type=dict(id=20, name='pkg/Proxy', source_sha256=digest, ancestors=[6], kind=1),
+            class_mirror=dict(type_id=20, raw_access=17), class_file=dict(digest=dict(sha256=digest)),
+            source_refs=dict(compiler_proof='proof', compiler_links='links'))
+        self.documents = dict(
+            proof=dict(verified=True, link_plan='reservation', original_Classfile=self.record['class_file'],
+                       complete_COFF_equal=True, complete_method_emission_equal=True,
+                       original_Code_CP_PC_and_exception_ranges_preserved=True),
+            reservation=dict(verified=True, link_plan='links', proposed_ClassID=20, proposed_method_UIDs=[40, 41]),
+            links=dict(definition_key='named-proxy', original_types=[]))
+        raw = SimpleNamespace(name='pkg/Proxy', access=17, methods=self.raw_methods, code=lambda m: dict(bytes=b'\xb1'))
+        self.answer = (41, 0)
+        model = SimpleNamespace(inventory={40: (20,), 41: (20,)}, indices={40: 0, 41: 1},
+                                select=lambda cid, uid, interface: self.answer)
+        module = SimpleNamespace(N=None, D=None, receiver_model=lambda *a: (
+            model, dict(raw_ancestry=[dict(class_file=self.record['class_file'])])))
+
+        def checked(ref):
+            return SimpleNamespace(read_bytes=lambda: json.dumps(self.documents[ref]).encode()
+                                   if isinstance(ref, str) else b'class')
+
+        module.__file__ = 'named.py'
+        module.N = module.D = module
+        for mock in (patch.object(D, '_load', return_value=module),
+                     patch.object(D.T.A, 'checked', side_effect=checked),
+                     patch.object(D.T.A, 'artifact', side_effect=lambda name: name),
+                     patch.object(D.T.C.I, 'Source', return_value=raw),
+                     patch.object(D, 'interface_method', return_value=(6, self.signature, True))):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def expand(self, **changes):
+        return D.interface_extension(SimpleNamespace(classes=[]), dict(resolved_method=12, rows=[]),
+                                     {}, [dict(self.record, **changes)])
+
+    def test_same_descriptor_needs_the_correct_name_and_ordinal(self):
+        rows, inputs = self.expand()
+        self.assertEqual(rows, [dict(receiver=20, target=41, error=0)])
+        self.assertIn(self.record['class_file'], inputs)
+        for answer in ((40, 0), (None, 14)):
+            self.answer = answer
+            self.assertRaises(ValueError, self.expand)
+
+    def test_reject_changed_class_or_compiler_identity(self):
+        for change in [dict(class_id=21), dict(hidden=True), dict(source_sha256='b' * 64),
+                       dict(compiler_definition_key='other'), dict(defined_name='other.Proxy')]:
+            self.assertRaises(ValueError, self.expand, **change)
+        for key, values in [('proof', dict(complete_COFF_equal=False)),
+                            ('reservation', dict(proposed_method_UIDs=[41, 40])),
+                            ('reservation', dict(proposed_ClassID=19))]:
+            with patch.dict(self.documents[key], values):
+                self.assertRaises(ValueError, self.expand)
+
+    def test_reject_changed_method_bytes_or_owner(self):
+        for change in [dict(class_id=21), dict(ordinal=0), dict(code_sha256='e' * 64),
+                       dict(code_length=2), dict(access=9)]:
+            with patch.dict(self.methods[1], change):
+                self.assertRaises(ValueError, self.expand)
 
 
 class ExpandedDispatch(unittest.TestCase):

@@ -33,6 +33,60 @@ class ProtectedSupplierTests(unittest.TestCase):
     def test_original_protected_abstract_declaration(self):
         F.check_declaration(self.host, self.host, self.plan['implementation_member'], self.interface)
 
+    def long_plan(self, concrete=False):
+        plan = copy.deepcopy(self.plan)
+        plan.update(rule=F.BOX_RULE, implementation_result='J', instantiated_result='Ljava/lang/Long;',
+                    instantiated_descriptor='()Ljava/lang/Long;',
+                    boxing_member=dict(name='valueOf', descriptor=F.BOX, owner=F.LONG, class_id=6,
+                                       method=17, access=9, loader='bootstrap', source_id='jdk:java.base',
+                                       class_sha256='e' * 64, code_sha256='f' * 64),
+                    ordinary_boxing_target=dict(CallerSensitive=False, signature_polymorphic=False,
+                                                class_sha256='e' * 64))
+        plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = '()J'
+        if concrete:
+            plan['implementation_member'].update(access=4, code_sha256='a' * 64)
+        return plan
+
+    def test_boxed_virtual_result_calls_original_static_value_of(self):
+        for concrete in (False, True):
+            plan = self.long_plan(concrete)
+            F.check_declaration(self.host, self.host, plan['implementation_member'], self.interface)
+            raw = F.F.I.Source(F.generated_class(plan))
+            ops = list(F.F.I.stream(raw.code(raw.methods[2])['bytes']))
+            self.assertEqual([(o['pc'], o['opcode']) for o in ops],
+                             [(0, 42), (1, 180), (4, 182), (7, 184), (10, 176)])
+            self.assertEqual(raw.member(ops[3]['operand']['Constant']),
+                             dict(owner='java/lang/Long', name='valueOf', descriptor=F.BOX, interface=False))
+
+    def test_boxing_rejects_other_owners_access_and_inexact_descriptors(self):
+        plan = self.long_plan()
+        for changes in (dict(name='other'), dict(loader='application'), dict(owner='p/Long'),
+                        dict(descriptor='(I)Ljava/lang/Long;'), dict(source_id='app.jar'),
+                        dict(class_sha256='f' * 64), dict(code_sha256=None), dict(access=1), dict(access=0x109)):
+            with self.assertRaises(ValueError):
+                F.generated_class(dict(plan, boxing_member=dict(plan['boxing_member'], **changes)))
+        for changes in (dict(rule=F.RULE), dict(instantiated_result='Ljava/lang/Object;'),
+                        dict(implementation_result='D'), dict(boxing_member=None)):
+            with self.assertRaises(ValueError):
+                F.generated_class(dict(plan, **changes))
+
+    def test_virtual_array_results_keep_the_exact_component_type(self):
+        for result in ('[J', '[[J', '[Ljava/lang/String;', '[V', '[', '[' * 256 + 'J'):
+            plan = copy.deepcopy(self.plan)
+            plan['implementation_result'] = plan['instantiated_result'] = result
+            plan['instantiated_descriptor'] = '()' + result
+            plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = '()' + result
+            if result in ('[V', '[') or len(result) > 256:
+                with self.assertRaises(ValueError):
+                    F.generated_class(plan)
+                continue
+            raw = F.F.I.Source(F.generated_class(plan))
+            ops = list(F.F.I.stream(raw.code(raw.methods[2])['bytes']))
+            self.assertEqual([o['opcode'] for o in ops], [42, 180, 182, 176])
+            self.assertEqual(raw.member(ops[2]['operand']['Constant'])['descriptor'], '()' + result)
+            with self.assertRaises(ValueError):
+                F.generated_class(dict(plan, instantiated_result='[I', instantiated_descriptor='()[I'))
+
     def test_wrong_host_loader_module_or_supplier(self):
         m = self.plan['implementation_member']
         foreign = dict(self.host['origin'], loader='other')

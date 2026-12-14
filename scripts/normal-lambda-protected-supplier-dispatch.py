@@ -1,4 +1,4 @@
-"""Reconstruct virtual calls made by bound, protected abstract Suppliers.
+"""Reconstruct virtual calls made by bound, protected Suppliers.
 
 Each table is scoped to one original hierarchy and one complete set of
 generated classes. Recompute both after a transformation or loader change.
@@ -101,8 +101,9 @@ def select(sources, cls, declaration):
             if member['access'] & 0x400:
                 require(member['code_sha256'] is None, 'Abstract method cannot own Code')
                 return None
-            require(member['code_sha256'] and member['method'] != declaration['method'],
-                    'A real override with original Code is required')
+            require(member['code_sha256'] and (member['method'] != declaration['method']
+                    or (member == declaration and F.concrete_long(declaration))),
+                    'Expected original override or inherited concrete long declaration')
             F.F.reference_loader_constraints(sources, sources.classes[declaration['class_id']], cls,
                                              [], signature[1][2:])
             return member

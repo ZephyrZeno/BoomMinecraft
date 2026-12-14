@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_VALUE_DISPATCH.md) · 无账号服务端已执行汇编 `getInt`，随后在 `NativeMappedConverter.fromNative()` 停下。
+[最新进展](docs/JNA_NATIVE_MAPPED.md) · 无账号服务端已通过 JNA 原生值转换，目前停在处理器信息初始化。
 
 ## 文档
 

@@ -7,6 +7,7 @@ at its linked address. No table is emitted by this path.
 """
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 
 
@@ -111,6 +112,53 @@ def interface_method(sources, table, sites):
     return owner['id'], signature, abstract
 
 
+def named_interface_target(sources, table, record, signature):
+    """Apply the original resolver to a named class and its loader-qualified ancestry."""
+    named = _load('named-generated-dispatch-source')
+    typ, cid = record['type'], record['type_id']
+    mirror = record['class_mirror']
+    ref = record['class_file']
+    require(record['definition_profile'] == 'ordinary-generated-named-Class-v1'
+            and record['hidden'] is False and not record.get('contract')
+            and cid == typ['id'] == record['class_id'] == mirror['type_id']
+            and typ['kind'] == 1 and typ['name'] == record['raw_class_name']
+            and typ['name'].replace('/', '.') == record['defined_name'] == record['runtime_class_name']
+            and typ['source_sha256'] == ref['digest']['sha256'] == record['source_sha256'],
+            'Inconsistent named receiver identity')
+    proof_ref = record['source_refs']['compiler_proof']
+    links_ref = record['source_refs']['compiler_links']
+    proof = json.loads(T.A.checked(proof_ref).read_bytes())
+    reservation = json.loads(T.A.checked(proof['link_plan']).read_bytes())
+    links = json.loads(T.A.checked(links_ref).read_bytes())
+    require(proof['verified'] and proof['original_Classfile'] == ref and proof['complete_COFF_equal']
+            and proof['complete_method_emission_equal'] and proof['original_Code_CP_PC_and_exception_ranges_preserved']
+            and reservation['verified'] and reservation['link_plan'] == links_ref
+            and reservation['proposed_ClassID'] == cid
+            and reservation['proposed_method_UIDs'] == [m['id'] for m in record['methods']]
+            and links['definition_key'] == record['compiler_definition_key'],
+            'Named receiver does not match its original compiler inputs')
+    model, evidence = named.receiver_model(record, sources.classes, links['original_types'])
+    raw = T.C.I.Source(T.A.checked(ref).read_bytes())
+    require(raw.name == typ['name'] and raw.access == mirror['raw_access'] and not raw.access & 0x600,
+            'Named receiver must be a concrete class')
+    target, error = model.select(cid, table['resolved_method'], True)
+    require(error == 0 and target is not None and model.inventory[target][0] == cid,
+            'Named receiver needs an original, directly declared implementation')
+    ordinal = model.indices[target]
+    method = raw.methods[ordinal]
+    selected = record['methods'][ordinal]
+    code = raw.code(method)
+    require((method['name'], method['descriptor']) == signature == (selected['name'], selected['descriptor'])
+            and selected['id'] == target and selected['class_id'] == cid and selected['ordinal'] == ordinal
+            and selected['access'] == method['access'] and method['access'] & 0x50f == 1
+            and code and code['bytes'] and len(code['bytes']) == selected['code_length']
+            and hashlib.sha256(code['bytes']).hexdigest() == selected['code_sha256'],
+            'Named interface method identity or Code differs')
+    inputs = [proof_ref, proof['link_plan'], links_ref, *[item['class_file'] for item in evidence['raw_ancestry']],
+              *[T.A.artifact(m.__file__) for m in (named, named.N, named.D)]]
+    return target, inputs
+
+
 def interface_extension(sources, table, sites, records):
     """Reconstruct generated implementations without filtering the original receiver set."""
     owner, signature, abstract = interface_method(sources, table, sites)
@@ -131,6 +179,15 @@ def interface_extension(sources, table, sites, records):
         # Default methods with no new receiver keep the original table. A
         # matching receiver would need Java default-method resolution first.
         require(abstract, 'Generated default-method dispatch requires separate resolution')
+        if record.get('definition_profile') == 'ordinary-generated-named-Class-v1':
+            require(cid > last, 'Unordered named interface receiver')
+            uid, refs = named_interface_target(sources, table, record, signature)
+            require(uid not in targets, 'Repeated named interface target')
+            inputs.extend(refs)
+            rows.append(dict(receiver=cid, target=uid, error=0))
+            targets.add(uid)
+            last = cid
+            continue
         require(declared is not None and typ['id'] == cid == record['class_id'] and cid > last
                 and typ['kind'] == 1 and declared in typ['ancestors']
                 and record['class_mirror']['type_id'] == cid,

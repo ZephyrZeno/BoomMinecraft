@@ -87,6 +87,44 @@ class BoundDispatchTests(unittest.TestCase):
         self.members[5] = dict(self.target, class_id=5, method=11, access=0x401, code_sha256=None)
         self.assertEqual(self.table()['rows'][-1], dict(receiver=5, target=None, error=14))
 
+    def test_independent_reader_rejects_a_different_boxing_call(self):
+        case = source.ProtectedSupplierTests()
+        case.setUp()
+        plan = case.long_plan()
+        data = R.F.generated_class(plan)
+        self.assertTrue(R.semantics(data, plan)['independent_generated_Class_semantics'])
+        self.assertEqual(data.count(b'valueOf'), 1)
+        with self.assertRaises(ValueError):
+            R.semantics(data.replace(b'valueOf', b'otherFn'), plan)
+
+    def test_inherited_long_result_and_override_need_all_three_original_bodies(self):
+        case = source.ProtectedSupplierTests()
+        case.setUp()
+        plan = case.long_plan(concrete=True)
+        host = plan['implementation_member']
+        child = dict(self.target, descriptor='()J')
+        self.members.update({3: host, 4: child})
+        with patch.object(T.C, 'source_member', side_effect=lambda s, c, *args: self.members[c['id']]), \
+                patch.object(T.F.F, 'reference_loader_constraints'):
+            table = T.table(self.sources, host, [3, 4, 5])
+        self.assertEqual([row['target'] for row in table['rows']], [9, 10, 10])
+        box = plan['boxing_member']
+        self.selected['selected_classes'] = [dict(name=box['owner'], class_id=6, diagnostic=None,
+                                                  source_sha256=box['class_sha256'])]
+        for m in (host, child, box):
+            self.selected['selected_methods'][str(m['method'])] = dict(
+                class_id=m['class_id'], name=m['name'], descriptor=m['descriptor'],
+                source_sha256=m['class_sha256'], code_sha256=m['code_sha256'])
+            for symbol in (f"boom_m{m['method']}", f"boom_m{m['method']}_body"):
+                self.selected['selected_function_sha256'][symbol] = 'c' * 64
+                self.available.add(symbol)
+        self.available.update({'boom_class6', 'boom_class_ensure32'})
+        route = R.selected_route(plan, table, self.selected, self.available)
+        self.assertFalse(route['direct_declaration_body'])
+        for symbol in self.available:
+            with self.assertRaises(ValueError):
+                R.selected_route(plan, table, self.selected, self.available - {symbol})
+
     def test_invalid_receivers_and_nonvirtual_methods(self):
         for receivers in ([3], [5, 4], [4, 4]):
             with self.assertRaises(ValueError):
