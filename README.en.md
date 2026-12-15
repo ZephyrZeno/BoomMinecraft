@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_INT_REFERENCE_SET.md) · All six account-free runs passed the original integer reference setter. The server did not reach the ready state.
+[Latest progress](docs/JNA_ENUMERATOR_READ.md) · All six account-free runs resolved the address of `Next` on the WMI enumerator. The server did not reach the ready state.
 
 ## Documentation (Chinese)
 
