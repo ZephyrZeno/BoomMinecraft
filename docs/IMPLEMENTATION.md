@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 绑定方法的双精度返回值（v1094）
+
+[本轮记录](BMH_REINVOKE_DOUBLE.md)说明如何从 `Species_L` 读取目标方法，并在汇编调用中保留双精度返回值。已通过独立验证，尚未链接进服务端。
+
 ## 将双精度动态调用接入服务端（v1093）
 
 [本轮记录](DMH_SPECIAL_LINK.md)说明动态类和栈保护如何一起链接。三次测试均进入原版服务端 `Main`，新诊断定位到 `LambdaForm$BMH.reinvoke`，仍未进入世界。

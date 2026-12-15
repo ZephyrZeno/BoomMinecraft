@@ -1,4 +1,4 @@
-"""Qualify complete field-backed BMH Object/int dataflow, not opcode templates.
+"""Qualify complete field-backed BMH dataflow and terminal double returns.
 
 Original final fields, casts, invokeBasic CPs and ClassData remain source-bound.
 The existing bytecode backend owns Code emission. Captured oops are never Code.
@@ -17,14 +17,17 @@ BASE=load('bound_typed_flow','derived-reference-lambdaform-int-source.py')
 R,L,C,N,M,F,A,H,P=BASE.R,BASE.L,BASE.C,BASE.N,BASE.M,BASE.F,BASE.A,BASE.H,BASE.P
 require,PROFILE,mixed_occupancy=BASE.require,BASE.PROFILE,BASE.mixed_occupancy
 SCHEMA='source_bound_BMH_exact_Object_int_dataflow_v1'
+DOUBLE_SCHEMA='source_bound_BMH_terminal_double_v1'
 OBJECT='Ljava/lang/Object;'
+BOUND='java/lang/invoke/LambdaForm$BMH'
 
 
-def signature(descriptor,*,allow_zero_user=False):
+def signature(descriptor,*,allow_zero_user=False,allow_double=False):
     require(isinstance(descriptor,str),'Original typed descriptor required')
     parameters,result=C.P.signature(descriptor)
     require((parameters or allow_zero_user)and len(parameters)<=31 and all(p in(OBJECT,'I')for p in parameters)and
-            result in(OBJECT,'I','V'),'Exact bounded Object/int parameters and Object/int/void result required')
+            (result in(OBJECT,'I','V') or (allow_double and result=='D')),
+            'Expected bounded Object/int parameters and an admitted result type')
     return parameters,result
 
 
@@ -33,7 +36,24 @@ def object_parameters(descriptor,*,allow_zero_user=False):
     return len(signature(descriptor,allow_zero_user=allow_zero_user)[0])
 
 
-entry_shape,DATAFLOW_SOURCE_INVERSE=H.project(BASE.entry_shape,[
+def terminal_double(raw, code, program, position, stack, expression, result_descriptor):
+    """A double occupies two Java stack slots and carries no GC reference."""
+    require(raw.name == BOUND and result_descriptor == 'D' and not stack and
+            position == len(program)-2 and program[-1]['opcode'] == 175,
+            'A bound double call must feed the final dreturn directly')
+    require(code['max_stack'] >= 2, 'A double result needs two Java stack slots')
+    stack.append(dict(kind='double', type='D', expression=expression))
+
+
+def terminal_result(opcode, descriptor, pop, effects):
+    require(opcode == {'I': 172, 'D': 175, OBJECT: 176, 'V': 177}[descriptor],
+            'Exact original terminal result type required')
+    if descriptor == 'V':
+        return dict(void_effects=effects)
+    return pop({'I': 'int', 'D': 'double', OBJECT: 'reference'}[descriptor])['expression']
+
+
+SHARED_EDITS=[
     ("parameter_count = object_parameters(method['descriptor'])","parameter_descriptors,result_descriptor=signature(method['descriptor']);parameter_count=len(parameter_descriptors)"),
     ("method['name'] == 'invoke' and method['descriptor'].endswith(')I')","N.static_entry_pair(raw.methods)==method and parameter_descriptors[0]==OBJECT"),
     ("locals_ = {i: reference('java/lang/Object', dict(parameter=i)) for i in range(parameter_count)}",
@@ -45,20 +65,59 @@ entry_shape,DATAFLOW_SOURCE_INVERSE=H.project(BASE.entry_shape,[
     ("elif opcode == 172:\n            result = pop('int')['expression']\n            require(not stack and position == len(program) - 1, 'One complete terminal ireturn required')",
      "elif opcode in(172,176,177):\n            require(opcode=={'I':172,OBJECT:176,'V':177}[result_descriptor],'Exact original terminal result type required')\n            result=dict(void_effects=effects)if opcode==177 else pop('int'if opcode==172 else'reference')['expression']\n            require(not stack and position==len(program)-1,'Complete original terminal return with no discarded operand required')"),
     ("entry_result_descriptor='I')","entry_result_descriptor=result_descriptor,parameter_descriptors=parameter_descriptors)")
-],dict(signature=signature,OBJECT=OBJECT,N=N))
+]
+
+# Other LambdaForm profiles reuse the original edit list without BMH result rules.
+_shared_entry, DATAFLOW_SOURCE_INVERSE = H.project(
+    BASE.entry_shape, SHARED_EDITS, dict(signature=signature, OBJECT=OBJECT, N=N))
+
+
+def double_signature(descriptor, *, allow_zero_user=False):
+    return signature(descriptor, allow_zero_user=allow_zero_user, allow_double=True)
+
+
+def double_edit(before, after):
+    if before.startswith('else:'):
+        after += """
+            elif call_result == 'D':
+                terminal_double(raw, code, program, position, stack, expression, result_descriptor)"""
+    elif before.startswith('elif opcode == 172:'):
+        after = """elif opcode in (172, 175, 176, 177):
+            result = terminal_result(opcode, result_descriptor, pop, effects)
+            require(not stack and position == len(program)-1, 'Complete terminal return required')"""
+    return before, after
+
+
+_double_entry, DOUBLE_FLOW_INVERSE = H.project(
+    BASE.entry_shape, [double_edit(*edit) for edit in SHARED_EDITS],
+    dict(signature=double_signature, OBJECT=OBJECT, N=N,
+         terminal_double=terminal_double, terminal_result=terminal_result))
+
+
+def entry_shape(raw):
+    if raw.methods and raw.methods[0]['descriptor'].endswith(')D'):
+        require(getattr(raw, 'name', None) == BOUND, 'Expected a bound LambdaForm for a double result')
+        return _double_entry(raw)
+    return _shared_entry(raw)
+
 
 _qualify,QUALIFIER_SOURCE_INVERSE=H.project(R.qualify,[
     ("'java/lang/invoke/LambdaForm$MH'","'java/lang/invoke/LambdaForm$BMH'")
 ],dict(entry_shape=entry_shape,SCHEMA=SCHEMA,__file__=__file__))
 
 
+def schema_for(shape):
+    return DOUBLE_SCHEMA if shape['entry_result_descriptor']=='D' else SCHEMA
+
+
 def qualify(sources,parent,capture):
     proof=_qualify(sources,parent,capture);raw=C.I.Source(N.checked(proof['class_file']).read_bytes())
     require(not raw.code(raw.methods[1])['handlers'],'Separate ClassData initializer handler qualification required')
-    proof.update(entry_result_descriptor=proof['entry_shape']['entry_result_descriptor'],
+    proof.update(schema=schema_for(proof['entry_shape']),entry_result_descriptor=proof['entry_shape']['entry_result_descriptor'],
                  input_parameter_descriptors=proof['entry_shape']['parameter_descriptors'],
                  signature_domains=len(proof['entry_shape']['invoke_sites']),synthetic_reference_result=False,
-                 ordered_call_expressions_preserved=True,dataflow_Source_inverse=DATAFLOW_SOURCE_INVERSE,
+                 ordered_call_expressions_preserved=True,dataflow_Source_inverse=(DOUBLE_FLOW_INVERSE if proof['entry_shape']['entry_result_descriptor']=='D'
+                                          else DATAFLOW_SOURCE_INVERSE),
                  qualifier_Source_inverse=QUALIFIER_SOURCE_INVERSE)
     proof['inputs'] += [A.artifact(module.__file__)for module in(BASE,R,P,H,P.MIX)]
     for ref in proof['inputs']:A.checked(ref)

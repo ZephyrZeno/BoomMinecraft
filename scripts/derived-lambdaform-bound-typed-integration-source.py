@@ -18,7 +18,7 @@ H,require=F.H,F.require
 
 def original(namespace):
     proof=F.N.read(namespace['definition_source']);raw=F.C.I.Source(F.N.checked(proof['class_file']).read_bytes())
-    require(proof['verified']and proof['schema']==F.SCHEMA and raw.name=='java/lang/invoke/LambdaForm$BMH'and
+    require(proof['verified']and proof['schema']==F.schema_for(proof['entry_shape']) and raw.name=='java/lang/invoke/LambdaForm$BMH'and
             proof['entry_shape']==F.entry_shape(raw)and F.N.checked(namespace['class_file']).read_bytes()==F.N.checked(proof['class_file']).read_bytes()and
             all(row['typed_bound_dataflow_source']==namespace['definition_source']for row in namespace['slots']),
             'Whole exact original typed BMH cohort required')
@@ -70,7 +70,7 @@ def project_queries(namespace,current_units):
 def review_sites(shape,carrier,namespace,bspc,sorts,assembly):
     proof,raw=original(namespace);require(shape==proof['entry_shape'],'Original typed dataflow shape required')
     require(len(sorts)==bspc['type_capacity']==namespace['type_capacity'],'Complete current type sort domain required')
-    ids=bspc['canonical_type_ids'];require(all(ids[k]==v for k,v in T.TYPE_IDS.items())and sorts[ids['Object']]==1 and sorts[ids['I']]==6 and sorts[ids['V']]==10 and sorts[4941]==1,'Original canonical Object/int/void/MH identities required')
+    ids=bspc['canonical_type_ids'];require(all(ids[k]==v for k,v in T.TYPE_IDS.items())and sorts[ids['Object']]==1 and sorts[ids['I']]==6 and sorts[ids['D']]==9 and sorts[ids['V']]==10 and sorts[4941]==1,'Original canonical Object/int/double/void/MH identities required')
     expected={row['constant']:row for row in shape['invoke_sites']};require(expected and len(expected)==len(shape['invoke_sites'])and len(carrier['slots'])==len(namespace['slots']),'Every original CP and reserved caller required')
     rows=[]
     for slot,reserved in zip(carrier['slots'],namespace['slots']):

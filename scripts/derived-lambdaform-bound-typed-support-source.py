@@ -13,21 +13,27 @@ F=load('bound_typed_support_contract','derived-lambdaform-bound-typed-source.py'
 BASE=load('bound_typed_support_retained','derived-reference-lambdaform-multidomain-support-source.py')
 T=load('bound_typed_support_sort_table','derived-reference-lambdaform-int-support-source.py')
 B,L,H,require=BASE.B,BASE.L,BASE.H,F.require
-TYPE_IDS,check_current_types=T.TYPE_IDS,T.check_current_types
+TYPE_IDS=dict(T.TYPE_IDS,D=109943)
+
+
+def check_current_types(assembly, type_capacity):
+    model=T.check_current_types(assembly,type_capacity)
+    require(model['canonical_type_ids']['D']==TYPE_IDS['D'], 'Expected the original double type ID')
+    return model
 
 
 def argument_types(descriptor,*,allow_zero_user=False):
-    return [TYPE_IDS['Object'if p==F.OBJECT else'I']for p in F.signature(descriptor,allow_zero_user=allow_zero_user)[0]]
+    return [TYPE_IDS['Object'if p==F.OBJECT else'I']for p in F.signature(descriptor,allow_zero_user=allow_zero_user,allow_double=True)[0]]
 
 
 def return_type_id(descriptor):
-    return TYPE_IDS[{F.OBJECT:'Object','I':'I','V':'V'}[F.signature(descriptor,allow_zero_user=True)[1]]]
+    return TYPE_IDS[{F.OBJECT:'Object','I':'I','V':'V','D':'D'}[F.signature(descriptor,allow_zero_user=True,allow_double=True)[1]]]
 
 
 _validated,VALIDATOR_SOURCE_INVERSE=H.project(B._validated_slots,[
-    ("109940 if special and site['invocation_descriptor'].endswith(')I')","109940 if (special or static_entry) and site['invocation_descriptor'].endswith(')I')"),
-    ("(dmh or delegate) and site['invocation_descriptor'].endswith(')V')","(dmh or delegate or static_entry) and site['invocation_descriptor'].endswith(')V')"),
-],dict(_mh_mixed_descriptor=argument_types))
+    ("expected_return = 109940 if special",
+     "expected_return = return_type_id(site['invocation_descriptor']) if static_entry else 109940 if special"),
+],dict(_mh_mixed_descriptor=argument_types,return_type_id=return_type_id))
 validate_sites,SITE_SOURCE_INVERSE=H.project(BASE.validate_sites,[
     ('len(expected)>1','len(expected)>=1'),
     ("argc=F.object_parameters(original['invocation_descriptor'])","types=argument_types(original['invocation_descriptor'],allow_zero_user=True);argc=len(types)"),

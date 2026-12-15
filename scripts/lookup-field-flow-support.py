@@ -1,4 +1,4 @@
-"""Emit ClassData support for getter and special entries captured on a separate diagnostic link."""
+"""Emit ClassData support for field-backed and special entries captured on a separate diagnostic link."""
 from pathlib import Path
 import importlib.util
 
@@ -13,6 +13,8 @@ def load(name):
 FLOW = load('lookup-field-flow-source')
 SUPPORT = load('derived-lambdaform-ordinary-field-support-source')
 SPECIAL = load('derived-lambdaform-special-support-source')
+BOUND = load('derived-lambdaform-bound-typed-support-source')
+SUPPORT_BY_FAMILY = {'field': SUPPORT, 'special': SPECIAL, 'bound_double': BOUND}
 TOOLS = FLOW.ROUTE.GROUPS.K.CAP.B
 require = FLOW.require
 
@@ -22,7 +24,7 @@ def definition(io, preflight, target, capture, *, family='field'):
     request = io.read(capture)
     observed = request['parent_build']
     proof = preflight['proof']
-    require(preflight['verified'] and preflight['family'] == family and family in ('field', 'special') and proof['verified']
+    require(preflight['verified'] and preflight['family'] == family and family in SUPPORT_BY_FAMILY and proof['verified']
             and preflight['selected_target'] == target and preflight['observed_build'] == observed != target
             and proof['parent_build'] == observed and proof['capture'] == capture
             and proof['class_file'] == request['classfile'] and not preflight['clean_class_bytes_claimed'],
@@ -48,8 +50,8 @@ def definition(io, preflight, target, capture, *, family='field'):
 def adapter(io, preflight_ref, *, family='field'):
     """Use a private reader for this compilation, preserving the clean parent for native providers."""
     preflight = io.read(preflight_ref)
-    require(family in ('field', 'special') and family == preflight['family'], 'Wrong adapter family')
-    support = SUPPORT if family == 'field' else SPECIAL
+    require(family in SUPPORT_BY_FAMILY and family == preflight['family'], 'Wrong adapter family')
+    support = SUPPORT_BY_FAMILY[family]
     for pin in preflight['inputs']:
         io.checked(pin)
 
@@ -64,7 +66,10 @@ def adapter(io, preflight_ref, *, family='field'):
         return proof
 
     reader = TOOLS.shadow(support.F, qualify=qualify)
-    validate = TOOLS.clone(support.validate, F=reader)
+    if family == 'bound_double':
+        validate = TOOLS.clone(support._validate, F=reader)
+    else:
+        validate = TOOLS.clone(support.validate, F=reader)
     initialize = TOOLS.clone(support._assembly, F=reader, validate=validate)
     render = TOOLS.clone(support.assembly, _assembly=initialize, F=reader)
     return TOOLS.shadow(support, F=reader, validate=validate, assembly=render)

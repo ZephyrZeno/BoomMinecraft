@@ -19,15 +19,24 @@ SPREAD = load('derived-lambdaform-spread-source')
 TYPED = load('derived-lambdaform-reference-typed-source')
 FIELD = load('derived-lambdaform-ordinary-field-source')
 SPECIAL = load('derived-lambdaform-special-source')
+BOUND = load('derived-lambdaform-bound-typed-source')
 GROUPS = load('lookup-class-request-groups')
 F, require = BATCH.F, BATCH.require
-FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD, special=SPECIAL)
+FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD, special=SPECIAL, bound_double=BOUND)
+
+
+def proof_schema(family):
+    return BOUND.DOUBLE_SCHEMA if family == 'bound_double' else FAMILIES[family].SCHEMA
 
 
 def family_for_raw(raw):
     require(raw.methods, 'Expected a concrete original method')
     body = raw.code(raw.methods[0])
     require(body is not None, 'Missing original method body')
+    if getattr(raw, 'name', None) == BOUND.BOUND:
+        shape = BOUND.entry_shape(raw)
+        require(shape['entry_result_descriptor'] == 'D', 'Expected a bound double return')
+        return 'bound_double'
     if raw.methods[0]['name'] == 'invokeSpecial':
         require(raw.name == 'java/lang/invoke/LambdaForm$DMH', 'Expected an original DMH entry')
         SPECIAL.entry_shape(raw)
@@ -70,12 +79,13 @@ def qualify(io, sources, group, target, clean_pe):
     cls = group['original_classes'][0]
     raw = F.C.I.Source(io.checked(cls).read_bytes())
     family = family_for_raw(raw)
-    expected = 'java/lang/invoke/LambdaForm$DMH' if family == 'special' else 'java/lang/invoke/LambdaForm$MH'
+    expected = {'special': 'java/lang/invoke/LambdaForm$DMH',
+                'bound_double': BOUND.BOUND}.get(family, 'java/lang/invoke/LambdaForm$MH')
     require(raw.name == group['original_name'] == expected, 'Unexpected original LambdaForm family')
     reader = FAMILIES[family]
     proof = reader.qualify(sources, replay['observed_build'], group['captures'][0])
     require(proof['verified'] and proof['parent_build'] == replay['observed_build'] != target
-            and proof['class_file'] == cls and proof['schema'] == reader.SCHEMA,
+            and proof['class_file'] == cls and proof['schema'] == proof_schema(family),
             'Original source verification failed')
     inputs = [*replay['inputs'], *proof['inputs'], io.artifact(__file__), io.artifact(BATCH.__file__),
               io.artifact(reader.__file__)]

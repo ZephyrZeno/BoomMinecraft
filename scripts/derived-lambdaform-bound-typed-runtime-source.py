@@ -20,7 +20,7 @@ def private_load(name):
     def slot_shape(slot,*args):
         if not slot.get('typed_bound_dataflow_source'):return original(slot,*args)
         proof=F.N.read(slot['typed_bound_dataflow_source']);blob=F.N.checked(slot['class_file']).read_bytes();raw=F.C.I.Source(blob)
-        F.require(proof['verified']and proof['schema']==F.SCHEMA and raw.name=='java/lang/invoke/LambdaForm$BMH'and
+        F.require(proof['verified']and proof['schema']==F.schema_for(proof['entry_shape']) and raw.name=='java/lang/invoke/LambdaForm$BMH'and
                   slot['source_sha256']==hashlib.sha256(blob).hexdigest()and F.N.checked(proof['class_file']).read_bytes()==blob and
                   proof['entry_shape']==F.entry_shape(raw),'Whole typed original bound LF required before its private metadata bridge')
         return bound(slot,*args)

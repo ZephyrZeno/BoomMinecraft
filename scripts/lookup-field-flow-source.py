@@ -1,4 +1,4 @@
-"""Validate and reserve captured getter and DMH LambdaForms on the clean image."""
+"""Validate and reserve captured field-backed and DMH LambdaForms on the clean image."""
 from pathlib import Path
 import importlib.util
 from types import SimpleNamespace
@@ -76,6 +76,10 @@ def reserve_special_double(io, sources, context, preflight_ref, proof_ref, bindi
     return _reserve('special', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
 
 
+def reserve_bound_double(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
+    return _reserve('bound_double', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
+
+
 def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
     """Assign new identities only after validating the observation and the retained kernel."""
     target, previous = context['actual_parent_ref'], context['namespace_ref']
@@ -84,6 +88,10 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
     reader = ROUTE.FAMILIES[family]
     if family == 'field':
         label, scope = 'ordinary_field_dataflow_source', 'Original static reference getter'
+    elif family == 'bound_double':
+        require(proof.get('entry_result_descriptor') == 'D' and proof.get('raw_class_name') == reader.BOUND,
+                'Expected an original double-returning bound entry')
+        label, scope = 'typed_bound_dataflow_source', 'Original double-returning BMH entry'
     else:
         require(family == 'special' and proof.get('entry_result_descriptor') == 'D',
                 'Expected a double-returning DMH special request')
@@ -107,7 +115,7 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
     require(observed != target and diagnostic['clean_actual'] == target
             and diagnostic['clean_PE'] == context['current_PE'] and diagnostic['diagnostic_kernel_after_error_only']
             and receipt['verified'] and receipt['target_build'] == target and receipt['actual_build'] == observed
-            and proof['verified'] and proof['parent_build'] == observed and proof['schema'] == reader.SCHEMA,
+            and proof['verified'] and proof['parent_build'] == observed and proof['schema'] == ROUTE.proof_schema(family),
             'Independent observed class and selected target required')
     require(preflight['observed_build'] == observed and diagnostic['namespace'] == previous
             and diagnostic['Original_Game_Main_call_preserved'] and receipt['actual_PE'] != context['current_PE'],
