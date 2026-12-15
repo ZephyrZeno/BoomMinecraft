@@ -42,15 +42,54 @@ def inventory(coff):
     return total
 
 
-def assemble(objects, read_object, read_source, paired):
+def _retained(previous, outputs):
+    """Validate the ordered mapping from a verified parent build, before emitting code."""
+    originals, plan = previous
+    require(len(outputs) >= len(originals), 'Cannot truncate the parent build')
+    projected = plan['objects']
+    rows = {}
+    helper = None
+    total = 0
+    digest = sha256(SOURCE.STACK_CHECK).hexdigest()
+    for row in plan['changes']:
+        index, policy = row['index'], row['policy']
+        if index is None:
+            require(helper is None and policy == dict(sites=0, projected_sha256=digest)
+                    and projected and row['object'] and row['object'] == projected[-1], 'Wrong stack helper')
+            helper = row
+            continue
+        require(type(index) is int and 0 <= index < len(originals) and index not in rows
+                and index < len(projected) and row['object'] == projected[index] != originals[index],
+                'Invalid parent slot or duplicate specialization')
+        require(policy['helper_sha256'] == digest and policy['fast_depth'] == SOURCE.FAST_DEPTH
+                and policy['max_depth'] == SOURCE.MAX_DEPTH and policy['min_remaining'] == SOURCE.MIN_REMAINING
+                and policy['sites'] > 0 and sum(policy['registers'].values()) == policy['sites'],
+                'Cannot reuse a different stack policy')
+        rows[index] = row
+        total += policy['sites']
+    require(total == plan['sites'] and bool(total) == bool(helper)
+            and len(projected) == len(originals) + bool(helper)
+            and all(i in rows or projected[i] == obj for i, obj in enumerate(originals)),
+            'Incomplete parent projection')
+    return {i: row for i, row in rows.items() if outputs[i] == originals[i]}, helper
+
+
+def assemble(objects, read_object, read_source, paired, *, previous=None):
     """Preserve object order. The assembler returns a reference and two COFF digests.
 
     read_source receives the object index and reference so equal filenames in
     separate input directories cannot select the wrong logical owner. The
     helper uses index None. All assembler outputs must be tied to these exact
-    source bytes; checks on the fully linked machine code run separately.
+    source bytes. Checks on the fully linked machine code run separately.
+
+    For incremental builds pass (original_objects, verified_plan) as previous.
+    References must be immutable and content-addressed. read_object verifies
+    those identities, including reused outputs. Replacements keep their slot,
+    additions precede the single helper. Never feed a projected object back
+    through the emitter as if it were an original.
     """
     outputs, changes = list(objects), []
+    retained, prior_helper = _retained(previous, outputs) if previous else ({}, None)
     sites = 0
 
     def build(index, code, policy):
@@ -67,12 +106,23 @@ def assemble(objects, read_object, read_source, paired):
 
     for index, obj in enumerate(outputs):
         count = inventory(read_object(obj))
-        if count:
+        if index in retained:
+            row = retained[index]
+            require(row['policy']['sites'] == count, 'Parent guard count differs from the original object')
+            read_object(row['object'])
+            outputs[index] = row['object']
+            changes.append(row)
+            sites += count
+        elif count:
             code, policy = SOURCE.project(read_source(index, obj), count)
             outputs[index] = build(index, code, policy)
             require(outputs[index] != obj, 'Original object still selected after assembly')
             sites += count
-    if sites:
+    if sites and prior_helper:
+        read_object(prior_helper['object'])
+        outputs.append(prior_helper['object'])
+        changes.append(prior_helper)
+    elif sites:
         helper = SOURCE.STACK_CHECK
         outputs.append(build(None, helper, dict(sites=0, projected_sha256=sha256(helper).hexdigest())))
     return dict(objects=outputs, changes=changes, sites=sites)

@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JAVA_STACK_BUDGET.md) · The server reached its main method in 4 of 7 runs. It now stops at `Union.getFieldOrder()` in JNA.
+[Latest progress](docs/UNION_FIELD_ORDER.md) · The server reached its main method in 5 of 6 runs. The JNA `OaIdl.DATE()` constructor is still missing.
 
 ## Documentation (Chinese)
 

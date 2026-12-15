@@ -155,6 +155,57 @@ class Batch(unittest.TestCase):
                     return dict(self.pair(i, code), **{field: ''})
                 self.batch.assemble([self.method], bytes, lambda i, _: METHOD, mismatch)
 
+    def test_reuse_and_append_keep_one_helper(self):
+        def read(obj):
+            return obj if isinstance(obj, bytes) else obj.encode()
+
+        first = self.batch.assemble([self.method, self.data], read, lambda i, _: METHOD, self.pair)
+        calls = []
+
+        def assemble(i, code):
+            calls.append(i)
+            return self.pair(i, code)
+
+        second = self.batch.assemble([self.method, self.data, self.method], read, lambda i, _: LAMBDA,
+                                     assemble, previous=([self.method, self.data], first))
+        self.assertEqual(calls, [2])
+        self.assertEqual(second['objects'], ['new-0', self.data, 'new-2', 'new-None'])
+        self.assertEqual(second['sites'], 2)
+        self.assertEqual(second['changes'][0], first['changes'][0])
+        self.assertEqual(second['changes'][1]['policy']['registers'], {'rbx': 1})
+
+    def test_replaced_slot_and_removal_of_final_guard(self):
+        old = self.batch.assemble([self.method], bytes, lambda i, _: METHOD, self.pair)
+        prior = ([self.method], old)
+        result = self.batch.assemble([self.data], bytes, None, None, previous=prior)
+        self.assertEqual(result, dict(objects=[self.data], changes=[], sites=0))
+        changed = self.obj(self.code + b'\x90')
+
+        def assemble(i, code):
+            return dict(self.pair(i, code), object='rebuilt')
+
+        next_plan = self.batch.assemble([changed], lambda obj: obj, lambda i, _: LAMBDA,
+                                        assemble, previous=prior)
+        self.assertEqual(next_plan['objects'], ['rebuilt', 'new-None'])
+        self.assertEqual(next_plan['changes'][0]['policy']['registers'], {'rbx': 1})
+
+    def test_recheck_cached_bytes_and_policy(self):
+        for broken in ('object', 'helper', 'policy', 'duplicate', 'count'):
+            old = self.batch.assemble([self.method], bytes, lambda i, _: METHOD, self.pair)
+            if broken == 'policy':
+                old['changes'][0]['policy']['max_depth'] += 1
+            elif broken == 'duplicate':
+                old['changes'].append(old['changes'][0])
+            elif broken == 'count':
+                old['sites'] = 2
+
+            def read(ref):
+                if ref == {'object': 'new-0', 'helper': 'new-None'}.get(broken):
+                    raise ValueError('Cached file changed')
+                return ref
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                self.batch.assemble([self.method], read, None, None, previous=([self.method], old))
+
 
 class Linked(unittest.TestCase):
     def setUp(self):

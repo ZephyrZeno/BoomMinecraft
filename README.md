@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JAVA_STACK_BUDGET.md) · 服务端 7 次验证中有 4 次进入主方法，当前停在 JNA 的 `Union.getFieldOrder()`。
+[最新进展](docs/UNION_FIELD_ORDER.md) · 服务端 6 次验证中有 5 次进入主方法，当前缺少 JNA 的 `OaIdl.DATE()` 构造方法。
 
 ## 文档
 
