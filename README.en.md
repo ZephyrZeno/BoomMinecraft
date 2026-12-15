@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/OLE32_PROXY.md) · All six account-free runs entered the server’s main method and initialized the Ole32 proxy. Startup now stops at the Windows COM initialization call.
+[Latest progress](docs/JNA_COM.md) · All six account-free runs initialized COM and released it on the same thread. CoInitializeSecurity is the next unsupported call.
 
 ## Documentation (Chinese)
 

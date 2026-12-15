@@ -44,6 +44,16 @@ def replace_once(text, anchor, replacement):
     return text.replace(anchor, replacement)
 
 
+def query_dispatch(core):
+    """Render the invokeInt body shared with later platform extensions."""
+    dispatch = replace_once(core, ' cmp edx,JII_LENGTH\n', ' JPQ_SELECT\n cmp edx,JII_LENGTH\n')
+    mark = ' ; Only borrow a live reference owned by this JNA library table.\n'
+    dispatch = replace_once(dispatch, mark, mark + ' lea rdi,jii_symbol\njii_library:\n')
+    dispatch = replace_once(dispatch, ' inc jsl_busy\n inc jii_active\n',
+                            ' inc jsl_busy\n JPQ_DISPATCH\n inc jii_active\n')
+    return dispatch
+
+
 def project(previous, binding, prior):
     """Keep the version implementation and its reader lifetime checks in one owner."""
     memory = validate(binding, prior)
@@ -67,11 +77,7 @@ def project(previous, binding, prior):
             require(previous.count(line) == 1, 'Conflicting import')
         else:
             extra += line
-    dispatch = replace_once(core, ' cmp edx,JII_LENGTH\n', ' JPQ_SELECT\n cmp edx,JII_LENGTH\n')
-    mark = ' ; Only borrow a live reference owned by this JNA library table.\n'
-    dispatch = replace_once(dispatch, mark, mark + ' lea rdi,jii_symbol\njii_library:\n')
-    dispatch = replace_once(dispatch, ' inc jsl_busy\n inc jii_active\n',
-                            ' inc jsl_busy\n JPQ_DISPATCH\n inc jii_active\n')
+    dispatch = query_dispatch(core)
     drain = ' mov jsl_stopping,1\n jmp jsl_drain_done\n'
     previous = replace_once(previous, drain, ' call jpq_drain\n test ebx,ebx\n cmovz ebx,eax\n' + drain)
     code = f'JPQ_MEMORY TEXTEQU <{layout}>\n' + KERNEL.read_text('utf8') + dispatch

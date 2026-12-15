@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## COM 线程初始化与释放（v1059）
+
+6 次普通启动均完成了 CoInitializeEx 和同线程清理。2 次独立诊断把下一处调用定位到 CoInitializeSecurity。详见[线程绑定与实测结果](JNA_COM.md)。
+
 ## Ole32 代理初始化（v1058）
 
 6 次普通启动均完成代理初始化，随后在调用 Windows COM 时退出。4 次独立诊断中有 2 次在进入主方法前退出。详见[启动记录与未支持的调用](OLE32_PROXY.md)。
