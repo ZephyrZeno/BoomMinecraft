@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 原生指针读取（v1065）
+
+6 次无账号测试均进入服务端主方法。汇编运行时已读回 WMI 接口指针，下一处停止发生在 OleAuto 动态代理的类匹配阶段。详见[指针读取和代理编译验证](JNA_POINTER_LOAD.md)。
+
 ## JNA 输出指针的 Java 读取路径（v1064）
 
 已链接原始方法 PointerByReference.getValue。6 次无账号启动中有 5 次到达原生指针读取请求，另 1 次提前退出。详见[调用路径及运行记录](JNA_POINTER_GET_VALUE.md)。
