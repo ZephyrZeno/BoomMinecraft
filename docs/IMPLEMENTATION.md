@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 宽字符串写入（v1069）
+
+3 次无账号启动进入服务端主方法，各向原生内存写入 22 字节。另 3 次在进入主方法前退出。详见[写入验证和两处停点](JNA_WIDE_STORE.md)。
+
 ## JNA 宽字符串转换与接口分派（v1068）
 
 6 次无账号启动均越过 `WString.toString()`，停在 `NativeString` 构造方法中的宽字符串写入。详见[两种调用方式与原生写入依赖](JNA_WSTRING_DISPATCH.md)。

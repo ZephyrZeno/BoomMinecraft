@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_WSTRING_DISPATCH.md) · All six account-free runs reached the server main method and passed string conversion. Each stopped at a Windows wide string write.
+[Latest progress](docs/JNA_WIDE_STORE.md) · Three of six account-free runs reached the server main method and wrote a wide string. The other three stopped during class definition.
 
 ## Documentation (Chinese)
 
