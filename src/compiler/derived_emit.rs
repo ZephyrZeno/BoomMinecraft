@@ -1799,6 +1799,29 @@ impl StaticLinker for Environment<'_> {
                             && matches!(signature.arguments.first(), Some(Type::LinkedObject(_)))),
                     "Virtual signature-polymorphic call requires its explicit reference receiver"
                 );
+                let method_type = symbolic::MethodType::parse(descriptor)?;
+                // A special call already carries its receiver. MemberName is
+                // control data in the last slot, never the receiver itself.
+                if matches!(signature.result, Type::F64) {
+                    ensure!(
+                        signature_kind == 3
+                            && owner == "java/lang/invoke/MethodHandle"
+                            && name == "linkToSpecial"
+                            && method.descriptor == "([Ljava/lang/Object;)Ljava/lang/Object;"
+                            && matches!(method_type.result, symbolic::JavaType::Double)
+                            && method_type.parameters.len() >= 2
+                            && matches!(method_type.parameters.first(),
+                                Some(symbolic::JavaType::Object(name)) if name == "java/lang/Object")
+                            && method_type.parameters[1..method_type.parameters.len() - 1]
+                                .iter()
+                                .all(|ty| {
+                                    matches!(ty, symbolic::JavaType::Int)
+                                        || matches!(ty, symbolic::JavaType::Object(name)
+                                            if name == "java/lang/Object")
+                                }),
+                        "Double result requires linkToSpecial with an explicit Object receiver"
+                    );
+                }
                 ensure!(
                     !signature.arguments.is_empty()
                         && signature.arguments.len() <= 32
@@ -1808,11 +1831,10 @@ impl StaticLinker for Environment<'_> {
                         })
                         && (matches!(
                             signature.result,
-                            Type::LinkedObject(_) | Type::Void | Type::I32
+                            Type::LinkedObject(_) | Type::Void | Type::I32 | Type::F64
                         ) || static_key && matches!(signature.result, Type::I64)),
-                    "Signature keys support reference/I arguments, exact J arguments only for kind2, exact F/D arguments only for kind2, and a reference, void, exact I or kind2 exact J result"
+                    "Signature keys support reference/I arguments, exact J arguments only for kind2, exact F/D arguments only for kind2, and a reference, void, exact I, kind2 exact J or kind3 linkToSpecial exact D result"
                 );
-                let method_type = symbolic::MethodType::parse(descriptor)?;
                 ensure!(
                     !matches!(signature.result, Type::I32)
                         || matches!(method_type.result, symbolic::JavaType::Int),

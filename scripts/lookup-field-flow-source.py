@@ -1,4 +1,4 @@
-"""Validate and reserve captured static-reference getter LambdaForms on the clean image."""
+"""Validate and reserve captured getter and DMH LambdaForms on the clean image."""
 from pathlib import Path
 import importlib.util
 from types import SimpleNamespace
@@ -69,13 +69,28 @@ def getter(shape):
 
 
 def reserve(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
+    return _reserve('field', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
+
+
+def reserve_special_double(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
+    return _reserve('special', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
+
+
+def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
     """Assign new identities only after validating the observation and the retained kernel."""
     target, previous = context['actual_parent_ref'], context['namespace_ref']
     preflight = io.read(preflight_ref)
     proof = io.read(proof_ref)
-    require(preflight['verified'] and preflight['proof'] == proof and preflight['family'] == 'field'
+    reader = ROUTE.FAMILIES[family]
+    if family == 'field':
+        label, scope = 'ordinary_field_dataflow_source', 'Original static reference getter'
+    else:
+        require(family == 'special' and proof.get('entry_result_descriptor') == 'D',
+                'Expected a double-returning DMH special request')
+        label, scope = 'special_entry_source', 'Original double-returning DMH special entry'
+    require(preflight['verified'] and preflight['proof'] == proof and preflight['family'] == family
             and preflight['selected_target'] == target and not preflight['clean_class_bytes_claimed']
-            and not preflight['linked'] and not preflight['compiled'], 'Verified field request required')
+            and not preflight['linked'] and not preflight['compiled'], 'Verified matching observation required')
     for ref in preflight['inputs']:
         io.checked(ref)
     capture = proof['capture']
@@ -92,16 +107,17 @@ def reserve(io, sources, context, preflight_ref, proof_ref, binding, view, *, ca
     require(observed != target and diagnostic['clean_actual'] == target
             and diagnostic['clean_PE'] == context['current_PE'] and diagnostic['diagnostic_kernel_after_error_only']
             and receipt['verified'] and receipt['target_build'] == target and receipt['actual_build'] == observed
-            and proof['verified'] and proof['parent_build'] == observed and proof['schema'] == FIELD.SCHEMA,
+            and proof['verified'] and proof['parent_build'] == observed and proof['schema'] == reader.SCHEMA,
             'Independent observed class and selected target required')
     require(preflight['observed_build'] == observed and diagnostic['namespace'] == previous
             and diagnostic['Original_Game_Main_call_preserved'] and receipt['actual_PE'] != context['current_PE'],
             'The diagnostic must preserve the selected entry and namespace')
-    getter(proof['entry_shape'])
+    if family == 'field':
+        getter(proof['entry_shape'])
 
     def qualify(actual_sources, parent, ref):
-        require(parent == target and ref == capture, 'Different field request')
-        return FIELD.qualify(actual_sources, observed, ref)
+        require(parent == target and ref == capture, 'Different definition request')
+        return reader.qualify(actual_sources, observed, ref)
 
     def entry(build):
         ROUTE.GROUPS.K.REQUEST.preserved_entry(io, target, build, diagnostic, receipt)
@@ -109,24 +125,24 @@ def reserve(io, sources, context, preflight_ref, proof_ref, binding, view, *, ca
 
     # Retain the tested namespace allocator and its inverse. The diagnostic
     # records the original class bytes, while the clean build owns all slots.
-    allocate, inverse = H.project(FIELD.L.reserve, [
+    allocate, inverse = H.project(reader.L.reserve, [
         ("build['Original_Game_Main_call_preserved']", 'entry(build)'),
         ("len(old['templates'])<64", "len(old['templates'])<NATIVE_TEMPLATE_LIMIT")],
-        dict(qualify=qualify, PROFILE=FIELD.PROFILE, M=SimpleNamespace(occupancy=FIELD.mixed_occupancy),
+        dict(qualify=qualify, PROFILE=reader.PROFILE, M=SimpleNamespace(occupancy=reader.mixed_occupancy),
              entry=entry, NATIVE_TEMPLATE_LIMIT=binding['template_limit']))
     result = allocate(sources, target, previous, capture, proof_ref, view, capacity=capacity)
     for item in [*result['slots'], result['templates'][-1]]:
-        item['ordinary_field_dataflow_source'] = item.pop('leaf_integer_getter_source')
+        item[label] = item.pop('leaf_integer_getter_source')
     result.pop('named_holder_origin', None)
-    result.update(scope='Original static reference getter', named_additions=[], new_named_classes=0,
+    result.update(scope=scope, named_additions=[], new_named_classes=0,
                   new_named_methods=0, new_named_fields=0, native_capacity_binding=binding,
-                  native_capacity_reservation_Source_inverse=inverse, source_families=['field'])
+                  native_capacity_reservation_Source_inverse=inverse, source_families=[family])
     old = context['namespace']
     require(result['templates'][:-1] == old['templates'] and result['all_slots'][:-capacity] == old['all_slots']
             and result['all_normal_additions'] == old['all_normal_additions']
             and result['all_named_additions'] == old['all_named_additions'],
             'Existing identities must remain unchanged')
-    FIELD.mixed_occupancy(result)
+    reader.mixed_occupancy(result)
     return result
 
 

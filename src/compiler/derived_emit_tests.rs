@@ -2036,7 +2036,43 @@ fn static_special_exact_i_uses_original_ireturn_without_oop_result() {
 }
 
 #[test]
-fn static_special_i_does_not_admit_other_scalar_descriptors() {
+fn special_double_returns_a_non_reference_from_the_exact_link_to_special_site() {
+    let mut f = special_result_fixture("D", 0xaf);
+    let mut caller = f.template.input.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut caller, "p/Native", "java/lang/invoke/MethodHandle");
+    replace_fixture_utf(&mut caller, "dispatch", "linkToSpecial");
+    rebind_fixture_capture(&mut f, &caller);
+    let target = f
+        .plan
+        .original_types
+        .iter_mut()
+        .find(|t| t.runtime_type_id == 40001)
+        .unwrap();
+    let mut bytes = target.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut bytes, "p/Native", "java/lang/invoke/MethodHandle");
+    replace_fixture_utf(&mut bytes, "dispatch", "linkToSpecial");
+    target.class_file = write(f.dir.path(), "SpecialMethodHandle.class", &bytes);
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert!(out.methods[0].descriptor.ends_with(")D"));
+    assert!(out.assembly.contains("call boom_static_sigpoly_test\n"));
+    assert!(!out.assembly.contains("_external_receiver"));
+    let end = out.methods[0]
+        .reference_maps
+        .iter()
+        .find(|m| m.pc == 6)
+        .unwrap();
+    assert_eq!(end.local_slots, vec![0, 2]);
+    assert!(end.operand_values.is_empty());
+}
+
+#[test]
+fn virtual_key_does_not_accept_a_special_double_return() {
+    let f = virtual_result_fixture("D", 0xaf);
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
+#[test]
+fn special_key_does_not_widen_other_scalar_results_or_foreign_declarations() {
     for (descriptor, opcode) in [
         ("Z", 0xac),
         ("B", 0xac),

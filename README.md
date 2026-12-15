@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_DEFAULT_CONSTRUCTORS.md) · 已接入 525 个 JNA 无参构造方法。服务端在动态类定义阶段受阻。
+[最新进展](docs/DMH_SPECIAL_DOUBLE.md) · 返回 `double` 的动态方法已通过独立汇编测试，等待接入服务端。
 
 ## 文档
 

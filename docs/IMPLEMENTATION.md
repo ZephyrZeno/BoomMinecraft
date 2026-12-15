@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 翻译返回双精度值的动态方法（v1092）
+
+[本轮记录](DMH_SPECIAL_DOUBLE.md)说明动态方法 `invokeSpecial` 的双精度返回值、引用表和受控汇编测试。新模板已单独编译和执行，尚未链接进服务端。
+
 ## 批量接入 JNA 无参构造方法（v1091）
 
 [本轮记录](JNA_DEFAULT_CONSTRUCTORS.md)说明 525 个构造方法的批量翻译与链接验证。3 次运行都进入服务端主方法并越过 `DATE()`。独立诊断捕获了一个返回 `double` 的 `invokeSpecial` 隐藏类请求。

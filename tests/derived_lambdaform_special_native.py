@@ -1,4 +1,4 @@
-"""Execute emitted special/void Code with controlled ASM peers, not real MH/GC."""
+"""Execute emitted special entries with controlled ASM peers for void and double results."""
 from pathlib import Path
 import argparse,importlib.util,json,types
 ROOT=Path(__file__).resolve().parents[1]
@@ -48,25 +48,52 @@ SCALARS="""            integer_slots=[i for i,kind in enumerate(F.entry_paramete
                     good(name,'exact_I_argument_'+str(position)+'_'+str(bits),result==0 and context.kind==context.pending==0 and context.depth==3 and
                         [g['arg'+str(i)].value for i in range(count)]==expected_arguments(F,raw,changed)+[T.addressof(member)])
             for field,value in(('kind',23),('pending',0x123456789ABC)):"""
-_run,RUN_SOURCE_INVERSE=H.project(V.run,[
+# Check raw Java result slots to preserve signed zero, subnormals and NaN payloads.
+DOUBLE_BITS = (0, 1, 0x8000000000000000, 0x8000000000000001, 0x3ff0000000000000,
+               0xc004000000000000, 0x7fefffffffffffff, 0x7ff0000000000000,
+               0xfff0000000000000, 0x7ff8000012345678, 0xfff0000000000001)
+
+COMMON = [
     ("shape=F.entry_shape(raw.methods[0]['descriptor'],list(F.C.I.stream(raw.code(raw.methods[0])['bytes'])))","shape=F.entry_shape(raw)"),
     ('argv=(U64*count)(*(T.addressof(v)for v in values[:count]))','argv=arguments(F,raw,values,U64,T)'),
-    ("good(name,'int_bits_'+str(bits),result==bits&0xffffffff",
-     "good(name,'void_ignores_result_bits_'+str(bits),result==0"),
     ('==list(argv)[1:]+[T.addressof(member)]','==expected_arguments(F,raw,argv)+[T.addressof(member)]'),
     ("g['key_kind'].value==1","g['key_kind'].value==3"),
+]
+ENV = dict(F=F, peers=peers, arguments=arguments, expected_arguments=expected_arguments,
+           __file__=__file__, DOUBLE_BITS=DOUBLE_BITS)
+_run,RUN_SOURCE_INVERSE=H.project(V.run,COMMON+[
+    ("good(name,'int_bits_'+str(bits),result==bits&0xffffffff",
+     "good(name,'void_ignores_result_bits_'+str(bits),result==0"),
     ("g['key_return'].value==109940","g['key_return'].value==109944"),
     ("            for field,value in(('kind',23),('pending',0x123456789ABC)):",SCALARS),
     ("call(entry,context)==0x80000001","call(entry,context)==0"),
     ("'cold_ClassData_then_virtual'","'cold_ClassData_then_special_void'"),
-],dict(F=F,peers=peers,arguments=arguments,expected_arguments=expected_arguments,__file__=__file__))
+],ENV)
+_double_run,DOUBLE_SOURCE_INVERSE=H.project(V.run,COMMON+[
+    ("for bits in(0,1,0xffffffff,0x7fffffff,0x80000000,0xfedcba9880000001):",
+     "for bits in DOUBLE_BITS:"),
+    ("good(name,'int_bits_'+str(bits),result==bits&0xffffffff",
+     "good(name,'double_bits_'+str(bits),result==bits"),
+    ("g['key_return'].value==109940","g['key_return'].value==109943"),
+    ("g['virtual_result'].value=0x80000001","g['virtual_result'].value=0xc004000000000000"),
+    ("call(entry,context)==0x80000001","call(entry,context)==0xc004000000000000"),
+    ("'cold_ClassData_then_virtual'","'cold_ClassData_then_special_double'"),
+],ENV)
 
 
 def run(args):
-    ns=F.N.read(F.A.artifact(args.namespace));proof=F.N.read(ns['definition_source']);assert proof['entry_result_descriptor']=='V'
-    _run(args);path=args.output/'verification.json';receipt=json.loads(path.read_bytes())
-    receipt.update(native_suite_Source_inverse=RUN_SOURCE_INVERSE,peer_domain_Source_inverse=PEER_SOURCE_INVERSE,
-                   original_instruction_argument_replay=True,exact_int_user_arguments_and_real_void_result=True,
+    ns=F.N.read(F.A.artifact(args.namespace));proof=F.N.read(ns['definition_source'])
+    result=proof['entry_result_descriptor']
+    assert result in ('V','D') and proof['entry_shape']['entry_result_descriptor']==result
+    runner,inverse=(_double_run,DOUBLE_SOURCE_INVERSE) if result=='D' else (_run,RUN_SOURCE_INVERSE)
+    runner(args)
+    path=args.output/'verification.json';receipt=json.loads(path.read_bytes())
+    if result=='D':
+        receipt.update(double_bit_patterns=list(DOUBLE_BITS),exact_double_result_preserved=True)
+    else:
+        receipt.update(exact_int_user_arguments_and_real_void_result=True)
+    receipt.update(native_suite_Source_inverse=inverse,peer_domain_Source_inverse=PEER_SOURCE_INVERSE,
+                   original_instruction_argument_replay=True,
                    original_MethodHandles_managed_heap_or_GC_executed=False)
     receipt['inputs'] += [F.A.artifact(V.__file__)]
     for ref in receipt['inputs']:F.A.checked(ref)

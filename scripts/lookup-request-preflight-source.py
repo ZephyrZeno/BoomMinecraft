@@ -18,15 +18,20 @@ BATCH = load('generated-long-hidden-batch-source')
 SPREAD = load('derived-lambdaform-spread-source')
 TYPED = load('derived-lambdaform-reference-typed-source')
 FIELD = load('derived-lambdaform-ordinary-field-source')
+SPECIAL = load('derived-lambdaform-special-source')
 GROUPS = load('lookup-class-request-groups')
 F, require = BATCH.F, BATCH.require
-FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD)
+FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD, special=SPECIAL)
 
 
 def family_for_raw(raw):
     require(raw.methods, 'Expected a concrete original method')
     body = raw.code(raw.methods[0])
     require(body is not None, 'Missing original method body')
+    if raw.methods[0]['name'] == 'invokeSpecial':
+        require(raw.name == 'java/lang/invoke/LambdaForm$DMH', 'Expected an original DMH entry')
+        SPECIAL.entry_shape(raw)
+        return 'special'
     # A getReference from a static base carries a long offset but has no
     # invokeBasic or spread arguments. Check the whole reference/long flow.
     virtuals = []
@@ -64,9 +69,9 @@ def qualify(io, sources, group, target, clean_pe):
             'The declared group must reproduce all observations')
     cls = group['original_classes'][0]
     raw = F.C.I.Source(io.checked(cls).read_bytes())
-    require(raw.name == group['original_name'] == 'java/lang/invoke/LambdaForm$MH',
-            'Only original MH definitions are handled by this dispatcher')
     family = family_for_raw(raw)
+    expected = 'java/lang/invoke/LambdaForm$DMH' if family == 'special' else 'java/lang/invoke/LambdaForm$MH'
+    require(raw.name == group['original_name'] == expected, 'Unexpected original LambdaForm family')
     reader = FAMILIES[family]
     proof = reader.qualify(sources, replay['observed_build'], group['captures'][0])
     require(proof['verified'] and proof['parent_build'] == replay['observed_build'] != target
