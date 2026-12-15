@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_WBEM_CONNECT.md) · All six account-free runs connected to local WMI. The server did not reach the ready state.
+[Latest progress](docs/JNA_INVOKE_VOID.md) · Five of six account-free runs connected to local WMI and freed the string explicitly. One stopped before the server main method.
 
 ## Documentation (Chinese)
 
