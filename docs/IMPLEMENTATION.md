@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 宽字符串转换与接口分派（v1068）
+
+6 次无账号启动均越过 `WString.toString()`，停在 `NativeString` 构造方法中的宽字符串写入。详见[两种调用方式与原生写入依赖](JNA_WSTRING_DISPATCH.md)。
+
 ## JNA 参数转换与同步方法入口（v1067）
 
 已链接两个原始 Java 方法。5 次无账号启动越过原先的参数转换停点，另 1 次复现进入主方法前的类定义错误。详见[启动结果和两处停点](JNA_ARGUMENT_MAPPER.md)。

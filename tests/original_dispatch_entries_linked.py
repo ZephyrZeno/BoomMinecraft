@@ -62,6 +62,70 @@ class Entries(unittest.TestCase):
     def verify(self):
         return D.verify(self.image, self.symbols, self.model, self.plan, self.selected, self.stubs)
 
+    def mixed(self, retained=(), generated=False):
+        return D.verify_mixed(self.image, self.symbols, self.model, self.plan,
+                              {} if generated else self.selected,
+                              {'7': dict(holder=3)} if generated else {}, self.stubs,
+                              'boom_diagnostic_row1 DWORD 1,1,4,8,0,0\n',
+                              retained_diagnostics=retained)
+
+    def test_mixed_ready_generated_and_unbound_target(self):
+        result = self.mixed(generated=True)
+        self.assertEqual(result['targets'], 2)
+        self.assertEqual(result['generated_overrides'], 1)
+        self.assertEqual(result['ready_handle_entries'], 1)
+        self.assertEqual(result['unbound_handle_entries'], [8])
+        self.assertFalse(result['complete'])
+        self.assertFalse(result['execution_inferred'])
+        self.model['rows'][0][1] = 5
+        struct.pack_into('<I', self.image.buf, 388, 5)
+        with self.assertRaisesRegex(ValueError, 'generated receiver owner'):
+            self.mixed(generated=True)
+
+    def test_mixed_retained_handle_diagnostic_needs_explicit_parent_record(self):
+        self.model['rows'][0][3:] = 2, None, 'boom_m7'
+        struct.pack_into('<IQQ', self.image.buf, 396, 2, 0, self.image.base+32)
+        with self.assertRaisesRegex(ValueError, 'readiness'):
+            self.mixed()
+        result = self.mixed([7])
+        self.assertEqual(result['direct_entry_jumps'], 1)
+        self.assertEqual(result['ready_handle_entries'], 0)
+        self.assertEqual(result['retained_handle_diagnostics'], [7])
+        for ids in ([7, 7], [True], [8]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                self.mixed(ids)
+        self.image.buf[33] ^= 1
+        with self.assertRaisesRegex(ValueError, 'method body'):
+            self.mixed([7])
+
+    def test_mixed_stub_may_be_diagnostic_but_cannot_be_ready(self):
+        self.model['rows'][1][3:] = 2, None, 'boom_m8'
+        struct.pack_into('<IQQ', self.image.buf, 428, 2, 0, self.image.base+96)
+        self.assertEqual(self.mixed()['unbound_handle_entries'], [])
+        self.model['rows'][1][3:] = 1, 'boom_m8', None
+        with self.assertRaisesRegex(ValueError, 'linked directory'):
+            self.mixed()
+        struct.pack_into('<IQQ', self.image.buf, 428, 1, self.image.base+96, 0)
+        with self.assertRaisesRegex(ValueError, 'stub marked ready'):
+            self.mixed()
+
+    def test_mixed_inventory_rejects_aliases_and_unrelated_methods(self):
+        self.selected['8'] = dict(self.selected['7'])
+        with self.assertRaisesRegex(ValueError, 'disjoint'):
+            self.mixed()
+        del self.selected['8']
+        self.symbols['boom_m7_body'] = self.symbols['boom_m8']
+        with self.assertRaisesRegex(ValueError, 'Aliased'):
+            self.mixed()
+
+    def test_mixed_inventory_checks_every_method_row(self):
+        self.model['rows'][1] = self.model['rows'][0]
+        with self.assertRaisesRegex(ValueError, 'Repeated'):
+            self.mixed()
+        self.model['rows'][1] = [9, 4, 1, 0, None, None]
+        with self.assertRaisesRegex(ValueError, 'Missing dispatch target'):
+            self.mixed()
+
     def test_pending_branch_is_not_a_callable_method(self):
         result = self.verify()
         self.assertFalse(result['complete'])

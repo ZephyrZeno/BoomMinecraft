@@ -4,6 +4,7 @@ Original Class files describe only the original receivers. A retained Object
 method can have extra receivers and overrides from the published namespace.
 Keep both views so that the linker can compare every row in the executable.
 """
+import hashlib
 import importlib.util
 from pathlib import Path
 
@@ -33,6 +34,60 @@ def runtime_tables(original, retained):
         require(key not in tables, 'Duplicate runtime table')
         tables[key] = EXPANDED.runtime_table(record)
     return tables
+
+
+def interface_object_table(virtual, table, sites, declaration, assembly):
+    """Extend an invokeinterface table resolved to an existing Object method.
+
+    Resolution can share the original dispatch rows. Keep the independent
+    interface table ID, receiver constraints, and full assembly comparison.
+    The source-verified virtual table must belong to this same assembly.
+    """
+    original = virtual['original_table']
+    peer = EXPANDED.runtime_table(virtual)
+    uid, owner = original['resolved_method'], declaration['class_id']
+    require(original['interface'] is False and table['interface'] is True
+            and original['id'] != table['id'] and original['array_target'] == uid
+            and original['array_error'] == 0 and table == dict(original, id=table['id'], interface=True)
+            and (declaration['name'], declaration['descriptor']) in EXPANDED.SIGNATURES
+            and any(r['receiver'] == owner and r['target'] == uid and not r['error']
+                    for r in original['rows']), 'Expected matching Object dispatch tables')
+    indices = set()
+    for item, opcode in ((original, 182), (table, 185)):
+        calls = [s for s in sites.values() if s['table'] == item['id']]
+        require(calls, 'Both Object call sites must be qualified')
+        for site in calls:
+            dispatch = site['dispatch']
+            require(site['opcode'] == opcode and site['diagnostic'] is None
+                    and site['resolved_method'] == uid and dispatch['resolved_owner'] == owner
+                    and dispatch['interface'] is item['interface']
+                    and site['descriptor'] == declaration['descriptor'],
+                    'Different symbolic call or Object resolution')
+            indices.add(dispatch['resolved_index'])
+    require(len(indices) == 1, 'Inconsistent Object declaration ordinal')
+    previous = max(row['receiver'] for row in original['rows'])
+    for row in virtual['extension_rows']:
+        require(row['receiver'] > previous and row['error'] == 0 and row['target'] is not None,
+                'Invalid generated Object receiver')
+        previous = row['receiver']
+
+    def body(data):
+        name = 'boom_batch_vtable' + str(data['id'])
+        prefix = '.const\nALIGN 8\nPUBLIC ' + name + '\n'
+        text = T.D.table_source(data)
+        require(text.startswith(prefix), 'Unexpected dispatch header')
+        return text[len(prefix):], prefix, name
+
+    runtime = dict(table, rows=table['rows'] + virtual['extension_rows'])
+    for candidate in (peer, runtime):
+        text, prefix, name = body(candidate)
+        require(assembly.count('PUBLIC ' + name + '\n') == 1 and assembly.count(text) == 1,
+                'Expected unique complete virtual and interface table bodies')
+    return dict(virtual, table_id=table['id'], original_table=table, symbol=name,
+                extension_rows=[dict(row) for row in virtual['extension_rows']],
+                canonical_section_alignment_and_export_prefix=prefix,
+                complete_original_table_Source_SHA256=hashlib.sha256(body(table)[0].encode()).hexdigest(),
+                complete_runtime_table_Source_SHA256=hashlib.sha256(text.encode()).hexdigest())
 
 
 def project(sources, current, delta, table_owners, actual_objects, prefix, namespace):

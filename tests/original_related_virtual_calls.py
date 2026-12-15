@@ -114,6 +114,49 @@ class RuntimeTables(unittest.TestCase):
                            canonical_section_alignment_and_export_prefix=prefix,
                            complete_runtime_table_Source_SHA256=hashlib.sha256(rendered[len(prefix):].encode()).hexdigest())
 
+    def interface_case(self):
+        table = dict(deepcopy(self.original), id=6, interface=True)
+        sites = {str(i): dict(table=i, opcode=op, descriptor=self.method['descriptor'],
+                              diagnostic=None, resolved_method=8,
+                              dispatch=dict(interface=op == 185, resolved_owner=1, resolved_index=5))
+                 for i, op in [(4, 182), (6, 185)]}
+        asm = ''.join(TABLES.T.D.table_source(dict(t, rows=t['rows'] + self.record['extension_rows']))
+                      for t in (self.original, table))
+        return table, sites, asm
+
+    def test_interface_keeps_its_own_table_and_object_overrides(self):
+        table, sites, asm = self.interface_case()
+        mirrored = TABLES.interface_object_table(self.record, table, sites, self.method, asm)
+        full = TABLES.runtime_tables({}, [self.record, mirrored])
+        self.assertEqual(full['4']['rows'], full['6']['rows'])
+        self.assertTrue(full['6']['interface'])
+        self.assertFalse(full['4']['interface'])
+        self.assertEqual(len(table['rows']), 1)
+        mirrored['extension_rows'][1]['target'] = 8
+        self.assertEqual(self.record['extension_rows'][1]['target'], 33)
+        with self.assertRaises(ValueError):
+            TABLES.runtime_tables({}, [mirrored])
+
+    def test_interface_table_must_resolve_to_same_object_declaration(self):
+        table, sites, asm = self.interface_case()
+        for change in [dict(resolved_owner=2), dict(resolved_index=7), dict(interface=False)]:
+            with self.subTest(change=change), patch.dict(sites['6']['dispatch'], change):
+                with self.assertRaises(ValueError):
+                    TABLES.interface_object_table(self.record, table, sites, self.method, asm)
+        for changed in ({'6': sites['6']}, {'4': sites['4']}):
+            with self.assertRaises(ValueError):
+                TABLES.interface_object_table(self.record, table, changed, self.method, asm)
+        table['rows'][0]['target'] = 33
+        with self.assertRaises(ValueError):
+            TABLES.interface_object_table(self.record, table, sites, self.method, asm)
+
+    def test_both_retained_table_bodies_must_be_present_and_unique(self):
+        table, sites, asm = self.interface_case()
+        for text in [asm + asm, asm.replace('vtable6', 'vtable7'), asm.replace('vtable4', 'vtable5'),
+                     asm.replace('boom_m33', 'boom_m34')]:
+            with self.assertRaisesRegex(ValueError, 'unique complete'):
+                TABLES.interface_object_table(self.record, table, sites, self.method, text)
+
     def test_inherited_to_string_override(self):
         tables = TABLES.runtime_tables({'5': dict(id=5)}, [self.record])
         self.assertEqual(set(tables), {'4', '5'})

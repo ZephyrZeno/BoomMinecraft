@@ -123,6 +123,81 @@ def _pending(image, symbols, uid, owner, stub, *, source_row=None):
     return helper
 
 
+def verify_mixed(image, symbols, directory, plan, selected, generated, stubs,
+                 diagnostic_source, *, retained_diagnostics=()):
+    """Check dispatch and MethodHandle entries for one complete mixed target set.
+
+    Some previously compiled original overrides still have a diagnostic slot
+    in the handle directory. Only allow those explicitly carried over from the
+    parent image. Always check their direct entry and exclude them from ready.
+    """
+    require(plan['execution_inferred'] is False, 'An unexecuted call plan is required')
+    dispatch = TABLES.verify_linked(image, symbols, plan['tables'], plan['sites'])
+    targets = {uid for table in plan['tables'].values()
+               for uid in [table['array_target'], *(r['target'] for r in table['rows'])]
+               if uid is not None}
+    require(targets and all(type(uid) is int and uid >= 0 for uid in targets)
+            and {str(uid) for uid in targets} == selected.keys() | generated.keys() | stubs.keys()
+            and len(targets) == len(selected) + len(generated) + len(stubs),
+            'Mixed target inventory must be complete and disjoint')
+    retained = set(retained_diagnostics)
+    require(len(retained) == len(retained_diagnostics)
+            and all(type(uid) is int and str(uid) in selected for uid in retained),
+            'Only distinct original methods can retain handle diagnostics')
+    require(directory['schema'] == 'mhn_raw_Java_call_target_source_v1'
+            and (directory['ABI'], directory['pool_bytes'], directory['row_bytes']) == (1, 128, 32),
+            'Unknown method directory layout')
+    header = image.at(symbols['boom_mhn_call_target_pool'], 128)
+    base = struct.unpack_from('<Q', header, 48)[0] - image.base
+    require(base > 0 and base % 8 == 0 and struct.unpack_from('<4I', header)
+            == (0x5443484D, 1, 128, len(directory['rows'])), 'Wrong method directory')
+    entries = {symbols[f'boom_m{uid}'] for uid in targets}
+    bodies = {symbols[f'boom_m{key}_body'] for key in selected.keys() | generated.keys()}
+    require(len(entries) == len(targets) and len(bodies) == len(selected) + len(generated)
+            and not entries & bodies, 'Aliased dispatch entry or body')
+    frames = {a for a, b, _ in image.frames if a < b}
+    kinds = pending_kinds(diagnostic_source, stubs)
+    seen, helpers = set(), set()
+    synchronized, jumps, unbound = [], [], []
+    for index, (uid, owner, flags, state, method, diagnostic) in enumerate(directory['rows']):
+        if uid not in targets:
+            continue
+        require(uid not in seen, 'Repeated dispatch target in method directory')
+        seen.add(uid)
+        key, name = str(uid), f'boom_m{uid}'
+        address = image.base + symbols[name]
+        require(state in (0, 1, 2) and (method, diagnostic) ==
+                ((None, None), (name, None), (None, name))[state],
+                'Wrong target directory symbol')
+        pointers = address if state == 1 else 0, address if state == 2 else 0
+        record = image.at(base + index * 32, 32)
+        require(struct.unpack('<4I2Q', record) == (uid, owner, flags, state, *pointers),
+                'Wrong linked directory entry for ' + name)
+        if key in stubs:
+            require(state != 1, 'Diagnostic stub marked ready')
+            if state == 0:
+                unbound.append(uid)
+            helpers.add(_pending(image, symbols, uid, owner, stubs[key], source_row=kinds[uid]))
+            continue
+        require(state == (2 if uid in retained else 1), 'Unexpected handle readiness')
+        if key in generated:
+            require(generated[key]['holder'] == owner, 'Wrong generated receiver owner')
+        else:
+            item = selected[key]
+            require(item['class_id'] == owner and item['name'] not in ('<init>', '<clinit>')
+                    and item['code_sha256'] and item['source_sha256'], 'Wrong original receiver owner')
+        kind = instance_entry(image, symbols, uid, flags, frames)
+        (jumps if kind == 'jump' else synchronized).append(uid)
+    require(seen == targets, 'Missing dispatch target in method directory')
+    require(len(helpers) <= 1 and not helpers & (entries | bodies), 'Unexpected diagnostic helper')
+    return dict(verified=True, dispatch=dispatch, targets=len(targets),
+                direct_entry_jumps=len(jumps), synchronized_entries=sorted(synchronized),
+                generated_overrides=len(generated), ready_handle_entries=len(bodies) - len(retained),
+                retained_handle_diagnostics=sorted(retained), unbound_handle_entries=sorted(unbound),
+                retained_dispatch_diagnostics=len(stubs), complete=not stubs and not retained,
+                execution_inferred=False)
+
+
 def verify(image, symbols, directory, plan, selected, stubs, *, diagnostic_source=None):
     """Require a complete partition of targets, including array defaults.
 
