@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/CLASS_INITIALIZER_CAUSES.md) · 6 次无账号测试均读回 WMI 结果，并定位到一个尚未接入的 JNA 构造器。
+[最新进展](docs/JNA_VARIANT_CONSTRUCTOR.md) · 已接入 JNA 结构体构造器，6 次无账号测试均停在动态类定义阶段。
 
 ## 文档
 

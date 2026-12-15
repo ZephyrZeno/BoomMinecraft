@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 结构体构造器（v1084）
+
+[本轮记录](JNA_VARIANT_CONSTRUCTOR.md)说明如何验证构造器的两次调用。6 次无账号服务端运行的类初始化失败记录均指向 `ClassDefiner.defineClass`。
+
 ## 类初始化失败位置（v1083）
 
 [本轮记录](CLASS_INITIALIZER_CAUSES.md)说明如何在原版类初始化失败时找回内层方法。6 次运行均定位到 JNA 结构体的同一个构造器。

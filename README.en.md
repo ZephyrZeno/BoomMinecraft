@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/CLASS_INITIALIZER_CAUSES.md) · All six account-free runs read back a WMI result and stopped on the same missing JNA constructor.
+[Latest progress](docs/JNA_VARIANT_CONSTRUCTOR.md) · The JNA structure constructor is linked. All six account-free runs stopped during dynamic class definition.
 
 ## Documentation (Chinese)
 
