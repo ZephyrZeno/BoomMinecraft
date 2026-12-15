@@ -12,6 +12,7 @@ def load(name,file):
     s=importlib.util.spec_from_file_location(name,ROOT/'scripts'/file);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
 V=load('inline_virtual_key_source','method-handle-link-virtual-source.py')
 S=load('inline_special_key_source','method-handle-link-special-source.py')
+D=load('inline_special_double_key_source','method-handle-link-special-double-source.py')
 R=load('inline_complete_packet_reader','derived-signature-rebase-source.py')
 F=load('inline_original_virtual_Code','derived-lambdaform-virtual-source.py')
 K=load('inline_original_static_keys','method-handle-link-static-key-source.py')
@@ -25,6 +26,7 @@ def validate_model(model):
     require(type(model.get('signature_kind'))is int,'Exact numeric signature kind required')
     if model.get('schema')==V.SCHEMA and model['signature_kind']==1:return V.validate_model(model)
     if model.get('schema')==S.SCHEMA and model['signature_kind']==3:return S.validate_model(model)
+    if model.get('schema')==D.SCHEMA and model['signature_kind']==3:return D.validate_model(model)
     if model.get('schema')==K.SCHEMA and model['signature_kind']==2:return K.validate_model(model)
     raise ValueError('Unqualified inline key schema/kind')
 

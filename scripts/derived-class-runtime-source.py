@@ -160,6 +160,26 @@ def _method_pair(methods,injected=False,generic=False,virtual=False,static_init=
                 'Only the observed exact Object/I MH delegate descriptor is admitted')
 
 
+def _special_double_pair(slot):
+    """Only admit a double-returning special entry qualified for this class."""
+    methods = slot['methods']
+    require(slot.get('definition_profile') == 'lambdaform-dmh-special' and slot.get('special_entry_source')
+            and slot['runtime_class_name'] == 'java.lang.invoke.LambdaForm$DMH/0x' + format(slot['type_id'], '016x'),
+            'The original DMH domain and a qualified special source are required')
+    source = read(checked(slot['special_entry_source']))
+    entry, initializer = methods
+    require(source['verified'] and source['profile'] == slot['definition_profile']
+            and source['class_file'] == slot['class_file'] and source['signature_kind'] == 3
+            and source['entry_result_descriptor'] == source['entry_shape']['entry_result_descriptor'] == 'D'
+            and source['entry_Code_SHA256'] == entry['code_sha256']
+            and source['initializer_Code_SHA256'] == initializer['code_sha256'],
+            'Special slot must retain the qualified class, entry and initializer')
+    descriptor = '(' + ''.join(source['entry_shape']['parameter_descriptors']) + ')D'
+    require((entry['name'], entry['access'], entry['descriptor']) == ('invokeSpecial', 8, descriptor)
+            and (initializer['name'], initializer['access'], initializer['descriptor']) == ('<clinit>', 8, '()V'),
+            'Expected the original static special entry and ClassData initializer')
+
+
 def _slot_shape(slot,type_id,method_uid,field_uid):
     if slot.get('definition_profile')==C.PROFILE:
         C.slot_shape(slot,type_id,method_uid,field_uid,R.module('derived-class-namespace-source'));return
@@ -190,7 +210,10 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     if generic:
         require(name=='java.lang.invoke.LambdaForm$MH/0x'+format(type_id,'016x'),
                 'Generic static-entry source remains in the original MH Class domain')
-    _method_pair(methods,injected,generic,slot.get('definition_profile')=='lambdaform-dmh-virtual',slot.get('definition_profile')=='lambdaform-dmh-static-init',slot.get('definition_profile')=='lambdaform-dmh-static-key')
+    if methods[0]['name']=='invokeSpecial' and methods[0]['descriptor'].endswith(')D'):
+        _special_double_pair(slot)
+    else:
+        _method_pair(methods,injected,generic,slot.get('definition_profile')=='lambdaform-dmh-virtual',slot.get('definition_profile')=='lambdaform-dmh-static-init',slot.get('definition_profile')=='lambdaform-dmh-static-key')
     if injected:return
     field=slot['static_field']
     require(field['id']==field_uid and field['index']==0 and field['access']==0x18 and

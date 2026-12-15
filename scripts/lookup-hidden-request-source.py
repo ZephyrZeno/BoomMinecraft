@@ -7,7 +7,8 @@ Object addresses are observation data only. They are not part of generated Code.
 import struct
 from pathlib import Path
 
-NAMES = ('java/lang/invoke/LambdaForm$MH', 'java/lang/invoke/LambdaForm$DMH')
+NAMES = ('java/lang/invoke/LambdaForm$MH', 'java/lang/invoke/LambdaForm$DMH',
+         'java/lang/invoke/LambdaForm$BMH')
 KERNEL = 'hidden-class-definition-kernel'
 
 
@@ -17,7 +18,7 @@ def require(ok, message):
 
 
 def decode(record):
-    """Read only the two bounded bootstrap class definition shapes."""
+    """Decode the diagnostic envelope. Bytecode qualification is separate."""
     require(len(record) >= 256, 'Complete request header required')
     magic, abi, header, host, kind, pc, uid, depth = struct.unpack_from('<8I', record)
     require((magic, abi, header, host) == (0x31515242, 2, 256, 4925) and

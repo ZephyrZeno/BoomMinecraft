@@ -1,4 +1,4 @@
-"""Project a captured static reference getter into the existing hidden class runtime.
+"""Project captured getter and DMH special entries into the existing hidden class runtime.
 
 A diagnostic build supplies only the definition request. The selected server's
 namespace, kernel, Java methods, native dispatch and capacity govern admission.
@@ -21,17 +21,20 @@ T = load('lookup-flow-tables-source')
 K = load('lookup-retained-kernel-source')
 F, clone, require = D.FLOW, D.TOOLS.clone, D.require
 KEY = 'ordinary_field_dataflow_source'
+SPECIAL_KEY = 'special_entry_source'
 
 
-def group_view(ns, prep, preparation):
+def group_view(ns, prep, preparation, *, family="field"):
     """Build a transient one-group view without changing the sealed namespace."""
     index = len(ns['templates']) - 1
-    require(ns['source_families'] == ['field'] and ns['definition_source'] == prep['definition_source']
+    require(family in ('field', 'special'), 'Unsupported hidden definition')
+    reader, key = (F.FIELD, KEY) if family == 'field' else (F.ROUTE.SPECIAL, SPECIAL_KEY)
+    require(ns['source_families'] == [family] and ns['definition_source'] == prep['definition_source']
             and ns['parent'] == prep['actual_parent'] and ns['capture'] == prep['capture']
-            and ns['templates'][index][KEY] == ns['definition_source']
-            and all(slot[KEY] == ns['definition_source'] for slot in ns['slots']),
-            'One ordinary field getter source must own every new slot')
-    group = dict(ordinal=0, template_index=index, family='field', profile=F.FIELD.PROFILE,
+            and ns['templates'][index][key] == ns['definition_source']
+            and all(slot[key] == ns['definition_source'] for slot in ns['slots']),
+            'One verified source must own every new slot')
+    group = dict(ordinal=0, template_index=index, family=family, profile=reader.PROFILE,
                  preparation=preparation, namespace=prep['namespace'], local_namespace=prep['namespace'],
                  Classfile=ns['class_file'], **{k: prep[k] for k in ('capture', 'template', 'definition_source')})
     view = dict(ns, batch_only=True, actual_parent_namespace_unchanged=True, batch_groups=[group])
@@ -41,13 +44,19 @@ def group_view(ns, prep, preparation):
     return view
 
 
-def check_objects(io, context, machine, emission_ref, prep, index):
+def check_objects(io, context, machine, emission_ref, prep, index, *, family='field'):
     source, support = (io.read(machine[k]) for k in ('Code_Source', 'support_Source'))
     require(machine['verified'] and machine['complete_COFF_equal'] and len(machine['units']) == 2
             and source['original_emission'] == emission_ref and support['source'] == prep['definition_source']
-            and support['normal_ClassData_initializer_preserved'] and support['no_polymorphic_call_sites']
-            and support['category2_locals_are_not_roots'] and source['original_PC_and_reference_maps_retained'],
-            'Both original Code and the ordinary initializer are required')
+            and support['normal_ClassData_initializer_preserved'] and source['original_PC_and_reference_maps_retained'],
+            'Both original Code and its initializer are required')
+    if family == 'field':
+        require(support['no_polymorphic_call_sites'] and support['category2_locals_are_not_roots'],
+                'Getter support must preserve non-reference long slots')
+    else:
+        require(family == 'special' and support['signature_kind'] == 3 and support['entry_result_descriptor'] == 'D'
+                and support['MemberName_control_from_original_helper'] and not support['double_result_is_GC_reference']
+                and not support['reference_result_is_GC_reference'], 'Expected an exact double special result')
     inputs = [machine['Code_Source'], machine['support_Source']]
     roles = ('derived-hidden-original-Code-template', 'derived-Class-TYPE-static-init-literal-template')
     for part, unit, prefix in zip((source, support), machine['units'], roles, strict=True):
@@ -113,8 +122,10 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
     blob = io.checked(ref).read_bytes()
     raw = R.F.C.I.Source(blob)
     name, frames = R.F.F.original_methods(blob)
-    require(name == raw.name == 'java/lang/invoke/LambdaForm$MH' and len(frames) == len(raw.methods) == 2
-            and group['preparation'] == preparation, 'Expected the captured getter and its class initializer')
+    expected = {'field': 'java/lang/invoke/LambdaForm$MH', 'special': 'java/lang/invoke/LambdaForm$DMH'}
+    require(group['family'] in expected and name == raw.name == expected[group['family']]
+            and len(frames) == len(raw.methods) == 2 and group['preparation'] == preparation,
+            'Expected the captured method and its class initializer')
     classes = {ref['digest']['sha256']: (blob, raw, frames)}
 
     def validated(actual_sources, actual_old, actual):
@@ -122,16 +133,122 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
                 'Only the current retained image can use this projection')
         return classes, inputs
 
-    run = clone(R._project, validate_batch=validated)
+    producer, inverse = R._project, R.FLOW.PRODUCER_INVERSE
+    if group['family'] == 'special':
+        # Derive from the original producer so that the inverse covers both
+        # the named-field edits and the DMH-specific bootstrap identity.
+        changes = [(row['before'], row['after'].replace(
+            "F=load('derived-lambdaform-reference-typed-source')",
+            "F=load('derived-lambdaform-special-source')")) for row in inverse['edits']]
+        changes.extend([
+            ("owner==raw.name=='java/lang/invoke/LambdaForm$MH'",
+             "owner==raw.name=='java/lang/invoke/LambdaForm$DMH'"),
+        ])
+        producer, inverse = T.H.project(R.FLOW.R.BASE.project_units, changes, dict(
+            append_named_fields=R.FLOW.NAMED.append_named_fields, load=R._checker))
+    run = clone(producer, validate_batch=validated)
     plans, model = run(sources, context['summary'], context['prefix'], context['namespace'], view,
                        context['units'], progress=progress)
     retained = context['namespace']['all_normal_additions']
     ids = [r['type_id'] for r in retained if r['contract']['rule'] == R.CAPTURE.F.RULE]
     model.update(original_Class_sha256=ref['digest']['sha256'], original_Classfiles=[ref],
                  independently_qualified_templates=1, named_instance_fields_reconstructed=True,
-                 retained_int_capture_predicates=ids, batch_producer_Source_inverse=R.FLOW.PRODUCER_INVERSE,
+                 retained_int_capture_predicates=ids, batch_producer_Source_inverse=inverse,
                  all_Code_and_frames_qualified_per_Class=True, actual_graph_installed=False, full_game_ready=False)
     model['Source_APIs'].extend(io.artifact(m.__file__) for m in
                                 (R.CAPTURE, R.CAPTURE.OLD, R.CAPTURE.F, R.FLOW.R, R.FLOW.R.BASE, R.FLOW.R.FLAGS))
     model['Source_APIs'] += inputs
     return plans, model
+
+
+def special_sites(io, context, slots, ns, proof, table):
+    """Bind every compiled call to the captured constant and the current primitive sort table."""
+    shape = proof['entry_shape']
+    ids = table['canonical_type_ids']
+    sorts = io.checked(table['type_sort_table']).read_bytes()
+    require(proof['entry_result_descriptor'] == shape['entry_result_descriptor'] == 'D'
+            and table['type_capacity'] == len(sorts) == ns['type_capacity'] and sorts[ids['D']] == 9
+            and len(slots) == len(ns['slots']) > 0, 'Expected a complete set of double entry slots')
+    inputs, labels = [table['type_sort_table']], set()
+    for slot, reserved in zip(slots, ns['slots'], strict=True):
+        require(len(slot['call_sites']) == 1 and len(slot['methods']) == 2,
+                'Exactly one special site per entry is required')
+        site = slot['call_sites'][0]
+        model = site['key_model']
+        D.SPECIAL.D.validate_model(model)
+        require(io.read(site['key_source']) == model and model['label'] == site['label']
+                and model['label'] not in labels and model['caller']['id'] == reserved['type_id']
+                and model['constant'] == site['constant'] == proof['special_constant']
+                and model['descriptor'] == site['invocation_descriptor'] == shape['target_descriptor']
+                and model['full_return_type_ID'] == site['return_type_id'] == ids['D']
+                and all(model[k] == table[k] for k in ('source_epoch', 'namespace_token', 'type_capacity'))
+                and all(ids[k] == v for k, v in model['canonical_type_ids'].items()),
+                'The original special key must be unique and bound to the current namespace')
+        labels.add(model['label'])
+        inputs.extend((site['key_source'], slot['emission'], slot['canonical_emission'], slot['assembly']))
+        emitted = io.read(slot['emission'])
+        require(emitted == io.read(slot['canonical_emission'])
+                and emitted['assembly'] == io.checked(slot['assembly']).read_text('utf8')
+                and [m['method_uid'] for m in emitted['methods']] == [m['id'] for m in reserved['methods']]
+                and emitted['methods'][0]['reference_maps'] == slot['methods'][0]['reference_maps'],
+                'Retained translation and its original reference maps are required')
+        for binding in slot['bindings']:
+            if binding['kind'] != 'NormalStatic':
+                continue
+            source = io.read(binding['source_proof'])
+            uid = str(binding['method_uid'])
+            require(source['actual_parent'] == context['actual_parent_ref']
+                    and source['source_closure'] == context['selection_ref']
+                    and uid in context['selection']['selected_methods']
+                    and source['compiled_original_functions'] == {
+                        name: context['selection']['selected_function_sha256'][name]
+                        for name in ('boom_m' + uid, 'boom_m' + uid + '_body')},
+                    'An original helper has changed since compilation')
+            inputs.append(binding['source_proof'])
+    return inputs
+
+
+def replay_special(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref, machine_ref):
+    prep, emission, machine = map(io.read, (preparation, emission_ref, machine_ref))
+    target = context['actual_parent_ref']
+    require(prep['verified'] and prep['source_only'] and prep['compiler_receipt'] == context['current_compiler']
+            and emission['verified'] and emission['inputs_before_after_equal']
+            and emission['all_actual_canonical_emission_JSON_equal'] and emission['real_double_result_preserved']
+            and emission['double_result_not_reference_in_all_maps'] and emission['original_Code_CP_PC_sequences_preserved']
+            and emission['source_preparation'] == preparation and emission['slots'] == machine['compiler_slots']
+            and emission['compiler_receipt'] == prep['compiler_receipt'] and prep['compiler'] == emission['compiler']
+            and prep['actual_parent'] == machine['actual_parent'] == emission['actual_parent'] == target
+            and prep['namespace'] == machine['namespace'] == emission['namespace'],
+            'The candidate must derive from this compiler and server build')
+    ns = io.read(prep['namespace'])
+    recorded = ns['native_capacity_binding']
+    binding = K.admit(io, context, kernel_origin, recorded['evidence'])
+    require(binding == recorded and ns == F.reserve_special_double(io, sources, context, preflight_ref,
+            prep['definition_source'], binding, prep['metadata_view'], capacity=len(ns['slots'])),
+            'Invalid special reservation or changed parent capacity')
+    proof = io.read(prep['definition_source'])
+    carrier = io.read(machine['compiler_slots'])
+    require(carrier['actual_parent'] == target and carrier['namespace'] == prep['namespace']
+            and carrier['template'] == prep['template'] and carrier['raw_Classfile'] == proof['class_file'],
+            'Compiled slots belong to a different class')
+    D.adapter(io, preflight_ref, family='special').validate(sources, ns, carrier, prep['definition_source'])
+    view = group_view(ns, prep, preparation, family='special')
+    inputs = [preflight_ref, preparation, emission_ref, machine_ref, machine['compiler_slots'],
+              prep['namespace'], prep['definition_source'], prep['template'], prep['capture'], proof['class_file'],
+              prep['new_BSPC'], prep['original_bindings'], *machine['inputs'], *emission['inputs'],
+              *prep['inputs'], *binding['inputs']]
+    inputs.extend(special_sites(io, context, carrier['slots'], ns, proof, io.read(prep['new_BSPC'])))
+    inputs.extend(check_objects(io, context, machine, emission_ref, prep, len(ns['templates']) - 1, family='special'))
+    inputs.extend(io.artifact(m.__file__) for m in (K, T, T.T, D, D.SPECIAL, D.SPECIAL.D, F, F.ROUTE.SPECIAL,
+                                                    R, R.FLOW, R.FLOW.BASE))
+    inputs.append(io.artifact(__file__))
+    # Repeated ancestry chains can contain the same large image many times.
+    # Never coalesce different digests for the same path.
+    distinct = {}
+    for ref in inputs:
+        identity = (ref['path'], ref['digest']['sha256'])
+        require(identity not in distinct or distinct[identity] == ref, 'Inconsistent replay metadata')
+        distinct[identity] = ref
+    for ref in distinct.values():
+        io.checked(ref)
+    return view, list(distinct.values())

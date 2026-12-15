@@ -1,4 +1,4 @@
-"""Verify ordinary getter calls in a linked Windows image using source PCs and COFF offsets."""
+"""Verify original hidden method calls in a linked Windows image using source PCs and COFF offsets."""
 from pathlib import Path
 import importlib.util
 import struct
@@ -43,7 +43,60 @@ def trace_locations(body, original_pcs):
 
 
 def symbols(plan):
-    return {symbol for r in plan['ordinary_calls'] for symbol in (r['body'], r['symbol'])}
+    names = {symbol for r in plan['ordinary_calls'] for symbol in (r['body'], r['symbol'])}
+    for key in plan.get('special_keys', []):
+        names.update((key['symbol'], key['label'], key['handler']))
+    return names
+
+
+def protected_plan(plan, previous, protected, projected_calls, policy):
+    """Reconcile offsets after the stack check is added to each translated method."""
+    require(plan['verified'] and not plan['linked'] and plan['special_keys'] and len(plan['additions']) == 2
+            and previous['role'] == protected['role'] == plan['additions'][0]['role']
+            and previous['object'] == plan['additions'][0]['object'] == protected['raw_object']
+            and previous['complete_COFF_equal'] and protected['complete_COFF_equal']
+            and previous['object'] != protected['object'] and protected['policy'] == policy
+            and protected['assembly']['digest']['sha256'] == policy['projected_sha256']
+            and policy['sites'] == 2 * plan['slots'], 'Expected guarded entry and initializer bodies')
+    old = plan['ordinary_calls']
+    require(len(old) == len(projected_calls) == 3 * plan['slots'], 'Incomplete guarded call inventory')
+    calls = []
+    end = 0
+    for prior, after in zip(old, projected_calls, strict=True):
+        require(all(prior[k] == after[k] for k in ('method', 'pc', 'symbol'))
+                and 0 <= after['relative_to_function'] <= after['offset'] and end <= after['offset'],
+                'A stack check must preserve the original caller, bytecode position and target')
+        calls.append(dict(after, body=prior['body']))
+        end = after['offset'] + 5
+    additions = [dict(plan['additions'][0], object=protected['object']), plan['additions'][1]]
+    return dict(plan, ordinary_calls=calls, additions=additions, unguarded_entry=previous['object'],
+                stack_guard_policy=policy)
+
+
+def verify_special_keys(image, addresses, plan):
+    """Validate each read-only kind-3 key and its actual Win64 tail jump."""
+    keys = plan['special_keys']
+    require(len(keys) == plan['slots'] and len({r['symbol'] for r in keys}) == len(keys)
+            and len({addresses[r['label']] for r in keys}) == len(keys)
+            and len({addresses[r['symbol']] for r in keys}) == len(keys),
+            'One distinct signature wrapper and packet for each class')
+    calls = {(row['method'], row['pc']): row['symbol'] for row in plan['ordinary_calls']}
+    for key in keys:
+        packet = bytes.fromhex(key['packet'])
+        target = addresses[key['symbol']]
+        wrapper = addresses[key['label']]
+        handler = addresses[key['handler']]
+        require(key['handler'] == 'boom_mhn_intrinsic_signature_invoke'
+                and calls.get((key['caller'], key['pc'])) == key['label']
+                and image.virtual_section(target, len(packet))['flags'] & 0xa0000000 == 0
+                and image.at(target, len(packet)) == packet, 'Missing or mismatched read-only signature packet')
+        require(image.virtual_section(wrapper, 12)['flags'] & 0xa0000000 == 0x20000000
+                and image.virtual_section(handler, 1)['flags'] & 0xa0000000 == 0x20000000,
+                'Expected read-only executable special targets')
+        code = image.at(wrapper, 12)
+        require(code[:3] == b'\x4c\x8d\x05' and wrapper + 7 + struct.unpack_from('<i', code, 3)[0] == target
+                and code[7] == 0xe9 and wrapper + 12 + struct.unpack_from('<i', code, 8)[0] == handler,
+                'Wrong signature address, control register or tail target')
 
 
 def verify(image, addresses, materialized, plan, build, programs):
@@ -55,13 +108,18 @@ def verify(image, addresses, materialized, plan, build, programs):
             and build['added_object_count'] == len(plan['additions']) == 2
             and materialized['verified'] and materialized['role'] == role
             and materialized['all_source_bound_COFF_sections_bytes_relocations_initial_BSS_and_unwind_materialized'],
-            'Expected the clean linked program and its complete getter code section')
+            'Expected the clean linked program and its complete hidden code section')
     LINK.check_objects(plan, build['changed_units'], build['objects'])
     section = materialized['section_bases']['.text$mn']
     original = plan['ordinary_calls']
-    require(plan['slots'] > 0 and len(original) == plan['slots'] * 6
+    per_slot = 6
+    if 'special_keys' in plan:
+        require(plan['profile'] == 'lambdaform-dmh-special', 'Only special entries carry kind-3 packets')
+        verify_special_keys(image, addresses, plan)
+        per_slot = 3
+    require(plan['slots'] > 0 and len(original) == plan['slots'] * per_slot
             and len({row['method'] for row in original}) == plan['slots'] * 2 and section > 0,
-            'Incomplete set of getter and initializer calls')
+            'Incomplete set of hidden entry and initializer calls')
     ends = {start: end for start, end, _ in materialized['runtime_functions']}
     require(len(ends) == len(materialized['runtime_functions']) and all(a > 0 and b > a for a, b in ends.items()),
             'Complete unique unwind intervals required')

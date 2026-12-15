@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 将双精度动态调用接入服务端（v1093）
+
+[本轮记录](DMH_SPECIAL_LINK.md)说明动态类和栈保护如何一起链接。三次测试均进入原版服务端 `Main`，新诊断定位到 `LambdaForm$BMH.reinvoke`，仍未进入世界。
+
 ## 翻译返回双精度值的动态方法（v1092）
 
 [本轮记录](DMH_SPECIAL_DOUBLE.md)说明动态方法 `invokeSpecial` 的双精度返回值、引用表和受控汇编测试。新模板已单独编译和执行，尚未链接进服务端。

@@ -1,4 +1,4 @@
-"""Rebuild the physical definition bank and type sorts for one verified field getter."""
+"""Rebuild the physical definition bank and type sorts for verified hidden classes."""
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,14 +43,44 @@ def project(io, context, sources, kernel_origin, preflight_ref, preparation, pro
             machine_ref, output):
     view, inputs = R.replay(io, context, sources, kernel_origin, preflight_ref, preparation,
                             providers, emission_ref, machine_ref)
+    return project_verified(io, context, preparation, emission_ref, machine_ref, output, view, inputs)
+
+
+def append_special(bank, old, namespace, names):
+    require(namespace['source_families'] == ['special']
+            and len(namespace['templates']) == len(old['templates']) + 1
+            and names[-1:] == ['java/lang/invoke/LambdaForm$DMH'],
+            'One new special template required')
+    families = ((R.F.ROUTE.SPECIAL, R.SPECIAL_KEY, None),)
+    return R.clone(_special, E=SimpleNamespace(B=SimpleNamespace(FAMILIES=families)))(bank, old, namespace, names)
+
+
+_special, SPECIAL_INVERSE = T.H.project(T.T._append, [
+        ("['java/lang/invoke/LambdaForm$DMH', 'java/lang/invoke/LambdaForm$MH']",
+         "['java/lang/invoke/LambdaForm$DMH']"),
+        ("('invokeStatic' if index == retained else 'invoke')", "'invokeSpecial'"),
+        ("both new families", "one special family")],
+        {})
+
+
+def project_verified(io, context, preparation, emission_ref, machine_ref, output, view, inputs):
+    """Render only the family whose complete source and assembly have just been replayed."""
+    family = view['batch_groups'][0]['family']
+    require(family in ('field', 'special'), 'Unexpected definition family')
     binding = view['native_capacity_binding']
 
     def recheck(ns, batch):
-        require(batch == io.read(preparation) and R.group_view(ns, batch, preparation) == view,
+        require(batch == io.read(preparation) and R.group_view(ns, batch, preparation, family=family) == view,
                 'Physical tables must refer to the replayed source and namespace')
 
-    # Field forms use ordinary calls. There is no new signature-polymorphic
-    # site or intermediate signature table, only the appended reference IDs.
+    # A special site already carries a table from compilation. The table writer
+    # independently checks its prefix, canonical IDs, epoch and new reference sorts.
+    source = """require([slot['type_id'] for slot in ns['slots']] ==
+            list(range(before['type_capacity'], ns['type_capacity'])), 'Dense new reference IDs required')
+    extended = io.save(output/'reference-sorts.bin', old_sorts+bytes([1])*len(ns['slots']))
+    final = dict(before, type_capacity=ns['type_capacity'], type_sort_table=extended)"""
+    if family == 'special':
+        source = "inputs.append(batch['new_BSPC'])\n    final = io.read(batch['new_BSPC'])"
     run, inverse = T.H.project(T.T.project, [
         ("io.read(support['emission'])", "io.read(emission_ref)"),
         ("io.read(emission['batch'])", "io.read(emission['source_preparation'])"),
@@ -62,12 +92,9 @@ def project(io, context, sources, kernel_origin, preflight_ref, preparation, pro
         ("support_ref, support['emission'], emission['batch'], nsref",
          "support_ref, emission_ref, *replayed, *api_sources, nsref"),
         ("for g in batch['groups']", "for g in groups"),
-        ("final = support['final_table']",
-         """require([slot['type_id'] for slot in ns['slots']] ==
-            list(range(before['type_capacity'], ns['type_capacity'])), 'Dense new reference IDs required')
-    extended = io.save(output/'reference-sorts.bin', old_sorts+bytes([1])*len(ns['slots']))
-    final = dict(before, type_capacity=ns['type_capacity'], type_sort_table=extended)""")],
+        ("final = support['final_table']", source)],
         dict(recheck=recheck, replayed=inputs, groups=view['batch_groups'], emission_ref=emission_ref,
-             binding=binding, Bank=Bank, _append=append, api_sources=[io.artifact(__file__), io.artifact(T.__file__)]))
+             binding=binding, Bank=Bank, _append=append_special if family == 'special' else append,
+             api_sources=[io.artifact(__file__), io.artifact(T.__file__)]))
     ref = run(io, context, machine_ref, output)
-    return ref, dict(append=T.APPEND_INVERSE, project=inverse)
+    return ref, dict(append=T.APPEND_INVERSE if family == 'field' else SPECIAL_INVERSE, project=inverse)
