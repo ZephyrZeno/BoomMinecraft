@@ -101,6 +101,47 @@ class Entries(unittest.TestCase):
                     self.verify()
                 self.image.buf[offset] ^= 1
 
+    def test_monitor_wrapper_requires_all_calls_and_error_paths(self):
+        # Context32 instance envelope with distinct local targets for each call.
+        self.symbols.update(boom_m7_body=180, boom_heap_ptr=800, boom_monitor_enter=192,
+                            boom_monitor_exit=200, boom_exception_materialize=208)
+        b = self.image.buf
+        b[32:167] = bytes.fromhex(
+            '4883ec5848894c24304889542438488b024889442440488b0de3020000488bd04c8b442430'
+            'e87600000085c07535488b4c2430488b542438e8570000004889442448488b0db7020000'
+            '488b5424404c8b442430e85000000085c07507488b442448eb1f488b4c24308339107413'
+            'c7410400000000c7410807000000e83000000033c04883c458c3')
+        frames = {32, 180}
+        self.assertEqual(D.instance_entry(self.image, self.symbols, 7, 33, frames), 'synchronized')
+        for offset in (16, 25, 38, 45, 57, 69, 84, 91, 98, 107, 119, 124, 134):
+            with self.subTest(offset=offset):
+                b[32 + offset] ^= 1
+                with self.assertRaises(ValueError):
+                    D.instance_entry(self.image, self.symbols, 7, 33, frames)
+                b[32 + offset] ^= 1
+        for flags, available in [(1, frames), (41, frames), (33, {180}), (33, {32})]:
+            with self.subTest(flags=flags, frames=available), self.assertRaises(ValueError):
+                D.instance_entry(self.image, self.symbols, 7, flags, available)
+
+    def test_synchronized_flag_cannot_use_a_direct_jump(self):
+        self.model['rows'][0][2] = 33
+        struct.pack_into('<I', self.image.buf, 392, 33)
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_additional_stop_category_requires_matching_assembly(self):
+        source = 'boom_diagnostic_row1 DWORD 1,2,4,8,0,0\r\n'
+        struct.pack_into('<I', self.image.buf, 484, 2)
+        with self.assertRaises(ValueError):
+            self.verify()
+        args = self.image, self.symbols, self.model, self.plan, self.selected, self.stubs
+        self.assertFalse(D.verify(*args, diagnostic_source=source)['complete'])
+        for bad in ('', source * 2, source.replace('1,2', '1,1'), source.replace('2,4', '2,5'),
+                    source.replace('4,8', '4,9'), source.replace('1,2', '2,2'),
+                    source.replace('1,2', '1,3')):
+            with self.subTest(source=bad), self.assertRaises(ValueError):
+                D.verify(*args, diagnostic_source=bad)
+
     def test_no_writable_code_or_missing_body(self):
         self.image.code_flags |= 0x80000000
         with self.assertRaises(ValueError):

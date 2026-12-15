@@ -13,14 +13,17 @@ def _load(name):
 CALLS = _load('original-dispatch-callers-linked')
 BRIDGES = _load('original-virtual-bridge-linked')
 TABLES = _load('original-mixed-dispatch-source')
+EXPANDED = _load('original-dispatch-expanded-source')
 require = CALLS.require
 
 
-def project(selection, incoming, outgoing):
+def project(selection, incoming, outgoing, *, retained_tables=()):
     """Combine original-incoming-dispatch and original-dispatch-callers-linked records.
 
     Keep repeated PCs in different methods and count an internal virtual call
     only once when it has both an incoming and an outgoing record.
+    Validate original call sites before applying source-verified generated
+    receivers. The final symbol list must include their overrides.
     """
     require(selection['dispatch_rows_pruned'] is False and not incoming['execution_inferred'],
             'Expected complete original receiver tables')
@@ -75,6 +78,20 @@ def project(selection, incoming, outgoing):
     for row in outgoing:
         include(row, 'outgoing')
     require(positions, 'No selected virtual or interface calls')
+    expanded = set()
+    for retained in retained_tables:
+        key = str(retained['table_id'])
+        require(key in tables and key not in expanded and
+                tables[key] == retained['original_table'],
+                'Retained table must match one selected call path')
+        original = tables[key]
+        last = max((row['receiver'] for row in original['rows']), default=-1)
+        for row in retained['extension_rows']:
+            require(type(row['receiver']) is int and row['receiver'] > last,
+                    'Generated receivers must follow the original table in order')
+            last = row['receiver']
+        tables[key] = EXPANDED.runtime_table(retained)
+        expanded.add(key)
     ordered = [positions[k] for k in sorted(positions)]
     symbols = {'boom_batch_virtual_invoke'}
     symbols.update(f"boom_m{row['caller']}_body" for row in ordered)

@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/OLEAUTO_PROXY.md) · 6 次无账号测试均完成 OleAuto 代理初始化，随后停在 JNA 参数类型转换。
+[最新进展](docs/JNA_ARGUMENT_MAPPER.md) · 6 次无账号测试中，5 次进入服务端主方法后停在 `WString.toString()`，1 次在类定义阶段提前退出。
 
 ## 文档
 

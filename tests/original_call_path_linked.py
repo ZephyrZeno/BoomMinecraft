@@ -1,5 +1,6 @@
 """Regression cases for combined incoming and outgoing Java dispatch paths."""
 from copy import deepcopy
+from hashlib import sha256
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,44 @@ class CallPath(unittest.TestCase):
 
     def plan(self):
         return P.project(self.selection, self.incoming, self.outgoing)
+
+    def expanded(self):
+        original = deepcopy(self.selection['selected_dispatch_tables']['24'])
+        original['array_error'] = 0
+        self.selection['selected_dispatch_tables']['24'] = deepcopy(original)
+        self.incoming['tables']['24'] = deepcopy(original)
+        extra = [dict(receiver=10, target=47, error=0), dict(receiver=11, target=30, error=0)]
+        prefix = '.const\nALIGN 8\nPUBLIC boom_batch_vtable24\n'
+        asm = P.EXPANDED.T.D.table_source(dict(original, rows=original['rows'] + extra))
+        return dict(table_id=24, original_table=original, extension_rows=extra,
+                    canonical_section_alignment_and_export_prefix=prefix,
+                    complete_runtime_table_Source_SHA256=sha256(asm[len(prefix):].encode()).hexdigest())
+
+    def test_generated_receivers_survive_on_shared_call_paths(self):
+        record = self.expanded()
+        before = deepcopy((self.selection, self.incoming, self.outgoing, record))
+        plan = P.project(self.selection, self.incoming, self.outgoing, retained_tables=[record])
+        self.assertEqual(plan['tables']['24']['rows'][-2:], record['extension_rows'])
+        self.assertIn('boom_m47', plan['symbols'])
+        self.assertEqual(plan['tables']['25'], self.selection['selected_dispatch_tables']['25'])
+        self.assertEqual(before, (self.selection, self.incoming, self.outgoing, record))
+
+    def test_reject_duplicate_unrelated_or_stale_table(self):
+        record = self.expanded()
+        for batch in ([record, record], [dict(record, table_id=23)],
+                      [dict(record, original_table=dict(record['original_table'], resolved_method=47))]):
+            with self.subTest(table=batch[-1]['table_id']):
+                with self.assertRaisesRegex(ValueError, 'Retained table'):
+                    P.project(self.selection, self.incoming, self.outgoing, retained_tables=batch)
+
+    def test_reject_reordered_receivers_and_changed_override(self):
+        record = self.expanded()
+        for key, bad, reason in [('receiver', 9, 'in order'), ('target', 31, 'data changed')]:
+            with self.subTest(field=key):
+                stale = deepcopy(record)
+                stale['extension_rows'][0][key] = bad
+                with self.assertRaisesRegex(ValueError, reason):
+                    P.project(self.selection, self.incoming, self.outgoing, retained_tables=[stale])
 
     def test_overlap_keeps_each_location_once(self):
         before = deepcopy((self.selection, self.incoming, self.outgoing))

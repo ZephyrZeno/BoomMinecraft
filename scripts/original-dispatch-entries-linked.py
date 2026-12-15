@@ -6,6 +6,7 @@ MethodHandle entry. Check both directories in the same image.
 """
 import importlib.util
 from pathlib import Path
+import re
 import struct
 
 
@@ -35,7 +36,65 @@ def _jump(image, start):
     return start + size + struct.unpack_from(fmt, _code(image, start, size), 1)[0]
 
 
-def _pending(image, symbols, uid, owner, stub):
+def instance_entry(image, symbols, uid, flags, frames):
+    """Check the entry emitted for an instance method by compiler/monitors.rs."""
+    name = f'boom_m{uid}'
+    start, body = symbols[name], symbols[name + '_body']
+    require(not flags & 0x8 and body in frames and start != body, 'Expected an instance method body')
+    _code(image, body, 1)
+    if not flags & 0x20:
+        require(_jump(image, start) == body, 'Wrong instance method body')
+        return 'jump'
+
+    # Context32 keeps the receiver and return value across the two monitor calls.
+    # Match both error branches as well as the normal acquire / call / release path.
+    require(start in frames, 'Missing synchronized entry frame')
+    code = bytearray()
+
+    def emit(hex_bytes):
+        code.extend(bytes.fromhex(hex_bytes))
+
+    def relative(prefix, dest):
+        emit(prefix)
+        code.extend(struct.pack('<i', symbols[dest] - (start + len(code) + 4)))
+
+    emit('4883ec58 48894c2430 4889542438 488b02 4889442440')
+    relative('488b0d', 'boom_heap_ptr')
+    emit('488bd0 4c8b442430')
+    relative('e8', 'boom_monitor_enter')
+    emit('85c0 7535 488b4c2430 488b542438')
+    relative('e8', name + '_body')
+    emit('4889442448')
+    relative('488b0d', 'boom_heap_ptr')
+    emit('488b542440 4c8b442430')
+    relative('e8', 'boom_monitor_exit')
+    emit('85c0 7507 488b442448 eb1f')
+    emit('488b4c2430 833910 7413 c7410400000000 c74108')
+    code.extend(struct.pack('<I', uid))
+    relative('e8', 'boom_exception_materialize')
+    emit('33c0 4883c458 c3')
+    require(_code(image, start, len(code)) == code, 'Wrong synchronized instance method envelope')
+    return 'synchronized'
+
+
+def pending_kinds(source, stubs):
+    """Bind diagnostic categories to the supplied assembly before checking the PE."""
+    wanted = {stub['row']: int(uid) for uid, stub in stubs.items()}
+    require(len(wanted) == len(stubs), 'Repeated diagnostic record')
+    found = {}
+    for match in re.finditer(r'^boom_diagnostic_row(\d+) DWORD (\d+),(\d+),(\d+),(\d+),0,0\r?$', source, re.M):
+        index = int(match[1])
+        if index not in wanted:
+            continue
+        row, kind, owner, uid = map(int, match.groups()[1:])
+        require(index == row and uid == wanted[index] and uid not in found and kind in (1, 2, 4),
+                'Diagnostic source row mismatch')
+        found[uid] = owner, kind
+    require(len(found) == len(wanted), 'Missing diagnostic source row')
+    return found
+
+
+def _pending(image, symbols, uid, owner, stub, *, source_row=None):
     name = f'boom_m{uid}'
     index = stub['row']
     require(stub['symbol'] == name and type(index) is int and index > 0,
@@ -47,7 +106,10 @@ def _pending(image, symbols, uid, owner, stub):
             and header[4:] == (image.base + rows, 48, 32), 'Invalid diagnostic directory')
     record = rows + (index - 1) * 48
     values = struct.unpack('<6I3Q', image.at(record, 48))
-    require(values[:6] in ((index, 1, owner, uid, 0, 0), (index, 4, owner, uid, 0, 0)),
+    if source_row is not None:
+        require(source_row[0] == owner and source_row[1] in (1, 2, 4), 'Wrong diagnostic source owner or kind')
+    kinds = (source_row[1],) if source_row is not None else (1, 4)
+    require(values[1] in kinds and values[:6] == (index, values[1], owner, uid, 0, 0),
             'Wrong diagnostic method or class')
     label = name.encode('ascii') + b'\0'
     require(values[6] > image.base and image.at(values[6] - image.base, len(label)) == label,
@@ -61,12 +123,12 @@ def _pending(image, symbols, uid, owner, stub):
     return helper
 
 
-def verify(image, symbols, directory, plan, selected, stubs):
+def verify(image, symbols, directory, plan, selected, stubs, *, diagnostic_source=None):
     """Require a complete partition of targets, including array defaults.
 
     Inputs use decimal string IDs for both the selected methods and the
     remaining diagnostic records. Only original non-constructor methods with
-    direct entry-to-body jumps are eligible here.
+    a jump or an instance monitor envelope are eligible here.
     """
     require(plan['execution_inferred'] is False, 'An unexecuted call plan is required')
     counts = TABLES.verify_linked(image, symbols, plan['tables'], plan['sites'])
@@ -91,11 +153,12 @@ def verify(image, symbols, directory, plan, selected, stubs):
     bodies = set()
     for entry in entries:
         body = symbols[f"boom_m{entry['UID']}_body"]
-        require(entry['state'] == 1 and body in frames and body not in starts and body not in bodies
-                and _jump(image, entry['entry_RVA']) == body, 'Entry does not reach its own method body')
-        _code(image, body, 1)
+        require(entry['state'] == 1 and body not in starts and body not in bodies,
+                'Entry does not reach its own method body')
+        instance_entry(image, symbols, entry['UID'], rows[entry['UID']][1][2], frames)
         bodies.add(body)
     pending, helpers = [], set()
+    kinds = pending_kinds(diagnostic_source, stubs) if diagnostic_source is not None else {}
     for key in sorted(stubs, key=int):
         uid = int(key)
         index, (_, owner, flags, state, method, diagnostic) = rows[uid]
@@ -103,7 +166,7 @@ def verify(image, symbols, directory, plan, selected, stubs):
         require((state, method, diagnostic) == (0, None, None)
                 and struct.unpack('<4I2Q', image.at(address, 32)) == (uid, owner, flags, 0, 0, 0),
                 'Pending override must have an empty method directory entry')
-        helpers.add(_pending(image, symbols, uid, owner, stubs[key]))
+        helpers.add(_pending(image, symbols, uid, owner, stubs[key], source_row=kinds.get(uid)))
         pending.append(dict(UID=uid, Class=owner, row=stubs[key]['row'], row_RVA=address))
     require(len(helpers) <= 1 and not helpers.intersection(starts | bodies),
             'Unexpected stop target')
