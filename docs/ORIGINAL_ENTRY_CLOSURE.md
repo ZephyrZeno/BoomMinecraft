@@ -2,11 +2,13 @@
 
 原版 1.21.1 服务端的 Windows x64 开发候选版已通过链接。6 次独立无账号启动均使用 `nogui`，进入了 `Main`，随后以退出码 70 结束。服务端尚未就绪，没有创建世界。本轮没有验证客户端、Vulkan 渲染和游戏内多核优化。
 
+> **后续更正**　这两次诊断沿用了父进程的临时目录。按普通启动的方式设置临时目录后，在同一个 EXE 上复查，发现缺失的是处理器 ID 枚举的 `values()` 方法。详见[复查结果](PROCESSOR_PROXY.md)。
+
 ## 启动停在哪里
 
 6 次普通运行的最终位置都是 `DirectMethodHandle$Holder.invokeStatic` 调用 `MethodHandle.linkToStatic` 的地方（方法 45985，字节码偏移 9）。上版的诊断行 136907 没有再出现。仅凭最终位置无法判断最早的错误。
 
-另做了 2 次独立诊断。两次都在 `NativeLibraries.loadLibrary` 调用 `NativeLibraryImpl.open()` 时首次记录到错误 20（方法 111934，字节码偏移 254）。核对生成的 EXE 后，写入错误的指令位于[汇编库加载服务](../native/providers/jna_dispatch.asm.inc)的 `jnr_unsupported` 分支，当时的操作是加载。多条检查失败路径共用这个出口，还需查清触发条件和目标库。两次诊断不计入上述 6 次普通启动。
+另做了 2 次独立诊断。两次都在 `NativeLibraries.loadLibrary` 调用 `NativeLibraryImpl.open()` 时首次记录到错误 20（方法 111934，字节码偏移 254）。核对生成的 EXE 后，写入错误的指令位于[汇编库加载服务](../native/providers/jna_dispatch.asm.inc)的 `jnr_unsupported` 分支，当时的操作是加载。这两次诊断没有到达普通启动记录的处理器查询阶段，无法用来解释上述 6 次普通启动的失败。
 
 这批结果尚不能证明 WMI 已成功返回处理器 ID。6 次普通运行各记录了 53 次原生内存分配和 53 次释放，退出后跟踪的活动分配为零。此计数仅覆盖该分配器。
 

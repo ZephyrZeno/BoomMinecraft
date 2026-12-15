@@ -23,6 +23,19 @@ HEAP = load('entry-heap-budget-source')
 ROUTE = load('original-entry-stop-routing')
 
 
+def child_environment(run):
+    """Use the same private JNA extraction root for launches and observations.
+
+    The caller creates a fresh working directory. Pass the returned mapping
+    directly to the child process. Never persist the inherited environment.
+    """
+    run = R.destination(run)
+    R.require(run.is_dir(), 'Expected an existing private entry directory')
+    child = os.environ.copy()
+    child.update(TMP=str(run), TEMP=str(run), TMPDIR=str(run))
+    return child
+
+
 def entry_progress(pe, reports):
     """Cross-check this launch's optional ABI 14 snapshot without inferring game success."""
     if not pe.get('heap') or not pe.get('server_argv'):
@@ -63,11 +76,8 @@ def launch(build_ref, pe_ref, owner_ref, output, *, development_prefix=False, ti
     R.snapshots(inputs + [resource_ref] + target_inputs)
     run = output / 'run'
     run.mkdir()
-    # The assembly System properties provider queries GetTempPathW. Keep JNA's
-    # temporary file discovery inside this child process's fresh run directory.
-    temp = str(R.destination(run))
-    child_env = os.environ.copy()
-    child_env.update(TMP=temp, TEMP=temp, TMPDIR=temp)
+    child_env = child_environment(run)
+    temp = child_env['TMP']
     command = [str(executable)]
     R.write_json(output / 'intent.json', dict(argv=command, cwd=str(run), timeout_seconds=timeout,
         temporary_directory=temp,

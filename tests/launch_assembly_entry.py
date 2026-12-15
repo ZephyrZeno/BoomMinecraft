@@ -130,6 +130,14 @@ class Startup(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'development-prefix'):
                 A.launch(self.f.build_ref,self.pe,self.f.ver_ref,self.f.output('launch'))
         started.assert_not_called();self.assert_absent()
+    def test_observation_temp_requires_existing_directory_inside_build_area(self):
+        for invalid in (ROOT, self.f.root / 'missing', self.image / 'entry.exe'):
+            with self.subTest(path=invalid), self.assertRaises(ValueError):
+                A.child_environment(invalid)
+        with mock.patch.dict(os.environ, TEMP='parent', TMP='parent', TMPDIR='parent'):
+            child = A.child_environment(self.image)
+            self.assertEqual({child[k] for k in ('TEMP', 'TMP', 'TMPDIR')}, {str(self.image)})
+            self.assertEqual(os.environ['TEMP'], 'parent')
     def test_child_temp_uses_the_launch_directory_without_changing_the_parent(self):
         output=self.f.output('launch')
         run=output/'run'
