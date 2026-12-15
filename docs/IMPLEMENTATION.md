@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 指针引用的虚调用（v1061）
+
+接入两个 Java 方法和两个虚调用点。6 次无账号运行都越过了上轮的构造方法，停在 Native.setPointer。详见[方法分派与实测边界](JNA_POINTER_REFERENCE.md)。
+
 ## COM 进程初始化与 JNA 指针写入（v1060）
 
 6 次无账号运行均完成了 CoInitializeEx、CoInitializeSecurity 和同线程清理，随后定位到缺失的 PointerByReference.setValue 方法。自动翻译出的两个方法还需补齐虚调用分派才能接入。详见[本次启动和翻译结果](JNA_COM_PROCESS.md)。

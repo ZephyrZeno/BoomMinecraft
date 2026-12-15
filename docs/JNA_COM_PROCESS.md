@@ -18,4 +18,4 @@
 
 6 次运行的首个诊断均在 `PointerByReference.<init>(Pointer)` 的字节码位置 9。对照两次运行和原始类文件，缺失目标为 `PointerByReference.setValue(Pointer)`（方法 229445）。
 
-自动翻译器已为该方法和 `Pointer$Opaque.setPointer(long, Pointer)`（方法 224104）生成汇编，覆盖 22 字节原始代码、12 个指令位置。两轮独立汇编的 COFF 逐字节一致。18 个外部符号中有 16 个可用，尚缺 `getPointer` 的继承方法解析和 `setPointer` 的虚调用分派。两个候选方法均未链接进上述 EXE，也未计为已执行。
+自动翻译器已为该方法和 `Pointer$Opaque.setPointer(long, Pointer)`（方法 224104）生成汇编，覆盖 22 字节原始代码、12 个指令位置。两轮独立汇编的非调试节、符号与重定位记录一致。COFF 文件还包含时间戳和调试路径，整文件并不相同。18 个外部符号中有 16 个可用，尚缺 `getPointer` 的继承方法解析和 `setPointer` 的虚调用分派。两个候选方法均未链接进上述 EXE，也未计为已执行。
