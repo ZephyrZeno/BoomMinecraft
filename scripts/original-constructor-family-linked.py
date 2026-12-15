@@ -1,7 +1,13 @@
 """Check the linked reflection directory for newly compiled original constructors."""
+import importlib.util
+from pathlib import Path
 import struct
 
 
+_spec = importlib.util.spec_from_file_location(
+    'constructor_entries', Path(__file__).with_name('original-dispatch-entries-linked.py'))
+ENTRIES = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ENTRIES)
 TABLE = 'boom_provider_constructor_selected_sites'
 
 
@@ -49,6 +55,7 @@ def verify(image, symbols, model):
         return image.at(rva, size)
 
     spans, results = [], []
+    frames = {start for start, end, _ in image.frames if 0 < start < end}
     for item in model['sites']:
         index, row = item['index'], item['row']
         uid, cid, params = row['method'], row['owner'], row['parameters']
@@ -67,9 +74,11 @@ def verify(image, symbols, model):
             kind, ty = p['kind'], p['type_id']
             require(struct.unpack_from('<2IQ', block, 64 + 16 * position) ==
                     (kind, ty, va(f'boom_t{ty}') if kind == 8 else 0), 'Constructor parameter differs')
-        for address in (target, va(f'boom_m{uid}_body')):
-            require(image.virtual_section(address - image.base, 1)['flags'] & 0x20000000,
-                    'Constructor code must be executable')
+        # Pending stubs are executable too. Follow the compiled entry all the
+        # way to the corresponding Java body with a real unwind record.
+        va(f'boom_m{uid}_body')
+        require(ENTRIES.instance_entry(image, symbols, uid, 0, frames) == 'jump',
+                'Expected a direct constructor entry')
         spans.extend(((entry, entry + 16), (start, start + size)))
         results.append(dict(UID=uid, slot_RVA=entry, record_RVA=start, size=size,
                             entry_RVA=target - image.base))

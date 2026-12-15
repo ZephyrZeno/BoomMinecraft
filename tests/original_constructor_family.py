@@ -107,6 +107,8 @@ class Image:
 
     def __init__(self):
         self.data = bytearray(512)
+        self.frames = [(360, 400, 0)]
+        struct.pack_into('<Bi', self.data, 320, 0xe9, 360 - 325)
         struct.pack_into('<2Q', self.data, 32, self.base + 64, 0)
         struct.pack_into('<6I4Q2I', self.data, 64, 0x564e4943, 1, 3, 1, 0, 0, self.base + 216,
                          self.base + 224, self.base + 320, self.base + 128, 7, 0)
@@ -138,6 +140,27 @@ class LinkedConstructors(unittest.TestCase):
 
     def test_exact_reflective_route(self):
         self.assertEqual(self.verify(), [dict(UID=7, slot_RVA=32, record_RVA=64, size=80, entry_RVA=320)])
+
+    def test_short_constructor_jump(self):
+        self.image.data[320:322] = bytes((0xeb, 360 - 322))
+        self.assertEqual(self.verify()[0]['entry_RVA'], 320)
+
+    def test_pending_stub_or_wrong_body(self):
+        for op, arg in ((0xba, 7), (0xe9, 361 - 325)):
+            struct.pack_into('<Bi', self.image.data, 320, op, arg)
+            with self.subTest(op=op), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_body_requires_unwind_entry(self):
+        self.image.frames = [(359, 400, 0)]
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_writable_constructor_entry_rejected(self):
+        self.image.virtual_section = lambda pos, size: dict(
+            flags=0xe0000000 if pos == 320 else 0x60000000 if pos >= 320 else 0x40000000)
+        with self.assertRaises(ValueError):
+            self.verify()
 
     def test_read_only_corruption_checks(self):
         for pos in (32, 40, 64, 72, 88, 96, 104, 112, 120, 128, 136):
