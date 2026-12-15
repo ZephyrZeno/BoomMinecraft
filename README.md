@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/LAMBDAFORM_STATIC_GETTER.md) · 已把启动时遇到的动态类翻译成汇编，待接入服务端验证。
+[最新进展](docs/LAMBDAFORM_GETTER_LINK.md) · 动态类已接入服务端。启动仍停在 JNA 结构体初始化阶段。
 
 ## 文档
 

@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/LAMBDAFORM_STATIC_GETTER.md) · A class generated during startup now compiles to assembly. Server integration and execution are pending.
+[Latest progress](docs/LAMBDAFORM_GETTER_LINK.md) · The generated class is linked into the server. Startup still stops during JNA structure initialization.
 
 ## Documentation (Chinese)
 
