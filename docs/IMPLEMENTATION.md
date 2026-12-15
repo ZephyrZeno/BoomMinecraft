@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 指针返回与 BSTR 生命周期（v1071）
+
+6 次无账号启动中，5 次实际调用 Windows 分配字符串，1 次在主方法前退出。详见[原生调用和资源释放记录](JNA_INVOKE_POINTER.md)。
+
 ## JNA BSTR 构造方法与反射入口（v1070）
 
 6 次无账号启动都越过宽字符串构造方法，停在 `Native.invokePointer`。详见[反射入口、直接调用和下一处原生依赖](JNA_BSTR.md)。

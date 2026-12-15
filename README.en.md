@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_BSTR.md) · All six account-free runs reached the server main method, passed `BSTR()` and stopped at `Native.invokePointer`.
+[Latest progress](docs/JNA_INVOKE_POINTER.md) · Five of six account-free runs reached the server main method and allocated a Windows string. One stopped during class definition.
 
 ## Documentation (Chinese)
 

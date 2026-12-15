@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_BSTR.md) · 6 次无账号测试均进入服务端主方法，越过 `BSTR()` 后停在 `Native.invokePointer`。
+[最新进展](docs/JNA_INVOKE_POINTER.md) · 6 次无账号测试中，5 次进入服务端主方法并完成 Windows 字符串分配，另 1 次在类定义阶段退出。
 
 ## 文档
 
