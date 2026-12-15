@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_UNION_CONSTRUCTOR.md) · The server now gets past a JNA union constructor. Startup still stops while collecting Windows system information.
+[Latest progress](docs/JNA_POINTER_BATCH_LINK.md) · 60 constructors are now linked. The server hits a 128-frame limit while collecting Windows system information.
 
 ## Documentation (Chinese)
 

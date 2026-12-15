@@ -167,6 +167,112 @@ class StructureConstructor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'method Code'):
             self.plan(class_files=files)
 
+    def batch_fixture(self):
+        files = self.select_union()
+        super_code = bytes.fromhex('2a2bb70102b1')
+        files[1] = class_bytes(C.STRUCTURE, 'java/lang/Object', super_code, read=True)
+        files[8] = class_bytes('Direct', C.STRUCTURE, bytes.fromhex(self.method['Code_hex']))
+        base = sha256(files[1]).hexdigest()
+        direct = sha256(files[8]).hexdigest()
+        for state in (self.prev, self.selection):
+            selected = state['selected_methods']
+            selected['12']['source_sha256'] = base
+            selected['13'] = dict(class_id=1, name='<init>', descriptor=C.SIGNATURE,
+                                  source_sha256=base, code_sha256=sha256(super_code).hexdigest())
+        selected['34'] = dict(selected['33'], class_id=8, source_sha256=direct)
+        second = dict(self.root, UID=34, ClassID=8, Class='Direct', origin=dict(sha256=direct))
+        parent = dict(self.parent, caller=34, target=13, defining_class=1,
+                      member=dict(self.parent['member'], owner=C.STRUCTURE))
+        read = dict(self.read, caller=34, member=dict(self.read['member'], owner='Direct'))
+        self.request.update(direct_method_ids=[33, 34], observed_method_id=33, additional_constructor_ids=[34],
+                            original_method_roots=[self.root, second], calls=[self.parent, self.read, parent, read],
+                            dispatch_rows_pruned=False, execution_inferred=False)
+        methods = [dict(self.method, UID=34, Class=8, Class_SHA256=direct), self.method]
+        self.replay.update(original_methods=methods, missing_class_call_sites=[])
+        self.directory['records'].append(dict(self.directory['records'][0], owner=8, method=34, source_sha256=direct))
+        self.update.update(covered_UIDs=[33, 34], added_ready_indices=[0, 1])
+        self.update['linked'] = C.CTOR.FAMILY.plan(self.directory, self.update, selected, [33, 34])
+        label = 'boom_batch_call_8_515_182'
+        sites = self.selection['selected_dispatch_sites']
+        sites[label] = dict(sites[self.qualified['label']], label=label, caller_methods=[34], caller_class=8,
+                            class_sha256=direct, dispatch=dict(interface=False, symbolic_owner=8, receiver_constraint=8))
+        self.table['rows'].insert(1, dict(receiver=8, error=0, target=12))
+        self.prev['selected_dispatch_tables']['5'] = deepcopy(self.table)
+        retained = self.dispatch['projection']['retained_tables'][0]
+        text = C.PATH.EXPANDED.T.D.table_source(self.table)
+        retained.update(original_table=deepcopy(self.table),
+                        complete_runtime_table_Source_SHA256=sha256(text.encode()).hexdigest())
+        self.dispatch['qualified'].insert(0, dict(self.qualified, caller=34, label=label))
+        self.request['virtual_sites'] = [dict(caller=s['caller'], PC=6, site=s['label'], table=5,
+                                              table_selected=True, site_selected=False)
+                                         for s in self.dispatch['qualified']]
+        return files
+
+    def batch_plan(self, files):
+        return C.plan_batch(self.request, self.replay, self.prev, self.selection,
+                            self.directory, self.update, self.dispatch, class_files=files)
+
+    def test_mixed_batch_preserves_the_other_override(self):
+        model = self.batch_plan(self.batch_fixture())
+        self.assertEqual(model['observed_method_id'], 33)
+        self.assertEqual({m['uid']: m['target'] for m in model['members']}, {33: 11, 34: 13})
+        self.assertEqual(len(model['path']['tables']), 1)
+        self.assertIn('boom_m45', model['symbols'])
+        self.assertEqual(len(model['path']['calls']), 2)
+
+    def test_missing_additional_replay(self):
+        files = self.batch_fixture()
+        self.replay['original_methods'].pop(0)
+        with self.assertRaises(ValueError):
+            self.batch_plan(files)
+
+    def test_mismatched_additional_class_file(self):
+        files = self.batch_fixture()
+        files[8] = files[7]
+        with self.assertRaisesRegex(ValueError, 'original JNA class'):
+            self.batch_plan(files)
+
+    def test_extra_reflection_entry(self):
+        files = self.batch_fixture()
+        self.update['covered_UIDs'].append(34)
+        with self.assertRaises(ValueError):
+            self.batch_plan(files)
+
+    def test_wrong_virtual_site_pairing(self):
+        files = self.batch_fixture()
+        self.request['virtual_sites'][0]['caller'] = 33
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            self.batch_plan(files)
+
+    def test_batch_cannot_infer_additional_execution(self):
+        files = self.batch_fixture()
+        self.request['execution_inferred'] = True
+        with self.assertRaises(ValueError):
+            self.batch_plan(files)
+
+    def test_linked_batch_detects_pending_or_overlapping_calls(self):
+        model = self.batch_plan(self.batch_fixture())
+        image = SimpleNamespace(frames=[(50, 75, 0)])
+        symbols = {f'boom_m{i}': i * 16 for i in (11, 12, 13, 33, 34)}
+        symbols[C.CTOR.PENDING] = 42
+        rows = [dict(UID=i, entry_RVA=i * 16) for i in (33, 34)]
+        constructors = [dict(caller=33, call_RVA=60), dict(caller=34, call_RVA=90)]
+        route = dict(calls=[dict(caller=33, call_RVA=65), dict(caller=34, call_RVA=95)])
+        with (patch.object(C.CTOR.FAMILY, 'verify', return_value=rows),
+              patch.object(C.CTOR.FAMILY.ENTRIES, 'instance_entry', return_value='jump'),
+              patch.object(C.CTOR.CALLS, 'verify', return_value=constructors),
+              patch.object(C.PATH, 'verify', return_value=route)):
+            result = C.verify_batch(image, symbols, {}, model)
+            self.assertTrue(result['verified'])
+            self.assertFalse(result['executed'])
+            rows[1]['entry_RVA'] = 42
+            with self.assertRaisesRegex(ValueError, 'pending'):
+                C.verify_batch(image, symbols, {}, model)
+            rows[1]['entry_RVA'] = 34 * 16
+            route['calls'][1]['call_RVA'] = 60
+            with self.assertRaisesRegex(ValueError, 'overlapping'):
+                C.verify_batch(image, symbols, {}, model)
+
     def test_only_direct_constructor_selected(self):
         model = self.plan()
         self.assertEqual(model['call'], dict(caller=33, PC=2, end_PC=5, label='boom_m11'))

@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 批量接入 JNA 构造器（v1088）
+
+[本轮记录](JNA_POINTER_BATCH_LINK.md)说明如何核对 60 个构造器和 120 个调用点。3 次启动均遇到 Java 栈溢出，单独捕获的调用栈确认程序触及 128 帧上限。
+
 ## JNA 联合体构造器（v1087）
 
 [本轮记录](JNA_UNION_CONSTRUCTOR.md)说明如何核对跨两层继承的 `read()` 调用。6 次无账号启动均停在 `CURRENCY(Pointer)` 的初始化过程中。自动筛选找到 60 个可共用原分派表的候选构造器。

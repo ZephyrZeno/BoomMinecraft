@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_UNION_CONSTRUCTOR.md) · 服务端已越过一个 JNA 联合体构造器，仍在初始化 Windows 系统信息。
+[最新进展](docs/JNA_POINTER_BATCH_LINK.md) · 60 个构造器已接入。服务端在初始化 Windows 系统信息时触及 128 帧上限。
 
 ## 文档
 
