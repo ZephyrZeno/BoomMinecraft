@@ -1,4 +1,4 @@
-"""Bind a JNA Structure(Pointer) constructor and its inherited read() to the final PE."""
+"""Bind a JNA Structure or Union constructor and its inherited read() to the final PE."""
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
@@ -14,7 +14,9 @@ def load(name):
 CTOR = load('original-simple-constructor-linked')
 PATH = load('original-call-path-linked')
 require = CTOR.require
+CLASSFILE = load('verify-translation-ir')
 STRUCTURE = 'com/sun/jna/Structure'
+UNION = 'com/sun/jna/Union'
 SIGNATURE = '(Lcom/sun/jna/Pointer;)V'
 
 
@@ -34,12 +36,14 @@ def shape(root, method, calls):
             and method['emitted_PCs'] == [0, 1, 2, 5, 6, 9] and len(calls) == 2,
             'Expected the original instance constructor taking one Pointer')
     parent, read = calls
-    require(parent['caller'] == read['caller'] == uid and (parent['PC'], read['PC']) == (2, 6)
+    superclass = parent['member']['owner']
+    require(superclass in (STRUCTURE, UNION) and superclass != owner
+            and parent['caller'] == read['caller'] == uid and (parent['PC'], read['PC']) == (2, 6)
             and (parent['opcode'], read['opcode']) == (183, 182)
             and parent['kind'] == 'selected' and read['kind'] == 'inherited-or-special-resolution'
-            and parent['member'] == dict(owner=STRUCTURE, name='<init>', descriptor=SIGNATURE, interface=False)
+            and parent['member'] == dict(owner=superclass, name='<init>', descriptor=SIGNATURE, interface=False)
             and read['member'] == dict(owner=owner, name='read', descriptor='()V', interface=False),
-            'Expected invokespecial Structure(Pointer) followed by invokevirtual read()')
+            'Expected the JNA superclass constructor followed by invokevirtual read()')
     a, b = parent['constant'], read['constant']
     require(0 < a <= 65535 and 0 < b <= 65535 and a != b, 'Invalid constant pool references')
     code = b'\x2a\x2b\xb7' + a.to_bytes(2, 'big') + b'\x2a\xb6' + b.to_bytes(2, 'big') + b'\xb1'
@@ -48,7 +52,36 @@ def shape(root, method, calls):
             'Changed Pointer forwarding or read bytecode')
 
 
-def plan(request, replay, previous, selection, directory, update, dispatch):
+def union_hierarchy(class_files, selected, root, calls, dest):
+    """Use original class bytes to prove Child -> Union -> Structure and resolve both operands."""
+    parent, read = calls
+    entries = [selected[str(uid)] for uid in (root['UID'], parent['target'], dest)]
+    ids = [entry['class_id'] for entry in entries]
+    require(isinstance(class_files, dict) and len(set(ids)) == 3 and set(ids) <= class_files.keys(),
+            'Expected the original child, Union and Structure class files')
+    files = []
+    for cid, name, entry in zip(ids, (root['Class'], UNION, STRUCTURE), entries):
+        data = class_files[cid]
+        require(sha256(data).hexdigest() == entry['source_sha256'], 'Changed original JNA class')
+        source = CLASSFILE.Source(data)
+        require(source.name == name and not source.access & 0x200, 'Different JNA class or interface')
+        matches = [m for m in source.methods
+                   if (m['name'], m['descriptor']) == (entry['name'], entry['descriptor'])]
+        require(len(matches) == 1 and not matches[0]['access'] & 0x50a, 'Expected an instance method with Code')
+        body = source.code(matches[0])
+        require(body and sha256(body['bytes']).hexdigest() == entry['code_sha256'], 'Different JNA method Code')
+        files.append(source)
+    child, union, structure = files
+    require(child.parent == union.name and union.parent == structure.name, 'Different JNA superclass chain')
+    require(not any((m['name'], m['descriptor']) == ('read', '()V')
+                    for source in (child, union) for m in source.methods), 'Shadowed Structure.read()')
+    for call in (parent, read):
+        cp = call['constant']
+        require(cp < len(child.cp) and child.cp[cp] and child.cp[cp][0] == 10
+                and child.member(cp) == call['member'], 'Changed constructor or read() method reference')
+
+
+def plan(request, replay, previous, selection, directory, update, dispatch, *, class_files=None):
     """Keep all receivers from the retained table even when only one method is admitted."""
     require(request['verified'] and replay['verified'] and dispatch['verified']
             and not replay['failed_methods'] and not request['deferred_UIDs']
@@ -87,15 +120,20 @@ def plan(request, replay, previous, selection, directory, update, dispatch):
     hits = [r for r in path['tables'][table]['rows'] if r['receiver'] == cid]
     require(len(hits) == 1 and not hits[0]['error'] and hits[0]['target'] == dest
             and path['tables'][table]['resolved_method'] == dest
-            and inherited['owner'] == parent['defining_class'] != cid,
+            and inherited['owner'] != cid and parent['defining_class'] != cid,
             'Constructor receiver must resolve to the inherited Structure.read()')
-    for ident, name, descriptor in ((target, '<init>', SIGNATURE), (dest, 'read', '()V')):
+    for ident, owner, name, descriptor in ((target, parent['defining_class'], '<init>', SIGNATURE),
+                                           (dest, inherited['owner'], 'read', '()V')):
         entry = selected[str(ident)]
-        require(entry == previous['selected_methods'][str(ident)] and entry['class_id'] == inherited['owner']
-                and entry['name'] == name and entry['descriptor'] == descriptor, 'Different Structure member')
-    require(selected[str(dest)]['code_sha256'] == inherited['Code_SHA256']
-            and selected[str(dest)]['source_sha256'] == selected[str(target)]['source_sha256'],
-            'Structure methods differ from their original source')
+        require(entry == previous['selected_methods'][str(ident)] and entry['class_id'] == owner
+                and entry['name'] == name and entry['descriptor'] == descriptor, 'Different JNA member')
+    require(selected[str(dest)]['code_sha256'] == inherited['Code_SHA256'], 'Different inherited read() Code')
+    if parent['member']['owner'] == UNION:
+        union_hierarchy(class_files, selected, root, calls, dest)
+    else:
+        require(inherited['owner'] == parent['defining_class']
+                and selected[str(dest)]['source_sha256'] == selected[str(target)]['source_sha256'],
+                'Structure methods differ from their original source')
     symbols = set(family['symbols']) | set(path['symbols']) | {CTOR.PENDING}
     for ident in (target, dest):
         symbols.update((f'boom_m{ident}', f'boom_m{ident}_body'))

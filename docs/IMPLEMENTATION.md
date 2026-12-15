@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 联合体构造器（v1087）
+
+[本轮记录](JNA_UNION_CONSTRUCTOR.md)说明如何核对跨两层继承的 `read()` 调用。6 次无账号启动均停在 `CURRENCY(Pointer)` 的初始化过程中。自动筛选找到 60 个可共用原分派表的候选构造器。
+
 ## 静态字段读取与服务端验证（v1086）
 
 [本轮记录](LAMBDAFORM_GETTER_LINK.md)说明如何核对链接后的 48 个调用点。6 次无账号运行都进入服务端主方法，类初始化失败记录指向 JNA 的 `__VARIANT(Pointer)`。

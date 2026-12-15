@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/LAMBDAFORM_GETTER_LINK.md) · 动态类已接入服务端。启动仍停在 JNA 结构体初始化阶段。
+[最新进展](docs/JNA_UNION_CONSTRUCTOR.md) · 服务端已越过一个 JNA 联合体构造器，仍在初始化 Windows 系统信息。
 
 ## 文档
 
