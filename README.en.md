@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_COM.md) · All six account-free runs initialized COM and released it on the same thread. CoInitializeSecurity is the next unsupported call.
+[Latest progress](docs/JNA_COM_PROCESS.md) · All six account-free runs entered the server’s main method and initialized COM. Startup now stops at a JNA pointer write.
 
 ## Documentation (Chinese)
 

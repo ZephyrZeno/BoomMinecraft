@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## COM 进程初始化与 JNA 指针写入（v1060）
+
+6 次无账号运行均完成了 CoInitializeEx、CoInitializeSecurity 和同线程清理，随后定位到缺失的 PointerByReference.setValue 方法。自动翻译出的两个方法还需补齐虚调用分派才能接入。详见[本次启动和翻译结果](JNA_COM_PROCESS.md)。
+
 ## COM 线程初始化与释放（v1059）
 
 6 次普通启动均完成了 CoInitializeEx 和同线程清理。2 次独立诊断把下一处调用定位到 CoInitializeSecurity。详见[线程绑定与实测结果](JNA_COM.md)。
