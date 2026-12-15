@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 原生指针写入（v1062）
+
+6 次无账号运行均完成两次空指针写入。另两次诊断确认当前缺口为 Ole32.CoCreateInstance。详见[写入边界、独立测试和实测结果](JNA_POINTER_STORE.md)。
+
 ## JNA 指针引用的虚调用（v1061）
 
 接入两个 Java 方法和两个虚调用点。6 次无账号运行都越过了上轮的构造方法，停在 Native.setPointer。详见[方法分派与实测边界](JNA_POINTER_REFERENCE.md)。
