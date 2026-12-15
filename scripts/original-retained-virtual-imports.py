@@ -118,3 +118,48 @@ def plan(batch, methods, selection, machine):
     require(not sites, 'Virtual source outside original code')
     return dict(calls=calls, adapters=[adapters[k] for k in sorted(adapters)], tables=tables,
                 other_missing=sorted(absent - adapters.keys()), linked=False, execution_inferred=False)
+
+
+def verify_group(request, path, methods, constraints):
+    """Match the standalone method imports to a grouped COFF build before PE verification.
+
+    A new adapter moves from the standalone imports to the group's definitions.
+    A reused adapter remains external. Only new adapters need constraint records.
+    """
+    require(not request['other_missing'] and not request['linked'] and not request['execution_inferred']
+            and not path['execution_inferred'] and methods['complete_COFF_equal']
+            and constraints['complete_COFF_equal'], 'Expected complete, unlinked virtual call inputs')
+    keys = ('caller', 'PC', 'end_PC', 'label', 'table')
+    outgoing = [r for r in path['calls'] if r['outgoing']]
+    expected = {tuple(r[k] for k in keys) for r in request['calls']}
+    require(expected and len(expected) == len(request['calls']) == len(outgoing)
+            and expected == {tuple(r[k] for k in keys) for r in outgoing},
+            'Grouped outgoing calls differ from standalone replay')
+    adapters = {a['label']: a for a in request['adapters']}
+    labels = {r['label'] for r in outgoing}
+    new = set(adapters)
+    require(new <= labels and len(new) == len(request['adapters']), 'Unexpected or repeated adapter')
+    reused = labels - new
+    for row in outgoing:
+        name, key = row['label'], str(row['table'])
+        site = path['sites'][name]
+        require(site['label'] == name and site['opcode'] == 182 and site['caller_methods'].count(row['caller']) == 1
+                and site['table'] == row['table'] and path['tables'][key] == request['tables'][key],
+                'Grouped virtual site or receiver rows changed')
+        if name in adapters:
+            adapter = adapters[name]
+            require(adapter['table'] == site['table'] and adapter['dispatch'] == site['dispatch']
+                    and adapter['member']['descriptor'] == site['descriptor'], 'Different grouped adapter')
+    imports, exports = set(methods['imports']), set(methods['exports'])
+    require(not imports & exports and {n for n in imports if n.startswith('boom_batch_call_')} == reused
+            and {n for n in exports if n.startswith('boom_batch_call_')} == new,
+            'Expected external calls for reused adapters and definitions for new ones')
+    records = {'boom_batch_vconstraints_' + name for name in new}
+    tables = {'boom_batch_vtable' + str(a['table']) for a in adapters.values()}
+    require({n for n in imports if n.startswith('boom_batch_vtable')} == tables
+            and {n for n in imports if n.startswith('boom_batch_vconstraints_')} == records
+            and set(constraints['exports']) == records
+            and ('boom_batch_virtual_invoke' in imports) == bool(new), 'Incomplete grouped dispatch data')
+    return dict(verified=True, calls=len(outgoing), emitted=sorted(new), reused=sorted(reused),
+                constraint_records=sorted(records), table_imports=sorted(tables),
+                linked=False, execution_inferred=False)

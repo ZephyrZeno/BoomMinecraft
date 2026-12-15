@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_WBEM_LOCATOR.md) · Five of six account-free runs reached the server main method, created a Windows management interface, and stopped at the call to read its pointer.
+[Latest progress](docs/JNA_POINTER_GET_VALUE.md) · Five of six account-free runs reached the server main method and stopped at the native pointer read in JNA.
 
 ## Documentation (Chinese)
 

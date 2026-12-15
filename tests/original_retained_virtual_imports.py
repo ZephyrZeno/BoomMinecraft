@@ -126,6 +126,76 @@ class VirtualImports(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plan()
 
+    def group(self):
+        self.machine['absent_imports'] = [self.label]
+        self.machine['units'][0]['imports'] = [self.label]
+        request = self.plan()
+        site = dict(label=self.label, opcode=182, caller_methods=[80], table=11,
+                    descriptor='()V', dispatch=self.dispatch)
+        path = dict(execution_inferred=False, calls=[dict(c, outgoing=True) for c in request['calls']],
+                    sites={self.label: site}, tables=deepcopy(request['tables']))
+        record = 'boom_batch_vconstraints_' + self.label
+        methods = dict(complete_COFF_equal=True, imports=['boom_batch_virtual_invoke', 'boom_batch_vtable11', record],
+                       exports=['boom_m80', self.label])
+        data = dict(complete_COFF_equal=True, exports=[record])
+        return request, path, methods, data
+
+    def test_one_group_definition_for_repeated_pcs(self):
+        result = V.verify_group(*self.group())
+        self.assertEqual(result['calls'], 2)
+        self.assertEqual(result['emitted'], [self.label])
+        self.assertEqual(result['reused'], [])
+        self.assertFalse(result['linked'] or result['execution_inferred'])
+
+    def test_reused_and_new_calls_in_one_group(self):
+        request, path, methods, data = self.group()
+        other = 'boom_batch_call_12_9_182'
+        call = dict(caller=80, PC=9, end_PC=12, label=other, table=11)
+        request['calls'].append(call)
+        path['calls'].append(dict(call, outgoing=True))
+        path['calls'].append(dict(call, caller=72, outgoing=False))
+        path['sites'][other] = dict(path['sites'][self.label], label=other, caller_methods=[72, 80])
+        methods['imports'].append(other)
+        result = V.verify_group(request, path, methods, data)
+        self.assertEqual(result['reused'], [other])
+        self.assertEqual(result['emitted'], [self.label])
+        self.assertEqual(result['calls'], 3)
+        methods['exports'].append(other)
+        with self.assertRaises(ValueError):
+            V.verify_group(request, path, methods, data)
+
+    def test_group_cannot_drop_or_move_calls_and_receivers(self):
+        for edit in ('drop', 'repeat', 'table', 'override', 'owner'):
+            request, path, methods, data = self.group()
+            if edit == 'drop':
+                path['calls'].pop()
+            elif edit == 'repeat':
+                path['calls'][1] = path['calls'][0]
+            elif edit == 'table':
+                path['sites'][self.label]['table'] = 13
+            elif edit == 'override':
+                path['tables']['11']['rows'][1]['target'] = 85
+            else:
+                path['sites'][self.label]['dispatch'] = dict(self.dispatch, resolved_owner=3)
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                V.verify_group(request, path, methods, data)
+
+    def test_missing_coff_dependency_or_unresolved_import(self):
+        for edit in ('record', 'table', 'invoke', 'export', 'data', 'machine', 'missing'):
+            request, path, methods, data = self.group()
+            if edit in ('record', 'table', 'invoke'):
+                methods['imports'].pop({'record': 2, 'table': 1, 'invoke': 0}[edit])
+            elif edit == 'export':
+                methods['exports'].remove(self.label)
+            elif edit == 'data':
+                data['exports'].clear()
+            elif edit == 'machine':
+                methods['complete_COFF_equal'] = False
+            else:
+                request['other_missing'].append('absent')
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                V.verify_group(request, path, methods, data)
+
 
 if __name__ == '__main__':
     unittest.main()
