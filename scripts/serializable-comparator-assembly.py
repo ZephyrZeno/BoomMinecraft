@@ -135,6 +135,8 @@ def _method_frame(code, record):
             'Changed generated instance-method ABI')
     def rename(part):
         return re.sub(rf'(?<=m){old}(?!\d)|(?<=method){old}(?!\d)', str(new), part)
+    # The stack error reports a numeric method ID in addition to named labels.
+    tail = _once(tail, f' mov DWORD PTR [rbx+8],{old}\n', f' mov DWORD PTR [rbx+8],{new}\n')
     return rename(head), rename(tail)
 
 
