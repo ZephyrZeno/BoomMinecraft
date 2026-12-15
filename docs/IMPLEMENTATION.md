@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 静态引用字段读取（v1085）
+
+[本轮记录](LAMBDAFORM_STATIC_GETTER.md)说明如何把两次诊断中捕获的同一个动态类翻译成汇编，保留原版类初始化和类型检查。候选运行时尚未链接到服务端。
+
 ## JNA 结构体构造器（v1084）
 
 [本轮记录](JNA_VARIANT_CONSTRUCTOR.md)说明如何验证构造器的两次调用。6 次无账号服务端运行的类初始化失败记录均指向 `ClassDefiner.defineClass`。

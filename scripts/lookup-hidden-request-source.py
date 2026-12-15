@@ -49,6 +49,47 @@ def decode(record):
                 clean_Context_not_claimed=True, full_game_ready=False), record[header:]
 
 
+def preserved_entry(io, target, parent, actual, receipt):
+    """Bind a retained server entry to a verified clean execution and the diagnostic PE."""
+    if 'Original_Game_Main_call_preserved' in parent:
+        require(parent['Original_Game_Main_call_preserved'] is True, 'Unpreserved clean entry')
+        return []
+    clean_pe = actual['clean_PE']
+    entry = parent['entry_projection']
+    require(parent['verified'] and not parent.get('diagnostic_only')
+            and parent['inputs_before_after_equal'] and actual['diagnostic_only']
+            and actual['entry_projection'] == entry
+            and actual['runtime'] == parent['runtime']
+            and actual['server_argument'] == parent['server_argument'] == 'nogui',
+            'Diagnostic must retain the same verified server and runtime')
+    source = io.read(entry)
+    contract = io.read(source['contract'])
+    model, projection = contract['model'], source['projection']
+    require(source['verified'] and contract['verified'] and model['kind'] == 'original_dedicated_server_main'
+            and model['method'] == projection['main'] and model['class_id'] == projection['class_id']
+            and not model['original_Java_Code_changed'] and not model['host_writes_Java_argv']
+            and model['argv'] == projection['argv'] and not model['argv']['credentials']
+            and [r['text'] for r in model['argv']['rows']] == ['nogui'], 'Changed original server entry')
+    clean, diagnostic = io.read(clean_pe), io.read(receipt['actual_PE'])
+    require(diagnostic['parent_PE'] == clean_pe and diagnostic['diagnostic_only']
+            and not clean.get('diagnostic_only') and clean['actual_build'] == target,
+            'Clean and diagnostic links are unrelated')
+    for pe, image in ((clean, parent), (diagnostic, actual)):
+        require(pe['verified'] and pe['EXE'] == image['EXE'] and pe['namespace'] == image['namespace']
+                and pe['complete_named_relocation_closure'] and pe['exported_entry_exact']
+                and pe['linked_object_count'] == len(image['objects'])
+                and pe['server_argv']['argc'] == 1 and pe['server_argv']['argument'] == 'nogui',
+                'Invalid linked server entry')
+    execution = io.read(receipt['clean_execution'])
+    require(execution['verified'] and execution['actual_build'] == target and execution['actual_PE'] == clean_pe
+            and execution['EXE'] == parent['EXE'] and execution['Native_executed']
+            and execution['entry_progress_error'] is None and execution['entry_progress']['main_called']
+            and execution['input_artifacts_verified_before_and_after'] and not execution['account_or_token_files_read']
+            and execution['natural_termination'] and not execution['timed_out'],
+            'Original server Main must have been reached in the clean image')
+    return [entry, source['contract'], clean_pe, receipt['clean_execution']]
+
+
 def verify_record(io, target, capture):
     request = io.read(capture)
     observation_ref = request['actual_observation']
@@ -63,8 +104,9 @@ def verify_record(io, target, capture):
     parent = io.read(target)
     require(actual['verified'] and parent['verified'] and actual['clean_actual'] == target
             and actual['namespace'] == parent['namespace'] and actual['diagnostic_kernel_after_error_only']
-            and actual['Original_Game_Main_call_preserved'] and parent['Original_Game_Main_call_preserved'],
+            and actual['Original_Game_Main_call_preserved'] is True,
             'Unchanged entry and lookup namespace required')
+    entry_inputs = preserved_entry(io, target, parent, actual, receipt)
     before, after = parent['objects'], actual['objects']
     require(len(before) == len(after) and len(before) > 1, 'Complete diagnostic object graph required')
     different = [(a, b) for a, b in zip(before, after) if a != b]
@@ -87,7 +129,7 @@ def verify_record(io, target, capture):
     require(observation == dict(raw, classfile=request['classfile']) and
             all(request.get(k) == v for k, v in observation.items()) and
             blob == io.checked(request['classfile']).read_bytes(), 'Observed request or original bytes differ')
-    inputs = [target, observed, capture, observation_ref, receipt_ref, receipt['actual_PE'],
+    inputs = [*entry_inputs, target, observed, capture, observation_ref, receipt_ref, receipt['actual_PE'],
               receipt['execution'], report, request['classfile'], *different[0], io.artifact(__file__)]
     for ref in inputs:
         io.checked(ref)

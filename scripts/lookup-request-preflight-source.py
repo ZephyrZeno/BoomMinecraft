@@ -17,18 +17,19 @@ def load(name):
 BATCH = load('generated-long-hidden-batch-source')
 SPREAD = load('derived-lambdaform-spread-source')
 TYPED = load('derived-lambdaform-reference-typed-source')
+FIELD = load('derived-lambdaform-ordinary-field-source')
 GROUPS = load('lookup-class-request-groups')
 F, require = BATCH.F, BATCH.require
-FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED)
+FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD)
 
 
 def family_for_raw(raw):
     require(raw.methods, 'Expected a concrete original method')
     body = raw.code(raw.methods[0])
     require(body is not None, 'Missing original method body')
-    family = BATCH.family_for_raw(raw)
-    if family != 'typed':
-        return family
+    # A getReference from a static base carries a long offset but has no
+    # invokeBasic or spread arguments. Check the whole reference/long flow.
+    virtuals = []
     for op in F.C.I.stream(body['bytes']):
         if op['opcode'] != 182:
             continue
@@ -36,6 +37,15 @@ def family_for_raw(raw):
         require(0 < index < len(raw.cp) and raw.cp[index] and raw.cp[index][0] == 10,
                 'Expected a method reference for invokevirtual')
         member = raw.member(index)
+        virtuals.append(member)
+        if (member['owner'], member['name'], member['descriptor']) == (
+                'jdk/internal/misc/Unsafe', 'getReference', '(Ljava/lang/Object;J)Ljava/lang/Object;'):
+            FIELD.entry_shape(raw)
+            return 'field'
+    family = BATCH.family_for_raw(raw)
+    if family != 'typed':
+        return family
+    for member in virtuals:
         if member['owner'] == 'java/lang/invoke/MethodHandle' and member['name'] == 'invokeBasic':
             args, result = F.C.P.signature(member['descriptor'])
             if result == 'J' or 'J' in args:
