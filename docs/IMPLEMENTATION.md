@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 启动依赖与原生库加载（v1056）
+
+本轮接入 135 个原始方法。6 次无账号启动都进入服务端主方法，另两次诊断把错误定位到汇编库加载服务。详见[依赖展开与实跑记录](ORIGINAL_ENTRY_CLOSURE.md)。
+
 ## 可序列化比较器与处理器 ID 查询（v1055）
 
 接入捕获一个 `Function` 的比较器后，最新候选版连续 6 次无账号启动都进入了服务端 `Main`，均在 OSHI 调用 `WmiQueryHandler.queryWMI` 时退出。详见[汇编实现与实跑记录](SERIALIZABLE_COMPARATOR.md)。

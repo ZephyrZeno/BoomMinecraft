@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/SERIALIZABLE_COMPARATOR.md) · 最新候选版连续 6 次进入服务端主方法，均在查询 Windows 处理器 ID 时退出。
+[最新进展](docs/ORIGINAL_ENTRY_CLOSURE.md) · 6 次无账号启动均进入服务端主方法，当前卡在原生库加载阶段。
 
 ## 文档
 
