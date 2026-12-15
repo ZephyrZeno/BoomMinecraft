@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 本机 WMI 服务的代理设置（v1077）
+
+[本轮记录](JNA_PROXY_BLANKET.md)说明原版 `CoSetProxyBlanket` 调用、汇编适配和实际返回值。6 次无账号运行均完成设置，后续读取 COM 接口时停止。
+
 ## WMI 服务接口构造方法（v1076）
 
 6 次无账号启动均越过服务接口构造方法，随后遇到另一处未支持的整数调用。详见[反射入口与父类调用验证](JNA_SERVICES_CONSTRUCTOR.md)。
