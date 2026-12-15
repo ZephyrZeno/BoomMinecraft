@@ -3,6 +3,7 @@ import copy
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest import mock
 
 import named_annotation_archive_source as fixtures
 
@@ -28,6 +29,9 @@ class InterfaceArchive(unittest.TestCase):
             row = dict(original.new, class_id=uid, name=name, name_id=uid,
                        original_Class_SHA256=digest, dependencies=dependencies,
                        dependency_count=len(dependencies))
+            # Positions are assigned when the qualified declarations are appended.
+            row.pop('matcher_index', None)
+            row.pop('dependency_first', None)
             catalogue = dict(id=uid, name=name, origin=dict(source_id=sid, sha256=digest))
             self.entries.append((row, raw, catalogue))
 
@@ -59,6 +63,47 @@ class InterfaceArchive(unittest.TestCase):
         self.entries.reverse()
         with self.assertRaisesRegex(ValueError, 'out-of-order'):
             self.extend()
+
+    def prior_hierarchy(self):
+        f = self.f
+        return F.extend(f.definition, f.book, f.packed, f.blob, f.archive, f.names,
+                        self.entries[:2], self.origins, 12)
+
+    def test_append_reuses_verified_parents_across_two_jars(self):
+        prior = self.prior_hierarchy()
+        dm, book, packed, blob, archive, names = prior
+        with mock.patch.object(F, '_qualify', return_value=self.entries):
+            all_rows, pending = F.qualify_extension(None, [], dm, {}, 9, book, packed, blob,
+                                                    archive, names)
+        self.assertEqual(all_rows, self.entries)
+        self.assertEqual(pending, self.entries[2:])
+        new = F.extend(*prior, pending, self.origins, 13)
+        self.assertTrue(new[3].startswith(blob))
+        self.assertEqual(new[4]['origins'], archive['origins'])
+        self.assertEqual(F._pending(all_rows, new[0], new[1], new[3], new[4]), [])
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            F.extend(*prior, all_rows, self.origins, 13)
+
+    def test_reject_mismatched_retained_interface(self):
+        dm, book, _, blob, archive, _ = self.prior_hierarchy()
+        for change in ('module', 'origin', 'raw', 'dependency', 'location', 'missing'):
+            rows = copy.deepcopy(self.entries)
+            row, raw, cat = rows[0]
+            original = copy.deepcopy(archive)
+            if change == 'module':
+                row['module'] += 1
+            elif change == 'origin':
+                cat['origin']['source_id'] = 'another.jar'
+            elif change == 'raw':
+                rows[0] = (row, raw[:-1] + b'x', cat)
+            elif change == 'dependency':
+                row['dependencies'] = []
+            elif change == 'location':
+                original['rows'][0]['byte_offset'] += 1
+            else:
+                original['rows'].pop(0)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Existing interface'):
+                F._pending(rows, dm, book, blob, original)
 
     def test_rejects_preinitialized_or_substituted_entry(self):
         row = self.entries[-1][0]

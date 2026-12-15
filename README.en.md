@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PROCESSOR_PROXY.md) · Five of six account-free runs entered the server’s main method and stopped during dynamic proxy class definition. One exited before entering the method.
+[Latest progress](docs/OLE32_PROXY.md) · All six account-free runs entered the server’s main method and initialized the Ole32 proxy. Startup now stops at the Windows COM initialization call.
 
 ## Documentation (Chinese)
 

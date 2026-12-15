@@ -48,6 +48,10 @@ def inheritance(entries, root):
 
 def qualify(io, entries, definition, tables, proxy):
     """Derive original definition rows without selecting or replacing Java Code."""
+    return _qualify(io, entries, definition, tables, proxy, reuse=False)
+
+
+def _qualify(io, entries, definition, tables, proxy, *, reuse):
     installed = {r['class_id']: r for r in definition['rows']}
     base = definition['bootstrap_root_ClassID']
     generated = installed[proxy]
@@ -72,8 +76,9 @@ def qualify(io, entries, definition, tables, proxy):
         sha = A.digest(data)
         source = A.I.Source(data)
         direct = entry['interfaces']
-        need(cid == cat['id'] and cid not in installed and cid < definition['type_capacity']
-             and source.name == cat['name'] and source.name not in occupied
+        retained = reuse and cid in installed
+        need(cid == cat['id'] and (cid not in installed or retained) and cid < definition['type_capacity']
+             and source.name == cat['name'] and (source.name not in occupied or retained)
              and source.access == cat['access'] == 0x601 and source.parent == 'java/lang/Object'
              and cat['origin']['sha256'] == sha and cat['origin']['loader'] == 'vanilla-application'
              and cat['origin']['jar_entry'] == source.name + '.class'
@@ -116,6 +121,43 @@ def qualify(io, entries, definition, tables, proxy):
                                          VM_Object_acquisition_dependency=base))
         result.append((row, data, cat))
     return result
+
+
+def _pending(qualified, definition, book, blob, archive):
+    """Compare every reused row to its freshly derived declaration and original bytes."""
+    installed = {r['class_id']: r for r in definition['rows']}
+    archived = {r['class_id']: r for r in archive['rows']}
+    pending = []
+    for row, raw, cat in qualified:
+        uid = row['class_id']
+        if uid not in installed:
+            pending.append((row, raw, cat))
+            continue
+        old = installed[uid]
+        need(uid in archived and all(old.get(k) == v for k, v in row.items()),
+             'Existing interface definition differs from its original declaration')
+        record = archived[uid]
+        matched = book['classes'][old['matcher_index']]
+        origin = archive['origins'][record['origin_index']]
+        start, length = matched['offset'], matched['length']
+        need(origin['source_id'] == cat['origin']['source_id'] == matched['source_id']
+             and record['byte_offset'] == start and record['byte_length'] == length
+             and record['module'] == old['module'] and record['runtime_package'] == old['runtime_package']
+             and blob[start:start + length] == raw,
+             'Existing interface archive origin, location or bytes differ')
+    return pending
+
+
+def qualify_extension(io, entries, definition, tables, proxy, book, packed, blob, archive, names):
+    """Qualify a full interface hierarchy and return only its missing definitions for append.
+
+    The first result covers every JAR for origins(). Pass only the second to
+    extend(). An empty second result means that no archive extension is needed.
+    """
+    L.validate_definition(definition, book, L.validate_matcher(book, packed, blob))
+    A._archive_rows(archive, definition, names)
+    qualified = _qualify(io, entries, definition, tables, proxy, reuse=True)
+    return qualified, _pending(qualified, definition, book, blob, archive)
 
 
 def origins(io, archive, qualified, manifests, objects):
