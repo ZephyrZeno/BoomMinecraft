@@ -1,6 +1,7 @@
 """Small source inventories for generated proxy arrays and loader shadowing."""
 import importlib.util
 from pathlib import Path
+import struct
 import unittest
 
 
@@ -8,6 +9,33 @@ spec = importlib.util.spec_from_file_location(
     'generated_arrays', Path(__file__).resolve().parents[1] / 'scripts/generated-array-bindings.py')
 A = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(A)
+
+
+L_SPEC = importlib.util.spec_from_file_location(
+    'generated_array_links', Path(__file__).resolve().parents[1] / 'scripts/generated-array-links.py')
+L = importlib.util.module_from_spec(L_SPEC)
+L_SPEC.loader.exec_module(L)
+
+
+class ArrayImage:
+    base = 0x140000000
+
+    def __init__(self, proofs):
+        self.blocks = {}
+        self.symbols = {'boom_java_class_records': 0x1000}
+        for proof in proofs:
+            row = proof['row']
+            uid, cid = row['runtime_type_id'], row['component_type_id']
+            addr = self.symbols[f'boom_t{uid}'] = 0x2000 + 32 * uid
+            component = self.symbols[f'boom_t{cid}'] = 0x2000 + 32 * cid
+            self.blocks[addr] = struct.pack('<4IQ', 0x54595045, 1, 3, 0, self.base + component)
+            app = cid == 1
+            self.blocks[0x1000 + 48 * uid] = struct.pack(
+                '<Q8IQ', self.base + addr, cid, 0, 2 if app else 0, 44 if app else 0, int(not app),
+                0, 0, 0, 0)
+
+    def at(self, address, size):
+        return self.blocks[address][:size]
 
 
 def digest(value):
@@ -55,6 +83,91 @@ class GeneratedArrayTests(unittest.TestCase):
     def qualify(self):
         return A.qualify(self.template, self.classes, self.originals,
                          (self.rows, self.types, self.runtime), self.literals, self.assembly)
+
+    def links(self, proofs):
+        self.files = {}
+
+        def save(name, value):
+            self.assertNotIn(name, self.files)
+            self.files[name] = value
+            return name
+
+        self.template['key'] = 'current'
+        bindings = L.bind(self.template, proofs, save, namespace='old', class_source='source',
+                          catalogue='arrays', metadata='types', classes='classes', inputs=[])
+        self.plan = dict(template_key='current', object_type=0, retained_arrays=bindings)
+        self.image = ArrayImage(proofs)
+        return bindings
+
+    def verify(self):
+        return L.verify(self.image, self.image.symbols, self.template, self.plan,
+                        self.files.__getitem__, namespace='old', classes='classes')
+
+    def test_array_links_do_not_require_a_character_array(self):
+        self.template['methods'][0]['descriptor'] = '([Lp/Handle;)[Ljava/lang/Object;'
+        bindings = self.links(list(reversed(self.qualify())))
+        self.assertEqual([r['runtime_type_id'] for r in bindings], [15, 14])
+        self.assertEqual(self.verify(), 2)
+        self.assertEqual(L.symbols(bindings), set(self.image.symbols))
+
+    def test_no_array_uses_require_no_catalogue_or_output(self):
+        self.template['methods'][0]['descriptor'] = '()V'
+        self.assertEqual(L.prepare(None, {}, self.template, [], [], self.fail), [])
+        self.assertFalse(L.symbols(self.links([])))
+        self.assertEqual(self.verify(), 0)
+
+    def test_primitive_and_reference_links_reject_duplicate_or_missing_proofs(self):
+        proofs = self.qualify()
+        for invalid in (proofs[:-1], proofs + [proofs[0]]):
+            with self.assertRaisesRegex(ValueError, 'exactly cover'):
+                self.links(invalid)
+            self.assertFalse(self.files)
+        self.links(proofs)
+        self.assertEqual(self.verify(), 3)
+        self.plan['retained_arrays'].pop()
+        with self.assertRaisesRegex(ValueError, 'template'):
+            self.verify()
+
+    def test_reject_reused_array_id_before_writing_links(self):
+        proofs = self.qualify()
+        proofs[-1]['row']['runtime_type_id'] = proofs[0]['row']['runtime_type_id']
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            self.links(proofs)
+        self.assertFalse(self.files)
+
+    def test_reject_stale_namespace_or_loader_sources(self):
+        bindings = self.links(self.qualify())
+        source = self.files[bindings[0]['source_proof']]
+        source['actual_namespace'] = 'other'
+        with self.assertRaisesRegex(ValueError, 'Stale'):
+            self.verify()
+        source['actual_namespace'] = 'old'
+        self.files[bindings[0]['loader_resolution']]['capture_sha256'] = 'changed'
+        with self.assertRaisesRegex(ValueError, 'resolution'):
+            self.verify()
+
+    def test_reject_missing_or_aliased_type_address(self):
+        self.links(self.qualify())
+        self.image.symbols['boom_t14'] = self.image.symbols['boom_t13']
+        with self.assertRaisesRegex(ValueError, 'labels'):
+            self.verify()
+        del self.image.symbols['boom_t14']
+        with self.assertRaisesRegex(ValueError, 'labels'):
+            self.verify()
+
+    def test_reject_changed_array_component_and_class_fields(self):
+        self.links(self.qualify())
+        slot = 0x1000 + 48 * 14
+        for addr, offset in [(self.image.symbols['boom_t14'], 16), (slot, 0), (slot, 12),
+                             (slot, 16), (slot, 20), (slot, 40)]:
+            with self.subTest(addr=addr, offset=offset):
+                original = self.image.blocks[addr]
+                data = bytearray(original)
+                data[offset] ^= 1
+                self.image.blocks[addr] = bytes(data)
+                with self.assertRaisesRegex(ValueError, 'TYPE|Class'):
+                    self.verify()
+                self.image.blocks[addr] = original
 
     def test_signature_field_constant_and_newarray_share_exact_ids(self):
         self.template['fields'] = [dict(descriptor='[B')]

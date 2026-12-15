@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_POINTER_LOAD.md) · All six account-free runs reached the server main method, read the WMI interface pointer, and stopped during OleAuto initialization.
+[Latest progress](docs/OLEAUTO_PROXY.md) · All six account-free runs initialized the OleAuto proxy and stopped during JNA argument conversion.
 
 ## Documentation (Chinese)
 
