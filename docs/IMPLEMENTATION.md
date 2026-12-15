@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 可序列化比较器与处理器 ID 查询（v1055）
+
+接入捕获一个 `Function` 的比较器后，最新候选版连续 6 次无账号启动都进入了服务端 `Main`，均在 OSHI 调用 `WmiQueryHandler.queryWMI` 时退出。详见[汇编实现与实跑记录](SERIALIZABLE_COMPARATOR.md)。
+
 ## 处理器拓扑查询与比较器工厂（v1054）
 
 接入三个 OSHI 函数工厂后，6 次无账号启动中有 5 次停在 `Comparator.comparing()`，1 次在进入 `Main` 前退出。详见[调用位置与实跑记录](TOPOLOGY_LAMBDAS.md)。
