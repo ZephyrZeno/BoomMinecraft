@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 读取逻辑处理器的物理封装编号（v1126）
+
+[三次原生启动](CPU_PACKAGE_ID.md)均越过了读取封装编号的位置，在查询 Windows 处理器信息时停下。三份报告均指向 `WinNT.HANDLE.setPointer`。
+
 ## 链接处理器缓存排序函数并重新运行服务端（v1125）
 
 [三次无账号启动](CPU_CACHE_LINK.md)均越过了先前的工厂调用，停在 `LogicalProcessor.getPhysicalPackageNumber()`。该方法已单独翻译为汇编，尚未装入本次运行的程序。

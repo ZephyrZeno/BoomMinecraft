@@ -1,0 +1,121 @@
+"""Use a synthetic class and a small in-memory x64 image to exercise int getters."""
+from hashlib import sha256
+import importlib.util
+from pathlib import Path
+import struct
+from types import SimpleNamespace
+import unittest
+
+
+spec = importlib.util.spec_from_file_location(
+    'getter', Path(__file__).resolve().parents[1] / 'scripts/original-int-getter-linked.py')
+G = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(G)
+
+
+class IntGetter(unittest.TestCase):
+    base = 0x140000000
+
+    def setUp(self):
+        self.code = bytes.fromhex('2ab40003ac')
+        decl = dict(name='number', descriptor='()I', access=1)
+        self.method = dict(decl, UID=28, Class=6, declared_slot=0, Class_SHA256='b' * 64,
+                           Code_hex=self.code.hex(), Code_SHA256=sha256(self.code).hexdigest(),
+                           emitted_PCs=[0, 1, 4], max_locals=1, max_stack=1, original_handlers=[])
+        field = dict(name='value', descriptor='I', access=18)
+        self.raw = SimpleNamespace(name='Holder', methods=[decl], fields=[field],
+                                   code=lambda _: dict(bytes=self.code, max_locals=1, max_stack=1, handlers=[]),
+                                   member={3: dict(owner='Holder', name='value', descriptor='I')}.get)
+        packed = dict(member=dict(field, index=0, owner=6), storage_bytes=4, offset=8, reference=False)
+        self.layout = dict(class_id=6, source_sha256='b' * 64, name='Holder', diagnostic=None,
+                           candidate={'class': 6, 'fields': [packed], 'payload_bytes': 12, 'reference_prefix': 1})
+        self.maps = [dict(id=37, declaring_class=6, declaring_field=0, reference=False, storage_bytes=4,
+                          rows=[dict(receiver_class=6, offset=8), dict(receiver_class=9, offset=16)])]
+        self.labels = ''.join(f'boom_m28_body_L{p}:\n mov DWORD PTR [rsp+232], {p}\n' for p in (0, 1, 4))
+        self.symbols = dict(boom_m28_body=128, boom_field_map37=480, boom_field_address=64,
+                            boom_batch_field_record37=640, boom_runtime_type_map=768, boom_exception_materialize=32)
+        self.data = bytearray(800)
+        self.writable = False
+        struct.pack_into('<3si3siBi', self.data, 480, b'\x4c\x8d\x05', 640-487,
+                         b'\x4c\x8d\x0d', 768-494, 0xe9, 64-499)
+        struct.pack_into('<6IQ4I', self.data, 640, 0x464d4150, 1, 2, 4, 0, 0, self.base+672, 6, 8, 9, 16)
+        marker = lambda pc: bytes.fromhex('c78424 e8000000') + struct.pack('<I', pc)
+        body = marker(0) + bytes.fromhex('488b8424 c0000000 48898424 c8000000') + marker(1)
+        body += bytes.fromhex('488b8c24 c8000000 488b542430')
+        self.call = 128 + len(body)
+        body += b'\xe8' + struct.pack('<i', 480 - self.call - 5)
+        body += bytes.fromhex('4c8b542430 41833a00 7412 41c74204 01000000 41c74208 1c000000 eb1e')
+        self.load = 128 + len(body)
+        body += bytes.fromhex('8b00 48898424 c8000000') + marker(4)
+        self.result = 128 + len(body)
+        body += bytes.fromhex('8b8424 c8000000 eb0c 488b4c2430 e8') + struct.pack('<i', 32 - self.result - 19)
+        body += bytes.fromhex('33c0 48898424 00010000')
+        self.data[128:128+len(body)] = body
+        self.obj = dict(runtime_functions=[(128, 128+len(body), 0)])
+
+    def at(self, addr, size):
+        return bytes(self.data[addr:addr+size])
+
+    def virtual_section(self, addr, size):
+        if addr < 640:
+            return dict(flags=0x60000020)
+        return dict(flags=0xc0000040 if self.writable else 0x40000040)
+
+    def check(self):
+        plan = G.project(self.method, self.raw, self.layout, self.maps)
+        return G.verify(self, self.symbols, self.obj, self.method, self.labels, plan)
+
+    def reject_changes(self, offsets):
+        for at in offsets:
+            with self.subTest(address=at):
+                self.data[at] ^= 1
+                with self.assertRaises(ValueError):
+                    self.check()
+                self.data[at] ^= 1
+
+    def test_original_getter_and_subclass_record(self):
+        proof = self.check()
+        self.assertEqual(proof['field']['rows'], 2)
+        self.assertEqual(proof['call']['call_RVA'], self.call)
+        self.assertEqual((proof['load_RVA'], proof['return_RVA']), (self.load, self.result))
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_skip_static_synchronized_and_changed_code(self):
+        for flags in (9, 33):
+            self.method['access'] = self.raw.methods[0]['access'] = flags
+            with self.assertRaises(ValueError):
+                self.check()
+        self.method['access'] = self.raw.methods[0]['access'] = 1
+        self.code = bytes.fromhex('2bb40003ac')
+        self.method.update(Code_hex=self.code.hex(), Code_SHA256=sha256(self.code).hexdigest())
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_untrusted_layout_or_unrelated_field(self):
+        self.maps[0]['rows'][0]['offset'] = 4
+        with self.assertRaises(ValueError):
+            self.check()
+        self.maps[0]['rows'][0]['offset'] = 8
+        self.raw.member(3)['owner'] = 'Other'
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_wrong_adapter_or_runtime_target(self):
+        self.reject_changes([480, 483, 490, 494, 495, self.call+1])
+
+    def test_wrong_record_or_subclass_offset(self):
+        self.reject_changes([640, 648, 652, 656, 664, 672, 676, 680, 684])
+        self.writable = True
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_wrong_receiver_exception_or_load(self):
+        self.reject_changes([143, self.call-9, self.call-1, self.call+15, self.load-1,
+                             self.load, self.load+1, self.load+6])
+
+    def test_wrong_return_or_throw(self):
+        self.reject_changes([self.result+3, self.result+8, self.result+15, self.result+19, self.result+26])
+
+
+if __name__ == '__main__':
+    unittest.main()
