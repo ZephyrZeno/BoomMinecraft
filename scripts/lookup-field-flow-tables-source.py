@@ -63,31 +63,45 @@ _special, SPECIAL_INVERSE = T.H.project(T.T._append, [
         {})
 
 
-_bound, BOUND_INVERSE = T.H.project(T.T._append, [
-    ("['java/lang/invoke/LambdaForm$DMH', 'java/lang/invoke/LambdaForm$MH']",
-     "['java/lang/invoke/LambdaForm$BMH']"),
-    ("('invokeStatic' if index == retained else 'invoke')", "BOUND_ENTRY"),
-    ("both new families", "one bound family")], {})
+def _typed_appender(owner):
+    return T.H.project(T.T._append, [
+        ("['java/lang/invoke/LambdaForm$DMH', 'java/lang/invoke/LambdaForm$MH']", repr([owner])),
+        ("('invokeStatic' if index == retained else 'invoke')", "TYPED_ENTRY"),
+        ("both new families", "one typed family")], {})
 
 
-def append_bound(bank, old, namespace, names):
-    require(namespace['source_families'] == ['bound_double'] and namespace['slots']
+_bound, BOUND_INVERSE = _typed_appender(R.F.ROUTE.BOUND.BOUND)
+_reference, REFERENCE_INVERSE = _typed_appender(R.F.ROUTE.TYPED.OWNER)
+
+
+def _append_typed(bank, old, namespace, names, family, owner, emitter):
+    require(namespace['source_families'] == [family] and namespace['slots']
             and len(namespace['templates']) == len(old['templates']) + 1
-            and names[-1:] == [R.F.ROUTE.BOUND.BOUND], 'One new bound template required')
+            and names[-1:] == [owner], 'One matching typed template required')
     entry = namespace['slots'][0]['methods'][0]
     require(entry['descriptor'].endswith(')D') and all(
         slot['methods'][0]['descriptor'] == entry['descriptor'] for slot in namespace['slots']),
-        'Bound slots must share one double-returning signature')
-    families = ((R.F.ROUTE.BOUND, R.BOUND_KEY, None),)
-    run = R.clone(_bound, E=SimpleNamespace(B=SimpleNamespace(FAMILIES=families)), BOUND_ENTRY=entry['name'])
+        'Typed slots must share one double-returning signature')
+    reader, key = R.FAMILY_SOURCES[family]
+    families = ((reader, key, None),)
+    run = R.clone(emitter, E=SimpleNamespace(B=SimpleNamespace(FAMILIES=families)), TYPED_ENTRY=entry['name'])
     return run(bank, old, namespace, names)
+
+
+def append_bound(bank, old, namespace, names):
+    return _append_typed(bank, old, namespace, names, 'bound_double', R.F.ROUTE.BOUND.BOUND, _bound)
+
+
+def append_reference(bank, old, namespace, names):
+    return _append_typed(bank, old, namespace, names, 'reference_double', R.F.ROUTE.TYPED.OWNER, _reference)
 
 
 def project_verified(io, context, preparation, emission_ref, machine_ref, output, view, inputs):
     """Render only the family whose complete source and assembly have just been replayed."""
     family = view['batch_groups'][0]['family']
     layouts = {'field': (append, T.APPEND_INVERSE), 'special': (append_special, SPECIAL_INVERSE),
-               'bound_double': (append_bound, BOUND_INVERSE)}
+               'bound_double': (append_bound, BOUND_INVERSE),
+               'reference_double': (append_reference, REFERENCE_INVERSE)}
     require(family in layouts, 'Unexpected definition family')
     append_slots, append_inverse = layouts[family]
     binding = view['native_capacity_binding']
@@ -102,7 +116,7 @@ def project_verified(io, context, preparation, emission_ref, machine_ref, output
             list(range(before['type_capacity'], ns['type_capacity'])), 'Dense new reference IDs required')
     extended = io.save(output/'reference-sorts.bin', old_sorts+bytes([1])*len(ns['slots']))
     final = dict(before, type_capacity=ns['type_capacity'], type_sort_table=extended)"""
-    if family in ('special', 'bound_double'):
+    if family == 'special' or family in R.TYPED_DOUBLES:
         source = "inputs.append(batch['new_BSPC'])\n    final = io.read(batch['new_BSPC'])"
     run, inverse = T.H.project(T.T.project, [
         ("io.read(support['emission'])", "io.read(emission_ref)"),

@@ -22,10 +22,14 @@ K = load('lookup-retained-kernel-source')
 F, clone, require = D.FLOW, D.TOOLS.clone, D.require
 KEY = 'ordinary_field_dataflow_source'
 SPECIAL_KEY = 'special_entry_source'
+REFERENCE_KEY = 'typed_reference_dataflow_source'
+REFERENCE = load('derived-lambdaform-reference-typed-integration-source')
 BOUND_KEY = 'typed_bound_dataflow_source'
 BOUND = load('derived-lambdaform-bound-typed-integration-source')
+TYPED_DOUBLES = {'bound_double': BOUND, 'reference_double': REFERENCE}
 FAMILY_SOURCES = {'field': (F.FIELD, KEY), 'special': (F.ROUTE.SPECIAL, SPECIAL_KEY),
-                  'bound_double': (F.ROUTE.BOUND, BOUND_KEY)}
+                  'bound_double': (F.ROUTE.BOUND, BOUND_KEY),
+                  'reference_double': (F.ROUTE.TYPED, REFERENCE_KEY)}
 
 
 def group_view(ns, prep, preparation, *, family="field"):
@@ -57,10 +61,10 @@ def check_objects(io, context, machine, emission_ref, prep, index, *, family='fi
     if family == 'field':
         require(support['no_polymorphic_call_sites'] and support['category2_locals_are_not_roots'],
                 'Getter support must preserve non-reference long slots')
-    elif family == 'bound_double':
+    elif family in TYPED_DOUBLES:
         require(support['entry_result_descriptor'] == 'D' and not support['reference_result_is_GC_reference']
                 and not support['synthetic_reference_result'] and support['ordered_call_expressions_preserved'],
-                'Expected a terminal bound double return with its original invokeBasic order')
+                'Expected a terminal double return with its original invokeBasic order')
     else:
         require(family == 'special' and support['signature_kind'] == 3 and support['entry_result_descriptor'] == 'D'
                 and support['MemberName_control_from_original_helper'] and not support['double_result_is_GC_reference']
@@ -131,7 +135,7 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
     raw = R.F.C.I.Source(blob)
     name, frames = R.F.F.original_methods(blob)
     expected = {'field': 'java/lang/invoke/LambdaForm$MH', 'special': 'java/lang/invoke/LambdaForm$DMH',
-                'bound_double': F.ROUTE.BOUND.BOUND}
+                'bound_double': F.ROUTE.BOUND.BOUND, 'reference_double': F.ROUTE.TYPED.OWNER}
     require(group['family'] in expected and name == raw.name == expected[group['family']]
             and len(frames) == len(raw.methods) == 2 and group['preparation'] == preparation,
             'Expected the captured method and its class initializer')
@@ -225,7 +229,7 @@ def replay_special(io, context, sources, kernel_origin, preflight_ref, preparati
 
 def replay_double(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref, machine_ref, *, family):
     """Replay the exact source family, parent image, emitted instructions and call metadata."""
-    require(family in ('special', 'bound_double'), 'Expected a double-returning method handle')
+    require(family == 'special' or family in TYPED_DOUBLES, 'Expected a double-returning method handle')
     prep, emission, machine = map(io.read, (preparation, emission_ref, machine_ref))
     target = context['actual_parent_ref']
     if family == 'special':
@@ -233,11 +237,11 @@ def replay_double(io, context, sources, kernel_origin, preflight_ref, preparatio
         require(emission['real_double_result_preserved'] and emission['double_result_not_reference_in_all_maps']
                 and emission['compiler_receipt'] == prep['compiler_receipt'], 'Expected a verified special emission')
     else:
-        reserve = F.reserve_bound_double
+        reserve = F.reserve_reference_double if family == 'reference_double' else F.reserve_bound_double
         require(emission['terminal_double_results_untraced'] and emission['intermediate_and_result_reference_maps_checked']
                 and emission['all_discovered_reference_fields_preserved'] and emission['all_original_invocations_preserved']
                 and io.read(prep['compiler_receipt'])['tool'] == emission['compiler'],
-                'Expected a verified bound emission from the selected compiler')
+                'Expected a verified typed emission from the selected compiler')
     require(prep['verified'] and prep['source_only'] and prep['compiler_receipt'] == context['current_compiler']
             and emission['verified'] and emission['inputs_before_after_equal']
             and emission['all_actual_canonical_emission_JSON_equal'] and emission['original_Code_CP_PC_sequences_preserved']
@@ -269,12 +273,13 @@ def replay_double(io, context, sources, kernel_origin, preflight_ref, preparatio
     else:
         sorts = table['type_sort_table']
         asm = machine['units'][1]['assembly']
-        rows = BOUND.review_sites(proof['entry_shape'], carrier, ns, table, io.checked(sorts).read_bytes(),
-                                  io.checked(asm).read_text(encoding='utf8'))
-        require(len(rows) >= len(ns['slots']) and all(row['mode'] == 2 for row in rows),
-                'Missing bound invokeBasic signature')
-        inputs.extend([sorts, asm, io.artifact(BOUND.__file__), io.artifact(BOUND.F.__file__),
-                       io.artifact(BOUND.T.__file__)])
+        api = TYPED_DOUBLES[family]
+        rows = api.review_sites(proof['entry_shape'], carrier, ns, table, io.checked(sorts).read_bytes(),
+                                io.checked(asm).read_text(encoding='utf8'))
+        require(rows and len(rows) == len(ns['slots']) * len(proof['entry_shape']['invoke_sites'])
+                and all(row['mode'] == 2 for row in rows), 'Missing typed invokeBasic signature')
+        inputs.extend([sorts, asm, io.artifact(api.__file__), io.artifact(api.F.__file__),
+                       io.artifact(api.T.__file__)])
     inputs.extend(check_objects(io, context, machine, emission_ref, prep, len(ns['templates']) - 1, family=family))
     inputs.extend(io.artifact(m.__file__) for m in (K, T, T.T, D, D.SPECIAL, D.SPECIAL.D, F, F.ROUTE.SPECIAL,
                                                     R, R.FLOW, R.FLOW.BASE))

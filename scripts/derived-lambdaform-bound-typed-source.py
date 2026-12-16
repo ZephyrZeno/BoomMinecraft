@@ -36,11 +36,11 @@ def object_parameters(descriptor,*,allow_zero_user=False):
     return len(signature(descriptor,allow_zero_user=allow_zero_user)[0])
 
 
-def terminal_double(raw, code, program, position, stack, expression, result_descriptor):
+def terminal_double(raw, code, program, position, stack, expression, result_descriptor, *, owner=BOUND):
     """A double occupies two Java stack slots and carries no GC reference."""
-    require(raw.name == BOUND and result_descriptor == 'D' and not stack and
+    require(raw.name == owner and result_descriptor == 'D' and not stack and
             position == len(program)-2 and program[-1]['opcode'] == 175,
-            'A bound double call must feed the final dreturn directly')
+            'A double call must feed the final dreturn directly')
     require(code['max_stack'] >= 2, 'A double result needs two Java stack slots')
     stack.append(dict(kind='double', type='D', expression=expression))
 
@@ -88,10 +88,20 @@ def double_edit(before, after):
     return before, after
 
 
-_double_entry, DOUBLE_FLOW_INVERSE = H.project(
-    BASE.entry_shape, [double_edit(*edit) for edit in SHARED_EDITS],
-    dict(signature=double_signature, OBJECT=OBJECT, N=N,
-         terminal_double=terminal_double, terminal_result=terminal_result))
+def double_flow(owner):
+    """Use a separate dataflow checker for each original bootstrap class."""
+    require(owner in (BOUND, 'java/lang/invoke/LambdaForm$MH'), 'Unsupported double-returning owner')
+
+    def finish(*args):
+        terminal_double(*args, owner=owner)
+
+    return H.project(
+        BASE.entry_shape, [double_edit(*edit) for edit in SHARED_EDITS],
+        dict(signature=double_signature, OBJECT=OBJECT, N=N,
+             terminal_double=finish, terminal_result=terminal_result))
+
+
+_double_entry, DOUBLE_FLOW_INVERSE = double_flow(BOUND)
 
 
 def entry_shape(raw):

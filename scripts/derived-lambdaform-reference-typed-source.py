@@ -1,4 +1,4 @@
-"""Source-bind original MH Object/int compositions to the shared typed flow.
+"""Verify typed MH compositions, including terminal double returns.
 
 The raw MH declaration keeps its original qualifier; BMH eligibility is not
 broadened. Original Code, fields and call sites remain compiler inputs.
@@ -15,18 +15,36 @@ def load(name,file):
 BASE=load('reference_typed_shared_flow','derived-lambdaform-bound-typed-source.py')
 R,L,C,N,M,F,A,H,P=BASE.R,BASE.L,BASE.C,BASE.N,BASE.M,BASE.F,BASE.A,BASE.H,BASE.P
 require,PROFILE,mixed_occupancy=BASE.require,BASE.PROFILE,BASE.mixed_occupancy
-OBJECT,signature,object_parameters,entry_shape=BASE.OBJECT,BASE.signature,BASE.object_parameters,BASE.entry_shape
+OBJECT,signature,object_parameters=BASE.OBJECT,BASE.signature,BASE.object_parameters
 SCHEMA='source_bound_MH_exact_Object_int_dataflow_v1'
+OWNER = 'java/lang/invoke/LambdaForm$MH'
+DOUBLE_SCHEMA = 'source_bound_MH_terminal_double_v1'
+_double_entry, DOUBLE_FLOW_INVERSE = BASE.double_flow(OWNER)
+
+
+def entry_shape(raw):
+    if raw.methods and raw.methods[0]['descriptor'].endswith(')D'):
+        require(getattr(raw, 'name', None) == OWNER, 'Expected an original MH definition')
+        return _double_entry(raw)
+    return BASE.entry_shape(raw)
+
+
+def schema_for(shape):
+    return DOUBLE_SCHEMA if shape['entry_result_descriptor'] == 'D' else SCHEMA
+
+
 _qualify=types.FunctionType(R.qualify.__code__,dict(R.__dict__,entry_shape=entry_shape,SCHEMA=SCHEMA,__file__=__file__),R.qualify.__name__)
 
 
 def qualify(sources,parent,capture):
     proof=_qualify(sources,parent,capture);raw=C.I.Source(N.checked(proof['class_file']).read_bytes())
     require(not raw.code(raw.methods[1])['handlers'],'Separate ClassData initializer handler qualification required')
-    shape=proof['entry_shape'];proof.update(entry_result_descriptor=shape['entry_result_descriptor'],
+    shape = proof['entry_shape']
+    inverse = DOUBLE_FLOW_INVERSE if shape['entry_result_descriptor'] == 'D' else BASE.DATAFLOW_SOURCE_INVERSE
+    proof.update(schema=schema_for(shape), entry_result_descriptor=shape['entry_result_descriptor'],
         input_parameter_descriptors=shape['parameter_descriptors'],signature_domains=len(shape['invoke_sites']),
         synthetic_reference_result=False,ordered_call_expressions_preserved=True,
-        shared_dataflow_Source_inverse=BASE.DATAFLOW_SOURCE_INVERSE,original_MH_qualifier_code_unchanged=True)
+        shared_dataflow_Source_inverse=inverse,original_MH_qualifier_code_unchanged=True)
     proof['inputs'] += [A.artifact(m.__file__)for m in(BASE,R,P,H,P.MIX)]
     for ref in proof['inputs']:A.checked(ref)
     return proof

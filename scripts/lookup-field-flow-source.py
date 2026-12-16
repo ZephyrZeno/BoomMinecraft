@@ -80,6 +80,10 @@ def reserve_bound_double(io, sources, context, preflight_ref, proof_ref, binding
     return _reserve('bound_double', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
 
 
+def reserve_reference_double(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
+    return _reserve('reference_double', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
+
+
 def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
     """Assign new identities only after validating the observation and the retained kernel."""
     target, previous = context['actual_parent_ref'], context['namespace_ref']
@@ -88,6 +92,10 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
     reader = ROUTE.FAMILIES[family]
     if family == 'field':
         label, scope = 'ordinary_field_dataflow_source', 'Original static reference getter'
+    elif family == 'reference_double':
+        require(proof.get('entry_result_descriptor') == 'D' and proof.get('raw_class_name') == reader.OWNER,
+                'Expected an original double-returning MH entry')
+        label, scope = 'typed_reference_dataflow_source', 'Original double-returning MH composition'
     elif family == 'bound_double':
         require(proof.get('entry_result_descriptor') == 'D' and proof.get('raw_class_name') == reader.BOUND,
                 'Expected an original double-returning bound entry')

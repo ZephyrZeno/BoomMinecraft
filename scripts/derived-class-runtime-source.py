@@ -181,16 +181,20 @@ def _special_double_pair(slot):
 
 
 def _bound_double_pair(slot):
-    """Tie the BMH name and both Code hashes to this class's own definition."""
+    """Match the runtime name, proof key and both Code hashes to one owner."""
+    reference = slot.get('typed_reference_dataflow_source')
+    bound = slot.get('typed_bound_dataflow_source')
+    require(bool(reference) != bool(bound), 'Expected exactly one typed method handle source')
+    family = 'MH' if reference else 'BMH'
+    owner = 'java/lang/invoke/LambdaForm$' + family
     require(slot.get('definition_profile') == 'lambdaform-mh-static-entry'
-            and slot.get('typed_bound_dataflow_source')
-            and slot['runtime_class_name'] == 'java.lang.invoke.LambdaForm$BMH/0x' + format(slot['type_id'], '016x'),
-            'Expected the qualified bound method handle class')
-    source = read(checked(slot['typed_bound_dataflow_source']))
+            and slot['runtime_class_name'] == owner.replace('/', '.') + '/0x' + format(slot['type_id'], '016x'),
+            'Expected a matching typed method handle class')
+    source = read(checked(reference or bound))
     entry, initializer = slot['methods']
     shape = source['entry_shape']
-    require(source['verified'] and source['schema'] == 'source_bound_BMH_terminal_double_v1'
-            and source['raw_class_name'] == 'java/lang/invoke/LambdaForm$BMH'
+    require(source['verified'] and source['schema'] == f'source_bound_{family}_terminal_double_v1'
+            and source['raw_class_name'] == owner
             and source['profile'] == slot['definition_profile'] and source['class_file'] == slot['class_file']
             and source['class_file']['digest']['sha256'] == slot['source_sha256']
             and source['entry_Code_SHA256'] == entry['code_sha256']
@@ -198,7 +202,7 @@ def _bound_double_pair(slot):
             and source['entry_result_descriptor'] == shape['entry_result_descriptor'] == 'D'
             and entry['descriptor'] == '(' + ''.join(shape['parameter_descriptors']) + ')D'
             and source['invoke_declaration'] == dict(holder=4941, declared_slot=4, declaration_uid=46746),
-            'Bound double entry, signature and initializer must match the original source')
+            'Typed double entry, signature and initializer must match the original source')
 
 
 def _slot_shape(slot,type_id,method_uid,field_uid):

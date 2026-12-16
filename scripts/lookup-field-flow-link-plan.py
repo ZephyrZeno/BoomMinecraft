@@ -94,21 +94,24 @@ def special_calls(proof, slots, compiled_slots, reviewed):
     return _check_order(methods, reviewed), keys
 
 
-def bound_calls(proof, slots, compiled_slots, reviewed, table):
+def bound_calls(proof, slots, compiled_slots, reviewed, table, *, family='bound_double'):
     """Bind original invokeBasic occurrences and the real ClassData initializer."""
     shape = proof['entry_shape']
-    require(proof['schema'] == R.F.ROUTE.BOUND.DOUBLE_SCHEMA and proof['raw_class_name'] == R.F.ROUTE.BOUND.BOUND
+    require(family in R.TYPED_DOUBLES, 'Expected a typed method handle')
+    api = R.TYPED_DOUBLES[family]
+    owner = api.F.OWNER if family == 'reference_double' else api.F.BOUND
+    require(proof['schema'] == api.F.DOUBLE_SCHEMA and proof['raw_class_name'] == owner
             and proof['entry_result_descriptor'] == shape['entry_result_descriptor'] == 'D'
             and proof['invoke_declaration'] == dict(holder=4941, declared_slot=4, declaration_uid=46746)
             and proof['classdata_member']['method'] == 47111 and len(slots) == len(compiled_slots) > 0,
-            'Expected a qualified bound method and the original invokeBasic declaration')
+            'Expected a qualified typed method and the original invokeBasic declaration')
     init = [op for op in proof['original_initializer_program'] if op['opcode'] == 184]
     calls = [(op['pc'], op['operand']['Constant']) for op in shape['program'] if op['opcode'] == 182]
     require(len(init) == 1 and init[0]['operand'] == dict(Constant=proof['classdata_constant'])
             and calls and [pc for pc, _ in calls] == shape['invoke_PCs']
             and shape['program'][-1]['opcode'] == 175 and calls[-1][0] + 3 == shape['return_PC'],
             'Expected invokeBasic followed by dreturn and one original ClassData call')
-    types = R.BOUND.T
+    types = api.T
     require(all(table['canonical_type_ids'][k] == v for k, v in types.TYPE_IDS.items()),
             'Wrong canonical signature types')
     descriptors = {s['constant']: s['invocation_descriptor'] for s in shape['invoke_sites']}
@@ -162,7 +165,7 @@ def plan(io, context):
     family, = ns['source_families']
     require(family in R.FAMILY_SOURCES, 'Unsupported original method handle family')
     profile = R.FAMILY_SOURCES[family][0].PROFILE
-    site_count = len(proof['entry_shape']['invoke_sites']) if family == 'bound_double' else int(family == 'special')
+    site_count = len(proof['entry_shape']['invoke_sites']) if family in R.TYPED_DOUBLES else int(family == 'special')
     view = R.group_view(ns, prep, refs['preparation'], family=family)
     part, = R.R.FLOW.BASE.partition(view)
     index = part['template_index']
@@ -185,9 +188,9 @@ def plan(io, context):
                 'Both new objects must be included exactly once')
         additions.append(dict(role=u['role'], object=u['object']))
     extra = {}
-    if family == 'bound_double':
+    if family in R.TYPED_DOUBLES:
         linked_calls, sites = bound_calls(proof, ns['slots'], carrier['slots'], review['original_calls'],
-                                          io.read(prep['new_BSPC']))
+                                          io.read(prep['new_BSPC']), family=family)
         extra['bound_sites'] = sites
     elif family == 'special':
         linked_calls, keys = special_calls(proof, ns['slots'], carrier['slots'], review['original_calls'])
@@ -198,8 +201,9 @@ def plan(io, context):
               nsref, target, context['old_ref'], machine['compiler_slots'], prep['definition_source'],
               prep['capture'], proof['class_file'], io.artifact(__file__), io.artifact(R.__file__),
               io.artifact(R.F.__file__), io.artifact(LINK.__file__), io.artifact(ARCHIVE.__file__)]
-    if family == 'bound_double':
-        inputs.extend([prep['new_BSPC'], io.artifact(R.BOUND.T.__file__), io.artifact(R.F.ROUTE.BOUND.__file__)])
+    if family in R.TYPED_DOUBLES:
+        api = R.TYPED_DOUBLES[family]
+        inputs.extend([prep['new_BSPC'], io.artifact(api.T.__file__), io.artifact(api.F.__file__)])
     elif family == 'special':
         inputs.append(io.artifact(R.D.SPECIAL.D.__file__))
     for ref in inputs:

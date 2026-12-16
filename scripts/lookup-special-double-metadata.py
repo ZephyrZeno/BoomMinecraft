@@ -35,11 +35,20 @@ def partition(namespace):
     return _partition(namespace, 'special', PROFILE, R.SPECIAL_KEY, 'invokeSpecial')
 
 
-def bound_partition(namespace):
-    R.require(namespace['slots'], 'Expected a bound method handle definition')
+def _typed_partition(namespace, family):
+    R.require(namespace['slots'], 'Expected a typed method handle definition')
     name = namespace['slots'][0]['methods'][0]['name']
-    R.require(name and not name.startswith('<'), 'Expected a static bound method')
-    return _partition(namespace, 'bound_double', R.F.ROUTE.BOUND.PROFILE, R.BOUND_KEY, name)
+    R.require(name and not name.startswith('<'), 'Expected a static method handle entry')
+    reader, key = R.FAMILY_SOURCES[family]
+    return _partition(namespace, family, reader.PROFILE, key, name)
+
+
+def bound_partition(namespace):
+    return _typed_partition(namespace, 'bound_double')
+
+
+def reference_partition(namespace):
+    return _typed_partition(namespace, 'reference_double')
 
 
 def _renderers(partition, owner, profile):
@@ -64,3 +73,5 @@ def _renderers(partition, owner, profile):
 project_queries, project_frames, QUERY_INVERSE, FRAME_INVERSE = _renderers(partition, OWNER, PROFILE)
 bound_queries, bound_frames, BOUND_QUERY_INVERSE, BOUND_FRAME_INVERSE = _renderers(
     bound_partition, R.F.ROUTE.BOUND.BOUND, R.F.ROUTE.BOUND.PROFILE)
+reference_queries, reference_frames, REFERENCE_QUERY_INVERSE, REFERENCE_FRAME_INVERSE = _renderers(
+    reference_partition, R.F.ROUTE.TYPED.OWNER, R.F.ROUTE.TYPED.PROFILE)

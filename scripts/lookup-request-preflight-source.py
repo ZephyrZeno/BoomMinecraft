@@ -22,11 +22,13 @@ SPECIAL = load('derived-lambdaform-special-source')
 BOUND = load('derived-lambdaform-bound-typed-source')
 GROUPS = load('lookup-class-request-groups')
 F, require = BATCH.F, BATCH.require
-FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD, special=SPECIAL, bound_double=BOUND)
+FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD, special=SPECIAL, bound_double=BOUND,
+                reference_double=TYPED)
 
 
 def proof_schema(family):
-    return BOUND.DOUBLE_SCHEMA if family == 'bound_double' else FAMILIES[family].SCHEMA
+    reader = FAMILIES[family]
+    return reader.DOUBLE_SCHEMA if family in ('bound_double', 'reference_double') else reader.SCHEMA
 
 
 def family_for_raw(raw):
@@ -41,6 +43,9 @@ def family_for_raw(raw):
         require(raw.name == 'java/lang/invoke/LambdaForm$DMH', 'Expected an original DMH entry')
         SPECIAL.entry_shape(raw)
         return 'special'
+    if raw.methods[0]['descriptor'].endswith(')D'):
+        TYPED.entry_shape(raw)
+        return 'reference_double'
     # A getReference from a static base carries a long offset but has no
     # invokeBasic or spread arguments. Check the whole reference/long flow.
     virtuals = []

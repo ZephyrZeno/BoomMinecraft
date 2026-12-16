@@ -13,7 +13,6 @@ T=load('reference_typed_image_types','derived-lambdaform-reference-typed-support
 BASE=load('reference_typed_shared_image','derived-lambdaform-bound-typed-integration-source.py')
 R,S,Q,H,require=BASE.R,BASE.S,BASE.Q,F.H,F.require
 original,ORIGINAL_SOURCE_INVERSE=H.project(BASE.original,[
-    ("F.schema_for(proof['entry_shape'])","F.SCHEMA"),
     ("'java/lang/invoke/LambdaForm$BMH'","'java/lang/invoke/LambdaForm$MH'"),
     ("row['typed_bound_dataflow_source']","row['typed_reference_dataflow_source']")
 ],dict(F=F))
