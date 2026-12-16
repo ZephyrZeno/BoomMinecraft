@@ -1,4 +1,4 @@
-"""Bind a ByReference constructor batch to its final Java entries and receiver tables.
+"""Bind ByReference constructors and accessors to their final entries and receiver tables.
 
 Two call sites can reuse the same table. An already selected site can also be
 used by a newly compiled caller. Check the entire original batch, including
@@ -83,9 +83,12 @@ def plan(previous, current, request, calls, constructors):
             class_id=root['ClassID'], name=root['name'], descriptor=root['descriptor'],
             source_sha256=root['origin']['sha256'], code_sha256=root['Code_SHA256']),
             'Selected method differs from the original class or bytecode')
-    slots = {str(row['row']['method']): row['index'] for row in constructors['sites']}
+    incoming = request.get('incoming_sites', [])
+    require(bool(incoming) == (constructors is None), 'Expected either new or retained constructors')
+    records = [] if incoming else constructors['sites']
+    slots = {str(row['row']['method']): row['index'] for row in records}
     wanted = {str(k): v for k, v in request['constructor_slots'].items()}
-    require(slots and len(slots) == len(constructors['sites']) == len(request['constructor_slots'])
+    require((slots or incoming) and len(slots) == len(records) == len(request['constructor_slots'])
             and slots == wanted and set(slots) == {str(r['UID']) for r in roots if r['name'] == '<init>'},
             'Missing or different constructor record')
     ordinary = ids - set(map(int, slots))
@@ -94,9 +97,26 @@ def plan(previous, current, request, calls, constructors):
     sites, tables, targets = {}, {}, set()
     before = previous['selected_dispatch_sites']
     retained = previous['selected_dispatch_tables']
-    for source in request['virtual_sites']:
+    retained_calls = []
+    for source in incoming:
+        uid, pc = source['caller'], source['PC']
+        method = previous['selected_methods'].get(str(uid))
+        require(method and method == selected.get(str(uid)) and method['name'] == '<init>'
+                and source['site_selected'] and source['table_selected']
+                and source['target'] in ids and source['member']['name'] == 'setValue'
+                and pc >= 0 and source['end_PC'] == pc + 3 and (uid, pc) not in positions,
+                'Expected a unique call from a retained constructor')
+        site = before.get(source['site'])
+        require(site and site['resolved_method'] == source['target']
+                and site['class_sha256'] == method['source_sha256']
+                and site['dispatch']['resolved_owner'] == method['class_id']
+                and selected[str(source['target'])]['class_id'] == method['class_id'],
+                'Retained setter declaration changed')
+        positions[uid, pc] = source['site'], source['table']
+        retained_calls.append(dict(caller=uid, PC=pc, end_PC=pc + 3, label=source['site'], table=source['table']))
+    for source in request['virtual_sites'] + incoming:
         uid, pc, label, key = source['caller'], source['PC'], source['site'], str(source['table'])
-        require(uid in ids and positions.pop((uid, pc), None) == (label, source['table']),
+        require(positions.pop((uid, pc), None) == (label, source['table']),
                 'Invocation position disagrees with qualified caller')
         site = current['selected_dispatch_sites'][label]
         table = current['selected_dispatch_tables'][key]
@@ -112,17 +132,26 @@ def plan(previous, current, request, calls, constructors):
                 'Changed retained call site or receiver table')
         targets.update(_receivers(source, table, selected))
         sites[label], tables[key] = site, table
-    require(not positions and ordinary and ordinary <= targets, 'Incomplete class invocation coverage')
+    require(not positions and ordinary and ordinary <= targets and all(r['caller'] in ids for r in calls),
+            'Incomplete class invocation coverage')
     require(current['selected_dispatch_sites'].keys() - before.keys() == sites.keys() - before.keys()
             and current['selected_dispatch_tables'].keys() - retained.keys() == tables.keys() - retained.keys(),
             'Unrelated dispatch additions')
-    return dict(constructors=constructors, calls=calls, sites=sites, tables=tables,
+    return dict(constructors=constructors, calls=calls, retained_calls=retained_calls, sites=sites, tables=tables,
                 ordinary=sorted(ordinary), targets=sorted(targets), initializers=sorted(implicit))
 
 
-def verify(image, symbols, materialized, directory, selected, batch):
+def verify(image, symbols, materialized, directory, selected, batch, *, retained_callers=()):
     """Read the linked executable, including calls to previously installed adapters."""
-    constructors = CTORS.verify(image, symbols, batch['constructors'])
+    constructors, retained = [], []
+    if batch['retained_calls']:
+        functions = [f for owner in retained_callers for f in owner['runtime_functions']]
+        local_starts = {f[0] for f in materialized['runtime_functions']}
+        require(functions and not any(f[0] in local_starts for f in functions),
+                'Expected separate retained constructor bodies')
+        retained = CALLS.verify(image, symbols, dict(runtime_functions=functions), batch['retained_calls'])
+    else:
+        constructors = CTORS.verify(image, symbols, batch['constructors'])
     calls = CALLS.verify(image, symbols, materialized, batch['calls'])
     dispatch = ENTRIES.TABLES.verify_linked(image, symbols, batch['tables'], batch['sites'])
     entries = ENTRIES.DIRECTORY.verify(image, symbols, directory, batch['targets'], selected)
@@ -138,5 +167,6 @@ def verify(image, symbols, materialized, directory, selected, batch):
                 'Reference target still points at a diagnostic')
         flags = directory['rows'][entry['index']][2]
         entry['route'] = ENTRIES.instance_entry(image, symbols, entry['UID'], flags, frames)
-    return dict(verified=True, constructors=constructors, calls=calls, dispatch=dispatch, targets=entries,
+    return dict(verified=True, constructors=constructors, calls=calls, retained_calls=retained,
+                dispatch=dispatch, targets=entries,
                 new_ordinary_methods=batch['ordinary'], initializers=batch['initializers'], execution_inferred=False)

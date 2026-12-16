@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 从已有构造方法补齐写入调用（v1107）
+
+[本轮记录](JNA_WIN32_ACCESSORS.md)说明如何从已链接的构造方法找到 3 个缺失的写入方法。三次启动均通过上一处错误，随后停在 `BRECORD(Pointer)`。
+
 ## Windows 引用类型与静态初始化（v1106）
 
 [本轮记录](JNA_WIN32_REFERENCE_LINKS.md)说明如何核对 Windows 引用类型的 62 个方法。3 次无账号启动均越过上一处构造方法，停在写入 64 位整数的 `LONGLONGByReference.setValue`。
