@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 原生服务端枚举处理器子项（v1131）
+
+[三次无账号启动](JNA_REGISTRY_ENUMERATION.md)均通过 `HKEYByReference.getValue()` 取得句柄，每次成功枚举 32 个子项。两次独立诊断确认下一处未支持的调用为 `RegQueryValueExW`。
+
 ## 通过汇编运行时打开处理器注册表项（v1130）
 
 [三次无账号启动](JNA_REGISTRY.md)都成功调用 `RegOpenKeyExW` 并在退出时关闭句柄。当前停在 `HKEYByReference.getValue()`。这个方法和 4 个新增调用点的汇编已离线生成，仍待接入启动程序。

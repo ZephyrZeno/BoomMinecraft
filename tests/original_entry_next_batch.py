@@ -117,6 +117,53 @@ class NextBatch(unittest.TestCase):
             with self.subTest(offset=offset), self.assertRaises(ValueError):
                 self.prepare()
 
+    def test_runtime_context_does_not_infer_a_target_from_the_outer_instruction(self):
+        self.runs = {k: run(k, 20, 0, []) for k in 'abc'}
+        result = self.prepare()
+        self.assertEqual(result['kind'], 'runtime-context')
+        self.assertEqual(result['original_Context'], self.runs['a']['observation']['original_Context'])
+        self.assertEqual(result['context_location']['original']['UID'], 10)
+        self.assertEqual(result['context_location']['member']['name'], 'absent')
+        self.assertEqual(result['corroboration'], {k: 'entry-' + k for k in 'abc'})
+        self.assertIsNone(result['request'])
+        self.assertIsNone(result['native'])
+        self.assertFalse(result['execution_inferred'] or result['full_game_ready'])
+
+    def test_unrelated_class_failure_does_not_identify_a_failed_interface(self):
+        self.switch_to_interface()
+        for item in self.runs.values():
+            item['observation']['class_failures']['rows'][0]['kind'] = 16
+        result = self.prepare()
+        self.assertEqual(result['kind'], 'runtime-context')
+        self.assertEqual(result['class_failure_locations'], {})
+        self.assertNotIn('initializer', result)
+        self.assertNotIn('holder', result)
+        self.assertIsNone(result['request'])
+
+    def test_runtime_context_rejects_divergent_failure_evidence_in_either_order(self):
+        for tag in 'ab':
+            self.switch_to_interface()
+            self.runs[tag] = run(tag, 20, 0, [])
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                self.prepare()
+
+    def test_runtime_context_requires_a_selected_caller_and_intact_class_bytes(self):
+        self.runs = {k: run(k, 20, 0, []) for k in 'ab'}
+        self.fx.blobs[0] += b'\0'
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.fx.blobs[0] = self.fx.blobs[0][:-1]
+        self.fx.selection['selected_methods'].clear()
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_runtime_context_rejects_partial_source_records(self):
+        for offset in (28, 32, 312, 316):
+            self.runs = {k: run(k, 20, 0, []) for k in 'ab'}
+            struct.pack_into('<I', self.runs['b']['report'], offset, 1)
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                self.prepare()
+
     def test_static_field_owner_and_failure_context_are_separate(self):
         self.switch_to_interface()
         result = self.prepare()

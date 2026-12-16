@@ -72,28 +72,32 @@ def _entries(runs, exit_code, argc):
         yield tag, receipt, obs, report
 
 
-def _interface_initialization(runs, sources, selection, read_class, argc):
-    """Identify a failed interface initialization behind getstatic without guessing a Java target.
-
-    Only the declaration and the two original instruction locations are returned.
-    The actual class definition request still needs independent evidence.
-    """
+def _runtime_stop(runs, sources, selection, read_class, argc):
+    """Locate a rowless runtime stop. Its outer PC alone cannot identify a native call."""
     baseline, observations = None, {}
     for tag, receipt, obs, report in _entries(runs, 70, argc):
         context = obs['original_Context']
         require(context['kind'] == 20 and context['depth'] == 0
                 and not obs['first_diagnostic_row'] and not obs['main_source_row']
-                and not any(report[32:36] + report[312:320]), 'Expected a class failure without a source row')
+                and not any(report[28:36] + report[312:320]), 'Expected a runtime stop without a source row')
         failures = _failures(obs, context['kind'])
         identity = (obs['actual_build'], obs['actual_PE'], context, failures)
         if baseline is None:
             baseline = identity
-        require(identity == baseline and failures, 'Inconsistent image, entry or initializer failures')
+        require(identity == baseline, 'Inconsistent image, entry or initializer failures')
         observations[tag] = receipt
 
     classes = [c for c in sources.classes if c is not None]
     locations = _locations(classes, selection, [dict(context, class_id=None), *failures], read_class)
     outer = locations.pop(None)
+    result = dict(verified=True, actual_build=baseline[0], actual_PE=baseline[1], corroboration=observations,
+                  context_location=outer, class_failure_locations=locations, request=None, native=None,
+                  execution_inferred=False, full_game_ready=False)
+    if not failures:
+        # A provider may signal a runtime stop without a matching failed initializer.
+        # Keep the selected caller for diagnostics. Resolving an API needs separate evidence.
+        return dict(result, kind='runtime-context', original_Context=context)
+
     field = outer['member']
     require(outer['operation']['opcode'] == 178 and field, 'Expected getstatic at the outer context')
     candidates = [c for c in classes if c['id'] in locations and c['name'] == field['owner']]
@@ -114,9 +118,7 @@ def _interface_initialization(runs, sources, selection, read_class, argc):
     init, _, code = DIAG.CODE._method(SimpleNamespace(raw=lambda _: raw), owner, initializers[0],
                                     selection['selected_methods'])
     require(code and init['already_selected_Code'], 'Expected a selected interface initializer')
-    return dict(verified=True, actual_build=baseline[0], actual_PE=baseline[1], corroboration=observations,
-                context_location=outer, class_failure_locations=locations, holder=owner['id'], field_slot=slots[0],
-                initializer=init, request=None, native=None, execution_inferred=False, full_game_ready=False)
+    return dict(result, kind='interface-initialization', holder=owner['id'], field_slot=slots[0], initializer=init)
 
 
 def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1):
@@ -160,11 +162,10 @@ def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1):
 
 
 def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512):
-    """Route an ordinary method stop, a native declaration or an interface initialization failure."""
+    """Resolve source diagnostics or locate a runtime stop without inventing a compiler request."""
     require(runs, 'Expected at least one original Main report')
     if next(iter(runs.values()))['observation']['process_exit'] == 70:
-        result = _interface_initialization(runs, sources, selection, read_class, argc)
-        return dict(result, kind='interface-initialization')
+        return _runtime_stop(runs, sources, selection, read_class, argc)
     result = resolve(runs, owner, assembly, sources.classes, selection, read_class, argc=argc)
     stop = result['stop']
     if stop['next_is_original_Java_Code_gap']:
