@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_POINTER_FORWARDING.md) · 3 次测试均进入服务端主方法，随后在初始化 Windows 联合体时退出。
+[最新进展](docs/JNA_UNION_POINTERS.md) · 三次测试均进入服务端主方法，读取 Windows 系统信息时仍缺少指针比较方法。
 
 ## 文档
 

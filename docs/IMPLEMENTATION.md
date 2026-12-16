@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 联合体指针构造方法（v1109）
+
+[本轮记录](JNA_UNION_POINTERS.md)说明 5 个联合体构造方法如何保留原始字段名和两次虚调用。三次无账号测试均通过了上轮的 `DECIMAL` 构造方法，随后停在 `PointerType.equals(Object)`。
+
 ## 直接传递指针的构造方法（v1108）
 
 [本轮记录](JNA_POINTER_FORWARDING.md)说明如何把父类依赖完整的 74 个构造方法一起接入。三次测试均越过 `BRECORD(Pointer)`，随后停在需要设置联合体活动字段的 `DECIMAL` 构造方法。

@@ -17,6 +17,16 @@ BATCH = load('jna-default-constructor-batch')
 require = FAMILY.require
 
 
+def _literal(method, pc, key):
+    uid, cid = method['UID'], method['Class']
+    label = f'boom_batch_literal_load_{cid}_{key}'
+    refs = [r for r in method['bindings'] if r['kind'] == 'string_literal_resolution']
+    require(key > 0 and len(refs) == 1 and refs[0]['constant'] == key and refs[0]['label'] == label
+            and refs[0]['caller_method'] == uid and refs[0]['caller_class'] == cid,
+            'String literal load differs from the original method')
+    return dict(caller=uid, PC=pc, end_PC=pc + 2, label=label)
+
+
 def plan(request, replay, selection, directory, update, dispatch):
     """Join the independent compiler output and constructor selection by UID, not list order."""
     ids = request['direct_method_ids']
@@ -41,8 +51,10 @@ def plan(request, replay, selection, directory, update, dispatch):
             'Wrong reflected Pointer parameter')
     super_pc = 2 if pointer else 1
     edges = {(r['caller'], r['PC']): r for r in request['calls']}
-    inherited = {r['caller']: r for r in dispatch['qualified']}
-    require(len(edges) == len(request['calls']) and len(inherited) == len(dispatch['qualified']),
+    inherited = {(r['caller'], r['PC']): r for r in dispatch['qualified']}
+    virtual = {(r['caller'], r['PC']): r for r in request['virtual_sites']}
+    require(len(edges) == len(request['calls']) and inherited.keys() == virtual.keys()
+            and len(inherited) == len(dispatch['qualified']) == len(request['virtual_sites']),
             'Duplicate constructor call')
     calls, parents = [], {}
     for uid in ids:
@@ -56,7 +68,7 @@ def plan(request, replay, selection, directory, update, dispatch):
                 and selected[str(uid)] == dict(class_id=cid, name='<init>', descriptor=signature,
                     code_sha256=method['Code_SHA256'], source_sha256=method['Class_SHA256'])
                 and not method['original_handlers'] and root['Code_length'] == len(code)
-                and (len(code) == 6 and code[:3] == b'\x2a\x2b\xb7' if pointer
+                and (len(code) in (6, 16) and code[:3] == b'\x2a\x2b\xb7' if pointer
                      else len(code) in (5, 9, 11) and code[:2] == b'\x2a\xb7')
                 and code[-1] == 177, 'Changed forwarding constructor')
         edge = edges.pop((uid, super_pc), None)
@@ -73,24 +85,38 @@ def plan(request, replay, selection, directory, update, dispatch):
         parents[uid] = target
         calls.append(dict(caller=uid, PC=super_pc, end_PC=super_pc + 3, label=f'boom_m{target}'))
         positions = [0, 1, 2, 5] if pointer else [0, 1, 4]
-        if not pointer and len(code) > 5:
-            pc = len(code) - 4
-            site = inherited.pop(uid, None)
+        dispatch_pcs = []
+        if pointer and len(code) == 16:
+            require(edge['member']['owner'] == BATCH.POINTER.UNION and code[5:7] == b'\x2a\x12'
+                    and code[11] == 42, 'Wrong union construction sequence')
+            calls.append(_literal(method, 6, code[7]))
+            positions.append(6)
+            dispatch_pcs = [8, 12]
+        elif not pointer and len(code) > 5:
+            require(code[4] == 42, 'Missing constructor receiver')
+            if len(code) == 11:
+                require(code[5] == 18, 'Expected original field name')
+                calls.append(_literal(method, 5, code[6]))
+                positions.append(5)
+            dispatch_pcs = [len(code) - 4]
+        for pc in dispatch_pcs:
+            site = inherited.pop((uid, pc), None)
             op = edges.pop((uid, pc), None)
             key = int.from_bytes(code[pc+1:pc+3], 'big')
-            require(code[4] == 42 and code[pc] == 182 and site and op and op['opcode'] == 182
+            name, desc = ('setType', BATCH.SET_TYPE) if pc in (7, 8) else ('read', BATCH.DEFAULT)
+            require(code[pc] == 182 and site and op and op['opcode'] == 182
                     and op['constant'] == key > 0 and op['kind'] == 'inherited-or-special-resolution'
+                    and op['member'] == dict(owner=root['owner'], name=name, descriptor=desc, interface=False)
                     and (site['PC'], site['end_PC'], site['label']) == (pc, pc + 3, f'boom_batch_call_{cid}_{key}_182')
                     and site['inherited']['selected'], 'Wrong inherited call')
-            if len(code) == 11:
-                literal = f'boom_batch_literal_load_{cid}_{code[6]}'
-                refs = [r for r in method['bindings'] if r['kind'] == 'string_literal_resolution']
-                require(code[5] == 18 and code[6] > 0 and len(refs) == 1
-                        and refs[0]['constant'] == code[6] and refs[0]['label'] == literal
-                        and refs[0]['caller_method'] == uid and refs[0]['caller_class'] == cid,
-                        'String literal load differs from the original method')
-                calls.append(dict(caller=uid, PC=5, end_PC=7, label=literal))
-                positions.append(5)
+            original = virtual[uid, pc]
+            target = original['inherited']['resolved_method']
+            require(original['member'] == op['member'] and original['site'] == site['label']
+                    and original['table_selected'] and original['table'] == site['table']
+                    and original['inherited']['symbolic_owner'] == cid
+                    and original['inherited']['resolved_owner'] == site['inherited']['owner']
+                    and target == site['inherited']['method'] and str(target) in selected,
+                    'Different inherited declaration or table')
             calls.append(site)
             positions.extend((pc, pc + 3))
         require(method['emitted_PCs'] == positions, 'Wrong constructor PC sequence')

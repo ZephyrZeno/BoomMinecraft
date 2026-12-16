@@ -21,19 +21,42 @@ def _constant(raw, index, tag):
     return 0 < index < len(raw.cp) and raw.cp[index] and raw.cp[index][0] == tag
 
 
+def _inherited(raw, index, name, descriptor):
+    return (_constant(raw, index, 10) and raw.member(index) == dict(
+        owner=raw.name, name=name, descriptor=descriptor, interface=False)
+        and not any(m['name'] == name and m['descriptor'] == descriptor for m in raw.methods))
+
+
+def _union_calls(raw, data):
+    """Require the original setType(field) followed by read(), in that order."""
+    if (raw.parent != POINTER.UNION or data[5:7] != b'\x2a\x12' or data[8] != 182
+            or data[11:13] != b'\x2a\xb6' or not _constant(raw, data[7], 8)):
+        return None
+    field = raw.text(raw.cp[data[7]][1])
+    if not any(f['name'] == field and not f['access'] & 8 for f in raw.fields):
+        return None
+    setter, read = (int.from_bytes(data[i:i+2], 'big') for i in (9, 13))
+    if _inherited(raw, setter, 'setType', SET_TYPE) and _inherited(raw, read, 'read', DEFAULT):
+        return setter, read
+    return None
+
+
 def shape(raw, code, descriptor=DEFAULT):
-    """Recognize super(pointer) or super() with an optional read or setType call."""
+    """Identify the parent Methodref and the inherited calls after construction."""
     if not code or code['handlers']:
         return None
     data = code['bytes']
     if descriptor == POINTER.SIGNATURE:
-        if len(data) != 6 or data[:3] != b'\x2a\x2b\xb7' or data[-1] != 177:
+        if len(data) not in (6, 16) or data[:3] != b'\x2a\x2b\xb7' or data[-1] != 177:
             return None
         parent = int.from_bytes(data[3:5], 'big')
         if not _constant(raw, parent, 10) or raw.member(parent) != dict(
                 owner=raw.parent, name='<init>', descriptor=descriptor, interface=False):
             return None
-        return parent, None
+        if len(data) == 6:
+            return parent, None
+        calls = _union_calls(raw, data)
+        return (parent, calls) if calls else None
     if descriptor != DEFAULT or len(data) not in (5, 9, 11) or data[:2] != b'\x2a\xb7' or data[-1] != 177:
         return None
     parent = int.from_bytes(data[2:4], 'big')
@@ -51,9 +74,7 @@ def shape(raw, code, descriptor=DEFAULT):
             return None
         name, desc = 'setType', SET_TYPE
     index = int.from_bytes(data[-3:-1], 'big')
-    if (not _constant(raw, index, 10) or raw.member(index) != dict(
-            owner=raw.name, name=name, descriptor=desc, interface=False)
-            or any(m['name'] == name and m['descriptor'] == desc for m in raw.methods)):
+    if not _inherited(raw, index, name, desc):
         return None
     return parent, index
 
@@ -148,11 +169,12 @@ def prepare(sources, selection, pending, directory, update, stop, *, limit=4096)
             skipped[ident] = 'unsupported-parent'
             continue
         if tail is not None:
-            label = f'boom_batch_call_{cid}_{tail}_182'
-            if label in selection['selected_dispatch_sites']:
+            indices = tail if isinstance(tail, tuple) else (tail,)
+            labels = tuple(f'boom_batch_call_{cid}_{i}_182' for i in indices)
+            if descriptor == DEFAULT and any(s in selection['selected_dispatch_sites'] for s in labels):
                 skipped[ident] = 'existing-site'
                 continue
-            tails[ident] = label
+            tails[ident] = labels
         items[ident], parents[ident] = item, edge['target']
     require(items.get(uid) == seed, 'Observed constructor differs from original')
     ids = closed_order(uid, parents, set(map(int, selected)), limit)
@@ -171,11 +193,21 @@ def prepare(sources, selection, pending, directory, update, stop, *, limit=4096)
     sites = []
     if virtual:
         sites, _ = Q._dispatch_layer(sources, selection, Q.V.I._cache(sources), virtual, False, True)
-    require([s['caller'] for s in sites] == [m['UID'] for m in virtual]
+    require([(s['caller'], s['site']) for s in sites] ==
+            [(m['UID'], label) for m in virtual for label in tails[m['UID']]]
             and len(calls) == len(sites) + len(direct), 'Missing inherited call')
     for site in sites:
-        require(site['table_selected'] and not site['site_selected'] and site['site'] == tails[site['caller']]
-                and str(site['inherited']['resolved_method']) in selected, 'Expected retained inherited dispatch')
+        inherited = site['inherited']
+        target = inherited['resolved_method']
+        require(site['table_selected'] and (pointer_id is not None or not site['site_selected'])
+                and str(target) in selected, 'Expected retained inherited dispatch')
+        if pointer_id is not None:
+            owner = {8: POINTER.UNION, 12: POINTER.STRUCTURE}.get(site['PC'])
+            receiver = items[site['caller']]['ClassID']
+            require(sources.classes[inherited['resolved_owner']]['name'] == owner
+                    and inherited['symbolic_owner'] == receiver and receiver in site['groups'].get(target, ())
+                    and site['site_selected'] == (site['site'] in selection['selected_dispatch_sites']),
+                    'Wrong union receiver or inherited method')
     batch.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
                  observed_method_id=uid, direct_method_ids=ids, additional_constructor_ids=ids[1:],
                  direct_targets=expected, skipped_constructors=skipped, virtual_sites=sites,

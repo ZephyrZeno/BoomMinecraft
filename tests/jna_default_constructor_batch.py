@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -126,13 +127,13 @@ class FamilyFixture(unittest.TestCase):
     def prepare(self):
         return B.prepare(self, self.selection, self.pending, self.directory, self.update, self.stop)
 
-    def linked(self, batch):
+    def linked(self, batch, qualified=None):
         update = dict(verified=True, all_old_Java_and_initialization_PROCs_preserved=True, added_ready_indices=[0, 1],
                       covered_UIDs=[11, 12], pending_method_UIDs=[])
         update['linked'] = L.FAMILY.plan(self.directory, update, self.selected, update['covered_UIDs'])
         replay = dict(verified=True, original_methods=self.methods, failed_methods=[])
         return L.plan(batch, replay, dict(selected_methods=self.selected), self.directory, update,
-                      dict(verified=True, qualified=[]))
+                      dict(verified=True, qualified=qualified or []))
 
 class Families(FamilyFixture):
     def test_child_before_parent_and_reversed_replay(self):
@@ -248,6 +249,107 @@ class PointerFamilies(FamilyFixture):
         batch['calls'][0]['constant'] += 1
         with self.assertRaises(ValueError):
             self.linked(batch)
+
+
+class UnionFamilies(FamilyFixture):
+    descriptor = B.POINTER.SIGNATURE
+
+    def setUp(self):
+        super().setUp()
+        structure, union, child = self.raws[:3]
+        structure.name = structure.cls['name'] = union.parent = B.POINTER.STRUCTURE
+        union.name = union.cls['name'] = child.parent = B.POINTER.UNION
+        child.cp = [None, (10,), (8, 5), (10,), (10,), (1, b'value')]
+        child.text = lambda index: child.cp[index][1].decode()
+        child.fields = [dict(name='value', access=1)]
+        child.data = bytes.fromhex('2a2bb700012a1202b600032ab60004b1')
+        member = child.member
+        child.member = lambda i: (dict(owner=child.name, name='setType', descriptor=B.SET_TYPE,
+                                       interface=False) if i == 3 else member(i))
+        item, _, _ = B.B._method(self, child.cls, 0, {})
+        self.stop['target'] = item
+        digest = item['Code_SHA256']
+        self.directory['records'][1]['code_sha256'] = self.selected['12']['code_sha256'] = digest
+        self.pending['rows'][1]['original_Code_SHA256'] = digest
+        self.methods[1].update(Code_hex=child.data.hex(), Code_SHA256=digest,
+                               emitted_PCs=[0, 1, 2, 5, 6, 8, 11, 12, 15],
+                               bindings=[dict(kind='string_literal_resolution', caller_method=12,
+                                              caller_class=2, constant=2, label='boom_batch_literal_load_2_2')])
+        self.sites, self.qualified = [], []
+        self.selection['selected_dispatch_sites'] = {'boom_batch_call_2_3_182': {}}
+        for pc, cp, owner in [(8, 3, 1), (12, 4, 0)]:
+            target = 20 + cp
+            label = f'boom_batch_call_2_{cp}_182'
+            ref = child.member(cp)
+            self.selected[str(target)] = dict(class_id=owner, name=ref['name'], descriptor=ref['descriptor'])
+            self.selection['selected_methods'][str(target)] = self.selected[str(target)]
+            self.sites.append(dict(caller=12, PC=pc, site=label, table=cp, table_selected=True,
+                                   member=ref, site_selected=pc == 8, groups={target: [2]},
+                                   inherited=dict(symbolic_owner=2, resolved_owner=owner, resolved_method=target)))
+            self.qualified.append(dict(caller=12, PC=pc, end_PC=pc + 3, label=label, table=cp,
+                                       inherited=dict(owner=owner, method=target, selected=True)))
+
+    def prepare(self):
+        with patch.object(B.Q.V.I, '_cache', return_value={}), \
+                patch.object(B.Q, '_dispatch_layer', return_value=(self.sites, {})):
+            return super().prepare()
+
+    def test_keep_existing_setter_and_new_read(self):
+        batch = self.prepare()
+        self.assertEqual([r['site_selected'] for r in batch['virtual_sites']], [True, False])
+        calls = self.linked(batch, self.qualified[::-1])['calls']
+        self.assertEqual([(r['PC'], r['label']) for r in calls if r['caller'] == 12],
+                         [(2, 'boom_m11'), (6, 'boom_batch_literal_load_2_2'),
+                          (8, 'boom_batch_call_2_3_182'), (12, 'boom_batch_call_2_4_182')])
+
+    def test_reject_non_field_or_non_string(self):
+        raw = self.raws[2]
+        for entry, name, access in [((7, 5), 'value', 1), ((8, 5), 'other', 1), ((8, 5), 'value', 9)]:
+            raw.cp[2] = entry
+            raw.fields[0].update(name=name, access=access)
+            with self.subTest(entry=entry, name=name, access=access):
+                self.assertIsNone(B.shape(raw, raw.code(None), self.descriptor))
+
+    def test_reject_reordered_calls_or_overrides(self):
+        raw = self.raws[2]
+        data = raw.data
+        for pos, value in [(7, 0), (8, 183), (10, 4), (11, 43), (12, 183), (14, 3)]:
+            raw.data = data[:pos] + bytes([value]) + data[pos+1:]
+            with self.subTest(pos=pos):
+                self.assertIsNone(B.shape(raw, raw.code(None), self.descriptor))
+        raw.data = data
+        for cp in (3, 4):
+            raw.methods.append(raw.member(cp))
+            self.assertIsNone(B.shape(raw, raw.code(None), self.descriptor))
+            raw.methods.pop()
+
+    def test_reject_wrong_receiver_or_table(self):
+        for key, value in [('groups', {24: [1]}), ('site_selected', True), ('table_selected', False)]:
+            with self.subTest(key=key), patch.dict(self.sites[1], {key: value}), self.assertRaises(ValueError):
+                self.prepare()
+
+    def test_reject_incomplete_or_duplicate_dispatch(self):
+        batch = self.prepare()
+        for calls in (self.qualified[:1], self.qualified[1:] * 2):
+            with self.assertRaises(ValueError):
+                self.linked(batch, calls)
+
+    def test_reject_retargeted_read(self):
+        batch = self.prepare()
+        for key, value in [('label', self.qualified[0]['label']), ('table', 3), ('end_PC', 14)]:
+            with self.subTest(key=key), patch.dict(self.qualified[1], {key: value}), self.assertRaises(ValueError):
+                self.linked(batch, self.qualified)
+        self.qualified[1]['inherited']['method'] = 23
+        with self.assertRaises(ValueError):
+            self.linked(batch, self.qualified)
+
+    def test_reject_stale_literal_or_missing_instruction(self):
+        batch = self.prepare()
+        with patch.dict(self.methods[1]['bindings'][0], constant=3), self.assertRaises(ValueError):
+            self.linked(batch, self.qualified)
+        self.methods[1]['emitted_PCs'].remove(11)
+        with self.assertRaises(ValueError):
+            self.linked(batch, self.qualified)
 
 
 if __name__ == '__main__':
