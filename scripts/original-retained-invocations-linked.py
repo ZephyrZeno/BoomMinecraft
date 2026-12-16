@@ -1,4 +1,4 @@
-"""Join ordinary Java callers, retained receiver tables and direct native calls.
+"""Join ordinary Java callers, retained receiver tables and direct calls.
 
 A virtual native declaration can be bound directly only when overriding is
 excluded. Keep one call per bytecode position, even for repeated Methodrefs.
@@ -65,6 +65,46 @@ def native_calls(methods, edges, declarations, provided):
     return list(remaining.values())
 
 
+def selected_calls(sources, previous, methods, edges, provided):
+    """Verify direct invokevirtual instructions whose targets already have Java Code."""
+    by_uid = {m['UID']: m for m in methods}
+    callers, positions = {}, {}
+    selected = previous['selected_methods']
+    for edge in edges:
+        if edge['kind'] != 'selected':
+            continue
+        uid, pc = edge['caller'], edge['PC']
+        require(edge['opcode'] == 182 and uid in by_uid and (uid, pc) not in positions,
+                'Expected a unique original invokevirtual')
+        if uid not in callers:
+            method = by_uid[uid]
+            cls = sources.classes[method['Class']]
+            require(cls['method_ids'].count(uid) == 1, 'Ambiguous original caller')
+            item, raw, code = BATCH._method(sources, cls, cls['method_ids'].index(uid), selected)
+            require(code and not item['already_selected_Code'] and code['bytes'] == bytes.fromhex(method['Code_hex'])
+                    and item['Code_SHA256'] == method['Code_SHA256']
+                    and item['origin']['sha256'] == method['Class_SHA256'], 'Changed direct caller')
+            ops = {op['pc']: op for op in BATCH.IR.stream(code['bytes'])}
+            require(list(ops) == method['emitted_PCs'], 'Incomplete direct caller')
+            callers[uid] = cls, raw, ops
+        cls, raw, ops = callers[uid]
+        op = ops.get(pc)
+        require(op and op['opcode'] == 182 and op['next'] in ops, 'Missing direct invokevirtual')
+        actual, pending = BATCH._resolve(sources, selected, cls, raw, op)
+        require(not pending and dict(actual, caller=uid) == edge and not edge['member']['interface'],
+                'Original declaration or dispatch changed')
+        target = edge['target']
+        owner = sources.classes[edge['defining_class']]
+        require(owner['method_ids'].count(target) == 1, 'Ambiguous direct target')
+        decl, _, body = BATCH._method(sources, owner, owner['method_ids'].index(target), selected)
+        label = f'boom_m{target}'
+        require(body and decl['already_selected_Code'] and decl['access'] & 0x509 == 1
+                and not owner['access'] & 0x200 and (owner['access'] | decl['access']) & 0x10
+                and label in provided, 'Missing compiled final class or method')
+        positions[uid, pc] = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
+    return list(positions.values())
+
+
 def check_receivers(table, groups, errors):
     by_target, missing, seen = {}, [], set()
     for row in table['rows']:
@@ -126,7 +166,7 @@ def plan(sources, previous, current, request, methods, qualified, provided):
     edges = request['calls']
     for edge in edges:
         if edge['kind'] != 'native':
-            require(edge['kind'] in CALLS.KINDS or
+            require(edge['kind'] in CALLS.KINDS or edge['kind'] == 'selected' or
                     (edge['kind'] == 'inherited-or-special-resolution' and edge['opcode'] == 182),
                     'Unsupported invocation in retained batch')
             continue
@@ -136,7 +176,12 @@ def plan(sources, previous, current, request, methods, qualified, provided):
         decl, _, _ = BATCH._method(sources, cls, cls['method_ids'].index(uid), selected)
         require(declarations.setdefault(uid, decl) == decl, 'Conflicting native declarations')
     direct = native_calls(methods, edges, declarations, provided)
+    direct.extend(selected_calls(sources, previous, methods, edges, provided))
     calls = CALLS.qualify(methods, current, edges, sources=sources)
+    expected = {(m['UID'], op['pc']) for m in methods for op in BATCH.IR.stream(bytes.fromhex(m['Code_hex']))
+                if 182 <= op['opcode'] <= 186}
+    require(len(expected) == len(edges) and expected == {(e['caller'], e['PC']) for e in edges},
+            'Missing or repeated original invocation')
     require(calls == qualified and len(calls) + len(direct) == len(edges), 'Incomplete qualified calls')
     sites, tables, grouped = {}, {}, {}
     for row in request['dispatch_sources']:

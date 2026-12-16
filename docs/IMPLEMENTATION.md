@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 读取 WMI 属性类型（v1120）
+
+[三次启动记录](JNA_WBEM_CIM_TYPE.md)均显示原版服务端越过了属性类型检查，随后停在读取属性值的 `WmiResult.getValue`。校验工具现在能同时核对一个方法中的接口调用和指向已编译 Java 方法的直接调用。
+
 ## 在原版调用位置完成 COM 反初始化（v1119）
 
 [三次启动记录](JNA_COM_UNINITIALIZE.md)均确认原版主动完成 COM 反初始化，退出时未释放的监视器降为零。下一处缺少原始方法 `WmiResult.getCIMType` 的汇编实现。

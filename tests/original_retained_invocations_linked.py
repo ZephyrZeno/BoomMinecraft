@@ -74,6 +74,66 @@ class NativeCalls(unittest.TestCase):
         self.assertRaises(ValueError, self.check)
 
 
+class SelectedCalls(unittest.TestCase):
+    """A direct Java call alongside an existing interface dispatch."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        body = bytes.fromhex('2ab60006ac')
+        self.member = dict(owner='j/Number', name='value', descriptor='()I', interface=False)
+        self.edge = dict(kind='selected', caller=5, PC=1, opcode=182, constant=6, target=23,
+                         defining_class=4, member=self.member.copy())
+        self.method = dict(UID=5, Class=2, Class_SHA256='source-2', Code_hex=body.hex(),
+                           Code_SHA256=sha256(body).hexdigest(), emitted_PCs=[0, 1, 4])
+        self.classes, self.raw = {}, {}
+        for cid, name, uid, text, method_name in ((2, 'j/Caller', 5, body, 'read'), (4, 'j/Number', 23, b'\x03\xac', 'value')):
+            access = 17 if cid == 4 else 1
+            self.classes[cid] = dict(id=cid, name=name, access=access, method_ids=[uid],
+                                     origin=dict(loader='bootstrap', sha256='source-' + str(cid)))
+            self.raw[cid] = SimpleNamespace(name=name, access=access,
+                                           methods=[dict(name=method_name, access=1, descriptor='()I')],
+                                           code=lambda _, code=text: dict(bytes=code),
+                                           member=lambda index: self.member if index == 6 else None)
+        self.sources = SimpleNamespace(classes=self.classes, raw=lambda c: self.raw[c['id']],
+                                       lookup=lambda loader, name: self.classes[4] if name == 'j/Number' else None)
+        self.selected = {'23': dict(class_id=4, name='value', descriptor='()I', source_sha256='source-4',
+                                    code_sha256=sha256(b'\x03\xac').hexdigest())}
+
+    def check(self, provided=('boom_m23',)):
+        return L.selected_calls(self.sources, dict(selected_methods=self.selected),
+                                [self.method], [self.edge], set(provided))
+
+    def test_final_class(self):
+        self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
+
+    def test_final_method_and_override(self):
+        self.classes[4]['access'] = self.raw[4].access = 1
+        self.assertRaises(ValueError, self.check)
+        self.raw[4].methods[0]['access'] |= 16
+        self.assertEqual(self.check()[0]['label'], 'boom_m23')
+
+    def test_require_existing_code_and_provider(self):
+        self.assertRaises(ValueError, self.check, ())
+        self.selected.clear()
+        self.assertRaises(ValueError, self.check)
+
+    def test_replay_instruction(self):
+        for key, value in [('PC', 0), ('target', 24), ('constant', 7), ('opcode', 184),
+                           ('member', dict(self.member, name='other'))]:
+            with self.subTest(key=key), patch.dict(self.edge, {key: value}), self.assertRaises(ValueError):
+                self.check()
+
+    def test_reject_changed_body(self):
+        with patch.dict(self.method, Code_hex='2ab60007ac'), self.assertRaises(ValueError):
+            self.check()
+        with patch.dict(self.method, emitted_PCs=[0, 1]), self.assertRaises(ValueError):
+            self.check()
+
+    def test_nonpublic_target(self):
+        self.raw[4].methods[0]['access'] = 2
+        self.assertRaises(ValueError, self.check)
+
+
 class InheritedCalls(unittest.TestCase):
     def setUp(self):
         self.resolved = dict(symbolic_owner=7, resolved_owner=4, resolved_index=2, resolved_method=20)
