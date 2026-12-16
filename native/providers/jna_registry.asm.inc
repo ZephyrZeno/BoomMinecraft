@@ -1,4 +1,4 @@
-; Win64 JNA integer calls used by the Windows CPU description reader.
+; Win64 JNA read-only CPU and display device registry calls.
 ; The module reader prevents unloading while the OS export is checked.
 ; Registry calls are serialized separately. No key or Java addresses
 ; leave the owner table or appear in the diagnostic report.
@@ -42,17 +42,33 @@ jrg_vendor BYTE "VendorIdentifier",0
 jrg_brand BYTE "ProcessorNameString",0
 jrg_identifier BYTE "Identifier",0
 jrg_mhz BYTE "~MHz",0
+jrg_adapter BYTE "HardwareInformation.AdapterString",0
+jrg_description BYTE "DriverDesc",0
+jrg_provider BYTE "ProviderName",0
+jrg_driver BYTE "DriverVersion",0
+jrg_video_qword BYTE "HardwareInformation.qwMemorySize",0
+jrg_video_dword BYTE "HardwareInformation.MemorySize",0
 ALIGN 8
 jrg_names QWORD OFFSET jrg_open_name,OFFSET jrg_close_name,OFFSET jrg_query_name,OFFSET jrg_enum_name,OFFSET jrg_value_name,0
 jrg_values QWORD OFFSET jrg_vendor,OFFSET jrg_brand,OFFSET jrg_identifier,OFFSET jrg_mhz,0
+jrg_display_values QWORD OFFSET jrg_adapter,OFFSET jrg_description,OFFSET jrg_provider
+ QWORD OFFSET jrg_driver,OFFSET jrg_video_qword,OFFSET jrg_video_dword,0
 jrg_arity DWORD 5,1,12,8,6
 jrg_path BYTE "hardware\description\system\centralprocessor"
 JRG_CHARS EQU ($-jrg_path)
+jrg_display_path BYTE "system\currentcontrolset\control\class\{4d36e968-e325-11ce-bfc1-08002be10318}",92
+JRG_DISPLAY_CHARS EQU ($-jrg_display_path)
+JRG_CPU EQU 1
+JRG_DISPLAY_ROOT EQU 2
+JRG_DISPLAY_DEVICE EQU 3
 JRG_CAP EQU 64
 .data
 ALIGN 8
 jrg_lock QWORD 0
 jrg_keys QWORD JRG_CAP DUP(0)
+; Parallel slots so the Win32 handles and their lifetime remain unchanged.
+jrg_kinds QWORD JRG_CAP DUP(0)
+JRG_KIND_OFFSET EQU (jrg_kinds-jrg_keys)
 PUBLIC boom_jna_registry_report
 boom_jna_registry_report DWORD 04745524Ah,2,160,JRG_CAP
 jrg_requests DWORD 0
@@ -129,8 +145,9 @@ jrg_lookup_done:
  ret
 jrg_match ENDP
 
-; RCX leased value name, RDX storage in bytes including the terminator.
-jrg_cpu_value PROC PRIVATE
+; R8D is the kind of the owned key. Only numbered display devices have values.
+; RDX includes the terminating UTF-16 zero.
+jrg_allowed_value PROC PRIVATE
  xor eax,eax
  cmp rdx,4
  jb jrg_bad_name
@@ -142,25 +159,42 @@ jrg_cpu_value PROC PRIVATE
  jne jrg_bad_name
  shr edx,1
  dec edx
+ cmp r8d,JRG_CPU
+ je jrg_cpu_table
+ cmp r8d,JRG_DISPLAY_DEVICE
+ jne jrg_bad_name
+ lea r8,jrg_display_values
+ jmp jrg_match
+jrg_cpu_table:
  lea r8,jrg_values
  jmp jrg_match
 jrg_bad_name:
  ret
-jrg_cpu_value ENDP
+jrg_allowed_value ENDP
 
-; Check a leased, terminated UTF-16 name. Allow the CPU branch and
-; a single decimal child. OSHI includes a trailing separator on the root.
+; Classify the complete leased path before calling RegOpenKeyExW.
+; Both roots use ASCII names, with case folding only for A-Z.
 jrg_allowed PROC PRIVATE
- xor eax,eax
  test rdx,1
- jnz jrg_path_done
+ jnz jrg_bad_path
  cmp rdx,2*(JRG_CHARS+1)
- jb jrg_path_done
+ jb jrg_bad_path
  cmp rdx,2*(JRG_CHARS+12)
- ja jrg_path_done
- cmp WORD PTR [rcx+rdx-2],0
- jne jrg_path_done
+ ja jrg_display_width
  lea r8,jrg_path
+ mov eax,JRG_CHARS
+ jmp jrg_terminator
+jrg_display_width:
+ cmp rdx,2*(JRG_DISPLAY_CHARS+1)
+ je jrg_display_prefix
+ cmp rdx,2*(JRG_DISPLAY_CHARS+5)
+ jne jrg_bad_path
+jrg_display_prefix:
+ lea r8,jrg_display_path
+ mov eax,JRG_DISPLAY_CHARS
+jrg_terminator:
+ cmp WORD PTR [rcx+rdx-2],0
+ jne jrg_bad_path
  xor r9d,r9d
 jrg_prefix:
  movzx r10d,WORD PTR [rcx+r9*2]
@@ -171,30 +205,43 @@ jrg_prefix:
 jrg_folded:
  movzx r11d,BYTE PTR [r8+r9]
  cmp r10d,r11d
- jne jrg_path_done
+ jne jrg_bad_path
  inc r9d
- cmp r9d,JRG_CHARS
+ cmp r9d,eax
  jb jrg_prefix
  shr edx,1
  dec edx
- cmp edx,JRG_CHARS
- je jrg_path_ok
+ cmp eax,JRG_CHARS
+ je jrg_cpu_path
+ ; The original display reader enumerates the class root and opens 0xxx keys.
+ mov eax,JRG_DISPLAY_ROOT
+ cmp r9d,edx
+ je jrg_path_done
+ cmp WORD PTR [rcx+r9*2],48
+ jne jrg_bad_path
+ mov eax,JRG_DISPLAY_DEVICE
+ jmp jrg_digit
+jrg_cpu_path:
+ mov eax,JRG_CPU
+ cmp r9d,edx
+ je jrg_path_done
  cmp WORD PTR [rcx+r9*2],92
- jne jrg_path_done
+ jne jrg_bad_path
  inc r9d
  cmp r9d,edx
- je jrg_path_ok
+ je jrg_path_done
 jrg_digit:
  movzx r10d,WORD PTR [rcx+r9*2]
  sub r10d,48
  cmp r10d,9
- ja jrg_path_done
+ ja jrg_bad_path
  inc r9d
  cmp r9d,edx
  jb jrg_digit
-jrg_path_ok:
- inc eax
 jrg_path_done:
+ ret
+jrg_bad_path:
+ xor eax,eax
  ret
 jrg_allowed ENDP
 
@@ -223,8 +270,8 @@ jrg_open PROC PRIVATE FRAME
  .pushreg rsi
  push rdi
  .pushreg rdi
- sub rsp,48
- .allocstack 48
+ sub rsp,64
+ .allocstack 64
  .endprolog
  mov rsi,rdx
  mov edi,r9d
@@ -248,6 +295,7 @@ jrg_root:
  call jrg_allowed
  test eax,eax
  jz jrg_deny
+ mov [rsp+48],rax
  xor ecx,ecx
  call jrg_slot
  test rax,rax
@@ -267,7 +315,9 @@ jrg_root:
  jnz jrg_os_error
  mov rdx,[rsp+40]
  mov [rbx],rdx
- mov rcx,[rsp+112]
+ mov rcx,[rsp+48]
+ mov [rbx+JRG_KIND_OFFSET],rcx
+ mov rcx,[rsp+128]
  mov [rcx],rdx
  inc jrg_opened
  inc jrg_live
@@ -286,7 +336,7 @@ jrg_deny:
  mov edx,20
  xor eax,eax
 jrg_open_done:
- add rsp,48
+ add rsp,64
  pop rdi
  pop rsi
  pop rbx
@@ -307,6 +357,7 @@ jrg_close PROC PRIVATE FRAME
  test eax,eax
  jnz jrg_close_error
  mov QWORD PTR [rbx],0
+ mov QWORD PTR [rbx+JRG_KIND_OFFSET],0
  dec jrg_live
  inc jrg_closed
  jmp jrg_close_done
@@ -361,7 +412,7 @@ jrg_drain_next:
  ret
 boom_jna_registry_drain ENDP
 
-; CPU key enumeration needs only the number of children and the
+; Hardware key enumeration needs only the number of children and the
 ; maximum name length. Keep reserved and unused arguments null.
 jrg_query PROC PRIVATE FRAME
  sub rsp,104
@@ -718,7 +769,8 @@ jrg_do_value:
  JRG_BORROW 80,r13,r14,1
  mov rcx,r13
  mov rdx,r14
- call jrg_cpu_value
+ mov r8d,[rdi+JRG_KIND_OFFSET]
+ call jrg_allowed_value
  test eax,eax
  jz jrg_reject_name
  JRG_BORROW 208,r15,4,2

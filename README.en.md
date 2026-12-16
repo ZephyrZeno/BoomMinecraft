@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/GRAPHICS_INVENTORY.md) · The native server now reaches graphics card enumeration and stops at a Windows registry read.
+[Latest progress](docs/DISPLAY_REGISTRY.md) · The native server now completes display registry queries. The next missing method reads video memory capacity.
 
 ## Documentation (Chinese)
 

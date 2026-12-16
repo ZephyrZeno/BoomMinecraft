@@ -1,4 +1,4 @@
-; Exercise the CPU reader against Win32 without a JVM or Java heap.
+; Exercise the CPU and display readers against Win32 without a JVM or Java heap.
 option casemap:none
 EXTERN AcquireSRWLockExclusive:PROC
 EXTERN ReleaseSRWLockExclusive:PROC
@@ -25,7 +25,27 @@ OTHER_BYTES EQU ($-other_name)
 embedded WORD 126,77,72,122,0,65,0
 EMBEDDED_BYTES EQU ($-embedded)
 query_symbol WORD 82,101,103,81,117,101,114,121,86,97,108,117,101,69,120,87,0
+adapter_text WORD 72,97,114,100,119,97,114,101,73,110,102,111,114,109,97,116,105,111,110,46,65,100,97,112,116,101,114,83,116,114,105,110,103,0
+ADAPTER_BYTES EQU ($-adapter_text)
+description_text WORD 68,114,105,118,101,114,68,101,115,99,0
+DESCRIPTION_BYTES EQU ($-description_text)
+provider_text WORD 80,114,111,118,105,100,101,114,78,97,109,101,0
+PROVIDER_BYTES EQU ($-provider_text)
+driver_text WORD 68,114,105,118,101,114,86,101,114,115,105,111,110,0
+DRIVER_BYTES EQU ($-driver_text)
+vram64_text WORD 72,97,114,100,119,97,114,101,73,110,102,111,114,109,97,116,105,111,110,46,113,119,77,101,109,111,114,121,83,105,122,101,0
+VRAM64_BYTES EQU ($-vram64_text)
+vram32_text WORD 72,97,114,100,119,97,114,101,73,110,102,111,114,109,97,116,105,111,110,46,77,101,109,111,114,121,83,105,122,101,0
+VRAM32_BYTES EQU ($-vram32_text)
 .data
+; The final four extra words allow testing a complete device number in place.
+display_root WORD 83,89,83,84,69,77,92,67,117,114,114,101,110,116,67,111,110,116,114,111,108,83,101,116,92,67,111,110,116,114,111,108,92,67,108,97,115,115,92
+ WORD 123,52,100,51,54,101,57,54,56,45,101,51,50,53,45,49,49,99,101,45,98,102,99,49,45,48,56,48,48,50,98,101,49,48,51,49,56,125,92,0
+DISPLAY_BYTES EQU ($-display_root)
+ WORD 4 DUP(0)
+DEVICE_BYTES EQU DISPLAY_BYTES+8
+cpu_slot QWORD 0
+display_slot QWORD 0
 value_type DWORD 0
 value_size DWORD 0
 expected_size DWORD 0
@@ -58,11 +78,12 @@ DENY MACRO root, stem, width, access
  jne failed
 ENDM
 
-CHECK_NAME MACRO stem, width, expected
+CHECK_NAME MACRO stem, width, expected, kind:=<JRG_CPU>
  inc stage
  lea rcx,stem
  mov edx,width
- call jrg_cpu_value
+ mov r8d,kind
+ call jrg_allowed_value
  cmp eax,expected
  jne failed
 ENDM
@@ -113,6 +134,32 @@ check_registry PROC FRAME
  DENY 80000002h,cpu,CPU_SIZE-1,20019h
  DENY 80000002h,cpu,CPU_SIZE-2,20019h
  DENY 80000002h,wrong,WRONG_SIZE,20019h
+ DENY 80000002h,display_root,DISPLAY_BYTES,2001Bh
+ DENY 80000001h,display_root,DISPLAY_BYTES,20019h
+ DENY 80000002h,display_root,DISPLAY_BYTES-1,20019h
+ DENY 80000002h,display_root,DISPLAY_BYTES-2,20019h
+ ; Adjacent device class, embedded zero, wrong prefix, letter and separator.
+ mov WORD PTR display_root[DISPLAY_BYTES-8],57
+ DENY 80000002h,display_root,DISPLAY_BYTES,20019h
+ mov WORD PTR display_root[DISPLAY_BYTES-8],56
+ mov DWORD PTR display_root[DISPLAY_BYTES-2],00300030h
+ mov DWORD PTR display_root[DISPLAY_BYTES+2],00320030h
+ lea rcx,display_root
+ mov edx,DEVICE_BYTES
+ call jrg_allowed
+ cmp eax,JRG_DISPLAY_DEVICE
+ jne failed
+ DENY 80000002h,display_root,DISPLAY_BYTES,20019h
+ mov WORD PTR display_root[DISPLAY_BYTES],0
+ DENY 80000002h,display_root,DEVICE_BYTES,20019h
+ mov DWORD PTR display_root[DISPLAY_BYTES-2],00300031h
+ DENY 80000002h,display_root,DEVICE_BYTES,20019h
+ mov DWORD PTR display_root[DISPLAY_BYTES-2],00300030h
+ mov WORD PTR display_root[DISPLAY_BYTES+2],65
+ DENY 80000002h,display_root,DEVICE_BYTES,20019h
+ mov WORD PTR display_root[DISPLAY_BYTES+2],92
+ DENY 80000002h,display_root,DEVICE_BYTES,20019h
+ mov WORD PTR display_root[DISPLAY_BYTES-2],0
  TRY_OPEN 80000002h,cpu,CPU_SIZE,20019h
  or eax,edx
  jnz failed
@@ -174,6 +221,19 @@ check_registry PROC FRAME
  CHECK_NAME vendor_name,VENDOR_BYTES-2,0
  CHECK_NAME other_name,OTHER_BYTES,0
  CHECK_NAME embedded,EMBEDDED_BYTES,0
+ CHECK_NAME adapter_text,ADAPTER_BYTES,1,JRG_DISPLAY_DEVICE
+ CHECK_NAME description_text,DESCRIPTION_BYTES,2,JRG_DISPLAY_DEVICE
+ CHECK_NAME provider_text,PROVIDER_BYTES,3,JRG_DISPLAY_DEVICE
+ CHECK_NAME driver_text,DRIVER_BYTES,4,JRG_DISPLAY_DEVICE
+ CHECK_NAME vram64_text,VRAM64_BYTES,5,JRG_DISPLAY_DEVICE
+ CHECK_NAME vram32_text,VRAM32_BYTES,6,JRG_DISPLAY_DEVICE
+ CHECK_NAME description_text,DESCRIPTION_BYTES-1,0,JRG_DISPLAY_DEVICE
+ CHECK_NAME description_text,DESCRIPTION_BYTES-2,0,JRG_DISPLAY_DEVICE
+ CHECK_NAME description_text,DESCRIPTION_BYTES,0,JRG_DISPLAY_ROOT
+ CHECK_NAME description_text,DESCRIPTION_BYTES,0,JRG_CPU
+ CHECK_NAME description_text,DESCRIPTION_BYTES,0,0
+ CHECK_NAME mhz_name,MHZ_BYTES,0,JRG_DISPLAY_DEVICE
+ CHECK_NAME other_name,OTHER_BYTES,0,JRG_DISPLAY_DEVICE
  TRY_OPEN 80000002h,child,CHILD_SIZE,20019h
  or eax,edx
  jnz failed
@@ -273,7 +333,65 @@ check_registry PROC FRAME
  jne failed
  cmp jrg_open_errors,0
  jne failed
- cmp jrg_rejected_keys,6
+ cmp jrg_rejected_keys,16
+ jne failed
+ ; Keep both branches open. Closing one must not change the other's kind.
+ TRY_OPEN 80000002h,cpu,CPU_SIZE,20019h
+ or eax,edx
+ jnz failed
+ mov rcx,key
+ call jrg_slot
+ test rax,rax
+ jz failed
+ mov cpu_slot,rax
+ TRY_OPEN 80000002h,display_root,DISPLAY_BYTES,20019h
+ or eax,edx
+ jnz failed
+ mov rcx,key
+ call jrg_slot
+ test rax,rax
+ jz failed
+ mov display_slot,rax
+ cmp QWORD PTR [rax+JRG_KIND_OFFSET],JRG_DISPLAY_ROOT
+ jne failed
+ mov rcx,key
+ lea rdx,children
+ lea r8,longest
+ call jrg_query
+ test eax,eax
+ jnz failed
+ inc stage
+ mov rcx,display_slot
+ call jrg_close
+ test eax,eax
+ jnz failed
+ mov rax,display_slot
+ cmp QWORD PTR [rax+JRG_KIND_OFFSET],0
+ jne failed
+ mov rax,cpu_slot
+ cmp QWORD PTR [rax+JRG_KIND_OFFSET],JRG_CPU
+ jne failed
+ TRY_OPEN 80000002h,child,CHILD_SIZE,20019h
+ or eax,edx
+ jnz failed
+ mov rcx,key
+ call jrg_slot
+ cmp rax,display_slot
+ jne failed
+ cmp QWORD PTR [rax+JRG_KIND_OFFSET],JRG_CPU
+ jne failed
+ call boom_jna_registry_drain
+ test eax,eax
+ jnz failed
+ mov rax,cpu_slot
+ cmp QWORD PTR [rax+JRG_KIND_OFFSET],0
+ jne failed
+ mov rax,display_slot
+ cmp QWORD PTR [rax+JRG_KIND_OFFSET],0
+ jne failed
+ cmp jrg_closed,7
+ jne failed
+ cmp jrg_live,0
  jne failed
  xor ecx,ecx
  call ExitProcess

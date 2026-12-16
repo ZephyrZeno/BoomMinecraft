@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 显示设备注册表读取（v1141）
+
+[三次无账号运行](DISPLAY_REGISTRY.md)均处理了全部 110 次注册表请求，随后停在 `AbstractGraphicsCard.getVRam()`。汇编读取器按句柄区分处理器、显示设备类目录和设备子键，退出后没有遗留打开的键。服务端尚未就绪。
+
 ## 进入显卡枚举（v1140）
 
 [三次无账号运行](GRAPHICS_INVENTORY.md)均越过了 `getGraphicsCards()` 的缺失入口，随后在 Windows 注册表读取器中退出。程序已接入 16 个原始方法和 2 个类的初始化逻辑。服务端尚未就绪。
