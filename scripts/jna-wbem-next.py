@@ -239,7 +239,7 @@ jpl_unobserved:
     return shared, entry, pointer
 
 
-def decode(data, apartment, query):
+def decode(data, apartment, query, *, explicit=None):
     require(len(data) == 128, 'Wrong Next report size')
     words = struct.unpack('<32I', data)
     require(words[:4] == (0x4e574e4a, 1, 128, R.SLOT), 'Unexpected Next ABI')
@@ -261,10 +261,16 @@ def decode(data, apartment, query):
     if r['acquired']:
         require(apartment['initialized'] and apartment['closed'] and query['published'] and r['thread']
                 and r['thread'] == apartment['owner'] == apartment['drain_thread'] ==
-                query['thread'] == query['drain_thread'], 'Wrong enumerator thread')
+                query['thread'] != 0 and (query['thread'] == query['drain_thread']
+                or (not query['drain_thread'] and query.get('explicit_releases') == query['released'])), 'Wrong enumerator thread')
     else:
         require(not r['thread'], 'Unexpected enumerator thread')
-    require(r['drain_thread'] == (r['thread'] if r['released'] else 0), 'Wrong result release thread')
+    released = explicit['rows'] if explicit else 0
+    require(0 <= released <= r['readbacks'] and (not released or explicit['thread'] == r['thread'] != 0),
+            'Wrong explicit release count or thread')
+    if released:
+        r['explicit_releases'] = released
+    require(r['drain_thread'] == (r['thread'] if r['released'] > released else 0), 'Wrong result release thread')
     require(r['last_count'] <= min(1, r['created']) and r['timeouts'] <= r['calls'] - r['failed'],
             'Invalid Next count')
     if not r['calls']:

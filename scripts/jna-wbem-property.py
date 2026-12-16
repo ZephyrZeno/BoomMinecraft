@@ -144,7 +144,8 @@ def decode(data, com, rows, reader, *, explicit=None):
     if r['acquired']:
         require(com['initialized'] and com['closed'] and reader['get_slots'] and rows['readbacks']
                 and r['thread'] == reader['thread'] == com['owner'] == com['drain_thread'] ==
-                rows['thread'] == rows['drain_thread'] != 0, 'Wrong apartment for property call')
+                rows['thread'] != 0 and (rows['thread'] == rows['drain_thread']
+                or (not rows['drain_thread'] and rows.get('explicit_releases') == rows['released'])), 'Wrong apartment for property call')
     else:
         require(not r['thread'], 'Unexpected property thread')
     cleared = explicit['cleared'] if explicit else 0

@@ -180,7 +180,7 @@ jwc_dll:
     return shared, entry
 
 
-def decode(data, apartment):
+def decode(data, apartment, *, explicit=None):
     """Verify the post-drain counts independently of the HRESULT sign."""
     require(len(data) == 96, 'Expected an IWbemServices report')
     words = struct.unpack('<24I', data)
@@ -191,7 +191,8 @@ def decode(data, apartment):
     r = dict(zip(names.split(), words, strict=True))
     require(r['requests'] == r['completed'] + r['invalid'] + r['unsupported']
             and r['completed'] <= r['calls'] == r['created'] + r['failed']
-            and r['created'] == r['published'] == r['released'] == r['peak']
+            and r['created'] == r['published'] == r['released']
+            and 0 <= r['peak'] <= r['created'] and bool(r['peak']) == bool(r['created'])
             and r['created'] <= r['completed'] and not (r['live'] or r['cleanup_errors'])
             and r['calls'] <= r['borrowed'] == r['returned'] <= r['acquired'] == r['retired'] <= r['requests']
             and r['span_errors'] <= r['unsupported'], 'Inconsistent connection or lifetime counts')
@@ -200,7 +201,13 @@ def decode(data, apartment):
                 and r['thread'] == apartment['owner'] == apartment['drain_thread'], 'Wrong COM owner')
     else:
         require(not r['thread'], 'Unexpected owner')
-    require(r['drain_thread'] == (r['thread'] if r['released'] else 0), 'Wrong release thread')
+    released = explicit['services'] if explicit else 0
+    require(0 <= released <= r['released'] and (not released or explicit['thread'] == r['thread'] != 0),
+            'Wrong explicit release count or thread')
+    require(r['peak'] >= r['created'] - released, 'Too few live services before cleanup')
+    if released:
+        r['explicit_releases'] = released
+    require(r['drain_thread'] == (r['thread'] if r['released'] > released else 0), 'Wrong release thread')
     if r['calls']:
         require(r['failed'] if r['hresult'] & 0x80000000 else r['created'] or r['calls'] > r['completed'],
                 'Inconsistent ConnectServer result')

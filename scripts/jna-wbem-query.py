@@ -157,7 +157,7 @@ jqx_connect:
     return shared, entry
 
 
-def decode(data, apartment, connection):
+def decode(data, apartment, connection, *, explicit=None):
     require(len(data) == 112, 'Expected a WMI query report')
     words = struct.unpack('<28I', data)
     require(words[:4] == (0x58514e4a, 1, 112, R.SLOT), 'Wrong ExecQuery ABI')
@@ -179,7 +179,12 @@ def decode(data, apartment, connection):
                 'Wrong service thread')
     else:
         require(not r['thread'], 'Unexpected query thread')
-    require(r['drain_thread'] == (r['thread'] if r['released'] else 0), 'Wrong enumerator release thread')
+    released = explicit['enumerators'] if explicit else 0
+    require(0 <= released <= r['released'] and (not released or explicit['thread'] == r['thread'] != 0),
+            'Wrong explicit release count or thread')
+    if released:
+        r['explicit_releases'] = released
+    require(r['drain_thread'] == (r['thread'] if r['released'] > released else 0), 'Wrong enumerator release thread')
     if r['calls']:
         require(r['flags'] == 48 and (r['failed'] if r['hresult'] & 0x80000000
                 else r['created'] or r['calls'] > r['completed']), 'Inconsistent ExecQuery result')

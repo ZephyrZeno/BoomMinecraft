@@ -175,7 +175,8 @@ def decode(data, apartment, query):
             and r['rejected'] == sum(words[9:14]) and not any(words[14:]), 'Unbalanced enumerator reads')
     if r['tables'] or r['next_slots']:
         require(r['thread'] and r['thread'] == apartment['owner'] == apartment['drain_thread'] ==
-                query['thread'] == query['drain_thread'] and apartment['initialized'] and apartment['closed']
+                query['thread'] != 0 and (query['thread'] == query['drain_thread']
+                or (not query['drain_thread'] and query.get('explicit_releases') == query['released'])) and apartment['initialized'] and apartment['closed']
                 and query['published'] and query['created'] == query['released'] >= query['published']
                 and not query['live'], 'Unexpected enumerator lifetime')
     else:

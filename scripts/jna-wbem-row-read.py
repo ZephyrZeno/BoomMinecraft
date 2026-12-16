@@ -172,7 +172,8 @@ def decode(data, apartment, rows):
             and r['rejected'] == sum(words[9:15]) and not r['reserved'], 'Unbalanced WMI result reads')
     if r['tables'] or r['get_slots']:
         require(r['thread'] and r['thread'] == apartment['owner'] == apartment['drain_thread'] ==
-                rows['thread'] == rows['drain_thread'] and apartment['initialized'] and apartment['closed']
+                rows['thread'] != 0 and (rows['thread'] == rows['drain_thread']
+                or (not rows['drain_thread'] and rows.get('explicit_releases') == rows['released'])) and apartment['initialized'] and apartment['closed']
                 and 0 < rows['readbacks'] <= rows['published'] == rows['created'] == rows['released']
                 and not rows['live'] and not rows['cleanup_errors'], 'Unexpected WMI result lifetime')
     else:
