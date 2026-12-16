@@ -21,6 +21,45 @@ class RegistryReports(unittest.TestCase):
         return R.decode(struct.pack('<32I', 0x4745524a, 1, 128, 64,
                                     *(counters.get(name, 0) for name in R.FIELDS)))
 
+    def value_report(self, **changes):
+        counters = dict(requests=4, completed=4, resolved=4, acquired=4, retired=4,
+                        borrowed=9, returned=9, open_calls=1, opened=1, close_calls=1, closed=1,
+                        peak=1, last_op=5, stage=16, value_sizes=1, value_reads=1,
+                        size_success=1, read_success=1)
+        counters.update(changes)
+        return R.decode(struct.pack('<40I', 0x4745524a, 2, 160, 64,
+                                    *(counters.get(name, 0) for name in R.FIELDS + R.VALUE_FIELDS)))
+
+    def test_size_query_and_data_read_have_separate_counts(self):
+        r = self.value_report()
+        self.assertEqual((r['size_success'], r['read_success'], r['returned']), (1, 1, 9))
+
+    def test_value_errors_remain_os_results(self):
+        for status, field in [(234, 'value_more_data'), (2, 'value_missing'), (5, 'value_errors')]:
+            with self.subTest(status=status):
+                r = self.value_report(last_status=status, read_success=0, **{field: 1})
+                self.assertEqual((r['completed'], r['unsupported'], r[field]), (4, 0, 1))
+
+    def test_rejected_name_needs_a_released_input_lease_and_no_os_call(self):
+        r = self.value_report(value_reads=0, read_success=0, completed=3, unsupported=1,
+                              rejected_names=1, borrowed=6, returned=6, stage=14)
+        self.assertEqual((r['value_sizes'], r['value_reads'], r['rejected_names']), (1, 0, 1))
+        with self.assertRaises(ValueError):
+            self.value_report(rejected_names=1)
+
+    def test_inconsistent_value_reports(self):
+        for changes in (dict(borrowed=8, returned=8), dict(value_sizes=0), dict(read_success=2),
+                        dict(value_missing=1), dict(size_success=0, value_more_data=1),
+                        dict(value_reads=0, read_success=0), dict(value_errors=1),
+                        dict(returned=8), dict(stage=17), dict(last_op=6)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.value_report(**changes)
+
+    def test_version_and_size_are_paired(self):
+        for abi, size in [(1, 160), (2, 128), (3, 160)]:
+            with self.subTest(abi=abi), self.assertRaises(ValueError):
+                R.decode(struct.pack('<4I', 0x4745524a, abi, size, 64) + bytes(size - 16))
+
     def test_open_query_enum_close(self):
         self.assertEqual(self.decode()['live'], 0)
 
@@ -73,8 +112,9 @@ class RegistrySource(unittest.TestCase):
         methods = [dict(UID=223806, holder=R.NATIVE, name='invokeInt',
                         descriptor='(Lcom/sun/jna/Function;JI[Ljava/lang/Object;)I',
                         source='527878811901063e116e0e9ac5ae41c4fccd73405931a821ec913f9c2cb4f922'),
-                   dict(UID=522809, selected=True, name='queryProcessorId'),
-                   dict(UID=225642, selected=True, name='registryGetKeys')]
+                   dict(UID=522809, holder='oshi/hardware/platform/windows/WindowsCentralProcessor',
+                        selected=True, name='queryProcessorId'),
+                   dict(UID=225642, holder=R.ADVAPI + 'Util', selected=True, name='registryGetKeys')]
         declarations = []
         for uid, name, suffix, args, count in R.METHODS:
             methods.append(dict(UID=uid, holder=R.ADVAPI, name=name, descriptor='(' + R.KEY + args + ')I',
@@ -92,7 +132,64 @@ class RegistrySource(unittest.TestCase):
 
     def test_cpu_provider(self):
         self.assertEqual(self.qualify()['exports'],
-                         ['RegOpenKeyExW', 'RegCloseKey', 'RegQueryInfoKeyW', 'RegEnumKeyExW'])
+                         ['RegOpenKeyExW', 'RegCloseKey', 'RegQueryInfoKeyW', 'RegEnumKeyExW', 'RegQueryValueExW'])
+
+    def use_value_source(self):
+        self.request.update(call=deepcopy(R.VALUE_CALL), observations=dict(a='a', b='b', c='c'),
+                            diagnostics=dict(d='d', e='e'), observed_size_request=True,
+                            observed_data_buffer=False, API_executed=False, compiler_requests=[])
+        for sample in self.samples:
+            sample['registry'] = dict(opened=2, closed=2, live=0, queries=1, enum_success=32,
+                                      requests=36, completed=36, unsupported=0)
+        pointer = self.source['methods'][-1]
+        additions = [dict(pointer, UID=uid, descriptor='(' + R.KEY + R.VALUE_ARGS + arg + R.REF + ')I')
+                     for uid, arg in [(225496, '[C'), (225498, R.REF)]]
+        self.source['methods'].extend(additions)
+
+        def reader(uid, name, targets):
+            return dict(UID=uid, name=name, calls=[
+                dict(name=R.VALUE_NAME, owner=R.ADVAPI, descriptor=m['descriptor'], interface=True)
+                for m in targets])
+
+        self.source['uses'] = [dict(UID=522809, constants=list(R.VALUE_NAMES)),
+                               reader(225594, 'registryGetStringValue', [pointer, pointer]),
+                               reader(225607, 'registryGetIntValue', additions)]
+
+    def test_size_query_with_string_and_integer_readers(self):
+        self.use_value_source()
+        self.assertEqual(self.qualify()['original_call'], R.VALUE_CALL)
+
+    def test_size_query_requires_null_data_and_distinct_diagnostics(self):
+        self.use_value_source()
+        self.request['call']['types'][4] = self.request['call']['types'][3]
+        with self.assertRaises(ValueError):
+            self.qualify()
+        self.use_value_source()
+        self.request['diagnostics']['d'] = 'c'
+        with self.assertRaises(ValueError):
+            self.qualify()
+
+    def test_value_query_follows_successful_enumeration(self):
+        self.use_value_source()
+        self.samples[0]['registry']['enum_success'] = 0
+        with self.assertRaises(ValueError):
+            self.qualify()
+
+    def test_mismatched_cpu_value_or_overload(self):
+        self.use_value_source()
+        self.source['uses'][0]['constants'].pop()
+        with self.assertRaises(ValueError):
+            self.qualify()
+        self.source['uses'][0]['constants'].append('~MHz')
+        self.source['uses'][2]['calls'][1]['descriptor'] = self.source['uses'][1]['calls'][1]['descriptor']
+        with self.assertRaises(ValueError):
+            self.qualify()
+
+    def test_value_query_windows_byte_pointer(self):
+        self.use_value_source()
+        self.header = self.header.replace(b'LPBYTE value', b'LPDWORD value')
+        with self.assertRaises(ValueError):
+            self.qualify()
 
     def test_different_call_shapes(self):
         for change in (dict(module='Kernel32'), dict(flags=0), dict(export='RegOpenKeyExA'),

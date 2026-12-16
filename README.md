@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_REGISTRY_ENUMERATION.md) · 原生服务端已能枚举处理器子项，下一步是支持 `RegQueryValueExW` 读取注册表值。
+[最新进展](docs/JNA_REGISTRY_VALUES.md) · 原生服务端已读到第一项处理器信息，当前停在 JNA 将宽字符串转换为 Java 字符串的步骤。
 
 ## 文档
 

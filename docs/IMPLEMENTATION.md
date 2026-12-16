@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 通过汇编读取处理器注册表值（v1132）
+
+[三次无账号启动](JNA_REGISTRY_VALUES.md)均成功查询长度并读取第一项处理器信息。当前停在 `Memory.getWideString(long)`，调用链还需要原生接口 `Native.getWideString`。
+
 ## 原生服务端枚举处理器子项（v1131）
 
 [三次无账号启动](JNA_REGISTRY_ENUMERATION.md)均通过 `HKEYByReference.getValue()` 取得句柄，每次成功枚举 32 个子项。两次独立诊断确认下一处未支持的调用为 `RegQueryValueExW`。

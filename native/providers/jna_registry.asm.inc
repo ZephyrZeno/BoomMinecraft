@@ -6,6 +6,7 @@ EXTERN RegOpenKeyExW:PROC
 EXTERN RegCloseKey:PROC
 EXTERN RegQueryInfoKeyW:PROC
 EXTERN RegEnumKeyExW:PROC
+EXTERN RegQueryValueExW:PROC
 
 JRG_SELECT MACRO
  LOCAL other
@@ -36,9 +37,15 @@ jrg_open_name BYTE "RegOpenKeyExW",0
 jrg_close_name BYTE "RegCloseKey",0
 jrg_query_name BYTE "RegQueryInfoKeyW",0
 jrg_enum_name BYTE "RegEnumKeyExW",0
+jrg_value_name BYTE "RegQueryValueExW",0
+jrg_vendor BYTE "VendorIdentifier",0
+jrg_brand BYTE "ProcessorNameString",0
+jrg_identifier BYTE "Identifier",0
+jrg_mhz BYTE "~MHz",0
 ALIGN 8
-jrg_names QWORD OFFSET jrg_open_name,OFFSET jrg_close_name,OFFSET jrg_query_name,OFFSET jrg_enum_name
-jrg_arity DWORD 5,1,12,8
+jrg_names QWORD OFFSET jrg_open_name,OFFSET jrg_close_name,OFFSET jrg_query_name,OFFSET jrg_enum_name,OFFSET jrg_value_name,0
+jrg_values QWORD OFFSET jrg_vendor,OFFSET jrg_brand,OFFSET jrg_identifier,OFFSET jrg_mhz,0
+jrg_arity DWORD 5,1,12,8,6
 jrg_path BYTE "hardware\description\system\centralprocessor"
 JRG_CHARS EQU ($-jrg_path)
 JRG_CAP EQU 64
@@ -47,7 +54,7 @@ ALIGN 8
 jrg_lock QWORD 0
 jrg_keys QWORD JRG_CAP DUP(0)
 PUBLIC boom_jna_registry_report
-boom_jna_registry_report DWORD 04745524Ah,1,128,JRG_CAP
+boom_jna_registry_report DWORD 04745524Ah,2,160,JRG_CAP
 jrg_requests DWORD 0
 jrg_completed DWORD 0
 jrg_invalid DWORD 0
@@ -76,14 +83,29 @@ jrg_enum_success DWORD 0
 jrg_cleanup_errors DWORD 0
 jrg_last_op DWORD 0
 jrg_stage DWORD 0
+jrg_value_sizes DWORD 0
+jrg_value_reads DWORD 0
+jrg_size_success DWORD 0
+jrg_read_success DWORD 0
+jrg_value_more_data DWORD 0
+jrg_value_missing DWORD 0
+jrg_value_errors DWORD 0
+jrg_rejected_names DWORD 0
 .code
 
 ; RCX UTF-16 string, EDX units. Compare the entire export name.
 jrg_lookup PROC PRIVATE
  lea r8,jrg_names
+ jmp jrg_match
+jrg_lookup ENDP
+
+; Match the complete Java string against a zero-terminated ASCII table.
+jrg_match PROC PRIVATE
  xor eax,eax
 jrg_next_name:
  mov r9,[r8+rax*8]
+ test r9,r9
+ jz jrg_miss
  inc eax
  xor r10d,r10d
 jrg_compare:
@@ -100,12 +122,31 @@ jrg_end:
  test r11d,r11d
  jz jrg_lookup_done
 jrg_other:
- cmp eax,4
- jb jrg_next_name
+ jmp jrg_next_name
+jrg_miss:
  xor eax,eax
 jrg_lookup_done:
  ret
-jrg_lookup ENDP
+jrg_match ENDP
+
+; RCX leased value name, RDX storage in bytes including the terminator.
+jrg_cpu_value PROC PRIVATE
+ xor eax,eax
+ cmp rdx,4
+ jb jrg_bad_name
+ cmp rdx,65536
+ ja jrg_bad_name
+ test edx,1
+ jnz jrg_bad_name
+ cmp WORD PTR [rcx+rdx-2],0
+ jne jrg_bad_name
+ shr edx,1
+ dec edx
+ lea r8,jrg_values
+ jmp jrg_match
+jrg_bad_name:
+ ret
+jrg_cpu_value ENDP
 
 ; Check a leased, terminated UTF-16 name. Allow the CPU branch and
 ; a single decimal child. OSHI includes a trailing separator on the root.
@@ -363,8 +404,70 @@ jrg_enum_done:
  ret
 jrg_enum ENDP
 
+; RCX owned key, RDX checked UTF-16 value, R8 type DWORD, R9 size DWORD.
+; The last two arguments are a leased destination (or NULL) and its
+; byte capacity. Win32 sees a private copy of the checked byte count.
+jrg_value PROC PRIVATE FRAME
+ sub rsp,72
+ .allocstack 72
+ .endprolog
+ mov [rsp+48],r9
+ mov rax,[rsp+112]
+ mov [rsp+32],rax
+ test rax,rax
+ jz jrg_value_size
+ mov eax,[r9]
+ cmp rax,[rsp+120]
+ ja jrg_value_overflow
+ inc jrg_value_reads
+ jmp jrg_value_call
+jrg_value_size:
+ inc jrg_value_sizes
+jrg_value_call:
+ mov [rsp+56],eax
+ lea rax,[rsp+56]
+ mov [rsp+40],rax
+ mov r9,r8
+ xor r8d,r8d
+ call RegQueryValueExW
+ mov rdx,[rsp+48]
+ mov r8d,[rsp+56]
+ mov [rdx],r8d
+ test eax,eax
+ jnz jrg_value_error
+ cmp QWORD PTR [rsp+112],0
+ je jrg_size_ok
+ inc jrg_read_success
+ jmp jrg_value_status
+jrg_size_ok:
+ inc jrg_size_success
+ jmp jrg_value_status
+jrg_value_error:
+ cmp eax,234
+ je jrg_more_data
+ cmp eax,2
+ je jrg_missing
+ inc jrg_value_errors
+ jmp jrg_value_status
+jrg_more_data:
+ inc jrg_value_more_data
+ jmp jrg_value_status
+jrg_missing:
+ inc jrg_value_missing
+jrg_value_status:
+ xor edx,edx
+ jmp jrg_value_done
+jrg_value_overflow:
+ inc jrg_bad_spans
+ xor eax,eax
+ mov edx,20
+jrg_value_done:
+ add rsp,72
+ ret
+jrg_value ENDP
+
 IFNDEF JRG_OWNER_TEST
-; Two initialized Job128 records are retained until all output is
+; Four initialized Job128 records are retained until all output is
 ; published. A nonzero token must be released even on a bad span.
 JRG_BORROW MACRO pos, pointer, bytes, mode
  lea rcx,[rsp+pos]
@@ -443,14 +546,14 @@ jrg_dispatch PROC PRIVATE FRAME
  .pushreg r14
  push r15
  .pushreg r15
- sub rsp,352
- .allocstack 352
+ sub rsp,608
+ .allocstack 608
  .endprolog
  mov rbx,rcx
  mov r12d,edx
  mov rsi,r8
  lea rdi,[rsp+80]
- mov ecx,32
+ mov ecx,64
  xor eax,eax
  rep stosq
  mov [rsp+40],eax
@@ -490,7 +593,9 @@ jrg_dispatch PROC PRIVATE FRAME
  je jrg_do_close
  cmp r12d,3
  je jrg_do_query
- jmp jrg_do_enum
+ cmp r12d,4
+ je jrg_do_enum
+ jmp jrg_do_value
 
 jrg_do_open:
  mov jrg_stage,3
@@ -588,6 +693,64 @@ jrg_do_enum:
  mov r8,r14
  mov r9,r15
  call jrg_enum
+ jmp jrg_dispatch_os
+jrg_do_value:
+ mov jrg_stage,13
+ JRG_ARG 2,JII_INTEGER
+ cmp DWORD PTR [rax+JII_I32],0
+ jne jrg_shape
+ JRG_ARG 1,boom_layout26963
+ mov r13,[rax+16]
+ mov r14,[rax+24]
+ test r13,r13
+ jz jrg_malformed
+ test r13b,1
+ jnz jrg_malformed
+ cmp r14,4
+ jb jrg_shape
+ cmp r14,65536
+ ja jrg_shape
+ JRG_OUTPUT 3,r15,4
+ JRG_OUTPUT 5,r12,4
+ cmp r15,r12
+ je jrg_malformed
+ mov jrg_stage,14
+ JRG_BORROW 80,r13,r14,1
+ mov rcx,r13
+ mov rdx,r14
+ call jrg_cpu_value
+ test eax,eax
+ jz jrg_reject_name
+ JRG_BORROW 208,r15,4,2
+ JRG_BORROW 336,r12,4,3
+ xor r14d,r14d
+ cmp QWORD PTR [rsi+32],0
+ jne jrg_value_buffer
+ xor esi,esi
+ jmp jrg_value_ready
+jrg_value_buffer:
+ mov jrg_stage,15
+ JRG_ARG 4,boom_layout26938
+ mov r14,[rax+8]
+ mov rsi,[rax+16]
+ test r14,r14
+ jz jrg_malformed
+ test rsi,rsi
+ jle jrg_shape
+ JRG_BORROW 464,r14,rsi,2
+jrg_value_ready:
+ mov jrg_stage,16
+ mov rcx,[rdi]
+ mov rdx,r13
+ mov r8,r15
+ mov r9,r12
+ mov [rsp+32],r14
+ mov [rsp+40],rsi
+ call jrg_value
+ jmp jrg_dispatch_return
+jrg_reject_name:
+ inc jrg_rejected_names
+ jmp jrg_shape
 jrg_dispatch_os:
  xor edx,edx
  jmp jrg_dispatch_return
@@ -606,11 +769,13 @@ jrg_dispatch_fail:
 jrg_dispatch_return:
  mov [rsp+40],eax
  mov [rsp+44],edx
+ JRG_RELEASE 464
+ JRG_RELEASE 336
  JRG_RELEASE 208
  JRG_RELEASE 80
  mov eax,[rsp+40]
  mov edx,[rsp+44]
- add rsp,352
+ add rsp,608
  pop r15
  pop r14
  pop r13
@@ -650,7 +815,7 @@ boom_jna_registry PROC FRAME
  mov edi,7
  lock inc jrg_requests
  lea eax,[r12-1]
- cmp eax,3
+ cmp eax,4
  ja jrg_fault
  lea rcx,[jsl_names+8+48*(JRG_ADVAPI_INDEX-1)]
  call GetModuleHandleW
