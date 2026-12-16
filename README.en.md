@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_HANDLE_SET_POINTER.md) · Native startup reached the Windows registry query and stops during `Advapi32` initialization. Its proxy has been compiled and still needs linking.
+[Latest progress](docs/ADVAPI32_PROXY.md) · Native server startup still stops during `Advapi32` initialization. The interface and proxy loading data passed offline checks. Linking and runtime validation are pending.
 
 ## Documentation (Chinese)
 

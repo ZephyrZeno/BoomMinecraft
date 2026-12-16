@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 生成 Advapi32 接口和代理的加载数据（v1128）
+
+[离线验证](ADVAPI32_PROXY.md)确认 4 个父接口可以复用，补入了原始接口及动态代理的类定义。42 个目标文件通过双次汇编比对。尚未重新链接，最近一次实际启动见 [v1127](JNA_HANDLE_SET_POINTER.md)。
+
 ## 接入 Windows 句柄赋值并定位动态代理请求（v1127）
 
 [三次原生启动和四次单独诊断](JNA_HANDLE_SET_POINTER.md)确认 `WinNT.HANDLE.setPointer` 的旧停点已越过。`Advapi32` 的动态代理已整批编译，仍需安装运行时数据并重新链接。
