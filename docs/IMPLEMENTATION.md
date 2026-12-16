@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 按原始继承关系读取 WMI 类型编号（v1114）
+
+[IntByReference 的继承调用与接收类型](JNA_INT_REFERENCE_GET.md)记录了类型编号读取和原始方法分派的验证。三次启动均通过原有停点，随后停在 BSTR 字符串的长度读取处。
+
 ## 通过汇编调用 WMI 属性读取方法（v1113）
 
 [WMI 属性读取和结果清理](JNA_WBEM_PROPERTY.md)记录了查询与属性调用的分派、三个缓冲区和返回值的释放。三次无账号启动都成功读取属性，随后在原始 IntByReference.getValue() 调用处退出。

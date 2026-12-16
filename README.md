@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_WBEM_PROPERTY.md) · 三次启动均已读取 WMI 属性，随后在读取属性类型编号时退出。
+[最新进展](docs/JNA_INT_REFERENCE_GET.md) · 三次启动均通过 WMI 类型编号读取，随后在读取 Windows 字符串长度时退出。
 
 ## 文档
 

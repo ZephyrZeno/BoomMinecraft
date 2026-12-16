@@ -74,6 +74,51 @@ class NativeCalls(unittest.TestCase):
         self.assertRaises(ValueError, self.check)
 
 
+class InheritedCalls(unittest.TestCase):
+    def setUp(self):
+        self.resolved = dict(symbolic_owner=7, resolved_owner=4, resolved_index=2, resolved_method=20)
+        self.call = dict(inherited=dict(selected=True, owner=4, method=20, Code_SHA256='abc'))
+        self.site = dict(member=dict(owner='Child', name='read', descriptor='()I', interface=False),
+                         inherited=self.resolved.copy())
+        self.binding = dict(opcode=182, dispatch=self.resolved.copy(), diagnostic=False,
+                            descriptor='()I', resolved_method=20)
+        self.table = dict(interface=False, diagnostic=False, resolved_method=20,
+                          rows=[dict(receiver=7, target=20, error=0), dict(receiver=8, target=21, error=0)])
+        self.selected = {'20': dict(class_id=4, name='read', code_sha256='abc', descriptor='()I')}
+
+    def check(self):
+        L.check_inheritance(self.call, self.site, self.binding, self.table, self.selected)
+
+    def test_keep_subclass_override(self):
+        self.check()
+        L.check_receivers(self.table, {20: [7], 21: [8]}, [])
+
+    def test_missing_or_unexpected_lookup(self):
+        with patch.dict(self.site, inherited=None), self.assertRaises(ValueError):
+            self.check()
+        with patch.dict(self.call, inherited=None), self.assertRaises(ValueError):
+            self.check()
+
+    def test_lookup_must_match_the_qualified_hierarchy(self):
+        for field, value in self.resolved.items():
+            with self.subTest(field=field), patch.dict(self.site['inherited'], {field: value + 1}):
+                self.assertRaises(ValueError, self.check)
+
+    def test_reject_nonvirtual_or_diagnostic_target(self):
+        for record, key, value in [(self.binding, 'opcode', 183), (self.table, 'interface', True),
+                                   (self.binding, 'diagnostic', True), (self.table, 'diagnostic', True),
+                                   (self.table, 'resolved_method', 21), (self.call['inherited'], 'selected', False)]:
+            with self.subTest(key=key), patch.dict(record, {key: value}):
+                self.assertRaises(ValueError, self.check)
+
+    def test_reject_mismatched_selected_declaration(self):
+        for field, value in [('class_id', 7), ('name', 'write'), ('descriptor', '()J'), ('code_sha256', 'def')]:
+            with self.subTest(field=field), patch.dict(self.selected['20'], {field: value}):
+                self.assertRaises(ValueError, self.check)
+        self.selected.clear()
+        self.assertRaises(ValueError, self.check)
+
+
 class RetainedTables(unittest.TestCase):
     def setUp(self):
         self.error = dict(receiver=8, target=None, error=2)
