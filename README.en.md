@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_WBEM_BSTR.md) · All three runs read the WMI string length and stopped at the byte array call.
+[Latest progress](docs/JNA_POINTER_BYTE_ARRAY.md) · All three runs copied the WMI string bytes and stopped at a subsequent JNA call.
 
 ## Documentation (Chinese)
 

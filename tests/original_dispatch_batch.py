@@ -20,6 +20,89 @@ M = load('original-dispatch-batch')
 B = load('original-virtual-bridge-linked')
 
 
+class ExistingAdapters(unittest.TestCase):
+    def setUp(self):
+        from copy import deepcopy
+
+        f = fixtures.MixedDispatch()
+        f.setUp()
+        self.f = f
+        for site in f.sites.values():
+            site.update(diagnostic=None, caller_class=11, class_sha256='source',
+                        caller_methods=[7, 8], resolved_method=31)
+        for table in f.tables.values():
+            table.update(diagnostic=None, resolved_method=31)
+        digests = dict(f.changes['selected_dispatch_data_sha256'], **{M.TABLE + '1': 'first'})
+        self.before = dict(selected_methods={'7': {}}, selected_dispatch_sites=f.sites,
+                           selected_dispatch_tables=f.tables, selected_dispatch_data_sha256=digests,
+                           dispatch_rows_pruned=False)
+        self.after = deepcopy(self.before)
+        added = {'8': dict(class_id=11, source_sha256='source')}
+        self.after['selected_methods'].update(added)
+        self.changes = dict(selected_methods=added, selected_dispatch_sites={},
+                            selected_dispatch_tables={}, selected_dispatch_data_sha256={})
+        self.delta = dict(verified_unchanged_prefix_and_explicit_additions=True,
+                          source_map_additions=self.changes)
+        self.calls = [dict(caller=8, PC=pc, label=name, table=1) for pc, name in [(1, 'a'), (4, 'a'), (8, 'c')]]
+
+    def project(self):
+        return M.project_existing(self.before, self.after, self.delta, self.calls)
+
+    def linked(self, proof):
+        return M.verify_existing(self.f.image, self.f.symbols, proof, self.before, self.after,
+                                 self.delta, self.calls)
+
+    def test_multiple_uses_of_one_existing_adapter(self):
+        proof = self.project()
+        self.assertEqual(proof['calls'], 3)
+        self.assertFalse(proof['exports'])
+        self.assertEqual(self.linked(proof), dict(tables=1, sites=2, rows=2))
+
+    def test_refuse_new_or_modified_dispatch_data(self):
+        for key in ('selected_dispatch_sites', 'selected_dispatch_tables', 'selected_dispatch_data_sha256'):
+            with self.subTest(key=key), patch.dict(self.after[key], extra={}), self.assertRaises(ValueError):
+                self.project()
+            with self.subTest(key=key), patch.dict(self.changes[key], extra={}), self.assertRaises(ValueError):
+                self.project()
+
+    def test_reject_unsupported_selection(self):
+        with patch.dict(self.after, dispatch_rows_pruned=True), self.assertRaises(ValueError):
+            self.project()
+        with patch.dict(self.delta, verified_unchanged_prefix_and_explicit_additions=False), self.assertRaises(ValueError):
+            self.project()
+        with patch.dict(self.changes, selected_methods={}), self.assertRaises(ValueError):
+            self.project()
+
+    def test_require_original_method_and_call_positions(self):
+        for change in (dict(caller=7), dict(caller=9), dict(PC=4), dict(PC=-1), dict(table=True),
+                       dict(table=2), dict(label='missing')):
+            with self.subTest(change=change), patch.dict(self.calls[0], change), self.assertRaises(ValueError):
+                self.project()
+        self.calls.clear()
+        self.assertRaises(ValueError, self.project)
+
+    def test_require_original_owner_and_binding(self):
+        for change in (dict(caller_methods=[7]), dict(caller_methods=[7, 8, 8]), dict(diagnostic=1),
+                       dict(caller_class=23), dict(class_sha256='different'), dict(resolved_method=32)):
+            with self.subTest(change=change), patch.dict(self.before['selected_dispatch_sites']['a'], change), \
+                    patch.dict(self.after['selected_dispatch_sites']['a'], change), self.assertRaises(ValueError):
+                self.project()
+
+    def test_require_constraint_and_table_fragments(self):
+        for key in (M.TABLE + '1', M.CONSTRAINT + 'a'):
+            with patch.dict(self.before['selected_dispatch_data_sha256'], {key: ''}), \
+                    patch.dict(self.after['selected_dispatch_data_sha256'], {key: ''}), self.assertRaises(ValueError):
+                self.project()
+
+    def test_recheck_linked_rows_constraints_and_proof(self):
+        proof = self.project()
+        for addr in (104, 120, 256, 288):
+            self.f.image.memory[addr] ^= 1
+            self.assertRaises(ValueError, self.linked, proof)
+            self.f.image.memory[addr] ^= 1
+        self.assertRaises(ValueError, self.linked, dict(proof, sites={}))
+
+
 class Batch(unittest.TestCase):
     def setUp(self):
         self.f = fixtures.MixedDispatch()

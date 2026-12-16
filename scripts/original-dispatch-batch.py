@@ -84,6 +84,50 @@ def _emit_interfaces(result, new, extensions):
                 generated_receiver_count=result['generated_receiver_count'] + sum(map(len, extensions.values())))
 
 
+def project_existing(previous, current, delta, calls):
+    """Reuse complete, already emitted adapters for newly compiled callers."""
+    require(delta.get('verified_unchanged_prefix_and_explicit_additions') is True and calls
+            and previous['dispatch_rows_pruned'] is False and current['dispatch_rows_pruned'] is False,
+            'Complete original call sites required')
+    changes = delta['source_map_additions']
+    for name in ('selected_dispatch_sites', 'selected_dispatch_tables', 'selected_dispatch_data_sha256'):
+        require(not changes[name] and previous[name] == current[name], 'Dispatch data changed')
+    added = changes['selected_methods']
+    require(set(added) == current['selected_methods'].keys() - previous['selected_methods'].keys()
+            and all(current['selected_methods'][k] == v for k, v in added.items()),
+            'Selection differs from original method delta')
+    sites, tables, positions = {}, {}, set()
+    for call in calls:
+        uid, pc, label = call['caller'], call['PC'], call['label']
+        site = current['selected_dispatch_sites'].get(label)
+        key = str(call['table'])
+        table = current['selected_dispatch_tables'].get(key)
+        require(type(uid) is int and str(uid) in added and type(pc) is int and pc >= 0
+                and (uid, pc) not in positions and site and table
+                and site['label'] == label and not site['diagnostic'] and not table['diagnostic']
+                and type(call['table']) is int and type(site['table']) is int and type(table['id']) is int
+                and call['table'] == site['table'] == table['id'] >= 0
+                and site['caller_methods'].count(uid) == 1
+                and site['caller_class'] == added[str(uid)]['class_id']
+                and site['class_sha256'] == added[str(uid)]['source_sha256']
+                and site['resolved_method'] == table['resolved_method'],
+                'Call differs from the retained site')
+        require(all(current['selected_dispatch_data_sha256'].get(k)
+                    for k in (TABLE + key, CONSTRAINT + label)), 'Missing retained dispatch data')
+        positions.add((uid, pc))
+        sites[label], tables[key] = site, table
+    return dict(verified=True, mode='existing', sites=sites, tables=tables,
+                calls=len(positions), new_tables=0, exports=[], receiver_pruning=False,
+                linked_receiver_check_required=True, Source_only=True, actual_runtime_graph_installed=False)
+
+
+def verify_existing(image, symbols, proof, previous, current, delta, calls):
+    """Bind the same calls again and compare the linked constraints and every row."""
+    expected = project_existing(previous, current, delta, calls)
+    require(proof == expected, 'Existing dispatch plan differs from selected calls')
+    return R.MIXED.verify_linked(image, symbols, expected['tables'], expected['sites'])
+
+
 def project(sources, current, delta, table_owners, actual_objects, prefix, namespace):
     mode = classify(delta, table_owners)
     changes = delta['source_map_additions']
