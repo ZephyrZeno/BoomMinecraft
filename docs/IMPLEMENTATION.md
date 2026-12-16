@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 通过汇编运行时打开处理器注册表项（v1130）
+
+[三次无账号启动](JNA_REGISTRY.md)都成功调用 `RegOpenKeyExW` 并在退出时关闭句柄。当前停在 `HKEYByReference.getValue()`。这个方法和 4 个新增调用点的汇编已离线生成，仍待接入启动程序。
+
 ## 原生服务端通过 Advapi32 代理初始化（v1129）
 
 [三次无账号启动](ADVAPI32_STARTUP.md)均已越过代理定义和初始化，随后在 JNA 的 `Function.invoke` 中退出。另两次独立诊断均确认未获支持的调用为 `Advapi32.RegOpenKeyExW`。
