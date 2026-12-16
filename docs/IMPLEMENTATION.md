@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 指针比较与接口分派（v1110）
+
+[本轮记录](JNA_POINTER_EQUALITY.md)说明如何核对两次 `getClass` 调用以及指针和映射的比较。三次测试都通过了之前的指针比较，`VARIANT` 的两条初始化错误消失，随后在创建线程局部变量的初始值时退出。
+
 ## 联合体指针构造方法（v1109）
 
 [本轮记录](JNA_UNION_POINTERS.md)说明 5 个联合体构造方法如何保留原始字段名和两次虚调用。三次无账号测试均通过了上轮的 `DECIMAL` 构造方法，随后停在 `PointerType.equals(Object)`。
