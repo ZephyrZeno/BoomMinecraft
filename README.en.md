@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/BMH_REINVOKE_DOUBLE.md) · Bound methods returning `double` passed standalone assembly tests. Server integration is pending.
+[Latest progress](docs/BMH_REINVOKE_LINK.md) · The server now links bound methods returning `double`. Startup still stops while initializing Windows hardware information.
 
 ## Documentation (Chinese)
 

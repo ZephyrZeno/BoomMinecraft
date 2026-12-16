@@ -1,4 +1,4 @@
-"""Bind reflection queries and Java stack frames to the same special DMH definition."""
+"""Bind reflection queries and Java stack frames to a qualified double-returning definition."""
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,37 +13,54 @@ PROFILE = R.F.ROUTE.SPECIAL.PROFILE
 OWNER = 'java/lang/invoke/LambdaForm$DMH'
 
 
-def partition(namespace):
+def _partition(namespace, family, profile, key, entry_name):
     views = BASE.partition(namespace)
-    R.require(len(views) == 1 and namespace['source_families'] == ['special']
-              and namespace['definition_profile'] == PROFILE, 'Expected a single special definition')
+    R.require(len(views) == 1 and namespace['source_families'] == [family]
+              and namespace['definition_profile'] == profile, 'Expected a single matching definition')
     view = views[0]
     group = view['group']
     template = namespace['templates'][view['template_index']]
     source = group['definition_source']
-    R.require(group['family'] == 'special' and group['profile'] == template['definition_profile'] == PROFILE
-              and template[R.SPECIAL_KEY] == source and group['Classfile'] == template['class_file']
-              and all(slot[R.SPECIAL_KEY] == source and slot['definition_profile'] == PROFILE
+    R.require(group['family'] == family and group['profile'] == template['definition_profile'] == profile
+              and template[key] == source and group['Classfile'] == template['class_file']
+              and all(slot[key] == source and slot['definition_profile'] == profile
                       and slot['class_file'] == template['class_file']
-                      and [m['name'] for m in slot['methods']] == ['invokeSpecial', '<clinit>']
+                      and [m['name'] for m in slot['methods']] == [entry_name, '<clinit>']
                       and slot['methods'][0]['descriptor'].endswith(')D') for slot in view['slots']),
-              'Special metadata cannot borrow another class or initializer')
+              'Double-return metadata cannot borrow another class or initializer')
     return views
 
 
-# The ordinary batch renderer checks absence of class-level attributes and
-# derives frames from the original Code. Only the qualified owner changes.
-_cohort, QUERY_INVERSE = R.T.H.project(BASE._query_cohort, [
-    ("raw.name=='java/lang/invoke/LambdaForm$MH'", 'raw.name==OWNER'),
-    ("g.get('definition_profile')=='lambdaform-mh-static-entry'", "g.get('definition_profile')==PROFILE")],
-    dict(partition=partition, OWNER=OWNER, PROFILE=PROFILE))
-_queries = R.clone(BASE._queries, cohort=_cohort)
-_query_units = R.clone(BASE._query_units, _project=_queries)
-project_queries = R.clone(BASE.project_queries, partition=partition, _query_units=_query_units)
+def partition(namespace):
+    return _partition(namespace, 'special', PROFILE, R.SPECIAL_KEY, 'invokeSpecial')
 
-_records, FRAME_INVERSE = R.T.H.project(BASE.FRAMES.hidden_records, [
-    ("g.get('definition_profile')=='lambdaform-mh-static-entry'and raw.name=='java/lang/invoke/LambdaForm$MH'",
-     "(g.get('definition_profile')==PROFILE and raw.name==OWNER)")],
-    dict(OWNER=OWNER, PROFILE=PROFILE))
-_frames = R.clone(BASE.FRAMES.project, hidden_records=_records)
-project_frames = R.clone(BASE.project_frames, partition=partition, FRAMES=SimpleNamespace(project=_frames))
+
+def bound_partition(namespace):
+    R.require(namespace['slots'], 'Expected a bound method handle definition')
+    name = namespace['slots'][0]['methods'][0]['name']
+    R.require(name and not name.startswith('<'), 'Expected a static bound method')
+    return _partition(namespace, 'bound_double', R.F.ROUTE.BOUND.PROFILE, R.BOUND_KEY, name)
+
+
+def _renderers(partition, owner, profile):
+    # Keep the original attribute and frame checks local to each bootstrap class.
+    cohort, query_inverse = R.T.H.project(BASE._query_cohort, [
+        ("raw.name=='java/lang/invoke/LambdaForm$MH'", 'raw.name==OWNER'),
+        ("g.get('definition_profile')=='lambdaform-mh-static-entry'", "g.get('definition_profile')==PROFILE")],
+        dict(partition=partition, OWNER=owner, PROFILE=profile))
+    queries = R.clone(BASE._queries, cohort=cohort)
+    query_units = R.clone(BASE._query_units, _project=queries)
+    project_queries = R.clone(BASE.project_queries, partition=partition, _query_units=query_units)
+
+    records, frame_inverse = R.T.H.project(BASE.FRAMES.hidden_records, [
+        ("g.get('definition_profile')=='lambdaform-mh-static-entry'and raw.name=='java/lang/invoke/LambdaForm$MH'",
+         "(g.get('definition_profile')==PROFILE and raw.name==OWNER)")],
+        dict(OWNER=owner, PROFILE=profile))
+    frames = R.clone(BASE.FRAMES.project, hidden_records=records)
+    project_frames = R.clone(BASE.project_frames, partition=partition, FRAMES=SimpleNamespace(project=frames))
+    return project_queries, project_frames, query_inverse, frame_inverse
+
+
+project_queries, project_frames, QUERY_INVERSE, FRAME_INVERSE = _renderers(partition, OWNER, PROFILE)
+bound_queries, bound_frames, BOUND_QUERY_INVERSE, BOUND_FRAME_INVERSE = _renderers(
+    bound_partition, R.F.ROUTE.BOUND.BOUND, R.F.ROUTE.BOUND.PROFILE)

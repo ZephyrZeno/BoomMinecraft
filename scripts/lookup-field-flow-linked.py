@@ -46,12 +46,16 @@ def symbols(plan):
     names = {symbol for r in plan['ordinary_calls'] for symbol in (r['body'], r['symbol'])}
     for key in plan.get('special_keys', []):
         names.update((key['symbol'], key['label'], key['handler']))
+    if 'bound_sites' in plan:
+        names.update(('boom_mhn_invoke_exact_pool', 'boom_mhn_invoke_exact_external'))
     return names
 
 
 def protected_plan(plan, previous, protected, projected_calls, policy):
     """Reconcile offsets after the stack check is added to each translated method."""
-    require(plan['verified'] and not plan['linked'] and plan['special_keys'] and len(plan['additions']) == 2
+    bound = plan.get('bound_sites')
+    require(bool(bound) != bool(plan.get('special_keys')), 'Expected one kind of dynamic call metadata')
+    require(plan['verified'] and not plan['linked'] and len(plan['additions']) == 2
             and previous['role'] == protected['role'] == plan['additions'][0]['role']
             and previous['object'] == plan['additions'][0]['object'] == protected['raw_object']
             and previous['complete_COFF_equal'] and protected['complete_COFF_equal']
@@ -59,7 +63,8 @@ def protected_plan(plan, previous, protected, projected_calls, policy):
             and protected['assembly']['digest']['sha256'] == policy['projected_sha256']
             and policy['sites'] == 2 * plan['slots'], 'Expected guarded entry and initializer bodies')
     old = plan['ordinary_calls']
-    require(len(old) == len(projected_calls) == 3 * plan['slots'], 'Incomplete guarded call inventory')
+    expected = plan['slots'] + sum(len(site['pcs']) for site in bound) if bound else 3 * plan['slots']
+    require(len(old) == len(projected_calls) == expected, 'Incomplete guarded call inventory')
     calls = []
     end = 0
     for prior, after in zip(old, projected_calls, strict=True):
@@ -99,6 +104,50 @@ def verify_special_keys(image, addresses, plan):
                 'Wrong signature address, control register or tail target')
 
 
+def verify_bound_sites(image, addresses, plan):
+    """Follow each linked mode-2 wrapper to its MHSI header and typed argument vector."""
+    sites = plan['bound_sites']
+    pool = addresses['boom_mhn_invoke_exact_pool']
+    handler = addresses['boom_mhn_invoke_exact_external']
+    require(sites and len({s['caller'] for s in sites}) == plan['slots']
+            and len({addresses[s['label']] for s in sites}) == len(sites)
+            and image.virtual_section(handler, 1)['flags'] & 0xa0000000 == 0x20000000,
+            'Distinct bound wrappers and a read-only executable invokeBasic target required')
+    claimed, headers = set(), set()
+    for site in sites:
+        wrapper = addresses[site['label']]
+        require(image.virtual_section(wrapper, 19)['flags'] & 0xa0000000 == 0x20000000,
+                'Bound call wrapper must be executable and read-only')
+        code = image.at(wrapper, 19)
+        header = wrapper + 7 + struct.unpack_from('<i', code, 3)[0]
+        require(code[:3] == b'\x4c\x8d\x05' and code[7:10] == b'\x4c\x8d\x0d' and code[14] == 0xe9
+                and wrapper + 14 + struct.unpack_from('<i', code, 10)[0] == pool
+                and wrapper + 19 + struct.unpack_from('<i', code, 15)[0] == handler,
+                'Expected the original signature in R8, the invoke pool in R9 and the exact tail target')
+        require(header not in headers and header % 8 == 0
+                and not image.virtual_section(header, 64)['flags'] & 0xa0000000,
+                'Missing, mutable or shared bound signature')
+        headers.add(header)
+        words = struct.unpack('<8I4Q', image.at(header, 64))
+        types = site['arguments']
+        require(words[:8] == (0x4953484D, 1, 64, 2, len(types), site['result'], site['class_id'], site['constant'])
+                and words[9:] == (site['epoch'], site['token'], 0), 'Bound signature identity or epoch changed')
+        if types:
+            vector = words[8] - image.base
+            size = 4 * len(types)
+            require(vector > 0 and vector % 4 == 0 and not image.virtual_section(vector, size)['flags'] & 0xa0000000
+                    and image.at(vector, size) == struct.pack('<' + 'I' * len(types), *types),
+                    'Incorrect or mutable invokeBasic arguments')
+        else:
+            require(words[8] == 0, 'A zero-argument site has no type vector')
+        for pc in site['pcs']:
+            key = (site['caller'], pc, site['label'])
+            require(key not in claimed, 'Duplicate bound call position')
+            claimed.add(key)
+    actual = {(r['method'], r['pc'], r['symbol']) for r in plan['ordinary_calls'] if r['symbol'] != 'boom_m47111'}
+    require(claimed == actual, 'Every invokeBasic occurrence requires one original signature')
+
+
 def verify(image, addresses, materialized, plan, build, programs):
     """Check that the original call sequence reaches the selected methods in every slot."""
     index = plan['template_index']
@@ -112,12 +161,17 @@ def verify(image, addresses, materialized, plan, build, programs):
     LINK.check_objects(plan, build['changed_units'], build['objects'])
     section = materialized['section_bases']['.text$mn']
     original = plan['ordinary_calls']
-    per_slot = 6
-    if 'special_keys' in plan:
+    expected = 6 * plan['slots']
+    if 'bound_sites' in plan:
+        require(plan['profile'] == 'lambdaform-mh-static-entry' and 'special_keys' not in plan,
+                'Only bound entries carry mode-2 sites in this plan')
+        verify_bound_sites(image, addresses, plan)
+        expected = plan['slots'] + sum(len(site['pcs']) for site in plan['bound_sites'])
+    elif 'special_keys' in plan:
         require(plan['profile'] == 'lambdaform-dmh-special', 'Only special entries carry kind-3 packets')
         verify_special_keys(image, addresses, plan)
-        per_slot = 3
-    require(plan['slots'] > 0 and len(original) == plan['slots'] * per_slot
+        expected = 3 * plan['slots']
+    require(plan['slots'] > 0 and len(original) == expected
             and len({row['method'] for row in original}) == plan['slots'] * 2 and section > 0,
             'Incomplete set of hidden entry and initializer calls')
     ends = {start: end for start, end, _ in materialized['runtime_functions']}

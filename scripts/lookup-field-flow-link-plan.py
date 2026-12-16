@@ -94,6 +94,56 @@ def special_calls(proof, slots, compiled_slots, reviewed):
     return _check_order(methods, reviewed), keys
 
 
+def bound_calls(proof, slots, compiled_slots, reviewed, table):
+    """Bind original invokeBasic occurrences and the real ClassData initializer."""
+    shape = proof['entry_shape']
+    require(proof['schema'] == R.F.ROUTE.BOUND.DOUBLE_SCHEMA and proof['raw_class_name'] == R.F.ROUTE.BOUND.BOUND
+            and proof['entry_result_descriptor'] == shape['entry_result_descriptor'] == 'D'
+            and proof['invoke_declaration'] == dict(holder=4941, declared_slot=4, declaration_uid=46746)
+            and proof['classdata_member']['method'] == 47111 and len(slots) == len(compiled_slots) > 0,
+            'Expected a qualified bound method and the original invokeBasic declaration')
+    init = [op for op in proof['original_initializer_program'] if op['opcode'] == 184]
+    calls = [(op['pc'], op['operand']['Constant']) for op in shape['program'] if op['opcode'] == 182]
+    require(len(init) == 1 and init[0]['operand'] == dict(Constant=proof['classdata_constant'])
+            and calls and [pc for pc, _ in calls] == shape['invoke_PCs']
+            and shape['program'][-1]['opcode'] == 175 and calls[-1][0] + 3 == shape['return_PC'],
+            'Expected invokeBasic followed by dreturn and one original ClassData call')
+    types = R.BOUND.T
+    require(all(table['canonical_type_ids'][k] == v for k, v in types.TYPE_IDS.items()),
+            'Wrong canonical signature types')
+    descriptors = {s['constant']: s['invocation_descriptor'] for s in shape['invoke_sites']}
+    require(len(descriptors) == len(shape['invoke_sites']) and set(descriptors) == {cp for _, cp in calls}
+            and types.return_type_id(descriptors[calls[-1][1]]) == types.TYPE_IDS['D'],
+            'Expected a distinct declaration per CP and a double result')
+    methods, sites = [], []
+    for slot, compiled in zip(slots, compiled_slots, strict=True):
+        entry, clinit = slot['methods']
+        cid = slot['type_id']
+        by_cp = {s['constant']: s for s in compiled['call_sites']}
+        require(compiled['definition']['runtime_type_id'] == cid and entry['descriptor'].endswith(')D')
+                and clinit['name'] == '<clinit>' and len(by_cp) == len(compiled['call_sites'])
+                and by_cp.keys() == descriptors.keys(), 'Missing or duplicate bound site')
+        for cp, descriptor in descriptors.items():
+            label = f'boom_derived_basic_{cid}_{cp}'
+            args = types.argument_types(descriptor, allow_zero_user=True)
+            result = types.return_type_id(descriptor)
+            pcs = [pc for pc, index in calls if index == cp]
+            expected = dict(label=label, mode=2, source_opcode=182, invocation_descriptor=descriptor,
+                            raw_parameter_type_ids=[4941, *args], raw_argument_count=len(args) + 1,
+                            user_parameter_type_ids=args, user_argument_count=len(args), return_type_id=result,
+                            caller_type_id=cid, original_declaration_uid=46746,
+                            occurrences=[dict(method_ordinal=0, PC=pc, opcode=182) for pc in pcs],
+                            entry_point='boom_mhn_invoke_exact_external')
+            require(all(by_cp[cp].get(k) == v for k, v in expected.items()),
+                    'The signature and original occurrences must match this bound caller')
+            sites.append(dict(caller=entry['id'], pcs=pcs, label=label, class_id=cid, constant=cp,
+                              arguments=args, result=result, epoch=table['source_epoch'], token=table['namespace_token']))
+        methods.extend((entry['id'], pc, by_cp[cp]['label']) for pc, cp in calls)
+        methods.append((clinit['id'], init[0]['pc'], 'boom_m47111'))
+    require(len({s['label'] for s in sites}) == len(sites), 'Duplicate bound method wrapper')
+    return _check_order(methods, reviewed), sites
+
+
 def plan(io, context):
     refs = context['candidate_Source_proofs']
     prep = io.read(refs['preparation'])
@@ -109,9 +159,11 @@ def plan(io, context):
             and review['original_PCs_and_relative_calls_checked'] and refs['machine'] in review['inputs']
             and proof['verified'] and proof['class_file'] == ns['class_file'] and proof['capture'] == prep['capture']
             and proof['parent_build'] != target, 'Entry must retain the selected clean parent and diagnostic origin')
-    special = ns['source_families'] == ['special']
-    profile = R.F.ROUTE.SPECIAL.PROFILE if special else R.F.FIELD.PROFILE
-    view = R.group_view(ns, prep, refs['preparation'], family='special' if special else 'field')
+    family, = ns['source_families']
+    require(family in R.FAMILY_SOURCES, 'Unsupported original method handle family')
+    profile = R.FAMILY_SOURCES[family][0].PROFILE
+    site_count = len(proof['entry_shape']['invoke_sites']) if family == 'bound_double' else int(family == 'special')
+    view = R.group_view(ns, prep, refs['preparation'], family=family)
     part, = R.R.FLOW.BASE.partition(view)
     index = part['template_index']
     require(index == len(context['old']['templates']) and part['slots'] == ns['slots']
@@ -121,7 +173,7 @@ def plan(io, context):
             and carrier['actual_parent'] == target and carrier['template'] == prep['template']
             and len(carrier['slots']) == len(ns['slots']), 'Wrong compiler carrier')
     for slot, compiled in zip(ns['slots'], carrier['slots'], strict=True):
-        require(compiled['definition']['runtime_type_id'] == slot['type_id'] and len(compiled['call_sites']) == int(special)
+        require(compiled['definition']['runtime_type_id'] == slot['type_id'] and len(compiled['call_sites']) == site_count
                 and slot['definition_profile'] == profile
                 and [(m['id'], m['name'], m['descriptor']) for m in slot['methods']] ==
                     [(m['method_uid'], m['name'], m['descriptor']) for m in compiled['methods']],
@@ -133,7 +185,11 @@ def plan(io, context):
                 'Both new objects must be included exactly once')
         additions.append(dict(role=u['role'], object=u['object']))
     extra = {}
-    if special:
+    if family == 'bound_double':
+        linked_calls, sites = bound_calls(proof, ns['slots'], carrier['slots'], review['original_calls'],
+                                          io.read(prep['new_BSPC']))
+        extra['bound_sites'] = sites
+    elif family == 'special':
         linked_calls, keys = special_calls(proof, ns['slots'], carrier['slots'], review['original_calls'])
         extra['special_keys'] = keys
     else:
@@ -142,7 +198,9 @@ def plan(io, context):
               nsref, target, context['old_ref'], machine['compiler_slots'], prep['definition_source'],
               prep['capture'], proof['class_file'], io.artifact(__file__), io.artifact(R.__file__),
               io.artifact(R.F.__file__), io.artifact(LINK.__file__), io.artifact(ARCHIVE.__file__)]
-    if special:
+    if family == 'bound_double':
+        inputs.extend([prep['new_BSPC'], io.artifact(R.BOUND.T.__file__), io.artifact(R.F.ROUTE.BOUND.__file__)])
+    elif family == 'special':
         inputs.append(io.artifact(R.D.SPECIAL.D.__file__))
     for ref in inputs:
         io.checked(ref)

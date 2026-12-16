@@ -63,23 +63,46 @@ _special, SPECIAL_INVERSE = T.H.project(T.T._append, [
         {})
 
 
+_bound, BOUND_INVERSE = T.H.project(T.T._append, [
+    ("['java/lang/invoke/LambdaForm$DMH', 'java/lang/invoke/LambdaForm$MH']",
+     "['java/lang/invoke/LambdaForm$BMH']"),
+    ("('invokeStatic' if index == retained else 'invoke')", "BOUND_ENTRY"),
+    ("both new families", "one bound family")], {})
+
+
+def append_bound(bank, old, namespace, names):
+    require(namespace['source_families'] == ['bound_double'] and namespace['slots']
+            and len(namespace['templates']) == len(old['templates']) + 1
+            and names[-1:] == [R.F.ROUTE.BOUND.BOUND], 'One new bound template required')
+    entry = namespace['slots'][0]['methods'][0]
+    require(entry['descriptor'].endswith(')D') and all(
+        slot['methods'][0]['descriptor'] == entry['descriptor'] for slot in namespace['slots']),
+        'Bound slots must share one double-returning signature')
+    families = ((R.F.ROUTE.BOUND, R.BOUND_KEY, None),)
+    run = R.clone(_bound, E=SimpleNamespace(B=SimpleNamespace(FAMILIES=families)), BOUND_ENTRY=entry['name'])
+    return run(bank, old, namespace, names)
+
+
 def project_verified(io, context, preparation, emission_ref, machine_ref, output, view, inputs):
     """Render only the family whose complete source and assembly have just been replayed."""
     family = view['batch_groups'][0]['family']
-    require(family in ('field', 'special'), 'Unexpected definition family')
+    layouts = {'field': (append, T.APPEND_INVERSE), 'special': (append_special, SPECIAL_INVERSE),
+               'bound_double': (append_bound, BOUND_INVERSE)}
+    require(family in layouts, 'Unexpected definition family')
+    append_slots, append_inverse = layouts[family]
     binding = view['native_capacity_binding']
 
     def recheck(ns, batch):
         require(batch == io.read(preparation) and R.group_view(ns, batch, preparation, family=family) == view,
                 'Physical tables must refer to the replayed source and namespace')
 
-    # A special site already carries a table from compilation. The table writer
+    # The double-returning families carry a table from compilation. The writer
     # independently checks its prefix, canonical IDs, epoch and new reference sorts.
     source = """require([slot['type_id'] for slot in ns['slots']] ==
             list(range(before['type_capacity'], ns['type_capacity'])), 'Dense new reference IDs required')
     extended = io.save(output/'reference-sorts.bin', old_sorts+bytes([1])*len(ns['slots']))
     final = dict(before, type_capacity=ns['type_capacity'], type_sort_table=extended)"""
-    if family == 'special':
+    if family in ('special', 'bound_double'):
         source = "inputs.append(batch['new_BSPC'])\n    final = io.read(batch['new_BSPC'])"
     run, inverse = T.H.project(T.T.project, [
         ("io.read(support['emission'])", "io.read(emission_ref)"),
@@ -94,7 +117,7 @@ def project_verified(io, context, preparation, emission_ref, machine_ref, output
         ("for g in batch['groups']", "for g in groups"),
         ("final = support['final_table']", source)],
         dict(recheck=recheck, replayed=inputs, groups=view['batch_groups'], emission_ref=emission_ref,
-             binding=binding, Bank=Bank, _append=append_special if family == 'special' else append,
+             binding=binding, Bank=Bank, _append=append_slots,
              api_sources=[io.artifact(__file__), io.artifact(T.__file__)]))
     ref = run(io, context, machine_ref, output)
-    return ref, dict(append=T.APPEND_INVERSE if family == 'field' else SPECIAL_INVERSE, project=inverse)
+    return ref, dict(append=append_inverse, project=inverse)

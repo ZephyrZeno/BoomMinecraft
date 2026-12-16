@@ -180,6 +180,27 @@ def _special_double_pair(slot):
             'Expected the original static special entry and ClassData initializer')
 
 
+def _bound_double_pair(slot):
+    """Tie the BMH name and both Code hashes to this class's own definition."""
+    require(slot.get('definition_profile') == 'lambdaform-mh-static-entry'
+            and slot.get('typed_bound_dataflow_source')
+            and slot['runtime_class_name'] == 'java.lang.invoke.LambdaForm$BMH/0x' + format(slot['type_id'], '016x'),
+            'Expected the qualified bound method handle class')
+    source = read(checked(slot['typed_bound_dataflow_source']))
+    entry, initializer = slot['methods']
+    shape = source['entry_shape']
+    require(source['verified'] and source['schema'] == 'source_bound_BMH_terminal_double_v1'
+            and source['raw_class_name'] == 'java/lang/invoke/LambdaForm$BMH'
+            and source['profile'] == slot['definition_profile'] and source['class_file'] == slot['class_file']
+            and source['class_file']['digest']['sha256'] == slot['source_sha256']
+            and source['entry_Code_SHA256'] == entry['code_sha256']
+            and source['initializer_Code_SHA256'] == initializer['code_sha256']
+            and source['entry_result_descriptor'] == shape['entry_result_descriptor'] == 'D'
+            and entry['descriptor'] == '(' + ''.join(shape['parameter_descriptors']) + ')D'
+            and source['invoke_declaration'] == dict(holder=4941, declared_slot=4, declaration_uid=46746),
+            'Bound double entry, signature and initializer must match the original source')
+
+
 def _slot_shape(slot,type_id,method_uid,field_uid):
     if slot.get('definition_profile')==C.PROFILE:
         C.slot_shape(slot,type_id,method_uid,field_uid,R.module('derived-class-namespace-source'));return
@@ -207,7 +228,9 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     require(len(methods)==2 and [(m['id'],m['class_id'],m['ordinal'])for m in methods]==
             [(method_uid,type_id,0),(method_uid+1,type_id,1)],'Two append-only method identities')
     generic=slot.get('definition_profile')=='lambdaform-mh-static-entry'
-    if generic:
+    if generic and methods[0]['descriptor'].endswith(')D'):
+        _bound_double_pair(slot)
+    elif generic:
         require(name=='java.lang.invoke.LambdaForm$MH/0x'+format(type_id,'016x'),
                 'Generic static-entry source remains in the original MH Class domain')
     if methods[0]['name']=='invokeSpecial' and methods[0]['descriptor'].endswith(')D'):

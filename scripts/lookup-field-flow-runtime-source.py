@@ -1,4 +1,4 @@
-"""Project captured getter and DMH special entries into the existing hidden class runtime.
+"""Project captured field-backed and special entries into the existing hidden class runtime.
 
 A diagnostic build supplies only the definition request. The selected server's
 namespace, kernel, Java methods, native dispatch and capacity govern admission.
@@ -22,13 +22,17 @@ K = load('lookup-retained-kernel-source')
 F, clone, require = D.FLOW, D.TOOLS.clone, D.require
 KEY = 'ordinary_field_dataflow_source'
 SPECIAL_KEY = 'special_entry_source'
+BOUND_KEY = 'typed_bound_dataflow_source'
+BOUND = load('derived-lambdaform-bound-typed-integration-source')
+FAMILY_SOURCES = {'field': (F.FIELD, KEY), 'special': (F.ROUTE.SPECIAL, SPECIAL_KEY),
+                  'bound_double': (F.ROUTE.BOUND, BOUND_KEY)}
 
 
 def group_view(ns, prep, preparation, *, family="field"):
     """Build a transient one-group view without changing the sealed namespace."""
     index = len(ns['templates']) - 1
-    require(family in ('field', 'special'), 'Unsupported hidden definition')
-    reader, key = (F.FIELD, KEY) if family == 'field' else (F.ROUTE.SPECIAL, SPECIAL_KEY)
+    require(family in FAMILY_SOURCES, 'Unsupported hidden definition')
+    reader, key = FAMILY_SOURCES[family]
     require(ns['source_families'] == [family] and ns['definition_source'] == prep['definition_source']
             and ns['parent'] == prep['actual_parent'] and ns['capture'] == prep['capture']
             and ns['templates'][index][key] == ns['definition_source']
@@ -53,6 +57,10 @@ def check_objects(io, context, machine, emission_ref, prep, index, *, family='fi
     if family == 'field':
         require(support['no_polymorphic_call_sites'] and support['category2_locals_are_not_roots'],
                 'Getter support must preserve non-reference long slots')
+    elif family == 'bound_double':
+        require(support['entry_result_descriptor'] == 'D' and not support['reference_result_is_GC_reference']
+                and not support['synthetic_reference_result'] and support['ordered_call_expressions_preserved'],
+                'Expected a terminal bound double return with its original invokeBasic order')
     else:
         require(family == 'special' and support['signature_kind'] == 3 and support['entry_result_descriptor'] == 'D'
                 and support['MemberName_control_from_original_helper'] and not support['double_result_is_GC_reference']
@@ -122,7 +130,8 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
     blob = io.checked(ref).read_bytes()
     raw = R.F.C.I.Source(blob)
     name, frames = R.F.F.original_methods(blob)
-    expected = {'field': 'java/lang/invoke/LambdaForm$MH', 'special': 'java/lang/invoke/LambdaForm$DMH'}
+    expected = {'field': 'java/lang/invoke/LambdaForm$MH', 'special': 'java/lang/invoke/LambdaForm$DMH',
+                'bound_double': F.ROUTE.BOUND.BOUND}
     require(group['family'] in expected and name == raw.name == expected[group['family']]
             and len(frames) == len(raw.methods) == 2 and group['preparation'] == preparation,
             'Expected the captured method and its class initializer')
@@ -134,15 +143,16 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
         return classes, inputs
 
     producer, inverse = R._project, R.FLOW.PRODUCER_INVERSE
-    if group['family'] == 'special':
-        # Derive from the original producer so that the inverse covers both
-        # the named-field edits and the DMH-specific bootstrap identity.
+    if group['family'] in ('special', 'bound_double'):
+        # Preserve named fields and derive the bootstrap identity from this class.
+        reader = {'special': 'derived-lambdaform-special-source',
+                  'bound_double': 'derived-lambdaform-bound-typed-source'}[group['family']]
         changes = [(row['before'], row['after'].replace(
             "F=load('derived-lambdaform-reference-typed-source')",
-            "F=load('derived-lambdaform-special-source')")) for row in inverse['edits']]
+            f"F=load('{reader}')")) for row in inverse['edits']]
         changes.extend([
             ("owner==raw.name=='java/lang/invoke/LambdaForm$MH'",
-             "owner==raw.name=='java/lang/invoke/LambdaForm$DMH'"),
+             f"owner==raw.name=='{name}'"),
         ])
         producer, inverse = T.H.project(R.FLOW.R.BASE.project_units, changes, dict(
             append_named_fields=R.FLOW.NAMED.append_named_fields, load=R._checker))
@@ -209,36 +219,63 @@ def special_sites(io, context, slots, ns, proof, table):
 
 
 def replay_special(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref, machine_ref):
+    return replay_double(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref,
+                         machine_ref, family='special')
+
+
+def replay_double(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref, machine_ref, *, family):
+    """Replay the exact source family, parent image, emitted instructions and call metadata."""
+    require(family in ('special', 'bound_double'), 'Expected a double-returning method handle')
     prep, emission, machine = map(io.read, (preparation, emission_ref, machine_ref))
     target = context['actual_parent_ref']
+    if family == 'special':
+        reserve = F.reserve_special_double
+        require(emission['real_double_result_preserved'] and emission['double_result_not_reference_in_all_maps']
+                and emission['compiler_receipt'] == prep['compiler_receipt'], 'Expected a verified special emission')
+    else:
+        reserve = F.reserve_bound_double
+        require(emission['terminal_double_results_untraced'] and emission['intermediate_and_result_reference_maps_checked']
+                and emission['all_discovered_reference_fields_preserved'] and emission['all_original_invocations_preserved']
+                and io.read(prep['compiler_receipt'])['tool'] == emission['compiler'],
+                'Expected a verified bound emission from the selected compiler')
     require(prep['verified'] and prep['source_only'] and prep['compiler_receipt'] == context['current_compiler']
             and emission['verified'] and emission['inputs_before_after_equal']
-            and emission['all_actual_canonical_emission_JSON_equal'] and emission['real_double_result_preserved']
-            and emission['double_result_not_reference_in_all_maps'] and emission['original_Code_CP_PC_sequences_preserved']
+            and emission['all_actual_canonical_emission_JSON_equal'] and emission['original_Code_CP_PC_sequences_preserved']
             and emission['source_preparation'] == preparation and emission['slots'] == machine['compiler_slots']
-            and emission['compiler_receipt'] == prep['compiler_receipt'] and prep['compiler'] == emission['compiler']
+            and prep['compiler'] == emission['compiler']
             and prep['actual_parent'] == machine['actual_parent'] == emission['actual_parent'] == target
             and prep['namespace'] == machine['namespace'] == emission['namespace'],
             'The candidate must derive from this compiler and server build')
     ns = io.read(prep['namespace'])
     recorded = ns['native_capacity_binding']
     binding = K.admit(io, context, kernel_origin, recorded['evidence'])
-    require(binding == recorded and ns == F.reserve_special_double(io, sources, context, preflight_ref,
+    require(binding == recorded and ns == reserve(io, sources, context, preflight_ref,
             prep['definition_source'], binding, prep['metadata_view'], capacity=len(ns['slots'])),
-            'Invalid special reservation or changed parent capacity')
+            'Invalid double reservation or changed parent capacity')
     proof = io.read(prep['definition_source'])
     carrier = io.read(machine['compiler_slots'])
     require(carrier['actual_parent'] == target and carrier['namespace'] == prep['namespace']
             and carrier['template'] == prep['template'] and carrier['raw_Classfile'] == proof['class_file'],
             'Compiled slots belong to a different class')
-    D.adapter(io, preflight_ref, family='special').validate(sources, ns, carrier, prep['definition_source'])
-    view = group_view(ns, prep, preparation, family='special')
+    D.adapter(io, preflight_ref, family=family).validate(sources, ns, carrier, prep['definition_source'])
+    view = group_view(ns, prep, preparation, family=family)
     inputs = [preflight_ref, preparation, emission_ref, machine_ref, machine['compiler_slots'],
               prep['namespace'], prep['definition_source'], prep['template'], prep['capture'], proof['class_file'],
               prep['new_BSPC'], prep['original_bindings'], *machine['inputs'], *emission['inputs'],
               *prep['inputs'], *binding['inputs']]
-    inputs.extend(special_sites(io, context, carrier['slots'], ns, proof, io.read(prep['new_BSPC'])))
-    inputs.extend(check_objects(io, context, machine, emission_ref, prep, len(ns['templates']) - 1, family='special'))
+    table = io.read(prep['new_BSPC'])
+    if family == 'special':
+        inputs.extend(special_sites(io, context, carrier['slots'], ns, proof, table))
+    else:
+        sorts = table['type_sort_table']
+        asm = machine['units'][1]['assembly']
+        rows = BOUND.review_sites(proof['entry_shape'], carrier, ns, table, io.checked(sorts).read_bytes(),
+                                  io.checked(asm).read_text(encoding='utf8'))
+        require(len(rows) >= len(ns['slots']) and all(row['mode'] == 2 for row in rows),
+                'Missing bound invokeBasic signature')
+        inputs.extend([sorts, asm, io.artifact(BOUND.__file__), io.artifact(BOUND.F.__file__),
+                       io.artifact(BOUND.T.__file__)])
+    inputs.extend(check_objects(io, context, machine, emission_ref, prep, len(ns['templates']) - 1, family=family))
     inputs.extend(io.artifact(m.__file__) for m in (K, T, T.T, D, D.SPECIAL, D.SPECIAL.D, F, F.ROUTE.SPECIAL,
                                                     R, R.FLOW, R.FLOW.BASE))
     inputs.append(io.artifact(__file__))
