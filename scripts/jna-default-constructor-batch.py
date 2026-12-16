@@ -1,4 +1,4 @@
-"""Find closed chains of original JNA default constructors before linking them.
+"""Find closed chains of original JNA default and pointer constructors.
 
 The seed comes from the class initialization report and the pending CINV slot.
 Peers are speculative compiler inputs only. Calls to read or setType must keep
@@ -21,12 +21,20 @@ def _constant(raw, index, tag):
     return 0 < index < len(raw.cp) and raw.cp[index] and raw.cp[index][0] == tag
 
 
-def shape(raw, code):
-    """Recognize super(), optionally followed by this.read() or this.setType(String)."""
+def shape(raw, code, descriptor=DEFAULT):
+    """Recognize super(pointer) or super() with an optional read or setType call."""
     if not code or code['handlers']:
         return None
     data = code['bytes']
-    if len(data) not in (5, 9, 11) or data[:2] != b'\x2a\xb7' or data[-1] != 177:
+    if descriptor == POINTER.SIGNATURE:
+        if len(data) != 6 or data[:3] != b'\x2a\x2b\xb7' or data[-1] != 177:
+            return None
+        parent = int.from_bytes(data[3:5], 'big')
+        if not _constant(raw, parent, 10) or raw.member(parent) != dict(
+                owner=raw.parent, name='<init>', descriptor=descriptor, interface=False):
+            return None
+        return parent, None
+    if descriptor != DEFAULT or len(data) not in (5, 9, 11) or data[:2] != b'\x2a\xb7' or data[-1] != 177:
         return None
     parent = int.from_bytes(data[2:4], 'big')
     if not _constant(raw, parent, 10) or raw.member(parent) != dict(
@@ -83,6 +91,17 @@ def prepare(sources, selection, pending, directory, update, stop, *, limit=4096)
                                     for r in stop['failures']), 'Constructor and retained failure differ')
     selected = selection['selected_methods']
     states = {c['class_id']: c['source_sha256'] for c in selection['selected_classes']}
+    descriptor = seed['descriptor']
+    require(descriptor in (DEFAULT, POINTER.SIGNATURE) and len(states) == len(selection['selected_classes']),
+            'Expected one original constructor family')
+    pointer_id = None
+    if descriptor == POINTER.SIGNATURE:
+        pointer = sources.lookup(seed['origin']['loader'], 'com/sun/jna/Pointer')
+        require(pointer and pointer['origin']['loader'] == seed['origin']['loader']
+                and not pointer['origin'].get('generated')
+                and states.get(pointer['id']) == pointer['origin']['sha256'], 'Missing original Pointer class')
+        pointer_id = pointer['id']
+    super_pc = 2 if pointer_id is not None else 1
     bank = {row['method']: (i, row) for i, row in enumerate(directory['records'])}
     require(len(bank) == len(directory['records']) and bank[uid][0] == stop['slot'],
             'Missing or ambiguous original constructor slot')
@@ -92,7 +111,7 @@ def prepare(sources, selection, pending, directory, update, stop, *, limit=4096)
     seen = set()
     for row in pending['rows']:
         cid, ident = row['Class'], row['UID']
-        if cid not in states or row['descriptor'] != DEFAULT:
+        if cid not in states or row['descriptor'] != descriptor:
             continue
         cls = sources.classes[cid]
         if (not cls['name'].startswith('com/sun/jna/')
@@ -111,17 +130,20 @@ def prepare(sources, selection, pending, directory, update, stop, *, limit=4096)
                 and cls['method_ids'][slot] == ident, 'Wrong constructor declaration slot')
         item, raw, code = B._method(sources, cls, slot, selected)
         require(record['owner'] == cid and record['available'] and record['target_emitted']
-                and record['descriptor'] == item['descriptor'] == DEFAULT and item['name'] == '<init>'
+                and record['descriptor'] == item['descriptor'] == descriptor and item['name'] == '<init>'
                 and not item['access'] & 0x508 and item['origin']['sha256'] == states[cid]
                 == row['original_Class_SHA256'] == record['source_sha256']
                 and item['Code_SHA256'] == row['original_Code_SHA256'] == record['code_sha256'],
                 'Constructor and original directory disagree')
-        parts = shape(raw, code)
+        if pointer_id is not None:
+            require(record['slot'] == slot and record['parameters'] == [dict(type_id=pointer_id, kind=8)],
+                    'Pointer slot or reflection parameter differs')
+        parts = shape(raw, code, descriptor)
         if not parts:
             skipped[ident] = 'different-body'
             continue
         parent, tail = parts
-        edge, _ = B._resolve(sources, selected, item, raw, dict(pc=1, opcode=183, operand=dict(Constant=parent)))
+        edge, _ = B._resolve(sources, selected, item, raw, dict(pc=super_pc, opcode=183, operand=dict(Constant=parent)))
         if edge['kind'] not in ('selected', 'original-code'):
             skipped[ident] = 'unsupported-parent'
             continue
@@ -142,7 +164,8 @@ def prepare(sources, selection, pending, directory, update, stop, *, limit=4096)
     direct = [edge for edge in calls if edge['opcode'] == 183]
     require([r['UID'] for r in roots] == ids and not batch['deferred_UIDs']
             and len(direct) == len(ids) and {r['caller']: r['target'] for r in direct} == expected
-            and all(r['PC'] == 1 and r['member']['name'] == '<init>' for r in direct),
+            and all(r['PC'] == super_pc and r['member']['name'] == '<init>'
+                    and r['member']['descriptor'] == descriptor for r in direct),
             'Constructor dependency closure changed')
     virtual = [m for m in roots if m['UID'] in tails]
     sites = []
@@ -157,4 +180,6 @@ def prepare(sources, selection, pending, directory, update, stop, *, limit=4096)
                  observed_method_id=uid, direct_method_ids=ids, additional_constructor_ids=ids[1:],
                  direct_targets=expected, skipped_constructors=skipped, virtual_sites=sites,
                  dispatch_rows_pruned=False, actual_graph_installed=False, execution_inferred=False)
+    if pointer_id is not None:
+        batch['pointer_class_id'] = pointer_id
     return batch

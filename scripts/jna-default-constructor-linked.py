@@ -1,4 +1,4 @@
-"""Link the actual super(), literal and inherited call sites of a default constructor batch."""
+"""Check linked JNA constructor calls, including super(pointer) and inherited calls."""
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
@@ -31,6 +31,15 @@ def plan(request, replay, selection, directory, update, dispatch):
     selected = selection['selected_methods']
     family = FAMILY.plan(directory, update, selected, update['covered_UIDs'])
     require(set(update['covered_UIDs']) == set(ids) and family == update['linked'], 'Unexpected CINV projection')
+    signature = roots[ids[0]]['descriptor']
+    pointer = signature == BATCH.POINTER.SIGNATURE
+    require(signature == BATCH.DEFAULT or pointer, 'Unknown constructor family')
+    if pointer:
+        cid = request.get('pointer_class_id')
+        require(type(cid) is int and cid >= 0 and all(
+            site['row']['parameters'] == [dict(kind=8, type_id=cid)] for site in family['sites']),
+            'Wrong reflected Pointer parameter')
+    super_pc = 2 if pointer else 1
     edges = {(r['caller'], r['PC']): r for r in request['calls']}
     inherited = {r['caller']: r for r in dispatch['qualified']}
     require(len(edges) == len(request['calls']) and len(inherited) == len(dispatch['qualified']),
@@ -41,28 +50,30 @@ def plan(request, replay, selection, directory, update, dispatch):
         code = bytes.fromhex(method['Code_hex'])
         cid = root['ClassID']
         require(method['name'] == root['name'] == '<init>' and method['Class'] == cid
-                and method['descriptor'] == root['descriptor'] == '()V'
+                and method['descriptor'] == root['descriptor'] == signature
                 and method['Class_SHA256'] == root['origin']['sha256']
                 and method['Code_SHA256'] == sha256(code).hexdigest() == root['Code_SHA256']
-                and selected[str(uid)] == dict(class_id=cid, name='<init>', descriptor='()V',
+                and selected[str(uid)] == dict(class_id=cid, name='<init>', descriptor=signature,
                     code_sha256=method['Code_SHA256'], source_sha256=method['Class_SHA256'])
                 and not method['original_handlers'] and root['Code_length'] == len(code)
-                and len(code) in (5, 9, 11) and code[:2] == b'\x2a\xb7' and code[-1] == 177,
-                'Changed default constructor')
-        edge = edges.pop((uid, 1), None)
+                and (len(code) == 6 and code[:3] == b'\x2a\x2b\xb7' if pointer
+                     else len(code) in (5, 9, 11) and code[:2] == b'\x2a\xb7')
+                and code[-1] == 177, 'Changed forwarding constructor')
+        edge = edges.pop((uid, super_pc), None)
         require(edge and edge['opcode'] == 183 and edge['member']['name'] == '<init>'
-                and edge['member']['descriptor'] == '()V' and not edge['member']['interface']
-                and edge['constant'] == int.from_bytes(code[2:4], 'big') > 0, 'Wrong super call')
+                and edge['member']['descriptor'] == signature and not edge['member']['interface']
+                and edge['constant'] == int.from_bytes(code[super_pc+1:super_pc+3], 'big') > 0,
+                'Wrong super call')
         target = edge['target']
         dest = selected[str(target)]
-        require(dest['name'] == '<init>' and dest['descriptor'] == '()V'
+        require(dest['name'] == '<init>' and dest['descriptor'] == signature
                 and dest['class_id'] == edge['defining_class'] != cid
                 and edge['kind'] == ('original-code' if target in roots else 'selected'),
                 'Wrong parent constructor target')
         parents[uid] = target
-        calls.append(dict(caller=uid, PC=1, end_PC=4, label=f'boom_m{target}'))
-        positions = [0, 1, 4]
-        if len(code) > 5:
+        calls.append(dict(caller=uid, PC=super_pc, end_PC=super_pc + 3, label=f'boom_m{target}'))
+        positions = [0, 1, 2, 5] if pointer else [0, 1, 4]
+        if not pointer and len(code) > 5:
             pc = len(code) - 4
             site = inherited.pop(uid, None)
             op = edges.pop((uid, pc), None)

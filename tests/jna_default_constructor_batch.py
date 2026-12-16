@@ -12,13 +12,15 @@ B = L.BATCH
 
 
 class Raw:
-    def __init__(self, cid, name, parent):
+    def __init__(self, cid, name, parent, descriptor=B.DEFAULT):
         self.name, self.parent, self.access = name, parent, 33
-        self.methods = [dict(name='<init>', descriptor='()V', access=1)]
+        self.methods = [dict(name='<init>', descriptor=descriptor, access=1)]
         self.cls = dict(id=cid, name=name, access=self.access, method_ids=[cid + 10],
                         origin=dict(sha256=f'{cid:064x}', loader='vanilla-application'))
         self.cp = [None, (10,), (8,), (10,)]
         self.data = bytes.fromhex('2ab70001b1') if parent else b'\xb1'
+        if descriptor == B.POINTER.SIGNATURE and parent:
+            self.data = bytes.fromhex('2a2bb70001b1')
         self.tail = 'read', '()V'
         self.handlers = []
 
@@ -27,7 +29,7 @@ class Raw:
 
     def member(self, index):
         if index == 1:
-            return dict(owner=self.parent, name='<init>', descriptor='()V', interface=False)
+            return dict(owner=self.parent, name='<init>', descriptor=self.methods[0]['descriptor'], interface=False)
         name, desc = self.tail
         return dict(owner=self.name, name=name, descriptor=desc, interface=False)
 
@@ -73,10 +75,14 @@ class Chains(unittest.TestCase):
                 self.assertIsNone(B.shape(raw, raw.code(None)))
 
 
-class Families(unittest.TestCase):
+class FamilyFixture(unittest.TestCase):
+    descriptor = B.DEFAULT
+
     def setUp(self):
         base = 'com/sun/jna/Example'
-        self.raws = [Raw(0, base, ''), Raw(1, base + 'Value', base), Raw(2, base + 'Ref', base + 'Value')]
+        desc = self.descriptor
+        pointer = desc == B.POINTER.SIGNATURE
+        self.raws = [Raw(0, base, '', desc), Raw(1, base + 'Value', base, desc), Raw(2, base + 'Ref', base + 'Value', desc)]
         self.classes = [raw.cls for raw in self.raws]
         self.selection = dict(selected_methods={}, selected_classes=[], dispatch_rows_pruned=False)
         self.pending = dict(verified=True, diagnostic_only=True, provided_Java_methods=0, rows=[])
@@ -88,19 +94,25 @@ class Families(unittest.TestCase):
             src, uid, digest = item['origin']['sha256'], item['UID'], item['Code_SHA256']
             self.selection['selected_classes'].append(dict(class_id=cid, source_sha256=src))
             self.selected[str(uid)] = dict(class_id=cid, source_sha256=src, name='<init>',
-                                           descriptor='()V', code_sha256=digest)
+                                           descriptor=desc, code_sha256=digest)
             if cid == 0:
                 self.selection['selected_methods']['10'] = self.selected['10']
                 continue
-            self.directory['records'].append(dict(owner=cid, method=uid, parameters=[], available=True,
-                                                  target_emitted=True, descriptor='()V', code_sha256=digest,
+            self.directory['records'].append(dict(owner=cid, method=uid, slot=0, available=True,
+                                                  parameters=[dict(type_id=3, kind=8)] if pointer else [],
+                                                  target_emitted=True, descriptor=desc, code_sha256=digest,
                                                   source_sha256=src))
-            self.pending['rows'].append(dict(Class=cid, UID=uid, slot=0, symbol=f'boom_m{uid}', descriptor='()V',
+            self.pending['rows'].append(dict(Class=cid, UID=uid, slot=0, symbol=f'boom_m{uid}', descriptor=desc,
                                              original_Class_SHA256=src, original_Code_SHA256=digest,
                                              Java_implementation_supplied=False))
-            self.methods.append(dict(UID=uid, Class=cid, name='<init>', descriptor='()V', Class_SHA256=src,
+            self.methods.append(dict(UID=uid, Class=cid, name='<init>', descriptor=desc, Class_SHA256=src,
                                      Code_SHA256=digest, Code_hex=body['bytes'].hex(), original_handlers=[],
-                                     emitted_PCs=[0, 1, 4]))
+                                     emitted_PCs=[0, 1, 2, 5] if pointer else [0, 1, 4]))
+        if pointer:
+            cls = Raw(3, 'com/sun/jna/Pointer', '')
+            self.raws.append(cls)
+            self.classes.append(cls.cls)
+            self.selection['selected_classes'].append(dict(class_id=3, source_sha256=cls.cls['origin']['sha256']))
         self.stop = dict(verified=True, target=item, slot=1, constructor_pending=True, next_is_original_Java_Code_gap=True,
                          actual_build='build', actual_PE='PE', actual_observation='entry',
                          failures=[dict(kind=20, PC=0, UID=12)])
@@ -122,6 +134,7 @@ class Families(unittest.TestCase):
         return L.plan(batch, replay, dict(selected_methods=self.selected), self.directory, update,
                       dict(verified=True, qualified=[]))
 
+class Families(FamilyFixture):
     def test_child_before_parent_and_reversed_replay(self):
         batch = self.prepare()
         self.assertEqual(batch['direct_method_ids'], [12, 11])
@@ -162,6 +175,77 @@ class Families(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.linked(batch)
         self.methods[0].update(emitted_PCs=[0, 1, 4], Code_hex='2ab70002b1')
+        with self.assertRaises(ValueError):
+            self.linked(batch)
+
+
+class PointerFamilies(FamilyFixture):
+    descriptor = B.POINTER.SIGNATURE
+
+    def test_forward_through_pending_parent(self):
+        batch = self.prepare()
+        self.assertEqual(batch['pointer_class_id'], 3)
+        self.assertEqual(batch['direct_method_ids'], [12, 11])
+        self.assertFalse(batch['virtual_sites'])
+        plan = self.linked(batch)
+        self.assertIn('boom_t3', plan['family']['symbols'])
+        self.assertEqual(plan['calls'], [dict(caller=12, PC=2, end_PC=5, label='boom_m11'),
+                                         dict(caller=11, PC=2, end_PC=5, label='boom_m10')])
+
+    def test_reject_changed_forwarding_operand(self):
+        raw = self.raws[1]
+        for body in ('2a2ab70001b1', '2a01b70001b1', '2a2bb60001b1', '2a2bb70002b1', '2a2bb700012ab60003b1'):
+            raw.data = bytes.fromhex(body)
+            with self.subTest(body=body):
+                self.assertIsNone(B.shape(raw, raw.code(None), self.descriptor))
+
+    def test_no_mixing_default_and_pointer_calls(self):
+        self.assertIsNone(B.shape(self.raws[1], self.raws[1].code(None)))
+        raw = Raw(1, 'Child', 'Base')
+        self.assertIsNone(B.shape(raw, raw.code(None), self.descriptor))
+
+    def test_reject_unselected_pointer_class(self):
+        self.selection['selected_classes'].pop()
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_reject_wrong_reflection_parameter(self):
+        for params in ([], [dict(type_id=4, kind=8)], [dict(type_id=3, kind=5)]):
+            self.directory['records'][0]['parameters'] = params
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                self.prepare()
+
+    def test_reject_changed_reflection_slot(self):
+        self.directory['records'][0]['slot'] = 2
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_reject_truncated_parent_path(self):
+        self.update['retained_disabled_indices'].append(0)
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_reject_linked_parameter_change(self):
+        batch = self.prepare()
+        self.directory['records'][1]['parameters'][0]['type_id'] = 4
+        with self.assertRaises(ValueError):
+            self.linked(batch)
+
+    def test_reject_missing_argument_load(self):
+        batch = self.prepare()
+        self.methods[0]['emitted_PCs'] = [0, 2, 5]
+        with self.assertRaises(ValueError):
+            self.linked(batch)
+
+    def test_reject_wrong_parent_descriptor(self):
+        batch = self.prepare()
+        batch['calls'][0]['member']['descriptor'] = '()V'
+        with self.assertRaises(ValueError):
+            self.linked(batch)
+
+    def test_reject_changed_constant(self):
+        batch = self.prepare()
+        batch['calls'][0]['constant'] += 1
         with self.assertRaises(ValueError):
             self.linked(batch)
 
