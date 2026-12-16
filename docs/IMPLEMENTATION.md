@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 进入显卡枚举（v1140）
+
+[三次无账号运行](GRAPHICS_INVENTORY.md)均越过了 `getGraphicsCards()` 的缺失入口，随后在 Windows 注册表读取器中退出。程序已接入 16 个原始方法和 2 个类的初始化逻辑。服务端尚未就绪。
+
 ## 批量翻译 CPU 数量读取方法（v1139）
 
 [三次无账号运行](CPU_COUNTS.md)均越过了物理处理器封装数查询，停在 `WindowsHardwareAbstractionLayer.getGraphicsCards()`。同一批次还接入了物理核心数读取方法。服务端尚未就绪。
