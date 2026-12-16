@@ -26,9 +26,10 @@ REFERENCE_KEY = 'typed_reference_dataflow_source'
 REFERENCE = load('derived-lambdaform-reference-typed-integration-source')
 BOUND_KEY = 'typed_bound_dataflow_source'
 BOUND = load('derived-lambdaform-bound-typed-integration-source')
-TYPED_DOUBLES = {'bound_double': BOUND, 'reference_double': REFERENCE}
+TYPED_HANDLES = {'bound_double': BOUND, 'reference_double': REFERENCE, 'typed': REFERENCE}
 FAMILY_SOURCES = {'field': (F.FIELD, KEY), 'special': (F.ROUTE.SPECIAL, SPECIAL_KEY),
                   'bound_double': (F.ROUTE.BOUND, BOUND_KEY),
+                  'typed': (F.ROUTE.TYPED, REFERENCE_KEY),
                   'reference_double': (F.ROUTE.TYPED, REFERENCE_KEY)}
 
 
@@ -61,15 +62,15 @@ def check_objects(io, context, machine, emission_ref, prep, index, *, family='fi
     if family == 'field':
         require(support['no_polymorphic_call_sites'] and support['category2_locals_are_not_roots'],
                 'Getter support must preserve non-reference long slots')
-    elif family in TYPED_DOUBLES:
+    elif family in TYPED_HANDLES:
         proof = io.read(prep['definition_source'])
-        shape = proof['entry_shape']
-        require(F.ROUTE.BOUND.double_shape(shape)
-                and support['entry_result_descriptor'] == shape['entry_result_descriptor'] == proof['entry_result_descriptor']
+        shape = F.check_typed_definition(family, proof)
+        require(support['entry_result_descriptor'] == shape['entry_result_descriptor'] == proof['entry_result_descriptor']
                 and support['reference_result_is_GC_reference'] == (shape['entry_result_descriptor'] == F.OBJECT)
+                and ('I' not in shape['parameter_descriptors'] or support['int_arguments_are_GC_references'] is False)
                 and ('D' not in shape['parameter_descriptors'] or support['double_arguments_are_GC_references'] is False)
                 and not support['synthetic_reference_result'] and support['ordered_call_expressions_preserved'],
-                'Expected original invokeBasic order, double arguments and exact result type')
+                'Expected original invokeBasic order, parameter roots and exact result type')
     else:
         proof = io.read(prep['definition_source'])
         result = proof['entry_result_descriptor']
@@ -145,7 +146,8 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
     raw = R.F.C.I.Source(blob)
     name, frames = R.F.F.original_methods(blob)
     expected = {'field': 'java/lang/invoke/LambdaForm$MH', 'special': 'java/lang/invoke/LambdaForm$DMH',
-                'bound_double': F.ROUTE.BOUND.BOUND, 'reference_double': F.ROUTE.TYPED.OWNER}
+                'bound_double': F.ROUTE.BOUND.BOUND, 'reference_double': F.ROUTE.TYPED.OWNER,
+                'typed': F.ROUTE.TYPED.OWNER}
     require(group['family'] in expected and name == raw.name == expected[group['family']]
             and len(frames) == len(raw.methods) == 2 and group['preparation'] == preparation,
             'Expected the captured method and its class initializer')
@@ -239,8 +241,14 @@ def replay_special(io, context, sources, kernel_origin, preflight_ref, preparati
 
 
 def replay_double(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref, machine_ref, *, family):
+    require(family in ('special', 'bound_double', 'reference_double'), 'Expected an entry using double')
+    return replay_handle(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref,
+                         machine_ref, family=family)
+
+
+def replay_handle(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref, machine_ref, *, family):
     """Replay the exact source family, parent image, emitted instructions and call metadata."""
-    require(family == 'special' or family in TYPED_DOUBLES, 'Expected a method handle using double')
+    require(family == 'special' or family in TYPED_HANDLES, 'Expected a qualified method handle')
     prep, emission, machine = map(io.read, (preparation, emission_ref, machine_ref))
     target = context['actual_parent_ref']
     if family == 'special':
@@ -256,9 +264,9 @@ def replay_double(io, context, sources, kernel_origin, preflight_ref, preparatio
                       emission.get('double_result_not_reference_in_all_maps')))
                 and emission['compiler_receipt'] == prep['compiler_receipt'], 'Expected a verified special emission')
     else:
-        reserve = F.reserve_reference_double if family == 'reference_double' else F.reserve_bound_double
-        shape = io.read(prep['definition_source'])['entry_shape']
-        require(F.ROUTE.BOUND.double_shape(shape)
+        reserve = F.TYPED_RESERVATIONS[family]
+        shape = F.check_typed_definition(family, io.read(prep['definition_source']))
+        require(emission.get('family', family) == family
                 and ('D' not in shape['parameter_descriptors'] or
                      (emission.get('real_double_arguments_preserved') and
                       emission.get('double_arguments_not_references_in_all_maps')))
@@ -281,7 +289,7 @@ def replay_double(io, context, sources, kernel_origin, preflight_ref, preparatio
     binding = K.admit(io, context, kernel_origin, recorded['evidence'])
     require(binding == recorded and ns == reserve(io, sources, context, preflight_ref,
             prep['definition_source'], binding, prep['metadata_view'], capacity=len(ns['slots'])),
-            'Invalid double reservation or changed parent capacity')
+            'Invalid method handle reservation or changed parent capacity')
     proof = io.read(prep['definition_source'])
     carrier = io.read(machine['compiler_slots'])
     require(carrier['actual_parent'] == target and carrier['namespace'] == prep['namespace']
@@ -299,7 +307,7 @@ def replay_double(io, context, sources, kernel_origin, preflight_ref, preparatio
     else:
         sorts = table['type_sort_table']
         asm = machine['units'][1]['assembly']
-        api = TYPED_DOUBLES[family]
+        api = TYPED_HANDLES[family]
         rows = api.review_sites(proof['entry_shape'], carrier, ns, table, io.checked(sorts).read_bytes(),
                                 io.checked(asm).read_text(encoding='utf8'))
         require(rows and len(rows) == len(ns['slots']) * len(proof['entry_shape']['invoke_sites'])

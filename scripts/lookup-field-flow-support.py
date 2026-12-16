@@ -16,7 +16,7 @@ SPECIAL = load('derived-lambdaform-special-support-source')
 BOUND = load('derived-lambdaform-bound-typed-support-source')
 REFERENCE = load('derived-lambdaform-reference-typed-support-source')
 SUPPORT_BY_FAMILY = {'field': SUPPORT, 'special': SPECIAL, 'bound_double': BOUND,
-                     'reference_double': REFERENCE}
+                     'reference_double': REFERENCE, 'typed': REFERENCE}
 TOOLS = FLOW.ROUTE.GROUPS.K.CAP.B
 require = FLOW.require
 
@@ -66,13 +66,11 @@ def adapter(io, preflight_ref, *, family='field'):
         elif family == 'special':
             require(support.F.double_proof(proof), 'Expected a double argument or result')
         else:
-            require(support.F.double_shape(proof['entry_shape']) and
-                    proof['entry_result_descriptor'] == proof['entry_shape']['entry_result_descriptor'],
-                    'Expected an exact double argument or result')
+            FLOW.check_typed_definition(family, proof)
         return proof
 
     reader = TOOLS.shadow(support.F, qualify=qualify)
-    if family in ('bound_double', 'reference_double'):
+    if family in FLOW.TYPED_RESERVATIONS:
         validate = TOOLS.clone(support._validate, F=reader)
     else:
         validate = TOOLS.clone(support.validate, F=reader)

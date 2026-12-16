@@ -116,11 +116,13 @@ def review(io, namespace, carrier, unit, proof):
     if namespace['source_families'] == ['special']:
         recover = special_source_calls
     else:
-        require(namespace['source_families'] in (['reference_double'], ['bound_double'])
-                and (proof['entry_shape']['entry_result_descriptor'] == 'D'
-                     or 'D' in proof['entry_shape']['parameter_descriptors'])
+        families = namespace['source_families']
+        shape = proof['entry_shape']
+        wide = shape['entry_result_descriptor'] == 'D' or 'D' in shape['parameter_descriptors']
+        require(families in (['reference_double'], ['bound_double'], ['typed'])
+                and wide == (families != ['typed'])
                 and proof['invoke_declaration']['declaration_uid'] == 46746,
-                'Expected a typed invokeBasic definition with double arguments or result')
+                'Expected a matching typed invokeBasic definition')
         recover = source_calls
     obj = COFF.read_coff(io.checked(unit['object']))
     require(unit['complete_COFF_equal'] and COFF.O.normalized_coff(io.checked(unit['canonical_object']))

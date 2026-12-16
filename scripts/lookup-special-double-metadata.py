@@ -1,4 +1,4 @@
-"""Bind reflection queries and Java stack frames to a qualified definition using double."""
+"""Bind reflection queries and Java stack frames to a qualified method handle."""
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +27,7 @@ def _partition(namespace, family, profile, key, entry_name):
                       and slot['class_file'] == template['class_file']
                       and [m['name'] for m in slot['methods']] == [entry_name, '<clinit>']
                       and (R.F.ROUTE.SPECIAL.double_signature(slot['methods'][0]['descriptor']) if family == 'special'
-                           else R.F.ROUTE.BOUND.uses_double(slot['methods'][0]['descriptor'])) for slot in view['slots']),
+                           else R.F.typed_signature(family, slot['methods'][0]['descriptor'])) for slot in view['slots']),
               'Method handle metadata cannot borrow another class or initializer')
     return views
 
@@ -50,6 +50,10 @@ def bound_partition(namespace):
 
 def reference_partition(namespace):
     return _typed_partition(namespace, 'reference_double')
+
+
+def typed_partition(namespace):
+    return _typed_partition(namespace, 'typed')
 
 
 def _renderers(partition, owner, profile):
@@ -76,3 +80,5 @@ bound_queries, bound_frames, BOUND_QUERY_INVERSE, BOUND_FRAME_INVERSE = _rendere
     bound_partition, R.F.ROUTE.BOUND.BOUND, R.F.ROUTE.BOUND.PROFILE)
 reference_queries, reference_frames, REFERENCE_QUERY_INVERSE, REFERENCE_FRAME_INVERSE = _renderers(
     reference_partition, R.F.ROUTE.TYPED.OWNER, R.F.ROUTE.TYPED.PROFILE)
+typed_queries, typed_frames, TYPED_QUERY_INVERSE, TYPED_FRAME_INVERSE = _renderers(
+    typed_partition, R.F.ROUTE.TYPED.OWNER, R.F.ROUTE.TYPED.PROFILE)

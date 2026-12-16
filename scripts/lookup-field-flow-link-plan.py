@@ -97,16 +97,12 @@ def special_calls(proof, slots, compiled_slots, reviewed):
 
 def bound_calls(proof, slots, compiled_slots, reviewed, table, *, family='bound_double'):
     """Bind original invokeBasic occurrences and the real ClassData initializer."""
-    shape = proof['entry_shape']
-    require(family in R.TYPED_DOUBLES, 'Expected a typed method handle')
-    api = R.TYPED_DOUBLES[family]
-    owner = api.F.OWNER if family == 'reference_double' else api.F.BOUND
+    shape = R.F.check_typed_definition(family, proof)
+    api = R.TYPED_HANDLES[family]
     result_descriptor = shape['entry_result_descriptor']
     entry_descriptor = '(' + ''.join(shape['parameter_descriptors']) + ')' + result_descriptor
     terminal = {'D': 175, 'I': 172, 'V': 177, api.F.OBJECT: 176}
-    require(api.F.double_shape(shape) and proof['schema'] == api.F.schema_for(shape)
-            and proof['raw_class_name'] == owner and result_descriptor in terminal
-            and proof['entry_result_descriptor'] == result_descriptor
+    require(result_descriptor in terminal
             and proof['invoke_declaration'] == dict(holder=4941, declared_slot=4, declaration_uid=46746)
             and proof['classdata_member']['method'] == 47111 and len(slots) == len(compiled_slots) > 0,
             'Expected a qualified typed method and the original invokeBasic declaration')
@@ -170,7 +166,7 @@ def plan(io, context):
     family, = ns['source_families']
     require(family in R.FAMILY_SOURCES, 'Unsupported original method handle family')
     profile = R.FAMILY_SOURCES[family][0].PROFILE
-    site_count = len(proof['entry_shape']['invoke_sites']) if family in R.TYPED_DOUBLES else int(family == 'special')
+    site_count = len(proof['entry_shape']['invoke_sites']) if family in R.TYPED_HANDLES else int(family == 'special')
     view = R.group_view(ns, prep, refs['preparation'], family=family)
     part, = R.R.FLOW.BASE.partition(view)
     index = part['template_index']
@@ -193,11 +189,11 @@ def plan(io, context):
                 'Both new objects must be included exactly once')
         additions.append(dict(role=u['role'], object=u['object']))
     extra = {}
-    if family in R.TYPED_DOUBLES or family == 'special':
+    if family in R.TYPED_HANDLES or family == 'special':
         inspector = load('lookup-typed-call-review')
         discovered = inspector.review(io, ns, carrier, machine['units'][0], proof)
         require(discovered == review['original_calls'], 'Recorded calls differ from original assembly or COFF')
-    if family in R.TYPED_DOUBLES:
+    if family in R.TYPED_HANDLES:
         linked_calls, sites = bound_calls(proof, ns['slots'], carrier['slots'], discovered,
                                           io.read(prep['new_BSPC']), family=family)
         extra['bound_sites'] = sites
@@ -210,13 +206,13 @@ def plan(io, context):
               nsref, target, context['old_ref'], machine['compiler_slots'], prep['definition_source'],
               prep['capture'], proof['class_file'], io.artifact(__file__), io.artifact(R.__file__),
               io.artifact(R.F.__file__), io.artifact(LINK.__file__), io.artifact(ARCHIVE.__file__)]
-    if family in R.TYPED_DOUBLES or family == 'special':
+    if family in R.TYPED_HANDLES or family == 'special':
         code = machine['units'][0]
         inputs.extend([prep['new_BSPC'], code['assembly'], code['object'], code['canonical_object'],
                        io.artifact(inspector.__file__), io.artifact(inspector.COFF.__file__),
                        io.artifact(inspector.COFF.O.__file__)])
-    if family in R.TYPED_DOUBLES:
-        api = R.TYPED_DOUBLES[family]
+    if family in R.TYPED_HANDLES:
+        api = R.TYPED_HANDLES[family]
         inputs.extend([io.artifact(api.T.__file__), io.artifact(api.F.__file__)])
     elif family == 'special':
         inputs.append(io.artifact(R.D.SPECIAL.D.__file__))

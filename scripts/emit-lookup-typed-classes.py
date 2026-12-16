@@ -17,8 +17,7 @@ BATCH = load('emit-lookup-hidden-batch')
 SUPPORT = load('lookup-field-flow-support')
 PLAN = load('lookup-typed-invoke-plan')
 require = SUPPORT.require
-RESERVE = {'bound_double': SUPPORT.FLOW.reserve_bound_double,
-           'reference_double': SUPPORT.FLOW.reserve_reference_double}
+RESERVE = SUPPORT.FLOW.TYPED_RESERVATIONS
 
 
 def _check_inputs(context, family, prep, ns, proof, template, originals, fields, normal):
