@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 链接处理器缓存排序函数并重新运行服务端（v1125）
+
+[三次无账号启动](CPU_CACHE_LINK.md)均越过了先前的工厂调用，停在 `LogicalProcessor.getPhysicalPackageNumber()`。该方法已单独翻译为汇编，尚未装入本次运行的程序。
+
 ## 为处理器缓存排序函数生成运行时数据（v1124）
 
 [运行时校验](CPU_CACHE_RUNTIME.md)已核对构造方法、工厂和 `apply` 的跟踪记录、方法表和分派入口。排序函数仍需接入下一次实际构建，最近一次启动结果见 [v1122](JNA_WBEM_VT_TYPE.md)。

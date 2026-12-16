@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/CPU_CACHE_RUNTIME.md) · Runtime metadata for the CPU cache sort key function passed offline checks. Linking and a new startup test are still pending.
+[Latest progress](docs/CPU_CACHE_LINK.md) · Three native startup runs passed the CPU cache sort key factory. Startup now stops while reading the physical CPU package ID.
 
 ## Documentation (Chinese)
 
