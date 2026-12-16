@@ -8,7 +8,7 @@ import hashlib
 import importlib.util
 import inspect
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import sys
 import types
@@ -50,6 +50,50 @@ def checked(ref):
 
 def checked_json(ref,value):
     require(json.loads(checked(ref).read_bytes())==value,'Complete supplied Source view changed')
+
+
+def _project_root(path):
+    """The batch and the pinned prefix must both live inside project storage."""
+    require(isinstance(path, str) and path.count('\\.boom\\') == 1, 'Expected one project storage directory')
+    root, suffix = path.split('\\.boom\\')
+    require(re.fullmatch(r'[A-Za-z]:\\.+', root) and suffix and str(PureWindowsPath(path)) == path
+            and '..' not in PureWindowsPath(path).parts, 'Expected an absolute canonical project path')
+    return root
+
+
+def checked_prefix(ref, prefix):
+    """Allow an intact project move without rebasing any class or method identities."""
+    original = json.loads(checked(ref).read_bytes())
+    if original == prefix:
+        return
+    batch = original.get('base', {}).get('batch')
+    old = _project_root(batch)
+    current = _project_root(ref['path'])
+    require(old != current, 'Complete supplied Source view changed')
+
+    def move(path):
+        if not isinstance(path, str) or not path.startswith(old + '\\'):
+            return path
+        require(str(PureWindowsPath(path)) == path and '..' not in PureWindowsPath(path).parts,
+                'Noncanonical project input')
+        return current + path[len(old):]
+
+    def relocate(value):
+        if isinstance(value, list):
+            for item in value:
+                relocate(item)
+        if isinstance(value, dict):
+            if 'path' in value and 'digest' in value:
+                value['path'] = move(value['path'])
+            for item in value.values():
+                relocate(item)
+
+    base = original['base']
+    for name in ('batch', 'plan'):
+        if name in base:
+            base[name] = move(base[name])
+    relocate(original)
+    require(original == prefix, 'Only the project directory of pinned inputs may change')
 
 
 def fields(g):
@@ -240,7 +284,7 @@ def failure_storage(plan,records,prior):
 
 def namespace(parent_ref,parent,prior_ref,prior,prefix_ref,prefix,record_inputs,root_storage_plan):
     """Validate one explicit batch. Never assigns IDs or writes a real namespace."""
-    checked_json(parent_ref,parent);checked_json(prior_ref,prior);checked_json(prefix_ref,prefix)
+    checked_json(parent_ref,parent);checked_json(prior_ref,prior);checked_prefix(prefix_ref,prefix)
     require(prior['base_prefix']==prefix_ref and parent['linked']and parent['inputs_before_after_equal']and parent['root_spans']>0,
         'Explicit linked parent Source view; this is not graph/run admission')
     before=ledger(prefix,prior)

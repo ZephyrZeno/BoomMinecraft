@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 sys.dont_write_bytecode=True
@@ -20,6 +21,76 @@ candidate=Path(__file__).resolve().parents[1]/'scripts/post-hidden-normal-batch-
 if not candidate.is_file():candidate=ROOT/'scripts/post-hidden-normal-batch-runtime-source.py'
 spec=importlib.util.spec_from_file_location('normal669_batch_tests_API',candidate)
 A=importlib.util.module_from_spec(spec);sys.modules[spec.name]=A;spec.loader.exec_module(A)
+
+
+class MovedPrefix(unittest.TestCase):
+    old = r'C:\work\original'
+    current = r'F:\moved'
+    ref = dict(path=current + r'\.boom\generated\prefix.json')
+
+    def prefix(self, root):
+        return dict(base=dict(batch=root + r'\.boom\batch', plan=root + r'\.boom\plan'),
+                    generated=[dict(type_id=11, class_file=dict(path=root + r'\.boom\generated\0.class',
+                                                                digest=dict(size=12, sha256='a' * 64)))],
+                    script=dict(path=root + r'\scripts\generator.py', digest={'size': 7}),
+                    external=dict(path=r'D:\Dev\compiler.exe', digest={'size': 8}),
+                    literal=dict(path=self.old + r'\.boom\not-a-reference'))
+
+    def check(self, original, supplied):
+        raw = json.dumps(original).encode()
+        with patch.object(A, 'checked') as read:
+            read.return_value.read_bytes.return_value = raw
+            A.checked_prefix(self.ref, supplied)
+            read.assert_called_once_with(self.ref)
+
+    def test_exact_move_including_nested_references(self):
+        supplied = self.prefix(self.current)
+        self.check(self.prefix(self.old), supplied)
+        self.assertEqual(supplied, self.prefix(self.current))
+
+    def test_reject_wrong_destination_or_partial_move(self):
+        original = self.prefix(self.old)
+        moved = self.prefix(self.current)
+        moved['base']['plan'] = original['base']['plan']
+        for value in (self.prefix(r'F:\other'), moved):
+            with self.assertRaises(ValueError):
+                self.check(original, value)
+
+    def test_reject_substitution_of_identity_digest_or_file(self):
+        for field in ('id', 'digest', 'class', 'tool', 'literal'):
+            value = self.prefix(self.current)
+            row = value['generated'][0]
+            if field == 'id':
+                row['type_id'] += 1
+            elif field == 'digest':
+                row['class_file']['digest']['size'] += 1
+            elif field == 'class':
+                row['class_file']['path'] += '.other'
+            elif field == 'tool':
+                value['external']['path'] = self.current + r'\compiler.exe'
+            else:
+                value['literal']['path'] = self.current + r'\.boom\not-a-reference'
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check(self.prefix(self.old), value)
+
+    def test_reject_noncanonical_source_and_root_prefix_collision(self):
+        for suffix in (r'\.boom\..\different', r'\.boom\.\different', r'2\.boom\same-prefix'):
+            original, supplied = self.prefix(self.old), self.prefix(self.current)
+            original['script']['path'] = self.old + suffix
+            supplied['script']['path'] = self.current + suffix
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                self.check(original, supplied)
+
+    def test_original_prefix_still_requires_its_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'prefix.json'
+            data = json.dumps(self.prefix(self.old)).encode()
+            path.write_bytes(data)
+            ref = dict(path=str(path), digest=dict(size=len(data), sha256=hashlib.sha256(data).hexdigest()))
+            A.checked_prefix(ref, self.prefix(self.old))
+            path.write_bytes(data + b' ')
+            with self.assertRaises(ValueError):
+                A.checked_prefix(ref, self.prefix(self.old))
 
 
 class BatchSource(unittest.TestCase):

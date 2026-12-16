@@ -181,8 +181,7 @@ def record_semantics(record, blob):
 
 def _source_domain(sources, prefix, prior):
     require(sources.base == prefix['base'], 'Exact original Source domain required')
-    require(json.loads(A.checked(prior['base_prefix']).read_bytes()) == prefix,
-            'Complete retained prefix must match its pinned Source')
+    STATIC.B.checked_prefix(prior['base_prefix'], prefix)
     return ledger(prefix, prior)
 
 
