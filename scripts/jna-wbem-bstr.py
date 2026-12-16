@@ -150,5 +150,7 @@ def decode(data, prop):
     require(attempts == lengths + copies + rejected, 'Unbalanced BSTR reads')
     if lengths or copies:
         require(prop['published'] and prop['published'] == prop['cleared'] and not prop['live']
-                and prop['thread'] == prop['drain_thread'] != 0, 'Missing BSTR owner or cleanup')
+                and prop['thread'] != 0 and (prop['thread'] == prop['drain_thread']
+                or (not prop['drain_thread'] and prop.get('explicit_clears') == prop['cleared'])),
+                'Missing BSTR owner or cleanup')
     return dict(attempts=attempts, lengths=lengths, copies=copies, rejected=rejected)

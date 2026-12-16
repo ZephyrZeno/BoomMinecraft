@@ -123,7 +123,7 @@ def project(shared, entry, proof):
     return shared, entry
 
 
-def decode(data, com, rows, reader):
+def decode(data, com, rows, reader, *, explicit=None):
     require(len(data) == 128, 'Wrong WMI Get report size')
     words = struct.unpack('<32I', data)
     require(words[:4] == (0x47574e4a, 1, 128, R.SLOT), 'Wrong property reader ABI')
@@ -147,7 +147,12 @@ def decode(data, com, rows, reader):
                 rows['thread'] == rows['drain_thread'] != 0, 'Wrong apartment for property call')
     else:
         require(not r['thread'], 'Unexpected property thread')
-    require(r['drain_thread'] == (r['thread'] if r['cleared'] else 0)
+    cleared = explicit['cleared'] if explicit else 0
+    require(0 <= cleared <= r['cleared'] and (not cleared or explicit['thread'] == r['thread'] != 0),
+            'Explicit clear count or thread differs from property owner')
+    if cleared:
+        r['explicit_clears'] = cleared
+    require(r['drain_thread'] == (r['thread'] if r['cleared'] > cleared else 0)
             and (r['created'] or not (r['vartype'] or r['cimtype'] or r['clear_status']))
             and r['vartype'] <= 65535 and not r['clear_status'] & 0x80000000,
             'Invalid property cleanup')

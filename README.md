@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_POINTER_BYTE_ARRAY.md) · 三次启动均完成 WMI 字符串字节复制，随后停在一次 JNA 调用。
+[最新进展](docs/JNA_WBEM_VARIANT_CLEAR.md) · 三次启动均成功释放 WMI 属性值，随后停在读取 COM 函数指针处。
 
 ## 文档
 
