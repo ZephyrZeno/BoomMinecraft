@@ -45,6 +45,38 @@ class ReferenceLinks(unittest.TestCase):
         self.assertEqual(plan['targets'], [21, 40])
         self.assertEqual(plan['tables']['15']['rows'][-1]['error'], 4)
 
+    def add_initializer(self):
+        self.request['required_class_ids'] = [9]
+        self.current['selected_classes'].append(dict(
+            class_id=9, source_sha256='host', diagnostic=None,
+            initializer=dict(method=90, code_sha256='body', assembly_emitted=True)))
+        self.current['selected_methods']['90'] = dict(
+            class_id=9, name='<clinit>', descriptor='()V', source_sha256='host', code_sha256='body')
+
+    def test_class_initializer_is_separate_from_virtual_targets(self):
+        self.add_initializer()
+        plan = self.plan()
+        self.assertEqual(plan['initializers'], [90])
+        self.assertEqual(plan['targets'], [21, 40])
+
+    def test_reject_unrequested_class(self):
+        self.add_initializer()
+        self.request['required_class_ids'].clear()
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_reject_wrong_initializer_body(self):
+        self.add_initializer()
+        self.current['selected_methods']['90']['code_sha256'] = 'other'
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_reject_pending_initializer(self):
+        self.add_initializer()
+        self.current['selected_classes'][-1]['initializer']['assembly_emitted'] = False
+        with self.assertRaises(ValueError):
+            self.plan()
+
     def test_new_site_on_existing_table(self):
         self.reuse(site=False)
         self.assertEqual(self.plan()['sites'][self.label], self.site)

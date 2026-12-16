@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 引用类型与静态初始化（v1106）
+
+[本轮记录](JNA_WIN32_REFERENCE_LINKS.md)说明如何核对 Windows 引用类型的 62 个方法。3 次无账号启动均越过上一处构造方法，停在写入 64 位整数的 `LONGLONGByReference.setValue`。
+
 ## JNA 引用方法与 Windows 类型（v1105）
 
 [本轮记录](JNA_REFERENCE_LINKS.md)说明如何从最终程序核对构造方法和虚调用。新增的 19 个方法已接入，3 次无账号启动的错误都移到了 Windows 的长整型引用构造方法。

@@ -42,6 +42,30 @@ def _receivers(site, table, selected):
     return {int(k) for k in groups}
 
 
+def _initializer_ids(previous, current, request):
+    """Account for implicit <clinit> bodies introduced by new value classes."""
+    before = {row['class_id'] for row in previous['selected_classes']}
+    after = {row['class_id']: row for row in current['selected_classes']}
+    required = request.get('required_class_ids', [])
+    require(len(before) == len(previous['selected_classes']) and len(after) == len(current['selected_classes'])
+            and before <= after.keys() and sorted(after.keys() - before) == required,
+            'Unexpected reference class selection')
+    result = set()
+    for cid in required:
+        state = after[cid]
+        require(state['diagnostic'] is None, 'Class initialization still pending')
+        init = state['initializer']
+        if init is None:
+            continue
+        uid = init['method']
+        require(init['assembly_emitted'] and uid not in result
+                and current['selected_methods'].get(str(uid)) == dict(
+                    class_id=cid, name='<clinit>', descriptor='()V', source_sha256=state['source_sha256'],
+                    code_sha256=init['code_sha256']), 'Wrong value class initializer')
+        result.add(uid)
+    return result
+
+
 def plan(previous, current, request, calls, constructors):
     """Join the source-qualified invocation PCs to the actual selection and reflection slots."""
     require(request['verified'] and not request['dispatch_rows_pruned'] and not request['deferred_UIDs']
@@ -50,8 +74,10 @@ def plan(previous, current, request, calls, constructors):
     selected = current['selected_methods']
     roots = request['original_method_roots']
     ids = {r['UID'] for r in roots}
-    require(ids and len(ids) == len(roots) and selected.keys() - previous['selected_methods'].keys()
-            == {str(uid) for uid in ids}, 'Unexpected method additions')
+    implicit = _initializer_ids(previous, current, request)
+    require(ids and len(ids) == len(roots) and not ids & implicit
+            and selected.keys() - previous['selected_methods'].keys() == {str(uid) for uid in ids | implicit},
+            'Unexpected method additions')
     for root in roots:
         require(selected[str(root['UID'])] == dict(
             class_id=root['ClassID'], name=root['name'], descriptor=root['descriptor'],
@@ -91,7 +117,7 @@ def plan(previous, current, request, calls, constructors):
             and current['selected_dispatch_tables'].keys() - retained.keys() == tables.keys() - retained.keys(),
             'Unrelated dispatch additions')
     return dict(constructors=constructors, calls=calls, sites=sites, tables=tables,
-                ordinary=sorted(ordinary), targets=sorted(targets))
+                ordinary=sorted(ordinary), targets=sorted(targets), initializers=sorted(implicit))
 
 
 def verify(image, symbols, materialized, directory, selected, batch):
@@ -101,10 +127,16 @@ def verify(image, symbols, materialized, directory, selected, batch):
     dispatch = ENTRIES.TABLES.verify_linked(image, symbols, batch['tables'], batch['sites'])
     entries = ENTRIES.DIRECTORY.verify(image, symbols, directory, batch['targets'], selected)
     frames = {start for start, end, _ in image.frames if start < end}
+    local = {start for start, end, _ in materialized['runtime_functions'] if start < end}
+    for uid in batch['initializers']:
+        body = symbols[f'boom_m{uid}_body']
+        require(body in frames and body in local and body > 0
+                and image.virtual_section(body, 1)['flags'] & 0xa0000000 == 0x20000000,
+                'Class initializer has no local executable method body')
     for entry in entries:
         require(entry['state'] == 1 and entry['entry_RVA'] and not entry['diagnostic_RVA'],
                 'Reference target still points at a diagnostic')
         flags = directory['rows'][entry['index']][2]
         entry['route'] = ENTRIES.instance_entry(image, symbols, entry['UID'], flags, frames)
     return dict(verified=True, constructors=constructors, calls=calls, dispatch=dispatch, targets=entries,
-                new_ordinary_methods=batch['ordinary'], execution_inferred=False)
+                new_ordinary_methods=batch['ordinary'], initializers=batch['initializers'], execution_inferred=False)
