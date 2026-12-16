@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/ADVAPI32_STARTUP.md) · 原生服务端已通过 `Advapi32` 代理初始化，随后在 JNA 的 `Function.invoke` 中退出。
+[最新进展](docs/ADVAPI32_STARTUP.md) · 原生服务端已通过 `Advapi32` 代理初始化，当前停在尚未实现的 `RegOpenKeyExW` 调用。
 
 ## 文档
 

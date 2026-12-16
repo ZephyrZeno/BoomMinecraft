@@ -2,7 +2,7 @@
 
 ## 原生服务端通过 Advapi32 代理初始化（v1129）
 
-[三次无账号启动](ADVAPI32_STARTUP.md)均已越过代理定义和初始化，随后在 JNA 的 `Function.invoke` 中退出。每次均有一项 `Native.invokeInt` 请求未获支持，具体的 Windows 函数仍待核对。
+[三次无账号启动](ADVAPI32_STARTUP.md)均已越过代理定义和初始化，随后在 JNA 的 `Function.invoke` 中退出。另两次独立诊断均确认未获支持的调用为 `Advapi32.RegOpenKeyExW`。
 
 ## 生成 Advapi32 接口和代理的加载数据（v1128）
 
