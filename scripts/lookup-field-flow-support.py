@@ -63,6 +63,8 @@ def adapter(io, preflight_ref, *, family='field'):
         require(proof == preflight['proof'], 'Original definition changed')
         if family == 'field':
             FLOW.getter(proof['entry_shape'])
+        elif family == 'special':
+            require(support.F.double_proof(proof), 'Expected a double argument or result')
         else:
             require(proof['entry_result_descriptor'] == 'D', 'Expected a double result')
         return proof

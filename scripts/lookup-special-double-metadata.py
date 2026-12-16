@@ -1,4 +1,4 @@
-"""Bind reflection queries and Java stack frames to a qualified double-returning definition."""
+"""Bind reflection queries and Java stack frames to a qualified definition using double."""
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,8 +26,9 @@ def _partition(namespace, family, profile, key, entry_name):
               and all(slot[key] == source and slot['definition_profile'] == profile
                       and slot['class_file'] == template['class_file']
                       and [m['name'] for m in slot['methods']] == [entry_name, '<clinit>']
-                      and slot['methods'][0]['descriptor'].endswith(')D') for slot in view['slots']),
-              'Double-return metadata cannot borrow another class or initializer')
+                      and (R.F.ROUTE.SPECIAL.double_signature(slot['methods'][0]['descriptor']) if family == 'special'
+                           else slot['methods'][0]['descriptor'].endswith(')D')) for slot in view['slots']),
+              'Method handle metadata cannot borrow another class or initializer')
     return views
 
 

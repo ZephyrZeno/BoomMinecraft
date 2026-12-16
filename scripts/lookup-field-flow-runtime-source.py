@@ -66,9 +66,14 @@ def check_objects(io, context, machine, emission_ref, prep, index, *, family='fi
                 and not support['synthetic_reference_result'] and support['ordered_call_expressions_preserved'],
                 'Expected a terminal double return with its original invokeBasic order')
     else:
-        require(family == 'special' and support['signature_kind'] == 3 and support['entry_result_descriptor'] == 'D'
+        proof = io.read(prep['definition_source'])
+        result = proof['entry_result_descriptor']
+        require(family == 'special' and support['signature_kind'] == 3 and F.ROUTE.SPECIAL.double_proof(proof)
+                and support['entry_result_descriptor'] == result
+                and ('D' not in proof['entry_shape']['parameter_descriptors'] or support['exact_double_arguments_preserved'])
                 and support['MemberName_control_from_original_helper'] and not support['double_result_is_GC_reference']
-                and not support['reference_result_is_GC_reference'], 'Expected an exact double special result')
+                and support['reference_result_is_GC_reference'] == (result == F.OBJECT),
+                'Expected exact double special arguments and return roots')
     inputs = [machine['Code_Source'], machine['support_Source']]
     roles = ('derived-hidden-original-Code-template', 'derived-Class-TYPE-static-init-literal-template')
     for part, unit, prefix in zip((source, support), machine['units'], roles, strict=True):
@@ -180,7 +185,8 @@ def special_sites(io, context, slots, ns, proof, table):
     shape = proof['entry_shape']
     ids = table['canonical_type_ids']
     sorts = io.checked(table['type_sort_table']).read_bytes()
-    require(proof['entry_result_descriptor'] == shape['entry_result_descriptor'] == 'D'
+    result = shape['entry_result_descriptor']
+    require(F.ROUTE.SPECIAL.double_proof(proof) and result in (F.OBJECT, 'I', 'D', 'V')
             and table['type_capacity'] == len(sorts) == ns['type_capacity'] and sorts[ids['D']] == 9
             and len(slots) == len(ns['slots']) > 0, 'Expected a complete set of double entry slots')
     inputs, labels = [table['type_sort_table']], set()
@@ -194,7 +200,7 @@ def special_sites(io, context, slots, ns, proof, table):
                 and model['label'] not in labels and model['caller']['id'] == reserved['type_id']
                 and model['constant'] == site['constant'] == proof['special_constant']
                 and model['descriptor'] == site['invocation_descriptor'] == shape['target_descriptor']
-                and model['full_return_type_ID'] == site['return_type_id'] == ids['D']
+                and model['full_return_type_ID'] == site['return_type_id'] == ids['Object' if result == F.OBJECT else result]
                 and all(model[k] == table[k] for k in ('source_epoch', 'namespace_token', 'type_capacity'))
                 and all(ids[k] == v for k, v in model['canonical_type_ids'].items()),
                 'The original special key must be unique and bound to the current namespace')
@@ -229,12 +235,20 @@ def replay_special(io, context, sources, kernel_origin, preflight_ref, preparati
 
 def replay_double(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref, machine_ref, *, family):
     """Replay the exact source family, parent image, emitted instructions and call metadata."""
-    require(family == 'special' or family in TYPED_DOUBLES, 'Expected a double-returning method handle')
+    require(family == 'special' or family in TYPED_DOUBLES, 'Expected a method handle using double')
     prep, emission, machine = map(io.read, (preparation, emission_ref, machine_ref))
     target = context['actual_parent_ref']
     if family == 'special':
         reserve = F.reserve_special_double
-        require(emission['real_double_result_preserved'] and emission['double_result_not_reference_in_all_maps']
+        original = io.read(prep['definition_source'])
+        shape = original['entry_shape']
+        require(F.ROUTE.SPECIAL.double_proof(original)
+                and ('D' not in shape['parameter_descriptors'] or
+                     (emission.get('real_double_arguments_preserved') and
+                      emission.get('double_arguments_not_references_in_all_maps')))
+                and (shape['entry_result_descriptor'] != 'D' or
+                     (emission.get('real_double_result_preserved') and
+                      emission.get('double_result_not_reference_in_all_maps')))
                 and emission['compiler_receipt'] == prep['compiler_receipt'], 'Expected a verified special emission')
     else:
         reserve = F.reserve_reference_double if family == 'reference_double' else F.reserve_bound_double

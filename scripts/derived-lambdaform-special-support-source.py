@@ -16,7 +16,7 @@ B,H,require=V.B,V.H,F.require
 
 
 def _key(site):
-    if site['invocation_descriptor'].endswith(')D'):
+    if F.double_signature(site['invocation_descriptor']):
         model=site['key_model']
         require(model['descriptor']==site['invocation_descriptor'],'Original special double descriptor required')
         return model,D.validate_model(model)
@@ -27,7 +27,11 @@ def _key(site):
 # This projection is local to the special profile, including its embedded key.
 _descriptor,DESCRIPTOR_SOURCE_INVERSE=H.project(B._dmh_descriptor,[
     ('(?:Ljava/lang/Object;|V|I)', '(?:Ljava/lang/Object;|V|I|D)'),
-    ('an Object or void result','an Object, void, int or double result')],{})
+    ('(?:Ljava/lang/Object;|I)*', '(?:Ljava/lang/Object;|I|D)*'),
+    ('MemberName;|I"', 'MemberName;|I|D"'),
+    ("'I': 109940", "'I': 109940, 'D': 109943"),
+    ('Object/I inputs and an Object or void result','Object/I/D inputs and an Object, void, int or double result'),
+    ('reference/I argument vector','reference/I/D argument vector')],{})
 _validate,VALIDATOR_SOURCE_INVERSE=H.project(B._validated_slots,[
     ("expected_return = 109940 if special",
      "expected_return = 109943 if special and site['invocation_descriptor'].endswith(')D') else 109940 if special")
@@ -64,7 +68,7 @@ def validate(sources,namespace,carrier,definition_source):
         require(compiled['methods'][0]['code_sha256']==proof['entry_Code_SHA256']and compiled['methods'][1]['code_sha256']==proof['initializer_Code_SHA256']and
                 compiled['methods'][0]['original_PC_sequence']==[op['pc']for op in shape['program']],'Every original Code byte and instruction required')
         maps=[{key:row[key]for key in('pc','local_slots','operand_values')}for row in compiled['methods'][0]['reference_maps']]
-        require(maps==shape['expected_reference_maps'],'Complete original Object/I/control root flow must equal compiler maps')
+        require(maps==shape['expected_reference_maps'],'Complete original Object/I/D/control root flow must equal compiler maps')
         site=compiled['call_sites'][0]
         require(site['constant']==proof['special_constant']and site['signature_kind']==3 and site['source_opcode']==184 and
                 site['invocation_descriptor']==shape['target_descriptor']and site['raw_argument_count']==shape['argument_count']and
@@ -88,5 +92,6 @@ def assembly(sources,namespace,carrier,definition_source,epoch,token,root_symbol
                   initializer_adapter_Source=ASSEMBLY_SOURCE_INVERSE,entry_result_descriptor=proof['entry_result_descriptor'],
                   descriptor_Source_inverse=DESCRIPTOR_SOURCE_INVERSE,double_result_is_GC_reference=False,
                   int_result_is_GC_reference=False,reference_result_is_GC_reference=proof['entry_result_descriptor']==F.OBJECT,
-                  exact_int_arguments_preserved=True,MemberName_control_from_original_helper=True)
+                  exact_int_arguments_preserved=True,exact_double_arguments_preserved=True,
+                  MemberName_control_from_original_helper=True)
     return result

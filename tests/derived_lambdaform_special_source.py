@@ -34,7 +34,7 @@ def run(args):
     for label,patch in [('insufficient locals',dict(max_locals=3)),('insufficient stack',dict(max_stack=0)),('handlers require CFG proof',dict(handlers=[dict(start=0,end=1,target=1,catch_type=None)]))]:reject(label,lambda patch=patch:F.entry_shape(View(patch=patch)))
     for label,at,values in [('I loaded as Object',iload['pc'],[45]),('void return relabeled I',shape['return_PC'],[172]),('void return relabeled Object',shape['return_PC'],[176]),('stack underflow',0,[75]),('unqualified branch',0,[167,0,3]),('control from unrelated input',member_load['pc'],[25,0])]:
         changed=code[:at]+bytes(values)+code[at+len(values):];reject(label,lambda changed=changed:F.entry_shape(View(changed)))
-    for descriptor in ['(Ljava/lang/Object;Ljava/lang/Object;Z)V','(Ljava/lang/Object;Ljava/lang/Object;J)V','(Ljava/lang/Object;Ljava/lang/Object;F)V','(Ljava/lang/Object;Ljava/lang/Object;D)V','(Ljava/lang/Object;Ljava/lang/Object;)Z','(Ljava/lang/Object;)V']:
+    for descriptor in ['(Ljava/lang/Object;Ljava/lang/Object;Z)V','(Ljava/lang/Object;Ljava/lang/Object;J)V','(Ljava/lang/Object;Ljava/lang/Object;F)V','(Ljava/lang/Object;Ljava/lang/Object;[D)V','(Ljava/lang/Object;Ljava/lang/Object;)Z','(Ljava/lang/Object;)V']:
         reject('outside exact special descriptor '+descriptor,lambda descriptor=descriptor:F.entry_parameters(descriptor))
     for old_path in args.regression_class:
         ref=F.A.artifact(old_path);previous=F.C.I.Source(F.A.checked(ref).read_bytes());old=F.entry_shape(previous);good('retained_actual_special_'+old['entry_result_descriptor'],bool(old['expected_reference_maps']));inputs.append(ref)

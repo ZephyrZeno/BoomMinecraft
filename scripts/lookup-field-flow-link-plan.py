@@ -62,8 +62,9 @@ def _check_order(expected, reviewed):
 def special_calls(proof, slots, compiled_slots, reviewed):
     """Derive the per-caller wrapper and both helper calls from original instructions."""
     shape = proof['entry_shape']
-    require(proof['signature_kind'] == 3 and proof['entry_result_descriptor'] == 'D'
-            and shape['entry_result_descriptor'] == 'D' and proof['special_declaration']['declaration_uid'] == 46749
+    descriptor = '(' + ''.join(shape['parameter_descriptors']) + ')' + shape['entry_result_descriptor']
+    require(proof['signature_kind'] == 3 and R.F.ROUTE.SPECIAL.double_proof(proof)
+            and proof['special_declaration']['declaration_uid'] == 46749
             and len(slots) == len(compiled_slots) > 0, 'Expected original special double entry')
     init = [op for op in proof['original_initializer_program'] if op['opcode'] == 184]
     require(len(init) == 1 and init[0]['operand'] == dict(Constant=proof['classdata_constant']),
@@ -80,7 +81,7 @@ def special_calls(proof, slots, compiled_slots, reviewed):
         model = site['key_model']
         raw = R.D.SPECIAL.D.validate_model(model)
         require(entry['name'] == 'invokeSpecial' and clinit['name'] == '<clinit>'
-                and entry['descriptor'].endswith(')D') and site['label'] == model['label'] == label
+                and entry['descriptor'] == descriptor and site['label'] == model['label'] == label
                 and model['key_symbol'] == site['key_symbol'] == symbol and model['caller']['id'] == typ
                 and model['descriptor'] == shape['target_descriptor'] and site['constant'] == model['constant'] == cp
                 and site['occurrences'] == [dict(method_ordinal=0, PC=shape['special_PC'], opcode=184)],

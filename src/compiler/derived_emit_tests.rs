@@ -1598,8 +1598,19 @@ fn static_full_key_long_does_not_widen_virtual_or_special_keys() {
 }
 
 fn static_key_fp_fixture(parameters: &str, loads: &[u8], max_slots: u16) -> Fixture {
+    static_key_fp_result_fixture(parameters, loads, max_slots, "I", 0xac)
+}
+
+fn static_key_fp_result_fixture(
+    parameters: &str,
+    loads: &[u8],
+    max_slots: u16,
+    result: &str,
+    return_op: u8,
+) -> Fixture {
     let mut f = static_key_result_fixture("I", 0xac);
-    let descriptor = format!("(Ljava/lang/Object;{parameters}Ljava/lang/invoke/MemberName;)I");
+    let descriptor =
+        format!("(Ljava/lang/Object;{parameters}Ljava/lang/invoke/MemberName;){result}");
     let mut bytes = f.template.input.class_file.read_verified().unwrap();
     replace_fixture_utf(
         &mut bytes,
@@ -1610,7 +1621,7 @@ fn static_key_fp_fixture(parameters: &str, loads: &[u8], max_slots: u16) -> Fixt
     assert_eq!(&bytes[at - 12..at], &[0, 0, 0, 19, 0, 3, 0, 3, 0, 0, 0, 7]);
     assert_eq!(&bytes[at..at + 4], &[0x2a, 0x1b, 0x2c, 0xb8]);
     let mut code = loads.to_vec();
-    code.extend_from_slice(&[0xb8, bytes[at + 4], bytes[at + 5], 0xac]);
+    code.extend_from_slice(&[0xb8, bytes[at + 4], bytes[at + 5], return_op]);
     let tail = bytes[at + 7..].to_vec();
     bytes.truncate(at);
     bytes[at - 12..at - 8].copy_from_slice(&(12 + code.len() as u32).to_be_bytes());
@@ -1695,77 +1706,145 @@ fn static_full_key_mixed_fp_long_keeps_logical_arguments_and_category2_slots() {
     );
 }
 
-#[test]
-fn static_full_key_fp_does_not_widen_virtual_or_special_keys() {
-    for (parameter, loads, max_slots) in
-        [("F", [0x2a, 0x23, 0x2c], 3), ("D", [0x2a, 0x27, 0x2d], 4)]
-    {
-        for kind in [1, 3] {
-            let mut f = static_key_fp_fixture(parameter, &loads, max_slots);
-            let Binding::StaticKeySignaturePolymorphic {
-                constant,
-                holder,
-                declared_slot,
-                declaration_uid,
-                label,
-                source_proof,
-            } = f.plan.bindings.remove(0)
-            else {
-                unreachable!()
-            };
-            let name = if kind == 1 {
-                "linkToVirtual"
-            } else {
-                "linkToSpecial"
-            };
-            let mut caller = f.template.input.class_file.read_verified().unwrap();
-            replace_fixture_utf(&mut caller, "linkToStatic", name);
-            rebind_fixture_capture(&mut f, &caller);
-            let target = f
-                .plan
-                .original_types
-                .iter_mut()
-                .find(|ty| ty.runtime_type_id == holder)
-                .unwrap();
-            let mut bytes = target.class_file.read_verified().unwrap();
-            replace_fixture_utf(&mut bytes, "linkToStatic", name);
-            target.class_file = write(f.dir.path(), "OtherFpKey.class", &bytes);
-            let mut proof: serde_json::Value =
-                serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
-            proof["source_signature_kind"] = serde_json::json!(kind);
-            let source_proof = write(
-                f.dir.path(),
-                "other-fp-key.json",
-                &serde_json::to_vec(&proof).unwrap(),
-            );
-            f.plan.bindings.push(if kind == 1 {
-                Binding::StaticVirtualSignaturePolymorphic {
-                    constant,
-                    holder,
-                    declared_slot,
-                    declaration_uid,
-                    label,
-                    source_proof,
-                }
-            } else {
-                Binding::StaticSpecialSignaturePolymorphic {
-                    constant,
-                    holder,
-                    declared_slot,
-                    declaration_uid,
-                    label,
-                    source_proof,
-                }
-            });
-            assert!(
-                format!(
-                    "{:#}",
-                    emit(&f.template, &f.definition, &f.plan).err().unwrap()
-                )
-                .contains("exact F/D arguments only for kind2")
-            );
+fn rebind_fp_key(mut f: Fixture, kind: u8) -> Fixture {
+    let Binding::StaticKeySignaturePolymorphic {
+        constant,
+        holder,
+        declared_slot,
+        declaration_uid,
+        label,
+        source_proof,
+    } = f.plan.bindings.remove(0)
+    else {
+        unreachable!()
+    };
+    let name = if kind == 1 {
+        "linkToVirtual"
+    } else {
+        "linkToSpecial"
+    };
+    let mut caller = f.template.input.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut caller, "linkToStatic", name);
+    rebind_fixture_capture(&mut f, &caller);
+    let target = f
+        .plan
+        .original_types
+        .iter_mut()
+        .find(|ty| ty.runtime_type_id == holder)
+        .unwrap();
+    let mut bytes = target.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut bytes, "linkToStatic", name);
+    target.class_file = write(f.dir.path(), "OtherFpKey.class", &bytes);
+    let mut proof: serde_json::Value =
+        serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+    proof["source_signature_kind"] = serde_json::json!(kind);
+    let source_proof = write(
+        f.dir.path(),
+        "other-fp-key.json",
+        &serde_json::to_vec(&proof).unwrap(),
+    );
+    f.plan.bindings.push(if kind == 1 {
+        Binding::StaticVirtualSignaturePolymorphic {
+            constant,
+            holder,
+            declared_slot,
+            declaration_uid,
+            label,
+            source_proof,
         }
+    } else {
+        Binding::StaticSpecialSignaturePolymorphic {
+            constant,
+            holder,
+            declared_slot,
+            declaration_uid,
+            label,
+            source_proof,
+        }
+    });
+    f
+}
+
+#[test]
+fn static_fp_keys_keep_virtual_and_special_type_limits() {
+    for (parameter, loads, max_slots, kind) in [
+        ("F", [0x2a, 0x23, 0x2c], 3, 1),
+        ("D", [0x2a, 0x27, 0x2d], 4, 1),
+        ("F", [0x2a, 0x23, 0x2c], 3, 3),
+    ] {
+        let f = rebind_fp_key(static_key_fp_fixture(parameter, &loads, max_slots), kind);
+        assert!(
+            format!(
+                "{:#}",
+                emit(&f.template, &f.definition, &f.plan).err().unwrap()
+            )
+            .contains("exact F arguments only for kind2")
+        );
     }
+}
+
+#[test]
+fn special_double_argument_is_one_value_but_two_local_slots() {
+    for (result, opcode) in [("V", 0xb1), ("I", 0xac), ("D", 0xaf)] {
+        let f = rebind_fp_key(
+            static_key_fp_result_fixture("D", &[0x2a, 0x27, 0x2d], 4, result, opcode),
+            3,
+        );
+        let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+        assert!(out.assembly.contains("call boom_static_sigpoly_test\n"));
+        let maps = &out.methods[0].reference_maps;
+        assert!(maps.iter().all(|m| m.local_slots == [0, 3]));
+        assert_eq!(
+            maps.iter().find(|m| m.pc == 3).unwrap().operand_values,
+            [0, 2]
+        );
+        assert!(
+            maps.iter()
+                .find(|m| m.pc == 6)
+                .unwrap()
+                .operand_values
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn special_mixed_double_arguments_keep_the_terminal_member_name() {
+    let f = rebind_fp_key(
+        static_key_fp_result_fixture("DID", &[0x2a, 0x27, 0x1d, 0x18, 4, 0x19, 6], 7, "V", 0xb1),
+        3,
+    );
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    let call = out.methods[0]
+        .reference_maps
+        .iter()
+        .find(|m| m.pc == 7)
+        .unwrap();
+    assert_eq!(call.local_slots, [0, 6]);
+    assert_eq!(call.operand_values, [0, 4]);
+}
+
+#[test]
+fn special_double_rejects_bad_loads_and_foreign_method_names() {
+    for loads in [[0x2a, 0x28, 0x2d], [0x2a, 0x1b, 0x2d], [0x2a, 0x27, 0x2c]] {
+        let f = rebind_fp_key(static_key_fp_fixture("D", &loads, 4), 3);
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
+    let mut f = rebind_fp_key(static_key_fp_fixture("D", &[0x2a, 0x27, 0x2d], 4), 3);
+    let mut caller = f.template.input.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut caller, "linkToSpecial", "linkToStatic");
+    rebind_fixture_capture(&mut f, &caller);
+    let target = f
+        .plan
+        .original_types
+        .iter_mut()
+        .find(|t| t.runtime_type_id == 40001)
+        .unwrap();
+    let mut bytes = target.class_file.read_verified().unwrap();
+    replace_fixture_utf(&mut bytes, "linkToSpecial", "linkToStatic");
+    target.class_file = write(f.dir.path(), "WrongSpecial.class", &bytes);
+    let error = emit(&f.template, &f.definition, &f.plan).err().unwrap();
+    assert!(format!("{error:#}").contains("requires linkToSpecial"));
 }
 
 fn rebind_fixture_capture(f: &mut Fixture, bytes: &[u8]) {

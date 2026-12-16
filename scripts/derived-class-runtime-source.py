@@ -161,7 +161,7 @@ def _method_pair(methods,injected=False,generic=False,virtual=False,static_init=
 
 
 def _special_double_pair(slot):
-    """Only admit a double-returning special entry qualified for this class."""
+    """Only admit a special entry with a double argument or result qualified for this class."""
     methods = slot['methods']
     require(slot.get('definition_profile') == 'lambdaform-dmh-special' and slot.get('special_entry_source')
             and slot['runtime_class_name'] == 'java.lang.invoke.LambdaForm$DMH/0x' + format(slot['type_id'], '016x'),
@@ -170,11 +170,13 @@ def _special_double_pair(slot):
     entry, initializer = methods
     require(source['verified'] and source['profile'] == slot['definition_profile']
             and source['class_file'] == slot['class_file'] and source['signature_kind'] == 3
-            and source['entry_result_descriptor'] == source['entry_shape']['entry_result_descriptor'] == 'D'
+            and source['entry_result_descriptor'] == source['entry_shape']['entry_result_descriptor']
+            and source['entry_result_descriptor'] in ('D', 'I', 'V', 'Ljava/lang/Object;')
+            and (source['entry_result_descriptor'] == 'D' or 'D' in source['entry_shape']['parameter_descriptors'])
             and source['entry_Code_SHA256'] == entry['code_sha256']
             and source['initializer_Code_SHA256'] == initializer['code_sha256'],
             'Special slot must retain the qualified class, entry and initializer')
-    descriptor = '(' + ''.join(source['entry_shape']['parameter_descriptors']) + ')D'
+    descriptor = '(' + ''.join(source['entry_shape']['parameter_descriptors']) + ')' + source['entry_result_descriptor']
     require((entry['name'], entry['access'], entry['descriptor']) == ('invokeSpecial', 8, descriptor)
             and (initializer['name'], initializer['access'], initializer['descriptor']) == ('<clinit>', 8, '()V'),
             'Expected the original static special entry and ClassData initializer')
@@ -237,7 +239,7 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     elif generic:
         require(name=='java.lang.invoke.LambdaForm$MH/0x'+format(type_id,'016x'),
                 'Generic static-entry source remains in the original MH Class domain')
-    if methods[0]['name']=='invokeSpecial' and methods[0]['descriptor'].endswith(')D'):
+    if methods[0]['name']=='invokeSpecial' and 'D' in methods[0]['descriptor']:
         _special_double_pair(slot)
     else:
         _method_pair(methods,injected,generic,slot.get('definition_profile')=='lambdaform-dmh-virtual',slot.get('definition_profile')=='lambdaform-dmh-static-init',slot.get('definition_profile')=='lambdaform-dmh-static-key')

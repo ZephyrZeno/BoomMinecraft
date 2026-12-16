@@ -1802,24 +1802,34 @@ impl StaticLinker for Environment<'_> {
                 let method_type = symbolic::MethodType::parse(descriptor)?;
                 // A special call already carries its receiver. MemberName is
                 // control data in the last slot, never the receiver itself.
-                if matches!(signature.result, Type::F64) {
+                let special_double_arg = signature_kind == 3
+                    && method_type.parameters.contains(&symbolic::JavaType::Double);
+                if matches!(signature.result, Type::F64) || special_double_arg {
                     ensure!(
                         signature_kind == 3
                             && owner == "java/lang/invoke/MethodHandle"
                             && name == "linkToSpecial"
                             && method.descriptor == "([Ljava/lang/Object;)Ljava/lang/Object;"
-                            && matches!(method_type.result, symbolic::JavaType::Double)
+                            && (matches!(
+                                method_type.result,
+                                symbolic::JavaType::Double
+                                    | symbolic::JavaType::Int
+                                    | symbolic::JavaType::Void
+                            ) || matches!(&method_type.result, symbolic::JavaType::Object(name)
+                                if name == "java/lang/Object"))
                             && method_type.parameters.len() >= 2
                             && matches!(method_type.parameters.first(),
                                 Some(symbolic::JavaType::Object(name)) if name == "java/lang/Object")
                             && method_type.parameters[1..method_type.parameters.len() - 1]
                                 .iter()
                                 .all(|ty| {
-                                    matches!(ty, symbolic::JavaType::Int)
-                                        || matches!(ty, symbolic::JavaType::Object(name)
+                                    matches!(
+                                        ty,
+                                        symbolic::JavaType::Int | symbolic::JavaType::Double
+                                    ) || matches!(ty, symbolic::JavaType::Object(name)
                                             if name == "java/lang/Object")
                                 }),
-                        "Double result requires linkToSpecial with an explicit Object receiver"
+                        "Double argument or result requires linkToSpecial with an explicit Object receiver"
                     );
                 }
                 ensure!(
@@ -1827,13 +1837,14 @@ impl StaticLinker for Environment<'_> {
                         && signature.arguments.len() <= 32
                         && signature.arguments.iter().all(|ty| {
                             matches!(ty, Type::I32 | Type::LinkedObject(_))
+                                || special_double_arg && matches!(ty, Type::F64)
                                 || static_key && matches!(ty, Type::I64 | Type::F32 | Type::F64)
                         })
                         && (matches!(
                             signature.result,
                             Type::LinkedObject(_) | Type::Void | Type::I32 | Type::F64
                         ) || static_key && matches!(signature.result, Type::I64)),
-                    "Signature keys support reference/I arguments, exact J arguments only for kind2, exact F/D arguments only for kind2, and a reference, void, exact I, kind2 exact J or kind3 linkToSpecial exact D result"
+                    "Signature keys support reference/I arguments, exact J arguments only for kind2, exact F arguments only for kind2, D arguments for kind2 or linkToSpecial, and a reference, void, exact I, kind2 exact J or kind3 linkToSpecial exact D result"
                 );
                 ensure!(
                     !matches!(signature.result, Type::I32)
@@ -1848,6 +1859,7 @@ impl StaticLinker for Environment<'_> {
                 ensure!(
                     method_type.parameters.iter().all(|ty| {
                         matches!(ty, symbolic::JavaType::Int | symbolic::JavaType::Object(_))
+                            || special_double_arg && matches!(ty, symbolic::JavaType::Double)
                             || static_key
                                 && matches!(
                                     ty,
@@ -1856,7 +1868,7 @@ impl StaticLinker for Environment<'_> {
                                         | symbolic::JavaType::Double
                                 )
                     }),
-                    "Signature-key primitive arguments require exact I, or exact J/F/D for kind2"
+                    "Signature-key primitive arguments require exact I, or exact J/F/D for kind2 or D for linkToSpecial"
                 );
                 ensure!(
                     matches!(method_type.parameters.last(), Some(symbolic::JavaType::Object(name))

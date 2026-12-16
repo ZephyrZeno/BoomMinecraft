@@ -16,16 +16,23 @@ peers,PEER_SOURCE_INVERSE=H.project(V.peers,[],dict(F=peer_f))
 
 
 def arguments(source,raw,values,integer,ffi):
-    return(integer*len(source.entry_parameters(raw.methods[0]['descriptor'])))(*(ffi.addressof(values[i])if kind==source.OBJECT else 0xfedcba9880000001 for i,kind in enumerate(source.entry_parameters(raw.methods[0]['descriptor']))))
+    types_=source.entry_parameters(raw.methods[0]['descriptor'])
+    return (integer*len(types_))(*(ffi.addressof(values[i]) if kind==source.OBJECT
+                                   else 0xfedcba9880000001 if kind=='I' else 0xc004000000000000+i
+                                   for i,kind in enumerate(types_)))
 
 
 def expected_arguments(source,raw,argv):
     """Independent value replay discovers actual receiver/user forwarding order."""
-    parameters=source.entry_parameters(raw.methods[0]['descriptor']);locals_=dict(enumerate(int(value)&0xffffffff if kind=='I'else value for kind,value in zip(parameters,argv)));stack=[];member=object()
+    parameters=source.entry_parameters(raw.methods[0]['descriptor'])
+    locals_={};stack=[];member=object();slot=0
+    for kind,value in zip(parameters,argv,strict=True):
+        locals_[slot]=int(value)&0xffffffff if kind=='I' else value
+        slot+=2 if kind=='D' else 1
     for op in source.C.I.stream(raw.code(raw.methods[0])['bytes']):
         opcode=op['opcode']
-        if opcode in(25,42,43,44,45,21,26,27,28,29):stack.append(locals_[op['operand']['Local']])
-        elif opcode in(58,75,76,77,78,54,59,60,61,62):locals_[op['operand']['Local']]=stack.pop()
+        if opcode in(25,42,43,44,45,21,26,27,28,29,24,38,39,40,41):stack.append(locals_[op['operand']['Local']])
+        elif opcode in(58,75,76,77,78,54,59,60,61,62,57,71,72,73,74):locals_[op['operand']['Local']]=stack.pop()
         elif opcode==1:stack.append(0)
         elif 2<=opcode<=8:stack.append((opcode-3)&0xffffffff)
         elif opcode==89:stack.append(stack[-1])
@@ -48,8 +55,21 @@ SCALARS="""            integer_slots=[i for i,kind in enumerate(F.entry_paramete
                     good(name,'exact_I_argument_'+str(position)+'_'+str(bits),result==0 and context.kind==context.pending==0 and context.depth==3 and
                         [g['arg'+str(i)].value for i in range(count)]==expected_arguments(F,raw,changed)+[T.addressof(member)])
             for field,value in(('kind',23),('pending',0x123456789ABC)):"""
-# Check raw Java result slots to preserve signed zero, subnormals and NaN payloads.
-DOUBLE_BITS = (0, 1, 0x8000000000000000, 0x8000000000000001, 0x3ff0000000000000,
+DOUBLE_INPUTS="""            for position,kind in enumerate(shape['parameter_descriptors']):
+                if kind!='D':continue
+                for bits in DOUBLE_BITS:
+                    changed=(U64*count)(*argv);changed[position]=bits;before=bytes(changed)
+                    expected=expected_arguments(F,raw,changed)+[T.addressof(member)]
+                    reset();context=ctx();g['virtual_result'].value=0x4008000000000000
+                    result=call(name,context,changed)
+                    good(name,'exact_D_argument_'+str(position)+'_'+str(bits),
+                         result==(0 if shape['entry_result_descriptor']=='V' else 0x4008000000000000) and
+                         context.kind==context.pending==0 and context.depth==3 and bytes(changed)==before and
+                         g['key_kind'].value==3 and g['key_return'].value==(109944 if shape['entry_result_descriptor']=='V' else 109943) and
+                         [g['arg'+str(i)].value for i in range(count)]==expected)
+"""
+# Check raw Java argument and result slots to preserve signed zero, subnormals and NaN payloads.
+DOUBLE_BITS = (0, 1, 0x8000000000000000, 0x8000000000000001, 0x0010000000000000, 0x3ff0000000000000,
                0xc004000000000000, 0x7fefffffffffffff, 0x7ff0000000000000,
                0xfff0000000000000, 0x7ff8000012345678, 0xfff0000000000001)
 
@@ -65,7 +85,7 @@ _run,RUN_SOURCE_INVERSE=H.project(V.run,COMMON+[
     ("good(name,'int_bits_'+str(bits),result==bits&0xffffffff",
      "good(name,'void_ignores_result_bits_'+str(bits),result==0"),
     ("g['key_return'].value==109940","g['key_return'].value==109944"),
-    ("            for field,value in(('kind',23),('pending',0x123456789ABC)):",SCALARS),
+    ("            for field,value in(('kind',23),('pending',0x123456789ABC)):",DOUBLE_INPUTS+SCALARS),
     ("call(entry,context)==0x80000001","call(entry,context)==0"),
     ("'cold_ClassData_then_virtual'","'cold_ClassData_then_special_void'"),
 ],ENV)
@@ -78,6 +98,8 @@ _double_run,DOUBLE_SOURCE_INVERSE=H.project(V.run,COMMON+[
     ("g['virtual_result'].value=0x80000001","g['virtual_result'].value=0xc004000000000000"),
     ("call(entry,context)==0x80000001","call(entry,context)==0xc004000000000000"),
     ("'cold_ClassData_then_virtual'","'cold_ClassData_then_special_double'"),
+    ("            for field,value in(('kind',23),('pending',0x123456789ABC)):",
+     DOUBLE_INPUTS+"            for field,value in(('kind',23),('pending',0x123456789ABC)):"),
 ],ENV)
 
 
@@ -85,13 +107,24 @@ def run(args):
     ns=F.N.read(F.A.artifact(args.namespace));proof=F.N.read(ns['definition_source'])
     result=proof['entry_result_descriptor']
     assert result in ('V','D') and proof['entry_shape']['entry_result_descriptor']==result
+    shape=proof['entry_shape']
+    assert len(shape['parameter_descriptors'])==shape['argument_count'], 'Peer capture requires matching arity'
+    double_positions=[i for i,t in enumerate(shape['parameter_descriptors']) if t=='D']
     runner,inverse=(_double_run,DOUBLE_SOURCE_INVERSE) if result=='D' else (_run,RUN_SOURCE_INVERSE)
     runner(args)
     path=args.output/'verification.json';receipt=json.loads(path.read_bytes())
     if result=='D':
         receipt.update(double_bit_patterns=list(DOUBLE_BITS),exact_double_result_preserved=True)
     else:
-        receipt.update(exact_int_user_arguments_and_real_void_result=True)
+        receipt.update(real_void_result=True)
+        if 'I' in shape['parameter_descriptors']:receipt.update(exact_int_user_arguments_and_real_void_result=True)
+    if double_positions:
+        for position in double_positions:
+            for bits in DOUBLE_BITS:
+                label='exact_D_argument_'+str(position)+'_'+str(bits)
+                assert sum(case['case']==label for case in receipt['cases'])==2*len(ns['slots'])
+        receipt.update(double_argument_positions=double_positions,double_bit_patterns=list(DOUBLE_BITS),
+                       exact_double_arguments_preserved=True)
     receipt.update(native_suite_Source_inverse=inverse,peer_domain_Source_inverse=PEER_SOURCE_INVERSE,
                    original_instruction_argument_replay=True,
                    original_MethodHandles_managed_heap_or_GC_executed=False)

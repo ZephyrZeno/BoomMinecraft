@@ -94,7 +94,7 @@ class SpecialDoubleFlow(unittest.TestCase):
         self.assertEqual(F.entry_shape(raw)['entry_result_descriptor'], 'D')
 
     def test_does_not_widen_input_types(self):
-        for kind in ('J', 'D', 'F', 'Z', '[D'):
+        for kind in ('J', 'F', 'Z', '[D'):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 F.entry_parameters(f'({OBJECT}{OBJECT}{kind})D')
 
@@ -121,7 +121,7 @@ class SpecialDoubleKey(unittest.TestCase):
         self.assertEqual(KEY.validate_model(model), bytes.fromhex(model['canonical_BSGN_hex']))
         self.assertEqual(FLOW.SPECIAL._key(dict(key_model=model, invocation_descriptor=SITE))[0], model)
 
-    def test_only_double_result(self):
+    def test_requires_double_result_without_double_inputs(self):
         for result in ('F', 'J', 'I', 'V', OBJECT):
             with self.subTest(result=result), self.assertRaises(ValueError):
                 project(SITE[:-1] + result)

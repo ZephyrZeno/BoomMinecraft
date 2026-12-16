@@ -101,9 +101,9 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
                 'Expected an original double-returning bound entry')
         label, scope = 'typed_bound_dataflow_source', 'Original double-returning BMH entry'
     else:
-        require(family == 'special' and proof.get('entry_result_descriptor') == 'D',
-                'Expected a double-returning DMH special request')
-        label, scope = 'special_entry_source', 'Original double-returning DMH special entry'
+        require(family == 'special' and reader.double_proof(proof),
+                'Expected a DMH special request with a double argument or result')
+        label, scope = 'special_entry_source', 'Original DMH special entry with double argument or result'
     require(preflight['verified'] and preflight['proof'] == proof and preflight['family'] == family
             and preflight['selected_target'] == target and not preflight['clean_class_bytes_claimed']
             and not preflight['linked'] and not preflight['compiled'], 'Verified matching observation required')
