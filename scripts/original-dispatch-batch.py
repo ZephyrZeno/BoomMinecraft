@@ -84,17 +84,38 @@ def _emit_interfaces(result, new, extensions):
                 generated_receiver_count=result['generated_receiver_count'] + sum(map(len, extensions.values())))
 
 
-def project_existing(previous, current, delta, calls):
-    """Reuse complete, already emitted adapters for newly compiled callers."""
+def _retained_calls(previous, current, delta, calls, emitted):
+    """Bind every call to a complete retained table, including newly emitted adapters."""
     require(delta.get('verified_unchanged_prefix_and_explicit_additions') is True and calls
             and previous['dispatch_rows_pruned'] is False and current['dispatch_rows_pruned'] is False,
             'Complete original call sites required')
     changes = delta['source_map_additions']
+    new = changes['selected_dispatch_sites']
+    require(not changes['selected_dispatch_tables'] and bool(new) == (emitted is not None),
+            'Expected retained tables and matching adapter output')
+    require(changes['selected_dispatch_data_sha256'].keys() == {CONSTRAINT + label for label in new},
+            'Unrelated or missing retained constraint')
     for name in ('selected_dispatch_sites', 'selected_dispatch_tables', 'selected_dispatch_data_sha256'):
-        require(not changes[name] and previous[name] == current[name], 'Dispatch data changed')
+        old, extra = previous[name], changes[name]
+        require(old.keys().isdisjoint(extra) and current[name] == old | extra, 'Dispatch data changed')
+    runtime = {}
+    if emitted is not None:
+        require(emitted['verified'] and emitted['mode'] == 'retained' and not emitted['new_tables']
+                and emitted['complete_retained_table_Source_replayed'] and not emitted['receiver_pruning']
+                and emitted['linked_receiver_check_required'] and not emitted['writable_data']
+                and not emitted['Code_emitted'], 'Expected verified read-only retained table evidence')
+        runtime = R.runtime_tables({}, emitted['retained_tables'])
+        require(classify(delta, runtime) == 'retained'
+                and sorted(emitted['sites']) == sorted(new)
+                and sorted(emitted['exports']) == sorted(changes['selected_dispatch_data_sha256']),
+                'Emitted constraints differ from new call sites')
+        for item in emitted['retained_tables']:
+            key = str(item['table_id'])
+            require(item['original_table'] == previous['selected_dispatch_tables'].get(key),
+                    'Retained table differs from original selection')
     added = changes['selected_methods']
-    require(set(added) == current['selected_methods'].keys() - previous['selected_methods'].keys()
-            and all(current['selected_methods'][k] == v for k, v in added.items()),
+    require(previous['selected_methods'].keys().isdisjoint(added)
+            and current['selected_methods'] == previous['selected_methods'] | added,
             'Selection differs from original method delta')
     sites, tables, positions = {}, {}, set()
     for call in calls:
@@ -115,10 +136,32 @@ def project_existing(previous, current, delta, calls):
         require(all(current['selected_dispatch_data_sha256'].get(k)
                     for k in (TABLE + key, CONSTRAINT + label)), 'Missing retained dispatch data')
         positions.add((uid, pc))
-        sites[label], tables[key] = site, table
-    return dict(verified=True, mode='existing', sites=sites, tables=tables,
-                calls=len(positions), new_tables=0, exports=[], receiver_pruning=False,
+        sites[label], tables[key] = site, runtime.get(key, table)
+    require(new.keys() <= sites.keys(), 'New adapter has no original call')
+    return dict(verified=True, mode='existing' if emitted is None else 'retained-calls',
+                sites=sites, tables=tables, calls=len(positions), new_tables=0,
+                exports=sorted(changes['selected_dispatch_data_sha256']), receiver_pruning=False,
                 linked_receiver_check_required=True, Source_only=True, actual_runtime_graph_installed=False)
+
+
+def project_existing(previous, current, delta, calls):
+    """Reuse complete, already emitted adapters for newly compiled callers."""
+    return _retained_calls(previous, current, delta, calls, None)
+
+
+def project_retained_calls(previous, current, delta, calls, emitted):
+    """Use both existing and new adapters without re-emitting a retained table."""
+    require(emitted is not None, 'Missing emitted constraint evidence')
+    plan = _retained_calls(previous, current, delta, calls, emitted)
+    plan['positions'] = sorted([c['caller'], c['PC'], c['label'], c['table']] for c in calls)
+    return plan
+
+
+def verify_retained_calls(image, symbols, proof, previous, current, delta, calls, emitted):
+    """Compare old and new constraints together, reading each shared receiver table once."""
+    expected = project_retained_calls(previous, current, delta, calls, emitted)
+    require(proof == expected, 'Retained dispatch plan differs from selected calls')
+    return R.MIXED.verify_linked(image, symbols, expected['tables'], expected['sites'])
 
 
 def verify_existing(image, symbols, proof, previous, current, delta, calls):

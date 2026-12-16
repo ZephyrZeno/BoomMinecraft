@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 通过两次接口调用读取 WMI 属性值（v1121）
+
+[三次原版启动](JNA_WBEM_VALUE.md)均已越过 `WmiResult.getValue`，下一处缺少 `getVtType`。翻译器校验了同一方法复用旧入口和新增入口时的全部分派行。
+
 ## 读取 WMI 属性类型（v1120）
 
 [三次启动记录](JNA_WBEM_CIM_TYPE.md)均显示原版服务端越过了属性类型检查，随后停在读取属性值的 `WmiResult.getValue`。校验工具现在能同时核对一个方法中的接口调用和指向已编译 Java 方法的直接调用。

@@ -102,6 +102,95 @@ class ExistingAdapters(unittest.TestCase):
             self.f.image.memory[addr] ^= 1
         self.assertRaises(ValueError, self.linked, dict(proof, sites={}))
 
+    def emit(self, label):
+        from hashlib import sha256
+        site = self.before['selected_dispatch_sites'].pop(label)
+        symbol = M.CONSTRAINT + label
+        digest = self.before['selected_dispatch_data_sha256'].pop(symbol)
+        self.changes['selected_dispatch_sites'][label] = site
+        self.changes['selected_dispatch_data_sha256'][symbol] = digest
+        key = str(site['table'])
+        table = self.f.tables[key]
+        prefix = '.const\nALIGN 8\nPUBLIC ' + M.TABLE + key + '\n'
+        source = M.R.T.D.table_source(table)
+        self.assertTrue(source.startswith(prefix))
+        record = dict(table_id=table['id'], original_table=table, extension_rows=[],
+                      canonical_section_alignment_and_export_prefix=prefix,
+                      complete_runtime_table_Source_SHA256=sha256(source[len(prefix):].encode()).hexdigest())
+        self.emitted = dict(verified=True, mode='retained', new_tables=0, receiver_pruning=False,
+                            complete_retained_table_Source_replayed=True, retained_tables=[record],
+                            linked_receiver_check_required=True, writable_data=False, Code_emitted=False,
+                            sites=[label], exports=[symbol])
+        if label == 'b':
+            self.calls.append(dict(caller=8, PC=13, label='b', table=2))
+
+    def combined(self):
+        return M.project_retained_calls(self.before, self.after, self.delta, self.calls, self.emitted)
+
+    def check_combined(self, proof):
+        return M.verify_retained_calls(self.f.image, self.f.symbols, proof, self.before, self.after,
+                                       self.delta, self.calls, self.emitted)
+
+    def test_new_adapter_and_existing_adapter_share_table(self):
+        self.emit('c')
+        proof = self.combined()
+        self.assertEqual(proof['exports'], [M.CONSTRAINT + 'c'])
+        self.assertEqual(proof['calls'], 3)
+        self.assertEqual(self.check_combined(proof), dict(tables=1, sites=2, rows=2))
+        self.assertRaises(ValueError, self.project)
+
+    def test_new_adapter_and_existing_adapter_different_tables(self):
+        self.emit('b')
+        proof = self.combined()
+        self.assertEqual(self.check_combined(proof), dict(tables=2, sites=3, rows=3))
+        for addr in (104, 120, 200, 256, 272, 288):
+            self.f.image.memory[addr] ^= 1
+            self.assertRaises(ValueError, self.check_combined, proof)
+            self.f.image.memory[addr] ^= 1
+
+    def test_no_extra_fragment_even_when_selection_and_delta_agree(self):
+        for mapping in (self.after, self.changes):
+            mapping['selected_dispatch_data_sha256'][M.CONSTRAINT + 'unused'] = 'orphan'
+        self.assertRaises(ValueError, self.project)
+
+    def test_cannot_replace_earlier_caller_while_adding_adapter(self):
+        self.emit('b')
+        self.after['selected_methods']['7'] = dict(class_id=11, source_sha256='changed')
+        self.assertRaises(ValueError, self.combined)
+
+    def test_preserve_call_positions_across_replay(self):
+        self.emit('b')
+        proof = self.combined()
+        self.calls[0]['PC'] = 2
+        self.assertRaises(ValueError, self.check_combined, proof)
+        self.calls.pop()
+        self.assertRaises(ValueError, self.combined)
+
+    def test_reject_wrong_or_duplicate_constraint(self):
+        self.emit('b')
+        for change in (dict(exports=[]), dict(sites=['a']), dict(sites=['b', 'b']),
+                       dict(exports=[M.CONSTRAINT + 'a']), dict(receiver_pruning=True),
+                       dict(complete_retained_table_Source_replayed=False), dict(writable_data=True)):
+            with self.subTest(change=change), patch.dict(self.emitted, change), self.assertRaises(ValueError):
+                self.combined()
+
+    def test_reject_unrelated_or_changed_fragment(self):
+        self.emit('b')
+        for name in (M.TABLE + '1', M.CONSTRAINT + 'a', M.CONSTRAINT + 'b', 'other'):
+            with self.subTest(name=name), patch.dict(self.after['selected_dispatch_data_sha256'],
+                                                     {name: 'changed'}), self.assertRaises(ValueError):
+                self.combined()
+        self.changes['selected_dispatch_sites']['a'] = self.f.sites['a']
+        self.assertRaises(ValueError, self.combined)
+
+    def test_reject_changed_retained_rows(self):
+        self.emit('b')
+        record, = self.emitted['retained_tables']
+        with patch.dict(record, complete_runtime_table_Source_SHA256='different'), self.assertRaises(ValueError):
+            self.combined()
+        self.emitted['retained_tables'].append(record)
+        self.assertRaises(ValueError, self.combined)
+
 
 class Batch(unittest.TestCase):
     def setUp(self):
