@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/BMH_DOUBLE_ARGUMENT.md) · Double inputs in bound method handles passed native tests. Server integration is pending.
+[Latest progress](docs/BMH_DOUBLE_ARGUMENT_LINK.md) · Bound double arguments are linked. All three runs entered Main and exited during a hardware query.
 
 ## Documentation (Chinese)
 
