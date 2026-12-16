@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_REGISTRY_VALUES.md) · 原生服务端已读到第一项处理器信息，当前停在 JNA 将宽字符串转换为 Java 字符串的步骤。
+[最新进展](docs/JNA_WIDE_STRING_READ.md) · 原生服务端已读完四项处理器注册表数据，当前停在 JNA 调用 Windows 的 `GetNativeSystemInfo` 时。
 
 ## 文档
 

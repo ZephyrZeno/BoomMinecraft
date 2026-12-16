@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 将 JNA 宽字符串读入 Java 堆（v1133）
+
+[三次无账号启动](JNA_WIDE_STRING_READ.md)每次均读到四项处理器注册表数据，并成功构造三个 Java 字符串。接下来需要为 `Native.invokeVoid` 增加 `GetNativeSystemInfo` 支持。
+
 ## 通过汇编读取处理器注册表值（v1132）
 
 [三次无账号启动](JNA_REGISTRY_VALUES.md)均成功查询长度并读取第一项处理器信息。当前停在 `Memory.getWideString(long)`，调用链还需要原生接口 `Native.getWideString`。

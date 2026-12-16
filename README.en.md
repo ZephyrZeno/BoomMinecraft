@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_REGISTRY_VALUES.md) · The native server reads the first CPU registry value and stops when JNA converts the wide string to a Java string.
+[Latest progress](docs/JNA_WIDE_STRING_READ.md) · The native server reads four CPU registry values and stops when JNA requests the Windows `GetNativeSystemInfo` function.
 
 ## Documentation (Chinese)
 
