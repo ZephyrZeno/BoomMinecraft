@@ -43,6 +43,42 @@ def group_owners(tables, owners, objects, model):
     return groups
 
 
+def with_linked_exports(tables, owners, objects, model, checked):
+    """Recover omitted numeric table exports from the two installed COFF inputs.
+
+    Compact build histories can omit the exports list. A name in a string
+    table may also be an import. Only matching public definitions in both
+    assembler outputs establish an owner. Leave supplied exports unchanged.
+    """
+    wanted = {D.TABLE + key for key, table in tables.items()
+              if table['resolved_method'] in model.inventory}
+    labels = [name.encode('ascii') + b'\0' for name in wanted]
+    complete, recovered = owners.copy(), {}
+    reader = _load('verify-batch-assembly')
+    for role, unit in owners.items():
+        if not wanted or 'exports' in unit:
+            continue
+        path = checked(unit['object'])
+        data = path.read_bytes()
+        if not any(label in data for label in labels):
+            continue
+        del data
+        symbols, _ = reader.coff_symbols(path)
+        matched = symbols & wanted
+        if not matched:
+            continue
+        need(role == unit['role'] and objects.count(unit['object']) == 1
+             and unit.get('complete_COFF_equal') is True and unit.get('canonical_object')
+             and unit['canonical_object'] != unit['object'],
+             'Missing paired installed table owner')
+        other, _ = reader.coff_symbols(checked(unit['canonical_object']))
+        need(symbols == other, 'Paired table exports differ')
+        complete[role] = dict(unit, exports=sorted(symbols))
+        recovered[role] = sorted(matched)
+    group_owners(tables, complete, objects, model)
+    return complete, recovered
+
+
 def supplement(selection, owners, objects, record, model, primary_rows):
     """Return additional ASM units and the corresponding original call-site joins."""
     tables = selection['selected_dispatch_tables']

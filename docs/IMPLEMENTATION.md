@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 原生服务端通过 Advapi32 代理初始化（v1129）
+
+[三次无账号启动](ADVAPI32_STARTUP.md)均已越过代理定义和初始化，随后在 JNA 的 `Function.invoke` 中退出。每次均有一项 `Native.invokeInt` 请求未获支持，具体的 Windows 函数仍待核对。
+
 ## 生成 Advapi32 接口和代理的加载数据（v1128）
 
 [离线验证](ADVAPI32_PROXY.md)确认 4 个父接口可以复用，补入了原始接口及动态代理的类定义。42 个目标文件通过双次汇编比对。尚未重新链接，最近一次实际启动见 [v1127](JNA_HANDLE_SET_POINTER.md)。

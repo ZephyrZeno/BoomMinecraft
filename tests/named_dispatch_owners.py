@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import struct
+import tempfile
 import unittest
 
 path = Path(__file__).resolve().parents[1] / 'scripts' / 'named-dispatch-owners.py'
@@ -39,6 +40,60 @@ class Owners(unittest.TestCase):
         self.tables['2']['id'] = 9
         with self.assertRaises(ValueError):
             A.group_owners(self.tables, self.owners, [1, 2], self.model)
+
+
+class CompactOwners(unittest.TestCase):
+    @staticmethod
+    def object_bytes(table, section):
+        # One AMD64 section and a single long external symbol.
+        name = ('boom_batch_vtable' + str(table)).encode('ascii') + b'\0'
+        header = struct.pack('<HHIIIHH', 0x8664, 1, 0, 60, 1, 0, 0)
+        symbol = struct.pack('<IIIhHBB', 0, 4, 0, section, 0, 2, 0)
+        return header + bytes(40) + symbol + struct.pack('<I', len(name) + 4) + name
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.tables = {'2': dict(id=2, resolved_method=102, rows=[])}
+        self.model = SimpleNamespace(inventory={102})
+        self.units = {'owner': dict(role='owner', object='a', canonical_object='b',
+                                    complete_COFF_equal=True),
+                      'caller': dict(role='caller', object='call')}
+        for name in ['a', 'b', 'call']:
+            (self.root / name).write_bytes(self.object_bytes(2, 0 if name == 'call' else 1))
+
+    def run_lookup(self):
+        return A.with_linked_exports(self.tables, self.units, ['a', 'call'], self.model,
+                                     lambda name: self.root / name)
+
+    def test_only_public_definition_counts(self):
+        before = copy.deepcopy(self.units)
+        owners, proof = self.run_lookup()
+        self.assertEqual(proof, {'owner': ['boom_batch_vtable2']})
+        self.assertNotIn('exports', owners['caller'])
+        self.assertEqual(self.units, before)
+        self.assertEqual(owners['owner']['exports'], proof['owner'])
+
+    def test_mismatching_canonical_symbols_rejected(self):
+        (self.root / 'b').write_bytes(self.object_bytes(3, 1))
+        with self.assertRaisesRegex(ValueError, 'exports differ'):
+            self.run_lookup()
+
+    def test_pair_cannot_reuse_one_reference(self):
+        self.units['owner']['canonical_object'] = 'a'
+        with self.assertRaisesRegex(ValueError, 'paired'):
+            self.run_lookup()
+
+    def test_supplied_empty_export_list_is_not_overridden(self):
+        self.units['owner']['exports'] = []
+        with self.assertRaisesRegex(ValueError, 'no installed owner'):
+            self.run_lookup()
+
+    def test_recovered_and_supplied_owner_cannot_both_define_table(self):
+        self.units['caller']['exports'] = ['boom_batch_vtable2']
+        with self.assertRaisesRegex(ValueError, 'one installed owner'):
+            self.run_lookup()
 
 
 class Linked(unittest.TestCase):
