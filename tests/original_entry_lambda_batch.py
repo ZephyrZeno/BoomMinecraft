@@ -87,6 +87,56 @@ class LambdaEntry(unittest.TestCase):
         self.assertFalse(batch['execution_inferred'] or batch['factories_installed'] or batch['compiled'])
         self.assertEqual(self.selection, before)
 
+    def compile(self, stop, batch):
+        return M.compile_batch(stop, batch, report=self.report, observation=self.obs, receipt='receipt',
+                               owner=dict(role='remaining-original-diagnostics'), assembly=self.text,
+                               sources=self, selection=self.selection, workers=1)
+
+    def test_compiler_uses_implementation_once_and_does_not_claim_execution(self):
+        stop = self.resolve()
+        batch = M.prepare(self, self.selection, stop)
+        with patch.object(M.D.REPLAY, '_compile_rows', return_value={'candidate': 'unlinked'}) as emit:
+            result = self.compile(dict(stop, corroboration={}), dict(batch, inputs=[]))
+        emit.assert_called_once_with(batch['compiler_requests'], workers=1)
+        self.assertEqual(result['implementation_ids'], [11])
+        self.assertFalse(result['implementation_observed'] or result['factories_installed']
+                         or result['dispatch_emitted'])
+        self.assertEqual(result['candidate'], 'unlinked')
+        self.assertRaises(ValueError, M.D.REPLAY.requests, stop, batch)
+
+    def test_reject_altered_batch_before_compiler_runs(self):
+        stop = self.resolve()
+        batch = M.prepare(self, self.selection, stop)
+        with patch.object(M.D.REPLAY, '_compile_rows') as emit:
+            for key, value in [('entry', 'older'), ('actual_PE', 'other'), ('implementation_ids', [10]),
+                               ('required_sites', ['new']), ('required_tables', [3]), ('factories_installed', True),
+                               ('dispatch_rows_pruned', True), ('compiled', True), ('calls', [{'caller': 11}]),
+                               ('original_method_roots', []), ('compiler_requests', [])]:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    self.compile(stop, dict(batch, **{key: value}))
+            emit.assert_not_called()
+
+    def test_reject_changed_entry_or_claimed_observation(self):
+        stop = self.resolve()
+        batch = M.prepare(self, self.selection, stop)
+        with patch.object(M.D.REPLAY, '_compile_rows') as emit:
+            for key, value in [('actual_execution', 'other-run'), ('implementation_observed', True),
+                               ('target', batch['original_method_roots'][0]), ('next_is_original_Java_Code_gap', True),
+                               ('factories', stop['factories'][:1])]:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    self.compile(dict(stop, **{key: value}), batch)
+            self.text = self.text.replace('55,3,0,10,9', '55,3,0,10,8')
+            self.assertRaises(ValueError, self.compile, stop, batch)
+            emit.assert_not_called()
+
+    def test_reject_fresh_code_even_if_saved_batch_is_self_consistent(self):
+        stop = self.resolve()
+        batch = M.prepare(self, self.selection, stop)
+        self.impl = b'\x01\xb0'
+        with patch.object(M.D.REPLAY, '_compile_rows') as emit:
+            self.assertRaises(ValueError, self.compile, stop, batch)
+            emit.assert_not_called()
+
     def test_different_factory_signature_is_not_batched(self):
         self.symbol['descriptor'] = '()Lp/Other;'
         self.assertEqual(len(self.resolve()['factories']), 1)

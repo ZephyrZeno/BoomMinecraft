@@ -107,7 +107,7 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
     return dict(verified=True, actual_build=observation['actual_build'], actual_PE=observation['actual_PE'],
                 actual_observation=receipt, actual_execution=observation['execution'], original_Context=context,
                 diagnostic=first['diagnostic'], caller=dict(original=caller, operation=first['operation']),
-                factories=calls, target=None, next_is_original_Java_Code_gap=False,
+                factories=calls, target=None, implementation_observed=False, next_is_original_Java_Code_gap=False,
                 next_source_kind='original-static-lambda-factory', routing=fields,
                 selected_caller_not_misclassified_as_missing_Code=True, full_game_ready=False)
 
@@ -199,3 +199,19 @@ def prepare(sources, selection, stop, *, max_methods=512):
                 required_tables=sorted({s['table'] for s in sites if not s['table_selected']}),
                 actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
                 execution_inferred=False, actual_graph_installed=False, factories_installed=False)
+
+
+def compile_batch(stop, batch, *, report, observation, receipt, owner, assembly, sources, selection,
+                  **compiler_options):
+    """Replay the observed factory and rebuild its implementation requests before compiling any Code."""
+    actual = resolve(report, observation, receipt, owner, assembly, sources, selection)
+    require(stop.get('implementation_observed') is False and stop.get('next_is_original_Java_Code_gap') is False
+            and all(k in stop and stop[k] == v for k, v in actual.items()),
+            'Factory observation or original instruction changed')
+    plan = prepare(sources, selection, actual, max_methods=4096)
+    require(all(batch.get(k) == v for k, v in plan.items()), 'Factory implementation dependency batch changed')
+    rows = D.REPLAY._verified_rows(actual, batch)
+    require(rows == plan['compiler_requests'], 'Implementation requests differ from original Code')
+    result = D.REPLAY._compile_rows(rows, **compiler_options)
+    return dict(result, implementation_ids=plan['implementation_ids'], implementation_observed=False,
+                factories_installed=False, dispatch_emitted=False)

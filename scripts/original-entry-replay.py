@@ -20,8 +20,19 @@ require = SOURCE.require
 
 def requests(stop, batch):
     """Preserve the dependency walk order and exact Class and Code identities."""
-    require(stop['verified'] is True and stop['next_is_original_Java_Code_gap'] is True
-            and batch['verified'] is True and batch['source_only'] is True,
+    require(stop['next_is_original_Java_Code_gap'] is True, 'Expected a direct Java method stop')
+    rows = _verified_rows(stop, batch)
+    methods = batch['original_method_roots']
+    target = stop['target']
+    require(methods[0] == dict(target, owner=target['Class'], loader=target['origin']['loader'])
+            and stop['diagnostic']['canonical_symbol'] == f"boom_m{target['UID']}",
+            'First compiler request must be the observed diagnostic target')
+    return rows
+
+
+def _verified_rows(stop, batch):
+    """Check the common original Code protocol independently of the root selection policy."""
+    require(stop['verified'] is True and batch['verified'] is True and batch['source_only'] is True,
             'Verified Java stop and source batch required')
     require(all(batch[k] == stop[k] for k in ('actual_build', 'actual_PE'))
             and batch['entry'] == stop['actual_observation'], 'Different observed program or entry')
@@ -30,10 +41,6 @@ def requests(stop, batch):
         'Expected a complete uncompiled batch with full dispatch')
     methods = batch['original_method_roots']
     require(1 <= len(methods) <= 4096, 'Original replay batch size outside compiler limits')
-    target = stop['target']
-    require(methods[0] == dict(target, owner=target['Class'], loader=target['origin']['loader'])
-            and stop['diagnostic']['canonical_symbol'] == f"boom_m{target['UID']}",
-            'First compiler request must be the observed diagnostic target')
     result, seen, owners = [], set(), {}
     for m in methods:
         uid, cid, origin = m['UID'], m['ClassID'], m['origin']
@@ -58,7 +65,11 @@ def requests(stop, batch):
 
 def compile_batch(stop, batch, *, compiler, lock, jdk, ir, work, classes, read_class, workers=4):
     """Compile in a fresh directory, record child output, then independently verify all results."""
-    rows = requests(stop, batch)
+    return _compile_rows(requests(stop, batch), compiler=compiler, lock=lock, jdk=jdk, ir=ir, work=work,
+                         classes=classes, read_class=read_class, workers=workers)
+
+
+def _compile_rows(rows, *, compiler, lock, jdk, ir, work, classes, read_class, workers=4):
     require(type(workers) is int and 1 <= workers <= 64, 'Replay workers must be between 1 and 64')
     encoded = json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf8')
     require(len(encoded) <= 4 * 1024 * 1024, 'Request file exceeds compiler limit')
