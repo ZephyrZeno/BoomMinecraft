@@ -1,4 +1,4 @@
-"""Use a synthetic class and a small in-memory x64 image to exercise int getters."""
+"""Use a synthetic class and a small in-memory x64 image to exercise typed field readers."""
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
@@ -13,43 +13,51 @@ G = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(G)
 
 
-class IntGetter(unittest.TestCase):
+class FieldGetter(unittest.TestCase):
     base = 0x140000000
 
     def setUp(self):
-        self.code = bytes.fromhex('2ab40003ac')
-        decl = dict(name='number', descriptor='()I', access=1)
+        self.configure('I', 0xac, 1, 4, False)
+
+    def configure(self, desc, opcode, slots, width, reference):
+        self.code = bytes([42, 180, 0, 3, opcode])
+        decl = dict(name='number', descriptor='()' + desc, access=1)
         self.method = dict(decl, UID=28, Class=6, declared_slot=0, Class_SHA256='b' * 64,
                            Code_hex=self.code.hex(), Code_SHA256=sha256(self.code).hexdigest(),
-                           emitted_PCs=[0, 1, 4], max_locals=1, max_stack=1, original_handlers=[])
-        field = dict(name='value', descriptor='I', access=18)
+                           emitted_PCs=[0, 1, 4], max_locals=1, max_stack=slots, original_handlers=[])
+        field = dict(name='value', descriptor=desc, access=18)
         self.raw = SimpleNamespace(name='Holder', methods=[decl], fields=[field],
-                                   code=lambda _: dict(bytes=self.code, max_locals=1, max_stack=1, handlers=[]),
-                                   member={3: dict(owner='Holder', name='value', descriptor='I')}.get)
-        packed = dict(member=dict(field, index=0, owner=6), storage_bytes=4, offset=8, reference=False)
+                                   code=lambda _: dict(bytes=self.code, max_locals=1, max_stack=slots, handlers=[]),
+                                   member={3: dict(owner='Holder', name='value', descriptor=desc)}.get)
+        packed = dict(member=dict(field, index=0, owner=6), storage_bytes=width, offset=8, reference=reference)
         self.layout = dict(class_id=6, source_sha256='b' * 64, name='Holder', diagnostic=None,
-                           candidate={'class': 6, 'fields': [packed], 'payload_bytes': 12, 'reference_prefix': 1})
-        self.maps = [dict(id=37, declaring_class=6, declaring_field=0, reference=False, storage_bytes=4,
+                           candidate={'class': 6, 'fields': [packed], 'payload_bytes': 8+width, 'reference_prefix': 2 if reference else 1})
+        self.maps = [dict(id=37, declaring_class=6, declaring_field=0, reference=reference, storage_bytes=width,
                           rows=[dict(receiver_class=6, offset=8), dict(receiver_class=9, offset=16)])]
-        self.labels = ''.join(f'boom_m28_body_L{p}:\n mov DWORD PTR [rsp+232], {p}\n' for p in (0, 1, 4))
+        trace_slot = 240 if slots == 2 else 232
+        self.labels = ''.join(f'boom_m28_body_L{p}:\n mov DWORD PTR [rsp+{trace_slot}], {p}\n' for p in (0, 1, 4))
         self.symbols = dict(boom_m28_body=128, boom_field_map37=480, boom_field_address=64,
                             boom_batch_field_record37=640, boom_runtime_type_map=768, boom_exception_materialize=32)
         self.data = bytearray(800)
         self.writable = False
         struct.pack_into('<3si3siBi', self.data, 480, b'\x4c\x8d\x05', 640-487,
                          b'\x4c\x8d\x0d', 768-494, 0xe9, 64-499)
-        struct.pack_into('<6IQ4I', self.data, 640, 0x464d4150, 1, 2, 4, 0, 0, self.base+672, 6, 8, 9, 16)
-        marker = lambda pc: bytes.fromhex('c78424 e8000000') + struct.pack('<I', pc)
+        struct.pack_into('<6IQ4I', self.data, 640, 0x464d4150, 1, 2, width, int(reference), 0, self.base+672, 6, 8, 9, 16)
+        marker = lambda pc: bytes.fromhex('c78424') + struct.pack('<II', trace_slot, pc)
         body = marker(0) + bytes.fromhex('488b8424 c0000000 48898424 c8000000') + marker(1)
         body += bytes.fromhex('488b8c24 c8000000 488b542430')
         self.call = 128 + len(body)
         body += b'\xe8' + struct.pack('<i', 480 - self.call - 5)
-        body += bytes.fromhex('4c8b542430 41833a00 7412 41c74204 01000000 41c74208 1c000000 eb1e')
+        body += bytes.fromhex('4c8b542430 41833a00 7412 41c74204 01000000 41c74208 1c000000')
+        body += bytes.fromhex('eb20' if width == 8 else 'eb1e')
         self.load = 128 + len(body)
-        body += bytes.fromhex('8b00 48898424 c8000000') + marker(4)
+        body += bytes.fromhex('488b00' if width == 8 else '8b00')
+        body += bytes.fromhex('48898424 c8000000') + marker(4)
         self.result = 128 + len(body)
-        body += bytes.fromhex('8b8424 c8000000 eb0c 488b4c2430 e8') + struct.pack('<i', 32 - self.result - 19)
-        body += bytes.fromhex('33c0 48898424 00010000')
+        body += bytes.fromhex('488b8424' if width == 8 else '8b8424')
+        body += bytes.fromhex('c8000000 eb0c 488b4c2430 e8')
+        body += struct.pack('<i', 32 - (128 + len(body) + 4))
+        body += bytes.fromhex('33c0 48898424 08010000' if slots == 2 else '33c0 48898424 00010000')
         self.data[128:128+len(body)] = body
         self.obj = dict(runtime_functions=[(128, 128+len(body), 0)])
 
@@ -79,6 +87,40 @@ class IntGetter(unittest.TestCase):
         self.assertEqual(proof['call']['call_RVA'], self.call)
         self.assertEqual((proof['load_RVA'], proof['return_RVA']), (self.load, self.result))
         self.assertFalse(proof['execution_inferred'])
+
+    def test_long_getter_preserves_both_widths_and_two_slot_spill(self):
+        self.configure('J', 0xad, 2, 8, False)
+        proof = self.check()
+        self.assertEqual((proof['load_RVA'], proof['return_RVA']), (self.load, self.result))
+        self.reject_changes([self.load - 1, self.load, self.result, self.result + 9, self.result + 26])
+
+    def test_reference_getter_uses_one_slot_and_reference_map(self):
+        for desc in ('Ljava/lang/String;', '[J'):
+            with self.subTest(desc=desc):
+                self.configure(desc, 0xb0, 1, 8, True)
+                self.assertTrue(self.check()['verified'])
+                self.reject_changes([652, 656, self.load, self.result, self.result + 26])
+
+    def test_lookalike_eight_byte_map_is_rejected(self):
+        self.configure('J', 0xad, 2, 8, False)
+        self.maps[0]['reference'] = True
+        self.assertRaises(ValueError, self.check)
+        self.configure('Ljava/lang/String;', 0xb0, 1, 8, True)
+        self.layout['candidate']['reference_prefix'] = 1
+        self.assertRaises(ValueError, self.check)
+
+    def test_original_return_and_stack_size_must_agree(self):
+        for desc, ret, slots, ref in [('J', 0xac, 2, False), ('J', 0xad, 1, False),
+                                      ('[J', 0xb0, 2, True), ('[J', 0xad, 1, True)]:
+            with self.subTest(desc=desc, ret=ret, slots=slots):
+                self.configure(desc, ret, slots, 8, ref)
+                self.assertRaises(ValueError, self.check)
+
+    def test_wrong_typed_plan_is_rejected_even_with_intact_machine_code(self):
+        self.configure('J', 0xad, 2, 8, False)
+        plan = G.project(self.method, self.raw, self.layout, self.maps)
+        plan['site']['storage_bytes'] = 4
+        self.assertRaises(ValueError, G.verify, self, self.symbols, self.obj, self.method, self.labels, plan)
 
     def test_skip_static_synchronized_and_changed_code(self):
         for flags in (9, 33):

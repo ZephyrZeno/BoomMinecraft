@@ -1,4 +1,4 @@
-"""Exercise int getter discovery with synthetic classes and selected interface tables."""
+"""Exercise typed field reader discovery with synthetic classes and selected interface tables."""
 from copy import deepcopy
 from hashlib import sha256
 import importlib.util
@@ -17,7 +17,8 @@ spec.loader.exec_module(B)
 
 class Readers(ClassFile):
     def code(self, method):
-        return dict(super().code(method), max_stack=1, max_locals=1, handlers=[])
+        return dict(super().code(method), max_stack=2 if method['descriptor'] == '()J' else 1,
+                    max_locals=1, handlers=[])
 
 
 class Batch(unittest.TestCase):
@@ -76,6 +77,59 @@ class Batch(unittest.TestCase):
         self.assertFalse(plan['execution_inferred'])
         self.assertEqual(plan['getter_sources'][1]['sites'][0]['PCs'], [1])
         self.assertEqual(before, (self.req, self.sel))
+
+    def set_reader(self, i, desc, ret):
+        descriptor = '()' + desc
+        self.reader.fields[i]['descriptor'] = self.reader.refs[i + 1]['descriptor'] = desc
+        self.reader.methods[i]['descriptor'] = self.caller.refs[i + 7]['descriptor'] = descriptor
+        self.reader.bodies[i] = bytes([42, 180, 0, i + 1, ret])
+        self.caller.methods[i]['descriptor'] = descriptor
+        self.caller.bodies[i] = bytes([42, 185, 0, i + 7, 1, 0, ret])
+        self.sel['selected_methods'][str(30 + i)] = self.caller.selection(i)
+        self.sel['selected_dispatch_sites'][f'boom_batch_call_1_{i + 7}_185']['descriptor'] = descriptor
+        if i == 0:
+            for target in (self.stop['target'], self.req['original_method_roots'][0]):
+                target.update(descriptor=descriptor, Code_SHA256=sha256(self.reader.bodies[0]).hexdigest())
+            self.req['compiler_requests'] = B.REPLAY.requests(self.stop, self.req)
+
+    def test_observed_long_with_reference_peer(self):
+        self.set_reader(0, 'J', 0xad)
+        self.set_reader(1, 'Ljava/lang/String;', 0xb0)
+        plan = self.expand()
+        self.assertEqual(['()J', '()Ljava/lang/String;'],
+                         [m['descriptor'] for m in plan['original_method_roots']])
+        self.assertEqual([20, 19], plan['direct_method_ids'])
+        self.assertEqual(plan['additional_getters'], [19])
+        self.assertFalse(plan['execution_inferred'])
+
+    def test_array_reference_keeps_element_descriptor(self):
+        for desc in ('[I', '[[J', '[Lp/Element;'):
+            self.set_reader(1, desc, 0xb0)
+            self.assertEqual(self.expand()['getter_sources'][1]['field']['descriptor'], desc)
+
+    def test_incompatible_getfield_and_return(self):
+        for desc, ret in [('J', 0xac), ('I', 0xad), ('Ljava/lang/String;', 0xad), ('J', 0xb0)]:
+            self.set_reader(1, desc, ret)
+            self.assertEqual(self.expand()['additional_getters'], [])
+        self.set_reader(1, 'J', 0xad)
+        self.reader.refs[2]['descriptor'] = self.reader.fields[1]['descriptor'] = 'D'
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_excludes_invalid_or_unsupported_reference_shapes(self):
+        for desc in ('L;', 'L/a;', 'Lx//y;', 'Lx.y;', 'Lx;;', '[V', '[' * 256 + 'J', 'D', 'F'):
+            with self.subTest(desc=desc):
+                self.assertIsNone(B.GETTER.shape('()' + desc))
+        self.assertIsNone(B.GETTER.shape('(J)J'))
+
+    def test_reference_type_must_match_field_exactly(self):
+        self.set_reader(1, 'Ljava/lang/String;', 0xb0)
+        self.reader.refs[2]['descriptor'] = self.reader.fields[1]['descriptor'] = 'Ljava/lang/Object;'
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_selected_site_return_type_must_match_method(self):
+        self.set_reader(1, 'J', 0xad)
+        self.sel['selected_dispatch_sites']['boom_batch_call_1_8_185']['descriptor'] = '()I'
+        self.assertRaises(ValueError, self.expand)
 
     def test_method_limit(self):
         self.assertEqual(self.expand(1)['direct_method_ids'], [20])

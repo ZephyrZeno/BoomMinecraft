@@ -1,4 +1,4 @@
-"""Verify the packed field lookup and returned value of a linked Java int getter."""
+"""Verify the packed field lookup and returned value of a linked Java field reader."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import struct
@@ -12,24 +12,22 @@ def _load(name):
 
 
 FIELDS = _load('original-instance-field-calls')
+GETTER = _load('original-field-getter-source')
 STEPS = _load('original-method-steps-linked')
 require = FIELDS.require
 
 
 def project(method, raw, layout, maps):
-    """Accept only an instance method whose entire Code is aload_0, getfield, ireturn."""
+    """Bind a field reader to its exact bytecode, declared field and storage type."""
     sites = FIELDS.plan(method, raw, layout, maps)
-    original = raw.code(raw.methods[method['declared_slot']])
-    code = original['bytes']
-    require(method['descriptor'] == '()I' and not method['access'] & 0x28
-            and original['max_stack'] == method['max_stack'] == 1
-            and original['max_locals'] == method['max_locals'] == 1
-            and original['handlers'] == method['original_handlers'] == []
-            and len(code) == 5 and code[:2] == b'\x2a\xb4' and code[-1] == 0xac and len(sites) == 1,
-            'Expected a direct int getter with one local and no handlers')
+    kind = GETTER.shape(method['descriptor'])
+    getter = GETTER.reader(raw, raw.methods[method['declared_slot']])
+    require(getter is not None and kind is not None and method['max_stack'] == kind.slots
+            and method['max_locals'] == 1 and method['original_handlers'] == [] and len(sites) == 1,
+            'Expected a direct field reader with one local and no handlers')
     site, = sites
-    require(site['field']['descriptor'] == 'I' and not site['reference'] and site['storage_bytes'] == 4,
-            'Expected a declared int field')
+    require(site['field'] == getter[0] and site['reference'] is kind.reference
+            and site['storage_bytes'] == kind.width, 'Unexpected getter field type')
     record, = [m for m in maps if m['id'] == site['map_id']]
     return dict(site=site, rows=record['rows'], owner=method['Class'], code=method['Code_SHA256'])
 
@@ -53,8 +51,9 @@ def _field_map(image, symbols, site, rows):
     require(rows and record % 8 == 0 and image.virtual_section(record, 32)['flags'] & 0xe0000000 == 0x40000000,
             'Expected a read-only field record')
     data = image.at(record, 32)
-    require(struct.unpack_from('<6I', data) == (0x464d4150, 1, len(rows), 4, 0, 0),
-            'Unexpected integer field map header')
+    require(struct.unpack_from('<6I', data) ==
+            (0x464d4150, 1, len(rows), site['storage_bytes'], int(site['reference']), 0),
+            'Unexpected field map header')
     table = struct.unpack_from('<Q', data, 24)[0] - image.base
     size = len(rows) * 8
     require(table > 0 and table % 4 == 0 and image.virtual_section(table, size)['flags'] & 0xe0000000 == 0x40000000,
@@ -68,6 +67,10 @@ def _field_map(image, symbols, site, rows):
 def verify(image, symbols, materialized, method, assembly, plan):
     """Match the current one-local x64 frame through the normal return and exception branch."""
     site = plan['site']
+    kind = GETTER.shape(method['descriptor'])
+    require(kind is not None and kind.slots == method['max_stack'] and site['reference'] is kind.reference
+            and site['storage_bytes'] == kind.width and site['field']['descriptor'] == method['descriptor'][2:],
+            'Getter return type differs from the linked field plan')
     require(method['UID'] == site['caller'] and method['Class'] == plan['owner']
             and method['Code_SHA256'] == plan['code'] and method['emitted_PCs'] == [0, 1, 4]
             and site['label'] == 'boom_field_map' + str(site['map_id'])
@@ -88,17 +91,25 @@ def verify(image, symbols, materialized, method, assembly, plan):
     call = edge['call_RVA'] - start
     require(body[lo:call] == bytes.fromhex('488b8c24 c8000000 488b542430'),
             'Different field receiver or context')
-    # A pending exception must skip the load. The normal edge reads exactly 32 bits.
-    check = bytes.fromhex('4c8b542430 41833a00 7412 41c74204 01000000 41c74208')
-    check += struct.pack('<I', uid) + bytes.fromhex('eb1e')
-    load = bytes.fromhex('8b00 48898424 c8000000')
-    require(body[call+5:hi] == check + load, 'Unexpected field exception path or integer load')
-    # PC 4 is the final trace store. The earlier steps check its slot and uniqueness.
+    # The x64 load and return must agree. Dropping either REX.W truncates a
+    # long or a reference, even when the field map and the call are correct.
+    rex = b'\x48' if kind.width == 8 else b''
+    load = rex + bytes.fromhex('8b00 48898424 c8000000')
+    result = rex + bytes.fromhex('8b8424 c8000000 eb0c')
     return_at = hi + (lo - spans[0][2])
-    tail = body[return_at:]
-    require(len(tail) >= 29 and tail[:14] == bytes.fromhex('8b8424 c8000000 eb0c 488b4c2430') and tail[14:15] == b'\xe8'
-            and start + return_at + 19 + struct.unpack_from('<i', tail, 15)[0] == symbols['boom_exception_materialize']
-            and tail[19:29] == bytes.fromhex('33c0 48898424 00010000'),
-            'Different ireturn value, throw target or result spill')
+    throw_at = return_at + len(result)
+    check = bytes.fromhex('4c8b542430 41833a00 7412 41c74204 01000000 41c74208')
+    check += struct.pack('<I', uid) + b'\xeb'
+    require(0 < throw_at - hi + len(load) < 128, 'Expected a short exception branch')
+    check += bytes([throw_at - hi + len(load)])
+    require(body[call+5:hi] == check + load, 'Unexpected field exception path or load')
+    require(body[return_at:throw_at] == result, 'Different return value or normal branch')
+    # The return spill follows the operand stack and the first 48 trace bytes.
+    tail = body[throw_at:]
+    spill = 200 + kind.slots * 8 + 48
+    require(len(tail) >= 20 and tail[:6] == bytes.fromhex('488b4c2430 e8')
+            and start + throw_at + 10 + struct.unpack_from('<i', tail, 6)[0] == symbols['boom_exception_materialize']
+            and tail[10:20] == bytes.fromhex('33c0 48898424') + struct.pack('<I', spill),
+            'Different throw target or result spill')
     return dict(verified=True, UID=uid, call=edge, field=field_map, load_RVA=start+hi-len(load),
                 return_RVA=start+return_at, execution_inferred=False)

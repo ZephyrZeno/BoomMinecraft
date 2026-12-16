@@ -1,4 +1,4 @@
-"""Group unselected int field readers behind the same selected Java interface.
+"""Group unselected int, long and reference field readers behind the same selected Java interface.
 
 Only the original diagnostic is a runtime observation. Additional roots are
 discovered from selected callers, original class bytes and intact dispatch rows.
@@ -19,32 +19,13 @@ def _load(name):
 
 REPLAY = _load('original-entry-replay')
 IR = _load('verify-translation-ir')
+GETTER = _load('original-field-getter-source')
 require = REPLAY.require
-
-
-def _reader(raw, method):
-    """Recognize only the three-instruction read of a declared, nonvolatile int."""
-    if (method['descriptor'] != '()I' or not method['access'] & 1
-            or method['access'] & 0x528):
-        return None
-    code = raw.code(method)
-    if not code or code['handlers'] or code['max_stack'] != 1 or code['max_locals'] != 1:
-        return None
-    body = code['bytes']
-    if len(body) != 5 or body[:2] != b'\x2a\xb4' or body[-1] != 0xac:
-        return None
-    field = raw.member(int.from_bytes(body[2:4], 'big'))
-    if field['owner'] != raw.name or field['descriptor'] != 'I' or 'interface' in field:
-        return None
-    declared = [f for f in raw.fields if (f['name'], f['descriptor']) == (field['name'], 'I')]
-    if len(declared) != 1 or declared[0]['access'] & 0x48:
-        return None
-    return field, sha256(body).hexdigest()
 
 
 def _target(selection, label, site, cid):
     if (site['label'] != label or label != f"boom_batch_call_{site['caller_class']}_{site['constant']}_185"
-            or site['diagnostic'] is not None or site['descriptor'] != '()I' or site['opcode'] != 185
+            or site['diagnostic'] is not None or GETTER.shape(site['descriptor']) is None or site['opcode'] != 185
             or not site['dispatch']['interface']):
         return None
     table = selection['selected_dispatch_tables'][str(site['table'])]
@@ -101,19 +82,20 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512):
     interface = classes[scope]['name']
     eligible = {}
     for label, site in sites.items():
-        if (site['caller_class'] != caller or site['opcode'] != 185 or site['descriptor'] != '()I'
+        if (site['caller_class'] != caller or site['opcode'] != 185 or GETTER.shape(site['descriptor']) is None
                 or site['dispatch']['symbolic_owner'] != scope):
             continue
         target = _target(selection, label, site, cid)
         if target not in declarations or str(target) in selection['selected_methods']:
             continue
         method = declarations[target]
-        reader = _reader(raw, method)
+        require(site['descriptor'] == method['descriptor'], 'Interface and reader return types differ')
+        reader = GETTER.reader(raw, method)
         if reader is None:
             continue
-        field, digest = reader
+        field, body = reader
         require(site['class_sha256'] == host['origin']['sha256'] and source.member(site['constant']) ==
-                dict(owner=interface, name=method['name'], descriptor='()I', interface=True),
+                dict(owner=interface, name=method['name'], descriptor=method['descriptor'], interface=True),
                 'Interface member or caller class differs')
         evidence = []
         for caller_id in site['caller_methods']:
@@ -130,13 +112,13 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512):
         if not evidence:
             continue
         root = dict(UID=target, ClassID=cid, Class=cls['name'], origin=cls['origin'], name=method['name'],
-                    descriptor='()I', access=method['access'], Code_length=5, Code_SHA256=digest,
+                    descriptor=method['descriptor'], access=method['access'], Code_length=len(body), Code_SHA256=sha256(body).hexdigest(),
                     already_selected_Code=False, loader=cls['origin']['loader'], owner=cls['name'])
         row = eligible.setdefault(target, dict(root=root, field=field, sites=[]))
         row['sites'].extend(evidence)
     require(uid in eligible and eligible[uid]['root'] == request['original_method_roots'][0]
             and any(e['caller'] == origin['UID'] and e['label'] == observed and op['pc'] in e['PCs']
-                    for e in eligible[uid]['sites']), 'Missing original int getter or observed caller')
+                    for e in eligible[uid]['sites']), 'Missing original field getter or observed caller')
     ids = [uid, *sorted(set(eligible) - {uid})][:max_methods]
     roots = [eligible[i]['root'] for i in ids]
     result = dict(request, original_method_roots=roots, direct_method_ids=ids,
