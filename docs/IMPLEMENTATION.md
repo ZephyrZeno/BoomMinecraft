@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 创建处理器信息查询对象（v1138）
+
+[三次无账号运行](CPU_SUPPLIER.md)均越过了 `ProcessorIdentifier` 的动态工厂调用。原版服务端随后调用 `getPhysicalPackageCount()` 时退出，尚未进入世界。
+
 ## 执行 JNA 同步清理回调（v1137）
 
 [三次无账号运行](JNA_MEMORY_DISPOSER.md)均越过了 `MemoryDisposer.run()`，完成第二次 WMI 查询后，停在 `ProcessorIdentifier` 构造方法中创建 `Supplier` 的动态调用。已核对捕获的对象及其私有方法，仍需把工厂接入启动程序。

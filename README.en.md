@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_MEMORY_DISPOSER.md) · The native server passes JNA memory cleanup and stops as OSHI creates a supplier for CPU microarchitecture data.
+[Latest progress](docs/CPU_SUPPLIER.md) · The native server now passes CPU supplier creation and stops at the call that reads the physical processor package count.
 
 ## Documentation (Chinese)
 

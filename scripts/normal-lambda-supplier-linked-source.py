@@ -1,6 +1,8 @@
 """Bind generated supplier dispatch rows to the actual Win64 program."""
 from collections import Counter
 import hashlib
+import importlib.util
+from pathlib import Path
 import struct
 
 
@@ -31,6 +33,25 @@ def table_prefix(text, tid, rows):
 
 
 def project(record, normal, changes, inherited, selection, before, after):
+    plan = record['contract']
+    return _project(record, normal, changes, inherited, selection, before, after,
+                    (plan['implementation_member'], plan['boxing_member']))
+
+
+def project_private(record, normal, changes, inherited, selection, before, after):
+    """An exact private reference result does not go through a boxing method."""
+    spec = importlib.util.spec_from_file_location(
+        'private_supplier_runtime', Path(__file__).with_name('normal-lambda-private-supplier-runtime.py'))
+    runtime = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime)
+    plan = record['contract']
+    runtime.check(plan)
+    require('boxing_member' not in plan, 'Unexpected boxing method in private reference Supplier')
+    return _project(record, normal, changes, inherited, selection, before, after,
+                    (plan['implementation_member'],))
+
+
+def _project(record, normal, changes, inherited, selection, before, after, members):
     """Check the old prefixes and resolve every new target without using linker addresses."""
     cid = record['type_id']
     plan = record['contract']
@@ -89,7 +110,7 @@ def project(record, normal, changes, inherited, selection, before, after):
     names.update('boom_batch_vconstraints_' + k for k in sites)
     names.update('boom_t' + str(v) for row in sites.values() for v in row.values())
     entries = {plan['binding_label'], 'boom_m' + str(record['methods'][1]['id']), 'boom_m' + str(sam['id'])}
-    for member in (plan['implementation_member'], plan['boxing_member']):
+    for member in members:
         name = 'boom_m' + str(member['method'])
         entries.update((name, name + '_body'))
     return dict(receiver=cid, method=sam['id'], interface=interface, tables=tables, sites=sites,
