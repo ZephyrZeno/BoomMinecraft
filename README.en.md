@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_SYSTEM_INFO_UNION.md) · The native server reads the Windows system information structure and stops at the `close()` call that releases it.
+[Latest progress](docs/OSHI_SYSTEM_INFO_CLOSE.md) · The native server reaches the JNA cleanup callback and stops at `MemoryDisposer.run()`.
 
 ## Documentation (Chinese)
 

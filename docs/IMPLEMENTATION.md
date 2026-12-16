@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 在原生服务端进入 JNA 清理回调（v1136）
+
+[三次无账号运行](OSHI_SYSTEM_INFO_CLOSE.md)都从 `CloseableSystemInfo.close()` 进入了 `CleanerRef.clean()`。下一处缺失方法为 `MemoryDisposer.run()`，仍需验证退出前的正常释放。
+
 ## 读取 Windows 系统信息中的联合体（v1135）
 
 [三次无账号运行](JNA_SYSTEM_INFO_UNION.md)都越过了 `UNION.read()`，返回 OSHI 的 `queryProcessorId` 后停在 `CloseableSystemInfo.close()`。新增的检查工具按字节码位置核对继承的虚方法和父类方法调用。
