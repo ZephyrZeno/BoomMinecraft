@@ -1,0 +1,117 @@
+"""Recover typed invokeBasic calls from original PCs, emitted assembly and x64 COFF."""
+import importlib.util
+from pathlib import Path
+import re
+
+
+spec = importlib.util.spec_from_file_location('typed_call_coff', Path(__file__).with_name('native-coff-prefix.py'))
+COFF = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(COFF)
+
+# Runtime helper calls have separate contracts. Match Java entries and the local signature wrappers.
+TARGET = re.compile(r'boom_(?:m[0-9]+(?:_body)?|derived_basic_\d+_\d+)\Z')
+CALL = re.compile(r'^[ \t]*call[ \t]+(boom_\w+)[ \t]*$', re.MULTILINE)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def source_calls(proof, slot):
+    """Expand constant-pool references in execution order, including repeated occurrences."""
+    shape = proof['entry_shape']
+    sites = {item['constant']: item for item in slot['call_sites']}
+    caller = slot['definition']['runtime_type_id']
+    require(sites and len(sites) == len(slot['call_sites']), 'Expected unique invocation constants')
+    result = []
+    for op in shape['program']:
+        if op['opcode'] != 182:
+            continue
+        cp = op['operand']['Constant']
+        site = sites.get(cp)
+        label = f'boom_derived_basic_{caller}_{cp}'
+        require(site and site['label'] == label and site['source_opcode'] == 182 and site['mode'] == 2
+                and site['caller_type_id'] == caller, 'Wrong invokeBasic wrapper or caller')
+        result.append((op['pc'], label))
+    require([pc for pc, _ in result] == shape['invoke_PCs']
+            and {name for _, name in result} == {site['label'] for site in sites.values()},
+            'Every typed site must occur in the original program')
+    init = [op for op in proof['original_initializer_program'] if op['opcode'] == 184]
+    require(len(init) == 1 and init[0]['operand'] == dict(Constant=proof['classdata_constant'])
+            and proof['classdata_member']['method'] == 47111, 'Expected the original ClassData initializer')
+    return result, [(init[0]['pc'], 'boom_m47111')]
+
+
+def assembly_calls(assembly, name, pcs):
+    """Match calls within exact bytecode labels, independent of procedure prologues."""
+    begin, end = name + ' PROC FRAME\n', name + ' ENDP'
+    require(assembly.count(begin) == assembly.count(end) == 1, 'Missing or duplicate assembly body')
+    body = assembly.split(begin, 1)[1].split(end, 1)[0]
+    labels = list(re.finditer(r'^' + re.escape(name) + r'_L(\d+):[ \t]*$', body, re.MULTILINE))
+    require(pcs and pcs == sorted(set(pcs)) == [int(m[1]) for m in labels],
+            'Missing or reordered assembly labels')
+    calls = []
+    for i, label in enumerate(labels):
+        stop = labels[i + 1].start() if i + 1 < len(labels) else len(body)
+        for match in CALL.finditer(body, label.end(), stop):
+            if TARGET.fullmatch(match[1]):
+                calls.append((pcs[i], match[1]))
+    return calls
+
+
+def relocations(section, start, end, uid, expected):
+    """Check that each source call owns one unpatched AMD64 REL32 operand."""
+    raw = section['raw']
+    require(0 <= start < end <= len(raw), 'Invalid method bounds')
+    sites = [(offset, kind, addend, target) for offset, kind, addend, target in section['relocations']
+             if start <= offset < end and TARGET.fullmatch(target[0])]
+    require(len(expected) == len(sites), 'Unexpected Java call relocation count')
+    calls = []
+    after = start
+    for (pc, symbol), (offset, kind, addend, target) in zip(expected, sites, strict=True):
+        at = offset - 1
+        require(after <= at and at + 5 <= end and raw[at:at + 5] == b'\xe8\0\0\0\0'
+                and kind == 4 and addend == '00000000' and target[0] == symbol and target[2] == 0,
+                'Original Java call must target the expected external symbol at an intact rel32 instruction')
+        calls.append(dict(method=uid, pc=pc, symbol=symbol, offset=at, relative_to_function=at - start))
+        after = at + 5
+    return calls
+
+
+def review(io, namespace, carrier, unit, proof):
+    """Verify logical or stack-guarded entries and report offsets for the selected object."""
+    require(namespace['source_families'] in (['reference_double'], ['bound_double'])
+            and proof['verified'] and proof['entry_shape']['entry_result_descriptor'] == 'D'
+            and proof['invoke_declaration']['declaration_uid'] == 46746
+            and namespace['slots'] and len(namespace['slots']) == len(carrier['slots']),
+            'Expected a complete typed double-returning definition')
+    obj = COFF.read_coff(io.checked(unit['object']))
+    require(unit['complete_COFF_equal'] and COFF.O.normalized_coff(io.checked(unit['canonical_object']))
+            == obj['normalized'], 'Independent object differs from this assembly')
+    assembly = io.checked(unit['assembly']).read_text(encoding='utf8')
+    section = obj['sections']['.text$mn']
+    exports = {f"boom_m{m['id']}{suffix}" for slot in namespace['slots']
+               for m in slot['methods'] for suffix in ('', '_body')}
+    symbols = [row for row, _ in obj['symbols'] if row[0] in exports and row[2:] == ('.text$mn', 32, 2)]
+    starts = {row[0]: row[1] for row in symbols}
+    require(set(unit['exports']) == exports == starts.keys() and len(symbols) == len(set(starts.values()))
+            == 4 * len(namespace['slots']), 'Expected distinct entries and bodies for every class slot')
+    positions = sorted(starts.values())
+    ends = dict(zip(positions, positions[1:] + [len(section['raw'])], strict=True))
+    calls = []
+    programs = proof['entry_shape']['program'], proof['original_initializer_program']
+    for original, compiled in zip(namespace['slots'], carrier['slots'], strict=True):
+        require(original['type_id'] == compiled['definition']['runtime_type_id'], 'Mismatched generated caller')
+        expected = source_calls(proof, compiled)
+        for assigned, method, ops, wanted in zip(original['methods'], compiled['methods'], programs, expected,
+                                                 strict=True):
+            uid = assigned['id']
+            name = f'boom_m{uid}_body'
+            pcs = [op['pc'] for op in ops]
+            require(uid == method['method_uid'] and assigned['name'] == method['name']
+                    and method['original_PC_sequence'] == pcs and assembly_calls(assembly, name, pcs) == wanted,
+                    'Original program and emitted calls disagree')
+            start = starts[name]
+            calls.extend(relocations(section, start, ends[start], uid, wanted))
+    return calls

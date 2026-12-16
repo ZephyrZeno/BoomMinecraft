@@ -189,7 +189,10 @@ def plan(io, context):
         additions.append(dict(role=u['role'], object=u['object']))
     extra = {}
     if family in R.TYPED_DOUBLES:
-        linked_calls, sites = bound_calls(proof, ns['slots'], carrier['slots'], review['original_calls'],
+        inspector = load('lookup-typed-call-review')
+        discovered = inspector.review(io, ns, carrier, machine['units'][0], proof)
+        require(discovered == review['original_calls'], 'Recorded calls differ from original assembly or COFF')
+        linked_calls, sites = bound_calls(proof, ns['slots'], carrier['slots'], discovered,
                                           io.read(prep['new_BSPC']), family=family)
         extra['bound_sites'] = sites
     elif family == 'special':
@@ -203,7 +206,10 @@ def plan(io, context):
               io.artifact(R.F.__file__), io.artifact(LINK.__file__), io.artifact(ARCHIVE.__file__)]
     if family in R.TYPED_DOUBLES:
         api = R.TYPED_DOUBLES[family]
-        inputs.extend([prep['new_BSPC'], io.artifact(api.T.__file__), io.artifact(api.F.__file__)])
+        code = machine['units'][0]
+        inputs.extend([prep['new_BSPC'], code['assembly'], code['object'], code['canonical_object'],
+                       io.artifact(api.T.__file__), io.artifact(api.F.__file__), io.artifact(inspector.__file__),
+                       io.artifact(inspector.COFF.__file__), io.artifact(inspector.COFF.O.__file__)])
     elif family == 'special':
         inputs.append(io.artifact(R.D.SPECIAL.D.__file__))
     for ref in inputs:

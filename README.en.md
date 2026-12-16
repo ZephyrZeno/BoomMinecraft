@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MH_COMPOSED_DOUBLE.md) · Composed method handles passed native assembly tests. Server integration is pending.
+[Latest progress](docs/MH_COMPOSED_LINK.md) · The server now links composed method handles. Two of three runs reached `Main`. None completed startup.
 
 ## Documentation (Chinese)
 
