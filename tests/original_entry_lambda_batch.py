@@ -143,6 +143,80 @@ class LambdaEntry(unittest.TestCase):
         with self.assertRaises(ValueError):
             M.prepare(self, self.selection, stop)
 
+    def inherited_plan(self, *, access=17, stale=False, missing=False, parent='p/Base', retained=False,
+                       corrupt_table=False):
+        from original_entry_dispatch_batch import ClassFile
+
+        self.impl = bytes.fromhex('2ab60001b60002b0')
+        first = ClassFile('p/Box', 1, [(12, 'get', '()Lp/Value;', 1, '01b0')])
+        child = ClassFile('p/Value', 2, [])
+        child.parent = parent
+        base = ClassFile('p/Base', 3, [(13, 'read', '()Ljava/lang/Object;', access, '01b0')])
+        base.parent = None
+        other = {f.name: f for f in [first, child, base]}
+        self.classes = self.classes[:1] + [f.cls for f in other.values()]
+        host = self.raw(self.classes[0])
+        host.member = {1: dict(owner=first.name, name='get', descriptor='()Lp/Value;', interface=False),
+                       2: dict(owner=child.name, name='read', descriptor='()Ljava/lang/Object;',
+                               interface=False)}.__getitem__
+        label = 'boom_batch_call_0_1_182'
+        site = dict(label=label, caller_class=0, caller_methods=[11], class_sha256='a' * 64,
+                    constant=1, opcode=182, descriptor='()Lp/Value;', resolved_method=12, diagnostic=None,
+                    dispatch=dict(symbolic_owner=1, resolved_owner=1, resolved_index=0, interface=False), table=8)
+        table = dict(id=8, interface=False, rows=[dict(receiver=1, target=12, error=0)],
+                     resolved_method=12, diagnostic=None, array_target=None)
+        self.selection.update(selected_dispatch_sites={}, selected_dispatch_tables={})
+        if retained:
+            self.selection['selected_dispatch_tables']['8'] = deepcopy(table)
+        if corrupt_table:
+            table['resolved_method'] = 13
+        self.selection['selected_methods']['12'] = first.selection(0)
+        if not missing:
+            self.selection['selected_methods']['13'] = base.selection(0)
+        if stale:
+            self.selection['selected_methods']['13']['code_sha256'] = 'not-current'
+        cache = SimpleNamespace(site={label: site}.__getitem__, table={8: table}.__getitem__)
+        def lookup(loader, name):
+            if name == 'p/Host':
+                return self.classes[0]
+            return other[name].cls if name in other else None
+        with patch.object(self, 'lookup', lookup), \
+                patch.object(self, 'raw', lambda c: host if c['id'] == 0 else other[c['name']]), \
+                patch.object(M.Q.V.I, '_cache', return_value=cache):
+            return M.prepare(self, self.selection, self.resolve())
+
+    def test_new_table_and_inherited_final_in_one_factory(self):
+        batch = self.inherited_plan()
+        self.assertEqual(batch['required_sites'], ['boom_batch_call_0_1_182'])
+        self.assertEqual(batch['required_tables'], [8])
+        self.assertEqual([x['kind'] for x in batch['calls']], ['virtual-dispatch', 'selected'])
+        self.assertEqual(batch['calls'][1]['target'], 13)
+        self.assertTrue(batch['calls'][1]['inherited_final'])
+        final, = batch['inherited_final_calls']
+        self.assertEqual((final['PC'], final['end_PC'], final['symbolic_owner'], final['resolved_owner'],
+                          final['label']), (4, 7, 2, 3, 'boom_m13'))
+        self.assertFalse(batch['dispatch_emitted'] or batch['factories_installed'])
+
+    def test_new_site_can_use_existing_table(self):
+        batch = self.inherited_plan(retained=True)
+        self.assertEqual(batch['required_tables'], [])
+        self.assertEqual(batch['required_sites'], ['boom_batch_call_0_1_182'])
+        self.assertEqual(batch['dispatch_sources'][0]['receivers'], [1])
+
+    def test_missing_or_changed_inherited_final(self):
+        for change in (dict(stale=True), dict(missing=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.inherited_plan(**change)
+
+    def test_no_static_private_or_protected_final_substitution(self):
+        for access in (25, 18, 20):
+            with self.subTest(access=access), self.assertRaises(ValueError):
+                self.inherited_plan(access=access)
+
+    def test_inheritance_cycle_and_wrong_table(self):
+        self.assertRaises(ValueError, self.inherited_plan, parent='p/Value')
+        self.assertRaises(ValueError, self.inherited_plan, corrupt_table=True)
+
 
 if __name__ == '__main__':
     unittest.main()

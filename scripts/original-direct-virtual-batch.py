@@ -10,7 +10,7 @@ spec.loader.exec_module(J)
 V, B, require = J.V, J.C, J.require
 
 
-def _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited):
+def _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited, *, final_calls=None):
     selected = selection['selected_methods']
     sites = []
     for caller in callers:
@@ -25,6 +25,13 @@ def _dispatch_layer(sources, selection, cache, callers, include_interfaces, foll
                 continue
             edge, _ = B._resolve(sources, selected, caller, raw, op)
             inherited = follow_inherited and edge['kind'] == 'inherited-or-special-resolution'
+            if inherited and final_calls is not None:
+                direct = V.selected_inherited_final(sources, selected, caller, edge)
+                if direct is not None:
+                    key = caller['UID'], op['pc']
+                    require(key not in final_calls, 'Repeated final call position')
+                    final_calls[key] = direct
+                    continue
             if edge['kind'] == 'virtual-dispatch' or inherited:
                 site = V._site(sources, selection, cache, caller, raw, op,
                                reuse_object_table=True, inherited=inherited)

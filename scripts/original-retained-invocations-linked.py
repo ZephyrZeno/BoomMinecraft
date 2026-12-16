@@ -7,6 +7,7 @@ The PE check preserves pending overrides and distinguishes them from Code.
 from collections import Counter
 from hashlib import sha256
 import importlib.util
+import struct
 from pathlib import Path
 
 
@@ -103,6 +104,60 @@ def selected_calls(sources, previous, methods, edges, provided):
                 and label in provided, 'Missing compiled final class or method')
         positions[uid, pc] = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
     return list(positions.values())
+
+
+def cast_sites(sources, current, methods):
+    """Resolve named checkcast targets from the caller's class file and loader."""
+    result, seen = [], set()
+    for method in methods:
+        uid, slot = method['UID'], method['declared_slot']
+        cls = sources.classes[method['Class']]
+        require(uid not in seen and 0 <= slot < len(cls['method_ids']) and cls['method_ids'][slot] == uid,
+                'Missing or repeated original cast caller')
+        seen.add(uid)
+        item, raw, code = BATCH._method(sources, cls, slot, current['selected_methods'])
+        require(item['already_selected_Code'] and code and item['origin']['sha256'] == method['Class_SHA256']
+                and item['Code_SHA256'] == method['Code_SHA256'] and code['bytes'].hex() == method['Code_hex'],
+                'Different selected cast caller')
+        ops = list(BATCH.IR.stream(code['bytes']))
+        require([op['pc'] for op in ops] == method['emitted_PCs'], 'Missing original cast instruction')
+        for op in ops:
+            if op['opcode'] != 192:
+                continue
+            pc, end = op['pc'], op['next']
+            require(end == pc + 3 and end < len(code['bytes']), 'Invalid checkcast interval')
+            constant = int.from_bytes(code['bytes'][pc + 1:end], 'big')
+            name = raw.class_name(constant)
+            target = sources.lookup(cls['origin']['loader'], name)
+            require(target and target['name'] == name and not name.startswith('[')
+                    and not target['origin'].get('generated') and type(target['id']) is int
+                    and target['id'] > 0, 'Expected a named original checkcast target')
+            result.append(dict(caller=uid, PC=pc, end_PC=end, label='boom_runtime_cast',
+                               constant=constant, target_name=name, target_type=target['id'],
+                               target_sha256=target['origin']['sha256']))
+    return result
+
+
+def verify_casts(image, symbols, materialized, sites):
+    """Check the type map, target and context passed to the Win64 cast helper."""
+    require(sites and all(s['label'] == 'boom_runtime_cast' for s in sites), 'Expected cast calls')
+    records = CALLS.verify(image, symbols, materialized, sites)
+    ends = {start: end for start, end, _ in materialized['runtime_functions']}
+    for row in records:
+        start = symbols[f"boom_m{row['caller']}_body"]
+        code = image.at(start, ends[start] - start)
+        _, lo, _ = CALLS._marker(code, row['PC'])
+        at = row['call_RVA'] - 19
+        require(at >= start + lo, 'Cast arguments precede the original instruction')
+        data = image.at(at, 19)
+        for offset, op, label in ((0, b'\x48\x8d\x15', 'boom_runtime_type_map'),
+                                  (7, b'\x4c\x8d\x05', 'boom_t' + str(row['target_type']))):
+            address = at + offset + 7 + struct.unpack_from('<i', data, offset + 3)[0]
+            require(data[offset:offset + 3] == op and address == symbols[label] > 0,
+                    'Wrong linked checkcast argument')
+        require(data[14:] == b'\x4c\x8b\x4c\x24\x30', 'Wrong cast context slot')
+        row['type_RVA'] = symbols['boom_t' + str(row['target_type'])]
+    return records
 
 
 def check_receivers(table, groups, errors):

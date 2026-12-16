@@ -3,6 +3,7 @@ from copy import deepcopy
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -132,6 +133,76 @@ class SelectedCalls(unittest.TestCase):
     def test_nonpublic_target(self):
         self.raw[4].methods[0]['access'] = 2
         self.assertRaises(ValueError, self.check)
+
+
+class CastCalls(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        code = bytes.fromhex('2ac00006c00007b0')
+        digest = sha256(code).hexdigest()
+        self.method = dict(UID=5, Class=2, declared_slot=0, Class_SHA256='source', Code_hex=code.hex(),
+                           Code_SHA256=digest, emitted_PCs=[0, 1, 4, 7])
+        desc = '()Ljava/lang/Object;'
+        self.current = dict(selected_methods={'5': dict(name='read', descriptor=desc, class_id=2,
+                                                       source_sha256='source', code_sha256=digest)})
+        caller = dict(id=2, name='j/Caller', access=1, method_ids=[5],
+                      origin=dict(loader='vanilla-application', sha256='source'))
+        raw = SimpleNamespace(name='j/Caller', access=1, methods=[dict(name='read', descriptor=desc, access=1)],
+                              code=lambda _: dict(bytes=code), class_name={6: 'j/A', 7: 'j/B'}.__getitem__)
+        self.targets = {name: dict(name=name, id=i, origin=dict(sha256=name))
+                        for i, name in [(3, 'j/A'), (4, 'j/B')]}
+        self.sources = SimpleNamespace(classes={2: caller}, raw=lambda _: raw,
+                                       lookup=lambda loader, name: self.targets.get(name)
+                                       if loader == 'vanilla-application' else None)
+        self.symbols = dict(boom_m5_body=256, boom_runtime_type_map=32, boom_t3=608, boom_t4=640,
+                            boom_runtime_cast=176)
+        self.code = bytearray()
+
+        def relative(op, target):
+            end = 256 + len(self.code) + len(op) + 4
+            self.code.extend(op + struct.pack('<i', target - end))
+
+        for pc, name in [(1, 'boom_t3'), (4, 'boom_t4'), (7, None)]:
+            self.code.extend(b'\xc7\x44\x24\x40' + struct.pack('<I', pc))
+            if name:
+                relative(b'\x48\x8d\x15', self.symbols['boom_runtime_type_map'])
+                relative(b'\x4c\x8d\x05', self.symbols[name])
+                self.code.extend(b'\x4c\x8b\x4c\x24\x30')
+                relative(b'\xe8', self.symbols['boom_runtime_cast'])
+        self.image = SimpleNamespace(at=lambda at, size: bytes(self.code[at - 256:at - 256 + size]),
+                                     virtual_section=lambda *_: dict(flags=0x20000000))
+        self.frames = dict(runtime_functions=[(256, 256 + len(self.code), 0)])
+
+    def plan(self):
+        return L.cast_sites(self.sources, self.current, [self.method])
+
+    def verify(self):
+        return L.verify_casts(self.image, self.symbols, self.frames, self.plan())
+
+    def test_distinct_cast_targets_in_one_method(self):
+        self.assertEqual([(x['PC'], x['constant'], x['target_name'], x['type_RVA']) for x in self.verify()],
+                         [(1, 6, 'j/A', 608), (4, 7, 'j/B', 640)])
+
+    def test_reject_missing_or_unrelated_target(self):
+        for target in (None, self.targets['j/B'], dict(self.targets['j/A'], origin=dict(generated=True))):
+            with patch.dict(self.targets, {'j/A': target}), self.assertRaises(ValueError):
+                self.plan()
+
+    def test_reject_stale_caller(self):
+        for change in (dict(Class_SHA256='changed'), dict(Code_hex='2ac00007b0'),
+                       dict(emitted_PCs=[0, 1, 7]), dict(declared_slot=1)):
+            with patch.dict(self.method, change), self.assertRaises(ValueError):
+                self.plan()
+        self.assertRaises(ValueError, L.cast_sites, self.sources, self.current, [self.method] * 2)
+
+    def test_reject_relocated_call_or_arguments(self):
+        for offset in (8, 11, 15, 18, 26, 28, 47, 50, 58, 60):
+            with self.subTest(offset=offset):
+                self.code[offset] ^= 1
+                self.assertRaises(ValueError, self.verify)
+                self.code[offset] ^= 1
+        with patch.dict(self.symbols, boom_t3=640, boom_t4=608), self.assertRaises(ValueError):
+            self.verify()
 
 
 class InheritedCalls(unittest.TestCase):

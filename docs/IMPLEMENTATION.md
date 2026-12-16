@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 检查 WMI 返回值类型并解析处理器缓存排序函数（v1122）
+
+[三次原版启动](JNA_WBEM_VT_TYPE.md)都已通过 `getVtType`，随后停在 OSHI 创建处理器缓存排序函数的位置。翻译器已核对原始 Lambda 以及它依赖的 `Enum.ordinal` 和三处虚调用。
+
 ## 通过两次接口调用读取 WMI 属性值（v1121）
 
 [三次原版启动](JNA_WBEM_VALUE.md)均已越过 `WmiResult.getValue`，下一处缺少 `getVtType`。翻译器校验了同一方法复用旧入口和新增入口时的全部分派行。

@@ -38,7 +38,7 @@ def _object_target(selection, owner, raw, method, uid):
             and (selected['name'], selected['descriptor']) == signature)
 
 
-def _inherited_owner(sources, symbolic, member, caller):
+def _inherited_owner(sources, symbolic, member, caller, *, allow_final=False):
     """Find the first class declaration without changing the symbolic receiver."""
     cls, seen = symbolic, set()
     package = (caller['origin']['loader'], caller['Class'].rpartition('/')[0])
@@ -60,10 +60,38 @@ def _inherited_owner(sources, symbolic, member, caller):
             # own class. The original receiver constraint is checked below.
             visible = same_package or flags & 1 or (flags & 4 and caller['ClassID'] == symbolic['id'])
             require(len(seen) > 1 and len(hits) == 1 and visible
-                    and not flags & 0x1a, 'Expected an accessible inherited virtual method')
+                    and not flags & 0xa and (allow_final or not flags & 0x10),
+                    'Expected an accessible inherited virtual method')
             return cls
         cls = sources.lookup(origin['loader'], raw.parent) if raw.parent else None
     raise ValueError('Missing inherited class declaration')
+
+
+def selected_inherited_final(sources, selected, caller, edge):
+    """Find a final public instance declaration before requesting a virtual table."""
+    ref = edge['member']
+    require(edge['kind'] == 'inherited-or-special-resolution' and edge['opcode'] == 182
+            and not ref['interface'], 'Expected an inherited class Methodref')
+    symbolic = sources.lookup(caller['origin']['loader'], ref['owner'])
+    require(symbolic and symbolic['name'] == ref['owner'], 'Missing symbolic receiver')
+    owner = _inherited_owner(sources, symbolic, ref, caller, allow_final=True)
+    raw = sources.raw(owner)
+    slot, = [i for i, m in enumerate(raw.methods)
+             if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
+    flags = raw.methods[slot]['access']
+    if not flags & 0x10:
+        return None
+    same_package = (symbolic['origin']['loader'] == caller['origin']['loader']
+                    and symbolic['name'].rpartition('/')[0] == caller['Class'].rpartition('/')[0])
+    require((symbolic['access'] & 1 or same_package) and flags & 0x50f == 1
+            and not ref['name'].startswith('<'), 'Expected an accessible public final Java method')
+    target, _, code = V.CALLS._method(sources, owner, slot, selected)
+    require(code and target['already_selected_Code'] and owner['method_ids'].count(target['UID']) == 1,
+            'Final implementation must already be selected')
+    return dict(caller=caller['UID'], PC=edge['PC'], end_PC=edge['PC'] + 3, constant=edge['constant'],
+                symbolic_owner=symbolic['id'], resolved_owner=owner['id'], resolved_index=slot,
+                resolved_method=target['UID'], label=f"boom_m{target['UID']}",
+                class_sha256=owner['origin']['sha256'], code_sha256=target['Code_SHA256'])
 
 
 def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=False, inherited=False):

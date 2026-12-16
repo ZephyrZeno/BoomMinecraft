@@ -149,15 +149,16 @@ def prepare(sources, selection, stop, *, max_methods=512):
     require(roots, 'No unselected implementation bodies')
     cache = Q.V.I._cache(sources)
     extra, visited, sites, evidence = {}, set(), [], []
+    final_calls = {}
     while True:
         batch = D.CODE.discover_roots(sources, selection, [*roots, *extra.values()], max_methods=max_methods)
         require(not batch['deferred_UIDs'], 'Incomplete implementation dependency batch')
         layer = [m for m in batch['original_method_roots'] if m['UID'] not in visited]
         visited.update(m['UID'] for m in layer)
-        calls, methods = Q._dispatch_layer(sources, selection, cache, layer, True, True)
+        calls, methods = Q._dispatch_layer(sources, selection, cache, layer, True, True, final_calls=final_calls)
         previous = len(extra)
         for site in calls:
-            require(site['table_selected'] and site['site_selected'], 'New virtual adapter required')
+            require(not site['site_selected'] or site['table_selected'], 'Installed site has no table')
             for uid, receivers in site.pop('groups').items():
                 item, code = methods[uid]
                 require((item['name'], item['descriptor']) == (site['member']['name'], site['member']['descriptor'])
@@ -176,11 +177,25 @@ def prepare(sources, selection, stop, *, max_methods=512):
             sites.append(site)
         if len(extra) == previous:
             break
+    finals = []
+    for edge in batch['calls']:
+        direct = final_calls.pop((edge['caller'], edge['PC']), None)
+        if direct is None:
+            continue
+        require(edge['kind'] == 'inherited-or-special-resolution' and edge['opcode'] == 182
+                and edge['constant'] == direct['constant'], 'Final call differs from the original instruction')
+        edge.update(kind='selected', target=direct['resolved_method'], defining_class=direct['resolved_owner'],
+                    inherited_final=True)
+        finals.append(direct)
+    require(not final_calls, 'Missing original final call')
     requests = [dict(class_id=m['ClassID'], method_id=m['UID'], name=m['name'], descriptor=m['descriptor'],
                      class_sha256=m['origin']['sha256'], code_sha256=m['Code_SHA256'])
                 for m in batch['original_method_roots']]
     require(len(requests) == len(visited) and set(extra) <= visited, 'Missing or duplicate dependency')
     return dict(batch, implementation_ids=[m['UID'] for m in roots], additional_virtual_ids=list(extra),
                 virtual_sites=sites, dispatch_sources=evidence, dispatch_rows_pruned=False, compiler_requests=requests,
+                inherited_final_calls=finals, dispatch_emitted=False,
+                required_sites=sorted({s['site'] for s in sites if not s['site_selected']}),
+                required_tables=sorted({s['table'] for s in sites if not s['table_selected']}),
                 actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
                 execution_inferred=False, actual_graph_installed=False, factories_installed=False)

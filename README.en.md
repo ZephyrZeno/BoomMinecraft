@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_WBEM_VALUE.md) · Three runs read the WMI property value and stopped at the next variant type lookup.
+[Latest progress](docs/JNA_WBEM_VT_TYPE.md) · All three runs passed the WMI variant type check and stopped while creating the CPU cache sort key function.
 
 ## Documentation (Chinese)
 
