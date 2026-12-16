@@ -79,9 +79,9 @@ def _append_typed(bank, old, namespace, names, family, owner, emitter):
             and len(namespace['templates']) == len(old['templates']) + 1
             and names[-1:] == [owner], 'One matching typed template required')
     entry = namespace['slots'][0]['methods'][0]
-    require(entry['descriptor'].endswith(')D') and all(
+    require(R.F.ROUTE.BOUND.uses_double(entry['descriptor']) and all(
         slot['methods'][0]['descriptor'] == entry['descriptor'] for slot in namespace['slots']),
-        'Typed slots must share one double-returning signature')
+        'Typed slots must share one signature with a double argument or result')
     reader, key = R.FAMILY_SOURCES[family]
     families = ((reader, key, None),)
     run = R.clone(emitter, E=SimpleNamespace(B=SimpleNamespace(FAMILIES=families)), TYPED_ENTRY=entry['name'])

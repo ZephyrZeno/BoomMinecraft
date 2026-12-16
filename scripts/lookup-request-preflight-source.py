@@ -26,9 +26,14 @@ FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD, special=SPECIAL
                 reference_double=TYPED)
 
 
-def proof_schema(family):
+def proof_schema(family, shape=None):
     reader = FAMILIES[family]
-    return reader.DOUBLE_SCHEMA if family in ('bound_double', 'reference_double') else reader.SCHEMA
+    if family not in ('bound_double', 'reference_double'):
+        return reader.SCHEMA
+    if shape is None:
+        return reader.DOUBLE_SCHEMA
+    require(reader.double_shape(shape), 'Expected typed double arguments or result')
+    return reader.schema_for(shape)
 
 
 def family_for_raw(raw):
@@ -37,13 +42,13 @@ def family_for_raw(raw):
     require(body is not None, 'Missing original method body')
     if getattr(raw, 'name', None) == BOUND.BOUND:
         shape = BOUND.entry_shape(raw)
-        require(shape['entry_result_descriptor'] == 'D', 'Expected a bound double return')
+        require(BOUND.double_shape(shape), 'Expected a bound double argument or result')
         return 'bound_double'
     if raw.methods[0]['name'] == 'invokeSpecial':
         require(raw.name == 'java/lang/invoke/LambdaForm$DMH', 'Expected an original DMH entry')
         SPECIAL.entry_shape(raw)
         return 'special'
-    if raw.methods[0]['descriptor'].endswith(')D'):
+    if TYPED.uses_double(raw.methods[0]['descriptor']):
         TYPED.entry_shape(raw)
         return 'reference_double'
     # A getReference from a static base carries a long offset but has no
@@ -90,7 +95,7 @@ def qualify(io, sources, group, target, clean_pe):
     reader = FAMILIES[family]
     proof = reader.qualify(sources, replay['observed_build'], group['captures'][0])
     require(proof['verified'] and proof['parent_build'] == replay['observed_build'] != target
-            and proof['class_file'] == cls and proof['schema'] == proof_schema(family),
+            and proof['class_file'] == cls and proof['schema'] == proof_schema(family, proof.get('entry_shape')),
             'Original source verification failed')
     inputs = [*replay['inputs'], *proof['inputs'], io.artifact(__file__), io.artifact(BATCH.__file__),
               io.artifact(reader.__file__)]

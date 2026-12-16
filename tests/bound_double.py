@@ -75,8 +75,10 @@ class DoubleResult(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'two Java stack slots'):
             F.entry_shape(raw)
 
-    def test_no_double_arguments_or_other_wide_results(self):
-        for descriptor in ('(D)D', '(J)D', '(F)D', '(I)J', '(I)F'):
+    def test_only_double_is_admitted_as_a_wide_argument_and_result(self):
+        self.assertEqual(SUPPORT.argument_types('(D)D'), [109943])
+        self.assertEqual(SUPPORT.return_type_id('(D)D'), 109943)
+        for descriptor in ('([D)D', '(J)D', '(F)D', '(I)J', '(I)F'):
             with self.subTest(descriptor=descriptor), self.assertRaises(ValueError):
                 SUPPORT.return_type_id(descriptor)
 

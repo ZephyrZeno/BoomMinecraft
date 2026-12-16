@@ -66,7 +66,9 @@ def adapter(io, preflight_ref, *, family='field'):
         elif family == 'special':
             require(support.F.double_proof(proof), 'Expected a double argument or result')
         else:
-            require(proof['entry_result_descriptor'] == 'D', 'Expected a double result')
+            require(support.F.double_shape(proof['entry_shape']) and
+                    proof['entry_result_descriptor'] == proof['entry_shape']['entry_result_descriptor'],
+                    'Expected an exact double argument or result')
         return proof
 
     reader = TOOLS.shadow(support.F, qualify=qualify)

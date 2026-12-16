@@ -117,9 +117,10 @@ def review(io, namespace, carrier, unit, proof):
         recover = special_source_calls
     else:
         require(namespace['source_families'] in (['reference_double'], ['bound_double'])
-                and proof['entry_shape']['entry_result_descriptor'] == 'D'
+                and (proof['entry_shape']['entry_result_descriptor'] == 'D'
+                     or 'D' in proof['entry_shape']['parameter_descriptors'])
                 and proof['invoke_declaration']['declaration_uid'] == 46746,
-                'Expected a typed double-returning invokeBasic definition')
+                'Expected a typed invokeBasic definition with double arguments or result')
         recover = source_calls
     obj = COFF.read_coff(io.checked(unit['object']))
     require(unit['complete_COFF_equal'] and COFF.O.normalized_coff(io.checked(unit['canonical_object']))

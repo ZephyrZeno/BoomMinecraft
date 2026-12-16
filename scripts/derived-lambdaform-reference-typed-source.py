@@ -1,4 +1,4 @@
-"""Verify typed MH compositions, including terminal double returns.
+"""Verify typed MH compositions, including double arguments and results.
 
 The raw MH declaration keeps its original qualifier; BMH eligibility is not
 broadened. Original Code, fields and call sites remain compiler inputs.
@@ -19,17 +19,21 @@ OBJECT,signature,object_parameters=BASE.OBJECT,BASE.signature,BASE.object_parame
 SCHEMA='source_bound_MH_exact_Object_int_dataflow_v1'
 OWNER = 'java/lang/invoke/LambdaForm$MH'
 DOUBLE_SCHEMA = 'source_bound_MH_terminal_double_v1'
+DOUBLE_ARGUMENT_SCHEMA = 'source_bound_MH_double_arguments_v1'
+uses_double, double_shape = BASE.uses_double, BASE.double_shape
 _double_entry, DOUBLE_FLOW_INVERSE = BASE.double_flow(OWNER)
 
 
 def entry_shape(raw):
-    if raw.methods and raw.methods[0]['descriptor'].endswith(')D'):
+    if raw.methods and uses_double(raw.methods[0]['descriptor']):
         require(getattr(raw, 'name', None) == OWNER, 'Expected an original MH definition')
         return _double_entry(raw)
     return BASE.entry_shape(raw)
 
 
 def schema_for(shape):
+    if 'D' in shape['parameter_descriptors']:
+        return DOUBLE_ARGUMENT_SCHEMA
     return DOUBLE_SCHEMA if shape['entry_result_descriptor'] == 'D' else SCHEMA
 
 
@@ -40,7 +44,7 @@ def qualify(sources,parent,capture):
     proof=_qualify(sources,parent,capture);raw=C.I.Source(N.checked(proof['class_file']).read_bytes())
     require(not raw.code(raw.methods[1])['handlers'],'Separate ClassData initializer handler qualification required')
     shape = proof['entry_shape']
-    inverse = DOUBLE_FLOW_INVERSE if shape['entry_result_descriptor'] == 'D' else BASE.DATAFLOW_SOURCE_INVERSE
+    inverse = DOUBLE_FLOW_INVERSE if double_shape(shape) else BASE.DATAFLOW_SOURCE_INVERSE
     proof.update(schema=schema_for(shape), entry_result_descriptor=shape['entry_result_descriptor'],
         input_parameter_descriptors=shape['parameter_descriptors'],signature_domains=len(shape['invoke_sites']),
         synthetic_reference_result=False,ordered_call_expressions_preserved=True,

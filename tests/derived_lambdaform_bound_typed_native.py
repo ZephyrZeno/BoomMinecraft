@@ -1,7 +1,7 @@
 """Execute original BMH ASM with typed argv/signature capture and ASM peers.
 
 Peers are controlled, not original MH objects, a managed heap, GC or the game.
-An independent replay checks argument types, Java int truncation and double result bits.
+An independent replay checks argument types, Java int truncation and raw double argument and result bits.
 """
 from pathlib import Path
 import argparse,importlib.util,json
@@ -19,12 +19,17 @@ U64,MAX_RAW=BASE.U64,BASE.MAX_RAW
 
 
 def expected_calls(shape,bindings,parameters,results,caller):
-    locals_,stack,records=dict(enumerate(parameters)),[],[];fields={r['constant']:r for r in bindings};sites={r['constant']:r for r in shape['invoke_sites']}
+    locals_,stack,records={},[],[]
+    index=0
+    for descriptor,parameter in zip(shape['parameter_descriptors'],parameters,strict=True):
+        locals_[index]=parameter
+        index+=2 if descriptor=='D' else 1
+    fields={r['constant']:r for r in bindings};sites={r['constant']:r for r in shape['invoke_sites']}
     for op in shape['program']:
         opcode=op['opcode']
-        if opcode in(25,42,43,44,45,21,26,27,28,29):
+        if opcode in(25,42,43,44,45,21,26,27,28,29,24,38,39,40,41):
             value=locals_[op['operand']['Local']];stack.append(value&0xffffffff if opcode in(21,26,27,28,29)else value)
-        elif opcode in(58,75,76,77,78,54,59,60,61,62):
+        elif opcode in(58,75,76,77,78,54,59,60,61,62,57,71,72,73,74):
             value=stack.pop();locals_[op['operand']['Local']]=value&0xffffffff if opcode in(54,59,60,61,62)else value
         elif opcode==1:stack.append(0)
         elif 2<=opcode<=8:stack.append((opcode-3)&0xffffffff)
@@ -34,7 +39,7 @@ def expected_calls(shape,bindings,parameters,results,caller):
             field,receiver=fields[op['operand']['Constant']],stack.pop();assert receiver==parameters[0]
             stack.append(U64.from_address(receiver+field['offset']).value)
         elif opcode==182:
-            cp=op['operand']['Constant'];descriptor=sites[cp]['invocation_descriptor'];types,result=F.signature(descriptor,allow_zero_user=True,allow_double=shape['entry_result_descriptor']=='D')
+            cp=op['operand']['Constant'];descriptor=sites[cp]['invocation_descriptor'];types,result=F.signature(descriptor,allow_zero_user=True,allow_double=F.double_shape(shape))
             args=[stack.pop()for _ in types][::-1];receiver=stack.pop();ret=S.return_type_id(descriptor)
             records.append([receiver,len(types),ret,caller,cp,2,len(types)+1,0,receiver,*args])
             if result!='V':stack.append(results[len(records)-1]&0xffffffff if result=='I'else results[len(records)-1])
@@ -97,11 +102,17 @@ VARIATIONS="""variations=[(parameters,defaults)]
         for value in DOUBLE_BITS:
             variations.append((parameters, defaults[:-1]+[value]))
     for index,descriptor in enumerate(shape['parameter_descriptors']):
-        if descriptor=='I':
-            for value in(0,1,-1,0x7fffffff,-0x80000000,0x12345678,0xfeedbeef80000001):
+        if descriptor in ('I','D'):
+            bits=DOUBLE_BITS if descriptor=='D' else (0,1,-1,0x7fffffff,-0x80000000,0x12345678,0xfeedbeef80000001)
+            for value in bits:
                 changed=parameters[:];changed[index]=value&0xffffffffffffffff;variations.append((changed,defaults))"""
 _run,SUITE_SOURCE_INVERSE=F.H.project(BASE.run,[
     ('variations=[(parameters,defaults)]',VARIATIONS),
+    (";return fn(T.byref(ctx)if ctx is not None else None,argv)", """
+        original = bytes(argv) if argv is not None else None
+        result = fn(T.byref(ctx)if ctx is not None else None,argv)
+        assert argv is None or bytes(argv) == original
+        return result"""),
     ("call(name,ctx,params)==0", "call(name,ctx,params)==expected_return(shape,values)"),
     ("'cold_ClassData',call(entry,ctx)==0", "'cold_ClassData',call(entry,ctx)==expected_return(shape,defaults)"),
     ("return g['poly_count'].value==len(expected)and all(list(records[i*RECORD_WORDS:i*RECORD_WORDS+len(row)])==row for i,row in enumerate(expected))",
@@ -114,7 +125,15 @@ def run(args):
     _run(args);file=args.output/'verification.json';value=json.loads(file.read_bytes())
     definition=F.N.read(F.N.read(value['namespace'])['definition_source'])
     is_double=definition['entry_result_descriptor']=='D'
+    shape=definition['entry_shape']
+    for position,descriptor in enumerate(shape['parameter_descriptors']):
+        if descriptor=='D':
+            assert position in [arg.get('parameter') for call in shape['ordered_call_expressions']
+                                for arg in call['arguments']], 'Double input was not forwarded'
+    double_inputs=[i for i,d in enumerate(shape['parameter_descriptors']) if d=='D']
     value.update(exact_int_argument_bits_and_type_vectors_checked=True,original_Object_and_int_GC_maps_separately_checked=True,
+                 double_argument_positions=double_inputs,argv_unchanged=True,
+                 double_argument_bits_checked=list(DOUBLE_BITS) if double_inputs else [],
                  real_void_result_ignores_peer_RAX=not is_double,
                  double_result_bits_checked=list(DOUBLE_BITS) if is_double else [],native_suite_Source_inverse=SUITE_SOURCE_INVERSE)
     value['inputs'] += [F.A.artifact(BASE.__file__),F.A.artifact(S.__file__),F.A.artifact(F.__file__)]

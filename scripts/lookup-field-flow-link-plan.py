@@ -101,8 +101,12 @@ def bound_calls(proof, slots, compiled_slots, reviewed, table, *, family='bound_
     require(family in R.TYPED_DOUBLES, 'Expected a typed method handle')
     api = R.TYPED_DOUBLES[family]
     owner = api.F.OWNER if family == 'reference_double' else api.F.BOUND
-    require(proof['schema'] == api.F.DOUBLE_SCHEMA and proof['raw_class_name'] == owner
-            and proof['entry_result_descriptor'] == shape['entry_result_descriptor'] == 'D'
+    result_descriptor = shape['entry_result_descriptor']
+    entry_descriptor = '(' + ''.join(shape['parameter_descriptors']) + ')' + result_descriptor
+    terminal = {'D': 175, 'I': 172, 'V': 177, api.F.OBJECT: 176}
+    require(api.F.double_shape(shape) and proof['schema'] == api.F.schema_for(shape)
+            and proof['raw_class_name'] == owner and result_descriptor in terminal
+            and proof['entry_result_descriptor'] == result_descriptor
             and proof['invoke_declaration'] == dict(holder=4941, declared_slot=4, declaration_uid=46746)
             and proof['classdata_member']['method'] == 47111 and len(slots) == len(compiled_slots) > 0,
             'Expected a qualified typed method and the original invokeBasic declaration')
@@ -110,21 +114,21 @@ def bound_calls(proof, slots, compiled_slots, reviewed, table, *, family='bound_
     calls = [(op['pc'], op['operand']['Constant']) for op in shape['program'] if op['opcode'] == 182]
     require(len(init) == 1 and init[0]['operand'] == dict(Constant=proof['classdata_constant'])
             and calls and [pc for pc, _ in calls] == shape['invoke_PCs']
-            and shape['program'][-1]['opcode'] == 175 and calls[-1][0] + 3 == shape['return_PC'],
-            'Expected invokeBasic followed by dreturn and one original ClassData call')
+            and shape['program'][-1]['opcode'] == terminal[result_descriptor] and calls[-1][0] + 3 == shape['return_PC'],
+            'Expected invokeBasic followed by its exact return and one original ClassData call')
     types = api.T
     require(all(table['canonical_type_ids'][k] == v for k, v in types.TYPE_IDS.items()),
             'Wrong canonical signature types')
     descriptors = {s['constant']: s['invocation_descriptor'] for s in shape['invoke_sites']}
     require(len(descriptors) == len(shape['invoke_sites']) and set(descriptors) == {cp for _, cp in calls}
-            and types.return_type_id(descriptors[calls[-1][1]]) == types.TYPE_IDS['D'],
-            'Expected a distinct declaration per CP and a double result')
+            and types.return_type_id(descriptors[calls[-1][1]]) == types.return_type_id(entry_descriptor),
+            'Expected a distinct declaration per CP and the original terminal result')
     methods, sites = [], []
     for slot, compiled in zip(slots, compiled_slots, strict=True):
         entry, clinit = slot['methods']
         cid = slot['type_id']
         by_cp = {s['constant']: s for s in compiled['call_sites']}
-        require(compiled['definition']['runtime_type_id'] == cid and entry['descriptor'].endswith(')D')
+        require(compiled['definition']['runtime_type_id'] == cid and entry['descriptor'] == entry_descriptor
                 and clinit['name'] == '<clinit>' and len(by_cp) == len(compiled['call_sites'])
                 and by_cp.keys() == descriptors.keys(), 'Missing or duplicate bound site')
         for cp, descriptor in descriptors.items():

@@ -195,14 +195,18 @@ def _bound_double_pair(slot):
     source = read(checked(reference or bound))
     entry, initializer = slot['methods']
     shape = source['entry_shape']
-    require(source['verified'] and source['schema'] == f'source_bound_{family}_terminal_double_v1'
+    parameters = shape['parameter_descriptors']
+    result = shape['entry_result_descriptor']
+    schema = 'double_arguments' if 'D' in parameters else 'terminal_double'
+    require(source['verified'] and source['schema'] == f'source_bound_{family}_{schema}_v1'
+            and ('D' in parameters or result == 'D') and result in ('D', 'V', 'I', 'Ljava/lang/Object;')
             and source['raw_class_name'] == owner
             and source['profile'] == slot['definition_profile'] and source['class_file'] == slot['class_file']
             and source['class_file']['digest']['sha256'] == slot['source_sha256']
             and source['entry_Code_SHA256'] == entry['code_sha256']
             and source['initializer_Code_SHA256'] == initializer['code_sha256']
-            and source['entry_result_descriptor'] == shape['entry_result_descriptor'] == 'D'
-            and entry['descriptor'] == '(' + ''.join(shape['parameter_descriptors']) + ')D'
+            and source['entry_result_descriptor'] == result
+            and entry['descriptor'] == '(' + ''.join(parameters) + ')' + result
             and source['invoke_declaration'] == dict(holder=4941, declared_slot=4, declaration_uid=46746),
             'Typed double entry, signature and initializer must match the original source')
 
@@ -234,7 +238,9 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     require(len(methods)==2 and [(m['id'],m['class_id'],m['ordinal'])for m in methods]==
             [(method_uid,type_id,0),(method_uid+1,type_id,1)],'Two append-only method identities')
     generic=slot.get('definition_profile')=='lambdaform-mh-static-entry'
-    if generic and methods[0]['descriptor'].endswith(')D'):
+    if generic and (methods[0]['descriptor'].endswith(')D') or
+                    ((slot.get('typed_bound_dataflow_source') or slot.get('typed_reference_dataflow_source'))
+                     and 'D' in methods[0]['descriptor'])):
         _bound_double_pair(slot)
     elif generic:
         require(name=='java.lang.invoke.LambdaForm$MH/0x'+format(type_id,'016x'),

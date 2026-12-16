@@ -27,7 +27,7 @@ def _partition(namespace, family, profile, key, entry_name):
                       and slot['class_file'] == template['class_file']
                       and [m['name'] for m in slot['methods']] == [entry_name, '<clinit>']
                       and (R.F.ROUTE.SPECIAL.double_signature(slot['methods'][0]['descriptor']) if family == 'special'
-                           else slot['methods'][0]['descriptor'].endswith(')D')) for slot in view['slots']),
+                           else R.F.ROUTE.BOUND.uses_double(slot['methods'][0]['descriptor'])) for slot in view['slots']),
               'Method handle metadata cannot borrow another class or initializer')
     return views
 

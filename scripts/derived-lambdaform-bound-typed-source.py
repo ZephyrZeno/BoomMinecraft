@@ -1,4 +1,4 @@
-"""Qualify complete field-backed BMH dataflow and terminal double returns.
+"""Qualify field-backed BMH dataflow with exact double arguments and results.
 
 Original final fields, casts, invokeBasic CPs and ClassData remain source-bound.
 The existing bytecode backend owns Code emission. Captured oops are never Code.
@@ -18,6 +18,7 @@ R,L,C,N,M,F,A,H,P=BASE.R,BASE.L,BASE.C,BASE.N,BASE.M,BASE.F,BASE.A,BASE.H,BASE.P
 require,PROFILE,mixed_occupancy=BASE.require,BASE.PROFILE,BASE.mixed_occupancy
 SCHEMA='source_bound_BMH_exact_Object_int_dataflow_v1'
 DOUBLE_SCHEMA='source_bound_BMH_terminal_double_v1'
+DOUBLE_ARGUMENT_SCHEMA='source_bound_BMH_double_arguments_v1'
 OBJECT='Ljava/lang/Object;'
 BOUND='java/lang/invoke/LambdaForm$BMH'
 
@@ -25,9 +26,10 @@ BOUND='java/lang/invoke/LambdaForm$BMH'
 def signature(descriptor,*,allow_zero_user=False,allow_double=False):
     require(isinstance(descriptor,str),'Original typed descriptor required')
     parameters,result=C.P.signature(descriptor)
-    require((parameters or allow_zero_user)and len(parameters)<=31 and all(p in(OBJECT,'I')for p in parameters)and
+    require((parameters or allow_zero_user)and len(parameters)<=31 and
+            all(p in (OBJECT,'I') or (allow_double and p=='D') for p in parameters) and
             (result in(OBJECT,'I','V') or (allow_double and result=='D')),
-            'Expected bounded Object/int parameters and an admitted result type')
+            'Expected bounded typed arguments and an admitted result type')
     return parameters,result
 
 
@@ -76,8 +78,69 @@ def double_signature(descriptor, *, allow_zero_user=False):
     return signature(descriptor, allow_zero_user=allow_zero_user, allow_double=True)
 
 
+def uses_double(descriptor):
+    arguments, result = C.P.signature(descriptor)
+    return 'D' in arguments or result == 'D'
+
+
+def double_shape(shape):
+    return 'D' in shape['parameter_descriptors'] or shape['entry_result_descriptor'] == 'D'
+
+
+def input_locals(descriptors):
+    """Keep raw argv indices in expressions and JVM slots in local maps."""
+    values, starts = {}, []
+    slot = 0
+    for index, descriptor in enumerate(descriptors):
+        starts.append(slot)
+        values[slot] = dict(kind=VALUE_KINDS[descriptor],
+                            type='java/lang/Object' if descriptor == OBJECT else descriptor,
+                            expression=dict(parameter=index))
+        slot += 2 if descriptor == 'D' else 1
+    return values, starts
+
+
+def store_local(locals_, index, value, limit):
+    width = 2 if value['kind'] == 'double' else 1
+    require(index + width <= limit, 'Double store exceeds the local slot budget')
+    # Only the start of a double is readable. An overlapping write kills both halves.
+    if index - 1 in locals_ and locals_[index - 1]['kind'] == 'double':
+        del locals_[index - 1]
+    if width == 2:
+        locals_.pop(index + 1, None)
+    locals_[index] = value
+
+
+VALUE_KINDS = {OBJECT: 'reference', 'I': 'int', 'D': 'double'}
+LOADS = {op: kind for kind, ops in [('reference', (25, 42, 43, 44, 45)), ('int', (21, 26, 27, 28, 29)),
+                                    ('double', (24, 38, 39, 40, 41))] for op in ops}
+STORES = {op: kind for kind, ops in [('reference', (58, 75, 76, 77, 78)), ('int', (54, 59, 60, 61, 62)),
+                                     ('double', (57, 71, 72, 73, 74))] for op in ops}
+
+
+# Extend the original field, cast and invocation checks only for the typed double flow.
+SLOT_EDITS = [
+    ("code['max_locals'] >= parameter_count", "code['max_locals'] >= parameter_count + parameter_descriptors.count('D')"),
+    ('opcode in (25, 42, 43, 44, 45, 21, 26, 27, 28, 29)', 'opcode in LOADS'),
+    ("kind = 'reference' if opcode in (25, 42, 43, 44, 45) else 'int'", 'kind = LOADS[opcode]'),
+    ('opcode in (58, 75, 76, 77, 78, 54, 59, 60, 61, 62)', 'opcode in STORES'),
+    ("kind = 'reference' if opcode in (58, 75, 76, 77, 78) else 'int'", 'kind = STORES[opcode]'),
+    ('locals_[index] = pop(kind)', "store_local(locals_, index, pop(kind), code['max_locals'])"),
+    ('stack.extend([value, value])', """require(value['kind'] != 'double', 'dup cannot duplicate a category-2 value')
+            stack.extend([value, value])"""),
+    ("len(stack) <= code['max_stack']", "sum(2 if v['kind'] == 'double' else 1 for v in stack) <= code['max_stack']"),
+    ("used.add(value['parameter'])", "used.add(starts[value['parameter']])"),
+    ('sorted(set(range(parameter_count)) - used)', 'sorted(set(starts) - used)'),
+    ('Original reference/int stack type mismatch', 'Original typed stack mismatch'),
+]
+
+
 def double_edit(before, after):
-    if before.startswith('else:'):
+    if before.startswith('locals_ ='):
+        after = 'locals_, starts = input_locals(parameter_descriptors)'
+    elif before.startswith('arguments ='):
+        after = 'arguments = [pop(VALUE_KINDS[p]) for p in argument_descriptors[::-1]][::-1]'
+    elif before.startswith('else:'):
         after += """
             elif call_result == 'D':
                 terminal_double(raw, code, program, position, stack, expression, result_descriptor)"""
@@ -96,17 +159,18 @@ def double_flow(owner):
         terminal_double(*args, owner=owner)
 
     return H.project(
-        BASE.entry_shape, [double_edit(*edit) for edit in SHARED_EDITS],
+        BASE.entry_shape, [double_edit(*edit) for edit in SHARED_EDITS] + SLOT_EDITS,
         dict(signature=double_signature, OBJECT=OBJECT, N=N,
-             terminal_double=finish, terminal_result=terminal_result))
+             terminal_double=finish, terminal_result=terminal_result, VALUE_KINDS=VALUE_KINDS,
+             LOADS=LOADS, STORES=STORES, input_locals=input_locals, store_local=store_local))
 
 
 _double_entry, DOUBLE_FLOW_INVERSE = double_flow(BOUND)
 
 
 def entry_shape(raw):
-    if raw.methods and raw.methods[0]['descriptor'].endswith(')D'):
-        require(getattr(raw, 'name', None) == BOUND, 'Expected a bound LambdaForm for a double result')
+    if raw.methods and uses_double(raw.methods[0]['descriptor']):
+        require(getattr(raw, 'name', None) == BOUND, 'Expected a bound LambdaForm using double')
         return _double_entry(raw)
     return _shared_entry(raw)
 
@@ -117,6 +181,8 @@ _qualify,QUALIFIER_SOURCE_INVERSE=H.project(R.qualify,[
 
 
 def schema_for(shape):
+    if 'D' in shape['parameter_descriptors']:
+        return DOUBLE_ARGUMENT_SCHEMA
     return DOUBLE_SCHEMA if shape['entry_result_descriptor']=='D' else SCHEMA
 
 
@@ -126,7 +192,7 @@ def qualify(sources,parent,capture):
     proof.update(schema=schema_for(proof['entry_shape']),entry_result_descriptor=proof['entry_shape']['entry_result_descriptor'],
                  input_parameter_descriptors=proof['entry_shape']['parameter_descriptors'],
                  signature_domains=len(proof['entry_shape']['invoke_sites']),synthetic_reference_result=False,
-                 ordered_call_expressions_preserved=True,dataflow_Source_inverse=(DOUBLE_FLOW_INVERSE if proof['entry_shape']['entry_result_descriptor']=='D'
+                 ordered_call_expressions_preserved=True,dataflow_Source_inverse=(DOUBLE_FLOW_INVERSE if double_shape(proof['entry_shape'])
                                           else DATAFLOW_SOURCE_INVERSE),
                  qualifier_Source_inverse=QUALIFIER_SOURCE_INVERSE)
     proof['inputs'] += [A.artifact(module.__file__)for module in(BASE,R,P,H,P.MIX)]

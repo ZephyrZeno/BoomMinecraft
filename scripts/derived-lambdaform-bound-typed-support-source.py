@@ -23,7 +23,7 @@ def check_current_types(assembly, type_capacity):
 
 
 def argument_types(descriptor,*,allow_zero_user=False):
-    return [TYPE_IDS['Object'if p==F.OBJECT else'I']for p in F.signature(descriptor,allow_zero_user=allow_zero_user,allow_double=True)[0]]
+    return [TYPE_IDS['Object'if p==F.OBJECT else p]for p in F.signature(descriptor,allow_zero_user=allow_zero_user,allow_double=True)[0]]
 
 
 def return_type_id(descriptor):
@@ -59,6 +59,6 @@ def assembly(sources,namespace,carrier,definition_source,epoch,token,root_symbol
     result.update(validator_source=F.A.artifact(__file__),maintained_validator_source=F.A.artifact(B.__file__),
         initializer_adapter_Source=INITIALIZER_SOURCE_INVERSE,call_site_Source_inverse=SITE_SOURCE_INVERSE,
         validator_Source_inverse=VALIDATOR_SOURCE_INVERSE,entry_result_descriptor=proof['entry_result_descriptor'],
-        int_arguments_are_GC_references=False,reference_result_is_GC_reference=proof['entry_result_descriptor']==F.OBJECT,
+        double_arguments_are_GC_references=False,int_arguments_are_GC_references=False,reference_result_is_GC_reference=proof['entry_result_descriptor']==F.OBJECT,
         synthetic_reference_result=False,ordered_call_expressions_preserved=True)
     return result

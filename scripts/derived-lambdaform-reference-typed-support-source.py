@@ -30,6 +30,6 @@ def assembly(sources,namespace,carrier,definition_source,epoch,token,root_symbol
     result.update(validator_source=F.A.artifact(__file__),maintained_validator_source=F.A.artifact(B.__file__),
         initializer_adapter_Source=INITIALIZER_SOURCE_INVERSE,validator_Source_inverse=BASE.VALIDATOR_SOURCE_INVERSE,
         call_site_Source_inverse=BASE.SITE_SOURCE_INVERSE,entry_result_descriptor=proof['entry_result_descriptor'],
-        int_arguments_are_GC_references=False,reference_result_is_GC_reference=proof['entry_result_descriptor']==F.OBJECT,
+        double_arguments_are_GC_references=False,int_arguments_are_GC_references=False,reference_result_is_GC_reference=proof['entry_result_descriptor']==F.OBJECT,
         synthetic_reference_result=False,ordered_call_expressions_preserved=True,shared_typed_support_source=F.A.artifact(BASE.__file__))
     return result

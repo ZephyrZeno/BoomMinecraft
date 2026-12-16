@@ -62,9 +62,14 @@ def check_objects(io, context, machine, emission_ref, prep, index, *, family='fi
         require(support['no_polymorphic_call_sites'] and support['category2_locals_are_not_roots'],
                 'Getter support must preserve non-reference long slots')
     elif family in TYPED_DOUBLES:
-        require(support['entry_result_descriptor'] == 'D' and not support['reference_result_is_GC_reference']
+        proof = io.read(prep['definition_source'])
+        shape = proof['entry_shape']
+        require(F.ROUTE.BOUND.double_shape(shape)
+                and support['entry_result_descriptor'] == shape['entry_result_descriptor'] == proof['entry_result_descriptor']
+                and support['reference_result_is_GC_reference'] == (shape['entry_result_descriptor'] == F.OBJECT)
+                and ('D' not in shape['parameter_descriptors'] or support['double_arguments_are_GC_references'] is False)
                 and not support['synthetic_reference_result'] and support['ordered_call_expressions_preserved'],
-                'Expected a terminal double return with its original invokeBasic order')
+                'Expected original invokeBasic order, double arguments and exact result type')
     else:
         proof = io.read(prep['definition_source'])
         result = proof['entry_result_descriptor']
@@ -252,7 +257,14 @@ def replay_double(io, context, sources, kernel_origin, preflight_ref, preparatio
                 and emission['compiler_receipt'] == prep['compiler_receipt'], 'Expected a verified special emission')
     else:
         reserve = F.reserve_reference_double if family == 'reference_double' else F.reserve_bound_double
-        require(emission['terminal_double_results_untraced'] and emission['intermediate_and_result_reference_maps_checked']
+        shape = io.read(prep['definition_source'])['entry_shape']
+        require(F.ROUTE.BOUND.double_shape(shape)
+                and ('D' not in shape['parameter_descriptors'] or
+                     (emission.get('real_double_arguments_preserved') and
+                      emission.get('double_arguments_not_references_in_all_maps')))
+                and (shape['entry_result_descriptor'] != 'D' or emission.get('terminal_double_results_untraced'))
+                and (shape['entry_result_descriptor'] != 'V' or emission.get('real_void_return_preserved'))
+                and emission['intermediate_and_result_reference_maps_checked']
                 and emission['all_discovered_reference_fields_preserved'] and emission['all_original_invocations_preserved']
                 and io.read(prep['compiler_receipt'])['tool'] == emission['compiler'],
                 'Expected a verified typed emission from the selected compiler')
