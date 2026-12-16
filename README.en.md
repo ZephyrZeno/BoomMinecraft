@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_WBEM_RELEASE.md) · All three runs finished the first WMI query and released its three interfaces before stopping at a JNA void call.
+[Latest progress](docs/JNA_COM_UNINITIALIZE.md) · All three runs finished the first WMI query and COM cleanup before stopping at the property type lookup.
 
 ## Documentation (Chinese)
 

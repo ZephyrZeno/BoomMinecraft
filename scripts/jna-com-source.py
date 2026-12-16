@@ -141,7 +141,7 @@ def project_entry(previous):
             + f'.const\njco_report_name WORD {units},0\nEND\n')
 
 
-def decode(data):
+def decode(data, *, explicit=None):
     """Validate quiescent state without conflating HRESULT failure and adapter rejection."""
     require(len(data) == 96, 'Expected COM report')
     values = struct.unpack('<24I', data)
@@ -154,8 +154,15 @@ def decode(data):
             and r['requests'] == r['completed'] + r['invalid'] + r['unsupported']
             and r['completed'] == r['initialized'] + r['failed']
             and r['initialized'] == r['outstanding'] + r['uninitialized']
-            and r['repeated'] <= r['initialized'] and r['peak_owned'] == r['initialized']
+            and r['repeated'] <= r['initialized'] and r['peak_owned'] <= r['initialized']
+            and bool(r['peak_owned']) == bool(r['initialized'])
             and r['closed'] in (0, 1), 'Inconsistent COM counts')
+    calls = explicit['calls'] if explicit else 0
+    require(0 <= calls <= r['uninitialized'] and (not calls or explicit['thread'] == r['owner'])
+            and r['peak_owned'] >= r['initialized'] - calls, 'Invalid apartment release history')
+    if calls:
+        r['explicit_uninitializations'] = calls
+        r['drained'] = r['uninitialized'] - calls
     if r['completed']:
         require(r['peak'] and r['last_thread'] == r['owner'] and not r['last_flags'] & ~14
                 and (r['failed'] if r['last_hresult'] & 0x80000000 else r['initialized'])
@@ -166,5 +173,5 @@ def decode(data):
         require(r['drain_thread'] == r['owner'] and not r['drain_error'] and not r['outstanding'],
                 'Unbalanced COM shutdown')
     else:
-        require(r['drain_error'] and not r['drain_thread'] and not r['uninitialized'], 'Missing COM shutdown')
+        require(r['drain_error'] and not r['drain_thread'] and r['uninitialized'] == calls, 'Missing COM shutdown')
     return r

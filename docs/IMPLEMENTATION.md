@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 在原版调用位置完成 COM 反初始化（v1119）
+
+[三次启动记录](JNA_COM_UNINITIALIZE.md)均确认原版主动完成 COM 反初始化，退出时未释放的监视器降为零。下一处缺少原始方法 `WmiResult.getCIMType` 的汇编实现。
+
 ## 原版查询主动释放三类 WMI 接口（v1118）
 
 [三次启动记录](JNA_WBEM_RELEASE.md)均显示查询已读到末尾，结果对象、枚举器和服务对象各由原版主动释放一次。下一处停在 JNA 无返回值调用。
