@@ -189,15 +189,16 @@ def plan(io, context):
                 'Both new objects must be included exactly once')
         additions.append(dict(role=u['role'], object=u['object']))
     extra = {}
-    if family in R.TYPED_DOUBLES:
+    if family in R.TYPED_DOUBLES or family == 'special':
         inspector = load('lookup-typed-call-review')
         discovered = inspector.review(io, ns, carrier, machine['units'][0], proof)
         require(discovered == review['original_calls'], 'Recorded calls differ from original assembly or COFF')
+    if family in R.TYPED_DOUBLES:
         linked_calls, sites = bound_calls(proof, ns['slots'], carrier['slots'], discovered,
                                           io.read(prep['new_BSPC']), family=family)
         extra['bound_sites'] = sites
     elif family == 'special':
-        linked_calls, keys = special_calls(proof, ns['slots'], carrier['slots'], review['original_calls'])
+        linked_calls, keys = special_calls(proof, ns['slots'], carrier['slots'], discovered)
         extra['special_keys'] = keys
     else:
         linked_calls = calls(ns['slots'], original_calls(proof), review['original_calls'])
@@ -205,12 +206,14 @@ def plan(io, context):
               nsref, target, context['old_ref'], machine['compiler_slots'], prep['definition_source'],
               prep['capture'], proof['class_file'], io.artifact(__file__), io.artifact(R.__file__),
               io.artifact(R.F.__file__), io.artifact(LINK.__file__), io.artifact(ARCHIVE.__file__)]
-    if family in R.TYPED_DOUBLES:
-        api = R.TYPED_DOUBLES[family]
+    if family in R.TYPED_DOUBLES or family == 'special':
         code = machine['units'][0]
         inputs.extend([prep['new_BSPC'], code['assembly'], code['object'], code['canonical_object'],
-                       io.artifact(api.T.__file__), io.artifact(api.F.__file__), io.artifact(inspector.__file__),
-                       io.artifact(inspector.COFF.__file__), io.artifact(inspector.COFF.O.__file__)])
+                       io.artifact(inspector.__file__), io.artifact(inspector.COFF.__file__),
+                       io.artifact(inspector.COFF.O.__file__)])
+    if family in R.TYPED_DOUBLES:
+        api = R.TYPED_DOUBLES[family]
+        inputs.extend([io.artifact(api.T.__file__), io.artifact(api.F.__file__)])
     elif family == 'special':
         inputs.append(io.artifact(R.D.SPECIAL.D.__file__))
     for ref in inputs:

@@ -45,6 +45,70 @@ class SourceOccurrences(unittest.TestCase):
             REVIEW.source_calls(self.proof, self.slot)
 
 
+class SpecialOccurrences(unittest.TestCase):
+    def setUp(self):
+        self.label = 'boom_batch_call_6_24_184'
+        descriptor = '(Ljava/lang/Object;DLjava/lang/invoke/MemberName;)V'
+        program = [dict(pc=pc, opcode=184, operand=dict(Constant=cp)) for pc, cp in [(3, 16), (19, 24)]]
+        shape = dict(program=program, internal_PC=3, special_PC=19, internal_constant=16,
+                     special_constant=24, target_descriptor=descriptor)
+        self.proof = dict(entry_shape=shape, signature_kind=3, special_declaration=dict(declaration_uid=46749),
+                          internal_member=dict(method=45855), internal_constant=16, special_constant=24,
+                          original_initializer_program=[dict(pc=5, opcode=184, operand=dict(Constant=34))],
+                          classdata_constant=34, classdata_member=dict(method=47111))
+        self.site = dict(constant=24, caller_type_id=6, signature_kind=3, source_opcode=184, label=self.label,
+                         invocation_descriptor=descriptor, occurrences=[dict(method_ordinal=0, PC=19, opcode=184)])
+        self.slot = dict(definition=dict(runtime_type_id=6), call_sites=[self.site])
+
+    def test_recovers_helper_wrapper_and_initializer(self):
+        self.assertEqual(REVIEW.special_source_calls(self.proof, self.slot),
+                         ([(3, 'boom_m45855'), (19, self.label)], [(5, 'boom_m47111')]))
+
+    def test_requires_matching_constant_and_pc(self):
+        for change in [dict(pc=18), dict(opcode=182), dict(operand=dict(Constant=25))]:
+            proof = copy.deepcopy(self.proof)
+            proof['entry_shape']['program'][1].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                REVIEW.special_source_calls(proof, self.slot)
+
+    def test_rejects_extra_or_reversed_calls(self):
+        program = self.proof['entry_shape']['program']
+        for ops in (program[::-1], program + [program[-1]], program[:1]):
+            self.proof['entry_shape']['program'] = ops
+            with self.subTest(ops=ops), self.assertRaises(ValueError):
+                REVIEW.special_source_calls(self.proof, self.slot)
+
+    def test_helper_and_declaration_have_distinct_roles(self):
+        for change in [dict(internal_member=dict(method=47111)), dict(internal_constant=24),
+                       dict(special_declaration=dict(declaration_uid=46746)), dict(signature_kind=1)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                REVIEW.special_source_calls(dict(self.proof, **change), self.slot)
+
+    def test_cannot_borrow_wrapper(self):
+        for change in [dict(caller_type_id=5), dict(label='boom_batch_call_5_24_184'), dict(signature_kind=2),
+                       dict(invocation_descriptor='()V'), dict(constant=16), dict(occurrences=[])]:
+            slot = dict(self.slot, call_sites=[dict(self.site, **change)])
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                REVIEW.special_source_calls(self.proof, slot)
+
+    def test_duplicate_sites_do_not_merge(self):
+        with self.assertRaises(ValueError):
+            REVIEW.special_source_calls(self.proof, dict(self.slot, call_sites=[self.site, self.site]))
+
+    def test_wrapper_visible_in_assembly_and_relocations(self):
+        text = AssemblyLabels.assembly.replace('boom_derived_basic_6_11', 'boom_m45855').replace(
+            'boom_derived_basic_6_7', self.label)
+        expected = [(2, 'boom_m45855'), (20, self.label)]
+        self.assertEqual(REVIEW.assembly_calls(text, AssemblyLabels.name, [0, 2, 20]), expected)
+        section = dict(raw=b'\xe8\0\0\0\0' * 2, relocations=[
+            (1, 4, '00000000', ('boom_m45855', 0, 0)), (6, 4, '00000000', (self.label, 0, 0))])
+        calls = REVIEW.relocations(section, 0, 10, 46, expected)
+        self.assertEqual([row['offset'] for row in calls], [0, 5])
+        section['relocations'][1] = (6, 4, '00000000', ('boom_batch_call_6_24_182', 0, 0))
+        with self.assertRaises(ValueError):
+            REVIEW.relocations(section, 0, 10, 46, expected)
+
+
 class AssemblyLabels(unittest.TestCase):
     name = 'boom_m46_body'
     assembly = """boom_m46_body PROC FRAME

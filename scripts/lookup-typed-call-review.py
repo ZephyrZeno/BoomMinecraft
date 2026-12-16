@@ -1,4 +1,4 @@
-"""Recover typed invokeBasic calls from original PCs, emitted assembly and x64 COFF."""
+"""Recover invokeBasic and linkToSpecial calls from original PCs, emitted assembly and x64 COFF."""
 import importlib.util
 from pathlib import Path
 import re
@@ -9,7 +9,7 @@ COFF = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(COFF)
 
 # Runtime helper calls have separate contracts. Match Java entries and the local signature wrappers.
-TARGET = re.compile(r'boom_(?:m[0-9]+(?:_body)?|derived_basic_\d+_\d+)\Z')
+TARGET = re.compile(r'boom_(?:m[0-9]+(?:_body)?|derived_basic_\d+_\d+|batch_call_\d+_\d+_\d+)\Z')
 CALL = re.compile(r'^[ \t]*call[ \t]+(boom_\w+)[ \t]*$', re.MULTILINE)
 
 
@@ -37,10 +37,40 @@ def source_calls(proof, slot):
     require([pc for pc, _ in result] == shape['invoke_PCs']
             and {name for _, name in result} == {site['label'] for site in sites.values()},
             'Every typed site must occur in the original program')
+    return result, initializer_calls(proof)
+
+
+def initializer_calls(proof):
     init = [op for op in proof['original_initializer_program'] if op['opcode'] == 184]
     require(len(init) == 1 and init[0]['operand'] == dict(Constant=proof['classdata_constant'])
             and proof['classdata_member']['method'] == 47111, 'Expected the original ClassData initializer')
-    return result, [(init[0]['pc'], 'boom_m47111')]
+    return [(init[0]['pc'], 'boom_m47111')]
+
+
+def special_source_calls(proof, slot):
+    """Match the two original static invocations and the class-local special wrapper."""
+    shape = proof['entry_shape']
+    caller = slot['definition']['runtime_type_id']
+    require(proof['signature_kind'] == 3 and proof['special_declaration']['declaration_uid'] == 46749
+            and proof['internal_member']['method'] == 45855 and len(slot['call_sites']) == 1,
+            'Expected the original internalMemberName helper and linkToSpecial declaration')
+    site, = slot['call_sites']
+    constant = proof['special_constant']
+    label = f'boom_batch_call_{caller}_{constant}_184'
+    require(site['caller_type_id'] == caller and site['label'] == label
+            and site['signature_kind'] == 3 and site['source_opcode'] == 184
+            and site['constant'] == constant == shape['special_constant']
+            and site['invocation_descriptor'] == shape['target_descriptor']
+            and site['occurrences'] == [dict(method_ordinal=0, PC=shape['special_PC'], opcode=184)],
+            'Wrong special wrapper, descriptor or original occurrence')
+    instructions = [(op['pc'], op['opcode'], op['operand']) for op in shape['program']
+                    if 182 <= op['opcode'] <= 186]
+    require(shape['internal_constant'] == proof['internal_constant'] != constant
+            and shape['internal_PC'] < shape['special_PC']
+            and instructions == [(shape['internal_PC'], 184, dict(Constant=proof['internal_constant'])),
+                                 (shape['special_PC'], 184, dict(Constant=constant))],
+            'Original helper and special invocation order must match the instruction stream')
+    return [(shape['internal_PC'], 'boom_m45855'), (shape['special_PC'], label)], initializer_calls(proof)
 
 
 def assembly_calls(assembly, name, pcs):
@@ -81,11 +111,16 @@ def relocations(section, start, end, uid, expected):
 
 def review(io, namespace, carrier, unit, proof):
     """Verify logical or stack-guarded entries and report offsets for the selected object."""
-    require(namespace['source_families'] in (['reference_double'], ['bound_double'])
-            and proof['verified'] and proof['entry_shape']['entry_result_descriptor'] == 'D'
-            and proof['invoke_declaration']['declaration_uid'] == 46746
-            and namespace['slots'] and len(namespace['slots']) == len(carrier['slots']),
-            'Expected a complete typed double-returning definition')
+    require(proof['verified'] and namespace['slots'] and len(namespace['slots']) == len(carrier['slots']),
+            'Expected a complete typed method handle definition')
+    if namespace['source_families'] == ['special']:
+        recover = special_source_calls
+    else:
+        require(namespace['source_families'] in (['reference_double'], ['bound_double'])
+                and proof['entry_shape']['entry_result_descriptor'] == 'D'
+                and proof['invoke_declaration']['declaration_uid'] == 46746,
+                'Expected a typed double-returning invokeBasic definition')
+        recover = source_calls
     obj = COFF.read_coff(io.checked(unit['object']))
     require(unit['complete_COFF_equal'] and COFF.O.normalized_coff(io.checked(unit['canonical_object']))
             == obj['normalized'], 'Independent object differs from this assembly')
@@ -103,7 +138,7 @@ def review(io, namespace, carrier, unit, proof):
     programs = proof['entry_shape']['program'], proof['original_initializer_program']
     for original, compiled in zip(namespace['slots'], carrier['slots'], strict=True):
         require(original['type_id'] == compiled['definition']['runtime_type_id'], 'Mismatched generated caller')
-        expected = source_calls(proof, compiled)
+        expected = recover(proof, compiled)
         for assigned, method, ops, wanted in zip(original['methods'], compiled['methods'], programs, expected,
                                                  strict=True):
             uid = assigned['id']
