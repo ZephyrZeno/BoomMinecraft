@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 读取 Windows 系统信息中的联合体（v1135）
+
+[三次无账号运行](JNA_SYSTEM_INFO_UNION.md)都越过了 `UNION.read()`，返回 OSHI 的 `queryProcessorId` 后停在 `CloseableSystemInfo.close()`。新增的检查工具按字节码位置核对继承的虚方法和父类方法调用。
+
 ## 通过汇编查询 Windows 系统信息（v1134）
 
 [三次无账号运行](JNA_SYSTEM_INFO.md)都通过了 `GetNativeSystemInfo` 调用。JNA 随后读取 `SYSTEM_INFO` 中的联合体，三次都停在 `WinBase$SYSTEM_INFO$UNION.read()`。该方法和共用的 `setType` 分派入口还需接入可执行文件并复测。
