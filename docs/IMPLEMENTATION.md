@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 执行 JNA 同步清理回调（v1137）
+
+[三次无账号运行](JNA_MEMORY_DISPOSER.md)均越过了 `MemoryDisposer.run()`，完成第二次 WMI 查询后，停在 `ProcessorIdentifier` 构造方法中创建 `Supplier` 的动态调用。已核对捕获的对象及其私有方法，仍需把工厂接入启动程序。
+
 ## 在原生服务端进入 JNA 清理回调（v1136）
 
 [三次无账号运行](OSHI_SYSTEM_INFO_CLOSE.md)都从 `CloseableSystemInfo.close()` 进入了 `CleanerRef.clean()`。下一处缺失方法为 `MemoryDisposer.run()`，仍需验证退出前的正常释放。

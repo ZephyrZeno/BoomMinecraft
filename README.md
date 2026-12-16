@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/OSHI_SYSTEM_INFO_CLOSE.md) · 原生服务端已进入 JNA 清理回调，当前停在 `MemoryDisposer.run()`。
+[最新进展](docs/JNA_MEMORY_DISPOSER.md) · 原生服务端已通过 JNA 内存清理，当前停在 OSHI 创建处理器信息查询对象的步骤。
 
 ## 文档
 
