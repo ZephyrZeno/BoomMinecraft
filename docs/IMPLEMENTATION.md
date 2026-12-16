@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 通过汇编查询 Windows 系统信息（v1134）
+
+[三次无账号运行](JNA_SYSTEM_INFO.md)都通过了 `GetNativeSystemInfo` 调用。JNA 随后读取 `SYSTEM_INFO` 中的联合体，三次都停在 `WinBase$SYSTEM_INFO$UNION.read()`。该方法和共用的 `setType` 分派入口还需接入可执行文件并复测。
+
 ## 将 JNA 宽字符串读入 Java 堆（v1133）
 
 [三次无账号启动](JNA_WIDE_STRING_READ.md)每次均读到四项处理器注册表数据，并成功构造三个 Java 字符串。接下来需要为 `Native.invokeVoid` 增加 `GetNativeSystemInfo` 支持。
