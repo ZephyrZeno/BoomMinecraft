@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 从仍持有的 WMI 返回值读取字符串长度（v1115）
+
+[BSTR 读取和边界测试](JNA_WBEM_BSTR.md)记录了所有权检查及原版入口的复跑结果。三次均通过长度读取，在调用 `Pointer.getByteArray` 时遇到未编译的方法。
+
 ## 按原始继承关系读取 WMI 类型编号（v1114）
 
 [IntByReference 的继承调用与接收类型](JNA_INT_REFERENCE_GET.md)记录了类型编号读取和原始方法分派的验证。三次启动均通过原有停点，随后停在 BSTR 字符串的长度读取处。
