@@ -1,0 +1,153 @@
+"""Replay original entry decisions with small Classfiles and ABI 14 reports."""
+from copy import deepcopy
+from hashlib import sha256
+import importlib.util
+from pathlib import Path
+import struct
+import unittest
+from unittest.mock import patch
+
+import original_entry_diagnostic_batch as fixtures
+
+
+spec = importlib.util.spec_from_file_location(
+    'next_batch', Path(__file__).resolve().parents[1] / 'scripts/original-entry-next-batch.py')
+M = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(M)
+
+
+def run(tag, kind, row, failures):
+    report = bytearray(576)
+    status = 86 if row else 70
+    struct.pack_into('<9I', report, 0, 0x52454d56, 14, 3, kind, 0, 10, 0, 2 if row else 0, row)
+    for at in (76, 272, 276, 280, 288, 512, 516, 544, 548, 556):
+        struct.pack_into('<I', report, at, 1)
+    for at, value in [(64, 7), (80, status), (292, 2), (312, row), (520, 2), (524, 4)]:
+        struct.pack_into('<I', report, at, value)
+    for at in (296, 560):
+        struct.pack_into('<4I', report, at, kind, 0, 10, 0)
+    heap = dict(kind=kind, PC=0, UID=10, diagnostic=row, cleanup=7, native_error=0,
+                exit_before_reports=status, Main=[1, 1, 0])
+    obs = dict(verified=True, natural_termination=True, timed_out=False, process_exit=status,
+               execution='execution-' + tag, full_game_ready=False, main_called=True, main_returned=False,
+               Main_stages=heap['Main'], first_diagnostic_row=row, main_source_row=row, context_row_drops=0,
+               actual_build='build', actual_PE='image', heap=heap, original_Context=dict(kind=kind, PC=0, UID=10, depth=0),
+               class_failures=dict(failed=len(failures), rows=deepcopy(failures)))
+    return dict(receipt='entry-' + tag, observation=obs, report=report)
+
+
+def interface_fixture(holder):
+    def utf(text):
+        return b'\1' + struct.pack('>H', len(text)) + text.encode('ascii')
+    pool = [utf('p/I' if holder else 'p/Caller'), b'\7\0\1', utf('java/lang/Object'), b'\7\0\3',
+            utf('<clinit>' if holder else 'run'), utf('()V'), utf('Code'), utf('p/I'), b'\7\0\10',
+            utf('INSTANCE'), utf('Lp/I;'), b'\14\0\12\0\13', b'\11\0\11\0\14']
+    code = bytes.fromhex('01 b3000d b1' if holder else 'b2000d 57 b1')
+    attr = struct.pack('>HHI', 1, 0, len(code)) + code + bytes(4)
+    data = bytes.fromhex('cafebabe 00000041') + struct.pack('>H', len(pool)+1) + b''.join(pool)
+    data += struct.pack('>5H', 0x601 if holder else 33, 2, 4, 0, int(holder))
+    if holder:
+        data += struct.pack('>4H', 25, 10, 11, 0)
+    data += struct.pack('>6HI', 1, 8 if holder else 9, 5, 6, 1, 7, len(attr)) + attr + bytes(2)
+    return data
+
+
+class NextBatch(unittest.TestCase):
+    def setUp(self):
+        self.fx = fixtures.EntryDiagnostic()
+        self.fx.setUp()
+        self.owner = dict(role='remaining-original-diagnostics')
+        self.runs = {k: run(k, 0xb001, 54, []) for k in 'abc'}
+
+    def prepare(self):
+        with patch.object(M.DIAG.BATCH.Q.V.I, '_cache', return_value={}):
+            return M.prepare(self.fx, self.fx.selection, self.runs, self.owner, self.fx.text,
+                             lambda cls: self.fx.blobs[cls['id']])
+
+    def switch_to_interface(self):
+        self.fx.blobs = [interface_fixture(False), interface_fixture(True)]
+        for i, blob in enumerate(self.fx.blobs):
+            raw = M.DIAG.CODE.IR.Source(blob)
+            method, = raw.methods
+            digest = sha256(blob).hexdigest()
+            self.fx.classes[i].update(name=raw.name, access=raw.access, origin=dict(loader='bootstrap', sha256=digest))
+            self.fx.selection['selected_methods'][str(10+i)] = dict(
+                class_id=i, name=method['name'], descriptor='()V', source_sha256=digest,
+                code_sha256=sha256(raw.code(method)['bytes']).hexdigest())
+        failures = [dict(class_id=1, kind=20, UID=11, PC=1, depth=5)]
+        self.runs = {k: run(k, 20, 0, failures) for k in 'ab'}
+
+    def test_reuses_one_source_bank_across_distinct_executions(self):
+        with patch.object(M.DIAG, '_diagnostics', wraps=M.DIAG._diagnostics) as parse:
+            result = self.prepare()
+        self.assertEqual(parse.call_count, 1)
+        self.assertEqual(result['kind'], 'bytecode')
+        self.assertEqual([r['method_id'] for r in result['request']['compiler_requests']], [11])
+        self.assertIsNone(result['stop']['caller'])
+        self.assertEqual(result['stop']['context_location']['original']['UID'], 10)
+        self.assertEqual([r['execution'] for r in result['routing'].values()], ['execution-'+k for k in 'abc'])
+
+    def test_native_declaration_never_becomes_a_bytecode_request(self):
+        blob = self.fx.blobs[1]
+        slot = blob.rindex(struct.pack('>5H', 9, 5, 6, 1, 7))
+        blob = blob[:slot] + struct.pack('>5H', 0x109, 5, 6, 0, 0)
+        self.fx.blobs[1] = blob
+        self.fx.classes[1]['origin']['sha256'] = sha256(blob).hexdigest()
+        self.fx.text = self.fx.text.replace('54,1,1,11', '54,2,1,11')
+        result = self.prepare()
+        self.assertEqual(result['kind'], 'native')
+        self.assertEqual(result['native']['UID'], 11)
+        self.assertIsNone(result['request'])
+
+    def test_different_image_and_duplicate_receipt_or_execution(self):
+        for key, value in [('actual_PE', 'another'), ('execution', 'execution-a'), ('timed_out', True)]:
+            self.setUp()
+            self.runs['c']['observation'][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.prepare()
+        self.setUp()
+        self.runs['b']['receipt'] = self.runs['a']['receipt']
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_dropped_or_divergent_vm_reports(self):
+        for offset, value in [(316, 1), (312, 55), (560, 20), (556, 2), (552, 1)]:
+            self.setUp()
+            struct.pack_into('<I', self.runs['b']['report'], offset, value)
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                self.prepare()
+
+    def test_static_field_owner_and_failure_context_are_separate(self):
+        self.switch_to_interface()
+        result = self.prepare()
+        self.assertEqual(result['kind'], 'interface-initialization')
+        self.assertEqual(result['context_location']['member']['name'], 'INSTANCE')
+        self.assertEqual(result['class_failure_locations'][1]['operation']['pc'], 1)
+        self.assertEqual((result['holder'], result['initializer']['UID']), (1, 11))
+        self.assertIsNone(result['request'])
+        self.assertFalse(result['execution_inferred'])
+
+    def test_interface_requires_real_selected_code_and_correct_loader(self):
+        self.switch_to_interface()
+        with patch.object(self.fx, 'lookup', return_value=None), self.assertRaises(ValueError):
+            self.prepare()
+        self.fx.blobs[1] += b'\0'
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.switch_to_interface()
+        del self.fx.selection['selected_methods']['11']
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_mixed_or_unrelated_initializer_failure(self):
+        self.switch_to_interface()
+        self.runs['b']['observation']['class_failures']['rows'][0]['class_id'] = 0
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.runs['a']['observation']['class_failures']['rows'][0]['class_id'] = 0
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,175 @@
+"""Turn matching original Main stops into a compiler batch without a hand-picked method ID."""
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from types import SimpleNamespace
+
+
+spec = spec_from_file_location('next_entry_diagnostics', Path(__file__).with_name('original-entry-diagnostic-batch.py'))
+DIAG = module_from_spec(spec)
+spec.loader.exec_module(DIAG)
+require = DIAG.require
+
+
+def _locations(classes, selection, failures, read_class):
+    """Resolve class initialization failure sites independently of the outer Main context."""
+    wanted = {row['UID'] for row in failures}
+    methods = {}
+    if not wanted:
+        return {}
+    for cls in classes:
+        hits = wanted.intersection(cls['method_ids'])
+        if not hits:
+            continue
+        blob = read_class(cls)
+        require(sha256(blob).hexdigest() == cls['origin']['sha256'], 'Failed initializer class bytes differ')
+        raw = DIAG.CODE.IR.Source(blob)
+        source = SimpleNamespace(raw=lambda _: raw)
+        for uid in hits:
+            require(uid not in methods and cls['method_ids'].count(uid) == 1, 'Ambiguous failure location')
+            slot = cls['method_ids'].index(uid)
+            methods[uid] = DIAG.CODE._method(source, cls, slot, selection['selected_methods'])
+    require(methods.keys() == wanted, 'Missing original failure method')
+    locations = {}
+    for row in failures:
+        cid = row['class_id']
+        item, raw, body = methods[row['UID']]
+        require(cid not in locations and item['already_selected_Code'] and body,
+                'Expected a selected Java method for each failed class')
+        op = next((x for x in DIAG.CODE.IR.stream(body['bytes']) if x['pc'] == row['PC']), None)
+        require(op is not None, 'Class failure is outside an original instruction')
+        member = None
+        if 178 <= op['opcode'] <= 185:
+            cp = DIAG.REPLAY.SOURCE.constant_index(op)
+            require(cp is not None, 'Missing member operand at class failure')
+            member = raw.member(cp)
+        locations[cid] = dict(original=item, operation=op, member=member)
+    return locations
+
+
+def _failures(observation, kind):
+    records = observation['class_failures']
+    require(len(records['rows']) == records['failed'], 'Incomplete class failure report')
+    return sorted((row for row in records['rows'] if row['kind'] == kind), key=lambda r: r['class_id'])
+
+
+def _entries(runs, exit_code, argc):
+    require(runs, 'At least one entry report is required')
+    executions, receipts = [], []
+    for tag, run in runs.items():
+        receipt, obs, report = run['receipt'], run['observation'], run['report']
+        require(receipt and receipt not in receipts and obs['execution'] and obs['execution'] not in executions,
+                'Repeated execution or observation')
+        require(obs['verified'] and obs['natural_termination'] and not obs['timed_out']
+                and obs['main_called'] and not obs['main_returned'] and obs['Main_stages'] == [1, 1, 0]
+                and obs['process_exit'] == exit_code and not obs['context_row_drops'] and not obs['full_game_ready'],
+                'Expected a diagnostic from an unfinished Main')
+        progress = DIAG.ROUTE.progress(report, obs['heap'], argc)
+        require(progress['Main_stages'] == obs['Main_stages'] and progress['main_context'] == obs['original_Context']
+                and progress['process_context'] == obs['original_Context'], 'Inconsistent Main or process context')
+        executions.append(obs['execution'])
+        receipts.append(receipt)
+        yield tag, receipt, obs, report
+
+
+def _interface_initialization(runs, sources, selection, read_class, argc):
+    """Identify a failed interface initialization behind getstatic without guessing a Java target.
+
+    Only the declaration and the two original instruction locations are returned.
+    The actual class definition request still needs independent evidence.
+    """
+    baseline, observations = None, {}
+    for tag, receipt, obs, report in _entries(runs, 70, argc):
+        context = obs['original_Context']
+        require(context['kind'] == 20 and context['depth'] == 0
+                and not obs['first_diagnostic_row'] and not obs['main_source_row']
+                and not any(report[32:36] + report[312:320]), 'Expected a class failure without a source row')
+        failures = _failures(obs, context['kind'])
+        identity = (obs['actual_build'], obs['actual_PE'], context, failures)
+        if baseline is None:
+            baseline = identity
+        require(identity == baseline and failures, 'Inconsistent image, entry or initializer failures')
+        observations[tag] = receipt
+
+    classes = [c for c in sources.classes if c is not None]
+    locations = _locations(classes, selection, [dict(context, class_id=None), *failures], read_class)
+    outer = locations.pop(None)
+    field = outer['member']
+    require(outer['operation']['opcode'] == 178 and field, 'Expected getstatic at the outer context')
+    candidates = [c for c in classes if c['id'] in locations and c['name'] == field['owner']]
+    require(len(candidates) == 1, 'Ambiguous or absent failing field owner')
+    owner, = candidates
+    resolved = sources.lookup(outer['original']['origin']['loader'], field['owner'])
+    require(resolved == owner, 'Field owner differs from the caller loader resolution')
+    blob = read_class(owner)
+    require(sha256(blob).hexdigest() == owner['origin']['sha256'], 'Initializer class bytes differ')
+    raw = DIAG.CODE.IR.Source(blob)
+    require(raw.name == owner['name'] and raw.access == owner['access'] and raw.access & 0x200,
+            'Expected the original interface')
+    slots = [i for i, f in enumerate(raw.fields) if f['name'] == field['name']
+             and f['descriptor'] == field['descriptor'] and f['access'] & 8]
+    initializers = [i for i, m in enumerate(raw.methods)
+                    if m['name'] == '<clinit>' and m['descriptor'] == '()V' and m['access'] & 8]
+    require(len(slots) == len(initializers) == 1, 'Missing declared static field or initializer')
+    init, _, code = DIAG.CODE._method(SimpleNamespace(raw=lambda _: raw), owner, initializers[0],
+                                    selection['selected_methods'])
+    require(code and init['already_selected_Code'], 'Expected a selected interface initializer')
+    return dict(verified=True, actual_build=baseline[0], actual_PE=baseline[1], corroboration=observations,
+                context_location=outer, class_failure_locations=locations, holder=owner['id'], field_slot=slots[0],
+                initializer=init, request=None, native=None, execution_inferred=False, full_game_ready=False)
+
+
+def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1):
+    """Read one immutable diagnostic bank per image and validate every independent VM report.
+
+    Each run supplies its verified receipt, observation and raw VM report. Distinct process
+    and Main stops still require separate routing. A class initialization failure may
+    move the reported outer context far away from the method needing compilation.
+    """
+    require(runs and owner['role'] == 'remaining-original-diagnostics', 'Expected original program diagnostics')
+    classes = [row for row in classes if row is not None]
+    observations, routes = {}, {}
+    baseline = None
+    for tag, receipt, obs, report in _entries(runs, 86, argc):
+        fields = DIAG.ROUTE.rows(report)
+        require(not fields['distinct'] and fields['main'] == obs['main_source_row'],
+                'Separate process and Main stops require independent routing')
+        failures = _failures(obs, 0xb001)
+        identity = (obs['actual_build'], obs['actual_PE'], fields, failures)
+        if baseline is None:
+            baseline = identity
+            resolved = DIAG.resolve(report, obs, receipt, owner, assembly, classes, selection, read_class)
+            source = resolved['sources'][fields['main']]
+            route = resolved['routing']
+        else:
+            require(identity == baseline, 'Different linked program, diagnostic, context or class failure')
+            # Reuse only declarations from the same image. Bind the new execution independently.
+            row = dict(source, actual_observation=receipt, actual_execution=obs['execution'])
+            route = DIAG.ROUTE.plan(report, obs, {fields['main']: row})
+        require(route['verified'] and len(route['requests']) == 1 and not route['caller_inferred'],
+                'Expected one original method request')
+        routes[tag] = route
+        observations[tag] = receipt
+
+    locations = _locations(classes, selection, failures, read_class)
+    stop = dict(source, corroboration=observations, failures=failures, class_failure_locations=locations,
+                direct_caller_inferred=False, context_location=resolved['context_location'], caller=None)
+    if locations and all(item == next(iter(locations.values())) for item in locations.values()):
+        stop['class_failure_location'] = next(iter(locations.values()))
+    return dict(stop=stop, routing=routes)
+
+
+def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512):
+    """Route an ordinary method stop, a native declaration or an interface initialization failure."""
+    require(runs, 'Expected at least one original Main report')
+    if next(iter(runs.values()))['observation']['process_exit'] == 70:
+        result = _interface_initialization(runs, sources, selection, read_class, argc)
+        return dict(result, kind='interface-initialization')
+    result = resolve(runs, owner, assembly, sources.classes, selection, read_class, argc=argc)
+    stop = result['stop']
+    if stop['next_is_original_Java_Code_gap']:
+        request = DIAG.prepare(sources, selection, stop, max_methods=max_methods)
+        require(request['compiler_requests'] == DIAG.REPLAY.requests(stop, request),
+                'Dependency selection changed the original compiler request')
+        return dict(result, kind='bytecode', request=request, native=None)
+    return dict(result, kind='native', request=None, native=stop['target'])

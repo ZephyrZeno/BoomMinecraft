@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/CPU_PACKAGE_ID.md) · 三次原生启动均已越过读取 CPU 物理封装编号的位置，当前停在查询 Windows 处理器信息时。
+[最新进展](docs/JNA_HANDLE_SET_POINTER.md) · 原生启动已进入 Windows 注册表查询，当前停在 `Advapi32` 接口初始化。所需代理已编译，尚未链接。
 
 ## 文档
 

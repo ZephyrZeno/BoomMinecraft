@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/CPU_PACKAGE_ID.md) · Three native runs advanced past the physical CPU package ID lookup. Startup now stops while querying processor information on Windows.
+[Latest progress](docs/JNA_HANDLE_SET_POINTER.md) · Native startup reached the Windows registry query and stops during `Advapi32` initialization. Its proxy has been compiled and still needs linking.
 
 ## Documentation (Chinese)
 

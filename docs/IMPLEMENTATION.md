@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 接入 Windows 句柄赋值并定位动态代理请求（v1127）
+
+[三次原生启动和四次单独诊断](JNA_HANDLE_SET_POINTER.md)确认 `WinNT.HANDLE.setPointer` 的旧停点已越过。`Advapi32` 的动态代理已整批编译，仍需安装运行时数据并重新链接。
+
 ## 读取逻辑处理器的物理封装编号（v1126）
 
 [三次原生启动](CPU_PACKAGE_ID.md)均越过了读取封装编号的位置，在查询 Windows 处理器信息时停下。三份报告均指向 `WinNT.HANDLE.setPointer`。
