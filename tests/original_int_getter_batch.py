@@ -1,0 +1,131 @@
+"""Exercise int getter discovery with synthetic classes and selected interface tables."""
+from copy import deepcopy
+from hashlib import sha256
+import importlib.util
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from original_entry_dispatch_batch import ClassFile
+
+
+spec = importlib.util.spec_from_file_location(
+    'int_getter_batch', Path(__file__).resolve().parents[1] / 'scripts/original-int-getter-batch.py')
+B = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(B)
+
+
+class Readers(ClassFile):
+    def code(self, method):
+        return dict(super().code(method), max_stack=1, max_locals=1, handlers=[])
+
+
+class Batch(unittest.TestCase):
+    def setUp(self):
+        self.reader = Readers('p/Reader', 0, [(20, 'first', '()I', 1, '2ab40001ac'),
+                                              (19, 'second', '()I', 1, '2ab40002ac')])
+        self.caller = ClassFile('p/Host', 1, [(30, 'a', '()I', 1, '2ab900070100ac'),
+                                              (31, 'b', '()I', 1, '2ab900080100ac')])
+        self.reader.fields = []
+        self.classes = [self.reader.cls, self.caller.cls, dict(name='p/Interface')]
+        self.sel = dict(selected_methods={}, selected_dispatch_sites={}, selected_dispatch_tables={},
+                        dispatch_rows_pruned=False)
+        for i, name in enumerate(('first', 'second')):
+            self.reader.fields.append(dict(name=name, descriptor='I', access=2))
+            self.reader.refs[i + 1] = dict(owner='p/Reader', name=name, descriptor='I')
+            self.caller.refs[i + 7] = dict(owner='p/Interface', name=name, descriptor='()I', interface=True)
+            self.sel['selected_methods'][str(i + 30)] = self.caller.selection(i)
+            label = f'boom_batch_call_1_{i + 7}_185'
+            self.sel['selected_dispatch_sites'][label] = dict(
+                label=label, caller_class=1, class_sha256=self.caller.cls['origin']['sha256'],
+                opcode=185, constant=i + 7, descriptor='()I', resolved_method=80 + i,
+                table=40 + i, diagnostic=None, caller_methods=[30 + i],
+                dispatch=dict(interface=True, symbolic_owner=2))
+            self.sel['selected_dispatch_tables'][str(40 + i)] = dict(
+                id=40 + i, interface=True, resolved_method=80 + i, diagnostic=None,
+                rows=[dict(receiver=0, target=20 - i, error=0), dict(receiver=5, target=26, error=0)])
+        target = dict(UID=20, ClassID=0, Class=self.reader.name, name='first', descriptor='()I', access=1,
+                      Code_length=5, Code_SHA256=sha256(self.reader.bodies[0]).hexdigest(),
+                      origin=self.reader.cls['origin'], already_selected_Code=False)
+        loc = dict(original=dict(UID=30, ClassID=1, origin=self.caller.cls['origin']),
+                   operation=dict(pc=1, opcode=185, operand=dict(Interface=dict(count=1, constant=7))))
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True, target=target,
+                         actual_build='build', actual_PE='pe', actual_observation='entry',
+                         original_Context=dict(PC=1, UID=30), context_location=loc,
+                         diagnostic=dict(canonical_symbol='boom_m20'))
+        self.req = dict(verified=True, source_only=True, actual_build='build', actual_PE='pe', entry='entry',
+                        direct_method_ids=[20], deferred_UIDs=[], calls=[], pending_interface_targets=[],
+                        additional_virtual_ids=[], dispatch_rows_pruned=False, compiled=False, linked=False,
+                        executed=False, execution_inferred=False, actual_graph_installed=False,
+                        original_method_roots=[dict(target, loader='bootstrap', owner=self.reader.name)])
+        self.req['compiler_requests'] = B.REPLAY.requests(self.stop, self.req)
+        self.table = self.sel['selected_dispatch_tables']['41']
+
+    def expand(self, limit=512):
+        classes = {f.name.encode(): f for f in (self.caller, self.reader)}
+        with patch.object(B.IR, 'Source', side_effect=classes.__getitem__):
+            return B.expand(self.stop, self.req, self.sel, self.classes,
+                            lambda cls: cls['name'].encode(), max_methods=limit)
+
+    def test_observation_first_with_independent_peer(self):
+        before = deepcopy((self.req, self.sel))
+        plan = self.expand()
+        self.assertEqual([20, 19], [r['method_id'] for r in plan['compiler_requests']])
+        self.assertEqual(plan['additional_getters'], [19])
+        self.assertEqual(plan['observed_getter'], 20)
+        self.assertFalse(plan['execution_inferred'])
+        self.assertEqual(plan['getter_sources'][1]['sites'][0]['PCs'], [1])
+        self.assertEqual(before, (self.req, self.sel))
+
+    def test_method_limit(self):
+        self.assertEqual(self.expand(1)['direct_method_ids'], [20])
+        self.assertRaises(ValueError, self.expand, 0)
+
+    def test_existing_implementation(self):
+        self.sel['selected_methods']['19'] = self.reader.selection(1)
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_not_reachable_from_selected_caller(self):
+        del self.sel['selected_methods']['31']
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_foreign_receiver_is_not_a_peer(self):
+        self.table['rows'][0]['receiver'] = 99
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_reject_ambiguous_receiver(self):
+        self.table['rows'].append(dict(self.table['rows'][0]))
+        self.assertRaises(ValueError, self.expand)
+
+    def test_static_volatile_and_inherited_fields_excluded(self):
+        for flags in (8, 64):
+            self.reader.fields[1]['access'] = flags
+            self.assertEqual(self.expand()['additional_getters'], [])
+        self.reader.fields[1]['access'] = 0
+        self.reader.refs[2]['owner'] = 'p/Base'
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_non_leaf_and_synchronized_methods_excluded(self):
+        self.reader.methods[1]['access'] |= 32
+        self.assertEqual(self.expand()['additional_getters'], [])
+        self.reader.methods[1]['access'] = 1
+        self.reader.bodies[1] = bytes.fromhex('2ab60002ac')
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_caller_code_must_match(self):
+        self.caller.bodies[1] = self.caller.bodies[0]
+        self.assertRaises(ValueError, self.expand)
+        self.sel['selected_methods']['31'] = self.caller.selection(1)
+        self.assertRaises(ValueError, self.expand)
+
+    def test_class_hash_must_match(self):
+        self.caller.cls['origin']['sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.expand)
+
+    def test_wrong_interface_member(self):
+        self.caller.refs[8]['name'] = 'first'
+        self.assertRaises(ValueError, self.expand)
+
+    def test_observed_reader_must_match(self):
+        self.reader.bodies[0] = self.reader.bodies[1]
+        self.assertRaises(ValueError, self.expand)

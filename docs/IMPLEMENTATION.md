@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 批量翻译 CPU 数量读取方法（v1139）
+
+[三次无账号运行](CPU_COUNTS.md)均越过了物理处理器封装数查询，停在 `WindowsHardwareAbstractionLayer.getGraphicsCards()`。同一批次还接入了物理核心数读取方法。服务端尚未就绪。
+
 ## 创建处理器信息查询对象（v1138）
 
 [三次无账号运行](CPU_SUPPLIER.md)均越过了 `ProcessorIdentifier` 的动态工厂调用。原版服务端随后调用 `getPhysicalPackageCount()` 时退出，尚未进入世界。
