@@ -1,9 +1,9 @@
-"""Compose exact I/Z SAM arguments with the preserved static module profile.
+"""Compose exact I/Z arguments and unary long callbacks with the static module profile.
 
 The existing primitive Source API owns eligibility, Class serialization and
 loader/access proofs. This profile admits reference captures and reference
-results with exact int/boolean dynamic arguments; no numeric conversion,
-boxing, alternate bootstrap or business implementation is introduced.
+results with exact int/boolean dynamic arguments. An exact (J)J callback
+passes one full-width value through the same Context32 boundary.
 """
 from pathlib import Path
 import importlib.util
@@ -24,6 +24,8 @@ require = C.require
 
 
 def primitive_sam_domain(plan):
+    if OLD.F.long_unary(plan):
+        return True
     return (plan.get('rule') == E.RULE and plan['implementation']['reference_kind'] == 6
             and plan['primitive_type_adaptation'] == 'exact_descriptor_identity_only'
             and all(C.reference(t) for t in plan['captures'])
@@ -55,7 +57,7 @@ def site(sources, host, constant):
     if not any(not C.reference(t) for t in sam_args):
         return OLD.site(sources, host, constant)
     plan = E.primitive_site(sources, host, constant)
-    require(primitive_sam_domain(plan), 'Exact I/Z SAM arguments, reference captures/results required')
+    require(primitive_sam_domain(plan), 'Expected a supported exact primitive SAM')
     return plan
 
 

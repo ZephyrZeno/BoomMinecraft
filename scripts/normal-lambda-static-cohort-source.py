@@ -1,4 +1,4 @@
-"""Original static reference/int/float cohorts with complete shared-CP origin.
+"""Original static cohorts with complete shared-CP origin.
 
 Single sites retain their existing reference or exact-primitive source rule.
 The additive shared branch requires every original method/Code/PC occurrence
@@ -47,8 +47,26 @@ def reference_consumer(plan):
             == '(' + args[0] + ')V' and plan['implementation_member']['descriptor'] == target['descriptor'])
 
 
+def long_unary(plan):
+    """Exact, noncapturing LongUnaryOperator backed by an ordinary static method."""
+    target = plan.get('implementation', {})
+    member = plan.get('implementation_member', {})
+    ordinary = plan.get('ordinary_target', {})
+    return (plan.get('rule') == E.RULE and plan.get('captures') == []
+            and plan.get('factory_descriptor') == '()Ljava/util/function/LongUnaryOperator;'
+            and plan.get('interface', {}).get('name') == 'java/util/function/LongUnaryOperator'
+            and plan.get('sam_name') == 'applyAsLong'
+            and plan.get('sam_descriptor') == plan.get('instantiated_descriptor') == '(J)J'
+            and target.get('descriptor') == member.get('descriptor') == '(J)J'
+            and target.get('reference_kind') == 6 and member.get('access', 0) & 0x508 == 8
+            and plan.get('primitive_type_adaptation') == 'exact_descriptor_identity_only'
+            and all(plan.get(k + '_arguments') == ['J'] and plan.get(k + '_result') == 'J'
+                    for k in ('sam', 'instantiated', 'implementation'))
+            and ordinary.get('CallerSensitive') is False and ordinary.get('signature_polymorphic') is False)
+
+
 def domain(plan):
-    if reference_consumer(plan):
+    if reference_consumer(plan) or long_unary(plan):
         return True
     return (plan['rule']in(C.RULE,SHARED_RULE,E.RULE)and plan['implementation']['reference_kind']==6
         and all(C.reference(t)or t in('I','F')for t in plan['captures'])
@@ -63,10 +81,13 @@ def site(sources,host,constant):
     rows=X.occurrences(sources,host,constant)
     if len(rows)>1:
         plan=_shared(sources,host,constant);require(plan['source_instructions']==rows,'Complete original shared CP occurrences required')
+    elif C.method_type(raw,args[0])=='(J)J':
+        plan=E.primitive_site(sources,host,constant)
+        require(long_unary(plan),'Expected a noncapturing exact LongUnaryOperator')
     else:
         params,_=C.P.signature(raw.symbol(constant)['InvokeDynamic']['descriptor'])
         plan=E.primitive_site(sources,host,constant)if any(not C.reference(t)for t in params)else H.MODULE.site(sources,host,constant)
-    require(domain(plan),'Expected a static reference result or an exact noncapturing reference Consumer')
+    require(domain(plan),'Expected a supported static callback signature')
     return plan
 
 

@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 64 位整数回调（v1180）
+
+[LongUnaryOperator 的生成与隔离执行](LONG_UNARY_CALLBACK.md)记录了原版回调、x64 参数与返回值校验，以及进入服务端实跑前的待办项。
+
 ## 数组复制接入原生启动（v1179）
 
 [数组复制与三次原生启动](PROVIDER_CLONE_LAUNCH.md)记录了数组类型解析、实际调用核对和新的 64 位整数回调停点。

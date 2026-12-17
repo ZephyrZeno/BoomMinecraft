@@ -1,4 +1,4 @@
-"""Check linked dispatch and direct calls for non-capturing Function and Consumer factories."""
+"""Check linked dispatch and direct calls for non-capturing static factories."""
 from collections import Counter
 import hashlib
 import importlib.util
@@ -19,25 +19,27 @@ require = CALLS.require
 APPLY = ('apply', '(Ljava/lang/Object;)Ljava/lang/Object;')
 ACCEPT = ('accept', '(Ljava/lang/Object;)V')
 CONSUMER = 'java/util/function/Consumer'
+LONG_UNARY = 'java/util/function/LongUnaryOperator'
+SIGNATURES = {'java/util/function/Function': APPLY, CONSUMER: ACCEPT,
+              LONG_UNARY: ('applyAsLong', '(J)J')}
 
 
-def _consumer_target(contract, proof, selection, cohort):
-    """Bind the erased interface declaration and the concrete target independently."""
-    require(cohort.reference_consumer(contract), 'Expected an exact static reference Consumer')
+def _static_target(contract, proof, selection, signature):
+    """Bind the original interface declaration and concrete target independently."""
     declarations = proof['SAM_original_declarations']
-    require(len(declarations) == 1, 'Ambiguous Consumer declaration')
+    require(len(declarations) == 1, 'Ambiguous functional method declaration')
     declaration = declarations[0]
     interface = contract['interface']
     require(declaration['UID'] == proof['SAM_original_UID'] and declaration['holder'] == interface['class_id']
             and declaration['original_Class_SHA256'] == interface['source_sha256']
-            and (declaration['name'], declaration['descriptor']) == ACCEPT
-            and declaration['access'] & 0x409 == 0x401, 'Consumer declaration differs')
+            and (declaration['name'], declaration['descriptor']) == signature
+            and declaration['access'] & 0x409 == 0x401, 'Functional method declaration differs')
     member = contract['implementation_member']
     target = selection['selected_methods'].get(str(member['method']))
     require(target and all(member[k] == contract['implementation'][k] for k in ('owner', 'name', 'descriptor'))
             and all(member[k] == target[k] for k in ('class_id', 'name', 'descriptor', 'code_sha256'))
             and member['class_sha256'] == target['source_sha256']
-            and member['access'] & 0x508 == 8, 'Missing or different Consumer implementation')
+            and member['access'] & 0x508 == 8, 'Missing or different static implementation')
 
 
 def project(records, normal, changes, inherited, selection, before, after):
@@ -47,9 +49,12 @@ def project(records, normal, changes, inherited, selection, before, after):
     facts = normal['per_record']
     sam = facts[str(ids[0])]['SAM_original_UID']
     family = records[0]['contract']['interface']['name']
-    require(family in ('java/util/function/Function', CONSUMER), 'Unexpected functional interface')
-    signature = ACCEPT if family == CONSUMER else APPLY
-    cohort = _load('normal-lambda-static-cohort-source') if family == CONSUMER else None
+    require(family in SIGNATURES, 'Unexpected functional interface')
+    signature = SIGNATURES[family]
+    validate = None
+    if family in (CONSUMER, LONG_UNARY):
+        cohort = _load('normal-lambda-static-cohort-source')
+        validate = cohort.long_unary if family == LONG_UNARY else cohort.reference_consumer
     targets, fallback, sites, edges = {}, {}, [], []
     declarations, virtual = {}, set()
     for record in records:
@@ -68,8 +73,9 @@ def project(records, normal, changes, inherited, selection, before, after):
                 and (factory['name'], factory['descriptor']) == ('$capture', f'()L{family};')
                 and (bridge['name'], bridge['descriptor']) == (p['sam_name'], p['sam_descriptor']) == signature,
                 'Inconsistent static Lambda factory')
-        if family == CONSUMER:
-            _consumer_target(p, proof, selection, cohort)
+        if validate is not None:
+            require(validate(p), 'Expected a supported static callback')
+            _static_target(p, proof, selection, signature)
         uid, pc = source['method'], source['pc']
         caller = selection['selected_methods'][str(uid)]
         require(caller['class_id'] == host and caller['code_sha256'] == source['code_sha256']

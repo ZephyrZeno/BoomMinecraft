@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PROVIDER_CLONE_LAUNCH.md) · The native server passed `MD5.clone()` and now stops while creating a `LongUnaryOperator` callback.
+[Latest progress](docs/LONG_UNARY_CALLBACK.md) · The `LongUnaryOperator` callback passed isolated x64 tests. Native server integration and launch verification are pending.
 
 ## Documentation (Chinese)
 

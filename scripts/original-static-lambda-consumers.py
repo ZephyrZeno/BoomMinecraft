@@ -1,4 +1,4 @@
-"""Verify original, non-capturing static reference lambda batches before runtime admission."""
+"""Verify original, non-capturing static lambda batches before runtime admission."""
 import importlib.util
 from pathlib import Path
 
@@ -16,6 +16,12 @@ Q = _load('normal-lambda-mixed-class-queries-source')
 require = M.require
 
 
+def _supported(plan):
+    if plan['interface']['name'] == 'java/util/function/LongUnaryOperator':
+        return M.STATIC.F.OLD.F.long_unary(plan)
+    return plan['rule'] == M.C.RULE
+
+
 def check_tail(records, old, new):
     """Allocate a constructor, factory and erased SAM per site, preserving every existing ID."""
     count = len(records)
@@ -30,11 +36,11 @@ def check_tail(records, old, new):
         cid = old['type_capacity'] + index
         start = old['method_capacity'] + index * 3
         label = f"boom_batch_call_{plan['host']['class_id']}_{plan['constant']}_186"
-        require(plan['rule'] == M.C.RULE and not plan['captures'] and not record['layout']['fields']
+        require(_supported(plan) and not plan['captures'] and not record['layout']['fields']
                 and plan['implementation']['reference_kind'] == 6 and record['type_id'] == record['class_id'] == cid
                 and plan['factory_descriptor'] == '()L' + plan['interface']['name'] + ';'
                 and plan['binding_label'] == label and label not in labels and plan['generated_name'] not in names,
-                'Invalid static reference factory or duplicate identity')
+                'Invalid static factory or duplicate identity')
         labels.add(label)
         names.add(plan['generated_name'])
         require([(m['class_id'], m['id'], m['name'], m['descriptor']) for m in record['methods']] == [
@@ -63,7 +69,7 @@ def check_bindings(record, bindings, normal):
     proof = normal['per_record'][str(cid)]
     host = plan['host']
     member = plan['implementation_member']
-    require(plan['rule'] == M.C.RULE and not plan['captures'] and plan['implementation']['reference_kind'] == 6
+    require(_supported(plan) and not plan['captures'] and plan['implementation']['reference_kind'] == 6
             and member['owner'] == plan['implementation']['owner'] and member['access'] & 8
             and proof['host_type_id'] == host['class_id']
             and proof['interface_type_id'] == plan['interface']['class_id']
