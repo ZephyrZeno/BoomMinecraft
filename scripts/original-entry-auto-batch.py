@@ -37,6 +37,10 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         return ENTRY.prepare(sources, selection, runs, owner, assembly, read_class,
                              argc=argc, max_methods=max_methods)
 
+    nested = _load('original-nested-suppliers')
+    if nested.receiver_bound(sources, selection, first['observation']['original_Context']):
+        return nested.prepare(sources, selection, runs, owner, assembly, argc=argc, max_methods=max_methods)
+
     baseline = None
     receipts = {}
     for tag, receipt, observation, report in ENTRY._entries(runs, 86, argc):
