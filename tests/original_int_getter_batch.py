@@ -62,11 +62,74 @@ class Batch(unittest.TestCase):
         self.req['compiler_requests'] = B.REPLAY.requests(self.stop, self.req)
         self.table = self.sel['selected_dispatch_tables']['41']
 
-    def expand(self, limit=512):
+    def expand(self, limit=512, peers=()):
         classes = {f.name.encode(): f for f in (self.caller, self.reader)}
+        if hasattr(self, 'peer'):
+            classes[self.peer.name.encode()] = self.peer
         with patch.object(B.IR, 'Source', side_effect=classes.__getitem__):
             return B.expand(self.stop, self.req, self.sel, self.classes,
-                            lambda cls: cls['name'].encode(), max_methods=limit)
+                            lambda cls: cls['name'].encode(), max_methods=limit, peer_classes=peers)
+
+    def add_peer(self):
+        self.peer = Readers('p/Peer', 3, [(40, 'first', '()I', 1, '2ab40006ac'),
+                                         (41, 'second', '()I', 1, '2ab40007ac')])
+        self.peer.fields = deepcopy(self.reader.fields)
+        for i in range(2):
+            self.peer.refs[i + 6] = dict(self.reader.refs[i + 1], owner=self.peer.name)
+            rows = self.sel['selected_dispatch_tables'][str(40 + i)]['rows']
+            rows.append(dict(receiver=3, target=40 + i, error=0))
+        self.classes.append(self.peer.cls)
+        for cls in (self.peer.cls, self.reader.cls):
+            cls['origin']['source_id'] = 'library'
+        self.sel['selected_classes'] = [dict(class_id=3, name=self.peer.name, diagnostic=False,
+                                             source_sha256=self.peer.cls['origin']['sha256'])]
+
+    def test_opt_in_interface_peers_preserve_the_observed_target(self):
+        self.add_peer()
+        before = deepcopy((self.req, self.sel))
+        self.assertEqual([20, 19], self.expand()['direct_method_ids'])
+        plan = self.expand(peers=[3])
+        self.assertEqual([20, 19, 40, 41], plan['direct_method_ids'])
+        self.assertEqual([0, 0, 3, 3], [r['class_id'] for r in plan['compiler_requests']])
+        self.assertEqual(20, plan['observed_getter'])
+        self.assertFalse(plan['execution_inferred'])
+        self.assertEqual(plan['getter_sources'][0]['sites'], plan['getter_sources'][2]['sites'])
+        self.assertEqual([20, 19, 40], self.expand(3, [3])['direct_method_ids'])
+        self.assertEqual(before, (self.req, self.sel))
+
+    def test_invalid_peer_ids(self):
+        self.add_peer()
+        for ids in ([True], [0], [3, 3], [-1], [4]):
+            with self.subTest(ids=ids):
+                self.assertRaises(ValueError, self.expand, peers=ids)
+
+    def test_foreign_or_modified_peer(self):
+        self.add_peer()
+        for key, value in [('source_id', 'elsewhere'), ('loader', 'other'), ('transformed', True),
+                           ('generated', True), ('sha256', 'e' * 64)]:
+            with self.subTest(key=key), patch.dict(self.peer.cls['origin'], {key: value}):
+                self.assertRaises(ValueError, self.expand, peers=[3])
+
+    def test_peer_storage_must_be_selected(self):
+        self.add_peer()
+        self.sel['selected_classes'][0]['diagnostic'] = True
+        self.assertRaises(ValueError, self.expand, peers=[3])
+        self.sel['selected_classes'].clear()
+        self.assertRaises(ValueError, self.expand, peers=[3])
+
+    def test_peer_must_implement_observed_method(self):
+        self.add_peer()
+        row = self.sel['selected_dispatch_tables']['40']['rows'][-1]
+        for change in (dict(error=1), dict(target=20), dict(target=41)):
+            with self.subTest(change=change), patch.dict(row, change):
+                self.assertRaises(ValueError, self.expand, peers=[3])
+
+    def test_already_selected_and_volatile_peer_readers_are_skipped(self):
+        self.add_peer()
+        self.sel['selected_methods']['40'] = self.peer.selection(0)
+        self.assertEqual([20, 19, 41], self.expand(peers=[3])['direct_method_ids'])
+        self.peer.fields[1]['access'] |= 64
+        self.assertEqual([20, 19], self.expand(peers=[3])['direct_method_ids'])
 
     def test_observation_first_with_independent_peer(self):
         before = deepcopy((self.req, self.sel))

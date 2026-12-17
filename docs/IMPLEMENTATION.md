@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 性能计数器接口的字段读取（v1158）
+
+[接口方法批量编译与启动记录](PDH_PROPERTY_GETTERS.md)覆盖两处调用、四个字段读取方法。三次均加载 `pdh.dll`，随后 `Pdh` 初始化失败，记录指向 `JavaLangAccess.defineClass`。服务端尚未就绪。
+
 ## 虚拟内存查询的枚举方法（v1157）
 
 [批量枚举方法与启动记录](VIRTUAL_MEMORY_ENUMS.md)说明了如何从已解析的静态目标发现同批方法。两个 `values()` 方法均已编译并接入主程序。新停点是 `PagingPercentProperty.getInstance()`，服务端未就绪。

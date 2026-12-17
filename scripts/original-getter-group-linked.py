@@ -65,16 +65,23 @@ def verify(stop, request, methods, path, linked):
     replay = {m['UID']: m for m in methods}
     require(len(entries) == len(linked['entries']) == len(replay) == len(methods) == len(ids)
             and set(ids) == entries.keys() == replay.keys() and set(map(str, ids)) == linked['readers'].keys()
-            and all(root['ClassID'] == cid and root['origin'] == stop['target']['origin'] for root in roots),
+            and roots[0]['ClassID'] == cid and roots[0]['origin'] == stop['target']['origin'],
             'Missing or duplicate getter, entry or class identity')
+    receivers = {cid: (roots[0]['Class'], roots[0]['origin'])}
     group, requested = {}, {}
     for uid, source in zip(ids, sources, strict=True):
+        root = source['root']
+        receiver = root['ClassID']
+        identity = root['Class'], root['origin']
+        require(receivers.setdefault(receiver, identity) == identity
+                and (receiver == cid or BATCH.same_source(roots[0]['origin'], root['origin'])),
+                'Different getter receiver identity or source')
         group[uid] = _reader(source, replay[uid], entries[uid], linked['readers'][str(uid)])
         require(source['sites'], 'Missing original callers')
         for site in source['sites']:
             require(site['PCs'], 'Missing original invocation')
             for pc in site['PCs']:
-                position = site['caller'], pc
+                position = site['caller'], pc, receiver
                 require(position not in requested, 'Repeated original invocation')
                 requested[position] = uid, site['label'], site['table']
     for key in ('entry_RVA', 'load_RVA'):
@@ -83,8 +90,9 @@ def verify(stop, request, methods, path, linked):
     location, context = stop['context_location'], stop['original_Context']
     caller, op = location['original'], location['operation']
     opcode, host = op['opcode'], caller['ClassID']
-    actual = context['UID'], context['PC']
-    require(opcode in (182, 185) and actual == (caller['UID'], op['pc']) and actual in requested,
+    actual = context['UID'], context['PC'], cid
+    require((opcode == 185 or (opcode == 182 and len(receivers) == 1))
+            and actual == (caller['UID'], op['pc'], cid) and actual in requested,
             'Original invocation is missing')
     constant = op['operand']['Constant'] if opcode == 182 else op['operand']['Interface']['constant']
     label = f'boom_batch_call_{host}_{constant}_{opcode}'
@@ -109,12 +117,20 @@ def verify(stop, request, methods, path, linked):
         # original expansion scope and must never stand in for the first one.
         if (site['caller_class'], site['opcode'], site['dispatch']['symbolic_owner']) != (host, opcode, scope):
             continue
-        target = BATCH._target(tables, label, site, cid, opcode)
-        require(target in group and site['descriptor'] == replay[target]['descriptor']
-                and (opcode == 185 or site['dispatch']['resolved_index'] == replay[target]['declared_slot']),
-                'Dispatch selects a different receiver, method or return type')
-        matched[position] = target, label, call['table']
-        group[target]['callers'].append(dict(caller=call['caller'], PC=call['PC'], call_RVA=call['call_RVA']))
+        # A single invokeinterface instruction can lead to several distinct
+        # readers. Keep each receiver's evidence separate from the call count.
+        for receiver in receivers:
+            target = BATCH._target(tables, label, site, receiver, opcode)
+            if target not in group and len(receivers) > 1:
+                continue
+            require(target in group and replay[target]['Class'] == receiver
+                    and site['descriptor'] == replay[target]['descriptor']
+                    and (opcode == 185 or site['dispatch']['resolved_index'] == replay[target]['declared_slot']),
+                    'Dispatch selects a different receiver, method or return type')
+            matched[(*position, receiver)] = target, label, call['table']
+            group[target]['callers'].append(dict(caller=call['caller'], PC=call['PC'], call_RVA=call['call_RVA']))
     require(matched == requested, 'Linked calls do not cover the exact original getter group')
+    calls = len({(caller, pc) for caller, pc, _ in matched})
     return dict(verified=True, observed_getter=ids[0], readers=list(group.values()),
-                matched_calls=len(matched), other_incoming_calls=len(seen) - len(matched), execution_inferred=False)
+                matched_calls=calls, matched_receiver_calls=len(matched), other_incoming_calls=len(seen) - calls,
+                execution_inferred=False)

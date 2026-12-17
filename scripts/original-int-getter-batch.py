@@ -1,4 +1,4 @@
-"""Group int, long and reference field readers reached through the same Java owner.
+"""Group int, long and reference field readers reached through one symbolic Java owner.
 
 Only the original diagnostic is a runtime observation. Additional roots are
 discovered from selected callers, original class bytes and intact dispatch rows.
@@ -45,8 +45,14 @@ def _target(selection, label, site, cid, opcode):
     return None
 
 
-def expand(stop, request, selection, classes, read_class, *, max_methods=512):
-    """Expand a replayable leaf with independent readers reached from the same caller class."""
+def same_source(origin, peer):
+    return (origin.get('source_id') and origin['source_id'] == peer.get('source_id')
+            and origin['loader'] == peer['loader']
+            and not any(o.get('generated') or o.get('transformed') for o in (origin, peer)))
+
+
+def expand(stop, request, selection, classes, read_class, *, max_methods=512, peer_classes=()):
+    """Expand one leaf. Optional peer IDs must implement the same observed interface site."""
     require(request['compiler_requests'] == REPLAY.requests(stop, request)
             and not selection['dispatch_rows_pruned'] and not request['execution_inferred']
             and len(request['original_method_roots']) == 1 and not request['calls']
@@ -90,13 +96,11 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512):
     scope = anchor['dispatch']['symbolic_owner']
     owner = classes[scope]['name']
     eligible = {}
-    for label, site in sites.items():
-        if (site['caller_class'] != caller or site['opcode'] != opcode or GETTER.shape(site['descriptor']) is None
-                or site['dispatch']['symbolic_owner'] != scope):
-            continue
-        target = _target(selection, label, site, cid, opcode)
+
+    def collect(receiver, cls, raw, declarations, label, site):
+        target = _target(selection, label, site, receiver, opcode)
         if target not in declarations or str(target) in selection['selected_methods']:
-            continue
+            return
         method = declarations[target]
         if opcode == 182:
             index = site['dispatch'].get('resolved_index')
@@ -105,7 +109,7 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512):
         require(site['descriptor'] == method['descriptor'], 'Call and reader return types differ')
         reader = GETTER.reader(raw, method)
         if reader is None:
-            continue
+            return
         field, body = reader
         require(site['class_sha256'] == host['origin']['sha256'] and source.member(site['constant']) ==
                 dict(owner=owner, name=method['name'], descriptor=method['descriptor'], interface=opcode == 185),
@@ -124,16 +128,43 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512):
             require(pcs, 'Selected caller does not use the specified member')
             evidence.append(dict(caller=caller_id, PCs=pcs, label=label, table=site['table']))
         if not evidence:
-            continue
-        root = dict(UID=target, ClassID=cid, Class=cls['name'], origin=cls['origin'], name=method['name'],
+            return
+        root = dict(UID=target, ClassID=receiver, Class=cls['name'], origin=cls['origin'], name=method['name'],
                     descriptor=method['descriptor'], access=method['access'], Code_length=len(body), Code_SHA256=sha256(body).hexdigest(),
                     already_selected_Code=False, loader=cls['origin']['loader'], owner=cls['name'])
         row = eligible.setdefault(target, dict(root=root, field=field, sites=[]))
+        require(row['root'] == root and row['field'] == field, 'Conflicting getter declarations')
         row['sites'].extend(evidence)
+
+    related = [(label, site) for label, site in sites.items()
+               if site['caller_class'] == caller and site['opcode'] == opcode
+               and GETTER.shape(site['descriptor']) is not None and site['dispatch']['symbolic_owner'] == scope]
+    for label, site in related:
+        collect(cid, cls, raw, declarations, label, site)
     require(uid in eligible and eligible[uid]['root'] == request['original_method_roots'][0]
             and any(e['caller'] == origin['UID'] and e['label'] == observed and op['pc'] in e['PCs']
                     for e in eligible[uid]['sites']), 'Missing original field getter or observed caller')
     ids = [uid, *sorted(set(eligible) - {uid})][:max_methods]
+    if peer_classes:
+        require(opcode == 185 and len(peer_classes) <= 4096
+                and all(type(i) is int and 0 <= i < len(classes) and i != cid for i in peer_classes)
+                and len(set(peer_classes)) == len(peer_classes), 'Expected distinct interface peers')
+        states = {row['class_id']: row for row in selection['selected_classes']}
+        for receiver in sorted(peer_classes):
+            if len(ids) == max_methods:
+                break
+            peer = classes[receiver]
+            state = states.get(receiver)
+            require(same_source(cls['origin'], peer['origin']) and state and not state['diagnostic']
+                    and state['source_sha256'] == peer['origin']['sha256'] and state['name'] == peer['name'],
+                    'Unqualified peer class')
+            target = _target(selection, observed, anchor, receiver, opcode)
+            require(target in peer['method_ids'], 'Peer must directly implement the observed interface method')
+            decl = read(receiver)
+            before = set(eligible)
+            for label, site in related:
+                collect(receiver, *decl, label, site)
+            ids.extend(sorted(set(eligible) - before)[:max_methods - len(ids)])
     roots = [eligible[i]['root'] for i in ids]
     result = dict(request, original_method_roots=roots, direct_method_ids=ids,
                   observed_getter=uid, additional_getters=ids[1:],

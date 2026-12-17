@@ -68,6 +68,54 @@ class LinkedGetterGroup(unittest.TestCase):
         with self.assertRaises(ValueError):
             GROUP.verify(*self.args)
 
+    def shared_site(self):
+        self.args = example(True)
+        self.stop, self.batch, self.methods, self.path, self.linked = self.args
+        origin = dict(sha256='c' * 64, loader='app', source_id='archive')
+        self.stop['target']['origin'] = origin
+        for src, root in zip(self.batch['getter_sources'], self.batch['original_method_roots']):
+            root['origin'] = src['root']['origin'] = origin
+        peer = self.batch['getter_sources'][1]
+        peer['sites'] = deepcopy(self.batch['getter_sources'][0]['sites'])
+        peer['root'].update(ClassID=10, Class='Peer', name='get0', origin=dict(origin, sha256='b' * 64))
+        peer['field']['owner'] = 'Peer'
+        self.batch['original_method_roots'][1] = deepcopy(peer['root'])
+        self.methods[1].update(Class=10, Class_SHA256='b' * 64, name='get0')
+        self.linked['entries'][1]['Class'] = 10
+        plan = self.linked['readers']['31']['plan']
+        plan['owner'] = plan['rows'][0]['receiver_class'] = 10
+        plan['site']['field']['owner'] = 'Peer'
+        self.path['tables']['400']['rows'].append(dict(receiver=10, target=31, error=0))
+        self.path['calls'].pop()
+        self.linked['calls']['calls'].pop()
+
+    def test_two_receivers_share_one_instruction(self):
+        self.shared_site()
+        result = GROUP.verify(*self.args)
+        self.assertEqual((1, 2, 0), (result['matched_calls'], result['matched_receiver_calls'],
+                                     result['other_incoming_calls']))
+        self.assertEqual(result['readers'][0]['callers'], result['readers'][1]['callers'])
+        self.assertEqual(result['observed_getter'], 30)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_shared_call_missing_peer(self):
+        self.shared_site()
+        self.path['tables']['400']['rows'].pop()
+        self.reject()
+
+    def test_shared_call_cannot_swap_receivers(self):
+        self.shared_site()
+        rows = self.path['tables']['400']['rows']
+        rows[0]['target'], rows[1]['target'] = rows[1]['target'], rows[0]['target']
+        self.reject()
+
+    def test_shared_call_cannot_change_source(self):
+        for key, val in [('source_id', 'other'), ('loader', 'other'), ('transformed', True)]:
+            self.shared_site()
+            self.batch['getter_sources'][1]['root']['origin'][key] = val
+            self.batch['original_method_roots'][1]['origin'][key] = val
+            self.reject()
+
     def test_virtual_with_other_host_sharing_table(self):
         label = 'boom_batch_call_9_44_182'
         self.path['sites'][label] = dict(next(iter(self.path['sites'].values())), caller_class=9,
