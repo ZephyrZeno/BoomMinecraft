@@ -41,7 +41,46 @@ def sample(access=24, tag=9, opcode=179, name='<clinit>', descriptor='I', *,
     return [method], {7: cls}, {7: blob}, dict(rows=[row])
 
 
+def reference_sample(descriptor='Lpkg/Handle;', **kwargs):
+    args = sample(descriptor=descriptor, **dict({'opcode': 178}, **kwargs))
+    directory = args[-1]
+    directory['root_cells'] = 4
+    directory['rows'][0].update(kind=9, width=8, reference=True, root_index=2)
+    return args
+
+
 class SourceTest(unittest.TestCase):
+    def test_read_registered_object(self):
+        args = reference_sample()
+        op, = S.plan(*args, reference_reads=True)
+        self.assertEqual((op['symbol'], op['root_index'], op['root_count']), ('boom_s7_0', 2, 4))
+        self.assertRaises(ValueError, S.plan, *args)
+
+    def test_object_reads_require_field_descriptor(self):
+        for desc in ('I', 'L;', 'La/b', 'La//b;', 'Lfoo;Lbar;', 'L/x;', '[Ljava/lang/String;'):
+            with self.subTest(desc=desc), self.assertRaises(ValueError):
+                S.plan(*reference_sample(desc), reference_reads=True)
+
+    def test_reject_object_store_and_volatile(self):
+        for args in (reference_sample(opcode=179), reference_sample(access=72), reference_sample(tag=10)):
+            with self.assertRaises(ValueError):
+                S.plan(*args, reference_reads=True)
+
+    def test_reject_invalid_reference_root(self):
+        for index in (-1, 4, 0xffffffff, True, None):
+            args = reference_sample()
+            args[-1]['rows'][0]['root_index'] = index
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                S.plan(*args, reference_reads=True)
+
+    def test_require_reference_storage(self):
+        for key, value in [('kind', 8), ('width', 4), ('reference', 1), ('reference', False)]:
+            args = reference_sample()
+            args[-1]['rows'][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                S.plan(*args, reference_reads=True)
+
+
     def inherited(self, *, interfaces=False, shadow=False, parent='C', loader='example', access=25):
         methods, classes, blobs, _ = sample(opcode=178, parent='B', declares=False, interfaces=interfaces)
         for cid, name, base, declares in [(8, 'B', parent, shadow), (9, 'C', 'java/lang/Object', True)]:
@@ -145,6 +184,41 @@ class LinkedTest(unittest.TestCase):
         self.data[0x1000:0x1000 + len(code)] = code
         frames = dict(runtime_functions=[(0x1000, 0x1000 + len(code), 0)])
         return S.verify(self, symbols, frames, [op], assembly=assembly)
+
+    def object_read(self, *, index=2, registered=2, count=4, load=b'\x48\x8b\x05', ref=1,
+                    width=8, cell=0x2020):
+        op, = S.plan(*reference_sample(), reference_reads=True)
+        self.data = bytearray(0x4000)
+        symbols = dict(boom_m71_body=0x1000, boom_s7_0=0x2020, boom_unsafe_static_rows=0x3000,
+                       boom_probe_static_roots=0x2020 - 8 * registered, boom_probe_static_root_count=0x3100)
+        struct.pack_into('<6IQ2I', self.data, 0x3000, 42, 7, 0, 9, width, ref, self.base + 0x2020, index, 24)
+        struct.pack_into('<Q', self.data, 0x3100, count)
+        before = bytes.fromhex('c744243000000000')
+        after = bytes.fromhex('c744243003000000')
+        offset = 0x1000 + len(before) + len(load) + 4
+        body = before + load + struct.pack('<i', cell - offset) + after
+        self.data[0x1000:0x1000+len(body)] = body
+        frames = dict(runtime_functions=[(0x1000, 0x1000 + len(body), 0)])
+        return S.verify(self, symbols, frames, [op])
+
+    def test_read_reference_full_width(self):
+        row, = self.object_read()
+        self.assertEqual((row['cell_RVA'], row['access_RVA']), (0x2020, 0x1008))
+
+    def test_reject_misdirected_or_short_object_load(self):
+        for change in (dict(cell=0x2028), dict(load=b'\x8b\x05'), dict(load=b'\x48\x89\x05')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.object_read(**change)
+
+    def test_reject_root_block_mismatch(self):
+        for change in (dict(index=1), dict(registered=1), dict(count=3), dict(count=5)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.object_read(**change)
+
+    def test_reject_scalar_binding_in_image(self):
+        for change in (dict(ref=0), dict(width=4)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.object_read(**change)
 
     def trace(self, pcs=(0, 3, 4), slot=48):
         return ''.join(f'boom_m71_body_L{pc}:\n    mov DWORD PTR [rsp+{slot}], {pc}\n' for pc in pcs)

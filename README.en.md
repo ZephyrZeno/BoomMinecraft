@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PDH_COUNTER_PATH.md) · The server now builds the counter path and stops when JNA calls `getValue()` to read the query handle.
+[Latest progress](docs/JNA_HANDLE_READ.md) · The server added a performance counter and collected a timed sample. It stops at `getValue()` while reading the timestamp.
 
 ## Documentation (Chinese)
 

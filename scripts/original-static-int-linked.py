@@ -1,12 +1,13 @@
-"""Bind original int and boolean getstatic/putstatic instructions to Win64 storage.
+"""Bind static field instructions to Win64 storage and registered Java roots.
 
-Both types use an integer stack slot. Keep the original Class descriptor for
-the field directory and check narrowing at each boolean store.
+Integer and boolean accesses share an integer stack slot. Object reads use a
+full reference slot and must agree with the static root block in the image.
 """
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
 import struct
+import re
 
 
 def load(name):
@@ -45,7 +46,13 @@ def _declaration(raw, owners, loader, member):
     raise ValueError('Static field not found')
 
 
-def plan(methods, classes, blobs, directory):
+def _check_object_read(descriptor, opcode, index, count):
+    require(opcode == 178 and re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', descriptor)
+            and type(index) is int and type(count) is int and 0 <= index < count <= 0xffffff,
+            'Expected an object getstatic with a registered reference slot')
+
+
+def plan(methods, classes, blobs, directory, *, reference_reads=False):
     """Recover each field reference from the caller's constant pool and original class."""
     owners, raw = {}, {}
     for cid, cls in classes.items():
@@ -85,17 +92,25 @@ def plan(methods, classes, blobs, directory):
             member = raw[cid].member(cp)
             loader = cls['origin']['loader']
             descriptor = member['descriptor']
-            require('interface' not in member and descriptor in FIELD_LAYOUT,
-                    'Expected same-loader int or boolean declaration')
+            require('interface' not in member and (reference_reads or descriptor in FIELD_LAYOUT),
+                    'Unexpected static field descriptor or method reference')
             owner, field_index, field = _declaration(raw, owners, loader, member)
             require(field['access'] & 8 and not field['access'] & 64
                     and (owner, field_index) in fields, 'Missing non-volatile static field')
             index, binding = fields[owner, field_index]
             symbol = f'boom_s{owner}_{field_index}'
-            require(binding['storage_symbol'] == symbol and binding['access'] == field['access']
-                    and (binding['kind'], binding['width']) == FIELD_LAYOUT[descriptor]
-                    and not binding['reference'] and binding['root_index'] == 0xffffffff,
+            require(binding['storage_symbol'] == symbol and binding['access'] == field['access'],
                     'Wrong static field binding')
+            root = {}
+            if reference_reads:
+                root = dict(root_index=binding['root_index'], root_count=directory.get('root_cells'))
+                _check_object_read(descriptor, opcode, root['root_index'], root['root_count'])
+                require(binding['reference'] is True and (binding['kind'], binding['width']) == (9, 8),
+                        'Wrong static reference layout')
+            else:
+                require((binding['kind'], binding['width']) == FIELD_LAYOUT[descriptor]
+                        and not binding['reference'] and binding['root_index'] == 0xffffffff,
+                        'Wrong scalar field layout')
             if opcode == 179 and field['access'] & 16:
                 require(owner == cid and method['name'] == '<clinit>', 'Final field write outside initializer')
             require(pc in method['emitted_PCs'] and pc + 3 in method['emitted_PCs'], 'Missing bytecode boundary')
@@ -103,7 +118,7 @@ def plan(methods, classes, blobs, directory):
                                    field=member['name'], descriptor=descriptor, symbolic_owner=owners[loader, member['owner']],
                                    owner=owner, foreign=owner != cid,
                                    field_id=binding['field_id'], field_index=field_index, access=field['access'],
-                                   emitted_PCs=method['emitted_PCs']))
+                                   emitted_PCs=method['emitted_PCs'], **root))
     require(operations and len({(r['caller'], r['PC']) for r in operations}) == len(operations),
             'Missing or duplicate static accesses')
     return operations
@@ -122,7 +137,7 @@ def _reference(body, start, lo, hi, prefix, target):
 
 
 def verify(image, symbols, materialized, operations, *, assembly=None):
-    """Check integer loads, boolean narrowing, full-slot stores and class initialization."""
+    """Check storage, instruction width, class initialization and the exact reference root."""
     ends = {start: end for start, end, _ in materialized['runtime_functions']}
     require(len(ends) == len(materialized['runtime_functions']), 'Duplicate caller unwind interval')
     result = []
@@ -152,16 +167,29 @@ def verify(image, symbols, materialized, operations, *, assembly=None):
         require(lo < hi and op['opcode'] in (178, 179), 'Invalid bytecode interval')
         cell = symbols[op['symbol']]
         directory = symbols['boom_unsafe_static_rows'] + op['slot'] * 48
-        require(op['descriptor'] in FIELD_LAYOUT, 'Unsupported static access descriptor')
-        kind, width = FIELD_LAYOUT[op['descriptor']]
+        reference = op['descriptor'] not in FIELD_LAYOUT
+        if reference:
+            root = op.get('root_index')
+            count = op.get('root_count')
+            _check_object_read(op['descriptor'], op['opcode'], root, count)
+            kind, width = 9, 8
+            base = symbols['boom_probe_static_roots']
+            require(base > 0 and cell == base + 8 * root
+                    and image.at(symbols['boom_probe_static_root_count'], 8) == struct.pack('<Q', count),
+                    'Static reference is outside its registered root slot')
+        else:
+            kind, width = FIELD_LAYOUT[op['descriptor']]
+            root = 0xffffffff
         require(op['slot'] >= 0 and cell > 0 and cell % 8 == 0
                 and image.virtual_section(cell, 8)['flags'] & 0xa0000000 == 0x80000000
                 and not image.virtual_section(directory, 48)['flags'] & 0xa0000000
                 and struct.unpack('<6IQ2I', image.at(directory, 40)) == (
-                    op['field_id'], op['owner'], op['field_index'], kind, width, 0, image.base + cell,
-                    0xffffffff, op['access']),
+                    op['field_id'], op['owner'], op['field_index'], kind, width, int(reference), image.base + cell,
+                    root, op['access']),
                 'Storage cell and static directory disagree')
-        prefix = b'\x8b\x05' if op['opcode'] == 178 else b'\x48\x89\x05'
+        prefix = b'\x48\x8b\x05' if reference else b'\x8b\x05'
+        if op['opcode'] == 179:
+            prefix = b'\x48\x89\x05'
         access = _reference(body, start, lo, hi, prefix, cell)
         if op['opcode'] == 179 and op['descriptor'] == 'Z':
             offset = access - start

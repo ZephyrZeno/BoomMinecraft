@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 查询句柄读取（v1163）
+
+[查询句柄读取和三次启动记录](JNA_HANDLE_READ.md)确认服务端已添加计数器并采样。下一处缺失的方法是读取时间戳的 `WinDef$LONGLONGByReference.getValue()`。
+
 ## 性能计数器路径（v1162）
 
 [路径拼接与启动记录](PDH_COUNTER_PATH.md)核对了五处入口和九处字符串构造调用。三次服务端实测均进入 `PerfDataUtil.addCounter`，随后停在 `WinNT$HANDLEByReference.getValue()`。
