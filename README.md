@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/PSAPI_STARTUP.md) · 三次服务端启动均完成 `Psapi` 代理初始化，随后停在 `GetPerformanceInfo` 调用。
+[最新进展](docs/JNA_PERFORMANCE_INFO.md) · 三次服务端启动均成功读取 Windows 性能数据，随后在查询交换文件使用量时退出。
 
 ## 文档
 

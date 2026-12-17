@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 性能数据读取（v1155）
+
+[启动记录](JNA_PERFORMANCE_INFO.md)列出了汇编调用和清理结果。三次服务端运行共完成六次 `GetPerformanceInfo` 调用，均在 OSHI 初始化性能计数器配置时退出。
+
 ## Psapi 代理初始化与性能查询（v1154）
 
 [启动与调用记录](PSAPI_STARTUP.md)显示，三次原生启动均完成 `Psapi` 代理初始化。两次独立诊断确认下一项待接入的 Windows 调用为 `GetPerformanceInfo`。服务端仍未就绪。
