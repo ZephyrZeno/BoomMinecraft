@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/PDH_STARTUP.md) · 三次服务端启动均已初始化 `Pdh` 代理，当前停在 `PdhOpenQueryW`。
+[最新进展](docs/JNA_PDH.md) · 服务端已能打开并回收性能计数器查询，下一步补齐 OSHI 的 `getCounterPath()`。
 
 ## 文档
 
