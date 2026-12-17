@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_PERFORMANCE_INFO.md) · 三次服务端启动均成功读取 Windows 性能数据，随后在查询交换文件使用量时退出。
+[最新进展](docs/PERFMON_REGISTRY.md) · 三次服务端启动均完成性能计数器配置查询，随后在 `MethodHandle.linkToStatic` 调用处退出。
 
 ## 文档
 

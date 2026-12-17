@@ -1,4 +1,4 @@
-; Win64 JNA read-only CPU and display device registry calls.
+; Win64 JNA read-only CPU, display and performance counter registry calls.
 ; The module reader prevents unloading while the OS export is checked.
 ; Registry calls are serialized separately. No key or Java addresses
 ; leave the owner table or appear in the diagnostic report.
@@ -48,11 +48,17 @@ jrg_provider BYTE "ProviderName",0
 jrg_driver BYTE "DriverVersion",0
 jrg_video_qword BYTE "HardwareInformation.qwMemorySize",0
 jrg_video_dword BYTE "HardwareInformation.MemorySize",0
+jrg_disabled BYTE "Disable Performance Counters",0
+jrg_perf_os BYTE "system\currentcontrolset\services\perfos\performance",0
+jrg_perf_proc BYTE "system\currentcontrolset\services\perfproc\performance",0
+jrg_perf_disk BYTE "system\currentcontrolset\services\perfdisk\performance",0
 ALIGN 8
 jrg_names QWORD OFFSET jrg_open_name,OFFSET jrg_close_name,OFFSET jrg_query_name,OFFSET jrg_enum_name,OFFSET jrg_value_name,0
 jrg_values QWORD OFFSET jrg_vendor,OFFSET jrg_brand,OFFSET jrg_identifier,OFFSET jrg_mhz,0
 jrg_display_values QWORD OFFSET jrg_adapter,OFFSET jrg_description,OFFSET jrg_provider
  QWORD OFFSET jrg_driver,OFFSET jrg_video_qword,OFFSET jrg_video_dword,0
+jrg_counter_paths QWORD OFFSET jrg_perf_os,OFFSET jrg_perf_proc,OFFSET jrg_perf_disk,0
+jrg_counter_values QWORD OFFSET jrg_disabled,0
 jrg_arity DWORD 5,1,12,8,6
 jrg_path BYTE "hardware\description\system\centralprocessor"
 JRG_CHARS EQU ($-jrg_path)
@@ -61,6 +67,7 @@ JRG_DISPLAY_CHARS EQU ($-jrg_display_path)
 JRG_CPU EQU 1
 JRG_DISPLAY_ROOT EQU 2
 JRG_DISPLAY_DEVICE EQU 3
+JRG_COUNTER EQU 4
 JRG_CAP EQU 64
 .data
 ALIGN 8
@@ -116,7 +123,10 @@ jrg_lookup PROC PRIVATE
 jrg_lookup ENDP
 
 ; Match the complete Java string against a zero-terminated ASCII table.
-jrg_match PROC PRIVATE
+; Match a complete UTF-16 input against a zero-terminated ASCII table.
+; Only the lower-case service paths allow ASCII case folding.
+JRG_MATCH_TABLE MACRO fold
+ LOCAL jrg_next_name,jrg_compare,jrg_end,jrg_lookup_done,jrg_miss,jrg_other,jrg_equal
  xor eax,eax
 jrg_next_name:
  mov r9,[r8+rax*8]
@@ -131,7 +141,17 @@ jrg_compare:
  test r11d,r11d
  jz jrg_other
  cmp r11w,[rcx+r10*2]
+ IF fold
+  je jrg_equal
+  cmp r11d,97
+  jb jrg_other
+  cmp r11d,122
+  ja jrg_other
+  sub r11d,32
+  cmp r11w,[rcx+r10*2]
+ ENDIF
  jne jrg_other
+jrg_equal:
  inc r10d
  jmp jrg_compare
 jrg_end:
@@ -142,10 +162,31 @@ jrg_other:
 jrg_miss:
  xor eax,eax
 jrg_lookup_done:
+ENDM
+
+jrg_match PROC PRIVATE
+ JRG_MATCH_TABLE 0
  ret
 jrg_match ENDP
 
-; R8D is the kind of the owned key. Only numbered display devices have values.
+; The caller checked the byte length. Exclude the final UTF-16 zero.
+jrg_counter_path PROC PRIVATE
+ cmp WORD PTR [rcx+rdx-2],0
+ jne jrg_counter_reject
+ shr edx,1
+ dec edx
+ lea r8,jrg_counter_paths
+ JRG_MATCH_TABLE 1
+ test eax,eax
+ jz jrg_counter_reject
+ mov eax,JRG_COUNTER
+ ret
+jrg_counter_reject:
+ xor eax,eax
+ ret
+jrg_counter_path ENDP
+
+; R8D selects the value table of the owned key. No values at the display root.
 ; RDX includes the terminating UTF-16 zero.
 jrg_allowed_value PROC PRIVATE
  xor eax,eax
@@ -161,9 +202,14 @@ jrg_allowed_value PROC PRIVATE
  dec edx
  cmp r8d,JRG_CPU
  je jrg_cpu_table
+ cmp r8d,JRG_COUNTER
+ je jrg_counter_table
  cmp r8d,JRG_DISPLAY_DEVICE
  jne jrg_bad_name
  lea r8,jrg_display_values
+ jmp jrg_match
+jrg_counter_table:
+ lea r8,jrg_counter_values
  jmp jrg_match
 jrg_cpu_table:
  lea r8,jrg_values
@@ -173,14 +219,20 @@ jrg_bad_name:
 jrg_allowed_value ENDP
 
 ; Classify the complete leased path before calling RegOpenKeyExW.
-; Both roots use ASCII names, with case folding only for A-Z.
+; Only ASCII A-Z is case folded. No implicit prefixes or service subkeys.
 jrg_allowed PROC PRIVATE
  test rdx,1
  jnz jrg_bad_path
  cmp rdx,2*(JRG_CHARS+1)
  jb jrg_bad_path
+ cmp rdx,2*(JRG_DISPLAY_CHARS+1)
+ jae jrg_display_width
+ movzx eax,WORD PTR [rcx]
+ or eax,32
+ cmp eax,115
+ je jrg_counter_path
  cmp rdx,2*(JRG_CHARS+12)
- ja jrg_display_width
+ ja jrg_bad_path
  lea r8,jrg_path
  mov eax,JRG_CHARS
  jmp jrg_terminator
@@ -642,6 +694,13 @@ jrg_dispatch PROC PRIVATE FRAME
  mov rdi,rax
  cmp r12d,2
  je jrg_do_close
+ ; Performance keys permit value lookup and close only.
+ cmp DWORD PTR [rdi+JRG_KIND_OFFSET],JRG_COUNTER
+ jne jrg_metadata
+ cmp r12d,5
+ jne jrg_reject_key
+ jmp jrg_do_value
+jrg_metadata:
  cmp r12d,3
  je jrg_do_query
  cmp r12d,4

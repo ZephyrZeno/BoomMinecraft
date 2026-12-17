@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 性能计数器配置读取（v1156）
+
+[三次启动记录](PERFMON_REGISTRY.md)显示，每次均完成全部 119 项注册表请求，关闭 23 个键。服务端接下来停在 `MethodHandle.linkToStatic`，运行时查找结果尚未确认。
+
 ## Windows 性能数据读取（v1155）
 
 [启动记录](JNA_PERFORMANCE_INFO.md)列出了汇编调用和清理结果。三次服务端运行共完成六次 `GetPerformanceInfo` 调用，均在 OSHI 初始化性能计数器配置时退出。

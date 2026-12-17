@@ -1,4 +1,4 @@
-; Exercise the CPU and display readers against Win32 without a JVM or Java heap.
+; Exercise the read-only Win32 registry readers without a JVM or Java heap.
 option casemap:none
 EXTERN AcquireSRWLockExclusive:PROC
 EXTERN ReleaseSRWLockExclusive:PROC
@@ -38,6 +38,19 @@ VRAM64_BYTES EQU ($-vram64_text)
 vram32_text WORD 72,97,114,100,119,97,114,101,73,110,102,111,114,109,97,116,105,111,110,46,77,101,109,111,114,121,83,105,122,101,0
 VRAM32_BYTES EQU ($-vram32_text)
 .data
+perf_os WORD 83,89,83,84,69,77,92,67,117,114,114,101,110,116,67,111,110,116,114,111,108,83,101,116,92,83,101,114,118,105
+ WORD 99,101,115,92,80,101,114,102,79,83,92,80,101,114,102,111,114,109,97,110,99,101,0
+PERF_OS_BYTES EQU ($-perf_os)
+ WORD 0
+perf_proc WORD 83,89,83,84,69,77,92,67,117,114,114,101,110,116,67,111,110,116,114,111,108,83,101,116,92,83,101,114,118,105
+ WORD 99,101,115,92,80,101,114,102,80,114,111,99,92,80,101,114,102,111,114,109,97,110,99,101,0
+PERF_PROC_BYTES EQU ($-perf_proc)
+perf_disk WORD 83,89,83,84,69,77,92,67,117,114,114,101,110,116,67,111,110,116,114,111,108,83,101,116,92,83,101,114,118,105
+ WORD 99,101,115,92,80,101,114,102,68,105,115,107,92,80,101,114,102,111,114,109,97,110,99,101,0
+PERF_DISK_BYTES EQU ($-perf_disk)
+disabled_text WORD 68,105,115,97,98,108,101,32,80,101,114,102,111,114,109,97,110,99,101,32,67,111,117,110,116,101,114,115,0
+DISABLED_TEXT_BYTES EQU ($-disabled_text)
+ WORD 0
 ; The final four extra words allow testing a complete device number in place.
 display_root WORD 83,89,83,84,69,77,92,67,117,114,114,101,110,116,67,111,110,116,114,111,108,83,101,116,92,67,111,110,116,114,111,108,92,67,108,97,115,115,92
  WORD 123,52,100,51,54,101,57,54,56,45,101,51,50,53,45,49,49,99,101,45,98,102,99,49,45,48,56,48,48,50,98,101,49,48,51,49,56,125,92,0
@@ -102,6 +115,58 @@ READ_VALUE MACRO stem, capacity
  lea r9,value_size
  call jrg_value
 ENDM
+CHECK_COUNTER MACRO stem, width
+ inc stage
+ lea rcx,stem
+ mov edx,width
+ call jrg_allowed
+ cmp eax,JRG_COUNTER
+ jne failed
+ENDM
+
+; Windows may omit either the key or the value. Never seed the registry.
+READ_COUNTER MACRO stem, width
+ LOCAL unavailable, close_counter, checked
+ TRY_OPEN 80000002h,stem,width,20019h
+ test edx,edx
+ jnz failed
+ test eax,eax
+ jnz unavailable
+ mov rcx,key
+ call jrg_slot
+ test rax,rax
+ jz failed
+ cmp QWORD PTR [rax+JRG_KIND_OFFSET],JRG_COUNTER
+ jne failed
+ mov value_size,0
+ READ_VALUE disabled_text,0
+ test edx,edx
+ jnz failed
+ test eax,eax
+ jz close_counter
+ cmp eax,2
+ je close_counter
+ cmp eax,5
+ jne failed
+close_counter:
+ mov rcx,key
+ call jrg_slot
+ mov rcx,rax
+ call jrg_close
+ test eax,eax
+ jnz failed
+ cmp jrg_live,0
+ jne failed
+ jmp checked
+unavailable:
+ cmp eax,2
+ je checked
+ cmp eax,3
+ je checked
+ cmp eax,5
+ jne failed
+checked:
+ENDM
 
 .code
 check_registry PROC FRAME
@@ -160,6 +225,34 @@ check_registry PROC FRAME
  mov WORD PTR display_root[DISPLAY_BYTES+2],92
  DENY 80000002h,display_root,DEVICE_BYTES,20019h
  mov WORD PTR display_root[DISPLAY_BYTES-2],0
+ CHECK_COUNTER perf_os,PERF_OS_BYTES
+ CHECK_COUNTER perf_proc,PERF_PROC_BYTES
+ CHECK_COUNTER perf_disk,PERF_DISK_BYTES
+ mov WORD PTR perf_os[0],115
+ CHECK_COUNTER perf_os,PERF_OS_BYTES
+ mov WORD PTR perf_os[0],83
+ DENY 80000001h,perf_os,PERF_OS_BYTES,20019h
+ DENY 80000002h,perf_os,PERF_OS_BYTES,2001Bh
+ DENY 80000002h,perf_proc,PERF_PROC_BYTES-1,20019h
+ DENY 80000002h,perf_disk,PERF_DISK_BYTES-2,20019h
+ ; A real path followed by another UTF-16 unit is not an exact match.
+ DENY 80000002h,perf_os,PERF_OS_BYTES+2,20019h
+ mov WORD PTR perf_proc[68],88
+ DENY 80000002h,perf_proc,PERF_PROC_BYTES,20019h
+ mov WORD PTR perf_proc[68],80
+ mov WORD PTR perf_disk[4],0
+ DENY 80000002h,perf_disk,PERF_DISK_BYTES,20019h
+ mov WORD PTR perf_disk[4],83
+ mov WORD PTR perf_os[12],124
+ DENY 80000002h,perf_os,PERF_OS_BYTES,20019h
+ mov WORD PTR perf_os[12],92
+ CHECK_NAME disabled_text,DISABLED_TEXT_BYTES,1,JRG_COUNTER
+ CHECK_NAME disabled_text,DISABLED_TEXT_BYTES-2,0,JRG_COUNTER
+ CHECK_NAME disabled_text,DISABLED_TEXT_BYTES+2,0,JRG_COUNTER
+ CHECK_NAME disabled_text,DISABLED_TEXT_BYTES,0,JRG_CPU
+ CHECK_NAME disabled_text,DISABLED_TEXT_BYTES,0,JRG_DISPLAY_DEVICE
+ CHECK_NAME vendor_name,VENDOR_BYTES,0,JRG_COUNTER
+ CHECK_NAME description_text,DESCRIPTION_BYTES,0,JRG_COUNTER
  TRY_OPEN 80000002h,cpu,CPU_SIZE,20019h
  or eax,edx
  jnz failed
@@ -333,7 +426,7 @@ check_registry PROC FRAME
  jne failed
  cmp jrg_open_errors,0
  jne failed
- cmp jrg_rejected_keys,16
+ cmp jrg_rejected_keys,24
  jne failed
  ; Keep both branches open. Closing one must not change the other's kind.
  TRY_OPEN 80000002h,cpu,CPU_SIZE,20019h
@@ -392,6 +485,14 @@ check_registry PROC FRAME
  cmp jrg_closed,7
  jne failed
  cmp jrg_live,0
+ jne failed
+ READ_COUNTER perf_os,PERF_OS_BYTES
+ READ_COUNTER perf_proc,PERF_PROC_BYTES
+ READ_COUNTER perf_disk,PERF_DISK_BYTES
+ cmp jrg_open_calls,10
+ jne failed
+ mov eax,jrg_opened
+ cmp eax,jrg_closed
  jne failed
  xor ecx,ecx
  call ExitProcess
