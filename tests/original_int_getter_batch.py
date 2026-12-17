@@ -1,4 +1,4 @@
-"""Exercise typed field reader discovery with synthetic classes and selected interface tables."""
+"""Exercise typed field reader discovery with synthetic virtual and interface tables."""
 from copy import deepcopy
 from hashlib import sha256
 import importlib.util
@@ -91,6 +91,89 @@ class Batch(unittest.TestCase):
             for target in (self.stop['target'], self.req['original_method_roots'][0]):
                 target.update(descriptor=descriptor, Code_SHA256=sha256(self.reader.bodies[0]).hexdigest())
             self.req['compiler_requests'] = B.REPLAY.requests(self.stop, self.req)
+
+    def virtual_site(self, i):
+        name = f'boom_batch_call_1_{7+i}_'
+        sites = self.sel['selected_dispatch_sites']
+        site = sites.pop(name + '185')
+        label = name + '182'
+        sites[label] = site
+        site.update(label=label, opcode=182, resolved_method=20-i,
+                    dispatch=dict(interface=False, symbolic_owner=0, receiver_constraint=0,
+                                  resolved_owner=0, resolved_index=i))
+        self.sel['selected_dispatch_tables'][str(40+i)].update(interface=False, resolved_method=20-i)
+        self.caller.refs[7+i].update(owner=self.reader.name, interface=False)
+        self.caller.bodies[i] = bytes([42, 182, 0, 7+i, self.reader.bodies[i][-1]])
+        self.sel['selected_methods'][str(30+i)] = self.caller.selection(i)
+        if i == 0:
+            self.stop['context_location']['operation'] = dict(pc=1, opcode=182, operand=dict(Constant=7))
+        return site
+
+    def test_virtual_long_peers(self):
+        for i in (0, 1):
+            self.set_reader(i, 'J', 0xad)
+            self.virtual_site(i)
+        before = deepcopy((self.req, self.sel))
+        plan = self.expand()
+        self.assertEqual(plan['observed_getter'], 20)
+        self.assertEqual(plan['additional_getters'], [19])
+        self.assertEqual([r['descriptor'] for r in plan['compiler_requests']], ['()J', '()J'])
+        self.assertEqual(plan['getter_sources'][1]['sites'],
+                         [dict(caller=31, PCs=[1], label='boom_batch_call_1_8_182', table=41)])
+        self.assertFalse(plan['execution_inferred'])
+        self.assertEqual(before, (self.req, self.sel))
+
+    def test_virtual_and_interface_are_separate_groups(self):
+        self.virtual_site(0)
+        self.assertEqual(self.expand()['direct_method_ids'], [20])
+
+    def test_virtual_reference_peer(self):
+        self.set_reader(1, 'Ljava/lang/String;', 0xb0)
+        self.virtual_site(0)
+        self.virtual_site(1)
+        self.assertEqual(self.expand()['additional_getters'], [19])
+        self.assertEqual(self.expand(1)['additional_getters'], [])
+
+    def test_virtual_wrong_slot(self):
+        self.virtual_site(0)['dispatch']['resolved_index'] = 1
+        self.assertRaises(ValueError, self.expand)
+
+    def test_virtual_wrong_receiver_target(self):
+        self.virtual_site(0)
+        self.sel['selected_dispatch_tables']['40']['rows'][0]['target'] = 19
+        self.assertRaises(ValueError, self.expand)
+
+    def test_virtual_receiver_must_be_unambiguous(self):
+        self.virtual_site(0)
+        self.virtual_site(1)
+        self.table['rows'].append(deepcopy(self.table['rows'][0]))
+        self.assertRaises(ValueError, self.expand)
+
+    def test_virtual_wrong_member_kind(self):
+        self.virtual_site(0)
+        self.caller.refs[7]['interface'] = True
+        self.assertRaises(ValueError, self.expand)
+
+    def test_virtual_changed_invocation_opcode(self):
+        self.virtual_site(0)
+        self.caller.bodies[0] = bytes.fromhex('2ab70007ac')
+        self.sel['selected_methods']['30'] = self.caller.selection(0)
+        self.assertRaises(ValueError, self.expand)
+
+    def test_virtual_peer_requires_its_own_declaration(self):
+        self.virtual_site(0)
+        self.virtual_site(1)['dispatch']['resolved_owner'] = 2
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_virtual_rejects_unrelated_receiver_constraint(self):
+        self.virtual_site(0)['dispatch']['receiver_constraint'] = 2
+        self.assertRaises(ValueError, self.expand)
+
+    def test_virtual_rejects_interface_table(self):
+        self.virtual_site(0)
+        self.virtual_site(1)
+        self.table['interface'] = True
+        self.assertRaises(ValueError, self.expand)
 
     def test_observed_long_with_reference_peer(self):
         self.set_reader(0, 'J', 0xad)
