@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 虚拟内存对象的获取路径（v1151）
+
+[链接与启动记录](VIRTUAL_ACCESS.md)显示，三次启动均通过 `getVirtualMemory()`，随后停在 `getVirtualMax()`。自动分组的 5 个方法已离线汇编，仍待接入。
+
 ## 物理内存字段与虚拟内存查询（v1150）
 
 [链接与启动记录](MEMORY_READERS.md)显示，容量与时钟频率的两个原始方法均已接入。三次服务端启动都越过了容量读取，随后停在 `getVirtualMemory()`。该方法已离线汇编，仍需接入 `Supplier.get()` 的调用入口。
