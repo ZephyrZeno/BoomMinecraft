@@ -1,4 +1,5 @@
 """Exercise the linked entry behind the shared invokeinterface fixture."""
+from hashlib import sha256
 import importlib.util
 from pathlib import Path
 import struct
@@ -35,6 +36,67 @@ class NamedEntries(unittest.TestCase):
 
     def verify(self):
         return ENTRIES.verify(self.image, self.image.symbols, self.paths, self.catalog, self.directory)
+
+    def interface(self, name='query', descriptor='(J)V', *, access=0x401, flags=0x601):
+        def utf(value):
+            data = value.encode('ascii')
+            return struct.pack('>BH', 1, len(data)) + data
+
+        # The second method has the same descriptor and a different name.
+        header = struct.pack('>IHHH', 0xcafebabe, 0, 65, 8)
+        pool = (utf('Service') + struct.pack('>BH', 7, 1) + utf('java/lang/Object')
+                + struct.pack('>BH', 7, 3) + utf(name) + utf(descriptor) + utf('close'))
+        data = (header + pool + struct.pack('>6H', flags, 2, 4, 0, 0, 2)
+                + struct.pack('>9H', access, 5, 6, 0, 0x401, 7, 6, 0, 0))
+        source = dict(id=3, method_ids=[63, 64], name='Service', access=flags,
+                      origin=dict(sha256=sha256(data).hexdigest()))
+        for part in ('parent', 'candidate'):
+            for site in self.paths[part]['sites'].values():
+                site['dispatch'].update(resolved_owner=3, resolved_index=0)
+        return {3: (source, data)}
+
+    def linked(self, interfaces):
+        return ENTRIES.verify(self.image, self.image.symbols, self.paths, self.catalog, self.directory,
+                              interfaces=interfaces)
+
+    def test_shared_interface_declaration(self):
+        proof = self.linked(self.interface())
+        self.assertEqual(proof['declarations'], {'20': dict(owner=3, index=0, resolved_method=63,
+                                                           name='query', descriptor='(J)V', target=301)})
+        self.assertEqual(len(proof['calls']['calls']), 3)
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_same_descriptor_different_method(self):
+        self.member['name'] = 'close'
+        self.assertRaises(ValueError, self.linked, self.interface())
+
+    def test_changed_interface_declaration(self):
+        for changes in [dict(name='remove'), dict(descriptor='(I)V'), dict(flags=0x401),
+                        dict(access=0x009), dict(access=0x002)]:
+            with self.subTest(changes=changes):
+                self.assertRaises(ValueError, self.linked, self.interface(**changes))
+
+    def test_wrong_interface_owner_or_index(self):
+        for field, value in [('resolved_index', 1), ('resolved_index', -1), ('resolved_index', 2),
+                             ('resolved_index', False), ('resolved_owner', 4)]:
+            with self.subTest(field=field, value=value):
+                interfaces = self.interface()
+                for part in ('parent', 'candidate'):
+                    site = next(iter(self.paths[part]['sites'].values()))
+                    site['dispatch'][field] = value
+                self.assertRaises(ValueError, self.linked, interfaces)
+
+    def test_changed_declaration_source(self):
+        for changes in [dict(method_ids=[64, 63]), dict(method_ids=[63]), dict(method_ids=[63, 63]),
+                        dict(name='Other'), dict(id=4), dict(origin=dict(sha256='0' * 64))]:
+            with self.subTest(changes=changes):
+                interfaces = self.interface()
+                interfaces[3][0].update(changes)
+                self.assertRaises(ValueError, self.linked, interfaces)
+
+    def test_missing_interface_bytes(self):
+        self.interface()
+        self.assertRaises(ValueError, self.linked, {})
 
     def test_shared_target(self):
         proof = self.verify()

@@ -1,4 +1,5 @@
 """Follow the new rows of named proxy tables through their linked method entries."""
+from hashlib import sha256
 import importlib.util
 from pathlib import Path
 import struct
@@ -60,9 +61,52 @@ def _targets(paths, members):
     return targets
 
 
-def verify(image, symbols, paths, members, directory):
+def _declarations(paths, targets, interfaces):
+    """Resolve each table against the class file that declared its interface method.
+
+    A descriptor can be shared by several unrelated methods. A consistent
+    dispatch row and MethodHandle entry alone cannot tell them apart.
+    """
+    candidate = paths['candidate']
+    parsed, bindings = {}, {}
+    for site in candidate['sites'].values():
+        key = str(site['table'])
+        dispatch = site['dispatch']
+        owner, index = dispatch.get('resolved_owner'), dispatch.get('resolved_index')
+        require(key in candidate['tables'] and site['opcode'] == 185 and dispatch['interface']
+                and type(owner) is int and owner in interfaces and type(index) is int and index >= 0,
+                'Missing resolved interface declaration')
+        if owner not in parsed:
+            source, data = interfaces[owner]
+            require(source['id'] == owner and sha256(data).hexdigest() == source['origin']['sha256'],
+                    'Interface class file does not match its source')
+            raw = CALLS.CALL.C.IR.Source(data)
+            ids = source['method_ids']
+            require(raw.name == source['name'] and raw.access == source['access'] and raw.access & 0x0200
+                    and len(raw.methods) == len(ids) == len(set(ids)),
+                    'Interface class or method inventory changed')
+            parsed[owner] = ids, raw.methods
+        ids, methods = parsed[owner]
+        table = candidate['tables'][key]
+        require(index < len(ids) and ids[index] == site['resolved_method'] == table['resolved_method'],
+                'Interface method slot does not match the dispatch table')
+        method = methods[index]
+        uid = table['rows'][-1]['target']
+        target = targets[uid]
+        require(method['access'] & 0x000f == 1 and method['name'] == target['name']
+                and method['descriptor'] == site['descriptor'] == target['descriptor'],
+                'Proxy target does not implement the declared interface method')
+        binding = dict(owner=owner, index=index, resolved_method=ids[index], target=uid,
+                       name=method['name'], descriptor=method['descriptor'])
+        require(bindings.setdefault(key, binding) == binding, 'Conflicting declarations for one table')
+    require(bindings.keys() == candidate['tables'].keys(), 'Incomplete interface declaration coverage')
+    return bindings
+
+
+def verify(image, symbols, paths, members, directory, *, interfaces=None):
     """Check caller, dispatch, MethodHandle directory and actual entry jump together."""
     targets = _targets(paths, members)
+    declarations = _declarations(paths, targets, interfaces) if interfaces is not None else None
     calls = CALLS.verify(image, symbols, paths, appended=True)
     require(directory['schema'] == 'mhn_raw_Java_call_target_source_v1'
             and (directory['ABI'], directory['pool_bytes'], directory['row_bytes']) == (1, 128, 32),
@@ -92,5 +136,8 @@ def verify(image, symbols, paths, members, directory):
         seen.add(uid)
         addresses.update((entry, body))
     require(seen == targets.keys(), 'Missing named method in the loaded directory')
-    return dict(verified=True, receiver=paths['receiver'], calls=calls, entries=entries,
-                execution_inferred=False)
+    result = dict(verified=True, receiver=paths['receiver'], calls=calls, entries=entries,
+                  execution_inferred=False)
+    if declarations is not None:
+        result['declarations'] = declarations
+    return result
