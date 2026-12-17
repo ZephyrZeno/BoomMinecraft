@@ -11,7 +11,7 @@ M = module_from_spec(spec)
 spec.loader.exec_module(M)
 
 
-def fixture(cid, name, *, clone_owner=None, clone_name='clone', missing_cast=False):
+def fixture(cid, name, *, clone_owner=None, clone_name='clone', missing_cast=False, literal=None, wide=False):
     pool = []
 
     def add(tag, data):
@@ -48,6 +48,9 @@ def fixture(cid, name, *, clone_owner=None, clone_name='clone', missing_cast=Fal
         label, descriptor = 'call', '(Ljava/lang/invoke/MemberName;)Ljava/lang/Object;'
         call = member(10, klass('java/lang/invoke/MethodHandle'), 'linkToStatic', descriptor)
         code = b'\x2a\xb8' + words(call)
+        if literal:
+            cp = klass(literal)
+            code = (b'\x13' + words(cp) if wide else bytes([18, cp])) + b'\x57' + code
     code += b'\xb0'
     body = words(1, 1, 0, len(code)) + code + words(0, 0)
     method = words(1, 9, text(label), text(descriptor), 1, text('Code'), 0, len(body)) + body
@@ -87,6 +90,62 @@ class EnumTargets(unittest.TestCase):
     def discover(self):
         return M.discover(self.site, self.directory, self.selection, self.classes,
                           lambda cls: self.blobs[cls['id']], self.literals)
+
+    def sibling(self, *, wide=False, name='p/Query'):
+        host, blob, fact = fixture(0, name, literal='p/Red', wide=wide)
+        host.update(id=3, method_ids=[3])
+        self.classes.append(host)
+        self.blobs.append(blob)
+        self.selection['selected_methods']['3'] = dict(fact, class_id=3)
+        self.directory.update(original_Class_count=4, original_method_capacity=4)
+        item = self.literals['sites'][0]
+        raw = M.STATIC.I.Source(blob)
+        cp = M.STATIC.I.stream(raw.code(raw.methods[0])['bytes'])
+        item['site'].update(caller_class=3, caller_methods=[3], constant=next(iter(cp))['operand']['Constant'],
+                            class_sha256=host['origin']['sha256'])
+        item.update(original_Class=host['origin'], selected_callers=[3],
+                    original_instructions=[dict(UID=3, PCs=[0], Code_SHA256=fact['code_sha256'])])
+        self.selection['selected_Class_literals']['literal_1'] = item['site'].copy()
+        return item
+
+    def batch(self):
+        plan = M.discover(self.site, self.directory, self.selection, self.classes,
+                          lambda cls: self.blobs[cls['id']], self.literals, include_siblings=True)
+        return [(m['request']['method_id'], m['observed']) for m in plan['methods']]
+
+    def test_sibling_requires_explicit_batch(self):
+        self.sibling()
+        self.assertEqual([2], [r['method_id'] for r in self.discover()['compiler_requests']])
+        self.assertEqual([(2, True), (1, False)], self.batch())
+
+    def test_wide_constant(self):
+        self.sibling(wide=True)
+        self.assertEqual([(2, True), (1, False)], self.batch())
+
+    def test_other_package(self):
+        self.sibling(name='other/Query')
+        self.assertEqual([(2, True)], self.batch())
+
+    def test_other_archive(self):
+        self.sibling()['original_Class']['source_id'] = 'other'
+        self.assertEqual([(2, True)], self.batch())
+
+    def test_sibling_stale_pc(self):
+        self.sibling()['original_instructions'][0]['PCs'] = [1]
+        with self.assertRaises(ValueError):
+            self.batch()
+
+    def test_sibling_different_class_bytes(self):
+        self.sibling()
+        self.blobs[3] += b'0'
+        with self.assertRaises(ValueError):
+            self.batch()
+
+    def test_sibling_stale_selection(self):
+        self.sibling()
+        self.selection['selected_methods']['3']['code_sha256'] = '0' * 64
+        with self.assertRaises(ValueError):
+            self.batch()
 
     def test_observed_first_and_peer_only_once(self):
         self.literals['sites'].append(self.literals['sites'][0])

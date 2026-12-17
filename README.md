@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/PERFMON_REGISTRY.md) · 三次服务端启动均完成性能计数器配置查询，随后在 `MethodHandle.linkToStatic` 调用处退出。
+[最新进展](docs/VIRTUAL_MEMORY_ENUMS.md) · 三次服务端启动均越过枚举方法分派，随后停在性能计数器的 `getInstance()` 调用。
 
 ## 文档
 

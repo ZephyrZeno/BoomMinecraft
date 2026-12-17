@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PERFMON_REGISTRY.md) · All three server runs completed the performance counter registry checks and then exited at `MethodHandle.linkToStatic`.
+[Latest progress](docs/VIRTUAL_MEMORY_ENUMS.md) · All three server runs passed enum method dispatch and stopped at the performance counter `getInstance()` call.
 
 ## Documentation (Chinese)
 

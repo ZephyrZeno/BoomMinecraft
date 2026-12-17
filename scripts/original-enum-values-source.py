@@ -1,8 +1,9 @@
 """Expand an observed enum values() gap to related, selected enum class literals.
 
 Only the actual static MethodHandle target is observed. Peer requests are
-derived from qualified class literals in the same host and loader. All
-methods still go through the normal compiler, including the array clone.
+derived from qualified class literals in the same host and loader. A batch
+may include sibling hosts in the same package and source archive after
+rechecking their selected ldc instructions. Every clone is compiled normally.
 """
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
@@ -41,7 +42,42 @@ def _array(raw, method, fields):
     return slot, clone, body['bytes']
 
 
-def discover(site, directory, selection, classes, read_class, literals):
+def _sibling(host, anchor, record, selection, read_class):
+    """Qualify a different literal host without claiming a second observed call."""
+    origin = host['origin']
+    if (origin['loader'] != anchor['origin']['loader']
+            or origin['source_id'] != anchor['origin']['source_id']
+            or host['name'].rpartition('/')[0] != anchor['name'].rpartition('/')[0]):
+        return False
+    require(not origin.get('generated') and not origin.get('transformed'),
+            'Expected an original sibling host')
+    blob = read_class(host)
+    require(sha256(blob).hexdigest() == origin['sha256'], 'Sibling class changed')
+    raw = STATIC.I.Source(blob)
+    require(raw.name == host['name'] and len(raw.methods) == len(host['method_ids']),
+            'Sibling method catalogue differs')
+    constant = record['site']['constant']
+    require(raw.class_name(constant) == record['literal_name'], 'Different enum class constant')
+    instructions = record['original_instructions']
+    require(instructions and sorted(r['UID'] for r in instructions) == sorted(set(record['selected_callers'])),
+            'Incomplete sibling call sites')
+    for row in instructions:
+        uid = row['UID']
+        require(uid in host['method_ids'], 'Sibling method belongs to another class')
+        method = raw.methods[host['method_ids'].index(uid)]
+        body = raw.code(method)
+        selected = selection['selected_methods'][str(uid)]
+        require(body and selected['source_sha256'] == origin['sha256']
+                and (selected['name'], selected['descriptor']) == (method['name'], method['descriptor'])
+                and sha256(body['bytes']).hexdigest() == selected['code_sha256'] == row['Code_SHA256'],
+                'Sibling selected Code differs')
+        pcs = [op['pc'] for op in STATIC.I.stream(body['bytes'])
+               if op['opcode'] in (18, 19) and op['operand'] == {'Constant': constant}]
+        require(pcs and pcs == row['PCs'], 'Class literal does not match original ldc sites')
+    return True
+
+
+def discover(site, directory, selection, classes, read_class, literals, *, include_siblings=False):
     observed = STATIC.discover([site], directory, selection, classes, read_class)
     target, = observed['original_method_roots']
     require(target['name'] == 'values' and target['descriptor'] == '()[L' + target['owner'] + ';'
@@ -50,14 +86,19 @@ def discover(site, directory, selection, classes, read_class, literals):
             'Qualified original class literals required')
     hosts = {r['site']['caller_class'] for r in literals['sites'] if r['site']['type_id'] == target['Class']}
     require(len(hosts) == 1, 'Expected one literal host for the observed enum')
-    host = classes[hosts.pop()]
+    host_id = hosts.pop()
+    require(type(host_id) is int and 0 <= host_id < len(classes), 'Invalid literal host')
+    anchor = classes[host_id]
     rows = {r[0]: r for r in directory['rows']}
     states = {r['class_id']: r for r in selection['selected_classes']}
     candidates = {}
     for record in literals['sites']:
         literal = record['site']
-        if literal['caller_class'] != host['id']:
+        caller = literal['caller_class']
+        if caller != host_id and not include_siblings:
             continue
+        require(type(caller) is int and 0 <= caller < len(classes), 'Invalid caller class')
+        host = classes[caller]
         cid = literal['type_id']
         require(type(cid) is int and 0 <= cid < len(classes), 'Original literal type required')
         cls = classes[cid]
@@ -73,6 +114,10 @@ def discover(site, directory, selection, classes, read_class, literals):
         require(callers and all(i in literal['caller_methods'] and
                 selection['selected_methods'].get(str(i), {}).get('class_id') == host['id'] for i in callers),
                 'Missing selected original literal caller')
+        if caller != host_id:
+            if (origin['source_id'] != classes[target['Class']]['origin']['source_id']
+                    or not _sibling(host, anchor, record, selection, read_class)):
+                continue
         state = states.get(cid)
         require(state and state['source_sha256'] == origin['sha256'] and state['name'] == cls['name']
                 and not state['diagnostic'], 'Unqualified enum storage')

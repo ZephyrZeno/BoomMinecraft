@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 虚拟内存查询的枚举方法（v1157）
+
+[批量枚举方法与启动记录](VIRTUAL_MEMORY_ENUMS.md)说明了如何从已解析的静态目标发现同批方法。两个 `values()` 方法均已编译并接入主程序。新停点是 `PagingPercentProperty.getInstance()`，服务端未就绪。
+
 ## 性能计数器配置读取（v1156）
 
 [三次启动记录](PERFMON_REGISTRY.md)显示，每次均完成全部 119 项注册表请求，关闭 23 个键。服务端接下来停在 `MethodHandle.linkToStatic`，运行时查找结果尚未确认。
