@@ -35,6 +35,9 @@ def body(g,sources):
     p=g['contract'];F.verify_contract(sources,p)
     if p['rule']==F.E.RULE:
         return FLOAT.body(g,sources)if FLOAT.domain(p)else INT.body(g,sources)
+    if p['rule']==F.SHARED_RULE and F.thread_handler(p):
+        text,proof=REFERENCE.body(g,sources)
+        return text,dict(proof,complete_shared_original_instructions=F.instructions(p))
     if p['rule']==F.SHARED_RULE:
         text,proof=_shared(g,sources)
         return text,dict(proof,complete_shared_original_instructions=F.instructions(p),shared_Source_inverse=SHARED_ASM_INVERSE,shared_lower_inverse=SHARED_LOWER_INVERSE)

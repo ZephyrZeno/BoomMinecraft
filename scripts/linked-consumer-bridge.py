@@ -134,7 +134,7 @@ def verify(image, symbols, record, bindings, factory):
                 failure_branches=len(errors), execution_inferred=False)
 
 
-def _long_exit(cursor, symbols, method):
+def _callback_exit(cursor, symbols, method):
     """Follow the return value across trace_leave, including exceptional cleanup."""
     def here():
         return cursor.base + cursor.pos
@@ -171,10 +171,10 @@ def _long_exit(cursor, symbols, method):
     cursor.take(bytes.fromhex('48c784244001000000000000'))
     cleared = cursor.relative(b'\xeb', 1)
     cursor.take(bytes.fromhex('c7030a000000 c7430400000000 c74308') + pack('<I', method))
-    _need(clean == cleared == here(), 'Wrong long result exit')
+    _need(clean == cleared == here(), 'Wrong callback result exit')
     # Load the entire saved value, deallocate the frame and return.
     cursor.take(bytes.fromhex('488b842440010000 4881c460010000 415f415e415d415c5f5e5bc3'))
-    _need(cursor.pos == len(cursor.code), 'Unexpected bytes after long return')
+    _need(cursor.pos == len(cursor.code), 'Unexpected bytes after callback return')
     return leave
 
 
@@ -204,7 +204,47 @@ def verify_long_unary(image, symbols, record, bindings, factory):
     cursor.take(bytes.fromhex('4889842440010000'))  # mov [rsp+320],rax
     cursor.take(_pc(method, 5))
     _cleanup(cursor, errors)
-    leave = _long_exit(cursor, symbols, method)
+    leave = _callback_exit(cursor, symbols, method)
     return dict(verified=True, method=method, argument='J', result='J', argv_offset=8,
                 value_bits=64, ensure_RVA=ensure, call_RVA=call, target_RVA=dest,
                 leave_RVA=leave, failure_branches=len(errors), execution_inferred=False)
+
+
+def verify_thread_handler(image, symbols, record, bindings, factory):
+    """Verify Thread and Throwable forwarding and the entire exceptional return path."""
+    p = record['contract']
+    member, target = p['implementation_member'], p['implementation']
+    bridge = record['methods'][2]
+    method = bridge['id']
+    args = ['Ljava/lang/Thread;', 'Ljava/lang/Throwable;']
+    desc = '(' + ''.join(args) + ')V'
+    iface = 'java/lang/Thread$UncaughtExceptionHandler'
+    _need(not p['captures'] and p['interface']['name'] == iface
+          and p['factory_descriptor'] == '()L' + iface + ';'
+          and bindings.get(iface) == p['interface']['class_id']
+          and p['sam_name'] == bridge['name'] == 'uncaughtException'
+          and all(p[k + '_arguments'] == args and p[k + '_result'] == 'V'
+                  for k in ('sam', 'instantiated', 'implementation'))
+          and p['sam_descriptor'] == p['instantiated_descriptor'] == bridge['descriptor'] == desc
+          and member['descriptor'] == target['descriptor'] == desc
+          and member['owner'] == target['owner'] and member['name'] == target['name']
+          and target['reference_kind'] == 6 and member['access'] & 0x508 == 8
+          and bindings.get(member['owner']) == member['class_id']
+          and bridge['class_id'] == record['type_id'] and bridge['code_length'] == 8,
+          'Expected an exact static uncaught exception handler')
+    cursor = _frame(image, symbols, method, (4, 7))
+    # Two aload instructions precede the first traced PC (invokestatic).
+    # Skip the generated receiver and copy the two references without narrowing.
+    moves = bytes.fromhex('498b442408 4889442440 498b442410 4889442448')
+    _need(cursor.pos >= len(moves), 'Missing callback arguments')
+    cursor.pos -= len(moves)
+    cursor.take(moves)
+    cursor.take(_pc(method, 4))
+    errors = []
+    ensure, call, dest = _static_call(cursor, symbols, method, member, factory, errors)
+    cursor.take(_pc(method, 7))
+    _cleanup(cursor, errors)
+    leave = _callback_exit(cursor, symbols, method)
+    return dict(verified=True, method=method, arguments=args, result='V', argv_offsets=[8, 16],
+                ensure_RVA=ensure, call_RVA=call, target_RVA=dest, leave_RVA=leave,
+                failure_branches=len(errors), execution_inferred=False)

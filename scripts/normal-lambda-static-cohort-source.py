@@ -65,8 +65,26 @@ def long_unary(plan):
             and ordinary.get('CallerSensitive') is False and ordinary.get('signature_polymorphic') is False)
 
 
+def thread_handler(plan):
+    """A static, noncapturing Thread.UncaughtExceptionHandler with no conversions."""
+    interface = 'java/lang/Thread$UncaughtExceptionHandler'
+    args = ['Ljava/lang/Thread;', 'Ljava/lang/Throwable;']
+    signature = '(' + ''.join(args) + ')V'
+    member = plan.get('implementation_member', {})
+    target = plan.get('implementation', {})
+    return (plan.get('rule') in (C.RULE, SHARED_RULE) and plan.get('captures') == []
+            and plan.get('interface', {}).get('name') == interface
+            and plan.get('factory_descriptor') == '()L' + interface + ';'
+            and plan.get('sam_name') == 'uncaughtException'
+            and plan.get('sam_descriptor') == plan.get('instantiated_descriptor') == signature
+            and target.get('descriptor') == member.get('descriptor') == signature
+            and target.get('reference_kind') == 6 and member.get('access', 0) & 0x508 == 8
+            and all(plan.get(k + '_arguments') == args and plan.get(k + '_result') == 'V'
+                    for k in ('sam', 'instantiated', 'implementation')))
+
+
 def domain(plan):
-    if reference_consumer(plan) or long_unary(plan):
+    if reference_consumer(plan) or long_unary(plan) or thread_handler(plan):
         return True
     return (plan['rule']in(C.RULE,SHARED_RULE,E.RULE)and plan['implementation']['reference_kind']==6
         and all(C.reference(t)or t in('I','F')for t in plan['captures'])

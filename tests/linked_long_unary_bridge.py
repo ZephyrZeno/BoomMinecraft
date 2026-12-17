@@ -7,7 +7,7 @@ from original_long_unary import batch
 
 
 class UnaryFrame(Frame):
-    def __init__(self):
+    def __init__(self, *, handler=False):
         self.start, self.flags = 0x1800, 0x60000020
         self.record = batch()[0][0]
         self.record['methods'][2]['code_length'] = 6
@@ -43,10 +43,14 @@ class UnaryFrame(Frame):
                 branches.append(len(self.code))
                 emit('00')
 
-        pc(0)
+        if not handler:
+            pc(0)
         emit('498b442408', 'input')
         emit('4889442440', 'argv')
-        pc(2)
+        if handler:
+            emit('498b442410', 'throwable')
+            emit('4889442448', 'argv2')
+        pc(4 if handler else 2)
         ref('488d0d', 'boom_class4')
         emit('488bd3')
         ref('e8', 'boom_class_ensure32')
@@ -55,8 +59,9 @@ class UnaryFrame(Frame):
         call = ref('e8', 'boom_m13')
         self.factory = dict(edges=[dict(caller=42, callee=13, call_RVA=call, target_RVA=0x900)])
         status()
-        emit('4889842440010000', 'save')
-        pc(5)
+        if not handler:
+            emit('4889842440010000', 'save')
+        pc(7 if handler else 5)
         emit('eb1a c70307000000 eb06 c70304000000', 'done')
         for site in branches:
             pack_into('<b', self.code, site, len(self.code) - site - 1)

@@ -20,8 +20,10 @@ APPLY = ('apply', '(Ljava/lang/Object;)Ljava/lang/Object;')
 ACCEPT = ('accept', '(Ljava/lang/Object;)V')
 CONSUMER = 'java/util/function/Consumer'
 LONG_UNARY = 'java/util/function/LongUnaryOperator'
+HANDLER = 'java/lang/Thread$UncaughtExceptionHandler'
 SIGNATURES = {'java/util/function/Function': APPLY, CONSUMER: ACCEPT,
-              LONG_UNARY: ('applyAsLong', '(J)J')}
+              LONG_UNARY: ('applyAsLong', '(J)J'),
+              HANDLER: ('uncaughtException', '(Ljava/lang/Thread;Ljava/lang/Throwable;)V')}
 
 
 def _static_target(contract, proof, selection, signature):
@@ -52,14 +54,15 @@ def project(records, normal, changes, inherited, selection, before, after):
     require(family in SIGNATURES, 'Unexpected functional interface')
     signature = SIGNATURES[family]
     validate = None
-    if family in (CONSUMER, LONG_UNARY):
+    if family in (CONSUMER, LONG_UNARY, HANDLER):
         cohort = _load('normal-lambda-static-cohort-source')
-        validate = cohort.long_unary if family == LONG_UNARY else cohort.reference_consumer
+        validate = {LONG_UNARY: cohort.long_unary, CONSUMER: cohort.reference_consumer,
+                    HANDLER: cohort.thread_handler}[family]
     targets, fallback, sites, edges = {}, {}, [], []
     declarations, virtual = {}, set()
     for record in records:
         cid, p = record['type_id'], record['contract']
-        source, interface = p['source_instruction'], p['interface']
+        interface = p['interface']
         proof = facts[str(cid)]
         ctor, factory, bridge = record['methods']
         host, cp = p['host']['class_id'], p['constant']
@@ -76,17 +79,19 @@ def project(records, normal, changes, inherited, selection, before, after):
         if validate is not None:
             require(validate(p), 'Expected a supported static callback')
             _static_target(p, proof, selection, signature)
-        uid, pc = source['method'], source['pc']
-        caller = selection['selected_methods'][str(uid)]
-        require(caller['class_id'] == host and caller['code_sha256'] == source['code_sha256']
-                and type(pc) is int and pc >= 0, 'Factory caller differs from original Code')
-        sites.append(dict(caller=uid, PC=pc, end_PC=pc + 5, label=label, factory=factory['id']))
+        origins = cohort.instructions(p) if family == HANDLER else [p['source_instruction']]
+        for source in origins:
+            uid, pc = source['method'], source['pc']
+            caller = selection['selected_methods'].get(str(uid))
+            require(caller and caller['class_id'] == host and caller['code_sha256'] == source['code_sha256']
+                    and type(pc) is int and pc >= 0, 'Factory caller differs from original Code')
+            sites.append(dict(caller=uid, PC=pc, end_PC=pc + 5, label=label, factory=factory['id']))
         targets[cid] = bridge['id']
         edges.extend([(ctor['id'], record['object_constructor']['method']),
                       (factory['id'], ctor['id']), (bridge['id'], p['implementation_member']['method'])])
         fallback[cid] = (host, cp, record['object_constructor']['class_id'], interface['class_id'])
     require(len({a for a, _ in edges}) == len(edges) and len({s['label'] for s in sites}) == len(ids)
-            and len({(s['caller'], s['PC']) for s in sites}) == len(ids), 'Repeated factory or method')
+            and len({(s['caller'], s['PC']) for s in sites}) == len(sites), 'Repeated factory or method')
     selected = selection['selected_dispatch_tables']
     wanted = {t['id'] for t in selected.values() if t['resolved_method'] == sam}
     supplied, expected, tables = set(), [], {}

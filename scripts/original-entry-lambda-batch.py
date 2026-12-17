@@ -21,7 +21,7 @@ Q = D.BATCH.Q
 require = D.require
 
 
-def _diagnostics(text, owner, labels):
+def _diagnostics(text, owner, labels, *, origins=None):
     """Only an exact, still installed canonical stop can identify a factory."""
     require(owner['role'] == 'remaining-original-diagnostics', 'Wrong diagnostic source owner')
     seen, rows = set(), {}
@@ -44,7 +44,9 @@ def _diagnostics(text, owner, labels):
             record = rows[row]
             name = record['canonical_symbol']
             words = [int(w) for w in match[2].split(',')]
-            require(name not in found and words == [row, 3, *labels[name], 186]
+            cid, uid, cp = labels[name]
+            allowed = {uid} if origins is None else origins[name]
+            require(name not in found and any(words == [row, 3, cid, source, cp, 186] for source in allowed)
                     and match[3] == f'OFFSET boom_diagnostic_label{row},OFFSET boom_diagnostic_source{row},0',
                     'Different factory source row, class, method or constant')
             found[name] = dict(record, DWORDs=words, pointers=match[3])
@@ -63,12 +65,14 @@ def _calls(sources, selection, uid, pc):
     ops = [op for op in D.CODE.IR.stream(code) if op['opcode'] == 186]
     observed = [op for op in ops if op['pc'] == pc]
     require(len(observed) == 1, 'Stopped instruction is not invokedynamic')
-    result = []
+    result, seen = [], set()
     for op in [*observed, *(op for op in ops if op['pc'] != pc)]:
         cp = op['operand']['Constant']
         at = op['pc']
         require(op['next'] == at + 5 and code[at:at+5] == b'\xba' + cp.to_bytes(2, 'big') + b'\0\0',
                 'Malformed invokedynamic instruction')
+        if cp in seen:
+            continue
         if result:
             symbol = raw.symbol(cp)['InvokeDynamic']
             first = result[0]['contract']
@@ -77,10 +81,12 @@ def _calls(sources, selection, uid, pc):
                 continue
         contract = STATIC.site(sources, host, cp)
         STATIC.verify_contract(sources, contract)
-        require(STATIC.instructions(contract) == [dict(method=uid, name=caller['name'],
-                descriptor=caller['descriptor'], pc=at, code_sha256=caller['Code_SHA256'])]
+        occurrence = dict(method=uid, name=caller['name'], descriptor=caller['descriptor'],
+                          pc=at, code_sha256=caller['Code_SHA256'])
+        require(STATIC.instructions(contract).count(occurrence) == 1 and contract['constant'] == cp
                 and contract['binding_label'] == f"boom_batch_call_{host['id']}_{cp}_186",
-                'A unique factory instruction in the selected caller is required')
+                'Factory origin differs from the selected caller')
+        seen.add(cp)
         result.append(dict(operation=op, contract=contract, observed=at == pc))
     return caller, result
 
@@ -99,7 +105,11 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
     labels = {c['contract']['binding_label']: [caller['ClassID'], caller['UID'], c['contract']['constant']]
               for c in calls}
     require(len(labels) == len(calls), 'Repeated factory instruction')
-    records = _diagnostics(assembly, owner, labels)
+    # A shared CP entry has one stub. Its source UID may name a different
+    # invocation than the observed UID and PC checked against Code above.
+    origins = {c['contract']['binding_label']: {r['method'] for r in STATIC.instructions(c['contract'])}
+               for c in calls}
+    records = _diagnostics(assembly, owner, labels, origins=origins)
     for call in calls:
         call['diagnostic'] = records[call['contract']['binding_label']]
     first = calls[0]
@@ -127,7 +137,8 @@ def _implementations(sources, selection, stop):
         plan = call['contract']
         diag = record['diagnostic']
         require(record == dict(call, diagnostic=diag) and diag['canonical_symbol'] == plan['binding_label']
-                and diag['DWORDs'] == [diag['row'], 3, caller['ClassID'], caller['UID'], plan['constant'], 186],
+                and any(diag['DWORDs'] == [diag['row'], 3, caller['ClassID'], origin['method'], plan['constant'], 186]
+                        for origin in STATIC.instructions(plan)),
                 'Factory contract or diagnostic changed')
         member = plan['implementation_member']
         host = sources.classes[member['class_id']]
@@ -146,7 +157,16 @@ def prepare(sources, selection, stop, *, max_methods=512):
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
             'Full dispatch and a positive compiler budget required')
     roots = _implementations(sources, selection, stop)
-    require(roots, 'No unselected implementation bodies')
+    if not roots:
+        # The factories still need lowering. A retained Code body has no new compiler request.
+        plans = [r['contract'] for r in stop['factories']]
+        return dict(verified=True, factory_only=True, actual_build=stop['actual_build'],
+                    actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                    retained_implementation_ids=list(dict.fromkeys(
+                        p['implementation_member']['method'] for p in plans)),
+                    factory_labels=[p['binding_label'] for p in plans], original_method_roots=[],
+                    compiler_requests=[], dispatch_rows_pruned=False, execution_inferred=False,
+                    actual_graph_installed=False, factories_installed=False)
     cache = Q.V.I._cache(sources)
     extra, visited, sites, evidence = {}, set(), [], []
     final_calls = {}
@@ -209,6 +229,7 @@ def compile_batch(stop, batch, *, report, observation, receipt, owner, assembly,
             and all(k in stop and stop[k] == v for k, v in actual.items()),
             'Factory observation or original instruction changed')
     plan = prepare(sources, selection, actual, max_methods=4096)
+    require(not plan.get('factory_only'), 'Retained implementations need factory lowering only')
     require(all(batch.get(k) == v for k, v in plan.items()), 'Factory implementation dependency batch changed')
     rows = D.REPLAY._verified_rows(actual, batch)
     require(rows == plan['compiler_requests'], 'Implementation requests differ from original Code')

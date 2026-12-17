@@ -19,6 +19,8 @@ require = M.require
 def _supported(plan):
     if plan['interface']['name'] == 'java/util/function/LongUnaryOperator':
         return M.STATIC.F.OLD.F.long_unary(plan)
+    if plan['interface']['name'] == 'java/lang/Thread$UncaughtExceptionHandler':
+        return M.STATIC.F.OLD.F.thread_handler(plan)
     return plan['rule'] == M.C.RULE
 
 

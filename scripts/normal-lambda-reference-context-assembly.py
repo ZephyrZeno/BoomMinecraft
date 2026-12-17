@@ -28,10 +28,12 @@ check = F.require
 
 def body(generated, sources):
     original = generated['contract']
-    check(original['rule'] == F.C.RULE and F.domain(original),
-          'Original ordinary static reference contract required')
+    handler = original['sam_result'] == 'V' and F.thread_handler(original)
+    if not handler:
+        check(original['rule'] == F.C.RULE and F.domain(original),
+              'Original ordinary static reference contract required')
     F.verify_contract(sources, original)
-    consumer = original['sam_result'] == 'V' and F.reference_consumer(original)
+    void_callback = handler or (original['sam_result'] == 'V' and F.reference_consumer(original))
     try:
         host = sources.classes[original['host']['class_id']]
         target = sources.classes[original['implementation_member']['class_id']]
@@ -40,18 +42,18 @@ def body(generated, sources):
             original['implementation_member'], interface,
             original['implementation_arguments'], original['implementation_result'])
     except ValueError:
-        if consumer:
+        if void_callback:
             raise
         # Existing contracts outside the ordinary exact-static access domain
         # retain their previous renderer and its separately stated scope.
         return STATIC.body(generated, sources)
     if boundary['ordinary_target']['CallerSensitive']:
-        check(not consumer, 'Caller-sensitive Consumer implementation')
+        check(not void_callback, 'Caller-sensitive void callback')
         return STATIC.body(generated, sources)
     check(all(F.C.reference(t) for t in original['captures'] + original['sam_arguments'] + original['instantiated_arguments'])
-          and (consumer or all(F.C.reference(original[key]) for key in
+          and (void_callback or all(F.C.reference(original[key]) for key in
                                ('sam_result', 'instantiated_result', 'implementation_result'))),
-          'Reference captures and arguments with a reference result or exact Consumer return required')
+          'Reference captures and arguments with a reference result or exact void return required')
     before = hashlib.sha256(json.dumps(generated, sort_keys=True).encode()).hexdigest()
     blob = B.SOURCE.S.checked(generated['class_file']).read_bytes()
     class_proof = VERIFY.semantics(blob, original, generated)

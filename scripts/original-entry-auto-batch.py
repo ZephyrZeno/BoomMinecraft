@@ -113,6 +113,8 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
 
     stop = dict(stop, corroboration=receipts, failures=failures)
     request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods)
+    if request.get('factory_only'):
+        return dict(kind='static-lambda-factory', stop=stop, routing=stop['routing'], request=request, native=None)
     require(request['compiler_requests'] == LAMBDA.D.REPLAY._verified_rows(stop, request),
             'Static implementation requests differ from their original methods')
     return dict(kind='static-lambda', stop=stop, routing=stop['routing'], request=request, native=None)
