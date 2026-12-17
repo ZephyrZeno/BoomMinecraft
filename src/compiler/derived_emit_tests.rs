@@ -1529,71 +1529,63 @@ fn static_full_key_long_keeps_category2_local_and_non_oop_operand_maps() {
 }
 
 #[test]
-fn static_full_key_long_does_not_widen_virtual_or_special_keys() {
-    for kind in [1, 3] {
-        let mut f = static_key_long_fixture("I", 0xac);
-        let Binding::StaticKeySignaturePolymorphic {
-            constant,
-            holder,
-            declared_slot,
-            declaration_uid,
-            label,
-            source_proof,
-        } = f.plan.bindings.remove(0)
-        else {
-            unreachable!()
-        };
-        let name = if kind == 1 {
-            "linkToVirtual"
-        } else {
-            "linkToSpecial"
-        };
-        let mut caller = f.template.input.class_file.read_verified().unwrap();
-        replace_fixture_utf(&mut caller, "linkToStatic", name);
-        rebind_fixture_capture(&mut f, &caller);
-        let target = f
-            .plan
-            .original_types
-            .iter_mut()
-            .find(|t| t.runtime_type_id == holder)
-            .unwrap();
-        let mut bytes = target.class_file.read_verified().unwrap();
-        replace_fixture_utf(&mut bytes, "linkToStatic", name);
-        target.class_file = write(f.dir.path(), "OtherLongKey.class", &bytes);
-        let mut proof: serde_json::Value =
-            serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
-        proof["source_signature_kind"] = serde_json::json!(kind);
-        let source_proof = write(
-            f.dir.path(),
-            "other-long-key.json",
-            &serde_json::to_vec(&proof).unwrap(),
+fn long_on_a_virtual_key_is_still_rejected() {
+    let f = rebind_fp_key(static_key_long_fixture("I", 0xac), 1);
+    assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+}
+
+#[test]
+fn special_long_occupies_one_argument_and_two_local_slots() {
+    for (result, opcode) in [("V", 0xb1), ("I", 0xac), ("J", 0xad), ("D", 0xaf)] {
+        let f = rebind_fp_key(
+            static_key_fp_result_fixture("J", &[0x2a, 0x1f, 0x2d], 4, result, opcode),
+            3,
         );
-        f.plan.bindings.push(if kind == 1 {
-            Binding::StaticVirtualSignaturePolymorphic {
-                constant,
-                holder,
-                declared_slot,
-                declaration_uid,
-                label,
-                source_proof,
-            }
-        } else {
-            Binding::StaticSpecialSignaturePolymorphic {
-                constant,
-                holder,
-                declared_slot,
-                declaration_uid,
-                label,
-                source_proof,
-            }
-        });
+        let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+        assert_eq!(out.methods[0].original_pcs, [0, 1, 2, 3, 6]);
+        let maps = &out.methods[0].reference_maps;
+        assert!(maps.iter().all(|m| m.local_slots == [0, 3]));
+        assert_eq!(
+            maps.iter().find(|m| m.pc == 3).unwrap().operand_values,
+            [0, 2]
+        );
         assert!(
-            format!(
-                "{:#}",
-                emit(&f.template, &f.definition, &f.plan).err().unwrap()
-            )
-            .contains("exact J arguments only for kind2")
+            maps.iter()
+                .find(|m| m.pc == 6)
+                .unwrap()
+                .operand_values
+                .is_empty()
         );
+        assert_eq!(
+            out.assembly
+                .matches("call boom_static_sigpoly_test\n")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn mixed_special_long_and_double_keep_the_member_tail() {
+    let f = rebind_fp_key(
+        static_key_fp_result_fixture("JD", &[0x2a, 0x1f, 0x29, 0x19, 5], 6, "J", 0xad),
+        3,
+    );
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    let call = out.methods[0]
+        .reference_maps
+        .iter()
+        .find(|m| m.pc == 5)
+        .unwrap();
+    assert_eq!(call.local_slots, [0, 5]);
+    assert_eq!(call.operand_values, [0, 3]);
+}
+
+#[test]
+fn special_long_rejects_a_double_load_or_trailing_slot() {
+    for loads in [[0x2a, 0x27, 0x2d], [0x2a, 0x20, 0x2d], [0x2a, 0x1f, 0x2c]] {
+        let f = rebind_fp_key(static_key_fp_fixture("J", &loads, 4), 3);
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
     }
 }
 

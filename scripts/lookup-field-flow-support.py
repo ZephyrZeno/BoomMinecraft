@@ -65,7 +65,7 @@ def adapter(io, preflight_ref, *, family='field'):
         if family == 'field':
             FLOW.getter(proof['entry_shape'])
         elif family == 'special':
-            require(support.F.double_proof(proof), 'Expected a double argument or result')
+            require(support.F.wide_proof(proof), 'Expected a long or double argument or result')
         else:
             FLOW.check_typed_definition(family, proof)
         return proof

@@ -1,4 +1,4 @@
-"""Source-qualified DMH special entries with exact Object/I/D inputs and Object/I/D/V results.
+"""Source-qualified DMH special entries with exact Object/I/J/D inputs and Object/I/J/D/V results.
 
 Follow the entire original typed instruction stream. MemberName must come from
 the original internalMemberName helper and reach the original linkToSpecial
@@ -24,11 +24,12 @@ mixed_occupancy=P.mixed_occupancy
 OBJECT='Ljava/lang/Object;';MEMBER='Ljava/lang/invoke/MemberName;'
 
 
-def entry_parameters(descriptor):
+def entry_parameters(descriptor, *, allow_long=False):
     parameters,result=C.P.signature(descriptor)
+    allowed = (OBJECT, 'I', 'D', 'J') if allow_long else (OBJECT, 'I', 'D')
     require(2<=len(parameters)<=32 and parameters[0]==OBJECT and parameters.count(OBJECT)>=2 and
-            all(value in(OBJECT,'I','D')for value in parameters)and result in(OBJECT,'I','D','V'),
-            'Original DMH/receiver domain with exact Object/I/D parameters and Object/I/D/V result required')
+            all(value in allowed for value in parameters) and result in (*allowed, 'V'),
+            'Expected a DMH, receiver and supported primitive or reference types')
     return parameters
 
 
@@ -47,28 +48,43 @@ def double_proof(proof):
             and double_signature(shape['target_descriptor']))
 
 
+def wide_signature(descriptor):
+    args, result = C.P.signature(descriptor)
+    return bool({'J', 'D'}.intersection([*args, result]))
+
+
+def wide_proof(proof):
+    """A wide value must be present in both the entry and the original static call."""
+    shape = proof['entry_shape']
+    args, result = C.P.signature(shape['target_descriptor'])
+    entry_result = shape['entry_result_descriptor']
+    wide = {'J', 'D'}.intersection([*shape['parameter_descriptors'], entry_result])
+    return (bool(wide) and entry_result == result == proof['entry_result_descriptor']
+            and wide == {'J', 'D'}.intersection([*args, result]))
+
+
 def entry_shape(raw):
     require(raw.methods and raw.methods[0]['name']=='invokeSpecial'and raw.methods[0]['access']==8,
             'Original static invokeSpecial entry required')
-    method=raw.methods[0];parameters=entry_parameters(method['descriptor']);_,entry_result=C.P.signature(method['descriptor'])
-    code=raw.code(method);require(code is not None and not code['handlers']and code['max_locals']>=len(parameters)+parameters.count('D'),
+    method=raw.methods[0];parameters=entry_parameters(method['descriptor'], allow_long=True);_,entry_result=C.P.signature(method['descriptor'])
+    code=raw.code(method);require(code is not None and not code['handlers']and code['max_locals']>=len(parameters)+parameters.count('D')+parameters.count('J'),
                                  'Concrete straight-line DMH Code with complete input locals required')
     program=list(C.I.stream(code['bytes']));require(program and program[0]['pc']==0 and program[-1]['next']==len(code['bytes'])and
         all(a['next']==b['pc']for a,b in zip(program,program[1:])),'Complete contiguous original DMH instruction stream required')
-    kinds={OBJECT:'reference','I':'int','D':'double'}
+    kinds={OBJECT:'reference','I':'int','J':'long','D':'double'}
     def value(kind,expression,type_=None):
-        default_type={'int':'I','double':'D','reference':'java/lang/Object'}[kind]
+        default_type={'int':'I','long':'J','double':'D','reference':'java/lang/Object'}[kind]
         return dict(kind=kind,type=type_ or default_type,expression=expression)
-    # JVM locals have two slots per double. Expressions and raw argv use one value.
+    # JVM locals have two slots per long or double. Expressions and raw argv use one value.
     locals_={};slot=0;input_references=[]
     for argument,descriptor in enumerate(parameters):
         locals_[slot]=value(kinds[descriptor],dict(parameter=argument))
         if descriptor==OBJECT:input_references.append(slot)
-        slot+=2 if descriptor=='D' else 1
+        slot+=2 if descriptor in ('J','D') else 1
     loads={op:kind for kind,ops in [('reference',(25,42,43,44,45)),('int',(21,26,27,28,29)),
-                                     ('double',(24,38,39,40,41))] for op in ops}
+                                     ('long',(22,30,31,32,33)),('double',(24,38,39,40,41))] for op in ops}
     stores={op:kind for kind,ops in [('reference',(58,75,76,77,78)),('int',(54,59,60,61,62)),
-                                      ('double',(57,71,72,73,74))] for op in ops}
+                                      ('long',(55,63,64,65,66)),('double',(57,71,72,73,74))] for op in ops}
     stack=[];maps=[];effects=[];internal=[];special=[];casts=[];returned=None
     def pop(kind=None):
         require(stack,'Original operand stack underflow');row=stack.pop()
@@ -88,17 +104,17 @@ def entry_shape(raw):
             index=local(op);kind=loads[opcode]
             require(index in locals_ and locals_[index]['kind']==kind,'Initialized exact-type original local load required');stack.append(locals_[index])
         elif opcode in stores:
-            index=local(op);kind=stores[opcode];width=2 if kind=='double' else 1
+            index=local(op);kind=stores[opcode];width=2 if kind in ('long','double') else 1
             require(index+width<=code['max_locals'],'Complete local store exceeds original local bound')
             row=pop(kind)
             # A write into either half invalidates the entire old category-2 local.
-            if index-1 in locals_ and locals_[index-1]['kind']=='double':del locals_[index-1]
+            if index-1 in locals_ and locals_[index-1]['kind'] in ('long','double'):del locals_[index-1]
             if width==2:locals_.pop(index+1,None)
             locals_[index]=row
         elif opcode==1:stack.append(value('reference',dict(null=True),'null'))
         elif 2<=opcode<=8:stack.append(value('int',dict(integer=opcode-3)))
         elif opcode==89:
-            row=pop();require(row['kind']!='double','dup requires a category-1 operand');stack.extend([row,row])
+            row=pop();require(row['kind'] not in ('long','double'),'dup requires a category-1 operand');stack.extend([row,row])
         elif opcode==192:
             cp=constant(op,7);name=raw.class_name(cp);require(name=='java/lang/invoke/MemberName','Original MemberName control cast required')
             row=pop('reference');expression=dict(cast=name,value=row['expression']);stack.append(value('reference',expression,name));casts.append(dict(constant=cp,PC=pc,expression=expression))
@@ -110,8 +126,8 @@ def entry_shape(raw):
                 require(member['owner']=='java/lang/invoke/MethodHandle'and member['name']=='linkToSpecial'and member['interface']is False,
                         'Only original internalMemberName and static linkToSpecial are in this binding domain')
                 args,result=C.P.signature(member['descriptor'])
-                require(2<=len(args)<=32 and args[0]==OBJECT and args[-1]==MEMBER and all(kind in(OBJECT,'I','D')for kind in args[:-1])and
-                        result==entry_result,'Original Object receiver, exact Object/I/D users, MemberName tail and matching result required')
+                require(2<=len(args)<=32 and args[0]==OBJECT and args[-1]==MEMBER and all(kind in(OBJECT,'I','D','J')for kind in args[:-1])and
+                        result==entry_result,'Original Object receiver, exact Object/I/J/D users, MemberName tail and matching result required')
                 arguments=[pop('reference'if kind==MEMBER else kinds[kind])for kind in args[::-1]][::-1]
                 require(arguments[-1]['type']=='java/lang/invoke/MemberName'and len(internal)==1,
                         'Original helper-derived MemberName control required')
@@ -121,14 +137,14 @@ def entry_shape(raw):
                 expression=dict(special_constant=cp,arguments=[row['expression']for row in arguments]);effects.append(expression)
                 special.append(dict(constant=cp,PC=pc,descriptor=member['descriptor'],expression=expression,argument_types=args,result=result))
                 if result!='V':stack.append(value(kinds[result],expression))
-        elif opcode in(172,175,176,177):
-            expected={'I':172,'D':175,OBJECT:176,'V':177}[entry_result]
+        elif opcode in(172,173,175,176,177):
+            expected={'I':172,'J':173,'D':175,OBJECT:176,'V':177}[entry_result]
             require(opcode==expected and position==len(program)-1,'Original exact-type terminal return required')
             returned=dict(void=True)if opcode==177 else pop(kinds[entry_result])['expression']
             require(not stack,'No discarded value at the original return')
         else:raise ValueError('Separate special binding qualification required for opcode '+str(opcode)+' at PC '+str(pc))
         # Reference maps index values. The class-file stack budget counts JVM slots.
-        slots=sum(2 if row['kind']=='double' else 1 for row in stack)
+        slots=sum(2 if row['kind'] in ('long','double') else 1 for row in stack)
         require(slots<=code['max_stack'],'Original maximum operand stack exceeded')
     require(returned is not None and len(internal)==len(special)==1 and casts,'One original helper/control derivation and one special call required')
     target=special[0]
@@ -180,7 +196,7 @@ def reserve(sources,parent,previous,capture,definition_source,context,*,capacity
     old=N.read(previous);result=_reserve(sources,parent,previous,capture,definition_source,context,capacity=capacity)
     for slot in result['slots']:slot['special_entry_source']=slot.pop('leaf_integer_getter_source')
     result['templates'][-1]['special_entry_source']=result['templates'][-1].pop('leaf_integer_getter_source')
-    result.update(scope='Original special entry with exact Object/I/D inputs and Object/I/D/V result after complete mixed hidden/ordinary/named identities',named_additions=[],
+    result.update(scope='Original special entry with exact Object/I/J/D inputs and Object/I/J/D/V result after complete mixed hidden/ordinary/named identities',named_additions=[],
                   new_named_classes=0,new_named_methods=0,new_named_fields=0,reservation_Source_inverse=RESERVATION_SOURCE_INVERSE)
     require(result['all_named_additions']==old['all_named_additions'],'Every prior named identity must remain exact')
     mixed_occupancy(result);return result

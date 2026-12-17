@@ -1,4 +1,4 @@
-"""Emit a qualified BMH or MH class using the selected original server build."""
+"""Emit a qualified BMH, MH or DMH class using the selected original server build."""
 import importlib.util
 from pathlib import Path
 
@@ -17,7 +17,7 @@ BATCH = load('emit-lookup-hidden-batch')
 SUPPORT = load('lookup-field-flow-support')
 PLAN = load('lookup-typed-invoke-plan')
 require = SUPPORT.require
-RESERVE = SUPPORT.FLOW.TYPED_RESERVATIONS
+RESERVE = dict(SUPPORT.FLOW.TYPED_RESERVATIONS, special=SUPPORT.FLOW.reserve_special)
 
 
 def _check_inputs(context, family, prep, ns, proof, template, originals, fields, normal):
@@ -37,22 +37,25 @@ def _check_inputs(context, family, prep, ns, proof, template, originals, fields,
             'Incorrect class identity or definition request')
     member = proof['classdata_member']
     require(originals['verified'] and originals['definition_source'] == prep['definition_source']
-            and fields == proof['field_bindings'] and normal['original_member'] == member
+            and (fields is None if family == 'special' else fields == proof['field_bindings'])
+            and normal['original_member'] == member
             and normal['actual_parent'] == target and normal['normal_entry_provided'] and normal['normal_body_provided']
             and normal['method_uid'] == member['method'] == 47111 and normal['code_sha256'] == member['code_sha256'],
             'Original field bindings and the selected MethodHandles.classData implementation required')
 
 
-def _bindings(io, folder, ordinal, row, prep, proof, originals, fields, normal):
+def _bindings(io, folder, ordinal, row, prep, proof, originals, fields, normal, *, special=None):
     typ = row['type_id']
     bindings = [
         dict(kind='ClassLiteral', constant=proof['self_class_constant'], represented_type=typ,
              class_type=4484, label=f'boom_derived_class_literal{typ}'),
         dict(kind='OwnStaticField', constant=proof['static_field_constant'], declared_slot=0,
-             field_id=row['static_field']['id']),
-        dict(kind='NormalStatic', constant=proof['classdata_constant'], holder=proof['classdata_member']['class_id'],
+             field_id=row['static_field']['id'])]
+    if special is not None:
+        return special.bindings(folder, ordinal, row, bindings)
+    bindings.append(dict(kind='NormalStatic', constant=proof['classdata_constant'], holder=proof['classdata_member']['class_id'],
              declared_slot=6, method_uid=normal['method_uid'], code_sha256=normal['code_sha256'],
-             source_proof=originals['classdata_source'])]
+             source_proof=originals['classdata_source']))
     sites = []
     for witness, binding, site in PLAN.plan(proof, typ, prep['definition_source']):
         ref = io.save(folder / f"site-{ordinal}-{site['constant']}.json", witness)
@@ -74,8 +77,14 @@ def emit(io, context, sources, preflight_ref, preparation, binding, output):
     family = io.read(preflight_ref)['family']
     ns, template, proof, originals = [io.read(prep[k]) for k in
                                      ('namespace', 'template', 'definition_source', 'original_bindings')]
-    fields = io.read(originals['field_bindings'])['rows']
-    normal = io.read(originals['classdata_source'])
+    if family == 'special':
+        fields = None
+        dependencies = list(originals['normal_sources'].values())
+        normal = io.read(originals['normal_sources']['classdata_member'])
+    else:
+        fields = io.read(originals['field_bindings'])['rows']
+        dependencies = [originals['field_bindings'], originals['classdata_source']]
+        normal = io.read(originals['classdata_source'])
     _check_inputs(context, family, prep, ns, proof, template, originals, fields, normal)
     support = SUPPORT.adapter(io, preflight_ref, family=family)
     require(binding == ns['native_capacity_binding'] and ns == RESERVE[family](
@@ -90,17 +99,22 @@ def emit(io, context, sources, preflight_ref, preparation, binding, output):
     types = [dict(runtime_type_id=int(cid), class_file=r['class_file']) for cid, r in originals['types'].items()]
     inputs = [preparation, preflight_ref, prep['compiler_receipt'], prep['compiler'], prep['namespace'],
               prep['template'], prep['definition_source'], prep['original_bindings'], prep['metadata_view'],
-              originals['field_bindings'], originals['classdata_source'], *[r['class_file'] for r in types],
+              *dependencies, *[r['class_file'] for r in types],
               io.artifact(__file__), *[io.artifact(m.__file__) for m in
                                       (BATCH, BATCH.STATIC.G, PLAN, PLAN.TYPES, PLAN.LONG, SUPPORT, SUPPORT.FLOW, support.F)]]
+    special = None
+    if family == 'special':
+        module = load('lookup-special-invoke-plan')
+        special = module.SpecialPlan(io, context, support.F, prep, proof, originals, inputs)
     for ref in inputs:
         io.checked(ref)
     output.mkdir()
     profile = support.F.PROFILE
+    source_key = 'special_dataflow_source' if special else 'reference_dataflow_source'
     domain = io.save(output / 'domain.json', dict(template_key=template['key'], loader='bootstrap', module='java.base',
         lookup_host_sha256=template['provenance']['lookup_host']['digest']['sha256'], definition_flags=10,
         profile=profile, original_dependencies=prep['original_bindings'],
-        reference_dataflow_source=prep['definition_source'], runtime_authorization_remains_independent=True))
+        runtime_authorization_remains_independent=True, **{source_key: prep['definition_source']}))
     shape = proof['entry_shape']
     commands, slots, whole = [], [], []
     for ordinal, row in enumerate(ns['slots']):
@@ -112,7 +126,8 @@ def emit(io, context, sources, preflight_ref, preparation, binding, output):
             symbols=[], class_data_present=True)
         reservation = io.save(output / f'reservation-{ordinal}.json', dict(definition=definition,
             namespace=prep['namespace'], scope='Original typed composition following the previous namespace'))
-        bindings, sites = _bindings(io, output, ordinal, row, prep, proof, originals, fields, normal)
+        bindings, sites = _bindings(io, output, ordinal, row, prep, proof, originals, fields, normal,
+                                    special=special)
         plan = io.save(output / f'link-plan-{ordinal}.json', dict(schema=1, template_key=template['key'],
             definition_key=definition['key'], object_type=4591, original_types=types, retained_arrays=[],
             bindings=bindings, domain_contract=domain))
@@ -130,12 +145,22 @@ def emit(io, context, sources, preflight_ref, preparation, binding, output):
         template=prep['template'], source_epoch=template['parent']['source_epoch'], definition_flags=10,
         initialize=1, lookup_type_id=4925, class_data_type_id=4925, slots=slots, native_runtime_admission_complete=False))
     support.validate(sources, ns, io.read(carrier), prep['definition_source'])
+    extra = {}
+    if special:
+        models = [slot['call_sites'][0]['key_model'] for slot in slots]
+        extra['independent_kind3_keys'] = io.save(output / 'key-models.json', dict(
+            verified=True, models=models, current_type_source=prep['new_BSPC']))
+        extra.update(production_ASM_canonicalizer=context['basic_signature_machine'],
+                     canonicalizer_calls=2*len(models), real_double_result_preserved=shape['entry_result_descriptor'] == 'D',
+                     double_result_not_reference_in_all_maps=shape['entry_result_descriptor'] == 'D')
     assembly = io.save(output / 'definitions.asm', '\n'.join(whole))
     for ref in inputs:
         io.checked(ref)
     wide = 'D' in shape['parameter_descriptors']
     return io.save(output / 'verification.json', dict(verified=True, actual_parent=target, family=family,
         namespace=prep['namespace'], compiler=prep['compiler'], compiler_gate=gate, source_preparation=preparation,
+        compiler_receipt=prep['compiler_receipt'], real_long_arguments_preserved='J' in shape['parameter_descriptors'],
+        long_arguments_not_references_in_all_maps='J' in shape['parameter_descriptors'],
         slots=carrier, assembly=assembly, all_actual_canonical_emission_JSON_equal=True,
         original_Code_CP_PC_sequences_preserved=True, all_discovered_reference_fields_preserved=True,
         all_original_invocations_preserved=True, intermediate_and_result_reference_maps_checked=True,
@@ -145,4 +170,4 @@ def emit(io, context, sources, preflight_ref, preparation, binding, output):
         terminal_double_results_untraced=shape['entry_result_descriptor'] == 'D',
         real_void_return_preserved=shape['entry_result_descriptor'] == 'V',
         new_ordinary_Code0_bodies=False, compiler_commands=commands, inputs=inputs, inputs_before_after_equal=True,
-        ML_LINK_Native=False, full_game_ready=False))
+        ML_LINK_Native=False, full_game_ready=False, **extra))

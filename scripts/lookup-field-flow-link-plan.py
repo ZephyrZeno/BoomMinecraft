@@ -63,9 +63,9 @@ def special_calls(proof, slots, compiled_slots, reviewed):
     """Derive the per-caller wrapper and both helper calls from original instructions."""
     shape = proof['entry_shape']
     descriptor = '(' + ''.join(shape['parameter_descriptors']) + ')' + shape['entry_result_descriptor']
-    require(proof['signature_kind'] == 3 and R.F.ROUTE.SPECIAL.double_proof(proof)
+    require(proof['signature_kind'] == 3 and R.F.ROUTE.SPECIAL.wide_proof(proof)
             and proof['special_declaration']['declaration_uid'] == 46749
-            and len(slots) == len(compiled_slots) > 0, 'Expected original special double entry')
+            and len(slots) == len(compiled_slots) > 0, 'Expected original special entry with long or double')
     init = [op for op in proof['original_initializer_program'] if op['opcode'] == 184]
     require(len(init) == 1 and init[0]['operand'] == dict(Constant=proof['classdata_constant']),
             'Expected one original ClassData call')

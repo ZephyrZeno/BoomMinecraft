@@ -72,8 +72,11 @@ def reserve(io, sources, context, preflight_ref, proof_ref, binding, view, *, ca
     return _reserve('field', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
 
 
-def reserve_special_double(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
+def reserve_special(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
     return _reserve('special', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
+
+
+reserve_special_double = reserve_special
 
 
 def reserve_bound_double(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
@@ -162,9 +165,9 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
             'bound_long': ('typed_bound_dataflow_source', 'Original BMH entry returning long'),
         }[family]
     else:
-        require(family == 'special' and reader.double_proof(proof),
-                'Expected a DMH special request with a double argument or result')
-        label, scope = 'special_entry_source', 'Original DMH special entry with double argument or result'
+        require(family == 'special' and reader.wide_proof(proof),
+                'Expected a DMH special request with a long or double argument or result')
+        label, scope = 'special_entry_source', 'Original DMH special entry with a long or double argument or result'
     require(preflight['verified'] and preflight['proof'] == proof and preflight['family'] == family
             and preflight['selected_target'] == target and not preflight['clean_class_bytes_claimed']
             and not preflight['linked'] and not preflight['compiled'], 'Verified matching observation required')

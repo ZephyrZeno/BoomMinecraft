@@ -80,12 +80,14 @@ def check_objects(io, context, machine, emission_ref, prep, index, *, family='fi
     else:
         proof = io.read(prep['definition_source'])
         result = proof['entry_result_descriptor']
-        require(family == 'special' and support['signature_kind'] == 3 and F.ROUTE.SPECIAL.double_proof(proof)
+        require(family == 'special' and support['signature_kind'] == 3 and F.ROUTE.SPECIAL.wide_proof(proof)
                 and support['entry_result_descriptor'] == result
                 and ('D' not in proof['entry_shape']['parameter_descriptors'] or support['exact_double_arguments_preserved'])
+                and ('J' not in proof['entry_shape']['parameter_descriptors'] or support.get('exact_long_arguments_preserved'))
+                and (result != 'J' or support.get('long_result_is_GC_reference') is False)
                 and support['MemberName_control_from_original_helper'] and not support['double_result_is_GC_reference']
                 and support['reference_result_is_GC_reference'] == (result == F.OBJECT),
-                'Expected exact double special arguments and return roots')
+                'Expected exact long or double special arguments and return roots')
     inputs = [machine['Code_Source'], machine['support_Source']]
     roles = ('derived-hidden-original-Code-template', 'derived-Class-TYPE-static-init-literal-template')
     for part, unit, prefix in zip((source, support), machine['units'], roles, strict=True):
@@ -199,9 +201,10 @@ def special_sites(io, context, slots, ns, proof, table):
     ids = table['canonical_type_ids']
     sorts = io.checked(table['type_sort_table']).read_bytes()
     result = shape['entry_result_descriptor']
-    require(F.ROUTE.SPECIAL.double_proof(proof) and result in (F.OBJECT, 'I', 'D', 'V')
+    require(F.ROUTE.SPECIAL.wide_proof(proof) and result in (F.OBJECT, 'I', 'J', 'D', 'V')
             and table['type_capacity'] == len(sorts) == ns['type_capacity'] and sorts[ids['D']] == 9
-            and len(slots) == len(ns['slots']) > 0, 'Expected a complete set of double entry slots')
+            and (('J' not in shape['parameter_descriptors'] and result != 'J') or sorts[ids['J']] == 7)
+            and len(slots) == len(ns['slots']) > 0, 'Expected a complete set of special entry slots')
     inputs, labels = [table['type_sort_table']], set()
     for slot, reserved in zip(slots, ns['slots'], strict=True):
         require(len(slot['call_sites']) == 1 and len(slot['methods']) == 2,
@@ -242,7 +245,7 @@ def special_sites(io, context, slots, ns, proof, table):
 
 
 def replay_special(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref, machine_ref):
-    return replay_double(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref,
+    return replay_handle(io, context, sources, kernel_origin, preflight_ref, preparation, emission_ref,
                          machine_ref, family='special')
 
 
@@ -258,10 +261,14 @@ def replay_handle(io, context, sources, kernel_origin, preflight_ref, preparatio
     prep, emission, machine = map(io.read, (preparation, emission_ref, machine_ref))
     target = context['actual_parent_ref']
     if family == 'special':
-        reserve = F.reserve_special_double
+        reserve = F.reserve_special
         original = io.read(prep['definition_source'])
         shape = original['entry_shape']
-        require(F.ROUTE.SPECIAL.double_proof(original)
+        require(F.ROUTE.SPECIAL.wide_proof(original)
+                and ('J' not in shape['parameter_descriptors'] or
+                     (emission.get('real_long_arguments_preserved') and
+                      emission.get('long_arguments_not_references_in_all_maps')))
+                and (shape['entry_result_descriptor'] != 'J' or emission.get('terminal_long_results_untraced'))
                 and ('D' not in shape['parameter_descriptors'] or
                      (emission.get('real_double_arguments_preserved') and
                       emission.get('double_arguments_not_references_in_all_maps')))

@@ -26,21 +26,22 @@ def _owners(context):
     return FLOW.BASE.owner_inventory(dict(context, units=physical))
 
 
-def _classdata(member, selection):
+def _classdata(member, selection, *, expected_uid=47111):
     uid = member['method']
     expected = dict(class_id=member['class_id'], name=member['name'], descriptor=member['descriptor'],
                     code_sha256=member['code_sha256'], source_sha256=member['class_sha256'])
     names = [f'boom_m{uid}', f'boom_m{uid}_body']
     functions = selection['selected_function_sha256']
-    require(uid == 47111 and selection['selected_methods'].get(str(uid)) == expected
-            and all(n in functions for n in names), 'Original classData entry and body required')
+    require(uid == expected_uid and selection['selected_methods'].get(str(uid)) == expected
+            and all(n in functions for n in names), 'Original helper entry and body required')
     return dict(method_uid=uid, code_sha256=member['code_sha256'], normal_entry_provided=True,
                 normal_body_provided=True, original_member=member,
                 compiled_original_functions={name: functions[name] for name in names})
 
 
 def _originals(io, context, sources, reader, proof, definition, output):
-    owner = proof['original_field_holder']['id']
+    special = reader is FLOW.ROUTE.SPECIAL
+    owner = proof['internal_member']['class_id'] if special else proof['original_field_holder']['id']
     pending = [4591, 4484, 4680, 4925, 4941, 4939, owner, proof['classdata_member']['class_id']]
     types = {}
     folder = output / 'originals'
@@ -56,7 +57,16 @@ def _originals(io, context, sources, reader, proof, definition, output):
         if cls['superclass']:
             pending.append(sources.lookup(cls['origin']['loader'], cls['superclass'])['id'])
     closure = context['state']['source_closure']
-    method = _classdata(proof['classdata_member'], io.read(closure))
+    selection = io.read(closure)
+    if special:
+        normal = {}
+        for key, uid in (('internal_member', 45855), ('classdata_member', 47111)):
+            helper = _classdata(proof[key], selection, expected_uid=uid)
+            normal[key] = io.save(output / (key + '.json'), dict(
+                helper, actual_parent=context['actual_parent_ref'], source_closure=closure))
+        return io.save(output / 'bindings.json', dict(verified=True, types=types,
+            definition_source=definition, normal_sources=normal))
+    method = _classdata(proof['classdata_member'], selection)
     normal = io.save(output / 'classdata.json', dict(method, actual_parent=context['actual_parent_ref'],
                                                     source_closure=closure))
     fields = io.save(output / 'fields.json', dict(verified=True, rows=proof['field_bindings'],

@@ -26,7 +26,7 @@ def validate_model(model):
     require(type(model.get('signature_kind'))is int,'Exact numeric signature kind required')
     if model.get('schema')==V.SCHEMA and model['signature_kind']==1:return V.validate_model(model)
     if model.get('schema')==S.SCHEMA and model['signature_kind']==3:return S.validate_model(model)
-    if model.get('schema')==D.SCHEMA and model['signature_kind']==3:return D.validate_model(model)
+    if model.get('schema') in (D.SCHEMA, D.LONG_SCHEMA) and model['signature_kind']==3:return D.validate_model(model)
     if model.get('schema')==K.SCHEMA and model['signature_kind']==2:return K.validate_model(model)
     raise ValueError('Unqualified inline key schema/kind')
 

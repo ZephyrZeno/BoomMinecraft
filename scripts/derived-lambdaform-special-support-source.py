@@ -1,6 +1,8 @@
 """Check complete special-entry carriers and retain ClassData/first-error ASM."""
 from pathlib import Path
 import importlib.util
+from functools import partial
+from types import SimpleNamespace
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -16,9 +18,9 @@ B,H,require=V.B,V.H,F.require
 
 
 def _key(site):
-    if F.double_signature(site['invocation_descriptor']):
+    if F.wide_signature(site['invocation_descriptor']):
         model=site['key_model']
-        require(model['descriptor']==site['invocation_descriptor'],'Original special double descriptor required')
+        require(model['descriptor']==site['invocation_descriptor'],'Original wide special descriptor required')
         return model,D.validate_model(model)
     return B._special_key(site)
 
@@ -26,15 +28,15 @@ def _key(site):
 # Keep the generic hidden-class validator and other signature kinds unchanged.
 # This projection is local to the special profile, including its embedded key.
 _descriptor,DESCRIPTOR_SOURCE_INVERSE=H.project(B._dmh_descriptor,[
-    ('(?:Ljava/lang/Object;|V|I)', '(?:Ljava/lang/Object;|V|I|D)'),
-    ('(?:Ljava/lang/Object;|I)*', '(?:Ljava/lang/Object;|I|D)*'),
-    ('MemberName;|I"', 'MemberName;|I|D"'),
-    ("'I': 109940", "'I': 109940, 'D': 109943"),
-    ('Object/I inputs and an Object or void result','Object/I/D inputs and an Object, void, int or double result'),
-    ('reference/I argument vector','reference/I/D argument vector')],{})
+    ('(?:Ljava/lang/Object;|V|I)', '(?:Ljava/lang/Object;|V|I|J|D)'),
+    ('(?:Ljava/lang/Object;|I)*', '(?:Ljava/lang/Object;|I|J|D)*'),
+    ('MemberName;|I"', 'MemberName;|I|J|D"'),
+    ("'I': 109940", "'I': 109940, 'J': 109941, 'D': 109943"),
+    ('Object/I inputs and an Object or void result','Object/I/J/D inputs with an exact supported result'),
+    ('reference/I argument vector','reference/I/J/D argument vector')],{})
 _validate,VALIDATOR_SOURCE_INVERSE=H.project(B._validated_slots,[
     ("expected_return = 109940 if special",
-     "expected_return = 109943 if special and site['invocation_descriptor'].endswith(')D') else 109940 if special")
+     "expected_return = 109941 if special and site['invocation_descriptor'].endswith(')J') else 109943 if special and site['invocation_descriptor'].endswith(')D') else 109940 if special")
 ],dict(_dmh_descriptor=_descriptor,_special_key=_key))
 _render,RENDERER_SOURCE_INVERSE=H.project(B.definition_assembly,[],dict(_validated_slots=_validate,_special_key=_key))
 
@@ -45,7 +47,9 @@ def validate(sources,namespace,carrier,definition_source):
             'Complete current special-entry Source required')
     require(namespace['definition_profile']==carrier['profile']==F.PROFILE and F.N.read(carrier['namespace'])==namespace and
             len(carrier['slots'])==len(namespace['slots']),'Complete original special namespace and carrier required')
-    T.canonical_types(F,sources,namespace,carrier)
+    # The full instruction and descriptor check above has admitted wide parameters.
+    reader = SimpleNamespace(require=F.require, entry_parameters=partial(F.entry_parameters, allow_long=True))
+    T.canonical_types(reader, sources, namespace, carrier)
     shape=proof['entry_shape']
     for compiled,reserved in zip(carrier['slots'],namespace['slots']):
         require(compiled['definition']['runtime_type_id']==reserved['type_id']and len(compiled['methods'])==2 and
@@ -68,7 +72,7 @@ def validate(sources,namespace,carrier,definition_source):
         require(compiled['methods'][0]['code_sha256']==proof['entry_Code_SHA256']and compiled['methods'][1]['code_sha256']==proof['initializer_Code_SHA256']and
                 compiled['methods'][0]['original_PC_sequence']==[op['pc']for op in shape['program']],'Every original Code byte and instruction required')
         maps=[{key:row[key]for key in('pc','local_slots','operand_values')}for row in compiled['methods'][0]['reference_maps']]
-        require(maps==shape['expected_reference_maps'],'Complete original Object/I/D/control root flow must equal compiler maps')
+        require(maps==shape['expected_reference_maps'],'Complete original Object/I/J/D/control root flow must equal compiler maps')
         site=compiled['call_sites'][0]
         require(site['constant']==proof['special_constant']and site['signature_kind']==3 and site['source_opcode']==184 and
                 site['invocation_descriptor']==shape['target_descriptor']and site['raw_argument_count']==shape['argument_count']and
@@ -93,5 +97,7 @@ def assembly(sources,namespace,carrier,definition_source,epoch,token,root_symbol
                   descriptor_Source_inverse=DESCRIPTOR_SOURCE_INVERSE,double_result_is_GC_reference=False,
                   int_result_is_GC_reference=False,reference_result_is_GC_reference=proof['entry_result_descriptor']==F.OBJECT,
                   exact_int_arguments_preserved=True,exact_double_arguments_preserved=True,
+                  exact_long_arguments_preserved='J' in proof['entry_shape']['parameter_descriptors'],
+                  long_result_is_GC_reference=False,
                   MemberName_control_from_original_helper=True)
     return result
