@@ -1,7 +1,7 @@
 """Execute original BMH ASM with typed argv/signature capture and ASM peers.
 
 Peers are controlled, not original MH objects, a managed heap, GC or the game.
-An independent replay checks argument types, Java int truncation and raw 64-bit result bits.
+An independent replay checks argument types, Java int truncation and raw 64-bit arguments and results.
 """
 from pathlib import Path
 import argparse,importlib.util,json
@@ -23,16 +23,17 @@ def expected_calls(shape,bindings,parameters,results,caller):
     index=0
     for descriptor,parameter in zip(shape['parameter_descriptors'],parameters,strict=True):
         locals_[index]=parameter
-        index+=2 if descriptor=='D' else 1
+        index+=2 if descriptor in ('D','J') else 1
     fields={r['constant']:r for r in bindings};sites={r['constant']:r for r in shape['invoke_sites']}
     for op in shape['program']:
         opcode=op['opcode']
-        if opcode in(25,42,43,44,45,21,26,27,28,29,24,38,39,40,41):
+        if opcode in(25,42,43,44,45,21,26,27,28,29,24,38,39,40,41,22,30,31,32,33):
             value=locals_[op['operand']['Local']];stack.append(value&0xffffffff if opcode in(21,26,27,28,29)else value)
-        elif opcode in(58,75,76,77,78,54,59,60,61,62,57,71,72,73,74):
+        elif opcode in(58,75,76,77,78,54,59,60,61,62,57,71,72,73,74,55,63,64,65,66):
             value=stack.pop();locals_[op['operand']['Local']]=value&0xffffffff if opcode in(54,59,60,61,62)else value
         elif opcode==1:stack.append(0)
         elif 2<=opcode<=8:stack.append((opcode-3)&0xffffffff)
+        elif opcode in (9,10):stack.append(opcode-9)
         elif opcode==89:stack.append(stack[-1])
         elif opcode==192:pass
         elif opcode==180:
@@ -40,7 +41,9 @@ def expected_calls(shape,bindings,parameters,results,caller):
             stack.append(U64.from_address(receiver+field['offset']).value)
         elif opcode==182:
             cp=op['operand']['Constant'];descriptor=sites[cp]['invocation_descriptor']
-            if shape['entry_result_descriptor'] == 'J':
+            if 'J' in shape['parameter_descriptors']:
+                types,result=F.LONG_FLOW.signature(descriptor,allow_zero_user=True)
+            elif shape['entry_result_descriptor'] == 'J':
                 types,result=F.long_signature(descriptor,allow_zero_user=True)
             else:
                 types,result=F.signature(descriptor,allow_zero_user=True,allow_double=F.double_shape(shape))
@@ -113,8 +116,8 @@ VARIATIONS="""variations=[(parameters,defaults)]
         for value in (LONG_BITS if shape['entry_result_descriptor']=='J' else DOUBLE_BITS):
             variations.append((parameters, defaults[:-1]+[value]))
     for index,descriptor in enumerate(shape['parameter_descriptors']):
-        if descriptor in ('I','D'):
-            bits=DOUBLE_BITS if descriptor=='D' else (0,1,-1,0x7fffffff,-0x80000000,0x12345678,0xfeedbeef80000001)
+        if descriptor in ('I','D','J'):
+            bits=LONG_BITS if descriptor=='J' else DOUBLE_BITS if descriptor=='D' else (0,1,-1,0x7fffffff,-0x80000000,0x12345678,0xfeedbeef80000001)
             for value in bits:
                 changed=parameters[:];changed[index]=value&0xffffffffffffffff;variations.append((changed,defaults))"""
 _run,SUITE_SOURCE_INVERSE=F.H.project(BASE.run,[
@@ -141,9 +144,16 @@ def run(args):
         if descriptor=='D':
             assert position in [arg.get('parameter') for call in shape['ordered_call_expressions']
                                 for arg in call['arguments']], 'Double input was not forwarded'
+    long_inputs=[i for i,d in enumerate(shape['parameter_descriptors']) if d=='J']
+    for position in long_inputs:
+        index=shape['parameter_local_slots'][position]
+        assert any(arg.get('parameter')==index for call in shape['ordered_call_expressions']
+                   for arg in call['arguments']), 'Long input was not forwarded'
     double_inputs=[i for i,d in enumerate(shape['parameter_descriptors']) if d=='D']
     value.update(exact_int_argument_bits_and_type_vectors_checked=True,original_Object_and_int_GC_maps_separately_checked=True,
                  double_argument_positions=double_inputs,argv_unchanged=True,
+                 long_argument_positions=long_inputs,
+                 long_argument_bits_checked=list(LONG_BITS) if long_inputs else [],
                  double_argument_bits_checked=list(DOUBLE_BITS) if double_inputs else [],
                  real_void_result_ignores_peer_RAX=definition['entry_result_descriptor']=='V',
                  long_result_bits_checked=list(LONG_BITS) if definition['entry_result_descriptor']=='J' else [],

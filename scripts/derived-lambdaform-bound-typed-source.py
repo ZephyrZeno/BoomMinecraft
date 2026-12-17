@@ -16,6 +16,8 @@ def load(name,file):
 BASE=load('bound_typed_flow','derived-reference-lambdaform-int-source.py')
 R,L,C,N,M,F,A,H,P=BASE.R,BASE.L,BASE.C,BASE.N,BASE.M,BASE.F,BASE.A,BASE.H,BASE.P
 require,PROFILE,mixed_occupancy=BASE.require,BASE.PROFILE,BASE.mixed_occupancy
+LONG_FLOW = load('bound_long_flow', 'derived-lambdaform-long-flow.py')
+LONG_ARGUMENT_SCHEMA = 'source_bound_BMH_long_arguments_v1'
 SCHEMA='source_bound_BMH_exact_Object_int_dataflow_v1'
 DOUBLE_SCHEMA='source_bound_BMH_terminal_double_v1'
 LONG_SCHEMA='source_bound_BMH_terminal_long_v1'
@@ -200,7 +202,19 @@ _long_entry, LONG_FLOW_INVERSE = H.project(BASE.entry_shape, [
 ], dict(signature=long_signature, OBJECT=OBJECT, N=N, terminal_long=_terminal_long))
 
 
+def long_shape(shape):
+    return 'J' in shape['parameter_descriptors'] or shape['entry_result_descriptor'] == 'J'
+
+
+def has_long_argument(descriptor):
+    return 'J' in C.P.signature(descriptor)[0]
+
+
 def entry_shape(raw):
+    if raw.methods and has_long_argument(raw.methods[0]['descriptor']):
+        require(getattr(raw, 'name', None) == BOUND and raw.methods[0]['name'] == 'reinvoke',
+                'Expected a bound reinvoke entry with a long argument')
+        return LONG_FLOW.entry_shape(raw)
     if raw.methods and raw.methods[0]['descriptor'].endswith(')J'):
         require(getattr(raw, 'name', None) == BOUND and raw.methods[0]['name'] == 'reinvoke',
                 'Expected a bound reinvoke entry returning long')
@@ -217,6 +231,9 @@ _qualify,QUALIFIER_SOURCE_INVERSE=H.project(R.qualify,[
 
 
 def schema_for(shape):
+    if 'J' in shape['parameter_descriptors']:
+        require(not double_shape(shape), 'Mixed long and double BMH arguments need a separate contract')
+        return LONG_ARGUMENT_SCHEMA
     if shape['entry_result_descriptor'] == 'J':
         return LONG_SCHEMA
     if 'D' in shape['parameter_descriptors']:
@@ -230,10 +247,16 @@ def qualify(sources,parent,capture):
     proof.update(schema=schema_for(proof['entry_shape']),entry_result_descriptor=proof['entry_shape']['entry_result_descriptor'],
                  input_parameter_descriptors=proof['entry_shape']['parameter_descriptors'],
                  signature_domains=len(proof['entry_shape']['invoke_sites']),synthetic_reference_result=False,
-                 ordered_call_expressions_preserved=True,dataflow_Source_inverse=(LONG_FLOW_INVERSE if proof['entry_shape']['entry_result_descriptor'] == 'J'
-                                          else DOUBLE_FLOW_INVERSE if double_shape(proof['entry_shape'])
-                                          else DATAFLOW_SOURCE_INVERSE),
+                 ordered_call_expressions_preserved=True,
                  qualifier_Source_inverse=QUALIFIER_SOURCE_INVERSE)
+    if proof['schema'] == LONG_ARGUMENT_SCHEMA:
+        proof.update(long_values_are_GC_references=False, category2_slots_source_checked=True,
+                     long_flow_source=A.artifact(LONG_FLOW.__file__))
+        proof['inputs'].extend([proof['long_flow_source'], A.artifact(LONG_FLOW.BASE.__file__)])
+    else:
+        proof['dataflow_Source_inverse'] = (LONG_FLOW_INVERSE if proof['schema'] == LONG_SCHEMA
+                                            else DOUBLE_FLOW_INVERSE if double_shape(proof['entry_shape'])
+                                            else DATAFLOW_SOURCE_INVERSE)
     proof['inputs'] += [A.artifact(module.__file__)for module in(BASE,R,P,H,P.MIX)]
     for ref in proof['inputs']:A.checked(ref)
     return proof

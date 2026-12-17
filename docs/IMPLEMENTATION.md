@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 绑定方法句柄的 64 位整数参数（v1171）
+
+[绑定方法句柄的 64 位整数参数](BMH_LONG_ARGUMENT.md)记录了自动生成、汇编调用和原版入口验证。三次运行都越过 `BMH.reinvoke`，下一份 `MH.invoke` 动态类通过了翻译预检，尚未编译接入。
+
 ## 特殊方法调用的 64 位整数参数（v1170）
 
 [特殊方法调用的 64 位整数参数](DMH_LONG_ARGUMENT.md)记录了汇编参数传递、自动翻译和原版入口验证。三次运行均进入服务端 `Main`，另三次诊断确认下一个请求是 `BMH.reinvoke(Object, Object, long)void`。

@@ -25,6 +25,9 @@ def check_current_types(assembly, type_capacity):
 
 
 def argument_types(descriptor,*,allow_zero_user=False):
+    if F.has_long_argument(descriptor):
+        args, _ = F.LONG_FLOW.signature(descriptor, allow_zero_user=allow_zero_user)
+        return [LONG_ID if p == 'J' else TYPE_IDS['Object' if p == F.OBJECT else p] for p in args]
     if descriptor.endswith(')J'):
         args, _ = F.long_signature(descriptor, allow_zero_user=allow_zero_user)
         return [TYPE_IDS['Object']] * len(args)
@@ -32,6 +35,9 @@ def argument_types(descriptor,*,allow_zero_user=False):
 
 
 def return_type_id(descriptor):
+    if F.has_long_argument(descriptor):
+        _, result = F.LONG_FLOW.signature(descriptor)
+        return LONG_ID if result == 'J' else TYPE_IDS['Object' if result == F.OBJECT else result]
     if descriptor.endswith(')J'):
         F.long_signature(descriptor, allow_zero_user=True)
         return LONG_ID
@@ -69,4 +75,8 @@ def assembly(sources,namespace,carrier,definition_source,epoch,token,root_symbol
         validator_Source_inverse=VALIDATOR_SOURCE_INVERSE,entry_result_descriptor=proof['entry_result_descriptor'],
         double_arguments_are_GC_references=False,int_arguments_are_GC_references=False,reference_result_is_GC_reference=proof['entry_result_descriptor']==F.OBJECT,
         synthetic_reference_result=False,ordered_call_expressions_preserved=True)
+    if 'J' in proof['entry_shape']['parameter_descriptors']:
+        require(proof['schema'] == F.LONG_ARGUMENT_SCHEMA and proof['category2_slots_source_checked']
+                and proof['long_values_are_GC_references'] is False, 'Expected bound long source')
+        result.update(long_arguments_are_GC_references=False, category2_local_and_logical_operand_maps_checked=True)
     return result

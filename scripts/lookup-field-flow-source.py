@@ -107,6 +107,10 @@ def typed_signature(family, descriptor):
     """Keep each typed entry in its own descriptor domain."""
     require(family in TYPED_RESERVATIONS, 'Unknown typed handle family')
     if family == 'bound_long':
+        if ROUTE.BOUND.has_long_argument(descriptor):
+            args, result = ROUTE.BOUND.LONG_FLOW.signature(descriptor)
+            require(args[0] == OBJECT, 'Expected the bound handle as the first argument')
+            return args, result
         return ROUTE.BOUND.long_signature(descriptor)
     if family == 'long':
         args, result = ROUTE.F.signature(descriptor)
@@ -129,6 +133,15 @@ def check_typed_definition(family, proof):
     require(proof['raw_class_name'] == owner and proof['schema'] == ROUTE.proof_schema(family, shape)
             and proof['entry_result_descriptor'] == result and shape['parameter_descriptors'] == args
             and shape['invoke_sites'], 'Expected the original typed declaration and invocation sites')
+    if family == 'bound_long' and 'J' in args:
+        require(proof.get('category2_slots_source_checked') is True
+                and proof.get('long_values_are_GC_references') is False
+                and shape.get('long_values_are_GC_references') is False
+                and shape.get('category2_TOP_loads_forbidden') is True,
+                'Expected a checked bound long argument and exact reference maps')
+        for site in shape['invoke_sites']:
+            reader.LONG_FLOW.signature(site['invocation_descriptor'], allow_zero_user=True)
+        return shape
     if family == 'long':
         signatures = [reader.signature(site['invocation_descriptor'], allow_zero_user=True)
                       for site in shape['invoke_sites']]
@@ -162,7 +175,7 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
             'typed': ('typed_reference_dataflow_source', 'Original MH composition using Object and int'),
             'reference_double': ('typed_reference_dataflow_source', 'Original MH composition using double'),
             'bound_double': ('typed_bound_dataflow_source', 'Original BMH entry using double'),
-            'bound_long': ('typed_bound_dataflow_source', 'Original BMH entry returning long'),
+            'bound_long': ('typed_bound_dataflow_source', 'Original BMH entry using long'),
         }[family]
     else:
         require(family == 'special' and reader.wide_proof(proof),

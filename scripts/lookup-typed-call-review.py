@@ -111,6 +111,10 @@ def relocations(section, start, end, uid, expected):
 
 def check_long_maps(shape, entry):
     """Compare the JVM reference state before every instruction with the emitted maps."""
+    if 'J' in shape['parameter_descriptors']:
+        require(entry['name'] == 'reinvoke', 'Expected original bound reinvoke entry')
+        check_mh_long_maps(shape, entry)
+        return
     program = shape['program']
     maps = [{k: row[k] for k in ('pc', 'local_slots', 'operand_values')}
             for row in entry['reference_maps']]
@@ -153,9 +157,10 @@ def review(io, namespace, carrier, unit, proof):
         families = namespace['source_families']
         shape = proof['entry_shape']
         wide = shape['entry_result_descriptor'] == 'D' or 'D' in shape['parameter_descriptors']
+        uses_long = shape['entry_result_descriptor'] == 'J' or 'J' in shape['parameter_descriptors']
         require(families in (['reference_double'], ['bound_double'], ['typed'], ['bound_long'], ['long'])
                 and wide == (families in (['reference_double'], ['bound_double']))
-                and (families == ['long'] or (shape['entry_result_descriptor'] == 'J') == (families == ['bound_long']))
+                and (families == ['long'] or uses_long == (families == ['bound_long']))
                 and proof['invoke_declaration']['declaration_uid'] == 46746,
                 'Expected a matching typed invokeBasic definition')
         recover = source_calls
@@ -178,6 +183,7 @@ def review(io, namespace, carrier, unit, proof):
         require(original['type_id'] == compiled['definition']['runtime_type_id'], 'Mismatched generated caller')
         expected = recover(proof, compiled)
         if namespace['source_families'] == ['bound_long']:
+            require(proof['raw_class_name'] == 'java/lang/invoke/LambdaForm$BMH', 'Expected original BMH class')
             check_long_maps(proof['entry_shape'], compiled['methods'][0])
         elif namespace['source_families'] == ['long']:
             require(proof['raw_class_name'] == 'java/lang/invoke/LambdaForm$MH'

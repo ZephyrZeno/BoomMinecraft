@@ -72,6 +72,9 @@ def check_objects(io, context, machine, emission_ref, prep, index, *, family='fi
                 and support['reference_result_is_GC_reference'] == (shape['entry_result_descriptor'] == F.OBJECT)
                 and (family != 'long' or (support.get('category2_local_and_logical_operand_maps_checked') is True
                                           and support.get('primitive_arguments_are_GC_references') is False))
+                and (family != 'bound_long' or 'J' not in shape['parameter_descriptors']
+                     or (support.get('category2_local_and_logical_operand_maps_checked') is True
+                         and support.get('long_arguments_are_GC_references') is False))
                 and (family == 'long' or 'I' not in shape['parameter_descriptors']
                      or support['int_arguments_are_GC_references'] is False)
                 and ('D' not in shape['parameter_descriptors'] or support['double_arguments_are_GC_references'] is False)
@@ -285,7 +288,10 @@ def replay_handle(io, context, sources, kernel_origin, preflight_ref, preparatio
                       emission.get('double_arguments_not_references_in_all_maps')))
                 and (shape['entry_result_descriptor'] != 'D' or emission.get('terminal_double_results_untraced'))
                 and (family != 'bound_long' or (emission.get('family') == family
-                                                and emission.get('terminal_long_results_untraced')))
+                     and ('J' not in shape['parameter_descriptors'] or
+                          (emission.get('real_long_arguments_preserved')
+                           and emission.get('long_arguments_not_references_in_all_maps')))
+                     and (shape['entry_result_descriptor'] != 'J' or emission.get('terminal_long_results_untraced'))))
                 and (family != 'long' or (emission.get('family') == family
                                           and emission.get('independent_reference_long_maps_equal')
                                           and (shape['entry_result_descriptor'] != 'J'

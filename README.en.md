@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/DMH_LONG_ARGUMENT.md) · Startup passed the `invokeSpecial` request with a `long` argument. The next stop is a `long` argument to `BMH.reinvoke`.
+[Latest progress](docs/BMH_LONG_ARGUMENT.md) · Server startup now passes `BMH.reinvoke`. The next `MH.invoke` class passed translation checks and still needs compilation and integration.
 
 ## Documentation (Chinese)
 

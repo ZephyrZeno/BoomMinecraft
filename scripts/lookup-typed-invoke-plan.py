@@ -28,6 +28,15 @@ def plan(proof, caller, definition_source):
                 and proof.get('category2_slots_source_checked') is True
                 and proof.get('long_values_are_GC_references') is False,
                 'Original long MH source and verified reference maps required')
+    bound_long = proof.get('schema') == TYPES.F.LONG_ARGUMENT_SCHEMA
+    if bound_long:
+        require(proof.get('raw_class_name') == TYPES.F.BOUND
+                and 'J' in shape['parameter_descriptors'] and TYPES.F.schema_for(shape) == proof['schema']
+                and proof.get('category2_slots_source_checked') is True
+                and proof.get('long_values_are_GC_references') is False
+                and shape.get('category2_TOP_loads_forbidden') is True,
+                'Original BMH long arguments require exact source and local maps')
+        types = LONG
     occurrences = {}
     pcs = []
     for op in shape['program']:
@@ -47,6 +56,8 @@ def plan(proof, caller, definition_source):
         source = sites[cp]
         require(source['invoke_PCs'] == positions, 'Instruction and signature positions disagree')
         descriptor = source['invocation_descriptor']
+        if types is TYPES:
+            require(not TYPES.F.has_long_argument(descriptor), 'Long arguments require a verified long profile')
         args = types.argument_types(descriptor, allow_zero_user=True)
         label = f'boom_derived_basic_{caller}_{cp}'
         witness = dict(declaration_uid=declaration['declaration_uid'], invocation_descriptor=descriptor,

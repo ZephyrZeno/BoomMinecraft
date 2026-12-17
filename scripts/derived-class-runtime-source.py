@@ -205,7 +205,17 @@ def _typed_wide_pair(slot, *, long_result):
     shape = source['entry_shape']
     parameters = shape['parameter_descriptors']
     result = shape['entry_result_descriptor']
-    if long_result:
+    if long_result and 'J' in parameters:
+        require(bound and entry['name'] == 'reinvoke' and 1 <= len(parameters) <= 31
+                and parameters[0] == 'Ljava/lang/Object;'
+                and all(p in ('Ljava/lang/Object;', 'I', 'J') for p in parameters)
+                and result in ('Ljava/lang/Object;', 'I', 'J', 'V')
+                and source.get('category2_slots_source_checked') is True
+                and source.get('long_values_are_GC_references') is False
+                and shape.get('category2_TOP_loads_forbidden') is True,
+                'Expected a bound long argument with verified category-2 locals')
+        schema = 'long_arguments'
+    elif long_result:
         require(bound and entry['name'] == 'reinvoke' and result == 'J'
                 and 1 <= len(parameters) <= 31 and all(p == 'Ljava/lang/Object;' for p in parameters),
                 'Expected a bound long result with Object parameters')
@@ -253,7 +263,7 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     require(len(methods)==2 and [(m['id'],m['class_id'],m['ordinal'])for m in methods]==
             [(method_uid,type_id,0),(method_uid+1,type_id,1)],'Two append-only method identities')
     generic=slot.get('definition_profile')=='lambdaform-mh-static-entry'
-    if generic and slot.get('typed_bound_dataflow_source') and methods[0]['descriptor'].endswith(')J'):
+    if generic and slot.get('typed_bound_dataflow_source') and 'J' in methods[0]['descriptor']:
         _typed_wide_pair(slot, long_result=True)
     elif generic and (methods[0]['descriptor'].endswith(')D') or
                     ((slot.get('typed_bound_dataflow_source') or slot.get('typed_reference_dataflow_source'))

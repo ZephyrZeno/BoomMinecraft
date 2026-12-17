@@ -37,8 +37,10 @@ class LongFlow(unittest.TestCase):
         raw.max_stack = 1
         self.assertRaises(ValueError, R.family_for_raw, raw)
 
-    def test_neither_double_nor_long_arguments_are_long_results(self):
-        for desc in ('(J)J', '(D)J', '(I)J', '([J)J', '(J)D'):
+    def test_terminal_profile_stays_separate_from_wide_arguments(self):
+        self.assertRaises(ValueError, F.long_signature, '(J)J')
+        self.assertEqual(base.SUPPORT.return_type_id('(J)J'), base.SUPPORT.LONG_ID)
+        for desc in ('(D)J', '(I)J', '([J)J', '(J)D'):
             with self.subTest(descriptor=desc), self.assertRaises(ValueError):
                 base.SUPPORT.return_type_id(desc)
         self.assertRaises(ValueError, R.proof_schema, 'bound_double', F.entry_shape(call()))

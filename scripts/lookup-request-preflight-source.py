@@ -29,8 +29,8 @@ FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD, special=SPECIAL
 def proof_schema(family, shape=None):
     reader = FAMILIES[family]
     if family == 'bound_long':
-        require(shape is None or shape['entry_result_descriptor'] == 'J', 'Expected a bound long result')
-        return reader.LONG_SCHEMA
+        require(shape is None or reader.long_shape(shape), 'Expected a bound long argument or result')
+        return reader.LONG_SCHEMA if shape is None else reader.schema_for(shape)
     if family not in ('bound_double', 'reference_double'):
         return reader.SCHEMA
     if shape is None:
@@ -45,7 +45,7 @@ def family_for_raw(raw):
     require(body is not None, 'Missing original method body')
     if getattr(raw, 'name', None) == BOUND.BOUND:
         shape = BOUND.entry_shape(raw)
-        if shape['entry_result_descriptor'] == 'J':
+        if BOUND.long_shape(shape):
             return 'bound_long'
         require(BOUND.double_shape(shape), 'Expected a bound double argument or result')
         return 'bound_double'
