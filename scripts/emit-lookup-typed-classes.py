@@ -92,7 +92,7 @@ def emit(io, context, sources, preflight_ref, preparation, binding, output):
               prep['template'], prep['definition_source'], prep['original_bindings'], prep['metadata_view'],
               originals['field_bindings'], originals['classdata_source'], *[r['class_file'] for r in types],
               io.artifact(__file__), *[io.artifact(m.__file__) for m in
-                                      (BATCH, BATCH.STATIC.G, PLAN, PLAN.TYPES, SUPPORT, SUPPORT.FLOW, support.F)]]
+                                      (BATCH, BATCH.STATIC.G, PLAN, PLAN.TYPES, PLAN.LONG, SUPPORT, SUPPORT.FLOW, support.F)]]
     for ref in inputs:
         io.checked(ref)
     output.mkdir()
@@ -140,6 +140,8 @@ def emit(io, context, sources, preflight_ref, preparation, binding, output):
         original_Code_CP_PC_sequences_preserved=True, all_discovered_reference_fields_preserved=True,
         all_original_invocations_preserved=True, intermediate_and_result_reference_maps_checked=True,
         real_double_arguments_preserved=wide, double_arguments_not_references_in_all_maps=wide,
+        independent_reference_long_maps_equal=family == 'long',
+        terminal_long_results_untraced=shape['entry_result_descriptor'] == 'J',
         terminal_double_results_untraced=shape['entry_result_descriptor'] == 'D',
         real_void_return_preserved=shape['entry_result_descriptor'] == 'V',
         new_ordinary_Code0_bodies=False, compiler_commands=commands, inputs=inputs, inputs_before_after_equal=True,

@@ -88,12 +88,16 @@ def reserve_reference_double(io, sources, context, preflight_ref, proof_ref, bin
     return _reserve('reference_double', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
 
 
+def reserve_long(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
+    return _reserve('long', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
+
+
 def reserve_typed(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
     return _reserve('typed', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
 
 
 TYPED_RESERVATIONS = {'bound_double': reserve_bound_double, 'reference_double': reserve_reference_double,
-                      'bound_long': reserve_bound_long, 'typed': reserve_typed}
+                      'bound_long': reserve_bound_long, 'long': reserve_long, 'typed': reserve_typed}
 
 
 def typed_signature(family, descriptor):
@@ -101,6 +105,10 @@ def typed_signature(family, descriptor):
     require(family in TYPED_RESERVATIONS, 'Unknown typed handle family')
     if family == 'bound_long':
         return ROUTE.BOUND.long_signature(descriptor)
+    if family == 'long':
+        args, result = ROUTE.F.signature(descriptor)
+        require(args[0] == OBJECT, 'Expected a reference receiver for the long MH entry')
+        return args, result
     args, result = ROUTE.TYPED.signature(descriptor, allow_double=family != 'typed')
     require(args[0] == OBJECT and (('D' in args or result == 'D') == (family != 'typed')),
             'The handle receiver and descriptor must match the source family')
@@ -111,13 +119,23 @@ def check_typed_definition(family, proof):
     """Validate the owner and every signature, including non-terminal calls."""
     require(family in TYPED_RESERVATIONS, 'Unknown typed handle family')
     reader = ROUTE.FAMILIES[family]
-    owner = reader.BOUND if family in ('bound_double', 'bound_long') else reader.OWNER
+    owner = reader.BOUND if family in ('bound_double', 'bound_long') else ROUTE.TYPED.OWNER
     shape = proof['entry_shape']
     args, result = typed_signature(family, '(' + ''.join(shape['parameter_descriptors'])
                                    + ')' + shape['entry_result_descriptor'])
-    require(proof['raw_class_name'] == owner and proof['schema'] == reader.schema_for(shape)
+    require(proof['raw_class_name'] == owner and proof['schema'] == ROUTE.proof_schema(family, shape)
             and proof['entry_result_descriptor'] == result and shape['parameter_descriptors'] == args
             and shape['invoke_sites'], 'Expected the original typed declaration and invocation sites')
+    if family == 'long':
+        signatures = [reader.signature(site['invocation_descriptor'], allow_zero_user=True)
+                      for site in shape['invoke_sites']]
+        require(('J' in args or result == 'J' or any('J' in params or ret == 'J' for params, ret in signatures))
+                and proof.get('category2_slots_source_checked') is True
+                and proof.get('long_values_are_GC_references') is False
+                and shape.get('long_values_are_GC_references') is False
+                and shape.get('category2_TOP_loads_forbidden') is True,
+                'Expected an original long value and checked category-2 reference maps')
+        return shape
     for site in shape['invoke_sites']:
         if family == 'bound_long':
             reader.long_signature(site['invocation_descriptor'], allow_zero_user=True)
@@ -137,6 +155,7 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
     elif family in TYPED_RESERVATIONS:
         check_typed_definition(family, proof)
         label, scope = {
+            'long': ('typed_reference_dataflow_source', 'Original MH composition using long'),
             'typed': ('typed_reference_dataflow_source', 'Original MH composition using Object and int'),
             'reference_double': ('typed_reference_dataflow_source', 'Original MH composition using double'),
             'bound_double': ('typed_bound_dataflow_source', 'Original BMH entry using double'),

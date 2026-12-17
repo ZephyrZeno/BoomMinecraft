@@ -124,6 +124,25 @@ def check_long_maps(shape, entry):
             'Bound long reference maps do not match the original invokeBasic and lreturn')
 
 
+def check_mh_long_maps(shape, entry):
+    """Verify all intermediate roots and the width of the return for a long MH composition."""
+    program = shape['program']
+    result = shape['entry_result_descriptor']
+    terminal = {'J': 173, 'I': 172, 'V': 177, 'Ljava/lang/Object;': 176}
+    maps = [{k: row[k] for k in ('pc', 'local_slots', 'operand_values')}
+            for row in entry['reference_maps']]
+    require(entry['descriptor'] == '(' + ''.join(shape['parameter_descriptors']) + ')' + result
+            and result in terminal and len(program) >= 2 and program[-1]['opcode'] == terminal[result]
+            and program[-1]['pc'] == shape['return_PC']
+            and [op['pc'] for op in program if op['opcode'] == 182] == shape['invoke_PCs']
+            and shape['invoke_PCs'] and shape['long_values_are_GC_references'] is False
+            and shape['category2_TOP_loads_forbidden'] is True
+            and [row['pc'] for row in maps] == [op['pc'] for op in program]
+            and maps == shape['expected_reference_maps']
+            and maps[-1]['operand_values'] == ([0] if result == 'Ljava/lang/Object;' else []),
+            'Long MH composition lost its original result or intermediate reference maps')
+
+
 def review(io, namespace, carrier, unit, proof):
     """Verify logical or stack-guarded entries and report offsets for the selected object."""
     require(proof['verified'] and namespace['slots'] and len(namespace['slots']) == len(carrier['slots']),
@@ -134,9 +153,9 @@ def review(io, namespace, carrier, unit, proof):
         families = namespace['source_families']
         shape = proof['entry_shape']
         wide = shape['entry_result_descriptor'] == 'D' or 'D' in shape['parameter_descriptors']
-        require(families in (['reference_double'], ['bound_double'], ['typed'], ['bound_long'])
+        require(families in (['reference_double'], ['bound_double'], ['typed'], ['bound_long'], ['long'])
                 and wide == (families in (['reference_double'], ['bound_double']))
-                and (shape['entry_result_descriptor'] == 'J') == (families == ['bound_long'])
+                and (families == ['long'] or (shape['entry_result_descriptor'] == 'J') == (families == ['bound_long']))
                 and proof['invoke_declaration']['declaration_uid'] == 46746,
                 'Expected a matching typed invokeBasic definition')
         recover = source_calls
@@ -160,6 +179,11 @@ def review(io, namespace, carrier, unit, proof):
         expected = recover(proof, compiled)
         if namespace['source_families'] == ['bound_long']:
             check_long_maps(proof['entry_shape'], compiled['methods'][0])
+        elif namespace['source_families'] == ['long']:
+            require(proof['raw_class_name'] == 'java/lang/invoke/LambdaForm$MH'
+                    and proof['category2_slots_source_checked'] and not proof['long_values_are_GC_references'],
+                    'Expected a verified long MH definition')
+            check_mh_long_maps(proof['entry_shape'], compiled['methods'][0])
         for assigned, method, ops, wanted in zip(original['methods'], compiled['methods'], programs, expected,
                                                  strict=True):
             uid = assigned['id']

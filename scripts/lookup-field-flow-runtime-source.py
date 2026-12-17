@@ -26,11 +26,13 @@ REFERENCE_KEY = 'typed_reference_dataflow_source'
 REFERENCE = load('derived-lambdaform-reference-typed-integration-source')
 BOUND_KEY = 'typed_bound_dataflow_source'
 BOUND = load('derived-lambdaform-bound-typed-integration-source')
-TYPED_HANDLES = {'bound_double': BOUND, 'bound_long': BOUND, 'reference_double': REFERENCE, 'typed': REFERENCE}
+LONG = load('derived-lambdaform-reference-long-integration-source')
+TYPED_HANDLES = {'long': LONG, 'bound_double': BOUND, 'bound_long': BOUND, 'reference_double': REFERENCE, 'typed': REFERENCE}
 FAMILY_SOURCES = {'field': (F.FIELD, KEY), 'special': (F.ROUTE.SPECIAL, SPECIAL_KEY),
                   'bound_double': (F.ROUTE.BOUND, BOUND_KEY),
                   'bound_long': (F.ROUTE.BOUND, BOUND_KEY),
                   'typed': (F.ROUTE.TYPED, REFERENCE_KEY),
+                  'long': (F.ROUTE.F, REFERENCE_KEY),
                   'reference_double': (F.ROUTE.TYPED, REFERENCE_KEY)}
 
 
@@ -68,7 +70,10 @@ def check_objects(io, context, machine, emission_ref, prep, index, *, family='fi
         shape = F.check_typed_definition(family, proof)
         require(support['entry_result_descriptor'] == shape['entry_result_descriptor'] == proof['entry_result_descriptor']
                 and support['reference_result_is_GC_reference'] == (shape['entry_result_descriptor'] == F.OBJECT)
-                and ('I' not in shape['parameter_descriptors'] or support['int_arguments_are_GC_references'] is False)
+                and (family != 'long' or (support.get('category2_local_and_logical_operand_maps_checked') is True
+                                          and support.get('primitive_arguments_are_GC_references') is False))
+                and (family == 'long' or 'I' not in shape['parameter_descriptors']
+                     or support['int_arguments_are_GC_references'] is False)
                 and ('D' not in shape['parameter_descriptors'] or support['double_arguments_are_GC_references'] is False)
                 and not support['synthetic_reference_result'] and support['ordered_call_expressions_preserved'],
                 'Expected original invokeBasic order, parameter roots and exact result type')
@@ -149,7 +154,7 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
     expected = {'field': 'java/lang/invoke/LambdaForm$MH', 'special': 'java/lang/invoke/LambdaForm$DMH',
                 'bound_double': F.ROUTE.BOUND.BOUND, 'bound_long': F.ROUTE.BOUND.BOUND,
                 'reference_double': F.ROUTE.TYPED.OWNER,
-                'typed': F.ROUTE.TYPED.OWNER}
+                'typed': F.ROUTE.TYPED.OWNER, 'long': F.ROUTE.TYPED.OWNER}
     require(group['family'] in expected and name == raw.name == expected[group['family']]
             and len(frames) == len(raw.methods) == 2 and group['preparation'] == preparation,
             'Expected the captured method and its class initializer')
@@ -161,17 +166,16 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
         return classes, inputs
 
     producer, inverse = R._project, R.FLOW.PRODUCER_INVERSE
-    if group['family'] in ('special', 'bound_double', 'bound_long'):
+    if group['family'] in ('special', 'bound_double', 'bound_long', 'long'):
         # Preserve named fields and derive the bootstrap identity from this class.
         reader = ('derived-lambdaform-special-source' if group['family'] == 'special'
+                  else 'derived-lambdaform-reference-long-source' if group['family'] == 'long'
                   else 'derived-lambdaform-bound-typed-source')
         changes = [(row['before'], row['after'].replace(
             "F=load('derived-lambdaform-reference-typed-source')",
             f"F=load('{reader}')")) for row in inverse['edits']]
-        changes.extend([
-            ("owner==raw.name=='java/lang/invoke/LambdaForm$MH'",
-             f"owner==raw.name=='{name}'"),
-        ])
+        if name != F.ROUTE.TYPED.OWNER:
+            changes.append(("owner==raw.name=='java/lang/invoke/LambdaForm$MH'", f"owner==raw.name=='{name}'"))
         producer, inverse = T.H.project(R.FLOW.R.BASE.project_units, changes, dict(
             append_named_fields=R.FLOW.NAMED.append_named_fields, load=R._checker))
     run = clone(producer, validate_batch=validated)
@@ -275,6 +279,10 @@ def replay_handle(io, context, sources, kernel_origin, preflight_ref, preparatio
                 and (shape['entry_result_descriptor'] != 'D' or emission.get('terminal_double_results_untraced'))
                 and (family != 'bound_long' or (emission.get('family') == family
                                                 and emission.get('terminal_long_results_untraced')))
+                and (family != 'long' or (emission.get('family') == family
+                                          and emission.get('independent_reference_long_maps_equal')
+                                          and (shape['entry_result_descriptor'] != 'J'
+                                               or emission.get('terminal_long_results_untraced'))))
                 and (shape['entry_result_descriptor'] != 'V' or emission.get('real_void_return_preserved'))
                 and emission['intermediate_and_result_reference_maps_checked']
                 and emission['all_discovered_reference_fields_preserved'] and emission['all_original_invocations_preserved']

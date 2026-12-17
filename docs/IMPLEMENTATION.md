@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 保留对象的两次方法句柄调用（v1169）
+
+[两次方法句柄调用与服务端代码覆盖范围](MH_LONG_FILTER.md)记录了中间对象的引用位置和 64 位返回值。三次原生运行都进入服务端 `Main`。另三次诊断捕获到相同的 `invokeSpecial` 请求，其 `long` 参数尚未受支持。
+
 ## 绑定方法句柄的 long 返回值（v1168）
 
 已接入 `LambdaForm$BMH.reinvoke` 的 64 位整数返回路径，三次独立诊断均定位到连续两次调用的 `LambdaForm$MH.invoke`。[原始字节码、汇编与启动验证](BMH_LONG_RESULT.md)。

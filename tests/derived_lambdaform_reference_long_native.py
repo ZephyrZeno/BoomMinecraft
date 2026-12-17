@@ -1,4 +1,4 @@
-"""Execute original long-argument ASM against controlled assembly services.
+"""Execute original long MH assembly against controlled assembly services.
 
 The test replay is an oracle only. It is never installed in the game runtime;
 the peers do not provide original MethodHandles, managed heap or GC behavior.
@@ -85,6 +85,10 @@ types_match = types.FunctionType(TYPED.types_match.__code__, dict(
     TYPED.types_match.__globals__, S=S), TYPED.types_match.__name__)
 
 VARIATIONS = """variations=[(parameters,defaults)]
+    if shape['entry_result_descriptor'] == 'J':
+        assert shape['program'][-2]['opcode'] == 182 and shape['program'][-1]['opcode'] == 173
+        for value in LONG_BITS:
+            variations.append((parameters, defaults[:-1] + [value]))
     for index, descriptor in enumerate(shape['parameter_descriptors']):
         if descriptor == 'J':
             for value in (0,1,0xffffffff,0x100000000,0x7fffffffffffffff,
@@ -94,6 +98,11 @@ VARIATIONS = """variations=[(parameters,defaults)]
                 variations.append((changed,defaults))"""
 _run, SUITE_SOURCE_INVERSE = F.H.project(BASE.run, [
     ('variations=[(parameters,defaults)]', VARIATIONS),
+    (";return fn(T.byref(ctx)if ctx is not None else None,argv)", """
+        original = bytes(argv) if argv is not None else None
+        result = fn(T.byref(ctx) if ctx is not None else None, argv)
+        assert argv is None or bytes(argv) == original
+        return result"""),
     ('call(name,ctx,params)==0 and ctx.kind==ctx.pending==0',
      'call(name,ctx,params)==replay(shape,fields,params,values,cid)[1] and ctx.kind==ctx.pending==0'),
     ('call(entry,ctx)==0 and root.value==data and ctx.kind==ctx.pending==0',
@@ -101,24 +110,33 @@ _run, SUITE_SOURCE_INVERSE = F.H.project(BASE.run, [
     ("return g['poly_count'].value==len(expected)and all(list(records[i*RECORD_WORDS:i*RECORD_WORDS+len(row)])==row for i,row in enumerate(expected))",
      "return g['poly_count'].value==len(expected)and all(list(records[i*RECORD_WORDS:i*RECORD_WORDS+len(row)])==row for i,row in enumerate(expected))and types_match(g,shape)"),
 ], dict(F=F, replay=replay, expected_calls=expected_calls, peers=TYPED.peers,
-        types_match=types_match, __file__=__file__))
+        types_match=types_match, LONG_BITS=TYPED.LONG_BITS, __file__=__file__))
 
 
 def run(args):
     ns = F.N.read(F.A.artifact(args.namespace))
     machine = F.N.read(F.A.artifact(args.compiled))
     proof = F.N.read(ns['definition_source'])
-    assert proof['schema'] == F.SCHEMA and 'J' in proof['input_parameter_descriptors']
+    long_input = 'J' in proof['input_parameter_descriptors']
+    long_result = proof['entry_result_descriptor'] == 'J'
+    assert proof['schema'] == F.SCHEMA and (long_input or long_result)
+    if long_result:
+        shape = proof['entry_shape']
+        last, = [site for site in shape['invoke_sites'] if shape['invoke_PCs'][-1] in site['invoke_PCs']]
+        assert S.return_type_id(last['invocation_descriptor']) == S.LONG_ID
+        assert not shape['expected_reference_maps'][-1]['operand_values']
     for unit in machine['units']:
         assert not os.path.samefile(F.N.checked(unit['object']),
                                     F.N.checked(unit['canonical_object']))
     _run(args)
     target = args.output/'verification.json'
     value = json.loads(target.read_bytes())
-    value.update(full64bit_arguments_sign_and_high_bits_checked=True,
+    value.update(full64bit_arguments_sign_and_high_bits_checked=long_input,
+                 long_result_bits_checked=list(TYPED.LONG_BITS) if long_result else [],
+                 argv_unchanged=True,
                  logical_argv_has_no_category2_padding=True,
                  raw_type_vectors_checked=True,
-                 category2_parameter_local_slots_checked=True,
+                 category2_parameter_local_slots_checked=long_input,
                  actual_entry_descriptor=proof['entry_shape']['parameter_descriptors'],
                  actual_result_descriptor=proof['entry_result_descriptor'],
                  native_suite_Source_inverse=SUITE_SOURCE_INVERSE)

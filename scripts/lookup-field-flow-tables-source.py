@@ -101,6 +101,10 @@ def append_reference(bank, old, namespace, names):
     return _append_typed(bank, old, namespace, names, 'reference_double', R.F.ROUTE.TYPED.OWNER, _reference)
 
 
+def append_long(bank, old, namespace, names):
+    return _append_typed(bank, old, namespace, names, 'long', R.F.ROUTE.TYPED.OWNER, _reference)
+
+
 def append_typed(bank, old, namespace, names):
     return _append_typed(bank, old, namespace, names, 'typed', R.F.ROUTE.TYPED.OWNER, _reference)
 
@@ -111,6 +115,7 @@ def project_verified(io, context, preparation, emission_ref, machine_ref, output
     layouts = {'field': (append, T.APPEND_INVERSE), 'special': (append_special, SPECIAL_INVERSE),
                'bound_double': (append_bound, BOUND_INVERSE), 'bound_long': (append_bound_long, BOUND_INVERSE),
                'typed': (append_typed, REFERENCE_INVERSE),
+               'long': (append_long, REFERENCE_INVERSE),
                'reference_double': (append_reference, REFERENCE_INVERSE)}
     require(family in layouts, 'Unexpected definition family')
     append_slots, append_inverse = layouts[family]

@@ -18,7 +18,8 @@ H,require=F.H,F.require
 
 def original(namespace):
     proof=F.N.read(namespace['definition_source']);raw=F.C.I.Source(F.N.checked(proof['class_file']).read_bytes())
-    require(proof['verified']and proof['schema']==F.schema_for(proof['entry_shape']) and raw.name=='java/lang/invoke/LambdaForm$BMH'and
+    schema = F.schema_for(proof['entry_shape']) if hasattr(F, 'schema_for') else F.SCHEMA
+    require(proof['verified']and proof['schema']==schema and raw.name=='java/lang/invoke/LambdaForm$BMH'and
             proof['entry_shape']==F.entry_shape(raw)and F.N.checked(namespace['class_file']).read_bytes()==F.N.checked(proof['class_file']).read_bytes()and
             all(row['typed_bound_dataflow_source']==namespace['definition_source']for row in namespace['slots']),
             'Whole exact original typed BMH cohort required')

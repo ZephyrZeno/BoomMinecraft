@@ -17,6 +17,7 @@ F = load('reference_long_support_contract', 'derived-lambdaform-reference-long-s
 BASE = load('reference_long_support_retained', 'derived-lambdaform-bound-typed-support-source.py')
 B, L, H, require = BASE.B, BASE.L, BASE.H, F.require
 TYPE_IDS = dict(Object=4591, I=109940, J=109941, V=109944)
+LONG_ID = TYPE_IDS['J']
 
 
 def check_current_types(assembly, type_capacity):
