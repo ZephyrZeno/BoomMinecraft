@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/WINDOWS_VOLUME_INFO.md) · Four Windows disk queries are now available. The native server currently stops during a Java stack walk.
+[Latest progress](docs/STACK_WALK_HIDDEN_LAMBDA.md) · The native server now passes the previous stack walk and stops while creating a lambda that accepts a float array.
 
 ## Documentation (Chinese)
 

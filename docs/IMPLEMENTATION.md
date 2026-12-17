@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 类栈遍历中的隐藏 Lambda 帧（v1175）
+
+[隐藏帧验证与三次原生启动](STACK_WALK_HIDDEN_LAMBDA.md)记录了调用者查询的修复，以及原版 `ayo` 初始化中尚未接通的 `Consumer`。
+
 ## Windows 卷信息和磁盘空间查询（v1174）
 
 [四个磁盘查询接口和栈遍历诊断](WINDOWS_VOLUME_INFO.md)记录了原版启动结果和当前被拒绝的隐藏栈帧。
