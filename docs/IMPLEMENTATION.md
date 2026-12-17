@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JDK 构造器与整数数组重置（v1178）
+
+[三次原生启动和数组写入检查](PROVIDER_CONSTRUCTOR_LAUNCH.md)记录了构造器接入后的实跑结果，以及下一处缺失方法 `MD5.clone()` 对数组复制入口的依赖。
+
 ## 浮点数组回调接入原生启动（v1177）
 
 [三次原生启动和类初始化失败记录](STATIC_CONSUMER_LAUNCH.md)说明了回调接入结果，以及 Guava 向 JDK 请求哈希函数时遇到的构造器缺口。

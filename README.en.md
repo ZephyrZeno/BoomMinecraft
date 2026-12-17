@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/STATIC_CONSUMER_LAUNCH.md) · The native server passed the float-array callback and now stops while Guava initializes a hash function.
+[Latest progress](docs/PROVIDER_CONSTRUCTOR_LAUNCH.md) · The native server passed the JDK MD5 constructor and now stops at `MD5.clone()`.
 
 ## Documentation (Chinese)
 
