@@ -1,0 +1,153 @@
+"""Cross-check selected getter batches against linked dispatch and field evidence."""
+from copy import deepcopy
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import unittest
+
+
+spec = spec_from_file_location('group', Path(__file__).resolve().parents[1] /
+                               'scripts' / 'original-getter-group-linked.py')
+GROUP = module_from_spec(spec)
+spec.loader.exec_module(GROUP)
+
+
+def example(interface=False):
+    opcode = 185 if interface else 182
+    origin = dict(sha256='c' * 64)
+    methods, sources, entries, readers = [], [], [], {}
+    calls, sites, tables = [], {}, {}
+    for i in range(2):
+        uid, slot, key, cp, pc = 30 + i, i, 400 + i, 5 + i, 1 + 10*i
+        body = bytes((42, 180, 0, cp, 173))
+        field = dict(owner='Row', name='value' + str(i), descriptor='J')
+        method = dict(UID=uid, name='get' + str(i), descriptor='()J', access=1,
+                      Code_SHA256=sha256(body).hexdigest())
+        root = dict(method, ClassID=9, Class='Row', origin=origin, Code_length=5)
+        methods.append(dict(method, Class=9, declared_slot=slot, Code_hex=body.hex(), Class_SHA256=origin['sha256']))
+        label = f'boom_batch_call_12_{cp}_{opcode}'
+        sources.append(dict(root=root, field=field, sites=[dict(caller=70, PCs=[pc], table=key, label=label)]))
+        target = uid + 100 if interface else uid
+        tables[str(key)] = dict(id=key, interface=interface, diagnostic=None, resolved_method=target,
+                                rows=[dict(receiver=9, error=0, target=uid)])
+        dispatch = dict(interface=interface, symbolic_owner=8 if interface else 9, resolved_owner=9,
+                        resolved_index=slot, receiver_constraint=9)
+        sites[label] = dict(label=label, caller_class=12, caller_methods=[70], opcode=opcode, diagnostic=None,
+                            dispatch=dispatch, table=key, descriptor='()J', resolved_method=target, constant=cp)
+        calls.append(dict(label=label, caller=70, PC=pc, end_PC=pc+(5 if interface else 3),
+                          table=key, incoming=True, outgoing=False))
+        address = 3000 + 100*i
+        entries.append(dict(UID=uid, Class=9, entry_RVA=address, diagnostic_RVA=0, state=1))
+        load = dict(caller=uid, PC=1, end_PC=4, label=f'boom_field_map{cp}')
+        site = dict(load, constant=cp, field=field, offset=8*i, map_id=cp, opcode=180, storage_bytes=8, reference=False)
+        plan = dict(owner=9, code=method['Code_SHA256'], rows=[dict(receiver_class=9, offset=8*i)], site=site)
+        reader = dict(verified=True, UID=uid, call=dict(load, call_RVA=address+10), field=dict(rows=1),
+                      load_RVA=address+20, return_RVA=address+30, execution_inferred=False)
+        readers[str(uid)] = dict(plan=plan, reader=reader)
+    roots = [r['root'] for r in sources]
+    batch = dict(direct_method_ids=[30, 31], getter_sources=sources, original_method_roots=deepcopy(roots),
+                 observed_getter=30, additional_getters=[31], dispatch_rows_pruned=False, execution_inferred=False)
+    operand = dict(Interface=dict(constant=5, count=1)) if interface else dict(Constant=5)
+    location = dict(original=dict(ClassID=12, UID=70), operation=dict(pc=1, opcode=opcode, operand=operand))
+    stop = dict(target=deepcopy(roots[0]), context_location=location, original_Context=dict(UID=70, PC=1))
+    path = dict(calls=calls, sites=sites, tables=tables, execution_inferred=False)
+    evidence = [dict(row, call_RVA=200+i) for i, row in enumerate(calls)]
+    linked = dict(verified=True, execution_inferred=False, entries=entries, readers=deepcopy(readers),
+                  calls=dict(calls=evidence, execution_inferred=False))
+    return stop, batch, methods, path, linked
+
+
+class LinkedGetterGroup(unittest.TestCase):
+    def setUp(self):
+        self.args = example()
+        self.stop, self.batch, self.methods, self.path, self.linked = self.args
+        self.reader = self.linked['readers']['31']
+        self.calls = self.linked['calls']['calls']
+
+    def reject(self):
+        with self.assertRaises(ValueError):
+            GROUP.verify(*self.args)
+
+    def test_virtual_with_other_host_sharing_table(self):
+        label = 'boom_batch_call_9_44_182'
+        self.path['sites'][label] = dict(next(iter(self.path['sites'].values())), caller_class=9,
+                                        label=label, constant=44, caller_methods=[90])
+        extra = dict(self.path['calls'][0], label=label, caller=90)
+        self.path['calls'].append(extra)
+        self.calls.append(dict(extra, call_RVA=800))
+        result = GROUP.verify(*self.args)
+        self.assertEqual((result['matched_calls'], result['other_incoming_calls']), (2, 1))
+        self.assertEqual(result['readers'][1]['callers'], [dict(caller=70, PC=11, call_RVA=201)])
+        self.assertFalse(result['execution_inferred'])
+
+    def test_interface_can_resolve_to_an_implementation(self):
+        self.assertEqual(GROUP.verify(*example(True))['observed_getter'], 30)
+
+    def test_observed_pc_cannot_move_to_peer(self):
+        self.stop['original_Context']['PC'] = self.stop['context_location']['operation']['pc'] = 11
+        self.reject()
+
+    def test_mismatched_class(self):
+        self.methods[1]['Class_SHA256'] = '1' * 64
+        self.reject()
+
+    def test_different_field_same_width(self):
+        self.reader['plan']['site']['field']['name'] = 'value0'
+        self.reject()
+
+    def test_wrong_field_operand(self):
+        self.reader['plan']['site']['constant'] = 5
+        self.reject()
+
+    def test_wrong_receiver_offset(self):
+        self.reader['plan']['rows'][0]['offset'] = 0
+        self.reject()
+
+    def test_diagnostic_entry(self):
+        self.linked['entries'][1]['diagnostic_RVA'] = 42
+        self.reject()
+
+    def test_same_entry_address(self):
+        self.linked['entries'][1]['entry_RVA'] = 3000
+        self.reject()
+
+    def test_moved_instruction(self):
+        self.calls[1]['PC'] = 12
+        self.reject()
+
+    def test_dropped_source_call(self):
+        self.path['calls'].pop()
+        self.calls.pop()
+        self.reject()
+
+    def test_wrong_target(self):
+        self.path['tables']['401']['rows'][0]['target'] = 30
+        self.reject()
+
+    def test_wrong_slot(self):
+        self.path['sites']['boom_batch_call_12_6_182']['dispatch']['resolved_index'] = 0
+        self.reject()
+
+    def test_duplicated_position(self):
+        self.batch['getter_sources'][1]['sites'][0]['PCs'] = [11, 1]
+        self.reject()
+
+    def test_reused_call_address(self):
+        self.calls[1]['call_RVA'] = self.calls[0]['call_RVA']
+        self.reject()
+
+    def test_changed_body(self):
+        self.methods[1]['Code_hex'] = self.methods[0]['Code_hex']
+        self.reject()
+
+    def test_extra_method(self):
+        self.methods.append(self.methods[0])
+        self.reject()
+
+    def test_no_inferred_peer_execution(self):
+        self.reader['reader']['execution_inferred'] = True
+        self.reject()
+
+
+if __name__ == '__main__':
+    unittest.main()
