@@ -50,6 +50,51 @@ def _method(sources, cls, index, selected):
     return item, raw, code
 
 
+def _array_clone(sources, caller, edge):
+    """Resolve the array's actual defining loader without looking for an array Class file."""
+    ref = edge['member']
+    descriptor = ref['owner']
+    if (edge['opcode'] != 182 or ref.get('interface') is not False
+            or (ref['name'], ref['descriptor']) != ('clone', '()Ljava/lang/Object;')):
+        return None
+    leaf = descriptor.lstrip('[')
+    rank = len(descriptor) - len(leaf)
+    if not 1 <= rank <= 255:
+        return None
+    types = getattr(sources, 'types', {})
+    names = getattr(sources, 'type_names', {})
+    if len(leaf) == 1 and leaf in 'BCDFIJSZ':
+        loader = 'bootstrap'
+        component = names.get((loader, leaf))
+        if not component or component['kind'] != 0 or component['name'] != leaf:
+            return None
+    elif leaf.startswith('L') and leaf.endswith(';') and len(leaf) > 2:
+        name = leaf[1:-1]
+        if any(c in name for c in '.;[') or not all(name.split('/')):
+            return None
+        cls = sources.lookup(caller['origin']['loader'], name)
+        if not cls or cls['origin'].get('generated'):
+            return None
+        loader = cls['origin']['loader']
+        component = types.get(cls['id'])
+        if (not component or component['kind'] not in (1, 2) or component['name'] != name
+                or component['source_sha256'] != cls['origin']['sha256']):
+            return None
+    else:
+        return None
+    if component['defining_loader'] != loader or types.get(component['id']) != component:
+        return None
+    for depth in range(1, rank + 1):
+        name = '[' * depth + leaf
+        array = names.get((loader, name))
+        if (not array or array['kind'] != 3 or array['name'] != name or array['defining_loader'] != loader
+                or array['parent_component'] != component['id'] or types.get(array['id']) != array):
+            return None
+        component = array
+    return dict(edge, kind='array-clone', array_type=component['id'],
+                label=f"boom_batch_call_{caller['ClassID']}_{edge['constant']}_182")
+
+
 def _resolve(sources, selected, caller, raw, op):
     opcode = op['opcode']
     edge = dict(PC=op['pc'], opcode=opcode)
@@ -60,6 +105,9 @@ def _resolve(sources, selected, caller, raw, op):
     edge.update(constant=index, member=ref)
     if opcode == 185:
         return dict(edge, kind='interface-dispatch'), None
+    if ref['owner'].startswith('['):
+        clone = _array_clone(sources, caller, edge)
+        return (clone or dict(edge, kind='unresolved-owner')), None
     cls = sources.lookup(caller['origin']['loader'], ref['owner'])
     if cls is None or cls['origin'].get('generated'):
         return dict(edge, kind='unresolved-owner'), None
