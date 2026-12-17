@@ -172,6 +172,25 @@ class Batch(unittest.TestCase):
             self.stop['context_location']['operation'] = dict(pc=1, opcode=182, operand=dict(Constant=7))
         return site
 
+    def test_boolean_getter_with_reference_peer(self):
+        self.set_reader(0, 'Z', 0xac)
+        self.set_reader(1, 'Ljava/lang/String;', 0xb0)
+        for i in (0, 1):
+            self.virtual_site(i)
+        plan = self.expand()
+        self.assertEqual(plan['direct_method_ids'], [20, 19])
+        self.assertEqual([row['descriptor'] for row in plan['compiler_requests']], ['()Z', '()Ljava/lang/String;'])
+        self.assertEqual(plan['getter_sources'][0]['field']['descriptor'], 'Z')
+        self.assertFalse(plan['execution_inferred'])
+
+    def test_boolean_field_requires_boolean_declaration(self):
+        self.set_reader(1, 'Z', 0xac)
+        for desc in ('B', 'I'):
+            self.reader.refs[2]['descriptor'] = self.reader.fields[1]['descriptor'] = desc
+            self.assertEqual(self.expand()['additional_getters'], [])
+        self.set_reader(1, 'Z', 0xb0)
+        self.assertEqual(self.expand()['additional_getters'], [])
+
     def test_virtual_long_peers(self):
         for i in (0, 1):
             self.set_reader(i, 'J', 0xad)

@@ -49,13 +49,16 @@ class FieldGetter(unittest.TestCase):
         self.call = 128 + len(body)
         body += b'\xe8' + struct.pack('<i', 480 - self.call - 5)
         body += bytes.fromhex('4c8b542430 41833a00 7412 41c74204 01000000 41c74208 1c000000')
-        body += bytes.fromhex('eb20' if width == 8 else 'eb1e')
+        body += bytes.fromhex({1: 'eb22', 4: 'eb1e', 8: 'eb20'}[width])
         self.load = 128 + len(body)
-        body += bytes.fromhex('488b00' if width == 8 else '8b00')
+        body += bytes.fromhex({1: '0fb600', 4: '8b00', 8: '488b00'}[width])
         body += bytes.fromhex('48898424 c8000000') + marker(4)
         self.result = 128 + len(body)
         body += bytes.fromhex('488b8424' if width == 8 else '8b8424')
-        body += bytes.fromhex('c8000000 eb0c 488b4c2430 e8')
+        body += bytes.fromhex('c8000000')
+        if desc == 'Z':
+            body += bytes.fromhex('83e001')
+        body += bytes.fromhex('eb0c 488b4c2430 e8')
         body += struct.pack('<i', 32 - (128 + len(body) + 4))
         body += bytes.fromhex('33c0 48898424 08010000' if slots == 2 else '33c0 48898424 00010000')
         self.data[128:128+len(body)] = body
@@ -87,6 +90,25 @@ class FieldGetter(unittest.TestCase):
         self.assertEqual(proof['call']['call_RVA'], self.call)
         self.assertEqual((proof['load_RVA'], proof['return_RVA']), (self.load, self.result))
         self.assertFalse(proof['execution_inferred'])
+
+    def test_boolean_load_and_integer_return(self):
+        self.configure('Z', 0xac, 1, 1, False)
+        proof = self.check()
+        self.assertEqual((proof['load_RVA'], proof['return_RVA']), (self.load, self.result))
+        self.reject_changes([self.load - 1, self.load, self.load + 1, self.result, self.result + 7,
+                             self.result + 9, self.result + 29])
+
+    def test_no_sign_extension_or_adjacent_byte_load(self):
+        self.configure('Z', 0xac, 1, 1, False)
+        for encoding in ('0fbe00', '0fb700', '8b0090'):
+            self.data[self.load:self.load+3] = bytes.fromhex(encoding)
+            with self.subTest(encoding=encoding), self.assertRaises(ValueError):
+                self.check()
+
+    def test_boolean_reject_widened_map(self):
+        self.configure('Z', 0xac, 1, 1, False)
+        self.maps[0]['storage_bytes'] = 4
+        self.assertRaises(ValueError, self.check)
 
     def test_long_getter_preserves_both_widths_and_two_slot_spill(self):
         self.configure('J', 0xad, 2, 8, False)

@@ -6,7 +6,9 @@ import re
 # The JVM consumes two stack slots for a long. A reference uses one JVM slot
 # even though both values occupy eight bytes in the generated program.
 Shape = namedtuple('Shape', 'opcode slots width reference')
-_SCALARS = {'()I': Shape(0xac, 1, 4, False), '()J': Shape(0xad, 2, 8, False)}
+_SCALARS = {'()Z': Shape(0xac, 1, 1, False),
+            '()I': Shape(0xac, 1, 4, False),
+            '()J': Shape(0xad, 2, 8, False)}
 _REFERENCE = Shape(0xb0, 1, 8, True)
 _OBJECT = r'L[^.;\[/]+(?:/[^.;\[/]+)*;'
 _REFERENCE_TYPE = re.compile(r'\(\)(?:' + _OBJECT + r'|\[{1,255}(?:' + _OBJECT + r'|[BCDFIJSZ]))')

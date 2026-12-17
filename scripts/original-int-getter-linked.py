@@ -91,11 +91,14 @@ def verify(image, symbols, materialized, method, assembly, plan):
     call = edge['call_RVA'] - start
     require(body[lo:call] == bytes.fromhex('488b8c24 c8000000 488b542430'),
             'Different field receiver or context')
-    # The x64 load and return must agree. Dropping either REX.W truncates a
-    # long or a reference, even when the field map and the call are correct.
+    # A boolean occupies one byte in the object, but ireturn uses EAX.
+    # Validate the zero extension separately from the width of the return.
     rex = b'\x48' if kind.width == 8 else b''
-    load = rex + bytes.fromhex('8b00 48898424 c8000000')
-    result = rex + bytes.fromhex('8b8424 c8000000 eb0c')
+    read = bytes.fromhex('0fb600') if kind.width == 1 else rex + bytes.fromhex('8b00')
+    load = read + bytes.fromhex('48898424 c8000000')
+    # ireturn narrows a Java boolean to its low bit before the shared return path.
+    narrow = bytes.fromhex('83e001') if kind.width == 1 else b''
+    result = rex + bytes.fromhex('8b8424 c8000000') + narrow + bytes.fromhex('eb0c')
     return_at = hi + (lo - spans[0][2])
     throw_at = return_at + len(result)
     check = bytes.fromhex('4c8b542430 41833a00 7412 41c74204 01000000 41c74208')
