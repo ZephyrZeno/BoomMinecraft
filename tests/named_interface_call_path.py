@@ -182,5 +182,118 @@ class ProxyCalls(unittest.TestCase):
             BATCH.verify(self, self.symbols, self.project(), appended=True)
 
 
+class DispatchOwners(unittest.TestCase):
+    def setUp(self):
+        self.supplement = dict(receiver=81, tables={})
+        self.plans, self.units, self.installed, self.reads = [], [], {}, []
+        for role, keys in [('one', (20, 21)), ('two', (32,))]:
+            owner = dict(object=role + '.obj', assembly=role + '.asm')
+            self.installed[role] = owner
+            unit = dict(role=role, previous=owner['object'], original_assembly=owner['assembly'],
+                        object=role + '-new.obj', assembly=dict(path=role + '-new.asm', digest=role), complete_COFF_equal=True,
+                        exports=['other', *['boom_batch_vtable' + str(key) for key in keys]])
+            self.units.append(unit)
+            changes = []
+            for key in keys:
+                row = dict(receiver=81, target=301 + key, error=0)
+                self.supplement['tables'][str(key)] = dict(id=key, interface=True, resolved_method=100 + key,
+                                                           rows=[dict(row, receiver=4), row])
+                changes.append(dict(row, table_id=key, interface=True, resolved_method=100 + key,
+                                    old_rows=1, new_rows=2))
+            self.plans.append(dict(role=role, detail=dict(dispatch_tables=changes),
+                                   assembly=unit['assembly'], original_assembly=owner['assembly'],
+                                   replaced_object=owner['object'], exact_complete_source_inverse=True))
+
+    def read(self, ref):
+        if isinstance(ref, dict):
+            ref = ref['path']
+        self.reads.append(ref)
+        return 'contents of ' + ref
+
+    def bind(self):
+        return BATCH.owner_assemblies(self.supplement, self.plans, self.units, self.installed, self.read)
+
+    def test_shared_and_separate_owners_are_read_once(self):
+        self.units.reverse()
+        pairs = self.bind()
+        self.assertEqual(set(pairs), {'20', '21', '32'})
+        self.assertIs(pairs['20'], pairs['21'])
+        self.assertEqual(pairs['32'], ('contents of two.asm', 'contents of two-new.asm'))
+        self.assertEqual(self.reads, ['one.asm', 'one-new.asm', 'two.asm', 'two-new.asm'])
+
+    def project(self):
+        selection = dict(dispatch_rows_pruned=False, selected_dispatch_tables={}, selected_dispatch_sites={})
+        for key, table in self.supplement['tables'].items():
+            selection['selected_dispatch_tables'][key] = dict(table, rows=table['rows'][:-1])
+            selection['selected_dispatch_sites'][key] = dict(table=table['id'], opcode=185,
+                                                              dispatch=dict(resolved_owner=4))
+        selection['selected_dispatch_sites']['another'] = dict(selection['selected_dispatch_sites']['20'])
+        selection['selected_dispatch_sites']['unrelated'] = dict(table=88, opcode=182)
+        projection = BATCH.interface_projection(selection, 4, 81, self.plans)
+        self.assertEqual(1, len(selection['selected_dispatch_tables']['20']['rows']))
+        return projection
+
+    def test_filter_shared_object_and_preserve_extra_callers(self):
+        self.plans[0]['detail']['dispatch_tables'].append(dict(table_id=88, interface=False))
+        self.units[0]['exports'].append('boom_batch_vtable88')
+        projection = self.project()
+        self.assertEqual(self.supplement['tables'], projection['tables'])
+        self.assertEqual({'20', '21', '32', 'another'}, set(projection['sites']))
+        self.assertEqual(set(self.bind()), set(projection['tables']))
+
+    def test_missing_selected_interface_table(self):
+        self.plans[0]['detail']['dispatch_tables'].pop()
+        self.assertRaises(ValueError, self.project)
+
+    def test_changed_selected_interface_table(self):
+        change = self.plans[0]['detail']['dispatch_tables'][0]
+        for values in [dict(receiver=7), dict(interface=False), dict(error=3), dict(target=None),
+                       dict(resolved_method=99), dict(old_rows=0), dict(new_rows=4)]:
+            with self.subTest(values=values), patch.dict(change, values):
+                self.assertRaises(ValueError, self.project)
+
+    def test_reject_a_second_update_to_the_same_table(self):
+        self.plans.append(self.plans[0])
+        self.assertRaises(ValueError, self.project)
+
+    def test_incomplete_owner_set(self):
+        self.units.pop()
+        self.plans.pop()
+        self.assertRaises(ValueError, self.bind)
+
+    def test_repeated_owner(self):
+        self.plans[1] = self.plans[0]
+        self.assertRaises(ValueError, self.bind)
+
+    def test_changed_installed_object(self):
+        self.installed['one']['object'] = 'older.obj'
+        self.assertRaises(ValueError, self.bind)
+
+    def test_unverified_replacement(self):
+        for values in [dict(complete_COFF_equal=False), dict(assembly=dict(path='other.asm', digest='other')),
+                       dict(original_assembly='other.asm'), dict(object='one.obj')]:
+            with self.subTest(values=values), patch.dict(self.units[0], values):
+                self.assertRaises(ValueError, self.bind)
+
+    def test_crossed_table_exports(self):
+        self.units[1]['exports'].append('boom_batch_vtable20')
+        self.assertRaises(ValueError, self.bind)
+
+    def test_missing_export(self):
+        self.units[0]['exports'].pop()
+        self.assertRaises(ValueError, self.bind)
+
+    def test_changed_receiver_or_implementation(self):
+        change = self.plans[0]['detail']['dispatch_tables'][0]
+        for field in ('receiver', 'target', 'error', 'old_rows', 'new_rows', 'resolved_method'):
+            with self.subTest(field=field), patch.dict(change, {field: change[field] + 1}):
+                self.assertRaises(ValueError, self.bind)
+
+    def test_repeated_table(self):
+        rows = self.plans[1]['detail']['dispatch_tables']
+        rows.append(rows[0])
+        self.assertRaises(ValueError, self.bind)
+
+
 if __name__ == '__main__':
     unittest.main()

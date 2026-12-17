@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PDH_PROPERTY_GETTERS.md) · All three server runs passed `getInstance()` and exited during `Pdh` proxy initialization.
+[Latest progress](docs/PDH_PROXY.md) · Compiled the `Pdh` proxy offline and checked 13 calls. Linking and startup verification are pending.
 
 ## Documentation (Chinese)
 

@@ -90,6 +90,83 @@ def _retained(original, updated, receiver, rows, old_asm, new_asm):
                 complete_runtime_table_Source_SHA256=sha256(after[len(prefix):].encode()).hexdigest())
 
 
+def interface_projection(selection, interface, receiver, plans):
+    """Find the interface's selected tables even when they live in the primary dispatch unit.
+
+    One unit may also hold Object methods and other interfaces. Keep all
+    callers of the relevant tables and leave the original selection intact.
+    """
+    all_sites = selection['selected_dispatch_sites']
+    keys = {str(site['table']) for site in all_sites.values()
+            if site['opcode'] == 185 and site['dispatch']['resolved_owner'] == interface}
+    require(keys and selection['dispatch_rows_pruned'] is False, 'Missing original interface dispatch')
+    sites = {k: site for k, site in all_sites.items() if str(site['table']) in keys}
+    tables = {}
+    for plan in plans:
+        for change in plan['detail']['dispatch_tables']:
+            key = str(change['table_id'])
+            if key not in keys:
+                continue
+            original = selection['selected_dispatch_tables'][key]
+            require(key not in tables and original['id'] == change['table_id']
+                    and original['interface'] is change['interface'] is True
+                    and original['resolved_method'] == change['resolved_method']
+                    and change['old_rows'] == len(original['rows']) == change['new_rows'] - 1
+                    and all(row['receiver'] < receiver for row in original['rows'])
+                    and change['receiver'] == receiver and change['target'] is not None and not change['error'],
+                    'Unexpected interface table replacement')
+            row = dict(receiver=receiver, target=change['target'], error=0)
+            tables[key] = dict(original, rows=[*original['rows'], row])
+    require(tables.keys() == keys, 'Incomplete interface table coverage')
+    return dict(receiver=receiver, tables=tables, sites=sites)
+
+
+def owner_assemblies(supplement, plans, units, installed, read_text):
+    """Bind each added interface row to its own installed and replacement assembly.
+
+    Multiple tables may share an object. Read the pair once per owner, then
+    let project() verify the rendered rows and original Java declarations.
+    """
+    tables = supplement['tables']
+    by_role = {unit['role']: unit for unit in units}
+    require(tables and len(plans) == len(by_role) == len(units),
+            'Expected one paired object per dispatch owner')
+    results = {}
+    symbols = {'boom_batch_vtable' + key for key in tables}
+    for plan in plans:
+        role = plan['role']
+        unit = by_role.pop(role, None)
+        owner = installed.get(role)
+        require(unit and owner and plan['exact_complete_source_inverse'] is True
+                and unit['complete_COFF_equal'] is True
+                and unit['previous'] == plan['replaced_object'] == owner['object']
+                and unit['original_assembly'] == plan['original_assembly'] == owner['assembly']
+                and unit['assembly']['digest'] == plan['assembly']['digest']
+                and unit['object'] != unit['previous'] and unit['assembly'] != unit['original_assembly'],
+                'Dispatch owner or assembly replacement changed')
+        changes = [change for change in plan['detail']['dispatch_tables']
+                   if str(change['table_id']) in tables]
+        keys = {str(change['table_id']) for change in changes}
+        require(keys and len(keys) == len(changes) and keys <= tables.keys() and keys.isdisjoint(results)
+                and {'boom_batch_vtable' + key for key in keys} == symbols.intersection(unit['exports']),
+                'Missing, duplicated or misplaced dispatch table')
+        for change in changes:
+            table = tables[str(change['table_id'])]
+            rows = table['rows']
+            require(rows and table['id'] == change['table_id']
+                    and table['interface'] is change['interface'] is True
+                    and table['resolved_method'] == change['resolved_method']
+                    and change['old_rows'] + 1 == change['new_rows'] == len(rows)
+                    and rows[-1] == {k: change[k] for k in ('receiver', 'target', 'error')}
+                    and change['receiver'] == supplement['receiver']
+                    and change['target'] is not None and not change['error'],
+                    'Replacement does not implement the requested interface row')
+        pair = read_text(unit['original_assembly']), read_text(unit['assembly'])
+        results.update(dict.fromkeys(keys, pair))
+    require(results.keys() == tables.keys(), 'Unbound proxy dispatch table')
+    return results
+
+
 def project(sources, selection, record, supplement, assemblies):
     """Return call paths suitable for checking the parent and candidate PE files separately.
 
