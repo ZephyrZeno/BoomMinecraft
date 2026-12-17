@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_HANDLE_READ.md) · The server added a performance counter and collected a timed sample. It stops at `getValue()` while reading the timestamp.
+[Latest progress](docs/JNA_SAMPLE_TIME.md) · The server now reads the sample timestamp, then stops at `close()` on the OSHI timestamp reference.
 
 ## Documentation (Chinese)
 

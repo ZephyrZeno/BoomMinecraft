@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JNA 采样时间戳读取（v1164）
+
+[JNA 采样时间戳读取](JNA_SAMPLE_TIME.md)已通过三次无账号服务端验证。启动流程从读取时间戳推进到关闭 OSHI 引用，仍未达到服务端就绪状态。
+
 ## JNA 查询句柄读取（v1163）
 
 [查询句柄读取和三次启动记录](JNA_HANDLE_READ.md)确认服务端已添加计数器并采样。下一处缺失的方法是读取时间戳的 `WinDef$LONGLONGByReference.getValue()`。
