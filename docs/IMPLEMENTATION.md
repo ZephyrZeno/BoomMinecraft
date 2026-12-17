@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 物理内存查询与连续类初始化（v1147）
+
+[链接与启动记录](PHYSICAL_MEMORY.md)覆盖 13 个原始方法。三次启动均停在 `linkToStatic`，另一次隔离诊断定位到 `PhysicalMemoryProperty.values()`。两组枚举方法已离线汇编，仍需接入数组克隆入口。
+
 ## 内存查询工厂的链接与启动验证（v1146）
 
 [链接与启动验证](VIRTUAL_MEMORY_LINK.md)记录了四个工厂的分派表检查。三次原生启动均停在 `WindowsGlobalMemory.getPhysicalMemory()`，下一批 7 个方法已离线汇编，尚未链接。
