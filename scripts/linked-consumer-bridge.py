@@ -1,4 +1,4 @@
-"""Check linked x64 Context32 bridges for noncapturing static callbacks.
+"""Check linked x64 Context32 bridges for static callbacks.
 
 The factory, receiver tables and target are verified separately by
 original-static-lambda-implementation-linked.
@@ -248,3 +248,142 @@ def verify_thread_handler(image, symbols, record, bindings, factory):
     return dict(verified=True, method=method, arguments=args, result='V', argv_offsets=[8, 16],
                 ensure_RVA=ensure, call_RVA=call, target_RVA=dest, leave_RVA=leave,
                 failure_branches=len(errors), execution_inferred=False)
+
+
+def _read_arg(index):
+    """mov rax,[r12+8*index] from the generated method's value array."""
+    return bytes.fromhex('498b0424') if not index else bytes.fromhex('498b4424') + bytes([index * 8])
+
+
+def _write_arg(index):
+    offset = 64 + 8 * index
+    if offset < 128:
+        return bytes.fromhex('48894424') + bytes([offset])
+    return bytes.fromhex('48898424') + pack('<I', offset)
+
+
+def _capture_moves(field):
+    """Return the exact constructor store and SAM load for one payload slot."""
+    offset = field['offset']
+    ref = field['reference']
+    _need(type(offset) is int and 0 <= offset <= 0x7f
+          and field['storage_bytes'] == (8 if ref else 1), 'Invalid capture offset or width')
+    address = bytes([0x46, offset]) if offset else b'\x06'
+    if ref:
+        return b'\x49\x89' + address, b'\x49\x8b' + address
+    _need(field['descriptor'] == 'Z', 'Only boolean scalar captures expected')
+    # JVM putfield truncates a boolean to its low bit. getfield zero extends.
+    return bytes.fromhex('83e001 4188') + address, bytes.fromhex('410fb6') + address
+
+
+def _thread_fields(image, symbols, record):
+    cid = record['type_id']
+    layout, descriptors = record['layout'], record['contract']['captures']
+    fields = layout['fields']
+    refs = sum(t != 'Z' for t in descriptors)
+    size = 8 * refs + len(descriptors) - refs
+    _need(1 <= len(fields) == len(descriptors) <= 15 and refs < len(fields)
+          and layout['abi'] == 2 and layout['reference_prefix'] == refs and layout['payload_bytes'] == size
+          and layout['physical_field_order'] == sorted(range(len(fields)), key=lambda i: descriptors[i] == 'Z'),
+          'Wrong reference prefix, field order or capture size')
+    expected = pack('<IIQII', 0x4f424a43, 2, size, refs, len(fields))
+    _need(image.at(symbols[f'boom_layout{cid}'], len(expected)) == expected, 'Wrong linked capture layout')
+    positions = [8 * refs, 0]
+    moves = []
+    for index, (field, desc) in enumerate(zip(fields, descriptors)):
+        ref = desc != 'Z'
+        width = 8 if ref else 1
+        offset = positions[ref]
+        positions[ref] += width
+        _need((not ref or desc.startswith(('L', '['))) and field['index'] == index
+              and field['id'] == fields[0]['id'] + index and field['descriptor'] == desc
+              and field['reference'] is ref and field['offset'] == offset, 'Wrong capture field')
+        addr = symbols[f"boom_batch_field_record{field['id']}"]
+        data = image.at(addr, 32)
+        _need(data[:24] == pack('<6I', 0x464d4150, 1, 1, width, int(ref), 0),
+              'Different field map or GC kind')
+        row = unpack_from('<Q', data, 24)[0] - image.base
+        _need(row > 0 and image.at(row, 8) == pack('<II', cid, offset), 'Wrong field owner or offset')
+        moves.append(_capture_moves(field))
+    return moves
+
+
+def _factory_edge(cursor, symbols, edges, caller, callee):
+    cursor.take(bytes.fromhex('488bcb 488d542440'))
+    call = cursor.base + cursor.pos
+    dest = cursor.relative(b'\xe8')
+    _need(dest == symbols[f'boom_m{callee}'] and
+          [edge for edge in edges if edge['caller'] == caller] ==
+          [dict(caller=caller, callee=callee, call_RVA=call, target_RVA=dest)],
+          'Different constructor call')
+    return list(cursor.status())
+
+
+def verify_thread_factory(image, symbols, record, bindings, factory):
+    """Check the linked factory, constructor and newThread after static target admission."""
+    p = record['contract']
+    member = p['implementation_member']
+    ctor, create, sam = record['methods']
+    ctor_id, create_id, mid = ctor['id'], create['id'], sam['id']
+    iface = 'java/util/concurrent/ThreadFactory'
+    args = '(Ljava/lang/Runnable;)Ljava/lang/Thread;'
+    prefix = '(' + ''.join(p['captures'])
+    count = len(p['captures'])
+    _need(p['interface']['name'] == iface and bindings.get(iface) == p['interface']['class_id']
+          and p['sam_name'] == sam['name'] == 'newThread'
+          and p['sam_descriptor'] == p['instantiated_descriptor'] == sam['descriptor'] == args
+          and ctor['descriptor'] == prefix + ')V'
+          and create['descriptor'] == p['factory_descriptor'] == prefix + ')L' + iface + ';'
+          and member['descriptor'] == p['implementation']['descriptor'] == prefix + args[1:]
+          and member['access'] & 0x508 == 8 and p['implementation']['reference_kind'] == 6
+          and bindings.get(member['owner']) == member['class_id']
+          and all(m['class_id'] == record['type_id'] for m in record['methods'])
+          and [m['code_length'] for m in record['methods']] == [5 + 6 * count, 8 + 2 * count, 6 + 4 * count],
+          'Expected an exact static ThreadFactory implementation')
+    moves = _thread_fields(image, symbols, record)
+
+    # The receiver occupies constructor cell zero. Copy captures in declaration order.
+    call_pc = 4 + 2 * count
+    cursor = _frame(image, symbols, create_id, (call_pc, call_pc + 3))
+    copy = bytes.fromhex('4c8bf0 4889442440') + b''.join(
+        _read_arg(i) + _write_arg(i + 1) for i in range(count))
+    _need(cursor.pos >= len(copy), 'Missing factory arguments')
+    cursor.pos -= len(copy)
+    cursor.take(copy)
+    cursor.take(_pc(create_id, call_pc))
+    errors = _factory_edge(cursor, symbols, factory['edges'], create_id, ctor_id)
+    cursor.take(bytes.fromhex('4c89b42440010000'))
+    cursor.take(_pc(create_id, call_pc + 3))
+    _cleanup(cursor, errors)
+    _callback_exit(cursor, symbols, create_id)
+
+    cursor = _frame(image, symbols, ctor_id, (1, 4 + 6 * count))
+    cursor.take(_pc(ctor_id, 1))
+    cursor.take(bytes.fromhex('4c89742440'))
+    errors = _factory_edge(cursor, symbols, factory['edges'], ctor_id, record['object_constructor']['method'])
+    for index, (store, _) in enumerate(moves):
+        cursor.take(_read_arg(index + 1))
+        cursor.take(_pc(ctor_id, 7 + 6 * index))
+        cursor.take(store)
+    cursor.take(_pc(ctor_id, 4 + 6 * count))
+    _cleanup(cursor, errors)
+    _callback_exit(cursor, symbols, ctor_id)
+
+    # The original static method receives all captures followed by the Runnable.
+    call_pc = 4 * count + 2
+    cursor = _frame(image, symbols, mid, (1, call_pc, call_pc + 3))
+    for index, (_, load) in enumerate(moves):
+        cursor.take(_pc(mid, 1 + 4 * index))
+        cursor.take(load + _write_arg(index))
+    cursor.take(_read_arg(1) + _write_arg(count))
+    cursor.take(_pc(mid, call_pc))
+    errors = []
+    ensure, call, dest = _static_call(cursor, symbols, mid, member, factory, errors)
+    cursor.take(bytes.fromhex('4889842440010000'))
+    cursor.take(_pc(mid, call_pc + 3))
+    _cleanup(cursor, errors)
+    leave = _callback_exit(cursor, symbols, mid)
+    return dict(verified=True, method=mid, capture_offsets=[f['offset'] for f in record['layout']['fields']],
+                runnable_slot=count, result='Ljava/lang/Thread;', call_PC=call_pc, ensure_RVA=ensure,
+                call_RVA=call, target_RVA=dest, leave_RVA=leave, failure_branches=len(errors),
+                execution_inferred=False)

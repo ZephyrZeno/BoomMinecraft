@@ -83,8 +83,35 @@ def thread_handler(plan):
                     for k in ('sam', 'instantiated', 'implementation')))
 
 
+def thread_factory(plan):
+    """Exact static ThreadFactory with reference and boolean captures in declaration order."""
+    interface = 'java/util/concurrent/ThreadFactory'
+    captures = plan.get('captures', [])
+    if (not captures or len(captures) > 15 or 'Z' not in captures
+            or any(t != 'Z' and not C.reference(t) for t in captures)):
+        return False
+    target = plan.get('implementation', {})
+    member = plan.get('implementation_member', {})
+    ordinary = plan.get('ordinary_target', {})
+    args = ['Ljava/lang/Runnable;']
+    result = 'Ljava/lang/Thread;'
+    signature = '(' + args[0] + ')' + result
+    prefix = '(' + ''.join(captures)
+    return (plan.get('rule') == E.RULE and plan.get('interface', {}).get('name') == interface
+            and plan.get('factory_descriptor') == prefix + ')L' + interface + ';'
+            and plan.get('sam_name') == 'newThread'
+            and plan.get('sam_descriptor') == plan.get('instantiated_descriptor') == signature
+            and all(plan.get(k + '_arguments') == args for k in ('sam', 'instantiated'))
+            and all(plan.get(k + '_result') == result for k in ('sam', 'instantiated', 'implementation'))
+            and plan.get('implementation_arguments') == captures + args
+            and target.get('descriptor') == member.get('descriptor') == prefix + signature[1:]
+            and target.get('reference_kind') == 6 and member.get('access', 0) & 0x508 == 8
+            and plan.get('primitive_type_adaptation') == 'exact_descriptor_identity_only'
+            and ordinary.get('CallerSensitive') is False and ordinary.get('signature_polymorphic') is False)
+
+
 def domain(plan):
-    if reference_consumer(plan) or long_unary(plan) or thread_handler(plan):
+    if reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan):
         return True
     return (plan['rule']in(C.RULE,SHARED_RULE,E.RULE)and plan['implementation']['reference_kind']==6
         and all(C.reference(t)or t in('I','F')for t in plan['captures'])
@@ -132,7 +159,7 @@ def instruction_origin(plan):
 
 
 def generated_class(plan):
-    require(domain(plan),'Qualified static reference/int/float Class program required');instructions(plan)
+    require(domain(plan),'Qualified static callback Class program required');instructions(plan)
     return E.generated_class(plan)if plan['rule']==E.RULE else C.generated_class(plan)
 
 

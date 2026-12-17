@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/THREAD_HANDLER_LAUNCH.md) · The native server now gets past uncaught exception handler creation and stops while creating a thread factory for an executor.
+[Latest progress](docs/THREAD_FACTORY_LAUNCH.md) · The native server now gets past thread factory creation and stops while creating the `System::nanoTime` callback.
 
 ## Documentation (Chinese)
 

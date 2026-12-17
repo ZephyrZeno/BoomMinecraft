@@ -1,4 +1,4 @@
-"""Check linked dispatch and direct calls for non-capturing static factories."""
+"""Check linked dispatch and direct calls for static factories."""
 from collections import Counter
 import hashlib
 import importlib.util
@@ -21,8 +21,10 @@ ACCEPT = ('accept', '(Ljava/lang/Object;)V')
 CONSUMER = 'java/util/function/Consumer'
 LONG_UNARY = 'java/util/function/LongUnaryOperator'
 HANDLER = 'java/lang/Thread$UncaughtExceptionHandler'
+THREAD_FACTORY = 'java/util/concurrent/ThreadFactory'
 SIGNATURES = {'java/util/function/Function': APPLY, CONSUMER: ACCEPT,
               LONG_UNARY: ('applyAsLong', '(J)J'),
+              THREAD_FACTORY: ('newThread', '(Ljava/lang/Runnable;)Ljava/lang/Thread;'),
               HANDLER: ('uncaughtException', '(Ljava/lang/Thread;Ljava/lang/Throwable;)V')}
 
 
@@ -54,10 +56,10 @@ def project(records, normal, changes, inherited, selection, before, after):
     require(family in SIGNATURES, 'Unexpected functional interface')
     signature = SIGNATURES[family]
     validate = None
-    if family in (CONSUMER, LONG_UNARY, HANDLER):
+    if family in (CONSUMER, LONG_UNARY, HANDLER, THREAD_FACTORY):
         cohort = _load('normal-lambda-static-cohort-source')
         validate = {LONG_UNARY: cohort.long_unary, CONSUMER: cohort.reference_consumer,
-                    HANDLER: cohort.thread_handler}[family]
+                    HANDLER: cohort.thread_handler, THREAD_FACTORY: cohort.thread_factory}[family]
     targets, fallback, sites, edges = {}, {}, [], []
     declarations, virtual = {}, set()
     for record in records:
@@ -67,13 +69,14 @@ def project(records, normal, changes, inherited, selection, before, after):
         ctor, factory, bridge = record['methods']
         host, cp = p['host']['class_id'], p['constant']
         label = f'boom_batch_call_{host}_{cp}_186'
-        require(interface['name'] == family and not p['captures']
+        params = '(' + ''.join(p['captures']) + ')'
+        require(interface['name'] == family and (family == THREAD_FACTORY or not p['captures'])
                 and p['implementation']['reference_kind'] == 6 and p['implementation_member']['access'] & 8
                 and proof['host_type_id'] == host and proof['interface_type_id'] == interface['class_id']
                 and proof['SAM_original_UID'] == sam and p['binding_label'] == label
                 and all(m['class_id'] == cid for m in record['methods'])
-                and (ctor['name'], ctor['descriptor']) == ('<init>', '()V')
-                and (factory['name'], factory['descriptor']) == ('$capture', f'()L{family};')
+                and (ctor['name'], ctor['descriptor']) == ('<init>', params + 'V')
+                and (factory['name'], factory['descriptor']) == ('$capture', f'{params}L{family};')
                 and (bridge['name'], bridge['descriptor']) == (p['sam_name'], p['sam_descriptor']) == signature,
                 'Inconsistent static Lambda factory')
         if validate is not None:

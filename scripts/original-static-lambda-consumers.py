@@ -1,4 +1,4 @@
-"""Verify original, non-capturing static lambda batches before runtime admission."""
+"""Verify original static lambda batches before runtime admission."""
 import importlib.util
 from pathlib import Path
 
@@ -17,6 +17,10 @@ require = M.require
 
 
 def _supported(plan):
+    if plan['interface']['name'] == 'java/util/concurrent/ThreadFactory':
+        return M.STATIC.F.OLD.F.thread_factory(plan)
+    if plan['captures']:
+        return False
     if plan['interface']['name'] == 'java/util/function/LongUnaryOperator':
         return M.STATIC.F.OLD.F.long_unary(plan)
     if plan['interface']['name'] == 'java/lang/Thread$UncaughtExceptionHandler':
@@ -27,10 +31,15 @@ def _supported(plan):
 def check_tail(records, old, new):
     """Allocate a constructor, factory and erased SAM per site, preserving every existing ID."""
     count = len(records)
-    require(count and new['new_capture_fields'] == new['new_reference_fields'] == new['new_scalar_fields'] == 0,
-            'Expected a non-capturing batch')
-    for key, step in (('type_capacity', 1), ('method_capacity', 3), ('field_capacity', 0)):
-        require(new['old_' + key] == old[key] and new[key] == old[key] + count * step,
+    fields = [field for record in records for field in record['layout']['fields']]
+    first = old['field_capacity']
+    refs = sum(field['reference'] for field in fields)
+    require(count and new['new_capture_fields'] == len(fields) and new['new_reference_fields'] == refs
+            and new['new_scalar_fields'] == len(fields) - refs
+            and [f.get('id') for f in fields] == list(range(first, first + len(fields))),
+            'Expected contiguous capture fields with exact reference and scalar counts')
+    for key, added in (('type_capacity', count), ('method_capacity', 3 * count), ('field_capacity', len(fields))):
+        require(new['old_' + key] == old[key] and new[key] == old[key] + added,
                 'Original namespace mismatch for ' + key)
     labels, names = set(), set()
     for index, record in enumerate(records):
@@ -38,15 +47,16 @@ def check_tail(records, old, new):
         cid = old['type_capacity'] + index
         start = old['method_capacity'] + index * 3
         label = f"boom_batch_call_{plan['host']['class_id']}_{plan['constant']}_186"
-        require(_supported(plan) and not plan['captures'] and not record['layout']['fields']
+        params = '(' + ''.join(plan['captures']) + ')'
+        require(_supported(plan)
                 and plan['implementation']['reference_kind'] == 6 and record['type_id'] == record['class_id'] == cid
-                and plan['factory_descriptor'] == '()L' + plan['interface']['name'] + ';'
+                and plan['factory_descriptor'] == params + 'L' + plan['interface']['name'] + ';'
                 and plan['binding_label'] == label and label not in labels and plan['generated_name'] not in names,
                 'Invalid static factory or duplicate identity')
         labels.add(label)
         names.add(plan['generated_name'])
         require([(m['class_id'], m['id'], m['name'], m['descriptor']) for m in record['methods']] == [
-            (cid, start, '<init>', '()V'),
+            (cid, start, '<init>', params + 'V'),
             (cid, start + 1, '$capture', plan['factory_descriptor']),
             (cid, start + 2, plan['sam_name'], plan['sam_descriptor'])],
             'Unexpected generated class, method range or erased signature')
@@ -71,7 +81,7 @@ def check_bindings(record, bindings, normal):
     proof = normal['per_record'][str(cid)]
     host = plan['host']
     member = plan['implementation_member']
-    require(_supported(plan) and not plan['captures'] and plan['implementation']['reference_kind'] == 6
+    require(_supported(plan) and plan['implementation']['reference_kind'] == 6
             and member['owner'] == plan['implementation']['owner'] and member['access'] & 8
             and proof['host_type_id'] == host['class_id']
             and proof['interface_type_id'] == plan['interface']['class_id']

@@ -1,4 +1,4 @@
-"""Exact int/float and single/shared reference static Lambda assembly Source."""
+"""Exact boolean/int/float and single/shared reference static Lambda assembly Source."""
 import importlib.util
 from pathlib import Path
 
@@ -13,6 +13,7 @@ def load(name,filename):
 F=load('static_cohort_assembly_source','normal-lambda-static-cohort-source.py')
 STATIC=load('static_cohort_assembly_reference','normal-lambda-bulk-static-assembly.py')
 INT=load('static_cohort_assembly_int','normal-lambda-int-reference-assembly.py')
+BOOLEAN=load('static_cohort_assembly_boolean','normal-lambda-ref-z-static-assembly.py')
 FLOAT=load('static_cohort_assembly_float','normal-lambda-float-reference-assembly.py')
 P=load('static_cohort_checked_reference_template','normal-lambda-private-interface-assembly.py')
 REFERENCE=load('static_cohort_reference_context','normal-lambda-reference-context-assembly.py')
@@ -33,6 +34,8 @@ _shared,SHARED_ASM_INVERSE=F.H.project(P.body,[
 
 def body(g,sources):
     p=g['contract'];F.verify_contract(sources,p)
+    if F.thread_factory(p):
+        return BOOLEAN.body(g,sources)
     if p['rule']==F.E.RULE:
         return FLOAT.body(g,sources)if FLOAT.domain(p)else INT.body(g,sources)
     if p['rule']==F.SHARED_RULE and F.thread_handler(p):
