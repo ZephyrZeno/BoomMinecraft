@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_PDH.md) · 服务端已能打开并回收性能计数器查询，下一步补齐 OSHI 的 `getCounterPath()`。
+[最新进展](docs/PDH_COUNTER_PATH.md) · 服务端已通过计数器路径拼接，当前停在 JNA 读取查询句柄的 `getValue()`。
 
 ## 文档
 

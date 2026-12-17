@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 性能计数器路径（v1162）
+
+[路径拼接与启动记录](PDH_COUNTER_PATH.md)核对了五处入口和九处字符串构造调用。三次服务端实测均进入 `PerfDataUtil.addCounter`，随后停在 `WinNT$HANDLEByReference.getValue()`。
+
 ## Windows 性能计数器查询（v1161）
 
 [Windows 性能计数器查询](JNA_PDH.md)已接入汇编运行时。三次无账号服务端启动均成功打开并回收查询，随后停在 OSHI 的 `getCounterPath()`。计数器采样已通过独立测试，原版启动尚未执行到采样。

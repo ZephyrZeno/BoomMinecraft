@@ -67,7 +67,7 @@ def native_calls(methods, edges, declarations, provided):
 
 
 def selected_calls(sources, previous, methods, edges, provided):
-    """Verify direct invokevirtual instructions whose targets already have Java Code."""
+    """Check non-overridable calls and exact public constructor calls to compiled Java Code."""
     by_uid = {m['UID']: m for m in methods}
     callers, positions = {}, {}
     selected = previous['selected_methods']
@@ -75,8 +75,8 @@ def selected_calls(sources, previous, methods, edges, provided):
         if edge['kind'] != 'selected':
             continue
         uid, pc = edge['caller'], edge['PC']
-        require(edge['opcode'] == 182 and uid in by_uid and (uid, pc) not in positions,
-                'Expected a unique original invokevirtual')
+        require(edge['opcode'] in (182, 183) and uid in by_uid and (uid, pc) not in positions,
+                'Expected a unique original instance call')
         if uid not in callers:
             method = by_uid[uid]
             cls = sources.classes[method['Class']]
@@ -90,7 +90,14 @@ def selected_calls(sources, previous, methods, edges, provided):
             callers[uid] = cls, raw, ops
         cls, raw, ops = callers[uid]
         op = ops.get(pc)
-        require(op and op['opcode'] == 182 and op['next'] in ops, 'Missing direct invokevirtual')
+        require(op and op['opcode'] == edge['opcode'] and op['next'] in ops, 'Missing direct instance call')
+        constructor = op['opcode'] == 183
+        if constructor:
+            member = raw.member(op['operand']['Constant'])
+            require(member['name'] == '<init>' and member['descriptor'].endswith(')V')
+                    and member['interface'] is False, 'Expected a class constructor')
+        else:
+            require(not edge['member']['name'].startswith('<'), 'Invalid invokevirtual name')
         actual, pending = BATCH._resolve(sources, selected, cls, raw, op)
         require(not pending and dict(actual, caller=uid) == edge and not edge['member']['interface'],
                 'Original declaration or dispatch changed')
@@ -100,10 +107,29 @@ def selected_calls(sources, previous, methods, edges, provided):
         decl, _, body = BATCH._method(sources, owner, owner['method_ids'].index(target), selected)
         label = f'boom_m{target}'
         require(body and decl['already_selected_Code'] and decl['access'] & 0x509 == 1
-                and not owner['access'] & 0x200 and (owner['access'] | decl['access']) & 0x10
-                and label in provided, 'Missing compiled final class or method')
+                and not owner['access'] & 0x200 and label in provided, 'Missing compiled public instance method')
+        if constructor:
+            require(owner['access'] & 1 and owner['name'] == member['owner'] and decl['name'] == '<init>'
+                    and not decl['access'] & ~0x1881, 'Invalid public constructor declaration')
+        else:
+            require((owner['access'] | decl['access']) & 0x10, 'Overridable virtual target')
         positions[uid, pc] = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
     return list(positions.values())
+
+
+def selected_sequence(sources, previous, methods, edges, provided):
+    """Require a complete sequence of calls to methods already compiled in the parent image."""
+    expected = [(m['UID'], op['pc']) for m in methods
+                for op in BATCH.IR.stream(bytes.fromhex(m['Code_hex'])) if 182 <= op['opcode'] <= 186]
+    require(expected and len({m['UID'] for m in methods}) == len(methods)
+            and {uid for uid, _ in expected} == {m['UID'] for m in methods}
+            and all(e['kind'] == 'selected' for e in edges),
+            'Expected distinct callers with only previously compiled targets')
+    calls = selected_calls(sources, previous, methods, edges, provided)
+    indexed = {(r['caller'], r['PC']): r for r in calls}
+    require(len(calls) == len(edges) == len(expected) and set(expected) == indexed.keys(),
+            'Missing or repeated source invocation')
+    return [indexed[pos] for pos in expected]
 
 
 def cast_sites(sources, current, methods):

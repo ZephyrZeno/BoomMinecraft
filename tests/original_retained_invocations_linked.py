@@ -135,6 +135,78 @@ class SelectedCalls(unittest.TestCase):
         self.assertRaises(ValueError, self.check)
 
 
+    def as_constructor(self):
+        code = bytes.fromhex('bb000359b70006b0')
+        self.classes[4]['access'] = self.raw[4].access = 1
+        self.member.update(name='<init>', descriptor='()V')
+        self.raw[4].methods[0].update(name='<init>', descriptor='()V')
+        self.raw[4].code = lambda _: dict(bytes=b'\xb1')
+        self.selected['23'].update(name='<init>', descriptor='()V', code_sha256=sha256(b'\xb1').hexdigest())
+        self.raw[2].methods[0]['descriptor'] = '()Lj/Number;'
+        self.raw[2].code = lambda _: dict(bytes=code)
+        self.method.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(), emitted_PCs=[0, 3, 4, 7])
+        self.edge.update(PC=4, opcode=183, member=self.member.copy())
+
+    def test_public_constructor_not_final(self):
+        self.as_constructor()
+        self.assertEqual(self.check(), [dict(caller=5, PC=4, end_PC=7, label='boom_m23')])
+
+    def test_constructor_requires_compiled_target(self):
+        self.as_constructor()
+        self.assertRaises(ValueError, self.check, ())
+        self.selected.clear()
+        self.assertRaises(ValueError, self.check)
+
+    def test_constructor_rejects_wrong_constant_or_opcode(self):
+        self.as_constructor()
+        for key, value in [('opcode', 182), ('constant', 9), ('target', 8), ('PC', 3)]:
+            with self.subTest(key=key), patch.dict(self.edge, {key: value}), self.assertRaises(ValueError):
+                self.check()
+
+    def test_constructor_rejects_invalid_declarations(self):
+        self.as_constructor()
+        for flags in (2, 9, 17, 33, 65, 513):
+            with self.subTest(flags=flags), patch.dict(self.raw[4].methods[0], access=flags):
+                self.assertRaises(ValueError, self.check)
+
+    def test_constructor_owner_must_be_public_class(self):
+        self.as_constructor()
+        for access in (0, 513):
+            self.classes[4]['access'] = self.raw[4].access = access
+            self.assertRaises(ValueError, self.check)
+
+    def test_constructor_requires_exact_special_name_and_return(self):
+        self.as_constructor()
+        for name, descriptor in [('other', '()V'), ('<init>', '()I')]:
+            self.member.update(name=name, descriptor=descriptor)
+            self.edge['member'] = self.member.copy()
+            self.raw[4].methods[0].update(name=name, descriptor=descriptor)
+            self.selected['23'].update(name=name, descriptor=descriptor)
+            self.assertRaises(ValueError, self.check)
+
+    def test_invokevirtual_cannot_call_constructor(self):
+        self.member['name'] = self.edge['member']['name'] = '<init>'
+        self.raw[4].methods[0]['name'] = self.selected['23']['name'] = '<init>'
+        self.assertRaises(ValueError, self.check)
+
+    def sequence(self, edges):
+        return L.selected_sequence(self.sources, dict(selected_methods=self.selected),
+                                   [self.method], edges, {'boom_m23'})
+
+    def test_repeated_calls_are_ordered_by_source(self):
+        code = bytes.fromhex('2ab60006572ab60006ac')
+        self.raw[2].code = lambda _: dict(bytes=code)
+        self.method.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(), emitted_PCs=[0, 1, 4, 5, 6, 9])
+        edges = [dict(self.edge, PC=6), self.edge]
+        self.assertEqual([r['PC'] for r in self.sequence(edges)], [1, 6])
+        self.assertRaises(ValueError, self.sequence, edges[:1])
+
+    def test_reject_incomplete_or_duplicate_call_sequence(self):
+        for edges in ([], [self.edge, self.edge], [dict(self.edge, kind='native')]):
+            with self.subTest(edges=edges):
+                self.assertRaises(ValueError, self.sequence, edges)
+
+
 class CastCalls(unittest.TestCase):
     def setUp(self):
         from types import SimpleNamespace
