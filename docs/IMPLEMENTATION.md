@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 内存查询工厂的链接与启动验证（v1146）
+
+[链接与启动验证](VIRTUAL_MEMORY_LINK.md)记录了四个工厂的分派表检查。三次原生启动均停在 `WindowsGlobalMemory.getPhysicalMemory()`，下一批 7 个方法已离线汇编，尚未链接。
+
 ## 虚拟内存查询的嵌套 Supplier（v1145）
 
 [嵌套工厂与依赖验证](VIRTUAL_MEMORY.md)覆盖 15 个原始方法和 12 个生成方法。已在离线目标文件中找到本批缺少的 28 个符号。尚未重新链接，最近实跑仍停在 `WindowsGlobalMemory` 构造方法的偏移 21。

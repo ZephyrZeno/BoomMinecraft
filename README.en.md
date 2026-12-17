@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/VIRTUAL_MEMORY.md) · Virtual memory query dependencies passed offline assembly checks. The server still stops at the second memory query factory.
+[Latest progress](docs/VIRTUAL_MEMORY_LINK.md) · Three server runs passed the memory query factory and stopped at the physical memory query.
 
 ## Documentation (Chinese)
 
