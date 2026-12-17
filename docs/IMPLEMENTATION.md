@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 虚拟内存指标与共享调用（v1152）
+
+[链接与启动记录](VIRTUAL_METRICS.md)显示，三次原生启动均已通过 `getVirtualMax()` 的旧停点，随后在定义 `Psapi` 动态代理时退出。代理的 15 个方法已离线汇编，尚未链接。
+
 ## Windows 虚拟内存对象的获取路径（v1151）
 
 [链接与启动记录](VIRTUAL_ACCESS.md)显示，三次启动均通过 `getVirtualMemory()`，随后停在 `getVirtualMax()`。自动分组的 5 个方法已离线汇编，仍待接入。
