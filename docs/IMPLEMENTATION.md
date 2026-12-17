@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 卷路径查询（v1173）
+
+[Windows 卷路径查询](WINDOWS_VOLUME_PATH.md)记录了汇编实现、字符串表绑定修正和三次原版启动结果。当前停在 `GetVolumeInformation0`。
+
 ## 连续调用中的 64 位整数参数（v1172）
 
 [连续调用中的 64 位整数参数](MH_LONG_ARGUMENT.md)记录了统一编译接口、独立重建和三次原版入口测试。三次均完成 Windows 性能计数器读取，下一步是补齐 `GetVolumePathName0` 的汇编实现。

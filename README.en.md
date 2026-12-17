@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MH_LONG_ARGUMENT.md) · The native server now reads Windows performance counters and stops at the JDK method `GetVolumePathName0`.
+[Latest progress](docs/WINDOWS_VOLUME_PATH.md) · The native server now resolves Windows volume paths and stops at the JDK method `GetVolumeInformation0`.
 
 ## Documentation (Chinese)
 
