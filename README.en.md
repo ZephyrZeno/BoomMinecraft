@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PDH_BASE_FLAG.md) · The counter flag reader is linked. Investigating an exit during JDK class definition.
+[Latest progress](docs/ENTRY_BATCH_EXPANSION.md) · A generated method returning `long` is blocking server startup.
 
 ## Documentation (Chinese)
 

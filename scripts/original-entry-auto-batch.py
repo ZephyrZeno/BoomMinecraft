@@ -28,14 +28,69 @@ def _dynamic(row, assembly):
     return words[1] == 3 and words[-1] == 186
 
 
+def _group_methods(sources, selection, result, read_class, limit):
+    """Expand a verified single method only when its original bytecode supports grouping."""
+    if result['kind'] != 'bytecode':
+        return result
+    seed, stop = result['request'], result['stop']
+    target = stop['target']
+    if (target['Code_length'] not in (5, 8) or len(seed['original_method_roots']) != 1
+            or seed['deferred_UIDs'] or seed['additional_virtual_ids']):
+        return result
+    location = stop.get('context_location') or {}
+    op = location.get('operation') or {}
+    opcode = op.get('opcode')
+    if opcode not in (182, 185):
+        return result
+    host = location['original']
+    constant = op['operand']['Constant'] if opcode == 182 else op['operand']['Interface']['constant']
+    label = f"boom_batch_call_{host['ClassID']}_{constant}_{opcode}"
+    site = selection['selected_dispatch_sites'].get(label)
+    if not site or host['UID'] not in site['caller_methods']:
+        return result
+    uid, cid = target['UID'], target['ClassID']
+    cls = sources.classes[cid]
+    require(cls['method_ids'].count(uid) == 1, 'Expected an unambiguous original method')
+    raw = sources.raw(cls)
+    method = raw.methods[cls['method_ids'].index(uid)]
+    if target['Code_length'] == 5 and not seed['calls']:
+        getters = _load('original-int-getter-batch')
+        if (getters.GETTER.reader(raw, method) is None
+                or getters._target(selection, label, site, cid, opcode) != uid):
+            return result
+        batch = getters.expand(stop, seed, selection, sources.classes, read_class, max_methods=limit)
+        mode = 'field-reader'
+    elif (opcode == 182 and target['name'] == 'close' and target['descriptor'] == '()V'
+          and site['dispatch']['symbolic_owner'] == cid == site['dispatch']['resolved_owner']
+          and site['resolved_method'] == uid and [e['kind'] for e in seed['calls']] ==
+          ['inherited-or-special-resolution', 'selected']
+          and [e['opcode'] for e in seed['calls']] == [182, 184]
+          and len(seed['virtual_sites']) == 1 and seed['virtual_sites'][0]['table_selected']):
+        releases = _load('original-release-batch')
+        if not releases._shape(raw, raw.code(method)):
+            return result
+        batch = releases.prepare(sources, selection, stop, max_methods=limit, limit_peers=True)
+        mode = 'release'
+    else:
+        return result
+    require(batch['compiler_requests'] == ENTRY.DIAG.REPLAY.requests(stop, batch)
+            and batch['compiler_requests'][:1] == seed['compiler_requests']
+            and batch['calls'][:len(seed['calls'])] == seed['calls']
+            and len(batch['compiler_requests']) <= limit, 'Changed original request during batch expansion')
+    return dict(result, request=batch, initial_request=seed, expansion=mode)
+
+
 def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512):
     """Dispatch a factory before the ordinary method resolver sees its call-site symbol."""
     require(runs, 'Expected a Main report')
     first = next(iter(runs.values()))
     if (first['observation']['process_exit'] != 86
             or not _dynamic(ENTRY.DIAG.ROUTE.rows(first['report'])['main'], assembly)):
-        return ENTRY.prepare(sources, selection, runs, owner, assembly, read_class,
-                             argc=argc, max_methods=max_methods)
+        result = ENTRY.prepare(sources, selection, runs, owner, assembly, read_class,
+                               argc=argc, max_methods=max_methods)
+        if first['observation']['process_exit'] != 86:
+            return result
+        return _group_methods(sources, selection, result, read_class, max_methods)
 
     nested = _load('original-nested-suppliers')
     if nested.receiver_bound(sources, selection, first['observation']['original_Context']):

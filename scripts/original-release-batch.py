@@ -68,7 +68,7 @@ def _concrete_sites(selection, classes, target):
     return seen
 
 
-def prepare(sources, selection, stop, *, max_methods=512):
+def prepare(sources, selection, stop, *, max_methods=512, limit_peers=False):
     """Recover original methods, then re-resolve the complete combined call inventory."""
     require(stop['verified'] and stop['next_is_original_Java_Code_gap'] and not selection['dispatch_rows_pruned']
             and type(max_methods) is int and max_methods > 0, 'Expected an unpruned Java entry stop')
@@ -94,6 +94,9 @@ def prepare(sources, selection, stop, *, max_methods=512):
         if shape and shape == expected:
             roots.append(method)
     require(roots and roots[0] == target, 'Missing observed wrapper')
+    # Peers are independent roots. Limit these before walking mandatory dependencies.
+    if limit_peers:
+        roots = roots[:max_methods]
     batch = B.discover_roots(sources, selection, roots, max_methods=max_methods)
     ids = [m['UID'] for m in roots]
     require(not batch['deferred_UIDs'] and [m['UID'] for m in batch['original_method_roots']] == ids,
