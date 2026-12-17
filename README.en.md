@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PSAPI_PROXY.md) · Loading data for the `Psapi` proxy is ready. Server startup still needs verification after linking.
+[Latest progress](docs/PSAPI_STARTUP.md) · All three server runs initialized the `Psapi` proxy and stopped at the `GetPerformanceInfo` request.
 
 ## Documentation (Chinese)
 

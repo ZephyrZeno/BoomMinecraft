@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/PSAPI_PROXY.md) · 已生成 `Psapi` 代理的加载数据，待链接后重新验证服务端启动。
+[最新进展](docs/PSAPI_STARTUP.md) · 三次服务端启动均完成 `Psapi` 代理初始化，随后停在 `GetPerformanceInfo` 调用。
 
 ## 文档
 

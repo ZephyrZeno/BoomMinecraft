@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Psapi 代理初始化与性能查询（v1154）
+
+[启动与调用记录](PSAPI_STARTUP.md)显示，三次原生启动均完成 `Psapi` 代理初始化。两次独立诊断确认下一项待接入的 Windows 调用为 `GetPerformanceInfo`。服务端仍未就绪。
+
 ## Windows 性能查询的接口分派（v1153）
 
 [接口分派记录](PSAPI_PROXY.md)列出两个原版调用位置与同一张空表的关系。新汇编已加入 `Psapi` 代理的目标方法，完整链接与启动验证待完成。
