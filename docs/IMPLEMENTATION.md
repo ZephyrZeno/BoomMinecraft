@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## OSHI 引用批量释放（v1165）
+
+[OSHI 引用批量释放](OSHI_REFERENCE_CLOSE.md)一次接入八个原始方法。三次无账号服务端运行均进入 `queryCounter()`，停在读取计数器类型的布尔方法。
+
 ## JNA 采样时间戳读取（v1164）
 
 [JNA 采样时间戳读取](JNA_SAMPLE_TIME.md)已通过三次无账号服务端验证。启动流程从读取时间戳推进到关闭 OSHI 引用，仍未达到服务端就绪状态。

@@ -22,6 +22,7 @@ CALLS = _load('original-dispatch-callers-linked')
 ENTRIES = _load('original-dispatch-entries-linked')
 BATCH = _load('original-entry-call-batch')
 STUBS = _load('original-diagnostic-retirement-source')
+MIXED = _load('original-mixed-call-path')
 require = CALLS.require
 
 
@@ -67,7 +68,7 @@ def native_calls(methods, edges, declarations, provided):
 
 
 def selected_calls(sources, previous, methods, edges, provided):
-    """Check non-overridable calls and exact public constructor calls to compiled Java Code."""
+    """Check final calls, public constructors and static helpers already in the image."""
     by_uid = {m['UID']: m for m in methods}
     callers, positions = {}, {}
     selected = previous['selected_methods']
@@ -75,8 +76,8 @@ def selected_calls(sources, previous, methods, edges, provided):
         if edge['kind'] != 'selected':
             continue
         uid, pc = edge['caller'], edge['PC']
-        require(edge['opcode'] in (182, 183) and uid in by_uid and (uid, pc) not in positions,
-                'Expected a unique original instance call')
+        require(edge['opcode'] in (182, 183, 184) and uid in by_uid and (uid, pc) not in positions,
+                'Expected a unique original direct call')
         if uid not in callers:
             method = by_uid[uid]
             cls = sources.classes[method['Class']]
@@ -90,14 +91,15 @@ def selected_calls(sources, previous, methods, edges, provided):
             callers[uid] = cls, raw, ops
         cls, raw, ops = callers[uid]
         op = ops.get(pc)
-        require(op and op['opcode'] == edge['opcode'] and op['next'] in ops, 'Missing direct instance call')
+        require(op and op['opcode'] == edge['opcode'] and op['next'] in ops, 'Missing direct Java call')
+        static = op['opcode'] == 184
         constructor = op['opcode'] == 183
         if constructor:
             member = raw.member(op['operand']['Constant'])
             require(member['name'] == '<init>' and member['descriptor'].endswith(')V')
                     and member['interface'] is False, 'Expected a class constructor')
         else:
-            require(not edge['member']['name'].startswith('<'), 'Invalid invokevirtual name')
+            require(not edge['member']['name'].startswith('<'), 'Invalid direct method name')
         actual, pending = BATCH._resolve(sources, selected, cls, raw, op)
         require(not pending and dict(actual, caller=uid) == edge and not edge['member']['interface'],
                 'Original declaration or dispatch changed')
@@ -106,14 +108,22 @@ def selected_calls(sources, previous, methods, edges, provided):
         require(owner['method_ids'].count(target) == 1, 'Ambiguous direct target')
         decl, _, body = BATCH._method(sources, owner, owner['method_ids'].index(target), selected)
         label = f'boom_m{target}'
-        require(body and decl['already_selected_Code'] and decl['access'] & 0x509 == 1
-                and not owner['access'] & 0x200 and label in provided, 'Missing compiled public instance method')
-        if constructor:
+        require(body and decl['already_selected_Code'] and decl['access'] & 0x50f == (9 if static else 1)
+                and not owner['access'] & 0x200 and label in provided, 'Missing compiled public method')
+        row = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
+        if static:
+            # A static entry must initialize the declaring class. Its callable
+            # address is distinct from the method body verified at link time.
+            require(owner['access'] & 1 and owner['name'] == edge['member']['owner']
+                    and not decl['access'] & 0x20 and label + '_body' in provided,
+                    'Expected a compiled public static class method')
+            row.update(target=target, owner=owner['id'])
+        elif constructor:
             require(owner['access'] & 1 and owner['name'] == member['owner'] and decl['name'] == '<init>'
                     and not decl['access'] & ~0x1881, 'Invalid public constructor declaration')
         else:
             require((owner['access'] | decl['access']) & 0x10, 'Overridable virtual target')
-        positions[uid, pc] = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
+        positions[uid, pc] = row
     return list(positions.values())
 
 
@@ -297,9 +307,30 @@ def plan(sources, previous, current, request, methods, qualified, provided):
                 calls=sorted(calls + direct, key=lambda r: (r['caller'], r['PC'])), execution_inferred=False)
 
 
-def verify(image, symbols, materialized, directory, previous_directory, selected, diagnostics, batch):
+def _static_entries(image, symbols, calls, objects):
+    """A retained helper can belong to a different object than the new callers."""
+    frames = {}
+    for obj in objects:
+        require(obj['verified'], 'Unverified helper object')
+        for start, end, _ in obj['runtime_functions']:
+            require(0 < start < end and start not in frames, 'Ambiguous helper frame')
+            frames[start] = end
+    entries = {}
+    for call in calls:
+        if 'target' not in call:
+            continue
+        uid = call['target']
+        entry = MIXED.static_entry(image, symbols, frames, call)
+        require(call['adapter_RVA'] == entry['entry'] and entries.setdefault(uid, entry) == entry,
+                'Static call does not reach its class initialization entry')
+    return entries
+
+
+def verify(image, symbols, materialized, directory, previous_directory, selected, diagnostics, batch,
+           *, static_objects=()):
     """Verify the exact caller intervals, entry points, receiver rows and remaining stop records."""
     calls = CALLS.verify(image, symbols, materialized, batch['calls'])
+    helpers = _static_entries(image, symbols, calls, static_objects)
     entries = ENTRIES.DIRECTORY.verify(image, symbols, directory, batch['ordinary'], selected)
     frames = {a for a, b, _ in materialized['runtime_functions'] if a < b}
     for entry in entries:
@@ -319,5 +350,5 @@ def verify(image, symbols, materialized, directory, previous_directory, selected
                 if r[3] == 2 and str(r[0]) in ready and r[0] not in batch['ordinary']]
     mixed = ENTRIES.verify_mixed(image, symbols, directory, batch, ready, {}, stubs,
                                  diagnostics, retained_diagnostics=retained)
-    return dict(verified=True, calls=calls, entries=entries, dispatch=mixed,
+    return dict(verified=True, calls=calls, entries=entries, dispatch=mixed, static_helpers=helpers,
                 new_ordinary_methods=batch['ordinary'], execution_inferred=False)

@@ -135,6 +135,60 @@ class SelectedCalls(unittest.TestCase):
         self.assertRaises(ValueError, self.check)
 
 
+    def as_static(self):
+        code = bytes.fromhex('2ab80006b1')
+        self.classes[4]['access'] = self.raw[4].access = 1
+        self.member.update(name='release', descriptor='(Lj/Caller;)V')
+        self.raw[4].methods[0].update(name='release', descriptor='(Lj/Caller;)V', access=9)
+        self.raw[4].code = lambda _: dict(bytes=b'\xb1')
+        self.selected['23'].update(name='release', descriptor='(Lj/Caller;)V', code_sha256=sha256(b'\xb1').hexdigest())
+        self.raw[2].methods[0]['descriptor'] = '()V'
+        self.raw[2].code = lambda _: dict(bytes=code)
+        self.method.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest())
+        self.edge.update(opcode=184, member=self.member.copy())
+        return {'boom_m23', 'boom_m23_body'}
+
+    def test_retained_static_helper(self):
+        self.assertEqual(self.check(self.as_static()), [
+            dict(caller=5, PC=1, end_PC=4, target=23, owner=4, label='boom_m23')])
+
+    def test_static_entry_and_body_both_required(self):
+        for label in self.as_static():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.check({label})
+
+    def test_static_flags_and_owner(self):
+        symbols = self.as_static()
+        for access in (1, 8, 10, 12, 0x29, 0x109, 0x409):
+            with self.subTest(access=access), patch.dict(self.raw[4].methods[0], access=access):
+                self.assertRaises(ValueError, self.check, symbols)
+        for access in (0, 0x201):
+            with patch.dict(self.raw[4].__dict__, access=access), patch.dict(self.classes[4], access=access):
+                self.assertRaises(ValueError, self.check, symbols)
+
+    def test_static_helper_cannot_be_special(self):
+        symbols = self.as_static()
+        self.member['name'] = self.edge['member']['name'] = '<clinit>'
+        self.raw[4].methods[0]['name'] = self.selected['23']['name'] = '<clinit>'
+        self.assertRaises(ValueError, self.check, symbols)
+
+    def test_static_helper_in_another_object(self):
+        call, = self.check(self.as_static())
+        call['adapter_RVA'] = 100
+        obj = dict(verified=True, runtime_functions=[(100, 159, 66)])
+        result = dict(entry=100, body=240, owner=320, ensure=500)
+        with patch.object(L.MIXED, 'static_entry', return_value=result) as entry:
+            self.assertEqual(L._static_entries(None, {}, [call, call], [obj]), {23: result})
+            entry.assert_called_with(None, {}, {100: 159}, call)
+            with self.assertRaises(ValueError):
+                L._static_entries(None, {}, [dict(call, adapter_RVA=240)], [obj])
+
+    def test_reject_ambiguous_or_unverified_helper_frame(self):
+        valid = dict(verified=True, runtime_functions=[(100, 159, 66)])
+        for objects in ([valid, valid], [dict(valid, verified=False)]):
+            with self.assertRaises(ValueError):
+                L._static_entries(None, {}, [], objects)
+
     def as_constructor(self):
         code = bytes.fromhex('bb000359b70006b0')
         self.classes[4]['access'] = self.raw[4].access = 1

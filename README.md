@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/JNA_SAMPLE_TIME.md) · 无账号服务端已读到采样时间戳，当前停在 OSHI 关闭时间戳引用的 `close()`。
+[最新进展](docs/OSHI_REFERENCE_CLOSE.md) · 已越过时间戳引用释放，当前停在 `queryCounter()` 读取计数器类型。
 
 ## 文档
 

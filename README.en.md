@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JNA_SAMPLE_TIME.md) · The server now reads the sample timestamp, then stops at `close()` on the OSHI timestamp reference.
+[Latest progress](docs/OSHI_REFERENCE_CLOSE.md) · The server released the timestamp reference and reached the counter type check in `queryCounter()`.
 
 ## Documentation (Chinese)
 
