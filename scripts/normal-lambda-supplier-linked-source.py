@@ -3,6 +3,7 @@ from collections import Counter
 import hashlib
 import importlib.util
 from pathlib import Path
+import re
 import struct
 
 
@@ -36,6 +37,39 @@ def project(record, normal, changes, inherited, selection, before, after):
     plan = record['contract']
     return _project(record, normal, changes, inherited, selection, before, after,
                     (plan['implementation_member'], plan['boxing_member']))
+
+
+def project_static_reference(record, normal, changes, inherited, selection, before, after):
+    """Bind a zero-argument static reference factory to its exact selected Java body."""
+    plan = record['contract']
+    host, target = plan['host'], plan['implementation_member']
+    handle = plan['implementation']
+    result = plan['implementation_result']
+    require(plan['rule'] == 'normal-lambda-static-reference-v1' and 'boxing_member' not in plan
+            and plan['factory_descriptor'] == '()Ljava/util/function/Supplier;'
+            and plan['sam_name'] == 'get' and plan['sam_descriptor'] == '()Ljava/lang/Object;'
+            and plan['sam_result'] == 'Ljava/lang/Object;'
+            and plan['captures'] == plan['sam_arguments'] == plan['implementation_arguments']
+            == plan['instantiated_arguments'] == [] and record['layout']['fields'] == [],
+            'Expected an uncaptured static reference Supplier')
+    require(result == plan['instantiated_result'] and isinstance(result, str)
+            and re.fullmatch(r'\[*(?:L[^.;\[\s]+;)|\[+[BCDFIJSZ]', result)
+            and plan['instantiated_descriptor'] == handle['descriptor'] == target['descriptor'] == '()' + result
+            and handle['reference_kind'] == 6 and handle['name'] == target['name']
+            and handle['owner'] == target['owner'] == host['name'] and target['class_id'] == host['class_id']
+            and target['access'] & 0x508 == 8 and target['name'] not in ('<init>', '<clinit>')
+            and plan['binding_label'] == f"boom_batch_call_{host['class_id']}_{plan['constant']}_186",
+            'Static implementation must match its original host and result type')
+    uid = target['method']
+    expected = dict(class_id=target['class_id'], name=target['name'], descriptor=target['descriptor'],
+                    source_sha256=target['class_sha256'], code_sha256=target['code_sha256'])
+    require(selection['selected_methods'].get(str(uid)) == expected
+            and all(f'boom_m{uid}{suffix}' in selection['selected_function_sha256'] for suffix in ('', '_body')),
+            'Missing or different original static implementation')
+    require([(m['name'], m['descriptor']) for m in record['methods']] ==
+            [('<init>', '()V'), ('$capture', plan['factory_descriptor']), ('get', plan['sam_descriptor'])],
+            'Expected the exact generated constructor, factory and reference method')
+    return _project(record, normal, changes, inherited, selection, before, after, (target,))
 
 
 def project_private(record, normal, changes, inherited, selection, before, after):

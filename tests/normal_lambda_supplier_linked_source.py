@@ -72,6 +72,54 @@ class LinkedSupplierTests(unittest.TestCase):
     def project(self):
         return L.project(self.g, self.normal, self.changes, self.inherited, self.selection, self.before, self.after)
 
+    def static_plan(self, result='Ljava/lang/Long;'):
+        plan = self.g['contract']
+        del plan['boxing_member']
+        plan.update(rule='normal-lambda-static-reference-v1', implementation_result=result,
+                    instantiated_result=result, instantiated_descriptor='()' + result)
+        target = plan['implementation_member']
+        target['descriptor'] = plan['implementation']['descriptor'] = '()' + result
+        self.selection.update(selected_methods={'8': dict(class_id=3, name=target['name'],
+                              descriptor=target['descriptor'], code_sha256=target['code_sha256'],
+                              source_sha256=target['class_sha256'])},
+                              selected_function_sha256={'boom_m8': 'a' * 64, 'boom_m8_body': 'b' * 64})
+        return plan
+
+    def static_dispatch(self):
+        return L.project_static_reference(self.g, self.normal, self.changes, self.inherited,
+                                          self.selection, self.before, self.after)
+
+    def test_static_reference_links_without_boxing(self):
+        self.static_plan()
+        plan = self.static_dispatch()
+        self.assertEqual(set(plan['entries']), {'boom_batch_call_3_7_186', 'boom_m15', 'boom_m16',
+                                                'boom_m8', 'boom_m8_body'})
+        image = Image(plan)
+        L.verify(image, image.symbols, plan)
+        image.symbols['boom_m8_body'] = 0
+        self.assertRaises(ValueError, L.verify, image, image.symbols, plan)
+
+    def test_static_array_result_and_rejected_primitive(self):
+        self.static_plan('[[I')
+        self.assertEqual(self.static_dispatch()['method'], 16)
+        self.g['contract']['implementation_result'] = 'I'
+        self.assertRaises(ValueError, self.static_dispatch)
+
+    def test_static_source_and_member_cannot_drift(self):
+        p = self.static_plan()
+        for obj, change in [(p, dict(captures=['Ljava/lang/Object;'])), (p, dict(boxing_member={})),
+                            (p, dict(binding_label='boom_batch_call_3_6_186')),
+                            (p['implementation'], dict(reference_kind=7)),
+                            (p['implementation_member'], dict(access=2)),
+                            (p['implementation_member'], dict(class_id=4)),
+                            (p['implementation_member'], dict(descriptor='()J')),
+                            (self.selection['selected_methods']['8'], dict(code_sha256='f' * 64)),
+                            (self.selection, dict(selected_function_sha256={'boom_m8': 'a' * 64})),
+                            (self.g['layout'], dict(fields=[{}])),
+                            (self.g['methods'][1], dict(name='other'))]:
+            with self.subTest(change=change), patch.dict(obj, change):
+                self.assertRaises(ValueError, self.static_dispatch)
+
     def test_both_object_call_modes_and_original_targets(self):
         plan = self.project()
         self.assertEqual([r['target'] for r in plan['tables']], [16, 7, 7])
