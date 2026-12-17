@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/STACK_WALK_HIDDEN_LAMBDA.md) · The native server now passes the previous stack walk and stops while creating a lambda that accepts a float array.
+[Latest progress](docs/STATIC_REFERENCE_CONSUMER.md) · Assembly for the float-array callback is ready for integration. The native server still needs to be relinked and tested.
 
 ## Documentation (Chinese)
 

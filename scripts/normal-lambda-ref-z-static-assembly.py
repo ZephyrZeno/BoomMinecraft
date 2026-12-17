@@ -207,7 +207,11 @@ def _all_method_PCs(g, text):
         facts[name] = dict(UID=mid, Code_SHA256=method['code_sha256'],
             calls=[dict(PC=o['pc'], opcode=o['opcode'], member=raw.member(o['operand']['Constant']))
                    for o in ops if o['opcode'] in (182, 183, 184, 185)], return_PC=ops[-1]['pc'])
-        check(ops[-1]['opcode'] == (177 if name == '<init>' else 176), 'Actual reference/void return opcode')
+        if name == g['contract']['sam_name'] and g['contract']['sam_result'] == 'V':
+            check(method['descriptor'].endswith(')V') and ops[-1]['opcode'] == 177,
+                  'Expected a void SAM return')
+        else:
+            check(ops[-1]['opcode'] == (177 if name == '<init>' else 176), 'Actual reference/void return opcode')
         tail = f' jmp lambda_m{mid}_done\n'
         change(tail, BASE.pc_source(mid, ops[-1]['pc']) + tail, name + ' actual return')
         if name == '<init>':

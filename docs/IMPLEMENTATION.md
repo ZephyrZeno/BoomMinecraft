@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 接收引用参数的静态 Consumer（v1176）
+
+[浮点数组回调](STATIC_REFERENCE_CONSUMER.md)记录了原版目标方法、汇编桥接和分派表的验证结果。尚未在新程序中运行该回调。
+
 ## 类栈遍历中的隐藏 Lambda 帧（v1175）
 
 [隐藏帧验证与三次原生启动](STACK_WALK_HIDDEN_LAMBDA.md)记录了调用者查询的修复，以及原版 `ayo` 初始化中尚未接通的 `Consumer`。

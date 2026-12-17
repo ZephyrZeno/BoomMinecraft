@@ -2,8 +2,8 @@
 
 Single sites retain their existing reference or exact-primitive source rule.
 The additive shared branch requires every original method/Code/PC occurrence
-and preserves one factory identity. Only reference SAM/results and exact int/float
-captures are admitted by this profile; no numeric adaptation or boxing occurs.
+and preserves one factory identity. A noncapturing Consumer may also forward
+a single reference to an exact void implementation without boxing.
 """
 import copy
 import importlib.util
@@ -30,7 +30,26 @@ _shared,SHARED_SOURCE_INVERSE=H.project(C.site,[
      'source_instruction=occurrences[0],source_instructions=occurrences,binding_label=')],dict(RULE=SHARED_RULE))
 
 
+def reference_consumer(plan):
+    """Permit Object -> T checkcast, including array T, with no result conversion."""
+    if (plan.get('rule') != C.RULE or plan.get('captures') != []
+            or plan.get('factory_descriptor') != '()Ljava/util/function/Consumer;'
+            or plan.get('interface', {}).get('name') != 'java/util/function/Consumer'
+            or plan.get('sam_name') != 'accept' or plan.get('sam_descriptor') != '(Ljava/lang/Object;)V'
+            or plan.get('sam_arguments') != ['Ljava/lang/Object;']
+            or not all(plan.get(k) == 'V' for k in ('sam_result', 'instantiated_result', 'implementation_result'))):
+        return False
+    args = plan.get('instantiated_arguments', [])
+    if len(args) != 1 or not C.reference(args[0]) or args != plan.get('implementation_arguments'):
+        return False
+    target = plan['implementation']
+    return (target['reference_kind'] == 6 and target['descriptor'] == plan['instantiated_descriptor']
+            == '(' + args[0] + ')V' and plan['implementation_member']['descriptor'] == target['descriptor'])
+
+
 def domain(plan):
+    if reference_consumer(plan):
+        return True
     return (plan['rule']in(C.RULE,SHARED_RULE,E.RULE)and plan['implementation']['reference_kind']==6
         and all(C.reference(t)or t in('I','F')for t in plan['captures'])
         and all(C.reference(t)for t in plan['sam_arguments']+plan['instantiated_arguments'])
@@ -47,7 +66,7 @@ def site(sources,host,constant):
     else:
         params,_=C.P.signature(raw.symbol(constant)['InvokeDynamic']['descriptor'])
         plan=E.primitive_site(sources,host,constant)if any(not C.reference(t)for t in params)else H.MODULE.site(sources,host,constant)
-    require(domain(plan),'Only static reference SAM/results and exact int/float captures within16 value cells are admitted')
+    require(domain(plan),'Expected a static reference result or an exact noncapturing reference Consumer')
     return plan
 
 

@@ -1,4 +1,4 @@
-"""Check linked dispatch and direct calls for static, non-capturing Function factories."""
+"""Check linked dispatch and direct calls for non-capturing Function and Consumer factories."""
 from collections import Counter
 import hashlib
 import importlib.util
@@ -17,6 +17,27 @@ TABLES = _load('normal-lambda-bound-supplier-tables')
 CALLS = _load('original-dispatch-callers-linked')
 require = CALLS.require
 APPLY = ('apply', '(Ljava/lang/Object;)Ljava/lang/Object;')
+ACCEPT = ('accept', '(Ljava/lang/Object;)V')
+CONSUMER = 'java/util/function/Consumer'
+
+
+def _consumer_target(contract, proof, selection, cohort):
+    """Bind the erased interface declaration and the concrete target independently."""
+    require(cohort.reference_consumer(contract), 'Expected an exact static reference Consumer')
+    declarations = proof['SAM_original_declarations']
+    require(len(declarations) == 1, 'Ambiguous Consumer declaration')
+    declaration = declarations[0]
+    interface = contract['interface']
+    require(declaration['UID'] == proof['SAM_original_UID'] and declaration['holder'] == interface['class_id']
+            and declaration['original_Class_SHA256'] == interface['source_sha256']
+            and (declaration['name'], declaration['descriptor']) == ACCEPT
+            and declaration['access'] & 0x409 == 0x401, 'Consumer declaration differs')
+    member = contract['implementation_member']
+    target = selection['selected_methods'].get(str(member['method']))
+    require(target and all(member[k] == contract['implementation'][k] for k in ('owner', 'name', 'descriptor'))
+            and all(member[k] == target[k] for k in ('class_id', 'name', 'descriptor', 'code_sha256'))
+            and member['class_sha256'] == target['source_sha256']
+            and member['access'] & 0x508 == 8, 'Missing or different Consumer implementation')
 
 
 def project(records, normal, changes, inherited, selection, before, after):
@@ -25,32 +46,38 @@ def project(records, normal, changes, inherited, selection, before, after):
     require(ids and ids == sorted(set(ids)), 'Expected distinct, ordered receiver classes')
     facts = normal['per_record']
     sam = facts[str(ids[0])]['SAM_original_UID']
+    family = records[0]['contract']['interface']['name']
+    require(family in ('java/util/function/Function', CONSUMER), 'Unexpected functional interface')
+    signature = ACCEPT if family == CONSUMER else APPLY
+    cohort = _load('normal-lambda-static-cohort-source') if family == CONSUMER else None
     targets, fallback, sites, edges = {}, {}, [], []
     declarations, virtual = {}, set()
     for record in records:
         cid, p = record['type_id'], record['contract']
         source, interface = p['source_instruction'], p['interface']
         proof = facts[str(cid)]
-        ctor, factory, apply = record['methods']
+        ctor, factory, bridge = record['methods']
         host, cp = p['host']['class_id'], p['constant']
         label = f'boom_batch_call_{host}_{cp}_186'
-        require(interface['name'] == 'java/util/function/Function' and not p['captures']
+        require(interface['name'] == family and not p['captures']
                 and p['implementation']['reference_kind'] == 6 and p['implementation_member']['access'] & 8
                 and proof['host_type_id'] == host and proof['interface_type_id'] == interface['class_id']
                 and proof['SAM_original_UID'] == sam and p['binding_label'] == label
                 and all(m['class_id'] == cid for m in record['methods'])
                 and (ctor['name'], ctor['descriptor']) == ('<init>', '()V')
-                and (factory['name'], factory['descriptor']) == ('$capture', '()Ljava/util/function/Function;')
-                and (apply['name'], apply['descriptor']) == (p['sam_name'], p['sam_descriptor']) == APPLY,
-                'Inconsistent static Function factory')
+                and (factory['name'], factory['descriptor']) == ('$capture', f'()L{family};')
+                and (bridge['name'], bridge['descriptor']) == (p['sam_name'], p['sam_descriptor']) == signature,
+                'Inconsistent static Lambda factory')
+        if family == CONSUMER:
+            _consumer_target(p, proof, selection, cohort)
         uid, pc = source['method'], source['pc']
         caller = selection['selected_methods'][str(uid)]
         require(caller['class_id'] == host and caller['code_sha256'] == source['code_sha256']
                 and type(pc) is int and pc >= 0, 'Factory caller differs from original Code')
         sites.append(dict(caller=uid, PC=pc, end_PC=pc + 5, label=label, factory=factory['id']))
-        targets[cid] = apply['id']
+        targets[cid] = bridge['id']
         edges.extend([(ctor['id'], record['object_constructor']['method']),
-                      (factory['id'], ctor['id']), (apply['id'], p['implementation_member']['method'])])
+                      (factory['id'], ctor['id']), (bridge['id'], p['implementation_member']['method'])])
         fallback[cid] = (host, cp, record['object_constructor']['class_id'], interface['class_id'])
     require(len({a for a, _ in edges}) == len(edges) and len({s['label'] for s in sites}) == len(ids)
             and len({(s['caller'], s['PC']) for s in sites}) == len(ids), 'Repeated factory or method')
@@ -65,7 +92,7 @@ def project(records, normal, changes, inherited, selection, before, after):
                 and change['appended_receiver_types'] == ids and count == n + len(ids),
                 'Receiver interval or table identity changed')
         if method == sam:
-            require(table['interface'], 'Function.apply requires an interface table')
+            require(table['interface'], 'Functional method requires an interface table')
             supplied.add(tid)
         else:
             # Interface bridges may resolve inherited Object members as well.
@@ -76,10 +103,10 @@ def project(records, normal, changes, inherited, selection, before, after):
         prefix = TABLES.S.table_prefix(before, tid, n)
         suffix = ''.join(f" DWORD {r['receiver']},0\n QWORD OFFSET boom_m{r['target']}\n" for r in rows)
         require(TABLES.S.table_prefix(after, tid, count) == prefix + suffix,
-                'Different retained prefix or appended Function target')
+                'Different retained prefix or appended Lambda target')
         tables[tid] = dict(id=tid, old_rows=n, new_rows=count, method=method, appended=rows,
                            prefix_sha256=hashlib.sha256(prefix.encode()).hexdigest())
-    require(wanted and supplied == wanted, 'Incomplete Function.apply coverage')
+    require(wanted and supplied == wanted, 'Incomplete functional method coverage')
     actual = []
     for row in inherited:
         cid, uid = row['type_id'], row['resolved_UID']

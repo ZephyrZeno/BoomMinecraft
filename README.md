@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/STACK_WALK_HIDDEN_LAMBDA.md) · 原生服务端已通过此前的栈遍历，当前停在接收浮点数组的 Lambda 创建处。
+[最新进展](docs/STATIC_REFERENCE_CONSUMER.md) · 已生成浮点数组回调的汇编，待重新链接并验证原生服务端启动。
 
 ## 文档
 
