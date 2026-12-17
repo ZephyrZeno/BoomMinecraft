@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/STATIC_REFERENCE_CONSUMER.md) · 已生成浮点数组回调的汇编，待重新链接并验证原生服务端启动。
+[最新进展](docs/STATIC_CONSUMER_LAUNCH.md) · 原生服务端已越过浮点数组回调，当前停在 Guava 初始化哈希函数时。
 
 ## 文档
 

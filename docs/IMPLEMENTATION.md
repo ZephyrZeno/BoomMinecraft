@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 浮点数组回调接入原生启动（v1177）
+
+[三次原生启动和类初始化失败记录](STATIC_CONSUMER_LAUNCH.md)说明了回调接入结果，以及 Guava 向 JDK 请求哈希函数时遇到的构造器缺口。
+
 ## 接收引用参数的静态 Consumer（v1176）
 
 [浮点数组回调](STATIC_REFERENCE_CONSUMER.md)记录了原版目标方法、汇编桥接和分派表的验证结果。尚未在新程序中运行该回调。
