@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/BMH_LONG_ARGUMENT.md) · 服务端启动已越过 `BMH.reinvoke`。下一份 `MH.invoke` 动态类已通过翻译预检，尚待编译接入。
+[最新进展](docs/MH_LONG_ARGUMENT.md) · 原生服务端已读到 Windows 性能计数器，当前停在 JDK 的 `GetVolumePathName0`。
 
 ## 文档
 

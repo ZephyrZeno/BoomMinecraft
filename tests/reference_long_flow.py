@@ -107,6 +107,31 @@ class LongComposition(unittest.TestCase):
             with patch.dict(row, change), self.assertRaises(ValueError):
                 fix.plan('long')
 
+    def test_raw_site_review_with_an_mh_reader(self):
+        api = load('derived-lambdaform-reference-long-integration-source')
+        sites = [row[2] for row in EMIT.PLAN.plan(self.proof, 6, 'proof')]
+        carrier = dict(slots=[dict(definition=dict(runtime_type_id=6), call_sites=sites)])
+        ids = dict(Object=4591, I=109940, J=109941, D=109943, V=109944)
+        sorts = bytearray(109945)
+        for key, value in ((4591, 1), (4941, 1), (6, 1), (109940, 6), (109941, 7),
+                           (109943, 9), (109944, 10)):
+            sorts[key] = value
+        namespace = dict(slots=[dict(type_id=6)], type_capacity=len(sorts))
+        pool = dict(type_capacity=len(sorts), canonical_type_ids=ids, source_epoch=23, namespace_token=7)
+        blocks = []
+        for cp, result in ((5, 4591), (6, 109941)):
+            vector = f'boom_derived_sigpoly_types_6_{cp}'
+            blocks.append(f'boom_derived_sigpoly_site_6_{cp} DWORD 04953484Dh,1,64,2\n'
+                          f' DWORD 1,{result},6,{cp}\n QWORD OFFSET {vector}\n QWORD 23,7,0\n'
+                          f'{vector} DWORD 4591\n')
+        args = (self.shape, carrier, namespace, pool, sorts, ''.join(blocks))
+        with patch.dict(api._review_sites.__globals__, original=lambda ns: (self.proof, self.raw)):
+            rows = api.review_sites(*args)
+            self.assertEqual([(r['CP'], r['result']) for r in rows], [(5, 4591), (6, 109941)])
+            sorts[109941] = 1
+            with self.assertRaises(ValueError):
+                api.review_sites(*args)
+
     def test_template_and_metadata_use_the_same_mh_owner(self):
         fixture = reference.integration.fields.FieldTables()
         fixture.setUp()

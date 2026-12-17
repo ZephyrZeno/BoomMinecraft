@@ -80,10 +80,35 @@ def check_unit(io, unit, role, source):
     require(not os.path.samefile(left, right), 'Independent object outputs required')
 
 
+def definition_bank(io, context):
+    directory = context['units']['hidden-definition-bank-data']['assembly']
+    bank_text = io.checked(directory).read_text('utf8')
+    header = re.findall(r'^ QWORD (\d+),(\d+)\n DWORD 32,24,16,8$', bank_text, re.M)
+    require(len(header) == 1, 'Expected one definition bank header')
+    return tuple(map(int, header[0])), directory
+
+
 def assemble_group(io, context, row, output, assembler, bank):
+    require(not output.exists(), 'Fresh group directory required')
+    return assemble_definition(io, context, row, output, assembler, bank, EMIT.support(row['family']))
+
+
+def render_support(support, context, sources, *args):
+    """Reuse the caller's checked source set or open one local provider scope."""
+    if sources is not None:
+        return support.assembly(sources, *args)
+    paths = context['prefix']['base']
+    batch, plan = Path(paths['batch']), Path(paths['plan'])
+    with support.F.C.S.base_scope(batch, plan):
+        return support.assembly(support.F.C.Sources(batch, plan), *args)
+
+
+def assemble_definition(io, context, row, output, assembler, bank, support, *, sources=None,
+                        projector=None):
+    """Project one compiler carrier and build its paired code and initialization objects."""
     family, group = row['family'], row['group']
-    projector = SPREAD if family == 'spread' else REFERENCE
-    support = EMIT.support(family)
+    if projector is None:
+        projector = SPREAD if family == 'spread' else REFERENCE
     parent, namespace = context['actual_parent_ref'], group['namespace']
     local, emission, carrier = (io.read(ref) for ref in (namespace, row['emission'], row['carrier']))
     require(emission['verified'] and emission['all_actual_canonical_emission_JSON_equal']
@@ -94,7 +119,7 @@ def assemble_group(io, context, row, output, assembler, bank):
             and local['class_file'] == carrier['raw_Classfile'] == local['templates'][-1]['class_file'],
             'The compiled carrier must belong to its exact class and namespace')
     exports = entry_points(carrier['slots'], local['slots'])
-    output.mkdir()
+    output.mkdir(exist_ok=True)
     parts, inverses = [], []
     for slot in carrier['slots']:
         require(io.read(slot['emission']) == io.read(slot['canonical_emission']), 'Compiler outputs differ')
@@ -113,10 +138,8 @@ def assemble_group(io, context, row, output, assembler, bank):
         Context_pass=inverse, original_PC_and_reference_maps_retained=True, Native_executed=False, full_game_ready=False))
     epoch, token = bank
     root = local['new_failure_root_spans'][0]
-    paths = context['prefix']['base']
-    with support.F.C.S.base_scope(Path(paths['batch']), Path(paths['plan'])):
-        sources = support.F.C.Sources(Path(paths['batch']), Path(paths['plan']))
-        result = support.assembly(sources, local, carrier, group['definition_source'], epoch, token, root['symbol'])
+    result = render_support(support, context, sources, local, carrier, group['definition_source'],
+                            epoch, token, root['symbol'])
     init = output/'support-source-a'
     init.mkdir()
     support_asm = io.save(init/'definition-support.asm', result.pop('assembly'))
@@ -151,11 +174,7 @@ def assemble(io, context, assembler, batch_ref, emission_ref, output, *, progres
             'Fresh ignored project output required')
     batch, emission = io.read(batch_ref), io.read(emission_ref)
     check_batch(context, batch, emission, batch_ref)
-    directory = context['units']['hidden-definition-bank-data']['assembly']
-    bank_text = io.checked(directory).read_text('utf8')
-    header = re.findall(r'^ QWORD (\d+),(\d+)\n DWORD 32,24,16,8$', bank_text, re.M)
-    require(len(header) == 1, 'Expected one definition bank header')
-    bank = tuple(map(int, header[0]))
+    bank, directory = definition_bank(io, context)
     inputs = [io.artifact(p) for p in (__file__, EMIT.__file__, assembler.__file__)]
     inputs += [batch_ref, emission_ref, emission['namespace'], directory, *emission['inputs']]
     for ref in inputs:
