@@ -112,6 +112,20 @@ def interface_method(sources, table, sites):
     return owner['id'], signature, abstract
 
 
+def _same_input(recorded, current):
+    """A relocated receipt can name the same verified file through a directory junction."""
+    if recorded == current:
+        return True
+    if not (isinstance(recorded, dict) and isinstance(current, dict)
+            and isinstance(recorded.get('path'), str) and isinstance(current.get('path'), str)
+            and Path(recorded['path']).is_absolute() and Path(current['path']).is_absolute()
+            and dict(recorded, path=current['path']) == current):
+        return False
+    # checked() resolves junctions and verifies size and hashes against each receipt.
+    # A second copy with identical bytes is still a different compiler input.
+    return T.A.checked(recorded) == T.A.checked(current)
+
+
 def named_interface_target(sources, table, record, signature):
     """Apply the original resolver to a named class and its loader-qualified ancestry."""
     named = _load('named-generated-dispatch-source')
@@ -130,9 +144,9 @@ def named_interface_target(sources, table, record, signature):
     proof = json.loads(T.A.checked(proof_ref).read_bytes())
     reservation = json.loads(T.A.checked(proof['link_plan']).read_bytes())
     links = json.loads(T.A.checked(links_ref).read_bytes())
-    require(proof['verified'] and proof['original_Classfile'] == ref and proof['complete_COFF_equal']
+    require(proof['verified'] and _same_input(proof['original_Classfile'], ref) and proof['complete_COFF_equal']
             and proof['complete_method_emission_equal'] and proof['original_Code_CP_PC_and_exception_ranges_preserved']
-            and reservation['verified'] and reservation['link_plan'] == links_ref
+            and reservation['verified'] and _same_input(reservation['link_plan'], links_ref)
             and reservation['proposed_ClassID'] == cid
             and reservation['proposed_method_UIDs'] == [m['id'] for m in record['methods']]
             and links['definition_key'] == record['compiler_definition_key'],

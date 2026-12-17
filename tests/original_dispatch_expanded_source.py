@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -16,6 +17,42 @@ spec.loader.exec_module(D)
 
 def receiver(cid, parent=1, *methods):
     return dict(type_id=cid, class_id=cid, class_mirror=dict(superclass=parent), methods=list(methods))
+
+
+class NamedCompilerInputs(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.original = root / 'definition.class'
+        self.original.write_bytes(b'original')
+        self.current = D.T.A.artifact(self.original)
+        self.subdir = root / 'other'
+        self.subdir.mkdir()
+        # Exercise the production resolver without requiring junction privileges.
+        self.alias = dict(self.current, path=str(self.subdir / '..' / self.original.name))
+
+    def test_resolved_alias_preserves_the_original_receipt(self):
+        self.assertNotEqual(self.alias['path'], self.current['path'])
+        self.assertTrue(D._same_input(self.alias, self.current))
+        self.assertTrue(D._same_input(self.current, self.alias))
+
+    def test_identical_copy_is_not_the_original_input(self):
+        copy = self.subdir / self.original.name
+        copy.write_bytes(self.original.read_bytes())
+        self.assertFalse(D._same_input(self.current, D.T.A.artifact(copy)))
+
+    def test_alias_cannot_hide_different_metadata(self):
+        for ref in (dict(self.alias, digest=dict(self.alias['digest'], size=2)),
+                    dict(self.alias, digest=dict(self.alias['digest'], sha256='b' * 64)),
+                    dict(self.alias, extra='unrecorded'), dict(self.alias, path='definition.class')):
+            with self.subTest(ref=ref):
+                self.assertFalse(D._same_input(ref, self.current))
+
+    def test_resolved_path_must_still_match_the_original_bytes(self):
+        self.original.write_bytes(b'modified')
+        with self.assertRaisesRegex(ValueError, 'Changed source artifact'):
+            D._same_input(self.alias, self.current)
 
 
 class NamedInterfaceDispatch(unittest.TestCase):
