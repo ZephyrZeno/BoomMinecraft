@@ -15,7 +15,7 @@ SUPPORT = load('derived-lambdaform-ordinary-field-support-source')
 SPECIAL = load('derived-lambdaform-special-support-source')
 BOUND = load('derived-lambdaform-bound-typed-support-source')
 REFERENCE = load('derived-lambdaform-reference-typed-support-source')
-SUPPORT_BY_FAMILY = {'field': SUPPORT, 'special': SPECIAL, 'bound_double': BOUND,
+SUPPORT_BY_FAMILY = {'field': SUPPORT, 'special': SPECIAL, 'bound_double': BOUND, 'bound_long': BOUND,
                      'reference_double': REFERENCE, 'typed': REFERENCE}
 TOOLS = FLOW.ROUTE.GROUPS.K.CAP.B
 require = FLOW.require

@@ -80,6 +80,10 @@ def reserve_bound_double(io, sources, context, preflight_ref, proof_ref, binding
     return _reserve('bound_double', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
 
 
+def reserve_bound_long(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
+    return _reserve('bound_long', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
+
+
 def reserve_reference_double(io, sources, context, preflight_ref, proof_ref, binding, view, *, capacity=8):
     return _reserve('reference_double', io, sources, context, preflight_ref, proof_ref, binding, view, capacity=capacity)
 
@@ -89,12 +93,14 @@ def reserve_typed(io, sources, context, preflight_ref, proof_ref, binding, view,
 
 
 TYPED_RESERVATIONS = {'bound_double': reserve_bound_double, 'reference_double': reserve_reference_double,
-                      'typed': reserve_typed}
+                      'bound_long': reserve_bound_long, 'typed': reserve_typed}
 
 
 def typed_signature(family, descriptor):
-    """Keep the original Object/int profile distinct from either double profile."""
+    """Keep each typed entry in its own descriptor domain."""
     require(family in TYPED_RESERVATIONS, 'Unknown typed handle family')
+    if family == 'bound_long':
+        return ROUTE.BOUND.long_signature(descriptor)
     args, result = ROUTE.TYPED.signature(descriptor, allow_double=family != 'typed')
     require(args[0] == OBJECT and (('D' in args or result == 'D') == (family != 'typed')),
             'The handle receiver and descriptor must match the source family')
@@ -105,7 +111,7 @@ def check_typed_definition(family, proof):
     """Validate the owner and every signature, including non-terminal calls."""
     require(family in TYPED_RESERVATIONS, 'Unknown typed handle family')
     reader = ROUTE.FAMILIES[family]
-    owner = reader.BOUND if family == 'bound_double' else reader.OWNER
+    owner = reader.BOUND if family in ('bound_double', 'bound_long') else reader.OWNER
     shape = proof['entry_shape']
     args, result = typed_signature(family, '(' + ''.join(shape['parameter_descriptors'])
                                    + ')' + shape['entry_result_descriptor'])
@@ -113,7 +119,10 @@ def check_typed_definition(family, proof):
             and proof['entry_result_descriptor'] == result and shape['parameter_descriptors'] == args
             and shape['invoke_sites'], 'Expected the original typed declaration and invocation sites')
     for site in shape['invoke_sites']:
-        reader.signature(site['invocation_descriptor'], allow_zero_user=True, allow_double=family != 'typed')
+        if family == 'bound_long':
+            reader.long_signature(site['invocation_descriptor'], allow_zero_user=True)
+        else:
+            reader.signature(site['invocation_descriptor'], allow_zero_user=True, allow_double=family != 'typed')
     return shape
 
 
@@ -131,6 +140,7 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
             'typed': ('typed_reference_dataflow_source', 'Original MH composition using Object and int'),
             'reference_double': ('typed_reference_dataflow_source', 'Original MH composition using double'),
             'bound_double': ('typed_bound_dataflow_source', 'Original BMH entry using double'),
+            'bound_long': ('typed_bound_dataflow_source', 'Original BMH entry returning long'),
         }[family]
     else:
         require(family == 'special' and reader.double_proof(proof),

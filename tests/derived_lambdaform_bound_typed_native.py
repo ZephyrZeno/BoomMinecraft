@@ -1,7 +1,7 @@
 """Execute original BMH ASM with typed argv/signature capture and ASM peers.
 
 Peers are controlled, not original MH objects, a managed heap, GC or the game.
-An independent replay checks argument types, Java int truncation and raw double argument and result bits.
+An independent replay checks argument types, Java int truncation and raw 64-bit result bits.
 """
 from pathlib import Path
 import argparse,importlib.util,json
@@ -39,11 +39,16 @@ def expected_calls(shape,bindings,parameters,results,caller):
             field,receiver=fields[op['operand']['Constant']],stack.pop();assert receiver==parameters[0]
             stack.append(U64.from_address(receiver+field['offset']).value)
         elif opcode==182:
-            cp=op['operand']['Constant'];descriptor=sites[cp]['invocation_descriptor'];types,result=F.signature(descriptor,allow_zero_user=True,allow_double=F.double_shape(shape))
+            cp=op['operand']['Constant'];descriptor=sites[cp]['invocation_descriptor']
+            if shape['entry_result_descriptor'] == 'J':
+                types,result=F.long_signature(descriptor,allow_zero_user=True)
+            else:
+                types,result=F.signature(descriptor,allow_zero_user=True,allow_double=F.double_shape(shape))
             args=[stack.pop()for _ in types][::-1];receiver=stack.pop();ret=S.return_type_id(descriptor)
             records.append([receiver,len(types),ret,caller,cp,2,len(types)+1,0,receiver,*args])
             if result!='V':stack.append(results[len(records)-1]&0xffffffff if result=='I'else results[len(records)-1])
-        elif opcode==175:
+        elif opcode in (173, 175):
+            assert opcode == {'J': 173, 'D': 175}[shape['entry_result_descriptor']]
             assert len(stack)==1 and stack.pop()==results[-1]
         elif opcode==177:assert not stack
         else:raise AssertionError('Separate native replay required for opcode '+str(opcode))
@@ -91,15 +96,21 @@ DOUBLE_BITS = (0, 0x8000000000000000, 1, 0x8000000000000001, 0x0010000000000000,
                0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000012345678, 0xfff80000abcdef01)
 
 
+# Include sign changes, both sides of the 32-bit boundary and independent high/low words.
+LONG_BITS = (0, 1, 0x7fffffff, 0x80000000, 0xffffffff, 0x100000000,
+             0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff,
+             0x0123456789abcdef, 0xfedcba9876543210)
+
+
 def expected_return(shape, values):
     result = shape['entry_result_descriptor']
-    assert result in ('V', 'D')
-    return values[-1] if result == 'D' else 0
+    assert result in ('V', 'D', 'J')
+    return 0 if result == 'V' else values[-1]
 
 
 VARIATIONS="""variations=[(parameters,defaults)]
-    if shape['entry_result_descriptor']=='D':
-        for value in DOUBLE_BITS:
+    if shape['entry_result_descriptor'] in ('D','J'):
+        for value in (LONG_BITS if shape['entry_result_descriptor']=='J' else DOUBLE_BITS):
             variations.append((parameters, defaults[:-1]+[value]))
     for index,descriptor in enumerate(shape['parameter_descriptors']):
         if descriptor in ('I','D'):
@@ -118,7 +129,7 @@ _run,SUITE_SOURCE_INVERSE=F.H.project(BASE.run,[
     ("return g['poly_count'].value==len(expected)and all(list(records[i*RECORD_WORDS:i*RECORD_WORDS+len(row)])==row for i,row in enumerate(expected))",
      "return g['poly_count'].value==len(expected)and all(list(records[i*RECORD_WORDS:i*RECORD_WORDS+len(row)])==row for i,row in enumerate(expected))and types_match(g,shape)")
 ],dict(F=F,expected_calls=expected_calls,peers=peers,types_match=types_match,__file__=__file__,
-       DOUBLE_BITS=DOUBLE_BITS,expected_return=expected_return))
+       DOUBLE_BITS=DOUBLE_BITS,LONG_BITS=LONG_BITS,expected_return=expected_return))
 
 
 def run(args):
@@ -134,7 +145,8 @@ def run(args):
     value.update(exact_int_argument_bits_and_type_vectors_checked=True,original_Object_and_int_GC_maps_separately_checked=True,
                  double_argument_positions=double_inputs,argv_unchanged=True,
                  double_argument_bits_checked=list(DOUBLE_BITS) if double_inputs else [],
-                 real_void_result_ignores_peer_RAX=not is_double,
+                 real_void_result_ignores_peer_RAX=definition['entry_result_descriptor']=='V',
+                 long_result_bits_checked=list(LONG_BITS) if definition['entry_result_descriptor']=='J' else [],
                  double_result_bits_checked=list(DOUBLE_BITS) if is_double else [],native_suite_Source_inverse=SUITE_SOURCE_INVERSE)
     value['inputs'] += [F.A.artifact(BASE.__file__),F.A.artifact(S.__file__),F.A.artifact(F.__file__)]
     for ref in value['inputs']:F.A.checked(ref)

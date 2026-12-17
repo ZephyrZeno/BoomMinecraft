@@ -109,6 +109,21 @@ def relocations(section, start, end, uid, expected):
     return calls
 
 
+def check_long_maps(shape, entry):
+    """Compare the JVM reference state before every instruction with the emitted maps."""
+    program = shape['program']
+    maps = [{k: row[k] for k in ('pc', 'local_slots', 'operand_values')}
+            for row in entry['reference_maps']]
+    require(entry['name'] == 'reinvoke' and entry['descriptor'] ==
+            '(' + ''.join(shape['parameter_descriptors']) + ')J'
+            and shape['entry_result_descriptor'] == 'J' and len(program) >= 2
+            and [op['opcode'] for op in program[-2:]] == [182, 173]
+            and [row['pc'] for row in maps] == [op['pc'] for op in program]
+            and maps == shape['expected_reference_maps']
+            and maps[-2]['operand_values'] and not maps[-1]['operand_values'],
+            'Bound long reference maps do not match the original invokeBasic and lreturn')
+
+
 def review(io, namespace, carrier, unit, proof):
     """Verify logical or stack-guarded entries and report offsets for the selected object."""
     require(proof['verified'] and namespace['slots'] and len(namespace['slots']) == len(carrier['slots']),
@@ -119,8 +134,9 @@ def review(io, namespace, carrier, unit, proof):
         families = namespace['source_families']
         shape = proof['entry_shape']
         wide = shape['entry_result_descriptor'] == 'D' or 'D' in shape['parameter_descriptors']
-        require(families in (['reference_double'], ['bound_double'], ['typed'])
-                and wide == (families != ['typed'])
+        require(families in (['reference_double'], ['bound_double'], ['typed'], ['bound_long'])
+                and wide == (families in (['reference_double'], ['bound_double']))
+                and (shape['entry_result_descriptor'] == 'J') == (families == ['bound_long'])
                 and proof['invoke_declaration']['declaration_uid'] == 46746,
                 'Expected a matching typed invokeBasic definition')
         recover = source_calls
@@ -142,6 +158,8 @@ def review(io, namespace, carrier, unit, proof):
     for original, compiled in zip(namespace['slots'], carrier['slots'], strict=True):
         require(original['type_id'] == compiled['definition']['runtime_type_id'], 'Mismatched generated caller')
         expected = recover(proof, compiled)
+        if namespace['source_families'] == ['bound_long']:
+            check_long_maps(proof['entry_shape'], compiled['methods'][0])
         for assigned, method, ops, wanted in zip(original['methods'], compiled['methods'], programs, expected,
                                                  strict=True):
             uid = assigned['id']

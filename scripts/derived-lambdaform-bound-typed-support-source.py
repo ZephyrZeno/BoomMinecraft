@@ -14,19 +14,27 @@ BASE=load('bound_typed_support_retained','derived-reference-lambdaform-multidoma
 T=load('bound_typed_support_sort_table','derived-reference-lambdaform-int-support-source.py')
 B,L,H,require=BASE.B,BASE.L,BASE.H,F.require
 TYPE_IDS=dict(T.TYPE_IDS,D=109943)
+LONG_ID = 109941
 
 
 def check_current_types(assembly, type_capacity):
     model=T.check_current_types(assembly,type_capacity)
     require(model['canonical_type_ids']['D']==TYPE_IDS['D'], 'Expected the original double type ID')
+    require(model['canonical_type_ids']['J'] == LONG_ID, 'Expected the original long type ID')
     return model
 
 
 def argument_types(descriptor,*,allow_zero_user=False):
+    if descriptor.endswith(')J'):
+        args, _ = F.long_signature(descriptor, allow_zero_user=allow_zero_user)
+        return [TYPE_IDS['Object']] * len(args)
     return [TYPE_IDS['Object'if p==F.OBJECT else p]for p in F.signature(descriptor,allow_zero_user=allow_zero_user,allow_double=True)[0]]
 
 
 def return_type_id(descriptor):
+    if descriptor.endswith(')J'):
+        F.long_signature(descriptor, allow_zero_user=True)
+        return LONG_ID
     return TYPE_IDS[{F.OBJECT:'Object','I':'I','V':'V','D':'D'}[F.signature(descriptor,allow_zero_user=True,allow_double=True)[1]]]
 
 

@@ -48,6 +48,10 @@ def bound_partition(namespace):
     return _typed_partition(namespace, 'bound_double')
 
 
+def bound_long_partition(namespace):
+    return _typed_partition(namespace, 'bound_long')
+
+
 def reference_partition(namespace):
     return _typed_partition(namespace, 'reference_double')
 
@@ -78,6 +82,8 @@ def _renderers(partition, owner, profile):
 project_queries, project_frames, QUERY_INVERSE, FRAME_INVERSE = _renderers(partition, OWNER, PROFILE)
 bound_queries, bound_frames, BOUND_QUERY_INVERSE, BOUND_FRAME_INVERSE = _renderers(
     bound_partition, R.F.ROUTE.BOUND.BOUND, R.F.ROUTE.BOUND.PROFILE)
+bound_long_queries, bound_long_frames, LONG_QUERY_INVERSE, LONG_FRAME_INVERSE = _renderers(
+    bound_long_partition, R.F.ROUTE.BOUND.BOUND, R.F.ROUTE.BOUND.PROFILE)
 reference_queries, reference_frames, REFERENCE_QUERY_INVERSE, REFERENCE_FRAME_INVERSE = _renderers(
     reference_partition, R.F.ROUTE.TYPED.OWNER, R.F.ROUTE.TYPED.PROFILE)
 typed_queries, typed_frames, TYPED_QUERY_INVERSE, TYPED_FRAME_INVERSE = _renderers(

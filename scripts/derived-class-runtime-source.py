@@ -183,6 +183,10 @@ def _special_double_pair(slot):
 
 
 def _bound_double_pair(slot):
+    _typed_wide_pair(slot, long_result=False)
+
+
+def _typed_wide_pair(slot, *, long_result):
     """Match the runtime name, proof key and both Code hashes to one owner."""
     reference = slot.get('typed_reference_dataflow_source')
     bound = slot.get('typed_bound_dataflow_source')
@@ -197,9 +201,16 @@ def _bound_double_pair(slot):
     shape = source['entry_shape']
     parameters = shape['parameter_descriptors']
     result = shape['entry_result_descriptor']
-    schema = 'double_arguments' if 'D' in parameters else 'terminal_double'
+    if long_result:
+        require(bound and entry['name'] == 'reinvoke' and result == 'J'
+                and 1 <= len(parameters) <= 31 and all(p == 'Ljava/lang/Object;' for p in parameters),
+                'Expected a bound long result with Object parameters')
+        schema = 'terminal_long'
+    else:
+        require(('D' in parameters or result == 'D') and result in ('D', 'V', 'I', 'Ljava/lang/Object;'),
+                'Expected a double argument or result')
+        schema = 'double_arguments' if 'D' in parameters else 'terminal_double'
     require(source['verified'] and source['schema'] == f'source_bound_{family}_{schema}_v1'
-            and ('D' in parameters or result == 'D') and result in ('D', 'V', 'I', 'Ljava/lang/Object;')
             and source['raw_class_name'] == owner
             and source['profile'] == slot['definition_profile'] and source['class_file'] == slot['class_file']
             and source['class_file']['digest']['sha256'] == slot['source_sha256']
@@ -208,7 +219,7 @@ def _bound_double_pair(slot):
             and source['entry_result_descriptor'] == result
             and entry['descriptor'] == '(' + ''.join(parameters) + ')' + result
             and source['invoke_declaration'] == dict(holder=4941, declared_slot=4, declaration_uid=46746),
-            'Typed double entry, signature and initializer must match the original source')
+            'Typed entry, signature and initializer must match the original source')
 
 
 def _slot_shape(slot,type_id,method_uid,field_uid):
@@ -238,7 +249,9 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     require(len(methods)==2 and [(m['id'],m['class_id'],m['ordinal'])for m in methods]==
             [(method_uid,type_id,0),(method_uid+1,type_id,1)],'Two append-only method identities')
     generic=slot.get('definition_profile')=='lambdaform-mh-static-entry'
-    if generic and (methods[0]['descriptor'].endswith(')D') or
+    if generic and slot.get('typed_bound_dataflow_source') and methods[0]['descriptor'].endswith(')J'):
+        _typed_wide_pair(slot, long_result=True)
+    elif generic and (methods[0]['descriptor'].endswith(')D') or
                     ((slot.get('typed_bound_dataflow_source') or slot.get('typed_reference_dataflow_source'))
                      and 'D' in methods[0]['descriptor'])):
         _bound_double_pair(slot)

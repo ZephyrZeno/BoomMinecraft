@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 绑定方法句柄的 long 返回值（v1168）
+
+已接入 `LambdaForm$BMH.reinvoke` 的 64 位整数返回路径，三次独立诊断均定位到连续两次调用的 `LambdaForm$MH.invoke`。[原始字节码、汇编与启动验证](BMH_LONG_RESULT.md)。
+
 ## 从启动报告自动选择方法（v1167）
 
 自动选择器回放了两组真实编译请求，三次独立诊断定位到返回 `long` 的 `LambdaForm$BMH.reinvoke`。[批次验证与当前停点](ENTRY_BATCH_EXPANSION.md)。

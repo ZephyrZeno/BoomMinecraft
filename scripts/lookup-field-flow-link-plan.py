@@ -101,7 +101,7 @@ def bound_calls(proof, slots, compiled_slots, reviewed, table, *, family='bound_
     api = R.TYPED_HANDLES[family]
     result_descriptor = shape['entry_result_descriptor']
     entry_descriptor = '(' + ''.join(shape['parameter_descriptors']) + ')' + result_descriptor
-    terminal = {'D': 175, 'I': 172, 'V': 177, api.F.OBJECT: 176}
+    terminal = {'D': 175, 'J': 173, 'I': 172, 'V': 177, api.F.OBJECT: 176}
     require(result_descriptor in terminal
             and proof['invoke_declaration'] == dict(holder=4941, declared_slot=4, declaration_uid=46746)
             and proof['classdata_member']['method'] == 47111 and len(slots) == len(compiled_slots) > 0,
@@ -113,6 +113,8 @@ def bound_calls(proof, slots, compiled_slots, reviewed, table, *, family='bound_
             and shape['program'][-1]['opcode'] == terminal[result_descriptor] and calls[-1][0] + 3 == shape['return_PC'],
             'Expected invokeBasic followed by its exact return and one original ClassData call')
     types = api.T
+    if family == 'bound_long':
+        require(table['canonical_type_ids'].get('J') == types.LONG_ID, 'Wrong canonical long identity')
     require(all(table['canonical_type_ids'][k] == v for k, v in types.TYPE_IDS.items()),
             'Wrong canonical signature types')
     descriptors = {s['constant']: s['invocation_descriptor'] for s in shape['invoke_sites']}

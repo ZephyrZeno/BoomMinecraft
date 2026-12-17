@@ -26,9 +26,10 @@ REFERENCE_KEY = 'typed_reference_dataflow_source'
 REFERENCE = load('derived-lambdaform-reference-typed-integration-source')
 BOUND_KEY = 'typed_bound_dataflow_source'
 BOUND = load('derived-lambdaform-bound-typed-integration-source')
-TYPED_HANDLES = {'bound_double': BOUND, 'reference_double': REFERENCE, 'typed': REFERENCE}
+TYPED_HANDLES = {'bound_double': BOUND, 'bound_long': BOUND, 'reference_double': REFERENCE, 'typed': REFERENCE}
 FAMILY_SOURCES = {'field': (F.FIELD, KEY), 'special': (F.ROUTE.SPECIAL, SPECIAL_KEY),
                   'bound_double': (F.ROUTE.BOUND, BOUND_KEY),
+                  'bound_long': (F.ROUTE.BOUND, BOUND_KEY),
                   'typed': (F.ROUTE.TYPED, REFERENCE_KEY),
                   'reference_double': (F.ROUTE.TYPED, REFERENCE_KEY)}
 
@@ -146,7 +147,8 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
     raw = R.F.C.I.Source(blob)
     name, frames = R.F.F.original_methods(blob)
     expected = {'field': 'java/lang/invoke/LambdaForm$MH', 'special': 'java/lang/invoke/LambdaForm$DMH',
-                'bound_double': F.ROUTE.BOUND.BOUND, 'reference_double': F.ROUTE.TYPED.OWNER,
+                'bound_double': F.ROUTE.BOUND.BOUND, 'bound_long': F.ROUTE.BOUND.BOUND,
+                'reference_double': F.ROUTE.TYPED.OWNER,
                 'typed': F.ROUTE.TYPED.OWNER}
     require(group['family'] in expected and name == raw.name == expected[group['family']]
             and len(frames) == len(raw.methods) == 2 and group['preparation'] == preparation,
@@ -159,10 +161,10 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
         return classes, inputs
 
     producer, inverse = R._project, R.FLOW.PRODUCER_INVERSE
-    if group['family'] in ('special', 'bound_double'):
+    if group['family'] in ('special', 'bound_double', 'bound_long'):
         # Preserve named fields and derive the bootstrap identity from this class.
-        reader = {'special': 'derived-lambdaform-special-source',
-                  'bound_double': 'derived-lambdaform-bound-typed-source'}[group['family']]
+        reader = ('derived-lambdaform-special-source' if group['family'] == 'special'
+                  else 'derived-lambdaform-bound-typed-source')
         changes = [(row['before'], row['after'].replace(
             "F=load('derived-lambdaform-reference-typed-source')",
             f"F=load('{reader}')")) for row in inverse['edits']]
@@ -271,6 +273,8 @@ def replay_handle(io, context, sources, kernel_origin, preflight_ref, preparatio
                      (emission.get('real_double_arguments_preserved') and
                       emission.get('double_arguments_not_references_in_all_maps')))
                 and (shape['entry_result_descriptor'] != 'D' or emission.get('terminal_double_results_untraced'))
+                and (family != 'bound_long' or (emission.get('family') == family
+                                                and emission.get('terminal_long_results_untraced')))
                 and (shape['entry_result_descriptor'] != 'V' or emission.get('real_void_return_preserved'))
                 and emission['intermediate_and_result_reference_maps_checked']
                 and emission['all_discovered_reference_fields_preserved'] and emission['all_original_invocations_preserved']

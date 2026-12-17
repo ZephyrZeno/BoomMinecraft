@@ -22,12 +22,15 @@ SPECIAL = load('derived-lambdaform-special-source')
 BOUND = load('derived-lambdaform-bound-typed-source')
 GROUPS = load('lookup-class-request-groups')
 F, require = BATCH.F, BATCH.require
-FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD, special=SPECIAL, bound_double=BOUND,
+FAMILIES = dict(long=F, spread=SPREAD, typed=TYPED, field=FIELD, special=SPECIAL, bound_double=BOUND, bound_long=BOUND,
                 reference_double=TYPED)
 
 
 def proof_schema(family, shape=None):
     reader = FAMILIES[family]
+    if family == 'bound_long':
+        require(shape is None or shape['entry_result_descriptor'] == 'J', 'Expected a bound long result')
+        return reader.LONG_SCHEMA
     if family not in ('bound_double', 'reference_double'):
         return reader.SCHEMA
     if shape is None:
@@ -42,6 +45,8 @@ def family_for_raw(raw):
     require(body is not None, 'Missing original method body')
     if getattr(raw, 'name', None) == BOUND.BOUND:
         shape = BOUND.entry_shape(raw)
+        if shape['entry_result_descriptor'] == 'J':
+            return 'bound_long'
         require(BOUND.double_shape(shape), 'Expected a bound double argument or result')
         return 'bound_double'
     if raw.methods[0]['name'] == 'invokeSpecial':
@@ -90,7 +95,7 @@ def qualify(io, sources, group, target, clean_pe):
     raw = F.C.I.Source(io.checked(cls).read_bytes())
     family = family_for_raw(raw)
     expected = {'special': 'java/lang/invoke/LambdaForm$DMH',
-                'bound_double': BOUND.BOUND}.get(family, 'java/lang/invoke/LambdaForm$MH')
+                'bound_double': BOUND.BOUND, 'bound_long': BOUND.BOUND}.get(family, 'java/lang/invoke/LambdaForm$MH')
     require(raw.name == group['original_name'] == expected, 'Unexpected original LambdaForm family')
     reader = FAMILIES[family]
     proof = reader.qualify(sources, replay['observed_build'], group['captures'][0])

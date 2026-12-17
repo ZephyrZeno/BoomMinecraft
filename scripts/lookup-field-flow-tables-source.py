@@ -93,6 +93,10 @@ def append_bound(bank, old, namespace, names):
     return _append_typed(bank, old, namespace, names, 'bound_double', R.F.ROUTE.BOUND.BOUND, _bound)
 
 
+def append_bound_long(bank, old, namespace, names):
+    return _append_typed(bank, old, namespace, names, 'bound_long', R.F.ROUTE.BOUND.BOUND, _bound)
+
+
 def append_reference(bank, old, namespace, names):
     return _append_typed(bank, old, namespace, names, 'reference_double', R.F.ROUTE.TYPED.OWNER, _reference)
 
@@ -105,7 +109,8 @@ def project_verified(io, context, preparation, emission_ref, machine_ref, output
     """Render only the family whose complete source and assembly have just been replayed."""
     family = view['batch_groups'][0]['family']
     layouts = {'field': (append, T.APPEND_INVERSE), 'special': (append_special, SPECIAL_INVERSE),
-               'bound_double': (append_bound, BOUND_INVERSE), 'typed': (append_typed, REFERENCE_INVERSE),
+               'bound_double': (append_bound, BOUND_INVERSE), 'bound_long': (append_bound_long, BOUND_INVERSE),
+               'typed': (append_typed, REFERENCE_INVERSE),
                'reference_double': (append_reference, REFERENCE_INVERSE)}
     require(family in layouts, 'Unexpected definition family')
     append_slots, append_inverse = layouts[family]

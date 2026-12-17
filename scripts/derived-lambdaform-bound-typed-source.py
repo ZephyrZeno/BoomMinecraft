@@ -1,4 +1,4 @@
-"""Qualify field-backed BMH dataflow with exact double arguments and results.
+"""Qualify field-backed BMH dataflow with typed inputs and exact terminal results.
 
 Original final fields, casts, invokeBasic CPs and ClassData remain source-bound.
 The existing bytecode backend owns Code emission. Captured oops are never Code.
@@ -18,6 +18,7 @@ R,L,C,N,M,F,A,H,P=BASE.R,BASE.L,BASE.C,BASE.N,BASE.M,BASE.F,BASE.A,BASE.H,BASE.P
 require,PROFILE,mixed_occupancy=BASE.require,BASE.PROFILE,BASE.mixed_occupancy
 SCHEMA='source_bound_BMH_exact_Object_int_dataflow_v1'
 DOUBLE_SCHEMA='source_bound_BMH_terminal_double_v1'
+LONG_SCHEMA='source_bound_BMH_terminal_long_v1'
 DOUBLE_ARGUMENT_SCHEMA='source_bound_BMH_double_arguments_v1'
 OBJECT='Ljava/lang/Object;'
 BOUND='java/lang/invoke/LambdaForm$BMH'
@@ -168,7 +169,42 @@ def double_flow(owner):
 _double_entry, DOUBLE_FLOW_INVERSE = double_flow(BOUND)
 
 
+def long_signature(descriptor, *, allow_zero_user=False):
+    """Keep the bound long result separate from double and long arguments."""
+    args, result = C.P.signature(descriptor)
+    require((args or allow_zero_user) and len(args) <= 31 and all(p == OBJECT for p in args)
+            and result == 'J', 'Expected Object arguments and a primitive long result')
+    return args, result
+
+
+def _terminal_long(code, program, position, stack, expression):
+    require(not stack and position == len(program) - 2 and program[-1]['opcode'] == 173,
+            'The bound long invocation must feed lreturn directly')
+    require(code['max_stack'] >= 2, 'A long result needs two Java stack slots')
+    stack.append(dict(kind='long', type='J', expression=expression))
+
+
+# Reuse the original CP, receiver, local and per-instruction root checks. Only
+# the final call can produce a category-2 value, and it cannot be duplicated.
+_long_entry, LONG_FLOW_INVERSE = H.project(BASE.entry_shape, [
+    SHARED_EDITS[0], SHARED_EDITS[1], SHARED_EDITS[4],
+    ("""if member['descriptor'].endswith(')I'):
+                stack.append(dict(kind='int', type='I', expression=expression))
+            else:
+                stack.append(reference('java/lang/Object', expression))""",
+     'terminal_long(code, program, position, stack, expression)'),
+    (SHARED_EDITS[7][0], """elif opcode == 173:
+            result = pop('long')['expression']
+            require(not stack and position == len(program) - 1, 'A terminal lreturn is required')"""),
+    SHARED_EDITS[8],
+], dict(signature=long_signature, OBJECT=OBJECT, N=N, terminal_long=_terminal_long))
+
+
 def entry_shape(raw):
+    if raw.methods and raw.methods[0]['descriptor'].endswith(')J'):
+        require(getattr(raw, 'name', None) == BOUND and raw.methods[0]['name'] == 'reinvoke',
+                'Expected a bound reinvoke entry returning long')
+        return _long_entry(raw)
     if raw.methods and uses_double(raw.methods[0]['descriptor']):
         require(getattr(raw, 'name', None) == BOUND, 'Expected a bound LambdaForm using double')
         return _double_entry(raw)
@@ -181,6 +217,8 @@ _qualify,QUALIFIER_SOURCE_INVERSE=H.project(R.qualify,[
 
 
 def schema_for(shape):
+    if shape['entry_result_descriptor'] == 'J':
+        return LONG_SCHEMA
     if 'D' in shape['parameter_descriptors']:
         return DOUBLE_ARGUMENT_SCHEMA
     return DOUBLE_SCHEMA if shape['entry_result_descriptor']=='D' else SCHEMA
@@ -192,7 +230,8 @@ def qualify(sources,parent,capture):
     proof.update(schema=schema_for(proof['entry_shape']),entry_result_descriptor=proof['entry_shape']['entry_result_descriptor'],
                  input_parameter_descriptors=proof['entry_shape']['parameter_descriptors'],
                  signature_domains=len(proof['entry_shape']['invoke_sites']),synthetic_reference_result=False,
-                 ordered_call_expressions_preserved=True,dataflow_Source_inverse=(DOUBLE_FLOW_INVERSE if double_shape(proof['entry_shape'])
+                 ordered_call_expressions_preserved=True,dataflow_Source_inverse=(LONG_FLOW_INVERSE if proof['entry_shape']['entry_result_descriptor'] == 'J'
+                                          else DOUBLE_FLOW_INVERSE if double_shape(proof['entry_shape'])
                                           else DATAFLOW_SOURCE_INVERSE),
                  qualifier_Source_inverse=QUALIFIER_SOURCE_INVERSE)
     proof['inputs'] += [A.artifact(module.__file__)for module in(BASE,R,P,H,P.MIX)]

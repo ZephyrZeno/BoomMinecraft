@@ -71,6 +71,8 @@ def review_sites(shape,carrier,namespace,bspc,sorts,assembly):
     proof,raw=original(namespace);require(shape==proof['entry_shape'],'Original typed dataflow shape required')
     require(len(sorts)==bspc['type_capacity']==namespace['type_capacity'],'Complete current type sort domain required')
     ids=bspc['canonical_type_ids'];require(all(ids[k]==v for k,v in T.TYPE_IDS.items())and sorts[ids['Object']]==1 and sorts[ids['I']]==6 and sorts[ids['D']]==9 and sorts[ids['V']]==10 and sorts[4941]==1,'Original canonical Object/int/double/void/MH identities required')
+    if shape['entry_result_descriptor'] == 'J':
+        require(ids.get('J') == T.LONG_ID and sorts[ids['J']] == 7, 'Expected the canonical long sort')
     expected={row['constant']:row for row in shape['invoke_sites']};require(expected and len(expected)==len(shape['invoke_sites'])and len(carrier['slots'])==len(namespace['slots']),'Every original CP and reserved caller required')
     rows=[]
     for slot,reserved in zip(carrier['slots'],namespace['slots']):
