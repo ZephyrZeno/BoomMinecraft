@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 卷信息和磁盘空间查询（v1174）
+
+[四个磁盘查询接口和栈遍历诊断](WINDOWS_VOLUME_INFO.md)记录了原版启动结果和当前被拒绝的隐藏栈帧。
+
 ## Windows 卷路径查询（v1173）
 
 [Windows 卷路径查询](WINDOWS_VOLUME_PATH.md)记录了汇编实现、字符串表绑定修正和三次原版启动结果。当前停在 `GetVolumeInformation0`。
