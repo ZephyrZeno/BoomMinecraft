@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已执行 Log4j 发起的 JMX 查询，当前在转发给拦截器时停止，游戏的 `main()` 尚未执行。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 JMX 查询，当前停在 Log4j 注册管理对象前的检查，游戏的 `main()` 尚未执行。
 
 ## 文档
 

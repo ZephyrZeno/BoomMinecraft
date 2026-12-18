@@ -11,6 +11,30 @@ R = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(R)
 
 
+class OwnerSelection(unittest.TestCase):
+    def setUp(self):
+        self.rows = [dict(method_id=7, class_id=3, class_sha256='a' * 64),
+                     dict(method_id=8, class_id=1, class_sha256='b' * 64),
+                     dict(method_id=9, class_id=3, class_sha256='a' * 64)]
+        self.known = dict(class_id=1, source_sha256='b' * 64)
+
+    def test_owners_are_unique_sorted_and_exclude_existing_states(self):
+        self.assertEqual(R.required_classes(self.rows, []), [1, 3])
+        self.assertEqual(R.required_classes(self.rows, [self.known]), [3])
+        self.assertEqual(R.required_classes(self.rows, [self.known, dict(class_id=3, source_sha256='a' * 64)]), [])
+
+    def test_class_identity_conflict(self):
+        self.assertRaises(ValueError, R.required_classes, self.rows, [dict(self.known, source_sha256='c' * 64)])
+        self.rows[2]['class_sha256'] = 'c' * 64
+        self.assertRaises(ValueError, R.required_classes, self.rows, [])
+
+    def test_duplicate_or_invalid_owner_request(self):
+        self.assertRaises(ValueError, R.required_classes, self.rows, [self.known, self.known])
+        self.assertRaises(ValueError, R.required_classes, self.rows * 2, [])
+        for key, value in [('method_id', False), ('class_id', -1), ('class_sha256', 'abcd')]:
+            self.assertRaises(ValueError, R.required_classes, [dict(self.rows[0], **{key: value})], [])
+
+
 class ReadinessTests(unittest.TestCase):
     def setUp(self):
         self.model = dict(schema='mhn_raw_Java_call_target_source_v1', ABI=1,

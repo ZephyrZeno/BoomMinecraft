@@ -213,3 +213,90 @@ class ExpandedCalls(unittest.TestCase):
         self.assertRaises(ValueError, self.plan)
         self.methods = self.methods[:1]
         self.assertRaises(ValueError, self.plan)
+
+    def test_inherited_static_in_added_initializer(self):
+        child = ClassFile('Child', 2, [])
+        child.parent = 'Data'
+        self.data.access = self.data.cls['access'] = 1
+        self.data.methods[0]['access'] |= 0x10
+        self.files['Child'] = child
+        self.classes.append(child.cls)
+        self.host.refs[2]['owner'] = 'Child'
+        self.assertEqual(replay(self)[11][0]['label'], 'boom_m21')
+        with patch.object(child, 'parent', 'Child'):
+            self.assertRaises(ValueError, replay, self)
+        with patch.dict(self.data.methods[1], access=10):
+            self.assertRaises(ValueError, replay, self)
+        del self.previous['21']
+        self.assertRaises(ValueError, replay, self)
+        self.add(self.data, 1)
+        self.assertEqual(replay(self)[11][0]['kind'], 'original-code')
+
+
+def replay(fixture, imports=(), sites=None, new_sites=None):
+    previous = dict(selected_methods=fixture.previous)
+    current = dict(selected_methods=fixture.previous | fixture.added, dispatch_rows_pruned=False,
+                   selected_String_concat_sites=sites or {})
+    added = dict(selected_methods=fixture.added, selected_dispatch_sites={},
+                 selected_String_concat_sites=new_sites or {})
+    delta = dict(verified_unchanged_prefix_and_explicit_additions=True, source_map_additions=added)
+    machine = dict(verified=True, complete_COFF_equal=True, available_imports=list(imports),
+                   diagnostic_imports=[], absent_imports=[])
+    return C.replay(fixture, fixture.request, fixture.methods, previous, current, delta, machine, {})
+
+
+class ExternalCalls(unittest.TestCase):
+    raw = ExpandedCalls.raw
+    lookup = ExpandedCalls.lookup
+
+    def setUp(self):
+        self.host = ClassFile('Host', 0, [(10, 'run', '()V', 9, 'b80001 b80001 04 ba00020000 57 b1')])
+        data = ClassFile('Data', 1, [(20, 'tick', '()V', 0x109, None)])
+        self.host.refs[1] = dict(owner='Data', name='tick', descriptor='()V', interface=False)
+        self.files = {f.name: f for f in (self.host, data)}
+        self.classes = [self.host.cls, data.cls]
+        self.previous, self.added, self.methods = {}, {}, []
+        self.summary = dict(string_concat=dict(bootstrap=dict(conversion_methods={})))
+        descriptor = '(I)Ljava/lang/String;'
+        factory = dict(name='makeConcat', owner=C.CONCAT.OWNER, reference_kind=6,
+                       interface=False, descriptor=C.CONCAT.BOOTSTRAPS['makeConcat'])
+        self.source = dict(bootstrap=factory, descriptor=descriptor, arguments=[])
+        self.host.symbol = {2: dict(InvokeDynamic=self.source)}.__getitem__
+        start = C.SOURCE._method(self, self.host.cls, 0, self.previous)[0]
+        self.request = C.SOURCE.discover_roots(self, dict(selected_methods=self.previous), [start])
+        self.request['dispatch_rows_pruned'] = False
+        ExpandedCalls.add(self, self.host, 0)
+        self.native = dict(kind='native_declaration', caller_method=10, caller_class=0, opcode=184,
+                           constant=1, label='boom_m20', descriptor='()V', resolved_method=20)
+        self.label = 'boom_batch_call_0_2_186'
+        self.concat = dict(kind='invokedynamic', caller_method=10, caller_class=0, opcode=186,
+                           constant=2, label=self.label, descriptor=descriptor, resolved_method=None,
+                           protocol=factory['owner'] + '.' + factory['name'] + factory['descriptor'])
+        self.methods[0]['bindings'] = [self.native, self.native, self.concat]
+        self.site = dict(label=self.label, source=deepcopy(self.source), class_sha256=start['origin']['sha256'],
+                         caller_methods=[10], caller_class=0, constant=2, descriptor=descriptor,
+                         opcode=186, diagnostic=None,
+                         plan=C.CONCAT.expand(self.source, {}, {}, C.CONCAT.parser()))
+        self.sites = {self.label: self.site}
+
+    def test_external_calls_keep_every_pc_for_new_and_reused_concat(self):
+        expected = [(0, 'boom_m20'), (3, 'boom_m20'), (7, self.label)]
+        for imports, added in [(['boom_m20'], self.sites), (['boom_m20', self.label], {})]:
+            plan = replay(self, imports, self.sites, added)
+            self.assertEqual([(c['PC'], c['label']) for c in plan[10]], expected)
+
+    def test_unavailable_external_procedures(self):
+        for imports in (['boom_m20'], [self.label]):
+            self.assertRaises(ValueError, replay, self, imports, self.sites)
+
+    def test_external_method_and_recipe_must_match(self):
+        for row, key, value in [(self.native, 'resolved_method', 21), (self.native, 'descriptor', '()I'),
+                                (self.concat, 'protocol', 'other'), (self.site, 'plan', {}),
+                                (self.site, 'caller_methods', [11]), (self.source['bootstrap'], 'reference_kind', 5)]:
+            with self.subTest(key=key), patch.dict(row, {key: value}):
+                self.assertRaises(ValueError, replay, self, ['boom_m20'], self.sites, self.sites)
+
+    def test_binding_count_must_match_repeated_invocations(self):
+        for count in (1, 3):
+            self.methods[0]['bindings'] = [self.native] * count + [self.concat]
+            self.assertRaises(ValueError, replay, self, ['boom_m20'], self.sites, self.sites)

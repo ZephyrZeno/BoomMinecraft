@@ -50,6 +50,30 @@ def validated_prefix(previous, model):
     return prefix
 
 
+def required_classes(requests, states):
+    """Return the missing declaring classes for an original Code selection.
+
+    Virtual targets can enter the batch without any instruction that triggers
+    their class initializer. Ask the normal selector for their states before
+    projecting call targets. This does not mark a method or class ready.
+    """
+    existing = {}
+    for state in states:
+        cid = state['class_id']
+        need(type(cid) is int and cid >= 0 and cid not in existing, 'Invalid or duplicate Class state')
+        existing[cid] = state['source_sha256']
+    owners, methods = {}, set()
+    for row in requests:
+        uid, cid, digest = row['method_id'], row['class_id'], row['class_sha256']
+        need(type(uid) is int and uid >= 0 and uid not in methods, 'Invalid or repeated original method')
+        need(type(cid) is int and cid >= 0 and isinstance(digest, str) and HEX.fullmatch(digest),
+             'Invalid original declaring Class')
+        need(owners.setdefault(cid, digest) == digest and existing.get(cid, digest) == digest,
+             'Declaring Class differs from original Code')
+        methods.add(uid)
+    return sorted(owners.keys() - existing.keys())
+
+
 def project(previous, model, selection, originals, procedures):
     """Bind ordinary original method facts to exact selected entry/body hashes.
 

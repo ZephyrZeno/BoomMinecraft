@@ -1,6 +1,7 @@
 """Build a complete linked-call check for a replay with direct and late-bound invokes."""
 import hashlib
 import importlib.util
+from collections import Counter
 from pathlib import Path
 
 
@@ -8,6 +9,17 @@ _spec = importlib.util.spec_from_file_location('linked_call_source', Path(__file
 SOURCE = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(SOURCE)
 IR = SOURCE.IR
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location('linked_' + name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+DISPATCH = _load('original-dispatch-callers-linked')
+CONCAT = _load('verify-batch-concat')
 
 
 def require(ok, message):
@@ -31,6 +43,11 @@ def expanded(sources, request, methods, sites, previous, added):
     Only fresh member resolution can establish a direct invokevirtual. A label
     or a target ID supplied by an earlier call plan is insufficient.
     """
+    calls = _original_calls(sources, request, methods, previous)
+    return _batch(methods, calls, sites, previous, added, _direct(calls))
+
+
+def _original_calls(sources, request, methods, previous):
     roots = request['original_method_roots']
     require(request['verified'] and roots and not request['deferred_UIDs']
             and request['dispatch_rows_pruned'] is False, 'Incomplete entry request')
@@ -58,12 +75,141 @@ def expanded(sources, request, methods, sites, previous, added):
     calls = walk['calls']
     require([c for c in calls if c['caller'] in original] == request['calls'],
             'Original entry calls changed during selection')
-    direct = {(c['caller'], c['PC']) for c in calls
-              if c['opcode'] == 182 and c['kind'] in ('original-code', 'selected')}
-    return _batch(methods, calls, sites, previous, added, direct)
+    return calls
 
 
-def _batch(methods, calls, sites, previous, added, direct):
+def _direct(calls):
+    return {(c['caller'], c['PC']) for c in calls
+            if c['opcode'] == 182 and c['kind'] in ('original-code', 'selected')}
+
+
+def _static_parent(sources, method, call, selected, previous):
+    """Resolve a public static class method from its original symbolic subclass."""
+    member = call['member']
+    caller = sources.classes[method['Class']]
+    need = member['name'], member['descriptor']
+    require(call['opcode'] == 184 and not member['interface'] and need[0] not in ('<init>', '<clinit>')
+            and sources.raw(caller).member(call['constant']) == member, 'Expected original static Methodref')
+    cls = sources.lookup(caller['origin']['loader'], member['owner'])
+    visited = set()
+    while cls is not None:
+        cid, origin = cls['id'], cls['origin']
+        require(cid not in visited and not origin.get('generated') and not cls['access'] & 0x200,
+                'Expected an acyclic original superclass chain')
+        raw = sources.raw(cls)
+        require(raw.name == cls['name'] and raw.access == cls['access']
+                and len(raw.methods) == len(cls['method_ids']), 'Different static owner inventory')
+        hits = [i for i, m in enumerate(raw.methods) if (m['name'], m['descriptor']) == need]
+        if hits:
+            require(visited and len(hits) == 1, 'Expected exactly one inherited declaration')
+            target, _, code = SOURCE._method(sources, cls, hits[0], selected)
+            require(code and target['already_selected_Code'] and target['access'] & 0xF == 9,
+                    'Selected public static Java target required')
+            uid = target['UID']
+            return dict(call, defining_class=cid, target=uid,
+                        kind='selected' if str(uid) in previous else 'original-code')
+        visited.add(cid)
+        cls = sources.lookup(origin['loader'], raw.parent) if raw.parent else None
+    raise ValueError('Missing inherited static method')
+
+
+def _concat(sources, method, call, site, binding):
+    cid, uid = method['Class'], method['UID']
+    cp = call['operand']['Constant']
+    host = sources.classes[cid]
+    raw = sources.raw(host)
+    source = raw.symbol(cp)['InvokeDynamic']
+    factory = source['bootstrap']
+    descriptor = CONCAT.BOOTSTRAPS.get(factory['name'])
+    label = f'boom_batch_call_{cid}_{cp}_186'
+    require(descriptor and factory['reference_kind'] == 6 and not factory['interface']
+            and factory['owner'] == CONCAT.OWNER and factory['descriptor'] == descriptor
+            and binding['protocol'] == CONCAT.OWNER + '.' + factory['name'] + descriptor,
+            'Original StringConcatFactory bootstrap required')
+    require(site['source'] == source and site['class_sha256'] == method['Class_SHA256']
+            and site['caller_methods'].count(uid) == 1 and site['caller_class'] == cid
+            and site['label'] == binding['label'] == label and site['constant'] == cp
+            and site['opcode'] == 186 and site['diagnostic'] is None and binding['resolved_method'] is None
+            and site['descriptor'] == binding['descriptor'] == source['descriptor'],
+            'Concat binding differs from selected caller')
+    conversions = sources.summary['string_concat']['bootstrap']['conversion_methods']
+    constants = {str(i): raw.symbol(i) for i in source['arguments']}
+    require(CONCAT.expand(source, constants, conversions, CONCAT.parser()) == site['plan'],
+            'Concat recipe or conversions differ')
+    return label
+
+
+def replay(sources, request, methods, previous, current, delta, machine, dispatch):
+    """Check new and reused calls in a fully expanded original method group.
+
+    A native declaration is eligible only if its target was already provided by
+    the non-diagnostic objects of this replay. The linked verifier must still
+    check every call address against the new executable.
+    """
+    added = delta['source_map_additions']
+    old, selected = previous['selected_methods'], current['selected_methods']
+    require(delta['verified_unchanged_prefix_and_explicit_additions'] and machine['verified']
+            and machine['complete_COFF_equal'] and not current['dispatch_rows_pruned']
+            and old.keys().isdisjoint(added['selected_methods'])
+            and selected == old | added['selected_methods'], 'Incomplete replay selection')
+    calls = _original_calls(sources, request, methods, old)
+    by_uid = {m['UID']: m for m in methods}
+    available = set(machine['available_imports'])
+    require(available.isdisjoint(machine['diagnostic_imports'] + machine['absent_imports']),
+            'Conflicting import evidence')
+    specials, bindings, sites = {}, {}, {}
+    remaining = Counter()
+    for m in methods:
+        for b in m['bindings']:
+            if b['kind'] not in ('native_declaration', 'invokedynamic'):
+                continue
+            key = m['UID'], b['opcode'], b['constant']
+            require(b['caller_method'] == m['UID'] and b['caller_class'] == m['Class']
+                    and bindings.setdefault(key, b) == b, 'Conflicting external binding')
+            remaining[key] += 1
+    targets = []
+    for call in calls:
+        uid, pc, opcode, kind = (call[k] for k in ('caller', 'PC', 'opcode', 'kind'))
+        m = by_uid[uid]
+        if kind == 'inherited-or-special-resolution' and opcode == 184:
+            call = _static_parent(sources, m, call, selected, old)
+        if kind in ('native', 'invokedynamic'):
+            cp = call['constant'] if kind == 'native' else call['operand']['Constant']
+            key = uid, opcode, cp
+            require(remaining[key] > 0, 'Missing external call binding')
+            remaining[key] -= 1
+            b = bindings[key]
+            if kind == 'native':
+                label = 'boom_m' + str(call['target'])
+                require(opcode in (182, 184) and b['kind'] == 'native_declaration'
+                        and b['resolved_method'] == call['target'] and b['descriptor'] == call['member']['descriptor']
+                        and b['label'] == label and label in available, 'Unprovided native declaration')
+            else:
+                name = f"boom_batch_call_{m['Class']}_{cp}_186"
+                site = current['selected_String_concat_sites'].get(name)
+                require(opcode == 186 and b['kind'] == 'invokedynamic' and site
+                        and (name in added['selected_String_concat_sites'] or name in available),
+                        'Missing original concat procedure')
+                label = _concat(sources, m, call, site, b)
+            specials[uid, pc] = label
+        targets.append(call)
+    require(not any(remaining.values()), 'Unused external binding')
+    if any(c['kind'] in DISPATCH.KINDS or c['kind'] == 'inherited-or-special-resolution' for c in targets):
+        virtual = DISPATCH.qualify(methods, current, targets, sources=sources, retained_dispatch=dispatch)
+        for row in virtual:
+            name = row['label']
+            require(name in added['selected_dispatch_sites'] or name in available, 'Unavailable retained adapter')
+            sites[name] = current['selected_dispatch_sites'][name]
+        inherited = {(r['caller'], r['PC']): r['inherited'] for r in virtual if 'inherited' in r}
+        targets = [dict(c, kind='virtual-dispatch', target=info['method'], defining_class=info['owner'])
+                   if (info := inherited.get((c['caller'], c['PC']))) else c for c in targets]
+    require(added['selected_dispatch_sites'].keys() <= sites.keys()
+            and added['selected_String_concat_sites'].keys() <= set(specials.values()),
+            'Unreferenced new call adapter')
+    return _batch(methods, targets, sites, old, added['selected_methods'], _direct(targets), specials)
+
+
+def _batch(methods, calls, sites, previous, added, direct, specials=None):
     peers = {m['UID']: m for m in methods}
     require(peers and len(peers) == len(methods) and set(added) == {str(k) for k in peers},
             'Incomplete or duplicate method set')
@@ -82,12 +228,12 @@ def _batch(methods, calls, sites, previous, added, direct):
         local = {b['label']: sites[b['label']] for b in method['bindings']
                  if b['kind'] == 'virtual_dispatch' and b['label'] in sites}
         used.update(local)
-        plans[uid] = _plan(method, by_caller[uid], local, previous, peers, direct)
+        plans[uid] = _plan(method, by_caller[uid], local, previous, peers, direct, specials)
     require(used == sites.keys(), 'Unused batch dispatch site')
     return plans
 
 
-def _plan(method, calls, sites, selected, peers, direct=frozenset()):
+def _plan(method, calls, sites, selected, peers, direct=frozenset(), specials=None):
     uid, cid = method['UID'], method['Class']
     code = bytes.fromhex(method['Code_hex'])
     require(hashlib.sha256(code).hexdigest() == method['Code_SHA256'], 'Changed original method bytes')
@@ -104,6 +250,12 @@ def _plan(method, calls, sites, selected, peers, direct=frozenset()):
     for op, call in zip(invokes, calls, strict=True):
         pc, opcode = op['pc'], op['opcode']
         cp = int.from_bytes(code[pc + 1:pc + 3], 'big')
+        if specials and (uid, pc) in specials:
+            constant = call['operand']['Constant'] if opcode == 186 else call['constant']
+            require((call['caller'], call['PC'], call['opcode'], constant) == (uid, pc, opcode, cp)
+                    and (opcode != 186 or code[pc+3:pc+5] == bytes(2)), 'Different external invocation')
+            result.append(dict(call, label=specials[uid, pc], end_PC=op['next']))
+            continue
         member = call['member']
         require((call['caller'], call['PC'], call['opcode'], call['constant']) == (uid, pc, opcode, cp),
                 'Different caller, PC or constant')
