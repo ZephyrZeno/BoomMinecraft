@@ -22,6 +22,8 @@ K = load('lookup-retained-kernel-source')
 F, clone, require = D.FLOW, D.TOOLS.clone, D.require
 KEY = 'ordinary_field_dataflow_source'
 SPECIAL_KEY = 'special_entry_source'
+INTERFACE = load('derived-lambdaform-interface-source')
+INTERFACE_KEY = 'interface_entry_source'
 REFERENCE_KEY = 'typed_reference_dataflow_source'
 REFERENCE = load('derived-lambdaform-reference-typed-integration-source')
 BOUND_KEY = 'typed_bound_dataflow_source'
@@ -29,6 +31,7 @@ BOUND = load('derived-lambdaform-bound-typed-integration-source')
 LONG = load('derived-lambdaform-reference-long-integration-source')
 TYPED_HANDLES = {'long': LONG, 'bound_double': BOUND, 'bound_long': BOUND, 'reference_double': REFERENCE, 'typed': REFERENCE}
 FAMILY_SOURCES = {'field': (F.FIELD, KEY), 'special': (F.ROUTE.SPECIAL, SPECIAL_KEY),
+                  'interface': (INTERFACE, INTERFACE_KEY),
                   'bound_double': (F.ROUTE.BOUND, BOUND_KEY),
                   'bound_long': (F.ROUTE.BOUND, BOUND_KEY),
                   'typed': (F.ROUTE.TYPED, REFERENCE_KEY),
@@ -36,11 +39,22 @@ FAMILY_SOURCES = {'field': (F.FIELD, KEY), 'special': (F.ROUTE.SPECIAL, SPECIAL_
                   'reference_double': (F.ROUTE.TYPED, REFERENCE_KEY)}
 
 
-def group_view(ns, prep, preparation, *, family="field"):
+def group_view(ns, prep, preparation, *, family="field", capacity=None):
     """Build a transient one-group view without changing the sealed namespace."""
     index = len(ns['templates']) - 1
     require(family in FAMILY_SOURCES, 'Unsupported hidden definition')
     reader, key = FAMILY_SOURCES[family]
+    if family == 'interface':
+        # The original compiler reservation predates the physical kernel check.
+        # Keep both inputs immutable and join them only for this projection.
+        require(capacity and capacity['verified'] and capacity['actual_build'] == ns['parent']
+                and capacity['namespace'] == ns['old_namespace'] and capacity['actual_PE'] == prep['current_PE']
+                and len(ns['templates']) == capacity['installed_templates'] + 1 <= capacity['template_limit']
+                and len(ns['all_slots']) == capacity['installed_slots'] + len(ns['slots']) <= capacity['slot_limit']
+                and ns['definition_profile'] == reader.PROFILE and ns['slots']
+                and 'native_capacity_binding' not in ns and 'source_families' not in ns,
+                'Interface reservation requires the selected kernel, namespace and free slots')
+        ns = dict(ns, native_capacity_binding=capacity, source_families=[family])
     require(ns['source_families'] == [family] and ns['definition_source'] == prep['definition_source']
             and ns['parent'] == prep['actual_parent'] and ns['capture'] == prep['capture']
             and ns['templates'][index][key] == ns['definition_source']
@@ -157,6 +171,7 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
     raw = R.F.C.I.Source(blob)
     name, frames = R.F.F.original_methods(blob)
     expected = {'field': 'java/lang/invoke/LambdaForm$MH', 'special': 'java/lang/invoke/LambdaForm$DMH',
+                'interface': 'java/lang/invoke/LambdaForm$DMH',
                 'bound_double': F.ROUTE.BOUND.BOUND, 'bound_long': F.ROUTE.BOUND.BOUND,
                 'reference_double': F.ROUTE.TYPED.OWNER,
                 'typed': F.ROUTE.TYPED.OWNER, 'long': F.ROUTE.TYPED.OWNER}
@@ -171,9 +186,10 @@ def project_units(io, context, sources, preparation, view, inputs, *, progress=N
         return classes, inputs
 
     producer, inverse = R._project, R.FLOW.PRODUCER_INVERSE
-    if group['family'] in ('special', 'bound_double', 'bound_long', 'long'):
+    if group['family'] in ('special', 'interface', 'bound_double', 'bound_long', 'long'):
         # Preserve named fields and derive the bootstrap identity from this class.
         reader = ('derived-lambdaform-special-source' if group['family'] == 'special'
+                  else 'derived-lambdaform-interface-source' if group['family'] == 'interface'
                   else 'derived-lambdaform-reference-long-source' if group['family'] == 'long'
                   else 'derived-lambdaform-bound-typed-source')
         changes = [(row['before'], row['after'].replace(

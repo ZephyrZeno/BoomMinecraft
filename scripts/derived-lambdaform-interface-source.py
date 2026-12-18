@@ -19,6 +19,7 @@ def _load(name):
 
 
 L = _load('derived-lambdaform-leaf-source')
+mixed_occupancy = _load('derived-lambdaform-reference-projection-source').mixed_occupancy
 C, F, N, require = L.C, L.F, L.N, L.require
 PROFILE = 'lambdaform-dmh-interface'
 SCHEMA = 'source_bound_LambdaForm_interface_entry_v1'
@@ -201,7 +202,6 @@ def bind_key(site, bspc, shape, linked):
 
 def reserve(sources, parent, previous, capture, definition_source, context, *, capacity=8):
     """Reserve independent hidden identities in a copy of the full mixed namespace."""
-    mixed = _load('derived-lambdaform-reference-projection-source')
     project = _load('normal-lambda-initializer-source').project
     limits = _load('hidden-class-template-capacity-source')
     old, build, view = map(N.read, (previous, parent, context))
@@ -221,7 +221,7 @@ def reserve(sources, parent, previous, capture, definition_source, context, *, c
         ('M.occupancy(old)', 'mixed_occupancy(old)'),
         ('M.occupancy(result)', 'mixed_occupancy(result)'),
         ('One actual LF integer getter', 'One original DMH interface entry')],
-        dict(qualify=qualify, PROFILE=PROFILE, mixed_occupancy=mixed.mixed_occupancy,
+        dict(qualify=qualify, PROFILE=PROFILE, mixed_occupancy=mixed_occupancy,
              template_limit=limits.validate_limit(512)))
     result = reserve_slot(sources, parent, previous, capture, definition_source, context, capacity=capacity)
     for row in [*result['slots'], result['templates'][-1]]:
@@ -229,5 +229,5 @@ def reserve(sources, parent, previous, capture, definition_source, context, *, c
     result.update(named_additions=[], new_named_classes=0, new_named_methods=0, new_named_fields=0,
                   reservation_Source_inverse=inverse)
     require(result['all_named_additions'] == old['all_named_additions'], 'Named identities changed')
-    mixed.mixed_occupancy(result)
+    mixed_occupancy(result)
     return result

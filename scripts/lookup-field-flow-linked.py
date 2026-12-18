@@ -44,8 +44,12 @@ def trace_locations(body, original_pcs):
 
 def symbols(plan):
     names = {symbol for r in plan['ordinary_calls'] for symbol in (r['body'], r['symbol'])}
-    for key in plan.get('special_keys', []):
+    for key in plan.get('special_keys', []) + plan.get('interface_keys', []):
         names.update((key['symbol'], key['label'], key['handler']))
+    if 'interface_keys' in plan:
+        receiver = plan['receiver']
+        names.update((receiver['label'], receiver['table_symbol'],
+                      'boom_t' + str(receiver['symbolic_owner']), 'boom_batch_virtual_invoke'))
     if 'bound_sites' in plan:
         names.update(('boom_mhn_invoke_exact_pool', 'boom_mhn_invoke_exact_external'))
     return names
@@ -54,7 +58,9 @@ def symbols(plan):
 def protected_plan(plan, previous, protected, projected_calls, policy):
     """Reconcile offsets after the stack check is added to each translated method."""
     bound = plan.get('bound_sites')
-    require(bool(bound) != bool(plan.get('special_keys')), 'Expected one kind of dynamic call metadata')
+    interface = plan.get('interface_keys')
+    require(sum(map(bool, (bound, plan.get('special_keys'), interface))) == 1,
+            'Expected one kind of dynamic call metadata')
     require(plan['verified'] and not plan['linked'] and len(plan['additions']) == 2
             and previous['role'] == protected['role'] == plan['additions'][0]['role']
             and previous['object'] == plan['additions'][0]['object'] == protected['raw_object']
@@ -63,7 +69,9 @@ def protected_plan(plan, previous, protected, projected_calls, policy):
             and protected['assembly']['digest']['sha256'] == policy['projected_sha256']
             and policy['sites'] == 2 * plan['slots'], 'Expected guarded entry and initializer bodies')
     old = plan['ordinary_calls']
-    expected = plan['slots'] + sum(len(site['pcs']) for site in bound) if bound else 3 * plan['slots']
+    expected = (4 if interface else 3) * plan['slots']
+    if bound:
+        expected = plan['slots'] + sum(len(site['pcs']) for site in bound)
     require(len(old) == len(projected_calls) == expected, 'Incomplete guarded call inventory')
     calls = []
     end = 0
@@ -80,7 +88,10 @@ def protected_plan(plan, previous, protected, projected_calls, policy):
 
 def verify_special_keys(image, addresses, plan):
     """Validate each read-only kind-3 key and its actual Win64 tail jump."""
-    keys = plan['special_keys']
+    _verify_keys(image, addresses, plan, plan['special_keys'])
+
+
+def _verify_keys(image, addresses, plan, keys):
     require(len(keys) == plan['slots'] and len({r['symbol'] for r in keys}) == len(keys)
             and len({addresses[r['label']] for r in keys}) == len(keys)
             and len({addresses[r['symbol']] for r in keys}) == len(keys),
@@ -97,11 +108,37 @@ def verify_special_keys(image, addresses, plan):
                 and image.at(target, len(packet)) == packet, 'Missing or mismatched read-only signature packet')
         require(image.virtual_section(wrapper, 12)['flags'] & 0xa0000000 == 0x20000000
                 and image.virtual_section(handler, 1)['flags'] & 0xa0000000 == 0x20000000,
-                'Expected read-only executable special targets')
+                'Expected read-only executable signature targets')
         code = image.at(wrapper, 12)
         require(code[:3] == b'\x4c\x8d\x05' and wrapper + 7 + struct.unpack_from('<i', code, 3)[0] == target
                 and code[7] == 0xe9 and wrapper + 12 + struct.unpack_from('<i', code, 8)[0] == handler,
                 'Wrong signature address, control register or tail target')
+
+
+def verify_interface_keys(image, addresses, plan):
+    """Check the full packet and both receiver constraints in the linked program."""
+    keys = plan['interface_keys']
+    for key in keys:
+        packet = bytes.fromhex(key['packet'])
+        require(len(packet) >= 72 and struct.unpack_from('<5I', packet) ==
+                (0x4e475342, 1, 64, len(packet), 4), 'Expected a complete kind-4 key')
+    _verify_keys(image, addresses, plan, keys)
+    receiver = plan['receiver']
+    start = addresses[receiver['label']]
+    table = addresses[receiver['table_symbol']]
+    target = addresses['boom_batch_virtual_invoke']
+    holder = addresses['boom_t' + str(receiver['symbolic_owner'])]
+    code = image.at(start, 19)
+    require(image.virtual_section(start, 19)['flags'] & 0xa0000000 == 0x20000000
+            and image.virtual_section(target, 1)['flags'] & 0xa0000000 == 0x20000000
+            and code[:3] == b'\x4c\x8d\x05' and code[7:10] == b'\x4c\x8d\x0d' and code[14] == 0xe9
+            and start + 7 + struct.unpack_from('<i', code, 3)[0] == table
+            and start + 19 + struct.unpack_from('<i', code, 15)[0] == target,
+            'Receiver check must use the original virtual table and dispatch service')
+    constraints = start + 14 + struct.unpack_from('<i', code, 10)[0]
+    require(image.virtual_section(constraints, 16)['flags'] & 0xa0000000 == 0
+            and image.at(constraints, 16) == struct.pack('<QQ', image.base + holder, image.base + holder),
+            'Wrong receiver constraint pair')
 
 
 def verify_bound_sites(image, addresses, plan):
@@ -161,12 +198,18 @@ def verify(image, addresses, materialized, plan, build, programs):
     LINK.check_objects(plan, build['changed_units'], build['objects'])
     section = materialized['section_bases']['.text$mn']
     original = plan['ordinary_calls']
+    require(sum(k in plan for k in ('bound_sites', 'special_keys', 'interface_keys')) <= 1,
+            'Conflicting method handle invocation kinds')
     expected = 6 * plan['slots']
     if 'bound_sites' in plan:
         require(plan['profile'] == 'lambdaform-mh-static-entry' and 'special_keys' not in plan,
                 'Only bound entries carry mode-2 sites in this plan')
         verify_bound_sites(image, addresses, plan)
         expected = plan['slots'] + sum(len(site['pcs']) for site in plan['bound_sites'])
+    elif 'interface_keys' in plan:
+        require(plan['profile'] == 'lambdaform-dmh-interface', 'Wrong interface entry profile')
+        verify_interface_keys(image, addresses, plan)
+        expected = 4 * plan['slots']
     elif 'special_keys' in plan:
         require(plan['profile'] == 'lambdaform-dmh-special', 'Only special entries carry kind-3 packets')
         verify_special_keys(image, addresses, plan)

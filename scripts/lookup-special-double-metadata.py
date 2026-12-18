@@ -13,6 +13,17 @@ PROFILE = R.F.ROUTE.SPECIAL.PROFILE
 OWNER = 'java/lang/invoke/LambdaForm$DMH'
 
 
+def _signature(family, descriptor):
+    if family == 'special':
+        return R.F.ROUTE.SPECIAL.wide_signature(descriptor)
+    if family == 'interface':
+        source = R.INTERFACE
+        params, result = source.C.P.signature(descriptor)
+        return (2 <= len(params) <= 32 and params[:2] == [source.OBJECT, source.OBJECT]
+                and all(t in source.TYPES for t in params) and result in source.RETURNS)
+    return R.F.typed_signature(family, descriptor)
+
+
 def _partition(namespace, family, profile, key, entry_name):
     views = BASE.partition(namespace)
     R.require(len(views) == 1 and namespace['source_families'] == [family]
@@ -26,14 +37,17 @@ def _partition(namespace, family, profile, key, entry_name):
               and all(slot[key] == source and slot['definition_profile'] == profile
                       and slot['class_file'] == template['class_file']
                       and [m['name'] for m in slot['methods']] == [entry_name, '<clinit>']
-                      and (R.F.ROUTE.SPECIAL.wide_signature(slot['methods'][0]['descriptor']) if family == 'special'
-                           else R.F.typed_signature(family, slot['methods'][0]['descriptor'])) for slot in view['slots']),
+                      and _signature(family, slot['methods'][0]['descriptor']) for slot in view['slots']),
               'Method handle metadata cannot borrow another class or initializer')
     return views
 
 
 def partition(namespace):
     return _partition(namespace, 'special', PROFILE, R.SPECIAL_KEY, 'invokeSpecial')
+
+
+def interface_partition(namespace):
+    return _partition(namespace, 'interface', R.INTERFACE.PROFILE, R.INTERFACE_KEY, 'invokeInterface')
 
 
 def _typed_partition(namespace, family):
@@ -84,6 +98,8 @@ def _renderers(partition, owner, profile):
 
 
 project_queries, project_frames, QUERY_INVERSE, FRAME_INVERSE = _renderers(partition, OWNER, PROFILE)
+interface_queries, interface_frames, INTERFACE_QUERY_INVERSE, INTERFACE_FRAME_INVERSE = _renderers(
+    interface_partition, OWNER, R.INTERFACE.PROFILE)
 bound_queries, bound_frames, BOUND_QUERY_INVERSE, BOUND_FRAME_INVERSE = _renderers(
     bound_partition, R.F.ROUTE.BOUND.BOUND, R.F.ROUTE.BOUND.PROFILE)
 bound_long_queries, bound_long_frames, LONG_QUERY_INVERSE, LONG_FRAME_INVERSE = _renderers(

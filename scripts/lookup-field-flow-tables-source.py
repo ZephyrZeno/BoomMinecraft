@@ -71,6 +71,7 @@ def _typed_appender(owner):
 
 
 _bound, BOUND_INVERSE = _typed_appender(R.F.ROUTE.BOUND.BOUND)
+_interface, INTERFACE_INVERSE = _typed_appender('java/lang/invoke/LambdaForm$DMH')
 _reference, REFERENCE_INVERSE = _typed_appender(R.F.ROUTE.TYPED.OWNER)
 
 
@@ -109,10 +110,21 @@ def append_typed(bank, old, namespace, names):
     return _append_typed(bank, old, namespace, names, 'typed', R.F.ROUTE.TYPED.OWNER, _reference)
 
 
+def append_interface(bank, old, namespace, names):
+    require(namespace['definition_profile'] == R.INTERFACE.PROFILE
+            and len(namespace['templates']) == len(old['templates']) + 1,
+            'One interface entry required')
+    families = ((R.INTERFACE, R.INTERFACE_KEY, None),)
+    render = R.clone(_interface, E=SimpleNamespace(B=SimpleNamespace(FAMILIES=families)),
+                     TYPED_ENTRY='invokeInterface')
+    return render(bank, old, namespace, names)
+
+
 def project_verified(io, context, preparation, emission_ref, machine_ref, output, view, inputs):
     """Render only the family whose complete source and assembly have just been replayed."""
     family = view['batch_groups'][0]['family']
     layouts = {'field': (append, T.APPEND_INVERSE), 'special': (append_special, SPECIAL_INVERSE),
+               'interface': (append_interface, INTERFACE_INVERSE),
                'bound_double': (append_bound, BOUND_INVERSE), 'bound_long': (append_bound_long, BOUND_INVERSE),
                'typed': (append_typed, REFERENCE_INVERSE),
                'long': (append_long, REFERENCE_INVERSE),
@@ -122,7 +134,9 @@ def project_verified(io, context, preparation, emission_ref, machine_ref, output
     binding = view['native_capacity_binding']
 
     def recheck(ns, batch):
-        require(batch == io.read(preparation) and R.group_view(ns, batch, preparation, family=family) == view,
+        capacity = binding if family == 'interface' else None
+        require(batch == io.read(preparation)
+                and R.group_view(ns, batch, preparation, family=family, capacity=capacity) == view,
                 'Physical tables must refer to the replayed source and namespace')
 
     # The typed families carry a table from compilation. The writer
@@ -133,7 +147,12 @@ def project_verified(io, context, preparation, emission_ref, machine_ref, output
     final = dict(before, type_capacity=ns['type_capacity'], type_sort_table=extended)"""
     if family == 'special' or family in R.TYPED_HANDLES:
         source = "inputs.append(batch['new_BSPC'])\n    final = io.read(batch['new_BSPC'])"
-    run, inverse = T.H.project(T.T.project, [
+    binding_check = "require(ns['native_capacity_binding'] == renderer.binding, 'Actual named Lookup capacity binding required')"
+    edits = []
+    if family == 'interface':
+        edits.append((binding_check, "require(binding == renderer.binding and binding['actual_build'] == target, "
+                      "'Current definition kernel required')"))
+    run, inverse = T.H.project(T.T.project, edits + [
         ("io.read(support['emission'])", "io.read(emission_ref)"),
         ("io.read(emission['batch'])", "io.read(emission['source_preparation'])"),
         ("""paths = context['prefix']['base']

@@ -1,4 +1,4 @@
-"""Recover invokeBasic and linkToSpecial calls from original PCs, emitted assembly and x64 COFF."""
+"""Recover method handle calls from original PCs, emitted assembly and x64 COFF."""
 import importlib.util
 from pathlib import Path
 import re
@@ -9,7 +9,8 @@ COFF = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(COFF)
 
 # Runtime helper calls have separate contracts. Match Java entries and the local signature wrappers.
-TARGET = re.compile(r'boom_(?:m[0-9]+(?:_body)?|derived_basic_\d+_\d+|batch_call_\d+_\d+_\d+)\Z')
+TARGET = re.compile(r'boom_(?:m[0-9]+(?:_body)?|derived_(?:basic|interface)_\d+_\d+|'
+                    r'derived_check_receiver_\d+|batch_call_\d+_\d+_\d+)\Z')
 CALL = re.compile(r'^[ \t]*call[ \t]+(boom_\w+)[ \t]*$', re.MULTILINE)
 
 
@@ -71,6 +72,32 @@ def special_source_calls(proof, slot):
                                  (shape['special_PC'], 184, dict(Constant=constant))],
             'Original helper and special invocation order must match the instruction stream')
     return [(shape['internal_PC'], 'boom_m45855'), (shape['special_PC'], label)], initializer_calls(proof)
+
+
+def interface_source_calls(proof, slot, receiver_owner):
+    """Keep the shared receiver check distinct from the per-definition interface key."""
+    caller = slot['definition']['runtime_type_id']
+    shape = proof['shape']
+    program = proof['original_entry_program']
+    calls = [(op['pc'], op['opcode'], op['operand']) for op in program if 182 <= op['opcode'] <= 186]
+    constant = proof['interface_constant']
+    require(proof['signature_kind'] == 4 and proof['internal_member']['method'] == 45855
+            and len(slot['call_sites']) == 1 and len(calls) == 3
+            and calls == [(program[1]['pc'], 184, dict(Constant=proof['internal_constant'])),
+                          (shape['check_PC'], 182, dict(Constant=proof['receiver_constant'])),
+                          (shape['interface_PC'], 184, dict(Constant=constant))],
+            'Original member lookup, receiver check and interface entry required in order')
+    site, = slot['call_sites']
+    label = f'boom_derived_interface_{caller}_{constant}'
+    require(site['caller_type_id'] == caller and site['constant'] == constant and site['label'] == label
+            and site['signature_kind'] == 4 and site['source_opcode'] == 184
+            and site['original_declaration_uid'] == 46750
+            and site['invocation_descriptor'] == shape['target_descriptor']
+            and site['occurrences'] == [dict(method_ordinal=0, PC=shape['interface_PC'], opcode=184)],
+            'Wrong interface wrapper or invocation descriptor')
+    return [(calls[0][0], 'boom_m45855'),
+            (shape['check_PC'], f'boom_derived_check_receiver_{receiver_owner}'),
+            (shape['interface_PC'], label)], initializer_calls(proof)
 
 
 def assembly_calls(assembly, name, pcs):
@@ -151,7 +178,15 @@ def review(io, namespace, carrier, unit, proof):
     """Verify logical or stack-guarded entries and report offsets for the selected object."""
     require(proof['verified'] and namespace['slots'] and len(namespace['slots']) == len(carrier['slots']),
             'Expected a complete typed method handle definition')
-    if namespace['source_families'] == ['special']:
+    interface = namespace['source_families'] == ['interface']
+    if interface:
+        require(proof['raw_class_name'] == 'java/lang/invoke/LambdaForm$DMH'
+                and namespace['slots'][0]['type_id'] == namespace['old_type_capacity'],
+                'Interface definitions must share the receiver check of their first slot')
+
+        def recover(original, slot):
+            return interface_source_calls(original, slot, namespace['old_type_capacity'])
+    elif namespace['source_families'] == ['special']:
         recover = special_source_calls
     else:
         families = namespace['source_families']
@@ -178,7 +213,8 @@ def review(io, namespace, carrier, unit, proof):
     positions = sorted(starts.values())
     ends = dict(zip(positions, positions[1:] + [len(section['raw'])], strict=True))
     calls = []
-    programs = proof['entry_shape']['program'], proof['original_initializer_program']
+    entry = proof['original_entry_program'] if interface else proof['entry_shape']['program']
+    programs = entry, proof['original_initializer_program']
     for original, compiled in zip(namespace['slots'], carrier['slots'], strict=True):
         require(original['type_id'] == compiled['definition']['runtime_type_id'], 'Mismatched generated caller')
         expected = recover(proof, compiled)

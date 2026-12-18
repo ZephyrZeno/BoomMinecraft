@@ -186,6 +186,29 @@ def _special_wide_pair(slot):
 _special_double_pair = _special_wide_pair
 
 
+def _interface_pair(slot):
+    """Admit only the two original methods of the captured DMH interface class."""
+    require(slot.get('definition_profile') == 'lambdaform-dmh-interface'
+            and slot.get('interface_entry_source')
+            and slot['runtime_class_name'] == 'java.lang.invoke.LambdaForm$DMH/0x' + format(slot['type_id'], '016x'),
+            'A qualified interface definition and its unique runtime name are required')
+    source = read(checked(slot['interface_entry_source']))
+    entry, initializer = slot['methods']
+    require(source['verified'] and source['profile'] == slot['definition_profile']
+            and source['class_file'] == slot['class_file']
+            and source['class_file']['digest']['sha256'] == slot['source_sha256']
+            and source['raw_class_name'] == 'java/lang/invoke/LambdaForm$DMH'
+            and source['signature_kind'] == 4
+            and source['entry_Code_SHA256'] == entry['code_sha256']
+            and source['initializer_Code_SHA256'] == initializer['code_sha256'],
+            'Different interface class, entry or initializer')
+    api = R.module('derived-lambdaform-interface-source')
+    require((entry['name'], entry['access']) == ('invokeInterface', 8)
+            and (initializer['name'], initializer['access'], initializer['descriptor']) == ('<clinit>', 8, '()V')
+            and api.entry_shape(entry['descriptor'], source['original_entry_program']) == source['shape'],
+            'Expected the original interface descriptor, receiver check and ClassData initializer')
+
+
 def _bound_double_pair(slot):
     _typed_wide_pair(slot, long_result=False)
 
@@ -272,7 +295,9 @@ def _slot_shape(slot,type_id,method_uid,field_uid):
     elif generic:
         require(name=='java.lang.invoke.LambdaForm$MH/0x'+format(type_id,'016x'),
                 'Generic static-entry source remains in the original MH Class domain')
-    if methods[0]['name']=='invokeSpecial' and any(k in methods[0]['descriptor'] for k in ('D', 'J')):
+    if methods[0]['name'] == 'invokeInterface' or slot.get('definition_profile') == 'lambdaform-dmh-interface':
+        _interface_pair(slot)
+    elif methods[0]['name']=='invokeSpecial' and any(k in methods[0]['descriptor'] for k in ('D', 'J')):
         _special_wide_pair(slot)
     else:
         _method_pair(methods,injected,generic,slot.get('definition_profile')=='lambdaform-dmh-virtual',slot.get('definition_profile')=='lambdaform-dmh-static-init',slot.get('definition_profile')=='lambdaform-dmh-static-key')

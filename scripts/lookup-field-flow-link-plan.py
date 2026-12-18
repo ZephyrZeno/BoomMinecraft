@@ -150,6 +150,34 @@ def bound_calls(proof, slots, compiled_slots, reviewed, table, *, family='bound_
     return _check_order(methods, reviewed), sites
 
 
+def interface_calls(proof, slots, compiled_slots, reviewed, pool, linked):
+    """Associate each original invocation with the key emitted for that definition."""
+    inspector = load('lookup-typed-call-review')
+    methods, keys = [], []
+    for original, compiled in zip(slots, compiled_slots, strict=True):
+        entry, init = original['methods']
+        require(entry['name'] == 'invokeInterface' and init['name'] == '<clinit>'
+                and compiled['definition']['runtime_type_id'] == original['type_id'],
+                'Wrong interface slot')
+        calls = inspector.interface_source_calls(proof, compiled, slots[0]['type_id'])
+        for method, occurrences in zip((entry, init), calls, strict=True):
+            methods.extend((method['id'], pc, symbol) for pc, symbol in occurrences)
+        site, = compiled['call_sites']
+        model = site['key_model']
+        checked = R.INTERFACE.bind_key(model, pool, proof['shape'], linked)
+        require(checked == model and model['source_epoch'] == pool['source_epoch']
+                and model['namespace_token'] == pool['namespace_token']
+                and model['caller']['id'] == original['type_id'] and model['constant'] == site['constant']
+                and model['caller']['method_ids'] == [entry['id'], init['id']]
+                and model['caller']['origin']['sha256'] == original['source_sha256']
+                and model['key_symbol'] == site['key_symbol'] and model['handler'] == site['entry_point'],
+                'Wrong signature key owner, lifetime or handler')
+        keys.append(dict(symbol=site['key_symbol'], label=site['label'], packet=model['canonical_BSGN_hex'],
+                         handler=site['entry_point'], caller=entry['id'], pc=proof['shape']['interface_PC']))
+    require(keys and len({k['symbol'] for k in keys}) == len(slots), 'Duplicate interface key')
+    return _check_order(methods, reviewed), keys
+
+
 def plan(io, context):
     refs = context['candidate_Source_proofs']
     prep = io.read(refs['preparation'])
@@ -157,6 +185,7 @@ def plan(io, context):
     target, nsref = context['actual_parent_ref'], context['namespace_ref']
     machine, review = io.read(refs['machine']), io.read(refs['call_review'])
     proof = io.read(prep['definition_source'])
+    interface = ns['definition_profile'] == R.INTERFACE.PROFILE
     require(context['candidate']['verified'] and context['candidate']['actual_parent'] == target
             and context['candidate']['namespace'] == nsref and not context['candidate']['linked']
             and ns['old_namespace'] == context['old_ref'] and ns['parent'] == target
@@ -164,12 +193,24 @@ def plan(io, context):
                     for row in (prep, machine, review))
             and review['original_PCs_and_relative_calls_checked'] and refs['machine'] in review['inputs']
             and proof['verified'] and proof['class_file'] == ns['class_file'] and proof['capture'] == prep['capture']
-            and proof['parent_build'] != target, 'Entry must retain the selected clean parent and diagnostic origin')
-    family, = ns['source_families']
+            and (proof['parent_build'] == target) == interface,
+            'Entry must retain the selected parent and capture origin')
+    capacity = None
+    if interface:
+        family = 'interface'
+        capacity = io.read(refs['capacity_binding'])
+        request = io.read(prep['capture'])
+        require(request['verified'] and request['complete_original_arguments_observed']
+                and request['parent_build'] == target and request['parent_PE'] == context['current_PE']
+                and request['classfile'] == ns['class_file'] and not request['guest_code_Context_and_data_written'],
+                'Require the unmodified definition request from this image')
+    else:
+        family, = ns['source_families']
     require(family in R.FAMILY_SOURCES, 'Unsupported original method handle family')
     profile = R.FAMILY_SOURCES[family][0].PROFILE
-    site_count = len(proof['entry_shape']['invoke_sites']) if family in R.TYPED_HANDLES else int(family == 'special')
-    view = R.group_view(ns, prep, refs['preparation'], family=family)
+    site_count = (len(proof['entry_shape']['invoke_sites']) if family in R.TYPED_HANDLES
+                  else int(family in ('special', 'interface')))
+    view = R.group_view(ns, prep, refs['preparation'], family=family, capacity=capacity)
     part, = R.R.FLOW.BASE.partition(view)
     index = part['template_index']
     require(index == len(context['old']['templates']) and part['slots'] == ns['slots']
@@ -191,11 +232,20 @@ def plan(io, context):
                 'Both new objects must be included exactly once')
         additions.append(dict(role=u['role'], object=u['object']))
     extra = {}
-    if family in R.TYPED_HANDLES or family == 'special':
+    if family in R.TYPED_HANDLES or family == 'special' or interface:
         inspector = load('lookup-typed-call-review')
-        discovered = inspector.review(io, ns, carrier, machine['units'][0], proof)
+        discovered = inspector.review(io, view, carrier, machine['units'][0], proof)
         require(discovered == review['original_calls'], 'Recorded calls differ from original assembly or COFF')
-    if family in R.TYPED_HANDLES:
+    if interface:
+        tables = io.read(refs['capacity'])
+        require(tables['verified'] and tables['namespace'] == nsref and tables['actual_parent'] == target,
+                'Signature pool is for another namespace')
+        linked_calls, keys = interface_calls(proof, ns['slots'], carrier['slots'], discovered,
+                                             io.read(tables['new_BSPC']), io.read(context['current_PE'])['typed_interface'])
+        extra['interface_keys'] = keys
+        extra['receiver'] = R.INTERFACE.receiver_dispatch(
+            io.read(context['selection_ref']), proof, 'boom_derived_check_receiver_' + str(ns['old_type_capacity']))
+    elif family in R.TYPED_HANDLES:
         linked_calls, sites = bound_calls(proof, ns['slots'], carrier['slots'], discovered,
                                           io.read(prep['new_BSPC']), family=family)
         extra['bound_sites'] = sites
@@ -208,9 +258,13 @@ def plan(io, context):
               nsref, target, context['old_ref'], machine['compiler_slots'], prep['definition_source'],
               prep['capture'], proof['class_file'], io.artifact(__file__), io.artifact(R.__file__),
               io.artifact(R.F.__file__), io.artifact(LINK.__file__), io.artifact(ARCHIVE.__file__)]
-    if family in R.TYPED_HANDLES or family == 'special':
+    if interface:
+        inputs.extend([refs['capacity_binding'], refs['capacity'], context['selection_ref'],
+                       context['current_PE'], io.artifact(R.INTERFACE.__file__)])
+    if family in R.TYPED_HANDLES or family == 'special' or interface:
         code = machine['units'][0]
-        inputs.extend([prep['new_BSPC'], code['assembly'], code['object'], code['canonical_object'],
+        inputs.extend([tables['new_BSPC'] if interface else prep['new_BSPC'],
+                       code['assembly'], code['object'], code['canonical_object'],
                        io.artifact(inspector.__file__), io.artifact(inspector.COFF.__file__),
                        io.artifact(inspector.COFF.O.__file__)])
     if family in R.TYPED_HANDLES:
