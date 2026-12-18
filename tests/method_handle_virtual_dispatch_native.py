@@ -31,10 +31,12 @@ INIT_SOURCE_INVERSE=dict(whole_previous_function_inverse=True,original_SHA256=ha
 
 
 class Fixture(S.Fixture):
+    MIDP_ABI = 3
+
     def __init__(self,rt,dll):
         basic_init(self,rt,dll)
         self.virtual_pool=(C.c_ubyte*128).in_dll(dll,'boom_mhn_virtual_pool');self.virtual_rows=(C.c_ubyte*8192).in_dll(dll,'boom_mhn_virtual_rows');self.virtual_selectors=(C.c_ubyte*16).in_dll(dll,'boom_mhn_virtual_selectors')
-        self.midp=(C.c_ubyte*128).in_dll(dll,'boom_mhn_intrinsic_dispatch_pool');check(U.from_address(C.addressof(self.midp)+4).value==3,'Actual MIDP ABI3')
+        self.midp=(C.c_ubyte*128).in_dll(dll,'boom_mhn_intrinsic_dispatch_pool');check(U.from_address(C.addressof(self.midp)+4).value==self.MIDP_ABI,'Actual typed dispatch ABI')
         for off,value in ((0,0x5256484d),(4,1),(8,128),(12,256),(64,32),(68,0),(72,16),(76,self.cap),(80,0),(84,0),(88,0),(92,1)):self.put32(self.virtual_pool,off,value)
         for off,value in ((16,C.addressof(self.pool)),(24,C.addressof(self.nmth)),(32,C.addressof(self.virtual_rows)),(40,C.addressof(self.virtual_selectors)),(48,self.epoch),(56,self.namespace_token)):self.put64(self.virtual_pool,off,value)
         self.directory=(C.c_ubyte*64).in_dll(dll,'boom_mhn_virtual_dispatch_directory');self.directory_rows=(C.c_ubyte*48).in_dll(dll,'fixture_virtual_directory_rows');self.constraints=(Q*2).in_dll(dll,'fixture_virtual_constraints');self.table=(C.c_ubyte*40).in_dll(dll,'fixture_virtual_table');self.receiver_rows=(C.c_ubyte*16).in_dll(dll,'fixture_virtual_receiver_rows')

@@ -1710,10 +1710,11 @@ fn rebind_fp_key(mut f: Fixture, kind: u8) -> Fixture {
     else {
         unreachable!()
     };
-    let name = if kind == 1 {
-        "linkToVirtual"
-    } else {
-        "linkToSpecial"
+    let name = match kind {
+        1 => "linkToVirtual",
+        3 => "linkToSpecial",
+        4 => "linkToInterface",
+        _ => panic!("Unexpected fixture kind"),
     };
     let mut caller = f.template.input.class_file.read_verified().unwrap();
     replace_fixture_utf(&mut caller, "linkToStatic", name);
@@ -1744,6 +1745,15 @@ fn rebind_fp_key(mut f: Fixture, kind: u8) -> Fixture {
             label,
             source_proof,
         }
+    } else if kind == 4 {
+        Binding::StaticInterfaceSignaturePolymorphic {
+            constant,
+            holder,
+            declared_slot,
+            declaration_uid,
+            label,
+            source_proof,
+        }
     } else {
         Binding::StaticSpecialSignaturePolymorphic {
             constant,
@@ -1755,6 +1765,113 @@ fn rebind_fp_key(mut f: Fixture, kind: u8) -> Fixture {
         }
     });
     f
+}
+
+#[test]
+fn interface_key_preserves_explicit_receiver_and_long_result() {
+    let f = rebind_fp_key(
+        static_key_fp_result_fixture("", &[0x2a, 0x2b], 2, "J", 0xad),
+        4,
+    );
+    let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+    assert_eq!(out.methods[0].original_pcs, [0, 1, 2, 5]);
+    let maps = &out.methods[0].reference_maps;
+    assert_eq!(
+        maps.iter().find(|m| m.pc == 2).unwrap().operand_values,
+        [0, 1]
+    );
+    assert!(
+        maps.iter()
+            .find(|m| m.pc == 5)
+            .unwrap()
+            .operand_values
+            .is_empty()
+    );
+    assert_eq!(
+        out.assembly
+            .matches("call boom_static_sigpoly_test\n")
+            .count(),
+        1
+    );
+    assert!(!out.assembly.contains("_external_receiver"));
+    assert!(!out.runtime_admission_complete);
+}
+
+#[test]
+fn interface_key_keeps_wide_slots_and_terminal_member() {
+    for (result, opcode) in [
+        ("V", 0xb1),
+        ("I", 0xac),
+        ("F", 0xae),
+        ("D", 0xaf),
+        ("Ljava/lang/Object;", 0xb0),
+    ] {
+        let f = rebind_fp_key(
+            static_key_fp_result_fixture(
+                "FJD",
+                &[0x2a, 0x23, 0x20, 0x18, 4, 0x19, 6],
+                7,
+                result,
+                opcode,
+            ),
+            4,
+        );
+        let out = emit(&f.template, &f.definition, &f.plan).unwrap();
+        let call = out.methods[0]
+            .reference_maps
+            .iter()
+            .find(|m| m.pc == 7)
+            .unwrap();
+        assert_eq!(call.local_slots, [0, 6]);
+        assert_eq!(call.operand_values, [0, 4]);
+    }
+}
+
+#[test]
+fn interface_key_rejects_wrong_signature_evidence() {
+    for (field, value) in [
+        ("source_signature_kind", serde_json::json!(1)),
+        ("source_opcode", serde_json::json!(185)),
+        ("source_callsite_mode", serde_json::json!(4)),
+        (
+            "entry_point",
+            serde_json::json!("boom_mhn_intrinsic_dispatch_interface"),
+        ),
+        (
+            "invocation_descriptor",
+            serde_json::json!("(Ljava/lang/Object;Ljava/lang/invoke/MemberName;)I"),
+        ),
+    ] {
+        let mut f = rebind_fp_key(
+            static_key_fp_result_fixture("", &[0x2a, 0x2b], 2, "J", 0xad),
+            4,
+        );
+        let Binding::StaticInterfaceSignaturePolymorphic { source_proof, .. } =
+            &mut f.plan.bindings[0]
+        else {
+            unreachable!()
+        };
+        let mut proof: serde_json::Value =
+            serde_json::from_slice(&source_proof.read_verified().unwrap()).unwrap();
+        proof[field] = value;
+        *source_proof = write(
+            f.dir.path(),
+            "interface-bad-site.json",
+            &serde_json::to_vec(&proof).unwrap(),
+        );
+        assert!(
+            emit(&f.template, &f.definition, &f.plan).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn interface_key_rejects_subword_parameters_and_bad_wide_loads() {
+    for (params, loads, slots) in [("B", [0x2a, 0x1b, 0x2c], 3), ("J", [0x2a, 0x27, 0x2d], 4)] {
+        let f = rebind_fp_key(static_key_fp_fixture(params, &loads, slots), 4);
+        assert!(emit(&f.template, &f.definition, &f.plan).is_err());
+    }
 }
 
 #[test]

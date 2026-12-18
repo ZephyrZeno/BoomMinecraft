@@ -194,6 +194,16 @@ pub enum Binding {
         label: String,
         source_proof: Artifact,
     },
+    /// Original invokestatic linkToInterface. The receiver is the first
+    /// explicit argument and the trailing MemberName carries the REF9 target.
+    StaticInterfaceSignaturePolymorphic {
+        constant: u16,
+        holder: u32,
+        declared_slot: u32,
+        declaration_uid: u32,
+        label: String,
+        source_proof: Artifact,
+    },
     /// Original static linkToStatic with an immutable full kind2 signature key.
     /// Every user argument is explicit; no MethodHandle receiver is inserted.
     StaticKeySignaturePolymorphic {
@@ -223,6 +233,7 @@ impl Binding {
             | Self::StaticSignaturePolymorphic { constant, .. }
             | Self::StaticSpecialSignaturePolymorphic { constant, .. }
             | Self::StaticVirtualSignaturePolymorphic { constant, .. }
+            | Self::StaticInterfaceSignaturePolymorphic { constant, .. }
             | Self::StaticKeySignaturePolymorphic { constant, .. } => *constant,
             Self::InstanceField(row) => row.constant,
         }
@@ -1734,6 +1745,14 @@ impl StaticLinker for Environment<'_> {
                     source_proof,
                     ..
                 }
+                | Binding::StaticInterfaceSignaturePolymorphic {
+                    holder,
+                    declared_slot,
+                    declaration_uid,
+                    label,
+                    source_proof,
+                    ..
+                }
                 | Binding::StaticKeySignaturePolymorphic {
                     holder,
                     declared_slot,
@@ -1746,7 +1765,11 @@ impl StaticLinker for Environment<'_> {
                 let virtual_entry =
                     matches!(binding, Binding::StaticVirtualSignaturePolymorphic { .. });
                 let static_key = matches!(binding, Binding::StaticKeySignaturePolymorphic { .. });
-                let signature_kind = if virtual_entry {
+                let interface_key =
+                    matches!(binding, Binding::StaticInterfaceSignaturePolymorphic { .. });
+                let signature_kind = if interface_key {
+                    4
+                } else if virtual_entry {
                     1
                 } else if static_key {
                     2
@@ -1755,9 +1778,16 @@ impl StaticLinker for Environment<'_> {
                 };
                 ensure!(
                     opcode == 0xb8 && !interface,
-                    "Static Special signature-polymorphic binding requires original invokestatic"
+                    "Static signature-polymorphic binding requires original invokestatic"
                 );
                 let method = self.original_member(*holder, *declared_slot, owner, name)?;
+                ensure!(
+                    !interface_key
+                        || (owner == "java/lang/invoke/MethodHandle"
+                            && name == "linkToInterface"
+                            && method.descriptor == "([Ljava/lang/Object;)Ljava/lang/Object;"),
+                    "Interface signature key requires the original MethodHandle.linkToInterface declaration"
+                );
                 ensure!(
                     !virtual_entry
                         || (owner == "java/lang/invoke/MethodHandle"
@@ -1800,6 +1830,31 @@ impl StaticLinker for Environment<'_> {
                     "Virtual signature-polymorphic call requires its explicit reference receiver"
                 );
                 let method_type = symbolic::MethodType::parse(descriptor)?;
+                if interface_key {
+                    use symbolic::JavaType;
+                    let basic = |ty: &JavaType| {
+                        matches!(
+                            ty,
+                            JavaType::Int | JavaType::Long | JavaType::Float | JavaType::Double
+                        ) || matches!(ty, JavaType::Object(name) if name == "java/lang/Object")
+                    };
+                    let args = &method_type.parameters;
+                    ensure!(
+                        (2..=32).contains(&args.len())
+                            && matches!(&args[0], JavaType::Object(name) if name == "java/lang/Object")
+                            && args[1..args.len() - 1].iter().all(basic)
+                            && matches!(args.last(), Some(JavaType::Object(name))
+                                if name == "java/lang/invoke/MemberName")
+                            && (basic(&method_type.result) || method_type.result == JavaType::Void),
+                        "linkToInterface requires an explicit Object receiver, basic types and a terminal MemberName"
+                    );
+                    symbol(label)?;
+                    return Ok(SymbolicReference::ExternalCall(
+                        label.clone(),
+                        signature,
+                        false,
+                    ));
+                }
                 // A special call already carries its receiver. MemberName is
                 // control data in the last slot, never the receiver itself.
                 let special_wide = signature_kind == 3
@@ -2109,6 +2164,7 @@ pub fn emit(template: &Template, definition: &Definition, plan: &LinkPlan) -> Re
             | Binding::StaticSignaturePolymorphic { source_proof, .. }
             | Binding::StaticSpecialSignaturePolymorphic { source_proof, .. }
             | Binding::StaticVirtualSignaturePolymorphic { source_proof, .. }
+            | Binding::StaticInterfaceSignaturePolymorphic { source_proof, .. }
             | Binding::StaticKeySignaturePolymorphic { source_proof, .. } => {
                 inputs.push(source_proof.clone())
             }

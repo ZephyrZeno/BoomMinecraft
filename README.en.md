@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/INTERFACE_HANDLE_RESOLUTION.md) · The native server resolves the start-time method. It stops while preparing the interface call, before reaching the game’s main method.
+[Latest progress](docs/INTERFACE_HANDLE_INVOCATION.md) · The native server registers the interface call. It stops while defining a generated class, before reaching the game’s main method.
 
 ## Documentation (Chinese)
 
