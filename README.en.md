@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server has passed thread MXBean initialization and now stops at the operating system MXBean registration step, before the game's `main()` runs.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server has passed operating system MXBean initialization and now stops while querying memory managers, before the game's `main()` runs.
 
 ## Documentation (Chinese)
 

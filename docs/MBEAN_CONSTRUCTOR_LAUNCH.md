@@ -1,5 +1,23 @@
 # 原生服务端的 JMX 初始化
 
+## 从操作系统管理组件进入内存管理器查询（v1212）
+
+Windows x64 原生服务端在相同的隔离环境中以 `nogui` 启动三次。三次均越过 `PlatformMBeanProviderImpl$3.nameToMBeanMap()`，随后在 `sun.management.MemoryImpl.getMemoryManagers0()` 处以诊断码 86 退出。系统初始化三阶段均完成，游戏 `Main.main` 尚未调用。未使用账号、JVM 或 GraalVM，未创建世界。
+
+### 本轮接入
+
+- 自研后端把本地 JDK 21 的四个方法译成 x64 汇编，覆盖提供者入口、静态同步的 `getOperatingSystemMXBean()`、`OperatingSystemImpl` 构造方法和类初始化方法。共 52 字节原始 Code、23 个字节码位置。保留 17 行接口分派表和原类对象锁，登记 `psapiLock` 与类初始化失败异常两个引用根。
+- [初始化适配器](../scripts/management-os-initializer.py)核对本地类摘要、原始字段、调用点和原生声明，再生成汇编。原版类初始化先创建锁对象，在 PC 10 调用 `initialize0()`。汇编检查管理扩展已加载，通过 Win32 的 [InitOnceExecuteOnce](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-initonceexecuteonce) 发布当前进程伪句柄和临界区。两者的用途参照 [OpenJDK 21 的 Windows 实现](https://github.com/openjdk/jdk21u/blob/master/src/jdk.management/windows/native/libmanagement_ext/OperatingSystemImpl.c)。本轮未实现系统性能计数器采样。
+- [链接检查](../scripts/management-os-linked.py)核对原生入口、扩展模块、初始状态和三个 Win32 调用。新程序链接 1,468 个目标文件，新增 2 个，替换 5 个。已核对 7 处原版调用及静态同步方法的类加载、加锁、方法体调用、解锁和异常路径。115,843 个栈保护点通过检查。
+
+### 启动与测试
+
+三次进程各完成 43 次受跟踪的原生分配和 43 次释放，退出时未持有监视器。就绪类数依次为 1,897、1,897、1,898。三次首个诊断均为 52273，目标为方法 132996。保存的上下文指向 `MemoryImpl.<clinit>` 的 PC 36。另从原始字节码和链接地址核对到 `getMemoryManagers()` 的 PC 6 调用 `getMemoryManagers0()`，两处位置分别记录。
+
+[专项测试](../tests/management_os_initializer.py)覆盖声明、调用点和链接目标异常。相关测试 618 项，扩展回归 3,386 项，均通过。独立 Win64 夹具由 8 个线程重复调用 128 次，验证递归进入和跨线程互斥，并在初始化前后各检查 11 个异常输入。该夹具只验证初始化服务。
+
+下一步要让内存管理器查询返回与[汇编堆](../native/runtime/heap.asm)一致的管理对象。已核对管理器与内存池两个查询的调用位置，当前仅确认前者触发实际停点。
+
 ## 进入操作系统管理组件注册（v1211）
 
 最终版本的三次无账号原生 `nogui` 运行均越过线程管理组件的初始化，分别有 1,896、1,895、1,896 个类就绪。三次都停在 `PlatformMBeanProviderImpl$3.nameToMBeanMap()` 的诊断入口 131689，以退出码 86 结束。服务端主类仍在初始化，尚未执行 `Main.main()` 或创建世界。
