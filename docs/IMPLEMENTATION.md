@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## NIO 文件描述符与向量 I/O 限制（v1216）
+
+[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)说明了三个 NIO 原生方法如何接入汇编运行时，以及原版静态初始化推进到的 Windows 文件映射查询。
+
 ## 诊断管理组件与同批原版方法调用（v1215）
 
 [原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)列出了诊断管理对象的构造、静态同步方法的调用检查，以及启动时遇到的 NIO 原生方法。

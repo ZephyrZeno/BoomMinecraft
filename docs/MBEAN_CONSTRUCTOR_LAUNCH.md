@@ -1,5 +1,14 @@
 # 原生服务端的 JMX 初始化
 
+## 从 IOUtil 初始化进入文件映射参数查询（v1216）
+
+三次无账号的 Windows x64 原生服务端启动均越过 `IOUtil.<clinit>`，停在 `FileDispatcherImpl.allocationGranularity0()`。三次启动都只使用 `nogui`，有 1,948 个类就绪、4 个类初始化失败。首个诊断为 52591，退出码为 86。系统初始化完成，游戏 `Main.main` 尚未调用，未创建世界。
+
+- [汇编生成器](../scripts/nio-io-util.py)从原始类、方法和字段布局确认三个静态原生方法。`initIDs()` 复用[文件描述符注册服务](../native/runtime/file_descriptors.asm)。按 [OpenJDK 21 Windows 实现](https://github.com/openjdk/jdk21u/blob/master/src/java.base/windows/native/libnio/ch/IOUtil.c)，`iovMax()` 返回 16，`writevMax()` 返回 `Long.MAX_VALUE`。
+- [链接检查](../scripts/nio-io-util-linked.py)核对文件描述符表、三个目标地址、两处静态字段写入和指令顺序。启动程序共有 1,473 个目标文件和 115,852 个栈保护点。没有新增 Java 方法。
+- [专项及回归测试](../tests/nio_io_util.py)分别通过 645 项和 3,413 项。另有 24 项隔离用例使用生成的原生入口、测试字段表和实际汇编注册服务，覆盖重复注册、表冲突、重叠字段、异常保留和返回值。三次服务端退出后均无遗留监视器，记录的 43 次原生分配均已释放。
+- 已核对下一处原始初始化方法，在 PC 15 查询文件映射粒度，在 PC 21 查询最大直接传输长度。[Windows 参考实现](https://github.com/openjdk/jdk21u/blob/master/src/java.base/windows/native/libnio/ch/FileDispatcherImpl.c)使用系统信息取得映射粒度。实际启动只观察到前一个停点。
+
 ## 诊断管理组件与 NIO 初始化（v1215）
 
 三次无账号的 Windows x64 原生服务端启动均已越过 `PlatformMBeanProviderImpl$4.nameToMBeanMap()`，在获取缓冲池信息时停在 `sun.nio.ch.IOUtil.initIDs()`。三次参数均为 `nogui`，退出码均为 86，首个诊断为 52605。系统初始化完成，游戏 `Main.main` 尚未调用，未创建世界。
