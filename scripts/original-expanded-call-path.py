@@ -26,10 +26,13 @@ def _extensions(sources, selection, tables, sites, records):
             owners = {site['dispatch']['resolved_owner'] for site in routes.values()}
             require(len(owners) == 1, 'Conflicting interface declarations')
             if root['id'] in owners:
-                continue
-            rows, refs = EXPANDED.interface_extension(sources, table, routes, records)
-            for ref in refs:
-                require(inputs.setdefault(ref['path'], ref) == ref, 'Generated class input changed')
+                declaration = EXPANDED.object_declaration(sources, selection, root, table['resolved_method'])
+                require(declaration and declaration['class_id'] == root['id'], 'Missing Object declaration')
+                rows = EXPANDED.interface_object_extension(sources, root, table, routes, declaration, records)
+            else:
+                rows, refs = EXPANDED.interface_extension(sources, table, routes, records)
+                for ref in refs:
+                    require(inputs.setdefault(ref['path'], ref) == ref, 'Generated class input changed')
         else:
             method = EXPANDED.object_declaration(sources, selection, root, table['resolved_method'])
             if not method or method['class_id'] != root['id']:
@@ -42,15 +45,25 @@ def _extensions(sources, selection, tables, sites, records):
 
 def project(sources, selection, incoming, outgoing, emitted, prefix, namespace):
     """Require emitted, retained and previously selected dispatch on one call path."""
+    path = PATH.project(selection, incoming, outgoing)
+    return _complete(sources, selection, path, emitted, prefix, namespace)
+
+
+def replay(sources, selection, methods, calls, emitted, prefix, namespace):
+    """Recover both sides from original bytecode before appending any generated receivers."""
+    path = PATH.replay(sources, selection, methods, calls)
+    return _complete(sources, selection, path, emitted, prefix, namespace)
+
+
+def _complete(sources, selection, path, emitted, prefix, namespace):
     require(emitted['verified'] and emitted['complete_cached_data_replay']
             and emitted['linked_receiver_check_required'] and not emitted['receiver_pruning']
             and not emitted['writable_data'] and not emitted['Code_emitted'],
             'Verified read-only dispatch fragments required')
-    path = PATH.project(selection, incoming, outgoing)
     tables, sites = path['tables'], path['sites']
     added = set(emitted['sites'])
     new = set(emitted['tables'])
-    outgoing_sites = {row['label'] for row in outgoing}
+    outgoing_sites = {row['label'] for row in path['calls'] if row['outgoing']}
     require(added and len(added) == len(emitted['sites']) and added <= outgoing_sites
             and len(new) == len(emitted['tables']) == emitted['new_tables'],
             'Missing or duplicated emitted dispatch site or table')
@@ -62,6 +75,8 @@ def project(sources, selection, incoming, outgoing, emitted, prefix, namespace):
     require(reused == set(emitted['retained_sites']) and len(reused) == len(emitted['retained_sites']),
             'Retained adapter grouping differs')
 
+    require(all(table == selection['selected_dispatch_tables'][key] for key, table in tables.items()),
+            'Expected original receiver table')
     records = EXPANDED.receivers(prefix, namespace)
     extensions, inputs = _extensions(sources, selection, tables, sites, records)
     require({k: rows for k, rows in extensions.items() if k in new} == emitted['new_interface_rows'],

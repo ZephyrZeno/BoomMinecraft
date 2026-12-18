@@ -57,6 +57,59 @@ class ExpandedPath(unittest.TestCase):
         self.assertEqual(plan['tables']['25']['rows'][-1]['target'], 57)
         self.assertIn('boom_m57', plan['symbols'])
 
+    def test_replay_expands_original_rows_once(self):
+        f = self.fixture
+        sources = SimpleNamespace(lookup=lambda *_: dict(id=8))
+        methods, calls = [dict(UID=30)], [dict(caller=30)]
+        before = deepcopy((f.selection, self.proof))
+        with patch.object(X.PATH.INCOMING, 'qualify', return_value=f.incoming) as incoming, \
+                patch.object(X.PATH.CALLS, 'qualify', return_value=f.outgoing) as outgoing, \
+                patch.object(X.EXPANDED, 'receivers', return_value=[12]), \
+                patch.object(X.EXPANDED, 'extension', return_value=self.retained['extension_rows']), \
+                patch.object(X.EXPANDED, 'interface_extension', return_value=(self.rows, self.inputs)) as resolve:
+            plan = X.replay(sources, f.selection, methods, calls, self.proof, {}, {})
+        incoming.assert_called_once_with(sources, f.selection, [30])
+        outgoing.assert_called_once_with(methods, f.selection, calls, sources=sources)
+        self.assertEqual(resolve.call_args.args[1], f.selection['selected_dispatch_tables']['25'])
+        self.assertEqual([r['receiver'] for r in plan['tables']['24']['rows']], [8, 9, 10, 11])
+        self.assertEqual([r['receiver'] for r in plan['tables']['25']['rows']], [8, 9, 12])
+        self.assertEqual(plan['inputs'], self.inputs)
+        self.assertEqual(before, (f.selection, self.proof))
+
+    def test_replay_rejects_already_expanded_input(self):
+        f = self.fixture
+        prior = self.project()
+        with patch.object(X.PATH, 'replay', return_value=prior), \
+                patch.object(X.EXPANDED, 'receivers') as read:
+            with self.assertRaisesRegex(ValueError, 'original receiver table'):
+                X.replay(None, f.selection, [], [], self.proof, {}, {})
+            read.assert_not_called()
+
+    def test_replay_needs_both_sides_of_internal_call(self):
+        f = self.fixture
+        with patch.object(X.PATH.INCOMING, 'qualify', return_value=f.incoming), \
+                patch.object(X.PATH.CALLS, 'qualify', return_value=f.outgoing[:-1]):
+            with self.assertRaisesRegex(ValueError, 'Incomplete internal dispatch'):
+                X.replay(None, f.selection, [dict(UID=30)], [], self.proof, {}, {})
+
+    def test_interface_resolving_to_object_checks_overrides(self):
+        f = self.fixture
+        f.selection['selected_dispatch_sites'][f.iface]['dispatch']['resolved_owner'] = 8
+        with patch.object(X.EXPANDED, 'interface_object_extension', return_value=self.rows) as overrides:
+            plan = self.project()
+        overrides.assert_called_once()
+        self.assertEqual(overrides.call_args.args[2], f.selection['selected_dispatch_tables']['25'])
+        self.assertEqual(plan['generated_rows']['25'], self.rows)
+        self.assertIn('boom_m57', plan['symbols'])
+
+    def test_missing_object_declaration(self):
+        f = self.fixture
+        f.selection['selected_dispatch_sites'][f.iface]['dispatch']['resolved_owner'] = 8
+        f.selection['selected_dispatch_tables']['25']['resolved_method'] = 99
+        f.selection['selected_dispatch_sites'][f.iface]['resolved_method'] = 99
+        with self.assertRaisesRegex(ValueError, 'Missing Object declaration'):
+            self.project()
+
     def test_wrong_proxy_target(self):
         self.rows[0]['target'] += 1
         self.assertRaises(ValueError, self.project)

@@ -1,5 +1,30 @@
 # 原生服务端启动记录
 
+## 从崩溃报告预加载进入内置注册表初始化（v1223）
+
+同一份 Windows x64 原生程序在隔离目录中连续三次以 `nogui` 启动。三次都越过了 `CrashReport.preload()`，进入 `Bootstrap.bootStrap()`，随后在初始化内置注册表时以诊断码 86 退出。服务端尚未就绪，没有创建世界。本轮未运行客户端。
+
+### 确认停点
+
+将 1.21.1 服务端映射、原始字节码、最终程序的调用地址和三份进程报告对照后，确认了以下位置。
+
+| 原始方法 | 字节码偏移 | 核对结果 |
+| --- | ---: | --- |
+| `Main.main()` | 243、268 | 先调用崩溃报告预加载方法，再调用 `Bootstrap.bootStrap()` |
+| `Bootstrap.bootStrap()` | 15 | 读取静态字段，触发 `BuiltInRegistries` 初始化 |
+| `BuiltInRegistries.<clinit>()` | 16 | 触发 `Registries` 初始化 |
+| `MapMaker.getKeyEquivalence()` | 8 | 虚方法调用命中 Guava 中尚未接入的 `MapMakerInternalMap$Strength$1.defaultEquivalence()` |
+
+三次都命中诊断行 61596。`BuiltInRegistries`、`Registries` 和 `ResourceKey` 均记录了初始化失败，其中 `ResourceKey` 的报告给出了最深的调用位置。下一批已识别两个 Guava 方法，分别是 `defaultEquivalence()` 和它调用的 `Equivalence.equals()`，本轮尚未接入。
+
+### 本轮验证范围
+
+上轮识别的 20 个方法已编译并链接，包括 11 个原版方法、8 个第三方库方法和 1 个 JDK 构造方法。独立汇编比对覆盖 953 字节、493 个字节码位置。最终程序中的 103 处调用和 4 个异常处理项均通过核对。
+
+当前构建选入 95,651 个带字节码的方法，其中 JDK 70,121 个、第三方库 15,207 个、原版服务端 10,323 个。原版服务端的方法覆盖率为 10,323 / 55,392（18.64%），字节码覆盖率为 542,945 / 2,373,202 字节（22.88%）。两项指标只衡量构建范围。
+
+三次运行分别有 2,999、2,999、3,000 个类就绪。每次退出时，受跟踪的 1,401 次原生内存分配都已释放。这组结果只验证本次启动路径的清理情况。
+
 ## 越过 JMX 初始化，进入服务端主方法（v1222）
 
 同一份 Windows x64 原生程序在隔离目录中连续三次以 `nogui` 启动，三次都进入了 Minecraft 1.21.1 服务端的 `Main.main()`。程序在启动时预加载崩溃报告，调用 `CrashReport.getFriendlyReport(ReportType)` 时命中尚未编译的方法，均以诊断码 86 退出。服务端尚未就绪，没有创建世界。本轮未运行客户端。

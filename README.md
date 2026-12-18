@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生程序已进入服务端 `Main.main()`，目前停在崩溃报告预加载阶段，尚未创建世界。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入 `Bootstrap.bootStrap()`，目前停在内置注册表初始化，尚未创建世界。
 
 ## 文档
 
