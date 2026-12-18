@@ -16,13 +16,42 @@ def require(ok, message):
 
 def plan(method, calls, sites, selected):
     """Keep each PC even when multiple invocations use the same constant-pool entry."""
+    return _plan(method, calls, sites, selected, {})
+
+
+def batch(methods, calls, sites, previous, added):
+    """Resolve calls between replayed methods without treating them as older entries."""
+    peers = {m['UID']: m for m in methods}
+    require(peers and len(peers) == len(methods) and set(added) == {str(k) for k in peers},
+            'Incomplete or duplicate method set')
+    by_caller = {uid: [] for uid in peers}
+    for uid, method in peers.items():
+        row = added[str(uid)]
+        require(str(uid) not in previous and row['class_id'] == method['Class']
+                and row['name'] == method['name'] and row['descriptor'] == method['descriptor']
+                and row['source_sha256'] == method['Class_SHA256']
+                and row['code_sha256'] == method['Code_SHA256'], 'Different replayed method')
+    for call in calls:
+        require(call['caller'] in peers, 'Unknown caller')
+        by_caller[call['caller']].append(call)
+    plans, used = {}, set()
+    for uid, method in peers.items():
+        local = {b['label']: sites[b['label']] for b in method['bindings']
+                 if b['kind'] == 'virtual_dispatch' and b['label'] in sites}
+        used.update(local)
+        plans[uid] = _plan(method, by_caller[uid], local, previous, peers)
+    require(used == sites.keys(), 'Unused batch dispatch site')
+    return plans
+
+
+def _plan(method, calls, sites, selected, peers):
     uid, cid = method['UID'], method['Class']
     code = bytes.fromhex(method['Code_hex'])
     require(hashlib.sha256(code).hexdigest() == method['Code_SHA256'], 'Changed original method bytes')
     ops = list(IR.stream(code))
     require([i['pc'] for i in ops] == method['emitted_PCs'], 'Incomplete method trace')
     invokes = [i for i in ops if 182 <= i['opcode'] <= 186]
-    require(len(invokes) == len(calls) and calls, 'Expected one record per original call')
+    require(len(invokes) == len(calls) and (calls or peers), 'Expected one record per original call')
     bindings = {}
     for binding in method['bindings']:
         if binding['kind'] == 'virtual_dispatch':
@@ -51,6 +80,14 @@ def plan(method, calls, sites, selected):
             if 'target' in call:
                 require(call['target'] == site['resolved_method'], 'Wrong resolved declaration')
             used.add(label)
+        elif opcode in (183, 184) and call['kind'] == 'original-code':
+            target = peers.get(call['target'])
+            require(target and target['Class'] == call['defining_class'] and target['name'] == member['name']
+                    and target['descriptor'] == member['descriptor']
+                    and bool(target['access'] & 8) == (opcode == 184)
+                    and target['name'] != '<clinit>' and (target['name'] != '<init>' or opcode == 183),
+                    'Incompatible replayed callee')
+            label = 'boom_m' + str(call['target'])
         else:
             require(opcode in (183, 184) and call['kind'] == 'selected', 'Unsupported direct call')
             row = selected.get(str(call['target']))

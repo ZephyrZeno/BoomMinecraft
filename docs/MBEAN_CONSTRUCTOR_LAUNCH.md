@@ -1,5 +1,14 @@
 # 原生服务端的 JMX 初始化
 
+## 诊断管理组件与 NIO 初始化（v1215）
+
+三次无账号的 Windows x64 原生服务端启动均已越过 `PlatformMBeanProviderImpl$4.nameToMBeanMap()`，在获取缓冲池信息时停在 `sun.nio.ch.IOUtil.initIDs()`。三次参数均为 `nogui`，退出码均为 86，首个诊断为 52605。系统初始化完成，游戏 `Main.main` 尚未调用，未创建世界。
+
+- 上轮单独翻译的注册入口、静态同步获取方法和构造方法已接入启动程序。[调用计划](../scripts/original-method-call-plan.py)区分同批新增方法和已有方法，核对声明、字节码摘要和调用位置。最终程序中核实了两处同批调用与两处已有目标调用，另核实类监视器的获取、释放和异常路径。这些检查不涵盖诊断管理接口的全部功能。
+- 启动程序含 1,472 个目标文件、115,849 个栈保护点和 95,508 个已选原始方法，包含 JDK 与依赖库。[调用测试](../tests/original_method_call_plan.py)新增 6 项。专项测试 637 项、回归测试 3,405 项均通过。三次分别有 1,947、1,948、1,948 个类就绪，退出时监视器计数均为零，记录的 43 次原生内存分配均已释放。
+- 外层上下文是 `VM.getBufferPools()`。核对原始字节码和最终程序后，定位到 `IOUtil.<clinit>` 的三个静态调用，依次为 PC 34 的 `initIDs()`、PC 37 的 `iovMax()` 和 PC 43 的 `writevMax()`。本轮只实际观察到第一个停点。
+- [OpenJDK 21 的 Windows 实现](https://github.com/openjdk/jdk21u/blob/master/src/java.base/windows/native/libnio/ch/IOUtil.c)在初始化时查找 `FileDescriptor.fd` 和 `handle`。本项目已核对原始类、[布局表](../scripts/file-bootstrap-source.py)与最终程序，两个字段在当前对象载荷内的偏移分别为 32 和 24 字节。后续适配可复用[汇编字段注册服务](../native/runtime/file_descriptors.asm)。
+
 ## 从垃圾回收器注册入口进入诊断管理组件（v1214）
 
 三次 Windows x64 原生服务端启动都已越过 `PlatformMBeanProviderImpl$1.nameToMBeanMap()`，随后在 `PlatformMBeanProviderImpl$4.nameToMBeanMap()` 处停止。后者通过 `getDiagnosticMXBean()` 获取 `HotSpotDiagnostic` 对象。三次均使用普通 `nogui` 参数，无需账号，未使用 JVM 或 GraalVM。首个诊断为 131701，退出码为 86，游戏入口尚未调用。

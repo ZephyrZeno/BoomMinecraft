@@ -69,3 +69,64 @@ class Calls(unittest.TestCase):
             self.plan()
         self.sites['unused'] = self.sites['boom_batch_call_4_11_185']
         self.assertRaises(ValueError, self.plan)
+
+
+class BatchCalls(unittest.TestCase):
+    def setUp(self):
+        self.methods, self.added = [], {}
+        for uid, owner, name, access, code, trace in [
+            (2, 20, 'get', 0x2a, 'b7000bb1', [0, 3]),
+            (1, 10, 'entry', 1, 'b8000ab8000cb1', [0, 3, 6]),
+            (3, 30, '<init>', 1, 'b1', [0]),
+        ]:
+            digest = hashlib.sha256(bytes.fromhex(code)).hexdigest()
+            self.methods.append(dict(UID=uid, Class=owner, name=name, descriptor='()V', access=access,
+                                     Class_SHA256=str(uid) * 64, Code_hex=code, Code_SHA256=digest,
+                                     emitted_PCs=trace, bindings=[]))
+            self.added[str(uid)] = dict(class_id=owner, name=name, descriptor='()V',
+                                        source_sha256=str(uid) * 64, code_sha256=digest)
+        self.previous = {'4': dict(class_id=40, name='existing', descriptor='()V')}
+        self.calls = [
+            dict(caller=1, PC=0, opcode=184, constant=10, kind='original-code', target=2,
+                 defining_class=20, member=dict(name='get', descriptor='()V')),
+            dict(caller=2, PC=0, opcode=183, constant=11, kind='original-code', target=3,
+                 defining_class=30, member=dict(name='<init>', descriptor='()V')),
+            dict(caller=1, PC=3, opcode=184, constant=12, kind='selected', target=4,
+                 defining_class=40, member=dict(name='existing', descriptor='()V')),
+        ]
+
+    def plan(self):
+        return C.batch(self.methods, self.calls, {}, self.previous, self.added)
+
+    def test_interleaved_methods_and_leaf(self):
+        groups = self.plan()
+        self.assertEqual([op['label'] for op in groups[1]], ['boom_m2', 'boom_m4'])
+        self.assertEqual(groups[2][0]['label'], 'boom_m3')
+        self.assertEqual(groups[3], [])
+
+    def test_method_must_be_new_and_unique(self):
+        with patch.dict(self.previous, {'2': self.added['2']}), self.assertRaises(ValueError):
+            self.plan()
+        self.methods.append(self.methods[0])
+        self.assertRaises(ValueError, self.plan)
+
+    def test_source_and_code_identity(self):
+        for field in ('code_sha256', 'source_sha256', 'descriptor'):
+            with patch.dict(self.added['2'], {field: 'different'}), self.assertRaises(ValueError):
+                self.plan()
+
+    def test_wrong_linkage_kind(self):
+        for row, kind in [(0, 'selected'), (2, 'original-code')]:
+            with patch.dict(self.calls[row], kind=kind), self.assertRaises(ValueError):
+                self.plan()
+
+    def test_static_and_instance_targets(self):
+        for row, access in [(0, 1), (2, 9)]:
+            with patch.dict(self.methods[row], access=access), self.assertRaises(ValueError):
+                self.plan()
+
+    def test_unaccounted_callers(self):
+        with patch.dict(self.calls[1], caller=123), self.assertRaises(ValueError):
+            self.plan()
+        self.calls.pop(1)
+        self.assertRaises(ValueError, self.plan)
