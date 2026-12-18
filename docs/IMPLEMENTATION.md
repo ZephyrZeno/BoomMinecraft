@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 通过首个 JMX 回调（v1205）
+
+[启动验证与字符串拼接检查](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了两个特权回调的分派区别、链接后的权限错误文本以及当前停止位置。
+
 ## 原生服务端进入 JMX 服务器初始化（v1204）
 
 [启动验证与依赖选择](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了编译前的依赖补全、隐藏 Lambda 接口分派核对和新的启动停点。

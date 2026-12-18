@@ -1,5 +1,20 @@
 # 原生服务端的 JMX 初始化
 
+## 通过首个 JMX 回调（v1205）
+
+三次独立的原生 `nogui` 启动均通过 `JmxMBeanServer$1.run()`，随后停在 `JmxMBeanServer$2.run()Ljava/lang/Object;` 的诊断入口。三次退出码均为 86，每次有 1,825 个类就绪。服务端主类仍未完成初始化，`Main.main()` 没有执行，未创建世界。
+
+另外三次只读跟踪均重现了第 130753 行诊断。两个回调都位于 `AccessController.executePrivileged()` 的字节码偏移 29，但属于不同重载。首个回调使用 `PrivilegedAction`，第二个使用 `PrivilegedExceptionAction`。在本轮可执行文件中分别核对了两张分派表的 661 行和 136 行。第二个回调的原始字节码在偏移 17 调用 `MBeanServer.registerMBean()`，本轮尚未执行这条调用。
+
+| 项目 | 结果 |
+| --- | --- |
+| 原始方法 | 新增 11 个，覆盖 3,508 字节原始代码和 2,159 个指令位置。累计选中 95,355 个方法，包含 JDK 和依赖库 |
+| 接口与虚调用 | 核对 4 个新增调用点和 4 张表的 8 行，保留已有接收者 |
+| 字符串拼接 | [链接检查器](../scripts/original-concat-linked.py)核对了 `MBeanPermission.getMask()` 的拼接数据、20 个 UTF-16 码元和参数顺序，并检查汇编调用传给 `boom_java_concat` 的数据地址。未主动触发权限错误分支 |
+| 回归 | 3,323 项通过，含 7 项新增检查。另跑的 428 项专项测试与回归集有重叠 |
+
+第二个回调已经单独生成汇编。合并后的方法入口、方法体和调用适配代码通过了目标文件比对，尚未链接进本轮启动程序。既有的 `registerMBean()` 接口表保留了 4 个接收者，分别指向 3 个实现（5226、5512、6122）。逐项检查目标文件后确认，这 3 个实现目前都只有诊断入口。
+
 ## 进入 JMX 服务器初始化（v1204）
 
 三次独立的无账号 `nogui` 启动都通过了此前缺失的 `MBeanServerBuilder.newMBeanServer()` 入口。初始化过程中，JDK 在 `AccessController.executePrivileged()` 的字节码偏移 29 调用 `PrivilegedAction.run()`。诊断行 130752 指向 `JmxMBeanServer$1.run()Ljava/lang/Object;`，该方法尚未链接。三次退出码均为 86，均有 1,822 个类就绪。Minecraft 服务端主类仍在初始化，`Main.main()` 未执行，没有创建世界。
