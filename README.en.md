@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now reaches JMX registration and stops at `preRegister()`, before the game's `main()` runs.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server has passed `preRegister()` and now stops during JMX class loader repository initialization, before the game's `main()` runs.
 
 ## Documentation (Chinese)
 
