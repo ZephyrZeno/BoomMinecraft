@@ -95,6 +95,28 @@ def _array_clone(sources, caller, edge):
                 label=f"boom_batch_call_{caller['ClassID']}_{edge['constant']}_182")
 
 
+def _final_receiver_parent(sources, caller, raw, cls, ref):
+    """Resolve an inherited public method on the caller's own final class."""
+    if (ref.get('interface') is not False or ref['name'].startswith('<')
+            or cls['id'] != caller['ClassID'] or cls['origin'] != caller['origin']
+            or cls['name'] != raw.name or raw.name != ref['owner']
+            or raw.access != cls['access'] or not raw.access & 0x10 or raw.access & 0x600
+            or not raw.parent or raw.parent == raw.name):
+        return None
+    parent = sources.lookup(cls['origin']['loader'], raw.parent)
+    if (not parent or parent['name'] != raw.parent or parent['id'] == cls['id']
+            or parent['origin'].get('generated') or parent['access'] & 0x210
+            or not parent['access'] & 1):
+        return None
+    methods = sources.raw(parent).methods
+    hits = [i for i, m in enumerate(methods)
+            if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
+    require(len(hits) <= 1, 'Multiple matching superclass declarations')
+    if not hits or methods[hits[0]]['access'] & 0x50f != 1:
+        return None
+    return parent, hits
+
+
 def _resolve(sources, selected, caller, raw, op):
     opcode = op['opcode']
     edge = dict(PC=op['pc'], opcode=opcode)
@@ -115,6 +137,11 @@ def _resolve(sources, selected, caller, raw, op):
     slots = [i for i, m in enumerate(methods)
              if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
     require(len(slots) <= 1, 'Multiple matching method declarations')
+    if not slots and opcode == 182:
+        inherited = _final_receiver_parent(sources, caller, raw, cls, ref)
+        if inherited:
+            edge['final_receiver'] = cls['id']
+            cls, slots = inherited
     if not slots:
         return dict(edge, kind='inherited-or-special-resolution'), None
     item, _, code = _method(sources, cls, slots[0], selected)
@@ -122,7 +149,7 @@ def _resolve(sources, selected, caller, raw, op):
     flags = item['access']
     if bool(flags & 8) != (opcode == 184):
         return dict(edge, kind='incompatible-invocation'), None
-    if opcode == 182 and not (flags & (2 | 16) or cls['access'] & 16):
+    if opcode == 182 and 'final_receiver' not in edge and not (flags & (2 | 16) or cls['access'] & 16):
         return dict(edge, kind='virtual-dispatch'), None
     if opcode == 183 and item['name'] != '<init>' and not flags & 2:
         # JVMS 6.5 invokespecial. When the direct superclass itself declares

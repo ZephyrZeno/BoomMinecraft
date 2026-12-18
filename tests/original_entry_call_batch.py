@@ -189,6 +189,56 @@ class EntryCalls(unittest.TestCase):
             self.assertEqual([r['UID'] for r in result['original_method_roots']], [10])
             self.assertEqual(result['calls'][0]['kind'], kind)
 
+    def inherited_call(self, *, access=1, interface=False):
+        parent = self.super_call(access=access)
+        self.src.access = self.src.cls['access'] = 0x30
+        self.src.member = lambda index: dict(owner=self.src.name, name='parent', descriptor='()V',
+                                             interface=interface)
+        self.root(bytes.fromhex('2a b60001 b1'))
+        self.src.methods[0]['access'] = self.stop['target']['access'] = 1
+        return parent
+
+    def test_final_receiver_keeps_its_identity_and_the_defining_class(self):
+        parent = self.inherited_call()
+        batch = self.discover()
+        self.assertEqual([m['UID'] for m in batch['original_method_roots']], [10, 20])
+        edge, = batch['calls']
+        self.assertEqual((edge['opcode'], edge['PC'], edge['final_receiver']), (182, 1, 1))
+        self.assertEqual((edge['defining_class'], edge['target'], edge['kind']), (2, 20, 'original-code'))
+        self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+        self.selection['selected_methods']['20'] = dict(class_id=2, name='parent', descriptor='()V',
+            code_sha256=hashlib.sha256(parent.bodies[0]).hexdigest(), source_sha256=parent.origin['sha256'])
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'selected')
+        parent.bodies[0] = bytes.fromhex('00 b1')
+        self.assertRaises(ValueError, self.discover)
+
+    def test_overridable_or_different_receiver_keeps_dynamic_resolution(self):
+        self.inherited_call()
+        self.src.access = self.src.cls['access'] = 0x20
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+        self.inherited_call(interface=True)
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+        self.inherited_call()
+        self.src.methods[1].update(name='parent', access=1)
+        self.src.bodies[1] = b'\xb1'
+        edge, = self.discover()['calls']
+        self.assertEqual(edge['target'], 11)
+        self.assertNotIn('final_receiver', edge)
+
+    def test_no_direct_binding_without_accessible_original_parent_code(self):
+        for access in (0, 2, 4, 9, 0x101, 0x401):
+            with self.subTest(access=access):
+                self.inherited_call(access=access)
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+        for flags in (0x20, 0x11, 0x601):
+            parent = self.inherited_call()
+            parent.access = parent.cls['access'] = flags
+            with self.subTest(flags=flags):
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+        parent = self.inherited_call()
+        parent.origin['generated'] = True
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
     def test_requires_real_original_input(self):
         self.src.origin['generated'] = True
         with self.assertRaises(ValueError):

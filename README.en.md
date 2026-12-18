@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/INTERFACE_TEMPLATE_LAUNCH.md) · The native server completes Log4j initialization. The server's main class still exits during initialization when it calls the JDK's `MBeanServerBuilder()` constructor.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server gets past `MBeanServerBuilder()` and stops while creating the JMX delegate, before `main()` runs.
 
 ## Documentation (Chinese)
 

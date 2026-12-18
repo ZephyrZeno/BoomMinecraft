@@ -8,6 +8,7 @@ from types import SimpleNamespace
 spec = spec_from_file_location('next_entry_diagnostics', Path(__file__).with_name('original-entry-diagnostic-batch.py'))
 DIAG = module_from_spec(spec)
 spec.loader.exec_module(DIAG)
+GAME = DIAG._load('vm-game-entry')
 require = DIAG.require
 
 
@@ -53,19 +54,23 @@ def _failures(observation, kind):
     return sorted((row for row in records['rows'] if row['kind'] == kind), key=lambda r: r['class_id'])
 
 
-def _entries(runs, exit_code, argc):
+def _entries(runs, exit_code, argc, *, allow_initialization=False):
     require(runs, 'At least one entry report is required')
     executions, receipts = [], []
     for tag, run in runs.items():
         receipt, obs, report = run['receipt'], run['observation'], run['report']
         require(receipt and receipt not in receipts and obs['execution'] and obs['execution'] not in executions,
                 'Repeated execution or observation')
+        entered = obs['main_called'] and obs['Main_stages'] == [1, 1, 0]
+        initializing = (allow_initialization and exit_code == 86 and not obs['main_called']
+                        and obs['Main_stages'] == [0, 0, 0] and obs.get('System_stages') == [1, 1, 1])
         require(obs['verified'] and obs['natural_termination'] and not obs['timed_out']
-                and obs['main_called'] and not obs['main_returned'] and obs['Main_stages'] == [1, 1, 0]
+                and (entered or initializing) and not obs['main_returned']
                 and obs['process_exit'] == exit_code and not obs['context_row_drops'] and not obs['full_game_ready'],
-                'Expected a diagnostic from an unfinished Main')
+                'Expected a diagnostic from an unfinished server entry')
         progress = DIAG.ROUTE.progress(report, obs['heap'], argc)
         require(progress['Main_stages'] == obs['Main_stages'] and progress['main_context'] == obs['original_Context']
+                and progress['System_stages'] == [1, 1, 1]
                 and progress['process_context'] == obs['original_Context'], 'Inconsistent Main or process context')
         executions.append(obs['execution'])
         receipts.append(receipt)
@@ -138,12 +143,13 @@ def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1):
     classes = [row for row in classes if row is not None]
     observations, routes = {}, {}
     baseline = None
-    for tag, receipt, obs, report in _entries(runs, 86, argc):
+    for tag, receipt, obs, report in _entries(runs, 86, argc, allow_initialization=True):
         fields = DIAG.ROUTE.rows(report)
         require(not fields['distinct'] and fields['main'] == obs['main_source_row'],
                 'Separate process and Main stops require independent routing')
         failures = _failures(obs, 0xb001)
-        identity = (obs['actual_build'], obs['actual_PE'], fields, failures)
+        before_main = not obs['main_called']
+        identity = (obs['actual_build'], obs['actual_PE'], fields, failures, before_main)
         if baseline is None:
             baseline = identity
             resolved = DIAG.resolve(report, obs, receipt, owner, assembly, classes, selection, read_class)
@@ -159,9 +165,19 @@ def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1):
         routes[tag] = route
         observations[tag] = receipt
 
+    if before_main:
+        # The propagated context names the failed instruction, which can belong
+        # to a JDK class. Only the diagnostic row identifies the missing method.
+        owners = [c['id'] for c in classes if c['name'] == GAME.OWNER
+                  and c['origin']['loader'] == GAME.LOADER and not c['origin'].get('generated')]
+        require(len(owners) == 1 and fields['context']['depth'] == 0
+                and dict(fields['context'], class_id=owners[0]) in failures,
+                'Missing matching dedicated-server Main initialization failure')
     locations = _locations(classes, selection, failures, read_class)
     stop = dict(source, corroboration=observations, failures=failures, class_failure_locations=locations,
                 direct_caller_inferred=False, context_location=resolved['context_location'], caller=None)
+    if before_main:
+        stop['before_main'] = True
     if locations and all(item == next(iter(locations.values())) for item in locations.values()):
         stop['class_failure_location'] = next(iter(locations.values()))
     return dict(stop=stop, routing=routes)

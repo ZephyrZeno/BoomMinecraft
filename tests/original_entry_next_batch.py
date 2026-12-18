@@ -64,6 +64,61 @@ class NextBatch(unittest.TestCase):
             return M.prepare(self.fx, self.fx.selection, self.runs, self.owner, self.fx.text,
                              lambda cls: self.fx.blobs[cls['id']])
 
+    def switch_to_main_initialization(self):
+        self.fx.classes.append(dict(id=2, name=M.GAME.OWNER, method_ids=[],
+                                    origin=dict(loader=M.GAME.LOADER)))
+        for item in self.runs.values():
+            obs = item['observation']
+            struct.pack_into('<2I', item['report'], 544, 0, 0)
+            obs['heap']['Main'] = [0, 0, 0]
+            failure = dict(obs['original_Context'], class_id=2)
+            obs.update(Main_stages=[0, 0, 0], System_stages=[1, 1, 1], main_called=False,
+                       class_failures=dict(failed=1, rows=[failure]))
+
+    def test_main_initialization_uses_diagnostic_target_instead_of_propagated_context(self):
+        self.switch_to_main_initialization()
+        result = self.prepare()
+        stop = result['stop']
+        self.assertTrue(stop['before_main'])
+        self.assertEqual(stop['class_failure_locations'][2]['original']['UID'], 10)
+        self.assertEqual([r['method_id'] for r in result['request']['compiler_requests']], [11])
+        self.assertEqual(len(stop['corroboration']), 3)
+        self.assertFalse(stop['direct_caller_inferred'] or stop['full_game_ready'])
+
+    def test_main_initialization_needs_the_server_owner_and_matching_failure(self):
+        self.switch_to_main_initialization()
+        owner = self.fx.classes[2]
+        for change in ({'loader': 'bootstrap'}, {'generated': True}):
+            with self.subTest(change=change), patch.dict(owner['origin'], change), self.assertRaises(ValueError):
+                self.prepare()
+        for change in ({'class_id': 1}, {'UID': 11}, {'PC': 1}, {'depth': 1}, {'kind': 20}):
+            for item in self.runs.values():
+                obs = item['observation']
+                obs['class_failures']['rows'] = [dict(dict(obs['original_Context'], class_id=2), **change)]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.prepare()
+
+    def test_cannot_mix_initialization_and_main_calls_with_identical_source_rows(self):
+        self.switch_to_main_initialization()
+        for tag in 'ac':
+            failures = self.runs[tag]['observation']['class_failures']['rows']
+            with self.subTest(tag=tag), patch.dict(self.runs, {tag: run(tag, 0xb001, 54, failures)}):
+                self.assertRaises(ValueError, self.prepare)
+
+    def test_initialization_requires_completed_system_and_consistent_vm_flags(self):
+        self.switch_to_main_initialization()
+        item = self.runs['b']
+        for change in ({'System_stages': [1, 1, 0]}, {'main_called': True}, {'main_returned': True}):
+            with self.subTest(change=change), patch.dict(item['observation'], change), self.assertRaises(ValueError):
+                self.prepare()
+        struct.pack_into('<2I', item['report'], 544, 1, 1)
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_other_entry_routes_still_require_main_to_have_been_called(self):
+        self.switch_to_main_initialization()
+        with self.assertRaises(ValueError):
+            list(M._entries(self.runs, 86, 1))
+
     def switch_to_interface(self):
         self.fx.blobs = [interface_fixture(False), interface_fixture(True)]
         for i, blob in enumerate(self.fx.blobs):
