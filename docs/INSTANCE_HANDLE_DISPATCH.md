@@ -41,9 +41,9 @@
 
 ## 原生 Class 查询适配
 
-原始 `java.lang.Class.isInstance(Object)` 没有 Java Code。它通过一个汇编封装调用现有的 [`boom_class_is_instance`](../native/runtime/runtime_types.asm) 服务，传入正式运行时类型映射，并保留进入时的错误与待处理异常。
+原始 `java.lang.Class.isInstance(Object)` 是原生方法。当前汇编适配器把 `boom_java_class_pool` 和操作号 7 传给 [`boom_java_class_query`](../native/runtime/java_classes.asm)，与批量编译的直接调用保持一致。进入时已有错误或待处理异常会原样保留。
 
-此处复用真实汇编服务的调用协议，不生成假的 Java 方法体。受控测试中的查询服务替身只用于检查封装参数和错误传递，不计为原版业务执行成功。
+早期版本使用的 `boom_class_is_instance` 仅支持旧版类型表。适配器修复及原版启动结果见[管理接口查询与日志初始化](PLATFORM_NAMES_LAUNCH.md)。受控服务仅用于验证封装参数、返回值和错误传递。
 
 ## 类初始化与身份
 

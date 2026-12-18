@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PLATFORM_LISTS_LAUNCH.md) · The native server now initializes the management component finder. It stops during an interface name lookup before reaching the game’s main method.
+[Latest progress](docs/PLATFORM_NAMES_LAUNCH.md) · The native server now initializes the logging context. It stops while reading the start time through reflection, before reaching the game’s main method.
 
 ## Documentation (Chinese)
 

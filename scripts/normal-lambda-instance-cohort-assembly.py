@@ -9,6 +9,7 @@ OLD=load('instance_cohort_preserved_ASM','normal-lambda-public-instance-assembly
 TABLES=load('instance_cohort_table_authority','instance-handle-dispatch-source.py')
 A=TABLES.A;require=F.require;domain=OLD.domain
 NATIVE_LABEL='boom_handle_Class_isInstance'
+IS_INSTANCE_OP=7  # src/compiler/batch_classes.rs, boom_java_class_query
 _qualifications={}
 
 
@@ -21,10 +22,10 @@ def qualify(sources,namespace_ref,proof_ref):
 
 
 def native_bridge():
-    """Match the production class-query ABI; preserve incoming Context errors."""
+    """Use the batch Class pool and preserve any pending exception on entry."""
     return f'''option casemap:none
-EXTERN boom_class_is_instance:PROC
-EXTERN boom_runtime_type_map:BYTE
+EXTERN boom_java_class_query:PROC
+EXTERN boom_java_class_pool:BYTE
 .code
 PUBLIC {NATIVE_LABEL}
 {NATIVE_LABEL} PROC
@@ -34,8 +35,9 @@ PUBLIC {NATIVE_LABEL}
  jne handle_Class_isInstance_zero
  cmp QWORD PTR [rcx+16],0
  jne handle_Class_isInstance_zero
- lea r8,boom_runtime_type_map
- jmp boom_class_is_instance
+ lea r8,boom_java_class_pool
+ mov r9d,{IS_INSTANCE_OP}
+ jmp boom_java_class_query
 handle_Class_isInstance_zero:
  xor eax,eax
  ret
@@ -50,8 +52,9 @@ def native_route(sources,plan):
     require(plan['implementation']['reference_kind']==5 and member['access']==0x101 and member['code_sha256']is None,'Exact original public native Class.isInstance required')
     actual=F.C.source_member(sources,owner,member['name'],member['descriptor']);require(actual==member,'Original Class query declaration differs')
     return dict(kind='source-Class-isInstance-assembly-service',label=NATIVE_LABEL,original_member=member,
-        original_owner_access=raw.access,native_runtime_source=A.artifact(ROOT/'native/runtime/runtime_types.asm'),
-        production_call_ABI_source=A.artifact(ROOT/'src/compiler/numeric.rs'),
+        original_owner_access=raw.access,native_runtime_source=A.artifact(ROOT/'native/runtime/java_classes.asm'),
+        production_call_ABI_source=A.artifact(ROOT/'src/compiler/batch_classes.rs'),
+        pool='boom_java_class_pool',service='boom_java_class_query',operation=IS_INSTANCE_OP,
         receiver_and_object_checked_by_canonical_Class_query=True,declaring_owner_initialized=False,
         direct_declaration_body=False,Java_body_supplied=False,original_native_implementation_reused=True,
         incoming_kind_and_pending_preserved=True,transformation_or_loader_replacement_requires_revalidation=True)
