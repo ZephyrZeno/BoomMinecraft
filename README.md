@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/PLATFORM_INITIALIZER_LAUNCH.md) · 原生服务端已接入 JFR 构造方法，当前在 `Main` 类初始化时停在平台管理服务的加载入口。
+[最新进展](docs/MANAGEMENT_EXTENSION_LAUNCH.md) · 原生服务端已加载管理扩展，下一处缺口是平台管理类的构造方法。尚未进入游戏主方法。
 
 ## 文档
 

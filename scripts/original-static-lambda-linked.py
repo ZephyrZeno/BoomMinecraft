@@ -23,7 +23,9 @@ CONSUMER = 'java/util/function/Consumer'
 LONG_UNARY = 'java/util/function/LongUnaryOperator'
 HANDLER = 'java/lang/Thread$UncaughtExceptionHandler'
 THREAD_FACTORY = 'java/util/concurrent/ThreadFactory'
+ACTION = 'java/security/PrivilegedAction'
 SIGNATURES = {'java/util/function/Function': APPLY, CONSUMER: ACCEPT,
+              ACTION: ('run', '()Ljava/lang/Object;'),
               LONG_UNARY: ('applyAsLong', '(J)J'),
               THREAD_FACTORY: ('newThread', '(Ljava/lang/Runnable;)Ljava/lang/Thread;'),
               HANDLER: ('uncaughtException', '(Ljava/lang/Thread;Ljava/lang/Throwable;)V')}
@@ -67,9 +69,9 @@ def project(records, normal, changes, inherited, selection, before, after):
     require(clock or family in SIGNATURES, 'Unexpected functional interface')
     signature = ('getAsLong', '()J') if clock else SIGNATURES[family]
     validate = CLOCK.domain if clock else None
-    if not clock and family in (CONSUMER, LONG_UNARY, HANDLER, THREAD_FACTORY):
+    if not clock and family in (CONSUMER, LONG_UNARY, HANDLER, THREAD_FACTORY, ACTION):
         cohort = _load('normal-lambda-static-cohort-source')
-        validate = {LONG_UNARY: cohort.long_unary, CONSUMER: cohort.reference_consumer,
+        validate = {ACTION: cohort.privileged_action, LONG_UNARY: cohort.long_unary, CONSUMER: cohort.reference_consumer,
                     HANDLER: cohort.thread_handler, THREAD_FACTORY: cohort.thread_factory}[family]
     targets, fallback, sites, edges = {}, {}, [], []
     declarations, virtual = {}, set()

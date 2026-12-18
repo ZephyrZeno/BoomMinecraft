@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/PLATFORM_INITIALIZER_LAUNCH.md) · The native server now includes the JFR provider constructor. Startup stops at the platform management provider’s initialization entry while loading `Main`.
+[Latest progress](docs/MANAGEMENT_EXTENSION_LAUNCH.md) · The native server loads the management extension. A missing platform management constructor still blocks startup before `main()`.
 
 ## Documentation (Chinese)
 

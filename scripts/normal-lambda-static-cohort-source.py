@@ -48,6 +48,24 @@ def reference_consumer(plan):
             == '(' + args[0] + ')V' and plan['implementation_member']['descriptor'] == target['descriptor'])
 
 
+def privileged_action(plan):
+    """A noncapturing PrivilegedAction returning an exact reference through run()."""
+    result = plan.get('implementation_result')
+    if not isinstance(result, str) or not C.reference(result):
+        return False
+    target = plan.get('implementation', {})
+    member = plan.get('implementation_member', {})
+    return (plan.get('rule') == C.RULE and plan.get('captures') == []
+            and plan.get('interface', {}).get('name') == 'java/security/PrivilegedAction'
+            and plan.get('factory_descriptor') == '()Ljava/security/PrivilegedAction;'
+            and plan.get('sam_name') == 'run' and plan.get('sam_descriptor') == '()Ljava/lang/Object;'
+            and plan.get('sam_result') == 'Ljava/lang/Object;'
+            and all(plan.get(k + '_arguments') == [] for k in ('sam', 'instantiated', 'implementation'))
+            and plan.get('instantiated_result') == result
+            and plan.get('instantiated_descriptor') == target.get('descriptor') == member.get('descriptor') == '()' + result
+            and target.get('reference_kind') == 6 and member.get('access', 0) & 0x508 == 8)
+
+
 def long_unary(plan):
     """Exact, noncapturing LongUnaryOperator backed by an ordinary static method."""
     target = plan.get('implementation', {})

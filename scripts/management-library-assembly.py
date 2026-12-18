@@ -27,51 +27,63 @@ def checked(proof):
     return cid
 
 
-def lifecycle():
+def library(extension):
+    if extension:
+        return 'management_ext', 'mx', 5, M.SERVICE
+    return 'management', 'mg', 4, M.J.SERVICE
+
+
+def lifecycle(extension=False):
     """Specialize the single-module lifecycle, retaining all lock and failure paths."""
+    lib, stem, _, _ = library(extension)
     base = M.J.lifecycle_variant(M.J.ORIGINAL_KERNEL.read_text('utf8'))
-    base = replace(base, 'mov r8d,10\n', 'mov r8d,14\n')
-    base = replace(base, 'mov r8d,6\n', 'mov r8d,10\n', 2)
-    base = base.replace('boom_jimage_native_library_service', 'boom_management_native_library_service')
-    return base.replace('jll_', 'mgll_').replace('jlib_', 'mglib_')
+    base = replace(base, 'mov r8d,10\n', f'mov r8d,{len(lib) + 4}\n')
+    base = replace(base, 'mov r8d,6\n', f'mov r8d,{len(lib)}\n', 2)
+    base = base.replace('boom_jimage_native_library_service', f'boom_{lib}_native_library_service')
+    return base.replace('jll_', stem + 'll_').replace('jlib_', stem + 'lib_')
 
 
-def helpers():
+def helpers(extension=False):
     """Reuse the actual String layout and both compact and wide name paths."""
+    lib, stem, _, fallback = library(extension)
+    n = len(lib)
     source = M.JIMAGE.read_text('utf8')
     start = source.index('jlib_source_name PROC')
     end = source.index('jlib_raise_bad_version ENDP') + len('jlib_raise_bad_version ENDP')
     body = source[start:end]
-    for before, after in [('cmp ecx,6\n', 'cmp ecx,10\n'), ('mov r9d,6\n', 'mov r9d,10\n'),
-                          ('mov ecx,6\n', 'mov ecx,10\n'), ('mov r8d,53\n', 'mov r8d,57\n')]:
-        body = replace(body, before, after)
+    # Prefix, eight version digits and postfix use 47 UTF-16 units after shadow space.
+    require(' sub rsp,200\n' in body and 32 + 2 * (47 + n) <= 200, 'Bad version message exceeds frame')
+    for opcode in ('cmp ecx', 'mov r9d', 'mov ecx'):
+        body = replace(body, opcode + ',6\n', f'{opcode},{n}\n')
+    body = replace(body, 'mov r8d,53\n', f'mov r8d,{47 + n}\n')
     route = source[source.index(M.J.SERVICE + ' PROC FRAME'):]
-    route = replace(route, 'mov r8d,10\n', 'mov r8d,14\n')
-    route = replace(route, 'mov r8d,6\n', 'mov r8d,10\n')
-    route = route.replace('jimage', 'management')
-    route = replace(route, 'call boom_native_library_service\n', 'call ' + M.J.SERVICE + '\n')
-    text = body + '\nPUBLIC ' + M.SERVICE + '\n' + route
+    route = replace(route, 'mov r8d,10\n', f'mov r8d,{n + 4}\n')
+    route = replace(route, 'mov r8d,6\n', f'mov r8d,{n}\n')
+    route = route.replace('jimage', lib)
+    route = replace(route, 'call boom_native_library_service\n', 'call ' + fallback + '\n')
+    text = body + f'\nPUBLIC boom_native_library_with_{lib}_service\n' + route
     for label in ('jlib_', 'jls_', 'jlv_', 'jroute_'):
-        text = text.replace(label, 'mg' + label[1:])
+        text = text.replace(label, stem + label[1:])
     return text
 
 
-def module_data():
-    name = ','.join(map(str, b'management.dll'))
+def module_data(extension=False):
+    lib, stem, kind, _ = library(extension)
+    name = ','.join(map(str, (lib + '.dll').encode('ascii')))
     return f""".const
-mglib_name WORD {name}
+{stem}lib_name WORD {name}
 .data
 ALIGN 8
-PUBLIC boom_management_library_module
-boom_management_library_module DWORD 0444F4D42h,1,4,0
+PUBLIC boom_{lib}_library_module
+boom_{lib}_library_module DWORD 0444F4D42h,1,{kind},0
  QWORD 0
  DWORD 0,0
- QWORD OFFSET boom_management_on_load,OFFSET mgmt_on_close,OFFSET boom_management_interface,0
-PUBLIC boom_management_library_pool
-boom_management_library_pool DWORD 042494C4Eh,1,1,64
- QWORD OFFSET boom_management_library_module,0
+ QWORD OFFSET boom_{lib}_on_load,OFFSET mgmt_on_close,OFFSET boom_management_interface,0
+PUBLIC boom_{lib}_library_pool
+boom_{lib}_library_pool DWORD 042494C4Eh,1,1,64
+ QWORD OFFSET boom_{lib}_library_module,0
 .code
-PUBLIC boom_management_native_library_service
+PUBLIC boom_{lib}_native_library_service
 """
 
 

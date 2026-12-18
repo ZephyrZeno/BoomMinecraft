@@ -12,6 +12,7 @@ KERNEL = ROOT / 'native/providers/management.asm.inc'
 JIMAGE = ROOT / 'native/providers/native_library_jimage.asm.inc'
 VM = 'sun/management/VMManagementImpl'
 FACTORY = 'java/lang/management/ManagementFactory'
+PROVIDER = 'com/sun/management/internal/PlatformMBeanProviderImpl'
 LOADER = 'jdk/internal/loader/NativeLibraries'
 SERVICE = 'boom_native_library_with_management_service'
 POOL = 'boom_management_interface'
@@ -50,10 +51,10 @@ def replace(text, old, new, expected=1):
     return text.replace(old, new)
 
 
-def module_literal(index):
+def module_literal(index, library=b'management'):
     with zipfile.ZipFile(index) as archive:
         ids = [row['id'] for line in archive.open('canonical.jsonl')
-               if (row := json.loads(line))['utf16'] == list(b'management')]
+               if (row := json.loads(line))['utf16'] == list(library)]
     require(len(ids) == 1 and type(ids[0]) is int and 0 <= ids[0] < 2**32,
             'Expected one original canonical management string')
     return ids[0]
@@ -61,7 +62,7 @@ def module_literal(index):
 
 def original(cls, blob, name):
     origin = cls['origin']
-    module = 'java.base' if name == LOADER else 'java.management'
+    module = {LOADER: 'java.base', PROVIDER: 'jdk.management'}.get(name, 'java.management')
     raw = I.Source(blob)
     require(raw.name == cls['name'] == name and origin['loader'] == 'bootstrap'
             and origin['source_id'] == 'jdk:' + module and origin['java_class_major'] == 65
@@ -71,24 +72,24 @@ def original(cls, blob, name):
     return raw
 
 
-def load_site(cls, raw, selected):
+def load_site(cls, raw, selected, *, library=b'management', prefix='lambda$loadNativeLib$'):
     sites = []
     for uid, method in zip(cls['method_ids'], raw.methods, strict=True):
-        if not method['name'].startswith('lambda$loadNativeLib$'):
+        if not method['name'].startswith(prefix):
             continue
         code = raw.code(method)
         ops = list(I.stream(code['bytes']))
         require([op['opcode'] for op in ops] in ([18, 184, 1, 176], [19, 184, 1, 176]),
                 'Changed management load sequence')
         const, call = (op['operand']['Constant'] for op in ops[:2])
-        require(raw.symbol(const) == dict(StringUtf16=list(b'management'))
+        require(raw.symbol(const) == dict(StringUtf16=list(library))
                 and raw.member(call) == dict(owner='java/lang/System', name='loadLibrary',
                                              descriptor='(Ljava/lang/String;)V', interface=False),
                 'Expected original System.loadLibrary invocation')
         digest = hashlib.sha256(code['bytes']).hexdigest()
         require(selected.get(str(uid)) == dict(class_id=cls['id'], name=method['name'],
                 descriptor=method['descriptor'], source_sha256=cls['origin']['sha256'], code_sha256=digest),
-                'ManagementFactory loader must be selected from the same source')
+                'Library loader must be selected from the same source')
         sites.append(dict(caller=uid, PC=ops[1]['pc'], name_CP=const, call_CP=call, code_sha256=digest))
     require(len(sites) == 1, 'Expected one management library request')
     return sites[0]

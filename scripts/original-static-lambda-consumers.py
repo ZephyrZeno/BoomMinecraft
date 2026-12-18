@@ -23,6 +23,8 @@ def _supported(plan):
         return M.STATIC.F.OLD.F.thread_factory(plan)
     if plan['captures']:
         return False
+    if plan['interface']['name'] == 'java/security/PrivilegedAction':
+        return M.STATIC.F.OLD.F.privileged_action(plan)
     if plan['interface']['name'] == 'java/util/function/LongUnaryOperator':
         return M.STATIC.F.OLD.F.long_unary(plan)
     if plan['interface']['name'] == 'java/lang/Thread$UncaughtExceptionHandler':
