@@ -15,6 +15,7 @@ LOADING = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(LOADING)
 MODULE = LOADING.Q
 DIRECTORY = MODULE.Q.load('named-generated-class-loading-source')
+CONSTRUCTORS = MODULE.Q.load('original-constructor-family-linked')
 require = LOADING.need
 
 
@@ -64,9 +65,7 @@ def service(provider, parent, descriptor, raw):
                 parent_id=parent['class_id'], constructor=constructors[0])
 
 
-def append(definition, book, rows, blob, archive, *, provider, parent, module_info,
-           previous, retained, epoch):
-    """Extend one immutable generation and rebase old archive and JRT indices."""
+def _binding(provider, parent, module_info):
     origin = provider['runtime_module_origin']
     require(hashlib.sha256(module_info.read_bytes()).hexdigest() == origin['original_module_info_SHA256'],
             'Original module-info bytes required')
@@ -76,7 +75,33 @@ def append(definition, book, rows, blob, archive, *, provider, parent, module_in
     require(superclass.name == parent['name'] and superclass.access == parent['access']
             and hashlib.sha256(parent_bytes).hexdigest() == parent['original_Class_SHA256'],
             'Service superclass identity differs')
-    binding = service(provider, parent, MODULE.M.descriptor(module_info), raw.read_bytes())
+    return service(provider, parent, MODULE.M.descriptor(module_info), raw.read_bytes())
+
+
+def constructor_plan(directory, update, selected, uids, *, binding, provider, parent, module_info):
+    """Bind the service selected by the module descriptor to its compiled constructor."""
+    actual = _binding(provider, parent, module_info)
+    require(binding == actual, 'Different service binding')
+    plan = CONSTRUCTORS.plan(directory, update, selected, uids)
+    uid = actual['constructor']
+    rows = [site['row'] for site in plan['sites'] if site['row']['method'] == uid]
+    require(len(rows) == 1, 'Missing service constructor in this batch')
+    row = rows[0]
+    slot = provider['original_method_ids'].index(uid)
+    method = provider['methods'][slot]
+    require(row['owner'] == actual['class_id'] and row['slot'] == slot
+            and row['modifiers'] == method['access'] and not row['noninstantiable']
+            and row['descriptor'] == '()V' and not row['parameters']
+            and row['source_sha256'] == provider['original_Class_SHA256']
+            and row['code_sha256'] == method['compiler']['code_sha256'],
+            'Constructor does not match the original service provider')
+    return plan
+
+
+def append(definition, book, rows, blob, archive, *, provider, parent, module_info,
+           previous, retained, epoch):
+    """Extend one immutable generation and rebase old archive and JRT indices."""
+    binding = _binding(provider, parent, module_info)
     if retained:
         expected = LOADING.data_model(definition, retained, matcher_book=book, matcher_rows=rows,
                                       matcher_blob=blob)

@@ -99,6 +99,59 @@ class ServiceBatch(unittest.TestCase):
         return M.append(*self.args, provider=self.provider, parent=self.parent, module_info=self.module,
                         previous=options.get('previous'), retained=options.get('retained', []), epoch=8)
 
+    def constructor(self, **changes):
+        binding = self.append()['binding']
+        method = self.provider['methods'][0]
+        row = dict(owner=2, slot=0, method=43, modifiers=1, descriptor='()V',
+                   source_sha256=self.provider['original_Class_SHA256'],
+                   code_sha256=method['compiler']['code_sha256'], target_emitted=True,
+                   available=True, parameters=[], noninstantiable=False)
+        row.update(changes)
+        selected = {str(row['method']): dict(class_id=row['owner'], name='<init>',
+                                             descriptor=row['descriptor'],
+                                             source_sha256=row['source_sha256'],
+                                             code_sha256=row['code_sha256'])}
+        update = dict(verified=True, all_old_Java_and_initialization_PROCs_preserved=True,
+                      added_ready_indices=[0], pending_method_UIDs=[])
+        return dict(directory=dict(records=[row]), update=update, selected=selected,
+                    uids=[row['method']], binding=binding, provider=self.provider,
+                    parent=self.parent, module_info=self.module)
+
+    def test_constructor_plan_pins_original_service(self):
+        request = self.constructor()
+        plan = M.constructor_plan(**request)
+        self.assertEqual(plan['sites'], [dict(index=0, row=request['directory']['records'][0])])
+        self.assertIn('boom_m43_body', plan['symbols'])
+
+    def test_constructor_plan_rechecks_service_binding(self):
+        request = self.constructor()
+        request['binding']['parent_id'] = 0
+        with self.assertRaisesRegex(ValueError, 'Different service binding'):
+            M.constructor_plan(**request)
+
+    def test_constructor_plan_requires_the_service_in_the_batch(self):
+        with self.assertRaisesRegex(ValueError, 'Missing service constructor'):
+            M.constructor_plan(**self.constructor(method=44))
+
+    def test_constructor_plan_rejects_consistent_but_unrelated_selection(self):
+        for changed in (dict(owner=1), dict(slot=2), dict(descriptor='(I)V'), dict(modifiers=2),
+                        dict(source_sha256='0'*64), dict(code_sha256='0'*64),
+                        dict(noninstantiable=True), dict(parameters=[dict(kind=1)])):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'original service'):
+                M.constructor_plan(**self.constructor(**changed))
+
+    def test_constructor_plan_rejects_pending_target(self):
+        request = self.constructor()
+        request['update']['pending_method_UIDs'] = [43]
+        with self.assertRaisesRegex(ValueError, 'pending constructor'):
+            M.constructor_plan(**request)
+
+    def test_constructor_plan_rechecks_provider_bytes(self):
+        request = self.constructor()
+        (self.folder / '2.class').write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            M.constructor_plan(**request)
+
     def test_complete_append_and_root_order_without_publication(self):
         before = copy.deepcopy(self.args)
         result = self.append()
