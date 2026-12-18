@@ -1,5 +1,27 @@
 # 原生服务端的 JMX 初始化
 
+## 核对 JMX 查询的入口和转发（v1220）
+
+三次以 `nogui` 运行同一个 Windows x64 程序，均执行到了 `JmxMBeanServer.queryNames()` 的字节码偏移 10。这里通过 `MBeanServer` 接口转发查询，实际目标是 `DefaultMBeanServerInterceptor.queryNames()`（方法 5233，诊断行 130111）。三次均完成 System 初始化，随后以诊断码 86 退出。游戏 `Main.main()` 还没执行，未创建世界。
+
+### 为什么核对三处调用
+
+新增的 `JmxMBeanServer.queryNames()` 共 16 字节，包含 8 个字节码位置。偏移 6 调用已经链接的 `cloneObjectName()`，偏移 10 再次调用选择了当前方法的接口。只从 Log4j 的启动记录出发，会漏掉另一个也能调用此方法的 JDK 入口。
+
+| 调用方 | 字节码偏移 | 接口分派表 |
+| --- | ---: | ---: |
+| `Server.unregisterAllMatching()`（Log4j） | 12 | 15461 |
+| `ManagementFactory.getProxyNames()` | 48 | 15493 |
+| `JmxMBeanServer.queryNames()` | 10 | 15461 |
+
+[调用路径验证器](../scripts/original-call-path-linked.py)在最终程序中核对了两张表的全部 9 行、三个调用点和对应的转发代码。表中保留了尚未实现的目标。这些校验能证明调用关系，不能证明每个调用方都执行过。
+
+### 覆盖范围与下一批请求
+
+当前构建选入 95,529 个方法，其中 JDK 70,018 个，其他依赖库 15,199 个。原版服务端自身仍为 10,312 / 55,392 个带字节码的方法（18.62%），覆盖原版字节码的 22.84%。三次分别有 1,966、1,967、1,967 个类就绪。每次分配的 43 块受跟踪原生内存均已释放。703 项专项测试和 3,443 项回归测试通过，两组有重叠。
+
+自动分析从拦截器的查询方法展开了 16 个 `java.management` 模块的方法，涉及 155 处调用，包括一处 `invokedynamic` 和一处 `String.intern()`。这批方法尚未接入当前程序。
+
 ## 从 JFR 工厂到 Log4j 的 JMX 查询（v1219）
 
 同一份 Windows x64 原生程序以 `nogui` 运行三次，均越过了 JFR 工厂的 `Callable.call()`，在 Log4j 的 `Server.unregisterAllMatching()` 中停下。三次都完成了 System 初始化，随后以诊断码 86 退出。游戏的 `Main.main()` 还没执行，未创建世界。

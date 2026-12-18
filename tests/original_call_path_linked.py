@@ -124,6 +124,52 @@ class CallPath(unittest.TestCase):
         self.incoming['tables']['24']['rows'].pop()
         self.assertRaises(ValueError, self.plan)
 
+    def forwarding(self):
+        code = bytes.fromhex('b9 00 03 01 00 00 b6 00 06 00 00 00 00 00 00 b6 00 06 b1')
+        digest = sha256(code).hexdigest()
+        self.selection['selected_methods']['30']['code_sha256'] = digest
+        self.incoming['selected_calls'][0]['Code_SHA256'] = digest
+        sites = self.selection['selected_dispatch_sites']
+        for label, constant in ((self.label, 6), (self.iface, 3)):
+            sites[label].update(constant=constant, descriptor='()V')
+        self.incoming['sites'][self.label] = deepcopy(sites[self.label])
+        rows, bindings = [], []
+        for call in self.outgoing:
+            site = sites[call['label']]
+            bindings.append(dict(site, kind='virtual_dispatch', caller_method=30))
+            rows.append(dict(caller=30, PC=call['PC'], opcode=site['opcode'], constant=site['constant'],
+                             kind='interface-dispatch' if site['opcode'] == 185 else 'virtual-dispatch',
+                             member=dict(descriptor='()V', interface=site['opcode'] == 185)))
+        method = dict(UID=30, Class=8, Class_SHA256='a', Code_hex=code.hex(), Code_SHA256=digest,
+                      emitted_PCs=[0, 5, 6, 9, 10, 11, 12, 13, 14, 15, 18], bindings=bindings)
+        return method, rows
+
+    def test_replay_shared_virtual_positions(self):
+        method, rows = self.forwarding()
+        with patch.object(P.INCOMING, 'qualify', return_value=self.incoming) as incoming:
+            actual = P.replay(None, self.selection, [method], rows)
+        incoming.assert_called_once_with(None, self.selection, [30])
+        self.assertEqual(actual, self.plan())
+        self.assertEqual([(c['PC'], c['incoming'], c['outgoing']) for c in actual['calls']],
+                         [(0, False, True), (6, True, True), (15, True, True)])
+
+    def test_missing_internal_incoming_pc(self):
+        method, rows = self.forwarding()
+        self.incoming['selected_calls'][0]['PCs'].pop()
+        with patch.object(P.INCOMING, 'qualify', return_value=self.incoming):
+            self.assertRaisesRegex(ValueError, 'Incomplete internal', P.replay, None, self.selection, [method], rows)
+
+    def test_missing_internal_outgoing_pc_and_binding(self):
+        method, rows = self.forwarding()
+        method['bindings'].pop()
+        with patch.object(P.INCOMING, 'qualify', return_value=self.incoming):
+            self.assertRaisesRegex(ValueError, 'Incomplete internal', P.replay, None, self.selection, [method], rows[:-1])
+
+    def test_replay_caller_set(self):
+        method, rows = self.forwarding()
+        self.assertRaises(ValueError, P.replay, None, self.selection, [method, method], rows)
+        self.assertRaises(ValueError, P.replay, None, self.selection, [method], rows + [dict(caller=32)])
+
     def test_batch_frame_coverage(self):
         plan = self.plan()
         symbols = dict.fromkeys(plan['symbols'], 2048)

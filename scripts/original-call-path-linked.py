@@ -11,6 +11,7 @@ def _load(name):
 
 
 CALLS = _load('original-dispatch-callers-linked')
+INCOMING = _load('original-incoming-dispatch')
 BRIDGES = _load('original-virtual-bridge-linked')
 TABLES = _load('original-mixed-dispatch-source')
 EXPANDED = _load('original-dispatch-expanded-source')
@@ -103,6 +104,24 @@ def project(selection, incoming, outgoing, *, retained_tables=()):
         symbols.update((label, TABLES.CONSTRAINT + label))
         symbols.update('boom_t' + str(site['dispatch'][k]) for k in ('symbolic_owner', 'receiver_constraint'))
     return dict(tables=tables, sites=sites, calls=ordered, symbols=sorted(symbols), execution_inferred=False)
+
+
+def replay(sources, selection, methods, calls, *, retained_tables=()):
+    """Join original callers and the virtual calls emitted by the same batch.
+
+    A forwarding method can call the interface that selected it. Both passes
+    must then find the same instruction, even when the receiver will change.
+    """
+    ids = {method['UID'] for method in methods}
+    require(ids and len(ids) == len(methods), 'Expected distinct replayed methods')
+    require(all(call['caller'] in ids for call in calls), 'Call outside replayed methods')
+    incoming = INCOMING.qualify(sources, selection, sorted(ids))
+    outgoing = CALLS.qualify(methods, selection, calls, sources=sources)
+    plan = project(selection, incoming, outgoing, retained_tables=retained_tables)
+    for call in plan['calls']:
+        if call['caller'] in ids and str(call['table']) in incoming['tables']:
+            require(call['incoming'] and call['outgoing'], 'Incomplete internal dispatch path')
+    return plan
 
 
 def verify(image, symbols, plan, materialized):
