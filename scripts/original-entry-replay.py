@@ -63,10 +63,45 @@ def _verified_rows(stop, batch):
     return result
 
 
-def compile_batch(stop, batch, *, compiler, lock, jdk, ir, work, classes, read_class, workers=4):
-    """Compile in a fresh directory, record child output, then independently verify all results."""
-    return _compile_rows(requests(stop, batch), compiler=compiler, lock=lock, jdk=jdk, ir=ir, work=work,
-                         classes=classes, read_class=read_class, workers=workers)
+def expand_requests(stop, batch, select, *, max_methods=4096):
+    """Close the verified entry batch over newly visible methods before invoking the compiler."""
+    spec = importlib.util.spec_from_file_location(
+        'entry_replay_closure', Path(__file__).with_name('original-entry-closure.py'))
+    closure = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(closure)
+    roots = requests(stop, batch)
+    require(batch['compiler_requests'] == roots, 'Prepared requests differ from observed methods')
+    require(type(max_methods) is int and 1 <= max_methods <= 4096, 'Invalid replay method budget')
+    ids = [r['method_id'] for r in roots]
+    pending = tuple(batch.get('pending_interface_targets', ()))
+    require(all(type(i) is int and 0 <= i <= 0xffffffff for i in pending)
+            and len(set(pending)) == len(pending) and set(pending).isdisjoint(ids),
+            'Invalid pending interface targets')
+    plan = closure.walk(ids, select, max_methods=max_methods)
+    by_id = {r['method_id']: r for r in plan['requests']}
+    require([by_id[i] for i in ids] == roots == requests(stop, batch) == batch['compiler_requests'],
+            'Selector changed an observed Class or Code identity')
+    require(set(pending) <= by_id.keys(), 'Missing interface implementation after selection')
+    # Preserve the observed entry at the front even if a dependency has a lower method ID.
+    added = sorted(by_id.keys() - set(ids))
+    return dict(plan, requests=roots + [by_id[i] for i in added], added_method_ids=added)
+
+
+def compile_batch(stop, batch, *, compiler, lock, jdk, ir, work, classes, read_class, workers=4,
+                  select=None, max_methods=4096):
+    """Optionally complete selection first, then compile once and verify every result."""
+    if select is None:
+        rows = requests(stop, batch)
+        require(type(max_methods) is int and len(rows) <= max_methods <= 4096, 'Invalid replay method budget')
+        plan = None
+    else:
+        plan = expand_requests(stop, batch, select, max_methods=max_methods)
+        rows = plan['requests']
+    result = _compile_rows(rows, compiler=compiler, lock=lock, jdk=jdk, ir=ir, work=work,
+                           classes=classes, read_class=read_class, workers=workers)
+    if plan is not None:
+        result['selection_plan'] = plan
+    return result
 
 
 def _compile_rows(rows, *, compiler, lock, jdk, ir, work, classes, read_class, workers=4):

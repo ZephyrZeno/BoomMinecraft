@@ -127,6 +127,80 @@ class NamedInterfaceDispatch(unittest.TestCase):
                 self.assertRaises(ValueError, self.expand)
 
 
+class CapturedInterfaceDispatch(unittest.TestCase):
+    def setUp(self):
+        self.sources = SimpleNamespace(classes={
+            5: dict(origin=dict(sha256='host')),
+            6: dict(name='p/Action', method_ids=[12], origin=dict(sha256='interface'))})
+        self.table = dict(resolved_method=12, rows=[dict(receiver=9, target=24, error=0)])
+        self.interface = dict(type_id=6, name='p/Action', method_uid=12,
+                              class_file=dict(digest=dict(sha256='interface')))
+        self.proof = dict(type_ids={'Ljava/lang/Object;': 1}, interfaces=[self.interface],
+                          class_file=dict(digest=dict(sha256='template')),
+                          host=dict(type_id=5, nest_host_type_id=5, loader=2, module=4, source_sha256='host'))
+        self.method = dict(name='run', descriptor='()Ljava/lang/Object;', access=1)
+        self.raw = SimpleNamespace(name='p/Host$$Lambda', access=0x1030, methods=[{}, self.method],
+                                   code=lambda _: dict(bytes=b'\x01\xb0'))
+        original = patch.object(D, 'interface_method', return_value=(6, ('run', '()Ljava/lang/Object;'), True))
+        definition = patch.object(D, '_captured_definition', return_value=(self.proof, self.raw, ['evidence']))
+        original.start()
+        self.read = definition.start()
+        self.addCleanup(original.stop)
+        self.addCleanup(definition.stop)
+
+    def slot(self, cid=20, uid=41):
+        return dict(
+            definition_profile='caller-captured-reference-lambda', definition_source=dict(path='proof'),
+            type_id=cid, class_id=cid, source_sha256='template', class_file=self.proof['class_file'],
+            raw_class_name=self.raw.name, defined_name=self.raw.name,
+            runtime_class_name=f'p.Host$$Lambda/0x{cid:016x}', lookup_type=5, access_domain_alias=5,
+            effective_nest_host=5, type=dict(kind=1, parent_component=1, ancestors=[1, 6]),
+            class_mirror=dict(type_id=cid, raw_access=0x1030, superclass=1, loader=2, module=4),
+            methods=[dict(id=uid-1, class_id=cid, ordinal=0, name='<init>'),
+                     dict(self.method, id=uid, class_id=cid, ordinal=1, code_length=2,
+                          code_sha256=hashlib.sha256(b'\x01\xb0').hexdigest())])
+
+    def expand(self, *records):
+        return D.interface_extension(self.sources, self.table, {}, records)
+
+    def test_one_definition_retains_each_hidden_method(self):
+        rows, inputs = self.expand(self.slot(), self.slot(21, 43))
+        self.assertEqual(rows, [dict(receiver=20, target=41, error=0), dict(receiver=21, target=43, error=0)])
+        self.assertEqual(inputs, ['evidence'])
+        self.read.assert_called_once()
+        self.interface['declared_slot'] = 0
+        self.assertEqual(self.expand(self.slot())[0], rows[:1])
+
+    def test_rejects_changed_interface_or_ambiguous_slot(self):
+        for change in [dict(type_id=7), dict(name='p/Other'), dict(method_uid=13),
+                       dict(declared_slot=1), dict(declared_slot=False)]:
+            with self.subTest(change=change), patch.dict(self.interface, change):
+                self.assertRaises(ValueError, self.expand, self.slot())
+        self.sources.classes[6]['method_ids'].append(13)
+        self.assertRaises(ValueError, self.expand, self.slot())
+
+    def test_rejects_changed_capture_identity(self):
+        for change in [dict(source_sha256='other'), dict(defined_name='other'), dict(lookup_type=3),
+                       dict(runtime_class_name='other'), dict(effective_nest_host=9), dict(class_id=21)]:
+            with self.subTest(change=change):
+                self.assertRaises(ValueError, self.expand, dict(self.slot(), **change))
+        record = self.slot()
+        record['class_mirror']['loader'] = 1
+        self.assertRaises(ValueError, self.expand, record)
+
+    def test_rechecks_every_slot_even_when_definition_is_cached(self):
+        for change in [dict(code_sha256='other'), dict(access=9), dict(ordinal=0), dict(class_id=20),
+                       dict(id=44), dict(name='call'), dict(descriptor='()V'), dict(code_length=1)]:
+            record = self.slot(21, 43)
+            record['methods'][1].update(change)
+            with self.subTest(change=change):
+                self.assertRaises(ValueError, self.expand, self.slot(), record)
+
+    def test_rejects_repeated_target_and_out_of_order_receiver(self):
+        self.assertRaises(ValueError, self.expand, self.slot(), self.slot(21, 41))
+        self.assertRaises(ValueError, self.expand, self.slot(), self.slot(19, 43))
+
+
 class ExpandedDispatch(unittest.TestCase):
     def setUp(self):
         self.table = dict(id=4, resolved_method=8, interface=False, array_target=8, array_error=0,

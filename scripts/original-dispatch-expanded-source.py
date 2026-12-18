@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 
 def _load(name):
@@ -173,11 +174,66 @@ def named_interface_target(sources, table, record, signature):
     return target, inputs
 
 
+def _captured_definition(ref):
+    """Recheck a captured Class and its original host once per template in this table."""
+    captured = _load('derived-captured-lambda-source')
+    api = SimpleNamespace(checked=T.A.checked, artifact=T.A.artifact,
+                          read=lambda item: json.loads(T.A.checked(item).read_bytes()))
+    source = api.read(ref)
+    proof, _, raw, _, _ = captured.definition(source['parent_build'], source['capture'], ref, namespace_api=api)
+    inputs = [ref, proof['capture'], proof['class_file'], proof['runtime_type_index'],
+              proof['host']['class_file'], proof['host']['archive'], proof['interfaces'][0]['class_file'],
+              T.A.artifact(captured.__file__)]
+    # A capture can predate a workspace move. Publish the verified physical files.
+    return proof, raw, [T.A.artifact(T.A.checked(item)) for item in inputs]
+
+
+def _captured_target(sources, record, proof, raw, owner, signature, resolved_method):
+    """Bind the template's public method to this hidden Class's own method ID."""
+    host, interface = proof['host'], proof['interfaces'][0]
+    parent = proof['type_ids']['Ljava/lang/Object;']
+    cid, mirror = record['type_id'], record['class_mirror']
+    require(not record.get('contract') and _same_input(proof['class_file'], record['class_file'])
+            and record['source_sha256'] == proof['class_file']['digest']['sha256']
+            and record['defined_name'] == record['raw_class_name'] == raw.name
+            and record['runtime_class_name'] == raw.name.replace('/', '.') + f'/0x{cid:016x}'
+            and cid == record['class_id'] == mirror['type_id'] and mirror['raw_access'] == raw.access
+            and record['type'] == dict(kind=1, parent_component=parent, ancestors=sorted([parent, owner]))
+            and mirror['superclass'] == parent, 'Captured receiver identity differs')
+    require(record['lookup_type'] == record['access_domain_alias'] == host['type_id']
+            and record['effective_nest_host'] == host['nest_host_type_id']
+            and (mirror['loader'], mirror['module']) == (host['loader'], host['module'])
+            and sources.classes[host['type_id']]['origin']['sha256'] == host['source_sha256'],
+            'Captured receiver lookup class differs')
+    declared = sources.classes[owner]
+    # Some captures only store the method ID. The original interface has one slot.
+    slot = interface.get('declared_slot', 0)
+    require(interface['type_id'] == owner and interface['name'] == declared['name']
+            and interface['class_file']['digest']['sha256'] == declared['origin']['sha256']
+            and type(slot) is int and slot == 0 and declared['method_ids'] == [resolved_method]
+            and interface['method_uid'] == resolved_method, 'Captured functional interface differs')
+    require(len(record['methods']) == len(raw.methods) == 2, 'Expected a constructor and one captured method')
+    method, selected = raw.methods[1], record['methods'][1]
+    code = raw.code(method)
+    uid = selected['id']
+    ctor = record['methods'][0]
+    require(type(uid) is int and 0 < uid < 2**32 and type(ctor['id']) is int and uid == ctor['id'] + 1
+            and ctor['class_id'] == cid and ctor['ordinal'] == 0 and ctor['name'] == '<init>'
+            and selected['class_id'] == cid and selected['ordinal'] == 1
+            and (selected['name'], selected['descriptor']) == signature == (method['name'], method['descriptor'])
+            and selected['access'] == method['access'] == 1
+            and code and code['bytes'] and len(code['bytes']) == selected['code_length']
+            and hashlib.sha256(code['bytes']).hexdigest() == selected['code_sha256'],
+            'Captured method differs from the original Code')
+    return uid
+
+
 def interface_extension(sources, table, sites, records):
     """Reconstruct generated implementations without filtering the original receiver set."""
     owner, signature, abstract = interface_method(sources, table, sites)
     last = max((r['receiver'] for r in table['rows']), default=-1)
     inputs, rows, targets = [], [], set()
+    templates = {}
     for record in records:
         typ = record['type']
         cid = record['type_id']
@@ -193,11 +249,22 @@ def interface_extension(sources, table, sites, records):
         # Default methods with no new receiver keep the original table. A
         # matching receiver would need Java default-method resolution first.
         require(abstract, 'Generated default-method dispatch requires separate resolution')
-        if record.get('definition_profile') == 'ordinary-generated-named-Class-v1':
-            require(cid > last, 'Unordered named interface receiver')
-            uid, refs = named_interface_target(sources, table, record, signature)
-            require(uid not in targets, 'Repeated named interface target')
-            inputs.extend(refs)
+        profile = record.get('definition_profile')
+        if profile in ('ordinary-generated-named-Class-v1', 'caller-captured-reference-lambda'):
+            require(cid > last, 'Unordered generated receiver')
+            if profile == 'caller-captured-reference-lambda':
+                ref = record['definition_source']
+                key = json.dumps(ref, sort_keys=True)
+                if key not in templates:
+                    proof, raw, refs = _captured_definition(ref)
+                    templates[key] = proof, raw
+                    inputs.extend(refs)
+                proof, raw = templates[key]
+                uid = _captured_target(sources, record, proof, raw, owner, signature, table['resolved_method'])
+            else:
+                uid, refs = named_interface_target(sources, table, record, signature)
+                inputs.extend(refs)
+            require(uid not in targets, 'Repeated generated interface target')
             rows.append(dict(receiver=cid, target=uid, error=0))
             targets.add(uid)
             last = cid

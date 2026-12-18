@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 原生服务端进入 JMX 服务器初始化（v1204）
+
+[启动验证与依赖选择](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了编译前的依赖补全、隐藏 Lambda 接口分派核对和新的启动停点。
+
 ## JMX 委托对象创建成功（v1203）
 
 [委托对象初始化与后续调用](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了原生服务端的启动结果，以及自动翻译器如何识别通过接口调用的 `Object.getClass()`。

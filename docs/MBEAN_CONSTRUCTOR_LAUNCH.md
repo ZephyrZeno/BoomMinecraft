@@ -1,5 +1,32 @@
 # 原生服务端的 JMX 初始化
 
+## 进入 JMX 服务器初始化（v1204）
+
+三次独立的无账号 `nogui` 启动都通过了此前缺失的 `MBeanServerBuilder.newMBeanServer()` 入口。初始化过程中，JDK 在 `AccessController.executePrivileged()` 的字节码偏移 29 调用 `PrivilegedAction.run()`。诊断行 130752 指向 `JmxMBeanServer$1.run()Ljava/lang/Object;`，该方法尚未链接。三次退出码均为 86，均有 1,822 个类就绪。Minecraft 服务端主类仍在初始化，`Main.main()` 未执行，没有创建世界。
+
+另外三次只读跟踪与正常启动一致。首次写入诊断时，`ClassLoaderRepositorySupport`、`MBeanInstantiator` 和 `JmxMBeanServer$1` 已完成类初始化。所有运行均使用项目隔离目录和原生汇编运行时，无需账号或 JVM。
+
+### 本轮链接与验证
+
+| 项目 | 结果 |
+| --- | --- |
+| 原始方法 | 新增 20 个，覆盖 832 字节原始代码和 426 个指令位置。已选方法共 95,344 个，包含 JDK 和依赖库 |
+| 调用与异常 | 核对 9 个调用点、8 张分派表的 2,415 行和 11 个构造入口。`initialize()` 中保护区间为 `[18, 30)` 的两条记录仍先匹配 `SecurityException`、再匹配 `Exception` |
+| 类状态 | 新增两个静态引用字段和两个类初始化异常引用，均已登记为 GC 根 |
+| 回归 | 3,316 项通过。另跑的 421 项专项测试与回归集有重叠 |
+
+### 编译前补齐依赖
+
+[原始方法编译入口](../scripts/original-entry-replay.py)现在可以接收[依赖选择器](../scripts/original-entry-closure.py)，先反复检查新出现的虚调用目标和构造方法，再一次性提交编译请求。入口方法排在首位，原始类和方法字节码的摘要必须一致。缺少接口实现或超出方法上限时，编译器不会收到不完整的请求。
+
+用上一版的 15 个请求复跑，第一轮找到了两个静态初始化方法和仍需翻译的 `addClassLoader()`。第二轮补齐该方法及它依赖的 `add()` 和构造方法。所得 20 个方法与本轮已链接清单一致。
+
+[接口分派检查器](../scripts/original-dispatch-expanded-source.py)也能还原捕获引用的隐藏 Lambda。它按原始定义核对宿主类、接口和方法字节码，并逐个检查隐藏类的独立方法编号。当前 `PrivilegedAction.run()` 表有 508 行原始记录和 153 行生成记录，其中 32 行来自 4 份捕获类定义。已逐行核对可执行文件中的 661 个接收类、错误码和目标地址。
+
+### 下一批尚未链接
+
+从新停点选出的 11 个方法包括 `run()` 的桥接方法与实现、类加载器仓库访问和 `MBeanPermission` 的权限解析。它们覆盖 3,508 字节原始代码和 2,159 个指令位置。逐方法与合并生成的汇编已比对，4 个虚调用入口和 1 个字符串拼接入口均有对应代码和数据。与当前程序对照后，73 个外部符号均可解析。仍需替换两个诊断入口，更新构造方法、调用目录及栈信息，重新链接并运行验证。
+
 ## 创建委托对象后调用服务器工厂方法（v1203）
 
 三次独立的无账号 `nogui` 启动都通过了 `newMBeanServerDelegate()` 和随后的非空检查。在 `MBeanServerFactory.newMBeanServer(String)` 中，停点从字节码偏移 14 移到 40。诊断行 131452 对应 `MBeanServerBuilder.newMBeanServer(String, MBeanServer, MBeanServerDelegate)`。这里的服务器是 JDK 管理组件，Minecraft 的 `Main.main()` 尚未执行。

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import original_method_replay_source as fixtures
+from original_entry_closure import step
 
 
 spec = importlib.util.spec_from_file_location(
@@ -80,6 +81,74 @@ class EntryReplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for count in (0, True, 65):
                 self.assertRaises(ValueError, self.replay, Path(directory) / 'unused', count)
+
+    def selection(self, ids, lazy=()):
+        item = step(ids, lazy)
+        root = self.stop['target']
+        method = dict(class_id=root['ClassID'], name=root['name'], descriptor=root['descriptor'],
+                      source_sha256=root['origin']['sha256'], code_sha256=root['Code_SHA256'])
+        item['methods'][root['UID']] = method
+        item['constructors']['selection']['selected_methods'][str(root['UID'])] = method.copy()
+        return item
+
+    def test_compile_once_after_interface_and_constructor_selection(self):
+        self.stop['target']['UID'] = self.batch['original_method_roots'][0]['UID'] = 9
+        self.stop['diagnostic']['canonical_symbol'] = 'boom_m9'
+        self.batch.update(compiler_requests=M.requests(self.stop, self.batch), pending_interface_targets=[3])
+        before = deepcopy(self.batch)
+        rounds = iter([self.selection([9, 2], ['boom_m3']), self.selection([9, 2, 3]),
+                       self.selection([9, 2, 3, 5])])
+        seen = []
+
+        def select(ids):
+            seen.append(ids)
+            return next(rounds)
+
+        with patch.object(M, '_compile_rows', return_value={}) as compile_rows:
+            result = M.compile_batch(self.stop, self.batch, select=select, max_methods=4, compiler='c',
+                                     lock='l', jdk='j', ir='ir', work='out', classes=[], read_class=None)
+        self.assertEqual(seen, [(9,), (9, 3), (9, 3, 5)])
+        compile_rows.assert_called_once()
+        plan = result['selection_plan']
+        self.assertEqual(compile_rows.call_args.args[0], plan['requests'])
+        self.assertEqual([r['method_id'] for r in plan['requests']], [9, 2, 3, 5])
+        self.assertEqual(plan['added_method_ids'], [2, 3, 5])
+        self.assertTrue(plan['fixed_point'])
+        self.assertFalse(plan['linked'] or plan['executed'])
+        self.assertEqual(self.batch, before)
+
+    def test_selector_must_preserve_observed_class_and_code(self):
+        self.batch['compiler_requests'] = M.requests(self.stop, self.batch)
+        for key in ('class_id', 'source_sha256', 'code_sha256', 'name', 'descriptor'):
+            item = self.selection([0, 5])
+            other = 7 if key == 'class_id' else 'c' * 64
+            item['methods'][0][key] = other
+            item['constructors']['selection']['selected_methods']['0'][key] = other
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'identity'):
+                M.expand_requests(self.stop, self.batch, lambda _: item)
+
+    def test_pending_implementations_must_be_covered_by_selection(self):
+        self.batch['compiler_requests'] = M.requests(self.stop, self.batch)
+        for pending in ([3], [0], [True], [5, 5], [-1], [2**32]):
+            batch = dict(self.batch, pending_interface_targets=pending)
+            with self.subTest(pending=pending), self.assertRaisesRegex(ValueError, 'interface'):
+                M.expand_requests(self.stop, batch, lambda _: self.selection([0, 5]))
+
+    def test_rejects_stale_request_and_invalid_budget_before_selection(self):
+        self.batch['compiler_requests'] = M.requests(self.stop, self.batch)
+        for limit in (True, 0, 4097):
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, 'budget'):
+                M.expand_requests(self.stop, self.batch, self.fail, max_methods=limit)
+        self.batch['compiler_requests'][0]['code_sha256'] = 'b' * 64
+        with self.assertRaisesRegex(ValueError, 'Prepared requests'):
+            M.expand_requests(self.stop, self.batch, self.fail)
+
+    def test_expansion_fails_before_compiling_a_partial_batch(self):
+        self.batch['compiler_requests'] = M.requests(self.stop, self.batch)
+        with patch.object(M, '_compile_rows') as compile_rows, self.assertRaisesRegex(ValueError, 'budget'):
+            M.compile_batch(self.stop, self.batch, select=lambda _: self.selection([0]), max_methods=1,
+                            compiler='c', lock='l', jdk='j', ir='ir', work='out', classes=[], read_class=None)
+        compile_rows.assert_not_called()
 
     def test_wrong_build_or_dispatch_evidence(self):
         for key, value in [('actual_build', 'older'), ('actual_PE', 'other'), ('entry', 'different'),
