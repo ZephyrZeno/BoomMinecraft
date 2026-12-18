@@ -212,6 +212,40 @@ class ExpandedDispatch(unittest.TestCase):
     def expand(self):
         return D.extension(self.table, self.method, 1, self.generated)
 
+    def interface_rows(self, **changes):
+        root = dict(id=1, name='java/lang/Object', method_ids=[8],
+                    origin=dict(loader='bootstrap', sha256='d' * 64))
+        raw = SimpleNamespace(methods=[dict(self.method, access=1)], code=lambda m: dict(bytes=b'abc'))
+        method = dict(self.method, source_sha256='d' * 64, code_sha256=hashlib.sha256(b'abc').hexdigest())
+        dispatch = dict(interface=True, resolved_owner=1, resolved_index=0)
+        site = dict(table=7, descriptor=self.method['descriptor'], opcode=185,
+                    resolved_method=8, dispatch=dispatch, diagnostic=None)
+        args = dict(sources=SimpleNamespace(raw=lambda owner: raw), root=root,
+                    table=dict(self.table, id=7, interface=True, diagnostic=None),
+                    sites={'a': site}, declaration=method, records=self.generated)
+        for key, value in changes.items():
+            if key == 'site':
+                args['sites']['b'] = dict(site, **value)
+            else:
+                args[key].update(value)
+        return D.interface_object_extension(**args)
+
+    def test_interface_resolution_keeps_object_overrides_and_inheritance(self):
+        self.assertEqual(self.interface_rows(), self.expand())
+        self.assertFalse(self.table['interface'])
+
+    def test_interface_resolution_checks_all_callers(self):
+        for change in (dict(opcode=182), dict(resolved_method=9), dict(descriptor='()I'),
+                       dict(dispatch=dict(interface=True, resolved_owner=1, resolved_index=1))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.interface_rows(site=change)
+
+    def test_interface_resolution_requires_original_code_and_array_target(self):
+        for change in (dict(root=dict(method_ids=[8, 8])), dict(table=dict(array_target=7)),
+                       dict(declaration=dict(code_sha256='0' * 64)), dict(table=dict(interface=False))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.interface_rows(**change)
+
     def test_declared_and_inherited_targets(self):
         self.assertEqual([(r['receiver'], r['target']) for r in self.expand()],
                          [(10, 21), (11, 21), (12, 9), (13, 8)])

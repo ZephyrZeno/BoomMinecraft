@@ -84,6 +84,37 @@ def extension(table, declaration, object_id, records):
     return rows
 
 
+def interface_object_extension(sources, root, table, sites, declaration, records):
+    """An InterfaceMethodref can resolve to a public instance method on Object."""
+    uid = table['resolved_method']
+    require(table['interface'] is True and table['diagnostic'] is None
+            and root['name'] == 'java/lang/Object' and root['origin']['loader'] == 'bootstrap'
+            and not root['origin'].get('generated') and root['method_ids'].count(uid) == 1,
+            'Expected original Object method through an interface')
+    index = root['method_ids'].index(uid)
+    raw = sources.raw(root)
+    method = raw.methods[index]
+    require(method['access'] & 0x40f == 1
+            and (method['name'], method['descriptor']) == (declaration['name'], declaration['descriptor'])
+            and root['id'] == declaration['class_id'], 'Wrong Object declaration')
+    if not method['access'] & 0x100:
+        code = raw.code(method)
+        require(code and declaration['source_sha256'] == root['origin']['sha256']
+                and declaration['code_sha256'] == hashlib.sha256(code['bytes']).hexdigest(),
+                'Original Object Code differs')
+    callers = [site for site in sites.values() if site['table'] == table['id']]
+    require(callers, 'Missing interface call to Object')
+    for site in callers:
+        dispatch = site['dispatch']
+        require(site['opcode'] == 185 and site['resolved_method'] == uid and site['diagnostic'] is None
+                and site['descriptor'] == method['descriptor'] and dispatch['interface'] is True
+                and dispatch['resolved_owner'] == root['id'] and dispatch['resolved_index'] == index,
+                'Interface call resolves to a different method')
+    # Reuse only the class hierarchy lookup. The original interface table ID,
+    # constraint fragments and assembly comparison remain independent.
+    return extension(dict(table, interface=False), declaration, root['id'], records)
+
+
 def interface_method(sources, table, sites):
     """Bind every invokeinterface site to its original instance declaration."""
     routes = [s for s in sites.values() if s['table'] == table['id']]
@@ -332,6 +363,8 @@ def project(sources, current, delta, table_owners, actual_objects, prefix, names
         rows = []
         if not table['interface'] and declaration and declaration['class_id'] == root['id']:
             rows = extension(table, declaration, root['id'], records)
+        elif table['interface'] and declaration and declaration['class_id'] == root['id']:
+            rows = interface_object_extension(sources, root, table, sites, declaration, records)
         elif table['interface'] and any(r['table'] == table['id'] and
                                         r['dispatch']['resolved_owner'] != root['id'] for r in sites.values()):
             rows, refs = interface_extension(sources, table, sites, records)
