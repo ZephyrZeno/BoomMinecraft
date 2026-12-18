@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## MXBean 静态字段读取（v1210）
+
+[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)说明了静态引用读取的分派路径、映射类的初始化状态，以及下一处缺失的线程管理方法。
+
 ## JMX 类加载器仓库与 MXBean 映射（v1209）
 
 [原生服务端启动与字段读取](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了两个原版方法的链接结果、初始化异常的来源和新动态类的汇编验证。
