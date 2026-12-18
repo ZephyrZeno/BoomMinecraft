@@ -22,6 +22,12 @@ class Owner:
     def class_name(self, i):
         return self.cp[i][1]
 
+    def symbol(self, i):
+        tag, units = self.cp[i]
+        if tag != 8:
+            raise ValueError('Expected CONSTANT_String')
+        return dict(StringUtf16=units)
+
     def code(self, method):
         return dict(bytes=self.body)
 
@@ -64,6 +70,34 @@ class ReturnBatch(unittest.TestCase):
         result = self.discover()
         self.assertEqual(result['retained_tables'], [6, 7])
         self.assertEqual([m['UID'] for m in result['original_method_roots']], [20, 10, 30])
+
+    def test_observed_table_limits_peer_discovery(self):
+        first = self.selection['selected_dispatch_tables']['6']
+        other = deepcopy(first)
+        other['id'] = 7
+        self.selection['selected_dispatch_tables']['7'] = other
+        first['rows'].pop(2)
+        result = self.discover(table_id=6)
+        self.assertEqual(result['retained_tables'], [6])
+        self.assertEqual([m['UID'] for m in result['original_method_roots']], [20, 10])
+        for key in (5, True, '6'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.discover(table_id=key)
+
+    def test_string_return_uses_each_original_constant_pool(self):
+        for item, units in zip(self.owners.values(), ([], [0, 65], [0xd83d, 0xde00])):
+            item.methods[0]['descriptor'] = B.STRING_DESCRIPTOR
+            item.cp[1] = (8, units)
+        self.observed = B.CALLS._method(self, self.classes[2], 0, {})[0]
+        result = self.discover()
+        self.assertNotIn('class_returns', result)
+        self.assertEqual([(r['UID'], r['opcode'], r['utf16']) for r in result['string_returns']],
+                         [(20, 18, [0, 65]), (10, 18, []), (30, 19, [0xd83d, 0xde00])])
+        self.owners[1].cp[1] = (7, 'app/C1')
+        self.assertEqual(self.discover()['untouched_targets'], [10])
+        self.owners[2].cp[1] = (17, None)
+        with self.assertRaises(ValueError):
+            self.discover()
 
     def test_budget_keeps_observed_method_first(self):
         self.assertEqual(self.discover(max_methods=1)['untouched_targets'], [10, 30])

@@ -34,7 +34,7 @@ def _group_methods(sources, selection, result, read_class, limit):
         return result
     seed, stop = result['request'], result['stop']
     target = stop['target']
-    if (target['Code_length'] not in (5, 8) or len(seed['original_method_roots']) != 1
+    if (target['Code_length'] not in (3, 4, 5, 8) or len(seed['original_method_roots']) != 1
             or seed['deferred_UIDs'] or seed['additional_virtual_ids']):
         return result
     location = stop.get('context_location') or {}
@@ -53,7 +53,31 @@ def _group_methods(sources, selection, result, read_class, limit):
     require(cls['method_ids'].count(uid) == 1, 'Expected an unambiguous original method')
     raw = sources.raw(cls)
     method = raw.methods[cls['method_ids'].index(uid)]
-    if target['Code_length'] == 5 and not seed['calls']:
+    if target['Code_length'] in (3, 4) and not seed['calls']:
+        returns = _load('original-class-return-batch')
+        descriptor = target['descriptor']
+        if (descriptor not in (returns.DESCRIPTOR, returns.STRING_DESCRIPTOR)
+                or method['access'] & 0x528 or site['diagnostic'] is not None
+                or site['descriptor'] != descriptor or site['opcode'] != opcode
+                or site['label'] != label or site['constant'] != constant
+                or site['caller_class'] != host['ClassID'] or site['class_sha256'] != host['origin']['sha256']
+                or returns.literal(raw, raw.code(method), descriptor=descriptor) is None):
+            return result
+        table = selection['selected_dispatch_tables'].get(str(site['table']))
+        if (not table or table['interface'] != (opcode == 185)
+                or table['resolved_method'] != site['resolved_method']
+                or not any(row['target'] == uid and not row['error'] for row in table['rows'])):
+            return result
+        group = returns.discover(sources, selection, target, table_id=site['table'], max_methods=limit)
+        roots = group['original_method_roots']
+        require(roots[:1] == seed['original_method_roots'], 'Changed observed literal return')
+        batch = dict(seed, original_method_roots=roots, direct_method_ids=[m['UID'] for m in roots],
+                     literal_returns=group.get('string_returns', group.get('class_returns')),
+                     retained_tables=group['retained_tables'], untouched_targets=group['untouched_targets'],
+                     already_selected_targets=group['already_selected_targets'])
+        batch['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, batch)
+        mode = 'literal-return'
+    elif target['Code_length'] == 5 and not seed['calls']:
         getters = _load('original-int-getter-batch')
         if (getters.GETTER.reader(raw, method) is None
                 or getters._target(selection, label, site, cid, opcode) != uid):

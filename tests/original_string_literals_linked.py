@@ -90,6 +90,49 @@ class LiteralCalls(unittest.TestCase):
         self.assertEqual([r['PC'] for r in result], [0, 6])
         self.assertTrue(all(r['text_RVA'] == 3072 and r['utf16'] == [0, 0x4e2d] for r in result))
 
+    def traced(self, slot=232):
+        header = bytes.fromhex('48 c7 84 24 d0000000 00000000')
+        self.memory[256:256+len(header)] = header
+        at = 256 + len(header)
+        labels = []
+        for pc in self.method['emitted_PCs']:
+            labels.append(f'boom_m41_body_L{pc}:\n    mov DWORD PTR [rsp+{slot}], {pc}\n')
+            marker = (bytes.fromhex('c7 44 24') + bytes([slot]) if slot < 128
+                      else bytes.fromhex('c7 84 24') + struct.pack('<i', slot))
+            self.memory[at:at+len(marker)] = marker
+            at += len(marker)
+            struct.pack_into('<I', self.memory, at, pc)
+            at += 4
+            if pc in (0, 6):
+                struct.pack_into('<Bi', self.memory, at, 0xe8, 512 - at - 5)
+                at += 5
+        self.materialized = dict(runtime_functions=[(256, at, 0)])
+        return ''.join(labels)
+
+    def verify_trace(self, assembly):
+        return L.verify(self, self.symbols, self.materialized, self.meta, self.plan(), assembly=assembly)
+
+    def test_zeroed_frame_header_needs_the_declared_trace_slot(self):
+        for slot in (32, 232):
+            with self.subTest(slot=slot):
+                assembly = self.traced(slot)
+                self.assertRaises(ValueError, self.verify)
+                self.assertEqual([x['PC'] for x in self.verify_trace(assembly)], [0, 6])
+
+    def test_missing_or_reordered_pc_is_rejected(self):
+        assembly = self.traced()
+        for changed in ('', assembly.replace('_L3:', '_L5:'), assembly.replace('232', '236'),
+                        assembly.replace('232', '236', 1)):
+            with self.assertRaises(ValueError):
+                self.verify_trace(changed)
+
+    def test_mismatched_machine_trace_is_rejected(self):
+        assembly = self.traced()
+        marker = bytes.fromhex('c7 84 24 e8000000 03000000')
+        at = self.memory.index(marker)
+        self.memory[at+7] = 2
+        self.assertRaises(ValueError, self.verify_trace, assembly)
+
     def test_empty_string_storage(self):
         self.prepare(b'', [])
         self.assertEqual(self.verify()[0]['utf16'], [])

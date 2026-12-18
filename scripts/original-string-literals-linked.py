@@ -16,6 +16,7 @@ def _load(name):
 
 
 CALLS = _load('original-dispatch-callers-linked')
+STEPS = _load('original-method-steps-linked')
 IR = _load('verify-translation-ir')
 LITERALS = _load('verify-string-literal-module')
 require = CALLS.require
@@ -59,6 +60,7 @@ def _positions(method, cls, raw):
         bindings[key] -= 1
         units = raw.symbol(cp)['StringUtf16']
         positions.append(dict(caller=uid, PC=op['pc'], end_PC=op['next'], label=name, class_id=cid,
+                              emitted_PCs=method['emitted_PCs'],
                               constant=cp, utf16=units, java_hash=LITERALS.java_hash(units)))
     require(not any(bindings.values()), 'Extra String binding')
     return positions
@@ -107,7 +109,27 @@ def plan(methods, originals, metadata, index):
     return positions
 
 
-def verify(image, symbols, materialized, metadata, plan):
+def _calls(image, symbols, materialized, plan, assembly):
+    if assembly is None:
+        return CALLS.verify(image, symbols, materialized, plan)
+    # A QWORD clear at entry can look like a PC-zero marker. Bind the full
+    # instruction sequence to the DWORD slot declared in this method's MASM.
+    groups = {}
+    for item in plan:
+        groups.setdefault(item['caller'], []).append(item)
+    verified = {}
+    for uid, sites in groups.items():
+        pcs = sites[0]['emitted_PCs']
+        require(all(site['emitted_PCs'] == pcs for site in sites), 'Inconsistent caller trace')
+        method = dict(UID=uid, emitted_PCs=pcs)
+        for row in STEPS.verify(image, symbols, materialized, method, assembly, sites):
+            verified[uid, row['PC']] = row
+    require(verified and len(verified) == len(plan) == len({v['call_RVA'] for v in verified.values()}),
+            'Overlapping literal call sites')
+    return [verified[item['caller'], item['PC']] for item in plan]
+
+
+def verify(image, symbols, materialized, metadata, plan, *, assembly=None):
     """Check the linked calls, resolver instructions, paged records and UTF-16 payloads."""
     pool, resolver = symbols[POOL], symbols[RESOLVE]
     count = metadata['canonical_strings']
@@ -128,7 +150,7 @@ def verify(image, symbols, materialized, metadata, plan):
     pages = pointer(pool + 16)
     require(pages > 0 and pages % 8 == 0, 'Wrong literal page directory')
     result = []
-    for item in CALLS.verify(image, symbols, materialized, plan):
+    for item in _calls(image, symbols, materialized, plan, assembly):
         addr, key = item['adapter_RVA'], item['canonical']
         require(0 <= key < count and image.virtual_section(addr, 18)['flags'] & 0xa0000000 == 0x20000000,
                 'Invalid resolver index or code section')

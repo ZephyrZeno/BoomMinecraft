@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/ZIPFS_CONSTRUCTOR_LAUNCH.md) · 原生服务端已创建 ZIP 文件系统提供程序实例，当前停在查询 URI 方案的 `getScheme()` 调用。
+[最新进展](docs/ZIPFS_SCHEME_LAUNCH.md) · 原生服务端已越过 ZIP 方案查询，当前停在 JDK 运行时文件系统提供程序的构造方法入口。
 
 ## 文档
 

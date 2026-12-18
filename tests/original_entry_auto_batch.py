@@ -8,6 +8,7 @@ from unittest.mock import patch
 import original_entry_lambda_batch as lambdas
 import original_entry_next_batch as entries
 import original_int_getter_batch as getters
+import original_class_return_batch as returns
 import original_release_batch as releases
 
 
@@ -82,6 +83,77 @@ class Routing(unittest.TestCase):
         with patch.object(M.ENTRY, 'prepare', return_value='runtime') as resolver:
             self.assertEqual(M.prepare(self.fx, self.fx.selection, runs, self.owner, '', self.fx.raw), 'runtime')
             resolver.assert_called_once()
+
+
+class LiteralSelection(unittest.TestCase):
+    def setUp(self):
+        self.fx = returns.ReturnBatch()
+        self.fx.setUp()
+        self.addCleanup(self.fx.doCleanups)
+        self.sel = self.fx.selection
+        self.table = self.sel['selected_dispatch_tables']['6']
+        self.table.update(interface=False, resolved_method=70)
+        self.site = dict(label='boom_batch_call_8_5_182', caller_class=8, caller_methods=[80],
+                         class_sha256='a'*64, constant=5, opcode=182, table=6, resolved_method=70,
+                         descriptor=returns.B.STRING_DESCRIPTOR, diagnostic=None)
+        self.sel['selected_dispatch_sites'] = {self.site['label']: self.site}
+        for key, owner in self.fx.owners.items():
+            owner.methods[0]['descriptor'] = returns.B.STRING_DESCRIPTOR
+            owner.cp[1] = (8, [65 + key])
+        target = returns.B.CALLS._method(self.fx, self.fx.classes[2], 0, {})[0]
+        caller = dict(UID=80, ClassID=8, origin=dict(sha256=self.site['class_sha256']))
+        self.op = dict(opcode=182, operand=dict(Constant=5))
+        stop = dict(verified=True, actual_build='build', actual_PE='pe', actual_observation='one',
+                    next_is_original_Java_Code_gap=True, diagnostic=dict(canonical_symbol='boom_m20'),
+                    context_location=dict(original=caller, operation=self.op), target=target)
+        seed = returns.B.CALLS.discover_roots(self.fx, self.sel, [target])
+        seed.update(actual_build='build', actual_PE='pe', entry='one', execution_inferred=False,
+                    actual_graph_installed=False, dispatch_rows_pruned=False,
+                    direct_method_ids=[20], additional_virtual_ids=[])
+        seed['compiler_requests'] = M.ENTRY.DIAG.REPLAY.requests(stop, seed)
+        self.result = dict(kind='bytecode', stop=stop, request=seed)
+
+    def expand(self, limit=10):
+        return M._group_methods(self.fx, self.sel, self.result, None, limit)
+
+    def test_virtual_string_returns_preserve_original_request(self):
+        group = self.expand()
+        self.assertEqual(group['expansion'], 'literal-return')
+        batch = group['request']
+        self.assertEqual(batch['direct_method_ids'], [20, 10, 30])
+        self.assertEqual([m['method_id'] for m in batch['compiler_requests']], [20, 10, 30])
+        self.assertEqual([s['utf16'] for s in batch['literal_returns']], [[67], [66], [68]])
+        self.assertEqual(group['initial_request']['direct_method_ids'], [20])
+        self.assertFalse(batch['execution_inferred'])
+        self.assertFalse(batch['dispatch_rows_pruned'])
+        self.assertEqual(self.expand(2)['request']['untouched_targets'], [30])
+
+    def test_interface_returns_and_selected_peers(self):
+        self.table['interface'] = True
+        self.op.update(opcode=185, operand=dict(Interface=dict(constant=5)))
+        self.site.update(label='boom_batch_call_8_5_185', opcode=185)
+        self.sel['selected_dispatch_sites'] = {self.site['label']: self.site}
+        self.sel['selected_methods']['10'] = {}
+        batch = self.expand()['request']
+        self.assertEqual(batch['direct_method_ids'], [20, 30])
+        self.assertEqual(batch['already_selected_targets'], [10])
+
+    def test_unrelated_dispatch_stays_single(self):
+        for obj, field, value in ((self.site, 'class_sha256', 'b'*64), (self.site, 'table', 7),
+                                  (self.site, 'descriptor', '()I'), (self.table, 'interface', True),
+                                  (self.table, 'resolved_method', 71), (self.site, 'diagnostic', 1),
+                                  (self.table, 'rows', [self.table['rows'][0]])):
+            with self.subTest(field=field), patch.dict(obj, {field: value}):
+                self.assertIs(self.expand(), self.result)
+
+    def test_non_string_constant_stays_single(self):
+        self.fx.owners[2].cp[1] = (7, 'app/C2')
+        self.assertIs(self.expand(), self.result)
+
+    def test_different_original_request_rejected(self):
+        self.result['request']['compiler_requests'][0]['code_sha256'] = 'b'*64
+        with self.assertRaises(ValueError):
+            self.expand()
 
 
 class GroupSelection(unittest.TestCase):
