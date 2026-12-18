@@ -12,6 +12,7 @@ def load(name):
 
 
 ROUTE = load('lookup-request-preflight-source')
+DIRECT = load('lookup-direct-definition-source')
 FIELD = ROUTE.FIELD
 BASE = load('generated-reference-void-prepare')
 H = FIELD.H
@@ -189,22 +190,29 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
     capture = proof['capture']
     request = io.read(capture)
     observed = request['parent_build']
-    diagnostic = io.read(observed)
-    receipt = io.read(request['actual_observation_proof'])
     require(binding['verified'] and binding['namespace'] == previous and binding['actual_build'] == target
             and binding['actual_PE'] == context['current_PE'] and binding['installed_templates'] ==
             len(context['namespace']['templates']) < binding['template_limit']
             and binding['installed_slots'] == len(context['namespace']['all_slots'])
             and type(capacity) is int and 0 < capacity <= binding['slot_limit'] - binding['installed_slots'],
             'Wrong definition bank or invalid reservation')
-    require(observed != target and diagnostic['clean_actual'] == target
-            and diagnostic['clean_PE'] == context['current_PE'] and diagnostic['diagnostic_kernel_after_error_only']
-            and receipt['verified'] and receipt['target_build'] == target and receipt['actual_build'] == observed
-            and proof['verified'] and proof['parent_build'] == observed and proof['schema'] == ROUTE.proof_schema(family, proof.get('entry_shape')),
-            'Independent observed class and selected target required')
-    require(preflight['observed_build'] == observed and diagnostic['namespace'] == previous
-            and diagnostic['Original_Game_Main_call_preserved'] and receipt['actual_PE'] != context['current_PE'],
-            'The diagnostic must preserve the selected entry and namespace')
+    require(proof['verified'] and proof['parent_build'] == preflight['observed_build'] == observed
+            and proof['schema'] == ROUTE.proof_schema(family, proof.get('entry_shape')),
+            'Source proof must match the observed definition')
+    direct = 'direct_observations' in preflight
+    if direct:
+        require(preflight['selected_PE'] == context['current_PE'] and observed == target,
+                'The observed server must be the selected executable')
+        DIRECT.definition(io, preflight, target, capture, family)
+    else:
+        diagnostic = io.read(observed)
+        receipt = io.read(request['actual_observation_proof'])
+        require(observed != target and diagnostic['clean_actual'] == target
+                and diagnostic['clean_PE'] == context['current_PE'] and diagnostic['diagnostic_kernel_after_error_only']
+                and receipt['verified'] and receipt['target_build'] == target and receipt['actual_build'] == observed
+                and diagnostic['namespace'] == previous and diagnostic['Original_Game_Main_call_preserved']
+                and receipt['actual_PE'] != context['current_PE'],
+                'The diagnostic must preserve the selected entry and namespace')
     if family == 'field':
         getter(proof['entry_shape'])
 
@@ -213,11 +221,12 @@ def _reserve(family, io, sources, context, preflight_ref, proof_ref, binding, vi
         return reader.qualify(actual_sources, observed, ref)
 
     def entry(build):
+        if direct:
+            return build['Original_Game_Main_call_preserved'] and build['namespace'] == previous
         ROUTE.GROUPS.K.REQUEST.preserved_entry(io, target, build, diagnostic, receipt)
         return True
 
-    # Retain the tested namespace allocator and its inverse. The diagnostic
-    # records the original class bytes, while the clean build owns all slots.
+    # Both observation paths allocate slots on the selected server.
     allocate, inverse = H.project(reader.L.reserve, [
         ("build['Original_Game_Main_call_preserved']", 'entry(build)'),
         ("len(old['templates'])<64", "len(old['templates'])<NATIVE_TEMPLATE_LIMIT")],

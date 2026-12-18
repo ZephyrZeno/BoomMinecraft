@@ -170,15 +170,22 @@ def generate(io, context, sources, qualification, kernel_origin, evidence, proto
     originals = _originals(io, context, sources, reader, proof, definition, output)
     model, assembly = _pool(io, context, ns, output)
     template, argv, inputs = _analyze(io, context, reader, request, capture, prototype, gate['tool'], output)
+    if 'direct_observations' in pre:
+        evidence_refs = pre['direct_observations']
+        observation = io.read(io.read(evidence_refs[0])['observation'])['timeline']
+        inputs.extend([*evidence_refs, io.artifact(FLOW.DIRECT.__file__)])
+    else:
+        observation = request['actual_observation']
+        inputs.append(request['actual_observation_proof'])
     inputs.extend([qualification, pf, prototype, evidence, context['state_ref'], context['namespace_ref'],
-                   target, pe, compiler_ref, capture, request['classfile'], request['actual_observation'],
-                   request['actual_observation_proof'], context['state']['source_closure'], metadata, view,
+                   target, pe, compiler_ref, capture, request['classfile'], observation,
+                   context['state']['source_closure'], metadata, view,
                    definition, nsref, originals, model, assembly, template, io.artifact(__file__),
                    *[io.artifact(m.__file__) for m in (EMIT, FLOW, FLOW.BASE, reader, KERNEL, TYPES)]])
     for ref in inputs:
         io.checked(ref)
     prep = io.save(output / 'preparation.json', dict(verified=True, actual_parent=target, namespace=nsref,
-        definition_source=definition, capture=capture, raw_observation=request['actual_observation'],
+        definition_source=definition, capture=capture, raw_observation=observation,
         metadata_view=view, original_bindings=originals, new_BSPC=model, new_BSPC_assembly=assembly,
         template=template, compiler=gate['tool'], compiler_receipt=compiler_ref, analyze_command=argv,
         analyze_CreateNoWindow=True, analyze_exit_code=0, inputs=inputs, source_only=True,

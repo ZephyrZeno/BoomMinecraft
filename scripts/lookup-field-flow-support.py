@@ -1,4 +1,4 @@
-"""Emit ClassData support for field-backed and special entries captured on a separate diagnostic link."""
+"""Emit ClassData support for verified field-backed and special entries."""
 from pathlib import Path
 import importlib.util
 
@@ -23,7 +23,9 @@ require = FLOW.require
 
 
 def definition(io, preflight, target, capture, *, family='field'):
-    """Replay the diagnostic record without attributing its bytes to the clean run."""
+    """Replay either a read-only observation or a separately linked diagnostic."""
+    if 'direct_observations' in preflight:
+        return FLOW.DIRECT.definition(io, preflight, target, capture, family)
     request = io.read(capture)
     observed = request['parent_build']
     proof = preflight['proof']
