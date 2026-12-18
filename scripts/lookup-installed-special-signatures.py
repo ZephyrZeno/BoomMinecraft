@@ -1,4 +1,4 @@
-"""Carry the most recently linked linkToSpecial packets into the next capacity change."""
+"""Carry installed linkToSpecial and linkToInterface packets into later capacity changes."""
 import importlib.util
 from pathlib import Path
 
@@ -14,18 +14,25 @@ def installed_unit(plan, slots, table, models, owner, assembly):
     """Match the previous link plan to the exact class, method, packet and assembly owner."""
     index = plan['template_index']
     role = 'derived-Class-TYPE-static-init-literal-template' + str(index)
-    require(plan['verified'] and plan['profile'] == 'lambdaform-dmh-special'
+    interface = plan['profile'] == INLINE.INTERFACE.PROFILE
+    require(plan['verified'] and (interface or plan['profile'] == 'lambdaform-dmh-special')
             and owner['role'] == role
             and [row['object'] for row in plan['additions'] if row['role'] == role] == [owner['object']],
-            'Expected the installed special template data object')
-    keys = {row['symbol']: row for row in plan['special_keys']}
+            'Expected the installed template data object')
+    packets = plan.get('interface_keys' if interface else 'special_keys', [])
+    keys = {row['symbol']: row for row in packets}
     by_type = {slot['type_id']: slot for slot in slots}
-    require(len(keys) == len(plan['special_keys']) == plan['slots'] == len(models)
+    require(len(keys) == len(packets) == plan['slots'] == len(models)
             == len(slots) == len(by_type) > 0, 'One signature per installed slot required')
     stored = {label: raw for label, (raw, _) in INLINE.R._blocks(assembly).items() if raw[:4] == b'BSGN'}
     require(stored.keys() == keys.keys(), 'Installed packet inventory changed')
     for model in models:
-        raw = INLINE.D.validate_model(model)
+        if interface:
+            require(model['signature_kind'] == 4 and model.get('canonical_type_ids') == table['canonical_type_ids'],
+                    'Interface signature and type directory must match')
+            raw = INLINE.validate_model(model)
+        else:
+            raw = INLINE.D.validate_model(model)
         symbol = model['signature_symbol']
         key = keys.pop(symbol, None)
         slot = by_type.pop(model['caller']['id'], None)
@@ -33,6 +40,13 @@ def installed_unit(plan, slots, table, models, owner, assembly):
                 and all(model[k] == table[k] for k in ('type_capacity', 'source_epoch', 'namespace_token')),
                 'Signature belongs to a different slot or type namespace')
         entry = slot['methods'][0]
+        if interface:
+            wrapper = (f"{key['label']} PROC FRAME\n .endprolog\n lea r8,{symbol}\n"
+                       f" jmp {INLINE.INTERFACE.HANDLER}\n{key['label']} ENDP\n")
+            require(entry['name'] == 'invokeInterface' and assembly.count(wrapper.encode()) == 1
+                    and model['caller']['method_ids'] == [m['id'] for m in slot['methods']]
+                    and model['caller']['origin']['sha256'] == slot['source_sha256'],
+                    'Interface wrapper or defining class changed')
         use = dict(UID=entry['id'], PCs=[key['pc']], class_id=slot['type_id'], name=entry['name'],
                    descriptor=entry['descriptor'], source_sha256=slot['source_sha256'],
                    code_sha256=entry['code_sha256'])

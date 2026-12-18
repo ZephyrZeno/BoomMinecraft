@@ -1,5 +1,6 @@
 """Interface handle records from the isolated reservation through linked Win64 code."""
 import copy
+import hashlib
 import struct
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,96 @@ RUNTIME = load('derived-class-runtime-source')
 REVIEW = load('lookup-typed-call-review')
 PLAN = load('lookup-field-flow-link-plan')
 LINKED = load('lookup-field-flow-linked')
+INSTALLED = load('lookup-installed-special-signatures')
+
+
+class RetainedInterface(unittest.TestCase):
+    def setUp(self):
+        site, self.table, self.shape, self.linked = binding()
+        self.shape['interface_PC'] = 26
+        self.entry = dict(id=31, name='invokeInterface', descriptor='(Ljava/lang/Object;Ljava/lang/Object;JD)J',
+                          code_sha256='code')
+        self.slot = dict(template_index=4, type_id=7, source_sha256='class',
+                         methods=[self.entry, dict(id=32, name='<clinit>')])
+        symbol = 'boom_mhn_sigpoly_key_7_27_184'
+        label = 'boom_derived_interface_7_27'
+        use = dict(UID=31, class_id=7, PCs=[26], name='invokeInterface', descriptor=self.entry['descriptor'],
+                   source_sha256='class', code_sha256='code')
+        site.update(schema='source_bound_sigpoly_call_site_v1', constant=27, signature_symbol=symbol,
+                    label=label, caller=dict(id=7, method_ids=[31, 32], origin=dict(sha256='class')),
+                    original_selected_uses=[use])
+        key = L.bind_key(site, self.table, self.shape, self.linked)
+        self.site = dict(key_model=key, caller_type_id=7, constant=27, signature_kind=4, key_symbol=symbol,
+                         label=label, entry_point=L.HANDLER, source_opcode=184, original_declaration_uid=18,
+                         invocation_descriptor=self.shape['target_descriptor'],
+                         occurrences=[dict(method_ordinal=0, PC=26, opcode=184)])
+        self.raw = bytes.fromhex(key['canonical_BSGN_hex'])
+        self.model = self.build_model()
+        self.owner = dict(role='derived-Class-TYPE-static-init-literal-template4', object='data', assembly='asm')
+        self.plan = dict(verified=True, template_index=4, slots=1, profile=L.PROFILE, additions=[self.owner.copy()],
+                         interface_keys=[dict(symbol=symbol, label=label, handler=L.HANDLER, pc=26, caller=31,
+                                              packet=self.raw.hex())])
+        self.assembly = (f'{symbol} LABEL BYTE\n BYTE ' + ','.join(map(str, self.raw)) +
+                         f'\n{label} PROC FRAME\n .endprolog\n lea r8,{symbol}\n jmp {L.HANDLER}\n{label} ENDP\n').encode()
+
+    def build_model(self):
+        return INSTALLED.INLINE.interface_model(self.site, self.table, self.shape, self.linked)
+
+    def installed(self):
+        return INSTALLED.installed_unit(self.plan, [self.slot], self.table, [self.model], self.owner, self.assembly)
+
+    def test_inventory_keeps_old_units_and_adds_interface_once(self):
+        prior = dict(verified=True, units=[dict(role='other')], unique_ABI1_keys=3, unique_ABI2_consumers=1)
+        result = INSTALLED.extend(prior, self.installed(), 'models')
+        self.assertEqual(result['unique_ABI1_keys'], 4)
+        self.assertEqual(result['units'][0], prior['units'][0])
+        self.assertEqual(result['units'][1]['consumer_key_models'], 'models')
+        with self.assertRaises(ValueError):
+            INSTALLED.extend(dict(result, verified=True), self.installed(), 'models')
+
+    def test_capacity_growth_rejects_stale_key_then_accepts_fresh_key(self):
+        self.assertEqual(INSTALLED.INLINE.validate_model(self.model), self.raw)
+        self.model['type_capacity'] += 8
+        with self.assertRaises(ValueError):
+            INSTALLED.INLINE.validate_model(self.model)
+        fresh = self.raw[:48] + struct.pack('<I', 72) + self.raw[52:]
+        self.model.update(canonical_BSGN_hex=fresh.hex(), canonical_BSGN_SHA256=hashlib.sha256(fresh).hexdigest())
+        self.assertEqual(INSTALLED.INLINE.validate_model(self.model), fresh)
+
+    def test_reject_other_source_or_namespace(self):
+        for field, value in [('source_epoch', 23), ('namespace_token', 34)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                INSTALLED.INLINE.interface_model(self.site, dict(self.table, **{field: value}), self.shape, self.linked)
+
+    def test_reject_wrong_site(self):
+        self.site['occurrences'][0]['PC'] += 1
+        with self.assertRaises(ValueError):
+            self.build_model()
+
+    def test_reject_unrelated_declaration(self):
+        self.linked['actual_declaration'] += 1
+        with self.assertRaises(ValueError):
+            self.build_model()
+
+    def test_reject_lost_receiver(self):
+        self.model['canonical_parameter_type_IDs'] = [3, 4, 5, 2]
+        with self.assertRaises(ValueError):
+            self.installed()
+
+    def test_reject_wrong_wrapper(self):
+        self.assembly = self.assembly.replace(b'lea r8,', b'lea r9,')
+        with self.assertRaises(ValueError):
+            self.installed()
+
+    def test_reject_wrong_origin(self):
+        self.slot['source_sha256'] = 'changed'
+        with self.assertRaises(ValueError):
+            self.installed()
+
+    def test_reject_duplicate_key_in_assembly(self):
+        self.assembly *= 2
+        with self.assertRaises(ValueError):
+            self.installed()
 
 
 class InterfaceTables(unittest.TestCase):
