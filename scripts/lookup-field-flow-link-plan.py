@@ -178,6 +178,45 @@ def interface_calls(proof, slots, compiled_slots, reviewed, pool, linked):
     return _check_order(methods, reviewed), keys
 
 
+def direct_link_inputs(io, context, prep, proof, review):
+    """Rebind the generated object pair to the read-only observations before linking."""
+    refs = context['candidate_Source_proofs']
+    target, pe = context['actual_parent_ref'], context['current_PE']
+    receipt = refs['direct_assembly']
+    pair = io.read(receipt)
+    generated = pair['generated']
+    require(pair['verified'] and pair['complete_COFF_equal'] and not pair['actual_graph_installed']
+            and not pair['Native_executed'] and pair['actual_parent'] == target and pair['actual_PE'] == pe
+            and pair['family'] == 'long' and pair['machine'] == refs['machine']
+            and pair['original_call_relocations'] == review['original_calls']
+            and generated['namespace'] == context['namespace_ref']
+            and generated['preparation'] == refs['preparation']
+            and all(r in pair['inputs'] for r in (*generated.values(), refs['machine'])),
+            'Direct definition needs the exact reviewed object pair and original call sites')
+    emission = io.read(generated['emission'])
+    require(emission['verified'] and emission['family'] == pair['family']
+            and emission['source_preparation'] == generated['preparation']
+            and emission['namespace'] == generated['namespace']
+            and emission['compiler_receipt'] == prep['compiler_receipt'] == context['current_compiler']
+            and emission['slots'] == pair['carrier'] == io.read(refs['machine'])['compiler_slots']
+            and emission['independent_reference_long_maps_equal'],
+            'Direct definition lost its compiler slots or reference maps')
+    flight = io.read(generated['preflight'])
+    original = flight['validated_preflight']
+    require(flight == dict(io.read(original), validated_preflight=original)
+            and flight['proof'] == proof and flight['selected_PE'] == pe
+            and original in prep['inputs'] and generated['preflight'] in prep['inputs']
+            and flight.get('direct_observations'), 'Missing original direct preflight')
+    R.F.DIRECT.definition(io, flight, target, prep['capture'], pair['family'])
+    samples = flight['direct_observations']
+    first = io.read(samples[0])['observation']
+    require(io.read(first)['timeline'] == prep['raw_observation']
+            and all(r in prep['inputs'] for r in (*samples, prep['raw_observation'])),
+            'Direct definition observations changed after compilation')
+    return [receipt, generated['emission'], generated['preflight'], original, pe,
+            prep['raw_observation'], *samples, io.artifact(R.F.DIRECT.__file__)]
+
+
 def plan(io, context):
     refs = context['candidate_Source_proofs']
     prep = io.read(refs['preparation'])
@@ -186,6 +225,7 @@ def plan(io, context):
     machine, review = io.read(refs['machine']), io.read(refs['call_review'])
     proof = io.read(prep['definition_source'])
     interface = ns['definition_profile'] == R.INTERFACE.PROFILE
+    direct = 'direct_assembly' in refs
     require(context['candidate']['verified'] and context['candidate']['actual_parent'] == target
             and context['candidate']['namespace'] == nsref and not context['candidate']['linked']
             and ns['old_namespace'] == context['old_ref'] and ns['parent'] == target
@@ -193,7 +233,8 @@ def plan(io, context):
                     for row in (prep, machine, review))
             and review['original_PCs_and_relative_calls_checked'] and refs['machine'] in review['inputs']
             and proof['verified'] and proof['class_file'] == ns['class_file'] and proof['capture'] == prep['capture']
-            and (proof['parent_build'] == target) == interface,
+            and (proof['parent_build'] == target) == (interface or direct)
+            and not (interface and direct),
             'Entry must retain the selected parent and capture origin')
     capacity = None
     if interface:
@@ -206,6 +247,10 @@ def plan(io, context):
                 'Require the unmodified definition request from this image')
     else:
         family, = ns['source_families']
+    origin = []
+    if direct:
+        require(family == 'long', 'Only the direct MH long flow has a qualified typed assembly')
+        origin = direct_link_inputs(io, context, prep, proof, review)
     require(family in R.FAMILY_SOURCES, 'Unsupported original method handle family')
     profile = R.FAMILY_SOURCES[family][0].PROFILE
     site_count = (len(proof['entry_shape']['invoke_sites']) if family in R.TYPED_HANDLES
@@ -254,7 +299,7 @@ def plan(io, context):
         extra['special_keys'] = keys
     else:
         linked_calls = calls(ns['slots'], original_calls(proof), review['original_calls'])
-    inputs = [context['candidate_ref'], refs['preparation'], refs['machine'], refs['call_review'],
+    inputs = [*origin, context['candidate_ref'], refs['preparation'], refs['machine'], refs['call_review'],
               nsref, target, context['old_ref'], machine['compiler_slots'], prep['definition_source'],
               prep['capture'], proof['class_file'], io.artifact(__file__), io.artifact(R.__file__),
               io.artifact(R.F.__file__), io.artifact(LINK.__file__), io.artifact(ARCHIVE.__file__)]

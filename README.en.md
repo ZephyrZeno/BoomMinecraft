@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/INTERFACE_TEMPLATE_LAUNCH.md) · The native server still exits during Log4j initialization. The compiler has generated machine code for the next missing class. Linking and startup verification are pending.
+[Latest progress](docs/INTERFACE_TEMPLATE_LAUNCH.md) · The native server initializes the new long-valued call template. An interface signature mismatch still stops Log4j initialization.
 
 ## Documentation (Chinese)
 

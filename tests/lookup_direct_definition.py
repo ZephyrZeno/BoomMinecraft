@@ -130,3 +130,76 @@ class DirectDefinition(unittest.TestCase):
         self.records['ns']['templates'][0]['class_file'] = self.file
         with self.assertRaises(ValueError):
             self.collect()
+
+
+class DirectLink(unittest.TestCase):
+    def setUp(self):
+        from lookup_field_flow_linked import PLAN
+        self.plan = PLAN
+        sample = DirectDefinition()
+        sample.setUp()
+        self.io, self.records = sample.io, sample.records
+        captures, pins = sample.collect()
+        self.proof = dict(verified=True, parent_build='build', capture=captures[0], class_file=sample.file)
+        flight = dict(family='long', verified=True, selected_target='build', observed_build='build',
+                      selected_PE='pe', observation_count=1, compiled=False, linked=False,
+                      clean_class_bytes_claimed=False, proof=self.proof, inputs=pins, direct_observations=['pair'])
+        generated = dict(preparation='prep', namespace='new', emission='emission', preflight='preflight')
+        self.records.update(
+            original=flight, preflight=dict(flight, validated_preflight='original'),
+            assembly=dict(verified=True, complete_COFF_equal=True, actual_graph_installed=False, Native_executed=False,
+                          actual_parent='build', actual_PE='pe', family='long', machine='machine', generated=generated,
+                          original_call_relocations=['call'], carrier='slots', inputs=[*generated.values(), 'machine']),
+            machine=dict(compiler_slots='slots'),
+            emission=dict(verified=True, family='long', source_preparation='prep', namespace='new',
+                          compiler_receipt='compiler', slots='slots', independent_reference_long_maps_equal=True))
+        self.context = dict(actual_parent_ref='build', current_PE='pe', namespace_ref='new',
+                            current_compiler='compiler', candidate_Source_proofs=dict(
+                                direct_assembly='assembly', preparation='prep', machine='machine'))
+        self.prep = dict(compiler_receipt='compiler', capture='request', raw_observation='timeline',
+                         inputs=['original', 'preflight', 'pair', 'timeline'])
+
+    def link(self):
+        return self.plan.direct_link_inputs(self.io, self.context, self.prep, self.proof,
+                                            dict(original_calls=['call']))
+
+    def test_carries_original_observation_inputs(self):
+        keys = self.link()
+        for key in ('assembly', 'emission', 'preflight', 'original', 'pe', 'timeline', 'pair'):
+            self.assertIn(key, keys)
+
+    def test_original_preflight_must_select_this_image(self):
+        self.records['original']['selected_PE'] = 'other'
+        with self.assertRaises(ValueError):
+            self.link()
+
+    def test_replays_observation_at_link_time(self):
+        self.records['run']['code_or_data_written'] = True
+        with self.assertRaises(ValueError):
+            self.link()
+
+    def test_mismatched_timeline(self):
+        self.prep['inputs'].append('alternate')
+        self.prep['raw_observation'] = 'alternate'
+        with self.assertRaises(ValueError):
+            self.link()
+
+    def test_different_code_or_original_sites(self):
+        for field, value in [('machine', 'other'), ('original_call_relocations', []),
+                             ('actual_parent', 'previous'), ('actual_graph_installed', True)]:
+            with self.subTest(field=field):
+                record = self.records['assembly']
+                before, record[field] = record[field], value
+                with self.assertRaises(ValueError):
+                    self.link()
+                record[field] = before
+
+    def test_mismatched_maps_or_identity(self):
+        for field, value in [('slots', 'other'), ('compiler_receipt', 'other'), ('namespace', 'old'),
+                             ('independent_reference_long_maps_equal', False)]:
+            with self.subTest(field=field):
+                record = self.records['emission']
+                before, record[field] = record[field], value
+                with self.assertRaises(ValueError):
+                    self.link()
+                record[field] = before
