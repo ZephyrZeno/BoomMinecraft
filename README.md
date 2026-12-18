@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入 JFR 管理组件的创建流程，当前停在工厂的 `call()` 方法，尚未执行游戏的 `main()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 JFR 工厂调用，当前停在 Log4j 的 JMX 查询，尚未执行游戏的 `main()`。
 
 ## 文档
 

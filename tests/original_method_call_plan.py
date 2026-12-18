@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from management_library import load
+from original_entry_dispatch_batch import ClassFile
 
 
 C = load('original-method-call-plan')
@@ -129,4 +130,86 @@ class BatchCalls(unittest.TestCase):
         with patch.dict(self.calls[1], caller=123), self.assertRaises(ValueError):
             self.plan()
         self.calls.pop(1)
+        self.assertRaises(ValueError, self.plan)
+
+
+class ExpandedCalls(unittest.TestCase):
+    def setUp(self):
+        self.host = ClassFile('Host', 0, [(10, 'read', '(LData;)V', 9, '2a b60001 b1'),
+                                         (11, '<clinit>', '()V', 8, 'b80002 b1')])
+        self.data = ClassFile('Data', 1, [(20, 'get', '()V', 1, 'b1'), (21, 'prepare', '()V', 9, 'b1')])
+        self.data.access = self.data.cls['access'] = 0x11
+        self.host.refs[1] = dict(owner='Data', name='get', descriptor='()V', interface=False)
+        self.host.refs[2] = dict(owner='Data', name='prepare', descriptor='()V', interface=False)
+        self.files = {f.name: f for f in (self.host, self.data)}
+        self.classes = [f.cls for f in self.files.values()]
+        self.previous = {'20': self.data.selection(0), '21': self.data.selection(1)}
+        start = C.SOURCE._method(self, self.host.cls, 0, self.previous)[0]
+        self.request = C.SOURCE.discover_roots(self, dict(selected_methods=self.previous), [start])
+        self.request['dispatch_rows_pruned'] = False
+        self.methods, self.added = [], {}
+        self.add(self.host, 1)
+        self.add(self.host, 0)
+
+    def raw(self, cls):
+        return self.files[cls['name']]
+
+    def lookup(self, loader, name):
+        if loader == 'bootstrap':
+            return self.files[name].cls
+
+    def add(self, owner, slot):
+        uid = owner.cls['method_ids'][slot]
+        code = owner.bodies[slot]
+        self.added[str(uid)] = owner.selection(slot)
+        self.methods.append(dict(owner.methods[slot], UID=uid, Class=owner.cls['id'],
+                                 Class_SHA256=owner.cls['origin']['sha256'], Code_hex=code.hex(),
+                                 Code_SHA256=hashlib.sha256(code).hexdigest(), bindings=[],
+                                 emitted_PCs=[op['pc'] for op in C.IR.stream(code)]))
+
+    def plan(self):
+        return C.expanded(self, self.request, self.methods, {}, self.previous, self.added)
+
+    def test_final_class_and_extra_initializer(self):
+        plans = self.plan()
+        self.assertEqual([(op['PC'], op['end_PC'], op['label']) for op in plans[10]], [(1, 4, 'boom_m20')])
+        self.assertEqual([(op['PC'], op['label']) for op in plans[11]], [(0, 'boom_m21')])
+
+    def test_final_method_in_open_class(self):
+        self.data.access = self.data.cls['access'] = 1
+        self.data.methods[0]['access'] |= 0x10
+        self.assertEqual(self.plan()[10][0]['label'], 'boom_m20')
+
+    def test_overridable_method_requires_dispatch(self):
+        self.data.access = self.data.cls['access'] = 1
+        self.assertRaises(ValueError, self.plan)
+
+    def test_unverified_call_list_cannot_claim_a_direct_virtual_target(self):
+        self.assertRaises(ValueError, C.batch, self.methods[1:], self.request['calls'], {},
+                          self.previous, {'10': self.added['10']})
+
+    def test_missing_new_callee(self):
+        del self.previous['21']
+        self.assertRaises(ValueError, self.plan)
+        self.add(self.data, 1)
+        self.assertEqual(self.plan()[11][0]['kind'], 'original-code')
+
+    def test_final_callee_in_same_batch(self):
+        del self.previous['20']
+        self.request['calls'][0]['kind'] = 'original-code'
+        self.add(self.data, 0)
+        self.assertEqual(self.plan()[10][0]['label'], 'boom_m20')
+
+    def test_original_trace_and_caller_identity(self):
+        for row, key, value in [(self.methods[0], 'access', 1), (self.methods[0], 'Class', -1),
+                                (self.methods[0], 'Code_hex', 'b1'), (self.methods[1], 'Class_SHA256', 'a' * 64),
+                                (self.request['calls'][0], 'target', 21), (self.request, 'calls', []),
+                                (self.request, 'dispatch_rows_pruned', True), (self.request, 'deferred_UIDs', [20])]:
+            with self.subTest(key=key), patch.dict(row, {key: value}):
+                self.assertRaises(ValueError, self.plan)
+
+    def test_repeated_or_missing_request_method(self):
+        self.methods.append(self.methods[-1])
+        self.assertRaises(ValueError, self.plan)
+        self.methods = self.methods[:1]
         self.assertRaises(ValueError, self.plan)
