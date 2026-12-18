@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/JRT_PROVIDER_LAUNCH.md) · The native server passed JRT file system initialization and now stops at `ManagementFactory` after the `management` library failed to load.
+[Latest progress](docs/MANAGEMENT_LIBRARY_LAUNCH.md) · The native server loads `management` and currently exits during management provider discovery while initializing the `Main` class.
 
 ## Documentation (Chinese)
 
