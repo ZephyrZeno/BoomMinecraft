@@ -162,10 +162,25 @@ mhov_cs_done:
  ret
 mhov_class_source_ok ENDP
 
-; Pure original normal-method/source virtual identity authority.
-; No oop, Context, allocation, Java callback, or lock.
+; Original method identity. The virtual ABI still returns an immutable MHVR
+; row. Interface callers supply a private Row32 in R9, never a writable
+; catalog entry. Both paths validate the original Class, slot and NMTH row.
 PUBLIC boom_mhn_virtual_source_query
-boom_mhn_virtual_source_query PROC FRAME
+boom_mhn_virtual_source_query PROC
+ xor r9d,r9d
+ jmp mhov_source_query
+boom_mhn_virtual_source_query ENDP
+
+PUBLIC boom_mhn_interface_source_query
+boom_mhn_interface_source_query PROC
+ test r9,r9
+ jnz mhov_source_query
+ xor eax,eax
+ ret
+boom_mhn_interface_source_query ENDP
+
+; Leaf routine. No heap objects, Java callbacks, allocation or lock.
+mhov_source_query PROC PRIVATE FRAME
  push rbx
  .pushreg rbx
  push rsi
@@ -322,6 +337,7 @@ boom_mhn_virtual_source_query PROC FRAME
  add r10,QWORD PTR [r13+72]
  cmp DWORD PTR [r10+44],1
  jne mhov_query_no
+ mov r11d,DWORD PTR [r10+4]
  ; Actual source slot -> original UID, not a synthetic native method ID.
  mov r10,QWORD PTR [r12+96]
  mov edx,DWORD PTR [rdi+4]
@@ -336,8 +352,6 @@ boom_mhn_virtual_source_query PROC FRAME
  add r12,QWORD PTR [rbx+32]
  cmp DWORD PTR [r12],esi
  jne mhov_query_no
- cmp DWORD PTR [r12+24],1
- jne mhov_query_no
  cmp DWORD PTR [r12+28],0
  jne mhov_query_no
  mov eax,DWORD PTR [rdi]
@@ -345,6 +359,12 @@ boom_mhn_virtual_source_query PROC FRAME
  jne mhov_query_no
  mov eax,DWORD PTR [rdi+4]
  cmp DWORD PTR [r12+8],eax
+ jne mhov_query_no
+ test r9,r9
+ jnz mhov_query_interface
+ test r11d,200h
+ jnz mhov_query_no
+ cmp DWORD PTR [r12+24],1
  jne mhov_query_no
  mov eax,DWORD PTR [r12+12]
  mov ecx,eax
@@ -377,6 +397,41 @@ mhov_query_virtual:
  jne mhov_query_no
  cmp DWORD PTR [rax+12],r15d
  jne mhov_query_no
+ jmp mhov_query_mods
+mhov_query_interface:
+ ; Public methods declared directly on an interface. MHVR preserves their
+ ; identity but deliberately has no ordinary class selector or direct target.
+ and r11d,08610h
+ cmp r11d,600h
+ jne mhov_query_no
+ mov rax,QWORD PTR [r12+12]
+ or rax,QWORD PTR [r12+20]
+ jnz mhov_query_no
+ mov eax,DWORD PTR [rdi+8]
+ test eax,1
+ jz mhov_query_no
+ test eax,0FFFFE33Eh
+ jnz mhov_query_no
+ ; Require the exact ordinal in the holder's available NMTH Range16.
+ mov eax,DWORD PTR [rdi]
+ shl rax,4
+ mov r10,QWORD PTR [r14+32]
+ test r10,r10
+ jz mhov_query_no
+ add r10,rax
+ cmp QWORD PTR [r10+8],1
+ jne mhov_query_no
+ mov eax,r15d
+ sub eax,DWORD PTR [r10]
+ jc mhov_query_no
+ cmp eax,DWORD PTR [r10+4]
+ jae mhov_query_no
+ mov eax,DWORD PTR [r10]
+ add eax,DWORD PTR [r10+4]
+ jc mhov_query_no
+ cmp eax,DWORD PTR [r14+12]
+ ja mhov_query_no
+ mov r14d,09010000h
 mhov_query_mods:
  mov ecx,DWORD PTR [rdi+8]
  test ecx,8
@@ -394,9 +449,23 @@ mhov_query_mods:
  ja mhov_query_no
  shl eax,20
  or ecx,eax
+ test r9,r9
+ jnz mhov_query_project
  cmp ecx,DWORD PTR [r12+12]
  jne mhov_query_no
  mov rax,r12
+ jmp mhov_query_done
+mhov_query_project:
+ ; An interface index is scoped to its declaring interface. The original
+ ; declaration slot is stable even when the method has no Code attribute.
+ mov rax,QWORD PTR [r12]
+ mov QWORD PTR [r9],rax
+ mov eax,DWORD PTR [r12+8]
+ mov DWORD PTR [r9+8],eax
+ mov DWORD PTR [r9+12],ecx
+ mov QWORD PTR [r9+16],rax
+ mov QWORD PTR [r9+24],1
+ mov rax,r9
  jmp mhov_query_done
 mhov_query_no:
  xor eax,eax
@@ -410,20 +479,27 @@ mhov_query_done:
  pop rsi
  pop rbx
  ret
-boom_mhn_virtual_source_query ENDP
+mhov_source_query ENDP
 
 ; Same authority used by the publication helper. Private, no callback/lock.
 mhov_authorize PROC PRIVATE FRAME
  push rsi
  .pushreg rsi
- sub rsp,32
- .allocstack 32
+ sub rsp,64
+ .allocstack 64
  .endprolog
  mov rsi,rdx
  mov rcx,r8
  mov edx,DWORD PTR [rsi]
  mov r8,QWORD PTR [rsi+16]
+ cmp BYTE PTR [rsi+15],9
+ jne mhov_auth_class
+ lea r9,[rsp+32]
+ call boom_mhn_interface_source_query
+ jmp mhov_auth_row
+mhov_auth_class:
  call boom_mhn_virtual_source_query
+mhov_auth_row:
  test rax,rax
  jz mhov_auth_no
  mov ecx,DWORD PTR [rsi+12]
@@ -440,7 +516,7 @@ mhov_authorize PROC PRIVATE FRAME
 mhov_auth_no:
  xor eax,eax
 mhov_auth_done:
- add rsp,32
+ add rsp,64
  pop rsi
  ret
 mhov_authorize ENDP

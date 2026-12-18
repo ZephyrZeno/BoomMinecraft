@@ -1,5 +1,7 @@
 # 普通实例方法的 MemberName 解析
 
+下文记录普通类方法的早期实现。后续对公开接口方法的支持和当前启动结果见[接口方法句柄解析与分派](INTERFACE_HANDLE_RESOLUTION.md)。
+
 这一阶段补充普通 REF5 实例方法的符号解析，以及其规范 REF5／REF7 记录和 Java 视图的 VMInfo。游戏侧实现仍全部为汇编。它解析声明身份，不为 abstract／Code0 声明制造 Java 方法体，也不因此声称已实现虚目标执行、完整 MethodHandle 或 Minecraft 启动。
 
 ## 固定来源目录

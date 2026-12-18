@@ -1,5 +1,5 @@
-; Ordinary REF5 symbolic resolution and canonical direct normalization.
-; Source Row32 uses the fixed-image MHVR128 logical selector ABI.
+; Ordinary REF5 and directly declared public REF9 symbolic resolution.
+; Class selectors and interface-relative declaration slots remain distinct.
 .code
 PUBLIC boom_mhn_virtual_resolve_external
 PUBLIC boom_mhn_virtual_vm_info_external
@@ -55,6 +55,8 @@ mhvm_route_common:
  mov ecx,DWORD PTR [r11+244]
  mov eax,DWORD PTR [r10+rcx]
  and eax,0F0F0000h
+ cmp eax,09010000h
+ je mhvm_route_service
  cmp eax,05010000h
  je mhvm_route_service
  cmp eax,07010000h
@@ -384,17 +386,22 @@ mhvm_th_done:
  ret
 mhvm_throw ENDP
 
-; UID ECX + actual NMTH144 row RDX -> source Row32/NULL.
-; The independent pure query validates source identity, canonical flags,
-; selector reverse identity and epoch without locks, Java oops or Context.
+; UID ECX, NMTH144 RDX, requested flags R8D, private Row32 R9.
 mhvm_source_row PROC PRIVATE FRAME
  sub rsp,40
  .allocstack 40
  .endprolog
+ and r8d,0F000000h
+ cmp r8d,09000000h
  mov r8,rdx
  mov edx,ecx
  lea rcx,boom_mhn_virtual_pool
+ jne mhvm_source_class
+ call boom_mhn_interface_source_query
+ jmp mhvm_source_done
+mhvm_source_class:
  call boom_mhn_virtual_source_query
+mhvm_source_done:
  add rsp,40
  ret
 mhvm_source_row ENDP
@@ -413,8 +420,8 @@ mhvm_service PROC PRIVATE FRAME
  .pushreg r14
  push r15
  .pushreg r15
- sub rsp,1440
- .allocstack 1440
+ sub rsp,1472
+ .allocstack 1472
  .endprolog
  mov rbx,rcx
  mov rsi,rdx
@@ -457,6 +464,8 @@ mhvm_service PROC PRIVATE FRAME
  mov eax,DWORD PTR [r14+rcx]
  mov DWORD PTR [rsp+60],eax
  and eax,0F0F0000h
+ cmp eax,09010000h
+ je mhvm_member_flags_valid
  cmp eax,05010000h
  je mhvm_member_flags_valid
  cmp eax,07010000h
@@ -681,13 +690,18 @@ mhvm_constraint_param:
 mhvm_instance_check:
  test DWORD PTR [rsp+244],8
  jnz mhvm_not_instance
- ; Access and original loader constraints have already succeeded; a
- ; static match has already produced the correctly ordered ICCE above.
- ; Original row lookup preserves provenance/mods but encodes REF6. The
- ; following pure source-directory query replaces it with canonical REF5/7
- ; and an independently source-defined virtual index. No Code is required.
+ ; Access, loader constraints and staticness have been checked in that order.
+ ; Interface inheritance and Object methods require separate resolution.
+ cmp BYTE PTR [rsp+63],9
+ jne mhvm_identity
+ mov eax,DWORD PTR [rsp+88]
+ cmp eax,DWORD PTR [rsp+236]
+ jne mhvm_unsupported
+mhvm_identity:
  mov ecx,DWORD PTR [rsp+232]
  mov rdx,QWORD PTR [rsp+224]
+ mov r8d,DWORD PTR [rsp+60]
+ lea r9,[rsp+1440]
  call mhvm_source_row
  test rax,rax
  jz mhvm_unsupported
@@ -778,6 +792,8 @@ mhvm_existing:
  mov QWORD PTR [rsp+136],rax
  mov ecx,DWORD PTR [rax+16]
  mov rdx,QWORD PTR [rax+40]
+ mov r8d,DWORD PTR [rsp+60]
+ lea r9,[rsp+1440]
  call mhvm_source_row
  test rax,rax
  jz mhvm_unsupported
@@ -927,7 +943,7 @@ mhvm_return:
  jne mhvm_epilog
  mov rax,QWORD PTR [rsp+40]
 mhvm_epilog:
- add rsp,1440
+ add rsp,1472
  pop r15
  pop r14
  pop r13

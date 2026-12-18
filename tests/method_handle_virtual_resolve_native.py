@@ -1,6 +1,6 @@
 """Native virtual MemberName resolver regression tests on explicit small DLLs.
 
-The seven original and eleven extended groups use declared normal-heap VM
+The class and interface groups use declared normal-heap VM
 metadata fixtures. Error rows share an InternalError fixture constructor;
 fixture message labels identify branches, not original JDK exception classes.
 Legacy null/pending tests validate forwarding to explicit sentinel handlers.
@@ -246,13 +246,13 @@ def run_cases(rt,make_fixture):
 
     def interface(f):
         f.put32_at(C.addressof(f.class_records)+2*64,4,0x201)
-        # The source catalog explicitly does not admit interface resolution.
+        # A class selector must never be inferred from an interface identity.
         f.put32_at(C.addressof(f.virtual_rows)+101*32,24,0)
         member=f.member();before=f.fields(member)
-        check(not f.invoke(member)and f.ctx.kind==20,'interface source domain unprovided')
-        check(f.fields(member)==before,'unprovided interface did not publish')
-        return dict(calls=1,interface_domain_not_granted=True)
-    case('unprovided_interface_metadata_boundary',interface)
+        check(not f.invoke(member)and f.ctx.kind==20,'no ordinary REF5 selector for interface')
+        check(f.fields(member)==before,'no REF5 publication for interface')
+        return dict(calls=1,class_selector_rejected=True)
+    case('interface_is_not_an_ordinary_REF5_selector',interface)
 
     def array(f):
         # Normal JCLS ArrayClass row requires the real Object component ID.
@@ -284,8 +284,8 @@ def run_cases(rt,make_fixture):
         return dict(calls=2,array_root_rollback_after_Long_ensure_failure=True,canonical_roots_preserved=True)
     case('VMInfo_Long_callback_failure_releases_Scratch32',long_failure)
 
-    def threads(f):
-        members=[[f.member()for _ in range(8)]for _ in range(4)]
+    def threads(f,flags=0x05010000):
+        members=[[f.member(flags=flags)for _ in range(8)]for _ in range(4)]
         barrier=threading.Barrier(4);failures=[];reports=[];lock=threading.Lock()
         def work(ordinal):
             try:
@@ -305,6 +305,117 @@ def run_cases(rt,make_fixture):
         check(len(allrmns)==1 and next(iter(allrmns))and len({r['OS_thread']for r in reports})==4,'one canonical RMN across four actual OS threads')
         return dict(calls=sum(r['calls']for r in reports),OS_thread_ids=[r['OS_thread']for r in reports],canonical_RMN=next(iter(allrmns)),all_thread_Context32_exact=True)
     case('four_OS_threads_share_original_canonical_RMN',threads)
+
+    def interface_source(f,uid=101,mods=0x401):
+        row=f.method_by_uid[uid]
+        f.put32_at(C.addressof(f.class_records)+2*64,4,0x601)
+        f.put32_at(row['row_pointer'],8,mods)
+        # The class selector catalog carries the original identity only.
+        slot=C.addressof(f.virtual_rows)+uid*32
+        C.memmove(slot,struct.pack('<4Iq2I',uid,2,row['slot'],0,0,0,0),32)
+        return slot
+
+    def resolve_interface(f):
+        interface_source(f)
+        members=[f.member(flags=0x09010000)for _ in range(2)]
+        ctx=bytes(f.ctx);table=bytes(f.virtual_rows);rmns=set()
+        for m in members:
+            before=f.fields(m)
+            check(f.invoke(m)==m and f.invoke(m)==m,'new and resolved REF9')
+            after=f.fields(m);rmns.add(after['method'])
+            check(after['flags']==0x09010401 and after['method'],'canonical public abstract interface')
+            check(all(after[k]==before[k]for k in ('clazz','type','name','resolution')),'retain Java identity')
+            a=f.info(m);b=f.info(m)
+            check(a and b and a!=b and Q.from_address(a).value!=Q.from_address(b).value,'fresh VMInfo')
+            for info in (a,b):
+                check(Q.from_address(info+8).value==m and
+                      C.c_int64.from_address(Q.from_address(info).value).value==1,'interface slot, not class selector')
+        check(len(rmns)==1 and bytes(f.ctx)==ctx and bytes(f.virtual_rows)==table,'one RMN, unchanged Context and table')
+        return dict(calls=8)
+    case('REF9_abstract_identity_and_fresh_VMInfo',resolve_interface)
+
+    def default_interface(f):
+        interface_source(f,106,1)
+        m=f.member('sensitiveMethod',2,flags=0x09010000)
+        check(f.invoke(m)==m and f.fields(m)['flags']==0x09110001,'caller-sensitive interface default')
+        info=f.info(m)
+        check(info and C.c_int64.from_address(Q.from_address(info).value).value==6,'declared default slot')
+        f.view(m,0x09010001)
+        check(not f.info(m) and f.ctx.kind==20,'lost CallerSensitive rejected')
+        f.clear();f.view(m,0x05110001)
+        check(not f.info(m) and f.ctx.kind==20,'interface cannot alias a class selector')
+        return dict(calls=4)
+    case('REF9_default_method_and_view_checks',default_interface)
+
+    def wrong_class(f):
+        m=f.member(flags=0x09010000);before=f.fields(m)
+        check(not f.invoke(m) and f.ctx.kind==20 and f.fields(m)==before,'REF9 on ordinary class')
+        return dict(calls=1)
+    case('REF9_class_holder_rejected',wrong_class)
+
+    def malformed(f):
+        slot=interface_source(f)
+        m=f.member(flags=0x09010000);before=f.fields(m)
+        for offset in range(0,32,4):
+            v=U.from_address(slot+offset);v.value^=1
+            try:
+                check(not f.invoke(m) and f.ctx.kind==20 and f.fields(m)==before,'noncanonical identity')
+            finally:
+                v.value^=1;f.clear()
+        check(f.invoke(m)==m,'valid declaration after rejected rows')
+        return dict(calls=9)
+    case('REF9_conflicting_identity_and_reserved_words',malformed)
+
+    def authority(f):
+        interface_source(f)
+        m=f.member(flags=0x09010000);before=f.fields(m)
+        mark=C.addressof(f.normal_ranges)+2*16
+        method=f.method_by_uid[101]['row_pointer']
+        invalid=[(mark,1),(mark+4,0),(mark+4,8),(mark+8,0),(mark+12,1),
+                 (method+8,2),(method+8,0x11),(method+8,0x101)]
+        for address,value in invalid:
+            cell=U.from_address(address);original=cell.value;cell.value=value
+            try:
+                check(not f.invoke(m) and f.ctx.kind and f.fields(m)==before,'invalid range or modifiers')
+            finally:
+                cell.value=original;f.clear()
+        check(f.invoke(m)==m,'range restoration')
+        return dict(calls=len(invalid)+1)
+    case('REF9_reject_invalid_range_and_ineligible_modifiers',authority)
+
+    def constraints(f):
+        interface_source(f)
+        caller=f.mirror(3);m=f.member(flags=0x09010000);before=f.fields(m)
+        namespaces=Q.from_address(C.addressof(f.pool)+216).value
+        result=U.from_address(namespaces+3*4);original=result.value;result.value=2
+        try:
+            check(not f.invoke(m,caller=caller) and f.ctx.kind==20 and not f.ctx.pending,'loader mismatch')
+            check(f.fields(m)==before,'failed loader constraint published a method')
+        finally:
+            result.value=original;f.clear()
+        check(f.invoke(m,caller=caller)==m,'loader constraint restored')
+        return dict(calls=2)
+    case('REF9_loader_constraint_before_publication',constraints)
+
+    def signature(f):
+        interface_source(f)
+        m=f.member(result=2,flags=0x09010000);before=f.fields(m)
+        check(not f.invoke(m,speculative=True) and not f.ctx.kind and not f.ctx.pending,'speculative miss')
+        check(not f.invoke(m) and f.ctx.kind==16 and f.ctx.pending and f.fields(m)==before,'signature mismatch')
+        return dict(calls=2)
+    case('REF9_wrong_return_type_and_speculative_miss',signature)
+
+    def conflict(f):
+        interface_source(f,105,9)
+        m=f.member('staticMethod',2,flags=0x09010000);before=f.fields(m)
+        check(not f.invoke(m) and f.ctx.kind==16 and f.fields(m)==before,'static interface conflict')
+        return dict(calls=1)
+    case('REF9_static_conflict',conflict)
+
+    def concurrent(f):
+        interface_source(f)
+        return threads(f,0x09010000)
+    case('REF9_four_OS_threads_share_one_RMN',concurrent)
     return results
 
 def validate_inputs(args):
@@ -312,15 +423,25 @@ def validate_inputs(args):
     production=json.loads(args.production_verification.read_bytes())
     if not production.get('verified')or production.get('complete_COFF_equal')is not True:
         raise ValueError('Actual production complete COFF proof required')
-    units=[u for u in production.get('units',[])if u.get('role')=='mhn-virtual-resolver']
-    if len(units)!=1:
-        raise ValueError('Unique production resolver unit required')
-    unit=units[0]
-    refs=[production_ref,*[checked(unit[k])for k in ('assembly','object','canonical_assembly','canonical_object')]]
+    def production_unit(role):
+        unit,=[u for u in production['units'] if u.get('role')==role]
+        if unit['complete_COFF_equal'] is not True:
+            raise ValueError('Missing paired assembly proof for '+role)
+        return unit
+    unit=production_unit('mhn-virtual-resolver')
+    owner=production_unit('mhn-virtual-owner')
+    refs=[production_ref,*[checked(u[k])for u in (unit,owner)
+                           for k in ('assembly','object','canonical_assembly','canonical_object')]]
     source=load('formal_virtual_service_source',args.source_api)
-    if source.render_runtime().encode()!=Path(unit['assembly']['path']).read_bytes():
-        raise ValueError('Current formal service source must replay production assembly')
-    refs += [artifact(args.source_api),artifact(source.SERVICE),artifact(source.LOOKUP)]
+    owner_api=ROOT/'scripts/method-handle-virtual-owner-source.py'
+    owner_kernel=ROOT/'native/kernels/mhn_virtual_owner.asm.inc'
+    renderer=load('formal_virtual_owner_source',owner_api)
+    for u,text in ((unit,source.render_runtime()),(owner,renderer.assembly(owner_kernel.read_text('utf8')))):
+        for key in ('assembly','canonical_assembly'):
+            if text.encode()!=Path(u[key]['path']).read_bytes():
+                raise ValueError('Current sources must replay both production units')
+    refs += [artifact(args.source_api),artifact(source.SERVICE),artifact(source.LOOKUP),
+             artifact(owner_api),artifact(owner_kernel)]
     native_ref=artifact(args.fixture_receipt);native=json.loads(args.fixture_receipt.read_bytes())
     if not native.get('verified')or native.get('all_owners_heaps_closed')is not True:
         raise ValueError('Actual completed small-fixture native receipt required')
@@ -333,8 +454,10 @@ def validate_inputs(args):
     checked(runtime)
     original=json.loads(args.fixture_link_command.read_bytes())
     linked=[Path(v)for v in original if str(v).lower().endswith('.obj')]
-    if args.fixture_object.resolve()not in [p.resolve()for p in linked]:
-        raise ValueError('Named fixture object was not linked into this fixture DLL')
+    paths=[p.resolve()for p in linked]
+    for path in (args.fixture_object,Path(unit['object']['path']),Path(owner['object']['path'])):
+        if paths.count(path.resolve())!=1:
+            raise ValueError('Expected exactly one linked copy of '+path.name)
     if args.fixture_object.with_suffix('.asm').read_bytes()!=args.fixture_assembly.read_bytes():
         raise ValueError('Long-term fixture source differs from the linked assembly source')
     if any(not Path(v).is_file()for v in linked):
@@ -344,7 +467,7 @@ def validate_inputs(args):
              artifact(R.__file__),artifact(T.__file__),artifact(__file__)]
     refs += [artifact(v)for v in linked]
     return dict(verified=True,scope='direct artifacts and current source replay; no native execution',
-                production_unit=unit,inputs=refs,historical_source_inputs_not_recursively_revalidated=True)
+                production_unit=unit,owner_unit=owner,inputs=refs,historical_source_inputs_not_recursively_revalidated=True)
 
 def main(args):
     out=args.output;out.mkdir(parents=True,exist_ok=False);refs=[];started=time.monotonic();last=[]
@@ -363,9 +486,10 @@ def main(args):
             original=run_original_cases(rt,make)
             extra=run_cases(rt,make)
         check(refs==[artifact(r['path'])for r in refs],'current direct inputs changed')
-        check(len(original)==7 and len(extra)==11,'exact regression group count')
-        proof=dict(verified=True,original_seven=original,extended_eleven=extra,case_count=18,
-            original_native_groups=7,extended_native_groups=11,extended_service_requests=sum(r['calls']for r in extra),
+        check(len(original)==7 and len(extra)==20,'exact regression group count')
+        proof=dict(verified=True,original_seven=original,extended_eleven=extra[:11],interface_cases=extra[11:],case_count=27,
+            original_native_groups=7,extended_native_groups=11,extended_service_requests=sum(r['calls']for r in extra[:11]),
+            interface_service_requests=sum(r['calls']for r in extra[11:]),
             all_owners_heaps_closed=True,actual_DLL=artifact(args.fixture_dll),
             fixture_errors_not_original_JDK_exception_types=True,legacy_null_pending_scope_is_sentinel_forwarding=True,
             Python_managed_field_writes=False,original_Java_consumer_or_whole_VM_executed=False,
