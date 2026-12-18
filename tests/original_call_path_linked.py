@@ -153,6 +153,53 @@ class CallPath(unittest.TestCase):
         self.assertEqual([(c['PC'], c['incoming'], c['outgoing']) for c in actual['calls']],
                          [(0, False, True), (6, True, True), (15, True, True)])
 
+    def direct_target(self, body='b8 00 0b b1', pcs=(0, 3), uid=31):
+        code = bytes.fromhex(body)
+        digest = sha256(code).hexdigest()
+        self.selection['selected_methods'][str(uid)] = dict(class_id=9, code_sha256=digest, source_sha256='d')
+        method = dict(UID=uid, Class=9, Class_SHA256='d', Code_hex=code.hex(), Code_SHA256=digest,
+                      emitted_PCs=list(pcs), bindings=[])
+        call = dict(caller=uid, PC=0, opcode=184, constant=11, kind='original-code')
+        return method, call
+
+    def test_incoming_target_with_direct_calls_and_a_leaf(self):
+        method, call = self.direct_target()
+        leaf, _ = self.direct_target('b1', (0,), uid=33)
+        with patch.object(P.INCOMING, 'qualify', return_value=self.incoming):
+            plan = P.replay(None, self.selection, [method, leaf], [call])
+        self.assertEqual([row['PC'] for row in plan['calls']], [6, 15])
+        self.assertTrue(all(row['incoming'] and not row['outgoing'] for row in plan['calls']))
+        self.assertEqual(plan['tables'], self.incoming['tables'])
+
+    def test_incoming_target_checks_each_direct_instruction(self):
+        method, call = self.direct_target('b8 00 0b b8 00 0b b7 00 0c b1', (0, 3, 6, 9))
+        calls = [call, dict(call, PC=3), dict(call, PC=6, opcode=183, constant=12)]
+        with patch.object(P.INCOMING, 'qualify', return_value=self.incoming):
+            P.replay(None, self.selection, [method], calls)
+            for invalid in (calls[:-1], [call, call, calls[2]], calls + [call],
+                            [dict(call, constant=12), *calls[1:]], [dict(call, opcode=183), *calls[1:]]):
+                self.assertRaisesRegex(ValueError, 'direct call positions', P.replay, None,
+                                       self.selection, [method], invalid)
+
+    def test_missing_outgoing_bytecode_cannot_become_incoming_only(self):
+        for body, end in [('b6 00 06 b1', 3), ('b9 00 03 01 00 b1', 5), ('ba 00 02 00 00 b1', 5)]:
+            method, _ = self.direct_target(body, (0, end))
+            with self.subTest(body=body), patch.object(P.INCOMING, 'qualify', return_value=self.incoming):
+                self.assertRaisesRegex(ValueError, 'Missing outgoing', P.replay, None, self.selection, [method], [])
+
+    def test_direct_target_identity_pc_and_bindings(self):
+        method, call = self.direct_target()
+        for change in [dict(Class=10), dict(Class_SHA256='x'), dict(Code_hex='b1'),
+                       dict(emitted_PCs=[0]), dict(bindings=[dict(kind='virtual_dispatch')])]:
+            with self.subTest(change=change), patch.object(P.INCOMING, 'qualify', return_value=self.incoming):
+                self.assertRaises(ValueError, P.replay, None, self.selection, [dict(method, **change)], [call])
+
+    def test_direct_calls_alone_do_not_establish_a_dispatch_path(self):
+        method, call = self.direct_target()
+        empty = dict(selected_calls=[], unselected_calls=[], tables={}, sites={}, execution_inferred=False)
+        with patch.object(P.INCOMING, 'qualify', return_value=empty):
+            self.assertRaises(ValueError, P.replay, None, self.selection, [method], [call])
+
     def test_missing_internal_incoming_pc(self):
         method, rows = self.forwarding()
         self.incoming['selected_calls'][0]['PCs'].pop()

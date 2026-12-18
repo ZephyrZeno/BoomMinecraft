@@ -1,4 +1,5 @@
 """Join qualified callers on both sides of an original method batch for PE verification."""
+from hashlib import sha256
 import importlib.util
 from pathlib import Path
 
@@ -106,6 +107,30 @@ def project(selection, incoming, outgoing, *, retained_tables=()):
     return dict(tables=tables, sites=sites, calls=ordered, symbols=sorted(symbols), execution_inferred=False)
 
 
+def _check_direct_calls(selection, methods, calls):
+    """Prove that a batch reached by virtual dispatch makes only direct calls."""
+    positions = set()
+    for method in methods:
+        uid = method['UID']
+        chosen = selection['selected_methods'][str(uid)]
+        code = bytes.fromhex(method['Code_hex'])
+        require(code and sha256(code).hexdigest() == method['Code_SHA256'] == chosen['code_sha256']
+                and method['Class'] == chosen['class_id'] and method['Class_SHA256'] == chosen['source_sha256'],
+                'Original caller changed')
+        require(not any(b['kind'] == 'virtual_dispatch' for b in method['bindings']),
+                'Unexpected dispatch binding in direct calls')
+        ops = list(INCOMING.INVOCATION.C.IR.stream(code))
+        require([op['pc'] for op in ops] == method['emitted_PCs'], 'Incomplete emitted instruction coverage')
+        for op in ops:
+            opcode = op['opcode']
+            if 182 <= opcode <= 186:
+                require(opcode in (183, 184), 'Missing outgoing dispatch or dynamic invocation')
+                positions.add((uid, op['pc'], opcode, op['operand']['Constant']))
+    require(len(positions) == len(calls)
+            and positions == {(c['caller'], c['PC'], c['opcode'], c['constant']) for c in calls},
+            'Different direct call positions')
+
+
 def replay(sources, selection, methods, calls, *, retained_tables=()):
     """Join original callers and the virtual calls emitted by the same batch.
 
@@ -116,7 +141,14 @@ def replay(sources, selection, methods, calls, *, retained_tables=()):
     require(ids and len(ids) == len(methods), 'Expected distinct replayed methods')
     require(all(call['caller'] in ids for call in calls), 'Call outside replayed methods')
     incoming = INCOMING.qualify(sources, selection, sorted(ids))
-    outgoing = CALLS.qualify(methods, selection, calls, sources=sources)
+    direct = all(c.get('opcode') in (183, 184) and c['kind'] not in CALLS.KINDS for c in calls)
+    if incoming['selected_calls'] and direct:
+        require(all(row['UID'] not in ids for row in incoming['selected_calls']),
+                'Incomplete internal dispatch path')
+        _check_direct_calls(selection, methods, calls)
+        outgoing = []
+    else:
+        outgoing = CALLS.qualify(methods, selection, calls, sources=sources)
     plan = project(selection, incoming, outgoing, retained_tables=retained_tables)
     for call in plan['calls']:
         if call['caller'] in ids and str(call['table']) in incoming['tables']:
