@@ -78,18 +78,20 @@ def bind_inherited_finals(calls, final_calls):
 
 
 def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False,
-             follow_new_tables=False, follow_inherited=False):
+             follow_new_tables=False, follow_inherited=False, reuse_virtual_tables=False):
     """Expand original dispatch targets without substituting direct calls.
 
     Optionally follow calls inside newly discovered bodies until every new
-    table has been visited. Existing tables still choose their actual receiver
-    at run time, including any overrides that remain diagnostic entries.
+    table has been visited. With reuse_virtual_tables, even the first layer
+    can use an identical installed virtual table. Keep its complete receiver
+    evidence, including overrides that still lead to diagnostics.
     """
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and max_methods > 0,
             'Unpruned dispatch and a positive batch limit required')
     require(type(include_interfaces) is bool, 'Boolean interface discovery setting required')
     require(type(follow_new_tables) is bool, 'Boolean nested dispatch setting required')
     require(type(follow_inherited) is bool, 'Boolean inherited dispatch setting required')
+    require(type(reuse_virtual_tables) is bool, 'Boolean virtual table reuse setting required')
     direct = B.discover(sources, selection, stop, max_methods=max_methods)
     require(not direct['deferred_UIDs'], 'Direct dependency batch exceeds the limit')
     cache = V.I._cache(sources)
@@ -117,7 +119,8 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
                     status = 'native'
                 elif uid in known:
                     status = 'direct' if uid not in requested else 'request'
-                elif result is not direct and site['table_selected']:
+                elif site['table_selected'] and (result is not direct or
+                                                (reuse_virtual_tables and not signature['interface'])):
                     status = 'retained'
                 else:
                     status = 'request'

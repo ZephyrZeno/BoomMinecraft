@@ -53,7 +53,8 @@ def retained_calls(sources, selection, plan):
     return calls if all(site['table_selected'] for site in calls) else None
 
 
-def partition(sources, selection, stop, *, max_methods=512, follow_inherited=True):
+def partition(sources, selection, stop, *, max_methods=512, follow_inherited=True,
+              reuse_virtual_tables=False):
     """Prepare Code first and record separate work for new interface tables.
 
     A table can have more implementations than a single compilation batch.
@@ -61,7 +62,7 @@ def partition(sources, selection, stop, *, max_methods=512, follow_inherited=Tru
     establish whether the target has Java Code or requires a native provider.
     """
     plan = Q.discover(sources, selection, stop, max_methods=max_methods, follow_new_tables=True,
-                      follow_inherited=follow_inherited)
+                      follow_inherited=follow_inherited, reuse_virtual_tables=reuse_virtual_tables)
     calls = interface_calls(sources, selection, plan)
     tables = {}
     scheduled = {m['UID'] for m in plan['original_method_roots']}

@@ -1,5 +1,23 @@
 # 原生服务端的 JMX 初始化
 
+## JFR 管理组件工厂（v1218）
+
+同一个 Windows x64 程序以 `nogui` 参数启动三次，都越过了上一版的 `nameToMBeanMap()`。三次均在 `FlightRecorderMXBeanProvider.getFlightRecorderMXBean()` 的字节码偏移 34 调用 `Callable.call()` 时到达诊断行 51501，退出码为 86。System 初始化完成，游戏的 `Main.main()` 还没执行，未创建世界。
+
+### 本次编译与执行
+
+1. 原计划请求 62 个方法。自研后端生成了全部 62 份汇编，每份两次独立汇编的目标文件一致。单独核对这批目标文件时，有 67 个外部符号还需要提供。
+2. [启动依赖分析](../scripts/original-retained-interface-batch.py)复用已有分派表后，当前入口只需直接请求 5 个方法。异常消息的 62 组接收类完整保留，其中 33 组已有实现，29 组保留原有诊断。只有运行时实际选中某个接收类，才能知道会走哪条路径。
+3. 类初始化又带入 3 个方法。反射目录还需要一个以 `SettingDescriptor` 为参数的构造方法和它调用的 4 个读取方法。[依赖选择器](../scripts/original-entry-closure.py)经过两轮检查，最终选出 13 个方法并链接到原生程序。
+
+这 13 个方法均来自 JDK。当前程序共选入 95,521 个方法，包含 70,010 个 JDK 方法、15,199 个其他依赖库方法，以及原版服务端的 10,312 / 55,392 个方法（18.62%）。原版服务端字节码覆盖率为 22.84%。这些数据只表示构建覆盖范围。
+
+### 验证与下一处停点
+
+已核对 56 处调用、10 张分派表的 8,936 行、4 条异常处理记录、1 处字符串拼接和 3 个构造方法入口。三次启动分别有 1,957、1,957、1,958 个类就绪。每次均分配并释放了 43 块受跟踪的原生内存。672 项专项测试与 3,431 项回归测试均通过，两组有重叠。
+
+程序中的 `Callable.call()` 分派表包含 264 行。类 13096 对应的是 `SettingDescriptorInfo$1.call()Ljava/lang/Object;`，方法编号 122555。下一批已识别出 5 个方法，包括两个 `call()` 方法、`FlightRecorderMXBeanImpl` 的构造方法及 `createNotificationInfo()`、`StreamManager` 的构造方法。尚未将这批方法链接到当前程序。
+
 ## Windows 文件映射参数与 JFR 注册入口（v1217）
 
 三次原生服务端启动均越过 `FileDispatcherImpl` 的两个文件参数查询，随后停在 `FlightRecorderMXBeanProvider$SingleMBeanComponent.nameToMBeanMap()`。启动仅传入 `nogui`，无需账号。就绪类数依次为 1,956、1,957、1,956。三次均记录一个初始化失败的类，首个诊断为 51505，退出码为 86。游戏 `Main.main` 仍未调用，未创建世界。

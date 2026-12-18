@@ -96,7 +96,7 @@ def resolve(report, observation, receipt, owner, assembly, classes, selection, r
 
 def prepare(sources, selection, stop, *, max_methods=512):
     """Walk original dependencies once and prepare the exact compiler requests."""
-    batch = BATCH.partition(sources, selection, stop, max_methods=max_methods)
+    batch = BATCH.partition(sources, selection, stop, max_methods=max_methods, reuse_virtual_tables=True)
     batch.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'])
     batch['compiler_requests'] = REPLAY.requests(stop, batch)
     return batch

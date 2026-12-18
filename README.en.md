@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now passes the NIO file mapping queries and stops at JDK Flight Recorder MXBean registration. The game's `main()` has yet to run.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server reaches JFR MXBean creation and stops at the factory’s `call()` method. The game's `main()` has yet to run.
 
 ## Documentation (Chinese)
 

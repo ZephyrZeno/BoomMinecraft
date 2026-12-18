@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 启动时复用虚方法分派表（v1218）
+
+[启动依赖分析](../scripts/original-entry-diagnostic-batch.py)现在会复用已安装且与原始记录完全一致的虚方法分派表。新表仍展开目标方法，已有表继续保留全部接收类、错误行和未实现方法的诊断入口。独立调用依赖分析工具时，默认仍可展开首层目标。详见[三次原生启动结果和验证范围](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## Windows 文件映射参数与服务端方法统计（v1217）
 
 [原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)列出原版服务端 JAR、JDK 与依赖库各自已选入构建的方法数，并记录文件映射查询和 JFR 注册的验证范围。

@@ -33,10 +33,41 @@ class NestedCalls(unittest.TestCase):
                          diagnostic=dict(canonical_symbol='boom_m8'),
                          target=M.B._method(f, root.cls, 0, f.selection['selected_methods'])[0])
 
-    def scan(self, limit=16):
+    def scan(self, limit=16, **options):
         f = self.sources
         with patch.object(M.V.I, '_cache', return_value=f.reader):
-            return M.discover(f, f.selection, self.stop, max_methods=limit)
+            return M.discover(f, f.selection, self.stop, max_methods=limit, **options)
+
+    def test_reuse_first_layer_keeps_every_receiver_and_error(self):
+        old = deepcopy(self.sources.selection)
+        full = self.scan()
+        plan = self.scan(2, reuse_virtual_tables=True, follow_new_tables=True)
+        self.assertEqual(self.sources.selection, old)
+        self.assertEqual([r['UID'] for r in plan['original_method_roots']], [8, 9])
+        self.assertEqual(plan['additional_virtual_ids'], [])
+        self.assertEqual(plan['virtual_sites'], full['virtual_sites'])
+        self.assertEqual(plan['dispatch_sources'], [
+            dict(r, status='retained') if r['status'] == 'request' else r
+            for r in full['dispatch_sources']])
+        self.assertFalse(plan['dispatch_rows_pruned'] or plan['execution_inferred'])
+        self.assertEqual([r['caller'] for r in plan['calls']], [8, 9])
+
+    def test_new_virtual_table_still_requests_all_unselected_methods(self):
+        self.sources.selection['selected_dispatch_tables'].clear()
+        self.sources.selection['selected_dispatch_sites'].clear()
+        plan = self.scan(reuse_virtual_tables=True, follow_new_tables=True)
+        self.assertCountEqual(plan['additional_virtual_ids'], [4, 5])
+        self.assertTrue(all(not s['table_selected'] for s in plan['virtual_sites']))
+        self.assertRaises(ValueError, self.scan, 2, reuse_virtual_tables=True)
+
+    def test_reuse_still_checks_target_and_table_identity(self):
+        self.assertRaises(ValueError, self.scan, reuse_virtual_tables=1)
+        self.sources.selection['selected_dispatch_tables']['8']['rows'].pop()
+        self.assertRaises(ValueError, self.scan, reuse_virtual_tables=True)
+
+    def test_reuse_still_checks_target_signature(self):
+        self.sources.files['Other'].methods[0]['name'] = 'write'
+        self.assertRaises(ValueError, self.scan, reuse_virtual_tables=True)
 
     def test_nonroot_calls_preserve_all_choices(self):
         before = deepcopy(self.sources.selection)

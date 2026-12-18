@@ -135,6 +135,19 @@ class InheritedBatch(unittest.TestCase):
         self.selection['selected_dispatch_tables']['8']['rows'].pop()
         self.assertRaises(ValueError, self.plan)
 
+    def test_reuse_keeps_repeated_calls_and_separate_special_invocation(self):
+        self.selection['selected_dispatch_tables']['8'] = deepcopy(self.table)
+        full = self.plan()
+        plan = self.plan(max_methods=1, reuse_virtual_tables=True)
+        self.assertEqual([m['UID'] for m in plan['original_method_roots']], [12])
+        self.assertEqual(plan['calls'], full['calls'])
+        self.assertEqual(plan['virtual_sites'], full['virtual_sites'])
+        self.assertEqual([r['status'] for r in plan['dispatch_sources']],
+                         ['retained', 'retained', 'selected', 'native'] * 2)
+        self.assertFalse(plan['link_ready'])
+        self.selection['selected_dispatch_tables']['8']['rows'].pop()
+        self.assertRaises(ValueError, self.plan, reuse_virtual_tables=True)
+
     def test_explicit_direct_only_comparison(self):
         plan = self.plan(follow_inherited=False)
         self.assertEqual([m['UID'] for m in plan['original_method_roots']], [12])
