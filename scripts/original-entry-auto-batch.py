@@ -28,13 +28,53 @@ def _dynamic(row, assembly):
     return words[1] == 3 and words[-1] == 186
 
 
+def _forwarded_interface(sources, selection, stop, seed, site, limit):
+    """Follow a delegation back through the same interface without choosing a receiver."""
+    target = stop['target']
+    location = stop['context_location']
+    member = location.get('member')
+    edge, = seed['calls']
+    if (edge.get('kind') != 'interface-dispatch' or not member or edge['member'] != member
+            or member['name'] != target['name'] or member['descriptor'] != target['descriptor']
+            or not member['interface'] or target['access'] & 0x40a):
+        return None
+    batch = ENTRY.DIAG.BATCH
+    host, op = location['original'], location['operation']
+    context = stop['original_Context']
+    _, _, raw, _ = batch.Q.V.V._original(sources, host, selection['selected_methods'])
+    require(host['already_selected_Code'] and (host['UID'], op['pc']) == (context['UID'], context['PC']),
+            'Different original interface caller')
+    incoming = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, op)
+    require(incoming['member'] == member and incoming['site_selected'] and incoming['table_selected']
+            and incoming['table'] == site['table'] and target['UID'] in incoming['groups'],
+            'Unproven incoming interface target')
+    outgoing, = batch.interface_calls(sources, selection, seed)
+    if outgoing['table'] != incoming['table']:
+        return None
+    require(outgoing['table_selected'] and outgoing['groups'] == incoming['groups']
+            and outgoing['error_rows'] == incoming['error_rows'], 'Different forwarded receiver table')
+    pending = {uid for uid in outgoing['groups'] if str(uid) not in selection['selected_methods']}
+    if len(pending) <= 1 or len(pending) > limit:
+        return None
+    plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                           include_interfaces=True)
+    if not plan['additional_virtual_ids']:
+        return None
+    require(plan['verified_interface_calls'][0] == outgoing, 'Changed forwarding instruction')
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
+                entry=stop['actual_observation'], incoming_interface=incoming)
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
 def _group_methods(sources, selection, result, read_class, limit):
     """Expand a verified single method only when its original bytecode supports grouping."""
     if result['kind'] != 'bytecode':
         return result
     seed, stop = result['request'], result['stop']
     target = stop['target']
-    if (target['Code_length'] not in (3, 4, 5, 8) or len(seed['original_method_roots']) != 1
+    forward = len(seed['calls']) == 1 and seed['calls'][0].get('kind') == 'interface-dispatch'
+    if ((not forward and target['Code_length'] not in (3, 4, 5, 8)) or len(seed['original_method_roots']) != 1
             or seed['deferred_UIDs'] or seed['additional_virtual_ids']):
         return result
     location = stop.get('context_location') or {}
@@ -53,7 +93,12 @@ def _group_methods(sources, selection, result, read_class, limit):
     require(cls['method_ids'].count(uid) == 1, 'Expected an unambiguous original method')
     raw = sources.raw(cls)
     method = raw.methods[cls['method_ids'].index(uid)]
-    if target['Code_length'] in (3, 4) and not seed['calls']:
+    if forward and opcode == 185:
+        batch = _forwarded_interface(sources, selection, stop, seed, site, limit)
+        if batch is None:
+            return result
+        mode = 'forwarded-interface'
+    elif target['Code_length'] in (3, 4) and not seed['calls']:
         returns = _load('original-class-return-batch')
         descriptor = target['descriptor']
         if (descriptor not in (returns.DESCRIPTOR, returns.STRING_DESCRIPTOR)

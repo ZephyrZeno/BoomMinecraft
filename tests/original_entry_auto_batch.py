@@ -1,4 +1,5 @@
 """Replay ordinary and dynamic call sites through the same batch entry point."""
+from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
@@ -6,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import original_entry_lambda_batch as lambdas
+import original_entry_interface_batch as interfaces
 import original_entry_next_batch as entries
 import original_int_getter_batch as getters
 import original_class_return_batch as returns
@@ -83,6 +85,79 @@ class Routing(unittest.TestCase):
         with patch.object(M.ENTRY, 'prepare', return_value='runtime') as resolver:
             self.assertEqual(M.prepare(self.fx, self.fx.selection, runs, self.owner, '', self.fx.raw), 'runtime')
             resolver.assert_called_once()
+
+
+class ForwardedInterface(unittest.TestCase):
+    def setUp(self):
+        fx = self.fx = interfaces.InterfaceBatch()
+        fx.setUp()
+        self.selection = fx.selection
+        impl = fx.files['Observed']
+        impl.refs[2] = dict(fx.files['Host'].refs[1])
+        impl.bodies[0] = bytes.fromhex('2a b40003 b90002 0100 b1')
+        fx.site['dispatch'].update(resolved_owner=1, resolved_index=0, receiver_constraint=1)
+        self.incoming = deepcopy(fx.site)
+        self.outgoing = dict(deepcopy(fx.site), label='boom_batch_call_3_2_185', caller_class=3,
+                             caller_methods=[4], constant=2, class_sha256=impl.cls['origin']['sha256'])
+        self.cache = {r['label']: r for r in (self.incoming, self.outgoing)}
+        self.tables = {7: deepcopy(fx.table)}
+        reader = SimpleNamespace(site=self.cache.__getitem__, table=self.tables.__getitem__)
+        patcher = patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value=reader)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        diag = M.ENTRY.DIAG
+        target = diag.CODE._method(fx, impl.cls, 0, self.selection['selected_methods'])[0]
+        self.stop = dict(fx.stop, actual_build='build', actual_PE='pe', actual_observation='first',
+                         context_location=fx.stop['caller'], caller=None, target=target)
+        seed = diag.prepare(fx, self.selection, self.stop)
+        self.result = dict(kind='bytecode', stop=self.stop, request=seed)
+
+    def expand(self, limit=32):
+        return M._group_methods(self.fx, self.selection, self.result, None, limit)
+
+    def test_forwarded_providers_retain_inherited_native_and_failure_rows(self):
+        before = deepcopy(self.selection)
+        result = self.expand()
+        self.assertEqual(result['expansion'], 'forwarded-interface')
+        plan = result['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [4, 3])
+        self.assertEqual(plan['compiler_requests'][:1], result['initial_request']['compiler_requests'])
+        self.assertEqual(plan['required_interface_sites'], [self.outgoing['label']])
+        self.assertEqual(plan['incoming_interface']['groups'], {3: [2, 6], 4: [3], 5: [4], 6: [5]})
+        self.assertEqual(plan['verified_interface_calls'][0]['error_rows'], self.fx.table['rows'][-1:])
+        self.assertEqual({r['UID']: r['status'] for r in plan['dispatch_sources']},
+                         {3: 'request', 4: 'direct', 5: 'native', 6: 'selected'})
+        self.assertEqual(self.selection, before)
+        self.assertFalse(plan['execution_inferred'] or plan['link_ready'] or plan['dispatch_rows_pruned'])
+
+    def test_secondary_provider_contributes_direct_calls(self):
+        first = self.fx.files['First']
+        first.refs[1] = dict(owner='First', name='work', descriptor='()V', interface=False)
+        first.bodies[0] = bytes.fromhex('b80001 b1')
+        first.cls['method_ids'].append(17)
+        first.methods.append(dict(name='work', descriptor='()V', access=10))
+        first.bodies.append(bytes.fromhex('b1'))
+        plan = self.expand()['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [4, 3, 17])
+        self.assertEqual([(r['caller'], r['PC']) for r in plan['calls']], [(4, 4), (3, 0)])
+
+    def test_unrelated_interface_or_small_budget_stays_single(self):
+        self.assertIs(self.expand(1), self.result)
+        self.tables[8] = dict(self.tables[7], id=8)
+        self.outgoing['table'] = 8
+        self.assertIs(self.expand(), self.result)
+
+    def test_changed_incoming_call_or_cache_rejected(self):
+        for row, key, value in [(self.stop['original_Context'], 'PC', 2),
+                                (self.incoming, 'caller_methods', [9]),
+                                (self.tables[7], 'rows', self.fx.table['rows'][:-1]),
+                                (self.outgoing, 'class_sha256', 'c' * 64)]:
+            with self.subTest(key=key), patch.dict(row, {key: value}):
+                self.assertRaises(ValueError, self.expand)
+
+    def test_forwarded_seed_identity_rechecked(self):
+        self.result['request']['compiler_requests'][0]['code_sha256'] = 'a' * 64
+        self.assertRaises(ValueError, self.expand)
 
 
 class LiteralSelection(unittest.TestCase):
