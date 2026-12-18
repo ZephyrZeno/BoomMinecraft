@@ -105,8 +105,11 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
         return None
     parent = sources.lookup(cls['origin']['loader'], raw.parent)
     if (not parent or parent['name'] != raw.parent or parent['id'] == cls['id']
-            or parent['origin'].get('generated') or parent['access'] & 0x210
-            or not parent['access'] & 1):
+            or parent['origin'].get('generated') or parent['access'] & 0x210):
+        return None
+    same_package = (parent['origin']['loader'] == cls['origin']['loader']
+                    and parent['name'].rpartition('/')[0] == raw.name.rpartition('/')[0])
+    if not (parent['access'] & 1 or same_package):
         return None
     methods = sources.raw(parent).methods
     hits = [i for i, m in enumerate(methods)
@@ -115,7 +118,9 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
     if not hits:
         return None
     flags = methods[hits[0]]['access']
-    if raw.access & 0x10 and flags & 0x50f == 1:
+    # A final class cannot have a more specific implementation. Package access
+    # requires both the package name and the defining loader to match.
+    if raw.access & 0x10 and (flags & 0x50f == 1 or same_package and flags & 0x50f in (0, 4)):
         return parent, hits, 'final_receiver'
     # The Methodref names the caller itself. Its receiver constraint therefore
     # satisfies protected access even when the parent is in another package.

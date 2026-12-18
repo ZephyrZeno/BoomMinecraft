@@ -1,5 +1,23 @@
 # 原生服务端启动记录
 
+## 越过分段创建，进入并发映射查询（v1225）
+
+同一份 Windows x64 原生服务端程序在隔离目录中以 `nogui` 启动三次。三次都越过了 Guava 的 `createSegment(int)`，随后在 `ConcurrentMap.computeIfAbsent()` 调用 `MapMakerInternalMap.get(Object)` 时以诊断码 86 退出。服务端尚未就绪，未创建世界，未运行客户端。
+
+### 调用位置
+
+最外层位置仍为 `Bootstrap.bootStrap()` 的字节码偏移 15。三份报告中，初始化失败的类从三个降到两个。`ResourceKey` 不再出现在失败记录中，`BuiltInRegistries` 和 `Registries` 仍在其中。
+
+最深的失败记录来自 `Registries`，位置是 `ConcurrentMap.computeIfAbsent()` 的字节码偏移 7。核对原始接口调用、最终程序的调用地址和分派表的 1,812 行后，确认 `MapMakerInternalMap` 对应的目标与三次命中的诊断行 61562 一致。
+
+### 本轮验证范围
+
+自动分批和类初始化分析共接入 26 个 Guava 方法，覆盖 300 字节、176 个字节码位置。调用和接收者核对方式见[实现记录](IMPLEMENTATION.md)。三次运行分别有 3,009、3,007 和 3,008 个类就绪。每次退出时受跟踪的 1,401 次原生内存分配都已释放。
+
+当前构建选入 95,682 个带字节码的方法，其中 JDK 70,121 个、第三方库 15,238 个、原版服务端 10,323 个。原版服务端的方法覆盖率仍为 18.64%，字节码覆盖率仍为 22.88%。这两项只衡量构建范围。
+
+下一批已从 `get(Object)` 识别出 49 个方法和 108 处调用。八张新接口表仍有 67 个目标待核对。这批请求尚未编译、链接或执行。
+
 ## 内置注册表初始化推进到 Guava 分段创建（v1224）
 
 同一份 Windows x64 原生服务端程序在隔离目录中以 `nogui` 启动三次。三次都越过了上轮的 `MapMaker.getKeyEquivalence()`，随后在 `MapMakerInternalMap` 构造方法调用 `createSegment()` 时以诊断码 86 退出。服务端尚未就绪，没有创建世界。本轮未运行客户端。

@@ -67,6 +67,42 @@ def _forwarded_interface(sources, selection, stop, seed, site, limit):
     return plan
 
 
+def _new_interface(sources, selection, stop, seed, limit):
+    """Expand the observed method's own interface call independently of the outer failure PC."""
+    batch = ENTRY.DIAG.BATCH
+    site, = batch.interface_calls(sources, selection, seed)
+    pending = sorted(uid for uid in site['groups']
+                     if uid != stop['target']['UID'] and str(uid) not in selection['selected_methods'])
+    require(not site['table_selected'] and not site['site_selected']
+            and seed['verified_interface_calls'] == [site]
+            and seed['required_interface_sites'] == [site['site']]
+            and seed['required_interface_tables'] == [site['table']]
+            and seed['pending_interface_targets'] == pending, 'Changed new interface inventory')
+    if len(pending) + 1 > limit:
+        return None
+    try:
+        plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                               include_interfaces=True)
+    except batch.Q.BatchLimitExceeded:
+        # Keep the complete original request. Never shorten a receiver table to fit.
+        return None
+    require(plan['verified_interface_calls'][:1] == [site], 'Different expanded interface call')
+    if not plan['additional_virtual_ids']:
+        return None
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'])
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
+def _expanded(result, batch, mode, limit):
+    seed = result['request']
+    require(batch['compiler_requests'] == ENTRY.DIAG.REPLAY.requests(result['stop'], batch)
+            and batch['compiler_requests'][:1] == seed['compiler_requests']
+            and batch['calls'][:len(seed['calls'])] == seed['calls']
+            and len(batch['compiler_requests']) <= limit, 'Changed original request during batch expansion')
+    return dict(result, request=batch, initial_request=seed, expansion=mode)
+
+
 def _group_methods(sources, selection, result, read_class, limit):
     """Expand a verified single method only when its original bytecode supports grouping."""
     if result['kind'] != 'bytecode':
@@ -77,6 +113,9 @@ def _group_methods(sources, selection, result, read_class, limit):
     if ((not forward and target['Code_length'] not in (3, 4, 5, 8)) or len(seed['original_method_roots']) != 1
             or seed['deferred_UIDs'] or seed['additional_virtual_ids']):
         return result
+    if forward and seed['pending_interface_targets']:
+        batch = _new_interface(sources, selection, stop, seed, limit)
+        return result if batch is None else _expanded(result, batch, 'new-interface', limit)
     location = stop.get('context_location') or {}
     op = location.get('operation') or {}
     opcode = op.get('opcode')
@@ -142,11 +181,7 @@ def _group_methods(sources, selection, result, read_class, limit):
         mode = 'release'
     else:
         return result
-    require(batch['compiler_requests'] == ENTRY.DIAG.REPLAY.requests(stop, batch)
-            and batch['compiler_requests'][:1] == seed['compiler_requests']
-            and batch['calls'][:len(seed['calls'])] == seed['calls']
-            and len(batch['compiler_requests']) <= limit, 'Changed original request during batch expansion')
-    return dict(result, request=batch, initial_request=seed, expansion=mode)
+    return _expanded(result, batch, mode, limit)
 
 
 def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512):

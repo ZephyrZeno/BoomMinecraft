@@ -160,6 +160,75 @@ class ForwardedInterface(unittest.TestCase):
         self.assertRaises(ValueError, self.expand)
 
 
+class NewInterface(unittest.TestCase):
+    def setUp(self):
+        fx = self.fx = interfaces.InterfaceBatch()
+        fx.setUp()
+        self.selection = fx.selection
+        del self.selection['selected_methods']['1']
+        self.selection['selected_dispatch_sites'].clear()
+        self.selection['selected_dispatch_tables'].clear()
+        fx.reader.site(fx.site['label'])['dispatch'].update(resolved_owner=1, resolved_index=0,
+                                                           receiver_constraint=1)
+        patcher = patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value=fx.reader)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        diag = M.ENTRY.DIAG
+        target = diag.CODE._method(fx, fx.classes[0], 0, self.selection['selected_methods'])[0]
+        stop = dict(fx.stop, actual_build='build', actual_PE='pe', actual_observation='first',
+                    original_Context=dict(UID=88, PC=15), context_location=dict(operation=dict(opcode=178)),
+                    caller=None, diagnostic=dict(canonical_symbol='boom_m1'), target=target)
+        self.seed = diag.prepare(fx, self.selection, stop)
+        self.result = dict(kind='bytecode', stop=stop, request=self.seed)
+
+    def expand(self, limit=32):
+        return M._group_methods(self.fx, self.selection, self.result, None, limit)
+
+    def test_nested_initialization_expands_all_new_interface_receivers(self):
+        before = deepcopy(self.selection)
+        result = self.expand()
+        self.assertEqual(result['expansion'], 'new-interface')
+        plan = result['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [1, 3, 4])
+        self.assertEqual(plan['verified_interface_calls'], self.seed['verified_interface_calls'])
+        self.assertEqual(plan['verified_interface_calls'][0]['groups'][3], [2, 6])
+        self.assertEqual(plan['verified_interface_calls'][0]['error_rows'], self.fx.table['rows'][-1:])
+        self.assertEqual(plan['pending_interface_targets'], [5])
+        self.assertEqual({r['UID']: r['status'] for r in plan['dispatch_sources']},
+                         {3: 'request', 4: 'request', 5: 'native', 6: 'selected'})
+        self.assertEqual(self.selection, before)
+        self.assertFalse(plan['execution_inferred'] or plan['link_ready'] or plan['dispatch_rows_pruned'])
+
+    def test_deeper_calls_exceeding_limit_keep_complete_seed(self):
+        first = self.fx.files['First']
+        for uid in (17, 18):
+            first.refs[uid] = dict(owner='First', name=f'work{uid}', descriptor='()V', interface=False)
+            first.cls['method_ids'].append(uid)
+            first.methods.append(dict(name=f'work{uid}', descriptor='()V', access=10))
+            first.bodies.append(bytes.fromhex('b1'))
+        first.bodies[0] = bytes.fromhex('b80011 b80012 b1')
+        before = deepcopy(self.seed)
+        self.assertIs(self.expand(2), self.result)
+        self.assertIs(self.expand(4), self.result)
+        self.assertEqual(self.seed, before)
+        plan = self.expand(5)['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [1, 3, 4, 17, 18])
+
+    def test_changed_table_or_pending_list_is_rejected(self):
+        for change in (dict(required_interface_tables=[8]), dict(required_interface_sites=[]),
+                       dict(pending_interface_targets=[3]), dict(verified_interface_calls=[])):
+            with self.subTest(change=change), patch.dict(self.seed, change):
+                self.assertRaisesRegex(ValueError, 'interface inventory', self.expand)
+
+    def test_changed_implementation_is_not_a_budget_overflow(self):
+        self.fx.files['First'].methods[0]['descriptor'] = '()I'
+        self.assertRaisesRegex(ValueError, 'Incompatible', self.expand)
+
+    def test_changed_compiler_request_rejected(self):
+        self.seed['compiler_requests'][0]['code_sha256'] = 'f' * 64
+        self.assertRaisesRegex(ValueError, 'Changed original request', self.expand)
+
+
 class LiteralSelection(unittest.TestCase):
     def setUp(self):
         self.fx = returns.ReturnBatch()

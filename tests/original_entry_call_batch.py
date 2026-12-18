@@ -189,8 +189,8 @@ class EntryCalls(unittest.TestCase):
             self.assertEqual([r['UID'] for r in result['original_method_roots']], [10])
             self.assertEqual(result['calls'][0]['kind'], kind)
 
-    def inherited_call(self, *, access=1, interface=False):
-        parent = self.super_call(access=access)
+    def inherited_call(self, *, access=1, interface=False, owner='lib/Base'):
+        parent = self.super_call(symbolic=owner, direct=owner, access=access)
         self.src.access = self.src.cls['access'] = 0x30
         self.src.member = lambda index: dict(owner=self.src.name, name='parent', descriptor='()V',
                                              interface=interface)
@@ -211,6 +211,45 @@ class EntryCalls(unittest.TestCase):
         self.assertEqual(self.discover()['calls'][0]['kind'], 'selected')
         parent.bodies[0] = bytes.fromhex('00 b1')
         self.assertRaises(ValueError, self.discover)
+
+    def test_final_receiver_inherits_package_method_from_abstract_class(self):
+        for access in (0, 1, 4, 0x10):
+            with self.subTest(access=access):
+                parent = self.inherited_call(access=access, owner='app/Base')
+                parent.access = parent.cls['access'] = 0x420
+                batch = self.discover()
+                self.assertEqual([r['UID'] for r in batch['original_method_roots']], [10, 20])
+                edge, = batch['calls']
+                self.assertEqual((edge['final_receiver'], edge['defining_class'], edge['target']), (1, 2, 20))
+                self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+
+    def test_inherited_package_access_requires_same_defining_loader(self):
+        for owner, loader in [('app/Base', 'platform'), ('app/sub/Base', 'vanilla-application')]:
+            for parent_access, access in [(0x21, 0), (0x20, 1)]:
+                with self.subTest(owner=owner, loader=loader, access=access):
+                    parent = self.inherited_call(access=access, owner=owner)
+                    parent.access = parent.cls['access'] = parent_access
+                    parent.origin['loader'] = loader
+                    edge, = self.discover()['calls']
+                    self.assertEqual(edge['kind'], 'inherited-or-special-resolution')
+                    self.assertNotIn('final_receiver', edge)
+
+    def test_package_access_does_not_prove_a_fixed_virtual_target(self):
+        for access in (2, 8, 0x100, 0x400):
+            with self.subTest(access=access):
+                self.inherited_call(access=access, owner='app/Base')
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+        self.inherited_call(access=0, owner='app/Base')
+        self.src.access = self.src.cls['access'] = 0x20
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_local_override_wins_over_same_package_parent(self):
+        self.inherited_call(access=0, owner='app/Base')
+        self.src.methods[1].update(name='parent', access=0)
+        self.src.bodies[1] = b'\xb1'
+        edge, = self.discover()['calls']
+        self.assertEqual((edge['target'], edge['defining_class']), (11, 1))
+        self.assertNotIn('final_receiver', edge)
 
     def test_protected_final_on_own_receiver_enqueues_the_parent_body(self):
         self.inherited_call(access=0x14)

@@ -10,6 +10,10 @@ spec.loader.exec_module(J)
 V, B, require = J.V, J.C, J.require
 
 
+class BatchLimitExceeded(ValueError):
+    """The complete dependency walk cannot fit in the requested batch."""
+
+
 def _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited, *, final_calls=None):
     selected = selection['selected_methods']
     sites = []
@@ -93,7 +97,8 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     require(type(follow_inherited) is bool, 'Boolean inherited dispatch setting required')
     require(type(reuse_virtual_tables) is bool, 'Boolean virtual table reuse setting required')
     direct = B.discover(sources, selection, stop, max_methods=max_methods)
-    require(not direct['deferred_UIDs'], 'Direct dependency batch exceeds the limit')
+    if direct['deferred_UIDs']:
+        raise BatchLimitExceeded('Direct dependency batch exceeds the limit')
     cache = V.I._cache(sources)
     direct_ids = [m['UID'] for m in direct['original_method_roots']]
     requested, evidence, sites = {}, [], []
@@ -133,7 +138,8 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
         # contributes its private, static and constructor calls.
         roots = [stop['target'], *requested.values()]
         result = B.discover_roots(sources, selection, roots, max_methods=max_methods)
-        require(not result['deferred_UIDs'], 'Combined dependency batch exceeds the limit')
+        if result['deferred_UIDs']:
+            raise BatchLimitExceeded('Combined dependency batch exceeds the limit')
         final_ids = {m['UID'] for m in result['original_method_roots']}
         require(known <= final_ids and requested.keys() <= final_ids, 'Partial combined batch')
         if not follow_new_tables:
