@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JMX 委托对象创建成功（v1203）
+
+[委托对象初始化与后续调用](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了原生服务端的启动结果，以及自动翻译器如何识别通过接口调用的 `Object.getClass()`。
+
 ## 管理类构造方法接入原生服务端（v1202）
 
 [JMX 启动验证与自动翻译](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了三次启动的新停点、主类初始化期间的诊断处理，以及对继承方法的解析。

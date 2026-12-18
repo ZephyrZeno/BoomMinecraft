@@ -1,5 +1,29 @@
 # 原生服务端的 JMX 初始化
 
+## 创建委托对象后调用服务器工厂方法（v1203）
+
+三次独立的无账号 `nogui` 启动都通过了 `newMBeanServerDelegate()` 和随后的非空检查。在 `MBeanServerFactory.newMBeanServer(String)` 中，停点从字节码偏移 14 移到 40。诊断行 131452 对应 `MBeanServerBuilder.newMBeanServer(String, MBeanServer, MBeanServerDelegate)`。这里的服务器是 JDK 管理组件，Minecraft 的 `Main.main()` 尚未执行。
+
+| 检查项 | 结果 |
+| --- | --- |
+| 新增原始方法 | 两个工厂方法、一个构造方法和一个静态初始化方法，均已链接 |
+| 静态引用 | 两个数组字段与一个类初始化异常引用已登记为 GC 根 |
+| 已选原始方法 | 95,324 个，包含 JDK 和依赖库 |
+| 已就绪的类 | 1,821、1,821、1,820 |
+| 退出状态 | 三次退出码均为 86，只有服务端主类初始化失败 |
+
+额外三次只读跟踪都确认委托实现类、它的父类和 `JmxMBeanServer` 已完成类初始化。跟踪报告与正常启动一致，未访问账号文件。
+
+### 通过接口调用 getClass
+
+`JmxMBeanServer.initialize()` 在偏移 111 通过 `MBeanServer` 接口调用 `getClass()`。[依赖选择器](../scripts/original-entry-call-batch.py)现在会确认接口身份、调用参数和引导类加载器中 `Object.getClass()` 的声明，再决定是否需要分派表。[接口检查](../scripts/original-retained-interface-batch.py)会重新核对原始字节码，防止错误标记跳过正常分派。
+
+生成的汇编先检查接收对象是否为空，再调用 [Object.getClass 的原生入口](../src/compiler/batch_classes.rs)。已在当前可执行文件中核对该入口使用的类对象池和汇编运行时查询操作。其余 7 处接口调用仍按原始接收类表处理。
+
+自动翻译器由这次停点选出了 15 个方法，覆盖 655 字节的原始代码和 326 个指令位置。逐方法汇编比对通过。134 个外部符号中还有 9 个需要接入，包括 6 个分派入口、2 个类记录和 1 个静态字段。这批代码尚未链接或运行。
+
+3,306 项回归测试通过，包含 4 项新增的 [getClass 测试](../tests/original_retained_interface_batch.py)。另跑的 303 项专项测试与回归集有重叠。
+
 ## 启动结果（v1202）
 
 三次独立的 Windows x64 `nogui` 启动都通过了 [上次的构造方法停点](INTERFACE_TEMPLATE_LAUNCH.md)。原版服务端在初始化主类时开始创建 JMX 委托对象，随后以退出码 86 结束。三次都没有调用 `Main.main()`，也没有创建世界。

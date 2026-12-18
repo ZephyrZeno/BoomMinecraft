@@ -117,6 +117,39 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
     return parent, hits
 
 
+def _interface_get_class(sources, selected, caller, raw, op, edge):
+    """Mirror the compiler's GetClass operation for an interface Methodref."""
+    ref = edge['member']
+    loader = caller['origin']['loader']
+    host = sources.lookup(loader, caller['Class'])
+    require(ref['interface'] and host and host['id'] == caller['ClassID']
+            and host['method_ids'].count(caller['UID']) == 1, 'Invalid getClass caller')
+    method = raw.methods[host['method_ids'].index(caller['UID'])]
+    code = raw.code(method)['bytes']
+    pc, cp = edge['PC'], edge['constant']
+    require(op['operand']['Interface']['count'] == 1 and 0 < cp <= 65535
+            and code[pc:pc+5] == b'\xb9' + cp.to_bytes(2, 'big') + b'\x01\x00',
+            'Invalid invokeinterface getClass operands')
+    owner = sources.lookup(loader, ref['owner'])
+    require(owner and owner['name'] == ref['owner'] and owner['access'] & 0x200
+            and not owner['origin'].get('generated'), 'Expected an original getClass interface')
+    interface = sources.raw(owner)
+    signature = ref['name'], ref['descriptor']
+    require(interface.name == owner['name'] and interface.access == owner['access']
+            and interface.parent == 'java/lang/Object'
+            and all((m['name'], m['descriptor']) != signature for m in interface.methods),
+            'Interface cannot replace Object.getClass')
+    root = sources.lookup(owner['origin']['loader'], interface.parent)
+    require(root and root['name'] == interface.parent and root['origin']['loader'] == 'bootstrap'
+            and not root['access'] & 0x200, 'Expected bootstrap Object')
+    slots = [i for i, m in enumerate(sources.raw(root).methods) if (m['name'], m['descriptor']) == signature]
+    require(len(slots) == 1, 'Missing or ambiguous Object.getClass')
+    target, _, body = _method(sources, root, slots[0], selected)
+    require(body is None and target['access'] & 0x51f == 0x111, 'Expected public final native Object.getClass')
+    return dict(edge, kind='object-get-class', symbolic_owner=owner['id'], defining_class=root['id'],
+                target=target['UID'])
+
+
 def _resolve(sources, selected, caller, raw, op):
     opcode = op['opcode']
     edge = dict(PC=op['pc'], opcode=opcode)
@@ -126,6 +159,8 @@ def _resolve(sources, selected, caller, raw, op):
     ref = raw.member(index)
     edge.update(constant=index, member=ref)
     if opcode == 185:
+        if (ref['name'], ref['descriptor']) == ('getClass', '()Ljava/lang/Class;'):
+            return _interface_get_class(sources, selected, caller, raw, op, edge), None
         return dict(edge, kind='interface-dispatch'), None
     if ref['owner'].startswith('['):
         clone = _array_clone(sources, caller, edge)

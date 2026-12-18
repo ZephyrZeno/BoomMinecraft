@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from original_entry_dispatch_batch import ClassFile
+
 
 spec = importlib.util.spec_from_file_location(
     'retained_interfaces', Path(__file__).resolve().parents[1] / 'scripts/original-retained-interface-batch.py')
@@ -118,6 +120,74 @@ class RetainedInterfaces(unittest.TestCase):
             item[key] = value
             self.assertRaises(ValueError, self.plan_calls)
             item[key] = old
+
+
+class InterfaceGetClass(unittest.TestCase):
+    def setUp(self):
+        desc = '()Ljava/lang/Class;'
+        self.host = ClassFile('Host', 0, [(10, 'read', '(LApi;)Ljava/lang/Class;', 9, '2a b900070100 b0')])
+        self.host.refs[7] = dict(owner='Api', name='getClass', descriptor=desc, interface=True)
+        self.api = ClassFile('Api', 1, [])
+        self.api.access = self.api.cls['access'] = 0x601
+        self.api.parent = 'java/lang/Object'
+        self.root = ClassFile(self.api.parent, 2, [(20, 'getClass', desc, 0x111, None)])
+        self.files = {c.name: c for c in (self.host, self.api, self.root)}
+        self.classes = [c.cls for c in self.files.values()]
+        self.selection = dict(selected_methods={}, dispatch_rows_pruned=False)
+        cache = patch.object(M.Q.V.I, '_cache', return_value=SimpleNamespace())
+        cache.start()
+        self.addCleanup(cache.stop)
+
+    def lookup(self, loader, name):
+        return self.files[name].cls if loader == 'bootstrap' and name in self.files else None
+
+    def raw(self, cls):
+        return self.files[cls['name']]
+
+    def batch(self):
+        target = M.Q.B._method(self, self.host.cls, 0, {})[0]
+        stop = dict(verified=True, next_is_original_Java_Code_gap=True, target=target,
+                    diagnostic=dict(canonical_symbol='boom_m10'))
+        return M.partition(self, self.selection, stop)
+
+    def test_interface_get_class_preserves_the_instruction_without_a_dispatch_table(self):
+        plan = self.batch()
+        self.assertEqual([m['UID'] for m in plan['original_method_roots']], [10])
+        call, = plan['calls']
+        self.assertEqual((call['kind'], call['opcode'], call['PC'], call['constant']),
+                         ('object-get-class', 185, 1, 7))
+        self.assertEqual((call['symbolic_owner'], call['defining_class'], call['target']), (1, 2, 20))
+        self.assertEqual(plan['required_interface_tables'], [])
+        self.assertEqual(plan['required_interface_sites'], [])
+        self.assertEqual(M.Q._dispatch_layer(self, self.selection, None,
+                                             plan['original_method_roots'], True, True), ([], {}))
+
+    def test_interface_get_class_requires_one_receiver_and_zero_reserved_byte(self):
+        for instruction in ('b900070200', 'b900070101'):
+            with self.subTest(instruction=instruction), self.assertRaises(ValueError):
+                self.host.bodies[0] = bytes.fromhex('2a ' + instruction + ' b0')
+                self.batch()
+
+    def test_interface_or_method_cannot_replace_object_get_class(self):
+        for flags in (0x101, 0x119, 0x114):
+            with self.subTest(flags=flags), patch.dict(self.root.methods[0], access=flags):
+                self.assertRaises(ValueError, self.batch)
+        with patch.dict(self.root.cls['origin'], loader='platform'):
+            self.assertRaises(ValueError, self.batch)
+        with patch.dict(self.api.cls, access=1):
+            self.assertRaises(ValueError, self.batch)
+        with patch.dict(self.host.refs[7], interface=False):
+            self.assertRaises(ValueError, self.batch)
+        self.api.methods.append(dict(self.root.methods[0], access=0x401))
+        self.assertRaises(ValueError, self.batch)
+
+    def test_prepared_intrinsic_must_still_match_original_bytecode_and_declaration(self):
+        plan = self.batch()
+        for change in ({'target': 10}, {'defining_class': 1}, {'constant': 8}, {'symbolic_owner': 2}):
+            with self.subTest(change=change), patch.dict(plan['calls'][0], change):
+                self.assertRaises(ValueError, M.interface_calls, self, self.selection, plan)
+        with patch.dict(self.host.refs[7], name='other'):
+            self.assertRaises(ValueError, M.interface_calls, self, self.selection, plan)
 
 
 if __name__ == '__main__':

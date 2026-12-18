@@ -17,7 +17,8 @@ def interface_calls(sources, selection, plan):
     for row in plan['calls']:
         if row['opcode'] == 185:
             key = (row['caller'], row['PC'])
-            Q.require(key not in expected and row['kind'] == 'interface-dispatch', 'Ambiguous interface call')
+            Q.require(key not in expected and row['kind'] in ('interface-dispatch', 'object-get-class'),
+                      'Ambiguous interface call')
             expected[key] = row
     cache = Q.V.I._cache(sources)
     found = []
@@ -31,6 +32,11 @@ def interface_calls(sources, selection, plan):
             edge = expected.pop((caller['UID'], op['pc']), None)
             Q.require(edge is not None and edge['constant'] == op['operand']['Interface']['constant'],
                       'Missing source invokeinterface instruction')
+            if edge['kind'] == 'object-get-class':
+                # Recheck the original instruction before omitting a dispatch table.
+                resolved, _ = Q.B._resolve(sources, selection['selected_methods'], caller, raw, op)
+                Q.require(edge == dict(resolved, caller=caller['UID']), 'Different Object.getClass binding')
+                continue
             # Recheck the original member, receiver constraint, all caller PCs and complete
             # table against the source cache, including non-callable and exception rows.
             site = Q.J._interface_site(sources, selection, cache, caller, raw, op)
