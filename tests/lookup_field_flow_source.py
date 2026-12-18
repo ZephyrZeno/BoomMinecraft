@@ -57,6 +57,30 @@ class Getter(unittest.TestCase):
         with self.assertRaises(ValueError):
             F.ROUTE.family_for_raw(self.raw)
 
+    def test_static_getter_without_initialization(self):
+        body = self.raw.code(None)
+        body['bytes'] = body['bytes'][:15] + body['bytes'][19:]
+        self.assertEqual(F.ROUTE.family_for_raw(self.raw), 'field')
+        shape = F.FIELD.entry_shape(self.raw)
+        self.assertEqual(F.getter(shape), dict(original_call_PCs=[1, 6, 22, 30],
+                                               field_constant=3, return_PC=33))
+        maps = {item['pc']: item for item in shape['expected_reference_maps']}
+        self.assertEqual(maps[22]['local_slots'], [0, 1, 4])
+        self.assertEqual(maps[22]['operand_values'], [0, 1])
+        shape['result_expression']['arguments'][1]['arguments'].reverse()
+        with self.assertRaisesRegex(ValueError, 'offset'):
+            F.getter(shape)
+
+    def test_call_inventory_cannot_hide_initialization(self):
+        self.shape['calls'].pop(2)
+        with self.assertRaisesRegex(ValueError, 'bytecode order'):
+            F.getter(self.shape)
+
+    def test_getter_still_requires_final_cast(self):
+        self.shape['calls'].pop()
+        with self.assertRaises(ValueError):
+            F.getter(self.shape)
+
     def test_foreign_virtual_stays_on_existing_route(self):
         member = self.raw.member
         self.raw.member = lambda i: dict(member(i), owner='example/Reader')

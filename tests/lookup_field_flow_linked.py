@@ -30,10 +30,15 @@ class Image:
 
 class FieldCalls(unittest.TestCase):
     def setUp(self):
+        self.make_getter(initializes=True)
+
+    def make_getter(self, *, initializes):
         self.image = Image()
         self.slots = [dict(methods=[dict(id=8, name='invoke'), dict(id=9, name='<clinit>')])]
         self.methods = {'invoke': [(1, 'base'), (6, 'offset'), (16, 'initialize'), (26, 'read'), (34, 'cast')],
                         '<clinit>': [(2, 'classData')]}
+        if not initializes:
+            self.methods['invoke'] = [(1, 'base'), (6, 'offset'), (22, 'read'), (30, 'cast')]
         self.rows, self.symbols, self.ranges = [], {}, []
         self.programs = {}
         section = 2000
@@ -75,6 +80,23 @@ class FieldCalls(unittest.TestCase):
         self.assertEqual(len(LINKED.symbols(self.plan)), 8)
         self.assertEqual([r['label'] for r in result], ['base', 'offset', 'initialize', 'read', 'cast', 'classData'])
         self.assertEqual(result[-1]['call_RVA'], self.symbols['boom_m9_body'] + 11)
+
+    def test_short_getter_requires_exact_source_inventory(self):
+        self.make_getter(initializes=False)
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            self.verify()
+        self.plan['field_calls'] = [[8, 1, 'base'], [8, 6, 'offset'], [8, 22, 'read'], [8, 30, 'cast'],
+                                    [9, 2, 'classData']]
+        self.assertEqual([r['label'] for r in self.verify()], ['base', 'offset', 'read', 'cast', 'classData'])
+        self.plan['field_calls'][2][1] = 26
+        with self.assertRaisesRegex(ValueError, 'original getter'):
+            self.verify()
+
+    def test_long_getter_cannot_lose_its_initialization_call(self):
+        self.plan['field_calls'] = [[r['method'], r['pc'], r['symbol']] for r in self.rows]
+        self.plan['ordinary_calls'].pop(2)
+        with self.assertRaisesRegex(ValueError, 'original getter'):
+            self.verify()
 
     def test_exception_status_is_not_a_second_trace(self):
         end = self.ranges[0][1]

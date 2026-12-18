@@ -121,6 +121,57 @@ class DirectDefinition(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.collect()
 
+    def nested_failure(self):
+        self.pc.update(UID=62, PC=9)
+        self.progress.update(process_context=self.pc)
+        self.records['timeline']['exit_snapshot'] = dict(Context32_hex=struct.pack('<4I16x', 20, 9, 62, 0).hex())
+        self.records['pe']['class_failures'] = dict(verified=True, count=3)
+        self.records['directory'] = dict(candidates={'7': 8, '8': 16, '9': 24})
+        self.ordinary = dict(path=str(Path('normal') / direct.FAILURE.FILE))
+        self.trace = dict(path=str(Path('sample') / direct.FAILURE.FILE))
+        self.records['regular'].update(temporary_directory='normal', reports=[self.ordinary])
+        self.records['plan'].update(project='sample')
+        self.records['pair'].update(failure_inventory='directory', inputs=['directory'], observed_reports=[self.trace])
+        rows = struct.pack('<10I', 7, 20, 57, 47313, 4, 9, 20, 9, 62, 0)
+        header = lambda ready: struct.pack('<8I', direct.FAILURE.MAGIC, 1, 3, 1-ready, 0, ready, 2, 0)
+        self.files = {self.ordinary['path']: header(0) + rows, self.trace['path']: header(1) + rows}
+        self.io.checked = lambda ref: SimpleNamespace(read_bytes=lambda: self.files.get(ref['path'], self.raw))
+
+    def test_initializer_failure_survives_caller_unwind(self):
+        self.nested_failure()
+        refs, pins = self.collect()
+        self.assertEqual(refs, ['request'])
+        for pin in ('directory', self.ordinary, self.trace, direct.FAILURE.__file__):
+            self.assertIn(pin, pins)
+
+    def test_initializer_origin_must_match_both_processes(self):
+        self.nested_failure()
+        key = self.trace['path']
+        self.files[key] = self.files[key][:40] + struct.pack('<I', 51) + self.files[key][44:]
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            self.collect()
+        self.files[self.ordinary['path']] = self.files[key]
+        with self.assertRaisesRegex(ValueError, 'explain'):
+            self.collect()
+
+    def test_equal_failure_depth_is_ambiguous(self):
+        self.nested_failure()
+        self.files = {k: v[:48] + bytes(4) + v[52:] for k, v in self.files.items()}
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            self.collect()
+
+    def test_earlier_site_cannot_replace_trace_exit(self):
+        self.nested_failure()
+        self.records['timeline']['exit_snapshot']['Context32_hex'] = self.ctx
+        with self.assertRaisesRegex(ValueError, 'Trace exit'):
+            self.collect()
+
+    def test_foreign_failure_report_is_rejected(self):
+        self.nested_failure()
+        self.records['pair']['observed_reports'] = [self.ordinary]
+        with self.assertRaisesRegex(ValueError, 'report'):
+            self.collect()
+
     def test_capture_not_at_definition(self):
         self.request['actual_store_RVA'] += 1
         with self.assertRaises(ValueError):
@@ -167,6 +218,16 @@ class DirectLink(unittest.TestCase):
         keys = self.link()
         for key in ('assembly', 'emission', 'preflight', 'original', 'pe', 'timeline', 'pair'):
             self.assertIn(key, keys)
+
+    def test_direct_field_uses_original_preflight(self):
+        for name in ('original', 'preflight', 'assembly', 'emission'):
+            self.records[name]['family'] = 'field'
+        self.records['assembly']['generated']['preflight'] = 'original'
+        self.records['assembly']['inputs'].append('original')
+        self.assertIn('original', self.link())
+        self.records['original']['family'] = 'long'
+        with self.assertRaises(ValueError):
+            self.link()
 
     def test_original_preflight_must_select_this_image(self):
         self.records['original']['selected_PE'] = 'other'

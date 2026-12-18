@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## JMX 类加载器仓库与 MXBean 映射（v1209）
+
+[原生服务端启动与字段读取](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了两个原版方法的链接结果、初始化异常的来源和新动态类的汇编验证。
+
 ## 进入 JMX 类加载器仓库初始化（v1208）
 
 [注册回调与实际启动](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了 15 个回调的链接结果、3 个待补依赖的方法和下一个实测停点。

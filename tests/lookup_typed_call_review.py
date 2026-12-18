@@ -45,6 +45,56 @@ class SourceOccurrences(unittest.TestCase):
             REVIEW.source_calls(self.proof, self.slot)
 
 
+class FieldOccurrences(unittest.TestCase):
+    def setUp(self):
+        from lookup_field_flow_source import example, F
+        raw = example()
+        body = raw.code(None)
+        body['bytes'] = body['bytes'][:15] + body['bytes'][19:]
+        shape = F.FIELD.entry_shape(raw)
+        init = dict(constant=8, opcode=184, PCs=[2], member=dict(name='classData'))
+        methods, bindings = [], []
+        for original, uid in zip([*shape['calls'], init], [10, 11, 12, 13, 47111], strict=True):
+            native = original['opcode'] == 182
+            common = dict(holder=90, declared_slot=uid, constant=original['constant'])
+            methods.append(dict(original, method_uid=uid, holder=90, declared_slot=uid,
+                                native_provider_required=native, complete_receiver_domain_is_final_holder=native,
+                                Java_body_required=not native, code_sha256='code'))
+            if native:
+                bindings.append(dict(common, kind='NormalVirtual', declaration_uid=uid,
+                                     label='boom_derived_virtual_90_12'))
+            else:
+                bindings.append(dict(common, kind='NormalStatic', method_uid=uid, code_sha256='code'))
+        self.proof = dict(raw_class_name='java/lang/invoke/LambdaForm$MH', entry_shape=shape,
+                          method_bindings=methods, classdata_constant=8,
+                          original_initializer_program=[dict(pc=2, opcode=184, operand=dict(Constant=8))])
+        self.slot = dict(bindings=bindings, call_sites=[],
+                         methods=[dict(reference_maps=copy.deepcopy(shape['expected_reference_maps']))])
+
+    def test_calls_follow_original_instructions(self):
+        calls, init = REVIEW.field_source_calls(self.proof, self.slot)
+        self.assertEqual(calls, [(1, 'boom_m10'), (6, 'boom_m11'), (22, 'boom_derived_virtual_90_12'),
+                                 (30, 'boom_m13')])
+        self.assertEqual(init, [(2, 'boom_m47111')])
+        self.assertTrue(REVIEW.TARGET.fullmatch(calls[2][1]))
+
+    def test_direct_native_target_is_rejected(self):
+        self.slot['bindings'][2]['label'] = 'boom_m12'
+        with self.assertRaisesRegex(ValueError, 'dispatcher'):
+            REVIEW.field_source_calls(self.proof, self.slot)
+
+    def test_mismatched_static_source_is_rejected(self):
+        self.slot['bindings'][1]['code_sha256'] = 'other'
+        with self.assertRaisesRegex(ValueError, 'static entry'):
+            REVIEW.field_source_calls(self.proof, self.slot)
+
+    def test_long_offset_cannot_be_a_root(self):
+        row = next(r for r in self.slot['methods'][0]['reference_maps'] if r['pc'] == 22)
+        row['local_slots'].append(2)
+        with self.assertRaisesRegex(ValueError, 'reference maps'):
+            REVIEW.field_source_calls(self.proof, self.slot)
+
+
 class SpecialOccurrences(unittest.TestCase):
     def setUp(self):
         self.label = 'boom_batch_call_6_24_184'

@@ -20,7 +20,9 @@ def original_calls(proof):
     shape = proof['entry_shape']
     order = R.F.getter(shape)['original_call_PCs']
     bindings = {row['constant']: row for row in proof['method_bindings']}
-    require(len(bindings) == len(proof['method_bindings']) == 6, 'Expected five calls and one ClassData initializer')
+    require(len(bindings) == len(proof['method_bindings']) == len(order) + 1
+            and set(bindings) == {proof['classdata_constant'], *(row['constant'] for row in shape['calls'])},
+            'Expected every original getter call and one ClassData initializer')
     entry = []
     for pc, item in zip(order, shape['calls'], strict=True):
         row = bindings[item['constant']]
@@ -39,8 +41,11 @@ def original_calls(proof):
 
 def calls(slots, methods, reviewed):
     """Use original bytecode order. Repeated targets in different slots remain distinct."""
+    require(slots and set(methods) == {'invoke', '<clinit>'} and len(methods['invoke']) in (4, 5)
+            and len(methods['<clinit>']) == 1 and all(
+                [m['name'] for m in slot['methods']] == ['invoke', '<clinit>'] for slot in slots),
+            'Expected complete getter call inventory')
     expected = [(m['id'], pc, label) for slot in slots for m in slot['methods'] for pc, label in methods[m['name']]]
-    require(slots and len(expected) == 6 * len(slots), 'Expected complete getter call inventory')
     return _check_order(expected, reviewed)
 
 
@@ -187,7 +192,7 @@ def direct_link_inputs(io, context, prep, proof, review):
     generated = pair['generated']
     require(pair['verified'] and pair['complete_COFF_equal'] and not pair['actual_graph_installed']
             and not pair['Native_executed'] and pair['actual_parent'] == target and pair['actual_PE'] == pe
-            and pair['family'] == 'long' and pair['machine'] == refs['machine']
+            and pair['family'] in ('long', 'field') and pair['machine'] == refs['machine']
             and pair['original_call_relocations'] == review['original_calls']
             and generated['namespace'] == context['namespace_ref']
             and generated['preparation'] == refs['preparation']
@@ -202,9 +207,13 @@ def direct_link_inputs(io, context, prep, proof, review):
             and emission['independent_reference_long_maps_equal'],
             'Direct definition lost its compiler slots or reference maps')
     flight = io.read(generated['preflight'])
-    original = flight['validated_preflight']
-    require(flight == dict(io.read(original), validated_preflight=original)
-            and flight['proof'] == proof and flight['selected_PE'] == pe
+    if pair['family'] == 'field' and 'validated_preflight' not in flight:
+        original = generated['preflight']
+    else:
+        original = flight['validated_preflight']
+        require(flight == dict(io.read(original), validated_preflight=original),
+                'Preflight no longer matches the original definition')
+    require(flight['proof'] == proof and flight['selected_PE'] == pe
             and original in prep['inputs'] and generated['preflight'] in prep['inputs']
             and flight.get('direct_observations'), 'Missing original direct preflight')
     R.F.DIRECT.definition(io, flight, target, prep['capture'], pair['family'])
@@ -249,7 +258,8 @@ def plan(io, context):
         family, = ns['source_families']
     origin = []
     if direct:
-        require(family == 'long', 'Only the direct MH long flow has a qualified typed assembly')
+        require(family in ('long', 'field') and io.read(refs['direct_assembly'])['family'] == family,
+                'Direct assembly must match the verified method handle family')
         origin = direct_link_inputs(io, context, prep, proof, review)
     require(family in R.FAMILY_SOURCES, 'Unsupported original method handle family')
     profile = R.FAMILY_SOURCES[family][0].PROFILE
@@ -277,7 +287,7 @@ def plan(io, context):
                 'Both new objects must be included exactly once')
         additions.append(dict(role=u['role'], object=u['object']))
     extra = {}
-    if family in R.TYPED_HANDLES or family == 'special' or interface:
+    if family in R.TYPED_HANDLES or family == 'special' or interface or direct:
         inspector = load('lookup-typed-call-review')
         discovered = inspector.review(io, view, carrier, machine['units'][0], proof)
         require(discovered == review['original_calls'], 'Recorded calls differ from original assembly or COFF')
@@ -298,7 +308,10 @@ def plan(io, context):
         linked_calls, keys = special_calls(proof, ns['slots'], carrier['slots'], discovered)
         extra['special_keys'] = keys
     else:
-        linked_calls = calls(ns['slots'], original_calls(proof), review['original_calls'])
+        methods = original_calls(proof)
+        linked_calls = calls(ns['slots'], methods, review['original_calls'])
+        extra['field_calls'] = [[m['id'], pc, symbol] for slot in ns['slots'] for m in slot['methods']
+                                for pc, symbol in methods[m['name']]]
     inputs = [*origin, context['candidate_ref'], refs['preparation'], refs['machine'], refs['call_review'],
               nsref, target, context['old_ref'], machine['compiler_slots'], prep['definition_source'],
               prep['capture'], proof['class_file'], io.artifact(__file__), io.artifact(R.__file__),
@@ -306,7 +319,12 @@ def plan(io, context):
     if interface:
         inputs.extend([refs['capacity_binding'], refs['capacity'], context['selection_ref'],
                        context['current_PE'], io.artifact(R.INTERFACE.__file__)])
-    if family in R.TYPED_HANDLES or family == 'special' or interface:
+    if direct and family == 'field':
+        code = machine['units'][0]
+        inputs.extend([code['assembly'], code['object'], code['canonical_object'],
+                       io.artifact(inspector.__file__), io.artifact(inspector.COFF.__file__),
+                       io.artifact(inspector.COFF.O.__file__)])
+    elif family in R.TYPED_HANDLES or family == 'special' or interface:
         code = machine['units'][0]
         inputs.extend([tables['new_BSPC'] if interface else prep['new_BSPC'],
                        code['assembly'], code['object'], code['canonical_object'],

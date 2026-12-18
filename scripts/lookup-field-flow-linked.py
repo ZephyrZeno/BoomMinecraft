@@ -55,11 +55,19 @@ def symbols(plan):
     return names
 
 
+def _field_count(plan):
+    calls = plan['field_calls']
+    require(plan['slots'] > 0 and len(calls) in (5 * plan['slots'], 6 * plan['slots'])
+            and calls == [[r['method'], r['pc'], r['symbol']] for r in plan['ordinary_calls']],
+            'Field calls must preserve the original getter and ClassData initializer')
+    return len(calls)
+
+
 def protected_plan(plan, previous, protected, projected_calls, policy):
     """Reconcile offsets after the stack check is added to each translated method."""
     bound = plan.get('bound_sites')
     interface = plan.get('interface_keys')
-    require(sum(map(bool, (bound, plan.get('special_keys'), interface))) == 1,
+    require(sum(k in plan for k in ('bound_sites', 'special_keys', 'interface_keys', 'field_calls')) == 1,
             'Expected one kind of dynamic call metadata')
     require(plan['verified'] and not plan['linked'] and len(plan['additions']) == 2
             and previous['role'] == protected['role'] == plan['additions'][0]['role']
@@ -72,6 +80,8 @@ def protected_plan(plan, previous, protected, projected_calls, policy):
     expected = (4 if interface else 3) * plan['slots']
     if bound:
         expected = plan['slots'] + sum(len(site['pcs']) for site in bound)
+    elif 'field_calls' in plan:
+        expected = _field_count(plan)
     require(len(old) == len(projected_calls) == expected, 'Incomplete guarded call inventory')
     calls = []
     end = 0
@@ -198,9 +208,9 @@ def verify(image, addresses, materialized, plan, build, programs):
     LINK.check_objects(plan, build['changed_units'], build['objects'])
     section = materialized['section_bases']['.text$mn']
     original = plan['ordinary_calls']
-    require(sum(k in plan for k in ('bound_sites', 'special_keys', 'interface_keys')) <= 1,
+    require(sum(k in plan for k in ('bound_sites', 'special_keys', 'interface_keys', 'field_calls')) <= 1,
             'Conflicting method handle invocation kinds')
-    expected = 6 * plan['slots']
+    expected = _field_count(plan) if 'field_calls' in plan else 6 * plan['slots']
     if 'bound_sites' in plan:
         require(plan['profile'] == 'lambdaform-mh-static-entry' and 'special_keys' not in plan,
                 'Only bound entries carry mode-2 sites in this plan')

@@ -9,7 +9,7 @@ COFF = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(COFF)
 
 # Runtime helper calls have separate contracts. Match Java entries and the local signature wrappers.
-TARGET = re.compile(r'boom_(?:m[0-9]+(?:_body)?|derived_(?:basic|interface)_\d+_\d+|'
+TARGET = re.compile(r'boom_(?:m[0-9]+(?:_body)?|derived_(?:basic|interface|virtual)_\d+_\d+|'
                     r'derived_check_receiver_\d+|batch_call_\d+_\d+_\d+)\Z')
 CALL = re.compile(r'^[ \t]*call[ \t]+(boom_\w+)[ \t]*$', re.MULTILINE)
 
@@ -46,6 +46,51 @@ def initializer_calls(proof):
     require(len(init) == 1 and init[0]['operand'] == dict(Constant=proof['classdata_constant'])
             and proof['classdata_member']['method'] == 47111, 'Expected the original ClassData initializer')
     return [(init[0]['pc'], 'boom_m47111')]
+
+
+def field_source_calls(proof, slot):
+    """Recover static helpers, the final Unsafe receiver and ClassData from the original instructions."""
+    methods = {m['constant']: m for m in proof['method_bindings']}
+    bindings = {b['constant']: b for b in slot['bindings'] if b['kind'] in ('NormalStatic', 'NormalVirtual')}
+    entry = slot['methods'][0]
+    shape = proof['entry_shape']
+    maps = [{k: r[k] for k in ('pc', 'local_slots', 'operand_values')} for r in entry['reference_maps']]
+    require(proof['raw_class_name'] == 'java/lang/invoke/LambdaForm$MH'
+            and shape['category2_locals_are_not_roots'] and maps == shape['expected_reference_maps']
+            and not slot['call_sites'] and methods.keys() == bindings.keys()
+            and len(methods) == len(proof['method_bindings']) == len(shape['calls']) + 1,
+            'Expected a complete field getter with original reference maps')
+    groups = []
+    used = set()
+    for program in (shape['program'], proof['original_initializer_program']):
+        sites = []
+        for op in program:
+            if op['opcode'] not in (182, 184):
+                continue
+            cp = op['operand']['Constant']
+            require(cp in methods and cp not in used, 'Missing or repeated field call')
+            used.add(cp)
+            m, binding = methods[cp], bindings[cp]
+            require(m['opcode'] == op['opcode'] and m['PCs'] == [op['pc']]
+                    and m['holder'] == binding['holder'] and m['declared_slot'] == binding['declared_slot'],
+                    'Field call location or declaration changed')
+            if op['opcode'] == 182:
+                label = f"boom_derived_virtual_{m['holder']}_{m['method_uid']}"
+                require(m['native_provider_required'] and m['complete_receiver_domain_is_final_holder']
+                        and m['member']['name'] == 'getReference' and binding['kind'] == 'NormalVirtual'
+                        and binding['declaration_uid'] == m['method_uid'] and binding['label'] == label,
+                        'Field load must call its verified native dispatcher')
+            else:
+                label = f"boom_m{m['method_uid']}"
+                require(m['Java_body_required'] and binding['kind'] == 'NormalStatic'
+                        and binding['method_uid'] == m['method_uid'] and binding['code_sha256'] == m['code_sha256'],
+                        'Field helper must call its original static entry')
+            sites.append((op['pc'], label))
+        groups.append(sites)
+    require(used == methods.keys() and len(groups[0]) in (4, 5) and len(groups[1]) == 1
+            and groups[1][0][1] == 'boom_m47111' and methods[proof['classdata_constant']]['method_uid'] == 47111,
+            'Incomplete getter or ClassData invocation')
+    return tuple(groups)
 
 
 def special_source_calls(proof, slot):
@@ -188,6 +233,8 @@ def review(io, namespace, carrier, unit, proof):
             return interface_source_calls(original, slot, namespace['old_type_capacity'])
     elif namespace['source_families'] == ['special']:
         recover = special_source_calls
+    elif namespace['source_families'] == ['field']:
+        recover = field_source_calls
     else:
         families = namespace['source_families']
         shape = proof['entry_shape']

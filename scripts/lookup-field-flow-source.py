@@ -25,7 +25,7 @@ UNSAFE = 'jdk/internal/misc/Unsafe'
 def getter(shape):
     """Check the data and control dependencies of a static reference field access."""
     require(shape['parameter_count'] == 1 and len(shape['static_fields']) == 1
-            and len(shape['calls']) == 5 and shape['category2_locals_are_not_roots'],
+            and len(shape['calls']) in (4, 5) and shape['category2_locals_are_not_roots'],
             'Expected a unary field getter')
     field = shape['static_fields'][0]
     require((field['owner'], field['name'], field['descriptor']) == (
@@ -33,38 +33,42 @@ def getter(shape):
             'The receiver must use the original MethodHandleStatics.UNSAFE')
     calls = shape['calls']
     signatures = [(HANDLE, 'staticBase', f'({OBJECT}){OBJECT}', 184),
-                  (HANDLE, 'staticOffset', f'({OBJECT})J', 184),
-                  (HANDLE, 'ensureInitialized', f'({OBJECT})V', 184),
-                  (UNSAFE, 'getReference', f'({OBJECT}J){OBJECT}', 182),
-                  (HANDLE, 'checkCast', f'({OBJECT}{OBJECT}){OBJECT}', 184)]
+                  (HANDLE, 'staticOffset', f'({OBJECT})J', 184)]
+    initializes = len(calls) == 5
+    if initializes:
+        signatures.append((HANDLE, 'ensureInitialized', f'({OBJECT})V', 184))
+    signatures.extend([(UNSAFE, 'getReference', f'({OBJECT}J){OBJECT}', 182),
+                       (HANDLE, 'checkCast', f'({OBJECT}{OBJECT}){OBJECT}', 184)])
     pcs = []
     for row, (owner, name, descriptor, opcode) in zip(calls, signatures, strict=True):
         require(row['member'] == dict(owner=owner, name=name, descriptor=descriptor, interface=False)
                 and row['opcode'] == opcode and len(row['PCs']) == 1,
                 'Expected one original call for each field getter operation')
         pcs.append(row['PCs'][0])
-    require(pcs == sorted(set(pcs)) and pcs[-1] < shape['return_PC'],
-            'Class initialization must precede the native load and return cast')
+    require(pcs == sorted(set(pcs)) and pcs[-1] < shape['return_PC']
+            and pcs == [op['pc'] for op in shape['program'] if op['opcode'] in (182, 184)],
+            'All original getter calls must precede the return in bytecode order')
     by_pc = {row['pc']: row for row in shape['program']}
     for row, pc in zip(calls, pcs, strict=True):
         instruction = by_pc.get(pc)
         require(instruction and instruction['opcode'] == row['opcode']
                 and instruction['operand'] == dict(Constant=row['constant']), 'Original call operands changed')
     # ensureInitialized returns void, so it has no node in the result expression.
-    before = [op for op in shape['program'] if op['pc'] < pcs[2]]
-    require(before and before[-1]['next'] == pcs[2] and before[-1]['opcode'] in (25, 42)
-            and before[-1]['operand'] == dict(Local=0)
-            and all(op['opcode'] not in (55, 58, 63, 64, 65, 66, 75, 76, 77, 78)
-                    or op['operand']['Local'] != 0 for op in before),
-            'Initialization must use the unmodified MethodHandle parameter')
+    if initializes:
+        before = [op for op in shape['program'] if op['pc'] < pcs[2]]
+        require(before and before[-1]['next'] == pcs[2] and before[-1]['opcode'] in (25, 42)
+                and before[-1]['operand'] == dict(Local=0)
+                and all(op['opcode'] not in (55, 58, 63, 64, 65, 66, 75, 76, 77, 78)
+                        or op['operand']['Local'] != 0 for op in before),
+                'Initialization must use the unmodified MethodHandle parameter')
     handle = dict(parameter=0)
 
     def call(i, arguments, receiver=None):
         return dict(call_constant=calls[i]['constant'], arguments=arguments, receiver=receiver)
 
     receiver = dict(cast=UNSAFE, value=dict(static_field_constant=field['constant']))
-    value = call(3, [call(0, [handle]), call(1, [handle])], receiver)
-    require(shape['result_expression'] == call(4, [handle, value]),
+    value = call(-2, [call(0, [handle]), call(1, [handle])], receiver)
+    require(shape['result_expression'] == call(-1, [handle, value]),
             'Wrong field base, long offset, receiver or checked reference result')
     return dict(original_call_PCs=pcs, field_constant=field['constant'], return_PC=shape['return_PC'])
 

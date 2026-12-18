@@ -1,5 +1,18 @@
 """Bind an observed hidden class to the exact unmodified server image that requested it."""
+import importlib.util
+from pathlib import Path
 import struct
+
+
+def _failure_decoder():
+    spec = importlib.util.spec_from_file_location(
+        'direct_class_failure', Path(__file__).with_name('class-failure-report.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+FAILURE = _failure_decoder()
 
 
 def require(condition, reason):
@@ -35,6 +48,42 @@ def check_request(request, row, raw, context):
             and request['actual_store_RVA'] == row['instruction_pointer']['RVA']
             and (context['kind'], context['PC'], context['UID']) == (20, fields['pc'], fields['method']),
             'Observed definition must explain the regular startup stop')
+
+
+def _definition_context(io, regular, pair, plan, timeline, pe, row, pins):
+    """Recover the deepest initializer failure when unwinding changed the last PC."""
+    progress = regular['entry_progress']
+    final = progress['main_context']
+    fields = row['Context_fields']
+    if (final['kind'], final['PC'], final['UID']) == (20, fields['pc'], fields['method']):
+        return final
+    inventory = pair.get('failure_inventory')
+    require(inventory and inventory in pair['inputs'] and progress['process_context'] == final
+            and final['kind'] == 20 and final['depth'] == 0 and pe['class_failures']['verified'],
+            'A different terminal context requires matched class failure reports')
+    snapshot = bytes.fromhex(timeline['exit_snapshot']['Context32_hex'])
+    require(len(snapshot) == 32 and struct.unpack_from('<4I', snapshot) ==
+            (20, final['PC'], final['UID'], 0), 'Trace exit differs from the recorded Main failure')
+    candidates = io.read(inventory)['candidates']
+    require(len(candidates) == pe['class_failures']['count'], 'Wrong class failure directory')
+    pins.extend([inventory, io.artifact(FAILURE.__file__)])
+    failures = []
+    for folder, reports in ((regular['temporary_directory'], regular['reports']),
+                            (plan['project'], pair['observed_reports'])):
+        path = Path(folder) / FAILURE.FILE
+        refs = [r for r in reports if Path(r['path']) == path]
+        require(len(refs) == 1, 'Missing or duplicate failure report for this process')
+        report = FAILURE.decode(io.checked(refs[0]).read_bytes(), candidates)
+        require(not report['active'] and report['failed'] >= 2, 'Incomplete class initialization failures')
+        pins.append(refs[0])
+        failures.append(sorted(report['rows'], key=lambda r: r['depth']))
+    rows, traced = failures
+    require(rows == traced and all(r['kind'] == 20 for r in rows)
+            and all(a['depth'] < b['depth'] for a, b in zip(rows, rows[1:]))
+            and all(rows[0][k] == v for k, v in final.items())
+            and rows[-1]['depth'] <= fields['depth'],
+            'Inconsistent or ambiguous initializer failure chain')
+    return rows[-1]
 
 
 def collect(io, target, selected_pe, comparisons):
@@ -90,7 +139,8 @@ def collect(io, target, selected_pe, comparisons):
         require(request['parent_build'] == target and request['parent_PE'] == selected_pe,
                 'Foreign hidden-class request')
         raw = io.checked(request['classfile']).read_bytes()
-        check_request(request, row, raw, regular['entry_progress']['main_context'])
+        context = _definition_context(io, regular, pair, plan, timeline, pe, row, pins)
+        check_request(request, row, raw, context)
         identity = (raw, request['name']['text'], request['class_data']['type_id'])
         if first is None:
             first = identity
@@ -108,10 +158,11 @@ def qualify(io, sources, route, target, selected_pe, comparisons):
     """Verify each sampled class against its original JDK methods and field layouts."""
     captures, pins = collect(io, target, selected_pe, comparisons)
     cls = io.read(captures[0])['classfile']
-    reader = route.FAMILIES['long']
-    raw = reader.C.I.Source(io.checked(cls).read_bytes())
-    require(raw.name == 'java/lang/invoke/LambdaForm$MH' and route.family_for_raw(raw) == 'long',
-            'Expected an original MH composition involving a long value')
+    raw = route.F.C.I.Source(io.checked(cls).read_bytes())
+    family = route.family_for_raw(raw)
+    require(raw.name == 'java/lang/invoke/LambdaForm$MH' and family in ('long', 'field'),
+            'Expected an original MH long composition or an ordinary field getter')
+    reader = route.FAMILIES[family]
     proofs = [reader.qualify(sources, target, ref) for ref in captures]
     for proof, capture in zip(proofs, captures, strict=True):
         require(proof['verified'] and proof['capture'] == capture and proof['parent_build'] == target
@@ -121,7 +172,7 @@ def qualify(io, sources, route, target, selected_pe, comparisons):
     pins.extend([io.artifact(route.__file__), io.artifact(reader.__file__)])
     for pin in pins:
         io.checked(pin)
-    return dict(verified=True, family='long', proof=proofs[0], selected_target=target, selected_PE=selected_pe,
+    return dict(verified=True, family=family, proof=proofs[0], selected_target=target, selected_PE=selected_pe,
                 observed_build=target, direct_observations=comparisons, observation_count=len(captures),
                 inputs=pins, clean_class_bytes_claimed=False, compiled=False, linked=False, full_game_ready=False)
 
@@ -129,7 +180,7 @@ def qualify(io, sources, route, target, selected_pe, comparisons):
 def definition(io, preflight, target, capture, family):
     """Replay the separate read-only runs against the selected executable before reservation."""
     proof = preflight['proof']
-    require(family == preflight['family'] == 'long' and preflight['verified'] and proof['verified']
+    require(family == preflight['family'] and family in ('long', 'field') and preflight['verified'] and proof['verified']
             and proof['parent_build'] == preflight['selected_target'] == preflight['observed_build'] == target
             and not preflight['clean_class_bytes_claimed'] and not preflight['compiled'] and not preflight['linked'],
             'Wrong image or already installed definition')

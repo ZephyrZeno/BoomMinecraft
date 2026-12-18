@@ -1,5 +1,35 @@
 # 原生服务端的 JMX 初始化
 
+## 进入 MXBean 映射初始化（v1209）
+
+三次无账号原生 `nogui` 运行均有 1,867 个类就绪，比上一版多 26 个。系统初始化完成，进程自然退出，退出码为 70。服务端仍在初始化主类，未调用 `Main.main()`，没有创建世界。
+
+### 类加载器仓库
+
+已链接 `JmxMBeanServer$3.run()` 的两个方法。返回 `Object` 的桥接方法在偏移 1 通过表 643 调用具体实现。具体实现在偏移 7 通过表 659 调用 `getClassLoaderRepository()`。两处调用均核对了原始指令、汇编目标文件、链接后地址和接收者分派。特权操作的分派表保留 661 行。
+
+本次构建保留 1,457 个目标文件，替换 3 个，新增 2 个。累计选入 95,498 个原始方法，包含 JDK 和依赖库。该数字不能用于推算游戏完成百分比。
+
+### 找到第一次失败的位置
+
+另做三次只读跟踪。三次都只观察到一次错误类型 20 的写入，位于 `MethodHandles$Lookup$ClassDefiner.defineClass` 偏移 57，调用 `JavaLangAccess.defineClass`。普通启动与跟踪程序记录的失败类、位置和深度一致。跟踪运行的就绪类计数为 1,867、1,868 和 1,867。
+
+| 初始化失败的类 | 保存的调用位置 | 保存时的深度 |
+| --- | --- | --- |
+| `DefaultMXBeanMappingFactory` | `defineClass` 偏移 57 | 51 |
+| `MXBeanMappingFactory` | `<clinit>` 偏移 0 | 50 |
+| `net.minecraft.server.Main` | `ConvertingMethod.<init>` 偏移 9 | 0 |
+
+[来源核对](../scripts/lookup-direct-definition-source.py)会比对两次运行的失败记录和最终退出位置。这样能追溯到实际请求动态类的指令，避免把最外层读取 `MXBeanMappingFactory.DEFAULT` 的操作误判为根因。
+
+### 静态引用字段读取
+
+三份 `LambdaForm$MH` 类文件均为 1,030 字节，逐字节相同，与已安装的 125 个模板均不同。[字段读取检查](../scripts/lookup-field-flow-source.py)现在支持原始方法带有或省略 `ensureInitialized()` 的两种形式。此次原始指令依次调用 `staticBase`、`staticOffset`、`Unsafe.getReference` 和 `checkCast`。读取仍经过已验证的汇编分派，长整数偏移量不计入垃圾回收引用。
+
+候选类的 `invoke` 和 `<clinit>` 各生成 8 个槽位实例，完成两次独立编译和成对汇编。[目标文件检查](../scripts/lookup-typed-call-review.py)核对了 32 处字段读取相关调用及 8 处类数据读取调用。这些候选代码尚未链接进本次运行的程序。
+
+本轮通过 575 项针对性测试和 3,365 项回归测试，两组有重叠。回归集新增 15 项。
+
 ## 进入类加载器仓库初始化（v1208）
 
 三次独立的无账号原生 `nogui` 启动都越过了 `preRegister()`，每次有 1,841 个类就绪。新停点是 `JmxMBeanServer$3.run()` 的入口（方法 5562，诊断行 130754）。三次均以退出码 86 结束，服务端主类仍在初始化，`Main.main()` 尚未执行，也没有创建世界。
