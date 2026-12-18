@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/ZIPFS_SCHEME_LAUNCH.md) · 原生服务端已越过 ZIP 方案查询，当前停在 JDK 运行时文件系统提供程序的构造方法入口。
+[最新进展](docs/JRT_PROVIDER_LAUNCH.md) · 原生服务端已越过 JRT 文件系统初始化，当前因 `management` 库加载失败停在 `ManagementFactory` 调用处。
 
 ## 文档
 

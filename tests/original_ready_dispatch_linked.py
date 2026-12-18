@@ -69,6 +69,94 @@ class LinkedDispatch(unittest.TestCase):
         for witness in self.plan['witnesses']:
             witness['label'] = label
 
+    def string_batch(self):
+        c = self.case
+        descriptor = '()Ljava/lang/String;'
+        self.plan.update(calls=[], dispatch_rows_pruned=False, direct_method_ids=[9, 7],
+                         retained_tables=[4], already_selected_targets=[], untouched_targets=[],
+                         literal_returns=[])
+        self.loads = []
+        for state in (c.before, c.after):
+            state['selected_dispatch_sites'][c.label]['descriptor'] = descriptor
+        for root, index, end in zip(self.plan['original_method_roots'], (300, 3), (3, 2), strict=True):
+            uid, cid = root['UID'], root['ClassID']
+            c.after['selected_methods'][str(uid)]['descriptor'] = descriptor
+            root.update(descriptor=descriptor, Code_length=end + 1)
+            self.plan['literal_returns'].append(dict(UID=uid, caller_class=cid, constant=index,
+                opcode=19 if end == 3 else 18, utf16=[uid], Code_SHA256=root['Code_SHA256']))
+            self.loads.append(dict(caller=uid, class_id=cid, constant=index, utf16=[uid],
+                                   PC=0, end_PC=end, emitted_PCs=[0, end]))
+        self.loads.reverse()
+        self.stop = dict(verified=True, target=self.plan['original_method_roots'][0].copy(),
+            original_Context=dict(UID=6, PC=10),
+            context_location=dict(
+                original=dict(ClassID=3, UID=6, Code_SHA256='caller', origin=dict(sha256='class')),
+                operation=dict(pc=10, opcode=182, operand=dict(Constant=23)),
+                member=dict(name='value', descriptor=descriptor)))
+
+    def check_strings(self):
+        c = self.case
+        return M.verify_string_returns(c.image, c.symbols, c.directory, c.before, c.after,
+                                       self.stop, self.plan, self.loads)
+
+    def test_string_batch_joins_independent_loads_by_method(self):
+        self.string_batch()
+        result = self.check_strings()
+        self.assertEqual(result['literal_count'], 2)
+        self.assertEqual([w['receivers'] for w in result['witnesses']], [[5], [3]])
+        self.assertFalse(result['executed'])
+
+    def test_interface_string_batch(self):
+        self.string_batch()
+        self.as_interface()
+        self.stop['context_location']['operation'].update(
+            opcode=185, operand=dict(Interface=dict(constant=23)))
+        self.assertEqual(self.check_strings()['dispatch']['rows'], 2)
+
+    def test_missing_duplicate_or_unrelated_load(self):
+        self.string_batch()
+        first, second = self.loads
+        for loads in ([first], [first, first], [first, dict(second, caller=11)]):
+            self.loads = loads
+            with self.subTest(loads=loads), self.assertRaises(ValueError):
+                self.check_strings()
+
+    def test_wrong_literal_content_or_trace(self):
+        self.string_batch()
+        original = self.loads[0]
+        for change in (dict(utf16=[9]), dict(class_id=5), dict(constant=4),
+                       dict(emitted_PCs=[0, 3]), dict(PC=1), dict(end_PC=3)):
+            self.loads[0] = dict(original, **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check_strings()
+
+    def test_wrong_literal_code_or_opcode(self):
+        self.string_batch()
+        literals = self.plan['literal_returns']
+        original = literals[0]
+        for change in (dict(Code_SHA256='wrong'), dict(opcode=18), dict(opcode=20)):
+            literals[0] = dict(original, **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check_strings()
+
+    def test_return_site_must_match_observed_context(self):
+        self.string_batch()
+        self.stop['original_Context']['PC'] += 1
+        with self.assertRaises(ValueError):
+            self.check_strings()
+
+    def test_wrong_observed_string_receiver(self):
+        self.string_batch()
+        self.stop['target'] = self.plan['original_method_roots'][1]
+        with self.assertRaises(ValueError):
+            self.check_strings()
+
+    def test_cannot_claim_other_targets_already_selected(self):
+        self.string_batch()
+        self.plan['already_selected_targets'] = [9]
+        with self.assertRaises(ValueError):
+            self.check_strings()
+
     def test_interface_covers_all_pending_targets(self):
         self.as_interface()
         self.assertEqual(self.verify()['dispatch'], dict(tables=1, sites=1, rows=2))

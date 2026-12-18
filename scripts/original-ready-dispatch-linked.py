@@ -77,3 +77,60 @@ def verify(image, symbols, directory, previous, current, plan):
     dispatch = V.DISPATCH.verify_linked(image, symbols, tables, sites)
     entries = V.DIRECTORY.verify(image, symbols, directory, sorted(ids), new)
     return dict(verified=True, dispatch=dispatch, entries=entries, executed=False)
+
+
+def verify_string_returns(image, symbols, directory, previous, current, stop, batch, linked):
+    """Match one source batch to independently verified String loads in a single PE.
+
+    Selection can span several builds. Check each method against the selection
+    before discovery and the final image, without inferring receiver execution.
+    """
+    location = stop['context_location']
+    host, op, member = location['original'], location['operation'], location['member']
+    opcode, caller = op['opcode'], host['UID']
+    require(stop['verified'] and (caller, op['pc']) == (
+                stop['original_Context']['UID'], stop['original_Context']['PC'])
+            and opcode in (182, 185) and member['descriptor'] == '()Ljava/lang/String;',
+            'Expected an observed virtual String return')
+    cp = op['operand']['Constant'] if opcode == 182 else op['operand']['Interface']['constant']
+    label = f"boom_batch_call_{host['ClassID']}_{cp}_{opcode}"
+    site = previous['selected_dispatch_sites'].get(label)
+    source = previous['selected_methods'].get(str(caller))
+    require(site and source and host['Code_SHA256'] == source['code_sha256']
+            and host['origin']['sha256'] == source['source_sha256']
+            and site['constant'] == cp and batch['retained_tables'] == [site['table']]
+            and not batch['dispatch_rows_pruned'] and not batch['calls'],
+            'Changed String return site or source')
+    table = previous['selected_dispatch_tables'][str(site['table'])]
+    roots, literals = batch['original_method_roots'], batch['literal_returns']
+    ids = [r['UID'] for r in roots]
+    loads = {item['caller']: item for item in linked}
+    targets = {r['target'] for r in table['rows'] if not r['error'] and r['target'] is not None}
+    selected = {uid for uid in targets if str(uid) in previous['selected_methods']}
+    require(ids and ids == batch['direct_method_ids'] and ids == [lit['UID'] for lit in literals]
+            and len(ids) == len(loads) == len(linked) and set(ids) == set(loads)
+            and set(ids) <= targets - selected and sorted(selected) == batch['already_selected_targets']
+            and sorted(targets - selected - set(ids)) == batch['untouched_targets']
+            and all(roots[0].get(k) == v for k, v in stop['target'].items()),
+            'Incomplete or conflicting String return group')
+    witnesses = []
+    for root, literal in zip(roots, literals, strict=True):
+        uid = root['UID']
+        item = loads[uid]
+        index, opcode_ldc = literal['constant'], literal['opcode']
+        end = 2 if opcode_ldc == 18 else 3
+        require(root['name'] == member['name'] and root['descriptor'] == member['descriptor']
+                and root['Code_SHA256'] == literal['Code_SHA256']
+                and root['ClassID'] == literal['caller_class'] == item['class_id']
+                and opcode_ldc in (18, 19) and 0 < index < (256 if opcode_ldc == 18 else 65536)
+                and item['constant'] == index and item['utf16'] == literal['utf16']
+                and item['PC'] == 0 and item['end_PC'] == end and root['Code_length'] == end + 1
+                and item['emitted_PCs'] == [0, end],
+                'Linked String load or return differs from original Code')
+        receivers = [r['receiver'] for r in table['rows'] if not r['error'] and r['target'] == uid]
+        witnesses.append(dict(UID=uid, caller=caller, PC=op['pc'], label=label,
+                              table=site['table'], receivers=receivers))
+    plan = dict(batch, observed_uid=stop['target']['UID'], invocation_opcode=opcode,
+                witnesses=witnesses, receiver_pruning=False, direct_call_substitution=False)
+    result = verify(image, symbols, directory, previous, current, plan)
+    return dict(result, witnesses=witnesses, literal_count=len(loads))
