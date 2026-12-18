@@ -49,11 +49,13 @@ def discover(sources, selection, stop):
     return _implementations(sources, selection, host, caller, cp, member, target)
 
 
-def _implementations(sources, selection, host, caller, cp, member, target):
-    selected, uid = selection['selected_methods'], target['UID']
+def _implementations(sources, selection, host, caller, cp, member, target, *, cache=None):
+    selected = selection['selected_methods']
+    uid = target['UID'] if target is not None else None
     signature = member['name'], member['descriptor']
     label = f"boom_batch_call_{host['id']}_{cp}_185"
-    cache = _cache(sources)
+    if cache is None:
+        cache = _cache(sources)
     site = selection['selected_dispatch_sites'][label]
     require(site == cache.site(label) and site['label'] == label and site['caller_class'] == host['id']
             and site['class_sha256'] == host['origin']['sha256'] and site['opcode'] == 185
@@ -72,7 +74,11 @@ def _implementations(sources, selection, host, caller, cp, member, target):
     for cid, method in receivers.items():
         if method is not None:
             grouped.setdefault(method, []).append(cid)
-    require(uid in grouped, 'Observed method is absent from the interface table')
+    order = list(grouped)
+    if target is not None:
+        require(uid in grouped, 'Observed method is absent from the interface table')
+        order.remove(uid)
+        order.insert(0, uid)
     owners = {}
     for cls in sources.classes:
         for slot, method in enumerate(cls['method_ids']):
@@ -81,7 +87,7 @@ def _implementations(sources, selection, host, caller, cp, member, target):
                 owners[method] = cls, slot
     require(owners.keys() == grouped.keys(), 'Missing original implementation')
     roots, evidence = [], []
-    for method in [uid, *(mid for mid in grouped if mid != uid)]:
+    for method in order:
         cls, slot = owners[method]
         item, _, code = V.CALLS._method(sources, cls, slot, selected)
         require((item['name'], item['descriptor']) == signature and item['access'] & 1
@@ -100,6 +106,72 @@ def _implementations(sources, selection, host, caller, cp, member, target):
     return dict(verified=True, original_method_roots=roots, dispatch_sources=evidence,
                 error_rows=[r for r in table['rows'] if r['target'] is None],
                 source_only=True, compiled=False, linked=False, executed=False, full_game_ready=False)
+
+
+def following_leaves(sources, selection, location, *, max_methods=64, max_rows=128):
+    """Find pending leaf implementations at later interface sites in the same Code.
+
+    Bytecode order is only a compilation hint. Keep all receiver and error rows
+    intact and never assign an observed receiver to a speculative call.
+    """
+    require(type(max_methods) is int and 1 <= max_methods <= 4096
+            and type(max_rows) is int and max_rows > 0
+            and selection['dispatch_rows_pruned'] is False, 'Expected bounded, unpruned dispatch')
+    caller, anchor = location['original'], location['operation']
+    selected = selection['selected_methods']
+    host, _, raw, body = V._original(sources, caller, selected)
+    ops = list(V.CALLS.IR.stream(body['bytes']))
+    require(caller['already_selected_Code'] and anchor in ops and anchor['opcode'] in (182, 185),
+            'Original virtual or interface instruction required')
+    cp = (anchor['operand']['Interface']['constant'] if anchor['opcode'] == 185
+          else anchor['operand']['Constant'])
+    require(location['member'] == raw.member(cp), 'Wrong starting member')
+    states = {r['class_id']: r['source_sha256'] for r in selection['selected_classes']}
+    pending = set(selection['unprovided_diagnostic_symbols'])
+    roots, evidence, seen = {}, [], set()
+    cache = None
+    for op in ops:
+        if op['pc'] <= anchor['pc'] or op['opcode'] != 185:
+            continue
+        cp = op['operand']['Interface']['constant']
+        label = f"boom_batch_call_{host['id']}_{cp}_185"
+        site = selection['selected_dispatch_sites'].get(label)
+        if not site or site['diagnostic'] or label in seen:
+            continue
+        seen.add(label)
+        table = selection['selected_dispatch_tables'][str(site['table'])]
+        if table['diagnostic'] or table['array_target'] is not None or len(table['rows']) > max_rows:
+            continue
+        if not any(r['target'] is not None and f"boom_m{r['target']}" in pending for r in table['rows']):
+            continue
+        member = raw.member(cp)
+        require(member['interface'], 'Expected an interface member')
+        if cache is None:
+            cache = _cache(sources)
+        plan = _implementations(sources, selection, host, caller, cp, member, None, cache=cache)
+        eligible = []
+        for root in plan['original_method_roots']:
+            uid = root['UID']
+            if (states.get(root['ClassID']) != root['origin']['sha256']
+                    or f'boom_m{uid}' not in pending):
+                continue
+            item = {k: v for k, v in root.items() if k not in ('owner', 'loader')}
+            _, _, _, code = V._original(sources, item, selected)
+            if any(182 <= i['opcode'] <= 186 for i in V.CALLS.IR.stream(code['bytes'])):
+                continue
+            require(roots.setdefault(uid, root) == root, 'Conflicting original method identities')
+            eligible.append(uid)
+            if len(roots) == max_methods:
+                break
+        if eligible:
+            evidence.append(dict(PC=op['pc'], site=site, table=table, eligible=eligible,
+                                 implementations=plan['dispatch_sources'], errors=plan['error_rows']))
+        if len(roots) == max_methods:
+            break
+    return dict(verified=True, source_only=True, caller=caller['UID'], after_PC=anchor['pc'],
+                original_method_roots=list(roots.values()), sites=evidence, calls=[],
+                receiver_pruning=False, direct_call_substitution=False, execution_inferred=False,
+                compiled=False, linked=False, executed=False, full_game_ready=False)
 
 
 def discover_retained(sources, selection, stop, route):

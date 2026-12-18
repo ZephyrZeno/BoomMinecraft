@@ -73,6 +73,82 @@ class InterfaceBatch(unittest.TestCase):
         with patch.object(M, '_cache', return_value=self.reader):
             return M.discover_retained(self, self.selection, self.stop, route)
 
+    def following(self, *, pc=1, **options):
+        host = self.files['Host']
+        # The latter two interface instructions share the same constant pool entry.
+        host.bodies[0] = bytes.fromhex('2a b60002 2a b90001 0100 2a b90001 0100 b1')
+        host.refs[2] = dict(owner='Host', name='start', descriptor='()V', interface=False)
+        selected = self.selection['selected_methods']
+        selected['1'] = host.selection(0)
+        caller, raw, code = M.V.CALLS._method(self, host.cls, 0, selected)
+        op = next(i for i in M.V.CALLS.IR.stream(code['bytes']) if i['pc'] == pc)
+        anchor = dict(original=caller, operation=op, member=raw.member(2 if pc == 1 else 1))
+        before = deepcopy(self.selection)
+        with patch.object(M, '_cache', return_value=self.reader):
+            result = M.following_leaves(self, self.selection, anchor, **options)
+        self.assertEqual(before, self.selection)
+        return result
+
+    def test_following_leaves_keep_rows_and_separate_evidence(self):
+        self.retained()
+        result = self.following()
+        self.assertEqual([m['UID'] for m in result['original_method_roots']], [3, 4])
+        site, = result['sites']
+        self.assertEqual(site['PC'], 5)
+        self.assertEqual(site['table'], self.table)
+        self.assertEqual(site['implementations'][0]['receivers'], [2, 6])
+        self.assertEqual(site['errors'], [self.table['rows'][-1]])
+        self.assertFalse(result['execution_inferred'] or result['receiver_pruning']
+                         or result['direct_call_substitution'] or result['executed'])
+
+    def test_following_ignores_earlier_sites(self):
+        self.retained()
+        self.assertEqual(self.following(pc=11)['sites'], [])
+
+    def test_following_filters_direct_and_dynamic_calls(self):
+        self.retained()
+        for op in ('b60001', 'b70001', 'b80001', 'b90001 0100', 'ba0001 0000'):
+            self.files['First'].bodies[0] = bytes.fromhex(op + ' b1')
+            self.assertEqual(self.following()['sites'][0]['eligible'], [4])
+
+    def test_following_requires_both_state_and_pending_symbol(self):
+        self.retained()
+        self.selection['selected_classes'][2]['source_sha256'] = 'stale'
+        self.selection['unprovided_diagnostic_symbols'].remove('boom_m4')
+        self.assertEqual(self.following()['sites'], [])
+
+    def test_following_bounds_do_not_prune_rows(self):
+        self.retained()
+        self.assertEqual(self.following(max_rows=5)['sites'], [])
+        site, = self.following(max_methods=1)['sites']
+        self.assertEqual(site['eligible'], [3])
+        self.assertEqual(site['table'], self.table)
+
+    def test_following_rejects_invalid_limits(self):
+        self.retained()
+        for key in ('max_methods', 'max_rows'):
+            for value in (0, True, -1):
+                with self.assertRaises(ValueError):
+                    self.following(**{key: value})
+
+    def test_following_checks_cached_table(self):
+        self.retained()
+        self.table['rows'].pop()
+        with self.assertRaises(ValueError):
+            self.following()
+
+    def test_following_rejects_unrelated_caller(self):
+        self.retained()
+        self.site['caller_methods'] = [88]
+        with self.assertRaises(ValueError):
+            self.following()
+
+    def test_following_rejects_pruned_selection(self):
+        self.retained()
+        self.selection['dispatch_rows_pruned'] = True
+        with self.assertRaises(ValueError):
+            self.following()
+
     def test_retained_route_preserves_outer_context(self):
         route = self.retained()
         original = deepcopy(self.stop)
