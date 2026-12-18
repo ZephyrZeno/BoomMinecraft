@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/SYSTEM_CLOCK_LAUNCH.md) · The native server now gets past clock callback creation and stops while loading the JDK ZIP file system provider.
+[Latest progress](docs/ZIPFS_PROVIDER_LAUNCH.md) · The native server loads and initializes the ZIP file system provider class, then stops at its constructor entry.
 
 ## Documentation (Chinese)
 
