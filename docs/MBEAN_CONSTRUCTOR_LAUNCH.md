@@ -1,5 +1,25 @@
 # 原生服务端的 JMX 初始化
 
+## 进入操作系统管理组件注册（v1211）
+
+最终版本的三次无账号原生 `nogui` 运行均越过线程管理组件的初始化，分别有 1,896、1,895、1,896 个类就绪。三次都停在 `PlatformMBeanProviderImpl$3.nameToMBeanMap()` 的诊断入口 131689，以退出码 86 结束。服务端主类仍在初始化，尚未执行 `Main.main()` 或创建世界。
+
+### 从原版方法到管理模块
+
+第一版程序接入了 `PlatformMBeanProviderImpl$2.nameToMBeanMap()` 和 `HotSpotThreadImpl` 构造方法。已核对 17 行接口分派表、同步入口的加锁和解锁、反射构造入口及 5 处方法调用。原始方法选集增至 95,500 个，包含 JDK 和依赖库。
+
+三次运行均在 `ThreadImpl` 构造方法偏移 19 停下，缺少 `isThreadCpuTimeEnabled()`。同一构造方法还会在偏移 32 调用 `isThreadAllocatedMemoryEnabled()`。两个目标都是 `VMManagementImpl` 的原生声明。
+
+第二版程序为这两项查询生成了独立的汇编入口，保留原管理模块的 7 项操作。每次查询都检查模块状态和接收者，再读取运行时启用位与支持位。两者对应的位同时置位才返回真。当前运行时未启用线程计时或内存分配统计。锁竞争监测的查询处理程序也经过独立测试，当前程序没有需要替换的 Java 入口。
+
+[生成和链接验证](../scripts/management-thread-queries.py)覆盖原生声明、分派表、读取地址和能力掩码。[回归用例](../tests/management_thread_queries.py)还会检测入口错配和错误的内存权限。独立汇编测试库验证了 72 组状态组合。609 项专项测试和 3,377 项回归测试通过。两版程序共六次普通启动，每次都释放了记录的 43 次原生内存分配。
+
+### 下一处依赖
+
+注册操作系统管理组件需要 `getOperatingSystemMXBean()` 和 `OperatingSystemImpl` 构造方法。自动分析还发现该类的静态初始化方法依赖原生声明 `OperatingSystemImpl.initialize0()`。当前程序停在组件注册入口，尚未执行这项原生调用。
+
+上述三个 Java 方法和组件的 `nameToMBeanMap()` 已生成汇编，覆盖 52 字节原始代码中的 23 个指令位置。逐方法汇编得到的两份目标文件一致。28 个外部符号中已有 25 个可用，仍需接入类记录、静态字段和 `initialize0()`。这 4 个方法尚未链接进启动程序。
+
 ## 进入线程管理组件注册（v1210）
 
 三次无账号原生 `nogui` 启动均完成系统初始化，分别有 1,888、1,888 和 1,889 个类就绪。上轮初始化失败的 `MXBeanMappingFactory` 和 `DefaultMXBeanMappingFactory` 均已就绪。三次均在服务端主类初始化时以诊断码 86 退出，尚未调用 `Main.main()`，没有创建世界。
