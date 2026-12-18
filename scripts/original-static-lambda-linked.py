@@ -13,6 +13,7 @@ def _load(name):
     return module
 
 
+CLOCK = _load('normal-lambda-system-clock')
 TABLES = _load('normal-lambda-bound-supplier-tables')
 CALLS = _load('original-dispatch-callers-linked')
 require = CALLS.require
@@ -34,6 +35,15 @@ def _static_target(contract, proof, selection, signature):
     require(len(declarations) == 1, 'Ambiguous functional method declaration')
     declaration = declarations[0]
     interface = contract['interface']
+    if CLOCK.domain(contract):
+        sam = contract['sam_declaration']
+        require(declaration['UID'] == proof['SAM_original_UID'] == sam['method']
+                and declaration['holder'] == sam['class_id']
+                and declaration['original_Class_SHA256'] == sam['class_sha256']
+                and (declaration['name'], declaration['descriptor']) == signature
+                and declaration['access'] == sam['access'], 'Different inherited LongSupplier declaration')
+        CLOCK.selected(contract['implementation_member'], selection, require)
+        return
     require(declaration['UID'] == proof['SAM_original_UID'] and declaration['holder'] == interface['class_id']
             and declaration['original_Class_SHA256'] == interface['source_sha256']
             and (declaration['name'], declaration['descriptor']) == signature
@@ -53,10 +63,11 @@ def project(records, normal, changes, inherited, selection, before, after):
     facts = normal['per_record']
     sam = facts[str(ids[0])]['SAM_original_UID']
     family = records[0]['contract']['interface']['name']
-    require(family in SIGNATURES, 'Unexpected functional interface')
-    signature = SIGNATURES[family]
-    validate = None
-    if family in (CONSUMER, LONG_UNARY, HANDLER, THREAD_FACTORY):
+    clock = CLOCK.domain(records[0]['contract'])
+    require(clock or family in SIGNATURES, 'Unexpected functional interface')
+    signature = ('getAsLong', '()J') if clock else SIGNATURES[family]
+    validate = CLOCK.domain if clock else None
+    if not clock and family in (CONSUMER, LONG_UNARY, HANDLER, THREAD_FACTORY):
         cohort = _load('normal-lambda-static-cohort-source')
         validate = {LONG_UNARY: cohort.long_unary, CONSUMER: cohort.reference_consumer,
                     HANDLER: cohort.thread_handler, THREAD_FACTORY: cohort.thread_factory}[family]
@@ -79,6 +90,10 @@ def project(records, normal, changes, inherited, selection, before, after):
                 and (factory['name'], factory['descriptor']) == ('$capture', f'{params}L{family};')
                 and (bridge['name'], bridge['descriptor']) == (p['sam_name'], p['sam_descriptor']) == signature,
                 'Inconsistent static Lambda factory')
+        if clock:
+            require(p['sam_declaration']['class_id'] in record['type']['ancestors']
+                    and interface['class_id'] in record['type']['ancestors'],
+                    'Clock receiver must implement the original interface and LongSupplier')
         if validate is not None:
             require(validate(p), 'Expected a supported static callback')
             _static_target(p, proof, selection, signature)

@@ -32,8 +32,35 @@ _shared,SHARED_ASM_INVERSE=F.H.project(P.body,[
     ('owner_initialization_at_SAM=False','owner_initialization_at_SAM=True')],dict(F=F,lower=_lower))
 
 
+def _clock_body(g, sources):
+    """Lower the zero-argument invokestatic and lreturn through the normal native entry."""
+    plan = g['contract']
+    backend = REFERENCE.B
+    blob = backend.SOURCE.S.checked(g['class_file']).read_bytes()
+    verified = REFERENCE.VERIFY.semantics(blob, plan, g)
+    obj = sources.lookup('bootstrap', 'java/lang/Object')
+    F.require(g['object_constructor'] == F.C.source_member(sources, obj, '<init>', '()V')
+              and g['layout'] == F.capture_layout(plan), 'Unexpected clock receiver layout')
+    method, code, ops, pc = backend.BASE.actual_sam(g)
+    F.require(pc == 0 and [(op['pc'], op['opcode']) for op in ops] == [(0, 184), (3, 173)]
+              and len(code) == 4, 'Expected invokestatic followed by lreturn')
+    text, pending = backend._pending_template(g, sources)
+    text, pcs = backend._all_method_PCs(g, text)
+    call = 'boom_m' + str(plan['implementation_member']['method'])
+    F.require(text.count(' call ' + call + '\n') == 1 and not backend.BASE.normalize_result('J'),
+              'Clock must preserve the full RAX result')
+    return text, dict(capability=F.CLOCK.RULE, actual_SAM_Code_sha256=method['code_sha256'],
+        actual_static_invoke_PC=pc, target_original_normal_entry=call, original_handle_kind=6,
+        invocation_opcode=184, independent_actual_Class=verified, pending_template_inverse=pending,
+        checked_marshal_spans=backend.marshal_bounds(plan), actual_three_method_PC_mapping=pcs,
+        full_incoming_kind_and_pending_guard=True, first_Context32_preserved_through_cleanup=True,
+        original_Java_Code_changed=False, actual_runtime_or_machine_admission=False)
+
+
 def body(g,sources):
     p=g['contract'];F.verify_contract(sources,p)
+    if F.CLOCK.domain(p):
+        return _clock_body(g,sources)
     if F.thread_factory(p):
         return BOOLEAN.body(g,sources)
     if p['rule']==F.E.RULE:

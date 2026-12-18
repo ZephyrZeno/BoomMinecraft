@@ -23,6 +23,7 @@ def load(name, path):
     return module
 
 
+CLOCK = load('static_batch_clock', ROOT / 'scripts/normal-lambda-system-clock.py')
 C = load('static_batch_original_contract', ROOT / 'scripts/normal-lambda-source.py')
 RECORD = load('static_batch_original_record', ROOT / 'scripts/normal-lambda-shared-cp-source.py')
 ASM = load('static_batch_original_assembly', ROOT / 'scripts/normal-lambda-bulk-static-assembly.py')
@@ -73,8 +74,9 @@ def propose(sources, namespace, selection, requests, host_mirrors, class_path):
         bootstrap = [r for r in bootstrap if r['class_id'] == contract['bootstrap_member']['class_id']]
         require(len(bootstrap) == 1 and bootstrap[0]['diagnostic'] is None,
                 'Original bootstrap Class must have normal initialization eligibility')
-        proofs.append(dict(type_id=cid, original_targets=[selected(record['object_constructor'], selection),
-                                                         selected(contract['implementation_member'], selection)]))
+        member = contract['implementation_member']
+        target = CLOCK.selected(member, selection, require) if CLOCK.domain(contract) else selected(member, selection)
+        proofs.append(dict(type_id=cid, original_targets=[selected(record['object_constructor'], selection), target]))
         require(record['layout']['reference_prefix'] == len(contract['captures']) and
                 len(record['methods']) == 3, 'Exact original static reference Class layout')
         records.append(record)

@@ -51,7 +51,8 @@ def site(sources,host,constant):
         tuple(raw.cp[i][0]for i in args)==(16,15,16),'Standard MethodType/Handle/MethodType constants required')
     impl=C.handle(raw,args[1]);require(impl['reference_kind']==6,'Original static handle required')
     target=sources.lookup(host['origin']['loader'],impl['owner']);require(target is not None,'implementation_class_required')
-    if target['origin']['source_id']==host['origin']['source_id']:return INVENTORY.site(sources,host,constant)
+    if M.CLOCK.handle(impl) or target['origin']['source_id']==host['origin']['source_id']:
+        return INVENTORY.site(sources,host,constant)
     rows=F.X.occurrences(sources,host,constant)
     plan=_shared(sources,host,constant)if len(rows)>1 else M.site(sources,host,constant)
     require(module_domain(plan),'Public cross-source reference-only static domain required')

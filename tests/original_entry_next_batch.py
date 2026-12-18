@@ -129,6 +129,68 @@ class NextBatch(unittest.TestCase):
         self.assertIsNone(result['native'])
         self.assertFalse(result['execution_inferred'] or result['full_game_ready'])
 
+    def switch_to_dispatch(self, interface=False):
+        # static run(p.Missing receiver) { receiver.absent(); }
+        def utf(text):
+            return b'\1' + struct.pack('>H', len(text)) + text.encode('ascii')
+
+        pool = [utf('p/Owner'), b'\7\0\1', utf('java/lang/Object'), b'\7\0\3',
+                utf('run'), utf('(Lp/Missing;)V'), utf('Code'), utf('p/Missing'), b'\7\0\10',
+                utf('absent'), utf('()V'), b'\14\0\12\0\13',
+                (b'\13' if interface else b'\12') + b'\0\11\0\14']
+        code = bytes.fromhex('2a b9000d0100 b1' if interface else '2a b6000d b1')
+        attr = struct.pack('>HHI', 1, 1, len(code)) + code + bytes(4)
+        blob = bytes.fromhex('cafebabe 00000041') + struct.pack('>H', len(pool)+1) + b''.join(pool)
+        blob += struct.pack('>7H', 33, 2, 4, 0, 0, 1, 9)
+        blob += struct.pack('>4HI', 5, 6, 1, 7, len(attr)) + attr + bytes(2)
+        self.fx.blobs[0] = blob
+        digest = sha256(blob).hexdigest()
+        self.fx.classes[0]['origin']['sha256'] = digest
+        self.fx.selection['selected_methods']['10'].update(
+            descriptor='(Lp/Missing;)V', source_sha256=digest, code_sha256=sha256(code).hexdigest())
+        failures = [dict(class_id=1, kind=20, UID=10, PC=1, depth=7)]
+        self.runs = {k: run(k, 20, 0, failures) for k in 'abc'}
+        for item in self.runs.values():
+            for at in (16, 300, 564):
+                struct.pack_into('<I', item['report'], at, 1)
+            item['observation']['original_Context']['PC'] = item['observation']['heap']['PC'] = 1
+
+    def test_virtual_call_propagated_by_initializer_preserves_the_failed_class(self):
+        for interface in (False, True):
+            with self.subTest(interface=interface):
+                self.switch_to_dispatch(interface)
+                result = self.prepare()
+                self.assertEqual(result['kind'], 'runtime-context')
+                location = result['context_location']
+                self.assertEqual(location['operation']['opcode'], 185 if interface else 182)
+                self.assertEqual(location['member']['name'], 'absent')
+                self.assertEqual(result['class_failure_locations'], {1: location})
+                self.assertEqual(result['original_Context'], self.runs['a']['observation']['original_Context'])
+                self.assertIsNone(result['request'])
+                self.assertIsNone(result['native'])
+                self.assertNotIn('initializer', result)
+                self.assertFalse(result['execution_inferred'] or result['full_game_ready'])
+
+    def test_virtual_call_rejects_different_failure_site_or_unknown_class(self):
+        for change in (dict(PC=0), dict(class_id=42)):
+            self.switch_to_dispatch()
+            for item in self.runs.values():
+                item['observation']['class_failures']['rows'][0].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Inconsistent class failure'):
+                self.prepare()
+
+    def test_virtual_call_requires_matching_failure_across_runs(self):
+        self.switch_to_dispatch()
+        self.runs['c']['observation']['class_failures']['rows'][0]['PC'] = 0
+        with self.assertRaisesRegex(ValueError, 'Inconsistent image'):
+            self.prepare()
+
+    def test_unsupported_initializer_instruction_does_not_use_virtual_call_routing(self):
+        failure = dict(class_id=1, kind=20, UID=10, PC=0, depth=3)
+        self.runs = {k: run(k, 20, 0, [failure]) for k in 'abc'}
+        with self.assertRaisesRegex(ValueError, 'Expected getstatic'):
+            self.prepare()
+
     def test_unrelated_class_failure_does_not_identify_a_failed_interface(self):
         self.switch_to_interface()
         for item in self.runs.values():

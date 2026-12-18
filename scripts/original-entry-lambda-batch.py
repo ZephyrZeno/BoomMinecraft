@@ -17,6 +17,7 @@ def _load(name):
 
 D = _load('original-entry-diagnostic-batch')
 STATIC = _load('normal-lambda-static-inventory-source')
+CLOCK = _load('normal-lambda-system-clock')
 Q = D.BATCH.Q
 require = D.require
 
@@ -145,6 +146,13 @@ def _implementations(sources, selection, stop):
         uid = member['method']
         require(host['method_ids'].count(uid) == 1, 'Missing original static implementation')
         method, _, code = D.CODE._method(sources, host, host['method_ids'].index(uid), selection['selected_methods'])
+        if CLOCK.domain(plan):
+            require(code is None and not method['already_selected_Code'] and method['access'] == member['access']
+                    and method['origin']['sha256'] == member['class_sha256']
+                    and (method['name'], method['descriptor']) == (member['name'], member['descriptor']),
+                    'Different native System declaration')
+            CLOCK.selected(member, selection, require)
+            continue
         require(code and method['access'] & 8 and method['Code_SHA256'] == member['code_sha256']
                 and method['origin']['sha256'] == member['class_sha256'], 'Different implementation body')
         if not method['already_selected_Code']:
@@ -158,7 +166,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
             'Full dispatch and a positive compiler budget required')
     roots = _implementations(sources, selection, stop)
     if not roots:
-        # The factories still need lowering. A retained Code body has no new compiler request.
+        # Retained Java bodies and registered native entries need no bytecode replay.
         plans = [r['contract'] for r in stop['factories']]
         return dict(verified=True, factory_only=True, actual_build=stop['actual_build'],
                     actual_PE=stop['actual_PE'], entry=stop['actual_observation'],

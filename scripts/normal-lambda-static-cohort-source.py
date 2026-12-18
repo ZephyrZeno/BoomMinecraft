@@ -21,6 +21,7 @@ H=load('static_cohort_existing_reference','normal-lambda-initializer-source.py')
 E=load('static_cohort_existing_exact_int','normal-lambda-exact-primitive-source.py')
 X=load('static_cohort_original_occurrences','normal-lambda-shared-cp-source.py')
 C=H.C
+CLOCK=H.MODULE.CLOCK
 require=C.require
 SHARED_RULE='normal-lambda-shared-static-reference-v1'
 _shared,SHARED_SOURCE_INVERSE=H.project(C.site,[
@@ -111,7 +112,7 @@ def thread_factory(plan):
 
 
 def domain(plan):
-    if reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan):
+    if reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):
         return True
     return (plan['rule']in(C.RULE,SHARED_RULE,E.RULE)and plan['implementation']['reference_kind']==6
         and all(C.reference(t)or t in('I','F')for t in plan['captures'])
@@ -126,6 +127,8 @@ def site(sources,host,constant):
     rows=X.occurrences(sources,host,constant)
     if len(rows)>1:
         plan=_shared(sources,host,constant);require(plan['source_instructions']==rows,'Complete original shared CP occurrences required')
+    elif CLOCK.handle(impl):
+        plan=H.MODULE._cross_source_static_site(sources,host,constant,clock=True)
     elif C.method_type(raw,args[0])=='(J)J':
         plan=E.primitive_site(sources,host,constant)
         require(long_unary(plan),'Expected a noncapturing exact LongUnaryOperator')

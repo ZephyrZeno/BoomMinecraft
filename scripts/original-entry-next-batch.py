@@ -93,9 +93,15 @@ def _runtime_stop(runs, sources, selection, read_class, argc):
     result = dict(verified=True, actual_build=baseline[0], actual_PE=baseline[1], corroboration=observations,
                   context_location=outer, class_failure_locations=locations, request=None, native=None,
                   execution_inferred=False, full_game_ready=False)
-    if not failures:
-        # A provider may signal a runtime stop without a matching failed initializer.
-        # Keep the selected caller for diagnostics. Resolving an API needs separate evidence.
+    # A failed initializer can propagate the same virtual call context to Main.
+    # Its receiver and the original failing service are absent from this report.
+    dispatch = outer['operation']['opcode'] in (182, 185)
+    if dispatch and failures:
+        class_ids = {cls['id'] for cls in classes}
+        require(outer['member'] and locations.keys() <= class_ids
+                and all(location == outer for location in locations.values()),
+                'Inconsistent class failure at a virtual call')
+    if not failures or dispatch:
         return dict(result, kind='runtime-context', original_Context=context)
 
     field = outer['member']

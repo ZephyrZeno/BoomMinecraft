@@ -17,6 +17,8 @@ require = M.require
 
 
 def _supported(plan):
+    if M.STATIC.F.OLD.F.CLOCK.domain(plan):
+        return True
     if plan['interface']['name'] == 'java/util/concurrent/ThreadFactory':
         return M.STATIC.F.OLD.F.thread_factory(plan)
     if plan['captures']:

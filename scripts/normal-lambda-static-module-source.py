@@ -17,6 +17,7 @@ def _load(name,path):
     spec=importlib.util.spec_from_file_location(name,path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 
+CLOCK=_load('system_clock_contract',ROOT/'scripts/normal-lambda-system-clock.py')
 C=_load('public_static_original_source',ROOT/'scripts/normal-lambda-source.py')
 INSTANCE=_load('public_static_existing_module_annotation_predicates',ROOT/'scripts/normal-lambda-instance-source.py')
 require,reference,handle,method_type,source_member=C.require,C.reference,C.handle,C.method_type,C.source_member
@@ -29,12 +30,16 @@ POLICY.update(cross_source_public_concrete_static_targets=True,
     original_readable_exported_packages_only=True,original_loader_constraints_required=True,
     same_source_rule_delegated_unchanged=True,new_rule_prefix_policy_compatibility_proved=False)
 
-def _public_static_boundary(sources,host,target,member,args,result,interface):
+def _public_static_boundary(sources,host,target,member,args,result,interface,*,clock=False):
     require(host['origin']['source_id']!=target['origin']['source_id'],'cross_source_boundary_required')
     require(not target['origin'].get('generated') and not host['origin'].get('generated'),
         'original_host_and_target_required')
-    require(target['access']&1 and member['access']&9==9 and not member['access']&0x500
-        and member['code_sha256'],'public_concrete_declared_static_Java_target_required')
+    if clock:
+        require(target['access']==0x31 and CLOCK.declaration(member) and target['id']==member['class_id']
+                and target['origin']['sha256']==member['class_sha256'], 'Original System clock required')
+    else:
+        require(target['access']&1 and member['access']&9==9 and not member['access']&0x500
+            and member['code_sha256'],'public_concrete_declared_static_Java_target_required')
     require(interface['access']&1,'public_functional_interface_required_for_cross_source_rule')
     loader_keys=sources.summary['class_literals']['loader_keys']
     require(host['origin']['loader'] in loader_keys and target['origin']['loader'] in loader_keys
@@ -48,7 +53,7 @@ def _public_static_boundary(sources,host,target,member,args,result,interface):
     return dict(target_module_access=module_access,interface_module_access=interface_access,
         reference_loader_constraints=constraints,ordinary_target=ordinary)
 
-def _cross_source_static_site(sources,cls,constant):
+def _cross_source_static_site(sources,cls,constant,*,clock=False):
     raw=sources.raw(cls);loader=cls['origin']['loader']
     require(not cls['origin'].get('generated'),'original_host_required')
     tag,(bootstrap,nt)=raw.cp[constant];require(tag==18,'InvokeDynamic_constant_required')
@@ -86,14 +91,21 @@ def _cross_source_static_site(sources,cls,constant):
     target_cls=sources.lookup(loader,implementation['owner']);require(target_cls is not None,'implementation_class_required')
     require(bool(target_cls['access']&0x200)==implementation['interface'],'implementation_reference_tag_differs')
     target_member=source_member(sources,target_cls,implementation['name'],implementation['descriptor'])
-    require(target_member['access']&8 and not target_member['access']&0x500 and target_member['code_sha256'],
-        'concrete_original_static_Java_target_required')
+    if clock:
+        require(CLOCK.handle(implementation) and CLOCK.declaration(target_member) and not captures
+                and name=='getAsLong' and sam==dynamic=='()J', 'Exact System clock reference required')
+    else:
+        require(target_member['access']&8 and not target_member['access']&0x500 and target_member['code_sha256'],
+            'concrete_original_static_Java_target_required')
     same_host=target_cls['id']==cls['id']
     same_package=target_cls['origin']['loader']==loader and target_cls['name'].rpartition('/')[0]==cls['name'].rpartition('/')[0]
     require(same_host or not target_member['access']&2,'private_target_requires_same_original_lookup_host')
     require(target_member['access']&1 or same_package,'nonpublic_target_access_deferred')
     require(target_cls['access']&1 or same_package,'nonpublic_implementation_class_access_deferred')
-    boundary=_public_static_boundary(sources,cls,target_cls,target_member,target_args,target_result,interface)
+    if clock:
+        boundary=_public_static_boundary(sources,cls,target_cls,target_member,target_args,target_result,interface,clock=True)
+    else:
+        boundary=_public_static_boundary(sources,cls,target_cls,target_member,target_args,target_result,interface)
     bsm_cls=sources.lookup('bootstrap',BOOTSTRAP)
     require(bsm_cls is not None and bsm_cls['origin']['source_id']=='jdk:java.base' and not bsm_cls['origin'].get('generated'),
         'original_bootstrap_metafactory_class_required')
@@ -108,7 +120,10 @@ def _cross_source_static_site(sources,cls,constant):
             if method['name']=='<clinit>':initializers.append(parent['id'])
             if method['access']&0x400 and not method['access']&8:
                 abstract.add((method['name'],method['descriptor']))
-    require(abstract=={(name,sam)},'single_exact_erased_SAM_required')
+    if clock:
+        declaration=CLOCK.functional_interface(sources,interface,source_member,require)
+    else:
+        require(abstract=={(name,sam)},'single_exact_erased_SAM_required')
     require(not initializers,'SAM_interface_initializer_deferred')
     occurrences=[]
     for ident,method in zip(cls['method_ids'],raw.methods):
@@ -123,7 +138,7 @@ def _cross_source_static_site(sources,cls,constant):
     require((loader,generated) not in sources.names,'generated_class_name_collision')
     require(all(ord(c)<128 for c in generated+descriptor+name+sam+dynamic+implementation['owner']+implementation['name']+implementation['descriptor']),
         'non_ASCII_class_member_descriptor_encoding_deferred')
-    return dict(schema=1,rule=RULE,host=dict(class_id=cls['id'],name=cls['name'],origin=cls['origin']),constant=constant,
+    plan=dict(schema=1,rule=RULE,host=dict(class_id=cls['id'],name=cls['name'],origin=cls['origin']),constant=constant,
         source_instruction=occurrences[0],binding_label=f"boom_batch_call_{cls['id']}_{constant}_186",
         bootstrap=bsm,bootstrap_member=bsm_member,interface=dict(class_id=interface['id'],name=interface['name'],
             source_sha256=interface['origin']['sha256']),factory_descriptor=descriptor,captures=captures,
@@ -137,6 +152,10 @@ def _cross_source_static_site(sources,cls,constant):
         original_static_site_boundary='cross_source_public_static_only',
         module_identity='inherited_from_original_host_not_generated_source_id',generated_is_original=False,
         original_Java_Code_modified=False,assembled=False,linked=False,executed=False,game_started=False)
+    if clock:
+        plan.update(rule=CLOCK.RULE,sam_declaration=declaration)
+        require(CLOCK.domain(plan),'Invalid System clock source contract')
+    return plan
 
 def site(sources,cls,constant):
     raw=sources.raw(cls)

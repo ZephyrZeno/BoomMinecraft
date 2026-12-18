@@ -208,8 +208,8 @@ def _all_method_PCs(g, text):
             calls=[dict(PC=o['pc'], opcode=o['opcode'], member=raw.member(o['operand']['Constant']))
                    for o in ops if o['opcode'] in (182, 183, 184, 185)], return_PC=ops[-1]['pc'])
         if name == g['contract']['sam_name'] and g['contract']['sam_result'] == 'J':
-            check(method['descriptor'] == '(J)J' and ops[-1]['opcode'] == 173,
-                  'Expected an exact unary long return')
+            check(method['descriptor'] in ('(J)J', '()J') and ops[-1]['opcode'] == 173,
+                  'Expected an exact long return')
         elif name == g['contract']['sam_name'] and g['contract']['sam_result'] == 'V':
             check(method['descriptor'].endswith(')V') and ops[-1]['opcode'] == 177,
                   'Expected a void SAM return')
