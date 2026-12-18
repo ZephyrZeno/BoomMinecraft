@@ -1,5 +1,23 @@
 # 原生服务端的 JMX 初始化
 
+## 从内存管理器查询进入垃圾回收器注册（v1213）
+
+下一处停点对应的方法已单独译成汇编，覆盖全部 85 字节与 34 个指令位置，两次汇编的目标代码一致。还需接入 7 个接口调用点和 1 个虚方法调用点。本轮三次启动使用的程序尚未包含这段新代码。
+
+三次独立的 Windows x64 原生服务端启动均已越过 `MemoryImpl.getMemoryManagers0()`，停在 `PlatformMBeanProviderImpl$1.nameToMBeanMap()`。启动参数只有 `nogui`。系统初始化完成，游戏 `Main.main` 尚未调用，未创建世界。三次均返回 86，首个诊断为 131670，就绪类数依次为 1,942、1,943、1,942。
+
+### 内存管理对象
+
+[原版查询](https://github.com/openjdk/jdk21u/blob/master/src/java.management/share/classes/sun/management/MemoryImpl.java)保留了静态同步和缓存写入。两个查询分别调用[汇编适配器](../scripts/management-memory-beans.py)，通过原有的 `ManagementFactoryHelper` 工厂构造管理对象。当前[汇编堆](../native/runtime/heap.asm)有一个标记清扫回收器和一个堆内存池，对应名称为 `Boom Mark Sweep` 和 `Boom Heap`。池构造时的两个阈值传入 −1，表示当前不支持阈值通知。
+
+适配器先检查返回对象能否赋给目标接口，再分配具有原版类型信息的单元素数组。异常会保留在调用上下文里。两条路径均已[核对链接地址](../scripts/management-memory-linked.py)，本轮直接观察到的启动变化是越过管理器查询。尚未逐项验证池使用量、回收计数和耗时等查询。
+
+### 验证范围
+
+- 新增两个汇编入口，替换两个原生声明的诊断出口。程序共有 1,469 个目标文件、115,845 个栈保护点。本次复用 95,504 个已选原始方法，其中包含 JDK 和库代码。
+- [专项测试](../tests/management_memory_beans.py)检查原版缓存分支、构造参数、类型和链接目标。相关测试 625 项，扩展回归 3,393 项，均通过。
+- 隔离夹具使用真实汇编堆和类型化数组分配器，替换工厂和类型检查以注入故障。18 次调用覆盖正常和异常分支。保留数组根时元素存活，撤去根后数组和元素均可回收。普通启动使用原版工厂。
+
 ## 从操作系统管理组件进入内存管理器查询（v1212）
 
 Windows x64 原生服务端在相同的隔离环境中以 `nogui` 启动三次。三次均越过 `PlatformMBeanProviderImpl$3.nameToMBeanMap()`，随后在 `sun.management.MemoryImpl.getMemoryManagers0()` 处以诊断码 86 退出。系统初始化三阶段均完成，游戏 `Main.main` 尚未调用。未使用账号、JVM 或 GraalVM，未创建世界。
