@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 NIO 文件描述符初始化，当前停在查询 Windows 文件映射的对齐粒度，尚未执行游戏的 `main()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 NIO 文件映射参数查询，当前停在 JDK Flight Recorder 管理组件注册，尚未执行游戏的 `main()`。
 
 ## 文档
 

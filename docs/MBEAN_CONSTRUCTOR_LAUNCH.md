@@ -1,5 +1,33 @@
 # 原生服务端的 JMX 初始化
 
+## Windows 文件映射参数与 JFR 注册入口（v1217）
+
+三次原生服务端启动均越过 `FileDispatcherImpl` 的两个文件参数查询，随后停在 `FlightRecorderMXBeanProvider$SingleMBeanComponent.nameToMBeanMap()`。启动仅传入 `nogui`，无需账号。就绪类数依次为 1,956、1,957、1,956。三次均记录一个初始化失败的类，首个诊断为 51505，退出码为 86。游戏 `Main.main` 仍未调用，未创建世界。
+
+### 当前构建包含哪些方法
+
+按输入归档逐个核对类与方法字节码摘要。分母只包含有 Java 字节码的方法。原版服务端一行仅统计 `server-1.21.1.jar` 本身。
+
+| 输入 | 已选入构建 | 有字节码的方法 | 已选比例 |
+| --- | ---: | ---: | ---: |
+| 原版 1.21.1 服务端 | 10,312 | 55,392 | 18.62% |
+| JDK | 69,997 | 191,944 | 36.47% |
+| 其他依赖库 | 15,199 | 251,570 | 6.04% |
+
+原版服务端已选方法的字节码共 542,140 字节，占 2,373,202 字节的 22.84%。合计 95,508 个已选方法包含游戏入口。选入构建和实际执行分别记录，上述比例无法衡量进入世界、客户端渲染或整项工程的完成度。
+
+### 原生调用验证
+
+[汇编生成与链接检查](../scripts/nio-dispatcher-properties.py)核对原版静态初始化方法 PC 15、21 的调用和对应的两次字段写入。按 [OpenJDK 21 Windows 实现](https://github.com/openjdk/jdk21u/blob/master/src/java.base/windows/native/libnio/ch/FileDispatcherImpl.c)，映射粒度取自 [SYSTEM_INFO.dwAllocationGranularity](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-system_info)，直接传输长度上限为 2,147,483,646 字节。
+
+本机隔离测试通过独立的系统调用核实映射粒度为 65,536 字节，页大小为 4,096 字节。共验证 133 次带上下文调用和两次空指针调用。[相关测试](../tests/nio_dispatcher_properties.py)覆盖声明、指令顺序和字段身份。最终程序含 1,474 个目标文件、115,854 个栈保护点。
+
+### 下一批 JFR 依赖
+
+[普通方法依赖分析](../scripts/original-direct-virtual-batch.py)与 Lambda 分析共用继承方法检查。`Messages.message` 在 PC 45 调用的 `MessageFormat.format(Object)` 解析到已经选入的 `Format.format(Object)`。另有一处调用经子类自身访问直接父类的受保护 `final` 方法，[直接调用分析](../scripts/original-entry-call-batch.py)将其原始方法体列入待翻译清单。两次重新分析得到相同的 62 个方法和 162 处调用。清单包含 24 处 `invokedynamic`，另需 16 个接口调用点和 2 张接口分派表。此批尚未编译、链接或执行。
+
+专项测试 667 项、回归测试 3,426 项通过，包含[继承解析](../tests/original_inherited_virtual_batch.py)和[直接调用](../tests/original_entry_call_batch.py)的正反例。
+
 ## 从 IOUtil 初始化进入文件映射参数查询（v1216）
 
 三次无账号的 Windows x64 原生服务端启动均越过 `IOUtil.<clinit>`，停在 `FileDispatcherImpl.allocationGranularity0()`。三次启动都只使用 `nogui`，有 1,948 个类就绪、4 个类初始化失败。首个诊断为 52591，退出码为 86。系统初始化完成，游戏 `Main.main` 尚未调用，未创建世界。

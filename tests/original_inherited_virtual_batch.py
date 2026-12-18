@@ -77,6 +77,29 @@ class InheritedBatch(unittest.TestCase):
         self.base.methods[0]['access'] = 4
         self.assertEqual(self.plan()['additional_virtual_ids'], [11, 13])
 
+    def test_selected_inherited_final_does_not_require_a_virtual_table(self):
+        self.base.methods[0]['access'] = 17
+        self.selection['selected_methods']['11'] = self.base.selection(0)
+        with patch.object(M.Q.V, '_site', side_effect=AssertionError('unexpected virtual lookup')):
+            plan = self.plan()
+        self.assertFalse(plan['virtual_sites'])
+        self.assertEqual([(f['PC'], f['resolved_method']) for f in plan['inherited_final_calls']],
+                         [(1, 11), (5, 11)])
+        self.assertEqual([(r['target'], r['defining_class']) for r in plan['calls'] if r.get('inherited_final')],
+                         [(11, 0), (11, 0)])
+        self.assertNotIn('inherited_final', plan['calls'][-1])
+
+    def test_final_target_must_be_the_selected_body(self):
+        self.base.methods[0]['access'] = 17
+        self.selection['selected_methods']['11'] = dict(self.base.selection(0), code_sha256='0' * 64)
+        self.assertRaises(ValueError, self.plan)
+
+    def test_final_call_identity_must_survive_a_second_walk(self):
+        edge = dict(caller=12, PC=1, constant=4, opcode=182, kind='inherited-or-special-resolution')
+        binding = {(12, 1): dict(constant=4, resolved_method=11, resolved_owner=0)}
+        for change in [dict(PC=5), dict(opcode=183), dict(constant=5), dict(kind='virtual-dispatch')]:
+            self.assertRaises(ValueError, M.Q.bind_inherited_finals, [dict(edge, **change)], binding)
+
     def test_visibility_and_nonvirtual_methods(self):
         for access in (0, 2, 9, 17):
             with self.subTest(access=access):

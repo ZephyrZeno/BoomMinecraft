@@ -212,6 +212,22 @@ class EntryCalls(unittest.TestCase):
         parent.bodies[0] = bytes.fromhex('00 b1')
         self.assertRaises(ValueError, self.discover)
 
+    def test_protected_final_on_own_receiver_enqueues_the_parent_body(self):
+        self.inherited_call(access=0x14)
+        self.src.access = self.src.cls['access'] = 0x20
+        result = self.discover()
+        edge, = result['calls']
+        self.assertEqual((edge['protected_final_receiver'], edge['defining_class'], edge['target']), (1, 2, 20))
+        self.assertNotIn('final_receiver', edge)
+        self.assertEqual([r['UID'] for r in result['original_method_roots']], [10, 20])
+        self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+
+    def test_protected_final_requires_an_instance_method_with_code(self):
+        for flags in (4, 0x1c, 0x114, 0x414):
+            self.inherited_call(access=flags)
+            self.src.access = self.src.cls['access'] = 0x20
+            self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
     def test_overridable_or_different_receiver_keeps_dynamic_resolution(self):
         self.inherited_call()
         self.src.access = self.src.cls['access'] = 0x20

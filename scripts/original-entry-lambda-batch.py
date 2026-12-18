@@ -205,17 +205,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
             sites.append(site)
         if len(extra) == previous:
             break
-    finals = []
-    for edge in batch['calls']:
-        direct = final_calls.pop((edge['caller'], edge['PC']), None)
-        if direct is None:
-            continue
-        require(edge['kind'] == 'inherited-or-special-resolution' and edge['opcode'] == 182
-                and edge['constant'] == direct['constant'], 'Final call differs from the original instruction')
-        edge.update(kind='selected', target=direct['resolved_method'], defining_class=direct['resolved_owner'],
-                    inherited_final=True)
-        finals.append(direct)
-    require(not final_calls, 'Missing original final call')
+    finals = Q.bind_inherited_finals(batch['calls'], final_calls)
     requests = [dict(class_id=m['ClassID'], method_id=m['UID'], name=m['name'], descriptor=m['descriptor'],
                      class_sha256=m['origin']['sha256'], code_sha256=m['Code_SHA256'])
                 for m in batch['original_method_roots']]

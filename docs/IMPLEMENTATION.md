@@ -1,5 +1,9 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## Windows 文件映射参数与服务端方法统计（v1217）
+
+[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)列出原版服务端 JAR、JDK 与依赖库各自已选入构建的方法数，并记录文件映射查询和 JFR 注册的验证范围。
+
 ## NIO 文件描述符与向量 I/O 限制（v1216）
 
 [原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)说明了三个 NIO 原生方法如何接入汇编运行时，以及原版静态初始化推进到的 Windows 文件映射查询。

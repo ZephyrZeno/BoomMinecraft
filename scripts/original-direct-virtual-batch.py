@@ -60,6 +60,23 @@ def _dispatch_layer(sources, selection, cache, callers, include_interfaces, foll
     return sites, methods
 
 
+def bind_inherited_finals(calls, final_calls):
+    """Match inherited final declarations against the last complete direct walk."""
+    pending = dict(final_calls)
+    finals = []
+    for edge in calls:
+        direct = pending.pop((edge['caller'], edge['PC']), None)
+        if direct is None:
+            continue
+        require(edge['kind'] == 'inherited-or-special-resolution' and edge['opcode'] == 182
+                and edge['constant'] == direct['constant'], 'Final call differs from the original instruction')
+        edge.update(kind='selected', target=direct['resolved_method'], defining_class=direct['resolved_owner'],
+                    inherited_final=True)
+        finals.append(direct)
+    require(not pending, 'Missing original final call')
+    return finals
+
+
 def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False,
              follow_new_tables=False, follow_inherited=False):
     """Expand original dispatch targets without substituting direct calls.
@@ -81,8 +98,10 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     result = direct
     known = set(direct_ids)
     callers = direct['original_method_roots']
+    final_calls = {}
     while callers:
-        layer, methods = _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited)
+        layer, methods = _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited,
+                                         final_calls=final_calls)
         sites.extend(layer)
         previous_count = len(requested)
         for site in layer:
@@ -118,6 +137,8 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
             break
         callers = [m for m in result['original_method_roots'] if m['UID'] not in known]
         known = final_ids
+    if final_calls:
+        result['inherited_final_calls'] = bind_inherited_finals(result['calls'], final_calls)
     return dict(result, direct_method_ids=direct_ids, additional_virtual_ids=list(requested),
                 virtual_sites=sites, dispatch_sources=evidence, dispatch_rows_pruned=False,
                 actual_graph_installed=False, execution_inferred=False)
