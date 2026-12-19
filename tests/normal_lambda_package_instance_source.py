@@ -28,7 +28,7 @@ PRIVATE = load('package_lambda_unchanged_private_API', ROOT / 'scripts/normal-la
 
 
 def classfile(name, access, methods, *, target=None, target_name='clear',
-              handle_kind=5, bound=False, annotation=None):
+              handle_kind=5, bound=False, annotation=None, shared=False):
     """Encode small input Classes, including a real metafactory CP/attribute."""
     pool = API.C.Pool()
     this, parent = pool.cls(name), pool.cls('java/lang/Object')
@@ -49,6 +49,8 @@ def classfile(name, access, methods, *, target=None, target_name='clear',
         bootstrap = (pool.utf('BootstrapMethods'), info)
         body = (b'\x2a' if bound else b'') + b'\xba' + struct.pack('>H', constant) + b'\0\0\xb0'
         methods = list(methods) + [('factory', factory, 9, body)]
+        if shared:
+            methods.append(('<clinit>', '()V', 8, body[:-1] + b'\x57\xb1'))
     encoded = []
     for method_name, descriptor, flags, body in methods:
         attrs = []
@@ -68,7 +70,7 @@ def classfile(name, access, methods, *, target=None, target_name='clear',
 class FixtureSources:
     def __init__(self, directory, *, host_name='fixture/Host', target_name='fixture/Base',
                  target_access=0, target_loader='bootstrap', target_module=7, host_module=7,
-                 handle_kind=5, bound=False, annotation=None):
+                 handle_kind=5, bound=False, annotation=None, shared=False):
         self.root = directory
         self.classes, self.parsed, blobs = [], {}, {}
         self.names, self.types = {}, {}
@@ -76,7 +78,7 @@ class FixtureSources:
 
         def add(name, access, methods, *, loader='bootstrap', source_id='fixture', target=None):
             blob, constant = classfile(name, access, methods, target=target,
-                handle_kind=handle_kind, bound=bound, annotation=annotation if name == target_name else None)
+                handle_kind=handle_kind, bound=bound, shared=shared, annotation=annotation if name == target_name else None)
             ident = len(self.classes)
             raw = API.I.Source(blob)
             row = dict(id=ident, name=name, access=access, method_ids=list(range(100 + 10 * ident, 100 + 10 * ident + len(raw.methods))),
@@ -157,6 +159,29 @@ class PackageInstanceSourceTests(unittest.TestCase):
         calls = [op for op in API.I.stream(raw.code(sam)['bytes']) if op['opcode'] in (0xb6, 0xb7, 0xb8, 0xb9)]
         self.assertEqual([op['opcode'] for op in calls], [0xb6])
         self.assertEqual(raw.member(calls[0]['operand']['Constant'])['name'], 'clear')
+
+    def test_shared_constant_preserves_both_instructions_and_virtual_dispatch(self):
+        sources = self.fixture(shared=True)
+        with self.assertRaisesRegex(ValueError, 'shared_constant_pool'):
+            API.site(sources, sources.host, sources.constant)
+        plan = API.shared_site(sources, sources.host, sources.constant)
+        self.assertEqual(plan['rule'], API.SHARED_RULE)
+        self.assertEqual([r['name'] for r in plan['source_instructions']], ['factory', '<clinit>'])
+        self.assertEqual(plan['source_instruction'], plan['source_instructions'][0])
+        raw = API.I.Source(API.generated_class(plan))
+        calls = [op for op in API.I.stream(raw.code(raw.methods[-1])['bytes']) if op['opcode'] == 182]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(raw.member(calls[0]['operand']['Constant'])['name'], 'clear')
+
+    def test_shared_rule_requires_multiple_occurrences(self):
+        sources = self.fixture()
+        with self.assertRaisesRegex(ValueError, 'multiple_original_instructions'):
+            API.shared_site(sources, sources.host, sources.constant)
+
+    def test_shared_rule_keeps_module_check(self):
+        sources = self.fixture(shared=True, target_module=9)
+        with self.assertRaisesRegex(ValueError, 'runtime_package_module_differs|runtime_package_module_identity_differs'):
+            API.shared_site(sources, sources.host, sources.constant)
 
     def test_bound_receiver_stays_a_reference_field_without_eager_null_check(self):
         plan = self.site(bound=True)

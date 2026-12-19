@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 开始构造 MappedRegistry，停在 ObjectArrayList 初始化（v1235）
+
+同一份 Windows x64 原生服务端在三个隔离目录中以 `nogui` 启动，都进入了原版 `main`，越过了上轮的 `StrongKeyWeakValueEntry.Helper.copy()`。本次都在初始化内置注册表时以诊断码 86 退出。没有读取账号文件，没有创建世界或启动客户端。
+
+`MappedRegistry` 构造函数在字节码偏移 5 处创建 fastutil 的 `ObjectArrayList`，触发该类的静态初始化。偏移 26 处的 `invokedynamic` 要为 `ObjectArrayList::combine` 创建 `BinaryOperator`。这个调用和 `toListWithExpectedSize()` 偏移 28 处的调用共用常量池条目 172。对照原始字节码和可执行文件，两处都指向诊断行 4115。三次观察到的失败都在静态初始化过程，未观察到 `combine()` 方法体执行。
+
+三次退出时分别有 3,016、3,017、3,016 个类就绪。每次跟踪的 1,401 次原生内存分配均已释放，没有遗留监视器。
+
+自动流程已生成候选 Lambda 类，并把 `combine()` 和它调用的 `ObjectList.addAll()` 默认实现翻译为汇编。两个目标文件均通过双份汇编比对。19 个接收者对应的分派行都保留。仍需接入 Lambda 工厂和 3 个调用入口，继续处理 2 个待解析的方法，再用新程序验证启动。
+
 ## 读取链式条目后，复制条目时停在 copy（v1234）
 
 同一份 Windows x64 原生服务端在三个隔离目录中以 `nogui` 启动，均进入原版 `main`，越过了 `LinkedStrongKeyWeakValueEntry.getNext()`。三次都在内置注册表初始化期间以诊断码 86 退出，尚未创建世界或启动客户端。测试未读取账号文件。

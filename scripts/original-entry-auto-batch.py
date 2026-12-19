@@ -216,6 +216,13 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         records = _load('original-entry-record-batch')
         return records.prepare(sources, selection, runs, owner, assembly, read_class, argc=argc)
 
+    failures = first['observation'].get('class_failures', {}).get('rows', ())
+    if any(failure['class_id'] == cid for failure in failures):
+        factories = _load('original-entry-package-lambda')
+        if factories.matches(sources, sources.classes[cid], cp):
+            return factories.prepare(sources, selection, runs, owner, assembly, read_class,
+                                     argc=argc, max_methods=max_methods)
+
     nested = _load('original-nested-suppliers')
     if nested.receiver_bound(sources, selection, first['observation']['original_Context']):
         return nested.prepare(sources, selection, runs, owner, assembly, argc=argc, max_methods=max_methods)

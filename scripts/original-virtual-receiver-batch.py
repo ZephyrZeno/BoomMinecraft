@@ -40,7 +40,7 @@ def _object_target(selection, owner, raw, method, uid):
 
 def _inherited_owner(sources, symbolic, member, caller, *, allow_final=False):
     """Find the first class declaration without changing the symbolic receiver."""
-    cls, seen = symbolic, set()
+    cls, seen, hierarchy = symbolic, set(), []
     package = (caller['origin']['loader'], caller['Class'].rpartition('/')[0])
     same_package = True
     while cls is not None:
@@ -48,6 +48,7 @@ def _inherited_owner(sources, symbolic, member, caller, *, allow_final=False):
         require(cls['id'] not in seen and not origin.get('generated') and not cls['access'] & 0x200,
                 'Expected an acyclic chain of original classes')
         seen.add(cls['id'])
+        hierarchy.append(cls)
         same_package &= package == (origin['loader'], cls['name'].rpartition('/')[0])
         raw = sources.raw(cls)
         require(raw.name == cls['name'] and raw.access == cls['access']
@@ -63,8 +64,50 @@ def _inherited_owner(sources, symbolic, member, caller, *, allow_final=False):
                     and not flags & 0xa and (allow_final or not flags & 0x10),
                     'Expected an accessible inherited virtual method')
             return cls
-        cls = sources.lookup(origin['loader'], raw.parent) if raw.parent else None
-    raise ValueError('Missing inherited class declaration')
+        if not raw.parent:
+            break
+        cls = sources.lookup(origin['loader'], raw.parent)
+        require(cls and cls['name'] == raw.parent, 'Missing superclass')
+    return _default_owner(sources, hierarchy, member)
+
+
+def _default_owner(sources, hierarchy, member):
+    """Resolve a class Methodref to a unique maximally specific interface default."""
+    parents, declarations, active = {}, {}, set()
+
+    def visit(owner, name):
+        interface = sources.lookup(owner['origin']['loader'], name)
+        require(interface and interface['name'] == name and interface['access'] & 0x200
+                and not interface['origin'].get('generated'), 'Missing original superinterface')
+        uid = interface['id']
+        require(uid not in active, 'Cyclic superinterface')
+        if uid in parents:
+            return parents[uid] | {uid}
+        active.add(uid)
+        raw = sources.raw(interface)
+        require(raw.name == name and raw.access == interface['access']
+                and len(raw.methods) == len(interface['method_ids']), 'Wrong superinterface inventory')
+        hits = [m for m in raw.methods if (m['name'], m['descriptor']) ==
+                (member['name'], member['descriptor'])]
+        require(len(hits) <= 1, 'Duplicate interface declaration')
+        if hits and not hits[0]['access'] & 0xa:
+            flags = hits[0]['access']
+            require(flags & 1 and not flags & 0x110, 'Invalid interface method')
+            declarations[uid] = interface, bool(flags & 0x400)
+        ancestors = set()
+        for base in raw.interfaces:
+            ancestors.update(visit(interface, base))
+        active.remove(uid)
+        parents[uid] = ancestors
+        return ancestors | {uid}
+
+    for cls in hierarchy:
+        for name in getattr(sources.raw(cls), 'interfaces', ()):
+            visit(cls, name)
+    shadowed = set().union(*(parents[uid] for uid in declarations))
+    concrete = [owner for uid, (owner, abstract) in declarations.items() if uid not in shadowed and not abstract]
+    require(len(concrete) == 1, 'Missing or ambiguous inherited interface default')
+    return concrete[0]
 
 
 def selected_inherited_final(sources, selected, caller, edge):

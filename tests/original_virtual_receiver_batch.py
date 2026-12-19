@@ -15,6 +15,76 @@ M = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(M)
 
 
+class DefaultResolution(unittest.TestCase):
+    def setUp(self):
+        self.types, self.raw = {}, {}
+        self.sources = SimpleNamespace(lookup=lambda loader, name: self.types.get(name),
+                                       raw=lambda cls: self.raw[cls['name']])
+        self.ref = dict(name='combine', descriptor='()V', owner='List', interface=False)
+        self.caller = dict(origin=dict(loader='bootstrap'), Class='List', ClassID=0)
+        self.host = self.add('List', ['Parent', 'Child'], interface=False)
+        self.base = self.add('Parent', [], 1)
+        self.child = self.add('Child', ['Parent'])
+
+    def add(self, name, parents, flags=None, *, interface=True):
+        methods = [] if flags is None else [dict(name='combine', descriptor='()V', access=flags)]
+        access = 0x601 if interface else 0x21
+        self.raw[name] = SimpleNamespace(name=name, methods=methods, parent=None, access=access, interfaces=parents)
+        cls = dict(id=len(self.types), name=name, access=access, origin=dict(loader='bootstrap'),
+                   method_ids=[100 + len(self.types)] if methods else [])
+        self.types[name] = cls
+        return cls
+
+    def resolve(self):
+        return M._inherited_owner(self.sources, self.host, self.ref, self.caller)
+
+    def test_shared_parent_once(self):
+        self.assertEqual(self.resolve(), self.base)
+
+    def test_more_specific_default_wins(self):
+        specific = self.add('Child', ['Parent'], 1)
+        self.assertEqual(self.resolve(), specific)
+
+    def test_superclass_declaration_wins(self):
+        self.raw['List'].parent = 'Base'
+        base = self.add('Base', [], 1, interface=False)
+        self.assertEqual(self.resolve(), base)
+
+    def test_default_is_never_a_final_call(self):
+        edge = dict(kind='inherited-or-special-resolution', opcode=182, member=self.ref)
+        self.assertIsNone(M.selected_inherited_final(self.sources, {}, self.caller, edge))
+
+    def test_reabstracted_parent(self):
+        self.add('Child', ['Parent'], 0x401)
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_conflicting_defaults(self):
+        self.add('Child', [], 1)
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_invalid_interface_cycle(self):
+        self.raw['Parent'].interfaces.append('Child')
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_static_and_private_do_not_override(self):
+        self.add('Child', ['Parent'], 9)
+        self.assertEqual(self.resolve(), self.base)
+        self.add('Child', ['Parent'], 2)
+        self.assertEqual(self.resolve(), self.base)
+
+    def test_missing_parent(self):
+        self.raw['List'].parent = 'Missing'
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_missing_superinterface(self):
+        self.raw['Child'].interfaces.append('Missing')
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_wrong_kind_of_parent(self):
+        self.types['Parent']['access'] = 0x21
+        self.assertRaises(ValueError, self.resolve)
+
+
 class VirtualGroup(unittest.TestCase):
     def setUp(self):
         host = ClassFile('Host', 0, [(1, 'run', '(LBase;)V', 9, '2a b60001 b1'),

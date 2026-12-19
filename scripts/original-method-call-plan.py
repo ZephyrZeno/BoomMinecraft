@@ -73,9 +73,32 @@ def _original_calls(sources, request, methods, previous):
             'Incomplete expanded method selection')
     original = set(ids)
     calls = walk['calls']
+    if 'inherited_final_calls' in request:
+        _replay_inherited_finals(sources, previous, roots, calls, request['inherited_final_calls'])
     require([c for c in calls if c['caller'] in original] == request['calls'],
             'Original entry calls changed during selection')
     return calls
+
+
+def _replay_inherited_finals(sources, previous, roots, calls, evidence):
+    """Re-resolve each inherited final method from the original owner and Code."""
+    require(isinstance(evidence, list), 'Expected inherited final call records')
+    callers = {r['UID']: r for r in roots}
+    positions = {(r['caller'], r['PC']) for r in evidence}
+    require(len(positions) == len(evidence), 'Duplicate inherited final call')
+    direct = _load('original-direct-virtual-batch')
+    resolved = {}
+    for call in calls:
+        key = call['caller'], call['PC']
+        if key not in positions:
+            continue
+        require(call['caller'] in callers and key not in resolved, 'Unexpected inherited final caller')
+        definition = direct.V.selected_inherited_final(sources, previous, callers[call['caller']], call)
+        require(definition is not None, 'Inherited invocation still needs virtual dispatch')
+        resolved[key] = definition
+    require(resolved.keys() == positions, 'Unknown inherited final position')
+    require(direct.bind_inherited_finals(calls, resolved) == evidence,
+            'Inherited final declaration or selected implementation changed')
 
 
 def _direct(calls):
@@ -157,6 +180,8 @@ def replay(sources, request, methods, previous, current, delta, machine, dispatc
     available = set(machine['available_imports'])
     require(available.isdisjoint(machine['diagnostic_imports'] + machine['absent_imports']),
             'Conflicting import evidence')
+    require(all(r['label'] in available for r in request.get('inherited_final_calls', ())),
+            'Missing selected inherited final entry')
     specials, bindings, sites = {}, {}, {}
     remaining = Counter()
     for m in methods:

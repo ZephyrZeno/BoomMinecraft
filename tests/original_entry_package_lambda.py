@@ -1,0 +1,123 @@
+"""Exercise a shared virtual factory using a real classfile and synthetic entry reports."""
+from copy import deepcopy
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from normal_lambda_package_instance_source import FixtureSources, ROOT, load
+
+M = load('package_entry', ROOT / 'scripts/original-entry-package-lambda.py')
+AUTO = load('package_entry_auto', ROOT / 'scripts/original-entry-auto-batch.py')
+
+
+class PackageEntry(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=ROOT / '.boom', prefix='package-entry-test-')
+        self.addCleanup(tmp.cleanup)
+        self.sources = src = FixtureSources(Path(tmp.name), host_name='fixture/Base', shared=True)
+        host = src.host
+        self.target, self.peer, self.caller = host['method_ids']
+        self.label = f"boom_batch_call_{host['id']}_{src.constant}_186"
+        self.bank = dict(role='remaining-original-diagnostics')
+        self.text = (f"boom_diagnostic_row55 DWORD 55,3,{host['id']},{self.caller},{src.constant},186\n"
+                     f" QWORD OFFSET boom_diagnostic_label55,OFFSET boom_diagnostic_source55,0\n"
+                     f"PUBLIC {self.label}\n{self.label} PROC\n lea rdx,boom_diagnostic_row55\n"
+                     f" lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\n{self.label} ENDP\n")
+        selected = {}
+        for row in M.SHARED.occurrences(src, host, src.constant):
+            selected[str(row['method'])] = dict(class_id=host['id'], name=row['name'], descriptor=row['descriptor'],
+                                                code_sha256=row['code_sha256'], source_sha256=host['origin']['sha256'])
+        self.selection = dict(selected_methods=selected, dispatch_rows_pruned=False,
+                              unprovided_diagnostic_symbols=[self.label])
+        context = dict(kind=0xb001, PC=7, UID=52, depth=0)
+        report = bytearray(576)
+        words = {0: 0x52454d56, 4: 14, 28: 2, 32: 55, 76: 1, 272: 1, 276: 1, 280: 1,
+                 288: 1, 292: 2, 312: 55, 512: 1, 516: 1, 520: 2, 524: 4, 544: 1, 548: 1, 556: 1}
+        for offset, word in words.items():
+            struct.pack_into('<I', report, offset, word)
+        for offset in (12, 296, 560):
+            struct.pack_into('<4I', report, offset, 0xb001, 7, 52, 0)
+        heap = dict(context, diagnostic=55, cleanup=0, native_error=0, exit_before_reports=0, Main=[1, 1, 0])
+        failure = dict(class_id=host['id'], UID=self.caller, kind=0xb001, PC=0, depth=2)
+        obs = dict(verified=True, actual_build='build', actual_PE='image', original_Context=context,
+                   first_diagnostic_row=55, main_source_row=55, main_called=True, main_returned=False,
+                   Main_stages=heap['Main'], heap=heap, class_failures=dict(failed=1, rows=[failure]),
+                   natural_termination=True, timed_out=False, process_exit=86, context_row_drops=0,
+                   full_game_ready=False)
+        self.runs = {tag: dict(receipt=tag, observation=dict(deepcopy(obs), execution='run-' + tag),
+                               report=bytearray(report)) for tag in ['a', 'b']}
+        self.failure = self.runs['b']['observation']['class_failures']['rows'][0]
+
+    def read(self, cls):
+        with zipfile.ZipFile(self.sources.archive_paths['fixture']) as archive:
+            return archive.read(cls['origin']['jar_entry'])
+
+    def prepare(self):
+        with patch.object(M.LAMBDA.Q.V.I, '_cache', return_value={}):
+            return M.prepare(self.sources, self.selection, self.runs, self.bank, self.text, self.read)
+
+    def test_shared_factory_selects_original_body_only(self):
+        batch = self.prepare()
+        self.assertEqual(batch['kind'], 'package-instance-factory')
+        self.assertEqual(batch['stop']['original_Context']['UID'], 52)
+        self.assertEqual(batch['stop']['site']['UID'], self.caller)
+        self.assertFalse(batch['stop']['implementation_observed'])
+        self.assertEqual([r['method_id'] for r in batch['request']['compiler_requests']], [self.target])
+        self.assertTrue(batch['request']['virtual_factory_dispatch_required'])
+        self.assertFalse(batch['request']['factories_installed'])
+
+    def test_auto_route(self):
+        with patch.object(AUTO, '_load', return_value=M) as loader, patch.object(
+                M.LAMBDA.Q.V.I, '_cache', return_value={}):
+            batch = AUTO.prepare(self.sources, self.selection, self.runs, self.bank, self.text, self.read)
+        loader.assert_called_once_with('original-entry-package-lambda')
+        self.assertEqual(batch['request']['factory_label'], self.label)
+
+    def test_stopped_at_second_of_two_callers(self):
+        self.text = self.text.replace(f',{self.caller},', f',{self.peer},')
+        self.assertEqual(self.prepare()['stop']['caller']['original']['UID'], self.caller)
+
+    def test_missing_other_caller(self):
+        self.selection['selected_methods'].pop(str(self.peer))
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_peer_hash_changed(self):
+        self.selection['selected_methods'][str(self.peer)]['code_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_reports_disagree(self):
+        self.failure['PC'] = 1
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_same_execution_twice(self):
+        self.runs['b'] = self.runs['a']
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_non_initializer_call_rejected(self):
+        for run in self.runs.values():
+            run['observation']['class_failures']['rows'][0]['UID'] = self.peer
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_unknown_stub(self):
+        self.selection['unprovided_diagnostic_symbols'].clear()
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_stale_diagnostic(self):
+        self.text = self.text.replace(f',{self.caller},', ',999,')
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_missing_initialization(self):
+        for run in self.runs.values():
+            run['observation']['class_failures'] = dict(failed=0, rows=[])
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_pruned_dispatch(self):
+        self.selection['dispatch_rows_pruned'] = True
+        self.assertRaises(ValueError, self.prepare)
+
+
+if __name__ == '__main__':
+    unittest.main()

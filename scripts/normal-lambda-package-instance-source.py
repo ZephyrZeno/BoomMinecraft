@@ -89,7 +89,7 @@ def runtime_package_access(sources, host, target):
         custom_dynamic_loader_or_module_redefinition_proved=False)
 
 
-def _compile_rule():
+def _compile_rule(*, shared=False):
     original = inspect.getsource(BASE.instance_site)
     edits = [
         ("require(implementation['reference_kind'] in (5,9),'public_virtual_or_interface_implementation_required')",
@@ -101,6 +101,13 @@ def _compile_rule():
         ("access_proof='public_declared_instance_member_with_original_module_and_loader_identity'",
          "access_proof='nonpublic_nonprivate_instance_with_equal_runtime_package_loader_and_module'"),
     ]
+    if shared:
+        edits.extend([
+            ("require(len(occurrences)==1,'shared_constant_pool_entry_multiple_instructions_deferred')",
+             "require(len(occurrences)>1,'multiple_original_instructions_required')"),
+            ('source_instruction=occurrences[0],binding_label=',
+             'source_instruction=occurrences[0],source_instructions=occurrences,binding_label='),
+        ])
     changed = original
     for before, after in edits:
         require(changed.count(before) == 1, 'original_instance_source_boundary_changed')
@@ -111,7 +118,7 @@ def _compile_rule():
         inverse = inverse.replace(after, before, 1)
     require(inverse == original and ast.dump(ast.parse(inverse), include_attributes=False) ==
         ast.dump(ast.parse(original), include_attributes=False), 'whole_original_instance_function_inverse_differs')
-    namespace = dict(BASE.__dict__, RULE=RULE, POLICY=POLICY, runtime_package_access=runtime_package_access)
+    namespace = dict(BASE.__dict__, RULE=SHARED_RULE if shared else RULE, POLICY=POLICY, runtime_package_access=runtime_package_access)
     exec(compile(changed, str(Path(__file__).resolve()), 'exec'), namespace)
     proof = dict(original_public_API=artifact(BASE.__file__), new_API=artifact(__file__),
         original_function_SHA256=hashlib.sha256(original.encode()).hexdigest(),
@@ -125,7 +132,14 @@ def _compile_rule():
     return namespace['instance_site'], proof
 
 
+SHARED_RULE = 'normal-lambda-shared-cp-package-instance-reference-v1'
 _SITE, SOURCE_INVERSE = _compile_rule()
+_SHARED_SITE, SHARED_SOURCE_INVERSE = _compile_rule(shared=True)
+
+
+def shared_site(sources, host, constant):
+    """Use one virtual factory for all bytecode occurrences of a shared constant."""
+    return _SHARED_SITE(sources, host, constant)
 
 
 def site(sources, host, constant):
@@ -133,7 +147,7 @@ def site(sources, host, constant):
 
 
 def generated_class(plan):
-    require(plan['rule'] == RULE and plan['implementation']['reference_kind'] == 5,
+    require(plan['rule'] in (RULE, SHARED_RULE) and plan['implementation']['reference_kind'] == 5,
         'exact_runtime_package_instance_plan_required')
     return BASE.generated_class(plan)
 

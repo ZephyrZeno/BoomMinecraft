@@ -245,6 +245,87 @@ def replay(fixture, imports=(), sites=None, new_sites=None):
     return C.replay(fixture, fixture.request, fixture.methods, previous, current, delta, machine, {})
 
 
+class InheritedFinalCalls(unittest.TestCase):
+    raw = ExpandedCalls.raw
+    lookup = ExpandedCalls.lookup
+    add = ExpandedCalls.add
+
+    def setUp(self):
+        self.host = ClassFile('Host', 0, [(10, 'use', '(LChild;)V', 9, '2a b60001 2a b60001 b1')])
+        self.base = ClassFile('Base', 1, [(20, 'read', '()V', 0x11, 'b1')])
+        self.child = ClassFile('Child', 2, [])
+        self.middle = ClassFile('Middle', 3, [])
+        self.child.parent, self.middle.parent = self.middle.name, self.base.name
+        self.host.refs[1] = dict(owner='Child', name='read', descriptor='()V', interface=False)
+        self.files = {f.name: f for f in (self.host, self.base, self.child, self.middle)}
+        self.classes = [f.cls for f in self.files.values()]
+        self.previous = {'20': self.base.selection(0)}
+        start = C.SOURCE._method(self, self.host.cls, 0, self.previous)[0]
+        self.request = C.SOURCE.discover_roots(self, dict(selected_methods=self.previous), [start])
+        self.request['dispatch_rows_pruned'] = False
+        self.methods, self.added = [], {}
+        self.add(self.host, 0)
+        self.finals = []
+        for edge in self.request['calls']:
+            edge.update(kind='selected', inherited_final=True, defining_class=1, target=20)
+            self.finals.append(dict(caller=10, PC=edge['PC'], end_PC=edge['PC'] + 3, constant=1,
+                                    symbolic_owner=2, resolved_owner=1, resolved_index=0,
+                                    resolved_method=20, label='boom_m20',
+                                    class_sha256=self.previous['20']['source_sha256'],
+                                    code_sha256=self.previous['20']['code_sha256']))
+        self.request['inherited_final_calls'] = self.finals
+
+    def plan(self):
+        return replay(self, ['boom_m20'])
+
+    def test_repeated_pool_entry_keeps_each_pc(self):
+        before = deepcopy(self.request)
+        sites = self.plan()[10]
+        self.assertEqual([(r['PC'], r['end_PC'], r['label']) for r in sites],
+                         [(1, 4, 'boom_m20'), (5, 8, 'boom_m20')])
+        self.assertTrue(all(r['inherited_final'] and r['member']['owner'] == 'Child' for r in sites))
+        self.assertEqual(self.request, before)
+
+    def test_missing_machine_import(self):
+        self.assertRaises(ValueError, replay, self)
+
+    def test_missing_or_duplicate_evidence(self):
+        for records in [[], self.finals[:1], self.finals * 2, self.finals[::-1]]:
+            with patch.dict(self.request, inherited_final_calls=records), self.assertRaises(ValueError):
+                self.plan()
+
+    def test_finality_is_rechecked(self):
+        self.base.methods[0]['access'] = 1
+        self.assertRaises(ValueError, self.plan)
+
+    def test_changed_class_or_code(self):
+        for key in ('code_sha256', 'source_sha256'):
+            with patch.dict(self.previous['20'], {key: '0' * 64}), self.assertRaises(ValueError):
+                self.plan()
+
+    def test_no_fallback_to_unselected_method(self):
+        self.previous.clear()
+        self.assertRaises(ValueError, self.plan)
+
+    def test_intermediate_declaration_wins(self):
+        override = ClassFile('Middle', 3, [(30, 'read', '()V', 0x11, 'b1')])
+        self.files['Middle'] = override
+        self.classes[3] = override.cls
+        self.previous['30'] = override.selection(0)
+        self.assertRaises(ValueError, self.plan)
+
+    def test_call_metadata_is_rebuilt(self):
+        for key, replacement in dict(PC=2, end_PC=5, caller=100, constant=7, resolved_owner=3,
+                                     symbolic_owner=3, resolved_method=30, resolved_index=1, label='boom_m30',
+                                     class_sha256='a' * 64, code_sha256='b' * 64).items():
+            with self.subTest(field=key), patch.dict(self.finals[0], {key: replacement}):
+                self.assertRaises(ValueError, self.plan)
+
+    def test_changed_methodref_keeps_original_evidence_invalid(self):
+        self.host.refs[1]['owner'] = 'Middle'
+        self.assertRaises(ValueError, self.plan)
+
+
 class ExternalCalls(unittest.TestCase):
     raw = ExpandedCalls.raw
     lookup = ExpandedCalls.lookup
