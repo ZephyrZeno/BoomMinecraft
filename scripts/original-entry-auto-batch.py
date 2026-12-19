@@ -95,24 +95,45 @@ def _new_interface(sources, selection, stop, seed, limit):
     return plan
 
 
-def _constructor_predicates(sources, selection, stop, seed, limit):
-    """Group installed boolean queries called by the same original constructor."""
+def _selector(raw, body):
+    """Recognize this.query(Owner.VALUE) returning int, with no other instructions."""
+    code = body['bytes']
+    if len(code) != 8 or code[:2] != b'\x2a\xb2' or code[4] != 182 or code[7] != 172:
+        return None
+    field = raw.member(int.from_bytes(code[2:4], 'big'))
+    query = raw.member(int.from_bytes(code[5:7], 'big'))
+    desc = field['descriptor']
+    if ('interface' in field or desc != f"L{field['owner']};" or query.get('interface') is not False
+            or query['owner'] != raw.name or query['descriptor'] != f'({desc})I'):
+        return None
+    return query
+
+
+def _constructor_queries(sources, selection, stop, seed, limit):
+    """Group boolean predicates or integer queries sharing a static argument type and callee."""
     location = stop.get('context_location') or {}
     host, at = location.get('original') or {}, location.get('operation') or {}
     target = stop['target']
-    if (host.get('name') != '<init>' or at.get('opcode') != 182
-            or target['descriptor'] != '()Z' or target['ClassID'] != host['ClassID']
-            or not location.get('member') or location['member']['owner'] != host['Class']
+    desc = target.get('descriptor')
+    if (host.get('name') != '<init>' or at.get('opcode') != 182 or desc not in ('()Z', '()I')
+            or (desc == '()Z' and target['ClassID'] != host['ClassID'])
+            or not location.get('member') or location['member']['owner'] != target['Class']
+            or (desc == '()I' and (target['Code_length'] != 8 or target['access'] & 0x528))
             or len(seed['original_method_roots']) >= limit):
         return None
     batch = ENTRY.DIAG.BATCH
     calls, virtual = batch.Q.B, batch.Q.V
     selected = selection['selected_methods']
     cls, _, raw, body = virtual.V._original(sources, host, selected)
+    owner, _, declaration, original = virtual.V._original(sources, target, selected)
+    if desc == '()I':
+        query = _selector(declaration, original)
+        if query is None:
+            return None
     context = stop['original_Context']
     require(host['already_selected_Code'] and (host['UID'], at['pc']) == (context['UID'], context['PC'])
             and seed['compiler_requests'] == ENTRY.DIAG.REPLAY.requests(stop, seed),
-            'Changed constructor or original predicate request')
+            'Changed constructor or original query request')
     cache = virtual.I._cache(sources)
     observed, sites, extra = None, [], {}
     known = {row['UID'] for row in seed['original_method_roots']}
@@ -121,10 +142,10 @@ def _constructor_predicates(sources, selection, stop, seed, limit):
             continue
         cp = op['operand']['Constant']
         member = raw.member(cp)
-        if member['owner'] != raw.name or member['descriptor'] != '()Z':
+        if member['owner'] != declaration.name or member['descriptor'] != desc:
             continue
         edge, _ = calls._resolve(sources, selected, host, raw, op)
-        if edge['kind'] != 'virtual-dispatch':
+        if edge['kind'] != 'virtual-dispatch' or edge['defining_class'] != owner['id']:
             continue
         label = f"boom_batch_call_{cls['id']}_{cp}_182"
         if label not in selection['selected_dispatch_sites']:
@@ -139,8 +160,8 @@ def _constructor_predicates(sources, selection, stop, seed, limit):
         uid = edge['target']
         if uid in known or uid in extra or uid not in site['groups'] or str(uid) in selected:
             continue
-        item, _, code = calls._method(sources, cls, cls['method_ids'].index(uid), selected)
-        if code is None or item['access'] & 0x528:
+        item, _, code = calls._method(sources, owner, owner['method_ids'].index(uid), selected)
+        if code is None or item['access'] & 0x528 or (desc == '()I' and _selector(declaration, code) != query):
             continue
         # A peer's own table may contain overrides or errors. Keep it intact and
         # only request the declaration that the original table can dispatch to.
@@ -158,7 +179,7 @@ def _constructor_predicates(sources, selection, stop, seed, limit):
     for key, field in (('original_method_roots', 'UID'), ('calls', 'caller')):
         plan[key].sort(key=lambda row: order.get(row[field], len(order)))
         require([row for row in plan[key] if row[field] in known] == seed[key],
-                'Changed original predicate dependencies')
+                'Changed original query dependencies')
     plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
                 constructor_sites=sites, constructor_peer_ids=list(extra))
     plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
@@ -180,9 +201,10 @@ def _group_methods(sources, selection, result, read_class, limit):
         return result
     seed, stop = result['request'], result['stop']
     target = stop['target']
-    predicates = _constructor_predicates(sources, selection, stop, seed, limit)
-    if predicates is not None:
-        return _expanded(result, predicates, 'constructor-predicates', limit)
+    queries = _constructor_queries(sources, selection, stop, seed, limit)
+    if queries is not None:
+        mode = 'constructor-predicates' if target['descriptor'] == '()Z' else 'constructor-selectors'
+        return _expanded(result, queries, mode, limit)
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result

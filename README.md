@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 Guava 缓存初始化，当前在初始化方块碰撞形状时停在 `BitSetDiscreteVoxelShape.fill()`，尚未创建世界。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `fill()`，当前在构造 `ArrayVoxelShape` 时停在 `DiscreteVoxelShape.getXSize()`，尚未创建世界。
 
 ## 文档
 

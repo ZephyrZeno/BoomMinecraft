@@ -631,3 +631,106 @@ class ConstructorPredicates(unittest.TestCase):
         self.seed['compiler_requests'][1]['name'] = 'other'
         with self.assertRaises(ValueError):
             self.group()
+
+
+class ConstructorSelectors(unittest.TestCase):
+    def setUp(self):
+        from original_entry_dispatch_batch import ClassFile
+        caller = ClassFile('Holder', 0, [
+            (20, '<init>', '(LGrid;)V', 1, '2b b60001 57 2b b60002 57 2b b60002 57 b1'),
+        ])
+        self.grid = grid = ClassFile('Grid', 1, [
+            (21, 'first', '()I', 1, '2a b20001 b60003 ac'),
+            (22, 'second', '()I', 1, '2a b20002 b60003 ac'),
+            (23, 'read', '(LKey;)I', 1, '04 ac'),
+        ])
+        grid.refs = {1: dict(owner='Key', name='A', descriptor='LKey;'),
+                     2: dict(owner='Key', name='B', descriptor='LKey;'),
+                     3: dict(owner='Grid', name='read', descriptor='(LKey;)I', interface=False)}
+        files = {f.name: f for f in (caller, grid)}
+        self.sources = SimpleNamespace(classes=[caller.cls, grid.cls], raw=lambda cls: files[cls['name']],
+                                       lookup=lambda loader, name: files[name].cls if name in files else None)
+        sites, tables = {}, {}
+        for cp, host, callers in [(1, caller, [20]), (2, caller, [20]), (3, grid, [21, 22])]:
+            cid = host.cls['id']
+            method = grid.methods[cp - 1]
+            host.refs[cp] = dict(owner='Grid', name=method['name'], descriptor=method['descriptor'], interface=False)
+            label = f'boom_batch_call_{cid}_{cp}_182'
+            sites[label] = dict(label=label, caller_class=cid, caller_methods=callers, constant=cp,
+                                class_sha256=host.cls['origin']['sha256'], opcode=182, descriptor=method['descriptor'],
+                                diagnostic=None, resolved_method=20 + cp, table=cp,
+                                dispatch=dict(symbolic_owner=1, resolved_owner=1, resolved_index=cp - 1,
+                                              receiver_constraint=1, interface=False))
+            tables[cp] = dict(id=cp, resolved_method=20 + cp, interface=False, array_target=None,
+                              diagnostic=None, rows=[dict(receiver=1, target=20 + cp, error=0),
+                                                     dict(receiver=2, target=None, error=14)])
+        cache = SimpleNamespace(site=sites.__getitem__, table=tables.__getitem__)
+        patcher = patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value=cache)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        selected = {'20': caller.selection(0)}
+        self.selection = dict(selected_methods=selected, dispatch_rows_pruned=False,
+                              selected_dispatch_sites={k: deepcopy(v) for k, v in sites.items() if v['caller_class'] == 0},
+                              selected_dispatch_tables={str(t): deepcopy(tables[t]) for t in [1, 2]},
+                              unprovided_diagnostic_symbols=['boom_m21', 'boom_m22'])
+        calls = M.ENTRY.DIAG.BATCH.Q.B
+        host, _, body = calls._method(self.sources, caller.cls, 0, selected)
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True,
+                         target=calls._method(self.sources, grid.cls, 0, selected)[0],
+                         diagnostic=dict(canonical_symbol='boom_m21'), actual_observation='run',
+                         actual_build='original', actual_PE='image', original_Context=dict(UID=20, PC=1),
+                         context_location=dict(original=host, operation=list(calls.IR.stream(body['bytes']))[1],
+                                               member=caller.refs[1]))
+        seed = M.ENTRY.DIAG.prepare(self.sources, self.selection, self.stop)
+        self.result = dict(kind='bytecode', stop=self.stop, request=seed)
+
+    def group(self, limit=16):
+        return M._group_methods(self.sources, self.selection, self.result, None, limit)
+
+    def test_shared_call_with_two_static_arguments(self):
+        before = deepcopy((self.result, self.selection))
+        grouped = self.group()
+        self.assertEqual(grouped['expansion'], 'constructor-selectors')
+        plan = grouped['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [21, 23, 22])
+        self.assertEqual([s['PC'] for s in plan['constructor_sites']], [1, 6, 11])
+        self.assertEqual(plan['constructor_peer_ids'], [22])
+        self.assertEqual([r['caller'] for r in plan['calls']], [21, 22])
+        self.assertTrue(all(s['error_rows'] == [dict(receiver=2, target=None, error=14)]
+                            for s in plan['virtual_sites'] + plan['constructor_sites']))
+        self.assertEqual((self.result, self.selection), before)
+        self.assertFalse(plan['execution_inferred'] or plan['dispatch_rows_pruned'])
+
+    def test_limit_preserves_complete_request(self):
+        self.assertIs(self.group(2), self.result)
+
+    def test_different_helper_is_skipped(self):
+        self.grid.refs[4] = dict(self.grid.refs[3], name='other')
+        self.grid.bodies[1] = bytes.fromhex('2a b20002 b60004 ac')
+        self.assertIs(self.group(), self.result)
+
+    def test_field_type_and_owner_must_agree(self):
+        for change in (dict(owner='Other'), dict(descriptor='I'), dict(interface=False)):
+            with self.subTest(change=change), patch.dict(self.grid.refs[2], change):
+                self.assertIs(self.group(), self.result)
+
+    def test_field_load_must_be_static(self):
+        self.grid.bodies[1] = bytes.fromhex('2a b40002 b60003 ac')
+        self.assertIs(self.group(), self.result)
+
+    def test_uninstalled_peer_is_not_requested(self):
+        del self.selection['selected_dispatch_sites']['boom_batch_call_0_2_182']
+        self.assertIs(self.group(), self.result)
+
+    def test_missing_diagnostic_is_not_a_pending_entry(self):
+        self.selection['unprovided_diagnostic_symbols'].remove('boom_m22')
+        self.assertIs(self.group(), self.result)
+
+    def test_inconsistent_table_fails(self):
+        self.selection['selected_dispatch_tables']['2']['rows'].pop()
+        with self.assertRaises(ValueError):
+            self.group()
+
+    def test_already_selected_method_is_retained(self):
+        self.selection['selected_methods']['22'] = self.grid.selection(1)
+        self.assertIs(self.group(), self.result)
