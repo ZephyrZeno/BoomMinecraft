@@ -25,6 +25,8 @@ def _supported(plan):
         return False
     if plan['interface']['name'] == 'java/security/PrivilegedAction':
         return M.STATIC.F.OLD.F.privileged_action(plan)
+    if plan['interface']['name'] == 'java/util/function/ToIntFunction':
+        return M.STATIC.F.OLD.F.reference_to_int(plan)
     if plan['interface']['name'] == 'java/util/function/LongUnaryOperator':
         return M.STATIC.F.OLD.F.long_unary(plan)
     if plan['interface']['name'] == 'java/lang/Thread$UncaughtExceptionHandler':

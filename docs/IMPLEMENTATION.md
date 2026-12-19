@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 接入注册表键集合，支持返回整数的静态回调（v1245）
+
+将 `MappedRegistry.keySet()` 的 5 条指令编译并链接到原生服务端。新调用入口复用 `Map.keySet()` 的 1,812 条接收者记录。[引用传递校验器](../scripts/original-reference-field-dispatch.py)对照原始字节码检查字段读取、空引用分支、接口调用、静态包装和异常出口。已核对两个接收者的字段偏移及 `Collections.unmodifiableSet()` 的参数与返回值。
+
+[静态回调生成器](../scripts/normal-lambda-static-cohort-source.py)新增无捕获的 `ToIntFunction` 支持，允许静态实现接收实例化参数类型或 `Object`。即使实现接收 `Object`，仍按原始方法类型生成必要的强制转换。汇编后端按 32 位整数写回结果，并核对生成类的 `ireturn` 和原始指令位置。
+
+新增 23 项测试，3,841 项回归测试通过。[启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)区分了本次运行的程序和待链接的回调。
+
 ## 核对生命周期合并方法的字段读取与类型检查（v1244）
 
 将 `Lifecycle.add()` 的 32 条原始字节码指令编译并链接到原生服务端。[字段与类型校验器](../scripts/original-typed-reads-linked.py)逐项核对了 4 处静态引用读取、2 处 `Lifecycle$Deprecated.since` 整数字段读取、3 处 `instanceof` 和 2 处 `checkcast`。同时检查了操作数栈位置、字段宽度、类型表及发生异常时保存的原始方法和指令位置。

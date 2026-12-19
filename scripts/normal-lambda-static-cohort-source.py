@@ -48,6 +48,28 @@ def reference_consumer(plan):
             == '(' + args[0] + ')V' and plan['implementation_member']['descriptor'] == target['descriptor'])
 
 
+def reference_to_int(plan):
+    """Match a noncapturing ToIntFunction with no boxing or numeric conversion."""
+    obj = 'Ljava/lang/Object;'
+    if (plan.get('rule') != C.RULE or plan.get('captures') != []
+            or plan.get('interface', {}).get('name') != 'java/util/function/ToIntFunction'
+            or plan.get('factory_descriptor') != '()Ljava/util/function/ToIntFunction;'
+            or plan.get('sam_name') != 'applyAsInt' or plan.get('sam_descriptor') != '(' + obj + ')I'
+            or plan.get('sam_arguments') != [obj] or not all(plan.get(k) == 'I' for k in
+                ('sam_result', 'instantiated_result', 'implementation_result'))):
+        return False
+    actual, args = plan.get('instantiated_arguments', []), plan.get('implementation_arguments', [])
+    if len(actual) != 1 or not C.reference(actual[0]) or args not in (actual, [obj]):
+        return False
+    # The instantiated type can be narrower than both erased signatures.
+    # That checkcast must survive even when the target accepts Object.
+    target, member = plan['implementation'], plan['implementation_member']
+    return (target['reference_kind'] == 6 and member['access'] & 0x508 == 8
+            and plan['instantiated_descriptor'] == '(' + actual[0] + ')I'
+            and target['descriptor'] == member['descriptor'] == '(' + args[0] + ')I'
+            and (member['owner'], member['name']) == (target['owner'], target['name']))
+
+
 def privileged_action(plan):
     """A noncapturing PrivilegedAction returning an exact reference through run()."""
     result = plan.get('implementation_result')
@@ -130,6 +152,8 @@ def thread_factory(plan):
 
 
 def domain(plan):
+    if reference_to_int(plan):
+        return True
     if reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):
         return True
     return (plan['rule']in(C.RULE,SHARED_RULE,E.RULE)and plan['implementation']['reference_kind']==6

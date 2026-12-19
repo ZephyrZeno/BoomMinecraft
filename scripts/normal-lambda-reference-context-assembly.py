@@ -33,6 +33,7 @@ def body(generated, sources):
         check(original['rule'] == F.C.RULE and F.domain(original),
               'Original ordinary static reference contract required')
     F.verify_contract(sources, original)
+    int_callback = original['sam_result'] == 'I' and F.reference_to_int(original)
     void_callback = handler or (original['sam_result'] == 'V' and F.reference_consumer(original))
     try:
         host = sources.classes[original['host']['class_id']]
@@ -42,18 +43,18 @@ def body(generated, sources):
             original['implementation_member'], interface,
             original['implementation_arguments'], original['implementation_result'])
     except ValueError:
-        if void_callback:
+        if void_callback or int_callback:
             raise
         # Existing contracts outside the ordinary exact-static access domain
         # retain their previous renderer and its separately stated scope.
         return STATIC.body(generated, sources)
     if boundary['ordinary_target']['CallerSensitive']:
-        check(not void_callback, 'Caller-sensitive void callback')
+        check(not (void_callback or int_callback), 'Caller-sensitive callback')
         return STATIC.body(generated, sources)
     check(all(F.C.reference(t) for t in original['captures'] + original['sam_arguments'] + original['instantiated_arguments'])
-          and (void_callback or all(F.C.reference(original[key]) for key in
+          and (void_callback or int_callback or all(F.C.reference(original[key]) for key in
                                ('sam_result', 'instantiated_result', 'implementation_result'))),
-          'Reference captures and arguments with a reference result or exact void return required')
+          'Expected a reference result or a supported void or integer callback')
     before = hashlib.sha256(json.dumps(generated, sort_keys=True).encode()).hexdigest()
     blob = B.SOURCE.S.checked(generated['class_file']).read_bytes()
     class_proof = VERIFY.semantics(blob, original, generated)
@@ -91,7 +92,11 @@ def body(generated, sources):
     text, PCs = B._all_method_PCs(generated, text)
     check(before == hashlib.sha256(json.dumps(generated, sort_keys=True).encode()).hexdigest(),
           'Recorded rule, provenance, identities and Class metadata must remain unchanged')
-    return text, dict(proof, capability='ordinary-static-reference-full-Context32-v1',
+    if int_callback:
+        check(text.count(' mov eax,eax\n mov QWORD PTR [rsp+320],rax\n') == 1,
+              'Expected a single 32-bit callback result stored in the Java value cell')
+    capability = 'static-reference-to-int-v1' if int_callback else 'ordinary-static-reference-full-Context32-v1'
+    return text, dict(proof, capability=capability,
         recorded_rule=original['rule'], ordinary_static_boundary=boundary,
         reference_body_Source_inverse=dict(edits=edits, whole_previous_function_inverse=True),
         recorded_contract_and_provenance_unchanged=True,
