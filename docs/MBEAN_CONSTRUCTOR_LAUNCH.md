@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 创建映射条目后，读取停在 getHash（v1232）
+
+同一份 Windows x64 原生服务端在三个隔离目录中以 `nogui` 启动，均进入原版 `main`，越过 `StrongKeyWeakValueEntry.Helper.newEntry()`。三次都在内置注册表初始化期间，以诊断码 86 退出，尚未创建世界或启动客户端。
+
+最深的类初始化失败记录指向 Guava 的 `MapMakerInternalMap.Segment.getEntry`。字节码偏移 18 处调用 `InternalEntry.getHash()`。对照原始调用、链接后的接口表和诊断行 138904，确认当前缺少 `AbstractStrongKeyEntry.getHash()`。该表的 15 种接收者中有 7 种共享这个实现，凭这条诊断无法唯一确定接收者类型。
+
+三次退出时分别有 3,012、3,011、3,010 个类就绪。每次跟踪的 1,401 次原生内存分配均已释放，没有遗留监视器。
+
 ## 原子数组读取通过，映射写入推进到创建新条目（v1231）
 
 同一份 Windows x64 原生服务端程序在三个隔离目录中以 `nogui` 启动，均进入原版 `main`，越过 `AtomicReferenceArray.get(int)` 的旧停点。三次都在 `MapMakerInternalMap.Segment.put` 的字节码偏移 250 处触发诊断行 138941，以诊断码 86 退出。
