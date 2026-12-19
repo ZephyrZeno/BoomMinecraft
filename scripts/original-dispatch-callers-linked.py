@@ -1,6 +1,8 @@
 """Check emitted virtual and interface calls against their original bytecode positions."""
 from collections import Counter
 from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 import struct
 
 
@@ -24,12 +26,13 @@ def _inherited_virtual(sources, method, call, site, selection, retained_dispatch
     dispatch = site['dispatch']
     cls = sources.lookup(caller['origin']['loader'], member['owner'])
     require(cls and cls['id'] == dispatch['symbolic_owner'], 'Wrong symbolic owner')
-    visited = set()
+    visited, hierarchy = set(), []
     while cls is not None:
         cid, origin = cls['id'], cls['origin']
         require(cid not in visited and not origin.get('generated') and not cls['access'] & 0x200,
                 'Expected an acyclic chain of original classes')
         visited.add(cid)
+        hierarchy.append(cls)
         raw = sources.raw(cls)
         require(raw.name == cls['name'] and len(raw.methods) == len(cls['method_ids']),
                 'Inherited class inventory differs')
@@ -38,34 +41,50 @@ def _inherited_virtual(sources, method, call, site, selection, retained_dispatch
         if hits:
             require(len(hits) == 1 and len(visited) > 1, 'Expected a unique inherited declaration')
             slot, target = hits[0]
-            uid = cls['method_ids'][slot]
-            require(not target['access'] & (2 | 8)
-                    and (cid, slot, uid) == (dispatch['resolved_owner'], dispatch['resolved_index'],
-                                              site['resolved_method']),
-                    'Inherited method resolution differs')
-            code = raw.code(target)
-            chosen = selection['selected_methods'].get(str(uid))
-            require(code, 'Expected an original Java declaration')
-            digest = sha256(code['bytes']).hexdigest()
-            if chosen is not None:
-                require(chosen == dict(class_id=cid, name=target['name'], descriptor=target['descriptor'],
-                                       code_sha256=digest, source_sha256=origin['sha256']),
-                        'Inherited target differs from selected code')
-            else:
-                # Some complete tables predate the current method group. An inherited
-                # declaration in one of them can still lead to an unresolved entry.
-                require(retained_dispatch and retained_dispatch['verified']
-                        and not retained_dispatch['receiver_pruning']
-                        and uid in retained_dispatch['retained_unselected_target_UIDs'],
-                        'Unselected inherited target needs retained dispatch evidence')
-                table = selection['selected_dispatch_tables'][str(site['table'])]
-                require([t['original_table'] for t in retained_dispatch['retained_tables']
-                         if t['table_id'] == site['table']] == [table]
-                        and any(r['target'] == uid for r in table['rows']),
-                        'Inherited target does not belong to this retained table')
-            return dict(owner=cid, method=uid, Code_SHA256=digest, selected=chosen is not None)
-        cls = sources.lookup(origin['loader'], raw.parent) if raw.parent else None
-    raise ValueError('Missing inherited method declaration')
+            break
+        if not raw.parent:
+            # The class Methodref keeps invokevirtual even when an interface
+            # supplies the maximally specific default implementation.
+            spec = spec_from_file_location('linked_virtual_defaults',
+                                           Path(__file__).with_name('original-virtual-receiver-batch.py'))
+            virtual = module_from_spec(spec)
+            spec.loader.exec_module(virtual)
+            cls = virtual._default_owner(sources, hierarchy, member)
+            cid, origin = cls['id'], cls['origin']
+            require(dispatch['receiver_constraint'] == hierarchy[0]['id'] and not dispatch['interface'],
+                    'Default implementation must preserve the symbolic class receiver')
+            raw = sources.raw(cls)
+            (slot, target), = [(i, m) for i, m in enumerate(raw.methods)
+                               if (m['name'], m['descriptor']) == (member['name'], member['descriptor'])]
+            break
+        cls = sources.lookup(origin['loader'], raw.parent)
+        require(cls and cls['name'] == raw.parent, 'Missing superclass declaration')
+    uid = cls['method_ids'][slot]
+    require(not target['access'] & (2 | 8)
+            and (cid, slot, uid) == (dispatch['resolved_owner'], dispatch['resolved_index'],
+                                      site['resolved_method']),
+            'Inherited method resolution differs')
+    code = raw.code(target)
+    chosen = selection['selected_methods'].get(str(uid))
+    require(code, 'Expected an original Java declaration')
+    digest = sha256(code['bytes']).hexdigest()
+    if chosen is not None:
+        require(chosen == dict(class_id=cid, name=target['name'], descriptor=target['descriptor'],
+                               code_sha256=digest, source_sha256=origin['sha256']),
+                'Inherited target differs from selected code')
+    else:
+        # Some complete tables predate the current method group. An inherited
+        # declaration in one of them can still lead to an unresolved entry.
+        require(retained_dispatch and retained_dispatch['verified']
+                and not retained_dispatch['receiver_pruning']
+                and uid in retained_dispatch['retained_unselected_target_UIDs'],
+                'Unselected inherited target needs retained dispatch evidence')
+        table = selection['selected_dispatch_tables'][str(site['table'])]
+        require([t['original_table'] for t in retained_dispatch['retained_tables']
+                 if t['table_id'] == site['table']] == [table]
+                and any(r['target'] == uid for r in table['rows']),
+                'Inherited target does not belong to this retained table')
+    return dict(owner=cid, method=uid, Code_SHA256=digest, selected=chosen is not None)
 
 
 def qualify(methods, selection, calls, *, sources=None, retained_dispatch=None):

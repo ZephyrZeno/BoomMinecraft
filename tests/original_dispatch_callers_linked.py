@@ -139,6 +139,63 @@ class DispatchCallers(unittest.TestCase):
         table['rows'][0]['target'] = 999
         self.assertRaises(ValueError, self.inherited_plan, retained)
 
+    def default_case(self):
+        self.inherited_case()
+        self.site['dispatch']['receiver_constraint'] = 12
+        middle = self.sources.classes[11]['raw']
+        middle.parent = None
+        middle.interfaces = ['Base']
+        base = self.sources.classes[10]
+        base['access'] = base['raw'].access = 0x601
+        base['raw'].interfaces = []
+        base['raw'].methods[0]['access'] = 1
+        return base
+
+    def test_class_methodref_with_default_from_superclass_interface(self):
+        self.default_case()
+        self.plan = self.inherited_plan()
+        row = self.verify()[1]
+        self.assertEqual(row['label'], 'boom_batch_call_12_2_182')
+        self.assertEqual((row['inherited']['owner'], row['inherited']['method']), (10, 102))
+
+    def test_default_cannot_change_symbolic_receiver(self):
+        self.default_case()
+        for cid in (10, 11):
+            with self.subTest(receiver=cid):
+                self.site['dispatch']['receiver_constraint'] = cid
+                self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_default_rejects_nonconcrete_or_nonpublic_interface_member(self):
+        for flags in (0, 2, 9, 0x401, 0x101):
+            with self.subTest(flags=flags):
+                self.default_case()['raw'].methods[0]['access'] = flags
+                self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_default_rechecks_original_class_and_method_bytes(self):
+        for key in ('code_sha256', 'source_sha256'):
+            with self.subTest(key=key):
+                self.default_case()
+                self.selection['selected_methods']['102'][key] = '0' * 64
+                self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_default_rejects_conflict_and_abstract_redeclaration(self):
+        other = deepcopy(self.default_case())
+        self.sources.classes[13] = other
+        other.update(id=13, name='Other', method_ids=[115])
+        other['raw'].name = 'Other'
+        self.sources.classes[12]['raw'].interfaces = ['Other']
+        self.assertRaises(ValueError, self.inherited_plan)
+        other['raw'].interfaces = ['Base']
+        other['raw'].methods[0]['access'] = 0x401
+        self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_class_declaration_precedes_default(self):
+        self.default_case()
+        middle = self.sources.classes[11]
+        middle['raw'].methods.append(dict(name='value', descriptor='()V', access=1))
+        middle['method_ids'].append(129)
+        self.assertRaises(ValueError, self.inherited_plan)
+
     def test_repeated_constant_distinct_calls(self):
         rows = self.verify()
         self.assertEqual([r['PC'] for r in rows], [0, 5, 8])
