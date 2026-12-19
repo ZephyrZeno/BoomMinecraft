@@ -1,4 +1,4 @@
-"""Locate a linked virtual call inside an original class initialization failure."""
+"""Locate a linked virtual call at an original Java stop or its class initialization failure."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -11,14 +11,18 @@ ENTRIES = PEERS._load('original-dispatch-entries-linked')
 ADAPTERS = PEERS._load('original-dispatch-adapters-linked')
 
 
-def locate(selection, stop, calls):
-    """Correlate the deepest recorded instruction with the diagnostic and all possible receivers."""
-    require(stop['verified'] and not stop['before_main'] and stop['next_is_original_Java_Code_gap']
-            and not stop['direct_caller_inferred'] and not selection['dispatch_rows_pruned'],
-            'Expected an observed original method gap with full dispatch data')
+def _location(stop):
     failures = stop['failures']
     if not failures:
-        return None
+        # After class initialization the only instruction witness is the recorded context.
+        context = stop.get('original_Context')
+        location = stop.get('context_location')
+        if not context or not location or context['kind'] != 0xb001:
+            return None
+        require(not stop.get('class_failure_locations') and not stop.get('class_failure_location')
+                and stop.get('caller') is None and location['original']['already_selected_Code'] is True,
+                'Ambiguous context or unselected caller')
+        return context, location
     depth = max(row['depth'] for row in failures)
     deepest = [row for row in failures if row['depth'] == depth]
     if len(deepest) != 1:
@@ -32,6 +36,19 @@ def locate(selection, stop, calls):
     require(type(key) is int and ((key in locations) != (str(key) in locations)),
             'Missing or ambiguous class failure location')
     location = locations[key] if key in locations else locations[str(key)]
+    return failure, location
+
+
+def locate(selection, stop, calls):
+    """Correlate the recorded instruction with the diagnostic and all possible receivers."""
+    require(stop['verified'] and not stop['before_main'] and stop['next_is_original_Java_Code_gap']
+            and not stop['direct_caller_inferred'] and not selection['dispatch_rows_pruned'],
+            'Expected an observed original method gap with full dispatch data')
+    witness = _location(stop)
+    if witness is None:
+        return None
+    position, location = witness
+    failure = position if stop['failures'] else None
     op, method = location['operation'], location['original']
     if not op or op['opcode'] not in (182, 185):
         return None
@@ -40,11 +57,11 @@ def locate(selection, stop, calls):
     cp = op['operand']['Interface']['constant'] if is_interface else op['operand']['Constant']
     label = f'boom_batch_call_{cid}_{cp}_{opcode}'
     selected = selection['selected_methods'].get(str(uid))
-    require((uid, op['pc']) == (failure['UID'], failure['PC']) and selected
+    require((uid, op['pc']) == (position['UID'], position['PC']) and selected
             and selected['class_id'] == cid and selected['source_sha256'] == method['origin']['sha256']
             and selected['code_sha256'] == method['Code_SHA256']
             and op['next'] - op['pc'] == (5 if is_interface else 3),
-            'Failure record and selected original caller differ')
+            'Recorded context and selected original caller differ')
     site = selection['selected_dispatch_sites'].get(label)
     if site is None:
         return None
@@ -71,7 +88,7 @@ def locate(selection, stop, calls):
             (op['next'], opcode, label, cp, member)
             and call['call_RVA'] > 0 and call['adapter_RVA'] > 0,
             'Linked invoke differs from the failing instruction')
-    return dict(failure=failure, site=site, invoke=call, table=selection['selected_dispatch_tables'][str(table_id)],
+    return dict(failure=failure, position=position, site=site, invoke=call, table=selection['selected_dispatch_tables'][str(table_id)],
                 possible_receivers=matching, execution_inferred=False)
 
 

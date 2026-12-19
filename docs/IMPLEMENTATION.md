@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对生命周期合并方法的字段读取与类型检查（v1244）
+
+将 `Lifecycle.add()` 的 32 条原始字节码指令编译并链接到原生服务端。[字段与类型校验器](../scripts/original-typed-reads-linked.py)逐项核对了 4 处静态引用读取、2 处 `Lifecycle$Deprecated.since` 整数字段读取、3 处 `instanceof` 和 2 处 `checkcast`。同时检查了操作数栈位置、字段宽度、类型表及发生异常时保存的原始方法和指令位置。
+
+[分派校验器](../scripts/original-initializer-dispatch.py)在没有类初始化失败记录时，使用进程记录的原始方法和指令位置核对接口调用。若存在多条同深度的最内层失败记录，仍保留歧义。两个可能的接收者都指向同一待接入方法，现有记录无法区分实际接收者。
+
+新增 18 项测试，3,818 项回归测试通过。[服务端实测](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了新停点。
+
 ## 接入整数映射写入与扩容分派（v1243）
 
 接入 `Reference2IntOpenHashMap` 的 `put`、`find`、`insert`、`realSize` 和 `rehash`。从原始字节码重建 10 处调用，按指令位置逐项核对链接结果。五个方法在调用目录中都有可执行入口，原先指向 `put` 的诊断入口已移除。

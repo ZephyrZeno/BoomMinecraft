@@ -1,4 +1,4 @@
-"""Map class initialization failures to a verified dispatch without inferring a receiver."""
+"""Map Java stops and class initialization failures to a verified dispatch without inferring a receiver."""
 from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -165,6 +165,52 @@ class InitializerDispatch(unittest.TestCase):
         self.assertEqual(result['pending_diagnostic'], 'boom_m17')
         self.assertFalse(result['execution_inferred'])
         self.assertFalse(result['linked_new_body'])
+
+    def context_fixture(self):
+        args = self.linked_fixture()
+        location = self.stop['class_failure_locations'].pop('8')
+        location['original']['already_selected_Code'] = True
+        self.stop.update(failures=[], caller=None, context_location=location,
+                         original_Context=dict(UID=9, PC=12, kind=0xb001, depth=0))
+        return args
+
+    def test_linked_context_without_class_failure(self):
+        result = M.verify_linked(*self.context_fixture())
+        self.assertTrue(result['verified'])
+        self.assertIsNone(result['failure'])
+        self.assertEqual(result['position'], self.stop['original_Context'])
+        self.assertEqual(result['possible_receivers'], [1, 2])
+        self.assertFalse(result['execution_inferred'])
+        self.assertFalse(result['linked_new_body'])
+
+    def test_context_requires_matching_instruction(self):
+        args = self.context_fixture()
+        self.stop['original_Context']['PC'] += 1
+        self.assertRaises(ValueError, M.verify_linked, *args)
+
+    def test_context_requires_selected_original(self):
+        args = self.context_fixture()
+        self.stop['context_location']['original']['already_selected_Code'] = False
+        self.assertRaises(ValueError, M.verify_linked, *args)
+
+    def test_context_with_another_stop_kind(self):
+        args = self.context_fixture()
+        self.stop['original_Context']['kind'] = 0xb002
+        self.assertIsNone(M.verify_linked(*args))
+
+    def test_context_rejects_conflicting_sources(self):
+        args = self.context_fixture()
+        location = self.stop['context_location']
+        for key in ('class_failure_location', 'class_failure_locations', 'caller'):
+            with self.subTest(key=key):
+                self.stop[key] = {'8': location} if key == 'class_failure_locations' else location
+                self.assertRaises(ValueError, M.verify_linked, *args)
+                self.stop.pop(key)
+
+    def test_context_cannot_override_tied_failures(self):
+        args = self.context_fixture()
+        self.stop['failures'] = [self.failure, dict(self.failure, class_id=7)]
+        self.assertIsNone(M.verify_linked(*args))
 
     def test_linked_non_invoke_is_unrelated(self):
         args = self.linked_fixture()
