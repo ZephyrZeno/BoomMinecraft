@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对映射条目的读取逻辑，批量翻译接口实现（v1233）
+
+原生程序接入了 `AbstractStrongKeyEntry` 的 `getKey()`、`getHash()` 和 `getNext()`。[链接检查](../scripts/original-interface-leaves-linked.py)核对了两个字段读取操作、一个返回空引用的实现和 21 处调用。7 种接收者中有 4 种沿用默认的 `getNext()`，另 3 种保留自己的实现。检查同时确认了字段地址辅助函数来自 `boom-runtime.dll`。
+
+本次链接 1,507 个目标文件，复核了 4 个变更文件和 50 个保留文件。选入编译的 95,755 个方法中，70,121 个来自 JDK，15,311 个来自依赖库，10,323 个来自原版服务端。实际执行位置见[启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
+[接口实现选择器](../scripts/original-interface-implementations.py)从 6 处调用找出 21 个候选实现，沿调用关系扩展到 34 个方法，再加入 `MapMaker.Dummy` 的 3 个初始化依赖。37 个方法均已生成 x64 汇编，两次汇编产生的 COFF 目标文件逐一一致。接入前还需补齐 3 个调用入口、1 个类状态和 2 个静态字段，并替换 23 个诊断入口。这批代码尚未链接或执行。新增 45 项测试，整套 3,680 项通过。
+
 ## 接入映射条目的创建与写入方法（v1232）
 
 上轮准备的 14 个 Guava 方法已进入 Windows x64 原生程序。新增的 [链接检查](../scripts/original-mixed-methods-linked.py)核对了 9 个普通或静态方法入口、5 个构造入口和 15 处调用。对于没有下游调用的 5 个方法，检查器逐一比对原始字节码位置、汇编标签和机器码中的位置记录。新增的 `WeakValueReference.clear()` 分派表保留两个接收者。

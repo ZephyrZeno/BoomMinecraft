@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 通过 getHash 后，链式条目的 getNext 仍缺实现（v1233）
+
+同一份 Windows x64 原生服务端在三个隔离目录中以 `nogui` 启动，均进入原版 `main`，通过了上轮停住的 `getHash()`。三次都在内置注册表初始化期间以诊断码 86 退出，尚未创建世界或启动客户端。测试未读取账号文件。
+
+[类初始化失败定位工具](../scripts/original-initializer-dispatch.py)将最深层失败记录与原始字节码、已链接的接口分派表及诊断行 138923 对照。Guava 的 `MapMakerInternalMap.Segment.getEntry` 在字节码偏移 69 处调用 `InternalEntry.getNext()`。表中 15 种接收者里，只有 `LinkedStrongKeyWeakValueEntry` 对应此次停住的桥接方法 207093。这个方法还要调用具体实现 207092。
+
+三次退出时分别有 3,013、3,013、3,012 个类就绪。每次跟踪的 1,401 次原生内存分配均已释放，没有遗留监视器。下轮要把[已翻译的接口实现及依赖](IMPLEMENTATION.md)接入原生程序，再以相同参数复测。
+
 ## 创建映射条目后，读取停在 getHash（v1232）
 
 同一份 Windows x64 原生服务端在三个隔离目录中以 `nogui` 启动，均进入原版 `main`，越过 `StrongKeyWeakValueEntry.Helper.newEntry()`。三次都在内置注册表初始化期间，以诊断码 86 退出，尚未创建世界或启动客户端。
