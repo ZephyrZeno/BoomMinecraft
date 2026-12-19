@@ -195,3 +195,87 @@ class DirectBinding(unittest.TestCase):
     def test_already_linked_target(self):
         self.binding['linked_new_body'] = True
         self.assertRaises(ValueError, self.bind)
+
+
+class RetainedMethods(unittest.TestCase):
+    def setUp(self):
+        static = dict(name='helper', descriptor='()V')
+        ctor = dict(name='<init>', descriptor='(Ljava/lang/Object;)V')
+        hashes = dict(code_sha256='a' * 64, source_sha256='b' * 64)
+        self.previous = {'2': dict(static, class_id=7, **hashes), '3': dict(ctor, class_id=9, **hashes)}
+        self.directory = dict(rows=[[2, 7, 9, 1, 'boom_m2', None]])
+        self.ctor = dict(owner=9, method=3, modifiers=1, available=True, target_emitted=True,
+                         descriptor=ctor['descriptor'], parameters=[dict(kind=8, type_id=51)], **hashes)
+        self.machine = dict(verified=True, complete_COFF_equal=True, all_imports_resolved=True,
+                            available_imports=['boom_m2', 'boom_m3'], absent_imports=[], diagnostic_imports=[])
+        first = dict(caller=1, PC=0, kind='selected', opcode=184, target=2, label='boom_m2',
+                     member=static, defining_class=7)
+        self.calls = [first, dict(first, PC=4), dict(caller=1, PC=9, kind='selected', opcode=183,
+                                                    target=3, label='boom_m3', member=ctor, defining_class=9)]
+
+    def plan(self):
+        return M.retained_plan({'1': self.calls}, self.previous, self.directory,
+                               dict(records=[self.ctor]), self.machine)
+
+    def test_two_calls_share_one_static_entry(self):
+        plan = self.plan()
+        self.assertEqual([r['PC'] for r in plan['calls']], [0, 4, 9])
+        self.assertEqual(plan['static'], [dict(target=2, label='boom_m2', owner=7)])
+        self.assertEqual(plan['sites'], [dict(index=0, row=self.ctor)])
+        self.assertTrue({'boom_m2_body', 'boom_m3_body', 'boom_t51', 'boom_layout9'} <= set(plan['symbols']))
+
+    def test_duplicate_position(self):
+        self.calls[1]['PC'] = 0
+        self.assertRaises(ValueError, self.plan)
+
+    def test_missing_method_import(self):
+        self.machine['available_imports'].pop()
+        self.assertRaises(ValueError, self.plan)
+
+    def test_unresolved_diagnostic(self):
+        self.machine['diagnostic_imports'].append('boom_m3')
+        self.assertRaises(ValueError, self.plan)
+
+    def test_incorrect_static_owner(self):
+        self.directory['rows'][0][1] = 8
+        self.assertRaises(ValueError, self.plan)
+
+    def test_static_method_pending(self):
+        self.directory['rows'][0][3:] = [2, None, 'boom_m2']
+        self.assertRaises(ValueError, self.plan)
+
+    def test_static_method_is_instance(self):
+        self.directory['rows'][0][2] = 1
+        self.assertRaises(ValueError, self.plan)
+
+    def test_missing_method_directory_record(self):
+        self.directory['rows'].clear()
+        self.assertRaises(ValueError, self.plan)
+
+    def test_constructor_source_changed(self):
+        self.ctor['source_sha256'] = 'c' * 64
+        self.assertRaises(ValueError, self.plan)
+
+    def test_constructor_not_emitted(self):
+        self.ctor['target_emitted'] = False
+        self.assertRaises(ValueError, self.plan)
+
+    def test_wrong_overload(self):
+        self.calls[0]['member']['descriptor'] = '(I)V'
+        self.assertRaises(ValueError, self.plan)
+
+    def check_link(self, change):
+        plan = self.plan()
+        symbols = {s: (i + 1) * 16 for i, s in enumerate(plan['symbols'])}
+        calls = [dict(r, call_RVA=1024 + r['PC'] * 8, adapter_RVA=symbols[r['label']]) for r in self.calls]
+        change(calls)
+        M.verify_retained(None, symbols, plan, calls, self.previous, self.directory)
+
+    def test_link_lost_second_call(self):
+        self.assertRaises(ValueError, self.check_link, lambda calls: calls.pop(1))
+
+    def test_link_aliased_calls(self):
+        self.assertRaises(ValueError, self.check_link, lambda calls: calls[1].update(call_RVA=calls[0]['call_RVA']))
+
+    def test_link_redirected_second_call(self):
+        self.assertRaises(ValueError, self.check_link, lambda calls: calls[1].update(adapter_RVA=calls[2]['adapter_RVA']))

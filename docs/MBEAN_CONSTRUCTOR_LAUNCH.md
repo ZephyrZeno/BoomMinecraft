@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 方块属性初始化开始读取轴名称（v1264）
+
+链接 Guava 的 `RegularSetBuilderImpl.build()` 后，三次原生启动都通过了 `ImmutableSet.construct` 偏移 89。初始化 `BlockStateProperties` 时，`EnumProperty` 构造器在偏移 56 调用 `StringRepresentable.getSerializedName()`，分派到尚未链接的 `Direction.Axis.getSerializedName()`。已核对该调用的 121 条分派记录。外层仍在初始化 `FireBlock`。
+
+三次隔离测试均以 `nogui` 进入原版服务端 `main`，无需账号，未使用 JVM。分别完成 3,218、3,220、3,218 个类的初始化，退出码均为 86，无超时。每次跟踪的 1,401 次原生内存分配均已释放。服务端尚未就绪，未创建世界，客户端未启动。
+
+当前程序选入 95,990 个方法，包含原版服务端 10,358 个、依赖库 15,510 个和 JDK 70,122 个。原版服务端有字节码的方法共 55,392 个，按方法数计算选入约 18.7%。下一批的 `Direction.Axis.getSerializedName()` 已单独翻译和汇编，覆盖 5 字节原始代码和 3 个指令位置，6 个外部引用均可解析，尚待链接后实跑。
+
 ## 集合检查完成，开始构建不可变集合（v1263）
 
 链接 `RegularSetBuilderImpl.review()` 和 `hashFloodingDetected()` 后，三次隔离启动均越过 `ImmutableSet.construct` 偏移 86，停在偏移 89 对 `RegularSetBuilderImpl.build()` 的调用。此时 `BlockStateProperties` 仍在初始化，外层 `FireBlock` 的调用位置没有变化。

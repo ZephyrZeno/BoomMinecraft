@@ -77,6 +77,86 @@ def check_source(methods, plans, selected, constructors):
     return dict(ordinary=ordinary, constructors=initializers, leaves=leaves)
 
 
+def retained_plan(plans, previous, directory, constructors, machine):
+    """Collect reused static methods and constructors, keeping every source call position."""
+    require(machine['verified'] and machine['complete_COFF_equal'] and machine['all_imports_resolved']
+            and not machine['absent_imports'] and not machine['diagnostic_imports'],
+            'Unresolved imports in direct batch')
+    available = set(machine['available_imports'])
+    targets, positions, symbols = {}, {}, set()
+    for caller, calls in plans.items():
+        for call in calls:
+            if call['kind'] == 'original-code':
+                continue
+            require(call['kind'] == 'selected', 'Unsupported retained invocation')
+            uid, member = call['target'], call['member']
+            label = f'boom_m{uid}'
+            method = previous.get(str(uid))
+            key = call['caller'], call['PC']
+            require(str(key[0]) == str(caller) and key not in positions
+                    and call['label'] == label and label in available and method
+                    and method['class_id'] == call['defining_class']
+                    and all(method[k] == member[k] for k in ('name', 'descriptor')),
+                    'Unbound retained call')
+            ctor = method['name'] == '<init>'
+            require(call['opcode'] == (183 if ctor else 184) and method['name'] != '<clinit>',
+                    'Expected a constructor or static method')
+            targets[uid] = method
+            positions[key] = label
+            symbols.update((label, label + '_body', 'boom_class' + str(method['class_id'])))
+
+    static, sites, checked = [], [], set()
+    for uid, owner, flags, state, entry, diagnostic in directory['rows']:
+        if uid not in targets:
+            continue
+        method = targets[uid]
+        require(uid not in checked and method['name'] != '<init>' and method['class_id'] == owner
+                and flags & 8 and not flags & 0x520
+                and (state, entry, diagnostic) == (1, f'boom_m{uid}', None),
+                'Invalid static method entry')
+        static.append(dict(target=uid, label=entry, owner=owner))
+        checked.add(uid)
+    for index, row in enumerate(constructors['records']):
+        uid = row['method']
+        if uid not in targets:
+            continue
+        method = targets[uid]
+        require(uid not in checked and method['name'] == '<init>' and method['class_id'] == row['owner']
+                and row['available'] and row['target_emitted'] and not row['modifiers'] & 0x528
+                and all(method[k] == row[k] for k in ('descriptor', 'code_sha256', 'source_sha256')),
+                'Invalid retained constructor')
+        sites.append(dict(index=index, row=row))
+        symbols.update((CTOR.TABLE, 'boom_layout' + str(row['owner'])))
+        symbols.update('boom_t' + str(p['type_id']) for p in row['parameters'] if p['kind'] == 8)
+        checked.add(uid)
+    require(checked == targets.keys() and checked, 'Missing retained method or constructor')
+    if static:
+        symbols.update(('boom_mhn_call_target_pool', 'boom_class_ensure32'))
+    return dict(static=static, sites=sites, symbols=sorted(symbols),
+                calls=[dict(caller=uid, PC=pc, label=name) for (uid, pc), name in positions.items()])
+
+
+def verify_retained(image, symbols, plan, linked_calls, previous, directory):
+    """Resolve each target in the new image and recheck every call, including repeated uses."""
+    require(set(plan['symbols']) <= symbols.keys(), 'Incomplete retained entry addresses')
+    calls = [r for r in linked_calls if r['kind'] == 'selected']
+    expected = {(r['caller'], r['PC']): r['label'] for r in plan['calls']}
+    require(len(calls) == len(expected) == len(plan['calls']) == len({r['call_RVA'] for r in calls}),
+            'Missing or overlapping retained calls')
+    for row in calls:
+        label = expected.pop((row['caller'], row['PC']), None)
+        require(label and label == row['label'] and symbols[label] == row['adapter_RVA'],
+                'Retained call changed after linking')
+    ids = [s['target'] for s in plan['static']]
+    rows = BATCH.DIRECTORY.verify(image, symbols, directory, ids, previous) if ids else []
+    entries = CTOR.verify(image, symbols, plan) if plan['sites'] else []
+    starts = {symbols[s['label']] for s in plan['static']}
+    starts.update(symbols[s['label'] + '_body'] for s in plan['static'])
+    frames = {lo: hi for lo, hi, _ in image.frames if lo in starts}
+    wrappers = [STATIC.static_entry(image, symbols, frames, s) for s in plan['static']]
+    return dict(methods=rows, constructors=entries, static=wrappers, calls=len(calls), execution_inferred=False)
+
+
 def direct_binding(methods, plans, changes, path_plan, binding, target):
     """Bind a direct helper graph to the prior dispatch without inventing new tables."""
     require(not changes['selected_dispatch_sites'] and not changes['selected_dispatch_tables']
