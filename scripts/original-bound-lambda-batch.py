@@ -26,15 +26,30 @@ def _method(member):
                 source_sha256=member['class_sha256'], code_sha256=member['code_sha256'])
 
 
-def qualify(sources, row, methods):
+def _bound_profile(sources, host, constant):
+    kind = F.F.implementation_kind(sources.raw(host), constant)
+    require(kind in (5, 7), 'Bound private instance handle required')
+    return F.MIXED if kind == 5 else F
+
+
+def qualify(sources, row, methods, *, profile=None, caller_for_binding=None):
     binding, cid = row['binding'], row['class_id']
     require(row['kind'] == 'invokedynamic' and type(cid) is int and 0 <= cid < len(sources.classes),
             'Original invokedynamic caller required')
     host = sources.classes[cid]
     require(host['id'] == cid and row['source_sha256'] == host['origin']['sha256'],
             'Bound factory host identity changed')
-    plan = F.site(sources, host, binding['constant'])
-    instruction, = F.instructions(plan)
+    if profile is None:
+        profile = _bound_profile(sources, host, binding['constant'])
+    plan = profile.site(sources, host, binding['constant'])
+    if profile is F.MIXED:
+        require(plan['rule'] == profile.PRIVATE.F.RULE and plan['captures']
+                and plan['invocation']['receiver_source'] == 'capture0',
+                'Private REF_invokeVirtual with captured receiver required')
+    if caller_for_binding is None:
+        instruction, = profile.instructions(plan)
+    else:
+        instruction = caller_for_binding(plan, binding, methods)
     label = plan['binding_label']
     require(row['symbol'] == label and binding == dict(label=label, kind='invokedynamic',
             caller_class=cid, caller_method=instruction['method'], constant=plan['constant'],
@@ -43,13 +58,15 @@ def qualify(sources, row, methods):
     caller = dict(class_id=cid, name=instruction['name'], descriptor=instruction['descriptor'],
                   source_sha256=row['source_sha256'], code_sha256=instruction['code_sha256'])
     require(methods.get(instruction['method']) == caller, 'Factory caller Code is not in the current selection')
-    blob = F.generated_class(plan)
+    blob = profile.generated_class(plan)
     return dict(contract=plan, class_sha256=hashlib.sha256(blob).hexdigest(),
-                semantics=F.semantics(blob, plan), caller=caller, target=_method(plan['implementation_member']))
+                semantics=profile.semantics(blob, plan), caller=caller, target=_method(plan['implementation_member']))
 
 
 class Expansion:
     """Wrap one dependency traversal, retaining all unhandled source diagnostics."""
+
+    qualify = staticmethod(qualify)
 
     def __init__(self, sources, previous, select, *, max_methods=4096):
         self.sources, self.select = sources, select
@@ -90,7 +107,7 @@ class Expansion:
                     found[label] = old
                     continue
                 try:
-                    proof = qualify(self.sources, row, methods)
+                    proof = self.qualify(self.sources, row, methods)
                 except ValueError:
                     # An unsupported bootstrap or altered caller must still block selection.
                     pending.append(row)

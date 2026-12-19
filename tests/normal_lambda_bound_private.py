@@ -117,7 +117,11 @@ class DependencyExpansion(unittest.TestCase):
                         binding=dict(label=p['binding_label'], kind='invokedynamic', caller_class=0,
                                      caller_method=10, constant=8, opcode=186, resolved_method=None,
                                      descriptor=p['factory_descriptor'], implemented=False, protocol=B.PROTOCOL))
-        self.src = SimpleNamespace(classes=[p['private_access']['lookup_host']])
+        self.raw = SimpleNamespace(
+            cp=[None, (15, (6, 2)), (10, (1, 2)), (16, 1), (16, 1),
+                (15, (7, 6)), (10, (1, 2)), (12, (1, 2)), (18, (0, 7))],
+            bootstraps=[(1, [3, 5, 4])])
+        self.src = SimpleNamespace(classes=[p['private_access']['lookup_host']], raw=lambda host: self.raw)
         site = patch.object(R, 'site', return_value=p)
         self.addCleanup(site.stop)
         site.start()
@@ -142,6 +146,61 @@ class DependencyExpansion(unittest.TestCase):
         self.assertFalse(evidence['link_ready'])
         self.assertEqual(evidence['targets'], [11])
         self.assertEqual([r['explicit'] for r in evidence['rounds']], [[10], [10, 11]])
+
+    def virtual(self):
+        base = supplier.Runtime()
+        base.setUp()
+        p = base.plan
+        p.pop('normalized_invocation_kind')
+        p['invocation'].pop('normalized_reference_kind')
+        p['invocation'].update(reference_kind=5, declared_arguments=[], effective_arguments=p['captures'])
+        p['implementation']['reference_kind'] = 5
+        p['private_access'].update(original_handle_preserved=True, handle_normalization_required=False)
+        p.update(rule=R.MIXED.PRIVATE.F.RULE, source_instructions=[p['source_instruction']])
+        self.raw.cp[5] = (15, (5, 6))
+        self.raw.member = {
+            2: dict(owner=F.C.BOOTSTRAP, name='metafactory', descriptor=F.C.DESCRIPTOR, interface=False),
+            6: {key: p['implementation'][key] for key in ('owner', 'name', 'descriptor', 'interface')}
+        }.__getitem__
+        self.row['binding']['descriptor'] = p['factory_descriptor']
+        self.target = B._method(p['implementation_member'])
+        site = patch.object(R.MIXED.PRIVATE.F, 'site', return_value=p)
+        self.addCleanup(site.stop)
+        site.start()
+        return p
+
+    def test_bound_virtual_reselects_the_private_target(self):
+        p = self.virtual()
+        expand = self.expand(self.step)
+        result = expand([10])
+        self.assertEqual(result['methods'][11], self.target)
+        proposal = expand.proposal()
+        factory = proposal['factories'][self.row['symbol']]
+        self.assertEqual(factory['contract'], p)
+        self.assertEqual(factory['semantics']['invocation_opcode'], 182)
+        self.assertEqual([r['added'] for r in proposal['rounds']], [[11], []])
+        self.assertEqual(proposal['raw_frontiers'], [self.row])
+        self.assertFalse(proposal['link_ready'] or proposal['executed'])
+
+    def test_bound_virtual_rejects_wrong_receiver_and_lookup(self):
+        p = self.virtual()
+        for key, change in [('invocation', dict(receiver_source='argument0')),
+                            ('private_access', dict(hidden_nestmate=False)),
+                            ('implementation_member', dict(access=1)),
+                            ('implementation', dict(reference_kind=7))]:
+            with self.subTest(key=key), patch.dict(p[key], change):
+                self.assertEqual(self.expand(self.step)([10])['frontiers'], [self.row])
+
+    def test_unsupported_handles_and_wrong_constant_tags_remain_pending(self):
+        for index, entry in [(5, (15, (6, 6))), (5, (15, (9, 6))), (6, (11, (1, 2))),
+                             (4, (12, 1)), (8, (18, (1, 7)))]:
+            old = self.raw.cp[index]
+            self.raw.cp[index] = entry
+            with self.subTest(entry=entry):
+                expand = self.expand(self.step)
+                self.assertEqual(expand([10])['frontiers'], [self.row])
+                self.assertFalse(expand.proposal()['factories'])
+            self.raw.cp[index] = old
 
     def test_prior_method_must_match(self):
         expand = self.expand(self.step, {'11': self.target})

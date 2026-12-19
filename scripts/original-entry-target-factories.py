@@ -30,14 +30,13 @@ def caller(plan, binding, methods):
     return selected
 
 
-qualify, QUALIFY_INVERSE = F.H.project(BASE.qualify, [
-    ('instruction, = F.instructions(plan)', 'instruction = caller_for_binding(plan, binding, methods)'),
-], dict(F=F, caller_for_binding=caller))
+def qualify(sources, row, methods):
+    return BASE.qualify(sources, row, methods, profile=F, caller_for_binding=caller)
 
 
 class Expansion(BASE.Expansion):
     """Keep every original frontier and never install a proposed provider."""
-    __call__ = F.clone(BASE.Expansion.__call__, qualify=qualify)
+    qualify = staticmethod(qualify)
 
     def proposal(self):
         proposal = super().proposal()

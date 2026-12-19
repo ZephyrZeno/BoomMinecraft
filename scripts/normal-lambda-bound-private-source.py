@@ -58,9 +58,8 @@ _read_site, SITE_INVERSE = H.project(OWN.private_site, [
         _object_overrides=_object_overrides, capture_layout=EXACT.capture_layout))
 
 
-def site(sources, host, constant):
-    raw = sources.raw(host)
-
+def implementation_kind(raw, constant):
+    """Read the original class MethodHandle before choosing its access rules."""
     def cp(index, tag):
         require(type(index) is int and 0 < index < len(raw.cp) and raw.cp[index]
                 and raw.cp[index][0] == tag, 'Wrong bound factory constant type')
@@ -78,7 +77,12 @@ def site(sources, host, constant):
     cp(args[2], 16)
     kind, member = cp(args[1], 15)
     cp(member, 10)
-    require(kind == 7, 'Original private REF_invokeSpecial method handle required')
+    return kind
+
+
+def site(sources, host, constant):
+    require(implementation_kind(sources.raw(host), constant) == 7,
+            'Original private REF_invokeSpecial method handle required')
     plan = _read_site(sources, host, constant)
     require(domain(plan), 'Receiver-bound private lambda required')
     require(instructions(plan) == SHARED.occurrences(sources, host, constant),
