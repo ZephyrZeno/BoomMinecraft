@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now adds set elements and stops at Guava’s `RegularSetBuilderImpl.review()` during `BlockStateProperties` initialization, before world creation.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server passes Guava’s set review and stops at `RegularSetBuilderImpl.build()` during `BlockStateProperties` initialization, before world creation.
 
 ## Documentation (Chinese)
 

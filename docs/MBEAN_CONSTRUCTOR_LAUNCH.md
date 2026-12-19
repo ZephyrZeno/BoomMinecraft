@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 集合检查完成，开始构建不可变集合（v1263）
+
+链接 `RegularSetBuilderImpl.review()` 和 `hashFloodingDetected()` 后，三次隔离启动均越过 `ImmutableSet.construct` 偏移 86，停在偏移 89 对 `RegularSetBuilderImpl.build()` 的调用。此时 `BlockStateProperties` 仍在初始化，外层 `FireBlock` 的调用位置没有变化。
+
+三次均以 `nogui` 进入原版服务端 `main`，无需账号，未使用 JVM。分别完成 3,216、3,215、3,217 个类的初始化，退出码均为 86，无超时。每次跟踪的 1,401 次原生内存分配均已释放。服务端尚未就绪，未创建世界，客户端未启动。
+
+当前程序选入 95,989 个方法，包括原版服务端 10,358 个、依赖库 15,509 个和 JDK 70,122 个。下一批的 `build()` 已单独翻译和汇编，覆盖 110 字节原始代码和 43 个指令位置。6 处调用的目标都已在当前程序中，24 个外部引用可解析，方法本身尚未链接进本次启动的程序。
+
 ## 方块属性初始化进入集合检查（v1262）
 
 把 Guava 的 14 个方法链接到原生服务端后，三次隔离启动都通过了 `ImmutableSet.construct` 偏移 73 的 `add()` 调用，随后在偏移 86 调用 `RegularSetBuilderImpl.review()` 时退出。外层仍在初始化 `FireBlock`，内层的 `BlockStateProperties` 尚未完成初始化。

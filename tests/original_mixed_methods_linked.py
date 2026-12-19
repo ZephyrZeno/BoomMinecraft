@@ -122,3 +122,76 @@ class MixedMethods(unittest.TestCase):
     def test_abstract_leaf(self):
         self.methods[1]['access'] |= 0x400
         self.assertRaises(ValueError, self.check)
+
+
+class DirectBinding(unittest.TestCase):
+    def setUp(self):
+        self.methods = [method(1, 'run', 1, 'b80003b1', [0, 3]), method(2, 'helper', 8, 'b1', [0])]
+        self.plans = {'1': [dict(opcode=184, kind='original-code', target=2)], '2': []}
+        self.changes = dict(selected_dispatch_sites={}, selected_dispatch_tables={}, selected_dispatch_data_sha256={})
+        site = dict(label='boom_batch_call_5_3_182', table=4, caller_methods=[8], descriptor='()V',
+                    opcode=182, constant=3)
+        table = dict(id=4, rows=[dict(receiver=7, target=1, error=0),
+                                 dict(receiver=9, target=1, error=0),
+                                 dict(receiver=12, target=11, error=0)])
+        invoke = dict(caller=8, PC=23, end_PC=26, label=site['label'], opcode=182, constant=3,
+                      member=dict(name='run', descriptor='()V'))
+        self.paths = dict(sites={site['label']: site.copy()}, tables={'4': table.copy()})
+        self.binding = dict(verified=True, position=dict(UID=8, PC=23), invoke=invoke, table=table,
+                            site=site, pending_diagnostic='boom_m1', possible_receivers=[7, 9],
+                            linked_new_body=False, execution_inferred=False)
+
+    def bind(self):
+        return M.direct_binding(self.methods, self.plans, self.changes, self.paths, self.binding, 1)
+
+    def test_retain_full_table_and_prior_call(self):
+        result = self.bind()
+        self.assertEqual(result['runtime_table'], self.paths['tables']['4'])
+        self.assertEqual(result['linked_invoke'], self.binding['invoke'])
+        self.assertEqual(len(result['runtime_table']['rows']), 3)
+
+    def test_reused_constructor_and_repeated_helper(self):
+        self.plans['1'].append(dict(opcode=183, kind='selected', target=17))
+        self.plans['1'].append(self.plans['1'][0].copy())
+        self.assertTrue(self.bind()['verified'])
+
+    def test_unrelated_table_row_changed(self):
+        self.paths['tables']['4']['rows'] = self.binding['table']['rows'][:2]
+        self.assertRaises(ValueError, self.bind)
+
+    def test_changed_receiver_set(self):
+        self.binding['possible_receivers'].pop()
+        self.assertRaises(ValueError, self.bind)
+
+    def test_different_pending_method(self):
+        self.binding['pending_diagnostic'] = 'boom_m2'
+        self.assertRaises(ValueError, self.bind)
+
+    def test_wrong_failing_instruction(self):
+        self.binding['position']['PC'] = 17
+        self.assertRaises(ValueError, self.bind)
+
+    def test_changed_method_name(self):
+        self.binding['invoke']['member']['name'] = 'other'
+        self.assertRaises(ValueError, self.bind)
+
+    def test_dispatch_to_static(self):
+        self.methods[0]['access'] |= 8
+        self.assertRaises(ValueError, self.bind)
+
+    def test_unreachable_recursive_helper(self):
+        self.plans['2'] = self.plans['1']
+        self.plans['1'] = []
+        self.assertRaises(ValueError, self.bind)
+
+    def test_unverified_new_dispatch_data(self):
+        self.changes['selected_dispatch_data_sha256']['adapter'] = 'a' * 64
+        self.assertRaises(ValueError, self.bind)
+
+    def test_unverified_outgoing_call(self):
+        self.plans['2'].append(dict(opcode=185, kind='interface-dispatch'))
+        self.assertRaises(ValueError, self.bind)
+
+    def test_already_linked_target(self):
+        self.binding['linked_new_body'] = True
+        self.assertRaises(ValueError, self.bind)

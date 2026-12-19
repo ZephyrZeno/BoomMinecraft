@@ -1,4 +1,4 @@
-"""Validate mixed method batches from an observed interface call in a linked Windows image."""
+"""Validate mixed method batches from an observed virtual or interface call in a linked Windows image."""
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -77,6 +77,47 @@ def check_source(methods, plans, selected, constructors):
     return dict(ordinary=ordinary, constructors=initializers, leaves=leaves)
 
 
+def direct_binding(methods, plans, changes, path_plan, binding, target):
+    """Bind a direct helper graph to the prior dispatch without inventing new tables."""
+    require(not changes['selected_dispatch_sites'] and not changes['selected_dispatch_tables']
+            and not changes['selected_dispatch_data_sha256'], 'Missing new dispatch evidence')
+    by_id = {m['UID']: m for m in methods}
+    require(target in by_id and binding['verified'] and not binding['linked_new_body']
+            and not binding['execution_inferred'] and binding['pending_diagnostic'] == f'boom_m{target}',
+            'Expected the observed pending method')
+    invoke, table, site = binding['invoke'], binding['table'], binding['site']
+    position, member = binding['position'], invoke['member']
+    require((position['UID'], position['PC']) == (invoke['caller'], invoke['PC'])
+            and invoke['caller'] not in by_id and invoke['caller'] in site['caller_methods']
+            and invoke['opcode'] == site['opcode'] in (182, 185)
+            and invoke['constant'] == site['constant'] and invoke['label'] == site['label']
+            and site == path_plan['sites'].get(site['label'])
+            and table == path_plan['tables'].get(str(site['table'])) and table['id'] == site['table'],
+            'Changed incoming call or receiver table')
+    body = by_id[target]
+    receivers = sorted(r['receiver'] for r in table['rows'] if not r['error'] and r['target'] == target)
+    require(receivers and receivers == binding['possible_receivers']
+            and not body['access'] & 8 and body['name'] != '<init>'
+            and body['name'] == member['name'] and body['descriptor'] == member['descriptor'] == site['descriptor'],
+            'Different receiver implementation')
+    # Only the entry is reached by dispatch. Follow static and special calls,
+    # including constructors, without inferring that all branches executed.
+    pending, seen = [target], set()
+    while pending:
+        uid = pending.pop()
+        if uid in seen:
+            continue
+        seen.add(uid)
+        for call in plans[str(uid)]:
+            require(call['opcode'] in (183, 184) and call['kind'] in ('original-code', 'selected'),
+                    'Missing dispatch evidence for outgoing call')
+            if call['kind'] == 'original-code':
+                require(call['target'] in by_id, 'Missing direct helper')
+                pending.append(call['target'])
+    require(seen == by_id.keys(), 'Unreachable method in direct batch')
+    return dict(verified=True, linked_invoke=invoke, runtime_table=table)
+
+
 def verify(image, symbols, materialized, assembly, *, methods, changes, directory, constructors,
            dispatch, plans, path_plan, binding, target):
     """Require executable wrappers, original PC traces and the retained incoming call together."""
@@ -87,7 +128,11 @@ def verify(image, symbols, materialized, assembly, *, methods, changes, director
     require(len(frames) == len(materialized['runtime_functions']), 'Duplicate method frame')
     rows = BATCH.DIRECTORY.verify(image, symbols, directory, groups['ordinary'], selected)
     ctors = CTOR.verify(image, symbols, constructors) if groups['constructors'] else []
-    tables = BATCH.DISPATCH.verify_linked(image, symbols, dispatch, changes)
+    if dispatch is None:
+        binding = direct_binding(methods, plans, changes, path_plan, binding, target)
+        tables = None
+    else:
+        tables = BATCH.DISPATCH.verify_linked(image, symbols, dispatch, changes)
     entries, calls = {}, []
     for m in methods:
         uid = m['UID']
