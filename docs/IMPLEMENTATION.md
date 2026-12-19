@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 可序列化比较器与数组工厂（v1250）
+
+`Comparator.comparingInt` 的两个调用点共用一个生成类。它保存一个 `ToIntFunction` 引用，包含构造函数、工厂、`compare` 和私有的 `writeReplace`。[方法表生成器](../scripts/normal-lambda-method-tables.py)按声明核对这四个方法。构造函数占用方法编号，其余三个进入普通方法表和调用目标表。栈帧表新增四条记录，原有 99,911 条记录及其数据保持不变。
+
+[分派表校验器](../scripts/original-static-lambda-history.py)会同时检查旧回调和比较器共享的八张继承方法表。已在最终程序中核对七张比较器接口表、两处工厂调用、四条生成方法调用和三个原版比较实现中的调用点。实际启动越过了工厂创建步骤。比较结果与序列化往返仍需单独验证。
+
+[静态回调翻译器](../scripts/normal-lambda-static-cohort-source.py)现在能识别无捕获的 `(int) → T[]` 引用数组工厂，并保留已有的数组取值规则。校验会拒绝元素类型不符、装箱、错误的长度类型和捕获字段。专项测试 284 项、回归测试 3,914 项全部通过，两组有重叠。[原生启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)列出了实跑范围。
+
 ## 方向排序中的取值函数与比较器（v1249）
 
 `Direction` 初始化时会先创建一个 `ToIntFunction`，再交给 `Comparator.comparingInt` 排序。两个取值函数及其对应的六个生成方法已链接到同一个 Windows x64 程序。[字段读取校验器](../scripts/original-int-getter-linked.py)对照原始字节码检查参数、字段类型和偏移，并检查静态方法入口中的类初始化、失败返回和正常读取。两个取值函数分别从对象偏移 48 和 56 读取整数。

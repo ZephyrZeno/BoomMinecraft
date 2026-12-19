@@ -4,6 +4,8 @@ The virtual identity directory has a row for every method ID. The normal
 reflection pool and the call-target directory both exclude constructors.
 Their existing sizes can differ, so read each baseline independently.
 """
+import importlib.util
+from pathlib import Path
 import re
 
 
@@ -21,8 +23,27 @@ def _pool(text):
     return tuple(map(int, rows[0]))
 
 
+def _declarations(record):
+    """Keep private serialization hooks out of the ordinary three-method shape."""
+    methods, plan = record['methods'], record['contract']
+    if plan.get('rule') == 'serializable-comparator-static-function-v1':
+        spec = importlib.util.spec_from_file_location(
+            'table_comparator', Path(__file__).with_name('serializable-comparator-source.py'))
+        comparator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(comparator)
+        comparator.check_contract(plan)
+        actual = [(m['access'], m['name'], m['descriptor']) for m in methods]
+        _need(actual == comparator.declarations(plan['factory_descriptor']),
+              'Constructor, factory, compare and private writeReplace must match the comparator')
+    else:
+        _need(len(methods) == 3 and methods[0]['name'] == '<init>'
+              and methods[1]['name'] == '$capture' and methods[2]['name'] == plan['sam_name'],
+              'Expected one constructor, factory and implementation in declaration order')
+    return methods
+
+
 def project(namespace, members, virtual, targets, before, after, exports):
-    """Project an ordinary three-method Lambda cohort without changing the input tables."""
+    """Project a validated Lambda cohort without changing the input tables."""
     baseline = members['baseline']
     cid, uid = namespace['old_type_capacity'], namespace['old_method_capacity']
     old_types, old_rows = _pool(before)
@@ -39,10 +60,8 @@ def project(namespace, members, virtual, targets, before, after, exports):
     _need(not targets['rows'] or targets['rows'][-1][0] < uid, 'Overlapping call-target IDs')
     virtual_rows, target_rows, declarations = [], [], []
     for record in records:
-        methods = record['methods']
-        _need(record['type_id'] == cid and len(methods) == 3 and methods[0]['name'] == '<init>'
-              and methods[1]['name'] == '$capture' and methods[2]['name'] == record['contract']['sam_name'],
-              'Expected one constructor, factory and implementation in declaration order')
+        _need(record['type_id'] == cid, 'Generated classes must be contiguous')
+        methods = _declarations(record)
         for slot, method in enumerate(methods):
             _need(method['id'] == uid and method['class_id'] == cid
                   and bool(method['access'] & 8) == (slot == 1), 'Generated method identity or static flag differs')

@@ -1,4 +1,4 @@
-"""Static IntFunction factories that capture one array of references."""
+"""Static IntFunction factories that produce reference arrays or index into them."""
 import unittest
 
 import original_static_lambda as fixture
@@ -58,7 +58,69 @@ def batch(*, bounded=False):
 BINDINGS = {'example/Host$Fn': 20, 'java/lang/Object': 2, 'example/Host': 4, fixture.L.INT_FUNCTION: 3}
 
 
+def array_factory():
+    data = batch()
+    record = data[0][0]
+    plan = record['contract']
+    target = '(I)' + ARRAY
+    plan.update(captures=[], capture_layout=F.E.capture_layout([]),
+                factory_descriptor='()Ljava/util/function/IntFunction;',
+                instantiated_descriptor=target, instantiated_result=ARRAY,
+                implementation_arguments=['I'], implementation_result=ARRAY)
+    plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = target
+    record['layout'] = F.capture_layout(plan)
+    ctor, create, sam = record['methods']
+    ctor.update(descriptor='()V', code_length=5)
+    create.update(descriptor=plan['factory_descriptor'], code_length=8)
+    sam.update(code_length=6)
+    data[4]['selected_methods']['13']['descriptor'] = target
+    return data
+
+
 class ArrayIntFunction(unittest.TestCase):
+    def test_array_result_passes_length_to_original_method(self):
+        data = array_factory()
+        record = data[0][0]
+        plan = record['contract']
+        self.assertTrue(F.array_int_function(plan))
+        raw = F.C.I.Source(F.generated_class(plan))
+        self.assertFalse(raw.fields)
+        code = raw.code(raw.methods[2])['bytes']
+        ops = list(F.C.I.stream(code))
+        self.assertEqual([(op['pc'], op['opcode']) for op in ops], [(0, 21), (2, 184), (5, 176)])
+        self.assertEqual(code[1], 1)
+        self.assertEqual(raw.member(ops[1]['operand']['Constant'])['descriptor'], '(I)' + ARRAY)
+        self.assertEqual(fixture.S.check_bindings(record, BINDINGS, data[1]), BINDINGS)
+        self.assertEqual(fixture.L.project(*data)['edges'][-1], (42, 13))
+
+    def test_array_result_requires_bound_component_and_distinct_int(self):
+        for field, value in [('parent_component', 4), ('kind', 1), ('id', 7), ('name', '[I')]:
+            data = array_factory()
+            data[1]['original_array_types'][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                fixture.S.check_bindings(data[0][0], BINDINGS, data[1])
+        data = array_factory()
+        data[1]['per_record']['20']['type_ids']['I'] = 8
+        with self.assertRaises(ValueError):
+            fixture.S.check_bindings(data[0][0], BINDINGS, data[1])
+
+    def test_array_result_rejects_other_signatures_even_if_consistent(self):
+        for result in [ELEMENT, '[I', '[[Lexample/Item;', '[L;', '[Lexample.Item;']:
+            plan = array_factory()[0][0]['contract']
+            target = '(I)' + result
+            plan.update(instantiated_descriptor=target, instantiated_result=result, implementation_result=result)
+            plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = target
+            with self.subTest(result=result):
+                self.assertFalse(F.array_int_function(plan))
+
+    def test_array_result_rejects_mismatched_capture_or_conversion(self):
+        plan = array_factory()[0][0]['contract']
+        for key, value in [('captures', [ARRAY]), ('implementation_arguments', ['J']),
+                           ('implementation_result', ELEMENT), ('primitive_type_adaptation', 'boxing'),
+                           ('factory_descriptor', FACTORY), ('capture_layout', F.E.capture_layout([ARRAY]))]:
+            with self.subTest(key=key):
+                self.assertFalse(F.domain(dict(plan, **{key: value})))
+
     def test_integer_capture_precedes_dynamic_index(self):
         data = batch(bounded=True)
         record = data[0][0]

@@ -56,7 +56,7 @@ class MixedStackTraceTests(unittest.TestCase):
         return text+'boom_trace_pool DWORD 05452504Ch,3,0,0FFFFFFFFh\n DWORD 7,0\n'
     def validate(self,g,blob,cid,uid,fid):
         API.need(g['contract']['source_token']=='original-contract','changed original/private source contract')
-        API.need(g['type_id']==cid and [m['id']for m in g['methods']]==list(range(uid,uid+3)),'wrong exact UID tail')
+        API.need(g['type_id']==cid and [m['id']for m in g['methods']]==list(range(uid,uid+len(g['methods']))),'wrong exact UID tail')
         API.need([f['id']for f in g['layout']['fields']]==list(range(fid,fid+len(g['layout']['fields']))),'wrong field ID tail')
         API.need(hashlib.sha256(blob).hexdigest()==g['origin']['sha256'],'wrong Class digest')
     def guards(self):
@@ -75,6 +75,33 @@ class MixedStackTraceTests(unittest.TestCase):
         self.assertEqual([r['method_name']for r in records],['<init>','$capture','run']*2)
         self.assertTrue(all(r['file_name']is None and r['lines']==[]for r in records))
         self.assertTrue(proof['generated_origins_preserved'])
+
+    def fourth_method(self):
+        g=self.ns['new_normal_additions'][-1]
+        blob=FIX.class_bytes('p/Lambda1','java/lang/Object',0x1030,[],
+            [('<init>',0x1002),('$capture',0x1009),('compare',0x1011),('writeReplace',0x1002)])
+        g['class_file']=self.file('comparator.class',blob)
+        g['origin']['sha256']=g['class_file']['digest']['sha256']
+        g['methods'].append(dict(id=17,frame_flags=20,code_length=1))
+        self.ns['method_capacity']=18
+        self.trace=self.unit('mixed',self.trace_text().replace(' DWORD 7,0',' DWORD 8,0'))
+        return g
+
+    def test_four_method_class_keeps_the_private_frame(self):
+        self.fourth_method()
+        records,_=self.qualify()
+        self.assertEqual([r['uid']for r in records],list(range(11,18)))
+        self.assertEqual([r['method_name']for r in records[-2:]],['compare','writeReplace'])
+        plan,_=self.project()
+        self.assertEqual(plan['detail']['new_rows'],9)
+
+    def test_missing_or_repeated_final_method_is_rejected(self):
+        g=self.fourth_method()
+        g['methods'][-1]['id']=16
+        with self.assertRaises(ValueError):self.qualify()
+        g['methods'].pop()
+        self.ns['method_capacity']=17
+        with self.assertRaises(ValueError):self.qualify()
 
     def test_composite_replaces_actual_parent_and_retains_intermediate_rows(self):
         plan,records=self.project()

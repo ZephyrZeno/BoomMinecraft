@@ -93,6 +93,10 @@ def qualify_records(namespace, trace_unit, authority, *, sources, prefix, prior)
         validate(g, blob, cid, uid, fid)
         need(raw.name == g['contract']['generated_name'] and g['class_mirror']['flags'] & 2,
              'Actual hidden normal Lambda Class required')
+        # A serializable comparator declares a private writeReplace after its SAM.
+        count_methods = len(raw.methods)
+        need(count_methods and [m['id'] for m in g['methods']] == list(range(uid, uid + count_methods)),
+             'Every declared method needs one contiguous frame identity')
         traces = []
         for method in g['methods']:
             row = parsed[method['id']]
@@ -104,7 +108,7 @@ def qualify_records(namespace, trace_unit, authority, *, sources, prefix, prior)
                    origin=copy.deepcopy(g['origin']))
         need(cls['origin'].get('generated'), 'Generated frame provenance cannot be relabelled original')
         records.extend(S.frames(cls, blob, traces))
-        cid += 1; uid += 3; fid += len(raw.fields)
+        cid += 1; uid += count_methods; fid += len(raw.fields)
     need((cid, uid, fid) == tuple(namespace[k] for k in ('type_capacity', 'method_capacity', 'field_capacity')),
          'Exact complete mixed Class/method/field tail required')
     need([row['uid'] for row in records] == list(range(namespace['old_method_capacity'], namespace['method_capacity'])),

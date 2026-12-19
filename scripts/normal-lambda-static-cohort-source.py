@@ -72,13 +72,21 @@ def reference_to_int(plan):
 
 
 def array_int_function(plan):
-    """IntFunction<T> with a captured T[] and an optional exact int before the index."""
+    """Match (int) -> T[] or an indexed read from a captured T[] with optional int."""
     result = plan.get('instantiated_result')
-    if not isinstance(result, str) or not re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', result):
-        return False
-    array = '[' + result
     captures = plan.get('captures')
-    if captures not in ([array], [array, 'I']):
+    if not isinstance(result, str):
+        return False
+    if captures == []:
+        if not result.startswith('['):
+            return False
+        element = result[1:]
+    else:
+        element = result
+        array = '[' + element
+        if captures not in ([array], [array, 'I']):
+            return False
+    if not re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', element):
         return False
     prefix = '(' + ''.join(captures)
     interface = 'java/util/function/IntFunction'
@@ -206,7 +214,7 @@ def site(sources,host,constant):
     elif (C.method_type(raw,args[0]) == '(I)Ljava/lang/Object;'
           and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/function/IntFunction;')):
         plan = E.primitive_site(sources,host,constant)
-        require(array_int_function(plan), 'Expected an IntFunction capturing a matching reference array and optionally an int')
+        require(array_int_function(plan), 'Expected an IntFunction returning a reference array or indexing a captured array')
     elif C.method_type(raw,args[0])=='(J)J':
         plan=E.primitive_site(sources,host,constant)
         require(long_unary(plan),'Expected a noncapturing exact LongUnaryOperator')

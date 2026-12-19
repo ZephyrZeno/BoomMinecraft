@@ -122,13 +122,17 @@ def check_bindings(record, bindings, normal):
     if plan['interface']['name'] == 'java/util/function/IntFunction':
         M.member_layout(record)
         ids = normal['per_record'][str(record['type_id'])]['type_ids']
-        array, element = plan['captures'][0], plan['implementation_result']
+        if plan['captures']:
+            array, element = plan['captures'][0], plan['implementation_result']
+        else:
+            array = plan['implementation_result']
+            element = array[1:]
         arrays = [t for t in normal['original_array_types'] if t['name'] == array]
         require(all(type(ids.get(d)) is int and ids[d] >= 0 for d in (array, element, 'I'))
                 and len({ids[array], ids[element], ids['I']}) == 3
                 and len(arrays) == 1 and arrays[0]['kind'] == 3 and arrays[0]['id'] == ids[array]
                 and arrays[0].get('parent_component') == ids[element],
-                'Captured array differs from original component or index type')
+                'Array differs from original component or int argument type')
     return _bindings(record, bindings, normal)
 
 

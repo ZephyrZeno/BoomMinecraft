@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端在初始化 `Direction` 时已能创建排序用的取值函数，当前停在 `Comparator.comparingInt`，尚未创建世界。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `Comparator.comparingInt`，当前停在 `Direction` 初始化时创建数组回调的步骤，尚未创建世界。
 
 ## 文档
 

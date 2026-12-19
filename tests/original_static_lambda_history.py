@@ -41,7 +41,53 @@ def installed():
     return image, plans
 
 
+def with_successor():
+    image, plans = installed()
+    # Give the shared table room for one more receiver.
+    image.data.extend(bytes(512))
+    base = 1088
+    image.symbols['boom_batch_vtable3'] = base
+    image.data[base:base + 104] = image.data[896:1000]
+    struct.pack_into('<Q', image.data, base + 16, image.base + base + 40)
+    struct.pack_into('<I', image.data, 768 + 8, 6)
+    struct.pack_into('<IIQ', image.data, 768 + 40 + 5 * 16, 24, 0, image.base + image.symbols['boom_m9'])
+    successor = dict(receivers=[24], interface=26, tables=[
+        dict(id=2, method=9, old_rows=5, new_rows=6, appended=[dict(receiver=24, target=9)]),
+        dict(id=4, method=26, old_rows=0, new_rows=1, appended=[dict(receiver=24, target=52)])])
+    return image, plans, successor
+
+
 class LinkedHistory(unittest.TestCase):
+    def test_independently_verified_factory_extends_shared_object_table(self):
+        image, plans, successor = with_successor()
+        saved = deepcopy((plans, successor))
+        rows = H.verify_rows(image, image.symbols, plans, successor=successor)
+        self.assertEqual([len(group) for group in rows], [2, 2, 4])
+        self.assertEqual((plans, successor), saved)
+        for pos in (768 + 64, 768 + 120, 768 + 128):
+            with self.subTest(pos=pos), self.assertRaises(ValueError):
+                image, plans, successor = with_successor()
+                image.data[pos] ^= 1
+                H.verify_rows(image, image.symbols, plans, successor=successor)
+
+    def test_invalid_successor_rows(self):
+        for change in [dict(old_rows=4), dict(new_rows=7), dict(method=25),
+                       dict(appended=[dict(receiver=24, target=51)]),
+                       dict(appended=[dict(receiver=23, target=9)])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                image, plans, successor = with_successor()
+                successor['tables'][0].update(change)
+                H.verify_rows(image, image.symbols, plans, successor=successor)
+        for change in [dict(receivers=[23]), dict(interface=9), dict(receivers=[24, 24])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                image, plans, successor = with_successor()
+                successor.update(change)
+                H.verify_rows(image, image.symbols, plans, successor=successor)
+        with self.assertRaises(ValueError):
+            image, plans, successor = with_successor()
+            successor['tables'].append(successor['tables'][0])
+            H.verify_rows(image, image.symbols, plans, successor=successor)
+
     def test_one_batch_still_checks_calls_and_unwind_frames(self):
         image = Image()
         batches = [(image.plan, image.materialized)]

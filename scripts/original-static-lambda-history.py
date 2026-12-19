@@ -58,10 +58,39 @@ def _tables(plans):
     return merged
 
 
-def verify_rows(image, symbols, plans):
+def _extend_inherited(tables, plans, successor):
+    """Include shared Object rows from a separately verified factory kind."""
+    ids = successor['receivers']
+    require(ids and all(type(cid) is int for cid in ids)
+            and ids == sorted(set(ids)) and ids[0] > plans[-1]['receivers'][-1],
+            'Expected subsequent receiver classes')
+    functional = {plan['interface'] for plan in plans} | {successor['interface']}
+    seen = set()
+    for change in successor['tables']:
+        tid = change['id']
+        require(tid not in seen, 'Repeated successor table')
+        seen.add(tid)
+        if tid not in tables:
+            continue
+        table = tables[tid]
+        method = table['method']
+        start, end = change['old_rows'], change['new_rows']
+        require(method not in functional and method == change['method']
+                and type(start) is int and type(end) is int
+                and table['new_rows'] == start and end == start + len(ids)
+                and [(r['receiver'], r['target']) for r in change['appended']]
+                == [(cid, method) for cid in ids],
+                'Expected a continuous sequence of inherited receiver rows')
+        table['appended'].extend(change['appended'])
+        table['new_rows'] = end
+
+
+def verify_rows(image, symbols, plans, *, successor=None):
     """Check every historical row against the final size and addresses in the PE."""
     plans = list(plans)
     tables = _tables(plans)
+    if successor is not None:
+        _extend_inherited(tables, plans, successor)
     ranges = []
     checked = {}
     for tid, table in tables.items():
@@ -78,10 +107,10 @@ def verify_rows(image, symbols, plans):
             for plan in plans]
 
 
-def verify(image, symbols, batches):
+def verify(image, symbols, batches, *, successor=None):
     """Return one linked result per source plan, including its original row order."""
     batches = list(batches)
-    rows = verify_rows(image, symbols, [plan for plan, _ in batches])
+    rows = verify_rows(image, symbols, [plan for plan, _ in batches], successor=successor)
     results = []
     for (plan, materialized), checked in zip(batches, rows, strict=True):
         # The old header counts no longer exist. Verify calls and frames per object.

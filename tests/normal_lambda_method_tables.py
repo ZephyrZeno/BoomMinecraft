@@ -25,13 +25,19 @@ class MethodTables(unittest.TestCase):
         self.members = dict(baseline=dict(normal_method_rows=7, type_capacity=3, method_capacity=10, MHCT_rows=1),
                             constructors_excluded_from_NMTH_and_MHCT=True, NMTH_rows=[], MHCT_rows=[], members=[],
                             required_new_compiled_raw_entries=[], new_type_capacity=5, new_method_capacity=16)
+        self.populate()
+
+    def populate(self, comparator=None):
         for cid in (3, 4):
             record = dict(type_id=cid, methods=[], contract=dict(sam_name='apply'))
             self.namespace['new_normal_additions'].append(record)
-            for slot, (name, access) in enumerate([('<init>', 4098), ('$capture', 4105), ('apply', 4113)]):
+            methods = [(4098, '<init>', '()V'), (4105, '$capture', '()LF;'), (4113, 'apply', '(LO;)LO;')]
+            if cid == 4 and comparator is not None:
+                plan, methods = comparator
+                record['contract'] = plan
+            for slot, (access, name, descriptor) in enumerate(methods):
                 uid = 10 + (cid - 3) * 3 + slot
                 code = f'{uid:064x}'
-                descriptor = ('()V', '()LF;', '(LO;)LO;')[slot]
                 record['methods'].append(dict(id=uid, class_id=cid, name=name, descriptor=descriptor,
                                               access=access, code_sha256=code))
                 self.members['members'].append(dict(type_id=cid, declared_slot=slot, name=name, access=access,
@@ -57,6 +63,38 @@ class MethodTables(unittest.TestCase):
         self.assertEqual(len(left['rows']), 16)
         self.assertEqual([r[0] for r in right['rows']], [5, 11, 12, 14, 15])
         self.assertEqual(right['row_counts'], dict(ready=4, pending=1, gap=0))
+
+    def mixed(self):
+        from serializable_comparator import S, integer_contract
+        plan = integer_contract()
+        self.namespace.update(method_capacity=17, new_normal_additions=[])
+        self.members.update(new_method_capacity=17, NMTH_rows=[], MHCT_rows=[], members=[],
+                            required_new_compiled_raw_entries=[])
+        self.after = self.after.replace('5,11', '5,12')
+        self.populate((plan, S.declarations(plan['factory_descriptor'])))
+        return self.namespace['new_normal_additions'][-1]
+
+    def test_mixed_cohort_retains_private_hook_and_excludes_both_constructors(self):
+        self.mixed()
+        left, right = self.project()
+        self.assertEqual((len(left['rows']), left['normal_method_rows']), (17, 12))
+        self.assertEqual([row[0] for row in right['rows']], [5, 11, 12, 14, 15, 16])
+        self.assertEqual(self.members['NMTH_rows'][-1]['name'], 'writeReplace')
+        self.assertEqual(right['rows'][-1][2] & 7, 2)
+
+    def test_hook_requires_exact_comparator_declarations(self):
+        record = self.mixed()
+        original = deepcopy(record)
+        for change in [dict(name='replace'), dict(access=4113), dict(descriptor='()V')]:
+            record['methods'][-1] = dict(original['methods'][-1], **change)
+            with self.subTest(change=change):
+                self.assertRaises(ValueError, M._declarations, record)
+        record['methods'] = original['methods']
+        record['contract'] = dict(sam_name='compare')
+        self.assertRaises(ValueError, M._declarations, record)
+        record['contract'] = original['contract']
+        record['methods'].pop()
+        self.assertRaises(ValueError, M._declarations, record)
 
     def test_reject_missing_entry_even_when_body_exists(self):
         self.exports.remove('boom_m14')
