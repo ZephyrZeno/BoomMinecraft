@@ -9,16 +9,30 @@ _spec.loader.exec_module(LINK)
 require = LINK.require
 
 
-def _tables(plans):
+def _tables(plans, *, interleaved=()):
     """Fold each table separately, since different interfaces share Object methods."""
     merged = {}
     previous = -1
     generated = set()
-    for plan in plans:
+    # A separately verified factory (e.g. a serializable comparator) may occur
+    # between two ordinary batches. Its interface has its own dispatch checks.
+    extra = iter(interleaved)
+    pending = next(extra, None)
+    for index, plan in enumerate(plans):
         ids, sam = plan['receivers'], plan['interface']
         require(ids and all(type(cid) is int for cid in ids)
                 and ids == sorted(set(ids)) and ids[0] > previous,
                 'Batches must introduce distinct receiver classes in order')
+        while pending is not None:
+            require(pending['receivers'], 'Missing intermediate receivers')
+            if pending['receivers'][0] >= ids[0]:
+                break
+            require(index > 0 and previous < pending['receivers'][0]
+                    and pending['receivers'][-1] < ids[0],
+                    'Intermediate factory must lie strictly between batches')
+            _extend_inherited(merged, plans[:index], pending)
+            previous = pending['receivers'][-1]
+            pending = next(extra, None)
         previous = ids[-1]
         # project() emits constructor, factory and SAM edges for each receiver.
         edges = plan['edges']
@@ -54,6 +68,7 @@ def _tables(plans):
             table['appended'].extend(rows)
             table['new_rows'] = end
         require(has_sam, 'Missing functional method dispatch')
+    require(pending is None, 'Unused intermediate factory')
     require(merged, 'Expected at least one dispatch batch')
     return merged
 
@@ -85,12 +100,7 @@ def _extend_inherited(tables, plans, successor):
         table['new_rows'] = end
 
 
-def verify_rows(image, symbols, plans, *, successor=None):
-    """Check every historical row against the final size and addresses in the PE."""
-    plans = list(plans)
-    tables = _tables(plans)
-    if successor is not None:
-        _extend_inherited(tables, plans, successor)
+def _check_rows(image, symbols, plans, tables):
     ranges = []
     checked = {}
     for tid, table in tables.items():
@@ -107,10 +117,36 @@ def verify_rows(image, symbols, plans, *, successor=None):
             for plan in plans]
 
 
-def verify(image, symbols, batches, *, successor=None):
+def verify_rows(image, symbols, plans, *, successor=None, interleaved=()):
+    """Check every historical row against the final size and addresses in the PE."""
+    plans = list(plans)
+    tables = _tables(plans, interleaved=interleaved)
+    if successor is not None:
+        _extend_inherited(tables, plans, successor)
+    return _check_rows(image, symbols, plans, tables)
+
+
+def retained_rows(image, symbols, plan, following):
+    """Recheck one nonstandard factory's own rows after later Object extensions."""
+    ids = plan['receivers']
+    tables = {}
+    for t in plan['tables']:
+        require(t['id'] not in tables and ids and t['new_rows'] == t['old_rows'] + len(ids)
+                and [r['receiver'] for r in t['appended']] == ids, 'Invalid retained table interval')
+        tables[t['id']] = dict(t, appended=list(t['appended']))
+    require(tables, 'Missing retained tables')
+    seen = [plan]
+    for later in following:
+        _extend_inherited(tables, seen, later)
+        seen.append(later)
+    return _check_rows(image, symbols, [plan], tables)[0]
+
+
+def verify(image, symbols, batches, *, successor=None, interleaved=()):
     """Return one linked result per source plan, including its original row order."""
     batches = list(batches)
-    rows = verify_rows(image, symbols, [plan for plan, _ in batches], successor=successor)
+    rows = verify_rows(image, symbols, [plan for plan, _ in batches],
+                       successor=successor, interleaved=interleaved)
     results = []
     for (plan, materialized), checked in zip(batches, rows, strict=True):
         # The old header counts no longer exist. Verify calls and frames per object.

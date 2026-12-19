@@ -1,17 +1,17 @@
-"""Independent linked x64 fixture for IntFunction<T> with one array capture."""
+"""Independent linked x64 fixture for reference array producers and indexed reads."""
 from struct import pack, pack_into
 import unittest
 
 from linked_consumer_bridge import bridge, emit_callback_exit
-from original_array_int_function import batch, BINDINGS, ELEMENT
+from original_array_int_function import array_factory, batch, ARRAY, BINDINGS, ELEMENT
 
 
 class Image:
     base = 0x140000000
 
-    def __init__(self, *, bounded=False):
-        self.bounded = bounded
-        self.record = batch(bounded=bounded)[0][0]
+    def __init__(self, *, bounded=False, factory=False):
+        self.count = 0 if factory else 2 if bounded else 1
+        self.record = (array_factory() if factory else batch(bounded=bounded))[0][0]
         self.factory = dict(edges=[])
         self.frames, self.offsets = [], {}
         self.symbols = dict(boom_layout20=400, boom_batch_field_record10=500,
@@ -21,6 +21,8 @@ class Image:
         self.blocks = {400: bytearray(pack('<IIQII', 0x4f424a43, 2, 8, 1, 1)),
                        500: bytearray(pack('<6IQ', 0x464d4150, 1, 1, 8, 1, 0, self.base + 800)),
                        800: bytearray(pack('<II', 20, 0))}
+        if factory:
+            self.blocks = {400: bytearray(pack('<IIQII', 0x4f424a43, 2, 0, 0, 0))}
         if bounded:
             self.symbols['boom_batch_field_record11'] = 600
             self.blocks[400] = bytearray(pack('<IIQII', 0x4f424a43, 2, 12, 1, 2))
@@ -58,19 +60,21 @@ class Image:
             emit('4c89742440')
         elif mid == 41:
             emit('4c8bf0 4889442440')
-            emit('498b0424 4889442448', 'capture')
-            if self.bounded:
+            if self.count:
+                emit('498b0424 4889442448', 'capture')
+            if self.count == 2:
                 emit('498b442408 4889442450', 'bound')
-            pc(8 if self.bounded else 6)
+            pc(4 + 2 * self.count)
         else:
-            pc(1)
-            emit('498b06 4889442440', 'load')
-            if self.bounded:
+            if self.count:
+                pc(1)
+                emit('498b06 4889442440', 'load')
+            if self.count == 2:
                 pc(5)
                 emit('418b4608 4889442448', 'bound')
-            pc(8 if self.bounded else 4)
-            emit('418b442408 8bc0 48894424' + ('50' if self.bounded else '48'), 'index')
-            pc(10 if self.bounded else 6)
+            pc(4 * self.count)
+            emit('418b442408 8bc0 48894424' + ('40', '48', '50')[self.count], 'index')
+            pc(2 + 4 * self.count)
             ref('488d0d', 'boom_class4')
             emit('488bd3')
             ref('e8', 'boom_class_ensure32')
@@ -81,17 +85,18 @@ class Image:
         ref('e8', f'boom_m{target}')
         status()
         if mid == 40:
-            emit('498b442408')
-            pc(7)
-            emit('498906', 'store')
-            if self.bounded:
+            if self.count:
+                emit('498b442408')
+                pc(7)
+                emit('498906', 'store')
+            if self.count == 2:
                 emit('498b442410')
                 pc(13)
                 emit('8bc0 41894608', 'bound')
-            pc(16 if self.bounded else 10)
+            pc(4 + 6 * self.count)
         else:
             emit('4c89b42440010000' if mid == 41 else '4889842440010000', 'save')
-            pc({41: 11, 42: 13}[mid] if self.bounded else 9)
+            pc(7 + self.count * 2 if mid == 41 else 5 + self.count * 4)
         emit('eb1a c70307000000 eb06 c70304000000', 'done')
         for site in branches:
             pack_into('<b', code, site, len(code) - site - 1)
@@ -110,6 +115,36 @@ class Image:
 
 
 class LinkedArrayIndex(unittest.TestCase):
+    def test_length_replaces_receiver_in_argument_zero(self):
+        proof = Image(factory=True).verify()
+        self.assertEqual((proof['length_slot'], proof['length_bits'], proof['capture_offsets']), (0, 32, []))
+        self.assertEqual((proof['result'], proof['result_bits'], proof['call_PC']), (ARRAY, 64, 2))
+        self.assertEqual(proof['failure_branches'], 6)
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_reject_corrupt_array_factory_moves_frames_and_cleanup(self):
+        for mid, label, pos in [(41, 'pc4', 7), (40, 'pc4', 7), (42, 'pc0', 7), (42, 'pc2', 7),
+                                (42, 'index', 4), (42, 'index', 11), (42, 'save', 0), (42, 'done', 1)]:
+            image = Image(factory=True)
+            image.blocks[image.symbols[f'boom_m{mid}_body']][image.offsets[mid, label] + pos] ^= 8
+            with self.subTest(mid=mid, label=label, pos=pos), self.assertRaises(ValueError):
+                image.verify()
+
+    def test_array_factory_has_no_payload_or_implicit_fields(self):
+        for pos in (8, 16, 20):
+            image = Image(factory=True)
+            image.blocks[400][pos] ^= 1
+            with self.subTest(pos=pos), self.assertRaises(ValueError):
+                image.verify()
+        for result in (ELEMENT, '[I', '[[Lexample/Item;', '[L;'):
+            image = Image(factory=True)
+            p = image.record['contract']
+            p['implementation_result'] = p['instantiated_result'] = result
+            p['implementation']['descriptor'] = p['implementation_member']['descriptor'] = '(I)' + result
+            p['instantiated_descriptor'] = '(I)' + result
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                image.verify()
+
     def test_capture_index_and_reference_return(self):
         proof = Image().verify()
         self.assertEqual((proof['index_slot'], proof['index_bits'], proof['capture_offsets']), (1, 32, [0]))

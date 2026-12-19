@@ -3,6 +3,7 @@
 The factory, receiver tables and target are verified separately by
 original-static-lambda-implementation-linked.
 """
+import re
 from struct import pack, unpack_from
 
 
@@ -316,7 +317,7 @@ def _capture_fields(image, symbols, record):
     widths = {'Z': 1, 'I': 4}
     refs = sum(t not in widths for t in descriptors)
     size = sum(widths.get(t, 8) for t in descriptors)
-    _need(1 <= len(fields) == len(descriptors) <= 15
+    _need(len(fields) == len(descriptors) <= 15
           and layout['abi'] == 2 and layout['reference_prefix'] == refs and layout['payload_bytes'] == size
           and layout['physical_field_order'] == sorted(range(len(fields)), key=lambda i: descriptors[i] in widths),
           'Wrong reference prefix, field order or capture size')
@@ -379,35 +380,42 @@ def verify_thread_factory(image, symbols, record, bindings, factory):
 
 
 def verify_array_int_function(image, symbols, record, bindings, factory):
-    """Verify the captured array, optional integer and dynamic index through the erased apply method."""
+    """Verify the erased apply bridge for either array creation or array indexing."""
     p = record['contract']
     member, target = p['implementation_member'], p['implementation']
     ctor, create, sam = record['methods']
     iface, signature = 'java/util/function/IntFunction', ('apply', '(I)Ljava/lang/Object;')
-    element = p['implementation_result']
-    array = '[' + element
-    captures = p['captures']
+    result, captures = p['implementation_result'], p['captures']
     count = len(captures)
+    if captures:
+        element = result
+        array = '[' + element
+        _need(captures in ([array], [array, 'I']), 'Expected an array and optional int capture')
+    else:
+        _need(captures == [] and result.startswith('['), 'Expected a noncapturing array factory')
+        element = result[1:]
     prefix = '(' + ''.join(captures)
-    _need(element.startswith('L') and element.endswith(';') and len(element) > 2
-          and captures in ([array], [array, 'I']) and p['interface']['name'] == iface
+    _need(re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', element)
+          and p['interface']['name'] == iface
           and bindings.get(iface) == p['interface']['class_id']
           and (sam['name'], sam['descriptor']) == (p['sam_name'], p['sam_descriptor']) == signature
           and p['sam_arguments'] == p['instantiated_arguments'] == ['I']
-          and p['sam_result'] == 'Ljava/lang/Object;' and p['instantiated_result'] == element
-          and p['instantiated_descriptor'] == '(I)' + element
+          and p['sam_result'] == 'Ljava/lang/Object;' and p['instantiated_result'] == result
+          and p['instantiated_descriptor'] == '(I)' + result
           and p['implementation_arguments'] == [*captures, 'I']
           and ctor['descriptor'] == prefix + ')V'
           and create['descriptor'] == p['factory_descriptor'] == prefix + ')L' + iface + ';'
-          and member['descriptor'] == target['descriptor'] == prefix + 'I)' + element
+          and member['descriptor'] == target['descriptor'] == prefix + 'I)' + result
           and member['access'] & 0x508 == 8 and target['reference_kind'] == 6
           and member['owner'] == target['owner'] and member['name'] == target['name']
           and bindings.get(member['owner']) == member['class_id']
           and all(m['class_id'] == record['type_id'] for m in record['methods'])
           and [m['code_length'] for m in record['methods']] == [5 + 6 * count, 8 + 2 * count, 6 + 4 * count],
-          'Expected an IntFunction capturing one reference array')
+          'Expected a static IntFunction with an exact int argument and reference result')
     proof = _captured_call(image, symbols, record, factory, integer=True)
-    return dict(proof, index_slot=count, index_bits=32, result=element, result_bits=64)
+    if not captures:
+        return dict(proof, length_slot=0, length_bits=32, result=result, result_bits=64)
+    return dict(proof, index_slot=count, index_bits=32, result=result, result_bits=64)
 
 
 def _captured_call(image, symbols, record, factory, *, integer):

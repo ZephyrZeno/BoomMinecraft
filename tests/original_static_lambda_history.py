@@ -70,6 +70,44 @@ class LinkedHistory(unittest.TestCase):
                 image.data[pos] ^= 1
                 H.verify_rows(image, image.symbols, plans, successor=successor)
 
+    def test_intermediate_factory_preserves_earlier_and_later_object_rows(self):
+        image, plans = installed()
+        first, middle, last = plans
+        # The middle interface was admitted independently. Its first row is
+        # part of the existing prefix when the final static batch is linked.
+        middle.pop('edges')
+        saved = deepcopy(plans)
+        rows = H.verify_rows(image, image.symbols, [first, last], interleaved=[middle])
+        self.assertEqual(plans, saved)
+        self.assertEqual([[r['receiver'] for r in group] for group in rows],
+                         [[20, 20], [22, 23, 22, 23]])
+        for pos in (768 + 64, 768 + 80, 768 + 96):
+            with self.subTest(pos=pos), self.assertRaises(ValueError):
+                image.data[pos] ^= 1
+                H.verify_rows(image, image.symbols, [first, last], interleaved=[middle])
+            image.data[pos] ^= 1
+
+    def test_out_of_order_or_unused_intermediate_is_rejected(self):
+        image, (first, middle, last) = installed()
+        for extra in [[first], [last], [middle, middle], [dict(middle, receivers=[])]]:
+            with self.subTest(receivers=[p['receivers'] for p in extra]), self.assertRaises(ValueError):
+                H.verify_rows(image, image.symbols, [first, last], interleaved=extra)
+
+    def test_retained_factory_rechecks_its_own_interface_and_following_object_rows(self):
+        image, plans = installed()
+        saved = deepcopy(plans)
+        rows = H.retained_rows(image, image.symbols, plans[0], plans[1:])
+        self.assertEqual(plans, saved)
+        self.assertEqual([(r['table'], r['receiver']) for r in rows], [(1, 20), (2, 20)])
+        for pos in (640 + 64, 768 + 64, 768 + 80, 768 + 112):
+            with self.subTest(pos=pos), self.assertRaises(ValueError):
+                image.data[pos] ^= 1
+                H.retained_rows(image, image.symbols, plans[0], plans[1:])
+            image.data[pos] ^= 1
+        for following in [[], plans[2:], plans[1:][::-1]]:
+            with self.subTest(count=len(following)), self.assertRaises(ValueError):
+                H.retained_rows(image, image.symbols, plans[0], following)
+
     def test_invalid_successor_rows(self):
         for change in [dict(old_rows=4), dict(new_rows=7), dict(method=25),
                        dict(appended=[dict(receiver=24, target=51)]),

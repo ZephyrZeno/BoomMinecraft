@@ -67,6 +67,14 @@ class TypePools(unittest.TestCase):
         self.assertEqual(LINK.class_loading(self, self.symbols, 5, 0),
                          dict(types=5, names=3, loaders=2, source_epoch=42))
 
+    def test_registry_uses_the_retained_class_id(self):
+        self.registry()
+        struct.pack_into('<4I', self.buf, 800, 0xffffffff, 1, 4, 0)
+        self.assertEqual(LINK.class_loading(self, self.symbols, 5, 1, type_id=3)['types'], 5)
+        for ident in (-1, 4, 5):
+            with self.subTest(ident=ident), self.assertRaises(ValueError):
+                LINK.class_loading(self, self.symbols, 5, 1, type_id=ident)
+
     def test_matching_intrinsics_do_not_cover_a_stale_registry(self):
         self.registry()
         struct.pack_into('<I', self.buf, 536, 4)
@@ -119,6 +127,21 @@ class LinkedConstantPool(unittest.TestCase):
         self.assertEqual((result['entries'], result['raw_bytes']), (52, len(self.raw)))
         self.assertEqual(result['classes']['java/lang/invoke/SerializedLambda'], 4)
 
+    def test_retained_pool_and_subsequent_class_must_be_contiguous(self):
+        struct.pack_into('<I', self.buf, 20, 7)
+        struct.pack_into('<2I', self.buf, 40, 7, 62)
+        struct.pack_into('<Q', self.buf, 176, len(self.raw) + 24)
+        struct.pack_into('<6I', self.buf, 368, 59, 3, 1, len(self.raw) + 11, 13, 0)
+        result = LINK.constant_pool(self, self.symbols, self.record, type_capacity=7)
+        self.assertEqual(result['entries'], 52)
+        with self.assertRaises(ValueError):
+            LINK.constant_pool(self, self.symbols, self.record)
+        for pos in (44, 176, 344, 368, 372, 376, 380, 384, 388, 1035):
+            with self.subTest(offset=pos), self.assertRaises(ValueError):
+                self.buf[pos] ^= 1
+                LINK.constant_pool(self, self.symbols, self.record, type_capacity=7)
+            self.buf[pos] ^= 1
+
     def test_reject_old_directory_foreign_data_and_corrupt_cp(self):
         for pos in (20, 40, 44, 48, 64, 72, 168, 176, 344, 348, 352, 356, 360, 364, 456, 476, 1035):
             with self.subTest(offset=pos), self.assertRaises(ValueError):
@@ -161,6 +184,24 @@ class LinkedStackFrames(unittest.TestCase):
     def test_stack_walk_includes_private_replacement(self):
         self.assertEqual(LINK.stack_walk(self, self.symbols, self.record),
                          dict(first_method=4, count=4, types=6, methods=8))
+
+    def test_private_frame_survives_another_batch(self):
+        struct.pack_into('<I', self.buf, 252, 11)
+        struct.pack_into('<I', self.buf, 276, 7)
+        struct.pack_into('<2I', self.buf, 512, 7, 11)
+        added = dict(type_id=6, methods=[dict(class_id=6, id=i) for i in range(8, 11)])
+        result = LINK.stack_walk(self, self.symbols, self.record, following=[added])
+        self.assertEqual(result, dict(first_method=4, count=4, types=7, methods=11))
+        with self.assertRaises(ValueError):
+            LINK.stack_walk(self, self.symbols, self.record)
+        for pos in (252, 276, 512, 516, 584, 640 + 7 * 24):
+            with self.subTest(offset=pos), self.assertRaises(ValueError):
+                self.buf[pos] ^= 1
+                LINK.stack_walk(self, self.symbols, self.record, following=[added])
+            self.buf[pos] ^= 1
+        added['methods'][0]['id'] += 1
+        with self.assertRaises(ValueError):
+            LINK.stack_walk(self, self.symbols, self.record, following=[added])
 
     def test_reject_inconsistent_frames_and_method_ranges(self):
         for pos in (152, 200, 216, 252, 276, 280, 288, 512, 516, 584, 588, 736, 756, 758, 804, 896):
