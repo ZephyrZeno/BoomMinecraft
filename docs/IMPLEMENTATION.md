@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 校验汇编方法返回的 64 位对象引用（v1254）
+
+原生程序新增了两个 Guava 方法。`LocalCache$Strength$3.defaultEquivalence()` 调用 `Equivalence.identity()`，后者读取 `Equivalence$Identity.INSTANCE`。原有的虚方法分派表保留了四个接收者条目。
+
+新增的校验工具 [original-reference-return-linked.py](../scripts/original-reference-return-linked.py) 从原始类文件核对方法签名、静态字段和已登记的对象根，再核对可执行文件中的调用目标、异常跳转以及跟踪函数调用前后的 64 位返回值。实例方法与静态方法的 Win64 栈帧分别为 280 和 264 字节。校验器最初漏算了实例方法的 8 字节对齐填充，修正后同时检查栈帧分配和恢复。
+
+新增 15 项测试。专项测试通过 529 项，包含这些用例的回归测试通过 3,977 项。三次服务端实跑均抵达下一条缓存值比较分支，详见[启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 共享回调入口与原版方法调用（v1253）
 
 本轮为 1.21.1 原生服务端接入 47 个已有 Java 方法和 42 个生成方法。前者包括 4 个游戏方法和 43 个依赖库方法，覆盖 361 个字节码位置。14 个回调工厂分别生成构造器、工厂方法和接口实现，涉及 13 个 `Function` 和 1 个 `Supplier`。
