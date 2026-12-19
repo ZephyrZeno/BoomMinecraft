@@ -1,5 +1,22 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 用汇编查询当前平台线程的监视器归属（v1226）
+
+Guava 的 `LocalCache$Segment.waitForLoadingValue` 在字节码偏移 18 调用 `Thread.holdsLock(Object)`。[生成器](../scripts/thread-holds-lock-source.py)分别核对调用类的常量池索引 102 和旧诊断记录里的索引 29。只有在原始 JDK 21 声明、调用指令、方法签名和跟踪记录一致后，才替换对应的诊断入口。
+
+汇编实现先验证堆对象，再用运行时的监视器表锁保护链表遍历。只有节点的所有者与当前 Windows 线程一致且重入深度大于零时，才返回真。查询不获取被检查的 Java 对象锁。空引用沿用运行时的空指针异常路径，已有异常保持原样。目前仅覆盖平台线程。
+
+[原生测试](../tests/thread_holds_lock_native.py)在实际堆和监视器上验证了 19 种情形，涵盖多次重入、其他线程等待、所有权转移和节点复用。[来源测试](../tests/thread_holds_lock_source.py)检查误绑定、重复安装和诊断还原。两个变更的目标文件通过独立汇编比对。最终程序链接了 1,496 个目标文件，并核对了查询入口、堆检查与线程 ID 的实际调用地址。3,483 项回归测试通过。
+
+从 `MapMakerInternalMap.get(Object)` 的 49 个初始方法请求出发，分析器首次在 472 个候选方法处遇到缺失的持锁查询。接入后，候选方法数扩至 634，仍有 62 个待展开目标。另有两处 `LambdaMetafactory.metafactory` 使用指向宿主私有实例方法的句柄（`REF_invokeSpecial`）。
+
+| 原始调用 | 字节码偏移 | 需要保留的捕获值 |
+| --- | ---: | --- |
+| `LoadingValueReference.loadFuture` → `Function.apply` | 72 | 当前实例 |
+| `Segment.loadAsync` → `Runnable.run` | 17 | 当前实例、键、整数哈希值、加载引用和异步结果 |
+
+这两处调用仅核对到原始类文件，尚未生成或执行相应的实现。[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)列出了三次实际退出的位置。
+
 ## 从新接口调用自动收集实现和构造方法（v1225）
 
 类初始化失败时，进程报告的最外层位置可能是一次静态字段读取。以往[入口分析器](../scripts/original-entry-auto-batch.py)要先在这个位置找到虚调用或接口调用，才能继续分组。这会让 `createSegment(int)` 单独进入待编译列表，遗漏它调用的 `newSegment()` 的六个实现。

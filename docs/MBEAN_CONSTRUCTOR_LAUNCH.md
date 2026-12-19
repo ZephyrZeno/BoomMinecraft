@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 接入线程持锁查询，服务端仍停在并发映射查询（v1226）
+
+同一份 Windows x64 原生服务端程序在隔离目录中以 `nogui` 启动三次，均进入原版 `main`。三次都在初始化内置注册表时，以诊断码 86 退出。调用位置仍为 `ConcurrentMap.computeIfAbsent()` 内的 `MapMakerInternalMap.get(Object)`。服务端尚未就绪，没有创建世界，也没有运行客户端。
+
+三次分别有 3,008、3,008 和 3,009 个类就绪。每次退出时，跟踪的 1,401 次原生内存分配均已释放，未遗留监视器。初始化失败记录仍为 `BuiltInRegistries` 和 `Registries`。
+
+本轮接入了汇编版 `Thread.holdsLock(Object)`。独立测试验证了锁归属，启动记录尚未显示服务端执行到该方法。原版服务端仍选入 10,323 / 55,392 个带字节码的方法，方法覆盖率为 18.64%，字节码覆盖率为 22.88%。
+
+从当前停点出发，[依赖分析](IMPLEMENTATION.md)已展开到 634 个候选方法。两处 Lambda 调用和 62 个待展开的目标仍需处理。这批候选方法尚未接入启动程序。
+
 ## 越过分段创建，进入并发映射查询（v1225）
 
 同一份 Windows x64 原生服务端程序在隔离目录中以 `nogui` 启动三次。三次都越过了 Guava 的 `createSegment(int)`，随后在 `ConcurrentMap.computeIfAbsent()` 调用 `MapMakerInternalMap.get(Object)` 时以诊断码 86 退出。服务端尚未就绪，未创建世界，未运行客户端。
