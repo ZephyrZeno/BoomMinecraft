@@ -1,4 +1,4 @@
-"""Verify original static lambda batches before runtime admission."""
+"""Verify static and private receiver-bound lambda batches before runtime admission."""
 import importlib.util
 from pathlib import Path
 
@@ -32,7 +32,33 @@ def _supported(plan):
     return plan['rule'] == M.C.RULE
 
 
+def _static(plan):
+    return _supported(plan) and plan['implementation']['reference_kind'] == 6
+
+
+def _bound(plan):
+    """Only admit a private REF5 declared by the lookup class with an exact captured receiver."""
+    if not M.domain(plan) or plan['rule'] != M.PRIVATE.F.RULE:
+        return False
+    receiver = 'L' + plan['host']['name'] + ';'
+    args, result = M.C.P.signature(plan['implementation']['descriptor'])
+    captures = plan['captures']
+    return (captures[:1] == [receiver] and plan['invocation'].get('receiver_source') == 'capture0'
+            and plan['implementation_arguments'] == [receiver, *args]
+            and plan['implementation_arguments'][:len(captures)] == captures
+            and len(captures) + len(plan['sam_arguments']) == 1 + len(args)
+            and result == plan['implementation_result'])
+
+
 def check_tail(records, old, new):
+    return _tail(records, old, new, _static)
+
+
+def check_bound_tail(records, old, new):
+    return _tail(records, old, new, _bound)
+
+
+def _tail(records, old, new, supported):
     """Allocate a constructor, factory and erased SAM per site, preserving every existing ID."""
     count = len(records)
     fields = [field for record in records for field in record['layout']['fields']]
@@ -52,11 +78,10 @@ def check_tail(records, old, new):
         start = old['method_capacity'] + index * 3
         label = f"boom_batch_call_{plan['host']['class_id']}_{plan['constant']}_186"
         params = '(' + ''.join(plan['captures']) + ')'
-        require(_supported(plan)
-                and plan['implementation']['reference_kind'] == 6 and record['type_id'] == record['class_id'] == cid
+        require(supported(plan) and record['type_id'] == record['class_id'] == cid
                 and plan['factory_descriptor'] == params + 'L' + plan['interface']['name'] + ';'
                 and plan['binding_label'] == label and label not in labels and plan['generated_name'] not in names,
-                'Invalid static factory or duplicate identity')
+                'Invalid factory or duplicate identity')
         labels.add(label)
         names.add(plan['generated_name'])
         require([(m['class_id'], m['id'], m['name'], m['descriptor']) for m in record['methods']] == [
@@ -69,10 +94,18 @@ def check_tail(records, old, new):
 
 
 def check_archive_tail(sources, prefix, old, new):
+    return _archive_tail(sources, prefix, old, new, check_tail)
+
+
+def check_bound_archive_tail(sources, prefix, old, new):
+    return _archive_tail(sources, prefix, old, new, check_bound_tail)
+
+
+def _archive_tail(sources, prefix, old, new, validate):
     M._source_domain(sources, prefix, old)
     M.validate_lineage(prefix, old, new)
     records = new['new_normal_additions']
-    ids = check_tail(records, old, new)
+    ids = validate(records, old, new)
     end = M._validate_records(sources, records, old)
     require(end == (new['type_capacity'], new['method_capacity'], new['field_capacity']),
             'Incomplete generated class tail')
@@ -80,17 +113,32 @@ def check_archive_tail(sources, prefix, old, new):
 
 
 def check_bindings(record, bindings, normal):
+    plan = record['contract']
+    require(_static(plan) and plan['implementation_member']['access'] & 8, 'Static implementation required')
+    return _bindings(record, bindings, normal)
+
+
+def check_bound_bindings(record, bindings, normal):
+    plan = record['contract']
+    require(_bound(plan), 'Private virtual target with captured lookup receiver required')
+    M.member_layout(record)
+    proof = normal['per_record'][str(record['type_id'])]
+    require(proof['type_ids'].get(plan['captures'][0]) == plan['host']['class_id'],
+            'Capture type differs from original lookup class')
+    return _bindings(record, bindings, normal)
+
+
+def _bindings(record, bindings, normal):
     """Compare all CONSTANT_Class entries to the owners and casts required by the generated Code."""
     cid, plan = record['type_id'], record['contract']
     proof = normal['per_record'][str(cid)]
     host = plan['host']
     member = plan['implementation_member']
-    require(_supported(plan) and plan['implementation']['reference_kind'] == 6
-            and member['owner'] == plan['implementation']['owner'] and member['access'] & 8
+    require(member['owner'] == plan['implementation']['owner']
             and proof['host_type_id'] == host['class_id']
             and proof['interface_type_id'] == plan['interface']['class_id']
             and proof['type_ids']['Ljava/lang/Object;'] == record['object_constructor']['class_id'],
-            'Different original host, interface, Object or static implementation')
+            'Different original host, interface, Object or implementation')
     expected = {}
 
     def add(name, ident):

@@ -61,9 +61,9 @@ class LinkedInterfaces(unittest.TestCase):
         im.row(160, 22, 680)
         im.row(288, 21, 640)
 
-    def verify(self):
+    def verify(self, **kwargs):
         return M.verify(self.image, self.symbols, self.baseline, self.directory,
-                        self.batches, self.declarations)
+                        self.batches, self.declarations, **kwargs)
 
     def test_inherited_and_repeated_table_in_relocated_image(self):
         result = self.verify()
@@ -79,6 +79,56 @@ class LinkedInterfaces(unittest.TestCase):
     def test_no_reusing_an_old_count(self):
         self.batches[-1][1][0].update(old_rows=1, new_rows=2)
         self.assertRaises(ValueError, self.verify)
+
+    def add_default(self):
+        self.directory.append(dict(table_id=5, method_uid=10, holder=5, declared_slot=1, access=1))
+        self.declarations[10] = dict(owner=5, slot=1, name='next', descriptor='()V', access=1)
+        self.symbols.update(boom_batch_vtable5=96, boom_m10=720)
+        self.image.executable.add(720)
+        self.baseline['boom_batch_vtable5'] = dict(rows=1)
+        self.image.table(96, 2, 384)
+        self.image.row(400, 20, 720)
+        self.batches[0][1].append(edit(5, 10, 1, 20))
+        self.batches[0][0][0]['contract'].update(host=dict(class_id=30), constant=8)
+        target = dict(UID=10, holder=5, name='next', descriptor='()V', access=1, Code_SHA256='c'*64,
+                      original_Class_origin=dict(sha256='d'*64), original_Class=dict(digest=dict(sha256='d'*64)))
+        default = dict(type_id=20, host=30, CP=8, resolved_UID=10, selected_target=target,
+                       selection=dict(kind='original-maximally-specific-interface', candidates=[10], maximal=[10]),
+                       original_Code_selected=True, entry='boom_m10', normal_entry_not_body=True,
+                       owner_initialization_requested=False)
+        return dict(defaults=[default], selected_methods={'10': dict(class_id=5, name='next',
+                    descriptor='()V', code_sha256='c'*64, source_sha256='d'*64)})
+
+    def test_selected_default_beside_generated_method(self):
+        options = self.add_default()
+        result = self.verify(**options)
+        self.assertEqual(result['boom_batch_vtable5']['receivers'], [dict(receiver=20, method=10)])
+        self.assertRaises(ValueError, self.verify)
+        self.image.row(400, 20, 600)
+        self.assertRaises(ValueError, self.verify, **options)
+
+    def test_default_must_be_the_selected_original_code(self):
+        options = self.add_default()
+        case = options['defaults'][0]
+        for change in (dict(CP=9), dict(original_Code_selected=False), dict(entry='boom_m10_body'),
+                       dict(owner_initialization_requested=True), dict(selection=dict(case['selection'], maximal=[10, 11]))):
+            with self.subTest(change=change):
+                self.assertRaises(ValueError, self.verify, **dict(options, defaults=[dict(case, **change)]))
+        options['selected_methods']['10']['code_sha256'] = 'e'*64
+        self.assertRaises(ValueError, self.verify, **options)
+
+    def test_default_cannot_replace_the_functional_method(self):
+        options = self.add_default()
+        self.batches[0][1].pop(0)
+        self.assertRaises(ValueError, self.verify, **options)
+
+    def test_no_shadowed_or_unused_default(self):
+        options = self.add_default()
+        case = options['defaults'][0]
+        for extra in (case, dict(case, type_id=23)):
+            self.assertRaises(ValueError, self.verify, **dict(options, defaults=[case, extra]))
+        self.batches[0][0][0]['methods'].append(dict(name='next', descriptor='()V'))
+        self.assertRaises(ValueError, self.verify, **options)
 
     def test_stale_linked_count(self):
         self.image.table(32, 2, 128)

@@ -4,6 +4,7 @@ The interface directory can outlive several Lambda batches. Its original row
 counts are the starting point. Replay each batch in order and read every added
 receiver from the current image, including those added by previous builds.
 """
+import re
 import struct
 
 
@@ -16,7 +17,36 @@ def _index(value):
     return type(value) is int and 0 <= value < 2**32
 
 
-def _target(record, row, declaration):
+def _default(record, row, declaration, case, selected):
+    """Check a non-overridden default selected from the original declaring interface."""
+    cid, uid = record['type_id'], row['method_uid']
+    contract = record['contract']
+    target = case['selected_target']
+    choice = case['selection']
+    signature = declaration['name'], declaration['descriptor']
+    require((case['host'], case['CP']) == (contract['host']['class_id'], contract['constant'])
+            and (case['type_id'], case['resolved_UID']) == (cid, uid)
+            and choice['kind'] == 'original-maximally-specific-interface'
+            and choice['maximal'] == [uid] and uid in choice['candidates']
+            and target['UID'] == uid and target['holder'] == row['holder']
+            and target['access'] == row['access'] and row['access'] & 0x50f == 1
+            and (target['name'], target['descriptor']) == signature
+            and signature != (contract['sam_name'], contract['sam_descriptor'])
+            and not any((m['name'], m['descriptor']) == signature for m in record['methods']),
+            'Expected an unambiguous, unshadowed original interface default')
+    digest = target['Code_SHA256']
+    source = target['original_Class_origin']['sha256']
+    require(case['original_Code_selected'] is True and case['normal_entry_not_body'] is True
+            and case['owner_initialization_requested'] is False and case['entry'] == f'boom_m{uid}'
+            and re.fullmatch('[0-9a-f]{64}', digest or '') and re.fullmatch('[0-9a-f]{64}', source or '')
+            and target['original_Class']['digest']['sha256'] == source
+            and selected.get(str(uid)) == dict(class_id=row['holder'], name=signature[0],
+                descriptor=signature[1], code_sha256=digest, source_sha256=source),
+            'Original interface default requires a selected Java entry and matching Code')
+    return uid
+
+
+def _target(record, row, declaration, default, selected):
     cid = record['type_id']
     contract = record['contract']
     holder = row['holder']
@@ -27,7 +57,10 @@ def _target(record, row, declaration):
             'Receiver does not implement the original interface')
     require((declaration['owner'], declaration['slot'], declaration['access'])
             == (holder, row['declared_slot'], row['access'])
-            and (declaration['name'], declaration['descriptor']) == signature
+            and _index(row['method_uid']), 'Different original interface declaration')
+    if default is not None:
+        return _default(record, row, declaration, default, selected)
+    require((declaration['name'], declaration['descriptor']) == signature
             and row['access'] & 0x409 == 0x401, 'Different abstract interface declaration')
     matching = [m for m in record['methods'] if (m['name'], m['descriptor']) == signature]
     require(len(matching) == 1 and matching[0]['class_id'] == cid
@@ -36,13 +69,19 @@ def _target(record, row, declaration):
     return matching[0]['id']
 
 
-def verify(image, symbols, baseline, directory, batches, declarations):
+def verify(image, symbols, baseline, directory, batches, declarations, *, defaults=(), selected_methods=None):
     """Use ordered (records, interface table edits) pairs and original declarations.
 
     Callers supply the validated generated class records and the interface
     subset of each dispatch projection. Other dispatch tables are independent.
     All addresses are resolved again after linking.
     """
+    inherited = {}
+    for case in defaults:
+        key = case['type_id'], case['resolved_UID']
+        require(all(_index(i) for i in key) and key not in inherited and selected_methods is not None,
+                'Distinct interface default evidence and original selection required')
+        inherited[key] = case
     rows = {row['table_id']: row for row in directory}
     require(len(rows) == len(directory) and set(baseline) == {f'boom_batch_vtable{i}' for i in rows},
             'Incomplete or repeated interface directory')
@@ -78,11 +117,13 @@ def verify(image, symbols, baseline, directory, batches, declarations):
             require(all(_index(cid) and cid in classes for cid in ids) and ids == sorted(set(ids)),
                     'Receivers must come from the current batch in order')
             for cid in ids:
-                target = _target(classes[cid], row, declarations[uid])
+                default = inherited.pop((cid, uid), None)
+                target = _target(classes[cid], row, declarations[uid], default, selected_methods)
                 suffix.append((cid, target))
-                covered.add(cid)
+                if default is None:
+                    covered.add(cid)
         require(classes and covered == classes.keys(), 'Missing generated interface receivers')
-    require(additions and used == declarations.keys(), 'Incomplete interface projection')
+    require(additions and not inherited and used == declarations.keys(), 'Incomplete interface projection')
 
     verified = {}
     for label, suffix in additions.items():

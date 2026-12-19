@@ -79,6 +79,67 @@ class Metadata(unittest.TestCase):
             S.check_bindings(self.rec, self.bindings, self.normal)
 
 
+class BoundMetadata(unittest.TestCase):
+    def setUp(self):
+        from normal_lambda_mixed_after_named_runtime_source import contract
+        p = contract(private=True, constant=9)
+        p.update(interface=dict(class_id=3, name=FUNCTION), sam_name='apply',
+                 sam_descriptor=L.APPLY[1], sam_arguments=[OBJ], instantiated_arguments=[ARRAY],
+                 implementation_arguments=['Lp/Host;', ARRAY], factory_descriptor=f'(Lp/Host;)L{FUNCTION};',
+                 binding_label='boom_batch_call_0_9_186')
+        p['invocation']['receiver_source'] = 'capture0'
+        for name in ('implementation', 'implementation_member'):
+            p[name]['descriptor'] = f'({ARRAY}){OBJ}'
+        self.rec, self.normal = sample()
+        self.rec['contract'] = p
+        self.rec['methods'][0]['descriptor'] = '(Lp/Host;)V'
+        self.rec['methods'][1]['descriptor'] = p['factory_descriptor']
+        layout = S.M.capture_layout(p)
+        layout['fields'][0]['id'] = 10
+        self.rec['layout'] = layout
+        facts = self.normal['per_record']['20']
+        facts['host_type_id'] = 0
+        facts['type_ids']['Lp/Host;'] = 0
+        self.bindings = {p['generated_name']: 20, 'p/Host': 0, 'java/lang/Object': 2, FUNCTION: 3, ARRAY: 8}
+        self.old = dict(type_capacity=20, method_capacity=40, field_capacity=10)
+        self.new = dict(type_capacity=21, method_capacity=43, field_capacity=11, new_capture_fields=1,
+                        new_reference_fields=1, new_scalar_fields=0, **{'old_' + k: v for k, v in self.old.items()})
+
+    def test_private_virtual_keeps_its_own_access_rules(self):
+        self.assertEqual(S.check_bound_tail([self.rec], self.old, self.new), [20])
+        self.assertEqual(S.check_bound_bindings(self.rec, self.bindings, self.normal), self.bindings)
+        self.assertRaises(ValueError, S.check_tail, [self.rec], self.old, self.new)
+        self.assertRaises(ValueError, S.check_bindings, self.rec, self.bindings, self.normal)
+        record, _ = sample()
+        self.assertRaises(ValueError, S.check_bound_bindings, record, {}, self.normal)
+
+    def test_mismatched_receiver_or_target_is_rejected(self):
+        for key, change in [('private_access', dict(hidden_nestmate=False)),
+                            ('invocation', dict(receiver_source='argument0')),
+                            ('implementation_member', dict(access=1)),
+                            ('implementation', dict(reference_kind=7))]:
+            record = deepcopy(self.rec)
+            record['contract'][key].update(change)
+            with self.subTest(key=key):
+                self.assertRaises(ValueError, S.check_bound_tail, [record], self.old, self.new)
+                self.assertRaises(ValueError, S.check_bound_bindings, record, self.bindings, self.normal)
+
+    def test_receiver_is_a_contiguous_reference_field(self):
+        for key, value in [('id', 11), ('reference', False), ('descriptor', OBJ)]:
+            record = deepcopy(self.rec)
+            record['layout']['fields'][0][key] = value
+            with self.subTest(key=key):
+                self.assertRaises(ValueError, S.check_bound_tail, [record], self.old, self.new)
+
+    def test_cast_and_receiver_have_independent_evidence(self):
+        for key in self.bindings:
+            with self.subTest(key=key):
+                self.assertRaises(ValueError, S.check_bound_bindings, self.rec,
+                                  {**self.bindings, key: 999}, self.normal)
+        self.normal['per_record']['20']['type_ids']['Lp/Host;'] = 999
+        self.assertRaises(ValueError, S.check_bound_bindings, self.rec, self.bindings, self.normal)
+
+
 def dispatch(tid, rows):
     return (f'\nboom_batch_vtable{tid} DWORD 056445350h,1,{len(rows)},0\n'
             f' QWORD OFFSET boom_batch_vrows{tid},0\n QWORD 0\nboom_batch_vrows{tid} LABEL BYTE\n'
