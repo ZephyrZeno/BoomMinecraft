@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对返回整数的回调，识别接收整数的数组回调（v1246）
+
+将 `ToIntFunction.applyAsInt(Object)`、两个生成方法及原版静态实现链接到 Windows x64 程序。运行时为新增的回调类登记了一个异常引用槽。接口分派表保留原有 214 行，新增的第 215 行指向生成的 `applyAsInt` 方法。
+
+[机器码校验器](../scripts/linked-consumer-bridge.py)检查参数类型转换、类初始化、静态调用、32 位整数返回和异常清理。它会拒绝错误的跳转目标、返回槽或异常分支。[回归测试](../tests/linked_consumer_bridge.py)覆盖了静态实现接收 `Object` 或具体引用类型的情况。上述检查针对程序文件，尚无运行记录证明游戏调用过 `applyAsInt`。
+
+下一处回调是 `IntFunction<T>`。[静态回调生成器](../scripts/normal-lambda-static-cohort-source.py)已能识别捕获单个 `T[]`、接收 `int` 并返回 `T` 的静态实现，校验捕获字段及参数顺序。已生成回调类并单独汇编原版实现，回调的汇编适配和运行时接入仍待完成。
+
+新增 11 项测试，3,852 项回归测试通过。[启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)列出了三次运行的结果。
+
 ## 接入注册表键集合，支持返回整数的静态回调（v1245）
 
 将 `MappedRegistry.keySet()` 的 5 条指令编译并链接到原生服务端。新调用入口复用 `Map.keySet()` 的 1,812 条接收者记录。[引用传递校验器](../scripts/original-reference-field-dispatch.py)对照原始字节码检查字段读取、空引用分支、接口调用、静态包装和异常出口。已核对两个接收者的字段偏移及 `Collections.unmodifiableSet()` 的参数与返回值。

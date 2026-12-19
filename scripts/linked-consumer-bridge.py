@@ -99,7 +99,31 @@ def verify(image, symbols, record, bindings, factory):
           and (bridge['name'], bridge['descriptor']) == ('accept', '(Ljava/lang/Object;)V')
           and member['descriptor'] == contract['instantiated_descriptor'] == '(' + args[0] + ')V',
           'Expected a narrowing static Consumer bridge')
-    arg = args[0]
+    return _narrowing_bridge(image, symbols, method, args[0], member, bindings, factory, integer=False)
+
+
+def verify_to_int(image, symbols, record, bindings, factory):
+    """Verify a narrowing static ToIntFunction through its 32-bit return and exception exits."""
+    p = record['contract']
+    member, target = p['implementation_member'], p['implementation']
+    bridge = record['methods'][2]
+    args = p['instantiated_arguments']
+    signature = ('applyAsInt', '(Ljava/lang/Object;)I')
+    _need(not p['captures'] and p['interface']['name'] == 'java/util/function/ToIntFunction'
+          and (p['sam_name'], p['sam_descriptor']) == (bridge['name'], bridge['descriptor']) == signature
+          and bridge['class_id'] == record['type_id'] and bridge['code_length'] == 9
+          and p['sam_arguments'] == ['Ljava/lang/Object;'] and len(args) == 1
+          and p['instantiated_descriptor'] == '(' + args[0] + ')I'
+          and p['implementation_arguments'] in (args, p['sam_arguments'])
+          and all(p[k + '_result'] == 'I' for k in ('sam', 'instantiated', 'implementation'))
+          and target['reference_kind'] == 6 and member['access'] & 0x508 == 8
+          and member['owner'] == target['owner'] and member['name'] == target['name']
+          and member['descriptor'] == target['descriptor'] == '(' + p['implementation_arguments'][0] + ')I',
+          'Expected a narrowing static ToIntFunction bridge')
+    return _narrowing_bridge(image, symbols, bridge['id'], args[0], member, bindings, factory, integer=True)
+
+
+def _narrowing_bridge(image, symbols, method, arg, member, bindings, factory, *, integer):
     _need(arg.startswith('[') or arg.startswith('L') and arg.endswith(';') and arg != 'Ljava/lang/Object;',
           'Expected a narrower reference type')
     name = arg if arg.startswith('[') else arg[1:-1]
@@ -127,11 +151,17 @@ def verify(image, symbols, record, bindings, factory):
     cursor.take(bytes.fromhex('4889442440'))
     cursor.take(_pc(method, 5))
     ensure, call, dest = _static_call(cursor, symbols, method, member, factory, errors)
+    if integer:
+        # mov eax,eax clears the upper 32 bits before saving the Java int in the return slot.
+        cursor.take(bytes.fromhex('8bc0 4889842440010000'))
     cursor.take(_pc(method, 8))
     _cleanup(cursor, errors, bad)
-    return dict(verified=True, method=method, argument=arg, type_id=bindings[name],
-                cast_RVA=cast, ensure_RVA=ensure, call_RVA=call, target_RVA=dest,
-                failure_branches=len(errors), execution_inferred=False)
+    result = dict(verified=True, method=method, argument=arg, type_id=bindings[name],
+                  cast_RVA=cast, ensure_RVA=ensure, call_RVA=call, target_RVA=dest,
+                  failure_branches=len(errors), execution_inferred=False)
+    if integer:
+        result.update(value_bits=32, result='I', leave_RVA=_callback_exit(cursor, symbols, method))
+    return result
 
 
 def _callback_exit(cursor, symbols, method):

@@ -1,4 +1,4 @@
-"""Independent x64 bridge fixture and corruption tests for a static Consumer."""
+"""Independent x64 bridge fixture and corruption tests for static narrowing callbacks."""
 from pathlib import Path
 from struct import pack, pack_into
 import importlib.util
@@ -11,8 +11,24 @@ bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
 
+def emit_callback_exit(emit, ref):
+    emit('833b007507 48837b1000743a c78424e000000001000000', 'status')
+    emit('4c8b13 4c899424c0000000 4c8b5308 4c899424c8000000', 'context_save')
+    emit('4c8b5310 4c899424d0000000 4c8b5318 4c899424d8000000')
+    ref('488d0d', 'boom_trace_pool')
+    emit('488d942400010000 4c8bc3')
+    ref('e8', 'boom_trace_leave')
+    emit('83bc24e000000000742f', 'skip')
+    emit('4c8b9424c0000000 4c8913 4c8b9424c8000000 4c895308', 'context_restore')
+    emit('4c8b9424d0000000 4c895310 4c8b9424d8000000 4c895318')
+    emit('ff4b0c 833b007507 48837b10007422', 'depth')
+    emit('48c784244001000000000000 eb14', 'clear')
+    emit('c7030a000000 c7430400000000 c743082a000000')
+    emit('488b842440010000 4881c460010000 415f415e415d415c5f5e5bc3', 'restore')
+
+
 class Frame:
-    def __init__(self):
+    def __init__(self, *, integer=False):
         self.flags = 0x60000020
         self.start = 0x1200
         self.symbols = dict(boom_m42_body=self.start, boom_heap_ptr=0x8000,
@@ -26,6 +42,20 @@ class Frame:
                         implementation_member=dict(method=13, owner='test/Owner', class_id=4, descriptor='([F)V'))
         self.record = dict(contract=contract, type_id=20, methods=[{}, {}, dict(
             id=42, class_id=20, name='accept', descriptor='(Ljava/lang/Object;)V', code_length=9)])
+        self.integer = integer
+        if integer:
+            self.symbols.update(boom_trace_pool=0x7300, boom_trace_leave=0x1900)
+            self.bindings['test/Kind'] = 8
+            signature = '(Ljava/lang/Object;)I'
+            contract.update(sam_name='applyAsInt', sam_descriptor=signature,
+                            sam_arguments=['Ljava/lang/Object;'], sam_result='I',
+                            instantiated_arguments=['Ltest/Kind;'], instantiated_descriptor='(Ltest/Kind;)I',
+                            instantiated_result='I', implementation_result='I',
+                            implementation_arguments=['Ljava/lang/Object;'])
+            contract['interface']['name'] = 'java/util/function/ToIntFunction'
+            contract['implementation'].update(owner='test/Owner', name='index', descriptor=signature)
+            contract['implementation_member'].update(name='index', descriptor=signature, access=0x100a)
+            self.record['methods'][2].update(name='applyAsInt', descriptor=signature)
         self.code = bytearray(b'\x90')
         self.failures = []
 
@@ -78,6 +108,9 @@ class Frame:
         target = ref('e8', 'boom_m13')
         self.factory = dict(edges=[dict(caller=42, callee=13, call_RVA=target, target_RVA=0x900)])
         status(False)
+        if integer:
+            self.result = len(self.code)
+            put('8bc0 4889842440010000')
         pc(8)
         self.finish = len(self.code)
         put('eb1a')
@@ -86,6 +119,9 @@ class Frame:
         for site, size in self.failures:
             pack_into('<b' if size == 1 else '<i', self.code, site, len(self.code) - site - size)
         put('48c784244001000000000000 c78424e000000000000000')
+        if integer:
+            self.exit = len(self.code)
+            emit_callback_exit(lambda data, label=None: put(data), ref)
         self.frames = [(self.start, self.start + len(self.code), 0x5000)]
 
     def at(self, rva, size):
@@ -95,7 +131,8 @@ class Frame:
         return {'flags': self.flags}
 
     def verify(self):
-        return bridge.verify(self, self.symbols, self.record, self.bindings, self.factory)
+        check = bridge.verify_to_int if self.integer else bridge.verify
+        return check(self, self.symbols, self.record, self.bindings, self.factory)
 
 
 class LinkedConsumer(unittest.TestCase):
@@ -149,6 +186,61 @@ class LinkedConsumer(unittest.TestCase):
             else:
                 f.flags |= 0x80000000
             with self.subTest(variant=variant), self.assertRaises(ValueError):
+                f.verify()
+
+
+class LinkedToIntFunction(unittest.TestCase):
+    def test_erased_target_keeps_instantiated_cast(self):
+        result = Frame(integer=True).verify()
+        self.assertEqual((result['argument'], result['type_id']), ('Ltest/Kind;', 8))
+        self.assertEqual((result['result'], result['value_bits']), ('I', 32))
+        self.assertLess(result['cast_RVA'], result['ensure_RVA'])
+        self.assertLess(result['ensure_RVA'], result['call_RVA'])
+        self.assertLess(result['call_RVA'], result['leave_RVA'])
+        self.assertEqual(result['failure_branches'], 9)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_narrow_target(self):
+        f = Frame(integer=True)
+        p = f.record['contract']
+        p['implementation_arguments'] = p['instantiated_arguments']
+        for key in ('implementation', 'implementation_member'):
+            p[key]['descriptor'] = p['instantiated_descriptor']
+        self.assertEqual(f.verify()['value_bits'], 32)
+
+    def test_reject_wrong_type_or_call(self):
+        for symbol in ('boom_t8', 'boom_runtime_cast', 'boom_class4', 'boom_m13', 'boom_trace_leave'):
+            f = Frame(integer=True)
+            f.symbols[symbol] += 1
+            with self.subTest(symbol=symbol), self.assertRaises(ValueError):
+                f.verify()
+
+    def test_reject_wide_return_wrong_slot_or_cleanup(self):
+        for key, offset in [('result', 0), ('result', 1), ('result', 6), ('finish', 1), ('exit', 3), ('exit', -1)]:
+            f = Frame(integer=True)
+            f.code[getattr(f, key) + offset] ^= 1
+            with self.subTest(field=key, offset=offset), self.assertRaises(ValueError):
+                f.verify()
+
+    def test_reject_wrong_signature_access_or_capture(self):
+        for key, value in [('sam_name', 'apply'), ('implementation_result', 'J'),
+                           ('captures', ['I']), ('implementation_arguments', ['Ltest/Other;']),
+                           ('instantiated_descriptor', '(Ljava/lang/Object;)I')]:
+            f = Frame(integer=True)
+            f.record['contract'][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                f.verify()
+        for flags in (1, 0x108, 0x408):
+            f = Frame(integer=True)
+            f.record['contract']['implementation_member']['access'] = flags
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                f.verify()
+
+    def test_reject_skipped_exception_cleanup(self):
+        for site, _ in Frame(integer=True).failures:
+            f = Frame(integer=True)
+            f.code[site] ^= 1
+            with self.subTest(site=site), self.assertRaises(ValueError):
                 f.verify()
 
 

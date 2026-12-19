@@ -6,6 +6,7 @@ and preserves one factory identity. A noncapturing Consumer may also forward
 a single reference to an exact void implementation without boxing.
 """
 import copy
+import re
 import importlib.util
 from pathlib import Path
 
@@ -68,6 +69,33 @@ def reference_to_int(plan):
             and plan['instantiated_descriptor'] == '(' + actual[0] + ')I'
             and target['descriptor'] == member['descriptor'] == '(' + args[0] + ')I'
             and (member['owner'], member['name']) == (target['owner'], target['name']))
+
+
+def array_int_function(plan):
+    """Match a static (T[], int) -> T implementation of IntFunction<T>."""
+    result = plan.get('instantiated_result')
+    if not isinstance(result, str) or not re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', result):
+        return False
+    array = '[' + result
+    interface = 'java/util/function/IntFunction'
+    impl = plan.get('implementation', {})
+    member = plan.get('implementation_member', {})
+    ordinary = plan.get('ordinary_target', {})
+    return (plan.get('rule') == E.RULE and plan.get('captures') == [array]
+            and plan.get('interface', {}).get('name') == interface
+            and plan.get('factory_descriptor') == '(' + array + ')L' + interface + ';'
+            and plan.get('sam_name') == 'apply' and plan.get('sam_descriptor') == '(I)Ljava/lang/Object;'
+            and plan.get('sam_result') == 'Ljava/lang/Object;'
+            and plan.get('sam_arguments') == plan.get('instantiated_arguments') == ['I']
+            and plan.get('instantiated_descriptor') == '(I)' + result
+            and plan.get('implementation_arguments') == [array, 'I']
+            and plan.get('implementation_result') == result
+            and impl.get('descriptor') == member.get('descriptor') == '(' + array + 'I)' + result
+            and impl.get('reference_kind') == 6 and member.get('access', 0) & 0x508 == 8
+            and (member.get('owner'), member.get('name')) == (impl.get('owner'), impl.get('name'))
+            and plan.get('capture_layout') == E.capture_layout([array])
+            and plan.get('primitive_type_adaptation') == 'exact_descriptor_identity_only'
+            and ordinary.get('CallerSensitive') is False and ordinary.get('signature_polymorphic') is False)
 
 
 def privileged_action(plan):
@@ -152,7 +180,7 @@ def thread_factory(plan):
 
 
 def domain(plan):
-    if reference_to_int(plan):
+    if array_int_function(plan) or reference_to_int(plan):
         return True
     if reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):
         return True
@@ -171,6 +199,10 @@ def site(sources,host,constant):
         plan=_shared(sources,host,constant);require(plan['source_instructions']==rows,'Complete original shared CP occurrences required')
     elif CLOCK.handle(impl):
         plan=H.MODULE._cross_source_static_site(sources,host,constant,clock=True)
+    elif (C.method_type(raw,args[0]) == '(I)Ljava/lang/Object;'
+          and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/function/IntFunction;')):
+        plan = E.primitive_site(sources,host,constant)
+        require(array_int_function(plan), 'Expected an IntFunction with one matching reference array capture')
     elif C.method_type(raw,args[0])=='(J)J':
         plan=E.primitive_site(sources,host,constant)
         require(long_unary(plan),'Expected a noncapturing exact LongUnaryOperator')

@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入方块初始化，停在 `StringRepresentable.EnumCodec` 创建 `ToIntFunction.applyAsInt()` 回调的位置，尚未创建世界。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已完成 `EnumCodec` 的 `ToIntFunction` 回调创建，下一处停在 `StringRepresentableCodec` 创建 `IntFunction` 回调时，尚未创建世界。
 
 ## 文档
 

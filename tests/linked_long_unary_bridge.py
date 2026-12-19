@@ -2,7 +2,7 @@
 from struct import pack, pack_into
 import unittest
 
-from linked_consumer_bridge import Frame, bridge
+from linked_consumer_bridge import Frame, bridge, emit_callback_exit
 from original_long_unary import batch
 
 
@@ -67,19 +67,7 @@ class UnaryFrame(Frame):
             pack_into('<b', self.code, site, len(self.code) - site - 1)
         self.branches = branches
         emit('48c784244001000000000000 c78424e000000000000000')
-        emit('833b007507 48837b1000743a c78424e000000001000000', 'status')
-        emit('4c8b13 4c899424c0000000 4c8b5308 4c899424c8000000', 'context_save')
-        emit('4c8b5310 4c899424d0000000 4c8b5318 4c899424d8000000')
-        ref('488d0d', 'boom_trace_pool')
-        emit('488d942400010000 4c8bc3')
-        ref('e8', 'boom_trace_leave')
-        emit('83bc24e000000000742f', 'skip')
-        emit('4c8b9424c0000000 4c8913 4c8b9424c8000000 4c895308', 'context_restore')
-        emit('4c8b9424d0000000 4c895310 4c8b9424d8000000 4c895318')
-        emit('ff4b0c 833b007507 48837b10007422', 'depth')
-        emit('48c784244001000000000000 eb14', 'clear')
-        emit('c7030a000000 c7430400000000 c743082a000000')
-        emit('488b842440010000 4881c460010000 415f415e415d415c5f5e5bc3', 'restore')
+        emit_callback_exit(emit, ref)
         self.frames = [(self.start, self.start + len(self.code), 0x5000)]
 
     def verify(self):
