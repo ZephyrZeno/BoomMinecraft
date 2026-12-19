@@ -1,4 +1,4 @@
-"""Check constructor dispatch evidence before accepting linked boolean query batches."""
+"""Check constructor dispatch evidence before accepting linked query batches."""
 from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
 import json
@@ -95,6 +95,70 @@ class ConstructorCalls(unittest.TestCase):
 
     def test_pruned_table(self):
         self.fx.selection['dispatch_rows_pruned'] = True
+        with self.assertRaises(ValueError):
+            self.plan()
+
+
+class SelectorCalls(unittest.TestCase):
+    def setUp(self):
+        self.fx = auto.ConstructorSelectors()
+        self.fx.setUp()
+        self.addCleanup(self.fx.doCleanups)
+        self.host = self.fx.stop['context_location']['original']
+        self.request = json.loads(json.dumps(self.fx.group()['request']))
+        reader = auto.M.ENTRY.DIAG.BATCH.Q.V.I._cache(self.fx.sources)
+        scope = patch.object(L.VIRTUAL.I, '_cache', return_value=reader)
+        scope.start()
+        self.addCleanup(scope.stop)
+
+    def plan(self):
+        return L.constructor_calls(self.fx.sources, self.fx.selection, self.request, self.host)
+
+    def test_different_query_class_and_repeated_invocation(self):
+        before = deepcopy(self.request)
+        method, calls = self.plan()
+        self.assertEqual(method['UID'], 20)
+        self.assertEqual([r['PC'] for r in calls], [1, 6, 11])
+        self.assertEqual([r['member']['name'] for r in calls], ['first', 'second', 'second'])
+        self.assertEqual(self.request, before)
+
+    def test_changed_selector_code(self):
+        self.fx.grid.bodies[1] = self.fx.grid.bodies[0]
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_changed_field_type(self):
+        self.fx.grid.refs[2]['descriptor'] = 'LWrong;'
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_changed_invocation_target(self):
+        self.request['calls'][-1]['target'] += 1
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_lost_error_row(self):
+        self.request['virtual_sites'][-1]['error_rows'].clear()
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_repeated_method(self):
+        self.request['original_method_roots'].append(self.request['original_method_roots'][-1])
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_missing_call(self):
+        self.request['calls'].pop()
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_missing_query_marker(self):
+        self.fx.selection['unprovided_diagnostic_symbols'].remove('boom_m22')
+        with self.assertRaises(ValueError):
+            self.plan()
+
+    def test_selector_already_provided(self):
+        self.fx.selection['selected_methods']['22'] = self.fx.grid.selection(1)
         with self.assertRaises(ValueError):
             self.plan()
 
