@@ -84,6 +84,89 @@ class Batch(unittest.TestCase):
         self.sel['selected_classes'] = [dict(class_id=3, name=self.peer.name, diagnostic=False,
                                              source_sha256=self.peer.cls['origin']['sha256'])]
 
+    def nested(self):
+        inner = self.stop['context_location']
+        inner['original']['already_selected_Code'] = True
+        self.stop.update(original_Context=dict(UID=9, PC=11),
+                         context_location=dict(original=dict(UID=9), operation=dict(pc=11, opcode=178)),
+                         failures=[dict(kind=0xb001, UID=9, PC=11, depth=2, class_id=4),
+                                   dict(kind=0xb001, UID=30, PC=1, depth=3, class_id=7)],
+                         class_failure_locations={'7': inner})
+        return inner
+
+    def test_auto_group_keeps_outer_report_and_expands_inner_interface(self):
+        self.add_peer()
+        self.nested()
+        self.sel['unprovided_diagnostic_symbols'] = ['boom_m40', 'boom_m41']
+        before = deepcopy((self.stop, self.req, self.sel))
+        auto = B._load('original-entry-auto-batch')
+        inputs = {x.name.encode(): x for x in (self.caller, self.reader, self.peer)}
+        sources = unittest.mock.Mock(classes=self.classes)
+        sources.raw.return_value = self.reader
+        original = dict(kind='bytecode', stop=self.stop, request=self.req)
+        with patch.object(auto, '_load', return_value=B), patch.object(B.IR, 'Source', side_effect=inputs.__getitem__):
+            group = auto._group_methods(sources, self.sel, original, lambda cls: cls['name'].encode(), 20)
+        self.assertEqual([20, 19, 40, 41], group['request']['direct_method_ids'])
+        self.assertIs(group['stop'], self.stop)
+        self.assertIs(group['initial_request'], self.req)
+        self.assertFalse(group['request']['execution_inferred'])
+        self.assertEqual(before, (self.stop, self.req, self.sel))
+
+    def test_auto_peers_respect_method_limit(self):
+        self.add_peer()
+        self.sel['unprovided_diagnostic_symbols'] = ['boom_m40', 'boom_m41']
+        for count in range(1, 5):
+            self.assertEqual([20, 19, 40, 41][:count], self.expand(count, None)['direct_method_ids'])
+
+    def test_auto_peers_require_pending_implementation_and_ready_class(self):
+        self.add_peer()
+        self.assertEqual([20, 19], self.expand(peers=None)['direct_method_ids'])
+        self.sel['unprovided_diagnostic_symbols'] = ['boom_m40', 'boom_m41']
+        self.sel['selected_classes'][0]['diagnostic'] = True
+        self.assertEqual([20, 19], self.expand(peers=None)['direct_method_ids'])
+
+    def test_auto_peers_skip_inherited_and_failed_receivers(self):
+        self.add_peer()
+        row = self.sel['selected_dispatch_tables']['40']['rows'][-1]
+        self.sel['unprovided_diagnostic_symbols'] = ['boom_m20', 'boom_m40']
+        for change in (dict(target=20), dict(error=14, target=None)):
+            with patch.dict(row, change):
+                self.assertEqual([20, 19], self.expand(peers=None)['direct_method_ids'])
+
+    def test_auto_peers_exclude_different_or_modified_input(self):
+        self.add_peer()
+        self.sel['unprovided_diagnostic_symbols'] = ['boom_m40']
+        for key, value in [('source_id', 'other'), ('loader', 'foreign'), ('transformed', True)]:
+            with patch.dict(self.peer.cls['origin'], {key: value}):
+                self.assertEqual([20, 19], self.expand(peers=None)['direct_method_ids'])
+
+    def test_auto_peers_reject_duplicate_receiver(self):
+        self.add_peer()
+        rows = self.sel['selected_dispatch_tables']['40']['rows']
+        rows.append(rows[-1].copy())
+        self.assertRaises(ValueError, self.expand, peers=None)
+
+    def test_initializer_different_pc_rejected(self):
+        self.nested()
+        self.stop['failures'][-1]['PC'] = 4
+        self.assertRaises(ValueError, self.expand)
+
+    def test_initializer_unselected_caller_rejected(self):
+        inner = self.nested()
+        inner['original']['already_selected_Code'] = False
+        self.assertRaises(ValueError, self.expand)
+
+    def test_initializer_unrelated_tied_failures_rejected(self):
+        self.nested()
+        self.stop['failures'][0]['depth'] = 3
+        self.assertRaises(ValueError, self.expand)
+
+    def test_initializer_shared_nested_call(self):
+        inner = self.nested()
+        self.stop['failures'][0] = dict(self.stop['failures'][1], class_id=4)
+        self.stop['class_failure_locations'][4] = self.stop['class_failure_location'] = deepcopy(inner)
+        self.assertEqual([20, 19], self.expand()['direct_method_ids'])
+
     def test_opt_in_interface_peers_preserve_the_observed_target(self):
         self.add_peer()
         before = deepcopy((self.req, self.sel))

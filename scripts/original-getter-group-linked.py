@@ -87,7 +87,9 @@ def verify(stop, request, methods, path, linked):
     for key in ('entry_RVA', 'load_RVA'):
         require(len({g[key] for g in group.values()}) == len(ids), 'Aliased getter code')
 
-    location, context = stop['context_location'], stop['original_Context']
+    witness = BATCH.invocation(stop)
+    require(witness is not None, 'Missing linked getter instruction')
+    context, location = witness
     caller, op = location['original'], location['operation']
     opcode, host = op['opcode'], caller['ClassID']
     actual = context['UID'], context['PC'], cid

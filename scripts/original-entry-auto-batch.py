@@ -215,6 +215,11 @@ def _group_methods(sources, selection, result, read_class, limit):
     if not forward and target['Code_length'] not in (3, 4, 5, 8):
         return result
     location = stop.get('context_location') or {}
+    if target['Code_length'] == 5 and not seed['calls'] and stop.get('failures'):
+        witness = _load('original-int-getter-batch').invocation(stop)
+        if witness is None:
+            return result
+        _, location = witness
     op = location.get('operation') or {}
     opcode = op.get('opcode')
     if opcode not in (182, 185):
@@ -264,7 +269,8 @@ def _group_methods(sources, selection, result, read_class, limit):
         if (getters.GETTER.reader(raw, method) is None
                 or getters._target(selection, label, site, cid, opcode) != uid):
             return result
-        batch = getters.expand(stop, seed, selection, sources.classes, read_class, max_methods=limit)
+        batch = getters.expand(stop, seed, selection, sources.classes, read_class,
+                               max_methods=limit, peer_classes=None)
         mode = 'field-reader'
     elif (opcode == 182 and target['name'] == 'close' and target['descriptor'] == '()V'
           and site['dispatch']['symbolic_owner'] == cid == site['dispatch']['resolved_owner']

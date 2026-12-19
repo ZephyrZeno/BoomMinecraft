@@ -89,6 +89,22 @@ class LinkedGetterGroup(unittest.TestCase):
         self.path['calls'].pop()
         self.linked['calls']['calls'].pop()
 
+    def test_shared_getters_under_initializer(self):
+        self.shared_site()
+        inner = self.stop['context_location']
+        inner['original']['already_selected_Code'] = True
+        self.stop.update(failures=[dict(kind=0xb001, UID=70, PC=1, depth=3, class_id=45)],
+                         class_failure_locations={'45': inner}, original_Context=dict(UID=91, PC=10),
+                         context_location=dict(operation=None))
+        result = GROUP.verify(*self.args)
+        self.assertEqual((1, 2), (result['matched_calls'], result['matched_receiver_calls']))
+        self.assertFalse(result['execution_inferred'])
+
+    def test_missing_initializer_instruction_cannot_use_outer_context(self):
+        self.shared_site()
+        self.stop.update(failures=[dict(kind=3, UID=70, PC=1, depth=3, class_id=45)])
+        self.reject()
+
     def test_two_receivers_share_one_instruction(self):
         self.shared_site()
         result = GROUP.verify(*self.args)

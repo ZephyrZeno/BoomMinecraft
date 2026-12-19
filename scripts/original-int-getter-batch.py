@@ -51,8 +51,45 @@ def same_source(origin, peer):
             and not any(o.get('generated') or o.get('transformed') for o in (origin, peer)))
 
 
+def invocation(stop):
+    """Use the deepest unambiguous initializer instruction without changing the outer Main report."""
+    if not stop.get('failures'):
+        return stop['original_Context'], stop['context_location']
+    witness = _load('original-initializer-dispatch')._location(stop)
+    if witness is None:
+        return None
+    position, location, _ = witness
+    host, op = location['original'], location['operation']
+    require(host['already_selected_Code'] and op and (host['UID'], op['pc']) == (position['UID'], position['PC']),
+            'Initializer and getter instruction disagree')
+    return position, location
+
+
+def _peers(selection, classes, cid, anchor):
+    """Consider only pending direct implementations with an existing layout from the same input."""
+    states = {row['class_id']: row for row in selection.get('selected_classes', ())}
+    pending = set(selection.get('unprovided_diagnostic_symbols', ()))
+    table = selection['selected_dispatch_tables'][str(anchor['table'])]
+    ids = set()
+    candidates = []
+    for row in table['rows']:
+        receiver, target = row['receiver'], row['target']
+        require(type(receiver) is int and receiver >= 0 and receiver not in ids,
+                'Ambiguous interface receiver')
+        ids.add(receiver)
+        state = states.get(receiver)
+        if (receiver == cid or row['error'] or target is None or receiver >= len(classes)
+                or not state or state['diagnostic'] or str(target) in selection['selected_methods']
+                or f'boom_m{target}' not in pending):
+            continue
+        peer = classes[receiver]
+        if (same_source(classes[cid]['origin'], peer['origin']) and target in peer['method_ids']):
+            candidates.append(receiver)
+    return sorted(candidates)
+
+
 def expand(stop, request, selection, classes, read_class, *, max_methods=512, peer_classes=()):
-    """Expand one leaf. Optional peer IDs must implement the same observed interface site."""
+    """Expand a leaf. Pass None for automatic peer discovery, or explicit interface peer IDs."""
     require(request['compiler_requests'] == REPLAY.requests(stop, request)
             and not selection['dispatch_rows_pruned'] and not request['execution_inferred']
             and len(request['original_method_roots']) == 1 and not request['calls']
@@ -63,13 +100,15 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512, pe
     uid, cid = first['UID'], first['ClassID']
     require(request['direct_method_ids'] == [uid] and str(uid) not in selection['selected_methods'],
             'Expected the missing method as the sole direct request')
-    loc = stop['context_location']
+    witness = invocation(stop)
+    require(witness is not None, 'Expected an unambiguous getter location')
+    position, loc = witness
     origin = loc['original']
     caller = origin['ClassID']
     op = loc['operation']
     opcode = op['opcode']
     require(opcode in (182, 185) and (opcode == 182 or op['operand']['Interface']['count'] == 1)
-            and op['pc'] == stop['original_Context']['PC'] and origin['UID'] == stop['original_Context']['UID'],
+            and op['pc'] == position['PC'] and origin['UID'] == position['UID'],
             'Expected the observed virtual or interface instruction')
     constant = op['operand']['Constant'] if opcode == 182 else op['operand']['Interface']['constant']
     observed = f'boom_batch_call_{caller}_{constant}_{opcode}'
@@ -145,6 +184,8 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512, pe
             and any(e['caller'] == origin['UID'] and e['label'] == observed and op['pc'] in e['PCs']
                     for e in eligible[uid]['sites']), 'Missing original field getter or observed caller')
     ids = [uid, *sorted(set(eligible) - {uid})][:max_methods]
+    if peer_classes is None and opcode == 185 and len(ids) < max_methods:
+        peer_classes = _peers(selection, classes, cid, anchor)[:4096]
     if peer_classes:
         require(opcode == 185 and len(peer_classes) <= 4096
                 and all(type(i) is int and 0 <= i < len(classes) and i != cid for i in peer_classes)

@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 方块属性初始化进入方向筛选（v1265）
+
+三次原生启动都越过了 `EnumProperty` 构造器偏移 56 的轴名称读取。初始化 `BlockStateProperties` 时，Java 流在 `ReferencePipeline$2$1.accept` 偏移 8 调用 `Predicate.test`，分派到尚未链接的 `Direction.Plane.test(Object)`。核对了原有的 184 条分派记录和生成的 430 条记录，外层仍在初始化 `FireBlock`。
+
+三次隔离测试均以 `nogui` 进入原版服务端 `main`，无需账号，未使用 JVM。分别完成 3,224、3,225、3,224 个类的初始化，均以退出码 86 提前结束，无超时。每次跟踪的 1,401 次原生内存分配均已释放。服务端尚未就绪，未创建世界，客户端未启动。
+
+本次接入 86 个原版方法。当前程序选入 96,076 个方法，包括原版服务端 10,444 个、依赖库 15,510 个和 JDK 70,122 个。原版服务端有字节码的方法共 55,392 个，按方法数计算选入约 18.9%。
+
+下一批已为 `Direction.Plane.test(Object)`、`Direction.Plane.test(Direction)` 和 `Direction.Axis.getPlane()` 生成汇编，共 82 字节原始代码和 29 个指令位置。新分派表覆盖 4 种接收类型，方法和分派表的目标文件已通过校验，尚待链接和启动验证。
+
 ## 方块属性初始化开始读取轴名称（v1264）
 
 链接 Guava 的 `RegularSetBuilderImpl.build()` 后，三次原生启动都通过了 `ImmutableSet.construct` 偏移 89。初始化 `BlockStateProperties` 时，`EnumProperty` 构造器在偏移 56 调用 `StringRepresentable.getSerializedName()`，分派到尚未链接的 `Direction.Axis.getSerializedName()`。已核对该调用的 121 条分派记录。外层仍在初始化 `FireBlock`。

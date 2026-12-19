@@ -35,9 +35,10 @@ def _invocations(cls, raw, caller, selected, site, bodies):
 
 def project(sources, selection, stop, request, prefix, namespace):
     """Rebuild every selected caller of the requested field readers on this interface."""
-    location = stop['context_location']
+    witness = GROUP.BATCH.invocation(stop)
+    require(witness is not None, 'Missing getter instruction')
+    context, location = witness
     host, op = location['original'], location['operation']
-    context = stop['original_Context']
     uid, owner, target = host['UID'], host['ClassID'], stop['target']['UID']
     require(stop['verified'] and request['verified'] and not request['calls']
             and not selection['dispatch_rows_pruned'] and not request['dispatch_rows_pruned']

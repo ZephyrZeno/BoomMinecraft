@@ -51,6 +51,22 @@ class InterfaceGetterPath(unittest.TestCase):
     def run_plan(self):
         return G.project(self.sources, self.selection, self.stop, self.request, dict(generated=[]), self.namespace)
 
+    def test_nested_getter_uses_all_inner_invocations(self):
+        self.host['already_selected_Code'] = True
+        self.stop.update(failures=[dict(kind=0xb001, UID=70, PC=1, depth=2, class_id=45)],
+                         class_failure_locations={45: self.stop['context_location']},
+                         original_Context=dict(UID=100, PC=11), context_location=dict(operation=None))
+        before = deepcopy(self.stop)
+        plan = self.run_plan()
+        self.assertEqual([(70, 1), (70, 8)], [(r['caller'], r['PC']) for r in plan['calls']])
+        self.assertEqual(before, self.stop)
+
+    def test_nested_getter_cannot_reuse_outer_pc(self):
+        self.host['already_selected_Code'] = True
+        self.stop.update(failures=[dict(kind=0xb001, UID=70, PC=8, depth=2, class_id=45)],
+                         class_failure_locations={45: self.stop['context_location']})
+        self.assertRaises(ValueError, self.run_plan)
+
     def test_repeated_calls_and_error_row(self):
         plan = self.run_plan()
         self.assertEqual([(r['PC'], r['end_PC']) for r in plan['calls']], [(1, 6), (8, 13)])
