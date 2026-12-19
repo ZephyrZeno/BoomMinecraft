@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 验证并发映射查询的候选代码（v1227）
+
+本轮没有重新启动服务端。最近三次原生运行仍为 v1226，均在内置注册表初始化时停在 `MapMakerInternalMap.get(Object)`，退出码为 86。服务端方法覆盖率仍为 18.64%，字节码覆盖率仍为 22.88%。
+
+[候选代码验证](IMPLEMENTATION.md)覆盖 867 个方法和 8 个 Lambda 工厂。11 个 Lambda 调用入口中还需处理 `ProfileResult.profile`、`ProfileAction.type` 和一个接收 3 个整数、返回布尔值的静态方法。另有 73 个延后解析的方法目标，后续还要补齐调用和元数据，完成链接并用新程序复测。
+
 ## 接入线程持锁查询，服务端仍停在并发映射查询（v1226）
 
 同一份 Windows x64 原生服务端程序在隔离目录中以 `nogui` 启动三次，均进入原版 `main`。三次都在初始化内置注册表时，以诊断码 86 退出。调用位置仍为 `ConcurrentMap.computeIfAbsent()` 内的 `MapMakerInternalMap.get(Object)`。服务端尚未就绪，没有创建世界，也没有运行客户端。

@@ -1,5 +1,23 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 展开绑定私有方法的 Lambda 依赖（v1227）
+
+[依赖分析器](../scripts/original-bound-lambda-batch.py)从 `MapMakerInternalMap.get(Object)` 的 49 个初始请求继续展开，候选方法从 634 个增至 867 个。它按原始类、调用指令、方法签名和字节码摘要核对目标。直接调用和分派表同时引用一个方法时，重新选择该方法，并保留原有分派。所有待生成的工厂仍保存在原始请求中。
+
+[来源检查](../scripts/normal-lambda-bound-private-source.py)保留 `REF_invokeSpecial` 句柄。只有确认目标是调用类自身不可覆写的私有方法后，[汇编生成器](../scripts/normal-lambda-bound-private-runtime.py)才按普通 Java 方法入口传参。识别函数式接口时，逐项核对原始 `Object` 中可覆写的公开实例方法签名，避免把 `equals(Object)` 当作第二个抽象方法。
+
+| 原始调用 | 捕获参数的处理 |
+| --- | --- |
+| `LocalCache$LoadingValueReference.loadFuture` | 保留绑定的接收者，核对接口中重复声明的 `equals(Object)` |
+| `LocalCache$Segment.loadAsync` | 4 个引用占据对象数据区的前 32 字节，整型放在偏移 32，调用时恢复原参数顺序 |
+| `JdkFutureAdapters$ListenableFutureAdapter.addListener` | 校验私有目标、接收者和异常传递 |
+
+867 个候选方法均已生成汇编，涵盖 9,361 个字节码指令位置。逐个比对独立汇编的 COFF 结果，另核对 3 个绑定私有实例的工厂和 5 个静态工厂的代码与异常存储。修正成员校验使用的布局后，重新展开所得方法、工厂和汇编内容一致。
+
+[原生测试](../tests/normal_lambda_bound_native.py)使用真实汇编运行时执行生成的工厂、构造方法和接口方法，目标方法由测试代码记录入参。20 项测试验证整数位模式、空引用和异常传递。[规则测试](../tests/normal_lambda_bound_private.py)覆盖字段布局、成员校验、重选和错误来源拒绝。3,496 项回归测试通过。
+
+对照 v1226 的实际程序，候选方法单独缺少 549 个外部符号。加入 8 个工厂后可解析其中 8 个，同时新增 24 个方法跟踪符号。合并后还缺 565 个符号，包括 384 个调用入口、92 个静态字段、65 个类状态和 24 个方法跟踪符号。候选代码尚未链接进服务端。
+
 ## 用汇编查询当前平台线程的监视器归属（v1226）
 
 Guava 的 `LocalCache$Segment.waitForLoadingValue` 在字节码偏移 18 调用 `Thread.holdsLock(Object)`。[生成器](../scripts/thread-holds-lock-source.py)分别核对调用类的常量池索引 102 和旧诊断记录里的索引 29。只有在原始 JDK 21 声明、调用指令、方法签名和跟踪记录一致后，才替换对应的诊断入口。
