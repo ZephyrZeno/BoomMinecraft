@@ -21,13 +21,57 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def plan(method, raw, layout, maps):
-    """Bind each access to an original slot, including repeated uses of a field.
+def _layout(cid, raw, layout, digest):
+    data = layout['candidate']
+    require(not layout['diagnostic'] and layout['class_id'] == data['class'] == cid
+            and layout['name'] == raw.name and layout['source_sha256'] == digest,
+            'Different declaring class layout')
+    own = [f for f in data['fields'] if f['member']['owner'] == cid]
+    LAYOUT.inventory([f['member'] for f in own], raw.fields, cid)
+    by_slot = {f['member']['index']: f for f in own}
+    prefix = data['reference_prefix'] * 8
+    require(0 <= prefix <= data['payload_bytes'], 'Invalid reference prefix')
+    return cid, raw, data, by_slot, prefix
 
-    Only directly declared, non-volatile fields are eligible. A superclass
-    reference needs resolution against the original class hierarchy first.
+
+def plan(method, raw, layout, maps):
+    """Bind accesses declared in the caller when only its own class file is available."""
+    owner = _layout(method['Class'], raw, layout, method['Class_SHA256'])
+    return _plan(method, raw, maps, {raw.name: owner}.get)
+
+
+def plan_resolved(method, sources, layouts, maps):
+    """Resolve declared fields by the caller's loader, including fields in other original classes.
+
+    This checks storage and identity only. Inherited declarations still need separate resolution.
     """
-    cid, uid, slot = method['Class'], method['UID'], method['declared_slot']
+    cid, slot = method['Class'], method['declared_slot']
+    caller = sources.classes[cid]
+    require(caller['id'] == cid and not caller['origin'].get('generated')
+            and caller['origin']['sha256'] == method['Class_SHA256']
+            and 0 <= slot < len(caller['method_ids']) and caller['method_ids'][slot] == method['UID'],
+            'Different original field caller')
+    loader = caller['origin']['loader']
+    owners = {}
+
+    def resolve(name):
+        if name not in owners:
+            cls = sources.lookup(loader, name)
+            require(cls and cls['name'] == name and cls == sources.classes[cls['id']]
+                    and not cls['origin'].get('generated'), 'Missing original field owner')
+            raw, layout = sources.raw(cls), layouts.get(cls['id'])
+            require(raw.name == name and layout and layout['defining_loader'] == cls['origin']['loader'],
+                    'Different field owner or defining loader')
+            owners[name] = _layout(cls['id'], raw, layout, cls['origin']['sha256'])
+        return owners[name]
+
+    owner = resolve(caller['name'])
+    require(owner[0] == cid, 'Different caller in loader namespace')
+    return _plan(method, owner[1], maps, resolve)
+
+
+def _plan(method, raw, maps, resolve):
+    uid, slot = method['UID'], method['declared_slot']
     require(0 <= slot < len(raw.methods), 'Missing original method')
     decl = raw.methods[slot]
     require(all(decl[k] == method[k] for k in ('name', 'descriptor', 'access'))
@@ -36,15 +80,6 @@ def plan(method, raw, layout, maps):
     ops = list(IR.stream(code))
     require(method['Code_hex'] == code.hex() and method['Code_SHA256'] == sha256(code).hexdigest()
             and method['emitted_PCs'] == [op['pc'] for op in ops], 'Different original code or positions')
-    data = layout['candidate']
-    require(not layout['diagnostic'] and layout['class_id'] == data['class'] == cid
-            and layout['name'] == raw.name and layout['source_sha256'] == method['Class_SHA256'],
-            'Different caller layout')
-    own = [f for f in data['fields'] if f['member']['owner'] == cid]
-    LAYOUT.inventory([f['member'] for f in own], raw.fields, cid)
-    by_slot = {f['member']['index']: f for f in own}
-    prefix = data['reference_prefix'] * 8
-    require(0 <= prefix <= data['payload_bytes'], 'Invalid reference prefix')
     sites = []
     for op in ops:
         if op['opcode'] not in (180, 181):
@@ -53,10 +88,13 @@ def plan(method, raw, layout, maps):
         cp = int.from_bytes(code[pc + 1:end], 'big')
         member = raw.member(cp)
         desc = member['descriptor']
-        matches = [i for i, f in enumerate(raw.fields)
+        owner = resolve(member['owner'])
+        require(owner is not None, 'External field needs an original class source')
+        cid, declaring, data, by_slot, prefix = owner
+        matches = [i for i, f in enumerate(declaring.fields)
                    if (f['name'], f['descriptor']) == (member['name'], desc)]
-        require(member['owner'] == raw.name and len(matches) == 1
-                and not raw.fields[matches[0]]['access'] & 0x48, 'Expected one declared non-volatile instance field')
+        require(len(matches) == 1
+                and not declaring.fields[matches[0]]['access'] & 0x48, 'Expected one declared non-volatile instance field')
         index, = matches
         field = by_slot[index]
         ref = desc.startswith(('L', '['))

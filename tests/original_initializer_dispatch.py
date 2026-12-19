@@ -196,3 +196,60 @@ class InitializerDispatch(unittest.TestCase):
         args = self.linked_fixture()
         self.stop['diagnostic']['DWORDs'][2] = 2
         self.assertRaises(ValueError, M.verify_linked, *args)
+
+    def adapter_group(self):
+        image, symbols, _, _, _ = self.linked_fixture()
+        # Distinct bytecode positions can share the exact same constant and adapter.
+        second = dict(self.call, PC=21, end_PC=26, call_RVA=631)
+        struct.pack_into('<Bi', image.data, 631, 0xe8, 901 - 636)
+        return image, symbols, [self.call, second], {self.label: self.site}
+
+    def test_shared_adapter_keeps_both_calls(self):
+        result = M.ADAPTERS.verify(*self.adapter_group())
+        self.assertEqual(result['calls'], 2)
+        self.assertEqual(list(result['adapters']), [self.label])
+        self.assertFalse(result['execution_inferred'])
+
+    def test_shared_adapter_checks_every_branch(self):
+        image, symbols, calls, sites = self.adapter_group()
+        image.data[632] ^= 1
+        self.assertRaises(ValueError, M.ADAPTERS.verify, image, symbols, calls, sites)
+
+    def test_reused_machine_call_rejected(self):
+        args = self.adapter_group()
+        args[2][1]['call_RVA'] = self.call['call_RVA']
+        self.assertRaises(ValueError, M.ADAPTERS.verify, *args)
+
+    def test_duplicate_bytecode_position_rejected(self):
+        args = self.adapter_group()
+        args[2][1].update(PC=12, end_PC=17)
+        self.assertRaises(ValueError, M.ADAPTERS.verify, *args)
+
+    def test_all_requested_sites_need_a_caller(self):
+        args = self.adapter_group()
+        args[3]['boom_batch_call_4_9_182'] = dict(self.site, constant=9)
+        self.assertRaises(ValueError, M.ADAPTERS.verify, *args)
+
+    def test_wrong_caller_constant_or_successor(self):
+        for key in ('caller', 'constant', 'opcode', 'end_PC', 'adapter_RVA'):
+            with self.subTest(key=key):
+                args = self.adapter_group()
+                args[2][1][key] += 1
+                self.assertRaises(ValueError, M.ADAPTERS.verify, *args)
+
+    def test_shared_virtual_adapter(self):
+        image, symbols, calls, _ = self.adapter_group()
+        label = 'boom_batch_call_4_6_182'
+        for call in calls:
+            call.update(opcode=182, label=label, end_PC=call['PC'] + 3)
+        symbols[label] = symbols.pop(self.label)
+        symbols['boom_batch_vconstraints_' + label] = symbols.pop('boom_batch_vconstraints_' + self.label)
+        site = dict(self.site, label=label, opcode=182, dispatch=dict(interface=False))
+        result = M.ADAPTERS.verify(image, symbols, calls, {label: site})
+        self.assertEqual(result['adapters'][label], dict(adapter_RVA=901, table_RVA=1600, constraint_RVA=1728))
+
+    def test_dispatch_helper_must_be_executable(self):
+        image, symbols, calls, sites = self.adapter_group()
+        symbols['boom_batch_virtual_invoke'] = 1760
+        struct.pack_into('<i', image.data, 916, 1760 - 920)
+        self.assertRaises(ValueError, M.ADAPTERS.verify, image, symbols, calls, sites)

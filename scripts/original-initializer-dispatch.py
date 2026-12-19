@@ -1,7 +1,6 @@
 """Locate a linked virtual call inside an original class initialization failure."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-import struct
 
 
 spec = spec_from_file_location('initializer_peers', Path(__file__).with_name('original-interface-companions.py'))
@@ -9,6 +8,7 @@ PEERS = module_from_spec(spec)
 spec.loader.exec_module(PEERS)
 require = PEERS.require
 ENTRIES = PEERS._load('original-dispatch-entries-linked')
+ADAPTERS = PEERS._load('original-dispatch-adapters-linked')
 
 
 def locate(selection, stop, calls):
@@ -88,23 +88,11 @@ def verify_linked(image, symbols, selection, stop, calls):
             and diag['DWORDs'] == [row, 1, owner, uid, 0, 0],
             'Expected the original pending Java method diagnostic')
 
-    def follow(start, prefix):
-        code = ENTRIES._code(image, start, len(prefix) + 4)
-        require(code.startswith(prefix), 'Wrong dispatch instruction')
-        return start + len(code) + struct.unpack_from('<i', code, len(prefix))[0]
-
-    thunk = call['adapter_RVA']
-    tables = ENTRIES.TABLES
-    require(follow(call['call_RVA'], b'\xe8') == symbols[label] == thunk
-            and follow(thunk, b'\x4c\x8d\x05') == symbols[tables.TABLE + tid]
-            and follow(thunk + 7, b'\x4c\x8d\x0d') == symbols[tables.CONSTRAINT + label]
-            and follow(thunk + 14, b'\xe9') == symbols['boom_batch_virtual_invoke'],
-            'Linked invoke, dispatch table or constraints changed')
-    ENTRIES._code(image, symbols['boom_batch_virtual_invoke'], 1)
-    checked = tables.verify_linked(image, symbols, {tid: table}, {label: site})
+    adapters = ADAPTERS.verify(image, symbols, [call], {label: site})
+    checked = ENTRIES.TABLES.verify_linked(image, symbols, {tid: table}, {label: site})
     stub = dict(row=row, symbol=diag['canonical_symbol'])
     helper = ENTRIES._pending(image, symbols, uid, owner, stub, source_row=(owner, 1))
     require(helper == symbols['boom_diagnostic_stop_context'], 'Different diagnostic helper')
     return dict(route, verified=True, actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
-                dispatch=checked, pending_diagnostic=stub['symbol'], diagnostic_row=row,
+                dispatch=checked, adapters=adapters, pending_diagnostic=stub['symbol'], diagnostic_row=row,
                 linked_new_body=False)

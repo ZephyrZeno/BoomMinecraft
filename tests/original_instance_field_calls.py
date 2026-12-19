@@ -94,6 +94,80 @@ class InstanceCalls(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plan()
 
+    def external_case(self):
+        self.pool[2]['owner'] = 'Parent'
+        self.layout['defining_loader'] = 'vanilla-application'
+        other = deepcopy(self.layout)
+        other.update(class_id=5, name='Parent', defining_loader='bootstrap', source_sha256='b' * 64)
+        other['candidate']['class'] = 5
+        for item in other['candidate']['fields']:
+            item['member']['owner'] = 5
+        self.layouts = {4: self.layout, 5: other}
+        self.foreign = SimpleNamespace(name='Parent', fields=deepcopy(self.raw.fields))
+        self.maps.append(dict(self.maps[0], id=51, declaring_class=5,
+                              rows=[dict(receiver_class=5, offset=8)]))
+        classes = {key: dict(id=key, name=row['name'], method_ids=[42] if key == 4 else [],
+                             origin=dict(sha256=row['source_sha256'], loader=row['defining_loader']))
+                   for key, row in self.layouts.items()}
+        self.lookups = []
+
+        def lookup(loader, name):
+            self.lookups.append((loader, name))
+            return next((cls for cls in classes.values() if cls['name'] == name), None)
+
+        self.sources = SimpleNamespace(classes=classes, lookup=lookup,
+                                       raw=lambda cls: self.raw if cls['id'] == 4 else self.foreign)
+
+    def resolved(self):
+        return F.plan_resolved(self.method, self.sources, self.layouts, self.maps)
+
+    def test_mixed_owners_use_declaring_slots_and_callers_loader(self):
+        self.external_case()
+        sites = self.resolved()
+        self.assertEqual([(s['caller'], s['PC'], s['map_id']) for s in sites],
+                         [(42, 1, 30), (42, 7, 51), (42, 10, 51)])
+        self.assertEqual(self.lookups, [('vanilla-application', 'List'), ('vanilla-application', 'Parent')])
+
+    def test_external_caller_slot_must_match_method_id(self):
+        self.external_case()
+        self.sources.classes[4]['method_ids'][0] = 99
+        self.assertRaises(ValueError, self.resolved)
+
+    def test_external_layout_must_have_same_origin(self):
+        self.external_case()
+        for key in ('source_sha256', 'defining_loader'):
+            with self.subTest(key=key):
+                old = self.layouts[5][key]
+                self.layouts[5][key] = 'different'
+                self.assertRaises(ValueError, self.resolved)
+                self.layouts[5][key] = old
+
+    def test_external_owner_cannot_be_generated(self):
+        self.external_case()
+        self.sources.classes[5]['origin']['generated'] = True
+        self.assertRaises(ValueError, self.resolved)
+
+    def test_symbolic_owner_must_declare_the_field(self):
+        self.external_case()
+        self.foreign.fields[1]['name'] = 'other'
+        self.layouts[5]['candidate']['fields'][0]['member']['name'] = 'other'
+        self.assertRaises(ValueError, self.resolved)
+
+    def test_external_map_cannot_reuse_identical_caller_slot(self):
+        self.external_case()
+        self.maps.pop()
+        self.assertRaises(ValueError, self.resolved)
+
+    def test_missing_external_layout(self):
+        self.external_case()
+        del self.layouts[5]
+        self.assertRaises(ValueError, self.resolved)
+
+    def test_external_owner_lookup_must_match_constant_pool(self):
+        self.external_case()
+        self.pool[2]['owner'] = 'Missing'
+        self.assertRaises(ValueError, self.resolved)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 接入整数映射写入与扩容分派（v1243）
+
+接入 `Reference2IntOpenHashMap` 的 `put`、`find`、`insert`、`realSize` 和 `rehash`。从原始字节码重建 10 处调用，按指令位置逐项核对链接结果。五个方法在调用目录中都有可执行入口，原先指向 `put` 的诊断入口已移除。
+
+[分派校验器](../scripts/original-dispatch-adapters-linked.py)逐处检查调用地址，再按共享入口核对接收者表、类型约束和汇编运行时入口。本次同时核对了注册表对 `put` 的接口调用和 `insert` 对 `rehash` 的虚方法调用。两张分派表分别包含 20 条和 1 条接收者记录。尚未观察到实际扩容。
+
+[字段校验器](../scripts/original-instance-field-calls.py)支持按调用方的类加载器解析其他原始类中直接声明的实例字段，核对声明类来源、字段槽、偏移和宽度。新增 16 项测试，3,800 项回归测试通过。[服务端实测](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了新停点。
+
 ## 核对类初始化失败处的接口调用（v1242）
 
 [启动记录解析器](../scripts/original-entry-next-batch.py)现在明确记录停点是否早于 `main`。[分派校验器](../scripts/original-initializer-dispatch.py)可以直接读取内存中的整数类编号和 JSON 中的字符串编号。遇到缺失或重复的编号时，它会拒绝使用该记录。
