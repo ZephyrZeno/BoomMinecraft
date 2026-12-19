@@ -1,5 +1,17 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 接入 Guava 映射查询并验证更多 Lambda 工厂（v1228）
+
+服务端本轮新增 51 个 Guava 方法，包括 `MapMakerInternalMap.get(Object)`、一个构造方法和一个类初始化方法。[分派分析](../scripts/original-lazy-dispatch-batch.py)按接收者类型核对原始类和方法字节码，保留 67 个尚未实现的分派目标。程序一旦调用这些目标就会报告诊断并停止。原有两个诊断入口已由实际实现替换。
+
+原生程序共链接 1,499 个目标文件，替换 5 个，新增 3 个。检查覆盖 110 个调用点，以及 39 张分派表中的 120,969 行。三次[隔离启动](MBEAN_CONSTRUCTOR_LAUNCH.md)都停在 `ResourceKey.InternKey.hashCode()`。
+
+### 单独验证的候选代码
+
+[工厂分析](../scripts/original-entry-target-factories.py)把候选范围从 867 个方法、8 个 Lambda 工厂扩大到 1,018 个方法、15 个工厂。[来源检查](../scripts/normal-lambda-entry-target-source.py)分别记录共享常量池项的各条指令。[汇编生成器](../scripts/normal-lambda-entry-target-runtime.py)支持仅捕获接收者的公开访问方法、同类私有方法，以及同时捕获整数和对象引用的签名。
+
+配对汇编验证覆盖 867 个复用方法和 151 个新增方法。候选代码仍有 657 个导入符号需要解析，整批尚未接入服务端。[原生测试](../tests/normal_lambda_entry_target_native.py)用测试函数记录传参和返回值，47 个新增用例和 20 个已有用例均通过。另有 3,510 项回归测试通过。
+
 ## 展开绑定私有方法的 Lambda 依赖（v1227）
 
 [依赖分析器](../scripts/original-bound-lambda-batch.py)从 `MapMakerInternalMap.get(Object)` 的 49 个初始请求继续展开，候选方法从 634 个增至 867 个。它按原始类、调用指令、方法签名和字节码摘要核对目标。直接调用和分派表同时引用一个方法时，重新选择该方法，并保留原有分派。所有待生成的工厂仍保存在原始请求中。
