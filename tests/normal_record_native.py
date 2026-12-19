@@ -113,7 +113,10 @@ def run(args):
         return Path(ref['path'])
     source=json.loads(pin(artifact(args.source)).read_bytes());plans=json.loads(pin(source['contracts']).read_bytes())['contracts']
     machine=json.loads(pin(artifact(args.compiled)).read_bytes());assert machine['verified']and machine['source']==artifact(args.source)
-    code=next(u for u in machine['units']if u['role']=='record-ObjectMethods-Code')
+    labels={p['binding_label']for p in plans}
+    assert len(labels)==len(plans) and labels==set(source['exports'])
+    code,=[u for u in machine['units']if set(u['exports'])==labels]
+    assert code['assembly']['digest']==source['assembly']['digest'] and code['complete_COFF_equal']
     for key in('assembly','object','canonical_assembly','canonical_object'):pin(code[key])
     for path in(__file__,TOOL/'ml64.exe',TOOL/'link.exe'):pin(artifact(path))
     out=args.output.resolve();assert out.is_relative_to(ROOT/'.boom')and not out.exists();out.mkdir(parents=True)

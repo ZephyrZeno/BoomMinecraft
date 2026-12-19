@@ -15,7 +15,7 @@ LAMBDA = _load('original-entry-lambda-batch')
 require = ENTRY.require
 
 
-def _dynamic(row, assembly):
+def _dynamic_site(row, assembly):
     # Use the row only to select a verifier. The verifier checks the full
     # owner, label, original instruction, bootstrap and implementation.
     marker = f'boom_diagnostic_row{row} DWORD '
@@ -25,7 +25,7 @@ def _dynamic(row, assembly):
     require(match is not None, 'Malformed diagnostic row')
     words = [int(word) for word in match[2].split(',')]
     require(len(words) == 6 and words[0] == row, 'Diagnostic row identity differs')
-    return words[1] == 3 and words[-1] == 186
+    return words if words[1] == 3 and words[-1] == 186 else None
 
 
 def _forwarded_interface(sources, selection, stop, seed, site, limit):
@@ -185,16 +185,28 @@ def _group_methods(sources, selection, result, read_class, limit):
 
 
 def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512):
-    """Dispatch a factory before the ordinary method resolver sees its call-site symbol."""
+    """Route a dynamic call to its original bootstrap protocol before resolving method bodies."""
     require(runs, 'Expected a Main report')
     first = next(iter(runs.values()))
-    if (first['observation']['process_exit'] != 86
-            or not _dynamic(ENTRY.DIAG.ROUTE.rows(first['report'])['main'], assembly)):
+    dynamic = None
+    if first['observation']['process_exit'] == 86:
+        dynamic = _dynamic_site(ENTRY.DIAG.ROUTE.rows(first['report'])['main'], assembly)
+    if not dynamic:
         result = ENTRY.prepare(sources, selection, runs, owner, assembly, read_class,
                                argc=argc, max_methods=max_methods)
         if first['observation']['process_exit'] != 86:
             return result
         return _group_methods(sources, selection, result, read_class, max_methods)
+
+    # A class initializer can report an outer Main context while the
+    # diagnostic names the record's own invokedynamic instruction.
+    _, _, cid, _, cp, _ = dynamic
+    require(0 <= cid < len(sources.classes), 'Invalid dynamic call owner')
+    host = sources.raw(sources.classes[cid])
+    if (getattr(host, 'parent', None) == 'java/lang/Record'
+            and host.symbol(cp)['InvokeDynamic']['bootstrap']['owner'] == 'java/lang/runtime/ObjectMethods'):
+        records = _load('original-entry-record-batch')
+        return records.prepare(sources, selection, runs, owner, assembly, read_class, argc=argc)
 
     nested = _load('original-nested-suppliers')
     if nested.receiver_bound(sources, selection, first['observation']['original_Context']):

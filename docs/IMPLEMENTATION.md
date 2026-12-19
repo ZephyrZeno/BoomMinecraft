@@ -1,5 +1,21 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 自动识别类初始化期间的 Record 调用（v1229）
+
+[启动批次选择器](../scripts/original-entry-auto-batch.py)现在能区分引用类型 Record 的 `ObjectMethods.bootstrap` 和 Lambda 工厂。当外层启动报告指向 `Bootstrap` 时，[Record 分析器](../scripts/original-entry-record-batch.py)从最深的类初始化失败记录取得真正的调用位置，核对原始字节码、常量池、字段布局和已选入的 JDK 方法。多个执行报告必须一致，且每个报告都要来自独立执行。
+
+本轮为 `ResourceKey.InternKey` 接入三处调用。原版方法、异常处理和栈帧保持不变，只有对应的三个诊断入口被替换。汇编后端依次读取两个引用字段，通过原始 `Objects.hashCode` 取得各字段的哈希值，并按 32 位整数规则计算 `31 × 第一个哈希值 + 第二个哈希值`。
+
+| 原始方法 | 字节码偏移 | 常量池索引 | 验证范围 |
+| --- | ---: | ---: | --- |
+| `hashCode` | 1 | 49 | [三次启动](MBEAN_CONSTRUCTOR_LAUNCH.md)均越过旧停点 |
+| `equals` | 2 | 54 | 已链接，组件测试通过 |
+| `toString` | 1 | 44 | 已链接，组件测试通过 |
+
+新程序链接 1,500 个目标文件，检查了三个原版调用方到相应汇编入口和 JDK 引用操作的实际调用地址。已选方法仍为 95,733 个，其中原版服务端 10,323 个。三个方法原先已选入，本次补齐的是动态调用。
+
+[启动分派测试](../tests/original_entry_record_batch.py)新增 22 项，整套回归测试共 3,532 项通过。[原生组件测试](../tests/normal_record_native.py)使用同一个目标文件和受控的 Java 调用及堆服务替身，107 个用例通过。
+
 ## 接入 Guava 映射查询并验证更多 Lambda 工厂（v1228）
 
 服务端本轮新增 51 个 Guava 方法，包括 `MapMakerInternalMap.get(Object)`、一个构造方法和一个类初始化方法。[分派分析](../scripts/original-lazy-dispatch-batch.py)按接收者类型核对原始类和方法字节码，保留 67 个尚未实现的分派目标。程序一旦调用这些目标就会报告诊断并停止。原有两个诊断入口已由实际实现替换。
