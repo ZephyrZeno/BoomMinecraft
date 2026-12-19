@@ -21,12 +21,14 @@ APPLY = ('apply', '(Ljava/lang/Object;)Ljava/lang/Object;')
 ACCEPT = ('accept', '(Ljava/lang/Object;)V')
 CONSUMER = 'java/util/function/Consumer'
 TO_INT = 'java/util/function/ToIntFunction'
+INT_FUNCTION = 'java/util/function/IntFunction'
 LONG_UNARY = 'java/util/function/LongUnaryOperator'
 HANDLER = 'java/lang/Thread$UncaughtExceptionHandler'
 THREAD_FACTORY = 'java/util/concurrent/ThreadFactory'
 ACTION = 'java/security/PrivilegedAction'
 SIGNATURES = {'java/util/function/Function': APPLY, CONSUMER: ACCEPT,
               ACTION: ('run', '()Ljava/lang/Object;'),
+              INT_FUNCTION: ('apply', '(I)Ljava/lang/Object;'),
               TO_INT: ('applyAsInt', '(Ljava/lang/Object;)I'),
               LONG_UNARY: ('applyAsLong', '(J)J'),
               THREAD_FACTORY: ('newThread', '(Ljava/lang/Runnable;)Ljava/lang/Thread;'),
@@ -71,9 +73,10 @@ def project(records, normal, changes, inherited, selection, before, after):
     require(clock or family in SIGNATURES, 'Unexpected functional interface')
     signature = ('getAsLong', '()J') if clock else SIGNATURES[family]
     validate = CLOCK.domain if clock else None
-    if not clock and family in (CONSUMER, TO_INT, LONG_UNARY, HANDLER, THREAD_FACTORY, ACTION):
+    if not clock and family in (CONSUMER, TO_INT, INT_FUNCTION, LONG_UNARY, HANDLER, THREAD_FACTORY, ACTION):
         cohort = _load('normal-lambda-static-cohort-source')
-        validate = {TO_INT: cohort.reference_to_int, ACTION: cohort.privileged_action, LONG_UNARY: cohort.long_unary, CONSUMER: cohort.reference_consumer,
+        validate = {INT_FUNCTION: cohort.array_int_function, TO_INT: cohort.reference_to_int,
+                    ACTION: cohort.privileged_action, LONG_UNARY: cohort.long_unary, CONSUMER: cohort.reference_consumer,
                     HANDLER: cohort.thread_handler, THREAD_FACTORY: cohort.thread_factory}[family]
     targets, fallback, sites, edges = {}, {}, [], []
     declarations, virtual = {}, set()
@@ -85,7 +88,7 @@ def project(records, normal, changes, inherited, selection, before, after):
         host, cp = p['host']['class_id'], p['constant']
         label = f'boom_batch_call_{host}_{cp}_186'
         params = '(' + ''.join(p['captures']) + ')'
-        require(interface['name'] == family and (family == THREAD_FACTORY or not p['captures'])
+        require(interface['name'] == family and (family in (THREAD_FACTORY, INT_FUNCTION) or not p['captures'])
                 and p['implementation']['reference_kind'] == 6 and p['implementation_member']['access'] & 8
                 and proof['host_type_id'] == host and proof['interface_type_id'] == interface['class_id']
                 and proof['SAM_original_UID'] == sam and p['binding_label'] == label

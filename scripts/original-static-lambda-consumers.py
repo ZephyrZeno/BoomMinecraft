@@ -21,6 +21,8 @@ def _supported(plan):
         return True
     if plan['interface']['name'] == 'java/util/concurrent/ThreadFactory':
         return M.STATIC.F.OLD.F.thread_factory(plan)
+    if plan['interface']['name'] == 'java/util/function/IntFunction':
+        return M.STATIC.F.OLD.F.array_int_function(plan)
     if plan['captures']:
         return False
     if plan['interface']['name'] == 'java/security/PrivilegedAction':
@@ -117,6 +119,16 @@ def _archive_tail(sources, prefix, old, new, validate):
 def check_bindings(record, bindings, normal):
     plan = record['contract']
     require(_static(plan) and plan['implementation_member']['access'] & 8, 'Static implementation required')
+    if plan['interface']['name'] == 'java/util/function/IntFunction':
+        M.member_layout(record)
+        ids = normal['per_record'][str(record['type_id'])]['type_ids']
+        array, element = plan['captures'][0], plan['implementation_result']
+        arrays = [t for t in normal['original_array_types'] if t['name'] == array]
+        require(all(type(ids.get(d)) is int and ids[d] >= 0 for d in (array, element, 'I'))
+                and len({ids[array], ids[element], ids['I']}) == 3
+                and len(arrays) == 1 and arrays[0]['kind'] == 3 and arrays[0]['id'] == ids[array]
+                and arrays[0].get('parent_component') == ids[element],
+                'Captured array differs from original component or index type')
     return _bindings(record, bindings, normal)
 
 

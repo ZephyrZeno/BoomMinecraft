@@ -24,7 +24,7 @@ require = C.require
 
 
 def primitive_sam_domain(plan):
-    if OLD.F.long_unary(plan):
+    if OLD.F.long_unary(plan) or OLD.F.array_int_function(plan):
         return True
     return (plan.get('rule') == E.RULE and plan['implementation']['reference_kind'] == 6
             and plan['primitive_type_adaptation'] == 'exact_descriptor_identity_only'

@@ -166,12 +166,12 @@ class ThreadFactoryTests(unittest.TestCase):
             symbols['boom_batch_field_record' + str(10 + i)] = 500 + 32 * i
             blocks[500 + 32 * i] = pack('<6IQ', 0x464d4150, 1, 1, width, ref, 0, Image.base + 800 + 8 * i)
             blocks[800 + 8 * i] = pack('<II', 20, offset)
-        self.assertEqual(len(bridge._thread_fields(Image, symbols, self.rec)), 3)
+        self.assertEqual(len(bridge._capture_fields(Image, symbols, self.rec)), 3)
         for addr, idx in [(400, 16), (564, 12), (564, 16), (816, 0), (816, 4)]:
             changed = bytearray(blocks[addr])
             changed[idx] ^= 1
             with self.subTest(addr=addr, idx=idx), patch.dict(blocks, {addr: bytes(changed)}), self.assertRaises(ValueError):
-                bridge._thread_fields(Image, symbols, self.rec)
+                bridge._capture_fields(Image, symbols, self.rec)
 
 
 if __name__ == '__main__':

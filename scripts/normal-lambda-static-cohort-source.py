@@ -72,28 +72,32 @@ def reference_to_int(plan):
 
 
 def array_int_function(plan):
-    """Match a static (T[], int) -> T implementation of IntFunction<T>."""
+    """IntFunction<T> with a captured T[] and an optional exact int before the index."""
     result = plan.get('instantiated_result')
     if not isinstance(result, str) or not re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', result):
         return False
     array = '[' + result
+    captures = plan.get('captures')
+    if captures not in ([array], [array, 'I']):
+        return False
+    prefix = '(' + ''.join(captures)
     interface = 'java/util/function/IntFunction'
     impl = plan.get('implementation', {})
     member = plan.get('implementation_member', {})
     ordinary = plan.get('ordinary_target', {})
-    return (plan.get('rule') == E.RULE and plan.get('captures') == [array]
+    return (plan.get('rule') == E.RULE
             and plan.get('interface', {}).get('name') == interface
-            and plan.get('factory_descriptor') == '(' + array + ')L' + interface + ';'
+            and plan.get('factory_descriptor') == prefix + ')L' + interface + ';'
             and plan.get('sam_name') == 'apply' and plan.get('sam_descriptor') == '(I)Ljava/lang/Object;'
             and plan.get('sam_result') == 'Ljava/lang/Object;'
             and plan.get('sam_arguments') == plan.get('instantiated_arguments') == ['I']
             and plan.get('instantiated_descriptor') == '(I)' + result
-            and plan.get('implementation_arguments') == [array, 'I']
+            and plan.get('implementation_arguments') == [*captures, 'I']
             and plan.get('implementation_result') == result
-            and impl.get('descriptor') == member.get('descriptor') == '(' + array + 'I)' + result
+            and impl.get('descriptor') == member.get('descriptor') == prefix + 'I)' + result
             and impl.get('reference_kind') == 6 and member.get('access', 0) & 0x508 == 8
             and (member.get('owner'), member.get('name')) == (impl.get('owner'), impl.get('name'))
-            and plan.get('capture_layout') == E.capture_layout([array])
+            and plan.get('capture_layout') == E.capture_layout(captures)
             and plan.get('primitive_type_adaptation') == 'exact_descriptor_identity_only'
             and ordinary.get('CallerSensitive') is False and ordinary.get('signature_polymorphic') is False)
 
@@ -202,7 +206,7 @@ def site(sources,host,constant):
     elif (C.method_type(raw,args[0]) == '(I)Ljava/lang/Object;'
           and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/function/IntFunction;')):
         plan = E.primitive_site(sources,host,constant)
-        require(array_int_function(plan), 'Expected an IntFunction with one matching reference array capture')
+        require(array_int_function(plan), 'Expected an IntFunction capturing a matching reference array and optionally an int')
     elif C.method_type(raw,args[0])=='(J)J':
         plan=E.primitive_site(sources,host,constant)
         require(long_unary(plan),'Expected a noncapturing exact LongUnaryOperator')

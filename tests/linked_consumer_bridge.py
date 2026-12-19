@@ -11,7 +11,7 @@ bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
 
-def emit_callback_exit(emit, ref):
+def emit_callback_exit(emit, ref, method=42):
     emit('833b007507 48837b1000743a c78424e000000001000000', 'status')
     emit('4c8b13 4c899424c0000000 4c8b5308 4c899424c8000000', 'context_save')
     emit('4c8b5310 4c899424d0000000 4c8b5318 4c899424d8000000')
@@ -23,7 +23,7 @@ def emit_callback_exit(emit, ref):
     emit('4c8b9424d0000000 4c895310 4c8b9424d8000000 4c895318')
     emit('ff4b0c 833b007507 48837b10007422', 'depth')
     emit('48c784244001000000000000 eb14', 'clear')
-    emit('c7030a000000 c7430400000000 c743082a000000')
+    emit('c7030a000000 c7430400000000 c74308' + pack('<I', method).hex())
     emit('488b842440010000 4881c460010000 415f415e415d415c5f5e5bc3', 'restore')
 
 

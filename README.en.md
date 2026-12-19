@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now builds the `ToIntFunction` callback in `EnumCodec` and stops while creating an `IntFunction` in `StringRepresentableCodec`. No world has been created.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now creates the `IntFunction` callback in `StringRepresentableCodec`. It stops in `ByIdMap.continuous` before world creation.
 
 ## Documentation (Chinese)
 

@@ -296,33 +296,37 @@ def _capture_moves(field):
     """Return the exact constructor store and SAM load for one payload slot."""
     offset = field['offset']
     ref = field['reference']
-    _need(type(offset) is int and 0 <= offset <= 0x7f
-          and field['storage_bytes'] == (8 if ref else 1), 'Invalid capture offset or width')
+    width = 8 if ref else 4 if field['descriptor'] == 'I' else 1
+    _need(type(offset) is int and 0 <= offset <= 0x7f and field['storage_bytes'] == width,
+          'Invalid capture offset or width')
     address = bytes([0x46, offset]) if offset else b'\x06'
     if ref:
         return b'\x49\x89' + address, b'\x49\x8b' + address
-    _need(field['descriptor'] == 'Z', 'Only boolean scalar captures expected')
+    if field['descriptor'] == 'I':
+        return bytes.fromhex('8bc0 4189') + address, bytes.fromhex('418b') + address
+    _need(field['descriptor'] == 'Z', 'Only boolean and int scalar captures expected')
     # JVM putfield truncates a boolean to its low bit. getfield zero extends.
     return bytes.fromhex('83e001 4188') + address, bytes.fromhex('410fb6') + address
 
 
-def _thread_fields(image, symbols, record):
+def _capture_fields(image, symbols, record):
     cid = record['type_id']
     layout, descriptors = record['layout'], record['contract']['captures']
     fields = layout['fields']
-    refs = sum(t != 'Z' for t in descriptors)
-    size = 8 * refs + len(descriptors) - refs
-    _need(1 <= len(fields) == len(descriptors) <= 15 and refs < len(fields)
+    widths = {'Z': 1, 'I': 4}
+    refs = sum(t not in widths for t in descriptors)
+    size = sum(widths.get(t, 8) for t in descriptors)
+    _need(1 <= len(fields) == len(descriptors) <= 15
           and layout['abi'] == 2 and layout['reference_prefix'] == refs and layout['payload_bytes'] == size
-          and layout['physical_field_order'] == sorted(range(len(fields)), key=lambda i: descriptors[i] == 'Z'),
+          and layout['physical_field_order'] == sorted(range(len(fields)), key=lambda i: descriptors[i] in widths),
           'Wrong reference prefix, field order or capture size')
     expected = pack('<IIQII', 0x4f424a43, 2, size, refs, len(fields))
     _need(image.at(symbols[f'boom_layout{cid}'], len(expected)) == expected, 'Wrong linked capture layout')
     positions = [8 * refs, 0]
     moves = []
     for index, (field, desc) in enumerate(zip(fields, descriptors)):
-        ref = desc != 'Z'
-        width = 8 if ref else 1
+        ref = desc not in widths
+        width = widths.get(desc, 8)
         offset = positions[ref]
         positions[ref] += width
         _need((not ref or desc.startswith(('L', '['))) and field['index'] == index
@@ -354,7 +358,6 @@ def verify_thread_factory(image, symbols, record, bindings, factory):
     p = record['contract']
     member = p['implementation_member']
     ctor, create, sam = record['methods']
-    ctor_id, create_id, mid = ctor['id'], create['id'], sam['id']
     iface = 'java/util/concurrent/ThreadFactory'
     args = '(Ljava/lang/Runnable;)Ljava/lang/Thread;'
     prefix = '(' + ''.join(p['captures'])
@@ -370,7 +373,49 @@ def verify_thread_factory(image, symbols, record, bindings, factory):
           and all(m['class_id'] == record['type_id'] for m in record['methods'])
           and [m['code_length'] for m in record['methods']] == [5 + 6 * count, 8 + 2 * count, 6 + 4 * count],
           'Expected an exact static ThreadFactory implementation')
-    moves = _thread_fields(image, symbols, record)
+    _need('Z' in p['captures'] and 'I' not in p['captures'], 'Expected a ThreadFactory with boolean captures')
+    proof = _captured_call(image, symbols, record, factory, integer=False)
+    return dict(proof, runnable_slot=count, result='Ljava/lang/Thread;')
+
+
+def verify_array_int_function(image, symbols, record, bindings, factory):
+    """Verify the captured array, optional integer and dynamic index through the erased apply method."""
+    p = record['contract']
+    member, target = p['implementation_member'], p['implementation']
+    ctor, create, sam = record['methods']
+    iface, signature = 'java/util/function/IntFunction', ('apply', '(I)Ljava/lang/Object;')
+    element = p['implementation_result']
+    array = '[' + element
+    captures = p['captures']
+    count = len(captures)
+    prefix = '(' + ''.join(captures)
+    _need(element.startswith('L') and element.endswith(';') and len(element) > 2
+          and captures in ([array], [array, 'I']) and p['interface']['name'] == iface
+          and bindings.get(iface) == p['interface']['class_id']
+          and (sam['name'], sam['descriptor']) == (p['sam_name'], p['sam_descriptor']) == signature
+          and p['sam_arguments'] == p['instantiated_arguments'] == ['I']
+          and p['sam_result'] == 'Ljava/lang/Object;' and p['instantiated_result'] == element
+          and p['instantiated_descriptor'] == '(I)' + element
+          and p['implementation_arguments'] == [*captures, 'I']
+          and ctor['descriptor'] == prefix + ')V'
+          and create['descriptor'] == p['factory_descriptor'] == prefix + ')L' + iface + ';'
+          and member['descriptor'] == target['descriptor'] == prefix + 'I)' + element
+          and member['access'] & 0x508 == 8 and target['reference_kind'] == 6
+          and member['owner'] == target['owner'] and member['name'] == target['name']
+          and bindings.get(member['owner']) == member['class_id']
+          and all(m['class_id'] == record['type_id'] for m in record['methods'])
+          and [m['code_length'] for m in record['methods']] == [5 + 6 * count, 8 + 2 * count, 6 + 4 * count],
+          'Expected an IntFunction capturing one reference array')
+    proof = _captured_call(image, symbols, record, factory, integer=True)
+    return dict(proof, index_slot=count, index_bits=32, result=element, result_bits=64)
+
+
+def _captured_call(image, symbols, record, factory, *, integer):
+    ctor, create, sam = record['methods']
+    ctor_id, create_id, mid = ctor['id'], create['id'], sam['id']
+    member = record['contract']['implementation_member']
+    moves = _capture_fields(image, symbols, record)
+    count = len(moves)
 
     # The receiver occupies constructor cell zero. Copy captures in declaration order.
     call_pc = 4 + 2 * count
@@ -399,13 +444,21 @@ def verify_thread_factory(image, symbols, record, bindings, factory):
     _cleanup(cursor, errors)
     _callback_exit(cursor, symbols, ctor_id)
 
-    # The original static method receives all captures followed by the Runnable.
+    # The static method receives all captures followed by the single SAM argument.
     call_pc = 4 * count + 2
-    cursor = _frame(image, symbols, mid, (1, call_pc, call_pc + 3))
+    pcs = [1 + 4 * i for i in range(count)]
+    if integer:
+        pcs.append(4 * count)
+    cursor = _frame(image, symbols, mid, (*pcs, call_pc, call_pc + 3))
     for index, (_, load) in enumerate(moves):
         cursor.take(_pc(mid, 1 + 4 * index))
         cursor.take(load + _write_arg(index))
-    cursor.take(_read_arg(1) + _write_arg(count))
+    if integer:
+        cursor.take(_pc(mid, 4 * count))
+        # argv[0] holds the receiver. iload 1 reads just the low 32 bits of argv[1].
+        cursor.take(bytes.fromhex('418b442408 8bc0') + _write_arg(count))
+    else:
+        cursor.take(_read_arg(1) + _write_arg(count))
     cursor.take(_pc(mid, call_pc))
     errors = []
     ensure, call, dest = _static_call(cursor, symbols, mid, member, factory, errors)
@@ -414,6 +467,6 @@ def verify_thread_factory(image, symbols, record, bindings, factory):
     _cleanup(cursor, errors)
     leave = _callback_exit(cursor, symbols, mid)
     return dict(verified=True, method=mid, capture_offsets=[f['offset'] for f in record['layout']['fields']],
-                runnable_slot=count, result='Ljava/lang/Thread;', call_PC=call_pc, ensure_RVA=ensure,
+                call_PC=call_pc, ensure_RVA=ensure,
                 call_RVA=call, target_RVA=dest, leave_RVA=leave, failure_branches=len(errors),
                 execution_inferred=False)

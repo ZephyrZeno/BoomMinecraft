@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 验证数组回调，支持额外的整数参数（v1247）
+
+原版 `StringRepresentableCodec` 通过 `IntFunction.apply(int)` 按下标查找元素。已将构造函数、回调工厂、`apply` 和原版查找方法链接到 Windows x64 程序。`IntFunction` 接口表保留原有 197 行，新行指向生成的 `apply`。另外 8 张继承方法表保留上一轮回调的条目。
+
+[机器码校验器](../scripts/linked-consumer-bridge.py)核对构造函数写入的数组引用、回调读取的字段位置、32 位下标和 64 位返回值。检查覆盖类初始化、原版静态方法调用、异常清理和返回路径。[测试](../tests/linked_array_int_function.py)会修改参数位置、字段宽度、引用标记和调用目标，确认校验器能拒绝这些错误。启动日志证明程序越过了工厂调用，尚未证明运行中执行过回调体。
+
+[静态回调生成器](../scripts/normal-lambda-static-cohort-source.py)也支持同时捕获数组和一个 `int` 的形式。两个 `ByIdMap.continuous` 回调都使用这种布局。数组占 8 字节，随后是 4 字节整数，只有数组是垃圾回收需要跟踪的引用。传给静态方法的三个参数依次为数组、保存的整数和本次调用的下标。
+
+新增 12 项测试，3,864 项回归测试通过。实跑范围和下一批待链接的方法见[启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 核对返回整数的回调，识别接收整数的数组回调（v1246）
 
 将 `ToIntFunction.applyAsInt(Object)`、两个生成方法及原版静态实现链接到 Windows x64 程序。运行时为新增的回调类登记了一个异常引用槽。接口分派表保留原有 214 行，新增的第 215 行指向生成的 `applyAsInt` 方法。

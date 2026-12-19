@@ -1,0 +1,165 @@
+"""Independent linked x64 fixture for IntFunction<T> with one array capture."""
+from struct import pack, pack_into
+import unittest
+
+from linked_consumer_bridge import bridge, emit_callback_exit
+from original_array_int_function import batch, BINDINGS, ELEMENT
+
+
+class Image:
+    base = 0x140000000
+
+    def __init__(self, *, bounded=False):
+        self.bounded = bounded
+        self.record = batch(bounded=bounded)[0][0]
+        self.factory = dict(edges=[])
+        self.frames, self.offsets = [], {}
+        self.symbols = dict(boom_layout20=400, boom_batch_field_record10=500,
+                            boom_class_ensure32=0x1000, boom_class4=0x7000,
+                            boom_m7=0x800, boom_m13=0x900, boom_m40=0x1100,
+                            boom_trace_pool=0x7100, boom_trace_leave=0x1800)
+        self.blocks = {400: bytearray(pack('<IIQII', 0x4f424a43, 2, 8, 1, 1)),
+                       500: bytearray(pack('<6IQ', 0x464d4150, 1, 1, 8, 1, 0, self.base + 800)),
+                       800: bytearray(pack('<II', 20, 0))}
+        if bounded:
+            self.symbols['boom_batch_field_record11'] = 600
+            self.blocks[400] = bytearray(pack('<IIQII', 0x4f424a43, 2, 12, 1, 2))
+            self.blocks[600] = bytearray(pack('<6IQ', 0x464d4150, 1, 1, 4, 0, 0, self.base + 808))
+            self.blocks[808] = bytearray(pack('<II', 20, 8))
+        for mid, target in [(40, 7), (41, 40), (42, 13)]:
+            self.frame(mid, target)
+
+    def frame(self, mid, target):
+        start = self.symbols[f'boom_m{mid}_body'] = 0x2000 + 0x400 * (mid - 40)
+        code = self.blocks[start] = bytearray()
+        branches = []
+
+        def emit(text, label=None):
+            if label:
+                self.offsets[mid, label] = len(code)
+            code.extend(bytes.fromhex(text))
+
+        def pc(n):
+            emit('c7842418010000' + pack('<I', n).hex(), 'pc' + str(n))
+            emit('c74304' + pack('<I', n).hex() + 'c74308' + pack('<I', mid).hex())
+
+        def ref(op, name):
+            emit(op)
+            code.extend(pack('<i', self.symbols[name] - start - len(code) - 4))
+
+        def status():
+            for check in ('833b00', '48837b1000', '833b00'):
+                emit(check + '75')
+                branches.append(len(code))
+                emit('00')
+
+        if mid == 40:
+            pc(1)
+            emit('4c89742440')
+        elif mid == 41:
+            emit('4c8bf0 4889442440')
+            emit('498b0424 4889442448', 'capture')
+            if self.bounded:
+                emit('498b442408 4889442450', 'bound')
+            pc(8 if self.bounded else 6)
+        else:
+            pc(1)
+            emit('498b06 4889442440', 'load')
+            if self.bounded:
+                pc(5)
+                emit('418b4608 4889442448', 'bound')
+            pc(8 if self.bounded else 4)
+            emit('418b442408 8bc0 48894424' + ('50' if self.bounded else '48'), 'index')
+            pc(10 if self.bounded else 6)
+            ref('488d0d', 'boom_class4')
+            emit('488bd3')
+            ref('e8', 'boom_class_ensure32')
+            status()
+        emit('488bcb 488d542440')
+        self.factory['edges'].append(dict(caller=mid, callee=target, call_RVA=start + len(code),
+                                          target_RVA=self.symbols[f'boom_m{target}']))
+        ref('e8', f'boom_m{target}')
+        status()
+        if mid == 40:
+            emit('498b442408')
+            pc(7)
+            emit('498906', 'store')
+            if self.bounded:
+                emit('498b442410')
+                pc(13)
+                emit('8bc0 41894608', 'bound')
+            pc(16 if self.bounded else 10)
+        else:
+            emit('4c89b42440010000' if mid == 41 else '4889842440010000', 'save')
+            pc({41: 11, 42: 13}[mid] if self.bounded else 9)
+        emit('eb1a c70307000000 eb06 c70304000000', 'done')
+        for site in branches:
+            pack_into('<b', code, site, len(code) - site - 1)
+        emit('48c784244001000000000000 c78424e000000000000000')
+        emit_callback_exit(emit, ref, mid)
+        self.frames.append((start, start + len(code), 0x5000))
+
+    def at(self, addr, size):
+        return bytes(self.blocks[addr][:size])
+
+    def virtual_section(self, addr, size):
+        return {'flags': 0x60000020}
+
+    def verify(self):
+        return bridge.verify_array_int_function(self, self.symbols, self.record, BINDINGS, self.factory)
+
+
+class LinkedArrayIndex(unittest.TestCase):
+    def test_capture_index_and_reference_return(self):
+        proof = Image().verify()
+        self.assertEqual((proof['index_slot'], proof['index_bits'], proof['capture_offsets']), (1, 32, [0]))
+        self.assertEqual((proof['result'], proof['result_bits'], proof['call_PC']), (ELEMENT, 64, 6))
+        self.assertEqual(proof['failure_branches'], 6)
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_bound_and_index_use_distinct_slots(self):
+        proof = Image(bounded=True).verify()
+        self.assertEqual((proof['index_slot'], proof['capture_offsets'], proof['call_PC']), (2, [0, 8], 10))
+        for mid, label, pos in [(41, 'bound', 9), (40, 'bound', 2), (42, 'bound', 0), (42, 'index', 11)]:
+            image = Image(bounded=True)
+            image.blocks[image.symbols[f'boom_m{mid}_body']][image.offsets[mid, label] + pos] ^= 8
+            with self.subTest(method=mid, label=label), self.assertRaises(ValueError):
+                image.verify()
+
+    def test_integer_field_is_never_a_gc_reference(self):
+        for pos in (12, 16):
+            image = Image(bounded=True)
+            image.blocks[600][pos] ^= 1
+            with self.subTest(pos=pos), self.assertRaises(ValueError):
+                image.verify()
+
+    def test_corrupt_moves_and_cleanup(self):
+        for mid, label, pos in [(41, 'capture', 0), (40, 'store', 0), (42, 'load', 0), (42, 'index', 0),
+                                (42, 'index', 4), (42, 'index', 11), (42, 'save', 0), (42, 'restore', 0),
+                                (42, 'pc4', 7), (42, 'done', 1), (40, 'context_restore', 0)]:
+            image = Image()
+            image.blocks[image.symbols[f'boom_m{mid}_body']][image.offsets[mid, label] + pos] ^= 8
+            with self.subTest(method=mid, label=label, pos=pos), self.assertRaises(ValueError):
+                image.verify()
+
+    def test_corrupt_field_layout(self):
+        for addr, pos in [(400, 8), (400, 16), (500, 12), (500, 16), (800, 0), (800, 4)]:
+            image = Image()
+            image.blocks[addr][pos] ^= 1
+            with self.subTest(address=addr, pos=pos), self.assertRaises(ValueError):
+                image.verify()
+
+    def test_wrong_target_or_erased_signature(self):
+        for i in range(3):
+            image = Image()
+            image.factory['edges'][i]['target_RVA'] += 1
+            with self.subTest(edge=i), self.assertRaises(ValueError):
+                image.verify()
+        image = Image()
+        image.record['methods'][2]['descriptor'] = '(J)Ljava/lang/Object;'
+        with self.assertRaises(ValueError):
+            image.verify()
+
+
+if __name__ == '__main__':
+    unittest.main()
