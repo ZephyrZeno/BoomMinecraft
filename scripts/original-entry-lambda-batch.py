@@ -92,6 +92,30 @@ def _calls(sources, selection, uid, pc):
     return caller, result
 
 
+def factory_site(context, failures):
+    """Keep Main's context separate from the instruction inside a failed initializer."""
+    if not failures:
+        return context
+    require(all(isinstance(row, dict) and row.get('kind') == 0xb001
+                and all(type(row.get(k)) is int and row[k] >= 0 for k in ('class_id', 'UID', 'PC', 'depth'))
+                for row in failures), 'Invalid factory failure location')
+    require(len({row['class_id'] for row in failures}) == len(failures),
+            'Conflicting class initialization failures')
+    deepest = max(failures, key=lambda row: row['depth'])
+    require(deepest['depth'] > context['depth']
+            and sum(row['depth'] == deepest['depth'] for row in failures) == 1,
+            'Ambiguous nested factory call')
+    return deepest
+
+
+def factory_failures(observation):
+    report = observation.get('class_failures', {'failed': 0, 'rows': []})
+    rows = report['rows']
+    require(len(rows) == report['failed'], 'Incomplete factory failure report')
+    factory_site(observation['original_Context'], rows)
+    return sorted(rows, key=lambda row: row['class_id'])
+
+
 def resolve(report, observation, receipt, owner, assembly, sources, selection):
     """Accept a matching original Main and process report and preserve the exact PC."""
     fields = D.ROUTE.rows(report)
@@ -102,7 +126,9 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
             and observation['main_source_row'] == observation['first_diagnostic_row'] == fields['main']
             and all(context[k] == v for k, v in fields['context'].items()),
             'Conflicting or incomplete original run diagnostics')
-    caller, calls = _calls(sources, selection, context['UID'], context['PC'])
+    failures = factory_failures(observation)
+    site = factory_site(context, failures)
+    caller, calls = _calls(sources, selection, site['UID'], site['PC'])
     labels = {c['contract']['binding_label']: [caller['ClassID'], caller['UID'], c['contract']['constant']]
               for c in calls}
     require(len(labels) == len(calls), 'Repeated factory instruction')
@@ -117,7 +143,8 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
     require(first['diagnostic']['row'] == fields['main'], 'Observed factory differs from context PC')
     return dict(verified=True, actual_build=observation['actual_build'], actual_PE=observation['actual_PE'],
                 actual_observation=receipt, actual_execution=observation['execution'], original_Context=context,
-                diagnostic=first['diagnostic'], caller=dict(original=caller, operation=first['operation']),
+                site=site, failures=failures, diagnostic=first['diagnostic'],
+                caller=dict(original=caller, operation=first['operation']),
                 factories=calls, target=None, implementation_observed=False, next_is_original_Java_Code_gap=False,
                 next_source_kind='original-static-lambda-factory', routing=fields,
                 selected_caller_not_misclassified_as_missing_Code=True, full_game_ready=False)
@@ -127,8 +154,10 @@ def _implementations(sources, selection, stop):
     require(stop['verified'] and stop['next_source_kind'] == 'original-static-lambda-factory'
             and stop['target'] is None and not stop['next_is_original_Java_Code_gap'],
             'A verified factory stop is required')
-    context = stop['original_Context']
-    caller, calls = _calls(sources, selection, context['UID'], context['PC'])
+    site = factory_site(stop['original_Context'], stop.get('failures', ()))
+    require(stop.get('site', stop['original_Context']) == site and stop['routing']['context'] == stop['original_Context'],
+            'Changed factory failure location or Main context')
+    caller, calls = _calls(sources, selection, site['UID'], site['PC'])
     require(stop['caller'] == dict(original=caller, operation=calls[0]['operation'])
             and len(stop['factories']) == len(calls) and stop['diagnostic'] == stop['factories'][0]['diagnostic']
             and stop['diagnostic']['row'] == stop['routing']['main'] == stop['routing']['first_process'],

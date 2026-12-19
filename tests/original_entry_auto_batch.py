@@ -87,6 +87,78 @@ class Routing(unittest.TestCase):
             resolver.assert_called_once()
 
 
+class InitializerFactory(unittest.TestCase):
+    """Use real ABI reports and bytecode walking with the small lambda symbol fixture."""
+    def setUp(self):
+        self.fx = fx = lambdas.LambdaEntry()
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        # Main reports getstatic at 0. The failed class records a call at 6
+        # in a different class, the owner of the invokedynamic instruction.
+        fx.code = b'\xb2\x00\x01\x57\x00\x00' + fx.code[6:]
+        fx.select_caller()
+        self.blob = b'factory caller fixture'
+        digest = lambdas.sha256(self.blob).hexdigest()
+        fx.classes[0]['origin']['sha256'] = digest
+        fx.selection['selected_methods']['10']['source_sha256'] = digest
+        self.runs = {tag: entries.run(tag, 0xb001, 55, [
+            dict(kind=0xb001, class_id=3, UID=10, PC=6, depth=2)]) for tag in 'abc'}
+        self.owner = dict(role='remaining-original-diagnostics')
+
+    def prepare(self):
+        with patch.object(M, 'LAMBDA', lambdas.M), patch.object(
+                M.ENTRY.DIAG.CODE.IR, 'Source', return_value=self.fx.raw(self.fx.classes[0])):
+            return M.prepare(self.fx, self.fx.selection, self.runs, self.owner, self.fx.text,
+                             lambda cls: self.blob)
+
+    def test_nested_instruction_selected_with_outer_report_intact(self):
+        before = deepcopy(self.runs)
+        result = self.prepare()
+        stop = result['stop']
+        self.assertEqual(result['kind'], 'static-lambda')
+        self.assertEqual(stop['original_Context'], before['a']['observation']['original_Context'])
+        self.assertEqual(stop['original_Context']['PC'], 0)
+        self.assertEqual(stop['site']['PC'], 6)
+        self.assertEqual(stop['class_failure_locations'][3]['original']['ClassID'], 0)
+        self.assertEqual(stop['diagnostic']['DWORDs'], [55, 3, 0, 10, 9, 186])
+        self.assertEqual(result['request']['implementation_ids'], [11])
+        self.assertFalse(stop['implementation_observed'])
+        self.assertEqual(before, self.runs)
+
+    def test_inconsistent_reports(self):
+        self.runs['c']['observation']['class_failures']['rows'][0]['PC'] = 0
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_ambiguous_deepest_caller(self):
+        for run in self.runs.values():
+            failures = run['observation']['class_failures']
+            failures['rows'].append(dict(failures['rows'][0], class_id=4))
+            failures['failed'] = 2
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_invalid_failure_cannot_reuse_main(self):
+        row = self.runs['a']['observation']['class_failures']['rows'][0]
+        for field, value in [('depth', 0), ('UID', 99), ('PC', 1), ('kind', 0), ('class_id', -1)]:
+            with self.subTest(field=field), patch.dict(row, {field: value}):
+                self.assertRaises(ValueError, self.prepare)
+
+    def test_disagreeing_class_bytes(self):
+        self.blob += b'x'
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_replay_rejects_changed_site(self):
+        result = self.prepare()
+        run = self.runs['a']
+        stop = result['stop']
+        changed = dict(stop, site=dict(stop['site'], depth=3))
+        with patch.object(lambdas.M.D.REPLAY, '_compile_rows') as emit:
+            with self.assertRaises(ValueError):
+                lambdas.M.compile_batch(changed, result['request'], report=run['report'],
+                    observation=run['observation'], receipt=run['receipt'], owner=self.owner,
+                    assembly=self.fx.text, sources=self.fx, selection=self.fx.selection)
+            emit.assert_not_called()
+
+
 class ForwardedInterface(unittest.TestCase):
     def setUp(self):
         fx = self.fx = interfaces.InterfaceBatch()

@@ -67,7 +67,7 @@ class LambdaEntry(unittest.TestCase):
                     factory_descriptor='()Lp/Function;', bootstrap=dict(name='metafactory'),
                     source_instruction=dict(method=10, pc={8: 0, 9: 6}[cp], name='run', descriptor='()V',
                                             code_sha256=sha256(self.code).hexdigest()),
-                    implementation_member=dict(method=11, class_id=0, class_sha256='a' * 64,
+                    implementation_member=dict(method=11, class_id=0, class_sha256=host['origin']['sha256'],
                                                code_sha256=sha256(self.impl).hexdigest()))
 
     def resolve(self):

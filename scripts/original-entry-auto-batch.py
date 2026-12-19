@@ -224,7 +224,8 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
                                      argc=argc, max_methods=max_methods)
 
     nested = _load('original-nested-suppliers')
-    if nested.receiver_bound(sources, selection, first['observation']['original_Context']):
+    site = LAMBDA.factory_site(first['observation']['original_Context'], failures)
+    if nested.receiver_bound(sources, selection, site):
         return nested.prepare(sources, selection, runs, owner, assembly, argc=argc, max_methods=max_methods)
 
     baseline = None
@@ -233,7 +234,7 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         fields = ENTRY.DIAG.ROUTE.rows(report)
         require(not fields['distinct'] and fields['main'] == observation['main_source_row']
                 == observation['first_diagnostic_row'], 'Different process and Main factory reports')
-        failures = ENTRY._failures(observation, 0xb001)
+        failures = LAMBDA.factory_failures(observation)
         identity = observation['actual_build'], observation['actual_PE'], fields, failures
         if baseline is None:
             baseline = identity
@@ -242,7 +243,17 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
             require(identity == baseline, 'Factory evidence differs across runs')
         receipts[tag] = receipt
 
-    stop = dict(stop, corroboration=receipts, failures=failures)
+    if failures:
+        # The failed class can differ from the owner of the executing constructor.
+        locations = ENTRY._locations(sources.classes, selection, failures, read_class)
+        location = locations[site['class_id']]
+        require(stop['site'] == site and location['original'] == stop['caller']['original']
+                and location['operation'] == stop['caller']['operation']
+                and location['original']['ClassID'] == cid
+                and location['operation']['operand']['Constant'] == cp,
+                'Nested factory differs from the original class or linked diagnostic')
+        stop['class_failure_locations'] = locations
+    stop = dict(stop, corroboration=receipts)
     request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods)
     if request.get('factory_only'):
         return dict(kind='static-lambda-factory', stop=stop, routing=stop['routing'], request=request, native=None)
