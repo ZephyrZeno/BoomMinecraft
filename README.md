@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 Guava 缓存的计时判断，当前在 `LocalCache` 构造器调用 `SupplierOfInstance.get()` 时停止，尚未创建世界。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已读到 Guava 缓存保存的实例，当前在 `LocalCache.createSegment()` 处停止，尚未创建世界。
 
 ## 文档
 

@@ -1,0 +1,124 @@
+"""Keep each original invokeinterface PC while resolving generated implementations."""
+from copy import deepcopy
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+
+spec = spec_from_file_location('getter_path', Path(__file__).resolve().parents[1] /
+                               'scripts' / 'original-interface-getter-path.py')
+G = module_from_spec(spec)
+spec.loader.exec_module(G)
+
+
+class InterfaceGetterPath(unittest.TestCase):
+    def setUp(self):
+        self.body = bytes.fromhex('2a b900050100 57 2a b900050100 b0')
+        self.label = 'boom_batch_call_12_5_185'
+        member = dict(owner='Read', name='value', descriptor='()Ljava/lang/Object;', interface=True)
+        self.host = dict(ClassID=12, UID=70, Code_SHA256=sha256(self.body).hexdigest(),
+                         origin=dict(sha256='a' * 64))
+        self.cls = dict(id=12, method_ids=[70], origin=deepcopy(self.host['origin']))
+        self.decl = dict(id=8, method_ids=[130])
+        self.decl_raw = SimpleNamespace(access=0x601, methods=[dict(name='value', access=0x401,
+                                        descriptor=member['descriptor'])], code=lambda m: None)
+        self.raw = SimpleNamespace(methods=[{}], member=lambda cp: member if cp == 5 else None,
+                                   code=lambda m: dict(bytes=self.body))
+        self.sources = SimpleNamespace(classes={12: self.cls, 8: self.decl},
+                                       raw=lambda cls: self.raw if cls['id'] == 12 else self.decl_raw)
+        op = list(G.READ.FIELDS.IR.stream(self.body))[1]
+        self.stop = dict(verified=True, original_Context=dict(UID=70, PC=1),
+                         target=dict(UID=30, ClassID=9),
+                         context_location=dict(original=self.host, operation=op, member=deepcopy(member)))
+        self.calls = dict(caller=70, PCs=[1, 8], table=400, label=self.label)
+        self.request = dict(verified=True, observed_getter=30, dispatch_rows_pruned=False, calls=[],
+                            direct_method_ids=[30], getter_sources=[dict(root=dict(UID=30), sites=[self.calls])])
+        self.site = dict(label=self.label, caller_class=12, caller_methods=[70], opcode=185, diagnostic=None,
+                         table=400, descriptor=member['descriptor'], constant=5, resolved_method=130,
+                         class_sha256=self.cls['origin']['sha256'],
+                         dispatch=dict(interface=True, symbolic_owner=8, resolved_owner=8, resolved_index=0))
+        self.table = dict(id=400, resolved_method=130, interface=True, diagnostic=None,
+                          rows=[dict(receiver=9, target=30, error=0), dict(receiver=10, target=None, error=14)])
+        selected = dict(class_id=12, source_sha256=self.site['class_sha256'], code_sha256=self.host['Code_SHA256'])
+        self.selection = dict(selected_methods={'70': selected}, selected_dispatch_sites={self.label: self.site},
+                              selected_dispatch_tables={'400': self.table}, dispatch_rows_pruned=False)
+        self.namespace = dict(all_slots=[], all_normal_additions=[], all_named_additions=[], type_capacity=16)
+
+    def run_plan(self):
+        return G.project(self.sources, self.selection, self.stop, self.request, dict(generated=[]), self.namespace)
+
+    def test_repeated_calls_and_error_row(self):
+        plan = self.run_plan()
+        self.assertEqual([(r['PC'], r['end_PC']) for r in plan['calls']], [(1, 6), (8, 13)])
+        self.assertEqual(plan['tables']['400'], self.table)
+        self.assertEqual(plan['tables']['400']['rows'][-1]['error'], 14)
+        self.assertFalse(plan['execution_inferred'])
+
+    def test_generated_receivers_do_not_mutate_selection(self):
+        before = deepcopy(self.selection)
+        extra = [dict(receiver=11, target=31, error=0)]
+        with patch.object(G.DISPATCH, '_new_interfaces', return_value=({'400': extra}, ['origin'])):
+            plan = self.run_plan()
+        self.assertEqual(plan['inputs'], ['origin'])
+        self.assertEqual(plan['tables']['400']['rows'], self.table['rows'] + extra)
+        self.assertEqual(self.selection, before)
+
+    def test_generated_alias_and_duplicate_receiver(self):
+        for receiver, target in ((11, 30), (9, 31)):
+            extra = [dict(receiver=receiver, target=target, error=0)]
+            with self.subTest(receiver=receiver), patch.object(G.DISPATCH, '_new_interfaces',
+                    return_value=({'400': extra}, [])), self.assertRaises(ValueError):
+                self.run_plan()
+
+    def test_incomplete_or_reordered_invocations(self):
+        for pcs in ([1], [8, 1], [1, 8, 8]):
+            self.calls['PCs'] = pcs
+            with self.subTest(pcs=pcs), self.assertRaises(ValueError):
+                self.run_plan()
+
+    def test_wrong_receiver_target(self):
+        self.table['rows'][0]['target'] = 31
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_abstract_method_error(self):
+        self.table['rows'][0]['error'] = 14
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_different_caller(self):
+        self.cls['origin']['sha256'] = 'b' * 64
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_changed_bytecode(self):
+        self.body = self.body[:7] + bytes([176])
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_different_interface(self):
+        self.decl['method_ids'][0] = 131
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_observed_site_missing(self):
+        self.stop['original_Context']['PC'] = 8
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_pruned_table(self):
+        self.selection['dispatch_rows_pruned'] = True
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_bad_arity(self):
+        self.stop['context_location']['operation']['operand']['Interface']['count'] = 2
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+
+if __name__ == '__main__':
+    unittest.main()
