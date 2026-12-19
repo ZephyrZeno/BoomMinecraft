@@ -31,7 +31,10 @@ class LambdaEntry(unittest.TestCase):
         self.impl = b'\x2a\xb0'
         self.methods = [dict(name='run', descriptor='()V', access=9),
                         dict(name='identity', descriptor='(Ljava/lang/Object;)Ljava/lang/Object;', access=10)]
-        self.symbol = dict(name='apply', descriptor='()Lp/Function;', bootstrap=dict(name='metafactory'))
+        self.symbol = dict(name='apply', descriptor='()Lp/Function;', bootstrap=dict(name='metafactory'),
+                           arguments=[1, 2, 3])
+        self.peer_kind = 6
+        self.peer_interface = False
         self.selection = dict(dispatch_rows_pruned=False, selected_methods={})
         self.select_caller()
         self.report = bytearray(576)
@@ -44,7 +47,7 @@ class LambdaEntry(unittest.TestCase):
                         original_Context=dict(kind=0xb001, UID=10, PC=6, depth=0))
         self.text = stub(54, 8) + stub(55, 9)
         # The static inventory has its own classfile tests. Keep the report and Code walker real here.
-        checker = SimpleNamespace(site=self.site, verify_contract=lambda sources, contract: True,
+        checker = SimpleNamespace(C=M.STATIC.C, site=self.site, verify_contract=lambda sources, contract: True,
                                   instructions=lambda contract: [contract['source_instruction']])
         for mock in (patch.object(M, 'STATIC', checker), patch.object(M.Q.V.I, '_cache', return_value={})):
             mock.start()
@@ -57,6 +60,8 @@ class LambdaEntry(unittest.TestCase):
     def raw(self, cls):
         return SimpleNamespace(name=cls['name'], access=1, methods=self.methods,
                                symbol=lambda cp: dict(InvokeDynamic=self.symbol),
+                               cp=[None, (16, 0), (15, (self.peer_kind, 4)), (16, 0), (10, 0)],
+                               member=lambda i: dict(interface=self.peer_interface, name='identity'),
                                code=lambda method: dict(bytes=self.code if method['name'] == 'run' else self.impl))
 
     def lookup(self, loader, name):
@@ -141,6 +146,38 @@ class LambdaEntry(unittest.TestCase):
         self.symbol['descriptor'] = '()Lp/Other;'
         self.assertEqual(len(self.resolve()['factories']), 1)
 
+    def test_virtual_peer_with_same_sam_does_not_block_static_factory(self):
+        self.text = stub(55, 9)
+        for kind, interface in ((5, False), (9, True)):
+            with self.subTest(kind=kind):
+                self.peer_kind, self.peer_interface = kind, interface
+                stop = self.resolve()
+                self.assertEqual([f['contract']['constant'] for f in stop['factories']], [9])
+                self.assertEqual(M.prepare(self, self.selection, stop)['implementation_ids'], [11])
+
+    def test_observed_factory_never_skipped(self):
+        self.peer_kind = 5
+        with patch.object(M.STATIC, 'site', side_effect=ValueError('unsupported observed site')) as site:
+            with self.assertRaisesRegex(ValueError, 'unsupported observed site'):
+                self.resolve()
+            site.assert_called_once_with(self, self.classes[0], 9)
+
+    def test_changed_virtual_peer_fails_replay(self):
+        self.peer_kind = 5
+        stop = self.resolve()
+        self.peer_kind = 6
+        with self.assertRaises(ValueError):
+            M.prepare(self, self.selection, stop)
+
+    def test_reject_invalid_peer_handle_and_argument_kinds(self):
+        for kind, interface, args in [(5, True, [1, 2, 3]), (9, False, [1, 2, 3]),
+                                      (5, False, [1, 3, 2]), (5, False, [1, 9, 3]),
+                                      (5, False, [1, 2])]:
+            with self.subTest(kind=kind, args=args), self.assertRaises(ValueError):
+                self.peer_kind, self.peer_interface = kind, interface
+                self.symbol['arguments'] = args
+                self.resolve()
+
     def test_changed_diagnostic_is_rejected(self):
         original = self.text
         for text in (original + stub(56, 9), original.replace('55,3,0,10,9', '55,3,0,10,8'),
@@ -206,7 +243,8 @@ class LambdaEntry(unittest.TestCase):
         other = {f.name: f for f in [first, child, base]}
         self.classes = self.classes[:1] + [f.cls for f in other.values()]
         host = self.raw(self.classes[0])
-        host.member = {1: dict(owner=first.name, name='get', descriptor='()Lp/Value;', interface=False),
+        host.member = {4: host.member(4),
+                       1: dict(owner=first.name, name='get', descriptor='()Lp/Value;', interface=False),
                        2: dict(owner=child.name, name='read', descriptor='()Ljava/lang/Object;',
                                interface=False)}.__getitem__
         label = 'boom_batch_call_0_1_182'

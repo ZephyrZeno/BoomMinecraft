@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 校验多批回调共用的分派表（v1248）
+
+原版 `ByIdMap.continuous` 有两个静态回调，都接收一个下标，使用创建时保存的数组和整数。两个回调类的构造函数、工厂、`apply` 和三个原版方法现已链接到同一份 Windows x64 程序。机器码检查核对了两个不同的调用目标、数组与整数的字段偏移，以及三个原版方法中各自的调用指令。
+
+[分派表校验器](../scripts/original-static-lambda-history.py)按表合并各批次新增的记录，再从最终程序中逐条读取。它核对 `IntFunction` 表中之前的一个回调和本次的两个回调，同时检查 8 张继承方法表中 4 个生成类的 32 条记录。[回归测试](../tests/original_static_lambda_history.py)覆盖旧记录被改写、回调目标互换、表区间重叠和批次缺失等情况。
+
+[入口分析器](../scripts/original-entry-lambda-batch.py)现在会区分同一接口下的虚方法引用和静态回调。在 `Direction` 中，偏移 247 和 267 复用了同一个虚方法引用。分析器保留它们原有的调用方式，只为偏移 290 和 335 的两个静态回调生成本批请求。实际命中的指令仍须通过完整校验。[测试](../tests/original_entry_lambda_batch.py)也核对了错误的方法句柄和复查时发生的变化。
+
+新增 12 项测试，3,876 项回归测试通过。实际执行范围见[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 验证数组回调，支持额外的整数参数（v1247）
 
 原版 `StringRepresentableCodec` 通过 `IntFunction.apply(int)` 按下标查找元素。已将构造函数、回调工厂、`apply` 和原版查找方法链接到 Windows x64 程序。`IntFunction` 接口表保留原有 197 行，新行指向生成的 `apply`。另外 8 张继承方法表保留上一轮回调的条目。

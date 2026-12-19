@@ -55,6 +55,22 @@ def _diagnostics(text, owner, labels, *, origins=None):
     return found
 
 
+def _virtual_companion(raw, symbol):
+    """Recognize a virtual method reference sharing a static factory's signature."""
+    args = symbol['arguments']
+    require(len(args) == 3 and all(type(i) is int and 0 < i < len(raw.cp)
+                                   and raw.cp[i] is not None for i in args)
+            and tuple(raw.cp[i][0] for i in args) == (16, 15, 16),
+            'Expected two MethodTypes and a method handle')
+    target = STATIC.C.handle(raw, args[1])
+    kind = target['reference_kind']
+    if kind not in (5, 9):
+        return False
+    require(target['interface'] == (kind == 9) and target['name'] not in ('<init>', '<clinit>'),
+            'Invalid virtual method reference')
+    return True
+
+
 def _calls(sources, selection, uid, pc):
     selected = selection['selected_methods']
     require(str(uid) in selected, 'Original caller must already be selected')
@@ -79,6 +95,11 @@ def _calls(sources, selection, uid, pc):
             first = result[0]['contract']
             if (symbol['name'], symbol['descriptor'], symbol['bootstrap']) != (
                     first['sam_name'], first['factory_descriptor'], first['bootstrap']):
+                continue
+            # A method reference and a static lambda can use the same SAM.
+            # Only filter optional peers. The observed PC always needs a full contract.
+            if _virtual_companion(raw, symbol):
+                seen.add(cp)
                 continue
         contract = STATIC.site(sources, host, cp)
         STATIC.verify_contract(sources, contract)
