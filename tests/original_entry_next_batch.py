@@ -64,6 +64,9 @@ class NextBatch(unittest.TestCase):
             return M.prepare(self.fx, self.fx.selection, self.runs, self.owner, self.fx.text,
                              lambda cls: self.fx.blobs[cls['id']])
 
+    def test_in_main_stop_explicitly_records_entry_state(self):
+        self.assertIs(self.prepare()['stop']['before_main'], False)
+
     def switch_to_main_initialization(self):
         self.fx.classes.append(dict(id=2, name=M.GAME.OWNER, method_ids=[],
                                     origin=dict(loader=M.GAME.LOADER)))

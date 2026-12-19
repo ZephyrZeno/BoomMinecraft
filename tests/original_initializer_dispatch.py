@@ -2,6 +2,7 @@
 from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import struct
 import unittest
 
 
@@ -100,3 +101,98 @@ class InitializerDispatch(unittest.TestCase):
     def test_changed_diagnostic(self):
         self.stop['diagnostic']['canonical_symbol'] = 'boom_m19'
         self.assertRaises(ValueError, self.locate)
+
+    def test_live_integer_location_keys(self):
+        locations = self.stop['class_failure_locations']
+        locations[8] = locations.pop('8')
+        self.assertEqual(self.locate()['possible_receivers'], [1, 2])
+
+    def test_ambiguous_location_keys(self):
+        locations = self.stop['class_failure_locations']
+        locations[8] = locations['8']
+        self.assertRaises(ValueError, self.locate)
+
+    def linked_fixture(self):
+        class Image:
+            base = 0x140000000
+
+            def at(self, rva, size):
+                return bytes(self.data[rva:rva + size])
+
+            def virtual_section(self, rva, size):
+                return dict(flags=0x60000000 if rva < 1400 else 0x40000000)
+
+        image = Image()
+        data = image.data = bytearray(4096)
+        symbols = {self.label: 901, 'boom_batch_virtual_invoke': 960, 'boom_m17': 1000, 'boom_m19': 1100,
+                   'boom_diagnostic_stop_context': 1150, 'boom_batch_vtable20': 1600,
+                   'boom_batch_vconstraints_' + self.label: 1728, 'boom_t4': 1800,
+                   'boom_diagnostic_pool': 1904, 'boom_diagnostic_rows': 2000}
+        self.site['dispatch'].update(symbolic_owner=4, receiver_constraint=4)
+        self.table.update(array_target=None, array_error=13)
+        self.stop.update(actual_build='build', actual_PE='pe')
+        self.stop['target'].update(ClassID=1, already_selected_Code=False)
+        self.stop['diagnostic'].update(row=1, DWORDs=[1, 1, 1, 17, 0, 0])
+
+        def relative(pc, opcode, target):
+            prefix = bytes.fromhex(opcode)
+            end = pc + len(prefix)
+            data[pc:end] = prefix
+            struct.pack_into('<i', data, end, target - end - 4)
+
+        relative(601, 'e8', 901)
+        relative(901, '4c8d05', 1600)
+        relative(908, '4c8d0d', 1728)
+        relative(915, 'e9', 960)
+        relative(1000, '488d15', 2000)
+        relative(1007, '4c8d05', 1904)
+        relative(1014, 'e9', 1150)
+        base = image.base
+        struct.pack_into('<4I2Q2I', data, 1600, 0x56445350, 1, 3, 0, base + 1640, 0, 13, 0)
+        for index, target in enumerate((1000, 1000, 1100)):
+            struct.pack_into('<IIQ', data, 1640 + index * 16, index + 1, 0, base + target)
+        struct.pack_into('<QQ', data, 1728, base + 1800, base + 1800)
+        struct.pack_into('<4IQ2I', data, 1904, 0x44535450, 1, 0, 1, base + 2000, 48, 32)
+        struct.pack_into('<6I3Q', data, 2000, 1, 1, 1, 17, 0, 0, base + 2080, 0, 0)
+        data[2080:2089] = b'boom_m17\0'
+        return image, symbols, self.selection, self.stop, [self.call]
+
+    def test_linked_preserves_all_receivers_without_inferring_execution(self):
+        result = M.verify_linked(*self.linked_fixture())
+        self.assertTrue(result['verified'])
+        self.assertEqual(result['possible_receivers'], [1, 2])
+        self.assertEqual(result['dispatch'], dict(tables=1, sites=1, rows=3))
+        self.assertEqual(result['pending_diagnostic'], 'boom_m17')
+        self.assertFalse(result['execution_inferred'])
+        self.assertFalse(result['linked_new_body'])
+
+    def test_linked_non_invoke_is_unrelated(self):
+        args = self.linked_fixture()
+        self.op['opcode'] = 178
+        self.assertIsNone(M.verify_linked(*args))
+
+    def test_linked_call_and_adapter_destinations(self):
+        for offset in (601, 602, 904, 911, 916):
+            with self.subTest(offset=offset):
+                args = self.linked_fixture()
+                args[0].data[offset] ^= 1
+                self.assertRaises(ValueError, M.verify_linked, *args)
+
+    def test_linked_nonmatching_receiver_and_constraints(self):
+        for offset in (1632, 1680, 1728, 1736):
+            with self.subTest(offset=offset):
+                args = self.linked_fixture()
+                args[0].data[offset] ^= 1
+                self.assertRaises(ValueError, M.verify_linked, *args)
+
+    def test_linked_diagnostic_directory_label_and_helper(self):
+        for offset in (1003, 1010, 1015, 1904, 2008, 2012, 2087):
+            with self.subTest(offset=offset):
+                args = self.linked_fixture()
+                args[0].data[offset] ^= 1
+                self.assertRaises(ValueError, M.verify_linked, *args)
+
+    def test_linked_diagnostic_source_mismatch(self):
+        args = self.linked_fixture()
+        self.stop['diagnostic']['DWORDs'][2] = 2
+        self.assertRaises(ValueError, M.verify_linked, *args)

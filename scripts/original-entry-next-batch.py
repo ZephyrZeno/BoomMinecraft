@@ -175,9 +175,8 @@ def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1):
                 'Missing matching dedicated-server Main initialization failure')
     locations = _locations(classes, selection, failures, read_class)
     stop = dict(source, corroboration=observations, failures=failures, class_failure_locations=locations,
-                direct_caller_inferred=False, context_location=resolved['context_location'], caller=None)
-    if before_main:
-        stop['before_main'] = True
+                direct_caller_inferred=False, context_location=resolved['context_location'], caller=None,
+                before_main=before_main)
     if locations and all(item == next(iter(locations.values())) for item in locations.values()):
         stop['class_failure_location'] = next(iter(locations.values()))
     return dict(stop=stop, routing=routes)

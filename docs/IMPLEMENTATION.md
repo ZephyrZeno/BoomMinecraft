@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对类初始化失败处的接口调用（v1242）
+
+[启动记录解析器](../scripts/original-entry-next-batch.py)现在明确记录停点是否早于 `main`。[分派校验器](../scripts/original-initializer-dispatch.py)可以直接读取内存中的整数类编号和 JSON 中的字符串编号。遇到缺失或重复的编号时，它会拒绝使用该记录。
+
+校验器从最深一层的类初始化失败记录定位原始调用，再核对可执行文件里的调用目标、接收者约束、完整分派表和待实现方法的诊断入口。即使只有一个接收者能匹配，也不据此判定方法体执行过。
+
+本次接入 `ObjectArrayList.size()`，核对了用于读取 `size` 的字段偏移和返回指令。原生程序共链接 1,526 个目标文件，其中替换 3 个，新增 1 个。重新检查了 116,229 处栈保护和 `MappedRegistry.register()` 中的 19 处调用。新增 9 项测试，3,784 项回归测试通过。[服务端实测](MBEAN_CONSTRUCTOR_LAUNCH.md)记录了下一个停点。
+
 ## 接入注册表实例回调和接口默认方法（v1241）
 
 [回调校验器](../scripts/original-static-lambda-consumers.py)现在检查捕获的接收者、私有实例方法、签名、常量池类型和生成类的编号。对于注册表的 `Function`，[链接校验器](../scripts/normal-lambda-interface-linked.py)分别核对 `apply` 指向生成的方法、`andThen` 指向未被覆盖的 JDK 默认方法。两者都要求原始声明与链接后的接收者匹配。

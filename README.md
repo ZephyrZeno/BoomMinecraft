@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入 `MappedRegistry.register()`，停在 `ObjectArrayList.size()`，尚未创建世界。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端在 `MappedRegistry.register()` 中已越过 `ObjectArrayList.size()`，停在 `Reference2IntOpenHashMap.put()`，尚未创建世界。
 
 ## 文档
 
