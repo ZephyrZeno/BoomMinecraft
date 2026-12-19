@@ -131,6 +131,76 @@ class Factory(unittest.TestCase):
         self.assertRaises(ValueError, F.generated_class, {})
 
 
+class SharedStaticCallers(unittest.TestCase):
+    def setUp(self):
+        self.host = dict(id=0)
+        self.src = SimpleNamespace(classes=[self.host])
+        self.rows = [dict(method=uid, pc=pc, name=name, descriptor='()V', code_sha256=digest*64)
+                     for uid, pc, name, digest in ((12, 7, 'left', 'b'), (13, 1, 'swap', 'c'), (15, 2, 'flat', 'd'))]
+        self.plan = dict(rule=R.STATIC_COHORT.SHARED_RULE, host=dict(class_id=0), constant=4,
+                         source_instruction=self.rows[0], source_instructions=self.rows)
+        self.members = {r['name']: dict(method=r['method'], class_id=0, name=r['name'],
+                        descriptor='()V', class_sha256='a'*64, code_sha256=r['code_sha256']) for r in self.rows}
+        self.selection = dict(selected_methods={}, selected_function_sha256={})
+        for name in ('left', 'flat'):
+            member = self.members[name]
+            uid = str(member['method'])
+            self.selection['selected_methods'][uid] = TARGET.BASE._method(member)
+            for suffix in ('', '_body'):
+                self.selection['selected_function_sha256']['boom_m'+uid+suffix] = 'f'*64
+        self.contract = self.enterContext(patch.object(R.PROFILE, 'verify_contract', return_value=True))
+        self.enterContext(patch.object(R.C, 'source_member', self.member))
+
+    def member(self, sources, host, name, descriptor):
+        self.assertIs(host, self.host)
+        return self.members[name]
+
+    def read(self):
+        return R.selected_callers(self.src, self.plan, self.selection)
+
+    def test_two_entries_one_unselected_occurrence(self):
+        rows = self.read()
+        self.contract.assert_called_once_with(self.src, self.plan)
+        self.assertEqual([r['source_instruction'] for r in rows], self.rows)
+        self.assertEqual([r['original_method_selected'] for r in rows], [True, False, True])
+        self.assertIsNone(rows[1]['selected_original'])
+        self.assertEqual(rows[2]['selected_original']['original_member'], self.members['flat'])
+
+    def test_only_later_occurrence_selected(self):
+        self.selection['selected_methods'].pop('12')
+        for suffix in ('', '_body'):
+            del self.selection['selected_function_sha256']['boom_m12'+suffix]
+        self.assertEqual([r['original_method_selected'] for r in self.read()], [False, False, True])
+
+    def test_requires_at_least_one_active_caller(self):
+        self.selection = dict(selected_methods={}, selected_function_sha256={})
+        self.assertRaises(ValueError, self.read)
+
+    def test_unselected_original_code_still_checked(self):
+        self.members['swap']['code_sha256'] = 'e'*64
+        self.assertRaises(ValueError, self.read)
+
+    def test_orphan_entry_or_body(self):
+        for suffix in ('', '_body'):
+            with self.subTest(suffix=suffix):
+                label = 'boom_m13' + suffix
+                self.selection['selected_function_sha256'][label] = 'f'*64
+                self.assertRaises(ValueError, self.read)
+                del self.selection['selected_function_sha256'][label]
+
+    def test_missing_selected_body(self):
+        del self.selection['selected_function_sha256']['boom_m15_body']
+        self.assertRaises(ValueError, self.read)
+
+    def test_reject_duplicate_pc(self):
+        self.rows[1] = self.rows[0].copy()
+        self.assertRaises(ValueError, self.read)
+
+    def test_original_contract_must_match(self):
+        self.contract.side_effect = ValueError('changed constant')
+        self.assertRaisesRegex(ValueError, 'changed constant', self.read)
+
+
 class Pending(unittest.TestCase):
     def setUp(self):
         self.rows = LAZY.D.rows([dict(kind='unselected_method', class_id=7, source_sha256='a'*64,

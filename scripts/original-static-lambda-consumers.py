@@ -54,6 +54,27 @@ def _bound(plan):
             and result == plan['implementation_result'])
 
 
+def _reference(plan):
+    """Reference-only static or receiver-bound factories, including shared constants."""
+    if not M.domain(plan):
+        return False
+    impl, member = plan['implementation'], plan['implementation_member']
+    args, result = M.C.P.signature(impl['descriptor'])
+    captures = plan['captures']
+    if impl['reference_kind'] == 5:
+        return _bound(plan)
+    return (impl['reference_kind'] == 6 and member['access'] & 0x508 == 8
+            and (member['owner'], member['name'], member['descriptor'])
+            == (impl['owner'], impl['name'], impl['descriptor'])
+            and args == plan['implementation_arguments'] == captures + plan['instantiated_arguments']
+            and all(M.C.reference(t) for t in [*args, result])
+            and result == plan['implementation_result'])
+
+
+def check_reference_tail(records, old, new):
+    return _tail(records, old, new, _reference)
+
+
 def check_tail(records, old, new):
     return _tail(records, old, new, _static)
 
@@ -101,6 +122,10 @@ def check_archive_tail(sources, prefix, old, new):
     return _archive_tail(sources, prefix, old, new, check_tail)
 
 
+def check_reference_archive_tail(sources, prefix, old, new):
+    return _archive_tail(sources, prefix, old, new, check_reference_tail)
+
+
 def check_bound_archive_tail(sources, prefix, old, new):
     return _archive_tail(sources, prefix, old, new, check_bound_tail)
 
@@ -133,6 +158,19 @@ def check_bindings(record, bindings, normal):
                 and len(arrays) == 1 and arrays[0]['kind'] == 3 and arrays[0]['id'] == ids[array]
                 and arrays[0].get('parent_component') == ids[element],
                 'Array differs from original component or int argument type')
+    return _bindings(record, bindings, normal)
+
+
+def check_reference_bindings(record, bindings, normal):
+    plan = record['contract']
+    require(_reference(plan), 'Expected a reference-only lambda target')
+    M.member_layout(record)
+    types = normal['per_record'][str(record['type_id'])]['type_ids']
+    for capture in plan['captures']:
+        ident = types.get(capture)
+        require(type(ident) is int and ident >= 0, 'Missing original capture type')
+        if capture == 'L' + plan['host']['name'] + ';':
+            require(ident == plan['host']['class_id'], 'Capture owner differs from lookup class')
     return _bindings(record, bindings, normal)
 
 

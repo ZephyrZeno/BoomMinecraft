@@ -79,6 +79,48 @@ class Metadata(unittest.TestCase):
             S.check_bindings(self.rec, self.bindings, self.normal)
 
 
+class ReferenceMetadata(unittest.TestCase):
+    def setUp(self):
+        self.rec, self.normal = sample()
+        plan = self.rec['contract']
+        capture = 'Lexample/Host;'
+        plan.update(captures=[capture], factory_descriptor=f'({capture})L{FUNCTION};',
+                    implementation_arguments=[capture, ARRAY])
+        for key in ('implementation', 'implementation_member'):
+            plan[key].update(name='convert', descriptor=f'({capture}{ARRAY}){OBJ}')
+        self.rec['methods'][0]['descriptor'] = f'({capture})V'
+        self.rec['methods'][1]['descriptor'] = plan['factory_descriptor']
+        self.rec['layout'] = S.M.capture_layout(plan)
+        self.rec['layout']['fields'][0]['id'] = 10
+        self.old = dict(type_capacity=20, method_capacity=40, field_capacity=10)
+        self.new = dict(type_capacity=21, method_capacity=43, field_capacity=11, new_capture_fields=1,
+                        new_reference_fields=1, new_scalar_fields=0, **{'old_' + k: v for k, v in self.old.items()})
+        self.types = self.normal['per_record']['20']['type_ids']
+        self.types[capture] = 4
+        self.bindings = {'example/Host$Fn': 20, 'example/Host': 4, 'java/lang/Object': 2, FUNCTION: 3, ARRAY: 8}
+
+    def test_static_capture_precedes_dynamic_argument(self):
+        self.assertEqual(S.check_reference_tail([self.rec], self.old, self.new), [20])
+        self.assertEqual(S.check_reference_bindings(self.rec, self.bindings, self.normal), self.bindings)
+        self.assertRaises(ValueError, S.check_bound_tail, [self.rec], self.old, self.new)
+        self.assertRaises(ValueError, S.check_tail, [self.rec], self.old, self.new)
+
+    def test_no_implicit_reordering(self):
+        self.rec['contract']['implementation_arguments'].reverse()
+        self.assertRaises(ValueError, S.check_reference_tail, [self.rec], self.old, self.new)
+
+    def test_concrete_static_member_required(self):
+        for access in (2, 0x108, 0x408):
+            self.rec['contract']['implementation_member']['access'] = access
+            self.assertRaises(ValueError, S.check_reference_bindings, self.rec, self.bindings, self.normal)
+
+    def test_missing_or_wrong_capture_type(self):
+        del self.types['Lexample/Host;']
+        self.assertRaises(ValueError, S.check_reference_bindings, self.rec, self.bindings, self.normal)
+        self.types['Lexample/Host;'] = 7
+        self.assertRaises(ValueError, S.check_reference_bindings, self.rec, self.bindings, self.normal)
+
+
 class BoundMetadata(unittest.TestCase):
     def setUp(self):
         from normal_lambda_mixed_after_named_runtime_source import contract
@@ -112,6 +154,10 @@ class BoundMetadata(unittest.TestCase):
         self.assertRaises(ValueError, S.check_bindings, self.rec, self.bindings, self.normal)
         record, _ = sample()
         self.assertRaises(ValueError, S.check_bound_bindings, record, {}, self.normal)
+
+    def test_bound_and_static_providers_share_reference_checks(self):
+        self.assertEqual(S.check_reference_tail([self.rec], self.old, self.new), [20])
+        self.assertEqual(S.check_reference_bindings(self.rec, self.bindings, self.normal), self.bindings)
 
     def test_mismatched_receiver_or_target_is_rejected(self):
         for key, change in [('private_access', dict(hidden_nestmate=False)),

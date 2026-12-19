@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 从 DataFixerUpper 进入 Guava 缓存初始化（v1253）
+
+同一份 Windows x64 原生程序在四个隔离目录中以 `nogui` 启动，无需账号，未使用 JVM。三次进入原版服务端 `main`，通过了上次的 `Applicative.ap()` 调用。另一次达到 120 秒超时限制，未产生入口或类初始化报告，无法判断它运行到了哪一步。超时原因待查。
+
+有报告的三次运行均在 `CacheBuilder.getKeyEquivalence()` 的字节码偏移 8 调用 `LocalCache$Strength$3.defaultEquivalence()` 时退出，诊断行 60218，退出码 86。三次分别有 3,171、3,172、3,172 个类完成初始化，各自跟踪的 1,401 次原生内存分配均已释放。
+
+该程序选入 95,937 个 Java 方法，其中原版服务端 10,350 个、依赖库 15,465 个、JDK 70,122 个。原版服务端共有 55,392 个带字节码的方法，当前选入约 18.7%。该比例仅衡量方法覆盖范围。
+
+本次运行结束后，翻译器又为 `defaultEquivalence()` 和 `Equivalence.identity()` 生成了汇编，两个目标文件均已通过比对，尚未链接进实跑程序。服务端尚未就绪，未创建世界，客户端未启动。
+
 ## 原生服务端进入 DataFixerUpper 的函数调用（v1252）
 
 同一份 Windows x64 原生程序在三个隔离目录中以 `nogui` 运行。三次都进入原版服务端 `main`，通过了 `Direction.Axis.isHorizontal()`，随后在 `Products.P1.apply` 字节码偏移 6 调用 `Applicative.ap()` 时退出。三个类的初始化失败记录都指向该指令。三次退出码均为 86，诊断行均为 133003，未超时。全程无需账号，未使用 JVM。

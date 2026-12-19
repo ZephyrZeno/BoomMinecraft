@@ -21,6 +21,7 @@ M, META, clone = B.MIXED, B.META, B.clone
 H = B.F.H
 P = F.PRIMITIVE
 PUBLIC = F.PUBLIC.ASM
+STATIC_COHORT = M.STATIC.F.OLD.F
 
 
 def _extension():
@@ -83,12 +84,19 @@ def capture_layout(plan):
 
 
 def selected_callers(sources, plan, selection):
-    if plan['rule'] != F.SHARED.RULE:
+    # The same constant can occur in several methods. Recheck the complete
+    # source list, including methods that have no entry in this build.
+    if plan['rule'] == STATIC_COHORT.SHARED_RULE:
+        PROFILE.verify_contract(sources, plan)
+        rows = STATIC_COHORT.instructions(plan)
+    elif plan['rule'] == F.SHARED.RULE:
+        F.verify_contract(sources, plan)
+        rows = F.instructions(plan)
+    else:
         return _all_callers(sources, plan, selection)
-    F.verify_contract(sources, plan)
     host = sources.classes[plan['host']['class_id']]
     result = []
-    for row in F.instructions(plan):
+    for row in rows:
         member = C.source_member(sources, host, row['name'], row['descriptor'])
         uid = member['method']
         require(uid == row['method'] and member['code_sha256'] == row['code_sha256'],

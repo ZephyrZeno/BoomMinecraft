@@ -162,7 +162,8 @@ def _concat(sources, method, call, site, binding):
     return label
 
 
-def replay(sources, request, methods, previous, current, delta, machine, dispatch):
+def replay(sources, request, methods, previous, current, delta, machine, dispatch, *,
+           factories=(), factory_unit=None):
     """Check new and reused calls in a fully expanded original method group.
 
     A native declaration is eligible only if its target was already provided by
@@ -182,6 +183,14 @@ def replay(sources, request, methods, previous, current, delta, machine, dispatc
             'Conflicting import evidence')
     require(all(r['label'] in available for r in request.get('inherited_final_calls', ())),
             'Missing selected inherited final entry')
+    factory_calls = {}
+    if factories or factory_unit is not None:
+        providers = _load('original-entry-target-factories')
+        factory_calls = providers.call_bindings(sources, current, methods, factories, factory_unit)
+        absent = set(machine['absent_imports'])
+        require(all(b['label'] in absent and b['label'] not in machine['diagnostic_imports']
+                    and b['label'] not in current['selected_String_concat_sites']
+                    for b in factory_calls.values()), 'Conflicting factory provider')
     specials, bindings, sites = {}, {}, {}
     remaining = Counter()
     for m in methods:
@@ -209,6 +218,10 @@ def replay(sources, request, methods, previous, current, delta, machine, dispatc
                 require(opcode in (182, 184) and b['kind'] == 'native_declaration'
                         and b['resolved_method'] == call['target'] and b['descriptor'] == call['member']['descriptor']
                         and b['label'] == label and label in available, 'Unprovided native declaration')
+            elif (uid, pc) in factory_calls:
+                expected = factory_calls.pop((uid, pc))
+                require(opcode == 186 and b == expected, 'Different lambda factory binding')
+                label = b['label']
             else:
                 name = f"boom_batch_call_{m['Class']}_{cp}_186"
                 site = current['selected_String_concat_sites'].get(name)
@@ -218,7 +231,7 @@ def replay(sources, request, methods, previous, current, delta, machine, dispatc
                 label = _concat(sources, m, call, site, b)
             specials[uid, pc] = label
         targets.append(call)
-    require(not any(remaining.values()), 'Unused external binding')
+    require(not any(remaining.values()) and not factory_calls, 'Unused external binding')
     if any(c['kind'] in DISPATCH.KINDS or c['kind'] == 'inherited-or-special-resolution' for c in targets):
         virtual = DISPATCH.qualify(methods, current, targets, sources=sources, retained_dispatch=dispatch)
         for row in virtual:

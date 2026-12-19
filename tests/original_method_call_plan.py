@@ -381,3 +381,92 @@ class ExternalCalls(unittest.TestCase):
         for count in (1, 3):
             self.methods[0]['bindings'] = [self.native] * count + [self.concat]
             self.assertRaises(ValueError, replay, self, ['boom_m20'], self.sites, self.sites)
+
+
+class DynamicFactories(unittest.TestCase):
+    raw = ExpandedCalls.raw
+    lookup = ExpandedCalls.lookup
+
+    def setUp(self):
+        self.label = 'boom_batch_call_0_3_186'
+        self.host = ClassFile('Host', 0, [(10, 'run', '()V', 9, 'ba00030000 57 ba00030000 57 b1')])
+        self.files = {'Host': self.host}
+        self.classes = [self.host.cls]
+        self.methods, self.added = [], {}
+        ExpandedCalls.add(self, self.host, 0)
+        first = C.SOURCE._method(self, self.host.cls, 0, {})[0]
+        self.request = C.SOURCE.discover_roots(self, dict(selected_methods={}), [first])
+        self.request['dispatch_rows_pruned'] = False
+        self.descriptor = '()Ljava/util/function/Function;'
+        self.factory = C._load('original-entry-target-factories')
+        self.binding = dict(label=self.label, kind='invokedynamic', caller_method=10, caller_class=0,
+                            opcode=186, constant=3, descriptor=self.descriptor, resolved_method=None,
+                            implemented=False, protocol=self.factory.PROTOCOL)
+        self.methods[0]['bindings'] = [self.binding, self.binding.copy()]
+        self.active = [dict(source_instruction=dict(method=10, pc=pc, code_sha256=first['Code_SHA256']),
+                            selected_original=True) for pc in (0, 6)]
+        self.active.append(dict(source_instruction=dict(method=11, pc=0), selected_original=None))
+        self.record = dict(contract=dict(host=dict(class_id=0, origin=first['origin']), binding_label=self.label,
+                                         constant=3, factory_descriptor=self.descriptor, implementation_member={}),
+                           methods=[dict(id=uid) for uid in (42, 43, 44)], class_file={})
+        self.unit = dict(complete_COFF_equal=True, exports=[self.label] + [
+            f'boom_m{uid}{suffix}' for uid in (42, 43, 44) for suffix in ('', '_body')])
+        self.machine = dict(verified=True, complete_COFF_equal=True, available_imports=[],
+                            diagnostic_imports=[], absent_imports=[self.label])
+        self.current = dict(selected_methods=self.added, dispatch_rows_pruned=False, selected_String_concat_sites={})
+        changes = dict(selected_methods=self.added, selected_dispatch_sites={}, selected_String_concat_sites={})
+        self.delta = dict(verified_unchanged_prefix_and_explicit_additions=True, source_map_additions=changes)
+        runtime = self.factory.F
+        self.enterContext(patch.object(C, '_load', return_value=self.factory))
+        self.enterContext(patch.object(runtime, 'selected_callers', return_value=self.active))
+        self.enterContext(patch.object(runtime.M, 'selected_member'))
+        self.enterContext(patch.object(runtime.PROFILE, 'record_semantics'))
+        self.enterContext(patch.object(runtime.M.A, 'checked')).return_value.read_bytes.return_value = b'factory'
+        self.enterContext(patch.object(runtime, 'generated_class', return_value=b'factory'))
+
+    def plan(self):
+        return C.replay(self, self.request, self.methods, dict(selected_methods={}), self.current,
+                        self.delta, self.machine, {}, factories=[self.record], factory_unit=self.unit)
+
+    def test_same_host_constant_preserves_each_pc(self):
+        self.assertEqual([(row['PC'], row['end_PC'], row['label']) for row in self.plan()[10]],
+                         [(0, 5, self.label), (6, 11, self.label)])
+
+    def test_partial_or_duplicate_occurrence(self):
+        for pc in (0, 12):
+            with self.subTest(pc=pc), patch.dict(self.active[1]['source_instruction'], pc=pc):
+                self.assertRaises(ValueError, self.plan)
+        self.active.pop(1)
+        self.assertRaises(ValueError, self.plan)
+
+    def test_missing_symbol_or_unverified_object(self):
+        for exports in (self.unit['exports'][1:], self.unit['exports'][:-1]):
+            with patch.dict(self.unit, exports=exports):
+                self.assertRaises(ValueError, self.plan)
+        self.unit['complete_COFF_equal'] = False
+        self.assertRaises(ValueError, self.plan)
+
+    def test_retained_diagnostic_or_concat_is_not_a_new_lambda(self):
+        for key in ('available_imports', 'diagnostic_imports'):
+            with self.subTest(key=key), patch.dict(self.machine, {key: [self.label], 'absent_imports': []}):
+                self.assertRaises(ValueError, self.plan)
+        self.current['selected_String_concat_sites'][self.label] = {}
+        self.assertRaises(ValueError, self.plan)
+
+    def test_changed_protocol_or_signature(self):
+        for key, value in [('protocol', 'other'), ('descriptor', '()V'), ('implemented', True)]:
+            with self.subTest(key=key), patch.dict(self.binding, {key: value}):
+                self.methods[0]['bindings'][1] = self.binding.copy()
+                self.assertRaises(ValueError, self.plan)
+
+    def test_unselected_caller_or_different_code(self):
+        with patch.dict(self.active[0], selected_original=None):
+            self.assertRaises(ValueError, self.plan)
+        self.active[0]['source_instruction']['code_sha256'] = '0'*64
+        self.assertRaises(ValueError, self.plan)
+
+    def test_changed_class_or_generated_method(self):
+        with patch.object(self.factory.F, 'generated_class', return_value=b'different'):
+            self.assertRaises(ValueError, self.plan)
+        self.record['methods'][1]['id'] = 42
+        self.assertRaises(ValueError, self.plan)
