@@ -22,21 +22,30 @@ def _location(stop):
         require(not stop.get('class_failure_locations') and not stop.get('class_failure_location')
                 and stop.get('caller') is None and location['original']['already_selected_Code'] is True,
                 'Ambiguous context or unselected caller')
-        return context, location
+        return context, location, []
     depth = max(row['depth'] for row in failures)
     deepest = [row for row in failures if row['depth'] == depth]
-    if len(deepest) != 1:
+    if any(row['kind'] != 0xb001 for row in deepest):
         return None
-    failure, = deepest
-    if failure['kind'] != 0xb001:
+    # Several initializers can propagate the same invocation. Keep all class
+    # identities and only accept the shared location supplied by the decoder.
+    shared = stop.get('class_failure_location')
+    if len(deepest) > 1 and not shared:
         return None
-    # In-memory records use integer keys. JSON objects use decimal strings.
     locations = stop['class_failure_locations']
-    key = failure['class_id']
-    require(type(key) is int and ((key in locations) != (str(key) in locations)),
-            'Missing or ambiguous class failure location')
-    location = locations[key] if key in locations else locations[str(key)]
-    return failure, location
+    records = {}
+    for row in deepest:
+        key = row['class_id']
+        require(type(key) is int and key not in records and ((key in locations) != (str(key) in locations)),
+                'Missing, repeated or ambiguous class failure location')
+        records[key] = locations[key] if key in locations else locations[str(key)]
+    if len(deepest) == 1:
+        return deepest[0], records[deepest[0]['class_id']], deepest
+    position = {k: deepest[0][k] for k in ('kind', 'depth', 'UID', 'PC')}
+    require(all(all(row[k] == value for k, value in position.items()) for row in deepest)
+            and all(loc == shared for loc in records.values()),
+            'Tied class failures disagree on the original instruction')
+    return position, shared, deepest
 
 
 def locate(selection, stop, calls):
@@ -47,8 +56,8 @@ def locate(selection, stop, calls):
     witness = _location(stop)
     if witness is None:
         return None
-    position, location = witness
-    failure = position if stop['failures'] else None
+    position, location, failures = witness
+    failure = failures[0] if len(failures) == 1 else None
     op, method = location['operation'], location['original']
     if not op or op['opcode'] not in (182, 185):
         return None
@@ -88,7 +97,8 @@ def locate(selection, stop, calls):
             (op['next'], opcode, label, cp, member)
             and call['call_RVA'] > 0 and call['adapter_RVA'] > 0,
             'Linked invoke differs from the failing instruction')
-    return dict(failure=failure, position=position, site=site, invoke=call, table=selection['selected_dispatch_tables'][str(table_id)],
+    return dict(failure=failure, matching_failures=failures, position=position, site=site,
+                invoke=call, table=selection['selected_dispatch_tables'][str(table_id)],
                 possible_receivers=matching, execution_inferred=False)
 
 

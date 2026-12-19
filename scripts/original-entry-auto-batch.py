@@ -70,23 +70,24 @@ def _forwarded_interface(sources, selection, stop, seed, site, limit):
 def _new_interface(sources, selection, stop, seed, limit):
     """Expand the observed method's own interface call independently of the outer failure PC."""
     batch = ENTRY.DIAG.BATCH
-    site, = batch.interface_calls(sources, selection, seed)
-    pending = sorted(uid for uid in site['groups']
-                     if uid != stop['target']['UID'] and str(uid) not in selection['selected_methods'])
-    require(not site['table_selected'] and not site['site_selected']
-            and seed['verified_interface_calls'] == [site]
-            and seed['required_interface_sites'] == [site['site']]
-            and seed['required_interface_tables'] == [site['table']]
+    sites = batch.interface_calls(sources, selection, seed)
+    new = [site for site in sites if not site['table_selected']]
+    pending = sorted({uid for site in new for uid in site['groups']
+                      if uid != stop['target']['UID'] and str(uid) not in selection['selected_methods']})
+    require(new and all(not site['site_selected'] for site in new)
+            and seed['verified_interface_calls'] == sites
+            and seed['required_interface_sites'] == sorted({s['site'] for s in sites if not s['site_selected']})
+            and seed['required_interface_tables'] == sorted({s['table'] for s in new})
             and seed['pending_interface_targets'] == pending, 'Changed new interface inventory')
     if len(pending) + 1 > limit:
         return None
     try:
         plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
-                               include_interfaces=True)
+                               include_interfaces=True, reuse_interface_tables=True)
     except batch.Q.BatchLimitExceeded:
         # Keep the complete original request. Never shorten a receiver table to fit.
         return None
-    require(plan['verified_interface_calls'][:1] == [site], 'Different expanded interface call')
+    require(plan['verified_interface_calls'][:len(sites)] == sites, 'Different expanded interface calls')
     if not plan['additional_virtual_ids']:
         return None
     plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'])
@@ -109,13 +110,15 @@ def _group_methods(sources, selection, result, read_class, limit):
         return result
     seed, stop = result['request'], result['stop']
     target = stop['target']
-    forward = len(seed['calls']) == 1 and seed['calls'][0].get('kind') == 'interface-dispatch'
-    if ((not forward and target['Code_length'] not in (3, 4, 5, 8)) or len(seed['original_method_roots']) != 1
-            or seed['deferred_UIDs'] or seed['additional_virtual_ids']):
+    interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
+    if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
-    if forward and seed['pending_interface_targets']:
+    if interfaces and seed['pending_interface_targets']:
         batch = _new_interface(sources, selection, stop, seed, limit)
         return result if batch is None else _expanded(result, batch, 'new-interface', limit)
+    forward = interfaces and len(seed['calls']) == 1
+    if not forward and target['Code_length'] not in (3, 4, 5, 8):
+        return result
     location = stop.get('context_location') or {}
     op = location.get('operation') or {}
     opcode = op.get('opcode')

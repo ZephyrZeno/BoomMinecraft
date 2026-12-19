@@ -277,6 +277,67 @@ class NewInterface(unittest.TestCase):
     def expand(self, limit=32):
         return M._group_methods(self.fx, self.selection, self.result, None, limit)
 
+    def mixed_interfaces(self):
+        fx = self.fx
+        host = fx.files['Host']
+        host.bodies[0] = bytes.fromhex('2a b90001 0100 2a b90002 0100 b1')
+        host.refs[2] = dict(owner='I', name='check', descriptor='()V', interface=True)
+        for name, uid, flags, code in [('I', 7, 1025, None), ('First', 8, 1, b'\xb1')]:
+            owner = fx.files[name]
+            owner.methods.append(dict(name='check', descriptor='()V', access=flags))
+            owner.bodies.append(code)
+            owner.cls['method_ids'].append(uid)
+        first = fx.reader.site(fx.site['label'])
+        second = dict(first, label='boom_batch_call_0_2_185', constant=2, table=8,
+                      resolved_method=7, dispatch=dict(first['dispatch'], resolved_index=1))
+        rows = [dict(receiver=r, target=8, error=0) for r in (2, 6)] + [fx.table['rows'][-1]]
+        table = dict(fx.table, id=8, rows=rows, resolved_method=7)
+        fx.reader.site = {s['label']: s for s in (first, second)}.__getitem__
+        fx.reader.table = {7: fx.table, 8: table}.__getitem__
+        self.selection['selected_dispatch_tables']['8'] = deepcopy(table)
+        stop = self.result['stop']
+        diag = M.ENTRY.DIAG
+        stop['target'] = diag.CODE._method(fx, fx.classes[0], 0, self.selection['selected_methods'])[0]
+        self.result['request'] = self.seed = diag.prepare(fx, self.selection, stop)
+
+    def test_new_and_retained_interface_tables_in_one_method(self):
+        self.mixed_interfaces()
+        before = deepcopy(self.selection)
+        plan = self.expand()['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [1, 3, 4])
+        self.assertEqual(plan['required_interface_tables'], [7])
+        self.assertEqual(plan['required_interface_sites'], ['boom_batch_call_0_1_185', 'boom_batch_call_0_2_185'])
+        self.assertEqual(plan['pending_interface_targets'], [5])
+        self.assertEqual(plan['verified_interface_calls'], self.seed['verified_interface_calls'])
+        retained, = [r for r in plan['dispatch_sources'] if r['table'] == 8]
+        self.assertEqual((retained['UID'], retained['status'], retained['receivers']), (8, 'retained', [2, 6]))
+        self.assertEqual(plan['verified_interface_calls'][1]['error_rows'], self.fx.table['rows'][-1:])
+        self.assertEqual(self.selection, before)
+
+    def test_shared_new_table_deduplicates_targets_and_keeps_both_calls(self):
+        fx = self.fx
+        fx.files['Host'].bodies[0] = bytes.fromhex('2a b90001 0100 2a b90001 0100 b1')
+        stop = self.result['stop']
+        diag = M.ENTRY.DIAG
+        stop['target'] = diag.CODE._method(fx, fx.classes[0], 0, self.selection['selected_methods'])[0]
+        self.result['request'] = self.seed = diag.prepare(fx, self.selection, stop)
+        self.assertIs(self.expand(2), self.result)
+        plan = self.expand()['request']
+        self.assertEqual(plan['additional_virtual_ids'], [3, 4])
+        self.assertEqual(plan['required_interface_sites'], ['boom_batch_call_0_1_185'])
+        self.assertEqual([r['PC'] for r in plan['verified_interface_calls']], [1, 7])
+
+    def test_mixed_interface_rejects_changed_retained_rows(self):
+        self.mixed_interfaces()
+        self.selection['selected_dispatch_tables']['8']['rows'].pop()
+        self.assertRaisesRegex(ValueError, 'Retained interface dispatch differs', self.expand)
+
+    def test_mixed_interface_requires_all_pending_targets_and_sites(self):
+        self.mixed_interfaces()
+        for key in ('pending_interface_targets', 'required_interface_sites', 'verified_interface_calls'):
+            with self.subTest(key=key), patch.dict(self.seed, {key: self.seed[key][:-1]}):
+                self.assertRaisesRegex(ValueError, 'interface inventory', self.expand)
+
     def test_nested_initialization_expands_all_new_interface_receivers(self):
         before = deepcopy(self.selection)
         result = self.expand()

@@ -82,13 +82,15 @@ def bind_inherited_finals(calls, final_calls):
 
 
 def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False,
-             follow_new_tables=False, follow_inherited=False, reuse_virtual_tables=False):
+             follow_new_tables=False, follow_inherited=False, reuse_virtual_tables=False,
+             reuse_interface_tables=False):
     """Expand original dispatch targets without substituting direct calls.
 
     Optionally follow calls inside newly discovered bodies until every new
     table has been visited. With reuse_virtual_tables, even the first layer
     can use an identical installed virtual table. Keep its complete receiver
-    evidence, including overrides that still lead to diagnostics.
+    evidence, including overrides that still lead to diagnostics. Interface
+    reuse is separate so forwarding calls may still expand installed tables.
     """
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and max_methods > 0,
             'Unpruned dispatch and a positive batch limit required')
@@ -96,6 +98,7 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     require(type(follow_new_tables) is bool, 'Boolean nested dispatch setting required')
     require(type(follow_inherited) is bool, 'Boolean inherited dispatch setting required')
     require(type(reuse_virtual_tables) is bool, 'Boolean virtual table reuse setting required')
+    require(type(reuse_interface_tables) is bool, 'Boolean interface table reuse setting required')
     direct = B.discover(sources, selection, stop, max_methods=max_methods)
     if direct['deferred_UIDs']:
         raise BatchLimitExceeded('Direct dependency batch exceeds the limit')
@@ -125,7 +128,7 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
                 elif uid in known:
                     status = 'direct' if uid not in requested else 'request'
                 elif site['table_selected'] and (result is not direct or
-                                                (reuse_virtual_tables and not signature['interface'])):
+                                                (reuse_interface_tables if signature['interface'] else reuse_virtual_tables)):
                     status = 'retained'
                 else:
                     status = 'request'

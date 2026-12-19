@@ -63,6 +63,52 @@ class InitializerDispatch(unittest.TestCase):
         self.stop['failures'][1]['depth'] = self.failure['depth']
         self.assertIsNone(self.locate())
 
+    def shared_location(self):
+        args = self.linked_fixture()
+        loc = self.stop['class_failure_locations']['8']
+        self.stop.update(failures=[dict(self.failure, class_id=k) for k in (8, 5, 11)],
+                         class_failure_location=loc,
+                         class_failure_locations={k: deepcopy(loc) for k in ('8', 5, '11')})
+        return args
+
+    def test_shared_invoke_preserves_all_failures_and_receivers(self):
+        result = M.verify_linked(*self.shared_location())
+        self.assertEqual(result['matching_failures'], self.stop['failures'])
+        self.assertIsNone(result['failure'])
+        self.assertNotIn('class_id', result['position'])
+        self.assertEqual(result['possible_receivers'], [1, 2])
+        self.assertFalse(result['execution_inferred'])
+
+    def test_shared_location_cannot_hide_different_instruction(self):
+        for column in ('UID', 'PC'):
+            with self.subTest(column=column):
+                args = self.shared_location()
+                self.stop['failures'][2][column] += 1
+                self.assertRaises(ValueError, M.verify_linked, *args)
+
+    def test_shared_location_cannot_hide_different_member(self):
+        args = self.shared_location()
+        self.stop['class_failure_locations'][5]['member']['name'] = 'other'
+        self.assertRaises(ValueError, M.verify_linked, *args)
+
+    def test_each_tied_class_needs_unique_evidence(self):
+        for change in ('duplicate', 'missing', 'ambiguous'):
+            with self.subTest(change=change):
+                args = self.shared_location()
+                locations = self.stop['class_failure_locations']
+                if change == 'duplicate':
+                    self.stop['failures'][1]['class_id'] = 8
+                elif change == 'missing':
+                    del locations[5]
+                else:
+                    locations['5'] = locations[5]
+                self.assertRaises(ValueError, M.verify_linked, *args)
+
+    def test_unrelated_kind_does_not_share_invoke(self):
+        args = self.shared_location()
+        self.stop['failures'][1]['kind'] = 0
+        self.assertIsNone(M.verify_linked(*args))
+
     def test_unrelated_target(self):
         self.stop['target']['UID'] = 42
         self.assertIsNone(self.locate())
