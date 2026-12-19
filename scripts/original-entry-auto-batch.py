@@ -15,7 +15,7 @@ LAMBDA = _load('original-entry-lambda-batch')
 require = ENTRY.require
 
 
-def _dynamic_site(row, assembly):
+def _invocation_site(row, assembly):
     # Use the row only to select a verifier. The verifier checks the full
     # owner, label, original instruction, bootstrap and implementation.
     marker = f'boom_diagnostic_row{row} DWORD '
@@ -25,7 +25,7 @@ def _dynamic_site(row, assembly):
     require(match is not None, 'Malformed diagnostic row')
     words = [int(word) for word in match[2].split(',')]
     require(len(words) == 6 and words[0] == row, 'Diagnostic row identity differs')
-    return words if words[1] == 3 and words[-1] == 186 else None
+    return words if words[1] == 3 and words[-1] in (182, 186) else None
 
 
 def _forwarded_interface(sources, selection, stop, seed, site, limit):
@@ -190,7 +190,15 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
     first = next(iter(runs.values()))
     dynamic = None
     if first['observation']['process_exit'] == 86:
-        dynamic = _dynamic_site(ENTRY.DIAG.ROUTE.rows(first['report'])['main'], assembly)
+        words = _invocation_site(ENTRY.DIAG.ROUTE.rows(first['report'])['main'], assembly)
+        if words and words[-1] == 182:
+            arrays = _load('original-entry-array-access')
+            cid = words[2]
+            require(0 <= cid < len(sources.classes), 'Invalid invokevirtual host')
+            if sources.classes[cid]['name'] == arrays.HOST:
+                return arrays.prepare(sources, selection, runs, owner, assembly, read_class, argc=argc)
+        if words and words[-1] == 186:
+            dynamic = words
     if not dynamic:
         result = ENTRY.prepare(sources, selection, runs, owner, assembly, read_class,
                                argc=argc, max_methods=max_methods)

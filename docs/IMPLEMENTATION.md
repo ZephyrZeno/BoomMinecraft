@@ -1,5 +1,17 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对并发映射写入的调用路径，生成原子数组访问入口（v1230）
+
+本轮接入 Guava 的 `MapMakerInternalMap.putIfAbsent` 及 `Segment` 的 `put`、`preWriteCleanup`、`expand`、`setValue`。[链接检查](../scripts/original-method-batch-linked.py)将原始字节码、方法目录、异常处理表和实际调用地址逐一对应。新程序链接 1,503 个目标文件，核对了 6 个发生变化的目标文件和 42 个保留文件。
+
+- 5 个新增方法共覆盖 307 个字节码位置和 45 处调用。`Segment.put` 的 5 条异常处理记录按原顺序核对。
+- 6 张新分派表包含 40 行。连同原有调用方，检查共覆盖 137 处调用、20 张表和 1,977 行。12 个未实现的接口目标保留诊断入口。
+- 已选入 95,738 个方法，包括 JDK 的 70,121 个、依赖库的 15,294 个和原版服务端的 10,323 个。原版服务端有 55,392 个含字节码的方法，已选入部分占方法数的 18.64%，占字节码大小的 22.88%。这些比例只描述服务端代码选择范围。
+
+[三次隔离启动](MBEAN_CONSTRUCTOR_LAUNCH.md)都停在 `AtomicReferenceArray.get` 中的 `VarHandle.getVolatile`。[自动选择器](../scripts/original-entry-auto-batch.py)现在会核对原版类初始化方法、数组字段、访问模式和已选入的 `VarHandleReferences$Array` 方法。[数组访问适配](../scripts/original-entry-array-access.py)为 9 个调用位置生成 8 个汇编入口，其中 `lazySet` 和 `setRelease` 共用同一入口。生成的代码检查句柄、堆归属和对象布局，将原参数传给对应的 Java 方法汇编实现。
+
+新增 39 项回归测试，整套 3,571 项通过。候选代码两次独立汇编的目标文件一致。[原生组件测试](../tests/original_array_access_native.py)使用同一目标文件和受控的堆及 Java 方法替身，96 个用例通过。仍需将这批入口链接进服务端，验证真实数组访问、异常传播和并发行为。
+
 ## 自动识别类初始化期间的 Record 调用（v1229）
 
 [启动批次选择器](../scripts/original-entry-auto-batch.py)现在能区分引用类型 Record 的 `ObjectMethods.bootstrap` 和 Lambda 工厂。当外层启动报告指向 `Bootstrap` 时，[Record 分析器](../scripts/original-entry-record-batch.py)从最深的类初始化失败记录取得真正的调用位置，核对原始字节码、常量池、字段布局和已选入的 JDK 方法。多个执行报告必须一致，且每个报告都要来自独立执行。

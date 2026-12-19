@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 并发映射写入推进到原子数组读取（v1230）
+
+同一份 Windows x64 原生服务端程序在三个隔离目录中以 `nogui` 启动。三次均进入原版 `main`，越过 `MapMakerInternalMap.putIfAbsent(Object, Object)` 的旧诊断。初始化内置注册表时，三次都在 `AtomicReferenceArray.get(int)` 的字节码偏移 8 处触发诊断行 5814，以诊断码 86 退出。
+
+最外层仍指向 `Bootstrap`。按类初始化失败记录追到最深一层后，原始指令和可执行文件里的实际调用都指向常量池第 24 项，对应 `VarHandle.getVolatile(Object[], int)`。调用方已经翻译，仍缺少把数组与下标传给对应实现的汇编入口。
+
+三次退出时分别有 3,008、3,007、3,007 个类就绪。每次记录的 1,401 次原生内存分配均已释放，没有遗留监视器。服务端尚未就绪，未创建世界或启动客户端。[下一批 8 个数组访问入口](IMPLEMENTATION.md)已单独测试，尚未链接到这份程序。
+
 ## 资源键完成哈希计算，下一步进入并发映射写入（v1229）
 
 同一份 Windows x64 原生服务端程序在三个隔离目录中以 `nogui` 启动。三次都进入原版 `main`，越过 `ResourceKey.InternKey.hashCode()` 的旧停点，在 `ConcurrentMap.computeIfAbsent()` 的字节码偏移 34 处报告了相同的诊断行 61566。原始调用、链接后的接口分派表和三个运行报告都指向 Guava 的 `MapMakerInternalMap.putIfAbsent(Object, Object)`。
