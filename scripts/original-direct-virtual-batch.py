@@ -83,7 +83,7 @@ def bind_inherited_finals(calls, final_calls):
 
 def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False,
              follow_new_tables=False, follow_inherited=False, reuse_virtual_tables=False,
-             reuse_interface_tables=False):
+             reuse_interface_tables=False, extra_roots=()):
     """Expand original dispatch targets without substituting direct calls.
 
     Optionally follow calls inside newly discovered bodies until every new
@@ -91,6 +91,7 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     can use an identical installed virtual table. Keep its complete receiver
     evidence, including overrides that still lead to diagnostics. Interface
     reuse is separate so forwarding calls may still expand installed tables.
+    Carry any additional original roots through every dependency walk.
     """
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and max_methods > 0,
             'Unpruned dispatch and a positive batch limit required')
@@ -99,7 +100,10 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     require(type(follow_inherited) is bool, 'Boolean inherited dispatch setting required')
     require(type(reuse_virtual_tables) is bool, 'Boolean virtual table reuse setting required')
     require(type(reuse_interface_tables) is bool, 'Boolean interface table reuse setting required')
+    roots = [stop['target'], *extra_roots]
     direct = B.discover(sources, selection, stop, max_methods=max_methods)
+    if extra_roots:
+        direct = B.discover_roots(sources, selection, roots, max_methods=max_methods)
     if direct['deferred_UIDs']:
         raise BatchLimitExceeded('Direct dependency batch exceeds the limit')
     cache = V.I._cache(sources)
@@ -139,8 +143,7 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
             break
         # Reuse the direct walker so each newly scheduled implementation also
         # contributes its private, static and constructor calls.
-        roots = [stop['target'], *requested.values()]
-        result = B.discover_roots(sources, selection, roots, max_methods=max_methods)
+        result = B.discover_roots(sources, selection, [*roots, *requested.values()], max_methods=max_methods)
         if result['deferred_UIDs']:
             raise BatchLimitExceeded('Combined dependency batch exceeds the limit')
         final_ids = {m['UID'] for m in result['original_method_roots']}

@@ -91,7 +91,7 @@ class OriginalPair(unittest.TestCase):
 class ReferenceFlow(unittest.TestCase):
     start = 0x5000
 
-    def fixture(self, static=False):
+    def fixture(self, static=False, symbols=None):
         uid, pc_slot, frame, slot, spill = (20, 224, 264, 192, 248) if static else (10, 232, 280, 200, 256)
         self.method = dict(UID=uid, max_locals=int(not static), emitted_PCs=[0, 3])
         self.symbols = {}
@@ -103,7 +103,8 @@ class ReferenceFlow(unittest.TestCase):
 
         def relative(prefix, name):
             emit(prefix)
-            address = self.symbols[name] = 0x3000 + 0x100 * len(self.symbols)
+            address = self.symbols[name] = (symbols[name] if symbols is not None
+                                             else 0x3000 + 0x100 * len(self.symbols))
             self.body.extend(pack('<i', address - self.start - len(self.body) - 4))
 
         def marker(pc):
@@ -197,6 +198,134 @@ class ReferenceFlow(unittest.TestCase):
         self.assembly = self.assembly.split('boom_m10_body_L3:')[0]
         with self.assertRaises(ValueError):
             self.flow()
+
+
+class LinkedObjects(unittest.TestCase):
+    """Exercise the full verifier with a caller and a previously linked static getter."""
+
+    def setUp(self):
+        args = sample()
+        self.caller, self.getter = args[:2]
+        self.field = R.project(*args)
+        self.symbols = dict(boom_m10=0x4000, boom_m10_body=0x4100,
+                            boom_m20=0x5000, boom_m20_body=0x5100,
+                            boom_class2=0x6000, boom_class7=0x6200, boom_s7_0=0x7010,
+                            boom_trace_pool=0x7100, boom_unsafe_static_rows=0x7400,
+                            boom_probe_static_roots=0x7000, boom_probe_static_root_count=0x7700,
+                            boom_class_ensure32=0x3100, boom_exception_materialize=0x3200,
+                            boom_trace_leave=0x3300)
+        self.base = 0x140000000
+        self.data = bytearray(0x8000)
+        self.frames = []
+        self.frame_starts = []
+
+        def write(at, code, unwind=None):
+            self.data[at:at+len(code)] = code
+            if unwind:
+                self.frames.append((at, at + len(code), unwind))
+                self.frame_starts.append(at)
+
+        caller, getter = ReferenceFlow(), ReferenceFlow()
+        caller.start, getter.start = 0x4100, 0x5100
+        caller.fixture(symbols=self.symbols)
+        getter.fixture(static=True, symbols=self.symbols)
+        self.left, self.right = caller.assembly, getter.assembly
+        write(0x4000, b'\xe9' + pack('<i', 0x4100 - 0x4005))
+        write(0x4100, caller.body, 0x6100)
+        wrapper = bytearray.fromhex('4883ec48 48894c2430 4889542438 488d0d')
+
+        def target(address):
+            wrapper.extend(pack('<i', address - 0x5000 - len(wrapper) - 4))
+
+        target(0x6000)
+        wrapper.extend(bytes.fromhex('488b542430 e8'))
+        target(0x3100)
+        wrapper.extend(bytes.fromhex('85c0 7404 33c0 eb0f 488b4c2430 488b542438 e8'))
+        target(0x5100)
+        wrapper.extend(bytes.fromhex('4883c448 c3'))
+        write(0x5000, wrapper, 0x6110)
+        write(0x5100, getter.body, 0x6120)
+        write(0x7400, pack('<6IQ2I', 42, 7, 0, 9, 8, 1, self.base + 0x7010, 2, 24))
+        write(0x7700, pack('<Q', 4))
+
+        def record(name, frames):
+            facts = dict(verified=True, runtime_function_count=len(frames), runtime_functions=frames,
+                         all_source_bound_COFF_sections_bytes_relocations_initial_BSS_and_unwind_materialized=True)
+            return dict(verified=True, EXE='current', object=dict(path=name), materialization=facts)
+
+        self.new = record('forward.obj', self.frames[:1])
+        self.old = record('read.obj', self.frames[1:])
+
+    def virtual_section(self, rva, size):
+        flags = 0x20000000 if 0x4000 <= rva < 0x6000 else 0x80000000 if rva == 0x7010 else 0
+        return dict(flags=flags)
+
+    def at(self, rva, size):
+        return bytes(self.data[rva:rva+size])
+
+    def verify(self):
+        return R.verify_separate(self, self.symbols, self.new, self.old, self.caller, self.getter,
+                                 self.left, self.right, self.field)
+
+    def test_retained_getter(self):
+        result = self.verify()
+        self.assertTrue(result['separate_objects'])
+        self.assertEqual(result['field']['cell_RVA'], 0x7010)
+        self.assertEqual(result['static_entry_RVA'], 0x5000)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_same_unit_compatibility(self):
+        result = R.verify(self, self.symbols, dict(runtime_functions=self.frames), self.caller,
+                          self.getter, self.left + self.right, self.field)
+        self.assertFalse(result['separate_objects'])
+        self.assertEqual(result['getter'], self.verify()['getter'])
+
+    def test_mixed_images(self):
+        self.old['EXE'] = 'prior'
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_same_object_reused(self):
+        self.old['object'] = self.new['object']
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_unverified_object(self):
+        self.old['materialization']['verified'] = False
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_bad_unwind_record(self):
+        lo, hi, unwind = self.frames[-1]
+        self.old['materialization']['runtime_functions'][-1] = (lo, hi, unwind + 8)
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_frame_overlap(self):
+        self.old['materialization']['runtime_functions'].append(self.frames[0])
+        self.old['materialization']['runtime_function_count'] += 1
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_wrong_object_owns_body(self):
+        self.old, self.new = self.new, self.old
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_mixed_assembly(self):
+        self.right = self.left
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_retained_reference_truncated(self):
+        self.data[self.data.index(bytes.fromhex('488b05'), 0x5100)] = 0x40
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_stale_root_cell(self):
+        self.data[0x7400 + 24] ^= 8
+        with self.assertRaises(ValueError):
+            self.verify()
 
 
 if __name__ == '__main__':

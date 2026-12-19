@@ -95,10 +95,80 @@ def _new_interface(sources, selection, stop, seed, limit):
     return plan
 
 
+def _constructor_predicates(sources, selection, stop, seed, limit):
+    """Group installed boolean queries called by the same original constructor."""
+    location = stop.get('context_location') or {}
+    host, at = location.get('original') or {}, location.get('operation') or {}
+    target = stop['target']
+    if (host.get('name') != '<init>' or at.get('opcode') != 182
+            or target['descriptor'] != '()Z' or target['ClassID'] != host['ClassID']
+            or not location.get('member') or location['member']['owner'] != host['Class']
+            or len(seed['original_method_roots']) >= limit):
+        return None
+    batch = ENTRY.DIAG.BATCH
+    calls, virtual = batch.Q.B, batch.Q.V
+    selected = selection['selected_methods']
+    cls, _, raw, body = virtual.V._original(sources, host, selected)
+    context = stop['original_Context']
+    require(host['already_selected_Code'] and (host['UID'], at['pc']) == (context['UID'], context['PC'])
+            and seed['compiler_requests'] == ENTRY.DIAG.REPLAY.requests(stop, seed),
+            'Changed constructor or original predicate request')
+    cache = virtual.I._cache(sources)
+    observed, sites, extra = None, [], {}
+    known = {row['UID'] for row in seed['original_method_roots']}
+    for op in calls.IR.stream(body['bytes']):
+        if op['opcode'] != 182:
+            continue
+        cp = op['operand']['Constant']
+        member = raw.member(cp)
+        if member['owner'] != raw.name or member['descriptor'] != '()Z':
+            continue
+        edge, _ = calls._resolve(sources, selected, host, raw, op)
+        if edge['kind'] != 'virtual-dispatch':
+            continue
+        label = f"boom_batch_call_{cls['id']}_{cp}_182"
+        if label not in selection['selected_dispatch_sites']:
+            continue
+        site = virtual._site(sources, selection, cache, host, raw, op)
+        require(site['site_selected'] and site['table_selected'], 'Expected installed constructor dispatch')
+        if op['pc'] == at['pc']:
+            require(op == at and member == location['member'] and target['UID'] in site['groups'],
+                    'Wrong observed constructor target')
+            observed = site
+        sites.append(site)
+        uid = edge['target']
+        if uid in known or uid in extra or uid not in site['groups'] or str(uid) in selected:
+            continue
+        item, _, code = calls._method(sources, cls, cls['method_ids'].index(uid), selected)
+        if code is None or item['access'] & 0x528:
+            continue
+        # A peer's own table may contain overrides or errors. Keep it intact and
+        # only request the declaration that the original table can dispatch to.
+        if 'boom_m' + str(uid) in selection['unprovided_diagnostic_symbols']:
+            extra[uid] = item
+    if observed is None or not extra or len(known) + len(extra) > limit:
+        return None
+    try:
+        plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                               extra_roots=list(extra.values()))
+    except batch.Q.BatchLimitExceeded:
+        return None
+    # Preserve the observed dependency order even when a new root shares a callee.
+    order = {row['UID']: i for i, row in enumerate(seed['original_method_roots'])}
+    for key, field in (('original_method_roots', 'UID'), ('calls', 'caller')):
+        plan[key].sort(key=lambda row: order.get(row[field], len(order)))
+        require([row for row in plan[key] if row[field] in known] == seed[key],
+                'Changed original predicate dependencies')
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                constructor_sites=sites, constructor_peer_ids=list(extra))
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
 def _expanded(result, batch, mode, limit):
     seed = result['request']
     require(batch['compiler_requests'] == ENTRY.DIAG.REPLAY.requests(result['stop'], batch)
-            and batch['compiler_requests'][:1] == seed['compiler_requests']
+            and batch['compiler_requests'][:len(seed['compiler_requests'])] == seed['compiler_requests']
             and batch['calls'][:len(seed['calls'])] == seed['calls']
             and len(batch['compiler_requests']) <= limit, 'Changed original request during batch expansion')
     return dict(result, request=batch, initial_request=seed, expansion=mode)
@@ -110,6 +180,9 @@ def _group_methods(sources, selection, result, read_class, limit):
         return result
     seed, stop = result['request'], result['stop']
     target = stop['target']
+    predicates = _constructor_predicates(sources, selection, stop, seed, limit)
+    if predicates is not None:
+        return _expanded(result, predicates, 'constructor-predicates', limit)
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result

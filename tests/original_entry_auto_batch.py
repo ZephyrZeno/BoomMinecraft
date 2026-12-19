@@ -524,3 +524,110 @@ class GroupSelection(unittest.TestCase):
                 self.assertEqual(group['request']['direct_method_ids'], expected)
                 self.assertEqual(group['expansion'], 'release')
                 self.assertFalse(group['request']['execution_inferred'])
+
+
+class ConstructorPredicates(unittest.TestCase):
+    def setUp(self):
+        from original_entry_dispatch_batch import ClassFile
+        self.file = f = ClassFile('Flags', 0, [
+            (10, '<init>', '()V', 1, '2a b60001 57 2a b60002 57 2a b60002 57 b1'),
+            (11, 'active', '()Z', 1, '2a b60003 ac'),
+            (12, 'enabled', '()Z', 1, '2a b60003 57 2a b60004 ac'),
+            (13, 'shared', '()Z', 1, '04 ac'),
+            (14, 'nested', '()Z', 1, '03 ac'),
+        ])
+        self.sources = SimpleNamespace(classes=[f.cls], raw=lambda cls: f,
+                                       lookup=lambda loader, name: f.cls if name == 'Flags' else None)
+        sites, tables = {}, {}
+        for cp, callers in [(1, [10]), (2, [10]), (3, [11, 12]), (4, [12])]:
+            uid = 10 + cp
+            label = f'boom_batch_call_0_{cp}_182'
+            f.refs[cp] = dict(owner=f.name, name=f.methods[cp]['name'], descriptor='()Z', interface=False)
+            sites[label] = dict(label=label, caller_class=0, caller_methods=callers, constant=cp,
+                                class_sha256=f.cls['origin']['sha256'], opcode=182, descriptor='()Z',
+                                diagnostic=None, resolved_method=uid, table=cp,
+                                dispatch=dict(symbolic_owner=0, resolved_owner=0, resolved_index=cp,
+                                              receiver_constraint=0, interface=False))
+            tables[cp] = dict(id=cp, resolved_method=uid, interface=False, array_target=None,
+                              diagnostic=None, rows=[dict(receiver=0, target=uid, error=0),
+                                                     dict(receiver=1, target=None, error=14)])
+        cache = SimpleNamespace(site=sites.__getitem__, table=tables.__getitem__)
+        patcher = patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value=cache)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        selected = {'10': f.selection(0)}
+        self.selection = dict(selected_methods=selected, dispatch_rows_pruned=False,
+                              selected_dispatch_sites={k: deepcopy(v) for k, v in sites.items()
+                                                       if v['caller_methods'] == [10]},
+                              selected_dispatch_tables={str(t): deepcopy(tables[t]) for t in [1, 2]},
+                              unprovided_diagnostic_symbols=['boom_m11', 'boom_m12'])
+        calls = M.ENTRY.DIAG.BATCH.Q.B
+        caller, _, code = calls._method(self.sources, f.cls, 0, selected)
+        op = list(calls.IR.stream(code['bytes']))[1]
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True,
+                         target=calls._method(self.sources, f.cls, 1, selected)[0],
+                         diagnostic=dict(canonical_symbol='boom_m11'), actual_observation='run',
+                         actual_build='original', actual_PE='image', original_Context=dict(UID=10, PC=1),
+                         context_location=dict(original=caller, operation=op, member=f.refs[1]))
+        self.seed = M.ENTRY.DIAG.prepare(self.sources, self.selection, self.stop)
+        self.result = dict(kind='bytecode', stop=self.stop, request=self.seed)
+
+    def group(self, limit=16):
+        return M._group_methods(self.sources, self.selection, self.result, None, limit)
+
+    def test_share_dependency_across_repeated_sites(self):
+        old = deepcopy((self.selection, self.result))
+        result = self.group()
+        self.assertEqual(result['expansion'], 'constructor-predicates')
+        self.assertEqual((self.selection, self.result), old)
+        plan = result['request']
+        self.assertEqual(plan['compiler_requests'][:2], self.seed['compiler_requests'])
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [11, 13, 12, 14])
+        self.assertEqual(plan['constructor_peer_ids'], [12])
+        self.assertEqual([s['PC'] for s in plan['constructor_sites']], [1, 6, 11])
+        self.assertEqual([r['UID'] for r in plan['dispatch_sources']], [13, 13, 14])
+        self.assertTrue(all(s['error_rows'] == [dict(receiver=1, target=None, error=14)]
+                            for s in plan['virtual_sites'] + plan['constructor_sites']))
+        self.assertFalse(plan['execution_inferred'] or plan['dispatch_rows_pruned'])
+
+    def test_over_budget_keeps_complete_seed(self):
+        for limit in [2, 3]:
+            self.assertIs(self.group(limit), self.result)
+        self.assertEqual(len(self.group(4)['request']['compiler_requests']), 4)
+
+    def test_selected_peer_not_requested_again(self):
+        self.selection['selected_methods']['12'] = self.file.selection(2)
+        self.assertIs(self.group(), self.result)
+
+    def test_uninstalled_peer_not_inferred(self):
+        del self.selection['selected_dispatch_sites']['boom_batch_call_0_2_182']
+        self.assertIs(self.group(), self.result)
+
+    def test_missing_diagnostic_keeps_seed(self):
+        self.selection['unprovided_diagnostic_symbols'].remove('boom_m12')
+        self.assertIs(self.group(), self.result)
+
+    def test_changed_peer_table(self):
+        self.selection['selected_dispatch_tables']['2']['rows'].pop()
+        with self.assertRaises(ValueError):
+            self.group()
+
+    def test_wrong_observed_position(self):
+        self.stop['original_Context']['PC'] = 6
+        with self.assertRaises(ValueError):
+            self.group()
+
+    def test_mismatched_observed_call(self):
+        self.stop['context_location']['member'] = self.file.refs[2]
+        with self.assertRaises(ValueError):
+            self.group()
+
+    def test_changed_dependency(self):
+        self.seed['calls'][0]['target'] = 14
+        with self.assertRaises(ValueError):
+            self.group()
+
+    def test_changed_original_request(self):
+        self.seed['compiler_requests'][1]['name'] = 'other'
+        with self.assertRaises(ValueError):
+            self.group()

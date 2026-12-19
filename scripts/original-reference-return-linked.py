@@ -3,6 +3,7 @@
 The verifier consumes the original class bytes, a replayed method pair and the
 linked Win64 image. It checks the call and return paths without executing Java.
 """
+from bisect import bisect_left
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
@@ -146,24 +147,56 @@ def _flow(body, start, symbols, method, assembly, *, target=None, field=None):
 
 def verify(image, symbols, materialized, caller, getter, assembly, field):
     """Check both entries, their bodies and the static reference in a single image."""
+    return _verify(image, symbols, caller, getter, field, materialized, assembly, materialized, assembly)
+
+
+def _object_frames(image, record):
+    material = record['materialization']
+    rows = material['runtime_functions']
+    require(record['verified'] and material['verified'] and rows
+            and material['all_source_bound_COFF_sections_bytes_relocations_initial_BSS_and_unwind_materialized']
+            and len(rows) == material['runtime_function_count'], 'Incomplete object materialization')
+    for start, end, unwind in rows:
+        index = bisect_left(image.frame_starts, start)
+        require(0 < start < end and index < len(image.frames)
+                and tuple(image.frames[index]) == (start, end, unwind), 'Stale object unwind interval')
+    return material
+
+
+def verify_separate(image, symbols, caller_record, getter_record, caller, getter,
+                    caller_assembly, getter_assembly, field):
+    """Check a newly emitted forwarder against a getter retained in another object."""
+    require(caller_record['EXE'] == getter_record['EXE']
+            and caller_record['object']['path'] != getter_record['object']['path'],
+            'Expected distinct objects from the same linked image')
+    left = _object_frames(image, caller_record)
+    right = _object_frames(image, getter_record)
+    ranges = sorted((lo, hi) for unit in (left, right) for lo, hi, _ in unit['runtime_functions'])
+    require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])), 'Overlapping object frames')
+    return _verify(image, symbols, caller, getter, field, left, caller_assembly, right, getter_assembly)
+
+
+def _verify(image, symbols, caller, getter, field, materialized, assembly, getter_material, getter_assembly):
     frames = {start: end for start, end, _ in materialized['runtime_functions']}
     require(len(frames) == len(materialized['runtime_functions']), 'Duplicate function entry')
+    getter_frames = {start: end for start, end, _ in getter_material['runtime_functions']}
     require(field['caller'] == getter['UID'] and field['emitted_PCs'] == getter['emitted_PCs']
             and field['PC'] == 0 and field['opcode'] == 178 and field['foreign'],
             'Wrong reference getter')
     ENTRIES.instance_entry(image, symbols, caller['UID'], caller['access'], frames)
-    wrapper = GETTER._static_entry(image, symbols, materialized, getter)
-    access, = STATIC.verify(image, symbols, materialized, [field], assembly=assembly)
+    wrapper = GETTER._static_entry(image, symbols, getter_material, getter)
+    access, = STATIC.verify(image, symbols, getter_material, [field], assembly=getter_assembly)
 
-    def flow(method, **kwargs):
+    def flow(method, intervals, source, **kwargs):
         start = symbols[f"boom_m{method['UID']}_body"]
-        end = frames.get(start, 0)
+        end = intervals.get(start, 0)
         require(0 < start < end and image.virtual_section(start, end - start)['flags'] & 0xa0000000 == 0x20000000,
                 'Missing read-only executable reference body')
-        return _flow(image.at(start, end - start), start, symbols, method, assembly, **kwargs)
+        return _flow(image.at(start, end - start), start, symbols, method, source, **kwargs)
 
-    path = flow(caller, target=getter['UID'])
-    read = flow(getter, field=field)
+    path = flow(caller, frames, assembly, target=getter['UID'])
+    read = flow(getter, getter_frames, getter_assembly, field=field)
     require(read['producer_RVA'] == access['access_RVA'], 'Wrong static reference load')
     return dict(verified=True, caller=path, getter=read, field=access,
-                static_entry_RVA=wrapper, execution_inferred=False)
+                static_entry_RVA=wrapper, separate_objects=materialized is not getter_material,
+                execution_inferred=False)
