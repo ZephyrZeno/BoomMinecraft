@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 原子数组读取通过，映射写入推进到创建新条目（v1231）
+
+同一份 Windows x64 原生服务端程序在三个隔离目录中以 `nogui` 启动，均进入原版 `main`，越过 `AtomicReferenceArray.get(int)` 的旧停点。三次都在 `MapMakerInternalMap.Segment.put` 的字节码偏移 250 处触发诊断行 138941，以诊断码 86 退出。
+
+原始指令调用 `InternalEntryHelper.newEntry`。链接后的接口表包含 6 个接收者类型，诊断行对应 `StrongKeyWeakValueEntry.Helper.newEntry`。同一接收者的 `setValue` 也已纳入[下一批翻译](IMPLEMENTATION.md)，本轮未执行到该写入操作。
+
+三次退出时分别有 3,007、3,008、3,009 个类就绪。每次跟踪的 1,401 次原生内存分配均已释放，没有遗留监视器。服务端仍在初始化内置注册表，尚未创建世界或启动客户端。
+
 ## 并发映射写入推进到原子数组读取（v1230）
 
 同一份 Windows x64 原生服务端程序在三个隔离目录中以 `nogui` 启动。三次均进入原版 `main`，越过 `MapMakerInternalMap.putIfAbsent(Object, Object)` 的旧诊断。初始化内置注册表时，三次都在 `AtomicReferenceArray.get(int)` 的字节码偏移 8 处触发诊断行 5814，以诊断码 86 退出。

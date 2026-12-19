@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 链接原子数组访问入口，合并同一接收者的后续调用（v1231）
+
+8 个汇编入口已替换原有诊断。[链接检查](../scripts/original-entry-array-linked.py)核对了 9 处原始调用、句柄与堆检查、目标类初始化和方法体地址。`lazySet` 和 `setRelease` 的两个调用位置都进入同一个写入入口。新程序链接 1,504 个目标文件，检查了 2 个变化文件和 49 个保留文件。已选方法数保持 95,738 个。
+
+[三次启动](MBEAN_CONSTRUCTOR_LAUNCH.md)均进入 Guava 的 `Segment.put`，在偏移 250 处请求 `newEntry`。翻译器从这一处诊断找到 7 个方法。[批量选择器](../scripts/original-interface-companions.py)检查后续偏移 261 处的虚调用，再核对 `Segment.setValue` 中偏移 13 处的接口调用。两个接口表都包含同一接收者类型，因此可以一起准备它的写入方法。此路径只用于选取候选方法，运行时保留全部接收者及分派规则。
+
+扩展后的 14 个方法包含 5 个构造方法，覆盖 102 个字节码位置。单独编译和扩展编译中重叠的 7 个方法产生相同汇编。后端已完成两次独立组装，接入时还需处理 `WeakValueReference.clear` 的新分派入口和构造方法目录。新增 31 项测试，整套 3,602 项通过。
+
 ## 核对并发映射写入的调用路径，生成原子数组访问入口（v1230）
 
 本轮接入 Guava 的 `MapMakerInternalMap.putIfAbsent` 及 `Segment` 的 `put`、`preWriteCleanup`、`expand`、`setValue`。[链接检查](../scripts/original-method-batch-linked.py)将原始字节码、方法目录、异常处理表和实际调用地址逐一对应。新程序链接 1,503 个目标文件，核对了 6 个发生变化的目标文件和 42 个保留文件。
