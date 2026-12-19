@@ -22,6 +22,7 @@ class InvocationBatch(unittest.TestCase):
         impl = ClassFile('Impl', 2, [(2, 'copy', '()V', 1, '2a b900020100 b1')])
         api = ClassFile('API', 3, [(3, 'invoke', '()V', 1025, None)])
         api.access = api.cls['access'] = 0x601
+        api.interfaces = []
         recursive = ClassFile('Recursive', 4, [(4, 'invoke', '()V', 1, '2a b900020100 b80003 b1'),
                                                 (5, 'helper', '()V', 10, 'b1')])
         native = ClassFile('Native', 5, [(6, 'invoke', '()V', 257, None)])
@@ -270,10 +271,60 @@ class InvocationBatch(unittest.TestCase):
         self.files['Child'].interfaces.append('API')
         self.assertEqual(self.scan()['sites'][1]['table'], 3)
 
+    def overriding_site(self):
+        dispatch = self.inherited_site()
+        # Child extends API and Middle. API redeclares the method, while
+        # Middle inherits it from the same parent without redeclaring it.
+        parent = ClassFile('Parent', 11, [(8, 'invoke', '()V', 1025, None)])
+        parent.cls['access'] = parent.access = 0x601
+        parent.interfaces = []
+        self.files[parent.name] = parent
+        self.classes.append(parent.cls)
+        self.files['API'].interfaces = ['Parent']
+        self.files['Middle'].interfaces = ['Parent']
+        self.files['Child'].interfaces = ['API', 'Middle']
+        return dispatch
+
+    def test_redeclaration_shadows_second_path_to_ancestor(self):
+        self.overriding_site()
+        first = self.scan()
+        self.files['Child'].interfaces.reverse()
+        self.assertEqual(first, self.scan())
+        site = first['sites'][1]
+        self.assertEqual((site['member']['owner'], site['table']), ('Child', 3))
+
+    def test_reject_cached_ancestor_even_with_matching_signature(self):
+        d = self.overriding_site()
+        d['resolved_owner'] = 11
+        self.sites[self.inner]['resolved_method'] = 8
+        self.tables[3]['resolved_method'] = 8
+        self.assertRaisesRegex(ValueError, 'Inherited interface declaration differs', self.scan)
+
+    def test_unrelated_override_remains_ambiguous(self):
+        self.overriding_site()
+        other = ClassFile('Peer', 12, [(9, 'invoke', '()V', 1025, None)])
+        other.cls['access'] = other.access = 0x601
+        other.interfaces = ['Parent']
+        self.files[other.name] = other
+        self.classes.append(other.cls)
+        self.files['Child'].interfaces.append(other.name)
+        self.assertRaisesRegex(ValueError, 'maximally specific', self.scan)
+
+    def test_method_match_cannot_hide_interface_cycle(self):
+        self.overriding_site()
+        self.files['Parent'].interfaces = ['API']
+        self.assertRaisesRegex(ValueError, 'Cyclic', self.scan)
+
+    def test_method_match_cannot_hide_missing_parent(self):
+        self.overriding_site()
+        self.files['API'].interfaces = ['Missing']
+        self.assertRaisesRegex(ValueError, 'Missing original superinterface', self.scan)
+
     def test_ambiguous_missing_or_cyclic_declaration(self):
         self.inherited_site()
         another = ClassFile('OtherAPI', 11, [(8, 'invoke', '()V', 1025, None)])
         another.cls['access'] = another.access = 0x601
+        another.interfaces = []
         self.files[another.name] = another
         self.classes.append(another.cls)
         for parents in (['Missing'], ['Child'], ['API', 'OtherAPI'], ['Done'], []):

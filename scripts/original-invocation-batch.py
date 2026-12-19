@@ -26,35 +26,41 @@ def _interface_operand(op, code, descriptor):
 
 
 def _declaring_interface(sources, symbolic, member):
-    """Find one unambiguous declaration through the original superinterfaces."""
+    """Keep only declarations that no more specific interface overrides."""
     signature = member['name'], member['descriptor']
-    active, done, declarations = set(), set(), {}
+    active, inherited, declarations, shadowed = set(), {}, {}, set()
 
     def visit(cls):
         cid = cls['id']
         require(cid not in active, 'Cyclic interface hierarchy')
-        if cid in done:
-            return
+        if cid in inherited:
+            return inherited[cid]
         active.add(cid)
         raw = sources.raw(cls)
         matches = [m for m in raw.methods if (m['name'], m['descriptor']) == signature]
         require(len(matches) <= 1, 'Duplicate interface declaration')
+
+        # A second branch may reach the same ancestor without going through
+        # this declaration. Walk its parents even when the signature matches.
+        parents = set()
+        for name in raw.interfaces:
+            parent = sources.lookup(cls['origin']['loader'], name)
+            require(parent and parent['name'] == name and parent['access'] & 0x200,
+                    'Missing original superinterface')
+            parents.update(visit(parent))
         if matches:
             require(matches[0]['access'] & 1 and not matches[0]['access'] & 0xA,
                     'Expected a public instance declaration')
             declarations[cid] = cls
-        else:
-            for name in raw.interfaces:
-                parent = sources.lookup(cls['origin']['loader'], name)
-                require(parent and parent['name'] == name and parent['access'] & 0x200,
-                        'Missing original superinterface')
-                visit(parent)
+            shadowed.update(parents)
+            parents.add(cid)
         active.remove(cid)
-        done.add(cid)
+        inherited[cid] = parents
+        return parents
 
-    visit(symbolic)
-    require(len(declarations) == 1, 'One inherited interface declaration required')
-    return next(iter(declarations.values()))
+    candidates = visit(symbolic) - shadowed
+    require(len(candidates) == 1, 'One maximally specific interface declaration required')
+    return declarations[next(iter(candidates))]
 
 
 def _interface_site(sources, selection, cache, caller, raw, op):
