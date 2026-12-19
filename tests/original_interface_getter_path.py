@@ -22,7 +22,7 @@ class InterfaceGetterPath(unittest.TestCase):
         self.host = dict(ClassID=12, UID=70, Code_SHA256=sha256(self.body).hexdigest(),
                          origin=dict(sha256='a' * 64))
         self.cls = dict(id=12, method_ids=[70], origin=deepcopy(self.host['origin']))
-        self.decl = dict(id=8, method_ids=[130])
+        self.decl = dict(id=8, name='Read', method_ids=[130])
         self.decl_raw = SimpleNamespace(access=0x601, methods=[dict(name='value', access=0x401,
                                         descriptor=member['descriptor'])], code=lambda m: None)
         self.raw = SimpleNamespace(methods=[{}], member=lambda cp: member if cp == 5 else None,
@@ -34,8 +34,9 @@ class InterfaceGetterPath(unittest.TestCase):
                          target=dict(UID=30, ClassID=9),
                          context_location=dict(original=self.host, operation=op, member=deepcopy(member)))
         self.calls = dict(caller=70, PCs=[1, 8], table=400, label=self.label)
+        root = dict(UID=30, ClassID=9, name=member['name'], descriptor=member['descriptor'])
         self.request = dict(verified=True, observed_getter=30, dispatch_rows_pruned=False, calls=[],
-                            direct_method_ids=[30], getter_sources=[dict(root=dict(UID=30), sites=[self.calls])])
+                            direct_method_ids=[30], getter_sources=[dict(root=root, sites=[self.calls])])
         self.site = dict(label=self.label, caller_class=12, caller_methods=[70], opcode=185, diagnostic=None,
                          table=400, descriptor=member['descriptor'], constant=5, resolved_method=130,
                          class_sha256=self.cls['origin']['sha256'],
@@ -116,6 +117,102 @@ class InterfaceGetterPath(unittest.TestCase):
 
     def test_bad_arity(self):
         self.stop['context_location']['operation']['operand']['Interface']['count'] = 2
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def add_caller(self):
+        other = bytes.fromhex('2b b900050100 b0')
+        self.raw.methods.append(dict(body=other))
+        self.raw.code = lambda method: dict(bytes=method.get('body', self.body))
+        self.cls['method_ids'].append(71)
+        self.selection['selected_methods']['71'] = dict(self.selection['selected_methods']['70'],
+                                                       code_sha256=sha256(other).hexdigest())
+        self.site['caller_methods'].append(71)
+        self.request['getter_sources'][0]['sites'].append(dict(self.calls, caller=71, PCs=[1]))
+
+    def test_shared_constant_across_callers(self):
+        self.add_caller()
+        plan = self.run_plan()
+        self.assertEqual([(r['caller'], r['PC']) for r in plan['calls']], [(70, 1), (70, 8), (71, 1)])
+        self.assertEqual([h['emitted_PCs'] for h in plan['hosts']], [[0, 1, 6, 7, 8, 13], [0, 1, 6]])
+        self.assertEqual(plan['host'], plan['hosts'][0])
+
+    def test_missing_caller_evidence(self):
+        self.add_caller()
+        self.request['getter_sources'][0]['sites'].pop()
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_changed_additional_caller(self):
+        self.add_caller()
+        self.raw.methods[1]['body'] = self.body
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_duplicate_caller(self):
+        self.site['caller_methods'].append(70)
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_skip_unselected_caller(self):
+        self.site['caller_methods'].append(71)
+        self.assertEqual(len(self.run_plan()['calls']), 2)
+
+    def test_shared_receiver_evidence_does_not_duplicate_calls(self):
+        self.table['rows'][1].update(error=0, target=31)
+        peer = deepcopy(self.request['getter_sources'][0])
+        peer['root'].update(UID=31, ClassID=10)
+        self.request['getter_sources'].append(peer)
+        self.request['direct_method_ids'].append(31)
+        self.assertEqual(len(self.run_plan()['calls']), 2)
+        peer['sites'][0]['PCs'].pop()
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_additional_constant_uses_its_own_table(self):
+        self.body = self.body[:-1] + bytes.fromhex('57 2a b900060100 b0')
+        digest = sha256(self.body).hexdigest()
+        self.selection['selected_methods']['70']['code_sha256'] = self.host['Code_SHA256'] = digest
+        second = self.label.replace('_5_', '_6_')
+        self.decl['method_ids'].append(131)
+        self.decl_raw.methods.append(dict(self.decl_raw.methods[0], name='other'))
+        member = self.raw.member(5)
+        self.raw.member = lambda cp: member if cp == 5 else dict(member, name='other')
+        site = dict(self.site, constant=6, label=second, table=401, resolved_method=131,
+                    dispatch=dict(self.site['dispatch'], resolved_index=1))
+        self.selection['selected_dispatch_sites'][second] = site
+        self.selection['selected_dispatch_tables']['401'] = dict(self.table, id=401, resolved_method=131,
+                                                                 rows=[dict(receiver=9, target=31, error=0)])
+        root = dict(self.request['getter_sources'][0]['root'], UID=31, name='other')
+        call = dict(self.calls, label=second, PCs=[15], table=401)
+        self.request['getter_sources'].append(dict(root=root, sites=[call]))
+        self.request['direct_method_ids'].append(31)
+        plan = self.run_plan()
+        self.assertEqual([(r['PC'], r['table']) for r in plan['calls']], [(1, 400), (8, 400), (15, 401)])
+        self.assertEqual(set(plan['tables']), {'400', '401'})
+        call['table'] = 400
+        with self.assertRaises(ValueError):
+            self.run_plan()
+
+    def test_link_by_method(self):
+        self.add_caller()
+        plan = self.run_plan()
+        assemblies = {70: 'first', 71: 'second'}
+        def check(image, symbols, material, host, assembly, calls):
+            self.assertEqual(assemblies[host['UID']], assembly)
+            self.assertEqual({r['caller'] for r in calls}, {host['UID']})
+            return calls
+        with patch.object(G.READ.STEPS, 'verify', side_effect=check):
+            self.assertEqual(G._linked_calls(SimpleNamespace(frames=[]), {}, plan, assemblies), plan['calls'])
+
+    def test_missing_or_extra_assembly(self):
+        self.add_caller()
+        for mapping in ({70: 'first'}, {70: 'first', 71: 'second', 72: 'third'}):
+            with self.subTest(mapping=mapping), self.assertRaises(ValueError):
+                G._linked_calls(None, {}, self.run_plan(), mapping)
+
+    def test_original_member_name(self):
+        self.request['getter_sources'][0]['root']['name'] = 'another'
         with self.assertRaises(ValueError):
             self.run_plan()
 

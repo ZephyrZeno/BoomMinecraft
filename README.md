@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过方块形状的三轴尺寸查询，当前在读取坐标列表长度时停在 `DoubleArrayList.size()`，尚未创建世界。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过坐标列表读取，在初始化 `BlockStateProperties` 时停在 Guava 的 `RegularSetBuilderImpl.add()`，尚未创建世界。
 
 ## 文档
 

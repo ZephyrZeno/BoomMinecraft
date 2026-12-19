@@ -18,8 +18,23 @@ GROUP = _load('original-getter-group-linked')
 require = GROUP.require
 
 
+def _invocations(cls, raw, caller, selected, site, bodies):
+    """Read each selected method once, even if it uses multiple interface constants."""
+    if caller not in bodies:
+        require(cls['method_ids'].count(caller) == 1, 'Missing or duplicate interface caller')
+        body = raw.code(raw.methods[cls['method_ids'].index(caller)])['bytes']
+        require(selected['class_id'] == cls['id'] and selected['source_sha256'] == site['class_sha256']
+                and sha256(body).hexdigest() == selected['code_sha256'], 'Selected caller identity differs')
+        bodies[caller] = list(READ.FIELDS.IR.stream(body))
+    matches = [r for r in bodies[caller] if r['opcode'] == 185
+               and r['operand']['Interface']['constant'] == site['constant']]
+    require(matches and all(r['operand']['Interface']['count'] == 1 for r in matches),
+            'Expected the original no-argument invocation')
+    return matches
+
+
 def project(sources, selection, stop, request, prefix, namespace):
-    """Recover every use of the observed interface constant in the original caller."""
+    """Rebuild every selected caller of the requested field readers on this interface."""
     location = stop['context_location']
     host, op = location['original'], location['operation']
     context = stop['original_Context']
@@ -31,47 +46,100 @@ def project(sources, selection, stop, request, prefix, namespace):
             'Expected a traced interface invocation of a field reader')
     cp = op['operand']['Interface']['constant']
     label = f'boom_batch_call_{owner}_{cp}_185'
-    site = selection['selected_dispatch_sites'][label]
-    key = str(site['table'])
-    original = selection['selected_dispatch_tables'][key]
+    selected = selection['selected_methods']
+    sites = selection['selected_dispatch_sites']
+    anchor = sites[label]
+    scope = anchor['dispatch']['symbolic_owner']
     cls = sources.classes[owner]
     raw = sources.raw(cls)
-    md = raw.methods[cls['method_ids'].index(uid)]
-    body = raw.code(md)['bytes']
-    selected = selection['selected_methods'][str(uid)]
-    require(selected['class_id'] == owner == site['caller_class']
-            and selected['source_sha256'] == cls['origin']['sha256'] == host['origin']['sha256']
-            and sha256(body).hexdigest() == selected['code_sha256'] == host['Code_SHA256']
+    require(cls['id'] == owner and cls['origin']['sha256'] == host['origin']['sha256']
+            and str(uid) in selected
             and raw.member(cp) == location['member'] and location['member']['interface']
-            and site['class_sha256'] == host['origin']['sha256'] and uid in site['caller_methods']
-            and site['constant'] == cp and site['opcode'] == 185,
+            and selected[str(uid)]['code_sha256'] == host['Code_SHA256'],
             'Original interface caller or member changed')
-    ops = list(READ.FIELDS.IR.stream(body))
-    matches = [r for r in ops if r['opcode'] == 185 and r['operand']['Interface']['constant'] == cp]
-    require(op in matches and all(r['operand']['Interface']['count'] == 1 for r in matches),
-            'Expected the original no-argument invocation')
-    pcs = [r['pc'] for r in matches]
-    first = request['getter_sources'][0]
-    expected = dict(caller=uid, PCs=pcs, label=label, table=site['table'])
-    require(first['root']['UID'] == target and first['sites'] == [expected]
-            and GROUP.BATCH._target(selection, label, site, stop['target']['ClassID'], 185) == target,
+
+    # Derive eligible sites independently of the recorded PC lists. Several
+    # receivers may share a call, and one constant may occur in multiple methods.
+    readers = request['getter_sources']
+    ids = [reader['root']['UID'] for reader in readers]
+    require(ids == request['direct_method_ids'] and ids[0] == target and len(set(ids)) == len(ids),
+            'Changed or duplicate interface readers')
+    expected = {i: [] for i in ids}
+    retained, originals, bodies, positions = {}, {}, {}, {}
+    for name, site in sites.items():
+        if (site['caller_class'], site['opcode']) != (owner, 185) or site['diagnostic'] is not None:
+            continue
+        if site['dispatch']['symbolic_owner'] != scope:
+            continue
+        targets = []
+        for reader in readers:
+            root = reader['root']
+            receiver = root['ClassID']
+            if GROUP.BATCH._target(selection, name, site, receiver, 185) == root['UID']:
+                targets.append(root['UID'])
+        if not targets:
+            continue
+        constant = site['constant']
+        member = raw.member(constant)
+        require(site['class_sha256'] == cls['origin']['sha256'] and member['interface']
+                and member['descriptor'] == site['descriptor'] and member['owner'] == sources.classes[scope]['name']
+                and all((r['root']['name'], r['root']['descriptor']) == (member['name'], member['descriptor'])
+                        for r in readers if r['root']['UID'] in targets),
+                'Different interface member or source class')
+        for caller in site['caller_methods']:
+            if str(caller) not in selected:
+                continue
+            matches = _invocations(cls, raw, caller, selected[str(caller)], site, bodies)
+            for r in matches:
+                key = caller, r['pc']
+                require(key not in positions, 'Repeated original interface invocation')
+                positions[key] = dict(caller=caller, PC=r['pc'], end_PC=r['next'], label=name,
+                                      table=site['table'], incoming=True, outgoing=False)
+            evidence = dict(caller=caller, PCs=[r['pc'] for r in matches], label=name, table=site['table'])
+            for i in targets:
+                expected[i].append(evidence)
+            retained[name] = site
+            table = str(site['table'])
+            originals[table] = selection['selected_dispatch_tables'][table]
+    require(readers[0]['root']['ClassID'] == stop['target']['ClassID']
+            and op in bodies.get(uid, []) and (uid, op['pc']) in positions
+            and any(e['caller'] == uid and e['label'] == label for e in expected[target])
+            and all(expected[i] and row['sites'] == expected[i] for i, row in zip(ids, readers, strict=True)),
             'Getter does not cover the exact shared call sites')
-    added, inputs = DISPATCH._new_interfaces(sources, {key: original}, {label: site}, prefix, namespace)
-    tables = DISPATCH._extended_tables({key: original}, added)
-    require(not any(row['target'] in request['direct_method_ids'] for row in added.get(key, [])),
+    added, inputs = DISPATCH._new_interfaces(sources, originals, retained, prefix, namespace)
+    tables = DISPATCH._extended_tables(originals, added)
+    require(not any(row['target'] in expected for rows in added.values() for row in rows),
             'Generated target aliases an original field reader')
-    calls = [dict(caller=uid, PC=r['pc'], end_PC=r['next'], label=label, table=site['table'],
-                  incoming=True, outgoing=False) for r in matches]
-    return dict(calls=calls, sites={label: site}, tables=tables, original_table=original,
-                host=dict(UID=uid, emitted_PCs=[r['pc'] for r in ops]),
-                generated_rows=added.get(key, []), inputs=inputs, execution_inferred=False)
+    hosts = [dict(UID=i, emitted_PCs=[r['pc'] for r in bodies[i]]) for i in sorted(bodies)]
+    anchor_key = str(anchor['table'])
+    return dict(calls=[positions[key] for key in sorted(positions)], sites=retained, tables=tables,
+                original_table=originals[anchor_key], original_tables=originals, hosts=hosts,
+                host=next(h for h in hosts if h['UID'] == uid), generated_rows=added.get(anchor_key, []),
+                generated_by_table=added, inputs=inputs, execution_inferred=False)
+
+
+def _linked_calls(image, symbols, plan, caller_assembly):
+    """Bind each invocation to the method that owns its trace and unwind frame."""
+    hosts = plan['hosts']
+    owners = {host['UID'] for host in hosts}
+    require(owners and len(owners) == len(hosts) and owners == {r['caller'] for r in plan['calls']},
+            'Ambiguous interface caller set')
+    if isinstance(caller_assembly, str):
+        caller_assembly = {uid: caller_assembly for uid in owners}
+    require(caller_assembly.keys() == owners, 'Missing or extra interface caller assembly')
+    calls = []
+    for host in hosts:
+        uid = host['UID']
+        steps = [row for row in plan['calls'] if row['caller'] == uid]
+        calls.extend(READ.STEPS.verify(image, symbols, dict(runtime_functions=image.frames),
+                                       host, caller_assembly[uid], steps))
+    return calls
 
 
 def verify(image, symbols, plan, caller_assembly, material, assembly, methods, fields, entries, stop, request):
-    """Check the retained caller, the new entries and every row of the runtime table together."""
+    """Check the retained callers, the new entries and every row of each runtime table."""
     require(material['verified'] and not plan['execution_inferred'], 'Unverified getter object')
-    calls = READ.STEPS.verify(image, symbols, dict(runtime_functions=image.frames),
-                              plan['host'], caller_assembly, plan['calls'])
+    calls = _linked_calls(image, symbols, plan, caller_assembly)
     adapters = LINK.ADAPTERS.verify(image, symbols, [dict(c, opcode=185,
                                    constant=plan['sites'][c['label']]['constant']) for c in calls], plan['sites'])
     dispatch = LINK.ENTRIES.TABLES.verify_linked(image, symbols, plan['tables'], plan['sites'])
