@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 方向排序中的取值函数与比较器（v1249）
+
+`Direction` 初始化时会先创建一个 `ToIntFunction`，再交给 `Comparator.comparingInt` 排序。两个取值函数及其对应的六个生成方法已链接到同一个 Windows x64 程序。[字段读取校验器](../scripts/original-int-getter-linked.py)对照原始字节码检查参数、字段类型和偏移，并检查静态方法入口中的类初始化、失败返回和正常读取。两个取值函数分别从对象偏移 48 和 56 读取整数。
+
+[入口分析器](../scripts/original-entry-auto-batch.py)现在能识别 JDK 使用 `altMetafactory` 创建的可序列化比较器。[比较器校验器](../scripts/original-comparator-factory-source.py)保留外层上下文，再从最深的类初始化失败记录取得实际调用点。它核对两个 `applyAsInt` 和随后的 `Integer.compare`，同时检查共用同一常量池项的反序列化代码。
+
+[类生成器](../scripts/serializable-comparator-source.py)根据工厂签名区分 `Function` 和 `ToIntFunction`，在捕获字段、构造函数、工厂、比较方法及序列化数据中保留对应类型。新增 12 项测试，3,888 项回归测试通过。实际执行范围见[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 校验多批回调共用的分派表（v1248）
 
 原版 `ByIdMap.continuous` 有两个静态回调，都接收一个下标，使用创建时保存的数组和整数。两个回调类的构造函数、工厂、`apply` 和三个原版方法现已链接到同一份 Windows x64 程序。机器码检查核对了两个不同的调用目标、数组与整数的字段偏移，以及三个原版方法中各自的调用指令。

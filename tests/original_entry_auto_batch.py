@@ -43,6 +43,27 @@ class Routing(unittest.TestCase):
         self.assertFalse(result['request']['factories_installed'])
         self.assertEqual([f['observed'] for f in result['stop']['factories']], [True, False])
 
+    def test_serializable_comparator_keeps_corroboration_without_recompiling_the_body(self):
+        comparator = M._load('original-comparator-factory-source')
+        dynamic = dict(bootstrap=comparator.ALT, descriptor=comparator.INT_FACTORY)
+        raw = SimpleNamespace(symbol=lambda cp: {'InvokeDynamic': dynamic})
+        self.fx.classes[0]['name'] = comparator.OWNER
+        load = M._load
+
+        def module(name):
+            return comparator if name == 'original-comparator-factory-source' else load(name)
+
+        with patch.object(M, '_load', side_effect=module), patch.object(self.fx, 'raw', return_value=raw), \
+                patch.object(comparator, 'resolve', return_value={'routing': {}}) as resolve, \
+                patch.object(lambdas.M, 'prepare', side_effect=AssertionError('ordinary lambda')):
+            result = self.prepare()
+            self.assertEqual(result['kind'], 'serializable-comparator')
+            self.assertIsNone(result['request'])
+            self.assertEqual(result['stop']['corroboration'], {k: 'entry-' + k for k in 'abc'})
+            resolve.assert_called_once()
+            self.runs['c'] = entries.run('c', 0xb001, 55, [])
+            self.assertRaises(ValueError, self.prepare)
+
     def test_different_image_or_execution(self):
         for key, value in [('actual_build', 'stale'), ('actual_PE', 'other'), ('execution', 'execution-a')]:
             with self.subTest(key=key), patch.dict(self.runs['b']['observation'], {key: value}):

@@ -3,7 +3,7 @@ import copy
 import hashlib
 import unittest
 
-from serializable_comparator import contract, load
+from serializable_comparator import contract, integer_contract, load
 
 
 M = load('serializable-comparator-members')
@@ -40,6 +40,22 @@ class MemberTables(unittest.TestCase):
                              original_host_ClassRows64=[7, 1537, 0, 190, 6353])],
             capture_field_facts=[dict(class_id=88, type_id=9, field_id=20, reference=True, access=0x1012)],
             NMTH_rows=normal, MHCT_rows=targets, constructors_excluded_from_NMTH_and_MHCT=True)
+
+    def test_int_extractor_metadata_uses_declared_interface(self):
+        record = self.record
+        record['contract'] = integer_contract()
+        ids = dict(self.ids, **{K.TO_INT: 17})
+        with self.assertRaises(ValueError):
+            M.check_bindings(record, self.model, ids)
+        for method, (_, _, descriptor) in zip(record['methods'], S.declarations(K.INT_FACTORY), strict=True):
+            method['descriptor'] = descriptor
+        with self.assertRaises(ValueError):
+            M.check_bindings(record, self.model, ids)
+        self.model['capture_field_facts'][0]['type_id'] = 17
+        with self.assertRaises(ValueError):
+            M.check_bindings(record, self.model, ids)
+        self.model['NMTH_rows'][0]['parameters'] = [17]
+        M.check_bindings(record, self.model, ids)
 
     def test_private_method_has_a_raw_slot(self):
         M.check_bindings(self.record, self.model, self.ids)

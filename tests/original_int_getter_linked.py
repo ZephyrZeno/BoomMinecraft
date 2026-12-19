@@ -84,6 +84,83 @@ class FieldGetter(unittest.TestCase):
                     self.check()
                 self.data[at] ^= 1
 
+    def make_static(self):
+        self.raw.methods[0].update(access=0x100a, descriptor='(LHolder;)I')
+        self.method.update(self.raw.methods[0])
+        self.symbols.update(boom_m28=304, boom_class6=720, boom_class_ensure32=400)
+        # The existing field reader body starts at 128. Prefix the copy from argv.
+        self.data[109:128] = bytes.fromhex('488b9424 08010000 488b02 48898424 c0000000')
+        self.symbols['boom_m28_body'] = 109
+        _, end, _ = self.obj['runtime_functions'][0]
+        self.data[304:363] = bytes.fromhex(
+            '4883ec48 48894c2430 4889542438 488d0d 8b010000 488b542430 e8 41000000 '
+            '85c0 7404 33c0 eb0f 488b4c2430 488b542438 e8 07ffffff 4883c448 c3')
+        self.obj['runtime_functions'] = [(109, end, 0), (304, 363, 0)]
+
+    def static_plan(self):
+        return G.project_static_int(self.method, self.raw, self.layout, self.maps)
+
+    def test_static_receiver_and_int_result(self):
+        self.make_static()
+        plan = self.static_plan()
+        result = G.verify(self, self.symbols, self.obj, self.method, self.labels, plan)
+        self.assertEqual(plan['static_receiver'], 'Holder')
+        self.assertEqual(result['call']['call_RVA'], self.call)
+        self.assertEqual(result['return_RVA'], self.result)
+        self.assertFalse(result['execution_inferred'])
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_static_receiver_requires_exact_descriptor_and_flags(self):
+        self.make_static()
+        for descriptor, flags in [('()I', 9), ('(LOther;)I', 9), ('(LHolder;)Z', 9),
+                                  ('(LHolder;)I', 1), ('(LHolder;)I', 0x29)]:
+            with self.subTest(descriptor=descriptor, flags=flags), self.assertRaises(ValueError):
+                self.raw.methods[0].update(descriptor=descriptor, access=flags)
+                self.method.update(self.raw.methods[0])
+                self.static_plan()
+
+    def test_static_reader_rejects_boolean_field_and_other_local(self):
+        self.configure('Z', 0xac, 1, 1, False)
+        self.make_static()
+        self.assertRaises(ValueError, self.static_plan)
+        self.configure('I', 0xac, 1, 4, False)
+        self.make_static()
+        self.code = bytes.fromhex('2bb40003ac')
+        self.method.update(Code_hex=self.code.hex(), Code_SHA256=sha256(self.code).hexdigest())
+        self.assertRaises(ValueError, self.static_plan)
+
+    def test_static_entry_checks_initializer_and_exception_exit(self):
+        self.make_static()
+        plan = self.static_plan()
+        for at in (321, 331, 338, 342, 352, 354, 361):
+            with self.subTest(at=at):
+                self.data[at] ^= 1
+                with self.assertRaises(ValueError):
+                    G.verify(self, self.symbols, self.obj, self.method, self.labels, plan)
+                self.data[at] ^= 1
+
+    def test_static_reader_checks_argument_copy_and_field_target(self):
+        self.make_static()
+        plan = self.static_plan()
+        for at in (113, 119, 124, self.call + 1, self.load, self.result):
+            with self.subTest(at=at):
+                self.data[at] ^= 1
+                with self.assertRaises(ValueError):
+                    G.verify(self, self.symbols, self.obj, self.method, self.labels, plan)
+                self.data[at] ^= 1
+
+    def test_static_entry_requires_own_frame_and_plan(self):
+        self.make_static()
+        plan = self.static_plan()
+        self.obj['runtime_functions'].pop()
+        with self.assertRaises(ValueError):
+            G.verify(self, self.symbols, self.obj, self.method, self.labels, plan)
+        self.make_static()
+        del plan['static_receiver']
+        with self.assertRaises(ValueError):
+            G.verify(self, self.symbols, self.obj, self.method, self.labels, plan)
+
     def test_original_getter_and_subclass_record(self):
         proof = self.check()
         self.assertEqual(proof['field']['rows'], 2)

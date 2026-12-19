@@ -51,11 +51,12 @@ def check_bindings(record, model, type_ids):
     require(nest['lookup_host'] == ids[0] and nest['type_id'] == cid
             and nest['effective_nest'] == row[4] == nest['original_host_ClassRows64'][4],
             'Comparator must inherit the original lookup nest')
+    capture, = plan['captures']
     field, = model['capture_field_facts']
-    require(field['class_id'] == cid and field['type_id'] == type_ids[S.K.FUNCTION]
+    require(field['class_id'] == cid and field['type_id'] == type_ids[capture]
             and field['field_id'] == record['layout']['fields'][0]['id']
-            and field['reference'] and field['access'] == 0x1012, 'Wrong captured Function field')
-    expected = [([type_ids[S.K.FUNCTION]], ids[0]),
+            and field['reference'] and field['access'] == 0x1012, 'Wrong captured key extractor')
+    expected = [([type_ids[capture]], ids[0]),
                 ([type_ids[S.K.OBJECT]] * 2, type_ids['I']), ([], type_ids[S.K.OBJECT])]
     require(len(model['NMTH_rows']) == len(model['MHCT_rows']) == len(expected)
             and model['constructors_excluded_from_NMTH_and_MHCT'], 'Incorrect constructor routing')
@@ -79,7 +80,7 @@ def members(sources, prior, namespace, assemblies, type_ids, nestmate_proof, *, 
     require(factory['origin']['source_id'] == 'jdk:java.base'
             and factory['origin']['sha256'] == nestmate_proof['original_factory_Class_SHA256']
             and factory['origin'] == nestmate_proof['original_factory_Class'], 'Original factory proof required')
-    descriptors = {S.K.OBJECT, S.K.FUNCTION, 'L' + S.K.OWNER + ';'}
+    descriptors = {S.K.OBJECT, record['contract']['captures'][0], 'L' + S.K.OWNER + ';'}
     require(set(type_ids) == descriptors | {'V', 'I'}
             and all(type(v) is int and v >= 0 for v in type_ids.values())
             and len(set(type_ids.values())) == len(type_ids)

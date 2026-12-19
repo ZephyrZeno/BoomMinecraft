@@ -28,7 +28,8 @@ def dispatch(record, original, selection, changes, inherited, before, after):
     A.S.check_contract(plan)
     cid = record['type_id']
     compare = record['methods'][2]
-    require([(m['access'], m['name'], m['descriptor']) for m in record['methods']] == A.S.METHODS
+    require([(m['access'], m['name'], m['descriptor']) for m in record['methods']]
+            == A.S.declarations(plan['factory_descriptor'])
             and all(m['class_id'] == cid for m in record['methods']), 'Unexpected comparator members')
     original_sam = original['per_record'][str(cid)]['SAM_original_UID']
     selected = selection['selected_dispatch_tables']

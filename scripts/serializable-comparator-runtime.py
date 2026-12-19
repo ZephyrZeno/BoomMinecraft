@@ -27,8 +27,15 @@ B, BASE, require = M.STATIC.B, M.STATIC.BASE, S.require
 
 def verify_methods(record, start):
     methods = record['methods']
-    require([(m['access'], m['name'], m['descriptor']) for m in methods] == S.METHODS
-            and [m['id'] for m in methods] == list(range(start, start + len(S.METHODS)))
+    require(len(methods) == len(S.METHODS), 'Expected four comparator methods')
+    # Stack-walk records carry just the method rows. Full records also bind the capture.
+    descriptor = methods[1]['descriptor']
+    if 'contract' in record:
+        S.check_contract(record['contract'])
+        require(record['contract']['factory_descriptor'] == descriptor, 'Factory capture differs from contract')
+    declarations = S.declarations(descriptor)
+    require([(m['access'], m['name'], m['descriptor']) for m in methods] == declarations
+            and [m['id'] for m in methods] == list(range(start, start + len(declarations)))
             and all(m['class_id'] == record['type_id'] for m in methods),
             'Contiguous comparator constructor, factory, compare and private writeReplace required')
 

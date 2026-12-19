@@ -217,7 +217,13 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         return records.prepare(sources, selection, runs, owner, assembly, read_class, argc=argc)
 
     failures = first['observation'].get('class_failures', {}).get('rows', ())
-    if any(failure['class_id'] == cid for failure in failures):
+    comparator = None
+    if sources.classes[cid].get('name') == 'java/util/Comparator':
+        dynamic_site = host.symbol(cp)['InvokeDynamic']
+        module = _load('original-comparator-factory-source')
+        if dynamic_site['bootstrap'] == module.ALT and dynamic_site['descriptor'] in module.OVERLOADS:
+            comparator = module
+    if not comparator and any(failure['class_id'] == cid for failure in failures):
         factories = _load('original-entry-package-lambda')
         if factories.matches(sources, sources.classes[cid], cp):
             return factories.prepare(sources, selection, runs, owner, assembly, read_class,
@@ -225,7 +231,7 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
 
     nested = _load('original-nested-suppliers')
     site = LAMBDA.factory_site(first['observation']['original_Context'], failures)
-    if nested.receiver_bound(sources, selection, site):
+    if not comparator and nested.receiver_bound(sources, selection, site):
         return nested.prepare(sources, selection, runs, owner, assembly, argc=argc, max_methods=max_methods)
 
     baseline = None
@@ -238,7 +244,8 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         identity = observation['actual_build'], observation['actual_PE'], fields, failures
         if baseline is None:
             baseline = identity
-            stop = LAMBDA.resolve(report, observation, receipt, owner, assembly, sources, selection)
+            resolver = comparator or LAMBDA
+            stop = resolver.resolve(report, observation, receipt, owner, assembly, sources, selection)
         else:
             require(identity == baseline, 'Factory evidence differs across runs')
         receipts[tag] = receipt
@@ -254,6 +261,10 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
                 'Nested factory differs from the original class or linked diagnostic')
         stop['class_failure_locations'] = locations
     stop = dict(stop, corroboration=receipts)
+    if comparator:
+        # The bodies already exist. Only the shared serializable factory is missing.
+        return dict(kind='serializable-comparator', stop=stop, routing=stop['routing'], native=None,
+                    request=None)
     request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods)
     if request.get('factory_only'):
         return dict(kind='static-lambda-factory', stop=stop, routing=stop['routing'], request=request, native=None)

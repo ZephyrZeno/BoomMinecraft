@@ -35,6 +35,14 @@ def contract():
                 generated_name=K.OWNER + S.C.MARKER + '003d', constant=61, binding_label='boom_batch_call_6353_61_186')
 
 
+def integer_contract():
+    p = contract()
+    p.update(captures=[K.TO_INT], factory_descriptor=K.INT_FACTORY,
+             implementation_arguments=[K.TO_INT, K.OBJECT, K.OBJECT])
+    p['implementation'].update(name='lambda$comparingInt$xyz$1', descriptor=K.INT_IMPL)
+    return p
+
+
 class GeneratedComparator(unittest.TestCase):
     def setUp(self):
         self.plan = contract()
@@ -49,6 +57,25 @@ class GeneratedComparator(unittest.TestCase):
         self.assertEqual([o['pc'] for o in ops[2]], [0, 1, 4, 6, 8, 11])
         self.assertEqual([o['opcode'] for o in ops[3]][-3:], [83, 183, 176])
         self.assertEqual(self.blob, S.generated_class(copy.deepcopy(self.plan)))
+
+    def test_integer_extractor_survives_generation_and_serialization(self):
+        p = integer_contract()
+        blob = S.generated_class(p)
+        raw = S.C.I.Source(blob)
+        ops = S.verify(blob, p)
+        self.assertEqual(raw.fields[0]['descriptor'], K.TO_INT)
+        self.assertEqual([m['descriptor'] for m in raw.methods],
+                         ['(' + K.TO_INT + ')V', K.INT_FACTORY, K.SAM, S.REPLACE])
+        self.assertEqual(raw.member(ops[2][4]['operand']['Constant'])['descriptor'], K.INT_IMPL)
+        self.assertEqual(S.serialized_strings(p)[5], K.INT_IMPL)
+        self.assertRaises(ValueError, S.verify, self.blob, p)
+        self.assertRaises(ValueError, S.verify, blob, self.plan)
+
+    def test_crossed_extractor_descriptors_are_rejected(self):
+        p = integer_contract()
+        for k in ('implementation', 'implementation_arguments', 'captures', 'factory_descriptor'):
+            with self.subTest(k=k), self.assertRaises(ValueError):
+                S.generated_class(dict(p, **{k: self.plan[k]}))
 
     def test_alternate_bootstraps_are_rejected(self):
         for k, v in [('bootstrap_flags', 1), ('bootstrap_flags', 7), ('bridges', [K.SAM]),

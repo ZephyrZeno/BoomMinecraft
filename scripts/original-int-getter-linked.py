@@ -32,6 +32,47 @@ def project(method, raw, layout, maps):
     return dict(site=site, rows=record['rows'], owner=method['Class'], code=method['Code_SHA256'])
 
 
+def project_static_int(method, raw, layout, maps):
+    """Bind (LOwner;)I to aload_0, getfield on Owner and ireturn."""
+    sites = FIELDS.plan(method, raw, layout, maps)
+    code = raw.code(raw.methods[method['declared_slot']])
+    require(method['access'] & 0x528 == 8 and method['descriptor'] == f'(L{raw.name};)I'
+            and method['max_stack'] == code['max_stack'] == 1
+            and method['max_locals'] == code['max_locals'] == 1
+            and not method['original_handlers'] and not code['handlers']
+            and len(sites) == 1 and len(code['bytes']) == 5
+            and code['bytes'][:2] == b'\x2a\xb4' and code['bytes'][-1] == 0xac,
+            'Expected a static int reader taking its declaring type')
+    site, = sites
+    require(site['field']['descriptor'] == 'I' and not site['reference']
+            and site['storage_bytes'] == 4, 'Expected a declared int field')
+    record, = [m for m in maps if m['id'] == site['map_id']]
+    return dict(site=site, rows=record['rows'], owner=method['Class'], code=method['Code_SHA256'],
+                static_receiver=raw.name)
+
+
+def _static_entry(image, symbols, materialized, method):
+    """Follow initialization, including its failure exit, before forwarding argv."""
+    name = f"boom_m{method['UID']}"
+    start = symbols[name]
+    code = bytearray.fromhex('4883ec48 48894c2430 4889542438 488d0d')
+
+    def relative(target):
+        code.extend(struct.pack('<i', symbols[target] - start - len(code) - 4))
+
+    relative(f"boom_class{method['Class']}")
+    code.extend(bytes.fromhex('488b542430 e8'))
+    relative('boom_class_ensure32')
+    code.extend(bytes.fromhex('85c0 7404 33c0 eb0f 488b4c2430 488b542438 e8'))
+    relative(name + '_body')
+    code.extend(bytes.fromhex('4883c448 c3'))
+    ends = [hi for lo, hi, _ in materialized['runtime_functions'] if lo == start]
+    require(start > 0 and ends == [start + len(code)]
+            and image.virtual_section(start, len(code))['flags'] & 0xa0000000 == 0x20000000
+            and image.at(start, len(code)) == code, 'Wrong static field reader entry')
+    return start
+
+
 def _field_map(image, symbols, site, rows):
     """Check the actual RIP-relative adapter operands and all runtime receiver offsets."""
     start = symbols[site['label']]
@@ -67,9 +108,20 @@ def _field_map(image, symbols, site, rows):
 def verify(image, symbols, materialized, method, assembly, plan):
     """Match the current one-local x64 frame through the normal return and exception branch."""
     site = plan['site']
-    kind = GETTER.shape(method['descriptor'])
+    static = 'static_receiver' in plan
+    if static:
+        owner = plan['static_receiver']
+        require(method['access'] & 0x528 == 8 and method['descriptor'] == f'(L{owner};)I'
+                and site['field']['owner'] == owner and method['max_locals'] == 1
+                and not method['original_handlers'], 'Different static reader or receiver')
+        result_type = 'I'
+    else:
+        require(not method['access'] & 8 and method['descriptor'].startswith('()'),
+                'Expected an instance reader')
+        result_type = method['descriptor'][2:]
+    kind = GETTER.shape('()' + result_type)
     require(kind is not None and kind.slots == method['max_stack'] and site['reference'] is kind.reference
-            and site['storage_bytes'] == kind.width and site['field']['descriptor'] == method['descriptor'][2:],
+            and site['storage_bytes'] == kind.width and site['field']['descriptor'] == result_type,
             'Getter return type differs from the linked field plan')
     require(method['UID'] == site['caller'] and method['Class'] == plan['owner']
             and method['Code_SHA256'] == plan['code'] and method['emitted_PCs'] == [0, 1, 4]
@@ -84,6 +136,12 @@ def verify(image, symbols, materialized, method, assembly, plan):
     body = image.at(start, end - start)
     spans = STEPS._trace(body, uid, method['emitted_PCs'], assembly)
     _, lo, hi = spans[0]
+    if static:
+        _static_entry(image, symbols, materialized, method)
+        # Copy argv[0] into the only local immediately before the PC 0 marker.
+        require(body[:lo].endswith(bytes.fromhex('488b9424 08010000 488b02 48898424 c0000000 '
+                                               'c78424 e8000000 00000000')),
+                'Static field receiver is not the first argument')
     # The single receiver local is at +192, the operand at +200 and Context32 at +48.
     require(body[lo:hi] == bytes.fromhex('488b8424 c0000000 48898424 c8000000'),
             'Different receiver local or operand')
