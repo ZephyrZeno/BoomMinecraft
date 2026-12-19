@@ -14,11 +14,39 @@ def _load(name):
 BATCH = _load('original-method-batch-linked')
 CTORS = _load('original-constructor-family-linked')
 ADAPTERS = _load('original-dispatch-adapters-linked')
+MIXED = _load('original-mixed-call-path')
 require = BATCH.require
+DISPATCH_KINDS = {182: 'virtual-dispatch', 185: 'interface-dispatch'}
+
+
+def _receivers(call, method, site, tables, by_id):
+    """Interface calls can name the declaration only through their dispatch site."""
+    opcode = call['opcode']
+    interface = opcode == 185
+    require(site and DISPATCH_KINDS.get(opcode) == call['kind'] and site['opcode'] == opcode
+            and site['constant'] == call['constant'] and method['UID'] in site['caller_methods']
+            and site['caller_class'] == method['Class'] and site['class_sha256'] == method['Class_SHA256']
+            and site['descriptor'] == call['member']['descriptor']
+            and site['dispatch']['interface'] is interface and call['member']['interface'] is interface,
+            'Mismatched dispatch declaration')
+    resolved = site['resolved_method']
+    require(type(resolved) is int and resolved >= 0
+            and (interface or 'target' in call) and call.get('target', resolved) == resolved,
+            'Different resolved method')
+    table = tables.get(str(site['table']))
+    require(table and table['id'] == site['table'] and table['resolved_method'] == resolved
+            and table['interface'] is interface, 'Mismatched receiver table')
+    targets = {row['target'] for row in table['rows'] if not row['error'] and row['target'] in by_id}
+    for target in targets:
+        body = by_id[target]
+        require(not body['access'] & 8 and body['name'] != '<init>'
+                and all(call['member'][key] == body[key] for key in ('name', 'descriptor')),
+                'Incompatible dispatch implementation')
+    return targets
 
 
 def project(root, methods, calls, selected, sites, tables):
-    """Require a complete, reachable set of original instance methods with no handlers."""
+    """Require a complete, reachable set of original methods with no handlers."""
     by_id = {m['UID']: m for m in methods}
     require(root in by_id and len(by_id) == len(methods)
             and set(selected) == set(calls) == {str(uid) for uid in by_id},
@@ -30,12 +58,13 @@ def project(root, methods, calls, selected, sites, tables):
     for uid, method in by_id.items():
         code = bytes.fromhex(method['Code_hex'])
         item = selected[str(uid)]
-        require(not method['access'] & 0x528 and not method['original_handlers']
+        require(not method['access'] & 0x520 and not method['original_handlers']
+                and not (uid in constructors and method['access'] & 8)
                 and method['name'] != '<clinit>' and item['class_id'] == method['Class']
                 and item['source_sha256'] == method['Class_SHA256']
                 and item['code_sha256'] == method['Code_SHA256'] == sha256(code).hexdigest()
                 and all(item[k] == method[k] for k in ('name', 'descriptor')),
-                'Expected a selected original instance body without handlers')
+                'Expected a selected original body without handlers')
         ops = list(BATCH.IR.stream(code))
         require([op['pc'] for op in ops] == method['emitted_PCs'], 'Incomplete method trace')
         invokes = [op for op in ops if 182 <= op['opcode'] <= 186]
@@ -45,25 +74,19 @@ def project(root, methods, calls, selected, sites, tables):
             require(opcode != 186 and (uid, pc, op['next'], opcode, cp) ==
                     tuple(call[k] for k in ('caller', 'PC', 'end_PC', 'opcode', 'constant')),
                     'Invocation differs from original Code')
-            target, label = call['target'], call['label']
-            if call['kind'] == 'virtual-dispatch':
-                site = sites.get(label)
-                require(opcode in (182, 185) and site and site['opcode'] == opcode
-                        and site['constant'] == cp and uid in site['caller_methods']
-                        and site['caller_class'] == method['Class'] and site['resolved_method'] == target,
-                        'Mismatched dispatch declaration')
+            target, label = call.get('target'), call['label']
+            if call['kind'] in DISPATCH_KINDS.values():
+                edges[uid].update(_receivers(call, method, sites.get(label), tables, by_id))
                 used.add(label)
-                table = tables[str(site['table'])]
-                require(table['id'] == site['table'] and table['resolved_method'] == target,
-                        'Mismatched receiver table')
-                edges[uid].update(row['target'] for row in table['rows']
-                                  if not row['error'] and row['target'] in by_id)
             else:
-                require(call['kind'] == ('original-code' if target in by_id else 'selected')
+                require(type(target) is int and target >= 0
+                        and call['kind'] == ('original-code' if target in by_id else 'selected')
                         and label == f'boom_m{target}' and opcode in (182, 183, 184),
                         'Unexpected direct method target')
                 if target in by_id:
-                    require(opcode != 184 and (target not in constructors or opcode == 183)
+                    require(bool(by_id[target]['access'] & 8) == (opcode == 184)
+                            and call['defining_class'] == by_id[target]['Class']
+                            and (target not in constructors or opcode == 183)
                             and all(call['member'][k] == by_id[target][k] for k in ('name', 'descriptor')),
                             'Changed constructor or helper signature')
                     edges[uid].add(target)
@@ -96,15 +119,19 @@ def verify(image, symbols, material, assembly, *, root, methods, calls, changes,
     frames = {lo: hi for lo, hi, _ in material['runtime_functions']}
     require(material['verified'] and len(frames) == len(material['runtime_functions']),
             'Missing or ambiguous unwind data')
-    linked = []
+    linked, static_entries = [], {}
     for method in methods:
         uid = method['UID']
-        BATCH.ENTRIES.instance_entry(image, symbols, uid, method['access'], frames)
+        if method['access'] & 8:
+            row = dict(target=uid, label=f'boom_m{uid}', owner=method['Class'])
+            static_entries[str(uid)] = MIXED.static_entry(image, symbols, frames, row)
+        else:
+            BATCH.ENTRIES.instance_entry(image, symbols, uid, method['access'], frames)
         if calls[str(uid)]:
             linked.extend(BATCH.STEPS.verify(image, symbols, material, method, assembly, calls[str(uid)]))
     require(len({c['call_RVA'] for c in linked}) == len(linked), 'Overlapping call instructions')
-    virtual = [r for r in linked if r['kind'] == 'virtual-dispatch']
-    adapters = ADAPTERS.verify(image, symbols, virtual, sites) if sites else None
+    indirect = [r for r in linked if r['kind'] in DISPATCH_KINDS.values()]
+    adapters = ADAPTERS.verify(image, symbols, indirect, sites) if sites else None
     verified = BATCH.DISPATCH.verify_linked(image, symbols, dispatch, changes) if sites else None
     return dict(verified=True, graph=graph, entries=ordinary, constructors=created, calls=linked,
-                dispatch=verified, adapters=adapters, execution_inferred=False)
+                dispatch=verified, adapters=adapters, static_entries=static_entries, execution_inferred=False)
