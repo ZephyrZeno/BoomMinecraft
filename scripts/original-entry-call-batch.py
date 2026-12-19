@@ -96,36 +96,46 @@ def _array_clone(sources, caller, edge):
 
 
 def _final_receiver_parent(sources, caller, raw, cls, ref):
-    """Check a direct superclass declaration on the caller's own symbolic receiver."""
+    """Find the nearest inherited declaration on the caller's own symbolic receiver."""
     if (ref.get('interface') is not False or ref['name'].startswith('<')
             or cls['id'] != caller['ClassID'] or cls['origin'] != caller['origin']
             or cls['name'] != raw.name or raw.name != ref['owner']
             or raw.access != cls['access'] or raw.access & 0x600
             or not getattr(raw, 'parent', None) or raw.parent == raw.name):
         return None
-    parent = sources.lookup(cls['origin']['loader'], raw.parent)
-    if (not parent or parent['name'] != raw.parent or parent['id'] == cls['id']
-            or parent['origin'].get('generated') or parent['access'] & 0x210):
-        return None
-    same_package = (parent['origin']['loader'] == cls['origin']['loader']
-                    and parent['name'].rpartition('/')[0] == raw.name.rpartition('/')[0])
-    if not (parent['access'] & 1 or same_package):
-        return None
-    methods = sources.raw(parent).methods
-    hits = [i for i, m in enumerate(methods)
-            if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
-    require(len(hits) <= 1, 'Multiple matching superclass declarations')
-    if not hits:
-        return None
-    flags = methods[hits[0]]['access']
-    # A final class cannot have a more specific implementation. Package access
-    # requires both the package name and the defining loader to match.
-    if raw.access & 0x10 and (flags & 0x50f == 1 or same_package and flags & 0x50f in (0, 4)):
-        return parent, hits, 'final_receiver'
-    # The Methodref names the caller itself. Its receiver constraint therefore
-    # satisfies protected access even when the parent is in another package.
-    if flags & 0x51f == 0x14:
-        return parent, hits, 'protected_final_receiver'
+    # Resolve each parent with its child's defining loader. Only a final
+    # receiver rules out overrides along a previously unseen ancestor chain.
+    loader, name = cls['origin']['loader'], raw.parent
+    seen = {cls['id']}
+    same_package = True
+    while name:
+        parent = sources.lookup(loader, name)
+        if (not parent or parent['name'] != name or parent['id'] in seen
+                or parent['origin'].get('generated') or parent['access'] & 0x210):
+            return None
+        seen.add(parent['id'])
+        loader = parent['origin']['loader']
+        same_package &= (loader == cls['origin']['loader']
+                         and name.rpartition('/')[0] == raw.name.rpartition('/')[0])
+        if not (parent['access'] & 1 or same_package):
+            return None
+        ancestor = sources.raw(parent)
+        require(ancestor.name == name and ancestor.access == parent['access']
+                and len(ancestor.methods) == len(parent['method_ids']), 'Superclass inventory mismatch')
+        hits = [i for i, m in enumerate(ancestor.methods)
+                if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
+        require(len(hits) <= 1, 'Multiple matching superclass declarations')
+        if hits:
+            # Never bypass a shadowing declaration, even if it is inaccessible.
+            flags = ancestor.methods[hits[0]]['access']
+            if raw.access & 0x10 and (flags & 0x50f == 1 or same_package and flags & 0x50f in (0, 4)):
+                return parent, hits, 'final_receiver'
+            if flags & 0x51f == 0x14:
+                return parent, hits, 'protected_final_receiver'
+            return None
+        if not raw.access & 0x10:
+            return None
+        name = getattr(ancestor, 'parent', None)
     return None
 
 

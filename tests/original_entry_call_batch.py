@@ -294,6 +294,92 @@ class EntryCalls(unittest.TestCase):
         parent.origin['generated'] = True
         self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
 
+    def ancestor_call(self, *, access=1, middle_name='lib/Middle', owner='lib/Base'):
+        base = self.inherited_call(access=access, owner=owner)
+        middle = Fixture()
+        middle.name = middle.cls['name'] = middle_name
+        middle.cls.update(id=3, method_ids=[30])
+        middle.methods = [dict(name='other', descriptor='()V', access=1)]
+        middle.bodies = [b'\xb1']
+        self.src.parent, middle.parent = middle.name, base.name
+        classes = (self.src, middle, base)
+        self.src.lookup = lambda loader, name: next((r.cls for r in classes if r.name == name), None)
+        self.src.raw = lambda cls: next(r for r in classes if r.cls is cls)
+        return middle, base
+
+    def test_final_receiver_uses_ancestor_code(self):
+        middle, base = self.ancestor_call()
+        base.access = base.cls['access'] = 0x421
+        edge, = self.discover()['calls']
+        self.assertEqual((edge['final_receiver'], edge['defining_class'], edge['target']), (1, 2, 20))
+        self.assertEqual(edge['member']['owner'], self.src.name)
+        self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+
+    def test_intermediate_override_is_first(self):
+        middle, _ = self.ancestor_call()
+        middle.methods[0]['name'] = 'parent'
+        edge, = self.discover()['calls']
+        self.assertEqual((edge['defining_class'], edge['target']), (3, 30))
+
+    def test_intermediate_overload_is_not_an_override(self):
+        middle, _ = self.ancestor_call()
+        middle.methods[0].update(name='parent', descriptor='(I)V')
+        self.assertEqual(self.discover()['calls'][0]['target'], 20)
+
+    def test_intermediate_ineligible_method_stops_lookup(self):
+        for access in (0, 2, 9, 0x101, 0x401):
+            with self.subTest(access=access):
+                middle, _ = self.ancestor_call()
+                middle.methods[0].update(name='parent', access=access)
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_no_fixed_target_through_open_class(self):
+        self.ancestor_call()
+        self.src.access = self.src.cls['access'] = 0x20
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_ancestor_selected_code_is_still_checked(self):
+        _, base = self.ancestor_call()
+        self.selection['selected_methods']['20'] = dict(class_id=2, name='parent', descriptor='()V',
+            code_sha256=hashlib.sha256(base.bodies[0]).hexdigest(), source_sha256=base.origin['sha256'])
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'selected')
+        base.bodies[0] = b'\x00\xb1'
+        self.assertRaises(ValueError, self.discover)
+
+    def test_parent_loader_resolves_its_own_parent(self):
+        middle, base = self.ancestor_call()
+        middle.origin['loader'] = base.origin['loader'] = 'bootstrap'
+        previous = self.src.lookup
+        self.src.lookup = lambda loader, name: (None if name == base.name and loader != 'bootstrap'
+                                                 else previous(loader, name))
+        self.assertEqual(self.discover()['calls'][0]['target'], 20)
+
+    def test_ancestor_package_access_checks_the_whole_path(self):
+        for name, loader in [('lib/Middle', 'vanilla-application'), ('app/Middle', 'platform')]:
+            with self.subTest(name=name, loader=loader):
+                middle, _ = self.ancestor_call(access=0, middle_name=name, owner='app/Base')
+                middle.origin['loader'] = loader
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+        self.ancestor_call(access=0, middle_name='app/Middle', owner='app/Base')
+        self.assertEqual(self.discover()['calls'][0]['target'], 20)
+
+    def test_cycle_and_missing_ancestor_do_not_bind(self):
+        for parent in ('app/T', 'lib/Middle', 'lib/Missing'):
+            with self.subTest(parent=parent):
+                middle, _ = self.ancestor_call()
+                middle.parent = parent
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_changed_intermediate_inventory(self):
+        middle, _ = self.ancestor_call()
+        middle.cls['method_ids'].clear()
+        self.assertRaises(ValueError, self.discover)
+
+    def test_generated_ancestor_does_not_bind(self):
+        _, base = self.ancestor_call()
+        base.origin['generated'] = True
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
     def test_requires_real_original_input(self):
         self.src.origin['generated'] = True
         with self.assertRaises(ValueError):
