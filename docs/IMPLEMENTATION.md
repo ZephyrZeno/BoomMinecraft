@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 校验注册表字段读取与返回对象的整数回调（v1271）
+
+[字段读取检查](../scripts/original-interface-getter-path.py)现在同时核对虚方法调用和接口调用。对每个调用点，检查器会重新读取原始字节码，核对方法声明、分派目标、字段宽度和各接收类的布局。当前可执行文件保留了旋转掩码的 32 位读取。`Registry.register` 和 `Registry.registerForHolder` 共用一张分派表，`MappedRegistry` 及其子类 `DefaultedMappedRegistry` 都从偏移 0 读取 64 位注册表键引用。
+
+[静态回调翻译](../scripts/normal-lambda-static-cohort-source.py)新增无捕获的 `IntFunction<T>`，要求实现方法直接接收 `int`、返回类型与实例化签名完全一致。[桥接检查](../scripts/linked-consumer-bridge.py)核对 32 位参数和 64 位引用返回值。保留独立的数组构造与索引检查，拒绝不匹配的类型和捕获参数。
+
+新增 16 项测试。全量 4,196 项与其中的 872 项专项测试均通过。
+
 ## 核对继承字段的实际读取位置（v1270）
 
 [字段读取检查](../scripts/original-getter-group-linked.py)现在可以逐个核对分派表中指向同一方法的对象类型。子类继承方法后，字段在内存中的偏移可能发生变化。检查器按声明类和字段编号定位字段，核对名称、类型、访问标记与各自的布局，再检查引用区边界和读取宽度。子类自行重写方法时，检查器会跳过指向其他实现的分派记录。

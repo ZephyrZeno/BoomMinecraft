@@ -67,6 +67,76 @@ class InterfaceGetterPath(unittest.TestCase):
                          class_failure_locations={45: self.stop['context_location']})
         self.assertRaises(ValueError, self.run_plan)
 
+    def as_virtual(self):
+        self.body = bytes.fromhex('2a b60005 57 2a b60005 b0')
+        digest = sha256(self.body).hexdigest()
+        self.host['Code_SHA256'] = self.selection['selected_methods']['70']['code_sha256'] = digest
+        self.sources.classes[9] = dict(id=9, name='Row', method_ids=[29, 30])
+        member = dict(self.raw.member(5), owner='Row', interface=False)
+        self.raw.member = lambda cp: member if cp == 5 else None
+        self.stop['context_location'].update(member=deepcopy(member), operation=list(G.READ.FIELDS.IR.stream(self.body))[1])
+        self.label = 'boom_batch_call_12_5_182'
+        self.calls.update(label=self.label, PCs=[1, 6])
+        self.site.update(label=self.label, opcode=182, resolved_method=30,
+                         dispatch=dict(interface=False, symbolic_owner=9, resolved_owner=9,
+                                       receiver_constraint=9, resolved_index=1))
+        self.selection['selected_dispatch_sites'] = {self.label: self.site}
+        self.table.update(interface=False, resolved_method=30)
+
+    def test_virtual_reader_keeps_every_pc_and_dispatch_error(self):
+        self.as_virtual()
+        before = deepcopy(self.selection)
+        plan = self.run_plan()
+        self.assertEqual([(1, 4), (6, 9)], [(r['PC'], r['end_PC']) for r in plan['calls']])
+        self.assertEqual(plan['host']['emitted_PCs'], [0, 1, 4, 5, 6, 9])
+        self.assertEqual(plan['tables']['400']['rows'], self.table['rows'])
+        self.assertEqual(plan['generated_by_table'], {})
+        self.assertEqual(self.selection, before)
+        self.assertFalse(plan['execution_inferred'])
+
+    def test_virtual_initializer_uses_inner_caller(self):
+        self.as_virtual()
+        self.host['already_selected_Code'] = True
+        self.stop.update(failures=[dict(kind=0xb001, UID=70, PC=1, depth=3, class_id=47)],
+                         class_failure_locations={'47': self.stop['context_location']},
+                         original_Context=dict(UID=120, PC=3), context_location=None)
+        self.assertEqual(self.run_plan()['host']['UID'], 70)
+
+    def test_virtual_wrong_declaration_slot(self):
+        self.as_virtual()
+        for slot in (0, -1, 2, True):
+            with self.subTest(slot=slot), self.assertRaises(ValueError):
+                self.site['dispatch']['resolved_index'] = slot
+                self.run_plan()
+
+    def test_virtual_receiver_constraint(self):
+        self.as_virtual()
+        self.site['dispatch']['receiver_constraint'] = 8
+        self.assertRaises(ValueError, self.run_plan)
+
+    def test_virtual_member_cannot_be_interface(self):
+        self.as_virtual()
+        self.raw.member(5)['interface'] = True
+        self.stop['context_location']['member']['interface'] = True
+        self.assertRaises(ValueError, self.run_plan)
+
+    def test_virtual_rejects_incomplete_pc_list(self):
+        self.as_virtual()
+        self.calls['PCs'] = [1]
+        self.assertRaises(ValueError, self.run_plan)
+
+    def test_virtual_and_interface_do_not_share_a_constant(self):
+        self.as_virtual()
+        self.body = bytes.fromhex('2a b60005 57 2a b900050100 b0')
+        digest = sha256(self.body).hexdigest()
+        self.host['Code_SHA256'] = self.selection['selected_methods']['70']['code_sha256'] = digest
+        self.assertRaises(ValueError, self.run_plan)
+
+    def test_virtual_rejects_wrong_target(self):
+        self.as_virtual()
+        self.table['rows'][0]['target'] = 29
+        self.assertRaises(ValueError, self.run_plan)
+
     def test_repeated_calls_and_error_row(self):
         plan = self.run_plan()
         self.assertEqual([(r['PC'], r['end_PC']) for r in plan['calls']], [(1, 6), (8, 13)])

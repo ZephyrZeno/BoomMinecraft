@@ -75,7 +75,7 @@ def project(records, normal, changes, inherited, selection, before, after):
     validate = CLOCK.domain if clock else None
     if not clock and family in (CONSUMER, TO_INT, INT_FUNCTION, LONG_UNARY, HANDLER, THREAD_FACTORY, ACTION):
         cohort = _load('normal-lambda-static-cohort-source')
-        validate = {INT_FUNCTION: cohort.array_int_function, TO_INT: cohort.reference_to_int,
+        validate = {INT_FUNCTION: cohort.int_function, TO_INT: cohort.reference_to_int,
                     ACTION: cohort.privileged_action, LONG_UNARY: cohort.long_unary, CONSUMER: cohort.reference_consumer,
                     HANDLER: cohort.thread_handler, THREAD_FACTORY: cohort.thread_factory}[family]
     targets, fallback, sites, edges = {}, {}, [], []

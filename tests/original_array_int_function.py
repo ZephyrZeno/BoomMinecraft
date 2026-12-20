@@ -1,4 +1,4 @@
-"""Static IntFunction factories that produce reference arrays or index into them."""
+"""Static IntFunction factories producing object references and arrays."""
 import unittest
 
 import original_static_lambda as fixture
@@ -75,6 +75,74 @@ def array_factory():
     sam.update(code_length=6)
     data[4]['selected_methods']['13']['descriptor'] = target
     return data
+
+
+def object_mapper():
+    data = array_factory()
+    plan = data[0][0]['contract']
+    target = '(I)' + ELEMENT
+    plan.update(instantiated_descriptor=target, instantiated_result=ELEMENT, implementation_result=ELEMENT)
+    plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = target
+    data[4]['selected_methods']['13']['descriptor'] = target
+    del data[1]['per_record']['20']['type_ids'][ARRAY]
+    del data[1]['original_array_types']
+    return data
+
+
+class ReferenceIntFunction(unittest.TestCase):
+    def test_noncapturing_object_mapper(self):
+        data = object_mapper()
+        record = data[0][0]
+        plan = record['contract']
+        self.assertTrue(F.reference_int_function(plan))
+        self.assertFalse(F.array_int_function(plan))
+        self.assertTrue(F.domain(plan))
+        raw = F.C.I.Source(F.generated_class(plan))
+        self.assertFalse(raw.fields)
+        body = raw.code(raw.methods[2])['bytes']
+        ops = list(F.C.I.stream(body))
+        self.assertEqual([(r['pc'], r['opcode']) for r in ops], [(0, 21), (2, 184), (5, 176)])
+        self.assertEqual(body[1], 1)
+        self.assertEqual(raw.member(ops[1]['operand']['Constant'])['descriptor'], '(I)' + ELEMENT)
+        self.assertEqual(fixture.S.check_bindings(record, BINDINGS, data[1]), BINDINGS)
+        self.assertEqual(fixture.L.project(*data)['edges'], [(40, 7), (41, 40), (42, 13)])
+
+    def test_mapper_argument_and_result_are_distinct(self):
+        for desc, bad in [('I', 5), (ELEMENT, 9), (ELEMENT, None), ('I', True), ('I', 3), (ELEMENT, -1)]:
+            data = object_mapper()
+            data[1]['per_record']['20']['type_ids'][desc] = bad
+            with self.subTest(desc=desc, bad=bad), self.assertRaises(ValueError):
+                fixture.S.check_bindings(data[0][0], BINDINGS, data[1])
+
+    def test_reject_wrong_target_type_and_missing_ordinary_method(self):
+        for section, key, value in [('implementation_member', 'descriptor', '(I)Ljava/lang/Object;'),
+                                    ('implementation', 'reference_kind', 5),
+                                    ('ordinary_target', 'CallerSensitive', True),
+                                    ('ordinary_target', 'signature_polymorphic', True),
+                                    ('implementation_member', 'access', 0x108)]:
+            data = object_mapper()
+            plan = data[0][0]['contract']
+            plan[section][key] = value
+            with self.subTest(section=section, key=key):
+                self.assertFalse(F.reference_int_function(plan))
+                with self.assertRaises(ValueError):
+                    fixture.L.project(*data)
+
+    def test_mapper_does_not_box_or_narrow(self):
+        plan = object_mapper()[0][0]['contract']
+        for key, bad in [('sam_arguments', ['J']), ('implementation_arguments', ['Ljava/lang/Integer;']),
+                         ('captures', [ARRAY]), ('instantiated_result', 'Ljava/lang/Object;'),
+                         ('primitive_type_adaptation', 'boxing'), ('sam_result', ELEMENT)]:
+            with self.subTest(key=key):
+                self.assertFalse(F.int_function(dict(plan, **{key: bad})))
+
+    def test_mapper_rejects_bad_descriptors_and_array_results(self):
+        for bad in ('V', '[I', 'L;', 'Lfoo//Bar;', 'Lfoo.Bar;', ARRAY):
+            plan = object_mapper()[0][0]['contract']
+            plan.update(instantiated_result=bad, implementation_result=bad, instantiated_descriptor='(I)' + bad)
+            plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = '(I)' + bad
+            with self.subTest(result=bad):
+                self.assertFalse(F.reference_int_function(plan))
 
 
 class ArrayIntFunction(unittest.TestCase):

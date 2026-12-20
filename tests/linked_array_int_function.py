@@ -3,7 +3,7 @@ from struct import pack, pack_into
 import unittest
 
 from linked_consumer_bridge import bridge, emit_callback_exit
-from original_array_int_function import array_factory, batch, ARRAY, BINDINGS, ELEMENT
+from original_array_int_function import array_factory, batch, object_mapper, ARRAY, BINDINGS, ELEMENT
 
 
 class Image:
@@ -112,6 +112,36 @@ class Image:
 
     def verify(self):
         return bridge.verify_array_int_function(self, self.symbols, self.record, BINDINGS, self.factory)
+
+
+class LinkedReferenceMapper(unittest.TestCase):
+    @staticmethod
+    def verify(image):
+        return bridge.verify_reference_int_function(image, image.symbols, image.record, BINDINGS, image.factory)
+
+    def test_object_mapper_passes_int_and_returns_reference(self):
+        image = Image(factory=True)
+        image.record = object_mapper()[0][0]
+        result = self.verify(image)
+        self.assertEqual((result['argument_slot'], result['argument_bits'], result['capture_offsets']), (0, 32, []))
+        self.assertEqual((result['result'], result['result_bits'], result['call_PC']), (ELEMENT, 64, 2))
+        self.assertEqual(result['failure_branches'], 6)
+        self.assertFalse(result['execution_inferred'])
+        with self.assertRaises(ValueError):
+            image.verify()
+
+    def test_array_and_capture_bridges_do_not_match_mapper(self):
+        for image in (Image(factory=True), Image(), Image(bounded=True)):
+            with self.assertRaises(ValueError):
+                self.verify(image)
+
+    def test_reject_changed_argument_return_or_exception_path(self):
+        for label, pos in [('pc0', 7), ('pc2', 7), ('index', 4), ('index', 11), ('save', 0), ('done', 1)]:
+            image = Image(factory=True)
+            image.record = object_mapper()[0][0]
+            image.blocks[image.symbols['boom_m42_body']][image.offsets[42, label] + pos] ^= 8
+            with self.subTest(label=label, pos=pos), self.assertRaises(ValueError):
+                self.verify(image)
 
 
 class LinkedArrayIndex(unittest.TestCase):

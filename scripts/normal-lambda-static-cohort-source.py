@@ -72,7 +72,7 @@ def reference_to_int(plan):
 
 
 def array_int_function(plan):
-    """Match (int) -> T[] or an indexed read from a captured T[] with optional int."""
+    """Match an array factory or an indexed read from a captured reference array."""
     result = plan.get('instantiated_result')
     captures = plan.get('captures')
     if not isinstance(result, str):
@@ -86,8 +86,22 @@ def array_int_function(plan):
         array = '[' + element
         if captures not in ([array], [array, 'I']):
             return False
-    if not re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', element):
-        return False
+    return bool(re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', element)) and _int_function(plan, captures, result)
+
+
+def reference_int_function(plan):
+    """Match a noncapturing static (int) -> T without a cast, boxing or array conversion."""
+    result = plan.get('instantiated_result')
+    return (plan.get('captures') == [] and isinstance(result, str)
+            and bool(re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', result))
+            and _int_function(plan, [], result))
+
+
+def int_function(plan):
+    return array_int_function(plan) or reference_int_function(plan)
+
+
+def _int_function(plan, captures, result):
     prefix = '(' + ''.join(captures)
     interface = 'java/util/function/IntFunction'
     impl = plan.get('implementation', {})
@@ -192,7 +206,7 @@ def thread_factory(plan):
 
 
 def domain(plan):
-    if array_int_function(plan) or reference_to_int(plan):
+    if int_function(plan) or reference_to_int(plan):
         return True
     if reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):
         return True
@@ -214,7 +228,7 @@ def site(sources,host,constant):
     elif (C.method_type(raw,args[0]) == '(I)Ljava/lang/Object;'
           and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/function/IntFunction;')):
         plan = E.primitive_site(sources,host,constant)
-        require(array_int_function(plan), 'Expected an IntFunction returning a reference array or indexing a captured array')
+        require(int_function(plan), 'Expected a supported static IntFunction with an exact reference result')
     elif C.method_type(raw,args[0])=='(J)J':
         plan=E.primitive_site(sources,host,constant)
         require(long_unary(plan),'Expected a noncapturing exact LongUnaryOperator')

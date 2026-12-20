@@ -22,7 +22,7 @@ def _supported(plan):
     if plan['interface']['name'] == 'java/util/concurrent/ThreadFactory':
         return M.STATIC.F.OLD.F.thread_factory(plan)
     if plan['interface']['name'] == 'java/util/function/IntFunction':
-        return M.STATIC.F.OLD.F.array_int_function(plan)
+        return M.STATIC.F.OLD.F.int_function(plan)
     if plan['captures']:
         return False
     if plan['interface']['name'] == 'java/security/PrivilegedAction':
@@ -154,6 +154,13 @@ def check_bindings(record, bindings, normal):
     if plan['interface']['name'] == 'java/util/function/IntFunction':
         M.member_layout(record)
         ids = normal['per_record'][str(record['type_id'])]['type_ids']
+        if M.STATIC.F.OLD.F.reference_int_function(plan):
+            result = plan['implementation_result']
+            require(all(type(ids.get(d)) is int and ids[d] >= 0 for d in (result, 'I'))
+                    and ids['I'] != ids[result] and ids['I'] not in bindings.values()
+                    and bindings.get(result[1:-1], ids[result]) == ids[result],
+                    'Invalid original IntFunction argument or result type')
+            return _bindings(record, bindings, normal)
         if plan['captures']:
             array, element = plan['captures'][0], plan['implementation_result']
         else:

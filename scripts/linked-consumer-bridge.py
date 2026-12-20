@@ -381,16 +381,28 @@ def verify_thread_factory(image, symbols, record, bindings, factory):
 
 def verify_array_int_function(image, symbols, record, bindings, factory):
     """Verify the erased apply bridge for either array creation or array indexing."""
+    return _verify_int_function(image, symbols, record, bindings, factory, array=True)
+
+
+def verify_reference_int_function(image, symbols, record, bindings, factory):
+    """Verify an exact int argument and a non-array object result through erased apply."""
+    return _verify_int_function(image, symbols, record, bindings, factory, array=False)
+
+
+def _verify_int_function(image, symbols, record, bindings, factory, *, array):
     p = record['contract']
     member, target = p['implementation_member'], p['implementation']
     ctor, create, sam = record['methods']
     iface, signature = 'java/util/function/IntFunction', ('apply', '(I)Ljava/lang/Object;')
     result, captures = p['implementation_result'], p['captures']
     count = len(captures)
-    if captures:
+    if not array:
+        _need(captures == [], 'Expected a noncapturing object mapper')
         element = result
-        array = '[' + element
-        _need(captures in ([array], [array, 'I']), 'Expected an array and optional int capture')
+    elif captures:
+        element = result
+        descriptor = '[' + element
+        _need(captures in ([descriptor], [descriptor, 'I']), 'Expected an array and optional int capture')
     else:
         _need(captures == [] and result.startswith('['), 'Expected a noncapturing array factory')
         element = result[1:]
@@ -413,6 +425,8 @@ def verify_array_int_function(image, symbols, record, bindings, factory):
           and [m['code_length'] for m in record['methods']] == [5 + 6 * count, 8 + 2 * count, 6 + 4 * count],
           'Expected a static IntFunction with an exact int argument and reference result')
     proof = _captured_call(image, symbols, record, factory, integer=True)
+    if not array:
+        return dict(proof, argument_slot=0, argument_bits=32, result=result, result_bits=64)
     if not captures:
         return dict(proof, length_slot=0, length_bits=32, result=result, result_bits=64)
     return dict(proof, index_slot=count, index_bits=32, result=result, result_bits=64)
