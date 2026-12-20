@@ -10,6 +10,10 @@ spec = importlib.util.spec_from_file_location(
     'retained_imports', Path(__file__).resolve().parents[1] / 'scripts/original-retained-virtual-imports.py')
 V = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(V)
+impl_spec = importlib.util.spec_from_file_location(
+    'retained_lambda_impl', Path(__file__).resolve().parents[1] / 'scripts/original-static-lambda-implementation-linked.py')
+L = importlib.util.module_from_spec(impl_spec)
+impl_spec.loader.exec_module(L)
 
 
 class VirtualImports(unittest.TestCase):
@@ -139,6 +143,59 @@ class VirtualImports(unittest.TestCase):
                        exports=['boom_m80', self.label])
         data = dict(complete_COFF_equal=True, exports=[record])
         return request, path, methods, data
+
+    def callback(self):
+        _, path, code, constraints = self.group()
+        self.method.update(access=0x100a, name='callback', descriptor='(LChild;)V')
+        previous = self.selection
+        current = deepcopy(previous)
+        current['selected_methods']['80'] = dict(class_id=12, name='callback', descriptor='(LChild;)V',
+            source_sha256=self.method['Class_SHA256'], code_sha256=self.method['Code_SHA256'])
+        site = path['sites'][self.label]
+        site.update(caller_class=12, constant=7, resolved_method=85, diagnostic=None,
+                    class_sha256=self.method['Class_SHA256'])
+        current['selected_dispatch_sites'][self.label] = site
+        calls = [dict(caller=80, PC=pc, opcode=182, constant=7, target=85, kind='virtual-dispatch',
+                      member=self.batch['virtual_sites'][0]['member']) for pc in (1, 5)]
+        request = dict(self.batch, implementation_ids=[80], calls=calls, inherited_final_calls=[])
+        factory = dict(receivers=[18], edges=[(100, 2), (101, 100), (102, 80)])
+        code['exports'].append('boom_m80_body')
+        constraints['imports'] = ['boom_t12']
+        return dict(methods=[self.method], previous=previous, selection=current, request=request,
+                    factory=factory, machine=self.machine, code=code, constraints=constraints)
+
+    def test_static_callback_keeps_every_instruction_and_one_adapter(self):
+        args = self.callback()
+        before = deepcopy(args)
+        plan = L.project_retained(**args)
+        self.assertEqual(args, before)
+        self.assertEqual([r['PC'] for r in plan['steps']], [1, 5])
+        self.assertEqual(plan['retained_group']['emitted'], [self.label])
+        self.assertEqual(plan['dispatch']['tables']['11']['rows'], self.table['rows'])
+        self.assertFalse(plan['retained_group']['linked'])
+
+    def test_callback_requires_same_receiver_methods_and_table(self):
+        args = self.callback()
+        args['selection']['selected_methods']['87']['name'] = 'replacement'
+        self.assertRaises(ValueError, L.project_retained, **args)
+        args = self.callback()
+        args['selection']['selected_dispatch_tables']['11']['rows'][1]['target'] = 85
+        self.assertRaises(ValueError, L.project_retained, **args)
+
+    def test_callback_rejects_changed_machine_dependencies(self):
+        for key, name in [('code', 'exports'), ('code', 'imports'), ('constraints', 'imports')]:
+            with self.subTest(key=key, name=name):
+                args = self.callback()
+                args[key][name].append('boom_unrelated')
+                self.assertRaises(ValueError, L.project_retained, **args)
+
+    def test_callback_requires_both_original_call_sites_and_their_factory(self):
+        args = self.callback()
+        args['request']['calls'].pop()
+        self.assertRaises(ValueError, L.project_retained, **args)
+        args = self.callback()
+        args['factory']['edges'][-1] = (102, 87)
+        self.assertRaises(ValueError, L.project_retained, **args)
 
     def test_one_group_definition_for_repeated_pcs(self):
         result = V.verify_group(*self.group())

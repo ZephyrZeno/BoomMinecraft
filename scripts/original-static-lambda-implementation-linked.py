@@ -24,6 +24,44 @@ def project(methods, selection, request, factory):
     return _project(methods, selection, request, factory, {})
 
 
+def project_retained(methods, previous, selection, request, factory, machine, *, code, constraints):
+    """Bind a static callback batch to existing invokevirtual tables before linking.
+
+    The compiler emits one binding per instruction. Grouping the methods can
+    replace several identical imports with one local adapter. Reconcile both
+    representations before accepting the grouped code and its constraint data.
+    """
+    retained = _load('original-retained-virtual-imports')
+    imports = retained.plan(request, methods, previous, machine)
+    plan = project(methods, selection, request, factory)
+    path = plan['dispatch']
+    require(path and imports['adapters'] and not imports['other_missing'],
+            'Expected a static callback with missing adapters and no other unresolved imports')
+    require(path['tables'] == imports['tables'], 'Callback receiver tables changed during grouping')
+    for table in path['tables'].values():
+        for row in table['rows']:
+            if row['target'] is not None:
+                uid = str(row['target'])
+                require(selection['selected_methods'].get(uid) == previous['selected_methods'][uid],
+                        'Retained callback receiver target changed')
+    group = retained.verify_group(imports, path, code, constraints)
+    for label in group['reused']:
+        require(path['sites'][label] == previous['selected_dispatch_sites'][label],
+                'Retained callback adapter changed')
+
+    bodies = {f"boom_m{m['UID']}{suffix}" for m in methods for suffix in ('', '_body')}
+    supplied = bodies | set(group['emitted'])
+    require(set(code['exports']) == supplied, 'Unexpected grouped callback definitions')
+    external = {name for unit in machine['units'] for name in unit['imports']} - supplied
+    dependencies = set(group['constraint_records']) | set(group['table_imports'])
+    require(set(code['imports']) == external | dependencies | {'boom_batch_virtual_invoke'},
+            'Grouped callback dependencies differ from the standalone methods')
+    owners = {'boom_t' + str(adapter['dispatch'][field]) for adapter in imports['adapters']
+              for field in ('symbolic_owner', 'receiver_constraint')}
+    require(set(constraints['imports']) == owners, 'Different callback receiver type dependencies')
+    return dict(plan, retained_group=group)
+
+
 def project_concat(sources, methods, previous, selection, request, factory, delta, machine, proof):
     """Rebuild concat sites in callback bodies from their original bootstrap and Code."""
     changes = delta['source_map_additions']
