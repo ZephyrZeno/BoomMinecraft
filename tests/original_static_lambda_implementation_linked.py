@@ -89,5 +89,113 @@ class FunctionImplementation(unittest.TestCase):
                               self.request, self.factory)
 
 
+class CallbackConcat(unittest.TestCase):
+    def setUp(self):
+        from original_entry_dispatch_batch import ClassFile
+        import original_method_call_plan as fixtures
+
+        descriptor = '(I)Ljava/lang/String;'
+        target = '(Ljava/lang/String;)Ljava/lang/Object;'
+        self.host = ClassFile('Host', 0, [(10, 'map', '(I)Ljava/lang/Object;', 4106,
+                                           '1a ba00020000 57 1a ba00020000 b80001 b0')])
+        data = ClassFile('Data', 1, [(20, 'put', target, 9, '2a b0')])
+        self.host.refs[1] = dict(owner='Data', name='put', descriptor=target, interface=False)
+        self.files = {f.name: f for f in (self.host, data)}
+        self.classes = [self.host.cls, data.cls]
+        self.previous = {'20': data.selection(0)}
+        self.methods, self.added = [], {}
+        self.summary = dict(string_concat=dict(bootstrap=dict(conversion_methods={}), abi=1,
+                                               pool_bytes=M.CONCAT.HEADER.size, context_bytes=32,
+                                               source_layout={}))
+        bootstrap = M.CALLS.CONCAT
+        factory = dict(name='makeConcat', owner=bootstrap.OWNER, reference_kind=6,
+                       interface=False, descriptor=bootstrap.BOOTSTRAPS['makeConcat'])
+        self.source = dict(bootstrap=factory, descriptor=descriptor, arguments=[])
+        self.host.symbol = {2: dict(InvokeDynamic=self.source)}.__getitem__
+        start = M.CALLS.SOURCE._method(self, self.host.cls, 0, self.previous)[0]
+        self.request = M.CALLS.SOURCE.discover_roots(self, dict(selected_methods=self.previous), [start])
+        self.request.update(dispatch_rows_pruned=False, implementation_ids=[10], inherited_final_calls=[])
+        fixtures.ExpandedCalls.add(self, self.host, 0)
+        self.label = label = 'boom_batch_call_0_2_186'
+        binding = dict(kind='invokedynamic', caller_method=10, caller_class=0, opcode=186, constant=2,
+                       label=label, descriptor=descriptor, resolved_method=None,
+                       protocol=factory['owner'] + '.' + factory['name'] + factory['descriptor'])
+        self.methods[0]['bindings'] = [binding, deepcopy(binding)]
+        self.site = dict(label=label, source=deepcopy(self.source), class_sha256=start['origin']['sha256'],
+                         caller_methods=[10], caller_class=0, constant=2, descriptor=descriptor,
+                         opcode=186, diagnostic=None, plan=bootstrap.expand(self.source, {}, {}, bootstrap.parser()))
+        self.current = dict(selected_methods=self.previous | self.added, dispatch_rows_pruned=False,
+                            selected_String_concat_sites={label: self.site})
+        self.changes = dict(selected_methods=self.added, selected_dispatch_sites={},
+                            selected_String_concat_sites={label: deepcopy(self.site)},
+                            selected_concat_data_sha256={label: '4' * 64})
+        self.machine = dict(verified=True, complete_COFF_equal=True, available_imports=['boom_m20'],
+                            diagnostic_imports=[], absent_imports=[label])
+        self.factory = dict(receivers=[3], edges=[[100, 9], [101, 100], [102, 10]])
+        self.caller = dict(UID=10, label=label, PCs=[1, 8], Code_SHA256=self.methods[0]['Code_SHA256'])
+        self.proof = dict(sites=[label], exports=[label + '_pool'], complete_cached_data_replay=True,
+                          original_recipe_and_conversions_replayed=True, writable_data=False,
+                          original_callers=[self.caller])
+
+    def raw(self, cls):
+        return self.files[cls['name']]
+
+    def lookup(self, loader, name):
+        if loader == 'bootstrap':
+            return self.files[name].cls
+
+    def project(self):
+        delta = dict(verified_unchanged_prefix_and_explicit_additions=True, source_map_additions=self.changes)
+        return M.project_concat(self, self.methods, dict(selected_methods=self.previous), self.current,
+                                self.request, self.factory, delta, self.machine, self.proof)
+
+    def test_concat_preserves_repeated_pcs_and_following_static_call(self):
+        plan = self.project()
+        self.assertEqual([(r['PC'], r['end_PC'], r['label']) for r in plan['steps']],
+                         [(1, 6, self.label), (8, 13, self.label), (13, 16, 'boom_m20')])
+        self.assertEqual(plan['concat']['proof']['exports'], [self.label + '_pool'])
+        self.assertIsNone(plan['dispatch'])
+
+    def test_unqualified_nested_factory_is_still_rejected(self):
+        self.assertRaises(ValueError, M.project, self.methods, self.current, self.request, self.factory)
+
+    def test_bootstrap_owner_must_match(self):
+        self.source['bootstrap']['owner'] = 'OtherFactory'
+        self.assertRaises(ValueError, self.project)
+
+    def test_reject_updated_recipe_with_stale_data(self):
+        self.site['plan']['parts'] = []
+        self.assertRaises(ValueError, self.project)
+        self.changes['selected_String_concat_sites'][self.label] = self.site
+        self.assertRaises(ValueError, self.project)
+
+    def test_reject_repeated_or_incomplete_caller_record(self):
+        self.proof['original_callers'].append(self.caller)
+        self.assertRaises(ValueError, self.project)
+        self.proof['original_callers'].pop()
+        self.caller['PCs'] = [1]
+        self.assertRaises(ValueError, self.project)
+
+    def test_reject_unrelated_caller_bytes(self):
+        self.caller['Code_SHA256'] = '0' * 64
+        self.assertRaises(ValueError, self.project)
+
+    def test_missing_external_binding_fails(self):
+        self.methods[0]['bindings'].pop()
+        self.assertRaises(ValueError, self.project)
+
+    def test_original_static_destination_must_match(self):
+        self.request['calls'][-1]['target'] = 11
+        self.assertRaises(ValueError, self.project)
+
+    def test_reject_unrelated_factory_implementation(self):
+        self.factory['edges'][-1][-1] = 11
+        self.assertRaises(ValueError, self.project)
+
+    def test_reject_writable_concat_data(self):
+        self.proof['writable_data'] = True
+        self.assertRaises(ValueError, self.project)
+
+
 if __name__ == '__main__':
     unittest.main()

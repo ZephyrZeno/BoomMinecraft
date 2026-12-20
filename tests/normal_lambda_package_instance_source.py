@@ -28,7 +28,7 @@ PRIVATE = load('package_lambda_unchanged_private_API', ROOT / 'scripts/normal-la
 
 
 def classfile(name, access, methods, *, target=None, target_name='clear',
-              handle_kind=5, bound=False, annotation=None, shared=False):
+              handle_kind=5, bound=False, annotation=None, shared=False, initializer_only=False, extra_reference=False):
     """Encode small input Classes, including a real metafactory CP/attribute."""
     pool = API.C.Pool()
     this, parent = pool.cls(name), pool.cls('java/lang/Object')
@@ -48,9 +48,15 @@ def classfile(name, access, methods, *, target=None, target_name='clear',
         info = struct.pack('>6H', 1, bsm_handle, 3, method_type, impl_handle, method_type)
         bootstrap = (pool.utf('BootstrapMethods'), info)
         body = (b'\x2a' if bound else b'') + b'\xba' + struct.pack('>H', constant) + b'\0\0\xb0'
-        methods = list(methods) + [('factory', factory, 9, body)]
-        if shared:
-            methods.append(('<clinit>', '()V', 8, body[:-1] + b'\x57\xb1'))
+        methods = list(methods)
+        if not initializer_only:
+            methods.append(('factory', factory, 9, body))
+        if shared or initializer_only:
+            init = body[:-1] + b'\x57'
+            if extra_reference:
+                peer = pool.push(b'\x12' + struct.pack('>HH', 0, nt))
+                init += b'\xba' + struct.pack('>H', peer) + b'\0\0\x57'
+            methods.append(('<clinit>', '()V', 8, init + b'\xb1'))
     encoded = []
     for method_name, descriptor, flags, body in methods:
         attrs = []
@@ -70,7 +76,7 @@ def classfile(name, access, methods, *, target=None, target_name='clear',
 class FixtureSources:
     def __init__(self, directory, *, host_name='fixture/Host', target_name='fixture/Base',
                  target_access=0, target_loader='bootstrap', target_module=7, host_module=7,
-                 handle_kind=5, bound=False, annotation=None, shared=False):
+                 handle_kind=5, bound=False, annotation=None, shared=False, initializer_only=False, extra_reference=False):
         self.root = directory
         self.classes, self.parsed, blobs = [], {}, {}
         self.names, self.types = {}, {}
@@ -78,7 +84,8 @@ class FixtureSources:
 
         def add(name, access, methods, *, loader='bootstrap', source_id='fixture', target=None):
             blob, constant = classfile(name, access, methods, target=target,
-                handle_kind=handle_kind, bound=bound, shared=shared, annotation=annotation if name == target_name else None)
+                handle_kind=handle_kind, bound=bound, shared=shared, initializer_only=initializer_only,
+                extra_reference=extra_reference, annotation=annotation if name == target_name else None)
             ident = len(self.classes)
             raw = API.I.Source(blob)
             row = dict(id=ident, name=name, access=access, method_ids=list(range(100 + 10 * ident, 100 + 10 * ident + len(raw.methods))),

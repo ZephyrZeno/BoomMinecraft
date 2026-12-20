@@ -1,4 +1,4 @@
-"""Exercise a shared virtual factory using a real classfile and synthetic entry reports."""
+"""Exercise virtual factories using a real classfile and synthetic entry reports."""
 from copy import deepcopy
 from pathlib import Path
 import struct
@@ -15,11 +15,16 @@ AUTO = load('package_entry_auto', ROOT / 'scripts/original-entry-auto-batch.py')
 
 class PackageEntry(unittest.TestCase):
     def setUp(self):
+        self.configure(host_name='fixture/Base', shared=True)
+
+    def configure(self, **kwargs):
         tmp = tempfile.TemporaryDirectory(dir=ROOT / '.boom', prefix='package-entry-test-')
         self.addCleanup(tmp.cleanup)
-        self.sources = src = FixtureSources(Path(tmp.name), host_name='fixture/Base', shared=True)
+        self.sources = src = FixtureSources(Path(tmp.name), **kwargs)
         host = src.host
-        self.target, self.peer, self.caller = host['method_ids']
+        self.target = src.target['method_ids'][0]
+        self.caller = host['method_ids'][-1]
+        self.peer = host['method_ids'][-2] if len(host['method_ids']) > 1 else None
         self.label = f"boom_batch_call_{host['id']}_{src.constant}_186"
         self.bank = dict(role='remaining-original-diagnostics')
         self.text = (f"boom_diagnostic_row55 DWORD 55,3,{host['id']},{self.caller},{src.constant},186\n"
@@ -68,6 +73,73 @@ class PackageEntry(unittest.TestCase):
         self.assertEqual([r['method_id'] for r in batch['request']['compiler_requests']], [self.target])
         self.assertTrue(batch['request']['virtual_factory_dispatch_required'])
         self.assertFalse(batch['request']['factories_installed'])
+
+    def test_single_reference_to_another_class(self):
+        self.configure(initializer_only=True)
+        batch = self.prepare()
+        stop, request = batch['stop'], batch['request']
+        self.assertEqual(stop['site']['PC'], 0)
+        self.assertEqual(stop['caller']['original']['Class'], 'fixture/Host')
+        self.assertEqual(stop['contract']['implementation']['owner'], 'fixture/Base')
+        self.assertEqual(request['implementation_ids'], [self.target])
+        self.assertEqual([r['method_id'] for r in request['compiler_requests']], [self.target])
+        self.assertTrue(request['virtual_factory_dispatch_required'])
+        self.assertFalse(request['implementation_observed'])
+        self.assertFalse(request['dispatch_rows_pruned'])
+
+    def configure_pair(self):
+        self.configure(initializer_only=True, extra_reference=True)
+        src = self.sources
+        code = src.raw(src.host).code(src.raw(src.host).methods[0])['bytes']
+        cp, = [op['operand']['Constant'] for op in M.PACKAGE.I.stream(code)
+               if op['opcode'] == 186 and op['pc'] == 6]
+        self.assertNotEqual(cp, src.constant)
+        label = f"boom_batch_call_{src.host['id']}_{cp}_186"
+        self.selection['unprovided_diagnostic_symbols'].append(label)
+        return label, self.text.replace('55', '56').replace(self.label, label).replace(
+            f',{src.constant},186', f',{cp},186')
+
+    def test_two_sites_share_one_implementation(self):
+        label, diagnostic = self.configure_pair()
+        self.text += diagnostic
+        batch = self.prepare()
+        factories = batch['stop']['factories']
+        self.assertEqual([r['observed'] for r in factories], [True, False])
+        self.assertEqual([r['contract']['source_instruction']['pc'] for r in factories], [0, 6])
+        self.assertEqual(batch['request']['factory_labels'], [self.label, label])
+        self.assertEqual(batch['request']['implementation_ids'], [self.target])
+        self.assertEqual([r['method_id'] for r in batch['request']['compiler_requests']], [self.target])
+
+    def test_missing_peer_diagnostic(self):
+        self.configure_pair()
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_skip_resolved_peer(self):
+        self.configure_pair()
+        self.selection['unprovided_diagnostic_symbols'] = [self.label]
+        self.assertEqual(self.prepare()['request']['factory_labels'], [self.label])
+
+    def test_wrong_runtime_module(self):
+        self.configure(initializer_only=True, target_module=8)
+        with self.assertRaisesRegex(ValueError, 'runtime_package_module_identity_differs'):
+            self.prepare()
+
+    def test_not_a_package_method(self):
+        for kwargs in (dict(target_loader='platform'), dict(target_name='elsewhere/Base'),
+                       dict(target_access=1), dict(target_access=2), dict(target_access=8)):
+            with self.subTest(**kwargs):
+                self.configure(initializer_only=True, **kwargs)
+                src = self.sources
+                self.assertFalse(M.matches(src, src.host, src.constant))
+
+    def test_already_selected_target(self):
+        self.configure(initializer_only=True)
+        src = self.sources
+        member = M.PACKAGE.site(src, src.host, src.constant)['implementation_member']
+        self.selection['selected_methods'][str(self.target)] = dict(
+            class_id=src.target['id'], name='clear', descriptor='()V',
+            code_sha256=member['code_sha256'], source_sha256=member['class_sha256'])
+        self.assertRaises(ValueError, self.prepare)
 
     def test_auto_route(self):
         with patch.object(AUTO, '_load', return_value=M) as loader, patch.object(
