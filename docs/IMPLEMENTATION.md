@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 自动识别按枚举常量返回字符串的方法（v1269）
+
+[批量翻译入口](../scripts/original-entry-auto-batch.py)现在能从类初始化失败记录定位接口调用，并在同一张分派表中寻找尚未翻译的同类方法。候选方法必须由接收类直接声明，且来自同一个原版归档和类加载器。已选入、经过变换或只有错误分派记录的目标不会加入批次。
+
+[字节码检查](../scripts/original-class-return-batch.py)会核对枚举常量的声明、引用比较方向、两条分支的目标以及两个字符串常量。支持 `ldc` 与 `ldc_w` 混用。用 v1268 的三份启动报告重新选择方法时，工具先选中实际命中的 `DoubleBlockHalf.getSerializedName()`，再选中 `DoorHingeSide.getSerializedName()`。得到的编译请求与本轮实际使用的请求逐项相同。将批次限制为一个方法时只选中前者。
+
+新增 [6 项字节码测试](../tests/original_class_return_batch.py)和 [4 项批量选择测试](../tests/original_entry_auto_batch.py)。846 项专项测试和 4,170 项回归测试均通过，两组有重叠。
+
 ## 核对枚举方法从诊断入口到汇编实现的切换（v1268）
 
 [枚举链接校验](../scripts/original-enum-values-linked.py)新增 `verify_promotions`。它按方法 ID 和目录位置匹配新旧程序，检查访问标志、诊断记录、可调用入口和数组复制目标。校验会拒绝残留的诊断指针、重复记录和错配的调用，并分别记录上次实际命中的入口和同批推导的方法。

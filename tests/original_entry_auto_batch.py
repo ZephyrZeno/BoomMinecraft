@@ -414,6 +414,56 @@ class LiteralSelection(unittest.TestCase):
     def expand(self, limit=10):
         return M._group_methods(self.fx, self.sel, self.result, None, limit)
 
+    def enum_choices(self):
+        self.table['interface'] = True
+        self.site.update(label='boom_batch_call_8_5_185', opcode=185, dispatch=dict(interface=True))
+        self.sel['selected_dispatch_sites'] = {self.site['label']: self.site}
+        self.sel['unprovided_diagnostic_symbols'] = ['boom_m10', 'boom_m20', 'boom_m30']
+        self.fx.owners = {i: returns.EnumOwner(i) for i in (1, 2, 3)}
+        self.fx.classes = {0: returns.EnumOwner(0).cls, **{k: v.cls for k, v in self.fx.owners.items()}}
+        for state in self.sel['selected_classes']:
+            state['diagnostic'] = None
+        target = returns.B.CALLS._method(self.fx, self.fx.classes[2], 0, {})[0]
+        location = self.result['stop']['context_location']
+        location['original']['already_selected_Code'] = True
+        location.update(member=dict(name='type', descriptor=target['descriptor'], interface=True))
+        self.op.update(pc=12, opcode=185, operand=dict(Interface=dict(constant=5)))
+        stop = self.result['stop']
+        stop.update(target=target, failures=[dict(UID=80, PC=12, depth=3, kind=0xb001, class_id=7)],
+                    class_failure_locations={7: location}, context_location={})
+        seed = self.result['request']
+        seed.update(returns.B.CALLS.discover_roots(self.fx, self.sel, [target]))
+        seed['compiler_requests'] = M.ENTRY.DIAG.REPLAY.requests(stop, seed)
+
+    def test_enum_choice_at_initializer_interface_call(self):
+        self.enum_choices()
+        group = self.expand()
+        self.assertEqual(group['expansion'], 'enum-string-choices')
+        self.assertEqual(group['initial_request']['direct_method_ids'], [20])
+        self.assertEqual(group['request']['direct_method_ids'], [20, 10, 30])
+        self.assertEqual([r['UID'] for r in group['request']['enum_string_choices']], [20, 10, 30])
+        self.assertFalse(group['request']['execution_inferred'])
+        self.assertEqual(self.expand(2)['request']['untouched_targets'], [30])
+        self.assertIs(self.expand(1), self.result)
+
+    def test_enum_choice_skips_different_archive_and_transformed_peers(self):
+        self.enum_choices()
+        self.fx.classes[1]['origin']['source_id'] = 'another.jar'
+        self.fx.classes[3]['origin']['transformed'] = True
+        self.assertIs(self.expand(), self.result)
+
+    def test_enum_choice_needs_a_pending_direct_receiver(self):
+        self.enum_choices()
+        self.sel['unprovided_diagnostic_symbols'].remove('boom_m10')
+        self.assertEqual(self.expand()['request']['direct_method_ids'], [20, 30])
+        self.table['rows'][1]['target'] = 10
+        self.assertIs(self.expand(), self.result)
+
+    def test_enum_choice_rejects_mismatched_initializer_site(self):
+        self.enum_choices()
+        self.site['class_sha256'] = 'b' * 64
+        self.assertIs(self.expand(), self.result)
+
     def test_virtual_string_returns_preserve_original_request(self):
         group = self.expand()
         self.assertEqual(group['expansion'], 'literal-return')

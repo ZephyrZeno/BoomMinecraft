@@ -212,10 +212,12 @@ def _group_methods(sources, selection, result, read_class, limit):
         batch = _new_interface(sources, selection, stop, seed, limit)
         return result if batch is None else _expanded(result, batch, 'new-interface', limit)
     forward = interfaces and len(seed['calls']) == 1
-    if not forward and target['Code_length'] not in (3, 4, 5, 8):
+    conditional = (not seed['calls'] and target['Code_length'] in (15, 16, 17)
+                   and target['descriptor'] == '()Ljava/lang/String;' and target['access'] == 1)
+    if not (forward or conditional) and target['Code_length'] not in (3, 4, 5, 8):
         return result
     location = stop.get('context_location') or {}
-    if target['Code_length'] == 5 and not seed['calls'] and stop.get('failures'):
+    if (conditional or target['Code_length'] == 5) and not seed['calls'] and stop.get('failures'):
         witness = _load('original-int-getter-batch').invocation(stop)
         if witness is None:
             return result
@@ -240,6 +242,35 @@ def _group_methods(sources, selection, result, read_class, limit):
         if batch is None:
             return result
         mode = 'forwarded-interface'
+    elif conditional and opcode == 185:
+        returns = _load('original-class-return-batch')
+        getters = _load('original-int-getter-batch')
+        member = location.get('member') or {}
+        if (not member.get('interface') or member['name'] != target['name']
+                or member['descriptor'] != target['descriptor'] or site['caller_class'] != host['ClassID']
+                or site['class_sha256'] != host['origin']['sha256'] or site['descriptor'] != target['descriptor']
+                or site['constant'] != constant or not getters.same_source(cls['origin'], target['origin'])
+                or getters._target(selection, label, site, cid, opcode) != uid
+                or returns.enum_string_choice(raw, raw.code(method)) is None):
+            return result
+        peers = getters._peers(selection, sources.classes, cid, site)
+        if not peers or limit == 1:
+            return result
+        table = selection['selected_dispatch_tables'][str(site['table'])]
+        receivers = {cid, *peers}
+        pairs = {(r['receiver'], r['target']) for r in table['rows'] if r['receiver'] in receivers}
+        group = returns.discover(sources, selection, target, table_id=site['table'],
+                                 max_methods=limit, enum_receivers=pairs)
+        roots = group['original_method_roots']
+        require(roots[:1] == seed['original_method_roots'], 'Changed observed enum method')
+        if len(roots) == 1:
+            return result
+        batch = dict(seed, original_method_roots=roots, direct_method_ids=[m['UID'] for m in roots],
+                     enum_string_choices=group['enum_string_choices'], retained_tables=group['retained_tables'],
+                     untouched_targets=group['untouched_targets'],
+                     already_selected_targets=group['already_selected_targets'])
+        batch['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, batch)
+        mode = 'enum-string-choices'
     elif target['Code_length'] in (3, 4) and not seed['calls']:
         returns = _load('original-class-return-batch')
         descriptor = target['descriptor']

@@ -20,9 +20,15 @@ def literal(raw, body, *, descriptor=DESCRIPTOR):
     if not body or body.get('handlers') or body.get('exceptions'):
         return None
     code = body['bytes']
-    if not ((len(code) == 3 and code[0] == 18) or (len(code) == 4 and code[0] == 19)) or code[-1] != 176:
+    if not code or code[-1] != 176:
         return None
-    index = int.from_bytes(code[1:-1], 'big')
+    return _constant(raw, code[:-1], descriptor)
+
+
+def _constant(raw, code, descriptor):
+    if not ((len(code) == 2 and code[0] == 18) or (len(code) == 3 and code[0] == 19)):
+        return None
+    index = int.from_bytes(code[1:], 'big')
     if not 0 < index < len(raw.cp) or raw.cp[index] is None:
         return None
     tag = raw.cp[index][0]
@@ -33,7 +39,38 @@ def literal(raw, body, *, descriptor=DESCRIPTOR):
     return None
 
 
-def discover(sources, selection, observed, *, max_methods=64, table_id=None):
+def enum_string_choice(raw, body):
+    """Recognize this == CONSTANT ? literal : literal with either branch polarity."""
+    if not body or body.get('handlers') or body.get('exceptions') or not raw.access & 0x4000:
+        return None
+    code = body['bytes']
+    if (len(code) not in (15, 16, 17) or code[:2] != b'\x2a\xb2'
+            or code[4] not in (165, 166) or code[-1] != 176):
+        return None
+    # Both jumps are relative to their opcode. Neither may land inside a wide ldc.
+    other = 4 + int.from_bytes(code[5:7], 'big', signed=True)
+    skip = other - 3
+    if (other not in (12, 13) or code[skip] != 167
+            or skip + int.from_bytes(code[skip+1:other], 'big', signed=True) != len(code) - 1):
+        return None
+    first = _constant(raw, code[7:skip], STRING_DESCRIPTOR)
+    second = _constant(raw, code[other:-1], STRING_DESCRIPTOR)
+    field = int.from_bytes(code[2:4], 'big')
+    if (first is None or second is None or not 0 < field < len(raw.cp)
+            or not raw.cp[field] or raw.cp[field][0] != 9):
+        return None
+    ref = raw.member(field)
+    if ref['owner'] != raw.name or ref['descriptor'] != f'L{raw.name};':
+        return None
+    slots = [i for i, member in enumerate(raw.fields) if member['access'] == 0x4019
+             and member['name'] == ref['name'] and member['descriptor'] == ref['descriptor']]
+    if len(slots) != 1:
+        return None
+    return dict(field=field, slot=slots[0], equal_PC=other if code[4] == 165 else 7,
+                loads=[dict(first, PC=7), dict(second, PC=other)])
+
+
+def discover(sources, selection, observed, *, max_methods=64, table_id=None, enum_receivers=None):
     """Expand only along tables containing the observed unselected method."""
     require(type(max_methods) is int and max_methods > 0, 'Positive batch size required')
     uid = observed['UID']
@@ -42,6 +79,13 @@ def discover(sources, selection, observed, *, max_methods=64, table_id=None):
     require(type(uid) is int and uid >= 0 and str(uid) not in selected
             and descriptor in (DESCRIPTOR, STRING_DESCRIPTOR) and not observed['already_selected_Code']
             and selection['dispatch_rows_pruned'] is False, 'Expected an unselected literal return')
+    if enum_receivers is not None:
+        require(descriptor == STRING_DESCRIPTOR and table_id is not None,
+                'Enum string choices require one retained table')
+        table = selection['selected_dispatch_tables'].get(str(table_id))
+        require(table and table['interface'] and (observed['ClassID'], uid) in enum_receivers
+                and enum_receivers <= {(r['receiver'], r['target']) for r in table['rows'] if not r['error']},
+                'Enum receiver does not match the interface table')
     candidates = set()
     tables = []
     retained = selection['selected_dispatch_tables']
@@ -71,12 +115,19 @@ def discover(sources, selection, observed, *, max_methods=64, table_id=None):
         if i not in slots or len(targets) == max_methods:
             continue
         cls, index = slots[i]
+        if enum_receivers is not None and (cls['id'], i) not in enum_receivers:
+            continue
         if cls['origin'].get('generated'):
             continue
         method, raw, code = CALLS._method(sources, cls, index, selected)
         if method['name'] != observed['name'] or method['descriptor'] != descriptor or method['access'] & 0x528:
             continue
-        site = literal(raw, code, descriptor=descriptor)
+        if enum_receivers is None:
+            site = literal(raw, code, descriptor=descriptor)
+        else:
+            if method['access'] != 1 or cls['origin'].get('transformed'):
+                continue
+            site = enum_string_choice(raw, code)
         if site is None:
             continue
         targets.append(method)
@@ -84,7 +135,8 @@ def discover(sources, selection, observed, *, max_methods=64, table_id=None):
     require(targets and targets[0] == observed, 'Original literal return differs from observed target')
     result = CALLS.discover_roots(sources, selection, targets, max_methods=max_methods)
     require(not result['calls'] and not result['deferred_UIDs'], 'Unexpected dependency in a literal return')
-    result['class_returns' if descriptor == DESCRIPTOR else 'string_returns'] = literals
+    kind = 'class_returns' if descriptor == DESCRIPTOR else 'string_returns'
+    result['enum_string_choices' if enum_receivers is not None else kind] = literals
     return dict(result, retained_tables=sorted(tables),
                 already_selected_targets=sorted(candidates - pending),
                 untouched_targets=sorted(pending - {t['UID'] for t in targets}),

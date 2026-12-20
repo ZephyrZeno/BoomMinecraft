@@ -32,6 +32,64 @@ class Owner:
         return dict(bytes=self.body)
 
 
+class EnumOwner(Owner):
+    def __init__(self, index):
+        super().__init__(index, '', bytes.fromhex('2a b20001 a60008 1202 a70005 1203 b0'))
+        self.access = self.cls['access'] = 0x4011
+        self.cls['origin']['source_id'] = 'fixture.jar'
+        self.methods[0]['descriptor'] = B.STRING_DESCRIPTOR
+        self.cp = [None, (9, None), (8, [65 + index]), (8, [97 + index])]
+        self.field = dict(name='FIRST', owner=self.name, descriptor=f'L{self.name};')
+        self.fields = [dict(access=0x4019, name='FIRST', descriptor=self.field['descriptor'])]
+
+    def member(self, index):
+        if index != 1:
+            raise ValueError('Unexpected field')
+        return self.field
+
+
+class EnumChoiceTests(unittest.TestCase):
+    def setUp(self):
+        self.owner = EnumOwner(2)
+
+    def choice(self, body=None):
+        return B.enum_string_choice(self.owner, dict(bytes=self.owner.body if body is None else body))
+
+    def test_unequal_branch(self):
+        result = self.choice()
+        self.assertEqual((result['slot'], result['equal_PC']), (0, 7))
+        self.assertEqual([(r['PC'], r['utf16']) for r in result['loads']], [(7, [67]), (12, [99])])
+
+    def test_equal_branch_and_wide_constants(self):
+        data = bytes.fromhex('2a b20001 a50009 130002 a70006 130003 b0')
+        result = self.choice(data)
+        self.assertEqual(result['equal_PC'], 13)
+        self.assertEqual([r['constant'] for r in result['loads']], [2, 3])
+
+    def test_mixed_width(self):
+        data = bytes.fromhex('2a b20001 a60008 1202 a70006 130003 b0')
+        self.assertEqual([r['opcode'] for r in self.choice(data)['loads']], [18, 19])
+
+    def test_wrong_branch_or_return(self):
+        for at, value in [(4, 159), (6, 7), (6, 9), (9, 168), (11, 4), (14, 172)]:
+            data = bytearray(self.owner.body)
+            data[at] = value
+            with self.subTest(at=at, value=value):
+                self.assertIsNone(self.choice(bytes(data)))
+
+    def test_foreign_constant_and_non_enum_field(self):
+        self.owner.field['owner'] = 'other/Enum'
+        self.assertIsNone(self.choice())
+        self.owner.field['owner'] = self.owner.name
+        self.owner.fields[0]['access'] = 0x19
+        self.assertIsNone(self.choice())
+
+    def test_non_string_constant_or_handler(self):
+        self.assertIsNone(B.enum_string_choice(self.owner, dict(bytes=self.owner.body, handlers=[{}])))
+        self.owner.cp[3] = (7, 'java/lang/String')
+        self.assertIsNone(self.choice())
+
+
 class ReturnBatch(unittest.TestCase):
     def setUp(self):
         self.owners = {1: Owner(1, 'java/lang/Integer'), 2: Owner(2, 'app/Wide'),
