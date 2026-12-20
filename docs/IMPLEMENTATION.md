@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对枚举方法从诊断入口到汇编实现的切换（v1268）
+
+[枚举链接校验](../scripts/original-enum-values-linked.py)新增 `verify_promotions`。它按方法 ID 和目录位置匹配新旧程序，检查访问标志、诊断记录、可调用入口和数组复制目标。校验会拒绝残留的诊断指针、重复记录和错配的调用，并分别记录上次实际命中的入口和同批推导的方法。
+
+本次将 22 个原版 `values()` 方法链接进服务端，替换了全部 22 个对应的诊断入口。已核对每个方法的静态数组读取、复制和类型转换，以及通往汇编运行时 `boom_array_clone` 的导入跳转。栈帧表从 100,165 条增至 100,187 条，原有记录保持不变。
+
+新增 [11 项回归用例](../tests/original_enum_values_linked.py)。826 项专项测试与 4,160 项回归测试通过，两组有重叠。
+
 ## 静态 Consumer 回调和枚举方法的批量翻译（v1267）
 
 [静态回调校验](../scripts/original-static-lambda-consumers.py)支持无捕获的 `Consumer.accept(Object)`。校验会检查原始方法的名称、所有者、访问标志和参数转换，并要求接口、实例化签名和实现都返回 `void`。本次生成的桥接方法先检查参数能否转换为 `Int2ObjectOpenHashMap`，随后调用 `FrontAndTop.lambda$static$0`。

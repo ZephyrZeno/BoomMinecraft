@@ -89,6 +89,96 @@ class EnumLinkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def prepare_promotions(self):
+        self.pending = dict(verified=True, implementation_observed=False, execution_inferred=False,
+                            diagnostic_words=[90, 1, 30, 20, 0, 0], addresses={}, linked=[])
+        self.changes, self.retired, self.calls = [], [], self.verify()
+        for i, entry in enumerate(self.entries):
+            uid, cid, slot = entry['UID'], entry['Class'], 70 + i
+            entry['index'] = slot
+            label = f'boom_m{uid}'
+            self.retired.append(label)
+            self.pending['addresses'][label] = 80 + 5*i
+            self.pending['addresses'][f'boom_diagnostic_row{90+i}'] = 400 + 24*i
+            self.pending['linked'].append(dict(UID=uid, Class=cid, row=90+i, slot=slot,
+                                               entry_RVA=80+5*i, observed=i == 0))
+            self.changes.append(dict(UID=uid, index=slot, old_row=[uid, cid, 9, 2, None, label],
+                                     new_row=[uid, cid, 9, 1, label, None]))
+
+    def promotions(self):
+        return M.verify_promotions(self.requests, self.pending, self.changes, self.retired, self.entries, self.calls)
+
+    def test_promotions_match_by_identity(self):
+        self.prepare_promotions()
+        self.changes.reverse()
+        self.entries.reverse()
+        self.calls.reverse()
+        result = self.promotions()
+        self.assertEqual(result['observed_pending_UID'], 20)
+        self.assertEqual(result['peer_UIDs'], [21])
+        self.assertEqual(result['promoted'], 2)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_peer_marked_observed(self):
+        self.prepare_promotions()
+        self.requests[1]['observed'] = self.pending['linked'][1]['observed'] = True
+        with self.assertRaisesRegex(ValueError, 'observed peer'):
+            self.promotions()
+
+    def test_wrong_previous_diagnostic(self):
+        self.prepare_promotions()
+        self.pending['diagnostic_words'][3] = 21
+        with self.assertRaisesRegex(ValueError, 'observed enum diagnostic'):
+            self.promotions()
+
+    def test_invalid_previous_address(self):
+        self.prepare_promotions()
+        self.pending['addresses']['boom_m21'] += 1
+        with self.assertRaisesRegex(ValueError, 'pending enum address'):
+            self.promotions()
+
+    def test_aliased_previous_diagnostics(self):
+        self.prepare_promotions()
+        self.pending['addresses']['boom_diagnostic_row91'] = 400
+        with self.assertRaisesRegex(ValueError, 'aliased enum diagnostic'):
+            self.promotions()
+
+    def test_wrong_directory_slot(self):
+        self.prepare_promotions()
+        self.entries[1]['index'] = 70
+        with self.assertRaisesRegex(ValueError, 'directory transition'):
+            self.promotions()
+
+    def test_changed_access_flags(self):
+        self.prepare_promotions()
+        self.changes[1]['new_row'][2] = 1
+        with self.assertRaisesRegex(ValueError, 'directory transition'):
+            self.promotions()
+
+    def test_stale_diagnostic_pointer(self):
+        self.prepare_promotions()
+        self.entries[1]['diagnostic_RVA'] = 424
+        with self.assertRaisesRegex(ValueError, 'linked enum method'):
+            self.promotions()
+
+    def test_missing_retirement(self):
+        self.prepare_promotions()
+        self.retired.pop()
+        with self.assertRaisesRegex(ValueError, 'retired enum entries'):
+            self.promotions()
+
+    def test_duplicate_change(self):
+        self.prepare_promotions()
+        self.changes[0] = self.changes[1]
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            self.promotions()
+
+    def test_crossed_clone_call(self):
+        self.prepare_promotions()
+        self.calls[0]['label'] = self.calls[1]['label']
+        with self.assertRaisesRegex(ValueError, 'linked enum method'):
+            self.promotions()
+
     def test_two_original_methods(self):
         self.methods.reverse()
         self.entries.reverse()

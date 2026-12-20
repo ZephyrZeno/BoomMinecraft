@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 越过 AttachFace.values()，进入方块属性名称读取（v1268）
+
+三次隔离运行都以 `nogui` 进入原版服务端 `main`，越过 `AttachFace.values()`，各完成 3,235 个类的初始化。`BlockStateProperties` 初始化期间，`EnumProperty` 构造方法在字节码偏移 56 调用 `StringRepresentable.getSerializedName()`，命中了 `DoubleBlockHalf.getSerializedName()` 的诊断入口。三次均以退出码 86 提前结束，未超时。每次跟踪的 1,401 次原生内存分配均已释放。未读取账号，未使用 JVM。服务端尚未就绪，未创建世界，客户端未启动。
+
+本次运行的程序选入 96,108 个方法，其中原版服务端 10,471 个、依赖库 15,515 个、JDK 70,122 个。原版服务端有字节码的方法共 55,392 个，选入比例为 18.90%。不能用这个比例估算整体完成度，也无法据此断定所有选入的方法都已执行。
+
+已核对名称接口的 121 条分派记录。前一批涉及的 24 个枚举中，22 个已有名称方法实现。剩余的 `DoubleBlockHalf` 与 `DoorHingeSide` 已生成汇编，四处字符串加载均与原始类文件和字符串池相符。仅前者在本次运行中命中了诊断入口。这两个新实现尚未链接到启动程序或运行。
+
 ## FrontAndTop 初始化通过，进入 AttachFace.values()（v1267）
 
 三次隔离运行都以 `nogui` 进入原版服务端 `main`，越过了上次创建回调的停点，分别完成 3,232、3,230、3,231 个类的初始化。初始化 `BlockStateProperties` 时，`DirectMethodHandle$Holder.invokeStatic` 在字节码偏移 9 调用 `linkToStatic`，命中了 `AttachFace.values()` 的待处理入口。三次均以退出码 86 提前结束，未超时。每次跟踪的 1,401 次原生内存分配都已释放。未读取账号，未使用 JVM。服务端尚未就绪，未创建世界，客户端未启动。

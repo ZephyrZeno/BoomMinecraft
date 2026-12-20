@@ -127,3 +127,56 @@ def verify(image, symbols, materialized, requests, methods, additions, entries):
         result.append(dict(row, UID=uid, load_RVA=load, cast_RVA=cast, pool_RVA=pool,
                            clone_RVA=symbols['boom_array_clone']))
     return result
+
+
+def verify_promotions(requests, pending, promotions, retired, entries, calls):
+    """Match a verified pending batch to its new directory rows and linked calls.
+
+    Method and diagnostic addresses belong to different images. Match by UID
+    and directory index, keeping the original stop separate from its peers.
+    """
+    ids = [item['request']['method_id'] for item in requests]
+    require(ids and len(set(ids)) == len(ids) and pending['verified']
+            and not pending['implementation_observed'] and not pending['execution_inferred'],
+            'Expected a pending enum batch')
+
+    def index(rows):
+        by_uid = {row['UID']: row for row in rows}
+        require(len(rows) == len(ids) and by_uid.keys() == set(ids), 'Incomplete enum promotion batch')
+        return by_uid
+
+    previous, changes, ready, linked = map(index, (pending['linked'], promotions, entries, calls))
+    require(sorted(retired) == sorted(f'boom_m{uid}' for uid in ids), 'Different retired enum entries')
+    addresses = pending['addresses']
+    first = previous[ids[0]]
+    require(pending['diagnostic_words'] == [first['row'], 1, first['Class'], ids[0], 0, 0],
+            'Different observed enum diagnostic')
+    for key in ('Class', 'slot', 'row', 'entry_RVA'):
+        require(len({row[key] for row in previous.values()}) == len(ids), 'Aliased pending enum ' + key)
+    require(len({row['entry_RVA'] for row in ready.values()}) == len(ids), 'Aliased ready enum entries')
+
+    diagnostics = [addresses.get(f"boom_diagnostic_row{row['row']}", 0) for row in previous.values()]
+    require(len(set(diagnostics)) == len(ids) and all(rva > 0 for rva in diagnostics),
+            'Missing or aliased enum diagnostic addresses')
+
+    for item, uid in zip(requests, ids, strict=True):
+        request = item['request']
+        cid = request['class_id']
+        old, delta, new, call = previous[uid], changes[uid], ready[uid], linked[uid]
+        symbol = f'boom_m{uid}'
+        observed = uid == ids[0]
+        require(item['observed'] is observed and old['observed'] is observed
+                and request['name'] == 'values' and old['Class'] == cid == new['Class'],
+                'Different enum target or observed peer')
+        require(old['entry_RVA'] == addresses.get(symbol) and old['entry_RVA'] > 0,
+                'Missing pending enum address')
+        require(old['slot'] == delta['index'] == new['index'] and old['slot'] >= 0
+                and delta['old_row'] == [uid, cid, 9, 2, None, symbol]
+                and delta['new_row'] == [uid, cid, 9, 1, symbol, None],
+                'Different enum method directory transition')
+        require(new['state'] == 1 and new['entry_RVA'] > 0 and new['diagnostic_RVA'] == 0
+                and call['caller'] == uid and call['PC'] == 3
+                and call['label'] == f"boom_batch_call_{cid}_{item['clone_constant']}_182",
+                'Missing linked enum method or clone')
+    return dict(verified=True, observed_pending_UID=ids[0], peer_UIDs=ids[1:],
+                promoted=len(ids), retired=len(retired), execution_inferred=False)
