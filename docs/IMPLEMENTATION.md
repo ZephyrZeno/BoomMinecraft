@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 批量验证父类方法调用（v1278）
+
+Guava 的三个方法用 `invokespecial` 引用直接父类，实际实现位于更上层的父类。[调用计划](../scripts/original-method-call-plan.py)现在复用[父类方法解析器](../scripts/original-inherited-super-calls.py)，从原始字节码逐个核对调用位置、常量池引用和继承路径。查找遵循 [JVMS 的 invokespecial 规则](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-6.html#jvms-6.5.invokespecial)。本次只处理直接父类继承的类实例方法，构造方法和接口仍走各自的解析流程。
+
+每个调用方的独立目标文件必须导入正确的符号。复用已有实现时，验证器还会核对外部符号清单。实现来自同一批次时，它必须由对应的目标文件导出。三处调用中，一处复用已有方法，两处调用本批新增的方法。三者均已核对汇编指令和链接后的目标地址。
+
+本批纳入 85 个普通方法、26 个构造方法和 3 个类初始化器，核对 153 处调用。40 个新增调用适配器使用 18 张新表和 8 张已有表。连同其他调用方，共核对 32 张分派表的 24,109 行，其中包含 3 个生成的 Lambda 接收者。4,308 项回归测试和 474 项专项测试均通过，两个测试集有重叠。
+
 ## 从原始类文件核对 Lambda 继承的默认方法（v1277）
 
 `ImmutableCollection.spliterator()` 通过静态调用复用 JDK 的 `Spliterators.spliterator(Collection, int)`。[直接调用验证](../scripts/original-mixed-methods-linked.py)先按调用方核对每个目标文件导入的 Java 方法，再检查合并后可执行文件中的调用地址、方法目录和已复用的入口。这样可以发现两个调用方互换目标、合并后导入集合仍相同的错误。

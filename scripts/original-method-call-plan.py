@@ -20,6 +20,7 @@ def _load(name):
 
 DISPATCH = _load('original-dispatch-callers-linked')
 CONCAT = _load('verify-batch-concat')
+SUPER = _load('original-inherited-super-calls')
 
 
 def require(ok, message):
@@ -77,7 +78,43 @@ def _original_calls(sources, request, methods, previous):
         _replay_inherited_finals(sources, previous, roots, calls, request['inherited_final_calls'])
     require([c for c in calls if c['caller'] in original] == request['calls'],
             'Original entry calls changed during selection')
+    if any(c['opcode'] == 183 and c['kind'] == 'inherited-or-special-resolution' for c in calls):
+        plan = SUPER.discover(sources, dict(selected_methods=previous),
+                              dict(walk, dispatch_rows_pruned=request['dispatch_rows_pruned']))
+        require(not plan['additional_roots'], 'Missing inherited superclass Code')
+        positions = {(r['caller'], r['PC']): r for r in plan['calls']}
+        for call in calls:
+            if call['opcode'] != 183 or call['kind'] != 'inherited-or-special-resolution':
+                continue
+            row = positions.pop((call['caller'], call['PC']))
+            uid = row['target']
+            call.update(kind='selected' if str(uid) in previous else 'original-code',
+                        target=uid, defining_class=row['chain'][-1]['class_id'],
+                        super_chain=row['chain'])
+        require(not positions, 'Unmatched superclass calls')
     return calls
+
+
+def _super_imports(calls, machine, available):
+    """Check imports on each caller before the linker combines methods into one unit."""
+    inherited = [c for c in calls if 'super_chain' in c]
+    if not inherited:
+        return
+    units = machine.get('units', [])
+    by_uid = {u['UID']: u for u in units}
+    require(len(by_uid) == len(units), 'Duplicate superclass caller unit')
+    for call in inherited:
+        caller = by_uid.get(call['caller'])
+        target = call['target']
+        label = 'boom_m' + str(target)
+        require(caller and caller['complete_COFF_equal'] and label in caller['imports'],
+                'Missing superclass import on caller')
+        if call['kind'] == 'selected':
+            require(label in available and target not in by_uid, 'Missing retained superclass entry')
+        else:
+            peer = by_uid.get(target)
+            require(peer and peer['complete_COFF_equal'] and label in peer['exports']
+                    and label not in available, 'Wrong batch superclass entry')
 
 
 def _replay_inherited_finals(sources, previous, roots, calls, evidence):
@@ -183,6 +220,7 @@ def replay(sources, request, methods, previous, current, delta, machine, dispatc
             'Conflicting import evidence')
     require(all(r['label'] in available for r in request.get('inherited_final_calls', ())),
             'Missing selected inherited final entry')
+    _super_imports(calls, machine, available)
     factory_calls = {}
     if factories or factory_unit is not None:
         providers = _load('original-entry-target-factories')

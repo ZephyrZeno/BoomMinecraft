@@ -233,16 +233,104 @@ class ExpandedCalls(unittest.TestCase):
         self.assertEqual(replay(self)[11][0]['kind'], 'original-code')
 
 
-def replay(fixture, imports=(), sites=None, new_sites=None):
+def replay(fixture, imports=(), sites=None, new_sites=None, *, units=()):
     previous = dict(selected_methods=fixture.previous)
     current = dict(selected_methods=fixture.previous | fixture.added, dispatch_rows_pruned=False,
                    selected_String_concat_sites=sites or {})
     added = dict(selected_methods=fixture.added, selected_dispatch_sites={},
                  selected_String_concat_sites=new_sites or {})
     delta = dict(verified_unchanged_prefix_and_explicit_additions=True, source_map_additions=added)
-    machine = dict(verified=True, complete_COFF_equal=True, available_imports=list(imports),
+    machine = dict(verified=True, complete_COFF_equal=True, available_imports=list(imports), units=units,
                    diagnostic_imports=[], absent_imports=[])
     return C.replay(fixture, fixture.request, fixture.methods, previous, current, delta, machine, {})
+
+
+class InheritedSuperCalls(unittest.TestCase):
+    raw = ExpandedCalls.raw
+    lookup = ExpandedCalls.lookup
+    add = ExpandedCalls.add
+
+    def setUp(self):
+        self.child = ClassFile('app/Child', 0, [(10, 'read', '()V', 1, '2a b70001 b80002 2a b70001 b1')])
+        self.middle = ClassFile('lib/Middle', 1, [])
+        self.base = ClassFile('lib/Base', 2, [(20, 'read', '()V', 4, 'b1'),
+                                             (21, 'prepare', '()V', 9, 'b1')])
+        self.child.access = self.child.cls['access'] = 0x21
+        self.child.parent, self.middle.parent, self.base.parent = self.middle.name, self.base.name, None
+        self.child.refs[1] = dict(owner=self.middle.name, name='read', descriptor='()V', interface=False)
+        self.child.refs[2] = dict(owner=self.base.name, name='prepare', descriptor='()V', interface=False)
+        self.files = {f.name: f for f in (self.child, self.middle, self.base)}
+        self.classes = [f.cls for f in self.files.values()]
+        self.previous = {'20': self.base.selection(0), '21': self.base.selection(1)}
+        start = C.SOURCE._method(self, self.child.cls, 0, self.previous)[0]
+        self.request = C.SOURCE.discover_roots(self, dict(selected_methods=self.previous), [start])
+        self.request['dispatch_rows_pruned'] = False
+        self.methods, self.added = [], {}
+        self.add(self.child, 0)
+        self.caller = dict(UID=10, complete_COFF_equal=True, imports=['boom_m20', 'boom_m21'])
+        self.units = [self.caller]
+        self.imports = ['boom_m20', 'boom_m21']
+
+    def plan(self):
+        return replay(self, self.imports, units=self.units)
+
+    def new_target(self):
+        del self.previous['20']
+        self.imports.remove('boom_m20')
+        self.add(self.base, 0)
+        self.units.append(dict(UID=20, complete_COFF_equal=True, exports=['boom_m20']))
+
+    def test_protected_target_with_repeated_references_and_interleaved_static_call(self):
+        original = deepcopy(self.request)
+        rows = self.plan()[10]
+        self.assertEqual([(r['PC'], r['label']) for r in rows],
+                         [(1, 'boom_m20'), (4, 'boom_m21'), (8, 'boom_m20')])
+        for row in (rows[0], rows[2]):
+            self.assertEqual((row['defining_class'], row['kind']), (2, 'selected'))
+            self.assertEqual([c['class_id'] for c in row['super_chain']], [1, 2])
+        self.assertNotIn('super_chain', rows[1])
+        self.assertEqual(original, self.request)
+
+    def test_ancestor_in_same_batch(self):
+        self.new_target()
+        plans = self.plan()
+        self.assertEqual(plans[20], [])
+        self.assertEqual([r['kind'] for r in plans[10]], ['original-code', 'selected', 'original-code'])
+
+    def test_missing_ancestor_cannot_use_an_unrelated_import(self):
+        del self.previous['20']
+        self.assertRaisesRegex(ValueError, 'Missing inherited superclass Code', self.plan)
+
+    def test_retained_target_needs_both_caller_and_external_imports(self):
+        with patch.dict(self.caller, imports=['boom_m21']):
+            self.assertRaisesRegex(ValueError, 'import on caller', self.plan)
+        self.imports.remove('boom_m20')
+        self.assertRaisesRegex(ValueError, 'retained superclass', self.plan)
+
+    def test_duplicate_or_unverified_caller(self):
+        with patch.dict(self.caller, complete_COFF_equal=False):
+            self.assertRaises(ValueError, self.plan)
+        self.units.append(self.caller)
+        self.assertRaisesRegex(ValueError, 'Duplicate superclass caller', self.plan)
+
+    def test_peer_requires_its_own_export(self):
+        self.new_target()
+        for change in (dict(exports=['boom_m21']), dict(complete_COFF_equal=False)):
+            with patch.dict(self.units[1], change):
+                self.assertRaisesRegex(ValueError, 'batch superclass', self.plan)
+        self.imports.append('boom_m20')
+        self.assertRaisesRegex(ValueError, 'batch superclass', self.plan)
+
+    def test_changed_ancestor_or_spoofed_instruction(self):
+        with patch.dict(self.previous['20'], code_sha256='0' * 64):
+            self.assertRaises(ValueError, self.plan)
+        with patch.dict(self.request['calls'][0], target=21, defining_class=2, kind='selected'):
+            self.assertRaisesRegex(ValueError, 'entry calls changed', self.plan)
+
+    def test_private_static_and_inaccessible_ancestors_are_rejected(self):
+        for flags in (0, 2, 9):
+            with patch.dict(self.base.methods[0], access=flags):
+                self.assertRaisesRegex(ValueError, 'Accessible original instance', self.plan)
 
 
 class InheritedFinalCalls(unittest.TestCase):
