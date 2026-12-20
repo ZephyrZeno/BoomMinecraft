@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 批量接入新类的初始化和构造方法（v1288）
+
+从 `FeatureFlagRegistry.Builder.build()` 出发，自动选择器先找到 4 个可调用方法。补齐类状态时还发现了由运行时触发的 `FeatureFlagRegistry.<clinit>`。[批处理工具](../scripts/original-ready-batch.py)将它接到类初始化入口。其余 4 个方法中，3 个进入普通调用目录，新类的构造方法直接进入构造调用目录。旧的构造方法待处理表保持不变。
+
+新增的两个静态根分别保存日志对象和类初始化失败时的异常。工具逐项核对字段、根顺序和原始字节码摘要，再验证原有存储前缀可完整恢复。[链接验证器](../scripts/original-initialized-methods-linked.py)在同一可执行文件中检查了 16 处方法调用、类初始化入口和 1 处字符串拼接。5 处集合接口调用复用了已有分派表，共 16,705 行。链接检查只能确认调用目标，实际执行范围见[启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
+[批处理测试](../tests/original_ready_batch.py)与[链接测试](../tests/original_initialized_methods_linked.py)覆盖新类构造、初始化依赖、静态根和拼接数据。专项测试 988 项、扩展回归 4,441 项通过，两组有重叠。
+
 ## 一次接入构造方法、动态分派与字符串拼接（v1287）
 
 [原版方法批处理工具](../scripts/original-ready-batch.py)现在能在同一批次中处理构造方法、虚调用、接口调用和 `StringConcatFactory`。它逐个核对调用者的原始字节码、常量池索引及对应目标文件的导入符号。拼接代码和只读常量池由同一份配方生成，并与[原始数据](../scripts/original-concat-data-source.py)的汇编和摘要比对。拼接入口不占用 Java 方法目录的行。

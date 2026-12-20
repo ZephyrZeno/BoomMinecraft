@@ -37,6 +37,22 @@ class InitializerBatch(unittest.TestCase):
     def test_class_body_is_not_an_ordinary_entry(self):
         self.assertEqual(self.check(), ([self.helper], {10: self.state}))
 
+    def test_callable_concat_is_checked_separately_from_implicit_initializer(self):
+        changes = dict(selected_methods=self.selected, selected_String_concat_sites={'site': {}})
+        with patch.object(M.MIXED, 'verify', return_value={'calls': []}) as verify, \
+             patch.object(M.INIT, 'verify_linked', return_value={}), \
+             patch.object(M, 'check_thunk', return_value={'call_RVA': 10}), \
+             patch.object(M.MIXED.BATCH.STEPS, 'verify', return_value=[{'call_RVA': 20}]):
+            M.verify(None, {}, dict(runtime_functions=[]), '', methods=self.methods, changes=changes,
+                     directory={}, constructors={}, dispatch={}, plans=self.plans, path_plan={},
+                     binding={}, target=11, states=[self.state], initialization=dict(descriptors=self.descriptors),
+                     concat_data={'sites': ['site']}, concat_contract={'abi': 1})
+        forwarded = verify.call_args.kwargs
+        self.assertEqual(forwarded['methods'], [self.helper])
+        self.assertEqual(forwarded['concat_data'], {'sites': ['site']})
+        self.assertEqual(forwarded['concat_contract'], {'abi': 1})
+        self.assertEqual(forwarded['changes']['selected_String_concat_sites'], {'site': {}})
+
     def test_changed_class(self):
         self.state['source_sha256'] = 'b' * 64
         self.assertRaises(ValueError, self.check)

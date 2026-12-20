@@ -160,7 +160,8 @@ def _retained_static_entries(image, symbols, directory, previous, calls):
 
 
 def verify(image, symbols, materialized, assembly, *, methods, changes, directory, constructors, dispatch,
-           plans, path_plan, binding, target, states, initialization, previous=None):
+           plans, path_plan, binding, target, states, initialization, previous=None,
+           concat_data=None, concat_contract=None):
     """Check the incoming dispatch, callable entries, class records and implicit bodies in one PE."""
     entries, bodies = partition(methods, plans, changes['selected_methods'], states, initialization,
                                 previous=previous)
@@ -168,7 +169,8 @@ def verify(image, symbols, materialized, assembly, *, methods, changes, director
     callable_changes = dict(changes, selected_methods={k: changes['selected_methods'][k] for k in ids})
     result = MIXED.verify(image, symbols, materialized, assembly, methods=entries, changes=callable_changes,
                           directory=directory, constructors=constructors, dispatch=dispatch,
-                          plans={k: plans[k] for k in ids}, path_plan=path_plan, binding=binding, target=target)
+                          plans={k: plans[k] for k in ids}, path_plan=path_plan, binding=binding, target=target,
+                          concat_data=concat_data, concat_contract=concat_contract)
     result['initialization'] = INIT.verify_linked(image, symbols, initialization)
     retained = [c for uid in bodies for c in plans[str(uid)] if c['kind'] == 'selected']
     if retained:

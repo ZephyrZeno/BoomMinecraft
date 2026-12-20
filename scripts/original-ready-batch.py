@@ -340,7 +340,8 @@ def _method_procedures(selection, combined, proof, new):
     return {k: v for k, v in combined.items() if k not in proof['sites']}
 
 
-def project_constructors(selection, methods, *, directory_source, directory, pending_source, pending):
+def project_constructors(selection, methods, *, directory_source, directory, pending_source, pending,
+                         new_owners=()):
     """Promote original constructors in CINV while retaining the separate ordinary MHCT directory."""
     constructors = {m['UID']: m for m in methods if m['name'] == '<init>'}
     require(constructors and len(constructors) == sum(m['name'] == '<init>' for m in methods),
@@ -349,7 +350,10 @@ def project_constructors(selection, methods, *, directory_source, directory, pen
     require(len(classes) == len(selection['selected_classes'])
             and all(m['Class'] in classes for m in constructors.values()),
             'Constructor owner requires a selected Class state')
-    symbols = [f'boom_m{uid}' for uid in sorted(constructors)]
+    fresh = {uid for uid, method in constructors.items() if method['Class'] in new_owners}
+    require(not fresh.intersection(row['UID'] for row in pending['rows']),
+            'New class constructor already appears in the pending bank')
+    symbols = [f'boom_m{uid}' for uid in sorted(constructors.keys() - fresh)]
     remaining, removal = PENDING.retire(pending_source, pending, symbols)
     require(PENDING.restore(remaining, removal) == pending_source
             and sorted(r['symbol'] for r in removal['retired']) == symbols, 'Wrong constructor stop cohort')
@@ -358,6 +362,14 @@ def project_constructors(selection, methods, *, directory_source, directory, pen
             and update['changed_indices'] == update['added_ready_indices'], 'Unexpected CINV changes')
     linked = CONSTRUCTORS.plan(directory, update, selection['selected_methods'], sorted(constructors))
     slots = {item['row']['method']: item['row'] for item in linked['sites']}
+    for uid in fresh:
+        method, site = constructors[uid], slots[uid]
+        require(method['Class'] == site['owner'] and method['access'] == site['modifiers']
+                and not method['access'] & 0x508 and method['descriptor'].endswith(')V')
+                and method['descriptor'] == site['descriptor']
+                and method['Class_SHA256'] == site['source_sha256']
+                and method['Code_SHA256'] == site['code_sha256'],
+                'New constructor differs from the original declaration')
     for row in removal['retired']:
         uid = row['UID']
         method, site = constructors[uid], slots[uid]
@@ -425,9 +437,58 @@ def _retained_replacements(selection, delta, machine, methods, diagnostics, inco
     return sorted(extra)
 
 
+def _implicit_classes(delta, methods, storage):
+    """Bind implicit class initializer bodies and static cells to the projected storage tail."""
+    states = delta['new_Class_states']
+    initializers = {m['UID']: m for m in methods if m['name'] == '<clinit>'}
+    if not states:
+        require(storage is None and not initializers and not delta['new_static_reference_fields']
+                and not delta['new_static_scalar_fields']
+                and delta['ordinary_root_cells_before'] == delta['ordinary_root_cells_after'],
+                'Unexpected class initializer or static storage')
+        return set(), set(), set(), set()
+    require(storage and storage['complete_source_inverse'] and storage['original_root_prefix_preserved']
+            and not storage['original_Field_Type_Method_namespace_changed'],
+            'New classes require a reversible storage projection')
+    owners = [s['class_id'] for s in states]
+    require(owners == storage['added_class_ids'] and len(set(owners)) == len(owners),
+            'Different projected classes')
+    roots, references, scalars = [], [], []
+    cells, thunks, dependencies, hidden = set(), set(), set(), set()
+    for state in states:
+        cid, init = state['class_id'], state['initializer']
+        require(init and init['assembly_emitted'] and init['method'] in initializers
+                and state['diagnostic'] is None and not state.get('vm_post_initializer'),
+                'Missing implicit original initializer')
+        method = initializers[init['method']]
+        require(method['Class'] == cid and method['access'] & 8 and method['descriptor'] == '()V'
+                and method['Class_SHA256'] == state['source_sha256']
+                and method['Code_SHA256'] == init['code_sha256'], 'Different initializer source')
+        hidden.add(f"boom_m{init['method']}")
+        thunks.add(f'boom_batch_initialize_{cid}')
+        cells.add(f'boom_class{cid}')
+        for dep in state['dependencies']:
+            dependencies.update((f'boom_class{dep}', 'boom_class_ensure32'))
+        for field in state['fields']:
+            label = f"boom_s{cid}_{field['index']}"
+            require(field['access'] & 8 and label not in cells, 'Expected unique static storage')
+            cells.add(label)
+            if field['reference']:
+                roots.append(label)
+            (references if field['reference'] else scalars).append(dict(class_id=cid, field=field))
+        roots.append(f'boom_batch_class_failure_root{cid}')
+    require(len(hidden) == len(initializers) == len(states)
+            and references == delta['new_static_reference_fields'] and scalars == delta['new_static_scalar_fields']
+            and roots == storage['root_symbols'] and sorted(cells | set(roots)) == storage['provided_data_symbols']
+            and len(roots) == storage['ordinary_roots_after'] - storage['ordinary_roots_before']
+            == delta['ordinary_root_cells_after'] - delta['ordinary_root_cells_before'],
+            'Static cells or class failure roots differ')
+    return hidden, thunks, cells, dependencies
+
+
 def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=None,
          observed_stop=None, retained_dispatch=None, constructors=None, incoming_context=None,
-         concat_data=None, concat_contract=None):
+         concat_data=None, concat_contract=None, class_storage=None):
     """Separate internal calls, existing imports, pending entries and new definitions."""
     ids = delta['new_method_ids']
     require(ids and all(type(uid) is int and uid >= 0 for uid in ids)
@@ -435,10 +496,8 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
             'Unique original method group required')
     require(delta['verified_unchanged_prefix_and_explicit_additions']
             and delta['original_numeric_namespaces_unchanged']
-            and not delta['new_Class_states'] and not delta['new_diagnostic_symbols']
-            and not delta['new_static_reference_fields'] and not delta['new_static_scalar_fields']
-            and delta['ordinary_root_cells_before'] == delta['ordinary_root_cells_after'],
-            'Class, root or unresolved dependency needs a separate projection')
+            and not delta['new_diagnostic_symbols'], 'Unresolved dependency needs a separate projection')
+    hidden, thunks, cells, dependencies = _implicit_classes(delta, methods, class_storage)
     additions = delta['source_map_additions']
     literals = additions.get('selected_Class_literals', {})
     handlers = additions.get('selected_handler_data_sha256', {})
@@ -461,20 +520,23 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
             and additions['selected_function_sha256'] == delta['new_original_function_sha256'],
             'Expected only original method and assembly additions')
     ctor = sorted(f"boom_m{m['UID']}" for m in methods if m['name'] == '<init>')
-    require(all(m['name'] != '<clinit>' and not m['access'] & 0x500 for m in methods)
+    owners = {s['class_id'] for s in delta['new_Class_states']}
+    pending = sorted(f"boom_m{m['UID']}" for m in methods if m['name'] == '<init>' and m['Class'] not in owners)
+    require(all(not m['access'] & 0x500 for m in methods)
             and bool(ctor) == (constructors is not None), 'Unexpected initializer or missing constructor evidence')
     if ctor:
         require(constructors['retirement']['verified'] and constructors['update']['verified']
-                and sorted(r['symbol'] for r in constructors['retirement']['retired']) == ctor
+                and sorted(r['symbol'] for r in constructors['retirement']['retired']) == pending
                 and sorted(f"boom_m{s['row']['method']}" for s in constructors['linked']['sites']) == ctor,
                 'Wrong constructor evidence')
+    missing = adapters | (cells & {s for u in machine['units'] for s in u['imports']})
     require(machine['verified'] and machine['complete_COFF_equal'] and not machine['diagnostic_imports']
-            and machine['all_imports_resolved'] is (not adapters)
-            and sorted(machine['absent_imports']) == sorted(adapters)
+            and machine['all_imports_resolved'] is (not missing)
+            and sorted(machine['absent_imports']) == sorted(missing)
             and machine['assembly_emitted'] == len(ids)
             and sorted(u['UID'] for u in machine['units']) == ids, 'Incomplete machine evidence')
     entries = {f'boom_m{uid}' for uid in ids}
-    exports = entries | {name + '_body' for name in entries} | adapters
+    exports = (entries - hidden) | {name + '_body' for name in entries} | adapters | thunks
     require(exports == delta['new_original_function_sha256'].keys(), 'Unexpected code outside the batch')
     imports = set()
     for unit in machine['units']:
@@ -483,7 +545,9 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
                 'Expected an independently assembled entry and body')
         imports.update(unit['imports'])
     external = imports - exports
-    require(sorted(external) == sorted(machine['available_imports']), 'Incomplete external import closure')
+    require(not imports & (hidden | thunks) and sorted(external - cells) == sorted(machine['available_imports']),
+            'Incomplete external imports or direct initializer call')
+    external.update(dependencies)
     needed = _concat_imports(additions, concat_data, concat_contract, methods, machine['units'])
     imports.update(needed)
     external.update(needed - exports)
@@ -493,7 +557,9 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
     _separate_handlers(external, inline_handlers, methods, machine['units'])
     replaced = machine['diagnostic_replacements_required']
     retired = sorted(set(replaced) - set(ctor))
-    require(sorted(replaced) == sorted(retired + ctor), 'Missing or duplicate constructor replacement')
+    require(sorted(replaced) == sorted(retired + pending) and not set(retired) & hidden,
+            'Missing or duplicate constructor replacement')
+    retired = sorted(set(retired) | thunks)
     expected = list(delta['removed_diagnostic_symbols'])
     if observed_stop is not None:
         expected.append(_observed_replacement(observed_stop, machine, methods))
@@ -501,26 +567,32 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
         selection, diagnostics, incoming = incoming_context
         expected.extend(_retained_replacements(selection, delta, machine, methods, diagnostics, incoming))
     require(retired == sorted(set(retired)) == sorted(expected)
-            and set(retired) <= entries, 'Unexpected diagnostic replacements')
+            and set(retired) <= (entries - hidden) | thunks, 'Unexpected diagnostic replacements')
     return dict(methods=ids, exports=sorted(exports), imports=sorted(external),
                 internal_calls=sorted(imports & exports), retired=retired,
-                new_entries=sorted(entries - set(replaced)), constructor_retired=ctor)
+                new_entries=sorted(entries - hidden - set(replaced)), constructor_retired=pending)
 
 
 def project(delta, machine, methods, selection, replayed, combined, *,
             directory_source, directory, diagnostics, frame_unit, contracts, retained_literals=None,
             inline_handlers=None, observed_stop=None, retained_dispatch=None, constructor_sources=None,
-            incoming_dispatch=None, concat_data=None, concat_contract=None):
+            incoming_dispatch=None, concat_data=None, concat_contract=None, class_storage=None):
     """Produce one coherent change to the method directory, diagnostic bank and frame data."""
     constructors = None
+    states = delta['new_Class_states']
+    if states:
+        by_id = {s['class_id']: s for s in selection['selected_classes']}
+        require(all(by_id.get(s['class_id']) == s for s in states), 'Selected class state differs')
     if constructor_sources is not None:
-        constructors = project_constructors(selection, methods, **constructor_sources)
+        constructors = project_constructors(selection, methods, new_owners={s['class_id'] for s in states},
+                                             **constructor_sources)
     batch = plan(delta, machine, methods, retained_literals=retained_literals,
-                 concat_data=concat_data, concat_contract=concat_contract,
+                 concat_data=concat_data, concat_contract=concat_contract, class_storage=class_storage,
                  inline_handlers=inline_handlers, observed_stop=observed_stop, retained_dispatch=retained_dispatch,
                  constructors=constructors, incoming_context=(selection, diagnostics, incoming_dispatch)
                  if incoming_dispatch is not None else None)
-    replay = REPLAY.verify(delta, methods, replayed, combined, concat_contract=concat_contract)
+    replay = REPLAY.verify(delta, methods, replayed, combined, concat_contract=concat_contract,
+                           explicit_initializer_ids=[] if states else None)
     for label, site in delta['source_map_additions']['selected_dispatch_sites'].items():
         require(selection['selected_dispatch_sites'].get(label) == site, 'Selected dispatch site differs')
     new = delta['source_map_additions'].get('selected_dispatch_tables', {})
@@ -530,11 +602,16 @@ def project(delta, machine, methods, selection, replayed, combined, *,
             for label, value in delta['source_map_additions'][key].items():
                 require(selection[key].get(label) == value, 'Selected concat site or data differs')
         procedures = {k: v for k, v in procedures.items() if k not in concat_data['sites']}
-    ordinary = [m for m in methods if m['name'] != '<init>']
-    if constructors:
+    ordinary = [m for m in methods if m['name'] not in ('<init>', '<clinit>')]
+    if states or constructors:
         procedures = dict(procedures)
-        for entry in batch['constructor_retired']:
-            del procedures[entry], procedures[entry + '_body']
+        for state in states:
+            del procedures[f"boom_batch_initialize_{state['class_id']}"]
+            del procedures[f"boom_m{state['initializer']['method']}_body"]
+        for method in methods:
+            if method['name'] == '<init>':
+                entry = f"boom_m{method['UID']}"
+                del procedures[entry], procedures[entry + '_body']
     if ordinary:
         text, model, promotion = DIRECTORY.project(directory_source, directory, selection, ordinary, procedures)
         require(DIRECTORY.restore(text, model, promotion) == directory_source, 'Directory inverse differs')

@@ -675,6 +675,89 @@ class ReadyBatchTests(unittest.TestCase):
         self.assertEqual(result['directory']['row_counts']['ready'], 1)
         self.assertEqual([row['uid'] for row in result['records']], [1000, 1100])
 
+    def initialized_owner(self):
+        sources = self.constructor_sources()
+        names = ['<init>', '<clinit>']
+        contract = frames.F.record('example/C11', 11, [], [
+            dict(name=name, descriptor='()V', access=flags, code=b'\xb1')
+            for name, flags in zip(names, (1, 8))])
+        contract['traces'] = [dict(id=uid, class_id=11, flags=0, code_length=1) for uid in (1100, 1101)]
+        origin = contract['Class']['origin']['sha256']
+        self.contracts[1] = contract
+        self.methods[1]['Class_SHA256'] = origin
+        self.methods.append(dict(self.methods[1], UID=1101, name='<clinit>', access=8))
+        self.selection['selected_methods']['1100']['source_sha256'] = origin
+        self.selection['selected_methods']['1101'] = dict(self.selection['selected_methods']['1100'], name='<clinit>')
+        field = dict(index=0, access=8, reference=True, constant=None)
+        state = dict(class_id=11, source_sha256=origin, diagnostic=None, fields=[field], dependencies=[3],
+                     initializer=dict(method=1101, assembly_emitted=True, code_sha256=self.methods[2]['Code_SHA256']))
+        self.selection['selected_classes'][1] = deepcopy(state)
+        self.delta.update(new_Class_states=[state], new_method_ids=[1000, 1100, 1101],
+                          new_static_reference_fields=[dict(class_id=11, field=field)], ordinary_root_cells_after=6)
+        label = 'boom_batch_initialize_11'
+        self.diagnostics += stop(12).replace('boom_m12', label)
+        self.delta['removed_diagnostic_symbols'].append(label)
+        sources['directory']['records'][0]['source_sha256'] = origin
+        sources['pending']['rows'] = []
+        sources['pending_source'] = B.PENDING.CANONICAL._canonical_pending([])
+        self.replayed[1101] = {name.replace('1100', '1101'): proc.replace('1100', '1101')
+                               for name, proc in self.replayed[1100].items()}
+        self.combined['boom_m1101_body'] = self.replayed[1101]['boom_m1101_body']
+        self.combined[label] = B.REPLAY.STATE.initialization_body(state) + '\n'
+        for name in (label, 'boom_m1101_body'):
+            self.delta['new_original_function_sha256'][name] = B.DIRECTORY.sha(self.combined[name])
+        self.machine['units'].append(dict(UID=1101, imports=['boom_s11_0', 'boom_class11'],
+                                          exports=['boom_m1101', 'boom_m1101_body'], complete_COFF_equal=True))
+        self.machine.update(assembly_emitted=3, all_imports_resolved=False,
+                            diagnostic_replacements_required=['boom_m1000'], absent_imports=['boom_class11', 'boom_s11_0'])
+        storage = dict(complete_source_inverse=True, original_root_prefix_preserved=True,
+                       original_Field_Type_Method_namespace_changed=False, added_class_ids=[11],
+                       provided_data_symbols=['boom_batch_class_failure_root11', 'boom_class11', 'boom_s11_0'],
+                       root_symbols=['boom_s11_0', 'boom_batch_class_failure_root11'],
+                       ordinary_roots_before=9, ordinary_roots_after=11)
+        return dict(class_storage=storage, constructor_sources=sources)
+
+    def test_implicit_initializer_and_new_constructor(self):
+        result = self.project(**self.initialized_owner())
+        batch = result['batch']
+        self.assertNotIn('boom_m1101', batch['exports'])
+        self.assertIn('boom_m1101_body', batch['exports'])
+        self.assertEqual(batch['new_entries'], ['boom_m1100'])
+        self.assertEqual(batch['retired'], ['boom_batch_initialize_11', 'boom_m1000'])
+        self.assertEqual(batch['constructor_retired'], [])
+        self.assertEqual(result['directory']['row_counts']['ready'], 1)
+        self.assertTrue({'boom_class3', 'boom_class_ensure32', 'boom_s11_0'} <= set(batch['imports']))
+        self.assertEqual([r['uid'] for r in result['records']], [1000, 1100, 1101])
+
+    def test_initialized_owner_rejects_missing_or_reordered_storage(self):
+        args = self.initialized_owner()
+        storage = args['class_storage']
+        for key, value in [('provided_data_symbols', ['boom_class11']), ('ordinary_roots_after', 10),
+                           ('root_symbols', list(reversed(storage['root_symbols']))), ('added_class_ids', [10]),
+                           ('complete_source_inverse', False)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.project(**dict(args, class_storage=dict(storage, **{key: value})))
+
+    def test_initializer_cannot_be_imported_as_a_method(self):
+        args = self.initialized_owner()
+        self.machine['units'][0]['imports'].append('boom_m1101')
+        self.machine['available_imports'].append('boom_m1101')
+        with self.assertRaises(ValueError):
+            self.project(**args)
+
+    def test_new_constructor_must_match_the_original_record(self):
+        args = self.initialized_owner()
+        self.methods[1]['access'] = 9
+        with self.assertRaises(ValueError):
+            self.project(**args)
+
+    def test_static_cell_cannot_already_be_provided(self):
+        args = self.initialized_owner()
+        self.machine['absent_imports'].remove('boom_s11_0')
+        self.machine['available_imports'].append('boom_s11_0')
+        with self.assertRaises(ValueError):
+            self.project(**args)
+
     def only_constructor(self):
         sources = self.constructor_sources()
         self.methods.pop(0)
