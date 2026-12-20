@@ -36,6 +36,27 @@ class BatchObjectTests(unittest.TestCase):
         self.path.write_bytes(data)
         return VERIFIER.coff_symbols(self.path)
 
+    def test_link_inventory_keeps_unresolved_names_without_authorizing_them(self):
+        self.path.write_bytes(object_bytes([('boom_m7', 1), ('GetSystemInfo', 0)]))
+        self.assertEqual(VERIFIER.link_symbols(self.path), ({'boom_m7'}, {'GetSystemInfo'}))
+        with self.assertRaisesRegex(ValueError, 'foreign runtime'):
+            VERIFIER.coff_symbols(self.path)
+
+    def test_link_inventory_rejects_ambiguous_or_unsupported_definitions(self):
+        normal = object_bytes([('boom_m7', 1)])
+        common = object_bytes([('boom_m7', 0)])
+        struct.pack_into('<I', common, 60 + 8, 8)
+        weak = object_bytes([('boom_m7', 0)])
+        weak[60 + 16] = 105
+        comdat = normal.copy()
+        struct.pack_into('<I', comdat, 20 + 36, 0x1000)
+        for data in (normal + b'x', common, weak, comdat, object_bytes([('boom_m7', -1)]),
+                     object_bytes([('boom_m7', 1), ('boom_m7', 1)]),
+                     object_bytes([('boom_m7', 1), ('boom_m7', 0)])):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.path.write_bytes(data)
+                VERIFIER.link_symbols(self.path)
+
     def test_real_symbol_records_distinguish_definitions_and_imports(self):
         defined, undefined = self.symbols(object_bytes([
             ("boom_m7", 1), ("boom_m7_body", 1), ("boom_batch_call_1_3_182", 0)]))

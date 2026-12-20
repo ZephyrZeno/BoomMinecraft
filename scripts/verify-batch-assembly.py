@@ -32,6 +32,23 @@ def artifact(root, metadata, subdirectory=""):
 
 
 def coff_symbols(path, allowed_foreign=frozenset()):
+    defined, undefined = _read_symbols(path, link=False)
+    # __imp_boom_* is the Windows IAT address of our own runtime export.
+    # Foreign imports still require an explicit caller-supplied allowlist.
+    check(all(name.startswith(("boom_","__imp_boom_")) or name in allowed_foreign for name in undefined), "Unexpected foreign runtime symbol")
+    return defined, undefined
+
+
+def link_symbols(path):
+    """Read strong definitions and references for whole-link accounting.
+
+    This is an inventory, not per-module import authorization. The caller must
+    resolve every reference against the sealed object and library inputs.
+    """
+    return _read_symbols(path, link=True)
+
+
+def _read_symbols(path, *, link):
     data = Path(path).read_bytes()
     check(len(data) >= 20, "Truncated COFF header")
     machine, sections, _, offset, count, optional, _ = struct.unpack_from("<HHIIIHH", data)
@@ -40,11 +57,16 @@ def coff_symbols(path, allowed_foreign=frozenset()):
     strings = offset+count*18
     string_size = struct.unpack_from("<I", data, strings)[0]
     check(string_size >= 4 and strings+string_size <= len(data), "Invalid COFF string table")
+    if link:
+        check(strings + string_size == len(data), "Trailing COFF data")
+        for sid in range(sections):
+            flags, = struct.unpack_from("<I", data, 20 + sid * 40 + 36)
+            check(not flags & 0x1000, "COMDAT selection requires linker resolution")
     defined, undefined = set(), set()
     index = 0
     while index < count:
         at = offset+index*18
-        raw, _, section, _, storage, auxiliary = struct.unpack_from("<8sIhHBB", data, at)
+        raw, value, section, _, storage, auxiliary = struct.unpack_from("<8sIhHBB", data, at)
         if raw[:4] == b"\0"*4:
             name_offset = strings+struct.unpack_from("<I", raw, 4)[0]
             check(strings+4 <= name_offset < strings+string_size, "Invalid COFF symbol name")
@@ -54,13 +76,16 @@ def coff_symbols(path, allowed_foreign=frozenset()):
         else:
             name = raw.rstrip(b"\0").decode("ascii")
         check(section <= sections and index+1+auxiliary <= count, "Invalid COFF symbol metadata")
+        if link:
+            check(storage != 105, "Weak external requires linker resolution")
+            if storage == 2:
+                check(name and "\0" not in name and section >= 0 and (section or not value),
+                      "Expected a named strong definition or an external reference")
+                check(name not in defined and name not in undefined, "Repeated external COFF symbol")
         if storage == 2:
             if section > 0: defined.add(name)
             elif section == 0: undefined.add(name)
         index += 1+auxiliary
-    # __imp_boom_* is the Windows IAT address of our own runtime export.
-    # Foreign imports still require an explicit caller-supplied allowlist.
-    check(all(name.startswith(("boom_","__imp_boom_")) or name in allowed_foreign for name in undefined), "Unexpected foreign runtime symbol")
     return defined, undefined
 
 

@@ -1,0 +1,157 @@
+"""Whole-link symbol checks against small AMD64 objects and import archives."""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+fixture = spec_from_file_location('coff_fixture', Path(__file__).with_name('batch_assembly_verifier.py'))
+fixtures = module_from_spec(fixture)
+fixture.loader.exec_module(fixtures)
+object_bytes = fixtures.object_bytes
+spec = spec_from_file_location('native_link', ROOT / 'scripts/native-link-symbols.py')
+LINK = module_from_spec(spec)
+spec.loader.exec_module(LINK)
+
+
+def library(symbol='Api', flags=4, ordinal=0):
+    names = symbol.encode('ascii') + b'\0platform.dll\0'
+    data = struct.pack('<4HII2H', 0, 65535, 0, 0x8664, 0, len(names), ordinal, flags) + names
+    header = b'platform.dll/'.ljust(48) + str(len(data)).encode().ljust(10) + b'`\n'
+    return b'!<arch>\n' + header + data + b'\n' * (len(data) % 2)
+
+
+class NativeLink(unittest.TestCase):
+    def write(self, name, data):
+        path = self.root / name
+        path.write_bytes(data)
+        return dict(path=str(path), digest=LINK.COFF.file_digest(path))
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.api = self.write('platform.lib', library())
+        self.libs = [self.api]
+        self.entry = self.write('entry.obj', object_bytes([('boom_process_entry', 1), ('boom_m4', 0)]))
+        symbols = [('boom_m4', 1), ('Api', 0), ('__imp_Api', 0)]
+        raw = self.write('raw.obj', object_bytes(symbols))
+        self.code = self.write('method.obj', object_bytes(symbols + [(LINK.STACK_HELPER, 0)]))
+        self.helper = self.write('helper.obj', object_bytes([(LINK.STACK_HELPER, 1)]))
+        self.objects = [self.entry, self.code, self.helper]
+        self.unit = dict(role='method', object=self.code, exports=['boom_m4'], imports=['Api', '__imp_Api'],
+                         complete_COFF_equal=True, raw_object=raw, policy=dict(sites=1))
+        self.owners = {'boom_m4': self.code}
+
+    def verify(self):
+        return LINK.verify(self.objects, self.libs, [self.unit], ['boom_m4'],
+                           checked=lambda r: LINK.COFF.artifact(self.root, r), required_owners=self.owners)
+
+    def test_thunk_slot_and_guard(self):
+        report = self.verify()
+        self.assertEqual(report['definitions'], 3)
+        self.assertEqual(report['required_owners'], {'boom_m4': 1})
+        self.assertFalse(report['imports']['Api']['iat'])
+        self.assertTrue(report['imports']['__imp_Api']['iat'])
+        self.assertFalse(report['linked'] or report['executed'])
+
+    def test_ordinal_is_preserved(self):
+        self.libs = [self.write('ordinal.lib', library(flags=0, ordinal=7))]
+        self.assertEqual(self.verify()['imports']['Api']['ordinal'], 7)
+
+    def test_duplicate_definition_or_stale_diagnostic(self):
+        self.objects.insert(0, self.write('stale.obj', object_bytes([('boom_m4', 1)])))
+        self.assertRaisesRegex(ValueError, 'Multiple object definitions', self.verify)
+        self.objects.pop(0)
+        self.owners['boom_m4'] = self.entry
+        self.assertRaisesRegex(ValueError, 'Unexpected definition owner', self.verify)
+
+    def test_guard_and_import_inventory(self):
+        self.objects.reverse()
+        self.assertRaisesRegex(ValueError, 'shared stack helper', self.verify)
+        self.objects.reverse()
+        self.unit['imports'].remove('Api')
+        self.assertRaisesRegex(ValueError, 'unguarded symbols', self.verify)
+
+    def test_missing_or_ambiguous_api(self):
+        self.libs = [self.write('other.lib', library('Other'))]
+        self.assertRaisesRegex(ValueError, 'Unresolved external', self.verify)
+        self.libs = [self.api, self.write('again.lib', library())]
+        self.assertRaisesRegex(ValueError, 'Ambiguous import library', self.verify)
+
+    def test_wrong_import_kind_or_ordinal(self):
+        for flags in (0, 5):
+            self.libs = [self.write('wrong.lib', library(flags=flags))]
+            self.assertRaisesRegex(ValueError, 'code import', self.verify)
+
+    def test_missing_or_repeated_input(self):
+        self.objects.insert(0, self.entry)
+        self.assertRaisesRegex(ValueError, 'duplicate', self.verify)
+        self.objects.remove(self.code)
+        self.objects.pop(0)
+        self.assertRaisesRegex(ValueError, 'Changed object missing', self.verify)
+
+    def test_changed_input(self):
+        Path(self.code['path']).write_bytes(b'changed')
+        self.assertRaisesRegex(ValueError, 'Artifact changed', self.verify)
+
+    def prepare(self, *, extra=(), old_object=None, output='new.exe', previous=None, export='boom_m4'):
+        def quote(path):
+            return '"' + str(path) + '"'
+
+        lines = [*LINK.LINK.PREFIXES['native'], *LINK.LINK.native_manifest_options(),
+                 '/OUT:' + quote(self.root / 'old.exe'), quote(self.entry['path']),
+                 quote(self.api['path']), '/EXPORT:' + export, '/NOEXP', '/NOIMPLIB', '/CGTHREADS:1']
+        prior = [self.entry]
+        if previous:
+            lines.append(quote(previous['path']))
+            prior.append(previous)
+            self.unit['previous'] = previous
+        lines.extend([*extra, quote(self.helper['path']), '/MAP:' + quote(self.root / 'old.map')])
+        prior.append(self.helper)
+        response = self.write('old.rsp', ('\r\n'.join(lines) + '\r\n').encode())
+        parent = dict(verified=True, objects=prior, current_link_map=dict(path=str(self.root / 'old.map')),
+                      EXE=dict(path=str(self.root / 'old.exe')), link_response=response,
+                      guard_plan='guard', export_count=1)
+        guards = dict(verified=True, previous_plan='guard', objects=self.objects, protected_units=[self.unit])
+        if old_object:
+            prior[0] = old_object
+        return LINK.prepare(parent, guards, self.libs, self.root / output,
+                            checked=lambda r: LINK.COFF.artifact(self.root, r), required_owners=self.owners)
+
+    def test_response_adds_method_before_last_helper_and_preserves_the_library(self):
+        text, report = self.prepare()
+        expected = ['"' + obj['path'] + '"' for obj in self.objects]
+        lines = text.splitlines()
+        self.assertEqual([line for line in lines if line.endswith('.obj"')], expected)
+        self.assertEqual(lines.index('"' + self.api['path'] + '"'), lines.index(expected[0]) + 1)
+        self.assertTrue(lines[-1].endswith('new.map"'))
+        self.assertTrue(any(line.startswith('/OUT:') and line.endswith('new.exe"') for line in lines))
+        self.assertEqual(report['entry_object'], 0)
+
+    def test_response_replaces_the_old_owner(self):
+        prior = self.write('previous.obj', object_bytes([('boom_m4', 1)]))
+        text, report = self.prepare(previous=prior)
+        self.assertNotIn(prior['path'], text)
+        self.assertEqual(report['required_owners']['boom_m4'], 1)
+
+    def test_preexisting_native_helper_must_be_defined(self):
+        self.entry = self.write('entry.obj', object_bytes([('boom_process_entry', 1), ('helper', 1)]))
+        self.objects[0] = self.entry
+        self.assertIn('/EXPORT:helper\n', self.prepare(export='helper')[0])
+        self.assertRaisesRegex(ValueError, 'requested object export', self.prepare, export='missing')
+        for name in ('helper=alias', 'helper,DATA', 'helper @1'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.prepare(export=name)
+
+    def test_response_rejects_unexpected_input_and_option(self):
+        for line in ('/FORCE', '@second.rsp', '"/other.obj"', '"/other.lib"', '/EXPORT:boom_m4'):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                self.prepare(extra=[line])
+        self.assertRaisesRegex(ValueError, 'object sequence', self.prepare, old_object=self.code)
+        self.assertRaisesRegex(ValueError, 'Separate executable', self.prepare, output='old.exe')
+
+
+if __name__ == '__main__':
+    unittest.main()

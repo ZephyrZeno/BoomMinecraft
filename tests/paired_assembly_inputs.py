@@ -22,9 +22,9 @@ def run(args):
     assert result['bytes'] == len(content) and result['separate_assembler_runs_and_objects_required']
     refused = []
 
-    def refuse(label, left, right, data, error=ValueError):
+    def refuse(label, left, right, data, error=ValueError, **options):
         try:
-            F.write_sources(left, right, data)
+            F.write_sources(left, right, data, **options)
         except error:
             refused.append(label)
         else:
@@ -46,7 +46,32 @@ def run(args):
     refuse('existing actual preserves canonical absence', sentinel, fresh, content, FileExistsError)
     assert not fresh.exists() and sentinel.read_bytes() == b'keep this existing input'
     assert a.read_bytes() == b.read_bytes() == content
+    projected = out / 'source.asm'
+    large = b';' + b'x' * (1 << 20) + b'\n' + content
+    projected.write_bytes(large)
+    pair = out / 'independent'
+    pair.mkdir()
+    left, right = pair / 'actual.asm', pair / 'canonical.asm'
+    for name, data in [('short', large[:-1]), ('long', large + b'x'),
+                       ('late difference', large[:-1] + b'x')]:
+        refuse(name, left, right, data, source=projected)
+        assert not left.exists() and not right.exists()
+    refuse('missing projected file', left, right, large, FileNotFoundError, source=fresh)
+    alternate = out / 'not-assembly.txt'
+    alternate.write_bytes(content)
+    refuse('wrong projected extension', left, right, content, source=alternate)
+    outside = ROOT / 'native' / 'diagnostic' / 'stack_probe_fixture.asm'
+    refuse('outside projection', left, right, outside.read_bytes(), source=outside)
+    refuse('occupied canonical', fresh, sentinel, large, FileExistsError, source=projected)
+    assert not fresh.exists() and not left.exists() and not right.exists()
+    shared = F.write_sources(left, right, large, source=projected)
+    assert shared['avoided_copy_bytes'] == len(large) and shared['projected_source'] == str(projected)
+    assert shared['separate_assembler_runs_and_objects_required']
+    assert all(os.path.samefile(projected, path) and path.read_bytes() == large for path in (left, right))
+    refuse('repeated projection', left, right, large, FileExistsError, source=projected)
+    assert projected.read_bytes() == large and sentinel.read_bytes() == b'keep this existing input'
     receipt = dict(verified=True, shared_source_storage=True,
+                   projection=shared,
                    separate_assembler_runs_and_objects_required=True,
                    files_deleted=False, existing_paths_unchanged=True,
                    refused=refused, production_assembly_or_runtime_executed=False)
