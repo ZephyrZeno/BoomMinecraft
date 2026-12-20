@@ -410,6 +410,58 @@ class InterfaceLoop(unittest.TestCase):
         self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [4, 11, 12])
 
 
+class ForwardedReaders(unittest.TestCase):
+    def setUp(self):
+        loop = InterfaceLoop()
+        loop.setUp()
+        self.addCleanup(loop.doCleanups)
+        base = self.base = loop.base
+        # A delegated predicate with no loop. Two receivers inherit the same field reader.
+        loop.host.bodies[0] = bytes.fromhex('2a b90001 0100 57 b1')
+        first = self.first = base.fx.files['First']
+        first.bodies[0] = bytes.fromhex('2a b40001 ac')
+        first.refs[1] = dict(owner='First', name='flag', descriptor='Z')
+        first.fields = [dict(name='flag', descriptor='Z', access=2)]
+        first.code = lambda m: dict(bytes=first.bodies[first.methods.index(m)],
+                                    max_locals=1, max_stack=1, handlers=[])
+        self.state = dict(class_id=first.cls['id'], source_sha256=first.cls['origin']['sha256'])
+        base.selection['selected_classes'] = [self.state]
+        loop.refresh()
+
+    def test_overflow_groups_reader_once_and_preserves_native_and_error_rows(self):
+        before = deepcopy(self.base.selection)
+        result = self.base.expand(2)
+        plan = result['request']
+        self.assertEqual(result['expansion'], 'forwarded-interface-retained')
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [4, 3])
+        self.assertEqual(plan['calls'], result['initial_request']['calls'])
+        self.assertEqual(plan['forwarded_work']['field_readers'], [3])
+        self.assertEqual(plan['forwarded_work']['native_targets'], [5])
+        self.assertEqual(plan['incoming_interface']['groups'][3], [2, 6])
+        self.assertEqual(plan['verified_interface_calls'][0]['error_rows'], self.base.fx.table['rows'][-1:])
+        self.assertFalse(plan['execution_inferred'] or plan['dispatch_rows_pruned'])
+        self.assertEqual(self.base.selection, before)
+        self.assertIs(self.base.expand(1), self.base.result)
+
+    def test_only_ready_classes_and_pending_nonvolatile_fields_are_candidates(self):
+        for row, update in ((self.base.selection, dict(selected_classes=[])),
+                            (self.base.selection, dict(unprovided_diagnostic_symbols=['boom_m4'])),
+                            (self.state, dict(diagnostic=7)), (self.first.fields[0], dict(access=0x42)),
+                            (self.first.refs[1], dict(owner='Other'))):
+            with self.subTest(update=update), patch.dict(row, update):
+                self.base.check_retained(2, 'target-limit')
+
+    def test_mismatched_declaring_class_cannot_supply_a_reader(self):
+        self.state['source_sha256'] = 'b' * 64
+        self.assertRaisesRegex(ValueError, 'Different retained Class', self.base.expand, 2)
+
+    def test_complete_expansion_keeps_existing_order(self):
+        result = self.base.expand(32)
+        self.assertEqual(result['expansion'], 'forwarded-interface')
+        self.assertNotIn('forwarded_work', result['request'])
+        self.assertEqual([r['method_id'] for r in result['request']['compiler_requests']], [4, 3])
+
+
 class NewInterface(unittest.TestCase):
     def setUp(self):
         fx = self.fx = interfaces.InterfaceBatch()

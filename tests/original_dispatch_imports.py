@@ -91,6 +91,25 @@ class DispatchImports(unittest.TestCase):
             self.request['virtual_sites'][1]['PC'] = pc
             self.assertRaises(ValueError, self.project)
 
+    def test_direct_interface_walk_has_no_virtual_sites(self):
+        self.request['verified_interface_calls'] = [
+            dict(row, groups={10: [11]}) for row in self.request['virtual_sites']]
+        self.request['virtual_sites'] = []
+        before = deepcopy(self.request)
+        result = self.project()
+        self.assertEqual(result['calls'], 2)
+        self.assertEqual(result['exports'], [self.label])
+        self.assertEqual(self.request, before)
+
+    def test_overlapping_walks_must_agree_at_each_pc(self):
+        rows = self.request['verified_interface_calls'] = [
+            dict(row, groups={'10': [11]}) for row in self.request['virtual_sites']]
+        self.assertEqual(self.project()['calls'], 2)
+        for change in (dict(table=13), dict(groups={'10': []}), dict(groups={'10': [99]}),
+                       dict(groups={10: [11], '10': [11]}), dict(PC=8)):
+            with self.subTest(change=change), patch.dict(rows[0], change):
+                self.assertRaises(ValueError, self.project)
+
     def test_one_missing_use_of_a_shared_adapter(self):
         self.request['virtual_sites'].pop()
         self.assertRaisesRegex(ValueError, 'coverage', self.project)

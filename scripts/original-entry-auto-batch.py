@@ -28,24 +28,57 @@ def _invocation_site(row, assembly):
     return words if words[1] == 3 and words[-1] in (182, 186) else None
 
 
+def _retained_readers(sources, selection, outgoing, observed, room):
+    """Use spare slots for independent field reads on an already installed table."""
+    getter = _load('original-field-getter-source')
+    member = outgoing['member']
+    if room <= 0 or getter.shape(member['descriptor']) is None:
+        return []
+    pending = set(selection.get('unprovided_diagnostic_symbols', ()))
+    wanted = {uid for uid in outgoing['groups'] if uid != observed
+              and str(uid) not in selection['selected_methods'] and f'boom_m{uid}' in pending}
+    states = {s['class_id']: s['source_sha256'] for s in selection.get('selected_classes', ())
+              if s.get('diagnostic') is None}
+    readers = {}
+    for cls in sources.classes:
+        if cls['id'] not in states or wanted.isdisjoint(cls['method_ids']):
+            continue
+        require(states[cls['id']] == cls['origin']['sha256'], 'Different retained Class source')
+        for index, uid in enumerate(cls['method_ids']):
+            if uid not in wanted:
+                continue
+            item, raw, code = ENTRY.DIAG.BATCH.Q.B._method(sources, cls, index, selection['selected_methods'])
+            if not code or item['Code_length'] != 5 or getter.reader(raw, raw.methods[index]) is None:
+                continue
+            require(uid not in readers and (item['name'], item['descriptor']) ==
+                    (member['name'], member['descriptor']), 'Invalid retained field reader')
+            readers[uid] = item
+    return [readers[uid] for uid in sorted(readers)[:room]]
+
+
 def _retained_forwarding(sources, selection, stop, seed, outgoing, limit, reason):
     """Keep the complete installed table when its implementations cannot fit together."""
+    observed = stop['target']['UID']
+    readers = _retained_readers(sources, selection, outgoing, observed, limit - 1)
+    direct = [observed, *(m['UID'] for m in readers)]
     plan = ENTRY.DIAG.BATCH.partition(
         sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
-        include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True)
+        include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True, extra_roots=readers)
     require(not plan['additional_virtual_ids'] and plan['verified_interface_calls'] == [outgoing]
+            and plan['direct_method_ids'] == [r['UID'] for r in plan['original_method_roots']] == direct
+            and plan['original_method_roots'][:1] == seed['original_method_roots']
             and all(plan[key] == seed[key] for key in (
-                'original_method_roots', 'calls', 'required_interface_sites', 'required_interface_tables'))
+                'calls', 'required_interface_sites', 'required_interface_tables'))
             and not plan['required_interface_tables'] and not plan['dispatch_rows_pruned'],
             'Different retained forwarding request')
     rows = plan['dispatch_sources']
     require(len(rows) == len(outgoing['groups'])
             and {r['UID']: r['receivers'] for r in rows} == outgoing['groups'],
             'Incomplete retained forwarding receivers')
-    observed = stop['target']['UID']
+    scheduled = set(direct)
     for row in rows:
         uid = row['UID']
-        allowed = ('direct',) if uid == observed else (
+        allowed = ('direct',) if uid in scheduled else (
             ('selected',) if str(uid) in selection['selected_methods'] else ('native', 'retained'))
         require(row['status'] in allowed and all(
             row[key] == outgoing[key] for key in ('caller', 'PC', 'site', 'table')),
@@ -54,6 +87,8 @@ def _retained_forwarding(sources, selection, stop, seed, outgoing, limit, reason
         reason=reason, limit=limit, complete_expansion=False,
         retained_targets=sorted(r['UID'] for r in rows if r['status'] == 'retained'),
         native_targets=sorted(r['UID'] for r in rows if r['status'] == 'native'))
+    if readers:
+        plan['forwarded_work']['field_readers'] = direct[1:]
     return plan
 
 
@@ -427,7 +462,7 @@ def _group_methods(sources, selection, result, read_class, limit):
     return _expanded(result, batch, mode, limit)
 
 
-def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512):
+def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512, namespace=None):
     """Route a dynamic call to its original bootstrap protocol before resolving method bodies."""
     require(runs, 'Expected a Main report')
     first = next(iter(runs.values()))
@@ -444,8 +479,10 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
             dynamic = words
     if not dynamic:
         result = ENTRY.prepare(sources, selection, runs, owner, assembly, read_class,
-                               argc=argc, max_methods=max_methods)
+                               argc=argc, max_methods=max_methods, namespace=namespace)
         if first['observation']['process_exit'] != 86:
+            return result
+        if any('generated' in loc for loc in result['stop']['class_failure_locations'].values()):
             return result
         return _group_methods(sources, selection, result, read_class, max_methods)
 

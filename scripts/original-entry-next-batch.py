@@ -12,7 +12,48 @@ GAME = DIAG._load('vm-game-entry')
 require = DIAG.require
 
 
-def _locations(classes, selection, failures, read_class):
+def _lambda_location(sources, record, method, pc):
+    """Rebuild a generated instance method reference from its original bootstrap site."""
+    generator = DIAG._load('normal-lambda-instance-source')
+    plan = record['contract']
+    cid = plan['host']['class_id']
+    require(plan.get('rule') == generator.RULE and type(cid) is int and 0 <= cid < len(sources.classes),
+            'Unsupported generated failure origin')
+    host = sources.classes[cid]
+    require(host['id'] == cid and plan == generator.instance_site(sources, host, plan['constant']),
+            'Different original instance reference')
+    blob = generator.generated_class(plan)
+    digest = sha256(blob).hexdigest()
+    origin = record['origin']
+    require(record['class_file']['digest'] == dict(size=len(blob), sha256=digest)
+            and origin['sha256'] == digest and origin['binary_name'] == plan['generated_name']
+            and origin['loader'] == host['origin']['loader']
+            and origin['generated']['generator'] == generator.RULE,
+            'Different generated failure class')
+    raw = DIAG.CODE.IR.Source(blob)
+    slots = [i for i, m in enumerate(raw.methods) if
+             (m['name'], m['descriptor']) == (plan['sam_name'], plan['sam_descriptor'])]
+    require(len(slots) == 1 and len(record['methods']) == len(raw.methods)
+            and record['methods'][slots[0]] == method and method['original'] is False
+            and method['class_id'] == record['class_id'] == record['type_id'],
+            'Expected a unique generated functional method')
+    entry = raw.methods[slots[0]]
+    code = raw.code(entry)['bytes']
+    require(all(entry[key] == method[key] for key in ('name', 'descriptor', 'access'))
+            and method['code_length'] == len(code) and method['code_sha256'] == sha256(code).hexdigest(),
+            'Different generated method Code')
+    calls = [op for op in DIAG.CODE.IR.stream(code) if op['opcode'] in (182, 185)]
+    require(len(calls) == 1 and calls[0]['pc'] == pc and calls[0]['opcode'] == plan['invocation']['opcode'],
+            'Failure PC outside generated instance invocation')
+    op, = calls
+    member = raw.member(DIAG.REPLAY.SOURCE.constant_index(op))
+    require(all(plan['implementation'][k] == member[k] for k in ('owner', 'name', 'descriptor', 'interface')),
+            'Different generated instance invocation')
+    return dict(generated=method, operation=op, member=member, host=plan['host'],
+                source_instruction=plan['source_instruction'], class_sha256=digest)
+
+
+def _locations(classes, selection, failures, read_class, *, sources=None, namespace=None):
     """Resolve class initialization failure sites independently of the outer Main context."""
     wanted = {row['UID'] for row in failures}
     methods = {}
@@ -30,10 +71,24 @@ def _locations(classes, selection, failures, read_class):
             require(uid not in methods and cls['method_ids'].count(uid) == 1, 'Ambiguous failure location')
             slot = cls['method_ids'].index(uid)
             methods[uid] = DIAG.CODE._method(source, cls, slot, selection['selected_methods'])
-    require(methods.keys() == wanted, 'Missing original failure method')
+    missing = wanted - methods.keys()
+    generated = {}
+    if missing and sources is not None and namespace is not None:
+        for record in namespace['all_normal_additions']:
+            for method in record['methods']:
+                uid = method['id']
+                if uid in missing:
+                    require(uid not in generated and str(uid) not in selection['selected_methods'],
+                            'Ambiguous generated failure location')
+                    generated[uid] = record, method
+    require(generated.keys() == missing, 'Missing original failure method')
     locations = {}
     for row in failures:
         cid = row['class_id']
+        if row['UID'] in generated:
+            require(cid not in locations, 'Duplicate failed class')
+            locations[cid] = _lambda_location(sources, *generated[row['UID']], row['PC'])
+            continue
         item, raw, body = methods[row['UID']]
         require(cid not in locations and item['already_selected_Code'] and body,
                 'Expected a selected Java method for each failed class')
@@ -132,7 +187,7 @@ def _runtime_stop(runs, sources, selection, read_class, argc):
     return dict(result, kind='interface-initialization', holder=owner['id'], field_slot=slots[0], initializer=init)
 
 
-def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1):
+def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1, sources=None, namespace=None):
     """Read one immutable diagnostic bank per image and validate every independent VM report.
 
     Each run supplies its verified receipt, observation and raw VM report. Distinct process
@@ -173,7 +228,7 @@ def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1):
         require(len(owners) == 1 and fields['context']['depth'] == 0
                 and dict(fields['context'], class_id=owners[0]) in failures,
                 'Missing matching dedicated-server Main initialization failure')
-    locations = _locations(classes, selection, failures, read_class)
+    locations = _locations(classes, selection, failures, read_class, sources=sources, namespace=namespace)
     stop = dict(source, corroboration=observations, failures=failures, class_failure_locations=locations,
                 direct_caller_inferred=False, context_location=resolved['context_location'], caller=None,
                 before_main=before_main)
@@ -182,12 +237,13 @@ def resolve(runs, owner, assembly, classes, selection, read_class, *, argc=1):
     return dict(stop=stop, routing=routes)
 
 
-def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512):
+def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512, namespace=None):
     """Resolve source diagnostics or locate a runtime stop without inventing a compiler request."""
     require(runs, 'Expected at least one original Main report')
     if next(iter(runs.values()))['observation']['process_exit'] == 70:
         return _runtime_stop(runs, sources, selection, read_class, argc)
-    result = resolve(runs, owner, assembly, sources.classes, selection, read_class, argc=argc)
+    result = resolve(runs, owner, assembly, sources.classes, selection, read_class, argc=argc,
+                     sources=sources, namespace=namespace)
     stop = result['stop']
     if stop['next_is_original_Java_Code_gap']:
         request = DIAG.prepare(sources, selection, stop, max_methods=max_methods)

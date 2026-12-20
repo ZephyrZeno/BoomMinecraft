@@ -52,6 +52,79 @@ def interface_fixture(holder):
     return data
 
 
+class GeneratedFailure(unittest.TestCase):
+    def setUp(self):
+        self.fx = fixtures.EntryDiagnostic()
+        self.fx.setUp()
+        generator = M.DIAG._load('normal-lambda-instance-source')
+        desc = '(Ljava/lang/Object;)Ljava/lang/Object;'
+        plan = dict(rule=generator.RULE, host=dict(class_id=0), constant=8,
+                    source_instruction=dict(method=10, pc=2), generated_name='Host$$Ref',
+                    interface=dict(name='Fn'), factory_descriptor='()LFn;', captures=[],
+                    sam_name='apply', sam_descriptor=desc, sam_arguments=['Ljava/lang/Object;'],
+                    instantiated_arguments=['LItem;'], implementation_result='Ljava/lang/Object;',
+                    instantiated_result='Ljava/lang/Object;', sam_result='Ljava/lang/Object;',
+                    invocation=dict(opcode=185), implementation=dict(reference_kind=9, owner='Item',
+                    name='value', descriptor='()Ljava/lang/Object;', interface=True))
+        blob = generator.generated_class(plan)
+        raw = M.DIAG.CODE.IR.Source(blob)
+        digest = sha256(blob).hexdigest()
+        self.methods = []
+        for i, m in enumerate(raw.methods):
+            code = raw.code(m)['bytes']
+            self.methods.append(dict(id=90+i, class_id=7, name=m['name'], descriptor=m['descriptor'],
+                                     access=m['access'], code_length=len(code),
+                                     code_sha256=sha256(code).hexdigest(), original=False))
+        self.record = dict(contract=deepcopy(plan), methods=self.methods, class_id=7, type_id=7,
+                           origin=dict(loader=self.fx.classes[0]['origin']['loader'], sha256=digest,
+                                       binary_name=raw.name, generated=dict(generator=generator.RULE)),
+                           class_file=dict(digest=dict(size=len(blob), sha256=digest)))
+        self.ns = dict(all_normal_additions=[self.record])
+        self.failure = dict(class_id=1, kind=0xb001, UID=92, PC=5, depth=2)
+        # Only the original bootstrap lookup is synthetic. Decode the generated class and Code.
+        for mock in (patch.object(generator, 'instance_site', return_value=plan),
+                     patch.object(M.DIAG, '_load', return_value=generator)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def resolve(self):
+        runs = {k: run(k, 0xb001, 54, [self.failure]) for k in 'abc'}
+        for item in runs.values():
+            for at in (16, 300, 564):
+                struct.pack_into('<2I', item['report'], at, self.failure['PC'], self.failure['UID'])
+            for key in ('heap', 'original_Context'):
+                item['observation'][key].update(PC=self.failure['PC'], UID=self.failure['UID'])
+        return M.resolve(runs, dict(role='remaining-original-diagnostics'), self.fx.text,
+                         self.fx.classes, self.fx.selection, lambda cls: self.fx.blobs[cls['id']],
+                         sources=self.fx, namespace=self.ns)
+
+    def test_generated_position_keeps_diagnostic_target_and_originals_separate(self):
+        stop = self.resolve()['stop']
+        location = stop['class_failure_locations'][1]
+        self.assertEqual(location['generated'], self.methods[2])
+        self.assertEqual((location['operation']['pc'], location['member']['name']), (5, 'value'))
+        self.assertEqual(stop['target']['UID'], 11)
+        self.assertIsNone(stop['context_location'])
+        self.assertIsNone(stop['caller'])
+        self.assertFalse(stop['direct_caller_inferred'])
+
+    def test_rejects_missing_or_ambiguous_evidence_and_non_invocation_pc(self):
+        for row, change in ((self.ns, dict(all_normal_additions=[])),
+                            (self.ns, dict(all_normal_additions=[self.record, self.record])),
+                            (self.failure, dict(PC=2)), (self.failure, dict(UID=91)),
+                            (self.fx.selection['selected_methods'], {'92': {}})):
+            with self.subTest(key=list(change)), patch.dict(row, change), self.assertRaises(ValueError):
+                self.resolve()
+
+    def test_generated_contract_class_and_code_are_independently_checked(self):
+        for row, change in ((self.record['contract'], dict(constant=9)),
+                            (self.record['origin'], dict(sha256='c' * 64)),
+                            (self.methods[2], dict(code_sha256='d' * 64)),
+                            (self.methods[2], dict(original=True))):
+            with self.subTest(key=list(change)), patch.dict(row, change), self.assertRaises(ValueError):
+                self.resolve()
+
+
 class NextBatch(unittest.TestCase):
     def setUp(self):
         self.fx = fixtures.EntryDiagnostic()

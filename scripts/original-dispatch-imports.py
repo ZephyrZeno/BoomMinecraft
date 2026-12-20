@@ -19,6 +19,26 @@ require = SOURCE.require
 ADAPTER = re.compile(r'boom_batch_call_[0-9]+_[0-9]+_(?:182|185)')
 
 
+def _sites(request):
+    """A direct walk records interface calls separately from expanded virtual sites."""
+    sites = {}
+    for row in request['virtual_sites']:
+        key = row['caller'], row['PC']
+        require(key not in sites, 'Repeated virtual position')
+        sites[key] = row
+    interfaces = set()
+    for row in request.get('verified_interface_calls', ()):
+        key = row['caller'], row['PC']
+        require(key not in interfaces and row['site'].endswith('_185') and 'groups' in row,
+                'Invalid or repeated interface position')
+        interfaces.add(key)
+        if key in sites:
+            require(sites[key] == {k: v for k, v in row.items() if k != 'groups'},
+                    'Virtual and interface records differ')
+        sites[key] = row
+    return sites.values()
+
+
 def callers(request, replay, machine):
     """A shared CP entry may occur at several PCs or in several methods of the same class."""
     require(all(r['verified'] and not r['linked'] and not r['executed']
@@ -39,7 +59,7 @@ def callers(request, replay, machine):
         require(unit['complete_COFF_equal'], 'Missing independent assembly comparison')
         expected.update((uid, name) for name in unit['imports'] if name in pending)
     grouped = {}
-    for record in request['virtual_sites']:
+    for record in _sites(request):
         label = record['site']
         if label not in pending:
             continue
@@ -100,9 +120,19 @@ def project(contract, selection, request, replay, machine, *, checked):
                 and site['resolved_method'] == table['resolved_method']
                 and site['dispatch']['interface'] == table['interface'] == (site['opcode'] == 185),
                 'Installed site or mismatched dispatch table')
+        groups = {}
+        if table['interface']:
+            for row in table['rows']:
+                if row['target'] is not None:
+                    groups.setdefault(str(row['target']), []).append(row['receiver'])
         for record in records:
             uid = record['caller']
             method = methods[uid]
+            if 'groups' in record:
+                provided = record['groups']
+                require(table['interface'] and len(provided) == len(groups)
+                        and {str(k): v for k, v in provided.items()} == groups,
+                        'Incomplete interface receiver groups')
             require(record['table'] == tid and record['table_selected'] == (tid in retained)
                     and uid in site['caller_methods'] and method['Class'] == site['caller_class']
                     and method['Class_SHA256'] == site['class_sha256']
