@@ -157,6 +157,60 @@ def verify_retained(image, symbols, plan, linked_calls, previous, directory):
     return dict(methods=rows, constructors=entries, static=wrappers, calls=len(calls), execution_inferred=False)
 
 
+def expanded_binding(methods, path_plan, proof, extensions, target):
+    """Bind an observed interface call to a path replay with generated receivers.
+
+    The path replay uses original class files. The caller must independently
+    reconstruct extensions from the current generated class definitions.
+    Preserve the original plan so it can be checked again against the selection.
+    """
+    previous = proof['linked_dispatch']
+    require(proof['verified'] and previous['verified'] and not proof['implementation_observed']
+            and not proof['execution_inferred'] and not previous['execution_inferred']
+            and not previous['linked_new_body'] and not path_plan['execution_inferred']
+            and previous['pending_diagnostic'] == f'boom_m{target}', 'Expected a pending interface target')
+    by_id = {m['UID']: m for m in methods}
+    require(target in by_id and len(by_id) == len(methods), 'Missing or duplicate target method')
+    method = by_id[target]
+    site, original = proof['site'], proof['table']
+    key, label = str(site['table']), site['label']
+    require(site == previous['site'] == path_plan['sites'].get(label)
+            and original == path_plan['tables'].get(key) and original['id'] == site['table']
+            and original['interface'] and original['resolved_method'] == site['resolved_method']
+            and original['diagnostic'] is None and site['diagnostic'] is None,
+            'Incoming interface or original table changed')
+
+    invoke, position = previous['invoke'], previous['position']
+    caller, pc = invoke['caller'], invoke['PC']
+    require((position['UID'], position['PC']) == (caller, pc)
+            and caller not in by_id and caller in site['caller_methods']
+            and invoke['opcode'] == site['opcode'] == 185 and invoke['end_PC'] == pc + 5
+            and invoke['label'] == label and invoke['constant'] == site['constant'],
+            'Different observed interface call')
+    matched = [r for r in path_plan['calls'] if (r['caller'], r['PC']) == (caller, pc)]
+    require(len(matched) == 1 and matched[0]['incoming'] and not matched[0]['outgoing']
+            and matched[0]['table'] == site['table'] and matched[0]['label'] == label
+            and matched[0]['end_PC'] == invoke['end_PC'], 'Missing or ambiguous incoming path')
+    receivers = sorted(r['receiver'] for r in original['rows'] if r['target'] == target and not r['error'])
+    member = invoke['member']
+    require(receivers and receivers == previous['possible_receivers'] and member['interface']
+            and not method['access'] & 0x508 and method['name'] == member['name']
+            and method['descriptor'] == member['descriptor'] == site['descriptor'],
+            'Interface implementation changed')
+
+    require(extensions.keys() == {key} and extensions[key] == proof['generated']
+            and all(r['target'] not in by_id for r in extensions[key]),
+            'Unverified generated interface receivers')
+    runtime = BATCH.DISPATCH._extended_tables({key: original}, extensions)[key]
+    require(runtime == proof['runtime_table'] == previous['table']
+            and previous['dispatch'] == dict(tables=1, sites=1, rows=len(runtime['rows'])),
+            'Different runtime interface table')
+    symbols = set(path_plan['symbols'])
+    symbols.update(f"boom_m{row['target']}" for row in extensions[key])
+    paths = dict(path_plan, tables={**path_plan['tables'], key: runtime}, symbols=sorted(symbols))
+    return paths, dict(verified=True, linked_invoke=invoke, runtime_table=runtime)
+
+
 def direct_binding(methods, plans, changes, path_plan, binding, target):
     """Bind a direct helper graph to the prior dispatch without inventing new tables."""
     require(not changes['selected_dispatch_sites'] and not changes['selected_dispatch_tables']

@@ -17,6 +17,81 @@ def method(uid, name, access, code, pcs):
                 original_handlers=[])
 
 
+class ExpandedBinding(unittest.TestCase):
+    def setUp(self):
+        self.body = dict(UID=12, access=0x1001, name='test', descriptor='(Ljava/lang/Object;)Z')
+        member = dict(name='test', descriptor=self.body['descriptor'], interface=True)
+        invoke = dict(caller=5, PC=4, end_PC=9, label='invoke', opcode=185, constant=8, member=member)
+        site = dict(label='invoke', table=10, resolved_method=2, opcode=185, constant=8,
+                    descriptor=member['descriptor'], caller_methods=[5], diagnostic=None)
+        original = dict(id=10, resolved_method=2, interface=True, diagnostic=None,
+                        rows=[dict(receiver=6, target=12, error=0), dict(receiver=7, target=None, error=14)])
+        extra = [dict(receiver=20, target=32, error=0), dict(receiver=21, target=33, error=0)]
+        runtime = dict(original, rows=original['rows'] + extra)
+        row = dict(caller=5, PC=4, end_PC=9, label='invoke', table=10, incoming=True, outgoing=False)
+        self.paths = dict(sites={'invoke': site}, tables={'10': original, '11': {}}, calls=[row],
+                          symbols=['boom_m12'], execution_inferred=False)
+        self.linked = dict(verified=True, site=site, invoke=invoke, table=runtime, possible_receivers=[6],
+                           position=dict(UID=5, PC=4), pending_diagnostic='boom_m12',
+                           linked_new_body=False, execution_inferred=False, dispatch=dict(tables=1, sites=1, rows=4))
+        self.proof = dict(verified=True, linked_dispatch=self.linked, site=site, table=original,
+                          generated=extra, runtime_table=runtime, implementation_observed=False,
+                          execution_inferred=False)
+        self.extensions = {'10': [dict(r) for r in extra]}
+
+    def check(self):
+        return M.expanded_binding([self.body], self.paths, self.proof, self.extensions, 12)
+
+    def test_preserves_original_plan_and_error_rows(self):
+        paths, binding = self.check()
+        self.assertEqual(paths['tables']['10'], binding['runtime_table'])
+        self.assertEqual(paths['tables']['10']['rows'][1]['error'], 14)
+        self.assertEqual(paths['symbols'], ['boom_m12', 'boom_m32', 'boom_m33'])
+        self.assertEqual(paths['tables']['11'], {})
+        self.assertEqual(len(self.paths['tables']['10']['rows']), 2)
+        self.assertEqual(self.paths['symbols'], ['boom_m12'])
+
+    def test_receiver_missing_from_current_definitions(self):
+        self.extensions['10'].pop()
+        self.assertRaises(ValueError, self.check)
+
+    def test_wrong_target_in_previous_image(self):
+        self.linked['pending_diagnostic'] = 'boom_m32'
+        self.assertRaises(ValueError, self.check)
+
+    def test_changed_original_selection(self):
+        self.paths['tables']['10'] = dict(self.proof['table'], rows=self.proof['table']['rows'][:1])
+        self.assertRaises(ValueError, self.check)
+
+    def test_generated_receiver_cannot_alias_original_target(self):
+        self.extensions['10'][0]['target'] = self.proof['generated'][0]['target'] = 12
+        self.assertRaises(ValueError, self.check)
+
+    def test_generated_receiver_must_follow_original_rows(self):
+        self.extensions['10'][0]['receiver'] = self.proof['generated'][0]['receiver'] = 7
+        self.assertRaises(ValueError, self.check)
+
+    def test_prior_runtime_table_lost_error_row(self):
+        self.linked['table']['rows'].pop(1)
+        self.assertRaises(ValueError, self.check)
+
+    def test_incorrect_caller_offset(self):
+        self.linked['position']['PC'] += 1
+        self.assertRaises(ValueError, self.check)
+
+    def test_ambiguous_incoming_call(self):
+        self.paths['calls'] *= 2
+        self.assertRaises(ValueError, self.check)
+
+    def test_different_parameter_type(self):
+        self.body['descriptor'] = '(I)Z'
+        self.assertRaises(ValueError, self.check)
+
+    def test_unverified_execution_claim(self):
+        self.proof['implementation_observed'] = True
+        self.assertRaises(ValueError, self.check)
+
+
 class MixedMethods(unittest.TestCase):
     def setUp(self):
         self.methods = [
