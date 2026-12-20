@@ -188,12 +188,21 @@ def verify(image, symbols, plan, materialized):
         require(len(starts) == len(spans) == 1, 'Expected a single source-traced factory caller')
         calls = STEPS.verify(image, symbols, dict(runtime_functions=spans), caller['method'],
                              caller['assembly'], plan['sites'])
+    edges = [(uid, 'boom_m' + str(target)) for uid, target in plan['edges']]
+    result = verify_generated(image, symbols, plan['receivers'], calls, edges, materialized)
+    for edge, (_, target) in zip(result['edges'], plan['edges'], strict=True):
+        edge['callee'] = target
+    return dict(result, receiver_rows=rows)
+
+
+def verify_generated(image, symbols, receivers, calls, targets, materialized):
+    """Check each factory, class initializer and generated call against its resolved symbol."""
     for site in calls:
         _jump(image, site['adapter_RVA'], symbols['boom_m' + str(site['factory'])])
     frames = materialized['runtime_functions']
     ends = {start: end for start, end, _ in frames}
     initializers = []
-    for cid in plan['receivers']:
+    for cid in receivers:
         at = symbols[f'boom_class{cid}']
         magic, version, state, flags, ptr, owner, pad, x, y, z, failure = struct.unpack(
             '<4IQ2I4Q', image.at(at, 64))
@@ -204,13 +213,13 @@ def verify(image, symbols, plan, materialized):
                 and image.virtual_section(init, ends[init] - init)['flags'] & 0xa0000000 == 0x20000000,
                 'Class header, initializer or failure root changed')
         initializers.append(init)
-    expected = initializers + [symbols[f'boom_m{uid}_body'] for uid, _ in plan['edges']]
+    expected = initializers + [symbols[f'boom_m{uid}_body'] for uid, _ in targets]
     require(len(ends) == len(frames) == len(expected) and set(expected) == ends.keys(),
             'Unexpected generated method frames')
     edges = []
-    for uid, target in plan['edges']:
+    for uid, target in targets:
         name = f'boom_m{uid}'
-        start, dest = symbols[name + '_body'], symbols[f'boom_m{target}']
+        start, dest = symbols[name + '_body'], symbols[target]
         _jump(image, symbols[name], start)
         require(start in ends and ends[start] > start and dest > 0
                 and image.virtual_section(dest, 1)['flags'] & 0xa0000000 == 0x20000000,
@@ -218,6 +227,6 @@ def verify(image, symbols, plan, materialized):
         body = image.at(start, ends[start] - start)
         hits = [start + i for i in range(len(body) - 4) if body[i] == 232
                 and start + i + 5 + struct.unpack_from('<i', body, i + 1)[0] == dest]
-        require(len(hits) == 1, 'Expected one direct call to the original or generated method')
+        require(len(hits) == 1, 'Expected one direct call to the resolved entry')
         edges.append(dict(caller=uid, callee=target, call_RVA=hits[0], target_RVA=dest))
-    return dict(calls=calls, edges=edges, initializer_RVAs=initializers, receiver_rows=rows, execution_inferred=False)
+    return dict(calls=calls, edges=edges, initializer_RVAs=initializers, execution_inferred=False)

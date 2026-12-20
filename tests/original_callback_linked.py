@@ -1,0 +1,87 @@
+"""Check receiver subsets and preservation of the original table prefix."""
+from copy import deepcopy
+import unittest
+
+from management_library import load
+
+
+LINK = load('original-callback-linked')
+
+
+def table(tid, rows):
+    body = ''.join(f' DWORD {cid},0\n QWORD OFFSET boom_m{uid}\n' for cid, uid in rows)
+    return (f'\nboom_batch_vtable{tid} DWORD 056445350h,1,{len(rows)},0\n'
+            f' QWORD OFFSET boom_batch_vrows{tid},0\n DWORD 0,0\nboom_batch_vrows{tid} LABEL BYTE\n' + body)
+
+
+class CallbackTables(unittest.TestCase):
+    def setUp(self):
+        self.records = [dict(type_id=i, methods=[{}, {}, dict(id=i + 50)],
+                             contract=dict(host=dict(class_id=2), constant=i, interface=dict(class_id=3)),
+                             object_constructor=dict(class_id=1)) for i in (10, 11)]
+        self.sam = {10: 70, 11: 71}
+        self.selected = {}
+        self.changes = []
+        self.before = self.after = ''
+        for tid, method, rows in [(1, 70, [(10, 60)]), (2, 71, [(11, 61)]), (3, 72, [(10, 72), (11, 72)])]:
+            self.selected[str(tid)] = dict(id=tid, resolved_method=method, interface=True)
+            self.changes.append(dict(id=tid, resolved_method=method, old_rows=1, new_rows=1 + len(rows),
+                                     appended_receiver_types=[i for i, _ in rows]))
+            self.before += table(tid, [(4, 5)])
+            self.after += table(tid, [(4, 5)] + rows)
+        self.inherited = [
+            dict(type_id=cid, host=2, CP=cid, resolved_UID=72, entry='boom_m72', normal_entry_not_body=True,
+                 selected_target=dict(UID=72, holder=1, access=1),
+                 selection=dict(kind='original-Object-superclass', maximal=[72], candidates=[72]))
+            for cid in (10, 11)]
+
+    def project(self):
+        return LINK._tables(self.records, self.sam, self.changes, self.inherited, self.selected,
+                            self.before, self.after)
+
+    def test_interface_can_inherit_from_object(self):
+        tables = self.project()
+        self.assertEqual([len(t['appended']) for t in tables], [1, 1, 2])
+        self.assertEqual(tables[1]['appended'], [dict(receiver=11, target=61)])
+
+    def test_reject_default_interface_method_on_virtual_table(self):
+        self.selected['3']['interface'] = False
+        self.inherited[0]['selection']['kind'] = 'original-maximally-specific-interface'
+        self.inherited[0]['selected_target']['holder'] = 3
+        self.assertRaises(ValueError, self.project)
+
+    def test_reject_omitted_and_repeated_inherited_receiver(self):
+        missing = self.inherited.pop()
+        self.assertRaises(ValueError, self.project)
+        self.inherited.extend([missing, missing])
+        self.assertRaises(ValueError, self.project)
+
+    def test_reject_changed_retained_prefix(self):
+        self.after = self.after.replace('boom_m5\n', 'boom_m6\n', 1)
+        self.assertRaises(ValueError, self.project)
+
+    def test_reject_swapped_functional_interface(self):
+        self.changes[0]['appended_receiver_types'] = [11]
+        self.assertRaises(ValueError, self.project)
+
+    def test_expansion_only_appends_generated_receivers(self):
+        before = dict(tables={'1': dict(resolved_method=70, rows=[dict(receiver=4, target=5, error=0)])},
+                      sites={}, symbols=[])
+        original = deepcopy(before)
+        plan = dict(dispatch={}, tables=self.project(), receivers=[10, 11])
+        path = LINK.expand_paths(before, plan)
+        self.assertEqual(path['tables']['1']['rows'][-1], dict(receiver=10, target=60, error=0))
+        self.assertEqual(before, original)
+        plan['tables'][0]['appended'][0]['receiver'] = 4
+        self.assertRaises(ValueError, LINK.expand_paths, before, plan)
+
+    def test_reject_conflicting_adapter_table(self):
+        site = dict(label='adapter', opcode=185, table=1, resolved_method=70)
+        entry = dict(site=site, table=dict(id=1, interface=True, resolved_method=70))
+        original = dict(tables={'1': dict(id=1, resolved_method=71)}, sites={}, symbols=[])
+        plan = dict(dispatch={'adapter': entry}, tables=[])
+        self.assertRaises(ValueError, LINK.expand_paths, original, plan)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,76 @@
+"""Verify the generated class and constant-pool identities of mixed callback batches."""
+import importlib.util
+from pathlib import Path
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CAPTURED = _load('original-captured-factories')
+M = CAPTURED.PROFILE
+CONSUMERS = M.private_module(_load('original-static-lambda-consumers'), M=M)
+require = M.require
+
+
+def _interface(plan):
+    """Only bind a captured receiver with the exact original interface identity."""
+    if not CAPTURED.interface(plan):
+        return False
+    handle, call = plan['implementation'], plan['invocation']
+    owner = 'L' + handle['owner'] + ';'
+    declared, result = M.C.P.signature(handle['descriptor'])
+    return (plan['captures'][:1] == [owner]
+            and plan['implementation_arguments'] == call['effective_arguments'] == [owner, *declared]
+            and call['declared_arguments'] == declared and plan['implementation_result'] == result
+            and plan['implementation_arguments'][:len(plan['captures'])] == plan['captures']
+            and len(plan['captures']) + len(plan['sam_arguments']) == 1 + len(declared))
+
+
+def _supported(plan):
+    kind = plan['implementation']['reference_kind']
+    if kind == 9:
+        return _interface(plan)
+    if kind == 6 and M.STATIC.F.OLD.F.captured_biconsumer(plan):
+        member, handle = plan['implementation_member'], plan['implementation']
+        return all(member[k] == handle[k] for k in ('name', 'owner', 'descriptor'))
+    return kind in (5, 6) and CONSUMERS._reference(plan)
+
+
+def check_tail(records, old, new):
+    return CONSUMERS._tail(records, old, new, _supported)
+
+
+def check_archive_tail(sources, prefix, old, new):
+    return CONSUMERS._archive_tail(sources, prefix, old, new, check_tail)
+
+
+def check_bindings(record, bindings, normal):
+    """Resolve captures from the host loader even when the descriptor has no class constant."""
+    plan = record['contract']
+    require(_supported(plan), 'Unsupported generated callback metadata')
+    M.member_layout(record)
+    proof = normal['per_record'][str(record['type_id'])]
+    types = proof['type_ids']
+    original = {}
+    for item in normal['original_classes']:
+        original.setdefault('L' + item['name'] + ';', set()).add(item['type_id'])
+    for item in normal['original_array_types']:
+        original.setdefault(item['name'], set()).add(item['id'])
+    for descriptor in plan['captures']:
+        ident = types.get(descriptor)
+        require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ()),
+                'Capture has no matching original class or array')
+        if descriptor == 'L' + plan['host']['name'] + ';':
+            require(ident == plan['host']['class_id'], 'Capture owner differs from the lookup class')
+    if plan['implementation']['reference_kind'] == 9:
+        receiver = plan['captures'][0]
+        owner = plan['implementation_member']['class_id']
+        constraints = [c for c in plan['reference_loader_constraints'] if c['descriptor'] == receiver]
+        require(types[receiver] == owner and len(constraints) == 1
+                and constraints[0]['host_type_id'] == constraints[0]['declaring_loader_type_id'] == owner,
+                'Captured interface resolves to a different owner or loader')
+    return CONSUMERS._bindings(record, bindings, normal)
