@@ -199,6 +199,14 @@ def verify(image, symbols, materialized, plan):
         calls = [start + i for i in range(lo, hi - 4) if body[i] == 232
                  and start + i + 5 + struct.unpack_from('<i', body, i+1)[0] == target]
         require(len(calls) == 1, 'Expected one linked call to ' + row['label'] + ' at PC ' + str(row['PC']))
+        if row.get('generated'):
+            # Generated instance references also publish the instruction and method
+            # to the exception context before passing the receiver argument array.
+            context = b'\xc7\x43\x04' + struct.pack('<I', row['PC']) + b'\xc7\x43\x08' + struct.pack('<I', uid)
+            setup = context + bytes.fromhex('48 8b cb 48 8d 54 24 40')
+            require(row['incoming'] and not row['outgoing'] and slot == 280
+                    and body[lo:lo + len(setup)] == setup and calls[0] == start + lo + len(setup),
+                    'Different generated dispatch context or argument setup')
         result.append(dict(row, call_RVA=calls[0], adapter_RVA=target))
     require(result and len({x['call_RVA'] for x in result}) == len(result), 'Overlapping call sites')
     return result

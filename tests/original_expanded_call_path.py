@@ -15,6 +15,93 @@ X = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(X)
 
 
+class GeneratedCaller(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.modules = {key: X.PATH._load(key) for key in (
+            'original-entry-next-batch', 'original-initializer-dispatch', 'normal-lambda-instance-assembly')}
+
+    def setUp(self):
+        member = dict(owner='Entry', name='read', descriptor='()Ljava/lang/Object;', interface=True)
+        method = dict(id=91, class_id=27)
+        info = dict(class_sha256='a' * 64, method=13, class_id=7)
+        contract = dict(implementation=dict(member, reference_kind=9), implementation_member=info,
+                        ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False,
+                                             class_sha256=info['class_sha256']))
+        self.record = dict(methods=[method], contract=contract, class_file=dict(path='generated.class'))
+        self.ns = dict(all_normal_additions=[self.record])
+        self.location = dict(generated=method, member=member, operation=dict(
+            pc=5, next=10, opcode=185, operand=dict(Interface=dict(constant=21, count=1))))
+        position = dict(kind=0xb001, UID=91, PC=5, class_id=8, depth=1)
+        target = dict(UID=35, ClassID=20, access=1, already_selected_Code=False, name='read',
+                      descriptor=member['descriptor'], origin=dict(sha256='b' * 64), Code_SHA256='c' * 64)
+        label = 'boom_batch_call_6_4_185'
+        site = dict(caller_class=6, caller_methods=[18], label=label, opcode=185, constant=4,
+                    descriptor=member['descriptor'], table=25, resolved_method=13, diagnostic=None,
+                    dispatch=dict(symbolic_owner=7, receiver_constraint=7, resolved_owner=7, interface=True))
+        table = dict(id=25, resolved_method=13, interface=True,
+                     rows=[dict(receiver=20, target=35, error=0), dict(receiver=24, target=None, error=1)])
+        self.stop = dict(verified=True, actual_build='old', actual_PE='pe', before_main=False,
+                         direct_caller_inferred=False, next_is_original_Java_Code_gap=True, target=target,
+                         failures=[position], class_failure_locations={'8': deepcopy(self.location)},
+                         diagnostic=dict(row=9, canonical_symbol='boom_m35', DWORDs=[9, 1, 20, 35, 0, 0]))
+        call = dict(caller=91, PC=5, end_PC=10, opcode=185, constant=21, label=label,
+                    member=member, generated=True, call_RVA=81, adapter_RVA=44)
+        self.binding = dict(verified=True, actual_build='old', actual_PE='pe', linked_new_body=False,
+                            execution_inferred=False, position=position, matching_failures=[position],
+                            invoke=call, site=site, table=table, possible_receivers=[20], diagnostic_row=9,
+                            pending_diagnostic='boom_m35', dispatch=dict(tables=1, sites=1, rows=2))
+        selected = dict(class_id=20, source_sha256='b' * 64, code_sha256='c' * 64,
+                        name='read', descriptor=member['descriptor'])
+        self.selection = dict(dispatch_rows_pruned=False, selected_methods={'35': selected},
+                              selected_dispatch_sites={label: site}, selected_dispatch_tables={'25': table})
+        self.path = dict(sites={label: site}, tables={'25': deepcopy(table)}, linked=False,
+                         generated_rows={}, execution_inferred=False, symbols=[label], inputs=[],
+                         calls=[dict(caller=18, PC=2, end_PC=7, table=25, label=label)])
+
+    def attach(self):
+        entry = self.modules['original-entry-next-batch']
+        with patch.object(X.PATH, '_load', side_effect=self.modules.__getitem__), \
+                patch.object(entry, '_lambda_location', return_value=self.location):
+            return X.with_generated_caller(None, self.selection, self.ns, self.path, self.stop, self.binding)
+
+    def test_generated_instruction_reuses_original_site_without_changing_it(self):
+        before = deepcopy((self.selection, self.path))
+        result = self.attach()
+        edge = result['calls'][-1]
+        self.assertEqual(before, (self.selection, self.path))
+        self.assertTrue(edge['generated'] and edge['incoming'] and not edge['outgoing'])
+        self.assertEqual((edge['caller'], edge['PC'], edge['constant']), (91, 5, 21))
+        self.assertEqual(result['sites'][edge['label']]['constant'], 4)
+        self.assertNotIn('call_RVA', edge)
+        self.assertIn('boom_m91_body', result['symbols'])
+        self.assertIn(self.record['class_file'], result['inputs'])
+
+    def test_original_constant_cannot_replace_the_generated_one(self):
+        self.binding['invoke']['constant'] = 4
+        self.assertRaises(ValueError, self.attach)
+
+    def test_previous_image_or_invocation_changed(self):
+        for key, value in [('actual_PE', 'other'), ('possible_receivers', [24]),
+                           ('diagnostic_row', 10), ('linked_new_body', True)]:
+            with self.subTest(key=key), patch.dict(self.binding, {key: value}):
+                self.assertRaises(ValueError, self.attach)
+        self.stop['class_failure_locations']['8']['operation']['pc'] += 1
+        self.assertRaises(ValueError, self.attach)
+
+    def test_duplicate_generated_caller_is_not_an_original_method(self):
+        with patch.dict(self.selection['selected_methods'], {'91': {}}):
+            self.assertRaises(ValueError, self.attach)
+        self.ns['all_normal_additions'].append(self.record)
+        self.assertRaises(ValueError, self.attach)
+
+    def test_retained_table_and_selected_code_must_agree(self):
+        with patch.dict(self.selection['selected_methods']['35'], code_sha256='d' * 64):
+            self.assertRaises(ValueError, self.attach)
+        self.path['tables']['25']['rows'].pop()
+        self.assertRaises(ValueError, self.attach)
+
+
 class ExpandedPath(unittest.TestCase):
     def setUp(self):
         f = self.fixture = fixtures.CallPath()

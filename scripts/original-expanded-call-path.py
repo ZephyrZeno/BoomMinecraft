@@ -56,6 +56,73 @@ def replay(sources, selection, methods, calls, emitted, prefix, namespace):
     return _complete(sources, selection, path, emitted, prefix, namespace)
 
 
+def with_generated_caller(sources, selection, namespace, path, stop, binding):
+    """Recover an instance method reference that reused an original call adapter.
+
+    The generated class has its own constant pool. Preserve the adapter's original
+    caller list and use the generated instruction's PC and constant for this edge.
+    The linked verifier resolves both addresses again in the new image.
+    """
+    entry = PATH._load('original-entry-next-batch')
+    initializer = PATH._load('original-initializer-dispatch')
+    instance = PATH._load('normal-lambda-instance-assembly')
+    require(stop['verified'] and not stop['before_main'] and stop['next_is_original_Java_Code_gap']
+            and not stop['direct_caller_inferred'] and binding['verified'] and not binding['linked_new_body']
+            and not binding['execution_inferred'] and not path['linked'] and not path['execution_inferred']
+            and not selection['dispatch_rows_pruned']
+            and all(binding[k] == stop[k] for k in ('actual_build', 'actual_PE')),
+            'Expected an unambiguous pending dispatch in the previous image')
+    witness = initializer._location(stop)
+    require(witness is not None, 'Missing generated call position')
+    position, location, failures = witness
+    invoke = binding['invoke']
+    uid, pc = position['UID'], position['PC']
+    require(failures and position == binding['position'] and failures == binding['matching_failures']
+            and position['kind'] == 0xb001 and invoke.get('generated') is True
+            and (invoke['caller'], invoke['PC']) == (uid, pc)
+            and str(uid) not in selection['selected_methods']
+            and all(r['caller'] != uid for r in path['calls']), 'Conflicting generated caller')
+    matches = [(record, m) for record in namespace['all_normal_additions']
+               for m in record['methods'] if m['id'] == uid]
+    require(len(matches) == 1, 'Expected a unique generated instance caller')
+    record, method = matches[0]
+    require(location == entry._lambda_location(sources, record, method, pc),
+            'Generated instance call differs from the original bootstrap')
+    op = location['operation']
+    require(invoke['opcode'] == op['opcode'] and invoke['end_PC'] == op['next']
+            and invoke['constant'] == entry.DIAG.REPLAY.SOURCE.constant_index(op)
+            and invoke['member'] == location['member'] and invoke['call_RVA'] > 0
+            and invoke['adapter_RVA'] > 0, 'Different generated invocation')
+    label = invoke['label']
+    original = instance.original_dispatch(record['contract'], selection, {label})
+    site, table = original['site'], original['table']
+    key = str(table['id'])
+    require(site == binding['site'] == path['sites'].get(label) and uid not in site['caller_methods']
+            and site['table'] == table['id'] and site['opcode'] == op['opcode']
+            and table == binding['table'] == path['tables'].get(key)
+            and not path['generated_rows'].get(key)
+            and binding['dispatch'] == dict(tables=1, sites=1, rows=len(table['rows'])),
+            'Changed adapter or receiver table')
+    target, diag = stop['target'], stop['diagnostic']
+    dest = target['UID']
+    selected = selection['selected_methods'].get(str(dest))
+    receivers = sorted(row['receiver'] for row in table['rows'] if row['target'] == dest and not row['error'])
+    require(receivers and receivers == binding['possible_receivers'] and selected
+            and not target['already_selected_Code'] and not target['access'] & 0x508
+            and selected['class_id'] == target['ClassID'] and selected['source_sha256'] == target['origin']['sha256']
+            and selected['code_sha256'] == target['Code_SHA256']
+            and all(selected[k] == target[k] == location['member'][k] for k in ('name', 'descriptor'))
+            and diag['row'] == binding['diagnostic_row'] and diag['row'] > 0
+            and diag['canonical_symbol'] == binding['pending_diagnostic'] == f'boom_m{dest}'
+            and diag['DWORDs'] == [diag['row'], 1, target['ClassID'], dest, 0, 0],
+            'Different pending implementation or receiver group')
+    edge = dict(caller=uid, PC=pc, end_PC=op['next'], label=label, table=table['id'], generated=True,
+                constant=invoke['constant'], opcode=op['opcode'], incoming=True, outgoing=False)
+    symbols = sorted(set(path['symbols']) | {f'boom_m{uid}_body'})
+    return dict(path, calls=sorted([*path['calls'], edge], key=lambda r: (r['caller'], r['PC'])),
+                symbols=symbols, inputs=[*path['inputs'], record['class_file']])
+
+
 def replay_incoming(sources, selection, methods, calls, prefix, namespace):
     """A batch of direct helpers can still be called through older, expanded tables."""
     require(all(c['opcode'] in (183, 184) for c in calls), 'Expected direct helper calls')

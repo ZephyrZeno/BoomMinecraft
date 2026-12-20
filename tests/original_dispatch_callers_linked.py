@@ -64,6 +64,36 @@ class DispatchCallers(unittest.TestCase):
         owner = dict(runtime_functions=[(4096, 4096 + len(self.body), 0)])
         return D.verify(self, self.symbols, owner, self.plan)
 
+    def generated_call(self):
+        first = self.plan[0]
+        self.plan = [dict(first, generated=True, incoming=True, outgoing=False)]
+        self.body = bytearray(self.marker(first['PC']))
+        self.body.extend(bytes.fromhex('c7 43 04') + struct.pack('<I', first['PC']))
+        self.body.extend(bytes.fromhex('c7 43 08') + struct.pack('<I', first['caller']))
+        self.body.extend(bytes.fromhex('48 8b cb 48 8d 54 24 40'))
+        self.emit(self.symbols[first['label']])
+        self.body.extend(self.marker(first['end_PC']))
+
+    def test_generated_reference_uses_its_own_context(self):
+        self.generated_call()
+        call, = self.verify()
+        self.assertEqual(call['call_RVA'], 4096 + 33)
+        self.assertEqual(call['adapter_RVA'], self.symbols[self.plan[0]['label']])
+
+    def test_generated_context_and_arguments_must_precede_call(self):
+        for offset in (14, 21, 27, 32):
+            with self.subTest(offset=offset):
+                self.generated_call()
+                self.body[offset] ^= 1
+                with self.assertRaisesRegex(ValueError, 'generated dispatch'):
+                    self.verify()
+
+    def test_generated_reference_cannot_be_an_emitted_original(self):
+        self.generated_call()
+        self.plan[0].update(outgoing=True)
+        with self.assertRaisesRegex(ValueError, 'generated dispatch'):
+            self.verify()
+
     def inherited_case(self):
         member = dict(owner='Child', name='value', descriptor='()V', interface=False)
         self.calls[1].update(kind='inherited-or-special-resolution', member=member.copy())
