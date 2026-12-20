@@ -77,6 +77,39 @@ class InheritedBatch(unittest.TestCase):
         self.base.methods[0]['access'] = 4
         self.assertEqual(self.plan()['additional_virtual_ids'], [11, 13])
 
+    def package_abstract_case(self):
+        self.base = ClassFile('app/Base', 0, [(11, 'read', '()V', 0x400, None)])
+        self.base.access = self.base.cls['access'] = 0x421
+        self.base.parent = None
+        self.middle = ClassFile('app/Middle', 1, [])
+        self.middle.parent = self.base.name
+        self.child.parent = self.middle.name
+        self.child.bodies[0] = bytes.fromhex('2a b60004 b1')
+        for cls in (self.base, self.middle):
+            self.classes[cls.cls['id']] = cls.cls
+            self.files[cls.name] = cls
+        self.table['rows'][0].update(target=None, error=14)
+        self.stop['target'] = M.Q.B._method(self, self.child.cls, 0, self.selection['selected_methods'])[0]
+
+    def test_package_abstract_declaration_keeps_existing_receiver_errors(self):
+        self.package_abstract_case()
+        before = deepcopy(self.table)
+        plan = self.plan(follow_final_calls=True)
+        self.assertEqual([m['UID'] for m in plan['original_method_roots']], [12, 13])
+        self.assertEqual(plan['virtual_sites'][0]['inherited']['resolved_method'], 11)
+        self.assertEqual(plan['virtual_sites'][0]['error_rows'], [before['rows'][0], before['rows'][-1]])
+        self.assertEqual(before, self.table)
+
+    def test_package_abstract_method_is_never_callable(self):
+        self.package_abstract_case()
+        self.table['rows'][0].update(target=11, error=0)
+        self.assertRaises(ValueError, self.plan)
+
+    def test_package_abstract_method_requires_same_defining_loader(self):
+        self.package_abstract_case()
+        self.base.cls['origin']['loader'] = 'platform'
+        self.assertRaises(ValueError, self.plan)
+
     def test_selected_inherited_final_does_not_require_a_virtual_table(self):
         self.base.methods[0]['access'] = 17
         self.selection['selected_methods']['11'] = self.base.selection(0)

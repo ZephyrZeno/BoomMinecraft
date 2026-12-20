@@ -38,9 +38,11 @@ def _object_target(selection, owner, raw, method, uid):
             and (selected['name'], selected['descriptor']) == signature)
 
 
-def _inherited_owner(sources, symbolic, member, caller, *, allow_final=False, dispatch=None):
+def _inherited_owner(sources, symbolic, member, caller, *, allow_final=False, dispatch=None, hierarchy=None):
     """Find the first class declaration without changing the symbolic receiver."""
-    cls, seen, hierarchy = symbolic, set(), []
+    cls, seen = symbolic, set()
+    if hierarchy is None:
+        hierarchy = []
     package = (caller['origin']['loader'], caller['Class'].rpartition('/')[0])
     same_package = True
     while cls is not None:
@@ -123,12 +125,20 @@ def _interface_owner(sources, hierarchy, member, dispatch):
     return declarations[min(candidates)][0]
 
 
-def check_abstract_dispatch(owner, method, code, uid, selected, table):
+def check_abstract_dispatch(owner, method, code, uid, selected, table, *, caller=None, hierarchy=()):
     """Keep an abstract declaration out of both the Code set and concrete targets."""
-    require(owner['access'] & 0x400 and method['access'] & 0x401 == 0x401
+    require(owner['access'] & 0x400 and method['access'] & 0x400
             and not method['access'] & (0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x100 | 0x800)
             and code is None and str(uid) not in selected,
-            'Expected an uncompiled public abstract declaration')
+            'Expected an uncompiled abstract declaration')
+    if not method['access'] & 1:
+        # A package-private declaration can be inherited within one runtime package.
+        # The defining loader is part of that identity, even for identical class names.
+        require(caller and len(hierarchy) > 1 and hierarchy[-1] == owner
+                and not owner['access'] & 0x200
+                and all(cls['origin']['loader'] == caller['origin']['loader']
+                        and cls['name'].rpartition('/')[0] == caller['name'].rpartition('/')[0]
+                        for cls in hierarchy), 'Package-private abstract method outside caller package')
     require(table and table['resolved_method'] == uid and not table['interface']
             and table['diagnostic'] is None and table['array_target'] is None
             and uid not in V._receivers(table).values()
@@ -194,7 +204,9 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
     dispatch = site['dispatch']
     require(symbolic and symbolic['id'] == dispatch['symbolic_owner']
             and not symbolic['access'] & 0x200 and not dispatch['interface'], 'Wrong symbolic class')
-    owner = _inherited_owner(sources, symbolic, member, caller, dispatch=dispatch) if inherited else symbolic
+    hierarchy = []
+    owner = (_inherited_owner(sources, symbolic, member, caller, dispatch=dispatch, hierarchy=hierarchy)
+             if inherited else symbolic)
     require(owner['id'] == dispatch['resolved_owner'], 'Wrong declaring class')
     if inherited:
         require(dispatch['receiver_constraint'] == symbolic['id'], 'Wrong inherited receiver constraint')
@@ -211,7 +223,7 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
             'Unexpected virtual receiver table')
     if inherited and method['access'] & 0x400:
         check_abstract_dispatch(owner, method, declaration.code(method), site['resolved_method'],
-                                selection['selected_methods'], table)
+                                selection['selected_methods'], table, caller=host, hierarchy=hierarchy)
     current = selection['selected_dispatch_sites'].get(label)
     installed = selection['selected_dispatch_tables'].get(str(site['table']))
     require((current is None or (current == site and installed is not None))

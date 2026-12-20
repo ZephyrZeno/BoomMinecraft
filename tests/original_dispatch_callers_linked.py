@@ -222,6 +222,28 @@ class DispatchCallers(unittest.TestCase):
         self.site['dispatch']['receiver_constraint'] = 10
         self.assertRaises(ValueError, self.inherited_plan)
 
+    def test_package_abstract_superclass_has_no_direct_entry(self):
+        self.abstract_superclass_case()
+        self.sources.classes[10]['raw'].methods[0]['access'] = 0x400
+        self.plan = self.inherited_plan()
+        self.assertEqual(self.verify()[1]['inherited'], dict(owner=10, method=102, Code_SHA256=None,
+                                                             selected=False, abstract=True))
+
+    def test_package_abstract_method_checks_intermediate_package_and_loader(self):
+        self.abstract_superclass_case()
+        self.sources.classes[10]['raw'].methods[0]['access'] = 0x400
+        middle = self.sources.classes[11]
+        middle['origin']['loader'] = 'other'
+        self.assertRaisesRegex(ValueError, 'caller package', self.inherited_plan)
+        middle['origin']['loader'] = 'test'
+        middle['name'] = middle['raw'].name = self.sources.classes[12]['raw'].parent = 'foreign/Middle'
+        self.assertRaisesRegex(ValueError, 'caller package', self.inherited_plan)
+
+    def test_package_abstract_interface_method_rejected(self):
+        self.abstract_case()
+        self.sources.classes[10]['raw'].methods[0]['access'] = 0x400
+        self.assertRaises(ValueError, self.inherited_plan)
+
     def test_abstract_superclass_cannot_be_a_concrete_target(self):
         table = self.abstract_superclass_case()
         table['rows'][0]['target'] = 102

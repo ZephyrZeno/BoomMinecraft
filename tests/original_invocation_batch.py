@@ -271,6 +271,73 @@ class InvocationBatch(unittest.TestCase):
         self.files['Child'].interfaces.append('API')
         self.assertEqual(self.scan()['sites'][1]['table'], 3)
 
+    def object_site(self):
+        desc = '(Ljava/lang/Object;)Z'
+        root = ClassFile('java/lang/Object', 7, [(30, 'equals', desc, 1, '03 ac')])
+        root.cls['origin']['source_id'] = 'jdk:java.base'
+        self.files[root.name] = root
+        self.classes.append(root.cls)
+        api = self.files['API']
+        api.parent = root.name
+        impl = self.files['Impl']
+        impl.refs[2] = dict(owner=api.name, name='equals', descriptor=desc, interface=True)
+        impl.bodies[0] = bytes.fromhex('2a 2a b900020200 57 b1')
+        self.selection['selected_methods']['30'] = root.selection(0)
+        site = self.sites[self.inner]
+        site.update(descriptor=desc, resolved_method=30)
+        site['dispatch'].update(resolved_owner=7, receiver_constraint=3)
+        self.tables[3].update(resolved_method=30, array_target=30, array_error=0,
+                              rows=[dict(receiver=7, target=30, error=0),
+                                    dict(receiver=8, target=31, error=0),
+                                    dict(receiver=9, target=None, error=14)])
+        self.selection['selected_dispatch_tables']['3'] = deepcopy(self.tables[3])
+        caller = M.C._method(self, impl.cls, 0, self.selection['selected_methods'])[0]
+        op = next(row for row in M.C.IR.stream(impl.bodies[0]) if row['opcode'] == 185)
+        return lambda: M._interface_site(self, self.selection, self.cache, caller, impl, op)
+
+    def test_object_declaration_preserves_interface_and_array_dispatch(self):
+        check = self.object_site()
+        before = deepcopy(self.selection)
+        item = check()
+        self.assertEqual(item['member']['owner'], 'API')
+        self.assertTrue(item['table_selected'])
+        self.assertFalse(item['site_selected'])
+        self.assertEqual(item['groups'], {30: [7], 31: [8]})
+        self.assertEqual(item['error_rows'], [self.tables[3]['rows'][-1]])
+        self.assertEqual(self.selection, before)
+
+    def test_interface_declaration_takes_priority_over_object(self):
+        check = self.object_site()
+        self.files['API'].methods[0].update(name='equals', descriptor='(Ljava/lang/Object;)Z')
+        self.assertRaisesRegex(ValueError, 'precede Object', check)
+
+    def test_object_dispatch_cannot_replace_or_drop_the_array_target(self):
+        check = self.object_site()
+        for changes in (dict(array_target=None), dict(array_target=31), dict(array_error=14)):
+            with self.subTest(changes=changes), patch.dict(self.tables[3], changes), patch.dict(
+                    self.selection['selected_dispatch_tables']['3'], changes):
+                self.assertRaisesRegex(ValueError, 'retained Object', check)
+        del self.selection['selected_dispatch_tables']['3']
+        self.assertRaisesRegex(ValueError, 'retained Object', check)
+
+    def test_object_identity_and_access_are_required(self):
+        check = self.object_site()
+        root = self.files['java/lang/Object']
+        for changes in (dict(loader='app'), dict(source_id='another.jar'), dict(generated=True),
+                        dict(transformed=True)):
+            with self.subTest(changes=changes), patch.dict(root.cls['origin'], changes):
+                self.assertRaises(ValueError, check)
+        for access in (2, 4, 9, 0x401):
+            with self.subTest(access=access), patch.dict(root.methods[0], access=access):
+                self.assertRaises(ValueError, check)
+
+    def test_object_call_requires_the_same_compiled_method(self):
+        check = self.object_site()
+        self.selection['selected_methods']['30']['code_sha256'] = '0' * 64
+        self.assertRaises(ValueError, check)
+        self.selection['selected_methods'].pop('30')
+        self.assertRaises(ValueError, check)
+
     def overriding_site(self):
         dispatch = self.inherited_site()
         # Child extends API and Middle. API redeclares the method, while

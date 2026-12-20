@@ -348,6 +348,10 @@ def _group_methods(sources, selection, result, read_class, limit):
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
+    if not seed['calls'] and target['Code_length'] == 1 and target['descriptor'].endswith(')V'):
+        overrides = _load('original-empty-override-batch')
+        batch = overrides.expand(sources, selection, stop, seed, limit)
+        return result if batch is None else _expanded(result, batch, 'empty-overrides', limit)
     if (not seed['calls'] and target['Code_length'] in (7, 9, 12) and target.get('Class')
             and target['descriptor'].endswith(')L' + target['Class'] + ';')):
         setters = _load('original-fluent-setter-batch')

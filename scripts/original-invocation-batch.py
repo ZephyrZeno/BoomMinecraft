@@ -63,6 +63,29 @@ def _declaring_interface(sources, symbolic, member):
     return declarations[next(iter(candidates))]
 
 
+def _object_declaration(sources, symbolic, member):
+    """Check the Object lookup that precedes superinterface search in hierarchy.rs."""
+    signature = member['name'], member['descriptor']
+    if signature not in (('equals', '(Ljava/lang/Object;)Z'), ('hashCode', '()I'),
+                          ('toString', '()Ljava/lang/String;')):
+        return None
+    raw = sources.raw(symbolic)
+    require(raw.name == symbolic['name'] == member['owner'] and raw.access == symbolic['access']
+            and raw.parent == 'java/lang/Object' and not symbolic['origin'].get('generated')
+            and not any((m['name'], m['descriptor']) == signature for m in raw.methods),
+            'Interface declaration must precede Object lookup')
+    root = sources.lookup(symbolic['origin']['loader'], raw.parent)
+    require(root and root['name'] == raw.parent and root['origin']['loader'] == 'bootstrap'
+            and root['origin']['source_id'] == 'jdk:java.base' and not root['access'] & 0x200
+            and not root['origin'].get('generated') and not root['origin'].get('transformed'),
+            'Expected original bootstrap Object')
+    methods = sources.raw(root).methods
+    matches = [m for m in methods if (m['name'], m['descriptor']) == signature]
+    require(len(matches) == 1 and matches[0]['access'] & 0x40f == 1,
+            'Expected a public instance method on Object')
+    return root
+
+
 def _interface_site(sources, selection, cache, caller, raw, op):
     cp = op['operand']['Interface']['constant']
     member = raw.member(cp)
@@ -91,9 +114,11 @@ def _interface_site(sources, selection, cache, caller, raw, op):
     dispatch = site['dispatch']
     require(owner and owner['access'] & 0x200 and dispatch['interface']
             and owner['id'] == dispatch['symbolic_owner'], 'Symbolic interface differs')
+    root = None
     if owner['id'] != dispatch['resolved_owner']:
         require(dispatch['receiver_constraint'] == owner['id'], 'Original receiver constraint required')
-        owner = _declaring_interface(sources, owner, member)
+        root = _object_declaration(sources, owner, member)
+        owner = root or _declaring_interface(sources, owner, member)
         require(owner['id'] == dispatch['resolved_owner'], 'Inherited interface declaration differs')
     slot = dispatch['resolved_index']
     require(type(slot) is int and 0 <= slot < len(owner['method_ids'])
@@ -105,11 +130,18 @@ def _interface_site(sources, selection, cache, caller, raw, op):
     table = cache.table(site['table'])
     require(table['id'] == site['table'] and table['interface']
             and table['resolved_method'] == site['resolved_method'] and table['diagnostic'] is None
-            and table['array_target'] is None, 'Unexpected interface table')
+            and (root is not None or table['array_target'] is None), 'Unexpected interface table')
     prior = selection['selected_dispatch_sites'].get(label)
     retained = selection['selected_dispatch_tables'].get(str(site['table']))
     require((prior is None or (prior == site and retained is not None))
             and (retained is None or retained == table), 'Retained interface dispatch differs')
+    if root is not None:
+        uid = site['resolved_method']
+        original, object_file, _ = C._method(sources, root, slot, selection['selected_methods'])
+        require(retained is not None and original['UID'] == uid and table['array_target'] == uid
+                and table['array_error'] == 0 and V._object_target(selection, root, object_file, declaration, uid)
+                and any(row['receiver'] == root['id'] and row['target'] == uid and not row['error']
+                        for row in table['rows']), 'Expected retained Object interface dispatch')
     groups = {}
     for receiver, uid in V.V._receivers(table).items():
         if uid is not None:

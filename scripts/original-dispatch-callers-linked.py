@@ -79,7 +79,8 @@ def _inherited_virtual(sources, method, call, site, selection, retained_dispatch
                 'Wrong abstract declaration or symbolic receiver')
         table = selection.get('selected_dispatch_tables', {}).get(str(site['table']))
         require(table and table['id'] == site['table'], 'Missing abstract dispatch table')
-        virtual.check_abstract_dispatch(cls, target, code, uid, selection['selected_methods'], table)
+        virtual.check_abstract_dispatch(cls, target, code, uid, selection['selected_methods'], table,
+                                        caller=caller, hierarchy=hierarchy)
         return dict(owner=cid, method=uid, Code_SHA256=None, selected=False, abstract=True)
     require(code, 'Expected an original Java declaration')
     digest = sha256(code['bytes']).hexdigest()
