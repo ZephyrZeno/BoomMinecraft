@@ -85,7 +85,30 @@ def capture_layout(captures):
     return dict(abi=2,payload_bytes=cursor,reference_prefix=sum(reference(t) for t in captures),
         fields=[fields[i] for i in range(len(captures))],physical_field_order=order)
 
-def primitive_site(sources,cls,constant):
+def _host_initializer(sources, host, interface, initializers, occurrence):
+    """The active interface need not be initialized to construct an implementing class.
+
+    Only superinterfaces declaring default methods are initialized with a class.
+    Restrict this case to the same interface, with no defaults or other initializers.
+    Static invocation of the implementation still uses the ordinary class ensure.
+    """
+    require(host == interface and initializers == [host['id']] and host['access'] & 0x200,
+            'SAM_interface_initializer_deferred')
+    member = source_member(sources, host, '<clinit>', '()V')
+    require(member['access'] & 0x508 == 8 and member['code_sha256']
+            and (occurrence['method'], occurrence['name'], occurrence['descriptor'], occurrence['code_sha256'])
+            == (member['method'], '<clinit>', '()V', member['code_sha256']),
+            'factory_must_be_in_host_interface_initializer')
+    for ident in sorted({host['id'], *sources.types[host['id']]['ancestors']}):
+        parent = sources.classes[ident]
+        if parent['access'] & 0x200:
+            require(not any(m['name'] not in ('<init>', '<clinit>') and not m['access'] & 0x40a
+                            for m in sources.raw(parent).methods),
+                    'SAM_default_method_initialization_deferred')
+    return member
+
+
+def primitive_site(sources,cls,constant,*,allow_host_initializer=False):
     raw=sources.raw(cls);loader=cls['origin']['loader']
     require(not cls['origin'].get('generated'),'original_host_required')
     tag,(bootstrap,nt)=raw.cp[constant];require(tag==18,'InvokeDynamic_constant_required')
@@ -147,7 +170,8 @@ def primitive_site(sources,cls,constant):
             if method['access']&0x400 and not method['access']&8:
                 abstract.add((method['name'],method['descriptor']))
     require(abstract=={(name,sam)},'single_exact_erased_SAM_required')
-    require(not initializers,'SAM_interface_initializer_deferred')
+    if not allow_host_initializer:
+        require(not initializers,'SAM_interface_initializer_deferred')
     occurrences=[]
     for ident,method in zip(cls['method_ids'],raw.methods):
         body=raw.code(method)
@@ -157,11 +181,18 @@ def primitive_site(sources,cls,constant):
                     occurrences.append(dict(method=ident,name=method['name'],descriptor=method['descriptor'],pc=op['pc'],
                         code_sha256=hashlib.sha256(body['bytes']).hexdigest()))
     require(len(occurrences)==1,'shared_constant_pool_entry_multiple_instructions_deferred')
+    extra = {}
+    if allow_host_initializer and initializers:
+        require(same_host and implementation['interface'] and not captures and sam == dynamic == implementation['descriptor']
+                and sam_result == 'V' and any(t in ('I', 'Z') for t in sam_args)
+                and all(reference(t) or t in ('I', 'Z') for t in sam_args),
+                'SAM_interface_initializer_deferred')
+        extra['host_initializer'] = _host_initializer(sources, cls, interface, initializers, occurrences[0])
     generated=cls['name']+MARKER+format(constant,'04x')
     require((loader,generated) not in sources.names,'generated_class_name_collision')
     require(all(ord(c)<128 for c in generated+descriptor+name+sam+dynamic+implementation['owner']+implementation['name']+implementation['descriptor']),
         'non_ASCII_class_member_descriptor_encoding_deferred')
-    return dict(schema=1,rule=RULE,host=dict(class_id=cls['id'],name=cls['name'],origin=cls['origin']),constant=constant,
+    return dict(**extra,schema=1,rule=RULE,host=dict(class_id=cls['id'],name=cls['name'],origin=cls['origin']),constant=constant,
         source_instruction=occurrences[0],binding_label=f"boom_batch_call_{cls['id']}_{constant}_186",
         bootstrap=bsm,bootstrap_member=bsm_member,interface=dict(class_id=interface['id'],name=interface['name'],
             source_sha256=interface['origin']['sha256']),factory_descriptor=descriptor,captures=captures,

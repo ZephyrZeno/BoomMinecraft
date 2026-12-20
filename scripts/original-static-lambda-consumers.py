@@ -17,6 +17,8 @@ require = M.require
 
 
 def _supported(plan):
+    if 'host_initializer' in plan:
+        return M.STATIC.F.OLD.F.interface_initializer_action(plan)
     if M.STATIC.F.OLD.F.CLOCK.domain(plan):
         return True
     if plan['interface']['name'] == 'java/util/concurrent/ThreadFactory':

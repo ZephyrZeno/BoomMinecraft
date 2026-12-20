@@ -1,8 +1,8 @@
 """Compose exact I/Z arguments and unary long callbacks with the static module profile.
 
 The existing primitive Source API owns eligibility, Class serialization and
-loader/access proofs. This profile admits reference captures and reference
-results with exact int/boolean dynamic arguments. An exact (J)J callback
+loader/access proofs. Exact int/boolean arguments can feed a reference result
+or an uncaptured void action in the originating interface. An exact (J)J callback
 passes one full-width value through the same Context32 boundary.
 """
 from pathlib import Path
@@ -24,6 +24,8 @@ require = C.require
 
 
 def primitive_sam_domain(plan):
+    if 'host_initializer' in plan:
+        return OLD.F.interface_initializer_action(plan)
     if OLD.F.long_unary(plan) or OLD.F.array_int_function(plan):
         return True
     return (plan.get('rule') == E.RULE and plan['implementation']['reference_kind'] == 6
@@ -53,9 +55,13 @@ def site(sources, host, constant):
     require(len(args) == 3 and all(0 < i < len(raw.cp) and raw.cp[i] is not None for i in args)
             and tuple(raw.cp[i][0] for i in args) == (16, 15, 16),
             'Original standard MethodType/Handle/MethodType constants required')
-    sam_args, _ = C.P.signature(C.method_type(raw, args[0]))
+    sam_args, result = C.P.signature(C.method_type(raw, args[0]))
     if not any(not C.reference(t) for t in sam_args):
         return OLD.site(sources, host, constant)
+    if result == 'V':
+        plan = OLD.site(sources, host, constant)
+        require(OLD.F.interface_initializer_action(plan), 'Expected an exact interface initializer action')
+        return plan
     plan = E.primitive_site(sources, host, constant)
     require(primitive_sam_domain(plan), 'Expected a supported exact primitive SAM')
     return plan

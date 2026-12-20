@@ -231,7 +231,7 @@ class LambdaEntry(unittest.TestCase):
             M.prepare(self, self.selection, stop)
 
     def inherited_plan(self, *, access=17, stale=False, missing=False, parent='p/Base', retained=False,
-                       corrupt_table=False):
+                       corrupt_table=False, pending=False, compiled=True):
         from original_entry_dispatch_batch import ClassFile
 
         self.impl = bytes.fromhex('2ab60001b60002b0')
@@ -258,7 +258,9 @@ class LambdaEntry(unittest.TestCase):
             self.selection['selected_dispatch_tables']['8'] = deepcopy(table)
         if corrupt_table:
             table['resolved_method'] = 13
-        self.selection['selected_methods']['12'] = first.selection(0)
+        if compiled:
+            self.selection['selected_methods']['12'] = first.selection(0)
+        self.selection['unprovided_diagnostic_symbols'] = ['boom_m12'] if pending else []
         if not missing:
             self.selection['selected_methods']['13'] = base.selection(0)
         if stale:
@@ -290,6 +292,28 @@ class LambdaEntry(unittest.TestCase):
         self.assertEqual(batch['required_tables'], [])
         self.assertEqual(batch['required_sites'], ['boom_batch_call_0_1_182'])
         self.assertEqual(batch['dispatch_sources'][0]['receivers'], [1])
+
+    def test_existing_virtual_receiver_can_keep_its_installed_diagnostic(self):
+        batch = self.inherited_plan(retained=True, pending=True, compiled=False)
+        self.assertEqual(batch['implementation_ids'], [11])
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual(batch['required_tables'], [])
+        self.assertEqual([(x['UID'], x['status'], x['receivers']) for x in batch['dispatch_sources']],
+                         [(12, 'retained', [1])])
+        self.assertFalse(batch['dispatch_rows_pruned'] or batch['execution_inferred'])
+        self.assertEqual(self.selection['unprovided_diagnostic_symbols'], ['boom_m12'])
+
+    def test_missing_receiver_needs_both_table_and_diagnostic_for_reuse(self):
+        for installed, pending in ((False, True), (True, False), (False, False)):
+            with self.subTest(installed=installed, pending=pending):
+                batch = self.inherited_plan(retained=installed, pending=pending, compiled=False)
+                self.assertEqual(batch['additional_virtual_ids'], [12])
+                self.assertEqual(batch['dispatch_sources'][0]['status'], 'request')
+                self.assertEqual(batch['required_tables'], [] if installed else [8])
+
+    def test_pending_label_cannot_hide_mismatched_installed_table(self):
+        with self.assertRaises(ValueError):
+            self.inherited_plan(retained=True, pending=True, compiled=False, corrupt_table=True)
 
     def test_missing_or_changed_inherited_final(self):
         for change in (dict(stale=True), dict(missing=True)):

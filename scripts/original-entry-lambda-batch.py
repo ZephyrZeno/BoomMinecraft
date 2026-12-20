@@ -226,6 +226,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
                     compiler_requests=[], dispatch_rows_pruned=False, execution_inferred=False,
                     actual_graph_installed=False, factories_installed=False)
     cache = Q.V.I._cache(sources)
+    pending = set(selection.get('unprovided_diagnostic_symbols', ()))
     extra, visited, sites, evidence = {}, set(), [], []
     final_calls = {}
     while True:
@@ -240,13 +241,19 @@ def prepare(sources, selection, stop, *, max_methods=512):
             for uid, receivers in site.pop('groups').items():
                 item, code = methods[uid]
                 require((item['name'], item['descriptor']) == (site['member']['name'], site['member']['descriptor'])
-                        and not item['access'] & 0x40a, 'Invalid original dispatch target')
+                        and not item['access'] & 0x40a
+                        and (not site['member']['interface'] or item['access'] & 1),
+                        'Invalid original dispatch target')
                 if item['already_selected_Code']:
                     status = 'selected'
                 elif code is None:
                     status = 'native'
                 elif uid in visited:
                     status = 'direct' if uid not in extra else 'request'
+                elif site['table_selected'] and f'boom_m{uid}' in pending:
+                    # The dispatch layer already matched the installed table against the
+                    # original receivers. Keep its diagnostic until that body is needed.
+                    status = 'retained'
                 else:
                     require(extra.setdefault(uid, item) == item, 'Conflicting receiver method')
                     status = 'request'
@@ -255,6 +262,10 @@ def prepare(sources, selection, stop, *, max_methods=512):
             sites.append(site)
         if len(extra) == previous:
             break
+    # Another site can require a body that an earlier table already referenced.
+    for row in evidence:
+        if row['status'] == 'retained' and row['UID'] in visited:
+            row['status'] = 'request' if row['UID'] in extra else 'direct'
     finals = Q.bind_inherited_finals(batch['calls'], final_calls)
     requests = [dict(class_id=m['ClassID'], method_id=m['UID'], name=m['name'], descriptor=m['descriptor'],
                      class_sha256=m['origin']['sha256'], code_sha256=m['Code_SHA256'])

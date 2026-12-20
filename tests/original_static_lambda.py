@@ -4,6 +4,8 @@ import importlib.util
 from pathlib import Path
 import struct
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 def load(name):
@@ -77,6 +79,104 @@ class Metadata(unittest.TestCase):
         self.rec['contract']['implementation_member']['access'] = 2
         with self.assertRaises(ValueError):
             S.check_bindings(self.rec, self.bindings, self.normal)
+
+
+class InterfaceInitializerActions(unittest.TestCase):
+    def setUp(self):
+        self.rec, self.normal = sample()
+        self.api = S.M.STATIC.F
+        self.cohort = self.api.OLD.F
+        self.source = self.cohort.E
+        self.rec['layout'] = self.source.capture_layout([])
+        self.old = dict(type_capacity=20, method_capacity=40, field_capacity=10)
+        self.new = dict(type_capacity=21, method_capacity=43, field_capacity=10, new_capture_fields=0,
+                        new_reference_fields=0, new_scalar_fields=0, **{'old_' + k: v for k, v in self.old.items()})
+        p = self.plan = self.rec['contract']
+        host = 'example/Effect'
+        origin = dict(sha256='original-class', loader='application', source_id=5)
+        member = dict(owner=host, class_id=4, class_sha256=origin['sha256'],
+                      loader=origin['loader'], source_id=origin['source_id'])
+        init = dict(member, method=12, name='<clinit>', descriptor='()V', access=8, code_sha256='original')
+        p['source_instruction'].update(name='<clinit>', descriptor='()V')
+        p.update(host_initializer=init, host=dict(name=host, class_id=4, origin=origin),
+                 rule=self.source.RULE, interface=dict(name=host, class_id=4, source_sha256=origin['sha256']),
+                 factory_descriptor='()L' + host + ';', generated_name=host + '$Fn', sam_name='emit',
+                 ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False),
+                 implementation=dict(name='draw', owner=host, reference_kind=6, interface=True),
+                 implementation_member=dict(member, name='draw', access=10, method=13),
+                 primitive_type_adaptation='exact_descriptor_identity_only')
+        self.rec['methods'][1]['descriptor'] = p['factory_descriptor']
+        self.signature(['Lexample/Scene;', 'Lexample/Pos;', OBJ, 'Z'])
+        self.normal['per_record']['20']['interface_type_id'] = 4
+        self.bindings = {host: 4, p['generated_name']: 20, 'java/lang/Object': 2}
+
+    def signature(self, args):
+        p = self.plan
+        descriptor = '(' + ''.join(args) + ')V'
+        for key in ('sam', 'instantiated', 'implementation'):
+            p[key + '_arguments'] = args.copy()
+            p[key + '_result'] = 'V'
+        p['sam_descriptor'] = p['instantiated_descriptor'] = descriptor
+        p['implementation']['descriptor'] = p['implementation_member']['descriptor'] = descriptor
+        self.rec['methods'][2].update(name='emit', descriptor=descriptor)
+
+    def test_exact_void_action_has_interface_method_ref_and_typed_locals(self):
+        for args in (self.plan['sam_arguments'], ['I'], ['Z', OBJ, 'I'], ['I'] * 15):
+            with self.subTest(args=args):
+                self.signature(args)
+                self.assertTrue(self.cohort.domain(self.plan))
+                self.assertTrue(self.api.primitive_sam_domain(self.plan))
+                self.assertEqual(S.check_tail([self.rec], self.old, self.new), [20])
+                self.assertEqual(S.check_bindings(self.rec, self.bindings, self.normal), self.bindings)
+                blob = self.api.generated_class(self.plan)
+                proof = S.M.STATIC.ASM.B.VERIFY.semantics(blob, self.plan)
+                self.assertEqual(proof['SAM_result'], 'V')
+                self.assertEqual(proof['invocation_opcode'], 184)
+                self.assertEqual(proof['constructor_factory_SAM_max_locals'][-1], len(args) + 1)
+                self.assertEqual(proof['primitive_SAM_arguments'], [t for t in args if t in ('I', 'Z')])
+
+    def test_unqualified_argument_shapes(self):
+        for args in ([], [OBJ], ['F'], ['I', 'J'], ['Z', 'B'], ['I'] * 16):
+            with self.subTest(args=args):
+                self.signature(args)
+                self.assertFalse(self.cohort.domain(self.plan))
+                self.assertFalse(S._supported(self.plan))
+
+    def test_one_changed_initializer_or_handle_fact_rejects_the_site(self):
+        cases = [('host_initializer', 'access', 0), ('host_initializer', 'loader', 'other'),
+                 ('host_initializer', 'source_id', 7), ('host_initializer', 'method', 13),
+                 ('interface', 'source_sha256', 'changed'), ('interface', 'class_id', 6),
+                 ('source_instruction', 'code_sha256', 'changed'), ('source_instruction', 'name', 'create'),
+                 ('implementation_member', 'class_id', 3), ('implementation_member', 'method', 12),
+                 ('implementation_member', 'access', 0x108), ('implementation', 'name', 'other'),
+                 ('implementation', 'reference_kind', 5), ('implementation', 'interface', False),
+                 ('ordinary_target', 'CallerSensitive', True), ('ordinary_target', 'signature_polymorphic', True),
+                 (None, 'captures', [OBJ]), (None, 'implementation_result', OBJ), (None, 'sam_result', 'Z'),
+                 (None, 'instantiated_arguments', ['I']), (None, 'instantiated_descriptor', '(I)V'),
+                 (None, 'primitive_type_adaptation', 'boxing'), (None, 'factory_descriptor', FACTORY)]
+        for part, key, value in cases:
+            with self.subTest(part=part, key=key):
+                p = deepcopy(self.plan)
+                (p[part] if part else p)[key] = value
+                self.assertFalse(self.api.primitive_sam_domain(p))
+                self.assertFalse(self.cohort.domain(p))
+                self.assertFalse(S._supported(p))
+
+    def test_default_methods_and_other_interface_initializers_are_deferred(self):
+        host, parent = (dict(id=i, access=0x601) for i in (4, 3))
+        raw = {4: SimpleNamespace(methods=[dict(name='emit', access=0x401), dict(name='draw', access=10)]),
+               3: SimpleNamespace(methods=[dict(name='helper', access=2)])}
+        sources = SimpleNamespace(classes={4: host, 3: parent}, types={4: dict(ancestors=[3])},
+                                  raw=lambda cls: raw[cls['id']])
+        check = self.source._host_initializer
+        init, site = self.plan['host_initializer'], self.plan['source_instruction']
+        with patch.object(self.source, 'source_member', return_value=init):
+            self.assertEqual(check(sources, host, host, [4], site), init)
+            for interface, ids, occurrence in ((parent, [4], site), (host, [4, 3], site),
+                                              (host, [4], dict(site, code_sha256='different'))):
+                self.assertRaises(ValueError, check, sources, host, interface, ids, occurrence)
+            raw[3].methods.append(dict(name='inherited', access=1))
+            self.assertRaises(ValueError, check, sources, host, host, [4], site)
 
 
 class ConsumerMetadata(unittest.TestCase):
@@ -364,6 +464,30 @@ class Linked(unittest.TestCase):
         self.assertEqual([e['callee'] for e in result['edges']], [7, 40, 13])
         self.assertEqual(len(result['receiver_rows']), 4)
         self.assertFalse(result['execution_inferred'])
+
+    def test_initializer_call_at_pc_zero_uses_the_complete_source_trace(self):
+        image = Image()
+        image.frames = [(20, 64, 0)]
+        image.symbols['boom_m12_body'] = 20
+        # The prologue clears another slot before the real PC 0 marker at byte 32.
+        struct.pack_into('<4sI', image.data, 20, b'\xc7\x44\x24\x20', 0)
+        struct.pack_into('<I', image.data, 36, 0)
+        site, = image.plan['sites']
+        site.update(PC=0, end_PC=5)
+        struct.pack_into('<I', image.data, 49, 5)
+        self.assertRaises(ValueError, image.check)
+        source = ''.join(f'boom_m12_body_L{pc}:\n mov DWORD PTR [rsp+24], {pc}\n' for pc in (0, 5))
+        image.plan['caller_trace'] = dict(method=dict(UID=12, emitted_PCs=[0, 5]), assembly=source)
+        self.assertEqual(image.check()['calls'][0]['call_RVA'], 40)
+        for slot in (32, 28):
+            image.plan['caller_trace']['assembly'] = source.replace('rsp+24', f'rsp+{slot}')
+            self.assertRaises(ValueError, image.check)
+        image.plan['caller_trace']['assembly'] = source
+        image.plan['caller_trace']['method']['emitted_PCs'] = [0, 2, 5]
+        self.assertRaises(ValueError, image.check)
+        image.plan['caller_trace']['method']['emitted_PCs'] = [0, 5]
+        image.data[23] = 24
+        self.assertRaises(ValueError, image.check)
 
     def test_changed_source_and_target_edges(self):
         for offset in [36, 41, 81, 121, 125, 165, 205, 528, 568, 696, 704]:

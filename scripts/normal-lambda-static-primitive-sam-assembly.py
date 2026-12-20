@@ -74,6 +74,9 @@ def body(g, sources):
         restored = restored[:at] + edit['before'] + restored[at + len(edit['after']):]
     check(restored == before, 'Complete maintained template inverse after typed argument PCs')
     capability = 'static-exact-long-unary-v1' if unary else 'static-exact-I-Z-SAM-reference-result-v1'
+    if p['sam_result'] == 'V':
+        check(F.OLD.F.interface_initializer_action(p), 'Unqualified void callback')
+        capability = 'static-interface-initializer-action-v1'
     return text, dict(proof, capability=capability,
         independent_actual_Class=independent, generated_Class_SHA256=hashlib.sha256(blob).hexdigest(),
         actual_argument_loads=mappings, argument_PC_edits=edits, whole_argument_PC_inverse=True,

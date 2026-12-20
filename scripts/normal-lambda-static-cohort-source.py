@@ -205,7 +205,41 @@ def thread_factory(plan):
             and ordinary.get('CallerSensitive') is False and ordinary.get('signature_polymorphic') is False)
 
 
+def interface_initializer_action(plan):
+    """A noncapturing interface callback with exact typed arguments and a void result."""
+    init = plan.get('host_initializer')
+    if not init or plan.get('rule') != E.RULE or plan.get('captures') != []:
+        return False
+    host, interface = plan['host'], plan['interface']
+    origin, site = host['origin'], plan['source_instruction']
+    target, member = plan['implementation'], plan['implementation_member']
+    params = plan['sam_arguments']
+    descriptor = '(' + ''.join(params) + ')V'
+    return (host['class_id'] == interface['class_id'] == init['class_id'] == member['class_id']
+            and host['name'] == interface['name'] == init['owner'] == member['owner'] == target['owner']
+            and origin['sha256'] == interface['source_sha256'] == init['class_sha256'] == member['class_sha256']
+            and origin['loader'] == init['loader'] == member['loader']
+            and origin['source_id'] == init['source_id'] == member['source_id']
+            and plan['factory_descriptor'] == '()L' + host['name'] + ';'
+            and site['method'] == init['method'] and site['code_sha256'] == init['code_sha256']
+            and site['name'] == init['name'] == '<clinit>' and site['descriptor'] == init['descriptor'] == '()V'
+            and init['access'] & 0x508 == member['access'] & 0x508 == 8
+            and member['method'] != init['method'] and member['name'] == target['name']
+            and target['reference_kind'] == 6 and target['interface'] is True
+            and 1 <= len(params) <= 15 and any(t in ('I', 'Z') for t in params)
+            and all(C.reference(t) or t in ('I', 'Z') for t in params)
+            and params == plan['instantiated_arguments'] == plan['implementation_arguments']
+            and plan['sam_descriptor'] == plan['instantiated_descriptor'] == target['descriptor']
+            == member['descriptor'] == descriptor
+            and plan['sam_result'] == plan['instantiated_result'] == plan['implementation_result'] == 'V'
+            and plan['primitive_type_adaptation'] == 'exact_descriptor_identity_only'
+            and plan['ordinary_target']['CallerSensitive'] is False
+            and plan['ordinary_target']['signature_polymorphic'] is False)
+
+
 def domain(plan):
+    if 'host_initializer' in plan:
+        return interface_initializer_action(plan)
     if int_function(plan) or reference_to_int(plan):
         return True
     if reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):
@@ -229,6 +263,11 @@ def site(sources,host,constant):
           and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/function/IntFunction;')):
         plan = E.primitive_site(sources,host,constant)
         require(int_function(plan), 'Expected a supported static IntFunction with an exact reference result')
+    elif (host['access'] & 0x200 and impl['interface'] and impl['owner'] == host['name']
+          and C.method_type(raw, args[0]).endswith(')V')
+          and any(t in ('I', 'Z') for t in C.P.signature(C.method_type(raw, args[0]))[0])):
+        plan = E.primitive_site(sources, host, constant, allow_host_initializer=True)
+        require(interface_initializer_action(plan), 'Expected a callback in its own interface initializer')
     elif C.method_type(raw,args[0])=='(J)J':
         plan=E.primitive_site(sources,host,constant)
         require(long_unary(plan),'Expected a noncapturing exact LongUnaryOperator')

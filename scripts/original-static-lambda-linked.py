@@ -16,6 +16,7 @@ def _load(name):
 CLOCK = _load('normal-lambda-system-clock')
 TABLES = _load('normal-lambda-bound-supplier-tables')
 CALLS = _load('original-dispatch-callers-linked')
+STEPS = _load('original-method-steps-linked')
 require = CALLS.require
 APPLY = ('apply', '(Ljava/lang/Object;)Ljava/lang/Object;')
 ACCEPT = ('accept', '(Ljava/lang/Object;)V')
@@ -178,7 +179,15 @@ def verify(image, symbols, plan, materialized):
     rows = TABLES.verify(image, symbols, plan)
     starts = {symbols[f"boom_m{s['caller']}_body"] for s in plan['sites']}
     spans = [r for r in image.frames if r[0] in starts]
-    calls = CALLS.verify(image, symbols, dict(runtime_functions=spans), plan['sites'])
+    caller = plan.get('caller_trace')
+    if caller is None:
+        calls = CALLS.verify(image, symbols, dict(runtime_functions=spans), plan['sites'])
+    else:
+        # An initializer's PC 0 can also appear in the prologue's zero stores.
+        # Match the entire Java PC sequence at the emitted trace slot.
+        require(len(starts) == len(spans) == 1, 'Expected a single source-traced factory caller')
+        calls = STEPS.verify(image, symbols, dict(runtime_functions=spans), caller['method'],
+                             caller['assembly'], plan['sites'])
     for site in calls:
         _jump(image, site['adapter_RVA'], symbols['boom_m' + str(site['factory'])])
     frames = materialized['runtime_functions']
