@@ -57,9 +57,8 @@ def call_bindings(sources, selection, methods, records, unit):
     replayed = {m['UID']: m for m in methods}
     require(len(exports) == len(unit['exports']) and len(replayed) == len(methods),
             'Repeated factory export or caller')
+    mixed = any(r['contract'].get('implementation', {}).get('reference_kind') == 9 for r in records)
     captured = None
-    if any(r['contract'].get('implementation', {}).get('reference_kind') == 9 for r in records):
-        captured = _load('original-captured-factories')
     labels, identities, bindings = set(), set(), {}
     for record in records:
         plan = record['contract']
@@ -69,7 +68,11 @@ def call_bindings(sources, selection, methods, records, unit):
                 'Absent or repeated factory entry')
         labels.add(label)
         blob = F.M.A.checked(record['class_file']).read_bytes()
-        if captured is not None:
+        # A private receiver uses the same assembly and failure cell even when
+        # no interface handle is present in its batch. Public getters use F.
+        if mixed or plan.get('rule') == F.M.PRIVATE.F.RULE:
+            if captured is None:
+                captured = _load('original-captured-factories')
             callers = captured.replay_factory(sources, selection, record, blob, unit)
         else:
             callers = F.selected_callers(sources, plan, selection)

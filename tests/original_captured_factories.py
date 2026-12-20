@@ -1,6 +1,8 @@
 """Nested static, private and interface factories in a single original method batch."""
 from copy import deepcopy
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
@@ -201,6 +203,80 @@ class Callers(unittest.TestCase):
         for method in (self.method(b'\xb1'), self.method(b'\xba\x00\x08\x00\x00\xb1'),
                        self.method(b'\xba\x00\x07\x00\x01\xb1'), dict(self.method(), Code_SHA256='f' * 64)):
             self.assertRaises(ValueError, BATCH._factory_imports, [method], self.units, self.bindings)
+
+
+class PrivateFactoryReplay(unittest.TestCase):
+    """A batch with only a private method handle must still prove its assembly."""
+
+    def setUp(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.asm = directory / 'factory.asm'
+        self.class_file = directory / 'factory.class'
+        self.class_file.write_bytes(b'class')
+        self.body = 'call boom_m17\n'
+        self.asm.write_text(self.body, encoding='utf8')
+        self.method = dict(UID=23, Class=12, Class_SHA256='a'*64, Code_SHA256='b'*64)
+        self.caller = dict(selected_original=True,
+                           source_instruction=dict(method=23, pc=4, code_sha256='b'*64))
+        self.plan = dict(host=dict(class_id=12, origin=dict(sha256='a'*64)),
+                         constant=7, binding_label=LABEL, rule=FACTORIES.M.PRIVATE.F.RULE,
+                         implementation=dict(reference_kind=5), implementation_member=dict(method=17),
+                         factory_descriptor='(Lp/Host;)Ljava/util/function/Function;')
+        self.record = dict(type_id=48, contract=self.plan, class_file=self.class_file,
+                           methods=[dict(id=i) for i in (31, 32, 33)])
+        names = [f'boom_m{i}{suffix}' for i in (31, 32, 33) for suffix in ('', '_body')]
+        self.unit = dict(complete_COFF_equal=True, exports=[LABEL, *names],
+                         imports=['boom_lambda_failure_root48', 'boom_m17'],
+                         assembly=dict(digest='a'), canonical_assembly=dict(digest='a'))
+        # Supply the compiler's output independently of the assembled candidate.
+        root = 'PUBLIC boom_lambda_failure_root48\nboom_lambda_failure_root48 QWORD ?\n'
+        self.enterContext(patch.object(ENTRY, '_load', return_value=FACTORIES))
+        for module in (ENTRY.F.M.A, FACTORIES.M.A):
+            self.enterContext(patch.object(module, 'checked', side_effect=self.checked))
+        for module in (ENTRY.F, FACTORIES.PROFILE):
+            self.enterContext(patch.object(module, 'selected_callers', return_value=[self.caller]))
+            self.enterContext(patch.object(module, 'generated_class', return_value=b'class'))
+        for module in (ENTRY.F.PROFILE, FACTORIES.PROFILE):
+            self.enterContext(patch.object(module, 'record_semantics'))
+        self.enterContext(patch.object(ENTRY.F.M, 'selected_member'))
+        self.enterContext(patch.object(FACTORIES, '_target'))
+        self.enterContext(patch.object(FACTORIES, '_runtime', return_value=FACTORIES.M.PRIVATE))
+        self.render = self.enterContext(patch.object(FACTORIES.M.PRIVATE_ASM, 'body',
+                                                     return_value=(root + self.body, {})))
+
+    def checked(self, item):
+        return self.asm if item == self.unit['assembly'] else item
+
+    def replay(self):
+        return ENTRY.call_bindings(None, dict(selected_function_sha256={'boom_m17': 'a'}),
+                                   [self.method], [self.record], self.unit)
+
+    def test_private_only_batch_replays_body(self):
+        self.assertEqual(self.replay()[23, 4]['label'], LABEL)
+        self.render.assert_called_once()
+
+    def test_reject_direct_body_call_in_place_of_entry(self):
+        self.asm.write_text('call boom_m17_body\n', encoding='utf8')
+        self.assertRaises(ValueError, self.replay)
+
+    def test_reject_duplicate_implementation(self):
+        self.asm.write_text(2 * self.body, encoding='utf8')
+        self.assertRaises(ValueError, self.replay)
+
+    def test_require_implementation_and_failure_root(self):
+        for missing in self.unit['imports']:
+            with self.subTest(missing=missing), patch.dict(
+                    self.unit, imports=[n for n in self.unit['imports'] if n != missing]):
+                self.assertRaises(ValueError, self.replay)
+
+    def test_reject_different_canonical_source(self):
+        self.unit['canonical_assembly'] = dict(digest='b')
+        self.assertRaises(ValueError, self.replay)
+
+    def test_public_virtual_handle_keeps_its_entry_profile(self):
+        self.plan['rule'] = ENTRY.F.F.SHARED.RULE
+        self.assertEqual(self.replay()[23, 4]['label'], LABEL)
+        self.render.assert_not_called()
 
 
 class CallbackClosure(unittest.TestCase):
