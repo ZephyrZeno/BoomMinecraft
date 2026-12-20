@@ -259,12 +259,36 @@ def _captured_target(sources, record, proof, raw, owner, signature, resolved_met
     return uid
 
 
+def _serializable_comparator(sources, record, blob, comparator):
+    """Replay the two-interface altMetafactory Class from the exact original marker."""
+    plan, typ = record['contract'], record['type']
+    marker = sources.lookup('bootstrap', comparator.SERIAL)
+    root = sources.lookup('bootstrap', 'java/lang/Object')
+    require(plan.get('rule') == comparator.RULE and marker and root
+            and typ['defining_loader'] == marker['origin']['loader'] == root['origin']['loader'] == 'bootstrap'
+            and record['origin']['generated']['generator'] == comparator.RULE
+            and record['origin']['sha256'] == typ['source_sha256'] == hashlib.sha256(blob).hexdigest()
+            and plan.get('marker_interface') == dict(name=comparator.SERIAL, class_id=marker['id'],
+                                                      source_sha256=marker['origin']['sha256']),
+            'Different serializable Comparator origin or marker identity')
+    raw = sources.raw(marker)
+    require(raw.name == comparator.SERIAL and raw.access & 0x200 and not raw.methods and not raw.interfaces,
+            'Expected the original empty Serializable interface')
+    ancestors = {root['id']}
+    for ident in (plan['interface']['class_id'], marker['id']):
+        ancestors.update([ident, *sources.types[ident]['ancestors']])
+    require(typ['ancestors'] == sorted(ancestors) and typ['parent_component'] == root['id'],
+            'Serializable Comparator ancestry differs')
+    comparator.verify(blob, plan)
+
+
 def interface_extension(sources, table, sites, records):
     """Reconstruct generated implementations without filtering the original receiver set."""
     owner, signature, abstract = interface_method(sources, table, sites)
     last = max((r['receiver'] for r in table['rows']), default=-1)
     inputs, rows, targets = [], [], set()
     templates = {}
+    comparator = None
     for record in records:
         typ = record['type']
         cid = record['type_id']
@@ -311,10 +335,14 @@ def interface_extension(sources, table, sites, records):
                 and (plan['sam_name'], plan['sam_descriptor']) == signature,
                 'Generated receiver must resolve the declared interface and SAM')
         ref = record['class_file']
-        raw = T.C.I.Source(T.A.checked(ref).read_bytes())
+        blob = T.A.checked(ref).read_bytes()
+        raw = T.C.I.Source(blob)
         require(typ['source_sha256'] == ref['digest']['sha256'] and raw.name == typ['name']
-                and not raw.access & 0x600 and raw.interfaces == [direct['name']],
-                'Generated Class identity or interface list differs')
+                and not raw.access & 0x600, 'Generated Class identity differs')
+        if 'marker_interface' in plan or raw.interfaces != [direct['name']]:
+            if comparator is None:
+                comparator = _load('serializable-comparator-source')
+            _serializable_comparator(sources, record, blob, comparator)
         matches = [m for m in record['methods'] if (m['name'], m['descriptor']) == signature]
         definitions = [m for m in raw.methods if (m['name'], m['descriptor']) == signature]
         require(len(matches) == len(definitions) == 1, 'One declared generated SAM is required')

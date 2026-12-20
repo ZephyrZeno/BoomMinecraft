@@ -201,6 +201,77 @@ class CapturedInterfaceDispatch(unittest.TestCase):
         self.assertRaises(ValueError, self.expand, self.slot(), self.slot(19, 43))
 
 
+class SerializableComparatorDispatch(unittest.TestCase):
+    def setUp(self):
+        from serializable_comparator import S, contract, integer_contract
+        self.S = S
+        tmp = TemporaryDirectory(dir=path.parents[1] / '.boom', prefix='dispatch-marker-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.classes = {name: dict(name=name, id=cid, origin=dict(loader='bootstrap', sha256=name))
+                        for cid, name in [(7, 'java/lang/Object'), (4434, S.SERIAL), (6353, S.K.OWNER)]}
+        self.marker = SimpleNamespace(name=S.SERIAL, access=0x601, methods=[], interfaces=[])
+        self.sources = SimpleNamespace(
+            lookup=lambda loader, name: self.classes.get(name) if loader == 'bootstrap' else None,
+            raw=lambda cls: self.marker if cls['id'] == 4434 else SimpleNamespace(access=0x601),
+            types={4434: dict(ancestors=[7]), 6353: dict(ancestors=[7])})
+        self.records = [self.record(contract(), 88, 100), self.record(integer_contract(), 89, 104)]
+
+    def record(self, plan, cid, base):
+        for item in ('interface', 'marker_interface'):
+            plan[item]['source_sha256'] = plan[item]['name']
+        blob = self.S.generated_class(plan)
+        raw = self.S.C.I.Source(blob)
+        file = self.root / f'{cid}.class'
+        file.write_bytes(blob)
+        ref = D.T.A.artifact(file)
+        sha = ref['digest']['sha256']
+        methods = []
+        for slot, method in enumerate(raw.methods):
+            code = raw.code(method)['bytes']
+            methods.append(dict(id=base + slot, class_id=cid, access=method['access'], original=False,
+                                name=method['name'], descriptor=method['descriptor'], code_length=len(code),
+                                code_sha256=hashlib.sha256(code).hexdigest()))
+        return dict(type_id=cid, class_id=cid, class_mirror=dict(type_id=cid), class_file=ref, methods=methods,
+                    contract=plan, origin=dict(sha256=sha, generated=dict(generator=plan['rule'])),
+                    type=dict(id=cid, name=raw.name, defining_loader='bootstrap', kind=1, parent_component=7,
+                              ancestors=[7, 4434, 6353], source_sha256=sha))
+
+    def extend(self):
+        signature = ('compare', self.S.K.SAM)
+        with patch.object(D, 'interface_method', return_value=(6353, signature, True)):
+            return D.interface_extension(self.sources, dict(rows=[]), {}, self.records)
+
+    def test_both_serializable_overloads(self):
+        rows, inputs = self.extend()
+        self.assertEqual(rows, [dict(receiver=88, target=102, error=0), dict(receiver=89, target=106, error=0)])
+        self.assertTrue(all(record['class_file'] in inputs for record in self.records))
+
+    def test_marker_is_not_accepted_for_unrelated_factories(self):
+        self.records[0]['contract']['rule'] = 'ordinary'
+        self.assertRaises(ValueError, self.extend)
+
+    def test_changed_marker_identity(self):
+        self.records[1]['contract']['marker_interface']['source_sha256'] = 'changed'
+        self.assertRaises(ValueError, self.extend)
+
+    def test_marker_must_not_declare_methods(self):
+        self.marker.methods = [dict(name='unexpected')]
+        self.assertRaises(ValueError, self.extend)
+
+    def test_missing_marker_ancestor(self):
+        self.records[0]['type']['ancestors'].remove(4434)
+        self.assertRaises(ValueError, self.extend)
+
+    def test_changed_serialization_contract(self):
+        self.records[0]['contract']['bootstrap_flags'] = 0
+        self.assertRaises(ValueError, self.extend)
+
+    def test_wrong_compare_code(self):
+        self.records[0]['methods'][2]['code_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.extend)
+
+
 class ExpandedDispatch(unittest.TestCase):
     def setUp(self):
         self.table = dict(id=4, resolved_method=8, interface=False, array_target=8, array_error=0,

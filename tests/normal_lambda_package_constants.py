@@ -12,9 +12,12 @@ C = load('test_package_constants', ROOT / 'scripts/normal-lambda-package-constan
 
 class PackageConstants(unittest.TestCase):
     def setUp(self):
+        self.configure(shared=True)
+
+    def configure(self, **kwargs):
         tmp = tempfile.TemporaryDirectory(dir=ROOT / '.boom', prefix='package-cp-')
         self.addCleanup(tmp.cleanup)
-        src = self.sources = FixtureSources(Path(tmp.name), shared=True)
+        src = self.sources = FixtureSources(Path(tmp.name), **kwargs)
         plan = C.RUNTIME.site(src, src.host, src.constant)
         blob = C.RUNTIME.F.generated_class(plan)
         self.file = Path(tmp.name) / 'operator.class'
@@ -27,6 +30,14 @@ class PackageConstants(unittest.TestCase):
 
     def resolve(self):
         return C.bindings(self.sources, self.record, self.normal)
+
+    def test_single_factory_class_constants(self):
+        self.configure(initializer_only=True)
+        _, names, facts = self.resolve()
+        self.assertEqual(self.record['contract']['rule'], API.RULE)
+        self.assertEqual(names['fixture/Base'], self.sources.target['id'])
+        self.assertNotIn('fixture/Host', names)
+        self.assertTrue(facts)
 
     def test_symbolic_owner_is_distinct_from_lookup_host(self):
         pool, names, facts = self.resolve()

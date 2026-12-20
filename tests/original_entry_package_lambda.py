@@ -5,8 +5,8 @@ import struct
 import tempfile
 import unittest
 from unittest.mock import patch
-import zipfile
 
+from normal_lambda_package_runtime import build_hierarchy
 from normal_lambda_package_instance_source import FixtureSources, ROOT, load
 
 M = load('package_entry', ROOT / 'scripts/original-entry-package-lambda.py')
@@ -17,10 +17,11 @@ class PackageEntry(unittest.TestCase):
     def setUp(self):
         self.configure(host_name='fixture/Base', shared=True)
 
-    def configure(self, **kwargs):
+    def configure(self, *, override=False, **kwargs):
         tmp = tempfile.TemporaryDirectory(dir=ROOT / '.boom', prefix='package-entry-test-')
         self.addCleanup(tmp.cleanup)
         self.sources = src = FixtureSources(Path(tmp.name), **kwargs)
+        self.blobs, self.child, self.methods, _ = build_hierarchy(src, override=override)
         host = src.host
         self.target = src.target['method_ids'][0]
         self.caller = host['method_ids'][-1]
@@ -57,8 +58,7 @@ class PackageEntry(unittest.TestCase):
         self.failure = self.runs['b']['observation']['class_failures']['rows'][0]
 
     def read(self, cls):
-        with zipfile.ZipFile(self.sources.archive_paths['fixture']) as archive:
-            return archive.read(cls['origin']['jar_entry'])
+        return self.blobs[cls['id']]
 
     def prepare(self):
         with patch.object(M.LAMBDA.Q.V.I, '_cache', return_value={}):
@@ -141,6 +141,31 @@ class PackageEntry(unittest.TestCase):
             code_sha256=member['code_sha256'], source_sha256=member['class_sha256'])
         self.assertRaises(ValueError, self.prepare)
 
+    def test_select_missing_override(self):
+        self.configure(initializer_only=True, override=True)
+        override, = self.child['method_ids']
+        request = self.prepare()['request']
+        self.assertEqual(request['implementation_ids'], [self.target])
+        self.assertEqual(request['override_ids'], [override])
+        self.assertEqual([r['method_id'] for r in request['compiler_requests']], [self.target, override])
+        table, = request['factory_dispatch_tables']
+        self.assertEqual([r['target'] for r in table['rows']], [self.target, override])
+        self.assertFalse(request['implementation_observed'])
+
+    def test_preserve_previously_selected_override(self):
+        self.configure(initializer_only=True, override=True)
+        override, = self.child['method_ids']
+        self.selection['selected_methods'][str(override)] = self.methods[str(override)]
+        request = self.prepare()['request']
+        self.assertEqual(request['override_ids'], [])
+        self.assertEqual([r['method_id'] for r in request['compiler_requests']], [self.target])
+        self.assertEqual(len(request['factory_dispatch_tables'][0]['rows']), 2)
+
+    def test_changed_override_bytes(self):
+        self.configure(initializer_only=True, override=True)
+        self.blobs[self.child['id']] += b'\x00'
+        self.assertRaises(ValueError, self.prepare)
+
     def test_auto_route(self):
         with patch.object(AUTO, '_load', return_value=M) as loader, patch.object(
                 M.LAMBDA.Q.V.I, '_cache', return_value={}):
@@ -149,7 +174,8 @@ class PackageEntry(unittest.TestCase):
         self.assertEqual(batch['request']['factory_label'], self.label)
 
     def test_stopped_at_second_of_two_callers(self):
-        self.text = self.text.replace(f',{self.caller},', f',{self.peer},')
+        self.text = self.text.replace(f',{self.caller},{self.sources.constant},186',
+                                      f',{self.peer},{self.sources.constant},186')
         self.assertEqual(self.prepare()['stop']['caller']['original']['UID'], self.caller)
 
     def test_missing_other_caller(self):
@@ -178,7 +204,8 @@ class PackageEntry(unittest.TestCase):
         self.assertRaises(ValueError, self.prepare)
 
     def test_stale_diagnostic(self):
-        self.text = self.text.replace(f',{self.caller},', ',999,')
+        self.text = self.text.replace(f',{self.caller},{self.sources.constant},186',
+                                      f',999,{self.sources.constant},186')
         self.assertRaises(ValueError, self.prepare)
 
     def test_missing_initialization(self):

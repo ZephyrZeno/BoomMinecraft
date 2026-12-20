@@ -12,8 +12,8 @@ def _load(name):
 
 REPORT = _load('original-entry-record-batch')
 ENTRY, LAMBDA = REPORT.ENTRY, REPORT.CALLS
-PACKAGE = _load('normal-lambda-package-instance-source')
-SHARED = _load('normal-lambda-shared-cp-source')
+RUNTIME = _load('normal-lambda-package-runtime')
+PACKAGE, SHARED = RUNTIME.PACKAGE, RUNTIME.PUBLIC.F
 require = ENTRY.require
 
 
@@ -105,6 +105,22 @@ def _candidates(sources, selection, host, cp, failure):
             yield peer
 
 
+def _include_overrides(sources, selection, tables, targets):
+    """Select real overriding bodies, including compiler-generated covariant bridges."""
+    for projection in tables.values():
+        for member in projection['targets']:
+            uid = member['method']
+            cls = sources.classes[member['class_id']]
+            method, _, body = ENTRY.DIAG.CODE._method(
+                sources, cls, cls['method_ids'].index(uid), selection['selected_methods'])
+            require(body and method['Code_SHA256'] == member['code_sha256']
+                    and method['origin']['sha256'] == member['class_sha256']
+                    and method['name'] == member['name'] and method['descriptor'] == member['descriptor'],
+                    'Changed package virtual receiver method')
+            if not method['already_selected_Code']:
+                require(targets.setdefault(uid, method) == method, 'Conflicting package virtual receiver')
+
+
 def _dependencies(sources, selection, targets, limit):
     """Include the first receiver tables. Further calls remain visible to normal selection."""
     code, direct = ENTRY.DIAG.CODE, LAMBDA.Q
@@ -112,19 +128,26 @@ def _dependencies(sources, selection, targets, limit):
     require(not batch['deferred_UIDs'], 'Incomplete factory implementation dependencies')
     ids = [item['UID'] for item in batch['original_method_roots']]
     selected, evidence, finals = {}, [], {}
+    pending = set(selection['unprovided_diagnostic_symbols'])
     sites, methods = direct._dispatch_layer(sources, selection, direct.V.I._cache(sources),
                                             batch['original_method_roots'], True, True, final_calls=finals)
     for site in sites:
         for uid, receivers in site.pop('groups').items():
             method, body = methods[uid]
             require(all(method[k] == site['member'][k] for k in ('name', 'descriptor'))
-                    and not method['access'] & 0x40a, 'Wrong implementation dependency')
+                    and not method['access'] & 0x40a and (not site['member']['interface'] or method['access'] & 1),
+                    'Wrong implementation dependency')
             if method['already_selected_Code']:
                 status = 'selected'
             elif not body:
                 status = 'native'
             elif uid in ids:
                 status = 'direct'
+            elif (site['member']['interface'] and site['table_selected']
+                  and f'boom_m{uid}' in pending and uid not in selected):
+                # Keep the installed interface rows and their explicit diagnostics.
+                # A generated factory's own virtual targets are always selected above.
+                status = 'retained'
             else:
                 status = 'request'
                 selected[uid] = method
@@ -174,9 +197,14 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
                 factories=factories, actual_observation=next(iter(stop['corroboration'].values())), target=None,
                 next_source_kind='original-package-instance-factory', next_is_original_Java_Code_gap=False,
                 direct_caller_inferred=False)
+    declarations = list(targets)
+    tables = RUNTIME.receiver_tables(sources, [row['contract'] for row in factories], read_class)
+    _include_overrides(sources, selection, tables, targets)
     request = dict(_dependencies(sources, selection, list(targets.values()), max_methods),
                    actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
-                   factory_label=label, factory_labels=list(labels), implementation_ids=list(targets),
+                   factory_label=label, factory_labels=list(labels), implementation_ids=declarations,
+                   override_ids=[uid for uid in targets if uid not in declarations],
+                   factory_dispatch_tables=[row['table'] for row in tables.values()],
                    virtual_factory_dispatch_required=True)
     request['compiler_requests'] = ENTRY.DIAG.REPLAY._verified_rows(stop, request)
     return dict(kind='package-instance-factory', stop=stop, routing=stop['routing'], request=request, native=None)
