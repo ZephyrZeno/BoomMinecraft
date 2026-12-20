@@ -19,7 +19,7 @@ CONCAT = _load('original-concat-linked')
 require = BATCH.require
 
 
-def check_source(methods, plans, selected, constructors, *, concat_sites=None):
+def check_source(methods, plans, selected, constructors, *, concat_sites=None, factory_bindings=None):
     """Partition original methods between the two entry directories, including leaves."""
     by_id = {m['UID']: m for m in methods}
     require(by_id and len(by_id) == len(methods) and all(type(k) is int and k >= 0 for k in by_id)
@@ -27,6 +27,10 @@ def check_source(methods, plans, selected, constructors, *, concat_sites=None):
     ordinary, initializers, leaves = [], [], []
     concat_sites = concat_sites or {}
     concat_callers = {label: set() for label in concat_sites}
+    factories = {} if factory_bindings is None else factory_bindings
+    labels = {b['label'] for b in factories.values()}
+    require(labels.isdisjoint(concat_sites), 'Factory and concat share a constant')
+    matched = set()
     for uid, m in by_id.items():
         code = bytes.fromhex(m['Code_hex'])
         item = selected[str(uid)]
@@ -43,6 +47,7 @@ def check_source(methods, plans, selected, constructors, *, concat_sites=None):
         ops = list(BATCH.IR.stream(code))
         require([op['pc'] for op in ops] == m['emitted_PCs'], 'Incomplete emitted PC trace')
         calls = plans[str(uid)]
+        pending = [b for b in m.get('bindings', ()) if b.get('label') in labels]
         invokes = [op for op in ops if 182 <= op['opcode'] <= 186]
         require(len(invokes) == len(calls), 'Missing or extra call')
         if not invokes:
@@ -52,13 +57,28 @@ def check_source(methods, plans, selected, constructors, *, concat_sites=None):
             cp = int.from_bytes(code[pc + 1:pc + 3], 'big')
             if opcode == 186:
                 label = f"boom_batch_call_{m['Class']}_{cp}_186"
-                site = concat_sites.get(label)
-                require(site and site['diagnostic'] is None and site['label'] == call['label'] == label
-                        and site['caller_class'] == m['Class'] and site['class_sha256'] == m['Class_SHA256']
-                        and site['opcode'] == call['opcode'] == opcode and site['constant'] == cp
+                require(call['label'] == label and call['opcode'] == opcode
                         and code[pc + 3:pc + 5] == bytes(2) and call['kind'] == 'invokedynamic'
                         and call['operand'] == op['operand'] and call['caller'] == uid
                         and call['PC'] == pc and call['end_PC'] == op['next'],
+                        'Different original invokedynamic call')
+                if label in labels:
+                    # Shared constants still need a binding at each instruction.
+                    key = uid, pc
+                    bound = factories.get(key)
+                    require(bound and bound in pending and bound['label'] == label
+                            and bound['kind'] == 'invokedynamic' and bound['caller_method'] == uid
+                            and bound['caller_class'] == m['Class'] and bound['constant'] == cp
+                            and bound['opcode'] == opcode and bound['implemented'] is False
+                            and bound['resolved_method'] is None,
+                            'Different original factory binding')
+                    pending.remove(bound)
+                    matched.add(key)
+                    continue
+                site = concat_sites.get(label)
+                require(site and site['diagnostic'] is None and site['label'] == label
+                        and site['caller_class'] == m['Class'] and site['class_sha256'] == m['Class_SHA256']
+                        and site['opcode'] == opcode and site['constant'] == cp,
                         'Unqualified original concat call')
                 bindings = [b for b in m['bindings'] if b['label'] == label]
                 require(bindings and all(b['kind'] == 'invokedynamic' and b['caller_method'] == uid
@@ -85,6 +105,8 @@ def check_source(methods, plans, selected, constructors, *, concat_sites=None):
                         (call['defining_class'], member['name'], member['descriptor'])
                         and bool(peer['access'] & 8) == (opcode == 184)
                         and (peer['name'] != '<init>' or opcode == 183), 'Wrong direct method signature')
+        require(not pending, 'Unused factory binding in original method')
+    require(matched == factories.keys(), 'Missing original factory call')
     for label, callers in concat_callers.items():
         expected = concat_sites[label]['caller_methods']
         require(callers and len(set(expected)) == len(expected) and callers == by_id.keys() & set(expected),
@@ -314,12 +336,46 @@ def direct_binding(methods, plans, changes, path_plan, binding, target):
     return dict(verified=True, linked_invoke=invoke, runtime_table=table)
 
 
+def _factory_sites(bindings, plan):
+    """Join source-qualified factory bindings to the generated methods in this batch."""
+    # Each record emits a constructor, a factory calling it, then the SAM bridge.
+    edges = plan['targets']
+    require(len({uid for uid, _ in edges}) == len(edges) == 3 * len(plan['receivers']),
+            'Incomplete generated callback methods')
+    targets = set()
+    for start in range(0, len(edges), 3):
+        ctor, factory, _ = edges[start:start + 3]
+        require(factory[1] == f'boom_m{ctor[0]}', 'Factory does not call its constructor')
+        targets.add(factory[0])
+    seen = set()
+    factories = {}
+    for site in plan['sites']:
+        key = site['caller'], site['PC']
+        label, uid = site['label'], site['factory']
+        require(key in bindings and key not in seen and bindings[key]['label'] == label
+                and site['end_PC'] == site['PC'] + 5 and uid in targets
+                and factories.setdefault(label, uid) == uid,
+                'Different generated factory or caller position')
+        seen.add(key)
+    require(seen and seen == bindings.keys() and set(factories.values()) == targets
+            and len(factories) == len(targets),
+            'Missing or aliased generated factory')
+
+
 def verify(image, symbols, materialized, assembly, *, methods, changes, directory, constructors,
-           dispatch, plans, path_plan, binding, target, concat_data=None, concat_contract=None):
+           dispatch, plans, path_plan, binding, target, concat_data=None, concat_contract=None,
+           callbacks=None):
     """Require executable wrappers, original PC traces and the retained incoming call together."""
     selected = changes['selected_methods']
     concat = changes.get('selected_String_concat_sites', {})
-    groups = check_source(methods, plans, selected, constructors, concat_sites=concat)
+    factory_bindings = None
+    if callbacks is not None:
+        factory_bindings, factory_plan, factory_object = callbacks
+        _factory_sites(factory_bindings, factory_plan)
+        callback = _load('original-callback-linked')
+        path_plan = callback.expand_paths(path_plan, factory_plan)
+    groups = check_source(methods, plans, selected, constructors, concat_sites=concat,
+                          factory_bindings=factory_bindings)
     require(bool(concat) == (concat_data is not None) == bool(changes.get('selected_concat_data_sha256'))
             and (not concat or concat_contract), 'Missing or unexpected concat data')
     require(not changes['selected_handler_data_sha256'], 'Unexpected handler tables')
@@ -355,6 +411,8 @@ def verify(image, symbols, materialized, assembly, *, methods, changes, director
                   paths=paths, dispatch=tables, retained_call=incoming, execution_inferred=False)
     if concat:
         result['concat'] = CONCAT.verify(image, symbols, concat_data, changes, concat_contract)
+    if callbacks is not None:
+        result['factory'] = callback.verify(image, symbols, factory_plan, calls, factory_object)
     return result
 
 

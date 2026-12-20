@@ -142,6 +142,97 @@ class MixedMethods(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def with_factory(self):
+        label = 'boom_batch_call_7_8_186'
+        helper = method(2, 'helper', 8, 'ba0008000057ba0008000057b1', [0, 5, 6, 11, 12])
+        binding = dict(label=label, caller_class=7, caller_method=2, constant=8, opcode=186,
+                       kind='invokedynamic', implemented=False, resolved_method=None,
+                       descriptor='()Lp/Action;')
+        helper['bindings'] = [binding.copy(), binding.copy()]
+        self.methods[1] = helper
+        self.selected['2']['code_sha256'] = helper['Code_SHA256']
+        self.plans['2'] = [dict(label=label, caller=2, PC=pc, end_PC=pc+5, opcode=186,
+                                kind='invokedynamic', operand={'Constant': 8}) for pc in (0, 6)]
+        return {(2, pc): binding.copy() for pc in (0, 6)}
+
+    def check_factories(self, bindings, **kw):
+        return M.check_source(self.methods, self.plans, self.selected, self.constructors,
+                              factory_bindings=bindings, **kw)
+
+    def test_factory_shared_by_two_original_instructions(self):
+        bindings = self.with_factory()
+        result = self.check_factories(bindings)
+        self.assertEqual(result, dict(ordinary=[1, 2], constructors=[3], leaves=[]))
+
+    def test_every_factory_occurrence_needs_its_own_binding(self):
+        bindings = self.with_factory()
+        for key in ((1, 6), (2, 5), (2, 0)):
+            wrong = {(2, 0): bindings[2, 0], key: bindings[2, 6]}
+            self.assertRaises(ValueError, self.check_factories, wrong)
+        self.methods[1]['bindings'].pop()
+        self.assertRaises(ValueError, self.check_factories, bindings)
+
+    def test_reject_unused_and_duplicate_bindings(self):
+        bindings = self.with_factory()
+        self.assertRaises(ValueError, self.check_factories, {**bindings, (2, 10): bindings[2, 0]})
+        self.methods[1]['bindings'].append(bindings[2, 0])
+        self.assertRaises(ValueError, self.check_factories, bindings)
+
+    def test_reject_wrong_factory_contract(self):
+        for key, value in [('caller_method', 1), ('caller_class', 8), ('constant', 7),
+                           ('implemented', True), ('opcode', 185), ('resolved_method', 17)]:
+            bindings = self.with_factory()
+            bindings[2, 6][key] = value
+            self.methods[1]['bindings'][1][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.check_factories(bindings)
+
+    def test_callback_and_concat_can_coexist_with_distinct_constants(self):
+        bindings = self.with_factory()
+        label = 'boom_batch_call_7_9_186'
+        helper = method(2, 'helper', 8, 'ba0008000057ba0009000057b1', [0, 5, 6, 11, 12])
+        site = dict(label=label, caller_class=7, constant=9, opcode=186,
+                    class_sha256=helper['Class_SHA256'], descriptor='()Ljava/lang/String;',
+                    caller_methods=[2], diagnostic=None)
+        del bindings[2, 6]
+        helper['bindings'] = [bindings[2, 0], dict(site, kind='invokedynamic', caller_method=2)]
+        self.methods[1] = helper
+        self.selected['2']['code_sha256'] = helper['Code_SHA256']
+        self.plans['2'][1].update(label=label, operand={'Constant': 9})
+        self.check_factories(bindings, concat_sites={label: site})
+        with self.assertRaises(ValueError):
+            self.check_factories(bindings, concat_sites={label: site, bindings[2, 0]['label']: site})
+
+    def test_callback_plan_requires_the_same_factory_at_each_occurrence(self):
+        bindings = self.with_factory()
+        first, second = [dict(row, factory=42) for row in self.plans['2']]
+        plan = dict(sites=[first, second], receivers=[50],
+                    targets=[(41, 'boom_m9'), (42, 'boom_m41'), (43, 'boom_m5')])
+        M._factory_sites(bindings, plan)
+        for sites in ([first], [first, first], [first, dict(second, factory=43)],
+                      [first, dict(second, end_PC=12)], [first, dict(second, label='wrong')]):
+            self.assertRaises(ValueError, M._factory_sites, bindings, dict(plan, sites=sites))
+        self.assertRaises(ValueError, M._factory_sites, bindings, dict(plan, targets=[]))
+
+    def test_factory_cannot_be_its_constructor_or_bridge(self):
+        bindings = self.with_factory()
+        targets = [(41, 'boom_m9'), (42, 'boom_m41'), (43, 'boom_m5')]
+        for uid in (41, 43):
+            plan = dict(sites=[dict(r, factory=uid) for r in self.plans['2']],
+                        receivers=[50], targets=targets)
+            with self.subTest(uid=uid), self.assertRaises(ValueError):
+                M._factory_sites(bindings, plan)
+
+    def test_reject_wrong_constructor_and_unreferenced_factory(self):
+        bindings = self.with_factory()
+        sites = [dict(r, factory=42) for r in self.plans['2']]
+        targets = [(41, 'boom_m9'), (42, 'boom_m41'), (43, 'boom_m5')]
+        wrong = [targets[0], (42, 'boom_m40'), targets[2]]
+        more = targets + [(51, 'boom_m9'), (52, 'boom_m51'), (53, 'boom_m7')]
+        for edges, receivers in ((wrong, [50]), (more, [50, 60]), (targets * 2, [50, 60])):
+            with self.subTest(edges=edges), self.assertRaises(ValueError):
+                M._factory_sites(bindings, dict(sites=sites, receivers=receivers, targets=edges))
+
     def test_concat_must_match_the_invokedynamic_instruction(self):
         sites = self.with_concat()
         call, = self.plans['2']
