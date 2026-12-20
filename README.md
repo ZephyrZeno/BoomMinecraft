@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `Collection.size()`，现停在 `FireBlock` 初始化期间的 `Iterator.hasNext()` 调用，尚未创建世界。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端在 `FireBlock` 初始化时停于 `Iterator.hasNext()`。已生成对应的汇编方法和调用适配器，待链接后复测。
 
 ## 文档
 

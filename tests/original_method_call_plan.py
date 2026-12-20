@@ -395,6 +395,40 @@ class InheritedFinalCalls(unittest.TestCase):
         self.previous.clear()
         self.assertRaises(ValueError, self.plan)
 
+    def final_units(self):
+        self.previous.clear()
+        self.add(self.base, 0)
+        item = C.SOURCE._method(self, self.base.cls, 0, self.previous)[0]
+        self.request['original_method_roots'].append(dict(item, loader='bootstrap', owner=self.base.name))
+        for call, record in zip(self.request['calls'], self.finals, strict=True):
+            call.update(kind='original-code')
+            record.update(requires_code=True)
+        return [dict(UID=10, complete_COFF_equal=True, imports=['boom_m20']),
+                dict(UID=20, complete_COFF_equal=True, exports=['boom_m20', 'boom_m20_body'])]
+
+    def test_final_implementation_selected_in_same_batch(self):
+        units = self.final_units()
+        result = replay(self, units=units)
+        self.assertEqual(list(result), [10, 20])
+        self.assertEqual([(c['PC'], c['kind'], c['target']) for c in result[10]],
+                         [(1, 'original-code', 20), (5, 'original-code', 20)])
+        self.assertRaises(ValueError, replay, self, ['boom_m20'], units=units)
+
+    def test_final_dependency_needs_both_machine_units(self):
+        units = self.final_units()
+        for invalid in (units[:1], units[1:], [dict(units[0], imports=[]), units[1]],
+                        [units[0], dict(units[1], exports=['boom_m21'])],
+                        [units[0], dict(units[1], complete_COFF_equal=False)]):
+            with self.subTest(units=invalid), self.assertRaises(ValueError):
+                replay(self, units=invalid)
+
+    def test_final_dependency_cannot_replace_original_evidence(self):
+        units = self.final_units()
+        with patch.dict(self.finals[0], requires_code=False), self.assertRaises(ValueError):
+            replay(self, units=units)
+        self.request['original_method_roots'].pop()
+        self.assertRaises(ValueError, replay, self, units=units)
+
     def test_intermediate_declaration_wins(self):
         override = ClassFile('Middle', 3, [(30, 'read', '()V', 0x11, 'b1')])
         self.files['Middle'] = override

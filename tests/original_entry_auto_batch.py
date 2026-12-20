@@ -234,6 +234,56 @@ class ForwardedInterface(unittest.TestCase):
         self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [4, 3, 17])
         self.assertEqual([(r['caller'], r['PC']) for r in plan['calls']], [(4, 4), (3, 0)])
 
+    def check_retained(self, limit, reason):
+        seed = deepcopy(self.result['request'])
+        result = self.expand(limit)
+        self.assertEqual(result['expansion'], 'forwarded-interface-retained')
+        self.assertEqual(result['initial_request'], seed)
+        plan = result['request']
+        self.assertEqual(plan['forwarded_work'], dict(reason=reason, limit=limit, complete_expansion=False,
+                                                     retained_targets=[3], native_targets=[5]))
+        self.assertEqual(plan['compiler_requests'], seed['compiler_requests'])
+        self.assertEqual(plan['verified_interface_calls'], seed['verified_interface_calls'])
+        self.assertEqual(plan['incoming_interface']['error_rows'], self.fx.table['rows'][-1:])
+        self.assertEqual({r['UID']: r['receivers'] for r in plan['dispatch_sources']},
+                         {3: [2, 6], 4: [3], 5: [4], 6: [5]})
+        self.assertEqual({r['UID']: r['status'] for r in plan['dispatch_sources']},
+                         {3: 'retained', 4: 'direct', 5: 'native', 6: 'selected'})
+        self.assertFalse(plan['link_ready'] or plan['execution_inferred'] or plan['dispatch_rows_pruned'])
+
+    def test_large_retained_table_keeps_every_target(self):
+        self.check_retained(2, 'target-limit')
+
+    def test_forwarding_dependency_overflow_preserves_installed_table(self):
+        first = self.fx.files['First']
+        for uid in (17, 18):
+            first.refs[uid] = dict(owner='First', name=f'work{uid}', descriptor='()V', interface=False)
+            first.cls['method_ids'].append(uid)
+            first.methods.append(dict(name=f'work{uid}', descriptor='()V', access=10))
+            first.bodies.append(bytes.fromhex('b1'))
+        first.bodies[0] = bytes.fromhex('b80011 b80012 b1')
+        self.check_retained(3, 'dependency-limit')
+        self.assertEqual([r['method_id'] for r in self.expand(4)['request']['compiler_requests']],
+                         [4, 3, 17, 18])
+
+    def test_invalid_implementation_is_never_treated_as_overflow(self):
+        self.fx.files['First'].methods[0]['descriptor'] = '()I'
+        for limit in (2, 3):
+            with self.subTest(limit=limit):
+                self.assertRaisesRegex(ValueError, 'Incompatible', self.expand, limit)
+
+    def test_retained_forwarding_rejects_changed_receiver_evidence(self):
+        batch = M.ENTRY.DIAG.BATCH
+        partition = batch.partition
+
+        def incomplete(*args, **kwargs):
+            plan = partition(*args, **kwargs)
+            plan['dispatch_sources'][0]['receivers'] = []
+            return plan
+
+        with patch.object(batch, 'partition', side_effect=incomplete):
+            self.assertRaisesRegex(ValueError, 'Incomplete retained', self.expand, 2)
+
     def test_unrelated_interface_or_small_budget_stays_single(self):
         self.assertIs(self.expand(1), self.result)
         self.tables[8] = dict(self.tables[7], id=8)

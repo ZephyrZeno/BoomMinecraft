@@ -136,8 +136,8 @@ def check_abstract_dispatch(owner, method, code, uid, selected, table):
             'Invalid receiver table for an abstract declaration')
 
 
-def selected_inherited_final(sources, selected, caller, edge):
-    """Find a final public instance declaration before requesting a virtual table."""
+def selected_inherited_final(sources, selected, caller, edge, *, pending=None):
+    """Resolve a direct final call and optionally collect its original Java body."""
     ref = edge['member']
     require(edge['kind'] == 'inherited-or-special-resolution' and edge['opcode'] == 182
             and not ref['interface'], 'Expected an inherited class Methodref')
@@ -157,12 +157,17 @@ def selected_inherited_final(sources, selected, caller, edge):
     require((symbolic['access'] & 1 or same_package) and flags & 0x50f == 1
             and not ref['name'].startswith('<'), 'Expected an accessible public final Java method')
     target, _, code = V.CALLS._method(sources, owner, slot, selected)
-    require(code and target['already_selected_Code'] and owner['method_ids'].count(target['UID']) == 1,
-            'Final implementation must already be selected')
-    return dict(caller=caller['UID'], PC=edge['PC'], end_PC=edge['PC'] + 3, constant=edge['constant'],
-                symbolic_owner=symbolic['id'], resolved_owner=owner['id'], resolved_index=slot,
-                resolved_method=target['UID'], label=f"boom_m{target['UID']}",
-                class_sha256=owner['origin']['sha256'], code_sha256=target['Code_SHA256'])
+    uid = target['UID']
+    require(code and owner['method_ids'].count(uid) == 1, 'Expected one original final implementation')
+    record = dict(caller=caller['UID'], PC=edge['PC'], end_PC=edge['PC'] + 3, constant=edge['constant'],
+                  symbolic_owner=symbolic['id'], resolved_owner=owner['id'], resolved_index=slot,
+                  resolved_method=uid, label=f'boom_m{uid}',
+                  class_sha256=owner['origin']['sha256'], code_sha256=target['Code_SHA256'])
+    if not target['already_selected_Code']:
+        require(pending is not None and pending.setdefault(uid, target) == target,
+                'Final implementation needs an original Code request')
+        record['requires_code'] = True
+    return record
 
 
 def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=False, inherited=False):

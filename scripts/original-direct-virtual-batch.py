@@ -14,7 +14,8 @@ class BatchLimitExceeded(ValueError):
     """The complete dependency walk cannot fit in the requested batch."""
 
 
-def _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited, *, final_calls=None):
+def _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited, *,
+                    final_calls=None, pending_finals=None):
     selected = selection['selected_methods']
     sites = []
     for caller in callers:
@@ -33,7 +34,7 @@ def _dispatch_layer(sources, selection, cache, callers, include_interfaces, foll
             edge, _ = B._resolve(sources, selected, caller, raw, op)
             inherited = follow_inherited and edge['kind'] == 'inherited-or-special-resolution'
             if inherited and final_calls is not None:
-                direct = V.selected_inherited_final(sources, selected, caller, edge)
+                direct = V.selected_inherited_final(sources, selected, caller, edge, pending=pending_finals)
                 if direct is not None:
                     key = caller['UID'], op['pc']
                     require(key not in final_calls, 'Repeated final call position')
@@ -118,7 +119,8 @@ def bind_inherited_finals(calls, final_calls):
             continue
         require(edge['kind'] == 'inherited-or-special-resolution' and edge['opcode'] == 182
                 and edge['constant'] == direct['constant'], 'Final call differs from the original instruction')
-        edge.update(kind='selected', target=direct['resolved_method'], defining_class=direct['resolved_owner'],
+        edge.update(kind='original-code' if direct.get('requires_code') else 'selected',
+                    target=direct['resolved_method'], defining_class=direct['resolved_owner'],
                     inherited_final=True)
         finals.append(direct)
     require(not pending, 'Missing original final call')
@@ -127,7 +129,7 @@ def bind_inherited_finals(calls, final_calls):
 
 def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False,
              follow_new_tables=False, follow_inherited=False, reuse_virtual_tables=False,
-             reuse_interface_tables=False, extra_roots=()):
+             reuse_interface_tables=False, extra_roots=(), follow_final_calls=False):
     """Expand original dispatch targets without substituting direct calls.
 
     Optionally follow calls inside newly discovered bodies until every new
@@ -142,6 +144,8 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     require(type(include_interfaces) is bool, 'Boolean interface discovery setting required')
     require(type(follow_new_tables) is bool, 'Boolean nested dispatch setting required')
     require(type(follow_inherited) is bool, 'Boolean inherited dispatch setting required')
+    require(type(follow_final_calls) is bool and (not follow_final_calls or follow_inherited),
+            'New final methods require inherited call resolution')
     require(type(reuse_virtual_tables) is bool, 'Boolean virtual table reuse setting required')
     require(type(reuse_interface_tables) is bool, 'Boolean interface table reuse setting required')
     roots = [stop['target'], *extra_roots]
@@ -159,10 +163,17 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     final_calls = {}
     diagnostics = None
     while callers:
+        pending_finals = {} if follow_final_calls else None
         layer, methods = _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited,
-                                         final_calls=final_calls)
+                                         final_calls=final_calls, pending_finals=pending_finals)
         sites.extend(layer)
         previous_count = len(requested)
+        # A final inherited method is a direct dependency. Include it before
+        # the next walk so its own calls and the common method limit apply.
+        if pending_finals:
+            for uid, item in pending_finals.items():
+                if uid not in known:
+                    requested[uid] = item
         for site in layer:
             signature = site['member']
             shared = set()

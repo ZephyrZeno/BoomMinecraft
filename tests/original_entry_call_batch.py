@@ -267,6 +267,41 @@ class EntryCalls(unittest.TestCase):
             self.src.access = self.src.cls['access'] = 0x20
             self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
 
+    def test_concrete_code_in_abstract_caller_can_use_protected_final_parent(self):
+        parent = self.inherited_call(access=0x14, owner='app/Base')
+        self.src.access = self.src.cls['access'] = parent.access = parent.cls['access'] = 0x420
+        batch = self.discover()
+        edge, = batch['calls']
+        self.assertEqual((edge['kind'], edge['protected_final_receiver'], edge['defining_class']),
+                         ('original-code', 1, 2))
+        self.assertEqual([m['UID'] for m in batch['original_method_roots']], [10, 20])
+        self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+
+    def test_abstract_caller_cannot_devirtualize_overridable_methods(self):
+        for access in (1, 4, 0x414, 0x114):
+            with self.subTest(access=access):
+                self.inherited_call(access=access)
+                self.src.access = self.src.cls['access'] = 0x421
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_package_final_requires_same_defining_loader_and_package(self):
+        parent = self.inherited_call(access=0x10, owner='app/Base')
+        self.src.access = self.src.cls['access'] = 0x21
+        edge, = self.discover()['calls']
+        self.assertEqual((edge['package_final_receiver'], edge['target']), (1, 20))
+        parent.origin['loader'] = 'platform'
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+        self.inherited_call(access=0x10, owner='other/Base')
+        self.src.access = self.src.cls['access'] = 0x21
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_invalid_final_abstract_receiver_or_interface(self):
+        for flags in (0x430, 0x601):
+            with self.subTest(flags=flags):
+                self.inherited_call(access=0x14)
+                self.src.access = self.src.cls['access'] = flags
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
     def test_overridable_or_different_receiver_keeps_dynamic_resolution(self):
         self.inherited_call()
         self.src.access = self.src.cls['access'] = 0x20
@@ -314,6 +349,42 @@ class EntryCalls(unittest.TestCase):
         self.assertEqual((edge['final_receiver'], edge['defining_class'], edge['target']), (1, 2, 20))
         self.assertEqual(edge['member']['owner'], self.src.name)
         self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+
+    def external_receiver(self, access=1):
+        receiver, base = self.ancestor_call(access=access)
+        self.src.access = self.src.cls['access'] = 0x21
+        self.src.parent = 'java/lang/Object'
+        receiver.access = receiver.cls['access'] = 0x31
+        self.src.member = lambda index: dict(owner=receiver.name, name='parent',
+                                             descriptor='()V', interface=False)
+        return receiver, base
+
+    def test_external_final_receiver_uses_its_parent_and_not_the_callers(self):
+        receiver, base = self.external_receiver()
+        base.access = base.cls['access'] = 0x421
+        batch = self.discover()
+        edge, = batch['calls']
+        self.assertEqual((edge['final_receiver'], edge['defining_class'], edge['target']), (3, 2, 20))
+        self.assertEqual(edge['member']['owner'], receiver.name)
+        self.assertEqual([m['UID'] for m in batch['original_method_roots']], [10, 20])
+        self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+
+    def test_external_receiver_requires_visible_final_class_and_accessible_method(self):
+        for flags, access in ((0x21, 1), (0x30, 1), (0x31, 0), (0x31, 2), (0x31, 0x14), (0x31, 9)):
+            with self.subTest(flags=flags, access=access):
+                receiver, _ = self.external_receiver(access)
+                receiver.access = receiver.cls['access'] = flags
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_external_final_receiver_checks_inventory_and_shadowing(self):
+        receiver, _ = self.external_receiver()
+        receiver.access = 0x21
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+        receiver.access = 0x31
+        receiver.methods[0]['name'] = 'parent'
+        edge, = self.discover()['calls']
+        self.assertEqual((edge['target'], edge['defining_class']), (30, 3))
+        self.assertNotIn('final_receiver', edge)
 
     def test_intermediate_override_is_first(self):
         middle, _ = self.ancestor_call()

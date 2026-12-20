@@ -1,4 +1,4 @@
-"""Verify Java reference-field reads passed to an interface call and static wrappers."""
+"""Verify Java reference-field reads passed to an interface call and optional wrappers."""
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -12,15 +12,19 @@ STEPS, FIELDS, require = GETTER.STEPS, GETTER.FIELDS, GETTER.require
 
 
 def _check_chain(method, field, calls):
-    """Require a single live reference through the original Code, including each wrapper."""
+    """Follow one receiver through the original calls and check the exact return opcode."""
     code = bytes.fromhex(method['Code_hex'])
     uid = method['UID']
     require(sha256(code).hexdigest() == method['Code_SHA256'] and method['max_stack'] == method['max_locals'] == 1
             and not method['original_handlers'] and not method['access'] & 8 and calls,
             'Expected a single-slot instance method without local handlers')
     ops = list(FIELDS.IR.stream(code))
+    result = method['descriptor'][2:]
+    scalar = result in ('Z', 'I')
+    require(not scalar or len(calls) == 1, 'Expected a direct scalar interface result')
     require([op['pc'] for op in ops] == method['emitted_PCs']
-            and [op['opcode'] for op in ops] == [42, 180, 185] + [184] * (len(calls) - 1) + [176],
+            and [op['opcode'] for op in ops] == [42, 180, 185] + [184] * (len(calls) - 1)
+            + [172 if scalar else 176],
             'Different reference chain or instruction positions')
     require(field['caller'] == uid and field['opcode'] == 180 and field['PC'] == 1 and field['end_PC'] == 4
             and field['constant'] == ops[1]['operand']['Constant'] and field['reference'] is True
@@ -44,9 +48,13 @@ def _check_chain(method, field, calls):
                     and call['label'] == 'boom_m' + str(call['target']), 'Wrong static wrapper')
             args = '(' + value + ')'
         desc = member['descriptor']
-        require(desc.startswith(args + 'L') and desc.endswith(';'), 'Expected a reference result')
+        if scalar:
+            require(desc == args + result, 'Different scalar interface return type')
+        else:
+            require(desc.startswith(args + 'L') and desc.endswith(';'), 'Expected a reference result')
         value = desc[len(args):]
     require(method['descriptor'] == '()' + value, 'Different method return type')
+    return value
 
 
 def _branch(body, offset, opcode):
@@ -60,7 +68,7 @@ def _branch(body, offset, opcode):
     return end, end + int.from_bytes(body[pos:end], 'little', signed=True)
 
 
-def _flow(body, spans, start, uid, edges, helper):
+def _flow(body, spans, start, uid, edges, helper, result):
     """Follow the value and every exceptional edge between the verified calls."""
     def expect(at, data):
         require(body.startswith(data, at), 'Different reference flow at method offset ' + str(at))
@@ -99,17 +107,25 @@ def _flow(body, spans, start, uid, edges, helper):
     # The last PC marker has no successor. Its size equals the marker at PC 1.
     marker_size = spans[1][1] - spans[0][2]
     ret = hi + marker_size
-    end, success = _branch(body, expect(ret, load), 0xeb)
-    require(end == throw and success == throw + 12, 'Wrong reference return or exception exit')
+    # Both I and Z use ireturn. Only the boolean return narrows EAX to bit zero.
+    returned = load
+    if result in ('Z', 'I'):
+        returned = b'\x8b\x84\x24' + slot
+        if result == 'Z':
+            returned += bytes.fromhex('83e001')
+    end, success = _branch(body, expect(ret, returned), 0xeb)
+    require(end == throw and success == throw + 12, 'Wrong return or exception exit')
     rel = expect(throw, bytes.fromhex('488b4c2430 e8'))
     require(rel + 4 <= len(body) and start + rel + 4 + struct.unpack_from('<i', body, rel)[0] == helper
             and body[rel+4:success] == b'\x33\xc0', 'Wrong exception materialization')
+    if result in ('Z', 'I'):
+        expect(success, bytes.fromhex('48898424 00010000'))
     return dict(load_RVA=start + resume, return_RVA=start + ret, throw_RVA=start + throw)
 
 
 def verify(image, symbols, materialized, method, assembly, field, rows, calls):
     """Check the field map, traced calls, argument slots and shared exception exit in one image."""
-    _check_chain(method, field, calls)
+    result = _check_chain(method, field, calls)
     uid = method['UID']
     start = symbols[f'boom_m{uid}_body']
     edges = STEPS.verify(image, symbols, materialized, method, assembly, FIELDS.calls([field]) + calls)
@@ -117,6 +133,6 @@ def verify(image, symbols, materialized, method, assembly, field, rows, calls):
     end, = [end for begin, end, _ in materialized['runtime_functions'] if begin == start]
     body = image.at(start, end-start)
     spans = STEPS._trace(body, uid, method['emitted_PCs'], assembly)
-    flow = _flow(body, spans, start, uid, edges, symbols['boom_exception_materialize'])
+    flow = _flow(body, spans, start, uid, edges, symbols['boom_exception_materialize'], result)
     return dict(verified=True, UID=uid, field=offsets, read=edges[0], calls=edges[1:], **flow,
                 execution_inferred=False)

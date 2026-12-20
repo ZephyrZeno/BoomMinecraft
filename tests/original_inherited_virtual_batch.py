@@ -94,6 +94,36 @@ class InheritedBatch(unittest.TestCase):
         self.selection['selected_methods']['11'] = dict(self.base.selection(0), code_sha256='0' * 64)
         self.assertRaises(ValueError, self.plan)
 
+    def test_unselected_final_dependency_is_requested_once_for_both_pcs(self):
+        self.base.methods[0]['access'] = 17
+        with patch.object(M.Q.V, '_site', side_effect=AssertionError('unexpected virtual lookup')):
+            plan = self.plan(follow_final_calls=True)
+        self.assertEqual([m['UID'] for m in plan['original_method_roots']], [12, 11])
+        self.assertEqual([(c['PC'], c['target'], c['kind']) for c in plan['calls'] if c.get('inherited_final')],
+                         [(1, 11, 'original-code'), (5, 11, 'original-code')])
+        self.assertTrue(all(row['requires_code'] for row in plan['inherited_final_calls']))
+        self.assertFalse(plan['virtual_sites'] or plan['dispatch_rows_pruned'] or plan['link_ready'])
+        self.assertRaises(M.Q.BatchLimitExceeded, self.plan, follow_final_calls=True, max_methods=1)
+
+    def test_new_final_method_contributes_its_direct_dependencies(self):
+        self.base.methods[0]['access'] = 17
+        self.base.methods.append(dict(name='helper', descriptor='()V', access=10))
+        self.base.cls['method_ids'].append(17)
+        self.base.bodies[:] = [bytes.fromhex('b80001 b1'), b'\xb1']
+        self.base.refs[1] = dict(owner=self.base.name, name='helper', descriptor='()V', interface=False)
+        plan = self.plan(follow_final_calls=True)
+        self.assertEqual([r['UID'] for r in plan['original_method_roots']], [12, 11, 17])
+        self.assertEqual(plan['calls'][-1]['target'], 17)
+        self.assertRaises(M.Q.BatchLimitExceeded, self.plan, max_methods=2, follow_final_calls=True)
+
+    def test_inherited_final_expansion_requires_original_java_and_hierarchy(self):
+        self.assertRaises(ValueError, self.plan, follow_inherited=False, follow_final_calls=True)
+        self.assertRaises(ValueError, self.plan, follow_final_calls=1)
+        for access in (0x111, 0x411, 0x19, 0x12):
+            self.base.methods[0]['access'] = access
+            with self.subTest(access=access), self.assertRaises(ValueError):
+                self.plan(follow_final_calls=True)
+
     def test_final_call_identity_must_survive_a_second_walk(self):
         edge = dict(caller=12, PC=1, constant=4, opcode=182, kind='inherited-or-special-resolution')
         binding = {(12, 1): dict(constant=4, resolved_method=11, resolved_owner=0)}

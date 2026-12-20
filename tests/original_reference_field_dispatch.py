@@ -16,9 +16,13 @@ class ReferenceDispatch(unittest.TestCase):
     base = 0x140000000
 
     def setUp(self):
-        code = bytes.fromhex('2a b40003 b900040100 b80005 b0')
-        pcs = [0, 1, 4, 9, 12]
-        self.method = dict(UID=32, Class=4, descriptor='()LView;', access=1, max_stack=1, max_locals=1,
+        self.configure()
+
+    def configure(self, result='LView;'):
+        scalar = result in ('Z', 'I')
+        code = bytes.fromhex('2a b40003 b900040100 ' + ('ac' if scalar else 'b80005 b0'))
+        pcs = [0, 1, 4, 9] if scalar else [0, 1, 4, 9, 12]
+        self.method = dict(UID=32, Class=4, descriptor='()' + result, access=1, max_stack=1, max_locals=1,
                            Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(), original_handlers=[],
                            emitted_PCs=pcs)
         self.field = dict(opcode=180, caller=32, PC=1, end_PC=4, constant=3, storage_bytes=8,
@@ -29,6 +33,9 @@ class ReferenceDispatch(unittest.TestCase):
                  kind='interface-dispatch', member=dict(interface=True, owner='Box', descriptor='()LItem;')),
             dict(caller=32, opcode=184, PC=9, end_PC=12, constant=5, label='boom_m41',
                  target=41, kind='selected', member=dict(descriptor='(LItem;)LView;'))]
+        if scalar:
+            self.calls.pop()
+            self.calls[0]['member']['descriptor'] = '()' + result
         self.symbols = dict(boom_m32_body=128, boom_batch_call_4_4_185=32, boom_m41=48,
                             boom_exception_materialize=64, boom_field_address=80, boom_field_map17=800,
                             boom_batch_field_record17=1024, boom_runtime_type_map=1080)
@@ -68,7 +75,7 @@ class ReferenceDispatch(unittest.TestCase):
                 branch('e9', 'throw')
                 mark('load')
                 emit('488b00 48898424 c8000000')
-            elif pc in (4, 9):
+            elif pc == 4 or (pc == 9 and not scalar):
                 if pc == 4:
                     emit('4c8b542430 41c74204 04000000 41c74208 20000000 4883bc24 c8000000 00')
                     branch('75', 'receiver', 1)
@@ -83,13 +90,17 @@ class ReferenceDispatch(unittest.TestCase):
                 branch('75', 'throw', 1)
                 emit('48898424 c8000000')
             else:
-                emit('488b8424 c8000000')
+                emit('8b8424 c8000000' if scalar else '488b8424 c8000000')
+                if result == 'Z':
+                    emit('83e001')
                 branch('eb', 'done', 1)
         mark('throw')
         emit('488b4c2430')
         branch('e8', 64)
         emit('33c0')
         mark('done')
+        if scalar:
+            emit('48898424 00010000')
         emit('c3')
         for pos, target, size in fixups:
             dest = self.marks[target] if isinstance(target, str) else target
@@ -124,6 +135,41 @@ class ReferenceDispatch(unittest.TestCase):
         self.assertEqual(proof['return_RVA'], self.marks[12])
         self.assertEqual(proof['throw_RVA'], self.marks['throw'])
         self.assertFalse(proof['execution_inferred'])
+
+    def test_boolean_forwarder_checks_field_argument_mask_and_spill(self):
+        self.configure('Z')
+        proof = self.verify()
+        self.assertEqual([c['PC'] for c in proof['calls']], [4])
+        self.assertEqual(proof['return_RVA'], self.marks[9])
+        self.assertEqual(proof['throw_RVA'], self.marks['throw'])
+        self.reject(self.marks['load'], self.marks['receiver'] + 4, self.marks['call4'] + 1,
+                    self.marks[9], self.marks[9] + 3, self.marks[9] + 7, self.marks[9] + 9,
+                    self.marks['done'] + 4)
+
+    def test_integer_forwarder_preserves_all_bits(self):
+        self.configure('I')
+        self.assertEqual(self.verify()['return_RVA'], self.marks[9])
+        self.method['descriptor'] = self.calls[0]['member']['descriptor'] = '()Z'
+        self.assertRaises(ValueError, self.verify)
+
+    def test_same_opcode_does_not_allow_different_interface_result(self):
+        self.configure('Z')
+        for desc in ('()I', '()LBox;', '(I)Z', '()V'):
+            with self.subTest(desc=desc):
+                self.calls[0]['member']['descriptor'] = desc
+                self.assertRaises(ValueError, self.verify)
+
+    def test_scalar_return_requires_ireturn(self):
+        self.configure('Z')
+        code = bytes.fromhex(self.method['Code_hex'])[:-1] + b'\xb0'
+        self.method.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest())
+        self.assertRaises(ValueError, self.verify)
+
+    def test_boolean_forwarder_checks_both_exception_paths(self):
+        self.configure('Z')
+        self.reject(self.marks[1] + 33, self.marks['null'] - 1, self.marks['receiver'] - 1,
+                    self.marks['call4'] + 15, self.marks['throw'] - 1,
+                    self.marks['throw'] + 6, self.marks['throw'] + 11)
 
     def test_wrong_field_constant(self):
         self.field['constant'] = 6

@@ -96,7 +96,8 @@ def resolve(report, observation, receipt, owner, assembly, classes, selection, r
 
 def prepare(sources, selection, stop, *, max_methods=512):
     """Walk original dependencies once and prepare the exact compiler requests."""
-    batch = BATCH.partition(sources, selection, stop, max_methods=max_methods, reuse_virtual_tables=True)
+    batch = BATCH.partition(sources, selection, stop, max_methods=max_methods, reuse_virtual_tables=True,
+                            follow_final_calls=True)
     batch.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'])
     batch['compiler_requests'] = REPLAY.requests(stop, batch)
     return batch
@@ -114,7 +115,7 @@ def complete_selection(sources, selection, stop, initial, delta, lazy, *, max_me
     # same resolver again with the entire original prefix in its original order.
     extra = [{k: v for k, v in row.items() if k not in ('loader', 'owner')} for row in methods[1:]]
     batch = BATCH.partition(sources, selection, stop, max_methods=max_methods,
-                            reuse_virtual_tables=True, extra_roots=extra)
+                            reuse_virtual_tables=True, extra_roots=extra, follow_final_calls=True)
     require(batch['original_method_roots'] == methods and not batch['deferred_UIDs'],
             'Initializer dispatch requires more original methods')
     batch.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],

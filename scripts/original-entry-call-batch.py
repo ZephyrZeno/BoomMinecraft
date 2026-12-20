@@ -96,18 +96,28 @@ def _array_clone(sources, caller, edge):
 
 
 def _final_receiver_parent(sources, caller, raw, cls, ref):
-    """Find the nearest inherited declaration on the caller's own symbolic receiver."""
-    if (ref.get('interface') is not False or ref['name'].startswith('<')
-            or cls['id'] != caller['ClassID'] or cls['origin'] != caller['origin']
-            or cls['name'] != raw.name or raw.name != ref['owner']
-            or raw.access != cls['access'] or raw.access & 0x600
-            or not getattr(raw, 'parent', None) or raw.parent == raw.name):
+    """Resolve inherited methods when the receiver class or the implementation is final."""
+    if (ref.get('interface') is not False or ref['name'].startswith('<') or cls['name'] != ref['owner']
+            or cls['access'] & 0x200 or cls['access'] & 0x410 == 0x410):
+        return None
+    own = cls['id'] == caller['ClassID']
+    package = caller['origin']['loader'], caller['Class'].rpartition('/')[0]
+    same_package = (cls['origin']['loader'], cls['name'].rpartition('/')[0]) == package
+    if own:
+        if cls['origin'] != caller['origin'] or raw.name != caller['Class']:
+            return None
+        receiver = raw
+    else:
+        if not cls['access'] & 0x10 or not (cls['access'] & 1 or same_package):
+            return None
+        receiver = sources.raw(cls)
+    if (receiver.access != cls['access'] or receiver.name != cls['name']
+            or not getattr(receiver, 'parent', None) or receiver.parent == receiver.name):
         return None
     # Resolve each parent with its child's defining loader. Only a final
     # receiver rules out overrides along a previously unseen ancestor chain.
-    loader, name = cls['origin']['loader'], raw.parent
+    loader, name = cls['origin']['loader'], receiver.parent
     seen = {cls['id']}
-    same_package = True
     while name:
         parent = sources.lookup(loader, name)
         if (not parent or parent['name'] != name or parent['id'] in seen
@@ -115,8 +125,7 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
             return None
         seen.add(parent['id'])
         loader = parent['origin']['loader']
-        same_package &= (loader == cls['origin']['loader']
-                         and name.rpartition('/')[0] == raw.name.rpartition('/')[0])
+        same_package &= (loader, name.rpartition('/')[0]) == package
         if not (parent['access'] & 1 or same_package):
             return None
         ancestor = sources.raw(parent)
@@ -128,12 +137,14 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
         if hits:
             # Never bypass a shadowing declaration, even if it is inaccessible.
             flags = ancestor.methods[hits[0]]['access']
-            if raw.access & 0x10 and (flags & 0x50f == 1 or same_package and flags & 0x50f in (0, 4)):
+            if receiver.access & 0x10 and (flags & 0x50f == 1 or same_package and flags & 0x50f in (0, 4)):
                 return parent, hits, 'final_receiver'
-            if flags & 0x51f == 0x14:
+            if own and flags & 0x51f == 0x14:
                 return parent, hits, 'protected_final_receiver'
+            if own and same_package and flags & 0x51f == 0x10:
+                return parent, hits, 'package_final_receiver'
             return None
-        if not raw.access & 0x10:
+        if not receiver.access & 0x10:
             return None
         name = getattr(ancestor, 'parent', None)
     return None

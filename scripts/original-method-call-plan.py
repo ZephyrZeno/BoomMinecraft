@@ -97,7 +97,8 @@ def _original_calls(sources, request, methods, previous):
 
 def _super_imports(calls, machine, available):
     """Check imports on each caller before the linker combines methods into one unit."""
-    inherited = [c for c in calls if 'super_chain' in c]
+    inherited = [c for c in calls if 'super_chain' in c or
+                 (c.get('inherited_final') and c['kind'] == 'original-code')]
     if not inherited:
         return
     units = machine.get('units', [])
@@ -125,15 +126,20 @@ def _replay_inherited_finals(sources, previous, roots, calls, evidence):
     require(len(positions) == len(evidence), 'Duplicate inherited final call')
     direct = _load('original-direct-virtual-batch')
     resolved = {}
+    pending = {}
     for call in calls:
         key = call['caller'], call['PC']
         if key not in positions:
             continue
         require(call['caller'] in callers and key not in resolved, 'Unexpected inherited final caller')
-        definition = direct.V.selected_inherited_final(sources, previous, callers[call['caller']], call)
+        definition = direct.V.selected_inherited_final(sources, previous, callers[call['caller']], call,
+                                                       pending=pending)
         require(definition is not None, 'Inherited invocation still needs virtual dispatch')
         resolved[key] = definition
     require(resolved.keys() == positions, 'Unknown inherited final position')
+    for uid, target in pending.items():
+        require(uid in callers and all(callers[uid][k] == value for k, value in target.items()),
+                'Missing or different original final implementation')
     require(direct.bind_inherited_finals(calls, resolved) == evidence,
             'Inherited final declaration or selected implementation changed')
 
@@ -218,7 +224,8 @@ def replay(sources, request, methods, previous, current, delta, machine, dispatc
     available = set(machine['available_imports'])
     require(available.isdisjoint(machine['diagnostic_imports'] + machine['absent_imports']),
             'Conflicting import evidence')
-    require(all(r['label'] in available for r in request.get('inherited_final_calls', ())),
+    require(all(r['label'] in available for r in request.get('inherited_final_calls', ())
+                if not r.get('requires_code')),
             'Missing selected inherited final entry')
     _super_imports(calls, machine, available)
     factory_calls = {}

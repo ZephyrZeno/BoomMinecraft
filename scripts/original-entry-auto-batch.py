@@ -28,6 +28,35 @@ def _invocation_site(row, assembly):
     return words if words[1] == 3 and words[-1] in (182, 186) else None
 
 
+def _retained_forwarding(sources, selection, stop, seed, outgoing, limit, reason):
+    """Keep the complete installed table when its implementations cannot fit together."""
+    plan = ENTRY.DIAG.BATCH.partition(
+        sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+        include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True)
+    require(not plan['additional_virtual_ids'] and plan['verified_interface_calls'] == [outgoing]
+            and all(plan[key] == seed[key] for key in (
+                'original_method_roots', 'calls', 'required_interface_sites', 'required_interface_tables'))
+            and not plan['required_interface_tables'] and not plan['dispatch_rows_pruned'],
+            'Different retained forwarding request')
+    rows = plan['dispatch_sources']
+    require(len(rows) == len(outgoing['groups'])
+            and {r['UID']: r['receivers'] for r in rows} == outgoing['groups'],
+            'Incomplete retained forwarding receivers')
+    observed = stop['target']['UID']
+    for row in rows:
+        uid = row['UID']
+        allowed = ('direct',) if uid == observed else (
+            ('selected',) if str(uid) in selection['selected_methods'] else ('native', 'retained'))
+        require(row['status'] in allowed and all(
+            row[key] == outgoing[key] for key in ('caller', 'PC', 'site', 'table')),
+            'Different retained forwarding target')
+    plan['forwarded_work'] = dict(
+        reason=reason, limit=limit, complete_expansion=False,
+        retained_targets=sorted(r['UID'] for r in rows if r['status'] == 'retained'),
+        native_targets=sorted(r['UID'] for r in rows if r['status'] == 'native'))
+    return plan
+
+
 def _forwarded_interface(sources, selection, stop, seed, site, limit):
     """Follow a delegation back through the same interface without choosing a receiver."""
     target = stop['target']
@@ -54,12 +83,20 @@ def _forwarded_interface(sources, selection, stop, seed, site, limit):
     require(outgoing['table_selected'] and outgoing['groups'] == incoming['groups']
             and outgoing['error_rows'] == incoming['error_rows'], 'Different forwarded receiver table')
     pending = {uid for uid in outgoing['groups'] if str(uid) not in selection['selected_methods']}
-    if len(pending) <= 1 or len(pending) > limit:
+    if len(pending) <= 1 or limit == 1:
         return None
-    plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
-                           include_interfaces=True)
-    if not plan['additional_virtual_ids']:
-        return None
+    require(seed['verified_interface_calls'] == [outgoing], 'Different original forwarding instruction')
+    if len(pending) > limit:
+        plan = _retained_forwarding(sources, selection, stop, seed, outgoing, limit, 'target-limit')
+    else:
+        try:
+            plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                                   include_interfaces=True, follow_final_calls=True)
+        except batch.Q.BatchLimitExceeded:
+            plan = _retained_forwarding(sources, selection, stop, seed, outgoing, limit, 'dependency-limit')
+        else:
+            if not plan['additional_virtual_ids']:
+                return None
     require(plan['verified_interface_calls'][0] == outgoing, 'Changed forwarding instruction')
     plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
                 entry=stop['actual_observation'], incoming_interface=incoming)
@@ -241,7 +278,7 @@ def _group_methods(sources, selection, result, read_class, limit):
         batch = _forwarded_interface(sources, selection, stop, seed, site, limit)
         if batch is None:
             return result
-        mode = 'forwarded-interface'
+        mode = 'forwarded-interface-retained' if 'forwarded_work' in batch else 'forwarded-interface'
     elif conditional and opcode == 185:
         returns = _load('original-class-return-batch')
         getters = _load('original-int-getter-batch')
