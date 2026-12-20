@@ -200,6 +200,110 @@ class FieldGetter(unittest.TestCase):
                 self.assertTrue(self.check()['verified'])
                 self.reject_changes([652, 656, self.load, self.result, self.result + 26])
 
+    def virtual_reader(self):
+        self.configure('LMap;', 0xb0, 1, 8, True)
+        self.raw.methods[0]['access'] = self.method['access'] = 0
+        origin = dict(loader='app', sha256='a' * 64)
+        classes = [dict(id=i) for i in range(7)]
+        classes[5].update(name='Base', origin=origin, method_ids=[24, 25])
+        classes[6].update(name='Holder', origin=dict(origin, sha256='b' * 64), method_ids=[28])
+        label = 'boom_batch_call_5_2_182'
+        member = dict(owner='Base', name='number', descriptor='()LMap;', interface=False)
+        call = dict(kind='virtual-dispatch', opcode=182, caller=24, constant=2, target=25,
+                    label=label, member=member, defining_class=5)
+        site = dict(caller_class=5, caller_methods=[24], class_sha256='a' * 64, label=label,
+                    constant=2, opcode=182, diagnostic=None, table=17, resolved_method=25,
+                    descriptor='()LMap;', dispatch=dict(symbolic_owner=5, resolved_owner=5, receiver_constraint=5,
+                                                        resolved_index=1, interface=False))
+        table = dict(id=17, resolved_method=25, interface=False, diagnostic=None,
+                     rows=[dict(receiver=6, target=28, error=0)])
+        def assignable(loader, field_type, result_type):
+            return (loader, field_type, result_type) == ('app', 'LSubMap;', 'LMap;')
+
+        return dict(sources=SimpleNamespace(classes=classes, assignable=assignable),
+                    call=call, site=site, table=table)
+
+    def test_package_reader_requires_virtual_evidence_and_checks_linked_load(self):
+        evidence = self.virtual_reader()
+        self.assertRaises(ValueError, self.check)
+        plan = G.project_package_virtual(self.method, self.raw, self.layout, self.maps, **evidence)
+        result = G.verify(self, self.symbols, self.obj, self.method, self.labels, plan)
+        self.assertEqual(result['load_RVA'], self.load)
+        self.data[self.load] ^= 1
+        self.assertRaises(ValueError, G.verify, self, self.symbols, self.obj, self.method, self.labels, plan)
+
+    def test_package_reader_requires_same_runtime_package_and_declarations(self):
+        for change in ('package', 'loader', 'hash', 'slot', 'receiver', 'caller', 'method'):
+            with self.subTest(change=change):
+                e = self.virtual_reader()
+                if change == 'package':
+                    e['sources'].classes[5]['name'] = e['call']['member']['owner'] = 'other/Base'
+                elif change == 'loader':
+                    e['sources'].classes[6]['origin']['loader'] = 'other'
+                elif change == 'hash':
+                    e['site']['class_sha256'] = 'b' * 64
+                elif change == 'slot':
+                    e['site']['dispatch']['resolved_index'] = 0
+                elif change == 'receiver':
+                    e['sources'].classes[6]['method_ids'] = [27]
+                elif change == 'caller':
+                    e['call']['caller'] = 23
+                else:
+                    e['call']['member']['name'] = 'another'
+                self.assertRaises(ValueError, G.project_package_virtual, self.method, self.raw,
+                                  self.layout, self.maps, **e)
+
+    def test_package_reader_checks_reference_widening_at_source_and_link(self):
+        e = self.virtual_reader()
+        self.raw.fields[0]['descriptor'] = self.layout['candidate']['fields'][0]['member']['descriptor'] = 'LSubMap;'
+        self.raw.member(3)['descriptor'] = 'LSubMap;'
+        plan = G.project_package_virtual(self.method, self.raw, self.layout, self.maps, **e)
+        args = self, self.symbols, self.obj, self.method, self.labels, plan
+        self.assertTrue(G.verify(*args, sources=e['sources'])['verified'])
+        self.assertRaises(ValueError, G.verify, *args)
+        e['sources'].assignable = lambda *_: False
+        self.assertRaises(ValueError, G.verify, *args, sources=e['sources'])
+        self.assertRaises(ValueError, G.project_package_virtual, self.method, self.raw,
+                          self.layout, self.maps, **e)
+
+    def test_widening_excludes_scalars_and_arrays(self):
+        sources = SimpleNamespace(assignable=lambda *_: True)
+        for field, result in [('J', 'LMap;'), ('I', 'Z'), ('[I', 'LMap;'), ('LMap;', '[I')]:
+            with self.subTest(field=field, result=result):
+                self.assertFalse(G.GETTER.valid_return(field, result, sources=sources, loader='app'))
+
+    def test_package_reader_rejects_invalid_dispatch(self):
+        for change in ('failed', 'wrong', 'duplicate', 'interface', 'table', 'constraint', 'bounds', 'missing'):
+            with self.subTest(change=change):
+                e = self.virtual_reader()
+                rows = e['table']['rows']
+                if change == 'failed':
+                    rows[0]['error'] = 14
+                elif change == 'wrong':
+                    rows[0]['target'] = 29
+                elif change == 'duplicate':
+                    rows.append(rows[0].copy())
+                elif change == 'interface':
+                    e['table']['interface'] = True
+                elif change == 'table':
+                    e['site']['table'] += 1
+                elif change == 'constraint':
+                    e['site']['dispatch']['receiver_constraint'] = 6
+                elif change == 'bounds':
+                    e['sources'].classes.pop()
+                else:
+                    rows.clear()
+                self.assertRaises(ValueError, G.project_package_virtual, self.method, self.raw,
+                                  self.layout, self.maps, **e)
+
+    def test_package_reader_does_not_relax_other_access_rules(self):
+        for access in (1, 2, 4, 8, 32, 0x100, 0x400):
+            with self.subTest(access=access):
+                e = self.virtual_reader()
+                self.raw.methods[0]['access'] = self.method['access'] = access
+                self.assertRaises(ValueError, G.project_package_virtual, self.method, self.raw,
+                                  self.layout, self.maps, **e)
+
     def test_lookalike_eight_byte_map_is_rejected(self):
         self.configure('J', 0xad, 2, 8, False)
         self.maps[0]['reference'] = True

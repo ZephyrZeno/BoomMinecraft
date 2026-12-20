@@ -20,10 +20,23 @@ def shape(descriptor):
     return _SCALARS.get(descriptor)
 
 
-def reader(raw, method):
-    """Require an exact return type and one directly declared, nonvolatile field."""
+def valid_return(field_type, result_type, *, sources=None, loader=None):
+    """Only widen class references along the receiver loader's recorded type hierarchy."""
+    if field_type == result_type:
+        return True
+    return (sources is not None and loader is not None
+            and field_type.startswith('L') and result_type.startswith('L')
+            and shape('()' + field_type) == shape('()' + result_type) == _REFERENCE
+            and sources.assignable(loader, field_type, result_type))
+
+
+def reader(raw, method, *, sources=None, package_loader=None):
+    """Recognize one directly declared, nonvolatile field with a compatible return."""
     kind = shape(method['descriptor'])
-    if kind is None or not method['access'] & 1 or method['access'] & 0x528:
+    # Standalone discovery only admits public methods. A package-private
+    # target needs a separately checked invokevirtual receiver and package.
+    visibility = 0 if package_loader is not None else 1
+    if kind is None or method['access'] & 7 != visibility or method['access'] & 0x528:
         return None
     code = raw.code(method)
     if (not code or code['handlers'] or code['max_stack'] != kind.slots
@@ -34,7 +47,8 @@ def reader(raw, method):
         return None
     field = raw.member(int.from_bytes(body[2:4], 'big'))
     if (field['owner'] != raw.name or 'interface' in field
-            or field['descriptor'] != method['descriptor'][2:]):
+            or not valid_return(field['descriptor'], method['descriptor'][2:],
+                                sources=sources, loader=package_loader)):
         return None
     declared = [f for f in raw.fields if (f['name'], f['descriptor']) ==
                 (field['name'], field['descriptor'])]

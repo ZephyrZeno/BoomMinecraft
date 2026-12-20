@@ -19,9 +19,49 @@ require = FIELDS.require
 
 def project(method, raw, layout, maps):
     """Bind a field reader to its exact bytecode, declared field and storage type."""
+    return _project(method, raw, layout, maps)
+
+
+def project_package_virtual(method, raw, layout, maps, *, sources, call, site, table):
+    """Check a package-private override reached through a replayed invokevirtual."""
+    cid, uid = method['Class'], method['UID']
+    classes = sources.classes
+    dispatch = site['dispatch']
+    host = site['caller_class']
+    member = call['member']
+    require(call['kind'] == 'virtual-dispatch' and call['opcode'] == site['opcode'] == 182
+            and call['label'] == site['label'] == f"boom_batch_call_{host}_{call['constant']}_182"
+            and call['constant'] == site['constant'] and call['caller'] in site['caller_methods']
+            and site['diagnostic'] is None and table['diagnostic'] is None
+            and member['interface'] is dispatch['interface'] is table['interface'] is False
+            and call['target'] == site['resolved_method'] == table['resolved_method']
+            and site['table'] == table['id'] and member['name'] == method['name']
+            and site['descriptor'] == member['descriptor'] == method['descriptor'],
+            'Different virtual field reader or dispatch site')
+    require(host == call['defining_class'] == dispatch['symbolic_owner'] == dispatch['resolved_owner']
+            and host == dispatch['receiver_constraint'] and 0 <= host < len(classes)
+            and 0 <= cid < len(classes), 'Expected a call on the declaring class')
+    owner, receiver = classes[host], classes[cid]
+    index, slot = dispatch['resolved_index'], method['declared_slot']
+    require(owner['id'] == host and receiver['id'] == cid and call['caller'] in owner['method_ids']
+            and owner['name'] == member['owner'] and receiver['name'] == raw.name
+            and owner['origin']['sha256'] == site['class_sha256']
+            and receiver['origin']['sha256'] == method['Class_SHA256']
+            and owner['origin']['loader'] == receiver['origin']['loader']
+            and owner['name'].rpartition('/')[0] == raw.name.rpartition('/')[0]
+            and 0 <= index < len(owner['method_ids']) and owner['method_ids'][index] == call['target']
+            and 0 <= slot < len(receiver['method_ids']) and receiver['method_ids'][slot] == uid,
+            'Wrong runtime package or method slot')
+    require([(r['target'], r['error']) for r in table['rows'] if r['receiver'] == cid] == [(uid, 0)],
+            'Missing, ambiguous or failed getter receiver')
+    return _project(method, raw, layout, maps, sources=sources, package_loader=receiver['origin']['loader'])
+
+
+def _project(method, raw, layout, maps, *, sources=None, package_loader=None):
     sites = FIELDS.plan(method, raw, layout, maps)
     kind = GETTER.shape(method['descriptor'])
-    getter = GETTER.reader(raw, raw.methods[method['declared_slot']])
+    getter = GETTER.reader(raw, raw.methods[method['declared_slot']], sources=sources,
+                           package_loader=package_loader)
     require(getter is not None and kind is not None and method['max_stack'] == kind.slots
             and method['max_locals'] == 1 and method['original_handlers'] == [] and len(sites) == 1,
             'Expected a direct field reader with one local and no handlers')
@@ -105,7 +145,7 @@ def _field_map(image, symbols, site, rows):
     return dict(record_RVA=record, table_RVA=table, rows=len(rows), helper_RVA=helper)
 
 
-def verify(image, symbols, materialized, method, assembly, plan):
+def verify(image, symbols, materialized, method, assembly, plan, *, sources=None):
     """Match the current one-local x64 frame through the normal return and exception branch."""
     site = plan['site']
     static = 'static_receiver' in plan
@@ -120,8 +160,15 @@ def verify(image, symbols, materialized, method, assembly, plan):
                 'Expected an instance reader')
         result_type = method['descriptor'][2:]
     kind = GETTER.shape('()' + result_type)
+    loader = None
+    if sources is not None and not method['access'] & 7 and not static:
+        owner = sources.classes[method['Class']]
+        require(owner['origin']['sha256'] == method['Class_SHA256'] and owner['name'] == site['field']['owner'],
+                'Wrong field reader class')
+        loader = owner['origin']['loader']
     require(kind is not None and kind.slots == method['max_stack'] and site['reference'] is kind.reference
-            and site['storage_bytes'] == kind.width and site['field']['descriptor'] == result_type,
+            and site['storage_bytes'] == kind.width
+            and GETTER.valid_return(site['field']['descriptor'], result_type, sources=sources, loader=loader),
             'Getter return type differs from the linked field plan')
     require(method['UID'] == site['caller'] and method['Class'] == plan['owner']
             and method['Code_SHA256'] == plan['code'] and method['emitted_PCs'] == [0, 1, 4]

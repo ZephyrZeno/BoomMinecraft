@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对包内方法的字段读取和返回类型（v1279）
+
+Guava 的 `ImmutableMapEntrySet.size()` 先调用 `map()`，再查询映射大小。四个 `map()` 实现都只有包访问权限。其中一个直接返回声明为 `ImmutableMap` 的字段，另外三个返回子类实例。[字段读取检查](../scripts/original-field-getter-source.py)使用接收类的加载器和类型层次核对引用向上转换。独立查找仍只接受公开方法和完全相同的类型。
+
+[链接检查](../scripts/original-int-getter-linked.py)核对调用方、运行时包、方法槽位和分派表中的目标，再检查四个方法的字段地址、加载指令与返回值。本批两处虚调用分别使用一张新表和一张已有表。连同相关调用方，共核对 5 张表、186 个调用点和 10,881 行。这里统计的是静态检查范围，无法据此推断本次执行了所有分支。
+
+[新增测试](../tests/original_int_getter_linked.py)覆盖不同加载器、错误方法槽位、重复接收者、不兼容返回类型和被改动的机器码。4,321 项回归测试与 652 项专项测试均通过，两个测试集有重叠。
+
 ## 批量验证父类方法调用（v1278）
 
 Guava 的三个方法用 `invokespecial` 引用直接父类，实际实现位于更上层的父类。[调用计划](../scripts/original-method-call-plan.py)现在复用[父类方法解析器](../scripts/original-inherited-super-calls.py)，从原始字节码逐个核对调用位置、常量池引用和继承路径。查找遵循 [JVMS 的 invokespecial 规则](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-6.html#jvms-6.5.invokespecial)。本次只处理直接父类继承的类实例方法，构造方法和接口仍走各自的解析流程。
