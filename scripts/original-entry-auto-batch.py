@@ -57,6 +57,71 @@ def _retained_forwarding(sources, selection, stop, seed, outgoing, limit, reason
     return plan
 
 
+def _loop_companion(sources, selection, stop, incoming, raw, body, limit):
+    """Schedule a conditional read on the predicate receiver, without narrowing either table."""
+    if incoming['member']['descriptor'] != '()Z':
+        return None
+    batch = ENTRY.DIAG.BATCH
+    ops = list(batch.Q.B.IR.stream(body['bytes']))
+    at = next(i for i, op in enumerate(ops) if op['pc'] == incoming['PC'])
+    if not at or at + 6 >= len(ops):
+        return None
+    load, test, exit_if, consumer, again, read, accept, back = ops[at-1:at+7]
+    if ([op['opcode'] for op in (test, exit_if, read, accept, back)] != [185, 153, 185, 185, 167]
+            or not all(op['opcode'] in (25, 42, 43, 44, 45) for op in (load, consumer, again))
+            or load['operand']['Local'] != again['operand']['Local']
+            or exit_if['operand']['Branch'] != back['next'] or back['operand']['Branch'] != load['pc']
+            or not any(op['pc'] == back['next'] for op in ops)):
+        return None
+
+    # Only the fallthrough is a candidate. The predicate may return false.
+    member = raw.member(read['operand']['Interface']['constant'])
+    use = raw.member(accept['operand']['Interface']['constant'])
+    desc = member['descriptor']
+    if (not member.get('interface') or member['owner'] != incoming['member']['owner']
+            or not desc.startswith('()L') or not desc.endswith(';') or not use.get('interface')
+            or use['descriptor'] != '(' + desc[2:] + ')V'):
+        return None
+    batch.Q.J._interface_operand(accept, body['bytes'], use['descriptor'])
+    host = stop['context_location']['original']
+    peer = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, read)
+    if not peer['site_selected'] or not peer['table_selected']:
+        return None
+    target = stop['target']
+    receivers = set(incoming['groups'][target['UID']])
+    # An inherited predicate may be shared by several runtime classes. A
+    # missing/error row or two distinct reads makes this grouping ambiguous.
+    matches = [uid for uid, classes in peer['groups'].items() if receivers.issubset(classes)]
+    if len(matches) != 1:
+        return None
+    uid, = matches
+    if str(uid) in selection['selected_methods'] or f'boom_m{uid}' not in selection.get(
+            'unprovided_diagnostic_symbols', ()):
+        return None
+    owner = sources.classes[target['ClassID']]
+    if uid not in owner['method_ids']:
+        return None
+    require(owner['method_ids'].count(uid) == 1, 'Repeated loop companion implementation')
+    method, _, code = batch.Q.B._method(sources, owner, owner['method_ids'].index(uid),
+                                       selection['selected_methods'])
+    require((method['name'], method['descriptor']) == (member['name'], desc)
+            and method['access'] & 1 and not method['access'] & 0x40a, 'Wrong loop companion implementation')
+    if not code:
+        return None
+    try:
+        plan = batch.partition(sources, selection, stop, max_methods=limit, extra_roots=[method],
+                               reuse_virtual_tables=True, include_interfaces=True,
+                               reuse_interface_tables=True, follow_final_calls=True)
+    except batch.Q.BatchLimitExceeded:
+        return None
+    require([m['UID'] for m in plan['original_method_roots'][:2]] == [target['UID'], uid]
+            and not plan['dispatch_rows_pruned'], 'Changed loop companion roots')
+    plan['loop_companion'] = dict(caller=host['UID'], predicate_PC=test['pc'], read_PC=read['pc'],
+                                  local=load['operand']['Local'], receivers=sorted(receivers),
+                                  target=uid, dispatch=peer, execution_inferred=False)
+    return plan
+
+
 def _forwarded_interface(sources, selection, stop, seed, site, limit):
     """Follow a delegation back through the same interface without choosing a receiver."""
     target = stop['target']
@@ -70,7 +135,7 @@ def _forwarded_interface(sources, selection, stop, seed, site, limit):
     batch = ENTRY.DIAG.BATCH
     host, op = location['original'], location['operation']
     context = stop['original_Context']
-    _, _, raw, _ = batch.Q.V.V._original(sources, host, selection['selected_methods'])
+    _, _, raw, body = batch.Q.V.V._original(sources, host, selection['selected_methods'])
     require(host['already_selected_Code'] and (host['UID'], op['pc']) == (context['UID'], context['PC']),
             'Different original interface caller')
     incoming = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, op)
@@ -83,12 +148,15 @@ def _forwarded_interface(sources, selection, stop, seed, site, limit):
     require(outgoing['table_selected'] and outgoing['groups'] == incoming['groups']
             and outgoing['error_rows'] == incoming['error_rows'], 'Different forwarded receiver table')
     pending = {uid for uid in outgoing['groups'] if str(uid) not in selection['selected_methods']}
-    if len(pending) <= 1 or limit == 1:
+    if limit == 1:
         return None
     require(seed['verified_interface_calls'] == [outgoing], 'Different original forwarding instruction')
-    if len(pending) > limit:
+    plan = _loop_companion(sources, selection, stop, incoming, raw, body, limit)
+    if plan is None and len(pending) <= 1:
+        return None
+    if plan is None and len(pending) > limit:
         plan = _retained_forwarding(sources, selection, stop, seed, outgoing, limit, 'target-limit')
-    else:
+    elif plan is None:
         try:
             plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
                                    include_interfaces=True, follow_final_calls=True)
@@ -278,7 +346,10 @@ def _group_methods(sources, selection, result, read_class, limit):
         batch = _forwarded_interface(sources, selection, stop, seed, site, limit)
         if batch is None:
             return result
-        mode = 'forwarded-interface-retained' if 'forwarded_work' in batch else 'forwarded-interface'
+        if 'loop_companion' in batch:
+            mode = 'interface-loop'
+        else:
+            mode = 'forwarded-interface-retained' if 'forwarded_work' in batch else 'forwarded-interface'
     elif conditional and opcode == 185:
         returns = _load('original-class-return-batch')
         getters = _load('original-int-getter-batch')

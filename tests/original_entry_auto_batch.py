@@ -303,6 +303,113 @@ class ForwardedInterface(unittest.TestCase):
         self.assertRaises(ValueError, self.expand)
 
 
+class InterfaceLoop(unittest.TestCase):
+    def setUp(self):
+        base = self.base = ForwardedInterface()
+        base.setUp()
+        self.addCleanup(base.doCleanups)
+        files = base.fx.files
+        self.host = files['Host']
+        self.host.methods[0]['descriptor'] = '(LI;LConsumer;)V'
+        self.host.refs[1]['descriptor'] = '()Z'
+        self.host.refs[4] = dict(owner='I', name='read', descriptor='()Ljava/lang/Object;', interface=True)
+        self.host.refs[5] = dict(owner='Consumer', name='use', descriptor='(Ljava/lang/Object;)V', interface=True)
+        self.host.bodies[0] = bytes.fromhex('2a b90001 0100 990012 2b 2a b90004 0100 b90005 0200 a7ffeb b1')
+        for name in ('I', 'First', 'Observed', 'Native', 'Old'):
+            cls = files[name]
+            cls.methods[0]['descriptor'] = '()Z'
+            if cls.bodies[0]:
+                cls.bodies[0] = bytes.fromhex('03 ac')
+        obs = self.obs = files['Observed']
+        obs.refs[2] = dict(self.host.refs[1])
+        obs.bodies[0] = bytes.fromhex('2a b40003 b90002 0100 ac')
+        for cls, uid, access, body in [(files['I'], 10, 1025, None),
+                                       (obs, 11, 0x1041, bytes.fromhex('01 b0'))]:
+            cls.cls['method_ids'].append(uid)
+            cls.methods.append(dict(name='read', descriptor='()Ljava/lang/Object;', access=access))
+            cls.bodies.append(body)
+        base.incoming['descriptor'] = base.outgoing['descriptor'] = base.fx.site['descriptor'] = '()Z'
+        peer = dict(deepcopy(base.incoming), label='boom_batch_call_0_4_185', constant=4,
+                    descriptor='()Ljava/lang/Object;', table=8, resolved_method=10)
+        peer['dispatch']['resolved_index'] = 1
+        self.peer = peer
+        base.cache[peer['label']] = peer
+        rows = [dict(receiver=3, target=11, error=0), dict(receiver=7, target=None, error=13)]
+        base.tables[8] = dict(base.tables[7], id=8, resolved_method=10, rows=rows)
+        base.selection['selected_dispatch_sites'][peer['label']] = deepcopy(peer)
+        base.selection['selected_dispatch_tables']['8'] = deepcopy(base.tables[8])
+        base.selection['unprovided_diagnostic_symbols'] = ['boom_m4', 'boom_m3', 'boom_m11']
+        self.selected = base.selection['selected_methods']
+        self.selected['6'] = files['Old'].selection(0)
+        self.refresh()
+
+    def refresh(self):
+        base = self.base
+        self.selected['1'] = self.host.selection(0)
+        diag = M.ENTRY.DIAG
+        caller, raw, body = diag.CODE._method(base.fx, self.host.cls, 0, self.selected)
+        op = next(i for i in diag.CODE.IR.stream(body['bytes']) if i['pc'] == 1)
+        base.stop.update(context_location=dict(original=caller, operation=op, member=raw.member(1)),
+                         target=diag.CODE._method(base.fx, self.obs.cls, 0, self.selected)[0])
+        base.result['request'] = diag.prepare(base.fx, base.selection, base.stop)
+
+    def test_loop_peers_keep_both_receiver_tables_and_the_original_stop(self):
+        before = deepcopy(self.base.selection)
+        result = self.base.expand(2)
+        self.assertEqual(result['expansion'], 'interface-loop')
+        plan = result['request']
+        self.assertEqual([row['method_id'] for row in plan['compiler_requests']], [4, 11])
+        self.assertEqual(plan['compiler_requests'][:1], result['initial_request']['compiler_requests'])
+        loop = plan['loop_companion']
+        self.assertEqual((loop['predicate_PC'], loop['read_PC'], loop['local']), (1, 11, 0))
+        self.assertEqual((loop['receivers'], loop['target']), ([3], 11))
+        self.assertEqual(loop['dispatch']['error_rows'], self.base.tables[8]['rows'][-1:])
+        self.assertEqual(len(plan['dispatch_sources']), 4)
+        self.assertEqual(self.base.selection, before)
+        self.assertFalse(loop['execution_inferred'] or plan['dispatch_rows_pruned'] or plan['link_ready'])
+        self.assertIs(self.base.expand(1), self.base.result)
+
+    def test_unrelated_receiver_or_wrong_loop_shape_does_not_expand(self):
+        code = self.host.bodies[0]
+        for at, byte in [(10, 43), (8, 15), (23, 0xf4), (6, 154)]:
+            with self.subTest(at=at):
+                self.host.bodies[0] = code[:at] + bytes([byte]) + code[at+1:]
+                self.refresh()
+                self.assertNotIn('loop_companion', self.base.expand(2)['request'])
+
+    def test_shared_predicate_requires_agreement_from_all_receivers(self):
+        for table in (self.base.tables[7], self.base.selection['selected_dispatch_tables']['7']):
+            table['rows'][4]['target'] = 4
+        self.refresh()
+        self.assertNotIn('loop_companion', self.base.expand(2)['request'])
+        for table in (self.base.tables[8], self.base.selection['selected_dispatch_tables']['8']):
+            table['rows'].append(dict(receiver=6, target=11, error=0))
+        self.assertEqual(self.base.expand(2)['request']['loop_companion']['receivers'], [3, 6])
+
+    def test_selected_or_uninstalled_companion_is_not_requested(self):
+        self.selected['11'] = self.obs.selection(1)
+        self.assertNotIn('loop_companion', self.base.expand(2)['request'])
+        del self.selected['11']
+        del self.base.selection['selected_dispatch_sites'][self.peer['label']]
+        self.assertNotIn('loop_companion', self.base.expand(2)['request'])
+
+    def test_changed_table_and_implementation_are_rejected(self):
+        with patch.dict(self.base.tables[8], rows=[]):
+            self.assertRaises(ValueError, self.base.expand, 2)
+        with patch.dict(self.obs.methods[1], descriptor='()I'):
+            self.assertRaisesRegex(ValueError, 'loop companion implementation', self.base.expand, 2)
+
+    def test_budget_cannot_cut_the_companion_dependency_chain(self):
+        self.obs.refs[6] = dict(owner='Observed', name='make', descriptor='()Ljava/lang/Object;', interface=False)
+        self.obs.cls['method_ids'].append(12)
+        self.obs.methods.append(dict(name='make', descriptor='()Ljava/lang/Object;', access=10))
+        self.obs.bodies[1] = bytes.fromhex('b80006 b0')
+        self.obs.bodies.append(bytes.fromhex('01 b0'))
+        self.assertEqual(self.base.expand(2)['expansion'], 'forwarded-interface-retained')
+        plan = self.base.expand(3)['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [4, 11, 12])
+
+
 class NewInterface(unittest.TestCase):
     def setUp(self):
         fx = self.fx = interfaces.InterfaceBatch()
