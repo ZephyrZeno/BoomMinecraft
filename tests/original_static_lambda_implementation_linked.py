@@ -4,6 +4,7 @@ from hashlib import sha256
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -87,6 +88,76 @@ class FunctionImplementation(unittest.TestCase):
                       dict(emitted_PCs=[0, 1, 4, 7, 7, 10])):
             self.assertRaises(ValueError, M.project, [dict(self.method, **edits)], self.selection,
                               self.request, self.factory)
+
+
+class StaticLeaf(unittest.TestCase):
+    def setUp(self):
+        from original_mixed_call_path import StaticEntry
+
+        self.entry = StaticEntry()
+        self.entry.setUp()
+        digest = sha256(bytes.fromhex('03ac')).hexdigest()
+        self.method = dict(UID=20, Class=2, access=4106, Class_SHA256='a' * 64, Code_SHA256=digest,
+                           Code_hex='03ac', name='value', descriptor='(LO;)I', emitted_PCs=[0, 1])
+        selection = dict(dispatch_rows_pruned=False, selected_methods={
+            '20': dict(class_id=2, name='value', descriptor='(LO;)I', source_sha256='a' * 64,
+                       code_sha256=digest)})
+        request = dict(implementation_ids=[20], calls=[], inherited_final_calls=[],
+                       deferred_UIDs=[], dispatch_rows_pruned=False)
+        factory = dict(receivers=[12], edges=[[100, 9], [101, 100], [102, 20]])
+        self.plan = M.project([self.method], selection, request, factory)
+        self.assembly = ''.join(f'boom_m20_body_L{pc}:\n mov DWORD PTR [rsp+232], {pc}\n' for pc in (0, 1))
+        self.code = bytearray.fromhex('c78424e8000000 00000000 90 c78424e8000000 01000000 c3')
+        self.frames = [(4096, 4155, 0), (4800, 4800 + len(self.code), 0)]
+        self.flags = 0x60000000
+
+    def virtual_section(self, start, size):
+        return dict(flags=self.flags) if start == 4800 else self.entry.virtual_section(start, size)
+
+    def at(self, start, size):
+        if start == 4800:
+            return bytes(self.code[:size])
+        return self.entry.at(start, size)
+
+    def check(self, methods=None):
+        with patch.object(M.FACTORY, 'verify', return_value={}):
+            return M.verify(self, self.entry.symbols, self.plan, [self.method] if methods is None else methods,
+                            self.assembly, factory_object={}, implementation_object=dict(runtime_functions=self.frames))
+
+    def test_leaf_body_checked_without_synthetic_calls(self):
+        result = self.check()
+        self.assertFalse(result['execution_inferred'])
+        self.assertEqual(result['implementations'], [])
+        self.assertEqual(result['bodies'], [dict(UID=20, entry=4096, body=4800, owner=9000,
+                                                 ensure=3000, trace_count=2)])
+
+    def test_missing_duplicate_or_substituted_leaf(self):
+        for methods in ([], [self.method] * 2, [dict(self.method, Code_hex='04ac')]):
+            self.assertRaises(ValueError, self.check, methods)
+        self.method['emitted_PCs'].pop()
+        self.assertRaises(ValueError, self.check)
+
+    def test_leaf_entry_must_call_its_body(self):
+        self.entry.code[50] ^= 1
+        self.assertRaises(ValueError, self.check)
+
+    def test_wrong_linked_pc(self):
+        self.code[-5] ^= 1
+        self.assertRaises(ValueError, self.check)
+
+    def test_wrong_trace_slot(self):
+        self.assembly = self.assembly.replace('232', '236')
+        self.assertRaises(ValueError, self.check)
+
+    def test_duplicate_or_missing_body_frame(self):
+        self.frames.append(self.frames[-1])
+        self.assertRaises(ValueError, self.check)
+        self.frames = self.frames[:1]
+        self.assertRaises(ValueError, self.check)
+
+    def test_writable_body(self):
+        self.flags |= 0x80000000
+        self.assertRaises(ValueError, self.check)
 
 
 class CallbackConcat(unittest.TestCase):

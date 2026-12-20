@@ -16,6 +16,7 @@ PATH = _load('original-call-path-linked')
 STEPS = _load('original-method-steps-linked')
 CALLS = _load('original-method-call-plan')
 CONCAT = _load('original-concat-linked')
+ENTRIES = _load('original-mixed-call-path')
 require = STEPS.require
 
 
@@ -176,12 +177,44 @@ def _project(methods, selection, request, factory, concat):
     require(not expected and not proofs and not labels and not concat, 'Incomplete implementation coverage')
     incoming = dict(sites={}, tables={}, selected_calls=[], unselected_calls=[], execution_inferred=False)
     dispatch = PATH.project(selection, incoming, virtual) if virtual else None
-    return dict(factory=factory, dispatch=dispatch, steps=sorted(steps, key=lambda x: (x['caller'], x['PC'])))
+    return dict(factory=factory, dispatch=dispatch, bodies=[_body(m) for m in methods],
+                steps=sorted(steps, key=lambda x: (x['caller'], x['PC'])))
+
+
+def _body(method):
+    facts = {key: method[key] for key in ('UID', 'Class', 'Class_SHA256', 'name', 'descriptor', 'access')}
+    return dict(facts, code=sha256(bytes.fromhex(method['Code_hex'])).hexdigest(),
+                pcs=list(method['emitted_PCs']))
+
+
+def _verify_bodies(image, symbols, plan, methods, assembly, materialized):
+    """Check the class initialization wrapper and the trace even if Code has no invokes."""
+    require(plan['bodies'] and [_body(m) for m in methods] == plan['bodies'],
+            'Static implementations changed after projection')
+    ranges = materialized['runtime_functions']
+    frames = {start: end for start, end, _ in ranges}
+    require(len(frames) == len(ranges), 'Duplicate implementation frame')
+    linked = []
+    for method in methods:
+        uid = method['UID']
+        entry = ENTRIES.static_entry(image, symbols, frames,
+                                     dict(target=uid, label=f'boom_m{uid}', owner=method['Class']))
+        start = entry['body']
+        size = frames[start] - start
+        require(0 < size and image.virtual_section(start, size)['flags'] & 0xa0000000 == 0x20000000,
+                'Expected an executable static implementation body')
+        # STEPS.verify checks the full trace when it verifies a call. A leaf
+        # has no call positions, but still has the same per-PC trace stores.
+        if not any(step['caller'] == uid for step in plan['steps']):
+            STEPS._trace(image.at(start, size), uid, method['emitted_PCs'], assembly)
+        linked.append(dict(entry, UID=uid, trace_count=len(method['emitted_PCs'])))
+    return linked
 
 
 def verify(image, symbols, plan, methods, assembly, *, factory_object, implementation_object):
     """Check both PE unwind views and every implementation call at its original PC."""
     factory = FACTORY.verify(image, symbols, plan['factory'], factory_object)
+    bodies = _verify_bodies(image, symbols, plan, methods, assembly, implementation_object)
     dispatch = PATH.verify(image, symbols, plan['dispatch'], implementation_object) if plan['dispatch'] else None
     linked = []
     for method in methods:
@@ -193,7 +226,8 @@ def verify(image, symbols, plan, methods, assembly, *, factory_object, implement
         by_site = {(r['caller'], r['PC']): r['call_RVA'] for r in linked}
         require(all(by_site.get((r['caller'], r['PC'])) == r['call_RVA'] for r in dispatch['calls']),
                 'Virtual call and trace locations differ')
-    result = dict(verified=True, factory=factory, dispatch=dispatch, implementations=linked, execution_inferred=False)
+    result = dict(verified=True, factory=factory, dispatch=dispatch, bodies=bodies,
+                  implementations=linked, execution_inferred=False)
     if 'concat' in plan:
         result['concat'] = CONCAT.verify(image, symbols, **plan['concat'])
     return result
