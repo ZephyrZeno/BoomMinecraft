@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对继承字段的实际读取位置（v1270）
+
+[字段读取检查](../scripts/original-getter-group-linked.py)现在可以逐个核对分派表中指向同一方法的对象类型。子类继承方法后，字段在内存中的偏移可能发生变化。检查器按声明类和字段编号定位字段，核对名称、类型、访问标记与各自的布局，再检查引用区边界和读取宽度。子类自行重写方法时，检查器会跳过指向其他实现的分派记录。
+
+已用原版输入复核三种布局。链接后的 `SegmentedAnglePrecision.getMask()` 从偏移 0 读取 32 位整数。下一批的 `MappedRegistry.key()` 读取 64 位对象引用，`MappedRegistry` 与 `DefaultedMappedRegistry` 的字段偏移均为 0。两个调用点共用一张接口表，实际命中诊断入口的是 `Registry.register()`。对 `Registry.registerForHolder()` 仅核对了原版字节码与原生调用位置。
+
+新增 [10 项测试](../tests/original_getter_group_linked.py)，覆盖继承偏移变化、同名字段遮蔽、重复分派与引用区越界等情况。856 项专项测试和 4,180 项回归测试均通过，两组有重叠。
+
 ## 自动识别按枚举常量返回字符串的方法（v1269）
 
 [批量翻译入口](../scripts/original-entry-auto-batch.py)现在能从类初始化失败记录定位接口调用，并在同一张分派表中寻找尚未翻译的同类方法。候选方法必须由接收类直接声明，且来自同一个原版归档和类加载器。已选入、经过变换或只有错误分派记录的目标不会加入批次。

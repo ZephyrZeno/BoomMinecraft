@@ -46,7 +46,62 @@ def _reader(source, method, entry, linked):
                 field=site['field'], offset=site['offset'], load_RVA=result['load_RVA'], callers=[])
 
 
-def verify(stop, request, methods, path, linked):
+def receiver_layouts(plan, tables, layouts):
+    """Check each receiver routed to this reader, including subclasses that inherit it."""
+    site, owner = plan['site'], plan['owner']
+    uid, field = site['caller'], site['field']
+    kind = BATCH.GETTER.shape('()' + field['descriptor'])
+    require(kind and site['storage_bytes'] == kind.width and site['reference'] is kind.reference,
+            'Inconsistent getter field width or reference type')
+    offsets = {}
+    for row in plan['rows']:
+        cid = row['receiver_class']
+        require(type(cid) is int and cid >= 0 and cid not in offsets and type(row['offset']) is int,
+                'Invalid or repeated field receiver')
+        offsets[cid] = row['offset']
+    receivers = set()
+    for table in tables:
+        seen = set()
+        for row in table['rows']:
+            cid = row['receiver']
+            require(type(cid) is int and cid >= 0 and cid not in seen, 'Invalid or repeated dispatch receiver')
+            seen.add(cid)
+            if row['target'] == uid:
+                require(not row['error'], 'Failed dispatch cannot select a field reader')
+                receivers.add(cid)
+    require(owner in receivers and offsets.get(owner) == site['offset'], 'Missing or different declaring receiver')
+
+    # Packed offsets can change in a subclass. Match the original declaration
+    # by owner and slot, then compare the offset for that particular receiver.
+    declaration = None
+    rows = []
+    for cid in sorted(receivers):
+        layout = layouts.get(cid)
+        require(layout and not layout['diagnostic'] and layout['class_id'] == cid
+                and (cid != owner or layout['name'] == field['owner']), 'Missing or different receiver layout')
+        data = layout['candidate']
+        matches = [f for f in data['fields'] if (f['member']['owner'], f['member']['index']) ==
+                   (owner, site['index'])]
+        require(data['class'] == cid and len(matches) == 1, 'Missing or ambiguous packed field')
+        packed, = matches
+        member = packed['member']
+        if declaration is None:
+            declaration = member
+        require(member == declaration and not member['access'] & 0x48
+                and (member['name'], member['descriptor']) == (field['name'], field['descriptor']),
+                'Different inherited field declaration')
+        offset, size = packed['offset'], data['payload_bytes']
+        prefix = data['reference_prefix'] * 8
+        require(packed['reference'] is kind.reference and packed['storage_bytes'] == kind.width
+                and type(offset) is int and offset == offsets.get(cid) and offset % kind.width == 0
+                and 0 <= offset <= size - kind.width and 0 <= prefix <= size
+                and (offset + kind.width <= prefix if kind.reference else offset >= prefix),
+                'Receiver field map or packed storage differs')
+        rows.append(dict(receiver_class=cid, offset=offset))
+    return rows
+
+
+def verify(stop, request, methods, path, linked, *, layouts=None):
     """Bind the original caller group and retain other incoming calls as static evidence only."""
     sources = request['getter_sources']
     roots = [source['root'] for source in sources]
@@ -78,6 +133,10 @@ def verify(stop, request, methods, path, linked):
                 'Different getter receiver identity or source')
         group[uid] = _reader(source, replay[uid], entries[uid], linked['readers'][str(uid)])
         require(source['sites'], 'Missing original callers')
+        if layouts is not None:
+            tables = {s['table'] for s in source['sites']}
+            group[uid]['receiver_layouts'] = receiver_layouts(
+                linked['readers'][str(uid)]['plan'], [path['tables'][str(t)] for t in tables], layouts)
         for site in source['sites']:
             require(site['PCs'], 'Missing original invocation')
             for pc in site['PCs']:

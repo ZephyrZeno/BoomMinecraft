@@ -57,6 +57,87 @@ def example(interface=False):
     return stop, batch, methods, path, linked
 
 
+class GetterReceiverLayouts(unittest.TestCase):
+    def setUp(self):
+        self.args = example(True)
+        _, _, _, path, linked = self.args
+        self.layouts = {}
+        for cid, start in ((9, 0), (10, 8)):
+            fields = [dict(member=dict(owner=9, index=i, name=f'value{i}', descriptor='J', access=16),
+                           reference=False, storage_bytes=8, offset=start + i*8) for i in range(2)]
+            layout = dict(fields=fields, payload_bytes=16+start, reference_prefix=start//8)
+            layout['class'] = cid
+            self.layouts[cid] = dict(class_id=cid, name='Row' if cid == 9 else 'SubRow',
+                                     diagnostic=None, candidate=layout)
+        self.table = path['tables']['400']
+        self.table['rows'].append(dict(receiver=10, target=30, error=0))
+        self.plan = linked['readers']['30']['plan']
+        self.plan['site']['index'] = 0
+        linked['readers']['31']['plan']['site']['index'] = 1
+        self.plan['rows'].append(dict(receiver_class=10, offset=8))
+        linked['readers']['30']['reader']['field']['rows'] = 2
+        self.child = self.layouts[10]['candidate']
+
+    def reject(self):
+        with self.assertRaises(ValueError):
+            GROUP.verify(*self.args, layouts=self.layouts)
+
+    def test_inherited_getter_uses_the_receiver_offset(self):
+        result = GROUP.verify(*self.args, layouts=self.layouts)
+        self.assertEqual(result['readers'][0]['receiver_layouts'], self.plan['rows'])
+        self.assertEqual(len(result['readers'][1]['receiver_layouts']), 1)
+        self.assertEqual(result['matched_calls'], 2)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_reference_prefix_and_repeated_tables(self):
+        self.plan['site']['field']['descriptor'] = 'LKey;'
+        self.plan['site']['reference'] = True
+        for layout in self.layouts.values():
+            data = layout['candidate']
+            data['reference_prefix'] += 1
+            data['fields'][0]['member']['descriptor'] = 'LKey;'
+            data['fields'][0]['reference'] = True
+        tables = [self.table, deepcopy(self.table)]
+        self.assertEqual(GROUP.receiver_layouts(self.plan, tables, self.layouts), self.plan['rows'])
+        self.child['reference_prefix'] = 1
+        with self.assertRaises(ValueError):
+            GROUP.receiver_layouts(self.plan, tables, self.layouts)
+
+    def test_missing_inherited_layout(self):
+        del self.layouts[10]
+        self.reject()
+
+    def test_field_hiding_does_not_supply_inherited_slot(self):
+        self.child['fields'][0]['member']['owner'] = 10
+        self.reject()
+
+    def test_missing_inherited_field_row(self):
+        self.plan['rows'].pop()
+        self.args[-1]['readers']['30']['reader']['field']['rows'] = 1
+        self.reject()
+
+    def test_wrong_subclass_offset(self):
+        self.plan['rows'][1]['offset'] = 0
+        self.reject()
+
+    def test_changed_inherited_access(self):
+        self.child['fields'][0]['member']['access'] = 1
+        self.reject()
+
+    def test_duplicate_inherited_slot(self):
+        self.child['fields'].append(deepcopy(self.child['fields'][0]))
+        self.reject()
+
+    def test_ambiguous_subclass_dispatch(self):
+        self.table['rows'].append(dict(receiver=10, target=31, error=0))
+        self.reject()
+
+    def test_unrelated_override_has_its_own_layout(self):
+        self.table['rows'].append(dict(receiver=11, target=85, error=0))
+        result = GROUP.verify(*self.args, layouts=self.layouts)
+        self.assertEqual(result['readers'][0]['receiver_layouts'], self.plan['rows'])
+
+
 class LinkedGetterGroup(unittest.TestCase):
     def setUp(self):
         self.args = example()
