@@ -27,6 +27,13 @@ def _supported(plan):
         return False
     if plan['interface']['name'] == 'java/security/PrivilegedAction':
         return M.STATIC.F.OLD.F.privileged_action(plan)
+    if plan['interface']['name'] == 'java/util/function/Consumer':
+        # A Consumer may narrow its argument, but its erased and concrete returns must both be void.
+        if not M.STATIC.F.OLD.F.reference_consumer(plan):
+            return False
+        target, member = plan['implementation'], plan['implementation_member']
+        return (member['access'] & 0x508 == 8 and target.get('name') is not None
+                and member.get('name') == target['name'] and member['owner'] == target['owner'])
     if plan['interface']['name'] == 'java/util/function/ToIntFunction':
         return M.STATIC.F.OLD.F.reference_to_int(plan)
     if plan['interface']['name'] == 'java/util/function/LongUnaryOperator':

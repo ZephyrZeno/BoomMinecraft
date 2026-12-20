@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 静态 Consumer 回调和枚举方法的批量翻译（v1267）
+
+[静态回调校验](../scripts/original-static-lambda-consumers.py)支持无捕获的 `Consumer.accept(Object)`。校验会检查原始方法的名称、所有者、访问标志和参数转换，并要求接口、实例化签名和实现都返回 `void`。本次生成的桥接方法先检查参数能否转换为 `Int2ObjectOpenHashMap`，随后调用 `FrontAndTop.lambda$static$0`。
+
+新程序纳入 7 个原始方法和 3 个生成方法。链接后核对了 13 处原始调用、9 条新增分派记录和全部 10 条新栈帧记录。先前的集合代码与新回调共享两张方法表，验证时将新接收类型追加到已核对的原有记录后，再与可执行文件中的 109,630 条集合分派记录逐行比对。
+
+[枚举方法发现工具](../scripts/original-enum-values-source.py)现在能从 `MethodHandle.linkToStatic` 的诊断记录定位目标，并从初始化失败的类重新读取 `ldc` 和 `ldc_w` 指令。它检查类文件、方法字节码、枚举数组的存储位置及复制操作，只为已确认的待处理入口生成请求。批次分别记录实际命中的方法和从同一类推导出的其他方法。
+
+新增 [4 项回调测试](../tests/original_static_lambda.py)和 [6 项枚举测试](../tests/original_enum_values_source.py)。795 项专项测试与 4,149 项回归测试均通过，两组有重叠。
+
 ## 校验包含生成类的接口调用（v1266）
 
 [混合方法校验工具](../scripts/original-mixed-methods-linked.py)现在能将上一次启动命中的接口调用与本次链接的实现逐项对照。工具先核对调用方、字节码偏移、方法签名和原有的接收类型，再将从当前生成类独立还原的实现，与上次程序中的分派表比较。原始记录和错误行保留在原位置，新增的接收类型按编号顺序追加。

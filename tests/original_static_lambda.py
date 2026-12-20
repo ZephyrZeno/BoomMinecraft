@@ -79,6 +79,75 @@ class Metadata(unittest.TestCase):
             S.check_bindings(self.rec, self.bindings, self.normal)
 
 
+class ConsumerMetadata(unittest.TestCase):
+    def setUp(self):
+        self.rec, self.normal = sample()
+        self.old = dict(type_capacity=20, method_capacity=40, field_capacity=10)
+        self.new = dict(type_capacity=21, method_capacity=43, field_capacity=10, new_capture_fields=0,
+                        new_reference_fields=0, new_scalar_fields=0, **{'old_' + k: v for k, v in self.old.items()})
+        p = self.rec['contract']
+        self.argument = 'Lexample/Group;'
+        descriptor = f'({self.argument})V'
+        p.update(factory_descriptor=f'()L{L.CONSUMER};', sam_name='accept', sam_descriptor=L.ACCEPT[1],
+                 instantiated_arguments=[self.argument], implementation_arguments=[self.argument],
+                 instantiated_descriptor=descriptor, sam_result='V', instantiated_result='V',
+                 implementation_result='V')
+        p['interface']['name'] = L.CONSUMER
+        for k in ('implementation', 'implementation_member'):
+            p[k].update(name='consume', descriptor=descriptor)
+        self.rec['methods'][1]['descriptor'] = p['factory_descriptor']
+        self.rec['methods'][2].update(name='accept', descriptor=p['sam_descriptor'])
+        self.normal['per_record']['20']['type_ids'][self.argument] = 9
+        self.bindings = {p['generated_name']: 20, 'example/Host': 4, 'java/lang/Object': 2,
+                         L.CONSUMER: 3, 'example/Group': 9}
+
+    def test_void_callback_uses_static_path_and_checks_cast_identity(self):
+        self.assertEqual(S.check_tail([self.rec], self.old, self.new), [20])
+        self.assertEqual(S.check_bindings(self.rec, self.bindings, self.normal), self.bindings)
+        self.assertRaises(ValueError, S.check_reference_tail, [self.rec], self.old, self.new)
+        for kind in (None, 8, 2):
+            bindings = self.bindings.copy()
+            if kind is None:
+                del bindings['example/Group']
+            else:
+                bindings['example/Group'] = kind
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                S.check_bindings(self.rec, bindings, self.normal)
+
+    def test_consumer_array_argument_needs_original_array(self):
+        p = self.rec['contract']
+        descriptor = f'({ARRAY})V'
+        p.update(instantiated_arguments=[ARRAY], implementation_arguments=[ARRAY],
+                 instantiated_descriptor=descriptor)
+        for k in ('implementation', 'implementation_member'):
+            p[k]['descriptor'] = descriptor
+        del self.bindings['example/Group']
+        self.bindings[ARRAY] = 8
+        self.assertEqual(S.check_bindings(self.rec, self.bindings, self.normal), self.bindings)
+        self.normal['original_array_types'].clear()
+        self.assertRaises(ValueError, S.check_bindings, self.rec, self.bindings, self.normal)
+
+    def test_consumer_requires_a_void_signature_at_every_stage(self):
+        for field, value in [('sam_result', OBJ), ('implementation_result', OBJ),
+                             ('instantiated_result', OBJ), ('instantiated_descriptor', '(I)V'),
+                             ('sam_name', 'apply'), ('sam_descriptor', L.APPLY[1]),
+                             ('instantiated_arguments', ['I']), ('captures', [OBJ])]:
+            record = deepcopy(self.rec)
+            record['contract'][field] = value
+            with self.subTest(field=field):
+                self.assertRaises(ValueError, S.check_tail, [record], self.old, self.new)
+                self.assertRaises(ValueError, S.check_bindings, record, self.bindings, self.normal)
+
+    def test_consumer_rejects_different_or_nonstatic_member(self):
+        for field, value in [('name', 'other'), ('owner', 'example/Other'), ('descriptor', '(I)V'),
+                             ('access', 2), ('access', 0x108), ('access', 0x408)]:
+            record = deepcopy(self.rec)
+            record['contract']['implementation_member'][field] = value
+            with self.subTest(field=field, value=value):
+                self.assertRaises(ValueError, S.check_tail, [record], self.old, self.new)
+                self.assertRaises(ValueError, S.check_bindings, record, self.bindings, self.normal)
+
+
 class ReferenceMetadata(unittest.TestCase):
     def setUp(self):
         self.rec, self.normal = sample()

@@ -48,8 +48,9 @@ def fixture(cid, name, *, clone_owner=None, clone_name='clone', missing_cast=Fal
         label, descriptor = 'call', '(Ljava/lang/invoke/MemberName;)Ljava/lang/Object;'
         call = member(10, klass('java/lang/invoke/MethodHandle'), 'linkToStatic', descriptor)
         code = b'\x2a\xb8' + words(call)
-        if literal:
-            cp = klass(literal)
+        names = [literal] if isinstance(literal, str) else literal or []
+        for item in reversed(names):
+            cp = klass(item)
             code = (b'\x13' + words(cp) if wide else bytes([18, cp])) + b'\x57' + code
     code += b'\xb0'
     body = words(1, 1, 0, len(code)) + code + words(0, 0)
@@ -112,6 +113,78 @@ class EnumTargets(unittest.TestCase):
         plan = M.discover(self.site, self.directory, self.selection, self.classes,
                           lambda cls: self.blobs[cls['id']], self.literals, include_siblings=True)
         return [(m['request']['method_id'], m['observed']) for m in plan['methods']]
+
+    def pending(self):
+        host, blob, fact = fixture(0, 'p/Properties', literal=['p/Red', 'p/Blue'], wide=True)
+        host.update(id=3, method_ids=[3])
+        self.classes.append(host)
+        self.blobs.append(blob)
+        self.selection['selected_methods']['3'] = dict(fact, class_id=3)
+        self.directory.update(original_Class_count=4, original_method_capacity=4,
+                              rows=[[i, i, 9, 2, None, f'boom_m{i}'] for i in (1, 2)],
+                              row_counts=dict(ready=0, pending=2, gap=0))
+        raw = M.STATIC.I.Source(blob)
+        constants = [op['operand']['Constant'] for op in M.STATIC.I.stream(raw.code(raw.methods[0])['bytes'])
+                     if op['opcode'] == 19]
+        for cid, cp in enumerate(constants, 1):
+            self.selection['selected_Class_literals'][f'literal_{cid}'].update(
+                caller_class=3, caller_methods=[3], class_sha256=host['origin']['sha256'], constant=cp)
+        raw = M.STATIC.I.Source(self.blobs[0])
+        op = next(o for o in M.STATIC.I.stream(raw.code(raw.methods[0])['bytes']) if o['pc'] == 1)
+        location = dict(original=dict(UID=0), operation=op, member=raw.member(op['operand']['Constant']))
+        return dict(verified=True, next_is_original_Java_Code_gap=True, direct_caller_inferred=False,
+                    diagnostic=dict(row=7, DWORDs=[7, 1, 2, 2, 0, 0], canonical_symbol='boom_m2'),
+                    target=dict(UID=2, ClassID=2, Class='p/Blue', name='values', descriptor='()[Lp/Blue;',
+                                origin=self.classes[2]['origin'], Code_SHA256=self.facts[2]['code_sha256'],
+                                already_selected_Code=False),
+                    failures=[dict(class_id=3, UID=0, PC=1, depth=2)],
+                    class_failure_locations={'3': location})
+
+    def discover_pending(self, stop):
+        return M.discover_pending(stop, self.directory, self.selection, self.classes,
+                                  lambda cls: self.blobs[cls['id']])
+
+    def test_pending_target_first_with_independent_literal_caller(self):
+        plan = self.discover_pending(self.pending())
+        self.assertEqual([(m['request']['method_id'], m['observed']) for m in plan['methods']],
+                         [(2, True), (1, False)])
+        self.assertEqual(plan['literal_host'], 3)
+        self.assertEqual([record['original_instructions'][0]['PCs'] for record in plan['literal_sites']],
+                         [[0], [4]])
+        self.assertFalse(plan['direct_caller_inferred'])
+        self.assertFalse(plan['executed'])
+
+    def test_pending_rejects_wrong_target_and_ambiguous_failure(self):
+        stop = self.pending()
+        self.assertRaises(ValueError, self.discover_pending, dict(stop, direct_caller_inferred=True))
+        self.assertRaises(ValueError, self.discover_pending, dict(stop, failures=stop['failures'] * 2))
+        self.assertRaises(ValueError, self.discover_pending,
+                          dict(stop, diagnostic=dict(stop['diagnostic'], canonical_symbol='boom_m1')))
+        self.assertRaises(ValueError, self.discover_pending, dict(stop, target=dict(stop['target'], Code_SHA256='0' * 64)))
+
+    def test_pending_rejects_stale_literal_source(self):
+        stop = self.pending()
+        self.selection['selected_methods']['3']['code_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.discover_pending, stop)
+
+    def test_pending_rejects_missing_caller_and_swapped_constant(self):
+        stop = self.pending()
+        a, b = self.selection['selected_Class_literals'].values()
+        a['caller_methods'] = []
+        self.assertRaises(ValueError, self.discover_pending, stop)
+        a.update(caller_methods=[3], constant=b['constant'])
+        self.assertRaises(ValueError, self.discover_pending, stop)
+
+    def test_pending_rejects_ordinary_empty_peer(self):
+        stop = self.pending()
+        self.directory['rows'][0] = [1, 1, 9, 0, None, None]
+        self.directory['row_counts'].update(pending=1, gap=1)
+        self.assertRaises(ValueError, self.discover_pending, stop)
+
+    def test_pending_rejects_different_handle_location(self):
+        stop = self.pending()
+        stop['class_failure_locations']['3']['member']['name'] = 'linkToVirtual'
+        self.assertRaises(ValueError, self.discover_pending, stop)
 
     def test_sibling_requires_explicit_batch(self):
         self.sibling()

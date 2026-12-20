@@ -77,8 +77,78 @@ def _sibling(host, anchor, record, selection, read_class):
     return True
 
 
+def discover_pending(stop, directory, selection, classes, read_class):
+    """Batch pending values methods from the failed class's original ldc instructions."""
+    failures = stop['failures']
+    require(stop['verified'] and stop['next_is_original_Java_Code_gap'] and failures
+            and not stop['direct_caller_inferred'], 'Expected an indirect original method diagnostic')
+    failure = max(failures, key=lambda row: row['depth'])
+    host_id = failure['class_id']
+    require(sum(r['depth'] == failure['depth'] for r in failures) == 1
+            and type(host_id) is int and 0 <= host_id < len(classes), 'Ambiguous enum literal host')
+    location = stop['class_failure_locations'][str(host_id)]
+    target, diagnostic = stop['target'], stop['diagnostic']
+    uid, cid = target['UID'], target['ClassID']
+    require(diagnostic['DWORDs'] == [diagnostic['row'], 1, cid, uid, 0, 0]
+            and diagnostic['canonical_symbol'] == f'boom_m{uid}' and not target['already_selected_Code']
+            and failure['UID'] == location['original']['UID'] and failure['PC'] == location['operation']['pc'],
+            'Pending target or method handle location differs')
+    site = dict(caller_UID=failure['UID'], PC=failure['PC'], target_UID=uid, target_Class=cid,
+                raw_argument_count=1, user_argument_count=0)
+    observed = STATIC.discover([site], directory, selection, classes, read_class)
+    call, = observed['original_sites']
+    root, = observed['original_method_roots']
+    require(call['original_CP_member'] == location['member']
+            and (root['owner'], root['name'], root['descriptor'], root['original_Class_SHA256'], root['Code_SHA256'])
+            == (target['Class'], target['name'], target['descriptor'], target['origin']['sha256'], target['Code_SHA256']),
+            'Original MethodHandle or diagnostic method differs')
+
+    host = classes[host_id]
+    origin = host['origin']
+    blob = read_class(host)
+    require(origin['loader'] == root['loader'] and origin['source_id'] == classes[cid]['origin']['source_id']
+            and not origin.get('generated') and not origin.get('transformed')
+            and sha256(blob).hexdigest() == origin['sha256'], 'Expected the original literal host')
+    raw = STATIC.I.Source(blob)
+    require(raw.name == host['name'] and len(raw.methods) == len(host['method_ids']),
+            'Literal host method catalogue differs')
+    uses = {}
+    for mid, method in zip(host['method_ids'], raw.methods):
+        selected = selection['selected_methods'].get(str(mid))
+        if selected is None:
+            continue
+        body = raw.code(method)
+        require(body and selected['class_id'] == host_id and selected['source_sha256'] == origin['sha256']
+                and (selected['name'], selected['descriptor']) == (method['name'], method['descriptor'])
+                and selected['code_sha256'] == sha256(body['bytes']).hexdigest(), 'Stale literal caller')
+        for op in STATIC.I.stream(body['bytes']):
+            if op['opcode'] in (18, 19):
+                uses.setdefault(op['operand']['Constant'], {}).setdefault(mid, []).append(op['pc'])
+    records = []
+    for literal in selection['selected_Class_literals'].values():
+        if literal['caller_class'] != host_id:
+            continue
+        enum_id = literal['type_id']
+        if not (0 <= enum_id < len(classes) and classes[enum_id]['access'] & 0x4000):
+            continue
+        cp = literal['constant']
+        callers = sorted(mid for mid in literal['caller_methods'] if str(mid) in selection['selected_methods'])
+        require(callers and callers == sorted(uses.get(cp, {})), 'Missing or unselected enum literal use')
+        instructions = [dict(UID=mid, PCs=uses[cp][mid],
+                             Code_SHA256=selection['selected_methods'][str(mid)]['code_sha256']) for mid in callers]
+        records.append(dict(site=literal, literal_name=raw.class_name(cp), original_Class=origin,
+                            selected_callers=callers, original_instructions=instructions))
+    result = _batch(observed, directory, selection, classes, read_class,
+                    dict(verified=True, sites=records), pending=True)
+    return dict(result, literal_host=host_id, literal_sites=records, direct_caller_inferred=False)
+
+
 def discover(site, directory, selection, classes, read_class, literals, *, include_siblings=False):
     observed = STATIC.discover([site], directory, selection, classes, read_class)
+    return _batch(observed, directory, selection, classes, read_class, literals, include_siblings=include_siblings)
+
+
+def _batch(observed, directory, selection, classes, read_class, literals, *, include_siblings=False, pending=False):
     target, = observed['original_method_roots']
     require(target['name'] == 'values' and target['descriptor'] == '()[L' + target['owner'] + ';'
             and target['access'] == 9, 'Observed method is not an enum values candidate')
@@ -134,7 +204,8 @@ def discover(site, directory, selection, classes, read_class, literals, *, inclu
         if str(uid) in selection['selected_methods']:
             continue
         slot, cp, code = _array(raw, method, state['fields'])
-        require(rows.get(uid) == [uid, cid, 9, 0, None, None], 'Expected an empty ordinary target row')
+        expected = [uid, cid, 9, 2, None, f'boom_m{uid}'] if pending else [uid, cid, 9, 0, None, None]
+        require(rows.get(uid) == expected, 'Unexpected enum method target row')
         request = dict(class_id=cid, method_id=uid, name='values', descriptor=method['descriptor'],
                        class_sha256=origin['sha256'], code_sha256=sha256(code).hexdigest())
         item = dict(request=request, observed=uid == target['UID'], array_slot=slot, clone_constant=cp)
