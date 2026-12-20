@@ -348,6 +348,11 @@ def _group_methods(sources, selection, result, read_class, limit):
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
+    if (not seed['calls'] and target['Code_length'] in (7, 9, 12) and target.get('Class')
+            and target['descriptor'].endswith(')L' + target['Class'] + ';')):
+        setters = _load('original-fluent-setter-batch')
+        batch = setters.expand(sources, selection, stop, seed, limit)
+        return result if batch is None else _expanded(result, batch, 'fluent-setters', limit)
     if interfaces and seed['pending_interface_targets']:
         batch = _new_interface(sources, selection, stop, seed, limit)
         return result if batch is None else _expanded(result, batch, 'new-interface', limit)

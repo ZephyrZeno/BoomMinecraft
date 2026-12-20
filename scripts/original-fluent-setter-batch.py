@@ -1,0 +1,150 @@
+"""Batch fluent field setters behind selected invokevirtual sites, without invoking them."""
+import importlib.util
+from pathlib import Path
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(
+        'setter_' + name, Path(__file__).with_name('original-' + name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CALLS = _load('entry-call-batch')
+READERS = _load('int-getter-batch')
+require = CALLS.require
+
+
+def writes(raw, method):
+    """Recognize stores to this followed by return this. Keep getstatic as a live instruction."""
+    if method['access'] & 7 != 1 or method['access'] & 0x528 or method['name'].startswith('<'):
+        return None
+    code = raw.code(method)
+    if not code or code['handlers'] or code['max_stack'] != 2:
+        return None
+    body = code['bytes']
+    if len(body) not in (7, 9, 12) or body[-2:] != b'\x2a\xb0':
+        return None
+    ops = list(CALLS.IR.stream(body))
+    if len(ops) not in (5, 8):
+        return None
+    results = []
+    argument = ''
+    for offset in range(0, len(ops) - 2, 3):
+        receiver, value, store = ops[offset:offset + 3]
+        if receiver['opcode'] != 42 or store['opcode'] != 181:
+            return None
+        field = raw.member(store['operand']['Constant'])
+        desc = field['descriptor']
+        declared = [f for f in raw.fields if (f['name'], f['descriptor']) == (field['name'], desc)]
+        if (field['owner'] != raw.name or 'interface' in field or len(declared) != 1
+                or declared[0]['access'] & 0x58):
+            return None
+        opcode = value['opcode']
+        reference = desc.startswith(('L', '[')) and READERS.GETTER.shape('()' + desc) is not None
+        if opcode in (3, 4):
+            if desc != 'Z':
+                return None
+        elif len(ops) != 5:
+            return None
+        elif (opcode == 35 and desc == 'F') or (opcode == 43 and reference):
+            argument = desc
+        elif opcode == 178 and reference:
+            source = raw.member(value['operand']['Constant'])
+            if 'interface' in source or source['descriptor'] != desc:
+                return None
+        else:
+            return None
+        results.append(dict(PC=store['pc'], field=field, value_PC=value['pc'], value_opcode=opcode))
+    if (method['descriptor'] != f'({argument})L{raw.name};'
+            or code['max_locals'] != 1 + bool(argument)):
+        return None
+    return results
+
+
+def _sites(selection, cls, pending):
+    """Keep only direct declarations whose original table still selects the pending method."""
+    cid = cls['id']
+    result = {}
+    for label, site in selection['selected_dispatch_sites'].items():
+        uid = site.get('resolved_method')
+        if site['opcode'] != 182 or site['diagnostic'] or uid not in pending:
+            continue
+        spec = site['dispatch']
+        if (spec['interface'] or spec['symbolic_owner'] != cid or spec['resolved_owner'] != cid
+                or spec['receiver_constraint'] != cid):
+            continue
+        slot = spec['resolved_index']
+        require(type(slot) is int and 0 <= slot < len(cls['method_ids']) and cls['method_ids'][slot] == uid
+                and label == site['label'] == f"boom_batch_call_{site['caller_class']}_{site['constant']}_182",
+                'Wrong setter declaration or virtual site')
+        table = selection['selected_dispatch_tables'][str(site['table'])]
+        require(table['id'] == site['table'] and not table['interface'] and table['diagnostic'] is None
+                and table['resolved_method'] == uid, 'Wrong setter dispatch table')
+        if table['rows'] != [dict(receiver=cid, target=uid, error=0)]:
+            continue
+        result.setdefault(uid, []).append(label)
+    return result
+
+
+def expand(sources, selection, stop, request, limit):
+    """Add peers in declaration order. Only the first method is an observed stop."""
+    target = stop['target']
+    uid, cid = target['UID'], target['ClassID']
+    if (limit <= 1 or request['direct_method_ids'] != [uid] or request['pending_interface_targets']
+            or target['origin'].get('transformed') or target['origin'].get('generated')):
+        return None
+    cls = sources.classes[cid]
+    selected = selection['selected_methods']
+    require(type(limit) is int and 1 <= limit <= 4096 and not selection['dispatch_rows_pruned']
+            and not request['execution_inferred'] and cls['id'] == cid and cls['origin'] == target['origin']
+            and cls['name'] == target['Class'] and len(set(cls['method_ids'])) == len(cls['method_ids'])
+            and uid in cls['method_ids'] and str(uid) not in selected, 'Wrong original setter owner or selection')
+    slot = cls['method_ids'].index(uid)
+    first, raw, _ = CALLS._method(sources, cls, slot, selected)
+    require(first == target, 'Setter stop differs from the original method')
+    if not writes(raw, raw.methods[slot]):
+        return None
+    witness = READERS.invocation(stop)
+    if witness is None:
+        return None
+    position, location = witness
+    op, host = location['operation'], location['original']
+    if not op or op['opcode'] != 182:
+        return None
+    label = f"boom_batch_call_{host['ClassID']}_{op['operand']['Constant']}_182"
+    diagnostics = set(selection['unprovided_diagnostic_symbols'])
+    pending = [i for i in cls['method_ids'] if str(i) not in selected and f'boom_m{i}' in diagnostics]
+    sites = _sites(selection, cls, set(pending))
+    if label not in sites.get(uid, ()):
+        return None
+    anchor = selection['selected_dispatch_sites'][label]
+    require((host['UID'], op['pc']) == (position['UID'], position['PC'])
+            and host['UID'] in anchor['caller_methods'] and host['origin']['sha256'] == anchor['class_sha256']
+            and location['member'] == dict(owner=raw.name, name=target['name'],
+                                          descriptor=target['descriptor'], interface=False),
+            'Observed setter call differs from original instruction')
+    roots, evidence = [], []
+    for i in [uid, *(i for i in pending if i != uid and i in sites)]:
+        if len(roots) == limit:
+            break
+        slot = cls['method_ids'].index(i)
+        stores = writes(raw, raw.methods[slot])
+        if not stores:
+            continue
+        item, _, _ = CALLS._method(sources, cls, slot, selected)
+        labels = sorted(sites[i])
+        require(all(selection['selected_dispatch_sites'][n]['descriptor'] == item['descriptor'] for n in labels),
+                'Setter call descriptor differs from original declaration')
+        roots.append(dict(item, owner=raw.name, loader=cls['origin']['loader']))
+        evidence.append(dict(UID=i, sites=labels, writes=stores))
+    if len(roots) < 2:
+        return None
+    require(roots[:1] == request['original_method_roots'] and not request['calls']
+            and not request['additional_virtual_ids'] and not request['deferred_UIDs'],
+            'Expected one original setter without invocation dependencies')
+    result = dict(request, original_method_roots=roots, direct_method_ids=[m['UID'] for m in roots],
+                  setter_sources=evidence, observed_setter=uid)
+    result['compiler_requests'] = READERS.REPLAY.requests(stop, result)
+    return result

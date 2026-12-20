@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过特性注册表初始化，目前停在方块注册时的 `BlockBehaviour.Properties.replaceable()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入方块构造函数，目前停在注册表的 `MappedRegistry.createIntrusiveHolder()` 调用。
 
 ## 文档
 
