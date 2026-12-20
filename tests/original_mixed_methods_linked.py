@@ -292,6 +292,64 @@ class RetainedMethods(unittest.TestCase):
         return M.retained_plan({'1': self.calls}, self.previous, self.directory,
                                dict(records=[self.ctor]), self.machine)
 
+    @staticmethod
+    def unit(uid, imports):
+        return dict(UID=uid, complete_COFF_equal=True, imports=imports,
+                    exports=[f'boom_m{uid}', f'boom_m{uid}_body'])
+
+    def direct(self, units, plans=None):
+        return M.direct_dependencies({'1': self.calls} if plans is None else plans,
+                                     self.previous, self.directory, dict(records=[self.ctor]),
+                                     dict(self.machine, units=units))
+
+    def test_reused_direct_methods_are_checked_once_per_entry(self):
+        unit = self.unit(1, ['boom_trace_enter', 'boom_m2', 'boom_m3'])
+        self.assertEqual(self.direct([unit]), self.plan())
+
+    def test_imports_must_match_the_individual_caller(self):
+        plans = {'1': self.calls[:2], '4': [dict(self.calls[2], caller=4)]}
+        first, other = self.unit(1, ['boom_m2']), self.unit(4, ['boom_m3'])
+        self.assertEqual(len(self.direct([first, other], plans)['calls']), 3)
+        first['imports'], other['imports'] = other['imports'], first['imports']
+        self.assertRaises(ValueError, self.direct, [first, other], plans)
+
+    def test_internal_method_is_not_a_retained_import(self):
+        plans = {'1': [dict(self.calls[0], kind='original-code')], '2': []}
+        units = [self.unit(1, ['boom_m2']), self.unit(2, ['boom_trace_method2'])]
+        self.machine['available_imports'] = ['boom_trace_method2']
+        self.assertIsNone(self.direct(units, plans))
+        self.machine['available_imports'].append('boom_m2')
+        self.assertRaises(ValueError, self.direct, units, plans)
+
+    def test_recursive_entry_does_not_require_an_external(self):
+        plans = {'1': [dict(self.calls[0], kind='original-code', label='boom_m1', target=1)]}
+        self.machine['available_imports'] = []
+        self.assertIsNone(self.direct([self.unit(1, [])], plans))
+        self.assertRaises(ValueError, self.direct, [self.unit(1, ['boom_m1'])], plans)
+
+    def test_missing_extra_or_bypassed_java_entry(self):
+        for imports in (['boom_m2'], ['boom_m2', 'boom_m3', 'boom_m4'], ['boom_m2_body', 'boom_m3']):
+            with self.subTest(imports=imports):
+                self.assertRaises(ValueError, self.direct, [self.unit(1, imports)])
+        self.machine['available_imports'].append('boom_m4')
+        self.assertRaises(ValueError, self.direct, [self.unit(1, ['boom_m2', 'boom_m3'])])
+
+    def test_missing_duplicate_or_unverified_caller(self):
+        unit = self.unit(1, ['boom_m2', 'boom_m3'])
+        for units in ([], [unit, unit], [dict(unit, complete_COFF_equal=False)],
+                      [dict(unit, exports=['boom_m1_body'])]):
+            with self.subTest(units=units):
+                self.assertRaises(ValueError, self.direct, units)
+
+    def test_direct_only_and_resolved_imports(self):
+        unit = self.unit(1, ['boom_m2', 'boom_m3'])
+        for changes in [dict(opcode=185), dict(caller=4), dict(kind='original-code')]:
+            with self.subTest(changes=changes):
+                calls = [dict(self.calls[0], **changes), *self.calls[1:]]
+                self.assertRaises(ValueError, self.direct, [unit], {'1': calls})
+        self.machine['absent_imports'] = ['boom_class7']
+        self.assertRaises(ValueError, self.direct, [unit])
+
     def test_two_calls_share_one_static_entry(self):
         plan = self.plan()
         self.assertEqual([r['PC'] for r in plan['calls']], [0, 4, 9])

@@ -201,6 +201,93 @@ class CapturedInterfaceDispatch(unittest.TestCase):
         self.assertRaises(ValueError, self.expand, self.slot(), self.slot(19, 43))
 
 
+class DefaultDispatch(unittest.TestCase):
+    def setUp(self):
+        self.signature = ('items', '()I')
+        self.methods = dict(name='items', descriptor='()I', access=1)
+        self.classes, self.types, self.raw = {}, {}, {}
+        for cid, name, kind, ancestors in [(1, 'java/lang/Object', 1, []), (2, 'Parent', 2, [1]),
+                                           (3, 'Child', 2, [1, 2])]:
+            self.classes[cid] = dict(id=cid, name=name, method_ids=[], origin=dict(sha256=str(cid) * 64))
+            self.types[cid] = dict(id=cid, kind=kind, name=name, ancestors=ancestors, source_sha256=str(cid) * 64)
+            self.raw[cid] = SimpleNamespace(name=name, access=1 if cid == 1 else 0x601, methods=[],
+                                            code=lambda m: None if m['access'] & 0x400 else dict(bytes=b'\x03\xac'))
+        self.declare(2, 20)
+        self.sources = SimpleNamespace(classes=self.classes, types=self.types, raw=lambda c: self.raw[c['id']],
+            lookup=lambda loader, name: next(c for c in self.classes.values() if c['name'] == name))
+        self.selected = {'20': self.selection(2)}
+        self.record = dict(type_id=10, class_id=10, class_mirror=dict(type_id=10),
+                           class_file=dict(path='generated.class', digest=dict(sha256='f' * 64)),
+                           type=dict(id=10, name='Generated', defining_loader='app', kind=1, parent_component=1,
+                                     ancestors=[1, 2, 3], source_sha256='f' * 64),
+                           contract=dict(interface=dict(class_id=3, name='Child', source_sha256='3' * 64),
+                                         sam_name='run', sam_descriptor='()V'), methods=[])
+        self.body = SimpleNamespace(name='Generated', parent='java/lang/Object', interfaces=['Child'],
+                                    access=1, methods=[])
+        self.resolver = D._load('normal-lambda-inherited-dispatch-source')
+
+    def declare(self, cid, uid, flags=1):
+        self.classes[cid]['method_ids'].append(uid)
+        self.raw[cid].methods.append(dict(self.methods, access=flags))
+
+    def selection(self, cid):
+        return dict(class_id=cid, name='items', descriptor='()I', source_sha256=str(cid) * 64,
+                    code_sha256=hashlib.sha256(b'\x03\xac').hexdigest())
+
+    def resolve(self):
+        return D._inherited_default(self.sources, self.record, self.body, self.signature,
+                                    self.selected, self.resolver)
+
+    def test_two_receivers_can_share_the_same_original_default(self):
+        other = dict(self.record, type_id=11, class_id=11, class_mirror=dict(type_id=11),
+                     type=dict(self.record['type'], id=11))
+        with patch.object(D, 'interface_method', return_value=(2, self.signature, False)), \
+                patch.object(D.T.A, 'checked') as checked, patch.object(D.T.C.I, 'Source', return_value=self.body):
+            checked.return_value.read_bytes.return_value = b'generated'
+            rows, _ = D.interface_extension(self.sources, dict(rows=[]), {}, [self.record, other],
+                                             selected_methods=self.selected)
+        self.assertEqual(rows, [dict(receiver=i, target=20, error=0) for i in (10, 11)])
+
+    def test_more_specific_default_needs_its_own_selected_body(self):
+        self.assertEqual(self.resolve(), 20)
+        self.declare(3, 21)
+        self.assertRaises(ValueError, self.resolve)
+        self.selected['21'] = self.selection(3)
+        self.assertEqual(self.resolve(), 21)
+        self.selected['21']['code_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_no_fallback_through_reabstracted_method(self):
+        self.declare(3, 21, 0x401)
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_object_declaration_takes_precedence(self):
+        self.declare(1, 11)
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_generated_override_in_either_inventory_prevents_default(self):
+        for methods in (self.body.methods, self.record['methods']):
+            methods.append(self.methods)
+            self.assertRaises(ValueError, self.resolve)
+            methods.clear()
+        self.record['contract'].update(sam_name='items', sam_descriptor='()I')
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_changed_generated_ancestry(self):
+        self.record['type']['ancestors'].append(4)
+        self.assertRaises(ValueError, self.resolve)
+        self.record['type']['ancestors'].pop()
+        self.body.interfaces.append('Extra')
+        self.assertRaises(ValueError, self.resolve)
+
+    def test_mismatched_original_class_or_missing_selection(self):
+        self.types[2]['source_sha256'] = 'b' * 64
+        self.assertRaises(ValueError, self.resolve)
+        self.types[2]['source_sha256'] = '2' * 64
+        self.selected.clear()
+        self.assertRaises(ValueError, self.resolve)
+
+
 class SerializableComparatorDispatch(unittest.TestCase):
     def setUp(self):
         from serializable_comparator import S, contract, integer_contract

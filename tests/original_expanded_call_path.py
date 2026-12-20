@@ -76,6 +76,26 @@ class ExpandedPath(unittest.TestCase):
         self.assertEqual(plan['inputs'], self.inputs)
         self.assertEqual(before, (f.selection, self.proof))
 
+    def test_incoming_only_uses_generated_receivers_without_creating_an_adapter(self):
+        f = self.fixture
+        original = X.PATH.project(f.selection, f.incoming, [])
+        before = deepcopy((f.selection, original))
+        with patch.object(X.PATH, 'replay', return_value=original), \
+                patch.object(X, '_extensions', return_value=({'24': self.rows}, self.inputs)), \
+                patch.object(X.EXPANDED, 'receivers', return_value=[]):
+            plan = X.replay_incoming(None, f.selection, [], [dict(opcode=184)], {}, {})
+        self.assertEqual(plan['tables']['24']['rows'], original['tables']['24']['rows'] + self.rows)
+        self.assertIn('boom_m57', plan['symbols'])
+        self.assertEqual((f.selection, original), before)
+        self.assertFalse(plan['execution_inferred'])
+
+    def test_incoming_only_refuses_outgoing_dispatch_or_empty_evidence(self):
+        f = self.fixture
+        self.assertRaises(ValueError, X.replay_incoming, None, f.selection, [], [dict(opcode=185)], {}, {})
+        for calls in ([], [dict(incoming=True, outgoing=True)], [dict(incoming=False, outgoing=False)]):
+            with patch.object(X.PATH, 'replay', return_value=dict(calls=calls)):
+                self.assertRaises(ValueError, X.replay_incoming, None, f.selection, [], [], {}, {})
+
     def test_replay_rejects_already_expanded_input(self):
         f = self.fixture
         prior = self.project()

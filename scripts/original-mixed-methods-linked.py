@@ -2,6 +2,7 @@
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import re
 
 
 def _load(name):
@@ -157,6 +158,43 @@ def verify_retained(image, symbols, plan, linked_calls, previous, directory):
     return dict(methods=rows, constructors=entries, static=wrappers, calls=len(calls), execution_inferred=False)
 
 
+def direct_dependencies(plans, previous, directory, constructor_model, machine):
+    """Bind direct Java imports per caller before merging the independently assembled objects."""
+    require(machine['verified'] and machine['all_imports_resolved'] and machine['complete_COFF_equal']
+            and not machine['absent_imports'] and not machine['diagnostic_imports'],
+            'Direct calls require resolved machine imports')
+    units = {str(u['UID']): u for u in machine['units']}
+    require(units and units.keys() == plans.keys() and len(units) == len(machine['units']),
+            'Missing or repeated caller object')
+
+    def java_imports(names):
+        return {name for name in names if re.fullmatch(r'boom_m[0-9]+(?:_body)?', name)}
+
+    external = set()
+    for key, calls in plans.items():
+        unit = units[key]
+        label = f'boom_m{key}'
+        require(unit['complete_COFF_equal'] and sorted(unit['exports']) == [label, label + '_body'],
+                'Expected a paired original entry and body')
+        expected = set()
+        for call in calls:
+            target = str(call['target'])
+            internal = target in units
+            require(call['caller'] == unit['UID'] and call['opcode'] in (183, 184)
+                    and call['label'] == f'boom_m{target}'
+                    and call['kind'] == ('original-code' if internal else 'selected'),
+                    'Unexpected direct call target')
+            if key != target:
+                expected.add(call['label'])
+            if not internal:
+                external.add(call['label'])
+        require(java_imports(unit['imports']) == expected, 'Java imports differ for ' + label)
+    require(java_imports(machine['available_imports']) == external, 'Wrong external Java method set')
+    if not external:
+        return None
+    return retained_plan(plans, previous, directory, constructor_model, machine)
+
+
 def expanded_binding(methods, path_plan, proof, extensions, target):
     """Bind an observed interface call to a path replay with generated receivers.
 
@@ -288,3 +326,15 @@ def verify(image, symbols, materialized, assembly, *, methods, changes, director
     incoming = BATCH.join(calls, paths['calls'], entries, binding, path_plan['tables'], target)
     return dict(directory=rows, constructors=ctors, entries=entries, leaves=groups['leaves'], calls=calls,
                 paths=paths, dispatch=tables, retained_call=incoming, execution_inferred=False)
+
+
+def verify_direct(image, symbols, materialized, assembly, *, methods, changes, directory, constructors,
+                  plans, path_plan, binding, target, previous, constructor_model, machine):
+    """Check the incoming dispatch, new bodies and all reused direct entries in this image."""
+    retained = direct_dependencies(plans, previous, directory, constructor_model, machine)
+    result = verify(image, symbols, materialized, assembly, methods=methods, changes=changes,
+                    directory=directory, constructors=constructors, dispatch=None, plans=plans,
+                    path_plan=path_plan, binding=binding, target=target)
+    if retained is not None:
+        result['retained'] = verify_retained(image, symbols, retained, result['calls'], previous, directory)
+    return result

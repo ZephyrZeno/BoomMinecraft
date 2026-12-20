@@ -282,13 +282,53 @@ def _serializable_comparator(sources, record, blob, comparator):
     comparator.verify(blob, plan)
 
 
-def interface_extension(sources, table, sites, records):
+def _inherited_default(sources, record, raw, signature, selected, resolver):
+    """Resolve a non-SAM call on an ordinary lambda whose only superclass is Object."""
+    typ, contract = record['type'], record['contract']
+    direct = contract['interface']
+    root = sources.lookup('bootstrap', 'java/lang/Object')
+    require(root and raw.parent == root['name'] and typ['parent_component'] == root['id']
+            and raw.interfaces == [direct['name']] and 'marker_interface' not in contract
+            and signature != (contract['sam_name'], contract['sam_descriptor'])
+            and not any((m['name'], m['descriptor']) == signature for m in raw.methods + record['methods']),
+            'Expected an unshadowed default-method declaration on a single-interface lambda')
+    declared = direct['class_id']
+    ancestors = {root['id'], declared, *sources.types[declared]['ancestors']}
+    require(typ['ancestors'] == sorted(ancestors), 'Generated default receiver ancestry differs')
+    declarations = {}
+    for cid in sorted(ancestors):
+        cls, original = sources.classes[cid], sources.types[cid]
+        data = sources.raw(cls)
+        require(cls['id'] == original['id'] == cid and data.name == cls['name'] == original['name']
+                and original['source_sha256'] == cls['origin']['sha256']
+                and original['kind'] == (1 if cid == root['id'] else 2)
+                and bool(data.access & 0x200) == (cid != root['id'])
+                and len(data.methods) == len(cls['method_ids']), 'Wrong default method ancestor')
+        hits = [(i, m) for i, m in enumerate(data.methods) if (m['name'], m['descriptor']) == signature]
+        require(len(hits) <= 1, 'Duplicate original interface declaration')
+        for index, method in hits:
+            uid = cls['method_ids'][index]
+            require(uid not in declarations, 'Repeated default method identity')
+            declarations[uid] = dict(UID=uid, holder=cid, name=signature[0], descriptor=signature[1],
+                                     access=method['access'], code=data.code(method))
+    target, choice = resolver.choose(root['id'], ancestors, signature, declarations, sources.types)
+    uid, cid, code = target['UID'], target['holder'], target['code']
+    require(choice['kind'] == 'original-maximally-specific-interface' and target['access'] & 0x50f == 1
+            and code and code['bytes'] and selected and selected.get(str(uid)) == dict(
+                class_id=cid, name=signature[0], descriptor=signature[1],
+                source_sha256=sources.classes[cid]['origin']['sha256'],
+                code_sha256=hashlib.sha256(code['bytes']).hexdigest()),
+            'Missing or changed selected default method')
+    return uid
+
+
+def interface_extension(sources, table, sites, records, *, selected_methods=None):
     """Reconstruct generated implementations without filtering the original receiver set."""
     owner, signature, abstract = interface_method(sources, table, sites)
     last = max((r['receiver'] for r in table['rows']), default=-1)
     inputs, rows, targets = [], [], set()
     templates = {}
-    comparator = None
+    comparator = resolver = None
     for record in records:
         typ = record['type']
         cid = record['type_id']
@@ -301,11 +341,9 @@ def interface_extension(sources, table, sites, records):
                     'Interface ancestry differs from the declared functional interface')
         if not compatible:
             continue
-        # Default methods with no new receiver keep the original table. A
-        # matching receiver would need Java default-method resolution first.
-        require(abstract, 'Generated default-method dispatch requires separate resolution')
         profile = record.get('definition_profile')
         if profile in ('ordinary-generated-named-Class-v1', 'caller-captured-reference-lambda'):
+            require(abstract, 'Named and hidden default receivers require separate resolution')
             require(cid > last, 'Unordered generated receiver')
             if profile == 'caller-captured-reference-lambda':
                 ref = record['definition_source']
@@ -331,14 +369,23 @@ def interface_extension(sources, table, sites, records):
         last = cid
         resolved = sources.lookup(typ['defining_loader'], direct['name'])
         require(resolved is not None and resolved['id'] == declared and sources.raw(resolved).access & 0x200
-                and resolved['origin']['sha256'] == direct['source_sha256']
-                and (plan['sam_name'], plan['sam_descriptor']) == signature,
-                'Generated receiver must resolve the declared interface and SAM')
+                and resolved['origin']['sha256'] == direct['source_sha256'],
+                'Generated receiver must resolve the declared interface')
         ref = record['class_file']
         blob = T.A.checked(ref).read_bytes()
         raw = T.C.I.Source(blob)
         require(typ['source_sha256'] == ref['digest']['sha256'] and raw.name == typ['name']
                 and not raw.access & 0x600, 'Generated Class identity differs')
+        if not abstract:
+            if resolver is None:
+                resolver = _load('normal-lambda-inherited-dispatch-source')
+                inputs.append(T.A.artifact(resolver.__file__))
+            uid = _inherited_default(sources, record, raw, signature, selected_methods, resolver)
+            rows.append(dict(receiver=cid, target=uid, error=0))
+            inputs.append(ref)
+            continue
+        require((plan['sam_name'], plan['sam_descriptor']) == signature,
+                'Generated receiver must implement the original SAM')
         if 'marker_interface' in plan or raw.interfaces != [direct['name']]:
             if comparator is None:
                 comparator = _load('serializable-comparator-source')
@@ -395,7 +442,8 @@ def project(sources, current, delta, table_owners, actual_objects, prefix, names
             rows = interface_object_extension(sources, root, table, sites, declaration, records)
         elif table['interface'] and any(r['table'] == table['id'] and
                                         r['dispatch']['resolved_owner'] != root['id'] for r in sites.values()):
-            rows, refs = interface_extension(sources, table, sites, records)
+            rows, refs = interface_extension(sources, table, sites, records,
+                                             selected_methods=current['selected_methods'])
             for ref in refs:
                 require(class_files.setdefault(ref['path'], ref) == ref, 'Conflicting generated Class input')
         rows_by_table[key] = rows

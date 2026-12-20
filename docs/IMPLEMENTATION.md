@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 从原始类文件核对 Lambda 继承的默认方法（v1277）
+
+`ImmutableCollection.spliterator()` 通过静态调用复用 JDK 的 `Spliterators.spliterator(Collection, int)`。[直接调用验证](../scripts/original-mixed-methods-linked.py)先按调用方核对每个目标文件导入的 Java 方法，再检查合并后可执行文件中的调用地址、方法目录和已复用的入口。这样可以发现两个调用方互换目标、合并后导入集合仍相同的错误。
+
+[调用路径检查](../scripts/original-expanded-call-path.py)覆盖了 11 处已有调用、10 个调用适配器和 3 张分派表，共 9,571 行。其中 `Iterable.spliterator()` 的表比原始类清单多出 3 行。[分派验证](../scripts/original-dispatch-expanded-source.py)从生成的 Lambda 类和原始接口继承关系重新计算这 3 行，并核对默认方法的字节码摘要。若 Lambda 自己声明了同签名方法，或接口之间无法唯一确定实现，验证会停止。
+
+4,300 项回归测试、438 项专项测试均通过。两个测试集有重叠。
+
 ## 抽象方法解析和静态字段初始化（v1276）
 
 [虚调用解析器](../scripts/original-virtual-receiver-batch.py)现在能处理两种继承路径。Guava 的 `ImmutableMap.size()` 对应接口 `Map` 的抽象声明，`ImmutableList.size()` 则来自抽象父类。两种调用都保留 `invokevirtual` 和原始接收者类型约束。编译器通过分派表寻找具体实现，并拒绝把抽象声明当作可执行方法。相关规则见 [JVMS 方法解析](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.4.3.3)和[方法选择](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.4.6)。

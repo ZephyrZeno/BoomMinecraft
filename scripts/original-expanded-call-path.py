@@ -30,7 +30,8 @@ def _extensions(sources, selection, tables, sites, records):
                 require(declaration and declaration['class_id'] == root['id'], 'Missing Object declaration')
                 rows = EXPANDED.interface_object_extension(sources, root, table, routes, declaration, records)
             else:
-                rows, refs = EXPANDED.interface_extension(sources, table, routes, records)
+                rows, refs = EXPANDED.interface_extension(sources, table, routes, records,
+                                                          selected_methods=selection['selected_methods'])
                 for ref in refs:
                     require(inputs.setdefault(ref['path'], ref) == ref, 'Generated class input changed')
         else:
@@ -55,6 +56,15 @@ def replay(sources, selection, methods, calls, emitted, prefix, namespace):
     return _complete(sources, selection, path, emitted, prefix, namespace)
 
 
+def replay_incoming(sources, selection, methods, calls, prefix, namespace):
+    """A batch of direct helpers can still be called through older, expanded tables."""
+    require(all(c['opcode'] in (183, 184) for c in calls), 'Expected direct helper calls')
+    path = PATH.replay(sources, selection, methods, calls)
+    require(path['calls'] and all(c['incoming'] and not c['outgoing'] for c in path['calls']),
+            'Expected retained incoming dispatch only')
+    return _expand(sources, selection, path, prefix, namespace, {})
+
+
 def _complete(sources, selection, path, emitted, prefix, namespace):
     require(emitted['verified'] and emitted['complete_cached_data_replay']
             and emitted['linked_receiver_check_required'] and not emitted['receiver_pruning']
@@ -74,15 +84,21 @@ def _complete(sources, selection, path, emitted, prefix, namespace):
     reused = {label for label in added if str(sites[label]['table']) in retained}
     require(reused == set(emitted['retained_sites']) and len(reused) == len(emitted['retained_sites']),
             'Retained adapter grouping differs')
-
-    require(all(table == selection['selected_dispatch_tables'][key] for key, table in tables.items()),
-            'Expected original receiver table')
-    records = EXPANDED.receivers(prefix, namespace)
-    extensions, inputs = _extensions(sources, selection, tables, sites, records)
+    result = _expand(sources, selection, path, prefix, namespace, retained)
+    extensions = result['generated_rows']
     require({k: rows for k, rows in extensions.items() if k in new} == emitted['new_interface_rows'],
             'New table generated receiver rows differ')
     require(sum(len(extensions.get(k, [])) for k in keys) == emitted['generated_receiver_count'],
             'Incorrect emitted receiver count')
+    return result
+
+
+def _expand(sources, selection, path, prefix, namespace, retained):
+    tables, sites = path['tables'], path['sites']
+    require(all(table == selection['selected_dispatch_tables'][key] for key, table in tables.items()),
+            'Expected original receiver table')
+    records = EXPANDED.receivers(prefix, namespace)
+    extensions, inputs = _extensions(sources, selection, tables, sites, records)
     symbols = set(path['symbols'])
     runtime = {}
     for key, table in tables.items():
