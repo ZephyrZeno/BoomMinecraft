@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 一次接入构造方法、动态分派与字符串拼接（v1287）
+
+[原版方法批处理工具](../scripts/original-ready-batch.py)现在能在同一批次中处理构造方法、虚调用、接口调用和 `StringConcatFactory`。它逐个核对调用者的原始字节码、常量池索引及对应目标文件的导入符号。拼接代码和只读常量池由同一份配方生成，并与[原始数据](../scripts/original-concat-data-source.py)的汇编和摘要比对。拼接入口不占用 Java 方法目录的行。
+
+[链接验证器](../scripts/original-mixed-methods-linked.py)在可执行文件中核对了 3 个新增原版方法、9 处调用和 1 个只读拼接常量池。3 张分派表共 1,814 行，其中 `Map.put` 复用了 1,812 行。构造方法使用独立的构造调用目录，另外两个方法进入普通调用目录。原版栈帧表由 100,436 行增至 100,439 行。
+
+[批处理回归](../tests/original_ready_batch.py)和[链接回归](../tests/original_mixed_methods_linked.py)覆盖导入归属错误、指令位置不符、拼接常量池变化和调用目标被替换等情况。专项测试 982 项、扩展回归 4,435 项通过，两组有重叠。实际执行范围见[服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 核对静态回调中没有内部调用的方法（v1286）
 
 原版 `BlockBehaviour.Properties` 新接入的 `ToIntFunction` 使用一个只有两条字节码的静态实现。过去的检查只遍历方法内的调用，因此这个实现没有进入检查循环。[链接后验证器](../scripts/original-static-lambda-implementation-linked.py)现在会保存每个实现的声明类、方法签名、字节码摘要和指令位置。链接后逐一核对类初始化、失败返回、方法体入口和可执行区间。没有内部调用时，仍会逐条比对汇编标签与机器码写入的字节码位置。

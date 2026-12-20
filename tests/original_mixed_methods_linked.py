@@ -122,6 +122,47 @@ class MixedMethods(unittest.TestCase):
     def test_mixed_entries(self):
         self.assertEqual(self.check(), dict(ordinary=[1, 2], constructors=[3], leaves=[2]))
 
+    def with_concat(self):
+        label = 'boom_batch_call_7_9_186'
+        helper = method(2, 'helper', 8, 'ba0009000057b1', [0, 5, 6])
+        site = dict(label=label, caller_class=7, constant=9, opcode=186,
+                    class_sha256=helper['Class_SHA256'], descriptor='()Ljava/lang/String;',
+                    caller_methods=[2], diagnostic=None)
+        helper['bindings'] = [dict(site, kind='invokedynamic', caller_method=2)]
+        self.methods[1] = helper
+        self.selected['2']['code_sha256'] = helper['Code_SHA256']
+        self.plans['2'] = [dict(label=label, caller=2, PC=0, end_PC=5, opcode=186,
+                                kind='invokedynamic', operand={'Constant': 9})]
+        return {label: site}
+
+    def test_concat_requires_an_original_site(self):
+        sites = self.with_concat()
+        result = M.check_source(self.methods, self.plans, self.selected, self.constructors, concat_sites=sites)
+        self.assertEqual(result, dict(ordinary=[1, 2], constructors=[3], leaves=[]))
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_concat_must_match_the_invokedynamic_instruction(self):
+        sites = self.with_concat()
+        call, = self.plans['2']
+        for key, value in [('operand', {'Constant': 10}), ('kind', 'selected'), ('label', 'boom_m3'),
+                           ('end_PC', 3), ('PC', 1), ('caller', 1)]:
+            plans = dict(self.plans, **{'2': [dict(call, **{key: value})]})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                M.check_source(self.methods, plans, self.selected, self.constructors, concat_sites=sites)
+
+    def test_concat_requires_matching_bindings_and_caller_set(self):
+        sites = self.with_concat()
+        (label, site), = sites.items()
+        for key, value in [('caller_methods', [2, 2]), ('caller_methods', [1, 2]),
+                           ('class_sha256', 'b' * 64), ('descriptor', '()V'), ('diagnostic', 'pending')]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                M.check_source(self.methods, self.plans, self.selected, self.constructors,
+                               concat_sites={label: dict(site, **{key: value})})
+        self.methods[1]['bindings'].clear()
+        with self.assertRaises(ValueError):
+            M.check_source(self.methods, self.plans, self.selected, self.constructors, concat_sites=sites)
+
     def test_missing_leaf(self):
         del self.plans['2']
         self.assertRaises(ValueError, self.check)

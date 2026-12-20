@@ -446,10 +446,10 @@ class ReadyBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Selected table'):
             self.project(retained_dispatch=proof)
 
-    def mixed_sites(self):
+    def mixed_sites(self, suffix=b''):
         proof = self.with_retained_site()
         caller = self.methods[0]
-        code = bytes.fromhex(caller['Code_hex'])[:-1] + b'\x01\xb6\x00\x08\xb1'
+        code = bytes.fromhex(caller['Code_hex'])[:-1] + b'\x01\xb6\x00\x08' + suffix + b'\xb1'
         contract = frames.F.record('example/C10', 10, [], [dict(name='caller', descriptor='()V', access=9, code=code)])
         contract['traces'] = [dict(id=1000, class_id=10, flags=0, code_length=len(code))]
         self.contracts[0] = contract
@@ -499,6 +499,86 @@ class ReadyBatchTests(unittest.TestCase):
         proof['assembly'] += data + constraint.replace(key, f'PUBLIC {key}\n{key}', 1)
         proof['original_callers'].append(dict(label=label, UID=1000, PCs=[7], Code_SHA256=digest))
         return proof
+
+    def concat_sites(self):
+        dispatch = self.mixed_sites(b'\x01\xba\x00\x09\x00\x00\x57')
+        contract = dict(abi=1, context_bytes=32, pool_bytes=80, bootstrap=dict(class_id=20),
+                        source_layout=dict(class_id=21, value_offset=0, coder_offset=12, hash_offset=8,
+                                           hash_is_zero_offset=13))
+        caller = self.methods[0]
+        label = 'boom_batch_call_10_9_186'
+        plan = dict(parts=[dict(kind='literal', utf16=[65]), dict(kind='argument', operation=5, index=0)],
+                    arguments=['Ljava/lang/String;'], conversions=[])
+        site = dict(label=label, caller_class=10, constant=9, opcode=186, class_sha256=caller['Class_SHA256'],
+                    descriptor='(Ljava/lang/String;)Ljava/lang/String;', caller_methods=[1000], diagnostic=None,
+                    plan=plan)
+        caller['bindings'].append(dict(deepcopy(site), caller_method=1000, kind='invokedynamic'))
+        pool, proc = B.CONCAT.V.body(label, plan, 20, contract['source_layout']).split('.code\n')
+        updates = dict(selected_String_concat_sites={label: site},
+                       selected_concat_data_sha256={label: sha256(pool.encode()).hexdigest()})
+        self.delta['source_map_additions'].update(updates)
+        self.selection.update(deepcopy(updates))
+        self.machine['absent_imports'].append(label)
+        self.machine['units'][0]['imports'].append(label)
+        body = 'boom_m1000_body'
+        self.combined[label] = proc
+        self.combined[body] = self.replayed[1000][body] = self.combined[body].replace(' ret', f' call {label}\n ret')
+        for name in (body, label):
+            self.delta['new_original_function_sha256'][name] = B.DIRECTORY.sha(self.combined[name])
+        row = dict(label=label, UID=1000, PCs=[11], Code_SHA256=caller['Code_SHA256'])
+        proof = dict(B.CONCAT.render([pool], [label + '_pool']), complete_cached_data_replay=True,
+                     original_recipe_and_conversions_replayed=True, writable_data=False, Code_emitted=False,
+                     sites=[label], original_callers=[row])
+        return dict(retained_dispatch=dispatch, concat_data=proof, concat_contract=contract)
+
+    def test_concat_and_mixed_dispatch_share_one_projection(self):
+        result = self.project(**self.concat_sites())
+        label = 'boom_batch_call_10_9_186'
+        self.assertIn(label, result['batch']['internal_calls'])
+        self.assertTrue({label + '_pool', 'boom_java_concat', 'boom_class20', 'boom_class_ensure32'}
+                        <= set(result['batch']['imports']))
+        self.assertEqual(result['directory']['row_counts']['ready'], 2)
+        self.assertEqual(result['replay']['procedures'], 7)
+
+    def test_concat_requires_complete_source_and_runtime_layout(self):
+        args = self.concat_sites()
+        for key, value in [('concat_data', None), ('concat_contract', None),
+                           ('concat_contract', dict(args['concat_contract'], pool_bytes=72))]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                self.project(**dict(args, **{key: value}))
+
+    def test_concat_rejects_changed_pool_or_caller(self):
+        args = self.concat_sites()
+        proof = args['concat_data']
+        row, = proof['original_callers']
+        for key, value in [('assembly', proof['assembly'].replace('00041h', '00042h')),
+                           ('exports', []), ('imports', []), ('writable_data', True),
+                           ('original_recipe_and_conversions_replayed', False),
+                           ('original_callers', [dict(row, PCs=[10])]), ('original_callers', [row, row]),
+                           ('original_callers', [dict(row, Code_SHA256='0' * 64)])]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                self.project(**dict(args, concat_data=dict(proof, **{key: value})))
+
+    def test_concat_import_belongs_to_its_caller(self):
+        args = self.concat_sites()
+        caller, other = self.machine['units']
+        other['imports'].append(caller['imports'].pop())
+        with self.assertRaises(ValueError):
+            self.project(**args)
+
+    def test_concat_procedure_cannot_redirect_runtime(self):
+        args = self.concat_sites()
+        label, = args['concat_data']['sites']
+        self.combined[label] = self.combined[label].replace('call boom_java_concat', 'call boom_m1100')
+        self.delta['new_original_function_sha256'][label] = B.DIRECTORY.sha(self.combined[label])
+        with self.assertRaises(ValueError):
+            self.project(**args)
+
+    def test_concat_requires_the_same_selected_data(self):
+        args = self.concat_sites()
+        self.selection['selected_concat_data_sha256'].clear()
+        with self.assertRaises(ValueError):
+            self.project(**args)
 
     def test_mixed_dispatch_keeps_extended_receivers_and_new_table(self):
         result = self.project(retained_dispatch=self.mixed_sites())

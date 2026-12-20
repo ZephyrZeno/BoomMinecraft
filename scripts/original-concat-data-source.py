@@ -73,12 +73,17 @@ def project(sources,current,delta):
         require(cache.fragment(path,label,text)==text and hashlib.sha256(text.encode()).hexdigest()==sha,
                 'Complete cached concat data differs from original recipe')
         parts.append(text);exports.append(label+'_pool')
+    return dict(render(parts, exports), sites=sorted(wanted), original_callers=facts,
+                inputs=inputs, complete_cached_data_replay=True, original_recipe_and_conversions_replayed=True,
+                writable_data=False, Code_emitted=False, Native_executed=False, full_game_ready=False)
+
+
+def render(parts, exports):
+    """Wrap the ordered constant pools in the same read-only MASM unit for selection and replay."""
     body='\n'.join(parts);definitions=set(re.findall(r'^(boom_\w+) (?:LABEL|QWORD|DWORD|WORD|BYTE)\b',body,re.M))
     references=set(re.findall(r'\bboom_\w+\b',body));imports=sorted(references-definitions)
     require(set(exports)<=definitions and not re.search(r'^\.(?:code|data\??)\b',body,re.M),
             'Only original read-only data; all requested pool definitions required')
     assembly='option casemap:none\n'+''.join('EXTERN '+n+':BYTE\n'for n in imports)
     assembly+=''.join('PUBLIC '+n+'\n'for n in exports)+body+'\nEND\n'
-    return dict(assembly=assembly,exports=exports,imports=imports,sites=sorted(wanted),original_callers=facts,
-                inputs=inputs,complete_cached_data_replay=True,original_recipe_and_conversions_replayed=True,
-                writable_data=False,Code_emitted=False,Native_executed=False,full_game_ready=False)
+    return dict(assembly=assembly, exports=exports, imports=imports)

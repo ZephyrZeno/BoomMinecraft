@@ -23,6 +23,7 @@ CINV = load('original-constructor-selection-source')
 CONSTRUCTORS = load('original-constructor-family-linked')
 PENDING = load('original-constructor-pending-retirement-batch-source')
 RUNTIME = load('original-runtime-dispatch-source')
+CONCAT = load('original-concat-data-source')
 require = DIRECTORY.need
 
 
@@ -264,6 +265,61 @@ def _dispatch_imports(additions, proof, methods, units):
     return set(fragments) | {r['symbol'] for r in records} | {'boom_batch_virtual_invoke'}
 
 
+def _concat_imports(additions, proof, contract, methods, units):
+    """Match each invokedynamic to its caller object, original bytecode and read-only pool."""
+    sites = additions.get('selected_String_concat_sites', {})
+    data = additions.get('selected_concat_data_sha256', {})
+    require(sites.keys() == data.keys(), 'Concat sites and data differ')
+    if not sites:
+        require(proof is None, 'Unexpected concat data')
+        return set()
+    require(contract and (contract['abi'], contract['context_bytes'], contract['pool_bytes']) == (1, 32, 80)
+            and proof and proof['complete_cached_data_replay'] and proof['original_recipe_and_conversions_replayed']
+            and not proof['writable_data'] and not proof['Code_emitted'] and proof['sites'] == sorted(sites),
+            'Expected complete read-only concat evidence')
+    callers = proof['original_callers']
+    require({r['label'] for r in callers} == sites.keys(), 'Unexpected concat callers')
+    imports = {u['UID']: u['imports'] for u in units}
+    bootstrap = contract['bootstrap']['class_id']
+    required = {'boom_java_concat', 'boom_class_ensure32', f'boom_class{bootstrap}'}
+    parts, pools = [], []
+    for label, site in sorted(sites.items()):
+        rows = [r for r in callers if r['label'] == label]
+        by_uid = {r['UID']: r for r in rows}
+        require(label == site['label'] == f"boom_batch_call_{site['caller_class']}_{site['constant']}_186"
+                and site['opcode'] == 186 and site['diagnostic'] is None
+                and len(rows) == len(by_uid) and list(by_uid) == site['caller_methods']
+                and by_uid.keys() & imports.keys(), 'Incomplete concat caller list')
+        for method in methods:
+            uid = method['UID']
+            calls = [b for b in method['bindings'] if b['label'] == label]
+            require((uid in by_uid) == bool(calls) == (label in imports[uid]),
+                    'Concat binding and object import differ')
+            if not calls:
+                continue
+            code = bytes.fromhex(method['Code_hex'])
+            pcs = [op['pc'] for op in IR.stream(code) if op['opcode'] == 186
+                   and op['operand']['Constant'] == site['constant']]
+            require(method['Class'] == site['caller_class'] and method['Class_SHA256'] == site['class_sha256']
+                    and sha256(code).hexdigest() == by_uid[uid]['Code_SHA256'] == method['Code_SHA256']
+                    and pcs and pcs == by_uid[uid]['PCs'], 'Concat caller or bytecode position differs')
+            for call in calls:
+                require(call['kind'] == 'invokedynamic' and call['caller_method'] == uid
+                        and all(call[k] == site[k] for k in ('caller_class', 'opcode', 'constant', 'descriptor')),
+                        'Unexpected concat binding')
+        plan = site['plan']
+        pool, code = CONCAT.V.body(label, plan, bootstrap, contract['source_layout']).split('.code\n')
+        require(sha256(pool.encode('ascii')).hexdigest() == data[label]
+                and sha256(code.encode('ascii')).hexdigest() == additions['selected_function_sha256'].get(label),
+                'Selected concat data or code differs from the recipe')
+        parts.append(pool)
+        pools.append(label + '_pool')
+        required.update(f"boom_m{item['method']}" for item in plan['conversions'])
+    expected = CONCAT.render(parts, pools)
+    require(all(proof[key] == value for key, value in expected.items()), 'Concat pool assembly or symbols differ')
+    return required | set(pools)
+
+
 def _method_procedures(selection, combined, proof, new):
     """Keep call stubs out of the method directory and check their complete dispatch sequence."""
     if proof is None:
@@ -370,7 +426,8 @@ def _retained_replacements(selection, delta, machine, methods, diagnostics, inco
 
 
 def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=None,
-         observed_stop=None, retained_dispatch=None, constructors=None, incoming_context=None):
+         observed_stop=None, retained_dispatch=None, constructors=None, incoming_context=None,
+         concat_data=None, concat_contract=None):
     """Separate internal calls, existing imports, pending entries and new definitions."""
     ids = delta['new_method_ids']
     require(ids and all(type(uid) is int and uid >= 0 for uid in ids)
@@ -387,6 +444,10 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
     handlers = additions.get('selected_handler_data_sha256', {})
     allowed = {'selected_methods', 'selected_function_sha256'}
     sites = additions.get('selected_dispatch_sites', {})
+    concat = additions.get('selected_String_concat_sites', {})
+    if concat:
+        allowed.update(('selected_String_concat_sites', 'selected_concat_data_sha256'))
+    adapters = sites.keys() | concat.keys()
     if sites:
         allowed.update(('selected_dispatch_sites', 'selected_dispatch_data_sha256'))
     if sites and additions.get('selected_dispatch_tables'):
@@ -408,12 +469,12 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
                 and sorted(f"boom_m{s['row']['method']}" for s in constructors['linked']['sites']) == ctor,
                 'Wrong constructor evidence')
     require(machine['verified'] and machine['complete_COFF_equal'] and not machine['diagnostic_imports']
-            and machine['all_imports_resolved'] is (not sites)
-            and sorted(machine['absent_imports']) == sorted(sites)
+            and machine['all_imports_resolved'] is (not adapters)
+            and sorted(machine['absent_imports']) == sorted(adapters)
             and machine['assembly_emitted'] == len(ids)
             and sorted(u['UID'] for u in machine['units']) == ids, 'Incomplete machine evidence')
     entries = {f'boom_m{uid}' for uid in ids}
-    exports = entries | {name + '_body' for name in entries} | sites.keys()
+    exports = entries | {name + '_body' for name in entries} | adapters
     require(exports == delta['new_original_function_sha256'].keys(), 'Unexpected code outside the batch')
     imports = set()
     for unit in machine['units']:
@@ -423,6 +484,9 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
         imports.update(unit['imports'])
     external = imports - exports
     require(sorted(external) == sorted(machine['available_imports']), 'Incomplete external import closure')
+    needed = _concat_imports(additions, concat_data, concat_contract, methods, machine['units'])
+    imports.update(needed)
+    external.update(needed - exports)
     external.update(_dispatch_imports(additions, retained_dispatch, methods, machine['units']))
     _check_literal_imports(literals, retained_literals, methods, machine['units'])
     _check_inline_handlers(handlers, inline_handlers, methods, machine['units'])
@@ -446,20 +510,26 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
 def project(delta, machine, methods, selection, replayed, combined, *,
             directory_source, directory, diagnostics, frame_unit, contracts, retained_literals=None,
             inline_handlers=None, observed_stop=None, retained_dispatch=None, constructor_sources=None,
-            incoming_dispatch=None):
+            incoming_dispatch=None, concat_data=None, concat_contract=None):
     """Produce one coherent change to the method directory, diagnostic bank and frame data."""
     constructors = None
     if constructor_sources is not None:
         constructors = project_constructors(selection, methods, **constructor_sources)
     batch = plan(delta, machine, methods, retained_literals=retained_literals,
+                 concat_data=concat_data, concat_contract=concat_contract,
                  inline_handlers=inline_handlers, observed_stop=observed_stop, retained_dispatch=retained_dispatch,
                  constructors=constructors, incoming_context=(selection, diagnostics, incoming_dispatch)
                  if incoming_dispatch is not None else None)
-    replay = REPLAY.verify(delta, methods, replayed, combined)
+    replay = REPLAY.verify(delta, methods, replayed, combined, concat_contract=concat_contract)
     for label, site in delta['source_map_additions']['selected_dispatch_sites'].items():
         require(selection['selected_dispatch_sites'].get(label) == site, 'Selected dispatch site differs')
     new = delta['source_map_additions'].get('selected_dispatch_tables', {})
     procedures = _method_procedures(selection, combined, retained_dispatch, new)
+    if concat_data:
+        for key in ('selected_String_concat_sites', 'selected_concat_data_sha256'):
+            for label, value in delta['source_map_additions'][key].items():
+                require(selection[key].get(label) == value, 'Selected concat site or data differs')
+        procedures = {k: v for k, v in procedures.items() if k not in concat_data['sites']}
     ordinary = [m for m in methods if m['name'] != '<init>']
     if constructors:
         procedures = dict(procedures)

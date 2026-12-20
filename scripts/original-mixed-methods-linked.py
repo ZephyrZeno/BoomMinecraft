@@ -15,15 +15,18 @@ def _load(name):
 BATCH = _load('original-method-batch-linked')
 CTOR = _load('original-constructor-family-linked')
 STATIC = _load('original-mixed-call-path')
+CONCAT = _load('original-concat-linked')
 require = BATCH.require
 
 
-def check_source(methods, plans, selected, constructors):
+def check_source(methods, plans, selected, constructors, *, concat_sites=None):
     """Partition original methods between the two entry directories, including leaves."""
     by_id = {m['UID']: m for m in methods}
     require(by_id and len(by_id) == len(methods) and all(type(k) is int and k >= 0 for k in by_id)
             and plans.keys() == selected.keys() == {str(k) for k in by_id}, 'Different method inventories')
     ordinary, initializers, leaves = [], [], []
+    concat_sites = concat_sites or {}
+    concat_callers = {label: set() for label in concat_sites}
     for uid, m in by_id.items():
         code = bytes.fromhex(m['Code_hex'])
         item = selected[str(uid)]
@@ -47,6 +50,23 @@ def check_source(methods, plans, selected, constructors):
         for op, call in zip(invokes, calls):
             pc, opcode = op['pc'], op['opcode']
             cp = int.from_bytes(code[pc + 1:pc + 3], 'big')
+            if opcode == 186:
+                label = f"boom_batch_call_{m['Class']}_{cp}_186"
+                site = concat_sites.get(label)
+                require(site and site['diagnostic'] is None and site['label'] == call['label'] == label
+                        and site['caller_class'] == m['Class'] and site['class_sha256'] == m['Class_SHA256']
+                        and site['opcode'] == call['opcode'] == opcode and site['constant'] == cp
+                        and code[pc + 3:pc + 5] == bytes(2) and call['kind'] == 'invokedynamic'
+                        and call['operand'] == op['operand'] and call['caller'] == uid
+                        and call['PC'] == pc and call['end_PC'] == op['next'],
+                        'Unqualified original concat call')
+                bindings = [b for b in m['bindings'] if b['label'] == label]
+                require(bindings and all(b['kind'] == 'invokedynamic' and b['caller_method'] == uid
+                                         and all(b[k] == site[k] for k in
+                                                 ('caller_class', 'opcode', 'constant', 'descriptor'))
+                                         for b in bindings), 'Mismatched concat binding')
+                concat_callers[label].add(uid)
+                continue
             require((uid, pc, opcode, op['next'], cp) ==
                     tuple(call[k] for k in ('caller', 'PC', 'opcode', 'end_PC', 'constant')),
                     'Different original call')
@@ -65,6 +85,10 @@ def check_source(methods, plans, selected, constructors):
                         (call['defining_class'], member['name'], member['descriptor'])
                         and bool(peer['access'] & 8) == (opcode == 184)
                         and (peer['name'] != '<init>' or opcode == 183), 'Wrong direct method signature')
+    for label, callers in concat_callers.items():
+        expected = concat_sites[label]['caller_methods']
+        require(callers and len(set(expected)) == len(expected) and callers == by_id.keys() & set(expected),
+                'Missing or unexpected original concat caller')
     sites = constructors['sites']
     require(len(sites) == len(initializers) and {s['row']['method'] for s in sites} == set(initializers),
             'Different constructor inventory')
@@ -291,10 +315,13 @@ def direct_binding(methods, plans, changes, path_plan, binding, target):
 
 
 def verify(image, symbols, materialized, assembly, *, methods, changes, directory, constructors,
-           dispatch, plans, path_plan, binding, target):
+           dispatch, plans, path_plan, binding, target, concat_data=None, concat_contract=None):
     """Require executable wrappers, original PC traces and the retained incoming call together."""
     selected = changes['selected_methods']
-    groups = check_source(methods, plans, selected, constructors)
+    concat = changes.get('selected_String_concat_sites', {})
+    groups = check_source(methods, plans, selected, constructors, concat_sites=concat)
+    require(bool(concat) == (concat_data is not None) == bool(changes.get('selected_concat_data_sha256'))
+            and (not concat or concat_contract), 'Missing or unexpected concat data')
     require(not changes['selected_handler_data_sha256'], 'Unexpected handler tables')
     frames = {start: end for start, end, _ in materialized['runtime_functions']}
     require(len(frames) == len(materialized['runtime_functions']), 'Duplicate method frame')
@@ -324,8 +351,11 @@ def verify(image, symbols, materialized, assembly, *, methods, changes, director
             calls.extend(BATCH.STEPS.verify(image, symbols, materialized, m, assembly, plans[str(uid)]))
     paths = BATCH.PATHS.verify(image, symbols, path_plan, materialized)
     incoming = BATCH.join(calls, paths['calls'], entries, binding, path_plan['tables'], target)
-    return dict(directory=rows, constructors=ctors, entries=entries, leaves=groups['leaves'], calls=calls,
-                paths=paths, dispatch=tables, retained_call=incoming, execution_inferred=False)
+    result = dict(directory=rows, constructors=ctors, entries=entries, leaves=groups['leaves'], calls=calls,
+                  paths=paths, dispatch=tables, retained_call=incoming, execution_inferred=False)
+    if concat:
+        result['concat'] = CONCAT.verify(image, symbols, concat_data, changes, concat_contract)
+    return result
 
 
 def verify_direct(image, symbols, materialized, assembly, *, methods, changes, directory, constructors,
