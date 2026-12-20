@@ -38,7 +38,7 @@ def _object_target(selection, owner, raw, method, uid):
             and (selected['name'], selected['descriptor']) == signature)
 
 
-def _inherited_owner(sources, symbolic, member, caller, *, allow_final=False):
+def _inherited_owner(sources, symbolic, member, caller, *, allow_final=False, dispatch=None):
     """Find the first class declaration without changing the symbolic receiver."""
     cls, seen, hierarchy = symbolic, set(), []
     package = (caller['origin']['loader'], caller['Class'].rpartition('/')[0])
@@ -68,11 +68,15 @@ def _inherited_owner(sources, symbolic, member, caller, *, allow_final=False):
             break
         cls = sources.lookup(origin['loader'], raw.parent)
         require(cls and cls['name'] == raw.parent, 'Missing superclass')
-    return _default_owner(sources, hierarchy, member)
+    # Interface methods cannot be final. Resolve them at the virtual site,
+    # where the original dispatch record and receiver table are available.
+    if allow_final:
+        return None
+    return _interface_owner(sources, hierarchy, member, dispatch)
 
 
-def _default_owner(sources, hierarchy, member):
-    """Resolve a class Methodref to a unique maximally specific interface default."""
+def _interface_owner(sources, hierarchy, member, dispatch):
+    """Resolve the declaration used by a class Methodref (JVMS 5.4.3.3)."""
     parents, declarations, active = {}, {}, set()
 
     def visit(owner, name):
@@ -106,8 +110,30 @@ def _default_owner(sources, hierarchy, member):
             visit(cls, name)
     shadowed = set().union(*(parents[uid] for uid in declarations))
     concrete = [owner for uid, (owner, abstract) in declarations.items() if uid not in shadowed and not abstract]
-    require(len(concrete) == 1, 'Missing or ambiguous inherited interface default')
-    return concrete[0]
+    if concrete:
+        require(len(concrete) == 1, 'Ambiguous inherited interface defaults')
+        return concrete[0]
+    # hierarchy.rs iterates the maximal candidates in ascending class ID order.
+    # An abstract declaration identifies the slot, never a callable body.
+    candidates = declarations.keys() - shadowed
+    require(candidates and dispatch and not dispatch['interface']
+            and dispatch['resolved_owner'] == min(candidates)
+            and dispatch['symbolic_owner'] == dispatch['receiver_constraint'] == hierarchy[0]['id'],
+            'Missing or inconsistent inherited interface declaration')
+    return declarations[min(candidates)][0]
+
+
+def check_abstract_dispatch(owner, method, code, uid, selected, table):
+    """Keep an abstract declaration out of both the Code set and concrete targets."""
+    require(owner['access'] & 0x400 and method['access'] & 0x401 == 0x401
+            and not method['access'] & (0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x100 | 0x800)
+            and code is None and str(uid) not in selected,
+            'Expected an uncompiled public abstract declaration')
+    require(table and table['resolved_method'] == uid and not table['interface']
+            and table['diagnostic'] is None and table['array_target'] is None
+            and uid not in V._receivers(table).values()
+            and all(r['target'] is not None or r['error'] for r in table['rows']),
+            'Invalid receiver table for an abstract declaration')
 
 
 def selected_inherited_final(sources, selected, caller, edge):
@@ -118,6 +144,8 @@ def selected_inherited_final(sources, selected, caller, edge):
     symbolic = sources.lookup(caller['origin']['loader'], ref['owner'])
     require(symbolic and symbolic['name'] == ref['owner'], 'Missing symbolic receiver')
     owner = _inherited_owner(sources, symbolic, ref, caller, allow_final=True)
+    if owner is None:
+        return None
     raw = sources.raw(owner)
     slot, = [i for i, m in enumerate(raw.methods)
              if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
@@ -161,7 +189,7 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
     dispatch = site['dispatch']
     require(symbolic and symbolic['id'] == dispatch['symbolic_owner']
             and not symbolic['access'] & 0x200 and not dispatch['interface'], 'Wrong symbolic class')
-    owner = _inherited_owner(sources, symbolic, member, caller) if inherited else symbolic
+    owner = _inherited_owner(sources, symbolic, member, caller, dispatch=dispatch) if inherited else symbolic
     require(owner['id'] == dispatch['resolved_owner'], 'Wrong declaring class')
     if inherited:
         require(dispatch['receiver_constraint'] == symbolic['id'], 'Wrong inherited receiver constraint')
@@ -176,6 +204,9 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
     require(table['id'] == site['table'] and table['resolved_method'] == site['resolved_method']
             and not table['interface'] and table['diagnostic'] is None,
             'Unexpected virtual receiver table')
+    if inherited and method['access'] & 0x400:
+        check_abstract_dispatch(owner, method, declaration.code(method), site['resolved_method'],
+                                selection['selected_methods'], table)
     current = selection['selected_dispatch_sites'].get(label)
     installed = selection['selected_dispatch_tables'].get(str(site['table']))
     require((current is None or (current == site and installed is not None))
@@ -196,6 +227,8 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
     result = dict(caller=caller['UID'], PC=op['pc'], site=label, table=site['table'],
                   member=member, site_selected=current is not None, table_selected=installed is not None,
                   groups=groups, error_rows=[r for r in table['rows'] if r['target'] is None])
+    if owner['access'] & 0x200 and method['access'] & 0x400:
+        result['abstract_interface_declaration'] = True
     if retained is not None:
         result['retained_object_table'] = retained
     if inherited:

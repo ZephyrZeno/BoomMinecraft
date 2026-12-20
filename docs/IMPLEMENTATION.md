@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 抽象方法解析和静态字段初始化（v1276）
+
+[虚调用解析器](../scripts/original-virtual-receiver-batch.py)现在能处理两种继承路径。Guava 的 `ImmutableMap.size()` 对应接口 `Map` 的抽象声明，`ImmutableList.size()` 则来自抽象父类。两种调用都保留 `invokevirtual` 和原始接收者类型约束。编译器通过分派表寻找具体实现，并拒绝把抽象声明当作可执行方法。相关规则见 [JVMS 方法解析](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.4.3.3)和[方法选择](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.4.6)。
+
+[依赖选择](../scripts/original-direct-virtual-batch.py)会逐行比较新表与已有接口表。所有新调用点都排除某个实现，且它已有诊断入口时，本轮可以跳过编译该实现。这样保留了完整的接收者表和错误行，避免递归编译 1,094 个无关实现。[补齐初始化依赖](../scripts/original-entry-diagnostic-batch.py)后，编译请求从 29 个方法增加到 41 个。
+
+[链接验证](../scripts/original-initialized-methods-linked.py)增加了静态 `long` 常量写入和初始化器复用已有静态方法的检查。已核对两个常量的值和写入地址、6 个静态字段、7 个新增根槽，以及 51 处调用。4,284 项回归测试和 241 项专项测试均通过，两个测试集有重叠。
+
 ## 复用已有分派表的静态回调（v1275）
 
 [静态回调链接检查](../scripts/original-static-lambda-implementation-linked.py)新增 `project_retained`。它将独立编译的方法与合并后的目标文件逐一核对。多条 `invokevirtual` 指令可以共用一个调用入口，每条指令仍须匹配原始字节码位置、接收对象类型和方法。复用已有分派表时，检查会比较表中所有行和目标方法，并确认合并后的外部符号及类型约束符合原始绑定。

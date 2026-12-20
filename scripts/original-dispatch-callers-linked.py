@@ -14,6 +14,14 @@ def require(value, message):
         raise ValueError(message)
 
 
+def _virtual_reader():
+    spec = spec_from_file_location('linked_virtual_reader',
+                                   Path(__file__).with_name('original-virtual-receiver-batch.py'))
+    virtual = module_from_spec(spec)
+    spec.loader.exec_module(virtual)
+    return virtual
+
+
 def _inherited_virtual(sources, method, call, site, selection, retained_dispatch):
     """Resolve a Methodref whose symbolic class inherits the named instance method."""
     require(sources is not None, 'Original hierarchy required for inherited virtual calls')
@@ -43,16 +51,13 @@ def _inherited_virtual(sources, method, call, site, selection, retained_dispatch
             slot, target = hits[0]
             break
         if not raw.parent:
-            # The class Methodref keeps invokevirtual even when an interface
-            # supplies the maximally specific default implementation.
-            spec = spec_from_file_location('linked_virtual_defaults',
-                                           Path(__file__).with_name('original-virtual-receiver-batch.py'))
-            virtual = module_from_spec(spec)
-            spec.loader.exec_module(virtual)
-            cls = virtual._default_owner(sources, hierarchy, member)
+            # The class Methodref keeps invokevirtual for both abstract
+            # interface declarations and inherited defaults.
+            virtual = _virtual_reader()
+            cls = virtual._interface_owner(sources, hierarchy, member, dispatch)
             cid, origin = cls['id'], cls['origin']
             require(dispatch['receiver_constraint'] == hierarchy[0]['id'] and not dispatch['interface'],
-                    'Default implementation must preserve the symbolic class receiver')
+                    'Interface declaration must preserve the symbolic class receiver')
             raw = sources.raw(cls)
             (slot, target), = [(i, m) for i, m in enumerate(raw.methods)
                                if (m['name'], m['descriptor']) == (member['name'], member['descriptor'])]
@@ -66,6 +71,16 @@ def _inherited_virtual(sources, method, call, site, selection, retained_dispatch
             'Inherited method resolution differs')
     code = raw.code(target)
     chosen = selection['selected_methods'].get(str(uid))
+    if target['access'] & 0x400:
+        if not cls['access'] & 0x200:
+            virtual = _virtual_reader()
+        require(raw.access == cls['access'] and not dispatch['interface']
+                and dispatch.get('receiver_constraint') == hierarchy[0]['id'],
+                'Wrong abstract declaration or symbolic receiver')
+        table = selection.get('selected_dispatch_tables', {}).get(str(site['table']))
+        require(table and table['id'] == site['table'], 'Missing abstract dispatch table')
+        virtual.check_abstract_dispatch(cls, target, code, uid, selection['selected_methods'], table)
+        return dict(owner=cid, method=uid, Code_SHA256=None, selected=False, abstract=True)
     require(code, 'Expected an original Java declaration')
     digest = sha256(code['bytes']).hexdigest()
     if chosen is not None:

@@ -60,6 +60,70 @@ class NestedCalls(unittest.TestCase):
         self.assertTrue(all(not s['table_selected'] for s in plan['virtual_sites']))
         self.assertRaises(ValueError, self.scan, 2, reuse_virtual_tables=True)
 
+    def mirrored_abstract_table(self):
+        f = self.sources
+        base = f.files['Base']
+        base.cls['method_ids'].clear()
+        base.methods.clear()
+        base.bodies.clear()
+        base.parent, base.interfaces = None, ['Measure']
+        interface = fixtures.ClassFile('Measure', 8, [(3, 'read', '()V', 0x401, None)])
+        interface.access = interface.cls['access'] = 0x601
+        interface.interfaces = []
+        f.files[interface.name] = interface
+        f.classes.append(interface.cls)
+        f.sites[self.label]['dispatch'] = dict(symbolic_owner=1, resolved_owner=8,
+                                                resolved_index=0, receiver_constraint=1, interface=False)
+        f.types = {cls['id']: dict(id=cls['id'], name=cls['name'], kind=1, defining_loader='bootstrap',
+                                   source_sha256=cls['origin']['sha256'],
+                                   ancestors=[1, 8] if cls['id'] == 2 else [8])
+                   for cls in f.classes}
+        mirror = dict(deepcopy(f.table), id=18, interface=True)
+        f.reader.table = {8: f.table, 18: mirror}.__getitem__
+        f.selection.update(selected_dispatch_sites={}, selected_dispatch_tables={'18': deepcopy(mirror)},
+                           unprovided_diagnostic_symbols=['boom_m4', 'boom_m5'])
+        return mirror
+
+    def mirrored_scan(self):
+        return self.scan(follow_inherited=True, reuse_virtual_tables=True)
+
+    def test_new_abstract_site_reuses_only_incompatible_existing_stops(self):
+        self.mirrored_abstract_table()
+        before = deepcopy(self.sources.selection)
+        plan = self.mirrored_scan()
+        self.assertEqual(self.sources.selection, before)
+        self.assertEqual(plan['additional_virtual_ids'], [4])
+        site, = plan['virtual_sites']
+        self.assertEqual(site['shared_interface'], dict(table=18, receiver_constraint=1,
+                                                        compatible_receivers=[2], retained_targets=[5]))
+        self.assertEqual(site['error_rows'], [self.sources.table['rows'][-1]])
+        self.assertEqual([(r['UID'], r['status'], r['receivers']) for r in plan['dispatch_sources']],
+                         [(4, 'request', [2]), (5, 'retained', [3, 6]), (6, 'native', [4]),
+                          (7, 'selected', [5])])
+        self.assertFalse(plan['dispatch_rows_pruned'])
+        self.assertEqual(self.scan(follow_inherited=True)['additional_virtual_ids'], [4, 5])
+
+    def test_one_compatible_receiver_requires_the_shared_method(self):
+        self.mirrored_abstract_table()
+        self.sources.types[6]['ancestors'].insert(0, 1)
+        self.assertEqual(self.mirrored_scan()['additional_virtual_ids'], [4, 5])
+
+    def test_missing_diagnostic_or_mirror_still_requests_the_target(self):
+        self.mirrored_abstract_table()
+        self.sources.selection['unprovided_diagnostic_symbols'].remove('boom_m5')
+        self.assertEqual(self.mirrored_scan()['additional_virtual_ids'], [4, 5])
+        self.sources.selection['unprovided_diagnostic_symbols'].append('boom_m5')
+        self.sources.selection['selected_dispatch_tables'].clear()
+        self.assertEqual(self.mirrored_scan()['additional_virtual_ids'], [4, 5])
+
+    def test_changed_interface_source_or_receiver_identity_is_rejected(self):
+        mirror = self.mirrored_abstract_table()
+        mirror['rows'][-1]['error'] += 1
+        self.assertRaises(ValueError, self.mirrored_scan)
+        mirror['rows'][-1]['error'] -= 1
+        self.sources.types[3]['source_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.mirrored_scan)
+
     def test_reuse_still_checks_target_and_table_identity(self):
         self.assertRaises(ValueError, self.scan, reuse_virtual_tables=1)
         self.sources.selection['selected_dispatch_tables']['8']['rows'].pop()

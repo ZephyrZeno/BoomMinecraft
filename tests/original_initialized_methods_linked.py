@@ -3,6 +3,7 @@ from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 
 spec = spec_from_file_location('initialized', Path(__file__).resolve().parents[1] /
@@ -67,6 +68,33 @@ class InitializerBatch(unittest.TestCase):
                 self.plans['10'] = [dict(self.call, **{key: value})]
                 self.assertRaises(ValueError, self.check)
 
+    def test_retained_static_call_in_initializer(self):
+        previous = {'25': self.selected['11']}
+        self.call.update(kind='selected', target=25, label='boom_m25')
+
+        def check():
+            return M.partition(self.methods, self.plans, self.selected, [self.state],
+                               dict(descriptors=self.descriptors), previous=previous)
+
+        self.assertEqual(check(), ([self.helper], {10: self.state}))
+        self.assertRaises(ValueError, self.check)
+        for key, value in [('class_id', 4), ('descriptor', '(I)V'), ('name', 'other'), ('code_sha256', '')]:
+            with self.subTest(key=key):
+                previous['25'] = dict(self.selected['11'], **{key: value})
+                self.assertRaises(ValueError, check)
+
+    def test_retained_target_requires_static_wrapper(self):
+        calls = [dict(target=25), dict(target=25)]
+        directory = dict(rows=[[25, 3, 9, 1, 'boom_m25', None]])
+        image = type('Image', (), dict(frames=[(100, 110, 0)]))()
+        with patch.object(M.MIXED.BATCH.DIRECTORY, 'verify', return_value=[dict(index=0, state=1)]), \
+                patch.object(M.MIXED.STATIC, 'static_entry', return_value='wrapper') as check:
+            self.assertEqual(M._retained_static_entries(image, {}, directory, {}, calls), ['wrapper'])
+            check.assert_called_once_with(image, {}, {100: 110}, dict(target=25, label='boom_m25', owner=3))
+            for flags in (1, 0x29, 0x109, 0x409):
+                directory['rows'][0][2] = flags
+                self.assertRaises(ValueError, M._retained_static_entries, image, {}, directory, {}, calls)
+
     def test_wrong_method_type(self):
         self.call['member']['descriptor'] = '(I)V'
         self.assertRaises(ValueError, self.check)
@@ -121,6 +149,46 @@ class LinkedInitializer(unittest.TestCase):
     def test_checked_call_and_failure_destination(self):
         self.assertEqual(self.check(), dict(UID=10, Class=3, entry_RVA=0x1000, call_RVA=0x102d,
                                            body_RVA=0x4000, done_RVA=0x1032))
+
+    def insert_store(self, bits, load):
+        self.state['fields'] = [dict(index=2, descriptor='J', constant=19, initial_bits=bits,
+                                     declared_storage_bytes=8, access=26, reference=False)]
+        self.symbols['boom_s3_2'] = 0x5000
+        size = len(load) + 7
+        for offset in (17, 27, 46):
+            self.code[offset] -= size
+        displacement = 0x5000 - (0x1000 + 14 + size)
+        self.code[14:14] = load + b'\x48\x89\x05' + displacement.to_bytes(4, 'little')
+        self.frames[0x1000] += size
+
+    def test_long_constant_before_dependency_call(self):
+        self.insert_store(0, bytes.fromhex('48c7c0 00000000'))
+        self.assertEqual(self.check()['call_RVA'], 0x103b)
+        for i in range(14, 28):
+            with self.subTest(offset=i):
+                self.code[i] ^= 1
+                self.assertRaises(ValueError, self.check)
+                self.code[i] ^= 1
+        self.symbols['boom_s3_2'] += 8
+        self.assertRaises(ValueError, self.check)
+
+    def test_long_constant_must_fit_short_encoding(self):
+        self.insert_store(2**64 - 1, bytes.fromhex('48c7c0 ffffffff'))
+        self.check()
+        self.state['fields'][0]['initial_bits'] = 2**32 - 1
+        self.assertRaises(ValueError, self.check)
+
+    def test_full_width_constant_and_storage_kind(self):
+        self.insert_store(2**63, bytes.fromhex('48b8 0000000000000080'))
+        self.check()
+        field = self.state['fields'][0]
+        for name, value in [('reference', True), ('access', 2), ('declared_storage_bytes', 4),
+                            ('descriptor', 'D'), ('index', -1), ('constant', 0), ('initial_bits', 2**64)]:
+            with self.subTest(name=name):
+                self.state['fields'] = [dict(field, **{name: value})]
+                self.assertRaises(ValueError, self.check)
+        self.state['fields'] = [field, field]
+        self.assertRaises(ValueError, self.check)
 
     def test_long_branch(self):
         self.code[33:35] = bytes.fromhex('0f850f000000')

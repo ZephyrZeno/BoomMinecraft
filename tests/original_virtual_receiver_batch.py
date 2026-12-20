@@ -58,6 +58,26 @@ class DefaultResolution(unittest.TestCase):
         self.add('Child', ['Parent'], 0x401)
         self.assertRaises(ValueError, self.resolve)
 
+    def abstract_owner(self, uid):
+        dispatch = dict(symbolic_owner=0, receiver_constraint=0, resolved_owner=uid, interface=False)
+        return M._inherited_owner(self.sources, self.host, self.ref, self.caller, dispatch=dispatch)
+
+    def test_reabstracted_default_uses_child_slot_with_dispatch_evidence(self):
+        child = self.add('Child', ['Parent'], 0x401)
+        self.assertEqual(self.abstract_owner(child['id']), child)
+        self.assertRaises(ValueError, self.abstract_owner, self.base['id'])
+
+    def test_abstract_interface_ties_follow_rust_class_id_order(self):
+        self.raw['Parent'].methods[0]['access'] = 0x401
+        child = self.add('Child', [], 0x401)
+        self.raw['List'].interfaces.reverse()
+        self.assertEqual(self.abstract_owner(self.base['id']), self.base)
+        self.assertRaises(ValueError, self.abstract_owner, child['id'])
+
+    def test_unique_default_precedes_unrelated_abstract_member(self):
+        self.add('Child', [], 0x401)
+        self.assertEqual(self.resolve(), self.base)
+
     def test_conflicting_defaults(self):
         self.add('Child', [], 1)
         self.assertRaises(ValueError, self.resolve)
@@ -131,6 +151,58 @@ class VirtualGroup(unittest.TestCase):
     def scan(self):
         with patch.object(M.I, '_cache', return_value=self.reader):
             return M.discover(self, self.selection, self.stop)
+
+    def abstract_site(self):
+        owner = self.files['Base']
+        owner.access = owner.cls['access'] = 0x601
+        owner.interfaces = []
+        symbolic = self.files['AbstractBase'] = ClassFile('AbstractBase', 8, [])
+        symbolic.access = symbolic.cls['access'] = 0x421
+        symbolic.parent, symbolic.interfaces = None, ['Base']
+        host = self.files['Host']
+        host.refs[1] = dict(host.refs[1], owner=symbolic.name)
+        site = self.sites[self.anchor]
+        site['dispatch'].update(symbolic_owner=8, receiver_constraint=8)
+        self.selection['selected_dispatch_sites'][self.anchor] = deepcopy(site)
+        op = self.stop['caller']['operation']
+        caller = self.stop['caller']['original']
+        edge, _ = M.V.CALLS._resolve(self, self.selection['selected_methods'], caller, host, op)
+        self.assertIsNone(M.selected_inherited_final(self, self.selection['selected_methods'], caller, edge))
+        return lambda: M._site(self, self.selection, self.reader, caller, host, op, inherited=True)
+
+    def test_abstract_interface_keeps_virtual_overrides_and_error_rows(self):
+        site = self.abstract_site()()
+        self.assertEqual(site['inherited'], dict(symbolic_owner=8, resolved_owner=1,
+                                               resolved_index=0, resolved_method=3))
+        self.assertEqual(site['groups'], {4: [2], 5: [3, 6], 6: [4], 7: [5]})
+        self.assertEqual(site['error_rows'], [dict(receiver=7, target=None, error=13)])
+
+    def test_abstract_superclass_has_no_implementation_of_its_own(self):
+        read = self.abstract_site()
+        owner = self.files['Base']
+        owner.access = owner.cls['access'] = 0x421
+        child = self.files['AbstractBase']
+        child.parent, child.interfaces = 'Base', []
+        site = read()
+        self.assertNotIn('abstract_interface_declaration', site)
+        self.assertEqual(site['groups'], {4: [2], 5: [3, 6], 6: [4], 7: [5]})
+        self.table['rows'][0]['target'] = 3
+        self.selection['selected_dispatch_tables']['8'] = deepcopy(self.table)
+        self.assertRaises(ValueError, read)
+
+    def test_abstract_interface_cannot_supply_an_executable_target(self):
+        read = self.abstract_site()
+        self.table['rows'][0]['target'] = 3
+        self.selection['selected_dispatch_tables']['8'] = deepcopy(self.table)
+        self.assertRaises(ValueError, read)
+
+    def test_abstract_site_checks_constraint_and_original_class(self):
+        read = self.abstract_site()
+        self.sites[self.anchor]['dispatch']['receiver_constraint'] = 1
+        self.assertRaises(ValueError, read)
+        self.sites[self.anchor]['dispatch']['receiver_constraint'] = 8
+        self.files['Base'].bodies[0] = bytes.fromhex('b1')
+        self.assertRaises(ValueError, read)
 
     def test_shared_call_site_does_not_select_other_callers(self):
         prior = deepcopy(self.selection)

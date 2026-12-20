@@ -158,6 +158,75 @@ class DispatchCallers(unittest.TestCase):
         self.assertEqual(row['label'], 'boom_batch_call_12_2_182')
         self.assertEqual((row['inherited']['owner'], row['inherited']['method']), (10, 102))
 
+    def abstract_case(self):
+        raw = self.default_case()['raw']
+        raw.methods[0]['access'] = 0x401
+        raw.code = lambda method: None
+        self.selection['selected_methods'].pop('102')
+        table = dict(id=7, resolved_method=102, interface=False, array_target=None, diagnostic=None,
+                     rows=[dict(receiver=16, target=105, error=0), dict(receiver=17, target=None, error=14)])
+        self.selection['selected_dispatch_tables'] = {'7': table}
+        return table
+
+    def test_abstract_call_keeps_class_site_and_has_no_direct_code(self):
+        self.abstract_case()
+        self.plan = self.inherited_plan()
+        row = self.verify()[1]
+        self.assertEqual(row['label'], 'boom_batch_call_12_2_182')
+        self.assertEqual(row['inherited'], dict(owner=10, method=102, Code_SHA256=None,
+                                                selected=False, abstract=True))
+
+    def abstract_superclass_case(self):
+        table = self.abstract_case()
+        self.sources.classes[11]['raw'].parent = 'Base'
+        self.sources.classes[11]['raw'].interfaces = []
+        base = self.sources.classes[10]
+        base['access'] = base['raw'].access = 0x421
+        return table
+
+    def test_abstract_superclass_keeps_virtual_dispatch(self):
+        self.abstract_superclass_case()
+        self.plan = self.inherited_plan()
+        self.assertEqual(self.verify()[1]['inherited'], dict(owner=10, method=102, Code_SHA256=None,
+                                                             selected=False, abstract=True))
+        self.site['dispatch']['receiver_constraint'] = 10
+        self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_abstract_superclass_cannot_be_a_concrete_target(self):
+        table = self.abstract_superclass_case()
+        table['rows'][0]['target'] = 102
+        self.assertRaises(ValueError, self.inherited_plan)
+        self.abstract_superclass_case()
+        self.sources.classes[10]['raw'].code = lambda method: {'bytes': b'\xb1'}
+        self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_abstract_superclass_requires_original_abstract_flags(self):
+        for flags in (0x411, 0x501, 0x421, 0x401 | 8):
+            with self.subTest(flags=flags):
+                self.abstract_superclass_case()
+                self.sources.classes[10]['raw'].methods[0]['access'] = flags
+                self.assertRaises(ValueError, self.inherited_plan)
+        self.abstract_superclass_case()
+        self.sources.classes[10]['raw'].access = 0x21
+        self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_abstract_call_rejects_mismatched_or_missing_table(self):
+        for field, value in [('resolved_method', 107), ('id', 71), ('array_target', 102), ('interface', True)]:
+            with self.subTest(field=field):
+                self.abstract_case()[field] = value
+                self.assertRaises(ValueError, self.inherited_plan)
+        self.selection['selected_dispatch_tables'].clear()
+        self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_abstract_call_rejects_direct_alias_and_invalid_rows(self):
+        self.abstract_case()
+        self.selection['selected_methods']['102'] = {}
+        self.assertRaises(ValueError, self.inherited_plan)
+        for field, value in [('target', 102), ('receiver', 17), ('target', None)]:
+            with self.subTest(field=field):
+                self.abstract_case()['rows'][0][field] = value
+                self.assertRaises(ValueError, self.inherited_plan)
+
     def test_default_cannot_change_symbolic_receiver(self):
         self.default_case()
         for cid in (10, 11):

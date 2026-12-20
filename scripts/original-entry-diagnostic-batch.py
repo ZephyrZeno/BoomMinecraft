@@ -102,6 +102,51 @@ def prepare(sources, selection, stop, *, max_methods=512):
     return batch
 
 
+def complete_selection(sources, selection, stop, initial, delta, lazy, *, max_methods=512):
+    """Reconcile class initialization with the original entry and all new virtual sites."""
+    require(initial['compiler_requests'] == REPLAY.requests(stop, initial),
+            'Initial request differs from the observed stop')
+    initializers = _load('original-initializer-dispatch-batch')
+    complete = initializers.complete_initializers(sources, selection, initial, delta,
+                                                  max_methods=max_methods)
+    methods = complete['original_method_roots']
+    # A new initializer can call a previously unseen virtual site. Run the
+    # same resolver again with the entire original prefix in its original order.
+    extra = [{k: v for k, v in row.items() if k not in ('loader', 'owner')} for row in methods[1:]]
+    batch = BATCH.partition(sources, selection, stop, max_methods=max_methods,
+                            reuse_virtual_tables=True, extra_roots=extra)
+    require(batch['original_method_roots'] == methods and not batch['deferred_UIDs'],
+            'Initializer dispatch requires more original methods')
+    batch.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
+                 entry=stop['actual_observation'], implicit_initializer_ids=complete['implicit_initializer_ids'],
+                 initializer_method_ids=complete['initializer_method_ids'])
+    requests = REPLAY.requests(stop, batch)
+    changes = delta['source_map_additions']
+    expected = {str(r['method_id']): dict(class_id=r['class_id'], name=r['name'],
+                descriptor=r['descriptor'], source_sha256=r['class_sha256'], code_sha256=r['code_sha256'])
+                for r in requests}
+    require(requests[:len(initial['compiler_requests'])] == initial['compiler_requests']
+            and expected == changes['selected_methods'], 'Selector changed original Class or Code')
+
+    cache = BATCH.Q.V.I._cache(sources)
+    pending = initializers.R.targets(changes, selection, methods, cache)
+    require(sorted(lazy) == sorted(f'boom_m{uid}' for uid in pending),
+            'Pending receiver inventory differs from the selection')
+    sites = changes['selected_dispatch_sites']
+    new_labels = {v['site'] for v in batch['virtual_sites'] if not v['site_selected']}
+    new_labels.update(batch['required_interface_sites'])
+    require(new_labels == sites.keys() and all(cache.site(k) == v for k, v in sites.items()),
+            'New virtual sites differ from the complete batch')
+    # A method outside the class constraint at one site may be callable at
+    # another. Every site using the new table must independently exclude it.
+    for site in batch['virtual_sites'] + batch['verified_interface_calls']:
+        retained = set(site.get('shared_interface', {}).get('retained_targets', ()))
+        require(all(uid in retained for uid, rows in pending.items()
+                    if any(r['table'] == site['table'] for r in rows)),
+                'A reachable receiver still requires compilation')
+    return dict(batch, compiler_requests=requests, retained_receiver_targets=sorted(pending))
+
+
 CONSTRUCTORS = _load('original-constructor-stop-batch')
 
 

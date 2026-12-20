@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import original_constructor_stop_batch as constructors
+from original_entry_dispatch_batch import ClassFile
 from original_method_replay_source import fixture
 
 
@@ -151,3 +152,61 @@ class ConstructorDiagnostic(unittest.TestCase):
 
     def test_rejects_partial_constructor_walk(self):
         self.assertRaises(ValueError, self.prepare, max_methods=1)
+
+
+class InitializerSelection(unittest.TestCase):
+    def setUp(self):
+        self.host = ClassFile('Owner', 0, [(3, 'entry', '()V', 1, 'b1'),
+                                           (4, '<clinit>', '()V', 8, 'b80001 b1'),
+                                           (5, 'helper', '()V', 10, 'b1')])
+        self.host.refs[1] = dict(owner='Owner', name='helper', descriptor='()V', interface=False)
+        self.classes = [self.host.cls]
+        self.selection = dict(selected_methods={}, selected_dispatch_tables={}, dispatch_rows_pruned=False)
+        target = M.CODE._method(self, self.host.cls, 0, {})[0]
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True, target=target,
+                         diagnostic=dict(canonical_symbol='boom_m3'), actual_build='build', actual_PE='pe',
+                         actual_observation='entry')
+        with patch.object(M.BATCH.Q.V.I, '_cache', return_value={}):
+            self.initial = M.prepare(self, self.selection, self.stop)
+        methods = {str(uid): self.host.selection(i) for i, uid in enumerate([3, 4, 5])}
+        state = dict(class_id=0, name='Owner', source_sha256=self.host.cls['origin']['sha256'],
+                     initializer=dict(method=4, assembly_emitted=True, code_sha256=methods['4']['code_sha256']))
+        self.delta = dict(verified_unchanged_prefix_and_explicit_additions=True, new_Class_states=[state],
+                          new_method_ids=[3, 4, 5], source_map_additions=dict(selected_methods=methods,
+                          selected_dispatch_tables={}, selected_dispatch_sites={}))
+
+    def lookup(self, loader, name):
+        if (loader, name) == ('bootstrap', 'Owner'):
+            return self.host.cls
+
+    def raw(self, cls):
+        self.assertEqual(cls, self.host.cls)
+        return self.host
+
+    def complete(self, lazy=(), limit=3):
+        with patch.object(M.BATCH.Q.V.I, '_cache', return_value={}):
+            return M.complete_selection(self, self.selection, self.stop, self.initial, self.delta, lazy,
+                                        max_methods=limit)
+
+    def test_initializer_and_helper_join_one_request(self):
+        before = deepcopy((self.initial, self.delta))
+        result = self.complete()
+        self.assertEqual([r['method_id'] for r in result['compiler_requests']], [3, 4, 5])
+        self.assertEqual(result['implicit_initializer_ids'], [4])
+        self.assertEqual(result['initializer_method_ids'], [4, 5])
+        self.assertEqual(result['calls'][0]['target'], 5)
+        self.assertEqual(before, (self.initial, self.delta))
+        self.assertFalse(result['compiled'] or result['executed'])
+
+    def test_incomplete_request_or_unexplained_stop_fails(self):
+        self.assertRaises(ValueError, self.complete, limit=2)
+        self.assertRaises(ValueError, self.complete, lazy=['boom_m6'])
+        self.initial['compiler_requests'][0]['descriptor'] = '()I'
+        self.assertRaises(ValueError, self.complete)
+
+    def test_original_helper_code_and_sites_must_match_selection(self):
+        additions = self.delta['source_map_additions']
+        with patch.dict(additions['selected_methods']['5'], code_sha256='0' * 64):
+            self.assertRaises(ValueError, self.complete)
+        additions['selected_dispatch_sites']['unrelated'] = {}
+        self.assertRaises(ValueError, self.complete)

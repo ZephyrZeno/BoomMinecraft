@@ -64,6 +64,50 @@ def _dispatch_layer(sources, selection, cache, callers, include_interfaces, foll
     return sites, methods
 
 
+def _shared_interface_targets(sources, selection, cache, site, diagnostics):
+    """Schedule by the symbolic class constraint while preserving the entire new table.
+
+    A class Methodref can resolve to an abstract interface slot. Its invokevirtual
+    table covers *all* implementations of that interface. Only reuse stops from
+    an already installed invokeinterface table with the exact same receiver rows.
+    """
+    inherited = site['inherited']
+    table = cache.table(site['table'])
+    mirrors = [row for row in selection['selected_dispatch_tables'].values()
+               if row['interface'] and row['resolved_method'] == inherited['resolved_method']
+               and row['diagnostic'] is None and row['array_target'] is None
+               and row['rows'] == table['rows']]
+    if not mirrors:
+        return set()
+    require(len(mirrors) == 1, 'Ambiguous retained interface table')
+    mirror, = mirrors
+    require(mirror['id'] != table['id'] and mirror == cache.table(mirror['id'])
+            and selection['selected_dispatch_tables'].get(str(mirror['id'])) == mirror,
+            'Retained interface table differs from original dispatch')
+    constraint = inherited['symbolic_owner']
+    admitted = []
+    targets = set()
+    for row in table['rows']:
+        cid = row['receiver']
+        cls, typ = sources.classes[cid], sources.types[cid]
+        require(typ['id'] == cls['id'] == cid and typ['kind'] == 1
+                and typ['name'] == cls['name'] and typ['defining_loader'] == cls['origin']['loader']
+                and typ['source_sha256'] == cls['origin']['sha256']
+                and inherited['resolved_owner'] in typ['ancestors'],
+                'Inconsistent original receiver type')
+        if cid == constraint or constraint in typ['ancestors']:
+            admitted.append(cid)
+            if row['target'] is not None:
+                targets.add(row['target'])
+    # One admissible receiver requires the implementation for its entire group.
+    retained = {uid for uid in site['groups'].keys() - targets
+                if str(uid) not in selection['selected_methods'] and f'boom_m{uid}' in diagnostics}
+    if retained:
+        site['shared_interface'] = dict(table=mirror['id'], receiver_constraint=constraint,
+                                        compatible_receivers=admitted, retained_targets=sorted(retained))
+    return retained
+
+
 def bind_inherited_finals(calls, final_calls):
     """Match inherited final declarations against the last complete direct walk."""
     pending = dict(final_calls)
@@ -113,6 +157,7 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     known = set(direct_ids)
     callers = direct['original_method_roots']
     final_calls = {}
+    diagnostics = None
     while callers:
         layer, methods = _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited,
                                          final_calls=final_calls)
@@ -120,6 +165,11 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
         previous_count = len(requested)
         for site in layer:
             signature = site['member']
+            shared = set()
+            if reuse_virtual_tables and not site['table_selected'] and site.get('abstract_interface_declaration'):
+                if diagnostics is None:
+                    diagnostics = set(selection.get('unprovided_diagnostic_symbols', ()))
+                shared = _shared_interface_targets(sources, selection, cache, site, diagnostics)
             for uid, receivers in site.pop('groups').items():
                 item, code = methods[uid]
                 require((item['name'], item['descriptor']) == (signature['name'], signature['descriptor'])
@@ -131,6 +181,8 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
                     status = 'native'
                 elif uid in known:
                     status = 'direct' if uid not in requested else 'request'
+                elif uid in shared:
+                    status = 'retained'
                 elif site['table_selected'] and (result is not direct or
                                                 (reuse_interface_tables if signature['interface'] else reuse_virtual_tables)):
                     status = 'retained'
