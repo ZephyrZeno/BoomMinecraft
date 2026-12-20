@@ -49,6 +49,30 @@ def reference_consumer(plan):
             == '(' + args[0] + ')V' and plan['implementation_member']['descriptor'] == target['descriptor'])
 
 
+def captured_biconsumer(plan):
+    """Two erased arguments follow the exact reference captures in the static call."""
+    if (plan.get('rule') != C.RULE or plan.get('sam_name') != 'accept'
+            or plan.get('interface', {}).get('name') != 'java/util/function/BiConsumer'):
+        return False
+    captures = plan.get('captures')
+    args = plan.get('instantiated_arguments')
+    if (not isinstance(captures, list) or not 1 <= len(captures) <= 14
+            or not isinstance(args, list) or len(args) != 2
+            or not all(isinstance(t, str) and C.reference(t) for t in captures + args)):
+        return False
+    member, handle = plan.get('implementation_member', {}), plan.get('implementation', {})
+    signature = '(' + ''.join(captures + args) + ')V'
+    return (plan.get('factory_descriptor') == '(' + ''.join(captures) + ')Ljava/util/function/BiConsumer;'
+            and plan.get('sam_descriptor') == '(Ljava/lang/Object;Ljava/lang/Object;)V'
+            and plan.get('sam_arguments') == ['Ljava/lang/Object;'] * 2
+            and plan.get('instantiated_descriptor') == '(' + ''.join(args) + ')V'
+            and plan.get('implementation_arguments') == captures + args
+            and all(plan.get(k + '_result') == 'V' for k in ('sam', 'instantiated', 'implementation'))
+            and handle.get('reference_kind') == 6 and handle.get('interface') is False
+            and handle.get('descriptor') == member.get('descriptor') == signature
+            and member.get('access', 0) & 0x508 == 8 and bool(member.get('code_sha256')))
+
+
 def reference_to_int(plan):
     """Match a noncapturing ToIntFunction with no boxing or numeric conversion."""
     obj = 'Ljava/lang/Object;'
@@ -242,7 +266,7 @@ def domain(plan):
         return interface_initializer_action(plan)
     if int_function(plan) or reference_to_int(plan):
         return True
-    if reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):
+    if captured_biconsumer(plan) or reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):
         return True
     return (plan['rule']in(C.RULE,SHARED_RULE,E.RULE)and plan['implementation']['reference_kind']==6
         and all(C.reference(t)or t in('I','F')for t in plan['captures'])

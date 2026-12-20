@@ -57,6 +57,9 @@ def call_bindings(sources, selection, methods, records, unit):
     replayed = {m['UID']: m for m in methods}
     require(len(exports) == len(unit['exports']) and len(replayed) == len(methods),
             'Repeated factory export or caller')
+    captured = None
+    if any(r['contract'].get('implementation', {}).get('reference_kind') == 9 for r in records):
+        captured = _load('original-captured-factories')
     labels, identities, bindings = set(), set(), {}
     for record in records:
         plan = record['contract']
@@ -66,10 +69,13 @@ def call_bindings(sources, selection, methods, records, unit):
                 'Absent or repeated factory entry')
         labels.add(label)
         blob = F.M.A.checked(record['class_file']).read_bytes()
-        callers = F.selected_callers(sources, plan, selection)
-        require(blob == F.generated_class(plan), 'Different generated factory class')
-        F.PROFILE.record_semantics(record, blob)
-        F.M.selected_member(plan['implementation_member'], selection)
+        if captured is not None:
+            callers = captured.replay_factory(sources, selection, record, blob, unit)
+        else:
+            callers = F.selected_callers(sources, plan, selection)
+            require(blob == F.generated_class(plan), 'Different generated factory class')
+            F.PROFILE.record_semantics(record, blob)
+            F.M.selected_member(plan['implementation_member'], selection)
         for m in record['methods']:
             uid = m['id']
             require(uid not in identities and f'boom_m{uid}' in exports and f'boom_m{uid}_body' in exports,
@@ -93,3 +99,33 @@ def call_bindings(sources, selection, methods, records, unit):
             used = True
         require(used, 'Factory without a replayed caller')
     return bindings
+
+
+def resolve(sources, selection, delta, frontiers, methods, records, unit):
+    """Replace new diagnostics only after matching every caller to a paired factory."""
+    bindings = call_bindings(sources, selection, methods, records, unit)
+    labels = {b['label'] for b in bindings.values()}
+    pending = selection['unprovided_diagnostic_symbols']
+    new = delta['new_diagnostic_symbols']
+    require(labels and labels <= set(new) and all(pending.count(k) == new.count(k) == 1 for k in labels)
+            and labels.isdisjoint(selection['selected_function_sha256']),
+            'Expected distinct newly requested factory imports')
+    rows = [r for r in frontiers['new_rows'] if r['symbol'] in labels]
+    require(len(rows) == len(labels) and {r['symbol'] for r in rows} == labels,
+            'Incomplete factory frontier')
+    for row in rows:
+        binding = row['binding']
+        caller = selection['selected_methods'].get(str(binding['caller_method']))
+        require(binding in bindings.values() and row['symbol'] == binding['label']
+                and row['kind'] == 'invokedynamic' and binding['caller_method'] in delta['new_method_ids']
+                and caller and row['class_id'] == binding['caller_class'] == caller['class_id']
+                and row['source_sha256'] == caller['source_sha256'],
+                'Original caller differs from the pending factory')
+    updated = dict(frontiers)
+    for key in ('rows', 'new_rows', 'retained_native_declarations'):
+        removed = [r for r in frontiers[key] if r['symbol'] in labels]
+        require(len(removed) == len(rows) and all(r in removed for r in rows),
+                'Missing or altered factory diagnostic')
+        updated[key] = [r for r in frontiers[key] if r['symbol'] not in labels]
+    remaining = [k for k in pending if k not in labels]
+    return dict(selection, unprovided_diagnostic_symbols=remaining), updated, bindings

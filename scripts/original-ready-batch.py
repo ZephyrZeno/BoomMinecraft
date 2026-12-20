@@ -486,9 +486,47 @@ def _implicit_classes(delta, methods, storage):
     return hidden, thunks, cells, dependencies
 
 
+def _factory_imports(methods, units, bindings):
+    """Check every original factory call against its instruction and caller object."""
+    if not bindings:
+        return set()
+    labels = {b['label'] for b in bindings.values()}
+    imports = {u['UID']: set(u['imports']) for u in units}
+    seen = set()
+    for method in methods:
+        uid, cid = method['UID'], method['Class']
+        calls = [b for b in method['bindings'] if b['label'] in labels]
+        require(uid in imports and {b['label'] for b in calls} == imports[uid] & labels,
+                'Callback factory imported by the wrong object')
+        if not calls:
+            continue
+        code = bytes.fromhex(method['Code_hex'])
+        require(sha256(code).hexdigest() == method['Code_SHA256'], 'Original factory caller changed')
+        for op in IR.stream(code):
+            if op['opcode'] != 186:
+                continue
+            cp = op['operand']['Constant']
+            label = f'boom_batch_call_{cid}_{cp}_186'
+            if label not in labels:
+                continue
+            key = uid, op['pc']
+            expected = bindings.get(key)
+            require(expected and expected['label'] == label and expected in calls
+                    and expected['caller_method'] == uid and expected['caller_class'] == cid
+                    and expected['opcode'] == 186 and expected['constant'] == cp
+                    and expected['kind'] == 'invokedynamic' and not expected['implemented']
+                    and code[op['pc'] + 3:op['pc'] + 5] == bytes(2),
+                    'Different generated factory or caller position')
+            calls.remove(expected)
+            seen.add(key)
+        require(not calls, 'Unused factory binding')
+    require(seen == bindings.keys(), 'Missing assembled factory caller')
+    return labels
+
+
 def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=None,
          observed_stop=None, retained_dispatch=None, constructors=None, incoming_context=None,
-         concat_data=None, concat_contract=None, class_storage=None):
+         concat_data=None, concat_contract=None, class_storage=None, factory_bindings=None):
     """Separate internal calls, existing imports, pending entries and new definitions."""
     ids = delta['new_method_ids']
     require(ids and all(type(uid) is int and uid >= 0 for uid in ids)
@@ -529,7 +567,10 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
                 and sorted(r['symbol'] for r in constructors['retirement']['retired']) == pending
                 and sorted(f"boom_m{s['row']['method']}" for s in constructors['linked']['sites']) == ctor,
                 'Wrong constructor evidence')
-    missing = adapters | (cells & {s for u in machine['units'] for s in u['imports']})
+    factories = _factory_imports(methods, machine['units'], factory_bindings)
+    require(factories.isdisjoint(adapters | additions['selected_function_sha256'].keys()),
+            'Factory conflicts with original code or concat data')
+    missing = adapters | factories | (cells & {s for u in machine['units'] for s in u['imports']})
     require(machine['verified'] and machine['complete_COFF_equal'] and not machine['diagnostic_imports']
             and machine['all_imports_resolved'] is (not missing)
             and sorted(machine['absent_imports']) == sorted(missing)
@@ -545,7 +586,7 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
                 'Expected an independently assembled entry and body')
         imports.update(unit['imports'])
     external = imports - exports
-    require(not imports & (hidden | thunks) and sorted(external - cells) == sorted(machine['available_imports']),
+    require(not imports & (hidden | thunks) and sorted(external - cells - factories) == sorted(machine['available_imports']),
             'Incomplete external imports or direct initializer call')
     external.update(dependencies)
     needed = _concat_imports(additions, concat_data, concat_contract, methods, machine['units'])
@@ -576,7 +617,8 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
 def project(delta, machine, methods, selection, replayed, combined, *,
             directory_source, directory, diagnostics, frame_unit, contracts, retained_literals=None,
             inline_handlers=None, observed_stop=None, retained_dispatch=None, constructor_sources=None,
-            incoming_dispatch=None, concat_data=None, concat_contract=None, class_storage=None):
+            incoming_dispatch=None, concat_data=None, concat_contract=None, class_storage=None,
+            factory_sources=None):
     """Produce one coherent change to the method directory, diagnostic bank and frame data."""
     constructors = None
     states = delta['new_Class_states']
@@ -586,8 +628,16 @@ def project(delta, machine, methods, selection, replayed, combined, *,
     if constructor_sources is not None:
         constructors = project_constructors(selection, methods, new_owners={s['class_id'] for s in states},
                                              **constructor_sources)
+    factory_bindings = None
+    if factory_sources is not None:
+        sources, records, unit = factory_sources
+        providers = load('original-entry-target-factories')
+        factory_bindings = providers.call_bindings(sources, selection, methods, records, unit)
+        require(factory_bindings and not {b['label'] for b in factory_bindings.values()}.intersection(
+            selection['unprovided_diagnostic_symbols']), 'Unresolved factory in the selected program')
     batch = plan(delta, machine, methods, retained_literals=retained_literals,
                  concat_data=concat_data, concat_contract=concat_contract, class_storage=class_storage,
+                 factory_bindings=factory_bindings,
                  inline_handlers=inline_handlers, observed_stop=observed_stop, retained_dispatch=retained_dispatch,
                  constructors=constructors, incoming_context=(selection, diagnostics, incoming_dispatch)
                  if incoming_dispatch is not None else None)

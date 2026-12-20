@@ -34,7 +34,8 @@ def body(generated, sources):
               'Original ordinary static reference contract required')
     F.verify_contract(sources, original)
     int_callback = original['sam_result'] == 'I' and F.reference_to_int(original)
-    void_callback = handler or (original['sam_result'] == 'V' and F.reference_consumer(original))
+    void_callback = handler or (original['sam_result'] == 'V' and (
+        F.reference_consumer(original) or F.captured_biconsumer(original)))
     try:
         host = sources.classes[original['host']['class_id']]
         target = sources.classes[original['implementation_member']['class_id']]
