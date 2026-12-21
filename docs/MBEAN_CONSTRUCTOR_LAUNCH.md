@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 流动水的状态定义（v1318）
+
+在三个独立目录中无账号运行原生 `nogui`，均越过上次的注册调用。三次都在 `Fluid.<init>` 偏移 28 的 `invokevirtual #54` 处记录诊断 67665，目标是 `WaterFluid$Flowing.createFluidStateDefinition`（方法 268249）。每次退出码均为 86，无超时，原生内存计数均为 1,401 次分配、1,401 次释放。服务端未就绪，未创建世界。
+
+下一批包含流动水的状态定义、`StateDefinition.Builder.add` 和 `validateProperty`。这三个方法共 260 字节、119 个字节码指令位置，已通过两次汇编比对，尚未链接运行。仍缺 14 个调用符号。另有一处偏移 2 的 `invokespecial` 引用 `WaterFluid`，原始类文件确认实现继承自 `FlowingFluid`（方法 268080），目前该目标仍指向诊断入口。
+
 ## 从默认状态读取推进到流体注册（v1317）
 
 在三个独立目录中无账号运行原生 `nogui`。三次都越过 `Fluid.<init>` 偏移 54，进入 `Registry.register` 后停在偏移 9 的 `invokeinterface #299`。诊断 128295 对应 `DefaultedMappedRegistry.register`（方法 488840）。三次均以退出码 86 结束，无超时，退出清理后的存活分配数为零。服务端尚未就绪，未创建世界。

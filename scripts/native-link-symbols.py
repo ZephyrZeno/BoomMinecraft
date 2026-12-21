@@ -3,6 +3,7 @@
 This accounts for strong MASM symbols and short code imports. Final addresses,
 relocations, unwind data and actual DLL binding still need the linked PE.
 """
+from hashlib import file_digest, sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
@@ -20,6 +21,80 @@ ARCHIVE = _load('windows-ordinal-import-source')
 LINK = _load('canonical-link-response')
 require = COFF.check
 STACK_HELPER = 'boom_java_check_deep_stack'
+
+
+_POSITION = re.compile(rb'[0-9a-fA-F]{4}:[0-9a-fA-F]{8}')
+_ADDRESS = re.compile(rb'[0-9a-fA-F]{16}')
+
+
+def _addresses(source):
+    """Read the two MSVC x64 symbol blocks in order, including duplicate static names."""
+    stage = 'header'
+    for line in source:
+        fields = line.split()
+        if not fields:
+            continue
+        if stage == 'header':
+            if fields == [b'Address', b'Publics', b'by', b'Value', b'Rva+Base', b'Lib:Object']:
+                stage = 'public'
+            continue
+        if stage == 'public' and fields[:3] == [b'entry', b'point', b'at']:
+            require(len(fields) == 4 and _POSITION.fullmatch(fields[3]), 'Invalid MAP entry point')
+            stage = 'entry'
+            continue
+        if stage == 'entry':
+            require(fields == [b'Static', b'symbols'], 'Missing static MAP symbols')
+            stage = 'static'
+            continue
+        require(len(fields) >= 4 and _POSITION.fullmatch(fields[0]) and _ADDRESS.fullmatch(fields[2]),
+                'Invalid x64 MAP symbol')
+        yield stage, fields[0], fields[1], fields[2], fields[3] == b'f'
+    require(stage == 'static', 'Incomplete x64 MAP')
+
+
+def retain_addresses(source, output):
+    """Keep the fields used for PE and function lookup while the full MAP is still available.
+
+    The linker writes to a fresh scratch directory next to the retained index.
+    The index keeps the original address columns in text form. Only the source
+    map contains library and object descriptions. No existing file is replaced.
+    """
+    source, output = Path(source), Path(output)
+    require(source.name == output.name and source.parent.parent == output.parent
+            and re.fullmatch(r'map-[a-z0-9_]+', source.parent.name)
+            and source.resolve(strict=True) == source and output.resolve() == output,
+            'Expected a local temporary MAP and a fresh sibling index')
+    counts = dict(public=0, static=0)
+    digest = sha256()
+    with source.open('rb') as original, output.open('xb') as index:
+        for stage, position, name, va, function in _addresses(original):
+            record = b' ' + position + b' ' + name + b' ' + va + (b' f\n' if function else b' -\n')
+            index.write(record)
+            digest.update(record)
+            counts[stage] += 1
+    require(counts['public'] > 0, 'No public MAP symbols')
+    with source.open('rb') as original, output.open('rb') as index:
+        for _, position, name, va, function in _addresses(original):
+            require(index.readline().split() == [position, name, va, b'f' if function else b'-'],
+                    'Address index differs from linker output')
+        require(not index.read(1), 'Unexpected address index suffix')
+    with source.open('rb') as original:
+        source_sha256 = file_digest(original, 'sha256').hexdigest()
+    return dict(verified=True, scratch=source.parent.name, original_sha256=source_sha256,
+                original_bytes=source.stat().st_size, index_bytes=output.stat().st_size,
+                index_sha256=digest.hexdigest(), counts=counts)
+
+
+def _map_output(parent):
+    retained = Path(parent['current_link_map']['path'])
+    projection = parent.get('map_projection')
+    if projection is None:
+        return str(retained)
+    digest = parent['current_link_map']['digest']
+    require(projection['verified'] is True and re.fullmatch(r'map-[a-z0-9_]+', projection['scratch'])
+            and digest['sha256'] == projection['index_sha256'] and digest['size'] == projection['index_bytes']
+            and retained == Path(parent['EXE']['path']).with_suffix('.map'), 'Changed MAP projection')
+    return str(retained.parent / projection['scratch'] / retained.name)
 
 
 def prepare(parent, guarded, libraries, output, *, checked, required_owners):
@@ -60,7 +135,7 @@ def prepare(parent, guarded, libraries, output, *, checked, required_owners):
     lines = raw[:-1].split('\n')
     prefix = [*LINK.PREFIXES['native'], *LINK.native_manifest_options()]
     require(lines[:len(prefix)+1] == prefix + ['/OUT:' + quote(old_output)]
-            and lines[-1] == '/MAP:' + quote(old_map), 'Different native response boundaries')
+            and lines[-1] == '/MAP:' + quote(_map_output(parent)), 'Different native response boundaries')
     result = prefix + ['/OUT:' + quote(output)]
     exports, flags = [], []
     index = lib = 0

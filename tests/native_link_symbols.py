@@ -22,6 +22,67 @@ def library(symbol='Api', flags=4, ordinal=0):
     return b'!<arch>\n' + header + data + b'\n' * (len(data) % 2)
 
 
+class AddressIndex(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        scratch = self.root / 'map-abc123'
+        scratch.mkdir()
+        self.original = scratch / 'game.map'
+        self.output = self.root / 'game.map'
+        self.content = (b' game\r\n Address Publics by Value Rva+Base Lib:Object\r\n'
+                        b' 0001:00000000   foo 0000000140001000 f   a.obj\r\n'
+                        b' 0002:00000020   bar 0000000140011020     b.obj\r\n'
+                        b' entry point at 0001:00000000\r\n Static symbols\r\n'
+                        b' 0001:00000400   foo 0000000140001400 f   local.obj\r\n')
+        self.original.write_bytes(self.content)
+
+    def retain(self):
+        return LINK.retain_addresses(self.original, self.output)
+
+    def test_public_and_private_names_keep_order_addresses_and_function_flags(self):
+        meta = self.retain()
+        self.assertEqual(meta['counts'], dict(public=2, static=1))
+        self.assertEqual(self.output.read_bytes(), b' 0001:00000000 foo 0000000140001000 f\n'
+                         b' 0002:00000020 bar 0000000140011020 -\n 0001:00000400 foo 0000000140001400 f\n')
+        self.assertEqual(self.original.read_bytes(), self.content)
+        self.assertEqual(meta['original_sha256'], LINK.sha256(self.content).hexdigest())
+        self.assertEqual(meta['index_sha256'], LINK.sha256(self.output.read_bytes()).hexdigest())
+        self.assertEqual(meta['index_bytes'], self.output.stat().st_size)
+        self.assertLess(meta['index_bytes'], meta['original_bytes'])
+
+    def test_original_response_path_is_bound_to_the_retained_file(self):
+        meta = self.retain()
+        parent = dict(current_link_map=dict(path=str(self.output),
+                      digest=dict(sha256=meta['index_sha256'], size=meta['index_bytes'])),
+                      EXE=dict(path=str(self.root / 'game.exe')), map_projection=meta)
+        self.assertEqual(LINK._map_output(parent), str(self.original))
+        for change in (dict(scratch='../other'), dict(scratch='map-a/../b'), dict(index_bytes=1),
+                       dict(index_sha256='0' * 64), dict(verified=False)):
+            self.assertRaises(ValueError, LINK._map_output, dict(parent, map_projection=dict(meta, **change)))
+
+    def test_incomplete_map_is_rejected(self):
+        for marker in (b'Address Publics', b'entry point at', b'Static symbols'):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                list(LINK._addresses(self.content.split(marker)[0].splitlines()))
+
+    def test_bad_address_and_missing_symbol_cannot_be_skipped(self):
+        for old, new in ((b'0000000140001000', b'1234'), (b'0002:00000020', b'0002:zzzzzzzz'),
+                         (b'foo', b''), (b'0000000140001400', b'000000014000140x')):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                list(LINK._addresses(self.content.replace(old, new).splitlines()))
+
+    def test_existing_index_is_never_overwritten(self):
+        self.output.write_bytes(b'previous')
+        self.assertRaises(FileExistsError, self.retain)
+        self.assertEqual(self.output.read_bytes(), b'previous')
+
+    def test_requires_matching_path_in_the_same_build(self):
+        self.assertRaises(ValueError, LINK.retain_addresses, self.original, self.root / 'other.map')
+        self.assertRaises(ValueError, LINK.retain_addresses, self.original, self.root.parent / 'game.map')
+
+
 class NativeLink(unittest.TestCase):
     def write(self, name, data):
         path = self.root / name
