@@ -119,6 +119,71 @@ def _loop_companion(sources, selection, stop, incoming, raw, body, limit):
         return None
     batch.Q.J._interface_operand(accept, body['bytes'], use['descriptor'])
     host = stop['context_location']['original']
+    return _schedule_loop_read(sources, selection, stop, incoming, host, raw, load, read, member, limit)
+
+
+def _iterator_read(ops, test):
+    """Match the fallthrough of a javac iterator loop at the recorded bytecode PC."""
+    index = {op['pc']: i for i, op in enumerate(ops)}
+    at = index.get(test['pc'])
+    require(at is not None and ops[at] == test, 'Iterator instruction differs from the original Code')
+    if not at or at + 4 >= len(ops):
+        return None
+    load, _, branch, again, read = ops[at-1:at+4]
+    if (test['opcode'] != 185 or branch['opcode'] != 153 or read['opcode'] != 185
+            or not all(op['opcode'] in (25, 42, 43, 44, 45) for op in (load, again))
+            or load['operand']['Local'] != again['operand']['Local']):
+        return None
+    after = index.get(branch['operand']['Branch'])
+    store = at + 4
+    if ops[store]['opcode'] == 192:  # optional checkcast
+        store += 1
+    if (after is None or after <= store + 1 or ops[store]['opcode'] not in (58, 75, 76, 77, 78)
+            or ops[after-1]['opcode'] != 167 or ops[after-1]['operand']['Branch'] != load['pc']):
+        return None
+    return load, read
+
+
+def _iterator_companion(sources, selection, stop, limit):
+    """Select next() from the same receiver set without inferring that the loop ran."""
+    witness = _load('original-int-getter-batch').invocation(stop)
+    if witness is None:
+        return None
+    position, location = witness
+    if not location or not location.get('operation') or not position:
+        return None
+    test, host = location['operation'], location['original']
+    member = location.get('member')
+    if (test['opcode'] != 185 or not member or not member.get('interface')
+            or (member['owner'], member['name'], member['descriptor']) != ('java/util/Iterator', 'hasNext', '()Z')):
+        return None
+    require(host['already_selected_Code'] and (host['UID'], test['pc']) == (position['UID'], position['PC']),
+            'Iterator call does not match the recorded position')
+    batch = ENTRY.DIAG.BATCH
+    _, _, raw, body = batch.Q.V.V._original(sources, host, selection['selected_methods'])
+    pair = _iterator_read(list(batch.Q.B.IR.stream(body['bytes'])), test)
+    if pair is None:
+        return None
+    load, read = pair
+    nxt = raw.member(read['operand']['Interface']['constant'])
+    if (not nxt.get('interface') or nxt['owner'] != member['owner'] or nxt['name'] != 'next'
+            or nxt['descriptor'] != '()Ljava/lang/Object;'):
+        return None
+    incoming = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, test)
+    if (incoming['member'] != member or not incoming['site_selected'] or not incoming['table_selected']
+            or not incoming['groups'].get(stop['target']['UID'])):
+        return None
+    plan = _schedule_loop_read(sources, selection, stop, incoming, host, raw, load, read, nxt, limit)
+    if plan is not None:
+        plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
+                    entry=stop['actual_observation'], incoming_interface=incoming)
+        plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
+def _schedule_loop_read(sources, selection, stop, incoming, host, raw, load, read, member, limit):
+    batch = ENTRY.DIAG.BATCH
+    desc = member['descriptor']
     peer = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, read)
     if not peer['site_selected'] or not peer['table_selected']:
         return None
@@ -151,7 +216,7 @@ def _loop_companion(sources, selection, stop, incoming, raw, body, limit):
         return None
     require([m['UID'] for m in plan['original_method_roots'][:2]] == [target['UID'], uid]
             and not plan['dispatch_rows_pruned'], 'Changed loop companion roots')
-    plan['loop_companion'] = dict(caller=host['UID'], predicate_PC=test['pc'], read_PC=read['pc'],
+    plan['loop_companion'] = dict(caller=host['UID'], predicate_PC=incoming['PC'], read_PC=read['pc'],
                                   local=load['operand']['Local'], receivers=sorted(receivers),
                                   target=uid, dispatch=peer, execution_inferred=False)
     return plan
@@ -348,6 +413,11 @@ def _group_methods(sources, selection, result, read_class, limit):
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
+    if (limit > 1 and not seed['calls'] and target.get('name') == 'hasNext'
+            and target['descriptor'] == '()Z' and not target['access'] & 0x50a):
+        batch = _iterator_companion(sources, selection, stop, limit)
+        if batch is not None:
+            return _expanded(result, batch, 'iterator-loop', limit)
     if not seed['calls'] and target['Code_length'] == 6 and target['descriptor'] == '()I':
         readers = _load('original-dispatch-readers')
         batch = readers.expand(sources, selection, stop, seed, limit)

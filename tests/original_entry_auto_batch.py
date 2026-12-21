@@ -410,6 +410,74 @@ class InterfaceLoop(unittest.TestCase):
         self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [4, 11, 12])
 
 
+class IteratorLoop(unittest.TestCase):
+    def setUp(self):
+        fx = self.loop = InterfaceLoop()
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        self.base = fx.base
+        files = self.base.fx.files
+        owner = 'java/util/Iterator'
+        api = files.pop('I')
+        api.name = api.cls['name'] = owner
+        files[owner] = api
+        for name in (owner, 'First', 'Observed', 'Native', 'Old'):
+            files[name].methods[0]['name'] = 'hasNext'
+        api.methods[1]['name'] = fx.obs.methods[1]['name'] = 'next'
+        fx.host.refs[1].update(owner=owner, name='hasNext')
+        fx.host.refs[4].update(owner=owner, name='next')
+        fx.host.methods[0]['descriptor'] = '(Ljava/util/Iterator;)V'
+        fx.obs.bodies[0] = bytes.fromhex('03 ac')
+        fx.selected['6'] = files['Old'].selection(0)
+        self.code = bytes.fromhex('2a b90001 0100 990010 2a b90004 0100 c00006 4c a7ffed b1')
+        fx.host.bodies[0] = self.code
+        fx.refresh()
+
+    def test_initializer_uses_the_deepest_caller_and_keeps_both_tables(self):
+        before = deepcopy(self.base.selection)
+        stop = self.base.stop
+        failure = dict(class_id=19, depth=8, kind=0xb001, PC=1, UID=1)
+        stop.update(failures=[dict(failure, depth=2, class_id=18, PC=0), failure],
+                    class_failure_locations={'19': stop['context_location']},
+                    original_Context=dict(UID=99, PC=0), context_location=None)
+        result = self.base.expand(2)
+        self.assertEqual(result['expansion'], 'iterator-loop')
+        plan = result['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [4, 11])
+        self.assertEqual(plan['incoming_interface']['table'], 7)
+        loop = plan['loop_companion']
+        self.assertEqual((loop['predicate_PC'], loop['read_PC'], loop['local']), (1, 10, 0))
+        self.assertEqual(loop['dispatch']['table'], 8)
+        self.assertEqual(loop['receivers'], [3])
+        self.assertFalse(loop['execution_inferred'] or plan['dispatch_rows_pruned'] or plan['link_ready'])
+        self.assertEqual(self.base.selection, before)
+        self.assertIs(self.base.expand(1), self.base.result)
+
+    def test_iteration_without_cast(self):
+        self.loop.host.bodies[0] = bytes.fromhex('2a b90001 0100 99000d 2a b90004 0100 4c a7fff0 b1')
+        self.loop.refresh()
+        self.assertEqual(self.base.expand()['expansion'], 'iterator-loop')
+
+    def test_changed_loop_keeps_the_original_request(self):
+        for at, byte in ((6, 154), (8, 15), (9, 43), (18, 87), (21, 238)):
+            with self.subTest(at=at):
+                self.loop.host.bodies[0] = self.code[:at] + bytes([byte]) + self.code[at+1:]
+                self.loop.refresh()
+                self.assertIs(self.base.expand(), self.base.result)
+
+    def test_changed_receiver_set_and_already_available_read(self):
+        self.loop.selected['11'] = self.loop.obs.selection(1)
+        self.assertIs(self.base.expand(), self.base.result)
+        del self.loop.selected['11']
+        for table in (self.base.tables[7], self.base.selection['selected_dispatch_tables']['7']):
+            table['rows'][4]['target'] = 4
+        self.assertIs(self.base.expand(), self.base.result)
+
+    def test_different_position_is_not_accepted(self):
+        self.base.stop['original_Context'] = dict(UID=1, PC=0)
+        self.assertRaises(ValueError, self.base.expand)
+
+
 class ForwardedReaders(unittest.TestCase):
     def setUp(self):
         loop = InterfaceLoop()

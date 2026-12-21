@@ -1,0 +1,98 @@
+"""Build a compact selection for original calls with existing class states.
+
+The caller supplies verified Class/Code replays and assembled entry/body
+procedures. This path handles ordinary diagnostic entries and pending
+constructors together. It cannot add dispatch sites, handlers or class state.
+"""
+from hashlib import sha256
+import importlib.util
+from pathlib import Path
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PATCH = _load('original-selection-patch')
+REPLAY = _load('original-selected-method-replay')
+require = PATCH.require
+
+
+def _index(rows, key):
+    result = {row[key]: row for row in rows}
+    require(len(result) == len(rows), 'Duplicate ' + key)
+    return result
+
+
+def create(parent, request, methods, procedures, *, ordinary, constructors, read):
+    """Join exact retirement proofs to source identities and return a reversible patch.
+
+    read verifies the locked reference. The input selection and the per-method
+    procedure maps are read-only. A subsequent link must check both directories.
+    """
+    require(request['verified'] and request['selection'] == parent and not request['dispatch_rows_pruned']
+            and not request['deferred_UIDs'] and not request['required_interface_sites']
+            and not request['required_interface_tables'], 'Unresolved dispatch or different parent')
+    previous = read(parent)
+    states = _index(previous['selected_classes'], 'class_id')
+    roots = _index(request['original_method_roots'], 'UID')
+    replay = _index(methods, 'UID')
+    require(roots and roots.keys() == replay.keys() == procedures.keys()
+            and all(type(uid) is int and 0 <= uid <= 0xffffffff for uid in roots),
+            'Expected exactly the requested original methods')
+    require(ordinary['verified'] and constructors['verified'], 'Unverified diagnostic retirement')
+    stubs = _index(ordinary['retired'], 'symbol')
+    pending = _index(constructors['retired'], 'UID')
+    require(set(pending) == {uid for uid, m in replay.items() if m['name'] == '<init>'}
+            and set(stubs) == {f'boom_m{uid}' for uid in roots.keys() - pending.keys()},
+            'Wrong retirement bank or incomplete replacements')
+    selection = dict(previous)
+    selected = selection['selected_methods'] = previous['selected_methods'].copy()
+    hashes = selection['selected_function_sha256'] = previous['selected_function_sha256'].copy()
+    exports = selection['exports'] = previous['exports'].copy()
+    entries = selection['requested_method_roots'] = previous['requested_method_roots'].copy()
+    missing = set(previous[PATCH.DIAGNOSTICS])
+    require(set(stubs) <= missing and not any(f'boom_m{n}' in missing for n in pending),
+            'Retired diagnostics are inconsistent with the parent')
+    selection[PATCH.DIAGNOSTICS] = sorted(missing - stubs.keys())
+    combined = {}
+    for uid, original in roots.items():
+        m = replay[uid]
+        cid, symbol = m['Class'], f'boom_m{uid}'
+        state = states.get(cid)
+        require(state and not state.get('diagnostic') and cid == original['ClassID']
+                and state['name'] == original['owner'] == original['Class']
+                and state['source_sha256'] == original['origin']['sha256'] == m['Class_SHA256']
+                and original['origin']['loader'] == original['loader']
+                and all(not original['origin'].get(k) for k in ('generated', 'transformed')),
+                'Unknown, changed or generated declaring class')
+        require(not original['already_selected_Code'] and str(uid) not in selected
+                and symbol not in exports and m['name'] != '<clinit>' and not m['access'] & 0x500
+                and all(original[k] == m[k] for k in ('name', 'descriptor', 'access', 'Code_SHA256'))
+                and not m['bindings'] and not m['deferred_types'] and not m['original_handlers'],
+                'Expected fresh direct Code without additional runtime data')
+        if uid in pending:
+            row = pending[uid]
+            require(row['symbol'] == symbol and row['Class'] == cid and row['slot'] == m['declared_slot']
+                    and row['descriptor'] == m['descriptor'] and row['original_Class_SHA256'] == m['Class_SHA256']
+                    and row['original_Code_SHA256'] == m['Code_SHA256']
+                    and row['Java_implementation_supplied'] is False and not m['access'] & 8,
+                    'Pending constructor differs from original Code')
+        else:
+            require(not stubs[symbol]['ordinary_factory'], 'Expected an original method diagnostic')
+        pair = procedures[uid]
+        require(set(pair) == {symbol, symbol + '_body'} and hashes.keys().isdisjoint(pair),
+                'Missing method body or existing definition')
+        selected[str(uid)] = dict(class_id=cid, name=m['name'], descriptor=m['descriptor'],
+                                  source_sha256=m['Class_SHA256'], code_sha256=m['Code_SHA256'])
+        entries.append(dict(loader=original['loader'], owner=original['owner'], name=m['name'],
+                            descriptor=m['descriptor'], method=uid, symbol=symbol))
+        exports.append(symbol)
+        hashes.update({name: sha256(body.encode('ascii')).hexdigest() for name, body in pair.items()})
+        combined.update(pair)
+    delta = PATCH.SOURCE.source_difference(previous, selection)
+    REPLAY.verify(delta, methods, procedures, combined)
+    return PATCH.create(parent, selection, read=read)
