@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对引用数组的读写和扩容（v1333）
+
+[数组操作检查工具](../scripts/original-array-steps-linked.py)从每条指令前后的引用栈位置推导操作数，在链接后的 x64 代码中核对 `aaload`、`aastore`、`arraylength` 和一维 `anewarray`。检查包括数组类型与类加载器、读写模式、索引和值的顺序、异常位置与清理入口。当前仅覆盖没有局部异常处理器、采用现有 Win64 栈帧布局的方法。
+
+`Reference2ObjectArrayMap.put` 已纳入原生映像。检查覆盖 20 次字段访问、3 次数组读取、5 次数组写入、2 次分配、1 次长度读取和 1 次 `findKey` 调用。两个数组的元素类型都来自原始常量池的 `java.lang.Object`。这些检查验证了生成的代码，不能据此判断本次启动是否实际触发扩容。
+
+当前映像纳入 116,298 个原版方法，链接 1,681 个对象，检查 138,074 处栈保护和 2,993,526 项引用。[新增 15 项测试](../tests/original_array_steps_linked.py)，整套 5,234 项通过。
+
 ## 核对集合遍历器的数组参数与继承字段（v1332）
 
 [数组参数检查工具](../scripts/original-array-constant-call.py)在链接后的 x64 代码中核对 `RegularImmutableSet.spliterator()`。该方法从偏移 8 取出 `elements`，用 `sipush` 压入 1,297，再调用已有的 `Spliterators.spliterator(Object[], int)`。检查覆盖有符号常量、传参顺序、静态方法的类初始化以及返回和异常路径。
