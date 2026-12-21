@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 验证返回迭代器的直接调用（v1338）
+
+[直接调用检查工具](../scripts/original-direct-return-bridge.py)核对 `aload_0`、`invokevirtual`、`areturn` 组成的无参桥接方法。它检查原始类、方法槽和代码摘要，要求类或目标方法带有 `final` 标志，并通过声明类的加载器检查返回类型是否可赋值。
+
+`Reference2ObjectArrayMap$EntrySet` 是最终类。它的 `Iterator` 桥接方法在偏移 1 直接调用返回 `ObjectIterator` 的同名实现。检查工具在链接后的 x64 代码中核对接收对象、空引用分支、调用目标、异常处理和引用返回值。
+
+本轮纳入 116,323 个原版方法，链接 1,690 个对象，核对 138,099 处栈保护和 2,994,469 项引用。[新增 16 项测试](../tests/original_direct_return_bridge.py)，共 5,335 项通过。
+
 ## 验证接口桥接方法的返回类型（v1337）
 
 [桥接方法检查工具](../scripts/original-interface-return-bridge.py)读取原始接口及方法槽，核对无参桥接方法的字节码、调用位置和分派表。它用声明类的加载器验证返回类型是否可赋值。本次涉及的 `Reference2ObjectMap.entrySet()` 通过 `invokeinterface` 调用返回 `ObjectSet` 的同名方法，调用方按 `Set` 接收结果。

@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 集合比较进入条目查找（v1338）
+
+三次隔离的无账号 `nogui` 启动都通过了 `AbstractCollection.containsAll(Collection)` 偏移 1 的 `iterator()` 调用。执行到偏移 25 时，`contains(Object)` 触发诊断 119899，目标为 `Reference2ObjectArrayMap$EntrySet.contains(Object)`。
+
+下一批包含该方法及其依赖 `Reference2ObjectArrayMap.get(Object)`。共 94 字节、50 个字节码位置，已生成汇编并逐一比对两份目标文件。两个接口调用沿用各有 618 行的 `Map.Entry` 分派表，保留每张表原有的错误行。两个虚调用分别选中 `containsKey` 和 `get`。这批代码尚未链接运行。
+
+三次均进入原版 `Main`，以 86 退出，没有超时。就绪类数分别为 3,391、3,392、3,390。每次跟踪的 1,401 次原生分配均已释放。未使用 JVM 回退，服务端尚未就绪，未创建世界或启动客户端。
+
 ## 集合比较开始获取条目迭代器（v1337）
 
 三次隔离的无账号 `nogui` 启动均越过上一版的 `entrySet()` 诊断，进入 `AbstractCollection.containsAll(Collection)`。原始偏移 1 的 `Collection.iterator()` 调用触发诊断 119902，待补方法为 `Reference2ObjectArrayMap$EntrySet.iterator()`，返回类型为 `Iterator`。
