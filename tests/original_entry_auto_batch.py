@@ -1052,6 +1052,125 @@ class CovariantBridges(unittest.TestCase):
             self.assertRaises(ValueError, self.group)
 
 
+class CheckedBridges(unittest.TestCase):
+    def setUp(self):
+        from original_entry_dispatch_batch import ClassFile
+        desc = '(LValue;)LText;'
+        caller = ClassFile('Check', 0, [(1, 'run', '(LBase;LValue;)V', 9, '2a2b b60002 57 b1')])
+        caller.refs[2] = dict(owner='Base', name='text', descriptor=desc, interface=False)
+        self.files = [caller, ClassFile('Base', 1, [(10, 'text', desc, 0x401, None)])]
+        self.rows = [dict(receiver=1, target=None, error=14)]
+        self.site = dict(label='boom_batch_call_0_2_182', caller_class=0, class_sha256=caller.cls['origin']['sha256'],
+                         caller_methods=[1], constant=2, opcode=182, table=5, resolved_method=10,
+                         diagnostic=None, descriptor=desc, dispatch=dict(symbolic_owner=1, resolved_owner=1,
+                         receiver_constraint=1, resolved_index=0, interface=False))
+        table = dict(id=5, interface=False, diagnostic=None, rows=self.rows, resolved_method=10, array_target=None)
+        sites, tables = {self.site['label']: self.site}, {5: table}
+        for cid in (2, 3, 4):
+            uid = 10 * cid
+            typed = f'(LKey{cid};)LText;'
+            raw = ClassFile(f'Owner{cid}', cid, [(uid, 'text', desc, 0x1041, '2a2b c00003 b60004 b0'),
+                                                 (uid + 1, 'text', typed, 1, '01 b0')])
+            raw.refs[4] = dict(owner=raw.name, name='text', descriptor=typed, interface=False)
+            raw.class_name = {3: f'Key{cid}'}.__getitem__
+            raw.code = lambda method, fn=raw.code: dict(fn(method), handlers=[])
+            self.files.append(raw)
+            self.rows.append(dict(receiver=cid, target=uid, error=0))
+            label = f'boom_batch_call_{cid}_4_182'
+            sites[label] = dict(self.site, label=label, caller_class=cid, class_sha256=raw.cls['origin']['sha256'],
+                                caller_methods=[uid], constant=4, descriptor=typed, table=cid, resolved_method=uid + 1,
+                                dispatch=dict(symbolic_owner=cid, resolved_owner=cid, resolved_index=1,
+                                              receiver_constraint=cid, interface=False))
+            tables[cid] = dict(table, id=cid, resolved_method=uid + 1,
+                               rows=[dict(receiver=cid, target=uid + 1, error=0)])
+        classes = [raw.cls for raw in self.files]
+        for c in classes:
+            c['origin']['source_id'] = 'classes'
+        types = {c['id']: dict(id=c['id'], kind=1, defining_loader='bootstrap', name=c['name'],
+                              ancestors=[1], source_sha256=c['origin']['sha256']) for c in classes[2:]}
+        self.sources = SimpleNamespace(classes=classes, types=types, raw=lambda c: self.files[c['id']],
+            lookup=lambda loader, name: next((c for c in classes if c['name'] == name), None),
+            assignable=lambda loader, src, dst: src.startswith('LKey') and dst == 'LValue;')
+        self.selection = dict(selected_methods={'1': caller.selection(0)}, dispatch_rows_pruned=False,
+            selected_classes=[dict(class_id=t['id'], name=t['name'], source_sha256=t['source_sha256'])
+                              for t in types.values()], selected_dispatch_sites={self.site['label']: self.site},
+            selected_dispatch_tables={'5': table}, unprovided_diagnostic_symbols=['boom_m20', 'boom_m30', 'boom_m40'])
+        self.batch = M.ENTRY.DIAG.BATCH
+        cache = SimpleNamespace(site=sites.__getitem__, table=tables.__getitem__)
+        patcher = patch.object(self.batch.Q.V.I, '_cache', return_value=cache)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        walker = self.batch.Q.B
+        host, _, code = walker._method(self.sources, classes[0], 0, self.selection['selected_methods'])
+        op = list(walker.IR.stream(code['bytes']))[2]
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True,
+            target=walker._method(self.sources, classes[3], 0, self.selection['selected_methods'])[0],
+            diagnostic=dict(canonical_symbol='boom_m30'), actual_observation='run',
+            actual_build='original', actual_PE='image', original_Context=dict(UID=1, PC=2),
+            context_location=dict(original=host, operation=op, member=caller.refs[2].copy()))
+        self.seed = M.ENTRY.DIAG.prepare(self.sources, self.selection, self.stop)
+        self.result = dict(kind='bytecode', stop=self.stop, request=self.seed)
+
+    def group(self, limit=16):
+        return M._group_methods(self.sources, self.selection, self.result, None, limit)
+
+    def test_original_order_and_unmodified_dispatch(self):
+        before = deepcopy(self.selection)
+        result = self.group()
+        self.assertEqual(result['expansion'], 'checked-bridges')
+        plan = result['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [30, 20, 40, 31, 21, 41])
+        self.assertEqual(plan['checked_bridges']['delegates'], [31, 21, 41])
+        self.assertFalse(plan['checked_bridges']['execution_inferred'])
+        self.assertEqual(self.selection, before)
+
+    def test_limit_never_splits_a_pair(self):
+        self.assertIs(self.group(3), self.result)
+        self.assertEqual(self.group(5)['request']['additional_virtual_ids'], [31, 21])
+        with patch.object(self.batch, 'partition', side_effect=self.batch.Q.BatchLimitExceeded):
+            self.assertIs(self.group(), self.result)
+
+    def test_wrong_cast_or_incompatible_type(self):
+        self.files[2].class_name = {3: 'Key4'}.__getitem__
+        self.assertEqual(self.group()['request']['direct_method_ids'], [30, 40])
+        self.sources.assignable = lambda *args: False
+        self.assertIs(self.group(), self.result)
+
+    def test_handler_and_non_bridge_stay_out(self):
+        with patch.dict(self.files[2].methods[0], access=1):
+            self.files[4].code = lambda m: dict(bytes=self.files[4].bodies[0], handlers=[{}])
+            self.assertIs(self.group(), self.result)
+
+    def test_inherited_row_and_selected_implementation(self):
+        self.rows[1]['target'] = 30
+        self.selection['selected_methods']['41'] = self.files[4].selection(1)
+        self.assertIs(self.group(), self.result)
+
+    def test_source_identity_and_layout(self):
+        self.files[2].cls['origin']['source_id'] = 'other'
+        self.assertEqual(self.group()['request']['direct_method_ids'], [30, 40])
+        with patch.dict(self.sources.types[4], ancestors=[]):
+            self.assertRaises(ValueError, self.group)
+
+    def test_changed_caller_or_duplicate_receiver(self):
+        with patch.dict(self.stop['original_Context'], PC=1):
+            self.assertRaises(ValueError, self.group)
+        self.rows.append(self.rows[1].copy())
+        self.assertRaises(ValueError, self.group)
+
+    def test_changed_observed_code_or_calls(self):
+        with patch.dict(self.seed['compiler_requests'][1], code_sha256='a' * 64):
+            self.assertRaises(ValueError, self.group)
+        with patch.dict(self.seed['calls'][0], PC=0):
+            self.assertRaises(ValueError, self.group)
+
+    def test_incomplete_interface_work_keeps_original_batch(self):
+        plan = self.group()['request']
+        for k in ('required_interface_sites', 'required_interface_tables', 'pending_interface_targets'):
+            with patch.object(self.batch, 'partition', return_value=dict(plan, **{k: [1]})):
+                self.assertIs(self.group(), self.result)
+
+
 class OverrideReaders(unittest.TestCase):
     def setUp(self):
         from original_entry_dispatch_batch import ClassFile

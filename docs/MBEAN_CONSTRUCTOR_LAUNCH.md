@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 已越过整数属性，停在映射键排序（v1327）
+
+三次独立的无账号 `nogui` 测试都进入原版 `Main`，越过上次的 `IntegerProperty.getName(Comparable)`。流体初始化期间，Guava 的 `ImmutableSortedMap.lambda$fromEntries$0` 在字节码偏移 23 调用 `Comparator.compare`，三次均报告 `NaturalOrdering.compare(Object, Object)` 缺失，诊断 61981。
+
+两个 `compare` 方法已通过配对汇编，已为 `Comparable.compareTo` 生成复用原有 2,392 行接口表的调用入口。下一步是将它们链接并重跑同一入口。
+
+三次均以 86 退出，无超时，就绪类数分别为 3,379、3,378、3,378。每次跟踪的 1,401 次原生分配均已释放。未使用 JVM 回退，服务端尚未就绪，未创建世界或启动客户端。
+
 ## 布尔属性已通过，停在整数属性（v1326）
 
 三次无账号的原生服务端 `nogui` 测试都进入原版 `Main`，越过布尔属性的名称读取。`StateDefinition.Builder.validateProperty` 的调用位置仍为偏移 108，实际分派目标已换成 `IntegerProperty.getName(Comparable)`，对应诊断 66907。整数属性的两个方法已完成配对汇编，尚待链接和运行。

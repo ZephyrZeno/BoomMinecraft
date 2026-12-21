@@ -1,6 +1,7 @@
 """Choose a compiler batch from an original Main report and its linked diagnostic bank."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import re
 
 
 def _load(name):
@@ -552,21 +553,11 @@ def _covariant_bridges(sources, selection, stop, seed, limit):
     return plan
 
 
-def _override_readers(sources, selection, stop, seed, site, location, limit):
-    """Group public reference readers on an installed invokevirtual table.
-
-    The symbolic declaration's slot belongs to the base class. Each concrete
-    implementation has its own slot and can return a more specific field type.
-    """
-    target, host, op = stop['target'], location['original'], location['operation']
+def _pending_overrides(sources, selection, target, site, location, getters):
+    """Yield each pending declaration once after checking the installed caller and receiver layouts."""
+    host, op = location['original'], location['operation']
     dispatch = site['dispatch']
     base = dispatch['symbolic_owner']
-    if (limit < 2 or op['opcode'] != 182 or base == target['ClassID']
-            or not target['descriptor'].startswith('()L') or site.get('diagnostic') is not None
-            or base != dispatch.get('resolved_owner') or base != dispatch.get('receiver_constraint')
-            or selection.get('dispatch_rows_pruned') is not False or seed['calls']):
-        return None
-    getters = _load('original-int-getter-batch')
     batch = ENTRY.DIAG.BATCH
     walker = batch.Q.B
     selected = selection['selected_methods']
@@ -579,10 +570,10 @@ def _override_readers(sources, selection, stop, seed, site, location, limit):
             and site['class_sha256'] == caller['origin']['sha256'] and host['UID'] in site['caller_methods']
             and caller['method_ids'].count(host['UID']) == 1 and table['id'] == site['table']
             and table['interface'] is dispatch['interface'] is False and table['diagnostic'] is None
-            and table['resolved_method'] == site['resolved_method'], 'Different override reader site')
+            and table['resolved_method'] == site['resolved_method'], 'Different override site')
     actual, raw, code = walker._method(sources, caller, caller['method_ids'].index(host['UID']), selected)
     require(actual == host and actual['already_selected_Code'] and code
-            and op in walker.IR.stream(code['bytes']), 'Changed override reader caller')
+            and op in walker.IR.stream(code['bytes']), 'Changed override caller')
     edge, _ = walker._resolve(sources, selected, actual, raw, op)
     member = dict(owner=owner['name'], name=target['name'], descriptor=target['descriptor'], interface=False)
     slot = dispatch['resolved_index']
@@ -590,13 +581,13 @@ def _override_readers(sources, selection, stop, seed, site, location, limit):
             and edge['defining_class'] == owner['id'] == base and site['descriptor'] == target['descriptor']
             and type(slot) is int and 0 <= slot < len(owner['method_ids'])
             and owner['method_ids'][slot] == edge['target'] == site['resolved_method'],
-            'Changed symbolic reader declaration')
+            'Changed symbolic override declaration')
     states = {s['class_id']: s for s in selection['selected_classes'] if not s.get('diagnostic')}
     pending = set(selection['unprovided_diagnostic_symbols'])
-    found, receivers = {}, set()
+    declarations, receivers = set(), set()
     for row in table['rows']:
         cid, uid = row['receiver'], row['target']
-        require(type(cid) is int and cid >= 0 and cid not in receivers, 'Repeated or invalid reader receiver')
+        require(type(cid) is int and cid >= 0 and cid not in receivers, 'Repeated or invalid override receiver')
         receivers.add(cid)
         if (row['error'] or uid is None or cid not in states or str(uid) in selected
                 or f'boom_m{uid}' not in pending):
@@ -609,13 +600,38 @@ def _override_readers(sources, selection, stop, seed, site, location, limit):
                 and cls['name'] == typ['name'] == state['name']
                 and typ['defining_loader'] == cls['origin']['loader']
                 and cls['origin']['sha256'] == state['source_sha256'] == typ['source_sha256']
-                and cls['method_ids'].count(uid) == 1 and uid not in found, 'Wrong reader owner or layout')
+                and cls['method_ids'].count(uid) == 1 and uid not in declarations, 'Wrong override owner or layout')
         index = cls['method_ids'].index(uid)
-        item, source, _ = walker._method(sources, cls, index, selected)
+        item, source, code = walker._method(sources, cls, index, selected)
         require(item['name'] == member['name'] and item['descriptor'] == member['descriptor'],
-                'Wrong reader override signature')
-        if getters.GETTER.reader(source, source.methods[index], sources=sources, public_loader=typ['defining_loader']):
-            found[uid] = item
+                'Wrong override signature')
+        declarations.add(uid)
+        yield item, source, index, code
+
+
+def _override_readers(sources, selection, stop, seed, site, location, limit):
+    """Group public reference readers on an installed invokevirtual table.
+
+    The symbolic declaration's slot belongs to the base class. Each concrete
+    implementation has its own slot and can return a more specific field type.
+    """
+    target, op = stop['target'], location['operation']
+    dispatch = site['dispatch']
+    base = dispatch['symbolic_owner']
+    if (limit < 2 or op['opcode'] != 182 or base == target['ClassID']
+            or not target['descriptor'].startswith('()L') or site.get('diagnostic') is not None
+            or base != dispatch.get('resolved_owner') or base != dispatch.get('receiver_constraint')
+            or selection.get('dispatch_rows_pruned') is not False or seed['calls']):
+        return None
+    getters = _load('original-int-getter-batch')
+    batch = ENTRY.DIAG.BATCH
+    selected = _pending_overrides(sources, selection, target, site, location, getters)
+    label = site['label']
+    found = {}
+    for item, source, index, _ in selected:
+        if getters.GETTER.reader(source, source.methods[index], sources=sources,
+                                 public_loader=item['origin']['loader']):
+            found[item['UID']] = item
     if found.pop(target['UID'], None) != target or not found:
         return None
     peers = sorted(found)[:limit - 1]
@@ -628,6 +644,94 @@ def _override_readers(sources, selection, stop, seed, site, location, limit):
     plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
                 override_readers=dict(site=label, table=site['table'], methods=peers, execution_inferred=False))
     plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
+def _checked_delegate(sources, selection, item, raw, code, erased, result):
+    """Recognize aload_0, aload_1, checkcast, invokevirtual, areturn."""
+    if (item['access'] != 0x1041 or item['Code_length'] != 9 or code['handlers']
+            or code['bytes'][:3] != b'\x2a\x2b\xc0' or code['bytes'][5] != 182 or code['bytes'][8] != 176):
+        return None
+    walker = ENTRY.DIAG.BATCH.Q.B
+    _, _, cast, invoke, _ = walker.IR.stream(code['bytes'])
+    narrowed = 'L' + raw.class_name(cast['operand']['Constant']) + ';'
+    if narrowed == erased or not sources.assignable(item['origin']['loader'], narrowed, erased):
+        return None
+    selected = selection['selected_methods']
+    edge, _ = walker._resolve(sources, selected, item, raw, invoke)
+    ref = edge['member']
+    if (edge['kind'] != 'virtual-dispatch' or edge['defining_class'] != item['ClassID']
+            or ref['owner'] != item['Class'] or ref['interface'] or ref['name'] != item['name']
+            or ref['descriptor'] != f'({narrowed}){result}' or str(edge['target']) in selected):
+        return None
+    cls = sources.classes[item['ClassID']]
+    delegate, _, body = walker._method(sources, cls, cls['method_ids'].index(edge['target']), selected)
+    if body is None or delegate['access'] != 1:
+        return None
+    return delegate['UID']
+
+
+def _checked_bridges(sources, selection, stop, seed, limit):
+    """Group sibling erasure bridges and their typed methods on one installed virtual table."""
+    target = stop['target']
+    if (limit < 4 or target.get('access') != 0x1041 or target.get('Code_length') != 9
+            or len(seed['original_method_roots']) != 2 or len(seed['additional_virtual_ids']) != 1
+            or seed['deferred_UIDs'] or seed['pending_interface_targets']
+            or selection.get('dispatch_rows_pruned') is not False):
+        return None
+    signature = re.fullmatch(r'\((L[^;[()]+;)\)(L[^;[()]+;)', target['descriptor'])
+    if not signature:
+        return None
+    getters = _load('original-int-getter-batch')
+    witness = getters.invocation(stop)
+    if witness is None:
+        return None
+    position, location = witness
+    host, op = location['original'], location['operation']
+    if not op or op['opcode'] != 182:
+        return None
+    require((position['UID'], position['PC']) == (host['UID'], op['pc']), 'Changed checked bridge caller')
+    label = f"boom_batch_call_{host['ClassID']}_{op['operand']['Constant']}_182"
+    site = selection['selected_dispatch_sites'].get(label)
+    if not site or site.get('diagnostic') is not None:
+        return None
+    dispatch = site['dispatch']
+    base = dispatch['symbolic_owner']
+    if base == target['ClassID'] or base != dispatch.get('resolved_owner') or base != dispatch.get('receiver_constraint'):
+        return None
+    pairs = {}
+    for item, raw, _, code in _pending_overrides(sources, selection, target, site, location, getters):
+        uid = _checked_delegate(sources, selection, item, raw, code, *signature.groups())
+        if uid is not None:
+            pairs[item['UID']] = item, uid
+    first = pairs.pop(target['UID'], None)
+    if first is None or not pairs:
+        return None
+    require(first == (target, seed['additional_virtual_ids'][0]), 'Changed checked bridge target')
+    peers = sorted(pairs)[:limit // 2 - 1]
+    delegates = [first[1], *(pairs[uid][1] for uid in peers)]
+    batch = ENTRY.DIAG.BATCH
+    try:
+        plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                               include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True,
+                               extra_roots=[pairs[uid][0] for uid in peers])
+    except batch.Q.BatchLimitExceeded:
+        return None
+    if (plan['direct_method_ids'] != [target['UID'], *peers] or plan['additional_virtual_ids'] != delegates
+            or plan['deferred_UIDs'] or plan['pending_interface_targets'] or plan['required_interface_sites']
+            or plan['required_interface_tables'] or len(plan['original_method_roots']) != len(delegates) * 2):
+        return None
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                checked_bridges=dict(site=label, table=site['table'], methods=peers, delegates=delegates,
+                                     execution_inferred=False))
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    # The dependency walk lists every bridge before its typed body. Check the
+    # original pair in that order even when peer roots intervene.
+    observed = {target['UID'], first[1]}
+    require(not plan['dispatch_rows_pruned'] and len(plan['compiler_requests']) <= limit
+            and [r for r in plan['compiler_requests'] if r['method_id'] in observed] == seed['compiler_requests']
+            and [e for e in plan['calls'] if e['caller'] in observed] == seed['calls'],
+            'Changed original calls or methods during checked bridge expansion')
     return plan
 
 
@@ -650,6 +754,9 @@ def _group_methods(sources, selection, result, read_class, limit):
     if queries is not None:
         mode = 'constructor-predicates' if target['descriptor'] == '()Z' else 'constructor-selectors'
         return _expanded(result, queries, mode, limit)
+    checked = _checked_bridges(sources, selection, stop, seed, limit)
+    if checked is not None:
+        return dict(result, request=checked, initial_request=seed, expansion='checked-bridges')
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
