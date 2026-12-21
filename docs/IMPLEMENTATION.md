@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 验证属性哈希缓存和虚调用目标（v1341）
+
+[哈希缓存检查](../scripts/original-cached-hash-linked.py)从原版字节码读取同一字段的两次读取和一次写入。在链接后的 Win64 代码中，检查缓存命中时的分支是否直接跳到重新读取处，以及未命中时的虚调用、`Integer.valueOf`、字段写入和 `intValue` 返回值。五个接收类对应四种哈希计算实现。
+
+[虚调用目标检查](../scripts/original-virtual-class-boundary.py)核对声明类、原始方法和已有诊断。上轮翻译的 27 个方法中有 25 个进入本轮原生程序。Guava 的 `RegularImmutableMultiset` 和 Netty 的 `DefaultChannelGroup` 仍缺少类初始化支持，两者的 `hashCode()` 保留原有诊断。重新生成的分派表与完整候选表逐字节一致。
+
+本轮核对 39 处方法调用、22 处字段访问和 2 处类型转换，覆盖 20 张分派表的 71,545 条接收类记录。共纳入 116,352 个原版方法，链接 1,696 个对象，核对 138,128 处栈保护和 2,995,025 项引用。[哈希检查测试](../tests/original_cached_hash_linked.py)与[分派边界测试](../tests/original_virtual_class_boundary.py)合计新增 30 项，完整回归通过 5,397 项。
+
 ## 验证虚调用桥接和工厂参数（v1340）
 
 [工厂方法检查工具](../scripts/original-virtual-factory.py)将返回 `Object` 的桥接方法、返回 `Map` 的实例方法和创建 `LinkedHashMap` 的静态方法关联起来。它从原始类中核对方法槽、字段类型、调用位置和返回类型，按声明类的加载器检查两次类型转换。

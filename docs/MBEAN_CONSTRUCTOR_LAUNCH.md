@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 从属性哈希推进到键集合视图（v1341）
+
+三次隔离的无账号 `nogui` 启动均通过了 `Property.hashCode()`。在 Guava 的 `StandardTable.rowKeySet()` 中，字节码偏移 4 通过接口调用 `Map.keySet()`，触发诊断 61892。对应的目标为 `Maps$ViewCachingAbstractMap.keySet()`。
+
+三次均进入原版 `Main`，就绪类数分别为 3,394、3,394、3,393。每次跟踪的 1,401 次原生分配均已释放。进程均以 86 退出，没有超时或 JVM 回退。服务端尚未就绪，未创建世界或启动客户端。
+
+下一批自动选出 45 个方法，其中 17 个为构造方法。554 字节原版代码覆盖 308 个字节码位置，已完成汇编生成与两次独立汇编校验。相关声明类都已纳入当前类目录。12 处调用共用 10 个分派入口，计划新增 9 张表并复用 1 张表。这批方法还未链接运行。
+
 ## 从行工厂推进到属性哈希计算（v1340）
 
 三次隔离的无账号 `nogui` 启动均通过了 `HashBasedTable.Factory.get()`。新的停止位置在 `java.util.HashMap.hash`，偏移 9 调用 `Object.hashCode()` 时触发诊断 66916。按 1.21.1 服务端映射定位到 `net.minecraft.world.level.block.state.properties.Property.hashCode()`。
