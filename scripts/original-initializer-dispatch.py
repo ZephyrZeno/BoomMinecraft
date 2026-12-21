@@ -102,7 +102,21 @@ def locate(selection, stop, calls):
                 possible_receivers=matching, execution_inferred=False)
 
 
-def verify_linked(image, symbols, selection, stop, calls):
+def expand_object_table(sources, selection, table, prefix, namespace):
+    """Add the generated receivers of a retained Object table without changing the source selection."""
+    require(not selection['dispatch_rows_pruned'] and not table['interface']
+            and selection['selected_dispatch_tables'].get(str(table['id'])) == table,
+            'Expected the original full virtual table')
+    expanded = PEERS._load('original-dispatch-expanded-source')
+    root = sources.lookup('bootstrap', 'java/lang/Object')
+    uid = table['resolved_method']
+    declaration = expanded.object_declaration(sources, selection, root, uid)
+    require(declaration and root['method_ids'].count(uid) == 1, 'Missing Object declaration')
+    extra = expanded.extension(table, declaration, root['id'], expanded.receivers(prefix, namespace))
+    return dict(table, rows=table['rows'] + extra)
+
+
+def verify_linked(image, symbols, selection, stop, calls, *, generated_context=None):
     """Recheck a traced invoke, its complete receiver table and the pending method in one image."""
     route = locate(selection, stop, calls)
     if route is None:
@@ -115,6 +129,13 @@ def verify_linked(image, symbols, selection, stop, calls):
             and diag['DWORDs'] == [row, 1, owner, uid, 0, 0],
             'Expected the original pending Java method diagnostic')
 
+    if generated_context is not None:
+        sources, prefix, namespace = generated_context
+        original_count = len(table['rows'])
+        table = expand_object_table(sources, selection, table, prefix, namespace)
+        receivers = [r['receiver'] for r in table['rows'] if r['error'] == 0 and r['target'] == uid]
+        route = dict(route, table=table, original_row_count=original_count,
+                     possible_receivers=sorted(receivers))
     adapters = ADAPTERS.verify(image, symbols, [call], {label: site})
     checked = ENTRIES.TABLES.verify_linked(image, symbols, {tid: table}, {label: site})
     stub = dict(row=row, symbol=diag['canonical_symbol'])

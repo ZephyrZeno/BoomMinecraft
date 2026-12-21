@@ -3,6 +3,7 @@ from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 import unittest
 
 
@@ -211,6 +212,61 @@ class InitializerDispatch(unittest.TestCase):
         self.assertEqual(result['pending_diagnostic'], 'boom_m17')
         self.assertFalse(result['execution_inferred'])
         self.assertFalse(result['linked_new_body'])
+
+    def object_fixture(self):
+        self.label = 'boom_batch_call_4_6_182'
+        self.member.update(name='hashCode', owner='java/lang/Object', interface=False)
+        self.table.update(interface=False, resolved_method=19)
+        self.site['dispatch'].update(interface=False)
+        self.site.update(label=self.label, opcode=182, resolved_method=19)
+        self.selection['selected_dispatch_sites'] = {self.label: self.site}
+        self.selection['selected_methods']['19'] = dict(class_id=3, name='hashCode', descriptor='()I')
+        self.stop['target']['name'] = 'hashCode'
+        self.op.update(opcode=182, next=15, operand=dict(Constant=6))
+        self.call.update(label=self.label, opcode=182, end_PC=15, member=deepcopy(self.member))
+        args = self.linked_fixture()
+        image = args[0]
+        self.table.update(array_target=19, array_error=0)
+        struct.pack_into('<4I2Q2I', image.data, 1600, 0x56445350, 1, 5, 0,
+                         image.base + 1640, image.base + 1100, 0, 0)
+        for index, receiver in enumerate((6, 7)):
+            struct.pack_into('<IIQ', image.data, 1688 + index * 16, receiver, 0, image.base + 1000)
+
+        def lookup(loader, name):
+            self.assertEqual((loader, name), ('bootstrap', 'java/lang/Object'))
+            return dict(id=3, method_ids=[19])
+
+        def generated(cid, parent):
+            return dict(class_id=cid, type_id=cid, class_mirror=dict(superclass=parent), methods=[])
+
+        prefix = dict(generated=[generated(6, 1)])
+        namespace = dict(type_capacity=8, all_normal_additions=[], all_slots=[],
+                         all_named_additions=[generated(7, 6)])
+        return args, (SimpleNamespace(lookup=lookup), prefix, namespace)
+
+    def test_generated_inherited_receivers_do_not_mutate_original_selection(self):
+        args, context = self.object_fixture()
+        original = deepcopy(self.selection)
+        result = M.verify_linked(*args, generated_context=context)
+        self.assertEqual(result['original_row_count'], 3)
+        self.assertEqual(result['possible_receivers'], [1, 2, 6, 7])
+        self.assertEqual(result['dispatch']['rows'], 5)
+        self.assertFalse(result['execution_inferred'])
+        self.assertEqual(self.selection, original)
+
+    def test_mismatched_generated_table(self):
+        args, context = self.object_fixture()
+        self.assertRaises(ValueError, M.verify_linked, *args)
+        args[0].data[1712] ^= 1
+        self.assertRaises(ValueError, M.verify_linked, *args, generated_context=context)
+
+    def test_generated_table_requires_original_declaration_and_unique_receivers(self):
+        args, context = self.object_fixture()
+        self.selection['selected_methods']['19']['name'] = 'other'
+        self.assertRaises(ValueError, M.verify_linked, *args, generated_context=context)
+        self.selection['selected_methods']['19']['name'] = 'hashCode'
+        context[2]['all_named_additions'].extend(context[1]['generated'])
+        self.assertRaises(ValueError, M.verify_linked, *args, generated_context=context)
 
     def context_fixture(self):
         args = self.linked_fixture()
