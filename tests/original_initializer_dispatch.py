@@ -254,6 +254,34 @@ class InitializerDispatch(unittest.TestCase):
         self.assertFalse(result['execution_inferred'])
         self.assertEqual(self.selection, original)
 
+    def interface_object_fixture(self):
+        args, (sources, prefix, namespace) = self.object_fixture()
+        root = dict(id=3, method_ids=[19], name='java/lang/Object', origin=dict(loader='bootstrap'))
+        sources.lookup = lambda loader, name: root
+        sources.raw = lambda cls: SimpleNamespace(methods=[dict(access=0x101, name='hashCode', descriptor='()I')])
+        self.table['interface'] = True
+        self.site['dispatch'].update(interface=True, resolved_owner=3, resolved_index=0)
+        self.site.update(opcode=185, label='boom_batch_call_4_6_185')
+        self.selection['selected_dispatch_sites'] = {self.site['label']: self.site}
+        return sources, self.selection, self.table, prefix, namespace
+
+    def test_generated_receivers_through_interface_resolving_to_object(self):
+        args = self.interface_object_fixture()
+        result = M.expand_object_table(*args)
+        self.assertTrue(result['interface'])
+        self.assertEqual(result['rows'][3:], [dict(receiver=i, target=17, error=0) for i in (6, 7)])
+        self.assertEqual(len(self.table['rows']), 3)
+
+    def test_interface_requires_the_actual_object_declaration(self):
+        args = self.interface_object_fixture()
+        for key in ('resolved_owner', 'resolved_index'):
+            with self.subTest(key=key):
+                self.site['dispatch'][key] += 1
+                self.assertRaises(ValueError, M.expand_object_table, *args)
+                self.site['dispatch'][key] -= 1
+        self.selection['selected_dispatch_sites'].clear()
+        self.assertRaises(ValueError, M.expand_object_table, *args)
+
     def test_mismatched_generated_table(self):
         args, context = self.object_fixture()
         self.assertRaises(ValueError, M.verify_linked, *args)

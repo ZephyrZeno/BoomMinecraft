@@ -407,6 +407,16 @@ class DirectBinding(unittest.TestCase):
         self.plans['1'].append(self.plans['1'][0].copy())
         self.assertTrue(self.bind()['verified'])
 
+    def test_concat_does_not_establish_a_path_to_an_unrelated_helper(self):
+        label = 'boom_batch_call_7_12_186'
+        self.changes['selected_String_concat_sites'] = {
+            label: dict(label=label, diagnostic=None, caller_class=7, caller_methods=[1], opcode=186, constant=12)}
+        self.plans['1'].append(dict(opcode=186, kind='invokedynamic', label=label, caller=1,
+                                    operand=dict(Constant=12)))
+        self.assertTrue(self.bind()['verified'])
+        self.plans['1'].pop(0)
+        self.assertRaises(ValueError, self.bind)
+
     def test_unrelated_table_row_changed(self):
         self.paths['tables']['4']['rows'] = self.binding['table']['rows'][:2]
         self.assertRaises(ValueError, self.bind)
@@ -482,6 +492,56 @@ class RetainedMethods(unittest.TestCase):
     def test_reused_direct_methods_are_checked_once_per_entry(self):
         unit = self.unit(1, ['boom_trace_enter', 'boom_m2', 'boom_m3'])
         self.assertEqual(self.direct([unit]), self.plan())
+
+    def concat_fixture(self):
+        label = 'boom_batch_call_7_12_186'
+        site = dict(label=label, diagnostic=None, caller_class=7, caller_methods=[1], opcode=186, constant=12)
+        call = dict(caller=1, PC=15, kind='invokedynamic', opcode=186, label=label, operand=dict(Constant=12))
+        unit = self.unit(1, ['boom_m2', 'boom_m3', label])
+        machine = dict(self.machine, units=[unit], absent_imports=[label], all_imports_resolved=False)
+        return dict(plans={'1': [*self.calls, call]}, previous=self.previous, directory=self.directory,
+                    constructor_model=dict(records=[self.ctor]), machine=machine, concat_sites={label: site})
+
+    def test_local_concat_and_two_calls_to_the_same_static_method(self):
+        args = self.concat_fixture()
+        self.assertEqual(M.direct_dependencies(**args), self.plan())
+        self.assertEqual(args['machine']['absent_imports'], ['boom_batch_call_7_12_186'])
+        self.assertFalse(args['machine']['all_imports_resolved'])
+
+    def test_repeated_concat_uses_one_import_and_no_external_java_method(self):
+        args = self.concat_fixture()
+        call = args['plans']['1'][-1]
+        args['plans']['1'] = [call, dict(call, PC=20)]
+        args['machine']['units'][0]['imports'] = [call['label']]
+        args['machine']['available_imports'] = []
+        self.assertIsNone(M.direct_dependencies(**args))
+
+    def test_rejects_unrelated_unresolved_or_already_provided_concat(self):
+        for key, value in (('absent_imports', ['other']), ('diagnostic_imports', ['other']),
+                           ('all_imports_resolved', True)):
+            with self.subTest(key=key):
+                args = self.concat_fixture()
+                args['machine'][key] = value
+                self.assertRaises(ValueError, M.direct_dependencies, **args)
+        args = self.concat_fixture()
+        args['machine']['available_imports'].extend(args['concat_sites'])
+        self.assertRaises(ValueError, M.direct_dependencies, **args)
+
+    def test_rejects_wrong_concat_import_or_caller(self):
+        args = self.concat_fixture()
+        args['machine']['units'][0]['imports'].pop()
+        self.assertRaises(ValueError, M.direct_dependencies, **args)
+        for key, value in (('caller', 2), ('operand', dict(Constant=13)), ('kind', 'selected')):
+            with self.subTest(key=key):
+                args = self.concat_fixture()
+                args['plans']['1'][-1][key] = value
+                self.assertRaises(ValueError, M.direct_dependencies, **args)
+
+    def test_unreferenced_concat_cannot_cover_an_absent_import(self):
+        args = self.concat_fixture()
+        args['plans']['1'].pop()
+        args['machine']['units'][0]['imports'].pop()
+        self.assertRaises(ValueError, M.direct_dependencies, **args)
 
     def test_imports_must_match_the_individual_caller(self):
         plans = {'1': self.calls[:2], '4': [dict(self.calls[2], caller=4)]}

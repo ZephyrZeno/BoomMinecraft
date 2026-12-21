@@ -162,6 +162,69 @@ class LambdaEntry(unittest.TestCase):
                 self.resolve()
             site.assert_called_once_with(self, self.classes[0], 9)
 
+    def private_interface(self, *, selected=False):
+        # Keep the original instruction, report, and implementation byte checks real.
+        # The private Class parser is tested separately.
+        host = self.classes[0]
+        host['access'] = 0x601
+        self.peer_kind, self.peer_interface = 9, True
+        self.methods[1]['access'] = 0x1002
+        raw = self.raw(host)
+        raw.access = host['access']
+        impl = dict(interface=True, owner=host['name'], name='identity',
+                    descriptor=self.methods[1]['descriptor'])
+        raw.member = lambda i: impl
+        contract = self.site(self, host, 9)
+        contract['implementation_member'].update(self.methods[1])
+        contract.update(rule=M.PRIVATE.RULE, implementation=dict(impl, reference_kind=9),
+                        invocation=dict(receiver_source='capture0', virtual_override_selection_required=False))
+        if selected:
+            self.selection['selected_methods']['11'] = dict(class_id=0, name='identity',
+                descriptor=self.methods[1]['descriptor'], source_sha256=host['origin']['sha256'],
+                code_sha256=sha256(self.impl).hexdigest())
+        for mock in (patch.object(self, 'raw', return_value=raw),
+                     patch.object(M.PRIVATE, 'site', return_value=contract),
+                     patch.object(M.PRIVATE, 'verify_contract', return_value=True)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        return contract
+
+    def test_private_interface_retains_the_original_method_and_isolates_observed_site(self):
+        self.private_interface(selected=True)
+        stop = self.resolve()
+        self.assertEqual(stop['next_source_kind'], M.PRIVATE_KIND)
+        self.assertEqual([x['contract']['constant'] for x in stop['factories']], [9])
+        self.assertFalse(stop['implementation_observed'])
+        batch = M.prepare(self, self.selection, stop)
+        self.assertTrue(batch['factory_only'])
+        self.assertEqual(batch['retained_implementation_ids'], [11])
+        self.assertEqual(batch['compiler_requests'], [])
+        self.assertFalse(batch['factories_installed'])
+
+    def test_missing_private_implementation_still_needs_compilation(self):
+        self.private_interface()
+        batch = M.prepare(self, self.selection, self.resolve())
+        self.assertEqual(batch['implementation_ids'], [11])
+        self.assertEqual([row['method_id'] for row in batch['compiler_requests']], [11])
+        self.assertFalse(batch['execution_inferred'])
+
+    def test_private_interface_rejects_changed_receiver_and_overridable_target(self):
+        plan = self.private_interface()
+        for key, value in (('receiver_source', 'sam0'), ('virtual_override_selection_required', True)):
+            with self.subTest(key=key), patch.dict(plan['invocation'], {key: value}):
+                self.assertRaises(ValueError, self.resolve)
+        for key, value in (('access', 1), ('access', 10), ('class_id', 1)):
+            with self.subTest(key=key, value=value), patch.dict(plan['implementation_member'], {key: value}):
+                self.assertRaises(ValueError, self.resolve)
+
+    def test_private_interface_rechecks_kind_and_implementation_bytes(self):
+        self.private_interface()
+        stop = self.resolve()
+        with patch.dict(stop, next_source_kind=M.STATIC_KIND):
+            self.assertRaises(ValueError, M.prepare, self, self.selection, stop)
+        self.impl = b'\x01\xb0'
+        self.assertRaises(ValueError, M.prepare, self, self.selection, stop)
+
     def test_changed_virtual_peer_fails_replay(self):
         self.peer_kind = 5
         stop = self.resolve()

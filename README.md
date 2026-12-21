@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 `Registry.byNameCodec()`，目前停在 `ExtraCodecs$4.toString()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 `ExtraCodecs$4.toString()`，目前停在 `Function.andThen()` 创建回调对象的位置。
 
 ## 文档
 

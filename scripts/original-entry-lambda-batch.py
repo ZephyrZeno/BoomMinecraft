@@ -1,4 +1,4 @@
-"""Resolve a stopped invokedynamic instruction and batch its static lambda implementations.
+"""Resolve a stopped invokedynamic instruction and collect its original lambda implementations.
 
 The diagnostic names an original factory call. An implementation method can be
 scheduled from the metafactory contract, but is never treated as an observed
@@ -17,7 +17,10 @@ def _load(name):
 
 D = _load('original-entry-diagnostic-batch')
 STATIC = _load('normal-lambda-static-inventory-source')
+PRIVATE = _load('normal-lambda-private-interface-source')
 CLOCK = _load('normal-lambda-system-clock')
+PRIVATE_KIND = 'original-private-interface-lambda-factory'
+STATIC_KIND = 'original-static-lambda-factory'
 Q = D.BATCH.Q
 require = D.require
 
@@ -71,6 +74,30 @@ def _virtual_companion(raw, symbol):
     return True
 
 
+def _private_interface(sources, host, raw, cp):
+    """Only the lookup interface's own private method can bypass virtual dispatch here."""
+    if not host['access'] & 0x200:
+        return None
+    symbol = raw.symbol(cp)['InvokeDynamic']
+    if not _virtual_companion(raw, symbol):
+        return None
+    impl = STATIC.C.handle(raw, symbol['arguments'][1])
+    if impl['reference_kind'] != 9 or impl['owner'] != host['name']:
+        return None
+    plan = PRIVATE.site(sources, host, cp)
+    PRIVATE.verify_contract(sources, plan)
+    member = plan['implementation_member']
+    require(plan['implementation'] == impl and member['class_id'] == host['id']
+            and member['access'] & 0x53f == 2 and plan['invocation']['receiver_source'] == 'capture0'
+            and plan['invocation']['virtual_override_selection_required'] is False,
+            'Expected an exact private implementation on the captured interface')
+    return plan
+
+
+def _kind(calls):
+    return PRIVATE_KIND if calls[0]['contract'].get('rule') == PRIVATE.RULE else STATIC_KIND
+
+
 def _calls(sources, selection, uid, pc):
     selected = selection['selected_methods']
     require(str(uid) in selected, 'Original caller must already be selected')
@@ -101,8 +128,10 @@ def _calls(sources, selection, uid, pc):
             if _virtual_companion(raw, symbol):
                 seen.add(cp)
                 continue
-        contract = STATIC.site(sources, host, cp)
-        STATIC.verify_contract(sources, contract)
+        contract = _private_interface(sources, host, raw, cp) if not result else None
+        if contract is None:
+            contract = STATIC.site(sources, host, cp)
+            STATIC.verify_contract(sources, contract)
         occurrence = dict(method=uid, name=caller['name'], descriptor=caller['descriptor'],
                           pc=at, code_sha256=caller['Code_SHA256'])
         require(STATIC.instructions(contract).count(occurrence) == 1 and contract['constant'] == cp
@@ -110,6 +139,8 @@ def _calls(sources, selection, uid, pc):
                 'Factory origin differs from the selected caller')
         seen.add(cp)
         result.append(dict(operation=op, contract=contract, observed=at == pc))
+        if _kind(result) == PRIVATE_KIND:
+            break
     return caller, result
 
 
@@ -167,19 +198,20 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
                 site=site, failures=failures, diagnostic=first['diagnostic'],
                 caller=dict(original=caller, operation=first['operation']),
                 factories=calls, target=None, implementation_observed=False, next_is_original_Java_Code_gap=False,
-                next_source_kind='original-static-lambda-factory', routing=fields,
+                next_source_kind=_kind(calls), routing=fields,
                 selected_caller_not_misclassified_as_missing_Code=True, full_game_ready=False)
 
 
 def _implementations(sources, selection, stop):
-    require(stop['verified'] and stop['next_source_kind'] == 'original-static-lambda-factory'
+    require(stop['verified'] and stop['next_source_kind'] in (STATIC_KIND, PRIVATE_KIND)
             and stop['target'] is None and not stop['next_is_original_Java_Code_gap'],
             'A verified factory stop is required')
     site = factory_site(stop['original_Context'], stop.get('failures', ()))
     require(stop.get('site', stop['original_Context']) == site and stop['routing']['context'] == stop['original_Context'],
             'Changed factory failure location or Main context')
     caller, calls = _calls(sources, selection, site['UID'], site['PC'])
-    require(stop['caller'] == dict(original=caller, operation=calls[0]['operation'])
+    require(stop['next_source_kind'] == _kind(calls)
+            and stop['caller'] == dict(original=caller, operation=calls[0]['operation'])
             and len(stop['factories']) == len(calls) and stop['diagnostic'] == stop['factories'][0]['diagnostic']
             and stop['diagnostic']['row'] == stop['routing']['main'] == stop['routing']['first_process'],
             'Factory origin differs from the observed source')
@@ -194,16 +226,24 @@ def _implementations(sources, selection, stop):
         member = plan['implementation_member']
         host = sources.classes[member['class_id']]
         uid = member['method']
-        require(host['method_ids'].count(uid) == 1, 'Missing original static implementation')
+        require(host['method_ids'].count(uid) == 1, 'Missing original lambda implementation')
         method, _, code = D.CODE._method(sources, host, host['method_ids'].index(uid), selection['selected_methods'])
-        if CLOCK.domain(plan):
+        private = stop['next_source_kind'] == PRIVATE_KIND
+        if not private and CLOCK.domain(plan):
             require(code is None and not method['already_selected_Code'] and method['access'] == member['access']
                     and method['origin']['sha256'] == member['class_sha256']
                     and (method['name'], method['descriptor']) == (member['name'], member['descriptor']),
                     'Different native System declaration')
             CLOCK.selected(member, selection, require)
             continue
-        require(code and method['access'] & 8 and method['Code_SHA256'] == member['code_sha256']
+        if private:
+            require(method['access'] == member['access'] and method['access'] & 0x53f == 2
+                    and method['ClassID'] == caller['ClassID']
+                    and (method['name'], method['descriptor']) == (member['name'], member['descriptor']),
+                    'Different private interface implementation')
+        else:
+            require(method['access'] & 8, 'Expected static implementation')
+        require(code and method['Code_SHA256'] == member['code_sha256']
                 and method['origin']['sha256'] == member['class_sha256'], 'Different implementation body')
         if not method['already_selected_Code']:
             require(targets.setdefault(uid, method) == method, 'Conflicting implementation identity')

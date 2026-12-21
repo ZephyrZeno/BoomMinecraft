@@ -166,7 +166,10 @@ def retained_plan(plans, previous, directory, constructors, machine):
     require(machine['verified'] and machine['complete_COFF_equal'] and machine['all_imports_resolved']
             and not machine['absent_imports'] and not machine['diagnostic_imports'],
             'Unresolved imports in direct batch')
-    available = set(machine['available_imports'])
+    return _retained_targets(plans, previous, directory, constructors, set(machine['available_imports']))
+
+
+def _retained_targets(plans, previous, directory, constructors, available):
     targets, positions, symbols = {}, {}, set()
     for caller, calls in plans.items():
         for call in calls:
@@ -241,11 +244,25 @@ def verify_retained(image, symbols, plan, linked_calls, previous, directory):
     return dict(methods=rows, constructors=entries, static=wrappers, calls=len(calls), execution_inferred=False)
 
 
-def direct_dependencies(plans, previous, directory, constructor_model, machine):
-    """Bind direct Java imports per caller before merging the independently assembled objects."""
-    require(machine['verified'] and machine['all_imports_resolved'] and machine['complete_COFF_equal']
-            and not machine['absent_imports'] and not machine['diagnostic_imports'],
-            'Direct calls require resolved machine imports')
+def _concat_label(call, sites):
+    """A local concat thunk is a terminal call, with no Java helper to follow."""
+    label = call['label']
+    site = sites.get(label)
+    require(site and call['kind'] == 'invokedynamic' and call['opcode'] == site['opcode'] == 186
+            and call['operand'] == dict(Constant=site['constant']) and site['diagnostic'] is None
+            and label == site['label'] == f"boom_batch_call_{site['caller_class']}_{site['constant']}_186"
+            and site['caller_methods'].count(call['caller']) == 1, 'Unexpected direct concat site')
+    return label
+
+
+def direct_dependencies(plans, previous, directory, constructor_model, machine, *, concat_sites=None):
+    """Bind Java imports and local concat calls to the individual pre-merge objects."""
+    sites = concat_sites or {}
+    available = set(machine['available_imports'])
+    require(machine['verified'] and machine['complete_COFF_equal'] and not machine['diagnostic_imports']
+            and machine['all_imports_resolved'] is (not sites)
+            and sorted(machine['absent_imports']) == sorted(sites) and available.isdisjoint(sites),
+            'Only verified local concat thunks may be missing from the direct method objects')
     units = {str(u['UID']): u for u in machine['units']}
     require(units and units.keys() == plans.keys() and len(units) == len(machine['units']),
             'Missing or repeated caller object')
@@ -253,14 +270,20 @@ def direct_dependencies(plans, previous, directory, constructor_model, machine):
     def java_imports(names):
         return {name for name in names if re.fullmatch(r'boom_m[0-9]+(?:_body)?', name)}
 
-    external = set()
+    external, used_sites, java_calls = set(), set(), {}
     for key, calls in plans.items():
         unit = units[key]
         label = f'boom_m{key}'
         require(unit['complete_COFF_equal'] and sorted(unit['exports']) == [label, label + '_body'],
                 'Expected a paired original entry and body')
-        expected = set()
+        expected, local = set(), set()
+        java_calls[key] = []
         for call in calls:
+            if call['opcode'] == 186:
+                require(call['caller'] == unit['UID'], 'Concat call belongs to another method')
+                local.add(_concat_label(call, sites))
+                continue
+            java_calls[key].append(call)
             target = str(call['target'])
             internal = target in units
             require(call['caller'] == unit['UID'] and call['opcode'] in (183, 184)
@@ -272,10 +295,14 @@ def direct_dependencies(plans, previous, directory, constructor_model, machine):
             if not internal:
                 external.add(call['label'])
         require(java_imports(unit['imports']) == expected, 'Java imports differ for ' + label)
-    require(java_imports(machine['available_imports']) == external, 'Wrong external Java method set')
+        require({name for name in unit['imports'] if name.startswith('boom_batch_call_')} == local,
+                'Concat imports differ for ' + label)
+        used_sites.update(local)
+    require(used_sites == sites.keys(), 'Unreferenced direct concat site')
+    require(java_imports(available) == external, 'Wrong external Java method set')
     if not external:
         return None
-    return retained_plan(plans, previous, directory, constructor_model, machine)
+    return _retained_targets(java_calls, previous, directory, constructor_model, available)
 
 
 def expanded_binding(methods, path_plan, proof, extensions, target):
@@ -364,6 +391,9 @@ def direct_binding(methods, plans, changes, path_plan, binding, target):
             continue
         seen.add(uid)
         for call in plans[str(uid)]:
+            if call['opcode'] == 186:
+                _concat_label(call, changes.get('selected_String_concat_sites', {}))
+                continue
             require(call['opcode'] in (183, 184) and call['kind'] in ('original-code', 'selected'),
                     'Missing dispatch evidence for outgoing call')
             if call['kind'] == 'original-code':
@@ -460,12 +490,15 @@ def verify(image, symbols, materialized, assembly, *, methods, changes, director
 
 
 def verify_direct(image, symbols, materialized, assembly, *, methods, changes, directory, constructors,
-                  plans, path_plan, binding, target, previous, constructor_model, machine):
+                  plans, path_plan, binding, target, previous, constructor_model, machine,
+                  concat_data=None, concat_contract=None):
     """Check the incoming dispatch, new bodies and all reused direct entries in this image."""
-    retained = direct_dependencies(plans, previous, directory, constructor_model, machine)
+    retained = direct_dependencies(plans, previous, directory, constructor_model, machine,
+                                   concat_sites=changes.get('selected_String_concat_sites'))
     result = verify(image, symbols, materialized, assembly, methods=methods, changes=changes,
                     directory=directory, constructors=constructors, dispatch=None, plans=plans,
-                    path_plan=path_plan, binding=binding, target=target)
+                    path_plan=path_plan, binding=binding, target=target,
+                    concat_data=concat_data, concat_contract=concat_contract)
     if retained is not None:
         result['retained'] = verify_retained(image, symbols, retained, result['calls'], previous, directory)
     return result

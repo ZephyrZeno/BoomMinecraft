@@ -104,15 +104,20 @@ def locate(selection, stop, calls):
 
 def expand_object_table(sources, selection, table, prefix, namespace):
     """Add the generated receivers of a retained Object table without changing the source selection."""
-    require(not selection['dispatch_rows_pruned'] and not table['interface']
+    require(not selection['dispatch_rows_pruned']
             and selection['selected_dispatch_tables'].get(str(table['id'])) == table,
-            'Expected the original full virtual table')
+            'Expected the original full receiver table')
     expanded = PEERS._load('original-dispatch-expanded-source')
     root = sources.lookup('bootstrap', 'java/lang/Object')
     uid = table['resolved_method']
     declaration = expanded.object_declaration(sources, selection, root, uid)
     require(declaration and root['method_ids'].count(uid) == 1, 'Missing Object declaration')
-    extra = expanded.extension(table, declaration, root['id'], expanded.receivers(prefix, namespace))
+    receivers = expanded.receivers(prefix, namespace)
+    if table['interface']:
+        extra = expanded.interface_object_extension(sources, root, table, selection['selected_dispatch_sites'],
+                                                    declaration, receivers)
+    else:
+        extra = expanded.extension(table, declaration, root['id'], receivers)
     return dict(table, rows=table['rows'] + extra)
 
 
