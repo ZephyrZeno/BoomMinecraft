@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 布尔属性已通过，停在整数属性（v1326）
+
+三次无账号的原生服务端 `nogui` 测试都进入原版 `Main`，越过布尔属性的名称读取。`StateDefinition.Builder.validateProperty` 的调用位置仍为偏移 108，实际分派目标已换成 `IntegerProperty.getName(Comparable)`，对应诊断 66907。整数属性的两个方法已完成配对汇编，尚待链接和运行。
+
+三次均以 86 退出，无超时。就绪类数分别为 3,378、3,379、3,380，每次跟踪的 1,401 次原生分配均已释放。未使用 JVM 回退，服务端尚未就绪，未创建世界或启动客户端。
+
 ## 已读取属性值，停在获取布尔值名称（v1325）
 
 三次无账号的原生服务端 `nogui` 测试均进入原版 `Main`，在 `StateDefinition.Builder.validateProperty` 中越过偏移 95 的 `Iterator.next()`。三次都在偏移 108 调用 `Property.getName(Comparable)` 时触发诊断 66882，对应 `BooleanProperty.getName(Comparable)` 的桥接方法。
