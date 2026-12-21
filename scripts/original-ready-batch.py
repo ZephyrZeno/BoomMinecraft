@@ -24,6 +24,7 @@ CONSTRUCTORS = load('original-constructor-family-linked')
 PENDING = load('original-constructor-pending-retirement-batch-source')
 RUNTIME = load('original-runtime-dispatch-source')
 CONCAT = load('original-concat-data-source')
+BATCH_SOURCE = load('batch-source')
 require = DIRECTORY.need
 
 
@@ -131,6 +132,46 @@ def _separate_handlers(external, evidence, methods, units):
     external.update(symbols)
 
 
+def _wrapper_imports(delta, methods, units, explicit, sources):
+    """Find imports used only by <clinit> wrappers omitted from the linked code."""
+    if sources is None:
+        return set()
+    implicit = {m['UID']: m for m in methods if m['name'] == '<clinit>'
+                and f"boom_m{m['UID']}" not in explicit}
+    require(sources.keys() == implicit.keys(), 'Incomplete implicit initializer assembly')
+    removed, retained = set(), set()
+    for unit in units:
+        uid = unit['UID']
+        imports = set(unit['imports'])
+        if uid not in implicit:
+            retained.update(imports)
+            continue
+        method, text = implicit[uid], sources[uid]
+        require(sha256(text.encode()).hexdigest() == method['assembly_SHA256'] == unit['assembly']['digest']['sha256'],
+                'Initializer source differs from assembled input')
+        entry, body = f'boom_m{uid}', f'boom_m{uid}_body'
+        spans = BATCH_SOURCE.procedure_spans(text)
+        require(spans.keys() == {entry, body}, 'Expected one initializer wrapper and its body')
+        start, end = spans[body]
+        require(sha256(text[start:end].encode()).hexdigest() == delta['new_original_function_sha256'][body],
+                'Initializer body differs from selected source')
+        start, end = spans[entry]
+        wrapper = text[start:end]
+        owner = f"boom_class{method['Class']}"
+        require(wrapper.count(f'    lea rcx, {owner}\n') == 1
+                and wrapper.count('    call boom_class_ensure32\n') == 1
+                and wrapper.count(f'    call {body}\n') == 1
+                and {owner, 'boom_class_ensure32'} <= imports, 'Unexpected initializer wrapper')
+        # Keep references from the body and any private exception data.
+        remaining = '\n'.join(line.split(';', 1)[0] for line in (text[:start] + text[end:]).splitlines()
+                              if not line.lstrip().startswith('EXTERN '))
+        used = set(re.findall(r'\bboom_\w+\b', remaining))
+        omitted = {owner, 'boom_class_ensure32'} - used
+        removed.update(omitted)
+        retained.update(imports - omitted)
+    return removed - retained
+
+
 def _observed_replacement(stop, machine, methods):
     """Identify a lazy dispatch diagnostic omitted from the ordinary source delta."""
     require(stop['verified'] and stop['next_is_original_Java_Code_gap']
@@ -153,21 +194,40 @@ def _observed_replacement(stop, machine, methods):
     return name
 
 
-def _check_callers(label, site, callers, methods, units):
+def _dispatch_index(sites, rows, methods, units):
+    """Index a whole replay once, including methods not listed as callers."""
+    by_id = {m['UID']: m for m in methods}
+    imports = {u['UID']: {s for s in u['imports'] if s in sites} for u in units}
+    require(by_id.keys() == imports.keys() and len(by_id) == len(methods) == len(units),
+            'Distinct original methods and corresponding objects required')
+    callers, bindings = {}, {}
+    for row in rows:
+        callers.setdefault(row['label'], []).append(row)
+    require(callers.keys() == sites.keys(), 'Wrong original caller evidence')
+    for uid, method in by_id.items():
+        seen = set()
+        for binding in method['bindings']:
+            label = binding['label']
+            if label in sites:
+                seen.add(label)
+                bindings.setdefault(label, {}).setdefault(uid, []).append(binding)
+        require(seen == imports[uid], 'Dispatch binding and object import must belong to the same method')
+    return by_id, callers, bindings
+
+
+def _check_callers(label, site, callers, by_id, by_caller):
     """Cross-check the original invocation offsets, replay bindings and per-object imports."""
-    imports = {u['UID']: u['imports'] for u in units}
     caller_ids = [r['UID'] for r in callers]
     require(caller_ids == site['caller_methods'] and len(caller_ids) == len(set(caller_ids)),
             'Retained dispatch caller list differs')
-    require(set(caller_ids) & imports.keys(), 'Missing original caller in this batch')
-    for method in methods:
-        uid = method['UID']
-        bindings = [b for b in method['bindings'] if b['label'] == label]
-        require((uid in caller_ids) == bool(bindings) == (label in imports[uid]),
-                'Dispatch binding and object import must belong to the same method')
-        if not bindings:
+    selected = set(caller_ids) & by_id.keys()
+    require(selected, 'Missing original caller in this batch')
+    require(selected == by_caller.keys(), 'Dispatch binding and object import must belong to the same method')
+    for row in callers:
+        uid = row['UID']
+        if uid not in selected:
             continue
-        row = callers[caller_ids.index(uid)]
+        method, bindings = by_id[uid], by_caller[uid]
         code = bytes.fromhex(method['Code_hex'])
         require(method['Class'] == site['caller_class'] and method['Class_SHA256'] == site['class_sha256']
                 and sha256(code).hexdigest() == row['Code_SHA256'] == method['Code_SHA256'],
@@ -247,7 +307,7 @@ def _dispatch_imports(additions, proof, methods, units):
                                                   for uid in sorted(targets)]
                 and {f'boom_m{uid}' for uid in targets} <= set(proof['imports']),
                 'New receiver targets must have selected Code and matching imports')
-    require({r['label'] for r in proof['original_callers']} == sites.keys(), 'Wrong original caller evidence')
+    by_id, callers, bindings = _dispatch_index(sites, proof['original_callers'], methods, units)
     for label, site in sites.items():
         opcode, key = site['opcode'], site['table']
         table = tables[key]
@@ -260,8 +320,7 @@ def _dispatch_imports(additions, proof, methods, units):
         require(sha256(data.encode()).hexdigest() == fragments[constraint]
                 and proof['assembly'].count(data.replace(constraint, f'PUBLIC {constraint}\n{constraint}', 1)) == 1,
                 'Wrong receiver constraints')
-        callers = [r for r in proof['original_callers'] if r['label'] == label]
-        _check_callers(label, site, callers, methods, units)
+        _check_callers(label, site, callers[label], by_id, bindings.get(label, {}))
     return set(fragments) | {r['symbol'] for r in records} | {'boom_batch_virtual_invoke'}
 
 
@@ -546,7 +605,7 @@ def _factory_imports(methods, units, bindings):
 def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=None,
          observed_stop=None, retained_dispatch=None, constructors=None, incoming_context=None,
          concat_data=None, concat_contract=None, class_storage=None, factory_bindings=None,
-         explicit_initializer_ids=()):
+         explicit_initializer_ids=(), initializer_assemblies=None):
     """Separate internal calls, existing imports, pending entries and new definitions."""
     ids = delta['new_method_ids']
     require(ids and all(type(uid) is int and uid >= 0 for uid in ids)
@@ -620,6 +679,7 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
     guarded = initializers | {name + '_body' for name in initializers} | thunks
     require(not imports & guarded and sorted(external - cells - factories) == sorted(machine['available_imports']),
             'Incomplete external imports or direct initializer call')
+    external.difference_update(_wrapper_imports(delta, methods, machine['units'], explicit, initializer_assemblies))
     external.update(dependencies)
     needed = _concat_imports(additions, concat_data, concat_contract, methods, machine['units'])
     imports.update(needed)
@@ -655,7 +715,7 @@ def project(delta, machine, methods, selection, replayed, combined, *,
             directory_source, directory, diagnostics, frame_unit, contracts, retained_literals=None,
             inline_handlers=None, observed_stop=None, retained_dispatch=None, constructor_sources=None,
             incoming_dispatch=None, concat_data=None, concat_contract=None, class_storage=None,
-            factory_sources=None, initializer_requests=()):
+            factory_sources=None, initializer_requests=(), initializer_assemblies=None):
     """Produce one coherent change to the method directory, diagnostic bank and frame data."""
     constructors = None
     states = delta['new_Class_states']
@@ -686,6 +746,7 @@ def project(delta, machine, methods, selection, replayed, combined, *,
     batch = plan(delta, machine, methods, retained_literals=retained_literals,
                  concat_data=concat_data, concat_contract=concat_contract, class_storage=class_storage,
                  factory_bindings=factory_bindings, explicit_initializer_ids=explicit,
+                 initializer_assemblies=initializer_assemblies,
                  inline_handlers=inline_handlers, observed_stop=observed_stop, retained_dispatch=retained_dispatch,
                  constructors=constructors, incoming_context=(selection, diagnostics, incoming_dispatch)
                  if incoming_dispatch is not None else None)

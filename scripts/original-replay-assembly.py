@@ -1,0 +1,160 @@
+"""Assemble qualified original methods in bounded, independent ML64 runs.
+
+Each input retains its own object and relocation table. The second run uses
+the reverse input order so a symbol or option leaking from the preceding
+file cannot silently satisfy both builds. No link or execution occurs here.
+"""
+from pathlib import Path
+import hashlib
+import os
+import subprocess
+
+
+MAX_FILES = 48
+MAX_COMMAND_UNITS = 7900
+
+
+def require(value, message):
+    if not value:
+        raise ValueError(message)
+
+
+def _arguments(assembler, paths):
+    return [str(assembler), '/nologo', '/c', *map(str, paths)]
+
+
+def _length(assembler, paths):
+    command = subprocess.list2cmdline(_arguments(assembler, paths))
+    return len(command.encode('utf-16-le')) // 2 + 1
+
+
+def _groups(assembler, sources):
+    group = []
+    for path in sources:
+        if group and (len(group) == MAX_FILES or _length(assembler, group + [path]) > MAX_COMMAND_UNITS):
+            yield group
+            group = []
+        require(_length(assembler, [path]) <= MAX_COMMAND_UNITS, 'Method path exceeds assembler command budget')
+        group.append(path)
+    if group:
+        yield group
+
+
+def _sources(replay, reports, checked):
+    """Bind every assembler input to a qualified method and its compiler report."""
+    require(replay['verified'] is True and replay['Source_only'] is True
+            and replay['nominal_ids_unchanged'] is True and not replay['failed_methods']
+            and replay['method_machine_admitted'] is False and replay['actual_graph_installed'] is False
+            and replay['full_game_ready'] is False, 'Complete unlinked original replay required')
+    methods = replay['original_methods']
+    by_id = {m['UID']: m for m in methods}
+    require(by_id and len(methods) == len(by_id) and all(type(i) is int and 0 <= i <= 0xffffffff for i in by_id),
+            'Expected distinct original method IDs')
+    sources = {}
+    seen = set()
+    for report in reports:
+        rows = report['methods']
+        require(rows and len(rows) == report['requests'] == report['assembly_emitted']
+                and report['failed_methods'] == 0 and report['runtime_admission_complete'] is False,
+                'Incomplete original compiler report')
+        for row in rows:
+            uid = row['method']['id']
+            require(type(uid) is int and uid in by_id and uid not in seen, 'Unexpected or repeated compiler result')
+            method = by_id[uid]
+            require(row['class_id'] == method['Class'] and row['class_sha256'] == method['Class_SHA256']
+                    and row['method']['code_sha256'] == method['Code_SHA256']
+                    and row['method']['name'] == method['name'] and row['method']['descriptor'] == method['descriptor']
+                    and row['method']['assembly_emitted'] is True and row['method']['operand_verified'] is True,
+                    'Compiler result belongs to another original method')
+            ref = row['assembly']
+            path = Path(checked(ref))
+            require(path.is_absolute() and path.name == f'method-{uid}.asm' and path not in sources,
+                    'Expected one distinct compiler assembly file per method')
+            text = path.read_bytes().replace(b'\r\n', b'\n')
+            require(hashlib.sha256(text).hexdigest() == method['assembly_SHA256'],
+                    'Qualified method assembly changed')
+            sources[path] = (uid, ref)
+            seen.add(uid)
+    require(seen == by_id.keys(), 'Missing original compiler result')
+    return sources
+
+
+def _run(assembler, paths, directory):
+    directory.mkdir()
+    args = _arguments(assembler, paths)
+    log = directory.with_suffix('.log')
+    with log.open('xb') as stream:
+        with subprocess.Popen(args, cwd=directory, stdin=subprocess.DEVNULL, stdout=stream,
+                              stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            status = child.wait()
+    require(status == 0, f'ML64 failed with status {status}. See {log}')
+    expected = {p.stem + '.obj' for p in paths}
+    require({p.name for p in directory.iterdir()} == expected, 'Unexpected or missing ML64 output')
+    return dict(pid=child.pid, exit_code=status, log=log, command_units=_length(assembler, paths))
+
+
+def _pair(uid, source, left, right, *, artifact, checked, read_coff):
+    require(not os.path.samefile(left, right), 'Independent objects required')
+    obj, canonical = artifact(left), artifact(right)
+    first, second = read_coff(left), read_coff(right)
+    require(first == second, f'Nondebug COFF, symbols or relocations differ for method {uid}')
+    name = 'boom_m' + str(uid)
+    require(sorted(first['exports']) == [name, name + '_body'], 'Unexpected original method exports')
+    for ref in (obj, canonical, source):
+        checked(ref)
+    return dict(UID=uid, role='original-' + str(uid), assembly=source, canonical_assembly=source,
+                object=obj, canonical_object=canonical, exports=first['exports'], imports=first['imports'],
+                complete_COFF_equal=True, original_assembly=None, previous=None)
+
+
+def classify(units, known, diagnostics):
+    """Keep diagnostic stubs separate from actual providers of imported names."""
+    provided, needed, seen = set(), set(), set()
+    for unit in units:
+        uid = unit['UID']
+        name = 'boom_m' + str(uid)
+        require(type(uid) is int and uid >= 0 and uid not in seen and unit['complete_COFF_equal'] is True
+                and sorted(unit['exports']) == [name, name + '_body'], 'Incomplete method object pair')
+        seen.add(uid)
+        provided.update(unit['exports'])
+        needed.update(unit['imports'])
+    require(seen and not provided.intersection(known) and not diagnostics.intersection(known),
+            'Ambiguous original method providers')
+    needed.difference_update(provided)
+    missing = needed - known
+    return dict(assembly_emitted=len(seen), complete_COFF_equal=True, available_imports=sorted(needed & known),
+                absent_imports=sorted(missing - diagnostics), diagnostic_imports=sorted(missing & diagnostics),
+                all_imports_resolved=not missing, diagnostic_replacements_required=sorted(provided & diagnostics))
+
+
+def assemble(replay, reports, *, assembler, work, known, diagnostics, artifact, checked, read_coff,
+             progress=None):
+    """Use the launch compiler's pinned assembler, artifact reader and complete COFF normalizer."""
+    tool = Path(checked(assembler))
+    require(tool.is_absolute() and tool.name.lower() == 'ml64.exe', 'Pinned ML64 required')
+    sources = _sources(replay, reports, checked)
+    groups = list(_groups(tool, sources))
+    work = Path(work).absolute()
+    work.mkdir()
+    units, runs = [], []
+    for index, paths in enumerate(groups):
+        root = work / f'part-{index:04d}'
+        root.mkdir()
+        first, second = root / 'actual', root / 'canonical'
+        for folder, order in ((first, paths), (second, paths[::-1])):
+            run = _run(tool, order, folder)
+            run['log'] = artifact(run['log'])
+            runs.append(dict(run, index=index, side=folder.name, methods=[sources[p][0] for p in order]))
+        for path in paths:
+            uid, ref = sources[path]
+            obj = path.stem + '.obj'
+            units.append(_pair(uid, ref, first / obj, second / obj,
+                               artifact=artifact, checked=checked, read_coff=read_coff))
+        if progress:
+            progress(len(units), len(sources))
+    checked(assembler)
+    result = classify(units, known, diagnostics)
+    return dict(result, verified=True, assembler=assembler, units=units, runs=runs,
+                original_PCs=sum(len(m['emitted_PCs']) for m in replay['original_methods']),
+                Code_bytes=sum(len(m['Code_hex']) // 2 for m in replay['original_methods']),
+                actual_graph_installed=False, linked=False, executed=False, full_game_ready=False)

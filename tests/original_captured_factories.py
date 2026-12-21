@@ -656,6 +656,21 @@ class PrivateFactoryReplay(unittest.TestCase):
         self.assertEqual(self.replay()[23, 4]['label'], LABEL)
         self.render.assert_called_once()
 
+    def test_comparators_use_the_initializer_aware_caller(self):
+        self.plan.update(interface=dict(name='java/util/Comparator'), rule='normal-lambda-static-reference-v1')
+        self.caller['source_instruction']['name'] = '<clinit>'
+        with patch.object(ENTRY.F, 'selected_callers', side_effect=AssertionError('ordinary caller')):
+            for kind in (6, 7):
+                self.plan['implementation']['reference_kind'] = kind
+                self.assertEqual(self.replay()[23, 4]['label'], LABEL)
+        self.assertEqual(self.render.call_count, 2)
+
+    def test_static_comparator_must_match_assembled_target(self):
+        self.plan.update(interface=dict(name='java/util/Comparator'), rule='normal-lambda-static-reference-v1',
+                         implementation=dict(reference_kind=6))
+        self.asm.write_text('call boom_m19\n', encoding='utf8')
+        self.assertRaises(ValueError, self.replay)
+
     def test_reject_direct_body_call_in_place_of_entry(self):
         self.asm.write_text('call boom_m17_body\n', encoding='utf8')
         self.assertRaises(ValueError, self.replay)

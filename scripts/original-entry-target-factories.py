@@ -68,9 +68,11 @@ def call_bindings(sources, selection, methods, records, unit):
                 'Absent or repeated factory entry')
         labels.add(label)
         blob = F.M.A.checked(record['class_file']).read_bytes()
-        # A private receiver uses the same assembly and failure cell even when
-        # no interface handle is present in its batch. Public getters use F.
-        if mixed or plan.get('rule') == F.M.PRIVATE.F.RULE:
+        # Static and private comparators can be created by a Class initializer.
+        # Replay the same caller entry and failure storage used by their writer.
+        comparator = (plan.get('interface', {}).get('name') == 'java/util/Comparator'
+                      and plan.get('implementation', {}).get('reference_kind') in (6, 7))
+        if mixed or comparator or plan.get('rule') == F.M.PRIVATE.F.RULE:
             if captured is None:
                 captured = _load('original-captured-factories')
             callers = captured.replay_factory(sources, selection, record, blob, unit)

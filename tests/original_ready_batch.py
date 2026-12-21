@@ -426,6 +426,28 @@ class ReadyBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'same method'):
             self.project(retained_dispatch=proof)
 
+    def test_dispatch_index_detects_unlisted_caller_with_matching_import(self):
+        proof = self.with_retained_site()
+        label, = proof['sites']
+        self.machine['units'][1]['imports'].append(label)
+        self.methods[1]['bindings'].append(dict(self.methods[0]['bindings'][0], caller_method=self.methods[1]['UID']))
+        with self.assertRaisesRegex(ValueError, 'same method'):
+            self.project(retained_dispatch=proof)
+
+    def test_dispatch_index_keeps_all_bindings_by_caller(self):
+        proof = self.with_retained_site()
+        self.methods[0]['bindings'].append(dict(self.methods[0]['bindings'][0], constant=9))
+        with self.assertRaisesRegex(ValueError, 'binding differs'):
+            self.project(retained_dispatch=proof)
+
+    def test_dispatch_index_rejects_duplicate_object_or_method(self):
+        proof = self.with_retained_site()
+        units = self.machine['units']
+        for methods, objects in ((self.methods + self.methods[:1], units), (self.methods, units + units[:1])):
+            with self.assertRaisesRegex(ValueError, 'Distinct original'):
+                B._dispatch_index(self.selection['selected_dispatch_sites'],
+                                  proof['original_callers'], methods, objects)
+
     def test_dispatch_requires_original_constraints(self):
         proof = self.with_retained_site()
         proof['assembly'] = proof['assembly'].replace('boom_t21', 'boom_t22')
@@ -765,6 +787,52 @@ class ReadyBatchTests(unittest.TestCase):
         self.assertEqual(result['directory']['row_counts']['ready'], 1)
         self.assertTrue({'boom_class3', 'boom_class_ensure32', 'boom_s11_0'} <= set(batch['imports']))
         self.assertEqual([r['uid'] for r in result['records']], [1000, 1100, 1101])
+
+    def implicit_source(self):
+        args = self.initialized_owner()
+        entry = ('boom_m1101 PROC FRAME\n    lea rcx, boom_class11\n'
+                 '    call boom_class_ensure32\n    call boom_m1101_body\nboom_m1101 ENDP\n')
+        self.replayed[1101]['boom_m1101'] = entry
+        text = ('EXTERN boom_class11:BYTE\nEXTERN boom_class_ensure32:PROC\n.code\n'
+                + entry + self.combined['boom_m1101_body'] + 'END\n')
+        digest = sha256(text.encode()).hexdigest()
+        self.methods[2]['assembly_SHA256'] = digest
+        unit = self.machine['units'][2]
+        unit['assembly'] = dict(digest=dict(sha256=digest))
+        unit['imports'].append('boom_class_ensure32')
+        self.machine['available_imports'].append('boom_class_ensure32')
+        return dict(args, initializer_assemblies={1101: text})
+
+    def test_implicit_wrapper_does_not_add_a_spurious_owner_import(self):
+        batch = self.project(**self.implicit_source())['batch']
+        self.assertNotIn('boom_class11', batch['imports'])
+        self.assertIn('boom_class_ensure32', batch['imports'])
+
+    def test_other_method_still_needs_initializer_owner(self):
+        args = self.implicit_source()
+        self.machine['units'][0]['imports'].append('boom_class11')
+        self.assertIn('boom_class11', self.project(**args)['batch']['imports'])
+
+    def test_initializer_proof_requires_every_selected_implicit_method(self):
+        args = self.implicit_source()
+        args['initializer_assemblies'].clear()
+        with self.assertRaisesRegex(ValueError, 'Incomplete implicit'):
+            self.project(**args)
+
+    def test_reject_initializer_source_changed_after_assembly(self):
+        args = self.implicit_source()
+        args['initializer_assemblies'][1101] += '; different\n'
+        with self.assertRaisesRegex(ValueError, 'assembled input'):
+            self.project(**args)
+
+    def test_reject_wrapper_bound_to_another_class_even_if_rehashed(self):
+        args = self.implicit_source()
+        text = args['initializer_assemblies'][1101].replace('lea rcx, boom_class11', 'lea rcx, boom_class12')
+        args['initializer_assemblies'][1101] = text
+        digest = sha256(text.encode()).hexdigest()
+        self.machine['units'][2]['assembly']['digest']['sha256'] = self.methods[2]['assembly_SHA256'] = digest
+        with self.assertRaisesRegex(ValueError, 'Unexpected initializer wrapper'):
+            self.project(**args)
 
     def explicit_initializer(self):
         args = self.initialized_owner()
