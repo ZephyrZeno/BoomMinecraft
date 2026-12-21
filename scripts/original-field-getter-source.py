@@ -30,12 +30,15 @@ def valid_return(field_type, result_type, *, sources=None, loader=None):
             and sources.assignable(loader, field_type, result_type))
 
 
-def reader(raw, method, *, sources=None, package_loader=None):
+def reader(raw, method, *, sources=None, package_loader=None, public_loader=None):
     """Recognize one directly declared, nonvolatile field with a compatible return."""
+    if package_loader is not None and public_loader is not None:
+        raise ValueError('Ambiguous field reader visibility')
     kind = shape(method['descriptor'])
     # Standalone discovery only admits public methods. A package-private
     # target needs a separately checked invokevirtual receiver and package.
     visibility = 0 if package_loader is not None else 1
+    loader = package_loader if package_loader is not None else public_loader
     if kind is None or method['access'] & 7 != visibility or method['access'] & 0x528:
         return None
     code = raw.code(method)
@@ -48,7 +51,7 @@ def reader(raw, method, *, sources=None, package_loader=None):
     field = raw.member(int.from_bytes(body[2:4], 'big'))
     if (field['owner'] != raw.name or 'interface' in field
             or not valid_return(field['descriptor'], method['descriptor'][2:],
-                                sources=sources, loader=package_loader)):
+                                sources=sources, loader=loader)):
         return None
     declared = [f for f in raw.fields if (f['name'], f['descriptor']) ==
                 (field['name'], field['descriptor'])]

@@ -952,6 +952,117 @@ class GroupSelection(unittest.TestCase):
                 self.assertFalse(group['request']['execution_inferred'])
 
 
+class OverrideReaders(unittest.TestCase):
+    def setUp(self):
+        from original_entry_dispatch_batch import ClassFile
+        desc = '()LSet;'
+        caller = ClassFile('Build', 0, [(1, 'check', '(LBase;)V', 9, '2a b60002 57 b1')])
+        base = ClassFile('Base', 1, [(10, 'values', desc, 1025, None)])
+        caller.refs[2] = dict(name='values', owner='Base', descriptor=desc, interface=False)
+        self.files = [caller, base]
+        for cid, uid in [(2, 20), (3, 30), (4, 40)]:
+            owner = ClassFile('Impl' + str(cid), cid, [(uid + 1, 'other', '()V', 1, 'b1'),
+                                                       (uid, 'values', desc, 1, '2a b40003 b0')])
+            owner.refs[3] = dict(owner=owner.name, name='field', descriptor='LFixedSet;')
+            owner.fields = [dict(name='field', descriptor='LFixedSet;', access=18)]
+            owner.code = lambda m, original=owner.code: dict(original(m), handlers=[], max_locals=1, max_stack=1)
+            self.files.append(owner)
+        classes = [raw.cls for raw in self.files]
+        for c in classes:
+            c['origin']['source_id'] = 'jdk:java.base'
+        types = {c['id']: dict(id=c['id'], kind=1, defining_loader='bootstrap', name=c['name'],
+                              ancestors=[1], source_sha256=c['origin']['sha256']) for c in classes[2:]}
+        self.sources = SimpleNamespace(classes=classes, types=types, raw=lambda cls: self.files[cls['id']],
+            lookup=lambda loader, name: next((c for c in classes if c['name'] == name), None),
+            assignable=lambda loader, src, dst: (loader, src, dst) == ('bootstrap', 'LFixedSet;', 'LSet;'))
+        label = 'boom_batch_call_0_2_182'
+        self.site = dict(label=label, caller_class=0, class_sha256=caller.cls['origin']['sha256'],
+                         caller_methods=[1], constant=2, opcode=182, table=5, resolved_method=10,
+                         diagnostic=None, descriptor=desc, dispatch=dict(symbolic_owner=1, resolved_owner=1,
+                         receiver_constraint=1, resolved_index=0, interface=False))
+        self.rows = [dict(receiver=i, target=i * 10, error=0) for i in (2, 3, 4)]
+        self.rows += [dict(receiver=1, target=None, error=14)]
+        table = dict(id=5, interface=False, diagnostic=None, rows=self.rows, resolved_method=10, array_target=None)
+        cache = SimpleNamespace(site={label: self.site}.__getitem__, table={5: table}.__getitem__)
+        patcher = patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value=cache)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.selection = dict(selected_methods={'1': caller.selection(0)}, dispatch_rows_pruned=False,
+            selected_classes=[dict(class_id=t['id'], name=t['name'], source_sha256=t['source_sha256'])
+                              for t in types.values()], selected_dispatch_sites={label: self.site},
+            selected_dispatch_tables={'5': table}, unprovided_diagnostic_symbols=['boom_m20', 'boom_m30', 'boom_m40'])
+        walker = M.ENTRY.DIAG.BATCH.Q.B
+        host, _, code = walker._method(self.sources, caller.cls, 0, self.selection['selected_methods'])
+        op = list(walker.IR.stream(code['bytes']))[1]
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True,
+            target=walker._method(self.sources, classes[3], 1, self.selection['selected_methods'])[0],
+            diagnostic=dict(canonical_symbol='boom_m30'), actual_observation='run',
+            actual_build='original', actual_PE='image', original_Context=dict(UID=1, PC=1),
+            context_location=dict(original=host, operation=op, member=caller.refs[2].copy()))
+        self.seed = M.ENTRY.DIAG.prepare(self.sources, self.selection, self.stop)
+        self.result = dict(kind='bytecode', stop=self.stop, request=self.seed)
+
+    def group(self, limit=16):
+        return M._group_methods(self.sources, self.selection, self.result, None, limit)
+
+    def test_observed_override_first_and_receiver_errors_unchanged(self):
+        before = deepcopy(self.selection)
+        result = self.group()
+        self.assertEqual(result['expansion'], 'override-readers')
+        request = result['request']
+        self.assertEqual([r['method_id'] for r in request['compiler_requests']], [30, 20, 40])
+        self.assertEqual(request['override_readers']['methods'], [20, 40])
+        self.assertFalse(request['override_readers']['execution_inferred'])
+        self.assertEqual(self.selection, before)
+
+    def test_new_readers_obey_batch_limit(self):
+        self.assertIs(self.group(1), self.result)
+        self.assertEqual(self.group(2)['request']['direct_method_ids'], [30, 20])
+
+    def test_unrelated_return_type_and_volatile_field_stay_out(self):
+        self.files[2].refs[3]['descriptor'] = self.files[2].fields[0]['descriptor'] = 'LWrong;'
+        self.assertEqual(self.group()['request']['direct_method_ids'], [30, 40])
+        self.files[4].fields[0]['access'] |= 0x40
+        self.assertIs(self.group(), self.result)
+
+    def test_unselected_layout_and_already_selected_code_stay_out(self):
+        self.selection['selected_classes'].pop()
+        self.selection['selected_methods']['20'] = self.files[2].selection(1)
+        self.assertIs(self.group(), self.result)
+
+    def test_wrong_caller_or_base_slot_rejected(self):
+        with patch.dict(self.site['dispatch'], resolved_index=1):
+            self.assertRaises(ValueError, self.group)
+        with patch.dict(self.site, class_sha256='0' * 64):
+            self.assertRaises(ValueError, self.group)
+        with patch.dict(self.stop['context_location']['operation'], pc=0):
+            self.assertRaises(ValueError, self.group)
+
+    def test_inherited_receiver_never_creates_a_second_root(self):
+        self.rows[0]['target'] = 30
+        self.assertEqual(self.group()['request']['direct_method_ids'], [30, 40])
+        self.rows.append(self.rows[0].copy())
+        self.assertRaises(ValueError, self.group)
+
+    def test_changed_runtime_type_or_archive(self):
+        with patch.dict(self.sources.types[2], ancestors=[]):
+            self.assertRaises(ValueError, self.group)
+        self.files[2].cls['origin']['source_id'] = 'different'
+        self.assertEqual(self.group()['request']['direct_method_ids'], [30, 40])
+
+    def test_loader_cannot_grant_package_access_to_public_reader(self):
+        getter = M._load('original-field-getter-source')
+        f = self.files[3]
+        method = f.methods[1]
+        self.assertIsNone(getter.reader(f, method))
+        self.assertIsNone(getter.reader(f, method, sources=self.sources, public_loader='wrong'))
+        self.assertIsNone(getter.reader(f, method, sources=self.sources, package_loader='bootstrap'))
+        self.assertRaises(ValueError, getter.reader, f, method, sources=self.sources,
+                          package_loader='bootstrap', public_loader='bootstrap')
+        with patch.dict(method, access=0):
+            self.assertIsNone(getter.reader(f, method, sources=self.sources, public_loader='bootstrap'))
+
+
 class ConstructorPredicates(unittest.TestCase):
     def setUp(self):
         from original_entry_dispatch_batch import ClassFile

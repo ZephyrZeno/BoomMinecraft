@@ -471,6 +471,85 @@ def _constructor_queries(sources, selection, stop, seed, limit):
     return plan
 
 
+def _override_readers(sources, selection, stop, seed, site, location, limit):
+    """Group public reference readers on an installed invokevirtual table.
+
+    The symbolic declaration's slot belongs to the base class. Each concrete
+    implementation has its own slot and can return a more specific field type.
+    """
+    target, host, op = stop['target'], location['original'], location['operation']
+    dispatch = site['dispatch']
+    base = dispatch['symbolic_owner']
+    if (limit < 2 or op['opcode'] != 182 or base == target['ClassID']
+            or not target['descriptor'].startswith('()L') or site.get('diagnostic') is not None
+            or base != dispatch.get('resolved_owner') or base != dispatch.get('receiver_constraint')
+            or selection.get('dispatch_rows_pruned') is not False or seed['calls']):
+        return None
+    getters = _load('original-int-getter-batch')
+    batch = ENTRY.DIAG.BATCH
+    walker = batch.Q.B
+    selected = selection['selected_methods']
+    caller, owner = sources.classes[host['ClassID']], sources.classes[base]
+    cp = op['operand']['Constant']
+    label = f"boom_batch_call_{host['ClassID']}_{cp}_182"
+    table = selection['selected_dispatch_tables'][str(site['table'])]
+    require(site == selection['selected_dispatch_sites'][label] and site['label'] == label
+            and site['opcode'] == 182 and site['constant'] == cp and site['caller_class'] == caller['id']
+            and site['class_sha256'] == caller['origin']['sha256'] and host['UID'] in site['caller_methods']
+            and caller['method_ids'].count(host['UID']) == 1 and table['id'] == site['table']
+            and table['interface'] is dispatch['interface'] is False and table['diagnostic'] is None
+            and table['resolved_method'] == site['resolved_method'], 'Different override reader site')
+    actual, raw, code = walker._method(sources, caller, caller['method_ids'].index(host['UID']), selected)
+    require(actual == host and actual['already_selected_Code'] and code
+            and op in walker.IR.stream(code['bytes']), 'Changed override reader caller')
+    edge, _ = walker._resolve(sources, selected, actual, raw, op)
+    member = dict(owner=owner['name'], name=target['name'], descriptor=target['descriptor'], interface=False)
+    slot = dispatch['resolved_index']
+    require(edge['kind'] == 'virtual-dispatch' and edge['member'] == member == location['member']
+            and edge['defining_class'] == owner['id'] == base and site['descriptor'] == target['descriptor']
+            and type(slot) is int and 0 <= slot < len(owner['method_ids'])
+            and owner['method_ids'][slot] == edge['target'] == site['resolved_method'],
+            'Changed symbolic reader declaration')
+    states = {s['class_id']: s for s in selection['selected_classes'] if not s.get('diagnostic')}
+    pending = set(selection['unprovided_diagnostic_symbols'])
+    found, receivers = {}, set()
+    for row in table['rows']:
+        cid, uid = row['receiver'], row['target']
+        require(type(cid) is int and cid >= 0 and cid not in receivers, 'Repeated or invalid reader receiver')
+        receivers.add(cid)
+        if (row['error'] or uid is None or cid not in states or str(uid) in selected
+                or f'boom_m{uid}' not in pending):
+            continue
+        cls = sources.classes[cid]
+        if uid not in cls['method_ids'] or not getters.same_source(target['origin'], cls['origin']):
+            continue
+        typ, state = sources.types[cid], states[cid]
+        require(cls['id'] == typ['id'] == cid and typ['kind'] == 1 and base in typ['ancestors']
+                and cls['name'] == typ['name'] == state['name']
+                and typ['defining_loader'] == cls['origin']['loader']
+                and cls['origin']['sha256'] == state['source_sha256'] == typ['source_sha256']
+                and cls['method_ids'].count(uid) == 1 and uid not in found, 'Wrong reader owner or layout')
+        index = cls['method_ids'].index(uid)
+        item, source, _ = walker._method(sources, cls, index, selected)
+        require(item['name'] == member['name'] and item['descriptor'] == member['descriptor'],
+                'Wrong reader override signature')
+        if getters.GETTER.reader(source, source.methods[index], sources=sources, public_loader=typ['defining_loader']):
+            found[uid] = item
+    if found.pop(target['UID'], None) != target or not found:
+        return None
+    peers = sorted(found)[:limit - 1]
+    plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                           include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True,
+                           extra_roots=[found[uid] for uid in peers])
+    require(plan['direct_method_ids'] == [target['UID'], *peers] and not plan['calls']
+            and not plan['additional_virtual_ids'] and not plan['deferred_UIDs']
+            and not plan['dispatch_rows_pruned'], 'Unexpected override reader dependencies')
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                override_readers=dict(site=label, table=site['table'], methods=peers, execution_inferred=False))
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
 def _expanded(result, batch, mode, limit):
     seed = result['request']
     require(batch['compiler_requests'] == ENTRY.DIAG.REPLAY.requests(result['stop'], batch)
@@ -606,6 +685,9 @@ def _group_methods(sources, selection, result, read_class, limit):
         batch['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, batch)
         mode = 'literal-return'
     elif target['Code_length'] == 5 and not seed['calls']:
+        overrides = _override_readers(sources, selection, stop, seed, site, location, limit)
+        if overrides is not None:
+            return _expanded(result, overrides, 'override-readers', limit)
         getters = _load('original-int-getter-batch')
         if (getters.GETTER.reader(raw, method) is None
                 or getters._target(selection, label, site, cid, opcode) != uid):

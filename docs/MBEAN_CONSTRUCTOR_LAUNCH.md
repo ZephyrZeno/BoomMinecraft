@@ -1,5 +1,9 @@
 # 原生服务端启动记录
 
+## 属性取值方法已汇编，等待链接（v1321）
+
+上轮三次运行都停在 `BooleanProperty.getPossibleValues()` 的入口。已将它和同一分派表中的 `EnumProperty`、`IntegerProperty` 实现汇编为一个目标文件。后两个方法由分派表选出，尚无执行记录。本轮未重新链接或启动服务端，最后一次实际启动结果仍见下节。
+
 ## 进入流动水的属性校验（v1320）
 
 在三个独立的测试目录运行原版服务端 `nogui` 入口，均越过上次的流动水状态定义调用，进入 `StateDefinition.Builder.validateProperty`。三次都在偏移 40 的 `invokevirtual #106` 处停下，诊断 66880 对应 `BooleanProperty.getPossibleValues()`（方法 260810）。分派表 52730 的 5 行完整保留。仅布尔属性的实现有实际停点记录。
