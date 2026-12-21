@@ -22,6 +22,7 @@ EXACT = _load('normal-lambda-exact-primitive-source')
 SHARED = _load('normal-lambda-shared-cp-source')
 CHECK = _load('verify-normal-lambda-private-source')
 H = _load('normal-lambda-initializer-source')
+STATIC = _load('normal-lambda-static-cohort-source')
 C, require = OWN.C, OWN.require
 RULE = 'normal-lambda-bound-private-reference-int-v1'
 
@@ -84,6 +85,11 @@ def site(sources, host, constant):
     require(implementation_kind(sources.raw(host), constant) == 7,
             'Original private REF_invokeSpecial method handle required')
     plan = _read_site(sources, host, constant)
+    if plan['interface']['name'] == 'java/util/Comparator':
+        interface = sources.classes[plan['interface']['class_id']]
+        sam = (plan['sam_name'], plan['sam_descriptor'])
+        abstract = {sam, *map(tuple, plan['object_overrides'])}
+        plan['comparator_declarations'] = STATIC._comparator_declarations(sources, interface, abstract, *sam)
     require(domain(plan), 'Receiver-bound private lambda required')
     require(instructions(plan) == SHARED.occurrences(sources, host, constant),
             'Original invokedynamic instruction differs')
@@ -104,6 +110,13 @@ def _bound_domain(plan):
     args, result = C.P.signature(impl['descriptor'])
     owner = 'L' + host['name'] + ';'
     _parameters(captures, plan['sam_arguments'], plan['instantiated_arguments'], [owner, *args])
+    if plan['interface']['name'] == 'java/util/Comparator':
+        if (plan['object_overrides'] != [list(STATIC._EQUALS)]
+                or (plan['sam_name'], plan['sam_descriptor']) != STATIC._COMPARE
+                or plan['sam_arguments'] != ['Ljava/lang/Object;'] * 2
+                or not all(plan[k + '_result'] == 'I' for k in ('sam', 'instantiated', 'implementation'))
+                or not STATIC.comparator_declarations_match(plan)):
+            return False
     return (plan['rule'] == RULE and impl['reference_kind'] == call['reference_kind'] == 7
             and not impl['interface'] and host['name'] == impl['owner'] == member['owner']
             and all(impl[k] == member[k] for k in ('name', 'descriptor'))

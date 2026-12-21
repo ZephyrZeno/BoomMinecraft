@@ -52,6 +52,8 @@ def _static_object_argument(plan):
 
 def _supported(plan):
     kind = plan['implementation']['reference_kind']
+    if kind == 7:
+        return CAPTURED.bound_comparator(plan)
     if kind == 9:
         return _interface(plan) or CAPTURED.private_interface(plan)
     if kind == 5 and CAPTURED.public_getter(plan):
@@ -62,7 +64,7 @@ def _supported(plan):
             return True
         if static.reference_consumer(plan):
             return CONSUMERS._static(plan)
-        if static.captured_consumer(plan) or static.captured_biconsumer(plan) or static.captured_comparator(plan):
+        if static.captured_consumer(plan) or static.captured_biconsumer(plan) or static.static_comparator(plan):
             return True
     return kind in (5, 6) and CONSUMERS._reference(plan)
 
@@ -98,21 +100,21 @@ def check_bindings(record, bindings, normal):
                 'Capture has no matching original class or array')
         if descriptor == 'L' + plan['host']['name'] + ';':
             require(ident == plan['host']['class_id'], 'Capture owner differs from the lookup class')
-    if plan['implementation']['reference_kind'] == 9:
+    if plan['implementation']['reference_kind'] in (7, 9):
         receiver = plan['captures'][0]
         owner = plan['implementation_member']['class_id']
-        require(types[receiver] == owner, 'Captured interface differs from its declaring class')
+        require(types[receiver] == owner, 'Captured receiver differs from its declaring class')
         # The instance resolver emits one constraint per position, including
         # the receiver and any reference result. Several may share a type.
         descriptors = list(plan['implementation_arguments'])
         if M.C.reference(plan['implementation_result']):
             descriptors.append(plan['implementation_result'])
         constraints = plan['reference_loader_constraints']
-        require(len(constraints) == len(descriptors), 'Missing or extra interface loader constraint')
+        require(len(constraints) == len(descriptors), 'Missing or extra instance loader constraint')
         for descriptor, constraint in zip(descriptors, constraints, strict=True):
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ())
                     and constraint['descriptor'] == descriptor
                     and constraint['host_type_id'] == constraint['declaring_loader_type_id'] == ident,
-                    'Interface argument or result resolves to a different class or loader')
+                    'Instance argument or result resolves to a different class or loader')
     return CONSUMERS._bindings(record, bindings, normal)

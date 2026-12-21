@@ -49,14 +49,14 @@ def reference_consumer(plan):
             == '(' + args[0] + ')V' and plan['implementation_member']['descriptor'] == target['descriptor'])
 
 
-def _captured_static(plan, interface, name, arity, result):
+def _static_references(plan, interface, name, arity, result, *, minimum_captures=1):
     """Keep both the constructor and the static target within the 16-cell call frame."""
     if (plan.get('rule') != C.RULE or plan.get('sam_name') != name
             or plan.get('interface', {}).get('name') != interface):
         return False
     captures = plan.get('captures')
     args = plan.get('instantiated_arguments')
-    if (not isinstance(captures, list) or not 1 <= len(captures) <= 16 - arity
+    if (not isinstance(captures, list) or not minimum_captures <= len(captures) <= 16 - arity
             or not isinstance(args, list) or len(args) != arity
             or not all(isinstance(t, str) and C.reference(t) for t in captures + args)):
         return False
@@ -76,11 +76,11 @@ def _captured_static(plan, interface, name, arity, result):
 
 
 def captured_consumer(plan):
-    return _captured_static(plan, 'java/util/function/Consumer', 'accept', 1, 'V')
+    return _static_references(plan, 'java/util/function/Consumer', 'accept', 1, 'V')
 
 
 def captured_biconsumer(plan):
-    return _captured_static(plan, 'java/util/function/BiConsumer', 'accept', 2, 'V')
+    return _static_references(plan, 'java/util/function/BiConsumer', 'accept', 2, 'V')
 
 
 _COMPARE = ('compare', '(Ljava/lang/Object;Ljava/lang/Object;)I')
@@ -116,11 +116,21 @@ _comparator_site, COMPARATOR_SOURCE_INVERSE = H.project(C.site, [
 
 
 def captured_comparator(plan):
-    if not _captured_static(plan, 'java/util/Comparator', 'compare', 2, 'I'):
-        return False
+    return bool(plan.get('captures')) and static_comparator(plan)
+
+
+def static_comparator(plan):
+    """A compare bridge takes exactly two reference arguments after any captures."""
+    return (_static_references(plan, 'java/util/Comparator', 'compare', 2, 'I', minimum_captures=0)
+            and comparator_declarations_match(plan))
+
+
+def comparator_declarations_match(plan):
+    """Check the same compare and inherited equals identities for both handle kinds."""
     proof = plan.get('comparator_declarations', {})
     interface = plan['interface']
-    if not isinstance(proof, dict) or not interface.get('source_sha256') or type(interface.get('class_id')) is not int:
+    if (not isinstance(proof, dict) or interface.get('name') != 'java/util/Comparator'
+            or not interface.get('source_sha256') or type(interface.get('class_id')) is not int):
         return False
     for key, signature in (('compare', _COMPARE), ('equals', _EQUALS)):
         m = proof.get(key, {})
@@ -329,7 +339,7 @@ def interface_initializer_action(plan):
 def domain(plan):
     if 'host_initializer' in plan:
         return interface_initializer_action(plan)
-    if int_function(plan) or reference_to_int(plan) or captured_comparator(plan) or captured_consumer(plan):
+    if int_function(plan) or reference_to_int(plan) or static_comparator(plan) or captured_consumer(plan):
         return True
     if captured_biconsumer(plan) or reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):
         return True
@@ -351,7 +361,7 @@ def site(sources,host,constant):
     elif (C.method_type(raw, args[0]) == _COMPARE[1]
           and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/Comparator;')):
         plan = _comparator_site(sources, host, constant)
-        require(captured_comparator(plan), 'Expected captured static Comparator with exact int result')
+        require(static_comparator(plan), 'Expected a static Comparator with exact int result')
     elif (C.method_type(raw,args[0]) == '(I)Ljava/lang/Object;'
           and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/function/IntFunction;')):
         plan = E.primitive_site(sources,host,constant)

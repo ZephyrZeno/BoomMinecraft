@@ -186,9 +186,15 @@ def _source_domain(sources, prefix, prior):
 
 
 def _mirrors(sources, hosts, supplied):
+    actual = {}
     with zipfile.ZipFile(C.S.checked(sources.summary['class_literals']['index'])) as archive:
-        actual = {row['type_id']: row for line in archive.open('types.jsonl')
-                  if (row := json.loads(line))['type_id'] in hosts}
+        with archive.open('types.jsonl') as rows:
+            for line in rows:
+                row = json.loads(line)
+                cid = row['type_id']
+                if cid in hosts:
+                    require(type(cid) is int and cid not in actual, 'Ambiguous original host mirror')
+                    actual[cid] = row
     require(set(actual) == hosts and all(supplied.get(cid) == actual[cid] for cid in hosts),
             'Every host mirror must equal its locked original loader/module row')
     return actual
@@ -276,8 +282,15 @@ def normal_record(record, blob, cid, uid, fid, *, mirror_authority, sources):
 
 
 def record(sources, contract, *, type_id, method_id, field_id, class_file, host_mirror):
+    host = contract['host']['class_id']
+    original = _mirrors(sources, {host}, {host: host_mirror})
+    return _record_from_mirror(sources, contract, type_id=type_id, method_id=method_id,
+                               field_id=field_id, class_file=class_file, host_mirror=original[host])
+
+
+def _record_from_mirror(sources, contract, *, type_id, method_id, field_id, class_file, host_mirror):
+    """Use the canonical row read for this host by preflight or a single-record lookup."""
     verify_contract(sources, contract)
-    _mirrors(sources, {contract['host']['class_id']}, {contract['host']['class_id']: host_mirror})
     result, blob = _runtime(contract).record(sources, contract, type_id=type_id, method_id=method_id,
                                             field_id=field_id, class_file=class_file, host_mirror=host_mirror)
     normal_record(result, blob, type_id, method_id, field_id,
@@ -287,16 +300,20 @@ def record(sources, contract, *, type_id, method_id, field_id, class_file, host_
 
 def propose(sources, namespace, selection, requests, host_mirrors, class_path, *, prefix):
     """Project explicit caller-owned tail IDs and Class bytes, without writes."""
+    authority = copy.deepcopy(sources.summary['class_literals']['index'])
     proof = preflight(sources, namespace, selection, requests, host_mirrors, prefix=prefix)
     cid, uid, fid = (namespace[k] for k in ('type_capacity', 'method_capacity', 'field_capacity'))
     records, blobs, targets = [], {}, []
-    validate = validator(sources.summary['class_literals']['index'], sources=sources)
+    validate = validator(authority, sources=sources)
     for plan, target in zip(proof['contracts'], proof['original_targets']):
-        g, blob = record(sources, plan, type_id=cid, method_id=uid, field_id=fid,
-                         class_file=Path(class_path(cid, plan)), host_mirror=proof['host_mirrors'][plan['host']['class_id']])
+        mirror = proof['host_mirrors'][plan['host']['class_id']]
+        g, blob = _record_from_mirror(sources, plan, type_id=cid, method_id=uid, field_id=fid,
+                                      class_file=Path(class_path(cid, plan)), host_mirror=mirror)
         validate(g, blob, cid, uid, fid)
         records.append(g); blobs[cid] = blob; targets.append(dict(target, type_id=cid))
         cid += 1; uid += 3; fid += len(g['layout']['fields'])
+    require(authority == sources.summary['class_literals']['index'], 'Host mirror index changed during projection')
+    C.S.checked(authority)
     return dict(records=records, class_bytes=blobs, original_targets=targets,
                 selected_callers=proof['selected_callers'], retained_occupancy=proof['retained_occupancy'],
                 proposed_capacities=dict(type_capacity=cid, method_capacity=uid, field_capacity=fid),

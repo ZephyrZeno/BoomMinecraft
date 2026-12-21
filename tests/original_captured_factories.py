@@ -130,6 +130,115 @@ def comparator(captures=None):
     return p
 
 
+def bound_comparator():
+    p = comparator(['Lp/Host;'])
+    origin = dict(loader='app', source_id='fixture.jar', sha256='a' * 64)
+    lookup = dict(id=2, name='p/Host', access=0x20, origin=origin)
+    ordinary = dict(CallerSensitive=False, signature_polymorphic=False, class_sha256=origin['sha256'])
+    p['implementation'].update(reference_kind=7, descriptor=p['instantiated_descriptor'])
+    p['implementation_member'].update(descriptor=p['instantiated_descriptor'], class_id=2, access=0x1002,
+                                      class_sha256=origin['sha256'], loader='app', source_id='fixture.jar')
+    bound = FACTORIES.BASE.F.F
+    p.update(rule=bound.RULE, normalized_invocation_kind=5, host=dict(class_id=2, name='p/Host', origin=origin),
+             object_overrides=[list(STATIC._EQUALS)], capture_layout=bound.EXACT.capture_layout(p['captures']),
+             ordinary_target=ordinary, private_access=dict(lookup_host=lookup, declaring_Class=origin,
+                 target_method=17, ordinary_target=ordinary, private_method_non_overridable=True,
+                 hidden_nestmate=True, STRONG=True, raw_NestHost_invented=False),
+             invocation=dict(reference_kind=7, normalized_reference_kind=5, opcode=182,
+                 receiver_source='capture0', exact_original_normal_member_entry_required=True,
+                 virtual_override_selection_required=False, direct_declared_Java_body_required=False,
+                 declaring_owner_initialization_requested=False, declared_arguments=p['instantiated_arguments'][:],
+                 effective_arguments=p['implementation_arguments'][:]))
+    p['reference_loader_constraints'] = [dict(descriptor=d, host_type_id=i, declaring_loader_type_id=i)
+                                         for d, i in zip(p['implementation_arguments'], (2, 4, 4), strict=True)]
+    return p
+
+
+class ComparatorBridges(unittest.TestCase):
+    def test_static_initialization_has_a_class_entry_and_a_method_body(self):
+        api = FACTORIES.PROFILE
+        p = comparator([])
+        p.update(host=dict(class_id=0))
+        p['source_instruction'].update(name='<clinit>', descriptor='()V')
+        member = dict(name='<clinit>', descriptor='()V', access=8, method=23, class_id=0,
+                      owner='p/Host', class_sha256='a' * 64, code_sha256='c' * 64)
+        state = dict(class_id=0, name='p/Host', diagnostic=None, source_sha256='a' * 64,
+                     initializer=dict(method=23, code_sha256='c' * 64, assembly_emitted=True))
+        selected = dict(selected_classes=[state], selected_methods={'23': FACTORIES.BASE._method(member)},
+                        selected_function_sha256={'boom_batch_initialize_0': '1' * 64, 'boom_m23_body': '2' * 64})
+        callers = api.clone(api.selected_callers, verify_contract=lambda *_: True,
+                            C=SimpleNamespace(source_member=lambda *_: member))
+        sources = SimpleNamespace(classes=[{}])
+        row, = callers(sources, p, selected)
+        self.assertEqual(row['selected_original']['entry'], 'boom_batch_initialize_0')
+        self.assertEqual(row['selected_original']['body'], 'boom_m23_body')
+        self.assertRaises(ValueError, api.selected_member, member, selected)
+        for name in selected['selected_function_sha256']:
+            bad = deepcopy(selected)
+            del bad['selected_function_sha256'][name]
+            bad['selected_function_sha256']['boom_m23'] = '3' * 64
+            self.assertRaises(ValueError, callers, sources, p, bad)
+        state['initializer']['method'] = 24
+        self.assertRaises(ValueError, callers, sources, p, selected)
+
+    def test_stateless_comparison_casts_two_arguments_without_reading_a_field(self):
+        p = comparator([])
+        self.assertTrue(STATIC.static_comparator(p))
+        self.assertFalse(STATIC.captured_comparator(p))
+        self.assertTrue(METADATA._supported(p))
+        blob = FACTORIES.PROFILE.generated_class(p)
+        self.assertTrue(FACTORIES.PROFILE.semantics(blob, p)['verified'])
+        self.assertEqual(FACTORIES.PROFILE.capture_layout(p)['fields'], [])
+        self.assertEqual([op['opcode'] for op in operations(blob)], [25, 192, 25, 192, 184, 172])
+
+    def test_private_compare_uses_captured_receiver_and_two_casts(self):
+        p = bound_comparator()
+        self.assertTrue(FACTORIES.bound_comparator(p) and METADATA._supported(p))
+        self.assertFalse(STATIC.static_comparator(p))
+        blob = FACTORIES.PROFILE.generated_class(p)
+        ops = operations(blob)
+        self.assertEqual([op['opcode'] for op in ops], [42, 180, 25, 192, 25, 192, 182, 172])
+        self.assertEqual([op['operand']['Local'] for op in ops if op['opcode'] == 25], [1, 2])
+        proof = FACTORIES.PROFILE.semantics(blob, p)
+        self.assertEqual((proof['implementation_kind'], proof['invocation_opcode']), (7, 182))
+        self.assertEqual(FACTORIES.PROFILE.capture_layout(p), p['capture_layout'])
+        self.assertRaises(ValueError, FACTORIES.PROFILE.semantics, blob[:-1], p)
+
+    def test_compare_receivers_cannot_change_the_invocation_or_lookup(self):
+        for key, change in (('implementation', dict(reference_kind=5)),
+                            ('implementation_member', dict(access=1)),
+                            ('private_access', dict(target_method=123)),
+                            ('private_access', dict(hidden_nestmate=False)),
+                            ('invocation', dict(virtual_override_selection_required=True)),
+                            ('invocation', dict(receiver_source='SAM0')),
+                            ('invocation', dict(declaring_owner_initialization_requested=True)),
+                            ('ordinary_target', dict(signature_polymorphic=True))):
+            with self.subTest(key=key, change=change):
+                p = bound_comparator()
+                p[key].update(change)
+                self.assertFalse(FACTORIES.bound_comparator(p))
+                self.assertFalse(METADATA._supported(p))
+
+    def test_compare_preserves_original_object_equals_and_int_signature(self):
+        for p in (bound_comparator(), comparator([])):
+            for key, value in (('sam_result', 'Z'), ('instantiated_arguments', [OBJECT]),
+                               ('factory_descriptor', '()V'), ('instantiated_result', 'V'),
+                               ('sam_descriptor', '(II)I'), ('comparator_declarations', {})):
+                with self.subTest(key=key):
+                    self.assertFalse(METADATA._supported(dict(p, **{key: value})))
+            p['comparator_declarations']['inherited']['owner'] = 'foreign/Object'
+            self.assertFalse(METADATA._supported(p))
+        self.assertFalse(FACTORIES.bound_comparator(dict(bound_comparator(), object_overrides=[])))
+
+    def test_mixed_comparators_keep_independent_profiles(self):
+        plans = [bound_comparator(), comparator([]), comparator()]
+        self.assertEqual(FACTORIES.PROFILE.rule_counts([dict(contract=p) for p in plans]),
+                         {'bound_comparator_REF7': 1, 'typed_static': 2})
+        for p in plans:
+            self.assertTrue(FACTORIES.PROFILE._members.__globals__['PROFILE'].domain(p))
+            self.assertEqual(FACTORIES.PROFILE.instructions(p), [p['source_instruction']])
+
+
 class CapturedStaticArguments(unittest.TestCase):
     def test_uncaptured_consumer_in_mixed_batch_keeps_static_target_check(self):
         p = captured_single([])

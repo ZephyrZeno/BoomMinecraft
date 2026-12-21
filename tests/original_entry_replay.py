@@ -156,6 +156,87 @@ class EntryReplay(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertRaises(ValueError, M.requests, self.stop, dict(self.batch, **{key: value}))
 
+    def closure(self, size):
+        roots = M.requests(self.stop, self.batch)
+        self.batch['compiler_requests'] = roots
+        rows = roots + [dict(roots[0], method_id=i, name='helper' + str(i)) for i in range(1, size)]
+        return dict(verified=True, fixed_point=True, linked=False, executed=False,
+                    actual_parent='build', actual_PE='pe', requests=rows,
+                    rounds=[dict(explicit=[0], methods=list(range(size)), virtual=[], constructors=[])])
+
+    def test_complete_expansion_splits_at_compiler_limit_and_preserves_roots(self):
+        plan = self.closure(8200)
+        plan['requests'].reverse()
+        before = deepcopy(plan)
+        groups = M.replay_partitions(self.stop, self.batch, plan)
+        self.assertEqual([len(group) for group in groups], [4096, 4096, 8])
+        self.assertEqual([r['method_id'] for group in groups for r in group], list(range(8200)))
+        self.assertEqual(plan, before)
+
+    def test_exact_utf8_limit_counts_brackets_comma_and_escaped_name(self):
+        plan = self.closure(2)
+        plan['requests'][1]['name'] = '宽"度'
+        size = len(M._encoded(plan['requests']))
+        with patch.object(M, 'MAX_REQUEST_BYTES', size):
+            self.assertEqual(len(M.replay_partitions(self.stop, self.batch, plan)), 1)
+        with patch.object(M, 'MAX_REQUEST_BYTES', size - 1):
+            self.assertEqual(len(M.replay_partitions(self.stop, self.batch, plan)), 2)
+        with patch.object(M, 'MAX_REQUEST_BYTES', len(M._encoded(plan['requests'][1])) + 1):
+            self.assertRaises(ValueError, M.replay_partitions, self.stop, self.batch, plan)
+
+    def test_discontinuous_selection_never_starts_a_compiler(self):
+        plan = self.closure(3)
+        plan['rounds'] = [dict(explicit=[0], methods=[0], virtual=[1], constructors=[]),
+                          dict(explicit=[0, 1], methods=[0, 1], virtual=[], constructors=[2]),
+                          dict(explicit=[0, 1, 2], methods=[0, 1, 2], virtual=[], constructors=[])]
+        self.assertEqual(M.replay_partitions(self.stop, self.batch, plan), [plan['requests']])
+        changes = [lambda p: p.update(actual_PE='different'), lambda p: p.update(fixed_point=False),
+                   lambda p: p['rounds'][1].update(explicit=[0]), lambda p: p['rounds'][2].update(virtual=[4]),
+                   lambda p: p['rounds'].pop(), lambda p: p['requests'].pop(),
+                   lambda p: p['requests'].append(p['requests'][0]),
+                   lambda p: p['requests'][1].update(class_sha256='e' * 64),
+                   lambda p: p['requests'][0].update(name='different')]
+        with patch.object(M, '_compile_rows') as compiler:
+            for change in changes:
+                invalid = deepcopy(plan)
+                change(invalid)
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    M.compile_expansion(self.stop, self.batch, invalid, work='unused')
+            compiler.assert_not_called()
+
+    def test_partitions_preserve_rejected_methods_and_missing_calls(self):
+        plan = self.closure(5)
+        paths = []
+
+        def compile_part(rows, *, work):
+            paths.append(work.name)
+            ids = [r['method_id'] for r in rows]
+            return dict(candidate=dict(verified=True, Source_only=True, nominal_ids_unchanged=True,
+                method_machine_admitted=False, actual_graph_installed=False, full_game_ready=False,
+                original_methods=[dict(UID=i) for i in ids if i != 3],
+                failed_methods=[dict(UID=3, diagnostic='unsupported')] if 3 in ids else [],
+                missing_class_call_sites=[dict(UID=1, PC=4)] if 1 in ids else []))
+
+        with tempfile.TemporaryDirectory() as work, patch.object(M, '_compile_rows', compile_part), \
+                patch.object(M, 'MAX_REQUESTS', 2):
+            result = M.compile_expansion(self.stop, self.batch, plan, work=Path(work) / 'group')
+        self.assertEqual(paths, ['part-0000', 'part-0001', 'part-0002'])
+        candidate = result['candidate']
+        self.assertEqual([m['UID'] for m in candidate['original_methods']], [0, 1, 2, 4])
+        self.assertEqual(candidate['failed_methods'], [dict(UID=3, diagnostic='unsupported')])
+        self.assertEqual(candidate['missing_class_call_sites'], [dict(UID=1, PC=4)])
+        self.assertFalse(candidate['actual_graph_installed'] or candidate['method_machine_admitted'])
+
+    def test_duplicate_results_across_partitions_rejected(self):
+        plan = self.closure(2)
+        candidate = dict(verified=True, Source_only=True, nominal_ids_unchanged=True,
+                         method_machine_admitted=False, actual_graph_installed=False, full_game_ready=False,
+                         original_methods=[dict(UID=0)], failed_methods=[], missing_class_call_sites=[])
+        with tempfile.TemporaryDirectory() as work, patch.object(M, 'MAX_REQUESTS', 1), \
+                patch.object(M, '_compile_rows', return_value=dict(candidate=candidate)):
+            with self.assertRaisesRegex(ValueError, 'exactly once'):
+                M.compile_expansion(self.stop, self.batch, plan, work=Path(work) / 'group')
+
     def test_only_actual_java_gaps(self):
         self.stop['diagnostic']['canonical_symbol'] = 'boom_m1'
         self.assertRaises(ValueError, M.requests, self.stop, self.batch)

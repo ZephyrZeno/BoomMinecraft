@@ -16,6 +16,8 @@ spec = importlib.util.spec_from_file_location(
 SOURCE = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(SOURCE)
 require = SOURCE.require
+MAX_REQUESTS = 4096
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
 
 
 def requests(stop, batch):
@@ -40,7 +42,7 @@ def _verified_rows(stop, batch):
         'dispatch_rows_pruned', 'compiled', 'linked', 'executed', 'execution_inferred', 'actual_graph_installed')),
         'Expected a complete uncompiled batch with full dispatch')
     methods = batch['original_method_roots']
-    require(1 <= len(methods) <= 4096, 'Original replay batch size outside compiler limits')
+    require(1 <= len(methods) <= MAX_REQUESTS, 'Original replay batch size outside compiler limits')
     result, seen, owners = [], set(), {}
     for m in methods:
         uid, cid, origin = m['UID'], m['ClassID'], m['origin']
@@ -63,7 +65,7 @@ def _verified_rows(stop, batch):
     return result
 
 
-def expand_requests(stop, batch, select, *, max_methods=4096):
+def expand_requests(stop, batch, select, *, max_methods=MAX_REQUESTS):
     """Close the verified entry batch over newly visible methods before invoking the compiler."""
     spec = importlib.util.spec_from_file_location(
         'entry_replay_closure', Path(__file__).with_name('original-entry-closure.py'))
@@ -71,7 +73,7 @@ def expand_requests(stop, batch, select, *, max_methods=4096):
     spec.loader.exec_module(closure)
     roots = requests(stop, batch)
     require(batch['compiler_requests'] == roots, 'Prepared requests differ from observed methods')
-    require(type(max_methods) is int and 1 <= max_methods <= 4096, 'Invalid replay method budget')
+    require(type(max_methods) is int and 1 <= max_methods <= MAX_REQUESTS, 'Invalid replay method budget')
     ids = [r['method_id'] for r in roots]
     pending = tuple(batch.get('pending_interface_targets', ()))
     require(all(type(i) is int and 0 <= i <= 0xffffffff for i in pending)
@@ -88,11 +90,11 @@ def expand_requests(stop, batch, select, *, max_methods=4096):
 
 
 def compile_batch(stop, batch, *, compiler, lock, jdk, ir, work, classes, read_class, workers=4,
-                  select=None, max_methods=4096):
+                  select=None, max_methods=MAX_REQUESTS):
     """Optionally complete selection first, then compile once and verify every result."""
     if select is None:
         rows = requests(stop, batch)
-        require(type(max_methods) is int and len(rows) <= max_methods <= 4096, 'Invalid replay method budget')
+        require(type(max_methods) is int and len(rows) <= max_methods <= MAX_REQUESTS, 'Invalid replay method budget')
         plan = None
     else:
         plan = expand_requests(stop, batch, select, max_methods=max_methods)
@@ -104,10 +106,94 @@ def compile_batch(stop, batch, *, compiler, lock, jdk, ir, work, classes, read_c
     return result
 
 
+def _encoded(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf8')
+
+
+def _partitions(rows):
+    """Respect both limits of boom-original-replay, including UTF-8 and JSON punctuation."""
+    parts, part, size = [], [], 2
+    for row in rows:
+        width = len(_encoded(row))
+        require(width + 2 <= MAX_REQUEST_BYTES, 'One original request exceeds compiler limit')
+        if len(part) == MAX_REQUESTS or size + bool(part) + width > MAX_REQUEST_BYTES:
+            parts.append(part)
+            part, size = [], 2
+        size += bool(part) + width
+        part.append(row)
+    if part:
+        parts.append(part)
+    return parts
+
+
+def replay_partitions(stop, batch, closure):
+    """Keep the observed roots first and split only after all dependency rounds agree."""
+    roots = requests(stop, batch)
+    require(roots == batch['compiler_requests'] and closure['verified'] is True
+            and closure['fixed_point'] is True and closure['linked'] is closure['executed'] is False
+            and closure['actual_parent'] == stop['actual_build'] and closure['actual_PE'] == stop['actual_PE'],
+            'Expected a complete source selection for this observed program')
+    ids = [row['method_id'] for row in roots]
+    explicit, previous = ids.copy(), set()
+    require(closure['rounds'], 'Missing original selection history')
+    for index, step in enumerate(closure['rounds']):
+        current = set(step['methods'])
+        new = step['virtual'] + step['constructors']
+        require(step['explicit'] == explicit and previous <= current and set(explicit) <= current
+                and len(current) == len(step['methods']) and not current.intersection(new)
+                and len(new) == len(set(new)) and bool(new) == (index + 1 < len(closure['rounds']))
+                and all(type(i) is int and 0 <= i <= 0xffffffff for i in step['methods'] + new),
+                'Discontinuous or incomplete original selection')
+        explicit.extend(sorted(new))
+        previous = current
+    by_id = {row['method_id']: row for row in closure['requests']}
+    require(len(by_id) == len(closure['requests']) and by_id.keys() == previous
+            and all(type(i) is int for i in by_id) and [by_id[i] for i in ids] == roots,
+            'Missing, duplicate or changed original requests')
+    pending = batch.get('pending_interface_targets', ())
+    require(len(pending) == len(set(pending)) and not set(pending).intersection(ids)
+            and all(type(i) is int and i in by_id for i in pending), 'Missing interface implementation')
+    owners = {}
+    for row in by_id.values():
+        cid, digest = row['class_id'], row['class_sha256']
+        require(type(cid) is int and 0 <= cid <= 0xffffffff and owners.setdefault(cid, digest) == digest
+                and all(isinstance(d, str) and re.fullmatch('[0-9a-f]{64}', d) for d in (digest, row['code_sha256']))
+                and all(isinstance(row[k], str) and row[k] for k in ('name', 'descriptor')),
+                'Inconsistent original method identity across replay partitions')
+    return _partitions(roots + [by_id[i] for i in sorted(previous.difference(ids))])
+
+
+def compile_expansion(stop, batch, closure, *, work, **options):
+    """Compile one fixed point in bounded invocations. Failed methods remain explicit."""
+    groups = replay_partitions(stop, batch, closure)
+    work = Path(work).absolute()
+    work.mkdir()
+    parts, methods, failed, missing = [], [], [], []
+    for index, rows in enumerate(groups):
+        part = _compile_rows(rows, work=work / f'part-{index:04d}', **options)
+        result = part['candidate']
+        emitted, rejected = result['original_methods'], result['failed_methods']
+        require(result['verified'] is True and result['Source_only'] is True
+                and result['nominal_ids_unchanged'] is True and result['method_machine_admitted'] is False
+                and result['actual_graph_installed'] is False and result['full_game_ready'] is False
+                and sorted(m['UID'] for m in emitted + rejected) == sorted(r['method_id'] for r in rows),
+                'Replay partition did not account for every original method exactly once')
+        methods.extend(emitted)
+        failed.extend(rejected)
+        missing.extend(result['missing_class_call_sites'])
+        parts.append(part)
+    candidate = dict(verified=True, Source_only=True, original_methods=methods, failed_methods=failed,
+                     missing_class_call_sites=missing, nominal_ids_unchanged=True,
+                     complete_classpath_negative_proven=False, unresolved_bridges_implemented=False,
+                     method_machine_admitted=False, actual_graph_installed=False, full_game_ready=False)
+    return dict(candidate=candidate, parts=parts, selection_plan=closure)
+
+
 def _compile_rows(rows, *, compiler, lock, jdk, ir, work, classes, read_class, workers=4):
     require(type(workers) is int and 1 <= workers <= 64, 'Replay workers must be between 1 and 64')
-    encoded = json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf8')
-    require(len(encoded) <= 4 * 1024 * 1024, 'Request file exceeds compiler limit')
+    require(1 <= len(rows) <= MAX_REQUESTS, 'Original replay batch size outside compiler limits')
+    encoded = _encoded(rows)
+    require(len(encoded) <= MAX_REQUEST_BYTES, 'Request file exceeds compiler limit')
     work = Path(work).absolute()
     work.mkdir()
     request = work / 'requests.json'

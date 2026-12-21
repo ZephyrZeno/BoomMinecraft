@@ -1,10 +1,12 @@
 """Portable mixed-adapter boundaries; no Class/assembly writer is executed."""
 import copy
 import importlib.util
+import io
 from pathlib import Path
 import types
 import unittest
 from unittest.mock import patch
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -187,7 +189,7 @@ class SelectionAndProposalTests(unittest.TestCase):
                 patch.object(API, 'verify_contract', return_value=True), \
                 patch.object(API, '_mirrors', return_value={0:{}}), \
                 patch.object(API.C, 'source_member', return_value=obj), \
-                patch.object(API, 'selected_callers', return_value=[]), patch.object(API, 'record') as writer:
+                patch.object(API, 'selected_callers', return_value=[]), patch.object(API, '_record_from_mirror') as writer:
             result = API.preflight(source, {}, chosen, requests, {0:{}}, prefix={})
             writer.assert_not_called()
             return result
@@ -222,6 +224,60 @@ class SelectionAndProposalTests(unittest.TestCase):
             self.assertEqual(API.validator('authority', sources=source)(g,b'fixture',1,2,3),'checked')
             original.assert_called_once_with(source,p); own.assert_called_once(); static.assert_not_called()
 
+    def test_host_mirror_projection_reads_one_index_for_two_sites(self):
+        plans = {7: contract(), 46: contract(True, 46)}
+        obj = dict(plans[7]['implementation_member'], method=40, name='<init>', descriptor='()V')
+        source = types.SimpleNamespace(classes=[{}], lookup=lambda *_: {},
+                                       summary={'class_literals': {'index': {'id': 1}}})
+        mirrors = {0: {'type_id': 0, 'loader': 3}}
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, 'w') as z:
+            z.writestr('types.jsonl', b'{"type_id":0,"loader":3}\n')
+        written = []
+
+        def writer(inputs, plan, **kw):
+            written.append(kw['host_mirror'])
+            return dict(layout=dict(fields=[])), b'fixture'
+
+        with patch.object(API, '_source_domain', return_value=dict(factory_bindings=[])), \
+                patch.object(API, 'site', side_effect=lambda src, host, cp: plans[cp]), \
+                patch.object(API, 'verify_contract'), patch.object(API, 'selected_callers', return_value=[]), \
+                patch.object(API.C, 'source_member', return_value=obj), \
+                patch.object(API.C.S, 'checked', return_value=stream) as checked, \
+                patch.object(API, '_mirrors', wraps=API._mirrors) as scan, \
+                patch.object(API, '_record_from_mirror', side_effect=writer), patch.object(API, 'validator'):
+            API.propose(source, dict(type_capacity=10, method_capacity=20, field_capacity=30),
+                        selection([obj, plans[7]['implementation_member']]), [(0, 7), (0, 46)],
+                        mirrors, lambda *_: 'fixture', prefix={})
+        scan.assert_called_once()
+        self.assertEqual(checked.call_count, 2)
+        self.assertEqual(written, [mirrors[0], mirrors[0]])
+        self.assertIsNot(written[0], mirrors[0])
+
+    def test_duplicate_or_wrong_host_mirror_rejected(self):
+        src = types.SimpleNamespace(summary={'class_literals': {'index': {}}})
+        for rows in (b'{"type_id":0}\n{"type_id":0}\n', b'{"type_id":0,"loader":4}\n',
+                     b'{"type_id":false}\n', b'{"type_id":3}\n'):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w') as z:
+                z.writestr('types.jsonl', rows)
+            with self.subTest(rows=rows), patch.object(API.C.S, 'checked', return_value=stream):
+                self.assertRaises(ValueError, API._mirrors, src, {0}, {0: {'type_id': 0}})
+
+    def test_changed_index_rejected_at_end_of_batch(self):
+        source = types.SimpleNamespace(summary={'class_literals': {'index': {'id': 1}}})
+        prior = dict(type_capacity=10, method_capacity=20, field_capacity=30)
+        proof = dict(contracts=[contract()], original_targets=[{}], host_mirrors={0: {}})
+
+        def change_index(*args, **kwargs):
+            source.summary['class_literals']['index']['id'] = 2
+            return dict(layout=dict(fields=[])), b'fixture'
+
+        with patch.object(API, 'preflight', return_value=proof), patch.object(API, 'validator'), \
+                patch.object(API, '_record_from_mirror', side_effect=change_index):
+            with self.assertRaisesRegex(ValueError, 'index changed'):
+                API.propose(source, prior, {}, [], {}, lambda *_: 'fixture', prefix={})
+
     def test_proposal_uses_one_contiguous_order_across_rules(self):
         plans = [contract(), contract(True,46)]
         proof = dict(contracts=plans, original_targets=[{},{}], selected_callers=[],
@@ -237,8 +293,8 @@ class SelectionAndProposalTests(unittest.TestCase):
             self.assertEqual(g['type_id'],cid)
             self.assertEqual([m['id'] for m in g['methods']],list(range(uid,uid+3)))
             self.assertEqual([f['id'] for f in g['layout']['fields']],list(range(fid,fid+len(g['layout']['fields']))))
-        with patch.object(API,'preflight',return_value=proof), patch.object(API,'record',side_effect=writer), \
-                patch.object(API,'validator',return_value=validate):
+        with patch.object(API,'preflight',return_value=proof), patch.object(API,'_record_from_mirror',side_effect=writer), \
+                patch.object(API,'validator',return_value=validate), patch.object(API.C.S, 'checked'):
             out = API.propose(source,prior,{},[],{},lambda cid,plan:'not-written',prefix={})
         self.assertEqual([c[1:] for c in calls],[(10,20,30),(11,23,30)])
         self.assertEqual(out['proposed_capacities'],dict(type_capacity=12,method_capacity=26,field_capacity=31))
