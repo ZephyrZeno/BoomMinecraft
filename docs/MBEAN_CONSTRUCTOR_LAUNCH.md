@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 已读取列表长度，停在按索引读取排序映射条目（v1329）
+
+三个独立测试目录的无账号 `nogui` 运行都进入原版 `Main`，越过 `ImmutableAsList.size()`。流体初始化期间，`ImmutableList$1.get(int)` 在偏移 5 调用 `ImmutableList.get(int)`，三次均报告缺失 `ImmutableSortedMap$1EntrySet$1.get(int)`，诊断 61308。
+
+下一批 4 个方法已通过配对汇编，两个分派入口已生成，尚未链接或执行。读取键和值共用同一个列表访问入口，两个调用位置分别保留。
+
+三次均以 86 退出，无超时，就绪类数分别为 3,382、3,383、3,383。每次跟踪的 1,401 次原生分配均已释放。未使用 JVM 回退，服务端尚未就绪，未创建世界或启动客户端。
+
 ## 已越过自然排序，停在读取列表长度（v1328）
 
 三个独立测试目录的无账号 `nogui` 运行均进入原版 `Main`，通过上次报告缺失的 `NaturalOrdering.compare`。流体初始化期间，`ImmutableList.listIterator(int)` 在字节码偏移 6 调用 `size()`，三次均报告缺失 `ImmutableAsList.size()`，诊断 61029。
