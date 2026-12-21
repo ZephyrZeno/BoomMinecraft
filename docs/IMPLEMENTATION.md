@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对集合遍历器的数组参数与继承字段（v1332）
+
+[数组参数检查工具](../scripts/original-array-constant-call.py)在链接后的 x64 代码中核对 `RegularImmutableSet.spliterator()`。该方法从偏移 8 取出 `elements`，用 `sipush` 压入 1,297，再调用已有的 `Spliterators.spliterator(Object[], int)`。检查覆盖有符号常量、传参顺序、静态方法的类初始化以及返回和异常路径。
+
+下一处映射写入包含 20 次字段访问。[继承字段解析工具](../scripts/original-inherited-field-calls.py)沿原始类与接口查找声明，按加载器和接收类核对字段布局。键数组、值数组和大小在偏移 8、16、48，继承自 `AbstractReference2ObjectFunction` 的默认返回值在偏移 0。
+
+当前映像纳入 116,297 个原版方法，链接 1,680 个对象，检查 138,073 处栈保护和 2,993,488 项引用。[数组传参](../tests/original_array_constant_call.py)和[字段解析](../tests/original_inherited_field_calls.py)共新增 19 项测试，整套 5,219 项通过。
+
 ## 核对委托列表与索引传递（v1331）
 
 [索引传递检查工具](../scripts/original-indexed-delegate-linked.py)核对 `aload_0 → getfield → iload_1 → invokevirtual → areturn` 这种方法。它对照原始常量池、字段类型和方法描述符，在链接后的 x64 代码里检查接收对象、索引、参数顺序、空引用与异常分支，以及返回值保存位置。检查范围限于当前的双局部变量栈帧。
