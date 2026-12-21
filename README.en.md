@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server enters vanilla `Main`. During fluid initialization, map comparison stops at `Reference2ObjectMap.entrySet()`.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server enters vanilla `Main`. During fluid initialization, collection comparison stops at `Reference2ObjectArrayMap$EntrySet.iterator()`.
 
 ## Documentation (Chinese)
 

@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 集合比较开始获取条目迭代器（v1337）
+
+三次隔离的无账号 `nogui` 启动均越过上一版的 `entrySet()` 诊断，进入 `AbstractCollection.containsAll(Collection)`。原始偏移 1 的 `Collection.iterator()` 调用触发诊断 119902，待补方法为 `Reference2ObjectArrayMap$EntrySet.iterator()`，返回类型为 `Iterator`。
+
+当前程序已包含返回 `ObjectIterator` 的同名实现。缺失的桥接方法只有 5 字节，已从原字节码生成汇编并校验两份目标文件，所需 6 个符号均可解析。该方法尚未链接运行。
+
+三次均进入原版 `Main` 后以 86 退出，没有超时。就绪类数分别为 3,390、3,392、3,392。每次跟踪的 1,401 次原生分配均已释放。未使用 JVM 回退，尚未达到服务端就绪、创建世界或启动客户端的阶段。
+
 ## 映射比较进入集合视图的桥接方法（v1336）
 
 同一原生程序在隔离目录完成六次无账号 `nogui` 启动测试。六次均进入原版 `Main`，在流体初始化期间执行到 `AbstractReference2ObjectMap.equals(Object)` 偏移 41 处的 `Map.entrySet()` 调用。上一版的两个诊断均未再出现。启动记录能确认 `equals` 已执行，无法据此推断 18 个读取方法都执行过。
