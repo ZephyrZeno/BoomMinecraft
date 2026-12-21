@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 从行工厂推进到属性哈希计算（v1340）
+
+三次隔离的无账号 `nogui` 启动均通过了 `HashBasedTable.Factory.get()`。新的停止位置在 `java.util.HashMap.hash`，偏移 9 调用 `Object.hashCode()` 时触发诊断 66916。按 1.21.1 服务端映射定位到 `net.minecraft.world.level.block.state.properties.Property.hashCode()`。
+
+下一批自动选出 27 个方法，覆盖 345 字节和 184 个字节码位置，已生成汇编并独立汇编两次验证。24 个调用位置共用 23 个新适配入口，分派计划复用 9 张表并新增 8 张表，保留原有错误行。该批方法尚未链接运行。
+
+三次均进入原版 `Main`，就绪类数分别为 3,391、3,391、3,392。每次跟踪的 1,401 次原生分配均已释放，进程以 86 退出，没有超时。未使用 JVM 回退，服务端尚未就绪，未创建世界或启动客户端。
+
 ## 从集合比较推进到表格行创建（v1339）
 
 三次隔离的无账号 `nogui` 启动均越过条目查找。新的停止位置在 Guava 的 `StandardTable.getOrCreate`，偏移 22 调用 `Supplier.get()` 时触发诊断 60981。待接入的方法是返回 `Object` 的 `HashBasedTable.Factory.get()` 桥接方法及返回 `Map` 的同名实现。
