@@ -1,0 +1,104 @@
+"""Extend the virtual-method, static-field and allocation directories together.
+
+The static storage proof includes only original classes. Its ordinary root
+bank is distinct from the newly captured Lambda fields. Both populations
+must fit the same new type and field capacities before assembly.
+"""
+import importlib.util
+from pathlib import Path
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+STATIC = _load('unsafe-static-memory-source')
+VIRTUAL = _load('method-handle-virtual-source')
+ALLOCATE = _load('unsafe-allocation-source')
+check = STATIC.check
+
+
+def project(previous, namespace, prior_runtime_rows, virtual_tail, fields, storage, dispatch_sha256):
+    """Use final storage order and require every previous directory row to survive."""
+    vm, uf, ua = (previous[k] for k in ('MHVR', 'UFST', 'UAIP'))
+    start = namespace['old_type_capacity']
+    end = namespace['type_capacity']
+    uid = namespace['old_method_capacity']
+    classes = namespace['new_normal_additions']
+    check(start == vm['original_Class_count'] == uf['type_capacity'] == ua['type_capacity'] == len(ua['index'])
+          and uid == vm['original_method_capacity'] == len(vm['rows'])
+          and namespace['old_field_capacity'] == uf['field_capacity']
+          and prior_runtime_rows == ua['original_runtime_row_count'],
+          'Directory inputs belong to different namespaces')
+    check(classes and len(classes) == end - start
+          and namespace['runtime_rows'] == prior_runtime_rows + len(classes)
+          and namespace['field_capacity'] == uf['field_capacity'] + namespace['new_reference_fields']
+          + namespace['new_scalar_fields'], 'Incomplete runtime or field extension')
+
+    # Preserve selector IDs. The new identity rows have no selector of their own.
+    rows = []
+    reflected = 0
+    for tid, record in enumerate(classes, start):
+        methods = record['methods']
+        check(record['type_id'] == tid and methods and methods[0]['name'] == '<init>',
+              'Expected ordered generated classes with a constructor')
+        for slot, method in enumerate(methods):
+            check(method['id'] == uid and method['class_id'] == tid and method['name'] != '<clinit>'
+                  and (method['name'] == '<init>') == (slot == 0), 'Changed generated method identity')
+            rows.append([uid, tid, slot, 0, 0, 0])
+            reflected += int(slot != 0)
+            uid += 1
+    virtual = dict(vm, original_Class_count=end, original_method_capacity=uid,
+                   normal_method_rows=vm['normal_method_rows'] + reflected, rows=rows)
+    check(uid == namespace['method_capacity'] and virtual == virtual_tail,
+          'Unexpected virtual method tail or selector drift')
+    virtual['rows'] = vm['rows'] + rows
+
+    check(storage['verified'] and storage['original_root_prefix_preserved']
+          and storage['complete_source_inverse'] and storage['ordinary_roots_before'] == uf['root_cells'],
+          'Static root bank does not extend the installed prefix')
+    additions = fields['additions']
+    owners = storage['added_class_ids']
+    check(owners and len(set(owners)) == len(owners) and all(0 <= cid < start for cid in owners),
+          'Duplicate or generated class in the original static storage')
+    by_owner = {cid: [] for cid in owners}
+    for field in additions:
+        cid = field['holder']
+        check(cid in by_owner, 'Static field has no storage owner')
+        if field['reference']:
+            by_owner[cid].append(field)
+    tail = []
+    for cid in owners:
+        for field in sorted(by_owner[cid], key=lambda f: f['field_index']):
+            check(field['registered_root_index'] == uf['root_cells'] + len(tail),
+                  'Static reference moved away from its registered root')
+            tail.append(field['storage_symbol'])
+        tail.append(f'boom_batch_class_failure_root{cid}')
+    check(tail == storage['root_symbols'] and fields['root_cells'] == storage['ordinary_roots_after']
+          == uf['root_cells'] + len(tail), 'Class failure roots or static references differ')
+    static = STATIC.extend_bindings(uf, additions, root_cells=fields['root_cells'],
+                                    source_sha256=dispatch_sha256)
+    static.update(type_capacity=end, field_capacity=namespace['field_capacity'])
+
+    check(ua['normal_runtime_rows'] == sum(x is not None for x in ua['index'])
+          and ua['omitted_nonobject_or_missing_index_slots'] == start - ua['normal_runtime_rows'],
+          'Inconsistent allocation index counts')
+    # Each new class consumes one RuntimeRow40. Preserve unallocatable old slots.
+    offsets = [i * 40 for i in range(prior_runtime_rows, namespace['runtime_rows'])]
+    allocation = dict(ua, index=ua['index'] + offsets, type_capacity=end,
+                      normal_runtime_rows=ua['normal_runtime_rows'] + len(offsets),
+                      original_runtime_row_count=namespace['runtime_rows'])
+    return dict(MHVR=virtual, UFST=static, UAIP=allocation)
+
+
+def render(kind, model):
+    if kind == 'UFST':
+        return STATIC.directory_assembly(model)
+    if kind == 'UAIP':
+        return ALLOCATE.assembly(model)[0]
+    if kind == 'MHVR':
+        return VIRTUAL.render(model)[0]
+    raise ValueError('Unexpected coupled directory')

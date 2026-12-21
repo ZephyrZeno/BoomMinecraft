@@ -1,0 +1,176 @@
+"""Check coupled namespace growth against independently packed AMD64 directory fixtures."""
+from copy import deepcopy
+from struct import pack
+import unittest
+
+from management_library import load
+
+
+M = load('normal-lambda-coupled-tables')
+V = load('normal-lambda-coupled-coff')
+
+
+def binding(index):
+    return dict(field_id=index, holder=index, field_index=0, kind=9 if index else 5,
+                width=8 if index else 4, reference=bool(index), access=8,
+                storage_symbol=f'boom_s{index}_0', registered_root_index=1 if index else None,
+                original_Field64_flags=2 + index, original_Field64_address_function=0)
+
+
+def fixture():
+    static = M.STATIC.project([binding(0)], type_capacity=2, field_capacity=2, root_cells=1,
+                              source_sha256='12' * 32)
+    vm = dict(original_Class_count=2, original_method_capacity=2, normal_method_rows=1,
+              source_epoch=21, namespace_token=37, counts=dict(supported=0, virtual=0, direct=0),
+              selectors=[], rows=[[0, 1, 0, 0, 0, 0], [0] * 6])
+    ua = dict(type_capacity=2, index=[0, None], normal_runtime_rows=1, original_runtime_row_count=1,
+              omitted_nonobject_or_missing_index_slots=1, pool_symbol='pool', index_symbol='index',
+              rows_symbol='runtime', source_epoch=4, namespace_token=37,
+              pointer_fields={str(n): f'ptr{n}' for n in range(16, 152, 8)},
+              type_IDs=dict(Unsafe=1, Class=2, InstantiationException=3, IllegalAccessException=4))
+    prev = dict(MHVR=vm, UFST=static, UAIP=ua)
+    methods = [dict(id=i+2, class_id=2, name=n) for i, n in enumerate(('<init>', '$capture', 'compare'))]
+    namespace = dict(old_type_capacity=2, type_capacity=3, old_method_capacity=2, method_capacity=5,
+                     field_capacity=3, old_field_capacity=2, new_reference_fields=1, new_scalar_fields=0,
+                     runtime_rows=2, new_normal_additions=[dict(type_id=2, methods=methods)])
+    tail = dict(vm, original_Class_count=3, original_method_capacity=5, normal_method_rows=3,
+                rows=[[i + 2, 2, i, 0, 0, 0] for i in range(3)])
+    fields = dict(additions=[binding(1)], root_cells=3)
+    storage = dict(verified=True, original_root_prefix_preserved=True, complete_source_inverse=True,
+                   ordinary_roots_before=1, ordinary_roots_after=3, added_class_ids=[1],
+                   root_symbols=['boom_s1_0', 'boom_batch_class_failure_root1'])
+    return dict(previous=prev, namespace=namespace, prior_runtime_rows=1, virtual_tail=tail,
+                fields=fields, storage=storage, dispatch_sha256='23' * 32)
+
+
+class Object:
+    def __init__(self, data, labels):
+        self.public = {name: (name, offset, 3, 0, 2) for name, offset in labels.items()}
+        self.sections = {3: dict(id=3, name='.rdata', flags=0x40000040, size=len(data))}
+        self.data = bytearray(data)
+        self.refs = []
+
+    def link(self, offset, name):
+        self.refs.append((offset, 1, 8, self.public.get(name, (name, 0, 0, 0, 2))))
+
+    def bytes(self, section, offset, size):
+        return bytes(self.data[offset:offset + size])
+
+    def relocations(self, section):
+        return iter(self.refs)
+
+
+class CoupledProjection(unittest.TestCase):
+    def test_two_distinct_field_populations(self):
+        params = fixture()
+        before = deepcopy(params)
+        result = M.project(**params)
+        self.assertEqual(params, before)
+        self.assertEqual(len(result['UFST']['rows']), 2)
+        self.assertEqual(result['UFST']['field_capacity'], 3)
+        self.assertEqual(result['UFST']['rows'][1]['root_index'], 1)
+        self.assertEqual(result['UAIP']['index'], [0, None, 40])
+        self.assertEqual(result['MHVR']['rows'][1], [0] * 6)
+        self.assertEqual(result['MHVR']['normal_method_rows'], 3)
+
+    def test_capacities(self):
+        for key in ('type_capacity', 'method_capacity', 'field_capacity', 'runtime_rows'):
+            args = fixture()
+            args['namespace'][key] += 1
+            self.assertRaises(ValueError, M.project, **args)
+
+    def test_new_method_or_selector_changed(self):
+        args = fixture()
+        args['namespace']['new_normal_additions'][0]['methods'][1]['class_id'] = 1
+        self.assertRaises(ValueError, M.project, **args)
+        args = fixture()
+        args['virtual_tail']['rows'][1][3] = 1
+        self.assertRaises(ValueError, M.project, **args)
+
+    def test_root_order_or_offset(self):
+        args = fixture()
+        args['storage']['root_symbols'].reverse()
+        self.assertRaises(ValueError, M.project, **args)
+        args = fixture()
+        args['fields']['additions'][0]['registered_root_index'] = 2
+        self.assertRaises(ValueError, M.project, **args)
+
+    def test_unexpected_owner(self):
+        args = fixture()
+        args['storage']['added_class_ids'] = [2]
+        self.assertRaises(ValueError, M.project, **args)
+
+    def test_allocation_count(self):
+        args = fixture()
+        args['previous']['UAIP']['normal_runtime_rows'] = 2
+        self.assertRaises(ValueError, M.project, **args)
+        self.assertRaises(ValueError, M.render, 'other', {})
+
+
+class MachineTables(unittest.TestCase):
+    def setUp(self):
+        self.args = fixture()
+        self.models = M.project(**self.args)
+
+    def test_virtual_blank_slots_only_in_retained_prefix(self):
+        previous = self.args['previous']['MHVR']
+        model = self.models['MHVR']
+        data = pack('<4I', 0x5256484d, 1, 128, 5) + bytes(32) + pack('<2Q', 21, 37)
+        data += pack('<8I', 32, 0, 16, 3, 0, 0, 0, 1) + bytes(32)
+        data += b''.join(pack('<4Iq2I', *row, 0) for row in model['rows'])
+        obj = Object(data, dict(boom_mhn_virtual_pool=0, boom_mhn_virtual_rows=128,
+                                boom_mhn_virtual_selectors=288))
+        for i, name in enumerate(('boom_mhn_method_pool', 'boom_normal_method_pool',
+                                  'boom_mhn_virtual_rows', 'boom_mhn_virtual_selectors')):
+            obj.link(16 + 8 * i, name)
+        self.assertEqual(V.virtual(obj, model, previous), 5)
+        obj.data[160] = 1
+        self.assertRaises(ValueError, V.virtual, obj, model, previous)
+        obj.data[160] = 0
+        obj.data[192:224] = bytes(32)
+        model['rows'][2] = [0] * 6
+        self.assertRaises(ValueError, V.virtual, obj, model, previous)
+
+    def test_field_pointer_and_root_offset(self):
+        model = self.models['UFST']
+        data = pack('<4I', 0x54534655, 1, 128, 3) + bytes(56)
+        data += pack('<6I', 2, 48, 3, 3, 0, 0) + bytes.fromhex('23' * 32)
+        data += pack('<6IQ2IQ', 0, 0, 0, 5, 4, 0, 0, 0xffffffff, 8, 0)
+        data += pack('<6IQ2IQ', 1, 1, 0, 9, 8, 1, 0, 1, 8, 64)
+        obj = Object(data, dict(boom_unsafe_static_pool=0, boom_unsafe_static_rows=128))
+        for i, name in enumerate(('boom_java_unsafe_field_pool', 'boom_unsafe_static_rows',
+                                  'boom_probe_static_roots', 'boom_probe_static_root_count',
+                                  'boom_java_class_pool', 'boom_runtime_type_map', 'boom_heap_ptr')):
+            obj.link(16 + i * 8, name)
+        for i in (0, 1):
+            obj.link(152 + i * 48, f'boom_s{i}_0')
+            obj.link(168 + i * 48, 'boom_java_unsafe_field_page0')
+        self.assertEqual(V.static(obj, model), 2)
+        for offset in (96, 208, 216):
+            obj.data[offset] ^= 1
+            self.assertRaises(ValueError, V.static, obj, model)
+            obj.data[offset] ^= 1
+        obj.refs[-2] = (200, 1, 8, ('boom_s0_0', 0, 0, 0, 2))
+        self.assertRaises(ValueError, V.static, obj, model)
+
+    def test_first_runtime_row_has_zero_addend_and_real_pointer(self):
+        model = self.models['UAIP']
+        runtime = [dict(type_id=0, kind=0), dict(type_id=2, kind=0)]
+        data = pack('<4I', 1346978133, 1, 192, 3) + bytes(136)
+        data += pack('<2Q6I3Q', 4, 37, 1, 2, 3, 4, 1, 0, 0, 0, 40)
+        obj = Object(data, dict(pool=0, index=192))
+        for at in range(16, 152, 8):
+            obj.link(at, f'ptr{at}')
+        obj.link(192, 'runtime')
+        obj.link(208, 'runtime')
+        self.assertEqual(V.allocation(obj, model, runtime), 3)
+        self.assertRaises(ValueError, V.allocation, obj, model, runtime[::-1])
+        obj.refs[-2] = (200, 1, 8, ('runtime', 0, 0, 0, 2))
+        self.assertRaises(ValueError, V.allocation, obj, model, runtime)
+
+    def test_reject_wrong_section_and_unused_pointer(self):
+        obj = Object(bytes(64), dict(pool=0))
+        obj.link(0, 'other')
+        self.assertRaises(ValueError, V._Table(obj, dict(pool=0), 64).finish)
+        obj.sections[3]['flags'] |= 0x80000000
+        self.assertRaises(ValueError, V._Table, obj, dict(pool=0), 64)
