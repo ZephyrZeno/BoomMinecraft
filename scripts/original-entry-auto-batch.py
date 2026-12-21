@@ -56,6 +56,86 @@ def _retained_readers(sources, selection, outgoing, observed, room):
     return [readers[uid] for uid in sorted(readers)[:room]]
 
 
+def _indexed_reader(sources, selected, method, raw, body):
+    """Recognize short get(int) implementations without rewriting their bounds checks."""
+    if (not body or body['handlers'] or not method['access'] & 1 or method['access'] & 0x52a
+            or method['name'] != 'get' or method['descriptor'] != '(I)Ljava/lang/Object;'):
+        return False
+    code = body['bytes']
+    if len(code) == 7 and code[:2] == b'\x2a\xb4' and code[4:] == b'\x1b\x32\xb0':
+        field = raw.member(int.from_bytes(code[2:4], 'big'))
+        return field['owner'] == raw.name and field['descriptor'] == '[Ljava/lang/Object;'
+    if (len(code) != 11 or code[:3] != b'\x1b\x04\xb8' or code[5:8] != b'\x57\x2a\xb4'
+            or code[10] != 176):
+        return False
+    field = raw.member(int.from_bytes(code[8:10], 'big'))
+    if field['owner'] != raw.name or field['descriptor'] != 'Ljava/lang/Object;':
+        return False
+    calls = ENTRY.DIAG.BATCH.Q.B
+    invoke = list(calls.IR.stream(code))[2]
+    check = raw.member(invoke['operand']['Constant'])
+    if check.get('interface') is not False or check['descriptor'] != '(II)I':
+        return False
+    edge, _ = calls._resolve(sources, selected, method, raw, invoke)
+    return edge['kind'] == 'selected' and str(edge['target']) in selected
+
+
+def _indexed_readers(sources, selection, stop, seed, limit):
+    """Add small implementations on compatible receivers of a retained class table."""
+    if len(seed.get('virtual_sites', ())) != 1 or limit < 2:
+        return None
+    site, = seed['virtual_sites']
+    member = site['member']
+    if (not site['table_selected'] or not site.get('inherited') or member['interface']
+            or member['name'] != 'get' or member['descriptor'] != '(I)Ljava/lang/Object;'):
+        return None
+    constraint = site['inherited']['symbolic_owner']
+    pending = set(selection.get('unprovided_diagnostic_symbols', ()))
+    states = {s['class_id']: s for s in selection.get('selected_classes', ()) if not s['diagnostic']}
+    selected = selection['selected_methods']
+    batch = ENTRY.DIAG.BATCH
+    extra = {}
+    for group in seed['dispatch_sources']:
+        uid = group['UID']
+        if group['status'] != 'retained' or f'boom_m{uid}' not in pending or str(uid) in selected:
+            continue
+        for cid in group['receivers']:
+            state = states.get(cid)
+            if not state:
+                continue
+            cls, typ = sources.classes[cid], sources.types[cid]
+            if uid not in cls['method_ids'] or (cid != constraint and constraint not in typ['ancestors']):
+                continue
+            require(typ['id'] == cls['id'] == cid and typ['kind'] == 1
+                    and typ['name'] == cls['name'] == state['name']
+                    and typ['defining_loader'] == cls['origin']['loader']
+                    and typ['source_sha256'] == state['source_sha256'] == cls['origin']['sha256']
+                    and uid not in extra and cls['method_ids'].count(uid) == 1,
+                    'Different indexed reader class or method')
+            item, raw, body = batch.Q.B._method(sources, cls, cls['method_ids'].index(uid), selected)
+            if _indexed_reader(sources, selected, item, raw, body):
+                extra[uid] = item
+    if not extra:
+        return None
+    readers = sorted(extra)[:limit - 1]
+    try:
+        plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                               include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True,
+                               extra_roots=[extra[uid] for uid in readers])
+    except batch.Q.BatchLimitExceeded:
+        return None
+    expected = [dict(row, status='direct') if row['UID'] in readers else row
+                for row in seed['dispatch_sources']]
+    require(plan['direct_method_ids'] == [stop['target']['UID'], *readers]
+            and not plan['additional_virtual_ids'] and not plan['dispatch_rows_pruned']
+            and plan['virtual_sites'] == [site] and plan['dispatch_sources'] == expected,
+            'Indexed reader expansion changed the receiver table or its targets')
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                indexed_readers=dict(site=site['site'], methods=readers, execution_inferred=False))
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
 def _retained_forwarding(sources, selection, stop, seed, outgoing, limit, reason):
     """Keep the complete installed table when its implementations cannot fit together."""
     observed = stop['target']['UID']
@@ -413,6 +493,10 @@ def _group_methods(sources, selection, result, read_class, limit):
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
+    if len(seed['calls']) == 1 and seed['calls'][0].get('kind') == 'inherited-or-special-resolution':
+        batch = _indexed_readers(sources, selection, stop, seed, limit)
+        if batch is not None:
+            return _expanded(result, batch, 'indexed-readers', limit)
     if (limit > 1 and not seed['calls'] and target.get('name') == 'hasNext'
             and target['descriptor'] == '()Z' and not target['access'] & 0x50a):
         batch = _iterator_companion(sources, selection, stop, limit)

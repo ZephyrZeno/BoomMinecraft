@@ -478,6 +478,105 @@ class IteratorLoop(unittest.TestCase):
         self.assertRaises(ValueError, self.base.expand)
 
 
+class IndexedReads(unittest.TestCase):
+    def setUp(self):
+        self.batch = M.ENTRY.DIAG.BATCH
+        self.calls = self.batch.Q.B
+        self.signature = '(I)Ljava/lang/Object;'
+        self.method = dict(UID=17, name='get', descriptor=self.signature, access=1)
+        self.members = {2: dict(owner='Holder', descriptor='[Ljava/lang/Object;'),
+                        3: dict(owner='Holder', descriptor='Ljava/lang/Object;'),
+                        4: dict(owner='Bounds', descriptor='(II)I', interface=False)}
+        self.raw = SimpleNamespace(name='Holder', member=self.members.__getitem__)
+        self.array = dict(handlers=[], bytes=bytes.fromhex('2ab400021b32b0'))
+        self.single = dict(handlers=[], bytes=bytes.fromhex('1b04b80004572ab40003b0'))
+        self.source = SimpleNamespace(
+            classes={5: dict(id=5, name='Holder', origin=dict(loader='app', sha256='a'), method_ids=[17])},
+            types={5: dict(id=5, name='Holder', defining_loader='app', kind=1, ancestors=[2], source_sha256='a')})
+        self.selection = dict(selected_methods={'99': {}}, unprovided_diagnostic_symbols=['boom_m17'],
+                              selected_classes=[dict(class_id=5, name='Holder', diagnostic=None, source_sha256='a')])
+        self.site = dict(site='read', table_selected=True, inherited=dict(symbolic_owner=2),
+                         member=dict(name='get', descriptor=self.signature, interface=False))
+        self.seed = dict(virtual_sites=[self.site], dispatch_sources=[
+            dict(UID=17, receivers=[5, 6], status='retained'), dict(UID=18, receivers=[8], status='retained')])
+        self.stop = dict(target=dict(UID=11), actual_build='build', actual_PE='image', actual_observation='entry')
+
+    def accepts(self, body):
+        return M._indexed_reader(self.source, self.selection['selected_methods'], self.method, self.raw, body)
+
+    def expand(self, limit=2, **changes):
+        out = deepcopy(self.seed)
+        out['dispatch_sources'][0]['status'] = 'direct'
+        out.update(direct_method_ids=[11, 17], additional_virtual_ids=[], dispatch_rows_pruned=False)
+        out.update(changes)
+        with patch.object(self.calls, '_method', return_value=(self.method, self.raw, self.array)), \
+                patch.object(self.batch, 'partition', return_value=out) as partition, \
+                patch.object(M.ENTRY.DIAG.REPLAY, 'requests', return_value=[11, 17]):
+            result = M._indexed_readers(self.source, self.selection, self.stop, self.seed, limit)
+            if result:
+                self.assertEqual(partition.call_args.kwargs['extra_roots'], [self.method])
+                self.assertEqual(partition.call_args.kwargs['max_methods'], limit)
+        return result
+
+    def test_array_read_requires_original_index_and_array_field(self):
+        self.assertTrue(self.accepts(self.array))
+        self.assertFalse(self.accepts(dict(self.array, bytes=bytes.fromhex('2ab400020332b0'))))
+        self.members[2]['descriptor'] = '[I'
+        self.assertFalse(self.accepts(self.array))
+
+    def test_singleton_requires_existing_static_call(self):
+        with patch.object(self.calls, '_resolve', return_value=(dict(kind='selected', target=99), None)):
+            self.assertTrue(self.accepts(self.single))
+            self.selection['selected_methods'].clear()
+            self.assertFalse(self.accepts(self.single))
+        with patch.object(self.calls, '_resolve', return_value=(dict(kind='native'), None)):
+            self.assertFalse(self.accepts(self.single))
+
+    def test_incompatible_instruction_or_field_does_not_expand(self):
+        self.assertFalse(self.accepts(dict(self.single, bytes=bytes.fromhex('1b04b80004592ab40003b0'))))
+        self.members[4]['descriptor'] = '(II)V'
+        self.assertFalse(self.accepts(self.single))
+        self.members[2]['owner'] = 'Other'
+        self.assertFalse(self.accepts(self.array))
+
+    def test_handler_and_synchronized_methods_are_excluded(self):
+        self.assertFalse(self.accepts(dict(self.array, handlers=[{}])))
+        self.method['access'] |= 0x20
+        self.assertFalse(self.accepts(self.array))
+
+    def test_schedules_whole_group_without_asserting_execution(self):
+        original = deepcopy(self.seed)
+        plan = self.expand()
+        self.assertEqual(plan['dispatch_sources'][0], dict(UID=17, receivers=[5, 6], status='direct'))
+        self.assertEqual(plan['dispatch_sources'][1], original['dispatch_sources'][1])
+        self.assertEqual(plan['indexed_readers'], dict(site='read', methods=[17], execution_inferred=False))
+        self.assertEqual(self.seed, original)
+
+    def test_method_budget_and_existing_table_are_required(self):
+        self.assertIsNone(self.expand(limit=1))
+        self.site['table_selected'] = False
+        self.assertIsNone(self.expand())
+
+    def test_unrelated_receiver_or_missing_diagnostic_stays_pending(self):
+        self.source.types[5]['ancestors'] = [3]
+        self.assertIsNone(self.expand())
+        self.source.types[5]['ancestors'] = [2]
+        self.selection['unprovided_diagnostic_symbols'].clear()
+        self.assertIsNone(self.expand())
+
+    def test_wrong_loader_or_source_is_rejected(self):
+        self.source.types[5]['defining_loader'] = 'other'
+        self.assertRaises(ValueError, self.expand)
+        self.source.types[5]['defining_loader'] = 'app'
+        self.selection['selected_classes'][0]['source_sha256'] = 'other'
+        self.assertRaises(ValueError, self.expand)
+
+    def test_changed_group_or_missing_error_rows_is_rejected(self):
+        self.assertRaises(ValueError, self.expand, dispatch_sources=[])
+        self.assertRaises(ValueError, self.expand, virtual_sites=[dict(self.site, error_rows=[{}])])
+        self.assertRaises(ValueError, self.expand, dispatch_rows_pruned=True)
+
+
 class ForwardedReaders(unittest.TestCase):
     def setUp(self):
         loop = InterfaceLoop()
