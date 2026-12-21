@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对按对象身份查找的逆序循环（v1339）
+
+[查找循环检查工具](../scripts/original-identity-lookup-linked.py)将原始字节码中的四次字段读取与 x64 指令对应。它验证循环先判断递减前的计数，再用递减后的下标读取键，按完整的引用地址比较。命中时从值数组读取相同位置，未命中时读取继承的默认返回值。两条路径都要绕过异常处理并返回引用。
+
+`Reference2ObjectArrayMap.get` 的默认值字段声明在 `AbstractReference2ObjectFunction`。沿类继承链核对声明和实际接收对象的偏移后，检查两个数组读取点和四个字段读取点是否共用同一异常出口。对 `EntrySet.contains` 另行核对类型判断、强制转换、四个分派点及 `Objects.equals` 调用。
+
+本轮纳入 116,325 个原版方法，链接 1,692 个对象，核对 138,101 处栈保护和 2,994,549 项引用。[新增 15 项测试](../tests/original_identity_lookup_linked.py)，共 5,350 项通过。
+
 ## 验证返回迭代器的直接调用（v1338）
 
 [直接调用检查工具](../scripts/original-direct-return-bridge.py)核对 `aload_0`、`invokevirtual`、`areturn` 组成的无参桥接方法。它检查原始类、方法槽和代码摘要，要求类或目标方法带有 `final` 标志，并通过声明类的加载器检查返回类型是否可赋值。

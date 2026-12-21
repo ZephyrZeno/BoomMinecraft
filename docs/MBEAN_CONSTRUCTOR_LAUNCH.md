@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 从集合比较推进到表格行创建（v1339）
+
+三次隔离的无账号 `nogui` 启动均越过条目查找。新的停止位置在 Guava 的 `StandardTable.getOrCreate`，偏移 22 调用 `Supplier.get()` 时触发诊断 60981。待接入的方法是返回 `Object` 的 `HashBasedTable.Factory.get()` 桥接方法及返回 `Map` 的同名实现。
+
+两个方法共 13 字节、7 个字节码位置，均已翻译成汇编并逐一比对两份目标文件。返回 `Map` 的实现读取预计的键数量，再调用已选中的 `Maps.newLinkedHashMapWithExpectedSize`。两个新方法均未链接运行。
+
+三次都进入原版 `Main`，各有 3,391 个类就绪，跟踪的 1,401 次原生分配均已释放。进程以 86 退出，没有超时。未使用 JVM 回退，服务端尚未就绪，未创建世界或启动客户端。
+
 ## 集合比较进入条目查找（v1338）
 
 三次隔离的无账号 `nogui` 启动都通过了 `AbstractCollection.containsAll(Collection)` 偏移 1 的 `iterator()` 调用。执行到偏移 25 时，`contains(Object)` 触发诊断 119899，目标为 `Reference2ObjectArrayMap$EntrySet.contains(Object)`。
