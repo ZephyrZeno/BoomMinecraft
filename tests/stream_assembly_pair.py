@@ -1,0 +1,89 @@
+"""Exercise streamed MASM input and the lifetime of its temporary output."""
+from hashlib import sha256
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from compact_assembly_pair import sample, SOURCE
+from management_library import load
+
+B = load('stream-assembly-pair')
+
+
+class StreamTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.folder = self.root / 'pair'
+        self.enterContext(patch.object(B.PAIR, 'ROOT', self.root))
+        self.options = dict(expected_sha256=sha256(SOURCE).hexdigest(),
+                            object_budget=4096, reserve_bytes=0)
+
+    def build(self, **changes):
+        return B.build(__file__, self.folder, SOURCE, **{**self.options, **changes})
+
+    def stub(self, *objects):
+        iterator = iter(objects)
+
+        def run(tool, data, output, log, timeout):
+            self.assertEqual(data, SOURCE)
+            self.assertEqual(list(output.parent.iterdir()), [])
+            output.write_bytes(next(iterator))
+
+        self.enterContext(patch.object(B, '_run', run))
+
+    def test_separate_outputs_and_cleanup(self):
+        self.stub(sample(1), sample(2))
+        pair, proof = self.build()
+        self.assertEqual(pair, (sample(1), sample(2)))
+        self.assertEqual(proof['normalized_sha256'], proof['paired_sha256'])
+        self.assertNotEqual(*proof['object_sha256'])
+        self.assertFalse(list(self.folder.iterdir()))
+
+    def test_instruction_change_is_rejected(self):
+        self.stub(sample(1), sample(2, 0x90))
+        self.assertRaises(ValueError, self.build)
+        self.assertFalse(list(self.folder.iterdir()))
+
+    def test_refuse_unverified_source_and_no_space_before_creating_output(self):
+        self.assertRaises(ValueError, self.build, expected_sha256='0' * 64)
+        self.assertRaises(ValueError, self.build, reserve_bytes=1 << 62)
+        self.assertRaises(ValueError, self.build, timeout=0)
+        self.assertFalse(self.folder.exists())
+
+    def test_existing_directory_is_preserved(self):
+        self.folder.mkdir()
+        (self.folder / 'keep').write_bytes(b'unchanged')
+        self.assertRaises(ValueError, self.build)
+        self.assertEqual((self.folder / 'keep').read_bytes(), b'unchanged')
+
+    def test_oversized_output_is_released(self):
+        self.stub(sample(1))
+        self.assertRaises(ValueError, self.build, object_budget=20)
+        self.assertFalse(list(self.folder.iterdir()))
+
+    def test_release_output_after_interrupted_second_pass(self):
+        self.stub(sample(1))
+        self.assertRaises(StopIteration, self.build)
+        self.assertFalse(list(self.folder.iterdir()))
+
+    @unittest.skipUnless(os.name == 'nt' and os.environ.get('BOOM_TEST_ML64'), 'Requires ML64')
+    def test_real_pipe_crosses_buffer_and_keeps_tail(self):
+        count = B.CHUNK // 5 + 15000
+        data = SOURCE[:-4] + b' nop\n' * count + b'PUBLIC sentinel\nsentinel LABEL BYTE\nEND\n'
+        self.assertGreater(len(data), B.CHUNK)
+        pair, receipt = B.build(os.environ['BOOM_TEST_ML64'], self.folder, data,
+                                expected_sha256=sha256(data).hexdigest(),
+                                reserve_bytes=0, object_budget=B.CHUNK, timeout=30)
+        self.assertEqual(receipt['source_bytes'], len(data))
+        for blob in pair:
+            self.assertIn(b'sentinel', blob)
+            self.assertIn(b'\x90' * count, blob)
+        self.assertEqual(sorted(x.name for x in self.folder.iterdir()), ['actual.log', 'canonical.log'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Requires a Windows named pipe')
+    def test_creation_error_releases_waiting_writer(self):
+        with patch.object(B.subprocess, 'Popen', side_effect=OSError('spawn failed')):
+            self.assertRaisesRegex(OSError, 'spawn failed', self.build, timeout=5)
+        self.assertFalse(list(self.folder.rglob('*.obj')))
