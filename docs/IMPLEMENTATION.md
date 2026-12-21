@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对委托列表与索引传递（v1331）
+
+[索引传递检查工具](../scripts/original-indexed-delegate-linked.py)核对 `aload_0 → getfield → iload_1 → invokevirtual → areturn` 这种方法。它对照原始常量池、字段类型和方法描述符，在链接后的 x64 代码里检查接收对象、索引、参数顺序、空引用与异常分支，以及返回值保存位置。检查范围限于当前的双局部变量栈帧。
+
+`RegularImmutableAsList.get(int)` 的两个接收类都在偏移 8 保存 `delegateList`。新入口复用原有 283 行列表分派表，保留 9 行错误记录。当前开发映像纳入 116,296 个原版方法，链接 1,679 个对象，检查 138,072 处栈保护和 2,993,478 项待解析引用。[新增 9 项测试](../tests/original_indexed_delegate_linked.py)，整套 5,200 项测试通过。
+
 ## 核对对象分配和重复字段读取（v1330）
 
 [分配与调用检查工具](../scripts/original-allocation-call-plan.py)从类文件读取直线执行的方法，按字节码位置合并对象分配、字段读取和方法调用。它跟踪栈上的未初始化引用，检查构造器的声明类、方法槽和代码摘要。链接后再核对 x64 调用目标、类与布局的地址、字段表和接收类偏移。带异常处理器的代码和未支持的指令会被拒绝。
