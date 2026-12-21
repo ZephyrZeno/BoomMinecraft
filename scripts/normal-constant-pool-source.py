@@ -179,21 +179,33 @@ def build_rom(summary,classes,S,source_inputs=None):
     return meta,payload
 
 
-def rom_coff(payload,meta):
-    """One deterministic readonly data section, three symbols, no code/relocs."""
-    C.check(len(payload)==meta['readonly_section_bytes'] and hashlib.sha256(payload).hexdigest()==meta['readonly_section_sha256'],
+def rom_coff_parts(chunks,meta):
+    """Validate one .rdata payload and frame its parts without joining the sections."""
+    parts=tuple(chunks)
+    size=sum(map(len,parts))
+    digest=hashlib.sha256()
+    for chunk in parts:
+        C.check(isinstance(chunk,bytes) or (isinstance(chunk,memoryview) and isinstance(chunk.obj,bytes)
+                and chunk.c_contiguous and chunk.ndim==chunk.itemsize==1),'Expected immutable ROM bytes')
+        digest.update(chunk)
+    C.check(size==meta['readonly_section_bytes'] and digest.hexdigest()==meta['readonly_section_sha256'],
         'CP ROM payload differs')
-    symbol_at=(64+len(payload)+3)&~3;strings=bytearray(struct.pack('<I',4));symbols=[]
+    symbol_at=(64+size+3)&~3;strings=bytearray(struct.pack('<I',4));symbols=[]
     symbols.append(struct.pack('<8sIhHBB',b'.rdata',0,1,0,3,1))
-    symbols.append(struct.pack('<IHHIhBBH',len(payload),0,0,0,0,0,0,0))
+    symbols.append(struct.pack('<IHHIhBBH',size,0,0,0,0,0,0,0))
     for name,value in [('boom_constant_pool_directory',0),('boom_constant_pool_entries',meta['entry_section_offset']),
                        ('boom_constant_pool_bytes',meta['raw_section_offset'])]:
         offset=len(strings);strings.extend(name.encode()+b'\0')
         symbols.append(struct.pack('<IIIhHBB',0,offset,value,1,0,2,0))
     struct.pack_into('<I',strings,0,len(strings))
     header=struct.pack('<HHIIIHH',0x8664,1,0,symbol_at,5,0,0)
-    section=struct.pack('<8sIIIIIIHHI',b'.rdata',0,0,len(payload),64,0,0,0,0,0x40500040)
-    return header+section+b'\0'*4+payload+b'\0'*(symbol_at-64-len(payload))+b''.join(symbols)+strings
+    section=struct.pack('<8sIIIIIIHHI',b'.rdata',0,0,size,64,0,0,0,0,0x40500040)
+    return (header+section+b'\0'*4, *parts, b'\0'*(symbol_at-64-size)+b''.join(symbols)+strings)
+
+
+def rom_coff(payload,meta):
+    """One deterministic readonly data section, three symbols, no code/relocs."""
+    return b''.join(rom_coff_parts((bytes(payload),),meta))
 
 
 def index(summary,classes,S):
