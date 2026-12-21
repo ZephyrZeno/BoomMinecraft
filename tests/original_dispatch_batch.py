@@ -294,6 +294,29 @@ class Batch(unittest.TestCase):
         with self.assertRaises(ValueError):
             M.verify_linked(self.f.image, self.f.symbols, proof, self.changes)
 
+    def test_shared_table_gets_callback_rows_once(self):
+        self.make_new()
+        table = self.f.tables['2']
+        table['resolved_method'] = 32
+        proof = dict(verified=True, linked_receiver_check_required=True, sites=list(self.f.sites),
+                     retained_tables=[])
+        change = dict(id=2, method=32, old_rows=1, new_rows=2, appended=[dict(receiver=28, target=31)])
+        plan = dict(tables=[change], receivers=[28])
+
+        def verify():
+            return M.verify_linked(self.f.image, self.f.symbols, proof, self.changes, callback_plan=plan)
+
+        self.assertRaises(ValueError, verify)
+        struct.pack_into('<I', self.f.image.memory, 168, 2)
+        struct.pack_into('<2IQ', self.f.image.memory, 216, 28, 0, self.f.image.base + 600)
+        self.assertEqual(verify()['rows'], 4)
+        self.assertEqual(len(table['rows']), 1)
+        plan['tables'].append(change)
+        self.assertRaises(ValueError, verify)
+        plan['tables'].pop()
+        self.f.image.memory[224] ^= 1
+        self.assertRaises(ValueError, verify)
+
     def test_refuse_dropped_caller(self):
         self.make_new()
         data = dict(tables=['1', '2'], sites=['a', 'b'], complete_cached_data_replay=True,

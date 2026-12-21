@@ -44,6 +44,43 @@ class CallbackTables(unittest.TestCase):
         self.assertEqual([len(t['appended']) for t in tables], [1, 1, 2])
         self.assertEqual(tables[1]['appended'], [dict(receiver=11, target=61)])
 
+    def comparator(self):
+        signature = dict(name='equals', descriptor='(Ljava/lang/Object;)Z')
+        record = self.records[0]
+        record['object_constructor']['class_sha256'] = 'object'
+        record['contract']['interface'].update(name='java/util/Comparator', source_sha256='comparator')
+        record['contract']['comparator_declarations'] = dict(
+            equals=dict(signature, method=72, class_id=3, class_sha256='comparator', access=0x401, code_sha256=None),
+            inherited=dict(signature, method=55, class_id=1, class_sha256='object', access=1, code_sha256='body'))
+        self.inherited[0].update(entry='boom_m55', original_Code_selected=True,
+                                 selected_target=dict(signature, UID=55, holder=1, access=1,
+                                                      Code_SHA256='body', original_Class_origin=dict(sha256='object')),
+                                 selection=dict(kind='original-Object-superclass', maximal=[55], candidates=[55]))
+        self.changes[2].update(appended_receiver_types=[10], new_rows=2)
+        self.inherited.pop()
+        self.after = self.after.replace(table(3, [(4, 5), (10, 72), (11, 72)]), table(3, [(4, 5), (10, 55)]))
+
+    def test_comparator_equals_uses_concrete_object_target(self):
+        self.comparator()
+        entry = self.project()[2]
+        self.assertEqual(entry['method'], 72)
+        self.assertEqual(entry['appended'], [dict(receiver=10, target=55)])
+
+    def test_comparator_equals_cannot_point_to_abstract_declaration(self):
+        self.comparator()
+        self.after = self.after.replace('boom_m55\n', 'boom_m72\n')
+        self.assertRaises(ValueError, self.project)
+
+    def test_comparator_equals_needs_matching_original_method(self):
+        self.comparator()
+        self.inherited[0]['selected_target']['Code_SHA256'] = 'other'
+        self.assertRaises(ValueError, self.project)
+
+    def test_comparator_equals_requires_interface_table(self):
+        self.comparator()
+        self.selected['3']['interface'] = False
+        self.assertRaises(ValueError, self.project)
+
     def test_reject_default_interface_method_on_virtual_table(self):
         self.selected['3']['interface'] = False
         self.inherited[0]['selection']['kind'] = 'original-maximally-specific-interface'
@@ -65,7 +102,7 @@ class CallbackTables(unittest.TestCase):
         self.assertRaises(ValueError, self.project)
 
     def test_expansion_only_appends_generated_receivers(self):
-        before = dict(tables={'1': dict(resolved_method=70, rows=[dict(receiver=4, target=5, error=0)])},
+        before = dict(tables={'1': dict(id=1, resolved_method=70, rows=[dict(receiver=4, target=5, error=0)])},
                       sites={}, symbols=[])
         original = deepcopy(before)
         plan = dict(dispatch={}, tables=self.project(), receivers=[10, 11])

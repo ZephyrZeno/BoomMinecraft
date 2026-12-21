@@ -12,19 +12,20 @@ INIT = MIXED._load('original-initializer-linked-source')
 require = MIXED.require
 
 
-def _long_constants(state):
+def _integral_constants(state):
     """Return the ConstantValue stores in original field order."""
     stores = {}
     for field in state.get('fields', []):
         if field['constant'] is None:
             continue
         index, bits = field.get('index'), field.get('initial_bits')
+        width = {'I': 4, 'J': 8}.get(field.get('descriptor'))
         require(type(index) is int and index >= 0 and index not in stores
                 and type(field['constant']) is int and 0 < field['constant'] < 65535
-                and field.get('access', 0) & 8 and field.get('descriptor') == 'J'
-                and field.get('declared_storage_bytes') == 8 and field.get('reference') is False
-                and field.get('string_constant') is None and type(bits) is int and 0 <= bits < 1 << 64,
-                'Expected an original static long constant')
+                and field.get('access', 0) & 8 and width and field.get('declared_storage_bytes') == width
+                and field.get('reference') is False and field.get('string_constant') is None
+                and type(bits) is int and 0 <= bits < 1 << (8 * width),
+                'Expected an original static int or long constant')
         stores[index] = bits
     return stores
 
@@ -44,7 +45,7 @@ def partition(methods, plans, selected, states, initialization, *, previous=None
         require(type(cid) is int and cid >= 0 and init and init['assembly_emitted']
                 and state.get('diagnostic') is None and not state.get('vm_post_initializer'),
                 'Expected translated Class initialization')
-        _long_constants(state)
+        _integral_constants(state)
         uid = init['method']
         require(type(uid) is int and uid in members and uid not in bodies, 'Missing or duplicate initializer')
         method = members[uid]
@@ -101,7 +102,7 @@ def check_thunk(image, symbols, frames, state):
     require(start > 0 and body > 0 and start != body and body in frames and start in frames,
             'Missing class initializer frames')
     size = frames[start] - start
-    stores = _long_constants(state)
+    stores = _integral_constants(state)
     require(0 < size <= 46 + 17 * len(stores) + 25 * len(state['dependencies'])
             and image.virtual_section(start, size)['flags'] & 0xa0000000 == 0x20000000,
             'Expected a read-only executable initializer')
@@ -121,7 +122,7 @@ def check_thunk(image, symbols, frames, state):
         # The assembler uses a sign-extended imm32 when it fits the 64-bit value.
         if raw[len(code):len(code)+3] == b'\x48\xc7\xc0':
             signed = bits if bits < 1 << 63 else bits - (1 << 64)
-            require(-(1 << 31) <= signed < 1 << 31, 'Truncated long constant')
+            require(-(1 << 31) <= signed < 1 << 31, 'Truncated integral constant')
             code.extend(b'\x48\xc7\xc0' + struct.pack('<i', signed))
         else:
             code.extend(b'\x48\xb8' + struct.pack('<Q', bits))
@@ -161,16 +162,21 @@ def _retained_static_entries(image, symbols, directory, previous, calls):
 
 def verify(image, symbols, materialized, assembly, *, methods, changes, directory, constructors, dispatch,
            plans, path_plan, binding, target, states, initialization, previous=None,
-           concat_data=None, concat_contract=None):
+           concat_data=None, concat_contract=None, callbacks=None, handlers=(), throwable_id=None,
+           explicit_initializer_ids=(), native_declarations=None):
     """Check the incoming dispatch, callable entries, class records and implicit bodies in one PE."""
     entries, bodies = partition(methods, plans, changes['selected_methods'], states, initialization,
                                 previous=previous)
+    explicit = set(explicit_initializer_ids)
+    require(len(explicit) == len(explicit_initializer_ids) and explicit <= bodies.keys()
+            and all(type(uid) is int for uid in explicit), 'Different initializer entry inventory')
     ids = [str(m['UID']) for m in entries]
     callable_changes = dict(changes, selected_methods={k: changes['selected_methods'][k] for k in ids})
     result = MIXED.verify(image, symbols, materialized, assembly, methods=entries, changes=callable_changes,
                           directory=directory, constructors=constructors, dispatch=dispatch,
                           plans={k: plans[k] for k in ids}, path_plan=path_plan, binding=binding, target=target,
-                          concat_data=concat_data, concat_contract=concat_contract)
+                          concat_data=concat_data, concat_contract=concat_contract, callbacks=callbacks,
+                          handlers=handlers, throwable_id=throwable_id, native_declarations=native_declarations)
     result['initialization'] = INIT.verify_linked(image, symbols, initialization)
     retained = [c for uid in bodies for c in plans[str(uid)] if c['kind'] == 'selected']
     if retained:
@@ -180,6 +186,13 @@ def verify(image, symbols, materialized, assembly, *, methods, changes, director
     result['thunks'] = [check_thunk(image, symbols, frames, state) for state in bodies.values()]
     for m in methods:
         if m['UID'] in bodies:
+            uid = m['UID']
+            label = f'boom_m{uid}'
+            require((label in symbols) == (uid in explicit), 'Unexpected or missing initializer entry')
+            if uid in explicit:
+                row = dict(target=uid, label=label, owner=m['Class'])
+                result.setdefault('initializer_entries', {})[uid] = MIXED.STATIC.static_entry(
+                    image, symbols, frames, row)
             result['calls'].extend(MIXED.BATCH.STEPS.verify(image, symbols, materialized, m, assembly,
                                                             plans[str(m['UID'])]))
     sites = [r['call_RVA'] for r in result['calls'] + result['thunks']]

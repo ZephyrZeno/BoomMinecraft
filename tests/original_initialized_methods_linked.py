@@ -37,6 +37,29 @@ class InitializerBatch(unittest.TestCase):
     def test_class_body_is_not_an_ordinary_entry(self):
         self.assertEqual(self.check(), ([self.helper], {10: self.state}))
 
+    def test_explicit_initializer_wrapper_is_checked_separately(self):
+        def run(symbols, ids):
+            return M.verify(None, symbols, dict(runtime_functions=[]), '', methods=self.methods,
+                            changes=dict(selected_methods=self.selected), directory={}, constructors={},
+                            dispatch={}, plans=self.plans, path_plan={}, binding={}, target=11,
+                            states=[self.state], initialization=dict(descriptors=self.descriptors),
+                            explicit_initializer_ids=ids, callbacks='callbacks', handlers='tables', throwable_id=8)
+
+        with patch.object(M.MIXED, 'verify', side_effect=lambda *args, **kw: {'calls': []}) as verify, \
+             patch.object(M.INIT, 'verify_linked', return_value={}), \
+             patch.object(M, 'check_thunk', return_value={'call_RVA': 10}), \
+             patch.object(M.MIXED.STATIC, 'static_entry', return_value={'entry': 12}) as static, \
+             patch.object(M.MIXED.BATCH.STEPS, 'verify', return_value=[{'call_RVA': 20}]):
+            symbols = {'boom_m10': 12}
+            result = run(symbols, [10])
+            self.assertEqual(result['initializer_entries'], {10: {'entry': 12}})
+            static.assert_called_once_with(None, symbols, {}, dict(target=10, owner=3, label='boom_m10'))
+            self.assertEqual(verify.call_args.kwargs['handlers'], 'tables')
+            self.assertEqual(verify.call_args.kwargs['callbacks'], 'callbacks')
+            self.assertEqual(verify.call_args.kwargs['throwable_id'], 8)
+            for names, ids in [({}, [10]), (symbols, []), (symbols, [10, 10]), (symbols, [11])]:
+                self.assertRaises(ValueError, run, names, ids)
+
     def test_callable_concat_is_checked_separately_from_implicit_initializer(self):
         changes = dict(selected_methods=self.selected, selected_String_concat_sites={'site': {}})
         with patch.object(M.MIXED, 'verify', return_value={'calls': []}) as verify, \
@@ -193,6 +216,16 @@ class LinkedInitializer(unittest.TestCase):
         self.check()
         self.state['fields'][0]['initial_bits'] = 2**32 - 1
         self.assertRaises(ValueError, self.check)
+
+    def test_int_constant_in_full_static_slot(self):
+        self.insert_store(4, bytes.fromhex('48c7c0 04000000'))
+        field = self.state['fields'][0]
+        field.update(descriptor='I', declared_storage_bytes=4)
+        self.check()
+        for change in (dict(declared_storage_bytes=8), dict(initial_bits=2**32), dict(initial_bits=-1),
+                       dict(initial_bits=5), dict(descriptor='F')):
+            self.state['fields'] = [dict(field, **change)]
+            self.assertRaises(ValueError, self.check)
 
     def test_full_width_constant_and_storage_kind(self):
         self.insert_store(2**63, bytes.fromhex('48b8 0000000000000080'))

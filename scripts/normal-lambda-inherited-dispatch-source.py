@@ -33,6 +33,36 @@ def choose(object_id,ancestors,signature,declarations,type_rows):
     return concrete[0],dict(kind='original-maximally-specific-interface',candidates=sorted(row['UID']for row in candidates),maximal=sorted(row['UID']for row in maximal))
 
 
+def _check_comparator_equals(record, declaration, target, originals, selected):
+    """Comparator redeclares equals. Its generated implementations inherit Object.equals."""
+    plan = record['contract']
+    iface, obj = plan['interface'], record['object_constructor']
+    members = plan.get('comparator_declarations')
+    require(isinstance(members, dict) and iface['name'] == 'java/util/Comparator'
+            and (plan['sam_name'], plan['sam_descriptor']) == ('compare', '(Ljava/lang/Object;Ljava/lang/Object;)I')
+            and declaration['holder'] == iface['class_id'] and target['holder'] == obj['class_id']
+            and selected is not None, 'Expected a selected Comparator.equals implementation')
+    for key, row, owner, digest, flags in (
+            ('equals', declaration, 'java/util/Comparator', iface['source_sha256'], 0x401),
+            ('inherited', target, 'java/lang/Object', obj['class_sha256'], 1)):
+        original = originals.get(row['UID'])
+        member = members.get(key)
+        require(original and isinstance(member, dict)
+                and (row['name'], row['descriptor'], row['access']) == ('equals', '(Ljava/lang/Object;)Z', flags)
+                and (original['holder'], original['name'], original['descriptor'], original['access'])
+                == (row['holder'], row['name'], row['descriptor'], flags),
+                'Different Comparator.equals or Object.equals declaration')
+        origin = original['original_Class_origin']
+        require(origin['loader'] == 'bootstrap' and origin['source_id'] == 'jdk:java.base'
+                and not origin.get('transformed') and not origin.get('generated')
+                and origin['sha256'] == digest and origin['binary_name'] == owner.replace('/', '.')
+                and bool(original['Code_SHA256']) == (key == 'inherited')
+                and member == dict(method=row['UID'], class_id=row['holder'], owner=owner, name='equals',
+                                   descriptor=row['descriptor'], access=flags, loader=origin['loader'],
+                                   source_id=origin['source_id'], class_sha256=digest, code_sha256=original['Code_SHA256']),
+                'Different Comparator.equals or Object.equals origin')
+
+
 class Resolution:
     def __init__(self,proof,type_index,selection):
         self.proof=proof;self.selection=selection;self.type_index=type_index;self.inputs=[type_index];self.types={};self.methods={};self.raw={};self.cases=[]
@@ -49,6 +79,9 @@ class Resolution:
                 self.methods[uid]=dict(UID=uid,holder=cls['type_id'],name=method['name'],descriptor=method['descriptor'],access=method['access'],original_Class=cls['class_file'],original_Class_origin=cls['origin'],Code_SHA256=hashlib.sha256(code['bytes']).hexdigest()if code else None,annotations=sorted(frame['annotations']))
         require(all(row['holder']in self.types for row in self.methods.values()),'Complete locked original type rows')
 
+    def _check_abstract(self, record, declaration, target, selected):
+        _check_comparator_equals(record, declaration, target, self.methods, selected)
+
     def target(self,g,decl,declarations):
         signature=(decl['name'],decl['descriptor']);ancestors=g['type']['ancestors'];interface=g['contract']['interface']['class_id'];obj=g['object_constructor']['class_id']
         require(ancestors==sorted({obj,interface}|set(self.types[interface]['ancestors'])),'Exact canonical original interface ancestors required')
@@ -62,6 +95,8 @@ class Resolution:
             'Special caller or polymorphic inherited dispatch needs separate semantics')
         if selection['kind']=='original-maximally-specific-interface':require(target['Code_SHA256'],'Actual concrete default Code required')
         selected=self.selection['selected_methods'].get(str(target['UID']))
+        if decl['access'] & 0x400:
+            self._check_abstract(g, decl, target, selected)
         if selected is not None:
             require(selected==dict(class_id=target['holder'],name=target['name'],descriptor=target['descriptor'],code_sha256=target['Code_SHA256'],source_sha256=target['original_Class_origin']['sha256']),
                 'Selected original inherited method Code/source differs')
@@ -73,8 +108,13 @@ class Resolution:
 _guard="""require(decl['holder']in(g['object_constructor']['class_id'],g['contract']['interface']['class_id']),
                     'Inherited non-SAM default requires an explicit resolution extension')
                 target=decl['UID']"""
-_expanded,RESOLUTION_INVERSE=H.project(I.B.append_dispatch_rows,[(_guard,'target=RESOLVER.target(g,decl,declarations)')],{})
-_indexed,INDEX_INVERSE=H.project(I.B.append_dispatch_rows,[(row['before'],row['after'])for row in I.SOURCE_INVERSE['edits']]+[(_guard,'target=RESOLVER.target(g,decl,declarations)')],dict(header_index=I.header_index))
+_resolution = [
+    ("elif not decl['access']&(8|2|0x400):",
+     "elif not decl['access']&(8|2|0x400) or (decl['access']==0x401 and 'comparator_declarations' in g['contract']):"),
+    (_guard, 'target=RESOLVER.target(g,decl,declarations)'),
+]
+_expanded,RESOLUTION_INVERSE=H.project(I.B.append_dispatch_rows,_resolution,{})
+_indexed,INDEX_INVERSE=H.project(I.B.append_dispatch_rows,[(row['before'],row['after'])for row in I.SOURCE_INVERSE['edits']]+_resolution,dict(header_index=I.header_index))
 
 
 def append_dispatch_rows(edit,records,declarations,tables,proof,resolver):

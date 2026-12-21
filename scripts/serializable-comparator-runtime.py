@@ -126,6 +126,15 @@ def object_equals(record, declaration):
 
 
 class Resolution(J.Resolution):
+    def _check_abstract(self, record, declaration, target, selected):
+        """Validate the Object.equals proof carried by a serializable comparator."""
+        member = record['contract']['object_equals']
+        require(object_equals(record, declaration)
+                and target['holder'] == record['object_constructor']['class_id']
+                and target['UID'] == member['method'] and target['access'] == 1
+                and target['Code_SHA256'] and target['Code_SHA256'] == member['code_sha256'],
+                'Comparator.equals must reach the original concrete Object.equals')
+
     def target(self, g, decl, declarations):
         chain = ancestors(self, g)
         require(g['type']['ancestors'] == chain, 'Comparator ancestor set changed')
@@ -133,12 +142,7 @@ class Resolution(J.Resolution):
         # from method lookup, keeping the full identity for casts and metadata.
         marker = g['contract']['marker_interface']['class_id']
         lookup = dict(g, type=dict(g['type'], ancestors=[cid for cid in chain if cid != marker]))
-        uid = super().target(lookup, decl, declarations)
-        if object_equals(g, decl):
-            member = g['contract']['object_equals']
-            require(uid == member['method'] and self.methods[uid]['Code_SHA256'] == member['code_sha256'],
-                    'Comparator.equals must reach the original concrete Object.equals')
-        return uid
+        return super().target(lookup, decl, declarations)
 
 
 _edits = [(row['before'], row['after']) for row in J.I.SOURCE_INVERSE['edits']]

@@ -30,6 +30,25 @@ def _declaration(p, proof):
     return decl['UID']
 
 
+def _inherited_target(record, uid, interface):
+    """Keep the table's declared method separate from the concrete entry in each row."""
+    plan = record['contract']
+    proof = plan.get('comparator_declarations')
+    if not proof or proof['equals']['method'] != uid:
+        return uid
+    declaration, target = proof['equals'], proof['inherited']
+    obj = record['object_constructor']
+    require(interface and plan['interface']['name'] == 'java/util/Comparator'
+            and declaration['class_id'] == plan['interface']['class_id']
+            and declaration['class_sha256'] == plan['interface']['source_sha256']
+            and declaration['access'] == 0x401 and declaration['code_sha256'] is None
+            and target['class_id'] == obj['class_id'] and target['class_sha256'] == obj['class_sha256']
+            and target['access'] == 1 and target['code_sha256'] and target['method'] != uid
+            and all((m['name'], m['descriptor']) == ('equals', '(Ljava/lang/Object;)Z')
+                    for m in (declaration, target)), 'Wrong Comparator.equals inheritance')
+    return target['method']
+
+
 def _tables(records, declarations, changes, inherited, selected, before, after):
     """Project only the receivers implementing each table's declaration."""
     by_id = {g['type_id']: g for g in records}
@@ -53,7 +72,7 @@ def _tables(records, declarations, changes, inherited, selected, before, after):
             if declarations[cid] == uid:
                 target = by_id[cid]['methods'][2]['id']
             else:
-                target = uid
+                target = _inherited_target(by_id[cid], uid, table['interface'])
                 expected[cid, uid] += 1
                 if not table['interface']:
                     virtual.add((cid, uid))
@@ -76,13 +95,21 @@ def _tables(records, declarations, changes, inherited, selected, before, after):
         p, target, choice = record['contract'], row['selected_target'], row['selection']
         default = choice['kind'] == 'original-maximally-specific-interface'
         owner = p['interface']['class_id'] if default else record['object_constructor']['class_id']
+        concrete = _inherited_target(record, uid, (cid, uid) not in virtual)
+        if concrete != uid:
+            inherited_member = p['comparator_declarations']['inherited']
+            require(not default and row['original_Code_selected'] and target['access'] == 1
+                    and (target['name'], target['descriptor']) == ('equals', '(Ljava/lang/Object;)Z')
+                    and target['Code_SHA256'] == inherited_member['code_sha256']
+                    and target['original_Class_origin']['sha256'] == inherited_member['class_sha256'],
+                    'Different selected Object.equals implementation')
         # Interface invocation can resolve a public method inherited from Object.
         require((default or choice['kind'] == 'original-Object-superclass')
                 and (not default or (cid, uid) not in virtual)
                 and (row['host'], row['CP']) == (p['host']['class_id'], p['constant'])
-                and choice['maximal'] == [uid] and uid in choice['candidates']
-                and target['holder'] == owner and target['UID'] == uid and not target['access'] & 0x408
-                and row['entry'] == 'boom_m' + str(uid) and row['normal_entry_not_body'],
+                and choice['maximal'] == [concrete] and concrete in choice['candidates']
+                and target['holder'] == owner and target['UID'] == concrete and not target['access'] & 0x408
+                and row['entry'] == 'boom_m' + str(concrete) and row['normal_entry_not_body'],
                 'Wrong inherited receiver target')
         actual[cid, uid] += 1
     require(expected == actual, 'Incomplete inherited receiver selection')
@@ -141,21 +168,33 @@ def expand_paths(original, plan):
         symbols.update('boom_m' + str(row['target']) for row in table['rows'] if row['target'] is not None)
         if table['array_target'] is not None:
             symbols.add('boom_m' + str(table['array_target']))
+    tables = expand_tables(tables, plan, symbols)
+    return dict(original, tables=tables, sites=sites, symbols=sorted(symbols))
+
+
+def expand_tables(original, plan, symbols=None):
+    """Apply generated receivers to the tables shared with this set of callers."""
+    tables = original.copy()
+    seen = set()
     for change in plan['tables']:
         key = str(change['id'])
         if key not in tables:
             continue
+        require(key not in seen, 'Duplicate callback table update')
+        seen.add(key)
         table = tables[key]
         extra = [dict(row, error=0) for row in change['appended']]
         rows = table['rows'] + extra
         ids = [row['receiver'] for row in rows]
-        require(extra and table['resolved_method'] == change['method']
+        require(extra and table['id'] == change['id'] and table['resolved_method'] == change['method']
                 and len(table['rows']) == change['old_rows'] and len(rows) == change['new_rows']
-                and ids == sorted(set(ids)) and all(r['receiver'] in plan['receivers'] for r in extra),
+                and ids == sorted(set(ids)) and all(r['receiver'] in plan['receivers']
+                and type(r['target']) is int and r['target'] >= 0 for r in extra),
                 'Invalid append to existing receiver table')
         tables[key] = dict(table, rows=rows)
-        symbols.update('boom_m' + str(row['target']) for row in extra)
-    return dict(original, tables=tables, sites=sites, symbols=sorted(symbols))
+        if symbols is not None:
+            symbols.update('boom_m' + str(row['target']) for row in extra)
+    return tables
 
 
 def verify(image, symbols, plan, calls, materialized):

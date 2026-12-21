@@ -122,6 +122,51 @@ class MixedMethods(unittest.TestCase):
     def test_mixed_entries(self):
         self.assertEqual(self.check(), dict(ordinary=[1, 2], constructors=[3], leaves=[2]))
 
+    def test_ordered_exception_table_covers_entire_last_instruction(self):
+        rows = [dict(start=0, end=9, target=9, catch_type='java/lang/Exception'),
+                dict(start=0, end=10, target=3, catch_type=None)]
+        self.methods[0]['original_handlers'] = rows
+        table = dict(UID=1, handlers=[dict(row, catch_type_id=i) for i, row in enumerate(rows)])
+
+        def check(tables):
+            return M.check_source(self.methods, self.plans, self.selected, self.constructors, handlers=tables)
+
+        self.assertEqual(check([table])['ordinary'], [1, 2])
+        for tables in ([], [table, table], [dict(table, UID=3)], [dict(table, handlers=table['handlers'][::-1])]):
+            self.assertRaises(ValueError, check, tables)
+        table['handlers'][0]['catch_type'] = 'java/lang/Throwable'
+        self.assertRaises(ValueError, check, [table])
+
+    def test_exception_ranges_must_follow_instruction_boundaries(self):
+        for key, pc in [('start', 1), ('end', 2), ('end', 0), ('target', 6), ('target', 10)]:
+            row = dict(start=0, end=9, target=9, catch_type=None)
+            row[key] = pc
+            self.methods[0]['original_handlers'] = [row]
+            with self.subTest(field=key, value=pc), self.assertRaises(ValueError):
+                M.check_source(self.methods, self.plans, self.selected, self.constructors,
+                               handlers=[dict(UID=1, handlers=[row])])
+
+    def test_static_native_requires_both_declaration_and_binding(self):
+        call = self.plans['1'][0]
+        call.update(kind='native', target=40, label='boom_m40', defining_class=9,
+                    member=dict(owner='Host', name='copy', descriptor='()V', interface=False))
+        binding = dict(kind='native_declaration', caller_method=1, caller_class=7, constant=3, opcode=184,
+                       resolved_method=40, descriptor='()V', label='boom_m40', implemented=False)
+        self.methods[0]['bindings'] = [binding]
+        decl = dict(UID=40, ClassID=9, Class='Host', access=0x109, Code_SHA256=None, name='copy', descriptor='()V')
+
+        def check(d):
+            return M.check_source(self.methods, self.plans, self.selected, self.constructors,
+                                  native_declarations={'40': d})
+
+        self.assertEqual(check(decl)['ordinary'], [1, 2])
+        self.assertRaises(ValueError, self.check)
+        for change in (dict(access=0x101), dict(ClassID=8), dict(descriptor='()I'), dict(Code_SHA256='a')):
+            self.assertRaises(ValueError, check, dict(decl, **change))
+        for refs in ([], [binding, binding], [dict(binding, constant=4)], [dict(binding, caller_method=2)]):
+            self.methods[0]['bindings'] = refs
+            self.assertRaises(ValueError, check, decl)
+
     def with_concat(self):
         label = 'boom_batch_call_7_9_186'
         helper = method(2, 'helper', 8, 'ba0009000057b1', [0, 5, 6])

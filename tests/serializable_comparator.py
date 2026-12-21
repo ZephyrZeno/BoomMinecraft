@@ -222,6 +222,13 @@ class Dispatch(unittest.TestCase):
         self.r.methods[42389]['Code_SHA256'] = 'changed'
         with self.assertRaises(ValueError):
             self.dispatch(1, 2)
+        self.assertEqual(self.r.cases, [])
+
+    def test_mismatched_object_equals_method_is_not_recorded(self):
+        self.g['contract']['object_equals']['method'] = 2
+        with self.assertRaises(ValueError):
+            self.dispatch(1, 2)
+        self.assertEqual(self.r.cases, [])
 
 
 if __name__ == '__main__':

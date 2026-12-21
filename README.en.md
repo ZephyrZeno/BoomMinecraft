@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server stops at the call to `StateDefinition.Builder.create()`. The related methods and callbacks have been assembled and await integration.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now reaches block state construction and stops at a call to Guava’s `RegularImmutableList.size()`.
 
 ## Documentation (Chinese)
 

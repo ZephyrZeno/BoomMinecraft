@@ -211,7 +211,7 @@ def project(sources, current, delta, table_owners, actual_objects, prefix, names
                 linked_receiver_check_required=True, Source_only=True, actual_runtime_graph_installed=False)
 
 
-def verify_linked(image, symbols, proof, changes):
+def verify_linked(image, symbols, proof, changes, *, callback_plan=None):
     """Reconstruct all new and reused receiver rows before reading the linked tables."""
     require(proof['verified'] and proof['linked_receiver_check_required'], 'Dispatch replay required')
     sites = changes['selected_dispatch_sites']
@@ -219,4 +219,6 @@ def verify_linked(image, symbols, proof, changes):
     tables = R.runtime_tables(new, proof['retained_tables'])
     require(set(proof['sites']) == sites.keys() and
             tables.keys() == {str(site['table']) for site in sites.values()}, 'Incomplete receiver set')
+    if callback_plan is not None:
+        tables = R._load('original-callback-linked').expand_tables(tables, callback_plan)
     return R.MIXED.verify_linked(image, symbols, tables, sites)

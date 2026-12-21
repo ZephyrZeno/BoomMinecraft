@@ -19,7 +19,8 @@ CONCAT = _load('original-concat-linked')
 require = BATCH.require
 
 
-def check_source(methods, plans, selected, constructors, *, concat_sites=None, factory_bindings=None):
+def check_source(methods, plans, selected, constructors, *, concat_sites=None, factory_bindings=None,
+                 handlers=(), native_declarations=None):
     """Partition original methods between the two entry directories, including leaves."""
     by_id = {m['UID']: m for m in methods}
     require(by_id and len(by_id) == len(methods) and all(type(k) is int and k >= 0 for k in by_id)
@@ -28,17 +29,22 @@ def check_source(methods, plans, selected, constructors, *, concat_sites=None, f
     concat_sites = concat_sites or {}
     concat_callers = {label: set() for label in concat_sites}
     factories = {} if factory_bindings is None else factory_bindings
+    natives = native_declarations or {}
+    used_natives = set()
     labels = {b['label'] for b in factories.values()}
     require(labels.isdisjoint(concat_sites), 'Factory and concat share a constant')
+    tables = {m['UID']: m['handlers'] for m in handlers}
+    require(len(tables) == len(handlers) and tables.keys() == {m['UID'] for m in methods if m['original_handlers']},
+            'Incomplete handler coverage')
     matched = set()
     for uid, m in by_id.items():
         code = bytes.fromhex(m['Code_hex'])
         item = selected[str(uid)]
-        require(code and not m['original_handlers'] and not m['access'] & (0x100 | 0x400)
+        require(code and not m['access'] & (0x100 | 0x400)
                 and m['name'] != '<clinit>' and m['Code_SHA256'] == sha256(code).hexdigest()
                 and (item['class_id'], item['name'], item['descriptor'], item['source_sha256'], item['code_sha256'])
                 == (m['Class'], m['name'], m['descriptor'], m['Class_SHA256'], m['Code_SHA256']),
-                'Expected original Code without handlers')
+                'Expected selected original Code')
         if m['name'] == '<init>':
             require(not m['access'] & 8 and m['descriptor'].endswith(')V'), 'Invalid constructor')
             initializers.append(uid)
@@ -46,8 +52,19 @@ def check_source(methods, plans, selected, constructors, *, concat_sites=None, f
             ordinary.append(uid)
         ops = list(BATCH.IR.stream(code))
         require([op['pc'] for op in ops] == m['emitted_PCs'], 'Incomplete emitted PC trace')
+        if uid in tables:
+            boundaries = set(m['emitted_PCs'])
+            keys = ('start', 'end', 'target', 'catch_type')
+            require([{k: h[k] for k in keys} for h in tables[uid]] == m['original_handlers'],
+                    'Original handler range, target, type or order differs')
+            for h in tables[uid]:
+                require(all(type(h[k]) is int for k in ('start', 'end', 'target'))
+                        and h['start'] in boundaries and h['start'] < h['end']
+                        and (h['end'] in boundaries or h['end'] == len(code)) and h['target'] in boundaries,
+                        'Invalid handler instruction boundary')
         calls = plans[str(uid)]
         pending = [b for b in m.get('bindings', ()) if b.get('label') in labels]
+        native_refs = [b for b in m.get('bindings', ()) if b.get('kind') == 'native_declaration']
         invokes = [op for op in ops if 182 <= op['opcode'] <= 186]
         require(len(invokes) == len(calls), 'Missing or extra call')
         if not invokes:
@@ -96,6 +113,21 @@ def check_source(methods, plans, selected, constructors, *, concat_sites=None, f
                         'Wrong dispatch site')
                 continue
             target = call['target']
+            if call['kind'] == 'native':
+                decl = natives.get(str(target))
+                require(opcode == 184 and target not in by_id and decl and decl['UID'] == target
+                        and decl['ClassID'] == call['defining_class'] and decl['access'] & 0x509 == 0x109
+                        and decl['Code_SHA256'] is None and call['label'] == f'boom_m{target}'
+                        and call['member'] == dict(owner=decl['Class'], name=decl['name'],
+                                                   descriptor=decl['descriptor'], interface=False),
+                        'Expected an original public static native declaration')
+                ref = dict(kind='native_declaration', caller_method=uid, caller_class=m['Class'],
+                           constant=cp, opcode=opcode, resolved_method=target, descriptor=decl['descriptor'],
+                           label=call['label'], implemented=False)
+                require(ref in native_refs, 'Missing original native binding')
+                native_refs.remove(ref)
+                used_natives.add(str(target))
+                continue
             require(opcode in (182, 183, 184) and call['label'] == f'boom_m{target}'
                     and call['kind'] == ('original-code' if target in by_id else 'selected'),
                     'Wrong direct method')
@@ -106,6 +138,8 @@ def check_source(methods, plans, selected, constructors, *, concat_sites=None, f
                         and bool(peer['access'] & 8) == (opcode == 184)
                         and (peer['name'] != '<init>' or opcode == 183), 'Wrong direct method signature')
         require(not pending, 'Unused factory binding in original method')
+        require(not native_refs, 'Unused native binding in original method')
+    require(used_natives == natives.keys(), 'Unexpected native declarations')
     require(matched == factories.keys(), 'Missing original factory call')
     for label, callers in concat_callers.items():
         expected = concat_sites[label]['caller_methods']
@@ -364,21 +398,25 @@ def _factory_sites(bindings, plan):
 
 def verify(image, symbols, materialized, assembly, *, methods, changes, directory, constructors,
            dispatch, plans, path_plan, binding, target, concat_data=None, concat_contract=None,
-           callbacks=None):
+           callbacks=None, handlers=(), throwable_id=None, native_declarations=None):
     """Require executable wrappers, original PC traces and the retained incoming call together."""
     selected = changes['selected_methods']
     concat = changes.get('selected_String_concat_sites', {})
-    factory_bindings = None
+    factory_bindings = factory_plan = None
     if callbacks is not None:
         factory_bindings, factory_plan, factory_object = callbacks
         _factory_sites(factory_bindings, factory_plan)
         callback = _load('original-callback-linked')
         path_plan = callback.expand_paths(path_plan, factory_plan)
     groups = check_source(methods, plans, selected, constructors, concat_sites=concat,
-                          factory_bindings=factory_bindings)
+                          factory_bindings=factory_bindings, handlers=handlers, native_declarations=native_declarations)
     require(bool(concat) == (concat_data is not None) == bool(changes.get('selected_concat_data_sha256'))
             and (not concat or concat_contract), 'Missing or unexpected concat data')
-    require(not changes['selected_handler_data_sha256'], 'Unexpected handler tables')
+    handler_ids = sorted(map(int, changes['selected_handler_data_sha256']))
+    require(set(handler_ids) == {m['UID'] for m in handlers}, 'Different handler table inventory')
+    if handler_ids:
+        handler_rows = BATCH.HANDLERS.verify(image, symbols, handlers, selected, expected_uids=handler_ids,
+                                              throwable_id=throwable_id)
     frames = {start: end for start, end, _ in materialized['runtime_functions']}
     require(len(frames) == len(materialized['runtime_functions']), 'Duplicate method frame')
     rows = BATCH.DIRECTORY.verify(image, symbols, directory, groups['ordinary'], selected)
@@ -387,7 +425,7 @@ def verify(image, symbols, materialized, assembly, *, methods, changes, director
         binding = direct_binding(methods, plans, changes, path_plan, binding, target)
         tables = None
     else:
-        tables = BATCH.DISPATCH.verify_linked(image, symbols, dispatch, changes)
+        tables = BATCH.DISPATCH.verify_linked(image, symbols, dispatch, changes, callback_plan=factory_plan)
     entries, calls = {}, []
     for m in methods:
         uid = m['UID']
@@ -409,6 +447,8 @@ def verify(image, symbols, materialized, assembly, *, methods, changes, director
     incoming = BATCH.join(calls, paths['calls'], entries, binding, path_plan['tables'], target)
     result = dict(directory=rows, constructors=ctors, entries=entries, leaves=groups['leaves'], calls=calls,
                   paths=paths, dispatch=tables, retained_call=incoming, execution_inferred=False)
+    if handler_ids:
+        result['handler_rows'] = handler_rows
     if concat:
         result['concat'] = CONCAT.verify(image, symbols, concat_data, changes, concat_contract)
     if callbacks is not None:
