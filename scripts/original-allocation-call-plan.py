@@ -1,0 +1,148 @@
+"""Bind linear reference factories and their accessors to original bytecode and x64 call sites."""
+from hashlib import sha256
+import importlib.util
+from pathlib import Path
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location('allocation_' + name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+READ = _load('original-int-getter-linked')
+LINK = _load('original-thread-local-linked')
+IR = READ.FIELDS.IR
+require = LINK.require
+
+
+def _kind(value):
+    if isinstance(value, dict) and ('Object' in value or 'Array' in value):
+        return 'ref'
+    require(value in ('Int', 'Void'), 'Unsupported factory value type')
+    return value
+
+
+def _signature(descriptor):
+    signature = IR.descriptor(descriptor)
+    args = [_kind(t) for t in signature['parameters']]
+    require('Void' not in args, 'Void parameter')
+    return args, _kind(signature['result'])
+
+
+def _invocation(edge, method, raw, index, selected, sites):
+    member = raw.member(index)
+    uid, op, target = method['UID'], edge['opcode'], edge['target']
+    label = edge['label']
+    require(edge['member'] == member and not member['interface'], 'Wrong method reference')
+    if edge['kind'] == 'virtual-dispatch':
+        site = sites.get(label)
+        require(site and not site['diagnostic'] and site['label'] == label
+                and site['caller_class'] == method['Class'] and uid in site['caller_methods']
+                and site['class_sha256'] == method['Class_SHA256'] and site['constant'] == index
+                and site['opcode'] == op == 182 and site['resolved_method'] == target
+                and site['descriptor'] == member['descriptor'], 'Wrong virtual call adapter')
+    else:
+        record = selected.get(str(target))
+        require(record and edge['kind'] in ('original-code', 'selected') and label == f'boom_m{target}'
+                and record['class_id'] == edge['defining_class'] and record['name'] == member['name']
+                and record['descriptor'] == member['descriptor'], 'Different direct method')
+    return member
+
+
+def plan(method, sources, selection, calls, layouts, maps):
+    """Account for all calls by PC, keeping the uninitialized pair below constructor arguments."""
+    fields = READ.FIELDS.plan_resolved(method, sources, layouts, maps)
+    caller = sources.classes[method['Class']]
+    uid, code = method['UID'], bytes.fromhex(method['Code_hex'])
+    raw = sources.raw(caller)
+    original = raw.code(raw.methods[method['declared_slot']])
+    ops = list(IR.stream(code))
+    require(ops and not method['original_handlers'] and not original['handlers']
+            and method['max_stack'] == original['max_stack'] and ops[-1]['opcode'] == 176,
+            'Expected straight-line reference return')
+    selected = selection['selected_methods']
+    sites = selection.get('selected_dispatch_sites', {})
+    edges = {r['PC']: r for r in calls}
+    require(len(edges) == len(calls) and all(r['caller'] == uid for r in calls),
+            'Duplicate PC or wrong caller')
+    reads = {f['PC']: f for f in fields}
+    locals_, result = _signature(method['descriptor'])
+    require(result == 'ref', 'Expected reference factory or accessor')
+    if not method['access'] & 8:
+        locals_.insert(0, 'ref')
+    steps, stack, allocated = [], [], None
+    for i, op in enumerate(ops):
+        pc, end, opcode = op['pc'], op['next'], op['opcode']
+        index = int.from_bytes(code[pc + 1:end], 'big')
+
+        def emit(label):
+            steps.append(dict(caller=uid, PC=pc, end_PC=end, label=label))
+
+        if opcode == 187:
+            name = raw.class_name(index)
+            allocated = sources.lookup(caller['origin']['loader'], name)
+            require(i == 0 and allocated and allocated['name'] == name and not name.startswith('[')
+                    and allocated == sources.classes[allocated['id']] and not allocated['origin'].get('generated')
+                    and not allocated['access'] & 0x600 and ops[1]['opcode'] == 89,
+                    'Expected new and dup for one concrete original class')
+            emit('boom_class_ensure32')
+            emit('boom_object_new')
+            stack.append('new')
+        elif opcode == 89:
+            require(i == 1 and stack == ['new'], 'Unexpected dup')
+            stack.append('new')
+        elif opcode in (42, 27):
+            slot = int(opcode == 27)
+            require(slot < len(locals_) and locals_[slot] == ('Int' if slot else 'ref'), 'Wrong local type')
+            stack.append(locals_[slot])
+        elif opcode == 180:
+            field = reads.pop(pc, None)
+            require(field and field['reference'] and field['constant'] == index and field['end_PC'] == end
+                    and stack and stack[-1] == 'ref', 'Expected reference field on initialized receiver')
+            emit(field['label'])
+        elif opcode in (182, 183, 184):
+            edge = edges.pop(pc, None)
+            require(edge and edge['opcode'] == opcode and edge['end_PC'] == end
+                    and edge['constant'] == index, 'Missing or different invocation')
+            member = _invocation(edge, method, raw, index, selected, sites)
+            args, ret = _signature(member['descriptor'])
+            if opcode == 183:
+                require(allocated and i == len(ops) - 2 and stack == ['new', 'new'] + args
+                        and ret == 'Void' and member['name'] == '<init>' and member['owner'] == allocated['name']
+                        and edge['defining_class'] == allocated['id'], 'Wrong constructor or uninitialized receiver')
+                record = selected[str(edge['target'])]
+                owner = sources.raw(allocated)
+                hits = [j for j, m in enumerate(owner.methods) if m['name'] == '<init>'
+                        and m['descriptor'] == member['descriptor'] and not m['access'] & 0x508]
+                require(owner.name == allocated['name'] and len(hits) == 1
+                        and allocated['method_ids'][hits[0]] == edge['target']
+                        and record['source_sha256'] == allocated['origin']['sha256']
+                        and record['code_sha256'] == sha256(owner.code(owner.methods[hits[0]])['bytes']).hexdigest(),
+                        'Constructor source differs')
+                stack = ['ref']
+            else:
+                operands = (['ref'] if opcode == 182 else []) + args
+                start = len(stack) - len(operands)
+                require(ret == 'ref' and not member['name'].startswith('<') and start >= 0
+                        and stack[start:] == operands, 'Wrong factory call inputs or result')
+                stack[start:] = ['ref']
+            emit(edge['label'])
+        else:
+            require(opcode == 176 and i == len(ops) - 1 and stack == ['ref'], 'Invalid reference return or opcode')
+        require(len(stack) <= method['max_stack'], 'Factory stack exceeds Code limit')
+    require(steps and not reads and not edges, 'Unused invocation or field site')
+    return dict(steps=steps, fields=fields, allocation=allocated['id'] if allocated else None)
+
+
+def verify(image, symbols, material, method, assembly, batch, maps):
+    """Verify traced calls, allocation operands and field maps in the current linked image."""
+    actual = READ.STEPS.verify(image, symbols, material, method, assembly, batch['steps'])
+    if batch['allocation'] is not None:
+        LINK.allocation_references(image, symbols, actual[:2], batch['allocation'])
+    records = {m['id']: m['rows'] for m in maps}
+    require(len(records) == len(maps), 'Ambiguous receiver map')
+    fields = [dict(PC=f['PC'], map_id=f['map_id'], **READ._field_map(image, symbols, f, records[f['map_id']]))
+              for f in batch['fields']]
+    return dict(steps=actual, fields=fields, allocation=batch['allocation'], execution_inferred=False)
