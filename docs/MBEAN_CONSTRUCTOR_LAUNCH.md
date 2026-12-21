@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 已取出映射条目，停在计算条目哈希值（v1334）
+
+三次独立的无账号 `nogui` 运行都进入原版 `Main`，越过诊断 119910。流体初始化期间，`AbstractReference2ObjectMap.hashCode()` 越过偏移 21 的迭代器调用，在偏移 29 调用条目的 `hashCode()`。三次均报告缺失 `AbstractReference2ObjectMap$BasicEntry.hashCode()`，诊断 109538。
+
+下一处方法的 27 字节原码已翻译，两次汇编的对象文件一致。`System.identityHashCode` 有现成入口，值对象的 `hashCode()` 调用已生成适配代码，沿用包含 47,854 行的原版分派表。该表的 4,333 个目标中仍有 3,697 个未纳入映像，实际启动需要执行其中哪些尚未确定。本轮尚未链接、执行该条目方法。
+
+三次均以 86 退出，没有超时。就绪类数依次为 3,391、3,392、3,391。每次跟踪的 1,401 次原生分配均已释放。未使用 JVM 回退，服务端尚未就绪，未创建世界或启动客户端。
+
 ## 已越过状态映射写入，停在条目迭代（v1333）
 
 三次独立的无账号 `nogui` 运行都进入原版 `Main`，越过诊断 119890。流体初始化期间，`AbstractReference2ObjectMap.hashCode()` 在字节码偏移 21 调用 `ObjectIterator.next()`，三次均触发诊断 119910。对应实现是 `Reference2ObjectArrayMap$EntrySet$2.next()` 的桥接方法。翻译器已处理它、返回条目的 `next()` 和 `hasNext()`，并为两处虚调用生成分派表。本轮尚未链接这三个方法。

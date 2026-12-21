@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对条目迭代器的两条分支（v1334）
+
+`Reference2ObjectArrayMap$EntrySet$2` 的桥接方法、返回条目的 `next()` 和 `hasNext()` 已纳入原生映像。两张新分派表各有一个接收类。[迭代器检查工具](../scripts/original-iterator-guard-linked.py)对照原版字节码，检查 Win64 代码里 `hasNext()` 的结果、条件跳转、异常类初始化、分配、构造和抛出路径。
+
+迭代器还能取出条目时，控制流跳到偏移 15，随后读取键和值。迭代器耗尽时，代码会构造并抛出 `NoSuchElementException`。链接检查覆盖 27 处调用，其中包含 19 次字段访问和两次数组读取。这里只验证了异常分支的机器码，实际启动没有单独触发耗尽场景。
+
+当前映像纳入 116,301 个原版方法，链接 1,683 个对象，检查 138,077 处栈保护和 2,993,586 项引用。[新增 16 项测试](../tests/original_iterator_guard_linked.py)，整套 5,250 项通过。
+
 ## 核对引用数组的读写和扩容（v1333）
 
 [数组操作检查工具](../scripts/original-array-steps-linked.py)从每条指令前后的引用栈位置推导操作数，在链接后的 x64 代码中核对 `aaload`、`aastore`、`arraylength` 和一维 `anewarray`。检查包括数组类型与类加载器、读写模式、索引和值的顺序、异常位置与清理入口。当前仅覆盖没有局部异常处理器、采用现有 Win64 栈帧布局的方法。
