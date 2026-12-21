@@ -302,6 +302,128 @@ class CapturedInterface(unittest.TestCase):
                 self.assertRaises(ValueError, FACTORIES.route, None, p, selection, {'table'})
 
 
+def private_supplier():
+    origin = dict(loader='app', source_id='test.jar', sha256='b' * 64)
+    receiver = 'Lp/Api;'
+    target = dict(name='describe', owner='p/Api', descriptor='(' + SET + ')' + OBJECT)
+    plan = interface_plan()
+    plan.update(rule=FACTORIES.OWN.F.RULE, host=dict(name='p/Api', class_id=2, origin=origin),
+                interface=dict(name='java/util/function/Supplier'), captures=[receiver, SET],
+                factory_descriptor='(' + receiver + SET + ')Ljava/util/function/Supplier;',
+                sam_name='get', sam_arguments=[], sam_descriptor='()' + OBJECT, sam_result=OBJECT,
+                instantiated_arguments=[], instantiated_descriptor='()' + OBJECT, instantiated_result=OBJECT,
+                implementation=dict(target, reference_kind=9, interface=True),
+                implementation_arguments=[receiver, SET], implementation_result=OBJECT,
+                implementation_member=dict(target, method=15, class_id=2, access=0x1002, loader='app',
+                                           source_id='test.jar', class_sha256='b' * 64, code_sha256='c' * 64),
+                private_access=dict(lookup_host=dict(id=2, name='p/Api', access=0x601, origin=origin),
+                                    declaring_Class=origin, target_method=15, hidden_nestmate=True, STRONG=True,
+                                    raw_NestHost_invented=False, private_method_non_overridable=True))
+    plan['invocation'].update(declared_arguments=[SET], effective_arguments=[receiver, SET],
+                              exact_original_normal_member_entry_required=True,
+                              virtual_override_selection_required=False)
+    return plan
+
+
+def getter():
+    target = dict(name='value', owner='p/Box', descriptor='()' + OBJECT)
+    plan = interface_plan()
+    plan.update(interface=dict(name='java/util/function/Function'), captures=[],
+                source_instruction=dict(method=23, name='read', descriptor='()V', pc=0, code_sha256='c' * 64),
+                factory_descriptor='()Ljava/util/function/Function;', sam_name='apply',
+                sam_descriptor='(' + OBJECT + ')' + OBJECT, sam_result=OBJECT,
+                instantiated_arguments=['Lp/Box;'], instantiated_descriptor='(Lp/Box;)' + OBJECT,
+                instantiated_result=OBJECT, implementation_arguments=['Lp/Box;'], implementation_result=OBJECT,
+                implementation=dict(target, reference_kind=5, interface=False),
+                implementation_member=dict(target, method=15, class_id=2, access=1,
+                                           class_sha256='b' * 64, code_sha256='c' * 64))
+    plan['invocation'].update(opcode=182, reference_kind=5, receiver_source='SAM0',
+                              declared_arguments=[], effective_arguments=['Lp/Box;'])
+    return plan
+
+
+class MixedReferenceCallbacks(unittest.TestCase):
+    def test_private_interface_uses_its_original_entry_and_both_captures(self):
+        p = private_supplier()
+        self.assertTrue(METADATA._supported(p))
+        self.assertFalse(FACTORIES.public_instance(p))
+        self.assertIs(FACTORIES._runtime(p), FACTORIES.PRIVATE_INTERFACE)
+        self.assertEqual([op['opcode'] for op in operations(FACTORIES.PROFILE.generated_class(p))],
+                         [42, 180, 42, 180, 185, 176])
+        walk = object.__new__(FACTORIES.Expansion)
+        walk.factories = {'supplier': dict(contract=p, target=p['implementation_member'])}
+        self.assertEqual(walk._targets(), {15: p['implementation_member']})
+
+    def test_reject_private_interface_with_different_lookup_access_or_call(self):
+        for key, change in [('host', dict(class_id=3)), ('private_access', dict(hidden_nestmate=False)),
+                            ('private_access', dict(target_method=16)), ('private_access', dict(STRONG=False)),
+                            ('implementation', dict(interface=False)), ('implementation_member', dict(loader='boot')),
+                            ('implementation_member', dict(class_sha256='f' * 64)),
+                            ('implementation_member', dict(code_sha256=None)),
+                            ('invocation', dict(virtual_override_selection_required=True)),
+                            ('invocation', dict(declared_arguments=[])), ('invocation', dict(opcode=182))]:
+            p = private_supplier()
+            p[key].update(change)
+            self.assertFalse(FACTORIES.private_interface(p), (key, change))
+        for flags in (1, 10, 0x102, 0x402):
+            p = private_supplier()
+            p['implementation_member']['access'] = flags
+            self.assertFalse(FACTORIES.private_interface(p))
+        self.assertFalse(FACTORIES.private_interface(dict(private_supplier(), captures=['Lp/Api;', OBJECT])))
+        self.assertFalse(FACTORIES.private_interface(dict(private_supplier(), sam_arguments=[OBJECT])))
+
+    def test_getter_requires_receiver_cast_and_verified_final_entry(self):
+        p = getter()
+        self.assertTrue(METADATA._supported(p))
+        self.assertEqual([op['opcode'] for op in operations(FACTORIES.PROFILE.generated_class(p))],
+                         [25, 192, 182, 176])
+        binding = dict(kind='source-final-normal-entry', label='boom_m15', normal_entry_not_body=True,
+                       final_member=True, final_owner=False)
+        with patch.object(FACTORIES.PUBLIC, 'binding', return_value=binding):
+            args = (None, p, dict(dispatch_rows_pruned=False), {'boom_m15'})
+            self.assertEqual(FACTORIES.route(*args), binding)
+            binding['final_member'] = False
+            self.assertRaises(ValueError, FACTORIES.route, *args)
+        p['invocation']['effective_arguments'] = [OBJECT]
+        self.assertFalse(FACTORIES.public_getter(p))
+
+    def test_getter_closure_only_follows_pending_concrete_overrides(self):
+        p = getter()
+        rows = [dict(target=i, error=int(i == 18)) for i in (15, 16, 16, 17, 18, 19, None)]
+        table = dict(id=4, interface=False, resolved_method=15, rows=rows)
+        previous = dict(selected_dispatch_tables={'4': table}, selected_methods={'17': {}},
+                        selected_function_sha256={'adapter': 'd' * 64})
+        owner = dict(access=1)
+        args = (SimpleNamespace(classes={2: owner}), previous, {'boom_m' + str(i) for i in range(15, 19)},
+                {15}, {'get': dict(contract=p)})
+        with patch.object(CLOSURE.CALLBACKS, 'route', return_value=dict(ordinary_dispatch=dict(table=table))) as route:
+            self.assertEqual(CLOSURE._getter_targets(*args), {16})
+            previous['selected_dispatch_tables']['4'] = dict(table, rows=rows[:1])
+            self.assertRaises(ValueError, CLOSURE._getter_targets, *args)
+            route.reset_mock()
+            owner['access'] |= 0x10
+            self.assertEqual(CLOSURE._getter_targets(*args), set())
+            route.assert_not_called()
+
+    def test_static_object_target_requires_consistent_loader_ids(self):
+        p = getter()
+        result = 'Lp/Result;'
+        target = dict(owner='p/Result', name='of', descriptor='(' + OBJECT + ')' + result)
+        p.pop('invocation')
+        p.update(rule=METADATA.M.STATIC.F.OLD.F.H.MODULE.RULE,
+                 implementation=dict(target, reference_kind=6, interface=False),
+                 implementation_member=dict(target, access=9, class_sha256='b' * 64, code_sha256='c' * 64),
+                 implementation_arguments=[OBJECT], implementation_result=result, instantiated_result=result,
+                 instantiated_descriptor='(Lp/Box;)' + result,
+                 reference_loader_constraints=[dict(descriptor=d, host_type_id=i, declaring_loader_type_id=i)
+                                               for i, d in enumerate((OBJECT, result))])
+        self.assertTrue(METADATA._static_object_argument(p))
+        self.assertFalse(METADATA._static_object_argument(dict(p, captures=[SET])))
+        self.assertFalse(METADATA._static_object_argument(dict(p, instantiated_arguments=['I'])))
+        p['reference_loader_constraints'][1]['declaring_loader_type_id'] = 3
+        self.assertFalse(METADATA._static_object_argument(p))
+
+
 class Callers(unittest.TestCase):
     def setUp(self):
         self.binding = dict(label=LABEL, caller_class=12, caller_method=23, kind='invokedynamic',

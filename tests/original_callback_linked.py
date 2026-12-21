@@ -112,6 +112,22 @@ class CallbackTables(unittest.TestCase):
         plan['tables'][0]['appended'][0]['receiver'] = 4
         self.assertRaises(ValueError, LINK.expand_paths, before, plan)
 
+    def test_virtual_getter_keeps_both_targets_and_rejects_interface_table(self):
+        site = dict(label='getter', opcode=182, table=1, resolved_method=70,
+                    dispatch=dict(symbolic_owner=3, receiver_constraint=4))
+        table = dict(id=1, interface=False, resolved_method=70, array_target=None,
+                     rows=[dict(receiver=3, target=70, error=0), dict(receiver=4, target=72, error=0)])
+        plan = dict(dispatch={'getter': dict(site=site, table=table)}, tables=[])
+        original = dict(tables={}, sites={}, symbols=[])
+        path = LINK.expand_paths(original, plan)
+        self.assertEqual(path['tables']['1'], table)
+        self.assertTrue({'boom_m70', 'boom_m72', 'boom_t3', 'boom_t4'} <= set(path['symbols']))
+        self.assertEqual(original, dict(tables={}, sites={}, symbols=[]))
+        table['interface'] = True
+        self.assertRaises(ValueError, LINK.expand_paths, original, plan)
+        site['opcode'] = 183
+        self.assertRaises(ValueError, LINK.expand_paths, original, plan)
+
     def test_reject_conflicting_adapter_table(self):
         site = dict(label='adapter', opcode=185, table=1, resolved_method=70)
         entry = dict(site=site, table=dict(id=1, interface=True, resolved_method=70))

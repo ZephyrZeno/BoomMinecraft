@@ -117,7 +117,7 @@ def _tables(records, declarations, changes, inherited, selected, before, after):
 
 
 def project(sources, records, normal, selection, changes, inherited, before, after):
-    """Bind private and static implementations to entries and interface handles to adapters."""
+    """Bind direct callbacks to normal entries and overridable targets to dispatch adapters."""
     available = set(selection['selected_function_sha256'])
     declarations, targets, sites, dispatch = {}, [], [], {}
     for record in records:
@@ -127,10 +127,11 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
         declarations[cid] = _declaration(p, normal['per_record'][str(cid)])
         ctor, factory, bridge = record['methods']
         member = p['implementation_member']
-        if META.CAPTURED.interface(p):
+        if META.CAPTURED.public_instance(p):
             binding = META.CAPTURED.route(sources, p, selection, available)
             dest = binding['label']
-            dispatch[dest] = binding['ordinary_dispatch']
+            if binding['kind'] == 'ordinary-original-dispatch':
+                dispatch[dest] = binding['ordinary_dispatch']
         else:
             META.M.selected_member(member, selection, available)
             dest = 'boom_m' + str(member['method'])
@@ -158,10 +159,11 @@ def expand_paths(original, plan):
     for label, dispatch in plan['dispatch'].items():
         site, table = dispatch['site'], dispatch['table']
         key = str(table['id'])
-        require(site['label'] == label and site['opcode'] == 185 and site['table'] == table['id']
-                and table['interface'] and site['resolved_method'] == table['resolved_method']
+        require(site['label'] == label and site['opcode'] in (182, 185) and site['table'] == table['id']
+                and table['interface'] is (site['opcode'] == 185)
+                and site['resolved_method'] == table['resolved_method']
                 and sites.setdefault(label, site) == site and tables.setdefault(key, table) == table,
-                'Interface adapter differs from the original call table')
+                'Instance adapter differs from the original call table')
         symbols.update((label, 'boom_batch_vconstraints_' + label, 'boom_batch_vtable' + key))
         for field in ('symbolic_owner', 'receiver_constraint'):
             symbols.add('boom_t' + str(site['dispatch'][field]))

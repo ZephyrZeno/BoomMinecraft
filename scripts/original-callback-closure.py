@@ -44,6 +44,31 @@ def _retained(sources, previous, pending, step):
     return sorted(found)
 
 
+def _getter_targets(sources, previous, pending, methods, factories):
+    """Include pending overrides reachable only through a public method reference."""
+    found = set()
+    for factory in factories.values():
+        plan = factory['contract']
+        if not CALLBACKS.public_getter(plan):
+            continue
+        member = plan['implementation_member']
+        owner = sources.classes[member['class_id']]
+        # A final getter may have no adapter. The direct walk already includes it.
+        if (owner['access'] | member['access']) & 0x10:
+            continue
+        binding = CALLBACKS.route(sources, plan, previous, set(previous['selected_function_sha256']))
+        table = binding['ordinary_dispatch']['table']
+        require(not table['interface'] and table['resolved_method'] == member['method']
+                and table == previous['selected_dispatch_tables'][str(table['id'])],
+                'Different retained getter table')
+        for row in table['rows']:
+            uid = row['target']
+            if not row['error'] and uid is not None and uid not in methods and str(uid) not in previous['selected_methods']:
+                if f'boom_m{uid}' in pending:
+                    found.add(uid)
+    return found
+
+
 def walk(sources, previous, roots, select, *, diagnostic_symbols, max_methods=4096):
     """Close Java dependencies without installing a generated callback.
 
@@ -58,7 +83,8 @@ def walk(sources, previous, roots, select, *, diagnostic_symbols, max_methods=40
 
     def follow(ids):
         step = expansion(ids)
-        retained = _retained(sources, previous, pending, step)
+        retained = sorted(set(_retained(sources, previous, pending, step))
+                          | _getter_targets(sources, previous, pending, step['methods'], expansion.factories))
         lazy = list(step['lazy_targets'])
         history.append(retained)
         lazy.extend(f'boom_m{uid}' for uid in retained if f'boom_m{uid}' not in step['lazy_targets'])

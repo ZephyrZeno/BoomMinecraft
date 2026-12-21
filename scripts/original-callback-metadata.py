@@ -30,12 +30,36 @@ def _interface(plan):
             and len(plan['captures']) + len(plan['sam_arguments']) == 1 + len(declared))
 
 
+def _static_object_argument(plan):
+    """A reference cast at the SAM boundary can precede a static call accepting Object."""
+    if plan.get('rule') != M.STATIC.F.OLD.F.H.MODULE.RULE or not M.domain(plan):
+        return False
+    impl, member = plan['implementation'], plan['implementation_member']
+    args, result = M.C.P.signature(impl['descriptor'])
+    obj = 'Ljava/lang/Object;'
+    return (impl['reference_kind'] == 6 and member['access'] & 0x50f == 9
+            and all(member[k] == impl[k] for k in ('owner', 'name', 'descriptor'))
+            and not plan['captures'] and args == plan['implementation_arguments'] == plan['sam_arguments'] == [obj]
+            and len(plan['instantiated_arguments']) == 1 and M.C.reference(plan['instantiated_arguments'][0])
+            and plan['sam_result'] == obj and M.C.reference(result)
+            and result == plan['instantiated_result'] == plan['implementation_result']
+            and plan['ordinary_target']['class_sha256'] == member['class_sha256']
+            and plan['ordinary_target']['CallerSensitive'] is False
+            and plan['ordinary_target']['signature_polymorphic'] is False
+            and {r['descriptor'] for r in plan['reference_loader_constraints']} >= {obj, result}
+            and all(r['host_type_id'] == r['declaring_loader_type_id'] for r in plan['reference_loader_constraints']))
+
+
 def _supported(plan):
     kind = plan['implementation']['reference_kind']
     if kind == 9:
-        return _interface(plan)
+        return _interface(plan) or CAPTURED.private_interface(plan)
+    if kind == 5 and CAPTURED.public_getter(plan):
+        return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
+        if _static_object_argument(plan):
+            return True
         if static.reference_consumer(plan):
             return CONSUMERS._static(plan)
         if static.captured_consumer(plan) or static.captured_biconsumer(plan) or static.captured_comparator(plan):

@@ -1,9 +1,10 @@
-"""Select and lower nested Java callbacks with captured interface receivers.
+"""Select and lower nested Java callbacks from original method handles.
 
-Static and private handles select their concrete implementation Code. Interface
-handles retain the complete original invocation table, including error rows.
+Static and private handles select their concrete implementation Code. Public
+virtual calls keep the original receiver table, including error rows.
 """
 import importlib.util
+import re
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,9 @@ def _load(name):
 BASE = _load('original-bound-lambda-batch')
 M = BASE.F.MIXED
 I = _load('normal-lambda-instance-cohort-runtime-source')
+GETTERS = _load('normal-lambda-entry-target-source')
+OWN = _load('normal-lambda-private-interface-runtime-source')
+OWN_ASM = _load('normal-lambda-private-interface-assembly')
 PUBLIC = I.ASM.OLD
 require = M.require
 PROTOCOL = BASE.PROTOCOL
@@ -44,13 +48,70 @@ def interface(plan):
         return False
 
 
+def private_interface(plan):
+    """Require the private declaration on the original lookup interface itself."""
+    try:
+        if plan.get('rule') != OWN.F.RULE:
+            return False
+        handle, member = plan['implementation'], plan['implementation_member']
+        host, access = plan['host'], plan['private_access']
+        lookup, call = access['lookup_host'], plan['invocation']
+        origin = host['origin']
+        declared = call['declared_arguments']
+        receiver = 'L' + host['name'] + ';'
+        effective = [receiver, *declared]
+        return (handle['reference_kind'] == call['reference_kind'] == 9 and handle['interface'] is True
+                and call['opcode'] == 185 and lookup['access'] & 0x200 != 0
+                and host['class_id'] == lookup['id'] == member['class_id']
+                and host['name'] == lookup['name'] == handle['owner'] == member['owner']
+                and all(handle[k] == member[k] for k in ('name', 'descriptor'))
+                and origin == lookup['origin'] == access['declaring_Class']
+                and not origin.get('generated') and not origin.get('transformed')
+                and origin['loader'] == member['loader'] and origin['source_id'] == member['source_id']
+                and origin['sha256'] == member['class_sha256'] == plan['ordinary_target']['class_sha256']
+                and member['access'] & 0x53f == 2 and not member['name'].startswith('<')
+                and re.fullmatch('[0-9a-f]{64}', member['code_sha256']) is not None
+                and access['target_method'] == member['method'] and access['hidden_nestmate'] is True
+                and access['STRONG'] is True and access['raw_NestHost_invented'] is False
+                and access['private_method_non_overridable'] is True and 'normalized_invocation_kind' not in plan
+                and call['exact_original_normal_member_entry_required'] is True
+                and call['virtual_override_selection_required'] is False
+                and call['declaring_owner_initialization_requested'] is False
+                and call['direct_declared_Java_body_required'] is False
+                and call['receiver_source'] == 'capture0' and plan['captures'][:1] == [receiver]
+                and handle['descriptor'] == '(' + ''.join(declared) + ')' + plan['implementation_result']
+                and call['effective_arguments'] == plan['implementation_arguments'] == effective
+                and plan['captures'] == effective[:len(plan['captures'])]
+                and len(plan['instantiated_arguments']) == len(plan['sam_arguments'])
+                and len(plan['captures']) + len(plan['sam_arguments']) == len(effective)
+                and all(M.C.reference(t) for t in plan['captures'] + plan['sam_arguments']
+                        + plan['instantiated_arguments'] + plan['implementation_arguments'])
+                and plan['ordinary_target']['CallerSensitive'] is False
+                and plan['ordinary_target']['signature_polymorphic'] is False)
+    except (AttributeError, KeyError, TypeError):
+        return False
+
+
+def public_getter(plan):
+    try:
+        return ('private_access' not in plan and 'normalized_invocation_kind' not in plan
+                and GETTERS.getter(plan) and plan['invocation']['declared_arguments'] == []
+                and plan['invocation']['effective_arguments'] == plan['implementation_arguments'])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def public_instance(plan):
+    return interface(plan) or public_getter(plan)
+
+
 def domain(plan):
-    return interface(plan) or M.domain(plan)
+    return public_instance(plan) or private_interface(plan) or M.domain(plan)
 
 
 def _record_semantics(record, blob):
-    require(interface(record['contract']) and record['origin']['generated']['generator'] == record['contract']['rule'],
-            'Different interface factory provenance')
+    require(public_instance(record['contract']) and record['origin']['generated']['generator'] == record['contract']['rule'],
+            'Different public instance factory provenance')
     return I.V.semantics(blob, record['contract'], record)
 
 
@@ -58,8 +119,28 @@ INSTANCE = SimpleNamespace(F=I.F, record=I.record, normal_record=I.normal_record
                            semantics=I.V.semantics, record_semantics=_record_semantics)
 
 
+def _private_runtime():
+    # Keep the private-interface class writer and the canonical host mirror checks.
+    source = SimpleNamespace(verify_contract=OWN.F.verify_contract, generated_class=OWN.F.generated_class,
+                             instructions=I.F.instructions, instruction_origin=I.F.instruction_origin)
+    writer = M.clone(I.F.record, verify_contract=source.verify_contract, generated_class=source.generated_class)
+    record = M.clone(I.MIRROR.record, S=SimpleNamespace(record=writer))
+    validate = M.clone(M.PRIVATE._normal_record, F=source, record_semantics=OWN.record_semantics)
+
+    def normal_record(g, blob, cid, uid, fid, *, mirror_authority):
+        return M.clone(validate, mirror_authority=mirror_authority)(g, blob, cid, uid, fid)
+
+    return SimpleNamespace(F=source, record=record, normal_record=normal_record,
+                           semantics=OWN.V.semantics, record_semantics=OWN.record_semantics)
+
+
+PRIVATE_INTERFACE = _private_runtime()
+
+
 def _runtime(plan):
-    return INSTANCE if interface(plan) else M._runtime(plan)
+    if private_interface(plan):
+        return PRIVATE_INTERFACE
+    return INSTANCE if public_instance(plan) else M._runtime(plan)
 
 
 def site(sources, host, constant):
@@ -72,7 +153,20 @@ def site(sources, host, constant):
     require(len(args) == 3 and all(0 < i < len(raw.cp) and raw.cp[i] for i in args)
             and tuple(raw.cp[i][0] for i in args) == (16, 15, 16), 'Expected metafactory arguments')
     # Route by the original implementation handle before applying either access policy.
-    kind = M.C.handle(raw, args[1])['reference_kind']
+    handle = M.C.handle(raw, args[1])
+    kind = handle['reference_kind']
+    if kind in (5, 9) and handle['owner'] == host['name']:
+        member = M.C.source_member(sources, host, handle['name'], handle['descriptor'])
+        if member['access'] & 2:
+            if kind == 5:
+                return M.site(sources, host, constant)
+            plan = OWN.F.site(sources, host, constant)
+            require(private_interface(plan), 'Expected the lookup interface private declaration')
+            return plan
+    if kind == 5:
+        plan = I.F.site(sources, host, constant)
+        require(public_getter(plan), 'Expected an unbound public reference getter')
+        return plan
     if kind == 9:
         plan = I.F.site(sources, host, constant)
         require(interface(plan), 'Expected a public captured interface receiver')
@@ -82,18 +176,22 @@ def site(sources, host, constant):
 
 def route(sources, plan, selection, available):
     """Replay the original site and all receivers before emitting a generated SAM."""
-    require(interface(plan) and selection['dispatch_rows_pruned'] is False,
-            'Expected complete interface dispatch')
+    require(public_instance(plan) and selection['dispatch_rows_pruned'] is False,
+            'Expected complete public instance dispatch')
     binding = PUBLIC.binding(sources, plan, selection, available)
+    if binding['kind'] == 'source-final-normal-entry':
+        require(public_getter(plan) and binding['label'] in available and binding['normal_entry_not_body']
+                and (binding['final_owner'] or binding['final_member']), 'Expected a final public getter')
+        return binding
     require(binding['kind'] == 'ordinary-original-dispatch' and binding['label'] in available
             and binding['source_table_and_constraints_replayed'] and binding['receiver_checked_by_original_dispatch']
             and not binding['direct_declaration_body'] and not binding['declaring_owner_initialized'],
-            'Original interface dispatch required')
+            'Original instance dispatch required')
     return binding
 
 
 def _target(sources, plan, selection, available=None):
-    if not interface(plan):
+    if not public_instance(plan):
         return M.selected_member(plan['implementation_member'], selection, available)
     if available is None:
         available = set(selection['selected_function_sha256'])
@@ -103,6 +201,9 @@ def _target(sources, plan, selection, available=None):
 
 
 def _body(record, sources, selection, available):
+    if private_interface(record['contract']):
+        M.selected_member(record['contract']['implementation_member'], selection, available)
+        return OWN_ASM.body(record, sources)
     binding = route(sources, record['contract'], selection, available)
     return PUBLIC.body(record, sources, binding, selection=selection, available_symbols=available)
 
@@ -111,7 +212,9 @@ def _counts(records):
     counts = Counter()
     for record in records:
         runtime = _runtime(record['contract'])
-        counts['bound_interface_REF9' if runtime is INSTANCE else
+        counts['own_private_REF9' if runtime is PRIVATE_INTERFACE else
+               'unbound_virtual_REF5' if public_getter(record['contract']) else
+               'bound_interface_REF9' if runtime is INSTANCE else
                'own_private_REF5' if runtime is M.PRIVATE else 'typed_static'] += 1
     return dict(counts)
 
@@ -127,10 +230,10 @@ def _profile():
         ("selected_member(plan['implementation_member'], selection, available_symbols)",
          "_target(sources, plan, selection, available_symbols)"),
         ("if _runtime(g['contract']) is PRIVATE:",
-         "if _runtime(g['contract']) is INSTANCE:\n"
+         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE):\n"
          "            return _body(g, inputs, selection, available_symbols)\n"
          "        if _runtime(g['contract']) is PRIVATE:")
-    ], dict(INSTANCE=INSTANCE, _target=_target, _body=_body))
+    ], dict(INSTANCE=INSTANCE, PRIVATE_INTERFACE=PRIVATE_INTERFACE, _target=_target, _body=_body))
     api._members = M.clone(M.STATIC._members, PROFILE=SimpleNamespace(domain=domain),
                            member_layout=api.member_layout,
                            V=SimpleNamespace(C=M.C, I=M.C.I, semantics=api.semantics))
@@ -153,13 +256,15 @@ def replay_factory(sources, selection, record, blob, unit):
     PROFILE.record_semantics(record, blob)
     available = set(selection['selected_function_sha256'])
     target = _target(sources, plan, selection, available)
-    if interface(plan):
+    if public_instance(plan):
         binding = target['dispatch']
         label = binding['label']
         body, _ = PUBLIC.body(record, sources, binding, selection=selection, available_symbols=available)
     else:
         label = 'boom_m' + str(plan['implementation_member']['method'])
-        if _runtime(plan) is M.PRIVATE:
+        if private_interface(plan):
+            body, _ = _body(record, sources, selection, available)
+        elif _runtime(plan) is M.PRIVATE:
             body, _ = M.PRIVATE_ASM.body(record, sources, selection=selection, available_symbols=available)
         else:
             body, _ = M.STATIC.ASM.body(record, sources)
@@ -189,7 +294,7 @@ class Expansion(BASE.Expansion):
             if interface(plan):
                 continue
             uid = plan['implementation_member']['method']
-            require(M.domain(plan) and targets.setdefault(uid, factory['target']) == factory['target'],
+            require(domain(plan) and targets.setdefault(uid, factory['target']) == factory['target'],
                     'Conflicting original callback targets')
         return targets
 
