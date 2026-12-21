@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 已越过自然排序，停在读取列表长度（v1328）
+
+三个独立测试目录的无账号 `nogui` 运行均进入原版 `Main`，通过上次报告缺失的 `NaturalOrdering.compare`。流体初始化期间，`ImmutableList.listIterator(int)` 在字节码偏移 6 调用 `size()`，三次均报告缺失 `ImmutableAsList.size()`，诊断 61029。
+
+下一批 12 个原始方法已通过配对汇编，4 个虚调用入口已生成。三张新表和一张复用表共 3,388 行，其中包含 104 行分派错误记录。这批方法尚未链接或执行。
+
+三次均以 86 退出，无超时。就绪类数分别为 3,383、3,382、3,382，每次跟踪的 1,401 次原生分配都已释放。未使用 JVM 回退，服务端尚未就绪，未创建世界或启动客户端。
+
 ## 已越过整数属性，停在映射键排序（v1327）
 
 三次独立的无账号 `nogui` 测试都进入原版 `Main`，越过上次的 `IntegerProperty.getName(Comparable)`。流体初始化期间，Guava 的 `ImmutableSortedMap.lambda$fromEntries$0` 在字节码偏移 23 调用 `Comparator.compare`，三次均报告 `NaturalOrdering.compare(Object, Object)` 缺失，诊断 61981。
