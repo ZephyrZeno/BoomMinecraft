@@ -189,6 +189,51 @@ class SelectedCalls(unittest.TestCase):
             with self.assertRaises(ValueError):
                 L._static_entries(None, {}, [], objects)
 
+    def as_superclass_call(self):
+        code = bytes.fromhex('2ab70006ac')
+        self.classes[2]['access'] = self.raw[2].access = 0x21
+        self.classes[4]['access'] = self.raw[4].access = 1
+        self.raw[2].parent = 'j/Number'
+        self.raw[2].code = lambda _: dict(bytes=code)
+        self.method.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest())
+        self.edge.update(opcode=183, direct_superclass=4)
+
+    def test_invokespecial_selects_public_overridable_parent_method(self):
+        self.as_superclass_call()
+        self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
+
+    def test_superclass_call_requires_actual_parent_and_super_flag(self):
+        self.as_superclass_call()
+        self.raw[2].parent = 'j/Intermediate'
+        self.assertRaises(ValueError, self.check)
+        self.raw[2].parent = 'j/Number'
+        self.classes[2]['access'] = self.raw[2].access = 1
+        self.assertRaises(ValueError, self.check)
+
+    def test_superclass_marker_cannot_change_virtual_dispatch(self):
+        self.edge['direct_superclass'] = 4
+        self.assertRaises(ValueError, self.check)
+        self.as_superclass_call()
+        self.edge['direct_superclass'] = 3
+        self.assertRaises(ValueError, self.check)
+        self.edge.pop('direct_superclass')
+        self.assertRaises(ValueError, self.check)
+
+    def test_superclass_requires_existing_implementation(self):
+        self.as_superclass_call()
+        self.assertRaises(ValueError, self.check, ())
+        self.selected.clear()
+        self.assertRaises(ValueError, self.check)
+
+    def test_superclass_rejects_unqualified_target(self):
+        self.as_superclass_call()
+        for flags in (2, 4, 9, 33):
+            with self.subTest(flags=flags), patch.dict(self.raw[4].methods[0], access=flags):
+                self.assertRaises(ValueError, self.check)
+        for flags in (0, 513):
+            self.classes[4]['access'] = self.raw[4].access = flags
+            self.assertRaises(ValueError, self.check)
+
     def as_constructor(self):
         code = bytes.fromhex('bb000359b70006b0')
         self.classes[4]['access'] = self.raw[4].access = 1

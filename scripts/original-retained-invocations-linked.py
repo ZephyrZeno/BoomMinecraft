@@ -68,7 +68,7 @@ def native_calls(methods, edges, declarations, provided):
 
 
 def selected_calls(sources, previous, methods, edges, provided):
-    """Check final calls, public constructors and static helpers already in the image."""
+    """Check final calls, direct superclass calls, constructors and static helpers in the image."""
     by_uid = {m['UID']: m for m in methods}
     callers, positions = {}, {}
     selected = previous['selected_methods']
@@ -93,7 +93,10 @@ def selected_calls(sources, previous, methods, edges, provided):
         op = ops.get(pc)
         require(op and op['opcode'] == edge['opcode'] and op['next'] in ops, 'Missing direct Java call')
         static = op['opcode'] == 184
-        constructor = op['opcode'] == 183
+        # A direct superclass invocation uses the same opcode as a constructor.
+        # Re-resolve it below so the edge alone cannot authorize a direct call.
+        superclass = op['opcode'] == 183 and 'direct_superclass' in edge
+        constructor = op['opcode'] == 183 and not superclass
         if constructor:
             member = raw.member(op['operand']['Constant'])
             require(member['name'] == '<init>' and member['descriptor'].endswith(')V')
@@ -121,6 +124,10 @@ def selected_calls(sources, previous, methods, edges, provided):
         elif constructor:
             require(owner['access'] & 1 and owner['name'] == member['owner'] and decl['name'] == '<init>'
                     and not decl['access'] & ~0x1881, 'Invalid public constructor declaration')
+        elif superclass:
+            require(owner['id'] == edge['direct_superclass'] and owner['access'] & 1
+                    and raw.parent == owner['name'] == edge['member']['owner']
+                    and not decl['access'] & 0x20, 'Invalid direct superclass method')
         else:
             require((owner['access'] | decl['access']) & 0x10, 'Overridable virtual target')
         positions[uid, pc] = row
