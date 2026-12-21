@@ -128,13 +128,16 @@ def check_source(methods, plans, selected, constructors, *, concat_sites=None, f
                 native_refs.remove(ref)
                 used_natives.add(str(target))
                 continue
-            require(opcode in (182, 183, 184) and call['label'] == f'boom_m{target}'
+            private = (opcode == 185 and call.get('private_interface') is True
+                       and call['member']['interface'] and call['defining_class'] == m['Class'])
+            require((opcode in (182, 183, 184) or private) and call['label'] == f'boom_m{target}'
                     and call['kind'] == ('original-code' if target in by_id else 'selected'),
                     'Wrong direct method')
             if target in by_id:
                 peer, member = by_id[target], call['member']
                 require((peer['Class'], peer['name'], peer['descriptor']) ==
                         (call['defining_class'], member['name'], member['descriptor'])
+                        and (not private or peer['access'] & 0x53f == 2)
                         and bool(peer['access'] & 8) == (opcode == 184)
                         and (peer['name'] != '<init>' or opcode == 183), 'Wrong direct method signature')
         require(not pending, 'Unused factory binding in original method')

@@ -18,16 +18,17 @@ spec.loader.exec_module(M)
 class RetainedInterfaces(unittest.TestCase):
     def setUp(self):
         self.ops = [dict(opcode=185, pc=pc, operand={'Interface': {'constant': 9}}) for pc in (4, 10)]
+        member = dict(owner='Api', name='get', descriptor='()I', interface=True)
         self.plan = dict(verified=True, deferred_UIDs=[], dispatch_rows_pruned=False,
-                         original_method_roots=[dict(UID=81, owner='Example', loader='app')],
-                         calls=[dict(caller=81, PC=op['pc'], constant=9, opcode=185, member='get',
+                         original_method_roots=[dict(UID=81, Class='Example', owner='Example', loader='app')],
+                         calls=[dict(caller=81, PC=op['pc'], constant=9, opcode=185, member=member,
                                      kind='interface-dispatch') for op in self.ops])
-        self.selection = dict(dispatch_rows_pruned=False)
+        self.selection = dict(dispatch_rows_pruned=False, selected_methods={})
         self.sources = SimpleNamespace(
             lookup=lambda loader, owner: dict(method_ids=[81]),
-            raw=lambda cls: SimpleNamespace(methods=[{}], code=lambda method: {'bytes': b'code'}))
+            raw=lambda cls: SimpleNamespace(methods=[{}], member=lambda cp: member, code=lambda method: {'bytes': b'code'}))
         self.sites = [dict(caller=81, PC=pc, site='site', table=42, table_selected=True, site_selected=False,
-                           groups={90: [3, 4]}, error_rows=[dict(receiver=7, target=None)], member='get')
+                           groups={90: [3, 4]}, error_rows=[dict(receiver=7, target=None)], member=member)
                       for pc in (4, 10)]
         for owner, name, value in [(M.Q.V.I, '_cache', lambda sources: {}),
                                    (M.Q.B.IR, 'stream', lambda data: self.ops),
@@ -120,6 +121,94 @@ class RetainedInterfaces(unittest.TestCase):
             item[key] = value
             self.assertRaises(ValueError, self.plan_calls)
             item[key] = old
+
+
+class PrivateInterfaceCalls(unittest.TestCase):
+    def setUp(self):
+        self.api = ClassFile('Api', 0, [(10, 'read', '(J)I', 1, '2a 1f b900070300 ac'),
+                                        (11, 'helper', '(J)I', 2, '04 ac')])
+        self.api.access = self.api.cls['access'] = 0x601
+        self.api.refs[7] = dict(owner='Api', name='helper', descriptor='(J)I', interface=True)
+        self.classes = [self.api.cls]
+        self.selection = dict(selected_methods={}, dispatch_rows_pruned=False)
+        cache = patch.object(M.Q.V.I, '_cache', return_value=SimpleNamespace())
+        cache.start()
+        self.addCleanup(cache.stop)
+
+    def lookup(self, loader, name):
+        return self.api.cls if (loader, name) == ('bootstrap', 'Api') else None
+
+    def raw(self, cls):
+        return self.api
+
+    def batch(self):
+        target = M.Q.B._method(self, self.api.cls, 0, {})[0]
+        stop = dict(verified=True, next_is_original_Java_Code_gap=True, target=target,
+                    diagnostic=dict(canonical_symbol='boom_m10'))
+        return M.partition(self, self.selection, stop, include_interfaces=True)
+
+    def test_private_method_scheduled_once_without_a_table(self):
+        self.api.bodies[0] = bytes.fromhex('2a 1f b900070300 57 2a 1f b900070300 ac')
+        plan = self.batch()
+        self.assertEqual(plan['direct_method_ids'], [10, 11])
+        self.assertEqual([r['PC'] for r in plan['calls']], [2, 10])
+        self.assertTrue(all(r['private_interface'] and r['target'] == 11 for r in plan['calls']))
+        self.assertEqual(plan['virtual_sites'], [])
+        self.assertEqual(plan['verified_interface_calls'], [])
+        self.assertEqual(plan['required_interface_sites'], [])
+
+    def test_selected_target_rechecks_code(self):
+        self.selection['selected_methods']['11'] = self.api.selection(1)
+        plan = self.batch()
+        self.assertEqual(plan['direct_method_ids'], [10])
+        self.assertEqual(plan['calls'][0]['kind'], 'selected')
+        self.api.bodies[1] = bytes.fromhex('05 ac')
+        with self.assertRaisesRegex(ValueError, 'Existing method selection'):
+            self.batch()
+
+    def test_original_code_replay_rechecks_the_private_binding(self):
+        call_plan = M.Q.V.I._load('original-method-call-plan')
+        request = self.batch()
+        methods, added = [], {}
+        for slot, root in enumerate(request['original_method_roots']):
+            code = self.api.bodies[slot]
+            added[str(root['UID'])] = self.api.selection(slot)
+            methods.append(dict(root, Class=0, Class_SHA256=root['origin']['sha256'], Code_hex=code.hex(),
+                                emitted_PCs=[op['pc'] for op in M.Q.B.IR.stream(code)], bindings=[]))
+        plans = call_plan.expanded(self, request, methods, {}, {}, added)
+        call, = plans[10]
+        self.assertEqual((call['label'], call['end_PC']), ('boom_m11', 7))
+        request['calls'][0]['target'] = 12
+        with self.assertRaisesRegex(ValueError, 'Original entry calls changed'):
+            call_plan.expanded(self, request, methods, {}, {}, added)
+
+    def test_cannot_convert_private_call_to_virtual_or_change_target(self):
+        for replacement in (dict(target=12), dict(kind='interface-dispatch', private_interface=False)):
+            plan = self.batch()
+            plan['calls'][0].update(replacement)
+            with self.subTest(change=replacement), self.assertRaisesRegex(ValueError, 'private interface binding'):
+                M.interface_calls(self, self.selection, plan)
+
+    def test_wide_argument_count_and_reserved_byte(self):
+        for operand in ('b900070200', 'b900070301'):
+            self.api.bodies[0] = bytes.fromhex('2a 1f ' + operand + ' ac')
+            with self.subTest(operand=operand), self.assertRaisesRegex(ValueError, 'operands'):
+                self.batch()
+
+    def test_static_or_noninterface_reference_rejected(self):
+        with patch.dict(self.api.methods[1], access=10), self.assertRaisesRegex(ValueError, 'instance Code'):
+            self.batch()
+        with patch.dict(self.api.refs[7], interface=False), self.assertRaisesRegex(ValueError, 'caller'):
+            self.batch()
+
+    def test_public_or_other_owner_keeps_dispatch(self):
+        for target, change in [(self.api.refs[7], dict(owner='Parent')), (self.api.methods[1], dict(access=1))]:
+            with patch.dict(target, **change):
+                item, raw, body = M.Q.B._method(self, self.api.cls, 0, {})
+                op = next(r for r in M.Q.B.IR.stream(body['bytes']) if r['opcode'] == 185)
+                edge, direct = M.Q.B._resolve(self, {}, item, raw, op)
+                self.assertIsNone(direct)
+                self.assertEqual(edge['kind'], 'interface-dispatch')
 
 
 class InterfaceGetClass(unittest.TestCase):

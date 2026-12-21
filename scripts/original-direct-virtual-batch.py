@@ -25,7 +25,7 @@ def _dispatch_layer(sources, selection, cache, callers, include_interfaces, foll
         for op in B.IR.stream(body['bytes']):
             if include_interfaces and op['opcode'] == 185:
                 edge, _ = B._resolve(sources, selected, caller, raw, op)
-                if edge['kind'] == 'object-get-class':
+                if edge['kind'] == 'object-get-class' or edge.get('private_interface'):
                     continue
                 sites.append(J._interface_site(sources, selection, cache, caller, raw, op))
                 continue

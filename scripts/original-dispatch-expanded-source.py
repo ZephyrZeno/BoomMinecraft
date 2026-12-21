@@ -23,7 +23,8 @@ def _load(name):
 BASE = _load('original-dispatch-retained-table-source')
 VIRTUAL = _load('original-virtual-receiver-batch')
 T, require = BASE.T, BASE.require
-SIGNATURES = {('equals', '(Ljava/lang/Object;)Z'), ('hashCode', '()I')}
+SIGNATURES = {('equals', '(Ljava/lang/Object;)Z'), ('hashCode', '()I'),
+              ('toString', '()Ljava/lang/String;')}
 
 
 def receivers(prefix, namespace):
@@ -52,12 +53,12 @@ def receivers(prefix, namespace):
 
 
 def extension(table, declaration, object_id, records):
-    """Resolve only public Object identity methods using the retained class hierarchy."""
+    """Resolve supported public Object methods using the retained class hierarchy."""
     signature = declaration['name'], declaration['descriptor']
     method = table['resolved_method']
     require(declaration['class_id'] == object_id and signature in SIGNATURES
             and not table['interface'] and table['array_target'] == method
-            and table['array_error'] == 0, 'Expected an original Object identity method')
+            and table['array_error'] == 0, 'Expected a supported original Object method')
     targets = {row['receiver']: row['target'] for row in table['rows'] if row['error'] == 0}
     require(targets.get(object_id) == method, 'Original Object declaration missing')
     last = max(row['receiver'] for row in table['rows'])

@@ -183,6 +183,40 @@ def _interface_get_class(sources, selected, caller, raw, op, edge):
                 target=target['UID'])
 
 
+def _private_interface(sources, selected, caller, raw, op, edge):
+    """An interface can call its own private instance methods with invokeinterface."""
+    ref = edge['member']
+    if ref['owner'] != caller['Class'] or not raw.access & 0x200:
+        return None
+    slots = [i for i, m in enumerate(raw.methods)
+             if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
+    require(len(slots) <= 1, 'Ambiguous interface declaration')
+    if not slots or not raw.methods[slots[0]]['access'] & 2:
+        return None
+    cls = sources.lookup(caller['origin']['loader'], ref['owner'])
+    require(cls and cls['id'] == caller['ClassID'] and cls['name'] == raw.name == ref['owner']
+            and cls['access'] == raw.access and cls['origin'] == caller['origin']
+            and cls['method_ids'].count(caller['UID']) == 1 and ref.get('interface') is True,
+            'Wrong private interface caller')
+    item, _, body = _method(sources, cls, slots[0], selected)
+    require(body and item['access'] & 0x53f == 2 and not item['name'].startswith('<')
+            and (item['name'], item['descriptor']) == (ref['name'], ref['descriptor']),
+            'Expected private interface instance Code')
+    method = raw.methods[cls['method_ids'].index(caller['UID'])]
+    code = raw.code(method)['bytes']
+    pc, cp = op['pc'], edge['constant']
+    args = IR.descriptor(ref['descriptor'])['parameters']
+    count = 1 + sum(2 if arg in ('Long', 'Double') else 1 for arg in args)
+    require(0 < cp <= 65535 and 0 <= pc and op['next'] == pc + 5 and count <= 255
+            and op['operand']['Interface']['count'] == count
+            and code[pc:pc + 5] == b'\xb9' + cp.to_bytes(2, 'big') + bytes((count, 0)),
+            'Invalid private invokeinterface operands')
+    selected_target = item['already_selected_Code']
+    return (dict(edge, private_interface=True, defining_class=cls['id'], target=item['UID'],
+                 kind='selected' if selected_target else 'original-code'),
+            None if selected_target else (cls, slots[0]))
+
+
 def _resolve(sources, selected, caller, raw, op):
     opcode = op['opcode']
     edge = dict(PC=op['pc'], opcode=opcode)
@@ -194,6 +228,9 @@ def _resolve(sources, selected, caller, raw, op):
     if opcode == 185:
         if (ref['name'], ref['descriptor']) == ('getClass', '()Ljava/lang/Class;'):
             return _interface_get_class(sources, selected, caller, raw, op, edge), None
+        direct = _private_interface(sources, selected, caller, raw, op, edge)
+        if direct is not None:
+            return direct
         return dict(edge, kind='interface-dispatch'), None
     if ref['owner'].startswith('['):
         clone = _array_clone(sources, caller, edge)

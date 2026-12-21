@@ -41,7 +41,7 @@ def batch(methods, calls, sites, previous, added):
 def expanded(sources, request, methods, sites, previous, added):
     """Rebuild calls from original Code, including initializers added during selection.
 
-    Only fresh member resolution can establish a direct invokevirtual. A label
+    Only fresh member resolution can establish a direct instance call. A label
     or a target ID supplied by an earlier call plan is insufficient.
     """
     calls = _original_calls(sources, request, methods, previous)
@@ -146,7 +146,8 @@ def _replay_inherited_finals(sources, previous, roots, calls, evidence):
 
 def _direct(calls):
     return {(c['caller'], c['PC']) for c in calls
-            if c['opcode'] == 182 and c['kind'] in ('original-code', 'selected')}
+            if c['kind'] in ('original-code', 'selected')
+            and (c['opcode'] == 182 or c['opcode'] == 185 and c.get('private_interface') is True)}
 
 
 def _static_parent(sources, method, call, selected, previous):
@@ -347,7 +348,10 @@ def _plan(method, calls, sites, selected, peers, direct=frozenset(), specials=No
         member = call['member']
         require((call['caller'], call['PC'], call['opcode'], call['constant']) == (uid, pc, opcode, cp),
                 'Different caller, PC or constant')
-        direct_virtual = opcode == 182 and (uid, pc) in direct
+        direct_virtual = opcode in (182, 185) and (uid, pc) in direct
+        if direct_virtual and opcode == 185:
+            require(call.get('private_interface') is True and member['interface']
+                    and call['defining_class'] == cid, 'Wrong private interface method')
         if opcode in (182, 185) and not direct_virtual:
             kind = 'interface-dispatch' if opcode == 185 else 'virtual-dispatch'
             label = f'boom_batch_call_{cid}_{cp}_{opcode}'
@@ -368,6 +372,7 @@ def _plan(method, calls, sites, selected, peers, direct=frozenset(), specials=No
             target = peers.get(call['target'])
             require(target and target['Class'] == call['defining_class'] and target['name'] == member['name']
                     and target['descriptor'] == member['descriptor']
+                    and (opcode != 185 or target['access'] & 0x53f == 2)
                     and bool(target['access'] & 8) == (opcode == 184)
                     and target['name'] != '<clinit>' and (target['name'] != '<init>' or opcode == 183),
                     'Incompatible replayed callee')

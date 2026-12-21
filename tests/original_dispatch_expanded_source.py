@@ -466,6 +466,15 @@ class ExpandedDispatch(unittest.TestCase):
         self.method.update(name='hashCode', descriptor='()I')
         self.assertEqual([r['target'] for r in self.expand()], [8, 8, 9, 8])
 
+    def test_to_string_keeps_generated_and_inherited_overrides(self):
+        self.method.update(name='toString', descriptor='()Ljava/lang/String;')
+        self.override.update(name='toString', descriptor='()Ljava/lang/String;')
+        self.assertEqual([r['target'] for r in self.expand()], [21, 21, 9, 8])
+        self.assertEqual(self.interface_rows(), self.expand())
+        self.override['descriptor'] = '()Ljava/lang/Object;'
+        self.assertEqual([r['target'] for r in self.expand()], [8, 8, 9, 8])
+        self.assertRaises(ValueError, self.interface_rows, declaration=dict(code_sha256='0' * 64))
+
     def test_native_declaration_and_proxy_override(self):
         origin = dict(loader='bootstrap', source_id='jdk:java.base', sha256='a' * 64)
         root = dict(name='java/lang/Object', id=1, origin=origin, method_ids=[8])
