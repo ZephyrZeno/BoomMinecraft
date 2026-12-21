@@ -1,0 +1,161 @@
+"""Select original dispatch and StringConcatFactory adapters for an emitted Java batch.
+
+Existing tables are compared in full. The caller must verify their addresses in
+the native image and link the new code and data before executing the batch.
+"""
+from collections import Counter
+from hashlib import sha256
+import importlib.util
+import json
+from pathlib import Path
+from zipfile import ZipFile
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+DISPATCH = _load('original-dispatch-retained-table-source')
+T = DISPATCH.T
+CONCAT = _load('original-concat-data-source')
+require = T.require
+MAPS = ('selected_dispatch_sites', 'selected_dispatch_tables', 'selected_dispatch_data_sha256',
+        'selected_String_concat_sites', 'selected_concat_data_sha256', 'selected_function_sha256')
+
+
+def _digest(text):
+    return sha256(text.encode('ascii')).hexdigest()
+
+
+def requests(methods, missing):
+    """One record per new symbol with one binding for each original call PC."""
+    wanted = set(missing)
+    require(wanted and len(wanted) == len(missing), 'Expected distinct unresolved adapter names')
+    callers, rows, positions = set(), {}, []
+    for method in methods:
+        uid, cid = method['UID'], method['Class']
+        body = bytes.fromhex(method['Code_hex'])
+        require(uid not in callers and sha256(body).hexdigest() == method['Code_SHA256'],
+                'Repeated caller or changed original Code')
+        callers.add(uid)
+        bound = Counter()
+        for item in method['bindings']:
+            label = item['label']
+            if label not in wanted:
+                continue
+            op, cp = item['opcode'], item['constant']
+            require(item['caller_method'] == uid and item['caller_class'] == cid
+                    and op in (182, 185, 186) and 0 < cp <= 65535
+                    and item['kind'] == ('invokedynamic' if op == 186 else 'virtual_dispatch')
+                    and label == f'boom_batch_call_{cid}_{cp}_{op}', 'Invalid original adapter binding')
+            identity = {key: item[key] for key in ('caller_class', 'constant', 'opcode', 'descriptor')}
+            if op != 186:
+                identity.update(dispatch=item['dispatch'], resolved_method=item['resolved_method'])
+            row = rows.setdefault(label, dict(identity=identity, class_sha256=method['Class_SHA256'], callers=set()))
+            require(row['identity'] == identity and row['class_sha256'] == method['Class_SHA256'],
+                    'Conflicting uses of one constant-pool entry')
+            row['callers'].add(uid)
+            bound[label] += 1
+        ops = list(T.C.I.stream(body))
+        require([op['pc'] for op in ops] == method['emitted_PCs'], 'Incomplete caller PC sequence')
+        for op in ops:
+            opcode = op['opcode']
+            if opcode not in (182, 185, 186):
+                continue
+            cp = op['operand']['Interface']['constant'] if opcode == 185 else op['operand']['Constant']
+            label = f'boom_batch_call_{cid}_{cp}_{opcode}'
+            if label in wanted:
+                require(bound[label] > 0, 'Invocation has no matching binding')
+                bound[label] -= 1
+                positions.append(dict(caller=uid, PC=op['pc'], end_PC=op['next'], opcode=opcode, label=label))
+        require(not any(bound.values()), 'Extra adapter binding')
+    require(rows.keys() == wanted, 'Unresolved symbol is not a call adapter')
+    return rows, positions
+
+
+def _concat_sites(contract, labels):
+    found = {}
+    with ZipFile(T.A.checked(contract['index'])) as archive:
+        require(archive.namelist() == ['sites.jsonl'], 'Unexpected concat index')
+        with archive.open('sites.jsonl') as stream:
+            for line in stream:
+                site = json.loads(line)
+                name = site['label']
+                if name in labels:
+                    require(name not in found, 'Duplicate concat site')
+                    found[name] = site
+    require(found.keys() == labels, 'Missing concat site')
+    return found
+
+
+def _dispatch_body(name, table):
+    return (f'{name} PROC\n lea r8,boom_batch_vtable{table}\n lea r9,boom_batch_vconstraints_{name}\n'
+            f' jmp boom_batch_virtual_invoke\n{name} ENDP\n')
+
+
+def select(sources, previous, methods, missing):
+    """Extend the selection of caller methods without changing the parent or its receiver sets."""
+    rows, positions = requests(methods, missing)
+    require(previous['dispatch_rows_pruned'] is False, 'Complete dispatch tables required')
+    current = dict(previous, **{key: previous[key].copy() for key in MAPS})
+    concat = {name for name, row in rows.items() if row['identity']['opcode'] == 186}
+    dynamic, virtual = sources.summary['string_concat'], sources.summary['dispatch']
+    cache = T.B.Sources()
+    reader = T.D.Dispatch(virtual, cache)
+    sites = _concat_sites(dynamic, concat) if concat else {}
+    procedures, retained, inputs = {}, set(), []
+    if concat:
+        inputs.append(dynamic['index'])
+    if rows.keys() - concat:
+        T.A.checked(virtual['index'])
+        inputs.append(virtual['index'])
+    for name, row in sorted(rows.items()):
+        require(name not in current['selected_function_sha256']
+                and name not in current['selected_dispatch_sites']
+                and name not in current['selected_String_concat_sites'], 'Adapter already installed')
+        site = sites[name] if name in concat else reader.site(name)
+        require(site['diagnostic'] is None and site['label'] == name
+                and all(site[k] == v for k, v in row['identity'].items())
+                and site['class_sha256'] == row['class_sha256']
+                and row['callers'] <= set(site['caller_methods']), 'Source record differs from emitted call')
+        if name in concat:
+            current['selected_String_concat_sites'][name] = site
+            data, code = CONCAT.V.body(name, site['plan'], dynamic['bootstrap']['class_id'],
+                                       dynamic['source_layout']).split('.code\n')
+            current['selected_concat_data_sha256'][name] = _digest(data)
+            contract = dynamic
+        else:
+            key = str(site['table'])
+            table = reader.table(site['table'])
+            require(str(table['id']) == key, 'Dispatch table identity differs')
+            if key in previous['selected_dispatch_tables']:
+                require(previous['selected_dispatch_tables'][key] == table, 'Retained receiver table changed')
+                retained.add(key)
+            else:
+                require(current['selected_dispatch_tables'].setdefault(key, table) == table,
+                        'Conflicting new receiver tables')
+                current['selected_dispatch_data_sha256']['boom_batch_vtable' + key] = _digest(T.D.table_source(table))
+            current['selected_dispatch_sites'][name] = site
+            current['selected_dispatch_data_sha256']['boom_batch_vconstraints_' + name] = _digest(T.D.constraint_source(site))
+            code, contract = _dispatch_body(name, key), virtual
+        ref = contract['units'][site['assembly_unit']]['assembly']
+        require(cache.function(T.A.checked(ref), name) == code, 'Original adapter assembly differs')
+        inputs.append(ref)
+        procedures[name] = code
+        current['selected_function_sha256'][name] = _digest(code)
+    delta = T.A.source_difference(previous, current)
+    changes = delta['source_map_additions']
+    dispatch_data = concat_data = None
+    if changes['selected_dispatch_sites']:
+        project = T.project if changes['selected_dispatch_tables'] else DISPATCH._constraints
+        dispatch_data = project(sources, current, delta)
+        inputs.extend(dispatch_data['inputs'])
+    if concat:
+        concat_data = CONCAT.project(sources, current, delta)
+        inputs.extend(concat_data['inputs'])
+    return dict(procedures=procedures, dispatch_data=dispatch_data, concat_data=concat_data,
+                retained_tables=sorted(retained), positions=positions, inputs=inputs,
+                additions={k: changes[k] for k in MAPS if changes[k]}, linked=False, executed=False)

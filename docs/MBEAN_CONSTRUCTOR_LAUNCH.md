@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 进入流动水的属性校验（v1320）
+
+在三个独立的测试目录运行原版服务端 `nogui` 入口，均越过上次的流动水状态定义调用，进入 `StateDefinition.Builder.validateProperty`。三次都在偏移 40 的 `invokevirtual #106` 处停下，诊断 66880 对应 `BooleanProperty.getPossibleValues()`（方法 260810）。分派表 52730 的 5 行完整保留。仅布尔属性的实现有实际停点记录。
+
+三次退出码均为 86，无超时。每次记录到 1,401 次原生内存分配和 1,401 次释放。入口未正常返回，服务端未就绪，未创建世界。测试未使用账号或 JVM 回退。
+
 ## 流动水的父类实现已随调用方汇编（v1319）
 
 沿用 v1318 的三份原生启动记录，本轮没有重新启动。自动选择器从 `WaterFluid$Flowing` 经 `WaterFluid` 找到 `FlowingFluid.createFluidStateDefinition`，将它和上轮的三个方法一起翻译。四个方法共 276 字节、129 个指令位置，均通过两次汇编比对，尚未接入可执行文件。

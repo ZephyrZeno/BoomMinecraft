@@ -1,0 +1,150 @@
+"""Exercise selection of call adapters across multiple original Java methods."""
+from copy import deepcopy
+from hashlib import sha256
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+
+path = Path(__file__).resolve().parents[1] / 'scripts' / 'original-call-adapter-selection.py'
+spec = importlib.util.spec_from_file_location('call_adapter_selection', path)
+M = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(M)
+
+
+def method(uid, cid, sites):
+    body, bindings, pcs = bytearray(), [], []
+    for cp, opcode in sites:
+        pcs.append(len(body))
+        body.extend([opcode, cp >> 8, cp & 255])
+        if opcode in (185, 186):
+            body.extend([1 if opcode == 185 else 0, 0])
+        bindings.append(dict(label=f'boom_batch_call_{cid}_{cp}_{opcode}', caller_method=uid,
+                             caller_class=cid, constant=cp, descriptor='()V', opcode=opcode,
+                             dispatch={'interface': opcode == 185}, resolved_method=90,
+                             kind='invokedynamic' if opcode == 186 else 'virtual_dispatch'))
+    pcs.append(len(body))
+    body.append(177)
+    return dict(UID=uid, Class=cid, Code_hex=body.hex(), Code_SHA256=sha256(body).hexdigest(),
+                Class_SHA256='class-' + str(cid), bindings=bindings, emitted_PCs=pcs)
+
+
+class AdapterCalls(unittest.TestCase):
+    def setUp(self):
+        self.a = method(7, 30, [(9, 182), (9, 182), (11, 185), (27, 186)])
+        self.b = method(8, 30, [(9, 182)])
+        self.labels = sorted({b['label'] for b in self.a['bindings']})
+
+    def test_shared_symbol_keeps_all_original_positions(self):
+        rows, positions = M.requests([self.a, self.b], self.labels)
+        self.assertEqual(rows['boom_batch_call_30_9_182']['callers'], {7, 8})
+        self.assertEqual([(p['caller'], p['PC'], p['end_PC']) for p in positions],
+                         [(7, 0, 3), (7, 3, 6), (7, 6, 11), (7, 11, 16), (8, 0, 3)])
+
+    def test_ignore_already_linked_sites(self):
+        rows, positions = M.requests([self.a], ['boom_batch_call_30_27_186'])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual([(p['PC'], p['opcode']) for p in positions], [(11, 186)])
+
+    def test_missing_duplicate_or_unrelated_requests(self):
+        for names in ([], self.labels * 2, [*self.labels, 'boom_m41']):
+            with self.subTest(names=names):
+                self.assertRaises(ValueError, M.requests, [self.a], names)
+        self.assertRaises(ValueError, M.requests, [self.a, self.a], self.labels)
+
+    def test_binding_multiplicity(self):
+        for count in (0, 1, 3):
+            caller = deepcopy(self.a)
+            caller['bindings'][:2] = [caller['bindings'][0]] * count
+            with self.subTest(count=count):
+                self.assertRaises(ValueError, M.requests, [caller], self.labels)
+
+    def test_reject_moved_or_conflicting_binding(self):
+        for key, value in [('constant', 12), ('caller_class', 8), ('caller_method', 7), ('opcode', 185),
+                           ('kind', 'invokedynamic'), ('descriptor', '()I'), ('resolved_method', 91),
+                           ('dispatch', {'interface': True})]:
+            with self.subTest(key=key), patch.dict(self.b['bindings'][0], {key: value}):
+                self.assertRaises(ValueError, M.requests, [self.a, self.b], self.labels)
+
+    def test_class_code_and_position_identity(self):
+        for key, value in [('Class_SHA256', 'other'), ('Code_hex', 'b1'), ('emitted_PCs', [0])]:
+            with self.subTest(key=key), patch.dict(self.b, {key: value}):
+                self.assertRaises(ValueError, M.requests, [self.a, self.b], self.labels)
+
+    def test_concat_index_requires_one_record_per_requested_site(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(M.T.A, 'checked', side_effect=Path):
+            archive = Path(tmp) / 'index.zip'
+            for names in (['unused'], ['name', 'name'], ['unused', 'name']):
+                with ZipFile(archive, 'w') as f:
+                    f.writestr('sites.jsonl', ''.join(json.dumps(dict(label=n)) + '\n' for n in names))
+                if names.count('name') == 1:
+                    self.assertEqual(M._concat_sites({'index': archive}, {'name'}), {'name': dict(label='name')})
+                else:
+                    self.assertRaises(ValueError, M._concat_sites, {'index': archive}, {'name'})
+
+
+class ReceiverTables(unittest.TestCase):
+    def setUp(self):
+        self.previous = dict(dispatch_rows_pruned=False, **{k: {} for k in M.MAPS})
+        self.methods = [method(12, 4, [(5, 182)]), method(13, 6, [(7, 182)])]
+        self.sites = {}
+        for caller in self.methods:
+            binding = caller['bindings'][0]
+            self.sites[binding['label']] = dict(binding, class_sha256=caller['Class_SHA256'], table=2,
+                                                assembly_unit=0, diagnostic=None, caller_methods=[caller['UID']])
+        self.table = dict(id=2, rows=[dict(receiver=10, target=90, error=0), dict(receiver=11, target=91, error=0)],
+                          array_target=None, array_error=13)
+        sources = dict(index='index', units=[dict(assembly='asm')])
+        self.sources = SimpleNamespace(summary=dict(dispatch=sources, string_concat={}))
+        self.reader = SimpleNamespace(site=self.sites.__getitem__, table=lambda _: self.table)
+
+    def select(self, body=M._dispatch_body):
+        cache = SimpleNamespace(function=lambda _, label: body(label, '2'))
+
+        def delta(old, new):
+            return dict(source_map_additions={k: {n: v for n, v in new[k].items() if n not in old[k]}
+                                              for k in M.MAPS})
+
+        with (patch.object(M.T.B, 'Sources', return_value=cache), patch.object(M.T.D, 'Dispatch', return_value=self.reader),
+              patch.object(M.T.D, 'constraint_source', return_value='constraint'),
+              patch.object(M.T.D, 'table_source', return_value='complete table'),
+              patch.object(M.T.A, 'checked', side_effect=lambda ref: ref),
+              patch.object(M.T.A, 'source_difference', side_effect=delta),
+              patch.object(M.T, 'project', return_value=dict(inputs=[], tables=['2'])),
+              patch.object(M.DISPATCH, '_constraints', return_value=dict(inputs=[], tables=[]))):
+            return M.select(self.sources, self.previous, self.methods, list(self.sites))
+
+    def test_new_table_emitted_once_for_two_callers(self):
+        before = deepcopy(self.previous)
+        result = self.select()
+        self.assertEqual(self.previous, before)
+        self.assertEqual(result['additions']['selected_dispatch_tables'], {'2': self.table})
+        self.assertEqual(len(result['additions']['selected_dispatch_data_sha256']), 3)
+        self.assertEqual(result['retained_tables'], [])
+        self.assertFalse(result['linked'] or result['executed'])
+
+    def test_retain_complete_table_and_reject_pruning(self):
+        self.previous['selected_dispatch_tables']['2'] = deepcopy(self.table)
+        result = self.select()
+        self.assertEqual(result['retained_tables'], ['2'])
+        self.assertNotIn('selected_dispatch_tables', result['additions'])
+        self.assertEqual(len(result['additions']['selected_dispatch_data_sha256']), 2)
+        self.previous['selected_dispatch_tables']['2']['rows'].pop()
+        self.assertRaises(ValueError, self.select)
+
+    def test_wrong_assembly_or_missing_caller_rejected(self):
+        self.assertRaises(ValueError, self.select, lambda name, key: M._dispatch_body(name, '3'))
+        next(iter(self.sites.values()))['caller_methods'] = []
+        self.assertRaises(ValueError, self.select)
+
+    def test_preexisting_symbol_and_pruned_selection_rejected(self):
+        self.previous['dispatch_rows_pruned'] = True
+        self.assertRaises(ValueError, self.select)
+        self.previous['dispatch_rows_pruned'] = False
+        self.previous['selected_function_sha256'][next(iter(self.sites))] = 'stale'
+        self.assertRaises(ValueError, self.select)
