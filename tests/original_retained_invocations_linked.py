@@ -202,6 +202,39 @@ class SelectedCalls(unittest.TestCase):
         self.as_superclass_call()
         self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
 
+    def as_inherited_superclass_call(self):
+        from types import SimpleNamespace
+        self.as_superclass_call()
+        self.classes[3] = dict(id=3, name='j/Middle', access=0x421, method_ids=[],
+                               origin=dict(loader='bootstrap', sha256='source-3'))
+        self.raw[3] = SimpleNamespace(name='j/Middle', access=0x421, methods=[], parent='j/Number')
+        self.sources.lookup = lambda loader, name: next((c for c in self.classes.values() if c['name'] == name), None)
+        self.raw[2].parent = self.member['owner'] = self.edge['member']['owner'] = 'j/Middle'
+        self.raw[4].methods[0]['access'] = 4
+        self.edge.update(direct_superclass=3, superclass_chain=[3, 4])
+
+    def test_inherited_superclass_checks_selected_protected_definition(self):
+        self.as_inherited_superclass_call()
+        self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
+        self.assertRaises(ValueError, self.check, ())
+        self.classes[4]['origin']['loader'] = 'platform'
+        self.assertRaises(ValueError, self.check)
+
+    def test_inherited_superclass_chain_cannot_be_forged(self):
+        self.as_inherited_superclass_call()
+        for chain in ([], [4], [4, 3], [3, 3, 4], [3, 2, 4]):
+            with self.subTest(chain=chain), patch.dict(self.edge, superclass_chain=chain):
+                self.assertRaises(ValueError, self.check)
+        self.edge.pop('superclass_chain')
+        self.assertRaises(ValueError, self.check)
+
+    def test_inherited_superclass_rejects_new_intermediate_declaration(self):
+        self.as_inherited_superclass_call()
+        self.classes[3]['method_ids'].append(22)
+        self.raw[3].methods.append(dict(name='value', descriptor='()I', access=1))
+        self.raw[3].code = lambda _: dict(bytes=b'\x03\xac')
+        self.assertRaises(ValueError, self.check)
+
     def test_superclass_call_requires_actual_parent_and_super_flag(self):
         self.as_superclass_call()
         self.raw[2].parent = 'j/Intermediate'

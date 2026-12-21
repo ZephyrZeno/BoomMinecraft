@@ -111,8 +111,10 @@ def selected_calls(sources, previous, methods, edges, provided):
         require(owner['method_ids'].count(target) == 1, 'Ambiguous direct target')
         decl, _, body = BATCH._method(sources, owner, owner['method_ids'].index(target), selected)
         label = f'boom_m{target}'
-        require(body and decl['already_selected_Code'] and decl['access'] & 0x50f == (9 if static else 1)
-                and not owner['access'] & 0x200 and label in provided, 'Missing compiled public method')
+        chain = actual.get('superclass_chain')
+        allowed = (9,) if static else (1, 4) if chain else (1,)
+        require(body and decl['already_selected_Code'] and decl['access'] & 0x50f in allowed
+                and not owner['access'] & 0x200 and label in provided, 'Missing compiled direct method')
         row = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
         if static:
             # A static entry must initialize the declaring class. Its callable
@@ -124,6 +126,10 @@ def selected_calls(sources, previous, methods, edges, provided):
         elif constructor:
             require(owner['access'] & 1 and owner['name'] == member['owner'] and decl['name'] == '<init>'
                     and not decl['access'] & ~0x1881, 'Invalid public constructor declaration')
+        elif superclass and chain:
+            require(len(chain) >= 2 and chain[0] == edge['direct_superclass'] and chain[-1] == owner['id']
+                    and raw.parent == edge['member']['owner'] and not decl['access'] & 0x20,
+                    'Invalid inherited superclass method')
         elif superclass:
             require(owner['id'] == edge['direct_superclass'] and owner['access'] & 1
                     and raw.parent == owner['name'] == edge['member']['owner']

@@ -217,6 +217,48 @@ def _private_interface(sources, selected, caller, raw, op, edge):
             None if selected_target else (cls, slots[0]))
 
 
+def _inherited_special(sources, caller, raw, owner, ref):
+    """Resolve super.m() when the named direct superclass inherits m."""
+    if (ref.get('interface') is not False or ref['name'].startswith('<')
+            or raw.access & 0x220 != 0x20 or getattr(raw, 'parent', None) != ref['owner']
+            or raw.name == ref['owner'] or owner['name'] != ref['owner']):
+        return None
+    # Keep the symbolic owner separate from the declaring class. Every parent
+    # is looked up using its child's defining loader, including intermediate ones.
+    package = caller['origin']['loader'], raw.name.rpartition('/')[0]
+    seen = {caller.get('ClassID', caller.get('id'))}
+    chain = []
+    current = owner
+    while current:
+        if (current['id'] in seen or current['origin'].get('generated')
+                or current['access'] & 0x211 != 1):
+            return None
+        seen.add(current['id'])
+        chain.append(current['id'])
+        source = sources.raw(current)
+        require(source.name == current['name'] and source.access == current['access']
+                and len(source.methods) == len(current['method_ids']), 'Superclass inventory mismatch')
+        slots = [i for i, method in enumerate(source.methods)
+                 if (method['name'], method['descriptor']) == (ref['name'], ref['descriptor'])]
+        require(len(slots) <= 1, 'Multiple matching superclass declarations')
+        loader = current['origin']['loader']
+        if slots:
+            # Never search past a shadowing declaration. A protected method is
+            # admitted here only within the caller's runtime package.
+            flags = source.methods[slots[0]]['access'] & 0x52f
+            if len(chain) > 1 and (flags == 1 or flags == 4 and
+                                  (loader, source.name.rpartition('/')[0]) == package):
+                return current, slots, chain
+            return None
+        name = getattr(source, 'parent', None)
+        if not name:
+            return None
+        current = sources.lookup(loader, name)
+        if current is None or current['name'] != name:
+            return None
+    return None
+
+
 def _resolve(sources, selected, caller, raw, op):
     opcode = op['opcode']
     edge = dict(PC=op['pc'], opcode=opcode)
@@ -248,6 +290,11 @@ def _resolve(sources, selected, caller, raw, op):
             parent, slots, reason = inherited
             edge[reason] = cls['id']
             cls = parent
+    if not slots and opcode == 183:
+        inherited = _inherited_special(sources, caller, raw, cls, ref)
+        if inherited:
+            cls, slots, chain = inherited
+            edge.update(direct_superclass=chain[0], superclass_chain=chain)
     if not slots:
         return dict(edge, kind='inherited-or-special-resolution'), None
     item, _, code = _method(sources, cls, slots[0], selected)
@@ -257,7 +304,7 @@ def _resolve(sources, selected, caller, raw, op):
         return dict(edge, kind='incompatible-invocation'), None
     if opcode == 182 and 'final_receiver' not in edge and not (flags & (2 | 16) or cls['access'] & 16):
         return dict(edge, kind='virtual-dispatch'), None
-    if opcode == 183 and item['name'] != '<init>' and not flags & 2:
+    if opcode == 183 and 'superclass_chain' not in edge and item['name'] != '<init>' and not flags & 2:
         # JVMS 6.5 invokespecial. When the direct superclass itself declares
         # the referenced instance method, lookup starts and ends there.
         # Other special calls still need a separate resolution decision.

@@ -1,7 +1,7 @@
 """Resolve original invokespecial calls inherited by the direct superclass.
 
-The normal dependency walker can leave these calls open. Revisit only class
-Methodrefs to the caller's immediate superclass and keep its lookup path.
+Recheck the walker's selected and pending calls using the original hierarchy.
+Keep the complete lookup path from the symbolic owner to the declaration.
 Interface selection and constructors have separate rules.
 """
 from hashlib import sha256
@@ -49,6 +49,11 @@ def _resolve(sources, selected, caller, raw, member):
     raise ValueError('Missing inherited superclass method')
 
 
+def is_inherited_special(edge):
+    return edge['opcode'] == 183 and (edge['kind'] == 'inherited-or-special-resolution'
+            or 'superclass_chain' in edge and edge['kind'] in ('selected', 'original-code'))
+
+
 def discover(sources, selection, batch):
     """Return all inherited super call PCs and any missing Java roots, once per UID."""
     require(batch['verified'] and not batch['deferred_UIDs'] and not batch['dispatch_rows_pruned'],
@@ -57,7 +62,7 @@ def discover(sources, selection, batch):
     require(roots and len(roots) == len(batch['original_method_roots']), 'Duplicate or absent caller')
     edges = {}
     for edge in batch['calls']:
-        if edge['opcode'] == 183 and edge['kind'] == 'inherited-or-special-resolution':
+        if is_inherited_special(edge):
             key = edge['caller'], edge['PC']
             require(key not in edges and key[0] in roots, 'Invalid superclass call position')
             edges[key] = edge
@@ -76,13 +81,19 @@ def discover(sources, selection, batch):
             if op['opcode'] != 183:
                 continue
             resolved, _ = B._resolve(sources, selected, original, raw, op)
-            if resolved['kind'] != 'inherited-or-special-resolution':
+            if not is_inherited_special(resolved):
                 continue
             pc = op['pc']
             require(edges.pop((uid, pc), None) == dict(resolved, caller=uid),
                     'Different original invokespecial')
             target, chain = _resolve(sources, selected, cls, raw, resolved['member'])
             tid = target['UID']
+            if 'superclass_chain' in resolved:
+                require(resolved['superclass_chain'] == [step['class_id'] for step in chain]
+                        and resolved['target'] == tid and resolved['defining_class'] == target['ClassID']
+                        and resolved['direct_superclass'] == chain[0]['class_id']
+                        and (resolved['kind'] == 'selected') == target['already_selected_Code'],
+                        'Superclass binding differs from original hierarchy')
             if tid in roots:
                 require(roots[tid] == dict(target, loader=target['origin']['loader'], owner=target['Class']),
                         'Conflicting batch target')

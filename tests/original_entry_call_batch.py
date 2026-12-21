@@ -167,6 +167,98 @@ class EntryCalls(unittest.TestCase):
         parent.methods[0]['name'] = 'unrelated'
         self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
 
+    def inherited_special(self, access=4):
+        base = self.super_call(symbolic='app/Middle', direct='app/Middle', access=access)
+        base.name = base.cls['name'] = 'app/Base'
+        base.cls.update(id=3, method_ids=[30])
+        middle = Fixture()
+        middle.name = middle.cls['name'] = 'app/Middle'
+        middle.parent = base.name
+        middle.cls.update(id=2, method_ids=[20])
+        middle.methods = [dict(name='parent', descriptor='(I)V', access=1)]
+        middle.bodies = [b'\xb1']
+        self.hierarchy = [self.src, middle, base]
+        self.src.lookup = lambda loader, name: next((r.cls for r in self.hierarchy if r.name == name), None)
+        self.src.raw = lambda cls: next(r for r in self.hierarchy if r.cls is cls)
+        return middle, base
+
+    def test_inherited_special_keeps_symbolic_owner_and_first_definition(self):
+        self.inherited_special()
+        result = self.discover()
+        self.assertEqual([r['UID'] for r in result['original_method_roots']], [10, 30])
+        self.assertEqual([e['PC'] for e in result['calls']], [1, 5])
+        for edge in result['calls']:
+            self.assertEqual(edge['member']['owner'], 'app/Middle')
+            self.assertEqual(edge['superclass_chain'], [2, 3])
+            self.assertEqual((edge['direct_superclass'], edge['defining_class'], edge['target']), (2, 3, 30))
+        self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [30])
+
+    def test_inherited_special_selected_code_must_match_ancestor(self):
+        _, base = self.inherited_special()
+        selected = dict(class_id=3, name='parent', descriptor='()V', source_sha256=base.origin['sha256'],
+                        code_sha256=hashlib.sha256(base.bodies[0]).hexdigest())
+        self.selection['selected_methods']['30'] = selected
+        self.assertEqual([e['kind'] for e in self.discover()['calls']], ['selected', 'selected'])
+        for key, value in [('class_id', 2), ('source_sha256', '0' * 64), ('code_sha256', '0' * 64)]:
+            self.selection['selected_methods']['30'] = dict(selected, **{key: value})
+            self.assertRaises(ValueError, self.discover)
+
+    def test_inherited_special_stops_at_ineligible_declaration(self):
+        for flags in (0, 2, 8, 9, 33, 257, 1025):
+            with self.subTest(flags=flags):
+                _, base = self.inherited_special(flags)
+                base.parent = 'app/Higher'
+                higher = copy.deepcopy(base)
+                higher.name = higher.cls['name'] = base.parent
+                higher.cls.update(id=4, method_ids=[40])
+                higher.methods[0]['access'] = 1
+                higher.bodies = [b'\xb1']
+                self.hierarchy.append(higher)
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_inherited_special_uses_child_loader_at_each_step(self):
+        middle, base = self.inherited_special(1)
+        middle.origin['loader'] = base.origin['loader'] = 'platform'
+        lookup = self.src.lookup
+        self.src.lookup = lambda loader, name: (None if name == base.name and loader != 'platform'
+                                                 else lookup(loader, name))
+        self.assertEqual(self.discover()['calls'][0]['target'], 30)
+        base.methods[0]['access'] = 4
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_inherited_special_rejects_missing_cyclic_and_generated_chains(self):
+        for name in ('app/Absent', 'app/Middle', 'app/T'):
+            middle, _ = self.inherited_special()
+            middle.parent = name
+            self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+        for index in (1, 2):
+            self.inherited_special()
+            self.hierarchy[index].origin['generated'] = True
+            self.assertNotIn('target', self.discover()['calls'][0])
+
+    def test_inherited_special_requires_matching_classes_and_unambiguous_declarations(self):
+        middle, base = self.inherited_special()
+        middle.cls['method_ids'].clear()
+        self.assertRaises(ValueError, self.discover)
+        _, base = self.inherited_special()
+        base.methods.append(base.methods[0].copy())
+        base.cls['method_ids'].append(31)
+        self.assertRaises(ValueError, self.discover)
+
+    def test_inherited_special_excludes_constructors_interfaces_and_other_owners(self):
+        for name, interface in [('<init>', False), ('<clinit>', False), ('parent', True)]:
+            middle, base = self.inherited_special()
+            base.methods[0]['name'] = name
+            self.src.member = lambda index: dict(owner=middle.name, name=name, descriptor='()V', interface=interface)
+            self.assertNotIn('target', self.discover()['calls'][0])
+        for access in (0, 17, 513):
+            middle, _ = self.inherited_special()
+            middle.cls['access'] = middle.access = access
+            self.assertNotIn('target', self.discover()['calls'][0])
+        self.inherited_special()
+        self.src.parent = 'app/Other'
+        self.assertNotIn('target', self.discover()['calls'][0])
+
     def test_package_super_call_requires_same_runtime_package(self):
         parent = self.super_call(symbolic='app/Base', direct='app/Base', access=0)
         self.assertEqual(self.discover()['calls'][0]['kind'], 'original-code')

@@ -65,6 +65,29 @@ class InheritedPath(unittest.TestCase):
         self.assertEqual(rows[0]['inherited']['method'], 92)
         self.assertEqual(rows[1]['target'], 91)
 
+    def test_inherited_calls_are_rechecked_against_both_original_sites(self):
+        calls = [edge for edge in self.batch['calls'] if edge['opcode'] == 183]
+        self.assertEqual([(e['PC'], e['kind'], e['superclass_chain']) for e in calls],
+                         [(5, 'selected', [11, 10]), (13, 'selected', [11, 10])])
+        for key, value in [('target', 92), ('direct_superclass', 10), ('defining_class', 11),
+                           ('superclass_chain', [11, 12, 10]), ('kind', 'inherited-or-special-resolution')]:
+            original = calls[1][key]
+            calls[1][key] = value
+            with self.subTest(key=key):
+                self.assertRaises(ValueError, self.qualify)
+            calls[1][key] = original
+
+    def test_new_inherited_root_is_scheduled_and_qualified_at_both_calls(self):
+        del self.before['selected_methods']['91']
+        original = self.files['p/Child'].cls
+        root, _, _ = M.SUPER.B._method(self, original, 0, self.before['selected_methods'])
+        batch = dict(M.SUPER.B.discover_roots(self, self.before, [root]), dispatch_rows_pruned=False)
+        self.assertEqual([m['UID'] for m in batch['original_method_roots']], [93, 91])
+        plan = M.SUPER.discover(self, self.before, batch)
+        self.assertEqual(plan['additional_roots'], [])
+        self.assertEqual([(r['PC'], r['target']) for r in plan['calls']], [(5, 91), (13, 91)])
+        self.assertEqual(M.SUPER.qualify(plan, [self.method], lambda _: self.asm), plan['calls'])
+
     def test_omitted_virtual_call_even_with_matching_binding_count(self):
         self.batch['calls'].pop(2)
         self.method['bindings'].pop()

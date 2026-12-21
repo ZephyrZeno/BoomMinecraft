@@ -37,7 +37,7 @@ def qualify(sources, previous, selected, batch, methods, read_assembly):
     require(set(expected.values()) == {182, 183}, 'Mixed virtual and super calls required')
     calls = batch['calls']
     require(len(calls) == len(expected) and all(
-        c['kind'] == 'inherited-or-special-resolution'
+        (c['kind'] == 'inherited-or-special-resolution' or SUPER.is_inherited_special(c))
         and expected.get((c['caller'], c['PC'])) == c['opcode'] for c in calls),
         'Invocation inventory differs from the original method bodies')
     plan = SUPER.discover(sources, previous, batch)
