@@ -471,6 +471,87 @@ def _constructor_queries(sources, selection, stop, seed, limit):
     return plan
 
 
+def _covariant_bridges(sources, selection, stop, seed, limit):
+    """Group synthetic interface implementations forwarding to selected, non-overridable methods."""
+    target = stop['target']
+    if (limit < 2 or target.get('access') != 0x1041 or target.get('Code_length') != 5
+            or not target['descriptor'].startswith('()L') or len(seed['calls']) != 1
+            or seed['calls'][0].get('kind') != 'selected' or seed['calls'][0]['opcode'] != 182
+            or selection.get('dispatch_rows_pruned') is not False):
+        return None
+    getters = _load('original-int-getter-batch')
+    witness = getters.invocation(stop)
+    if witness is None:
+        return None
+    position, location = witness
+    host, op = location['original'], location['operation']
+    if not op or op['opcode'] != 185:
+        return None
+    batch = ENTRY.DIAG.BATCH
+    walker, selected = batch.Q.B, selection['selected_methods']
+    _, _, raw, _ = batch.Q.V.V._original(sources, host, selected)
+    require(host['already_selected_Code'] and (position['UID'], position['PC']) == (host['UID'], op['pc']),
+            'Different interface bridge caller')
+    incoming = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, op)
+    member = incoming['member']
+    if (not incoming['site_selected'] or not incoming['table_selected']
+            or (member['name'], member['descriptor']) != (target['name'], target['descriptor'])
+            or target['ClassID'] not in incoming['groups'].get(target['UID'], ())):
+        return None
+    require(member == location['member'], 'Different bridge interface member')
+    pending = set(selection['unprovided_diagnostic_symbols'])
+    states = {s['class_id']: s for s in selection['selected_classes'] if not s.get('diagnostic')}
+    found = {}
+    for uid, receivers in incoming['groups'].items():
+        if str(uid) in selected or f'boom_m{uid}' not in pending:
+            continue
+        for cid in receivers:
+            if cid not in states:
+                continue
+            cls = sources.classes[cid]
+            if uid not in cls['method_ids'] or not getters.same_source(target['origin'], cls['origin']):
+                continue
+            require(cls['id'] == cid and states[cid]['source_sha256'] == cls['origin']['sha256']
+                    and states[cid]['name'] == cls['name'] and cls['method_ids'].count(uid) == 1,
+                    'Different interface bridge class')
+            item, source, code = walker._method(sources, cls, cls['method_ids'].index(uid), selected)
+            if (item['access'] != 0x1041 or item['Code_length'] != 5
+                    or item['descriptor'] != member['descriptor'] or item['name'] != member['name']
+                    or code['handlers'] or code['bytes'][:2] != b'\x2a\xb6' or code['bytes'][4] != 0xb0):
+                continue
+            invoke = list(walker.IR.stream(code['bytes']))[1]
+            edge, missing = walker._resolve(sources, selected, cls, source, invoke)
+            ref = edge['member']
+            if (missing or edge['kind'] != 'selected' or edge['defining_class'] != cid
+                    or ref['owner'] != cls['name'] or ref['interface'] or ref['name'] != member['name']
+                    or not ref['descriptor'].startswith('()L') or ref['descriptor'] == member['descriptor']):
+                continue
+            callee, _, _ = walker._method(sources, cls, cls['method_ids'].index(edge['target']), selected)
+            if (callee['access'] & 0x50f != 1 or not (cls['access'] | callee['access']) & 16
+                    or not getters.GETTER.valid_return(ref['descriptor'][2:], member['descriptor'][2:],
+                                                       sources=sources, loader=cls['origin']['loader'])):
+                continue
+            require(uid not in found, 'Duplicate bridge declaration')
+            found[uid] = item, dict(edge, caller=uid)
+    first = found.pop(target['UID'], None)
+    if not first or not found:
+        return None
+    require(first == (target, seed['calls'][0]), 'Observed bridge changed')
+    peers = sorted(found)[:limit - 1]
+    plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                           include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True,
+                           extra_roots=[found[uid][0] for uid in peers])
+    require(plan['direct_method_ids'] == [target['UID'], *peers]
+            and plan['calls'] == seed['calls'] + [found[uid][1] for uid in peers]
+            and not plan['additional_virtual_ids'] and not plan['deferred_UIDs']
+            and not plan['dispatch_rows_pruned'], 'Unexpected bridge dependencies')
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                covariant_bridges=dict(site=incoming['site'], table=incoming['table'], methods=peers,
+                                       execution_inferred=False))
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
 def _override_readers(sources, selection, stop, seed, site, location, limit):
     """Group public reference readers on an installed invokevirtual table.
 
@@ -572,6 +653,9 @@ def _group_methods(sources, selection, result, read_class, limit):
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
+    bridges = _covariant_bridges(sources, selection, stop, seed, limit)
+    if bridges is not None:
+        return _expanded(result, bridges, 'covariant-bridges', limit)
     if len(seed['calls']) == 1 and seed['calls'][0].get('kind') == 'inherited-or-special-resolution':
         batch = _indexed_readers(sources, selection, stop, seed, limit)
         if batch is not None:

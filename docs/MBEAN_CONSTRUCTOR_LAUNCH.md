@@ -1,5 +1,9 @@
 # 原生服务端启动记录
 
+## 迭代器桥接方法已批量汇编（v1323）
+
+根据上轮启动记录，已将 `RegularImmutableSet.iterator()` 和 14 个同类桥接方法翻译为汇编。每个方法都转调已有的具体实现。合并后的目标文件含 15 个栈检查点，已核验原分派表的 3,595 行。该批代码尚未链接到服务端，最近的实际运行结果见下节。
+
 ## 取到属性值后，停在集合迭代器入口（v1322）
 
 三个隔离目录的无账号 `nogui` 运行都已越过 `BooleanProperty.getPossibleValues()`。流动水类初始化失败的位置从 `StateDefinition.Builder.validateProperty` 的字节码偏移 40 推进到 76。此处调用 `Collection.iterator()`，诊断 62067 指向 Guava 的 `RegularImmutableSet.iterator()`。该桥接方法返回 `Iterator`，内部转调返回 `UnmodifiableIterator` 的同名实现。

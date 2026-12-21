@@ -952,6 +952,106 @@ class GroupSelection(unittest.TestCase):
                 self.assertFalse(group['request']['execution_inferred'])
 
 
+class CovariantBridges(unittest.TestCase):
+    def setUp(self):
+        fx = self.fx = interfaces.InterfaceBatch()
+        fx.setUp()
+        self.selection = fx.selection
+        selected = self.selection['selected_methods']
+        host = fx.files['Host']
+        host.bodies[0] = bytes.fromhex('2a b90001 0100 57 b1')
+        host.refs[1]['descriptor'] = fx.site['descriptor'] = '()LValue;'
+        fx.files['I'].methods[0]['descriptor'] = '()LValue;'
+        fx.site['dispatch'].update(resolved_owner=1, resolved_index=0, receiver_constraint=1)
+        selected['1'] = host.selection(0)
+        for cls in fx.classes:
+            cls['origin']['source_id'] = 'jdk:java.base'
+        fx.assignable = lambda loader, src, dst: (loader, src, dst) == ('bootstrap', 'LExact;', 'LValue;')
+        for name, uid in [('First', 13), ('Observed', 14)]:
+            raw = fx.files[name]
+            raw.cls['access'] = raw.access = 17
+            raw.methods[0].update(descriptor='()LValue;', access=0x1041)
+            raw.bodies[0] = bytes.fromhex('2a b60002 b0')
+            raw.refs[2] = dict(owner=name, name='go', descriptor='()LExact;', interface=False)
+            raw.cls['method_ids'].append(uid)
+            raw.methods.append(dict(name='go', descriptor='()LExact;', access=1))
+            raw.bodies.append(bytes.fromhex('01 b0'))
+            raw.code = lambda m, old=raw.code: dict(old(m), handlers=[])
+            selected[str(uid)] = raw.selection(1)
+        self.selection.update(selected_classes=[
+            dict(class_id=c['id'], name=c['name'], source_sha256=c['origin']['sha256']) for c in fx.classes],
+            unprovided_diagnostic_symbols=['boom_m3', 'boom_m4'])
+        cache = SimpleNamespace(site={fx.site['label']: deepcopy(fx.site)}.__getitem__,
+                                table={7: deepcopy(fx.table)}.__getitem__)
+        patcher = patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value=cache)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        diag = M.ENTRY.DIAG
+        walker = diag.BATCH.Q.B
+        caller, raw, code = walker._method(fx, host.cls, 0, selected)
+        location = dict(original=caller, operation=list(walker.IR.stream(code['bytes']))[1], member=host.refs[1].copy())
+        self.stop = dict(fx.stop, actual_build='build', actual_PE='pe', actual_observation='run',
+                         context_location=location, caller=None,
+                         target=walker._method(fx, fx.files['Observed'].cls, 0, selected)[0])
+        self.result = dict(kind='bytecode', stop=self.stop, request=diag.prepare(fx, self.selection, self.stop))
+
+    def group(self, limit=8):
+        return M._group_methods(self.fx, self.selection, self.result, None, limit)
+
+    def test_only_direct_declarations_and_observed_first(self):
+        before = deepcopy(self.selection)
+        result = self.group()
+        self.assertEqual(result['expansion'], 'covariant-bridges')
+        plan = result['request']
+        self.assertEqual(plan['direct_method_ids'], [4, 3])
+        self.assertEqual([(e['caller'], e['target']) for e in plan['calls']], [(4, 14), (3, 13)])
+        self.assertEqual(plan['covariant_bridges']['methods'], [3])
+        self.assertFalse(plan['covariant_bridges']['execution_inferred'])
+        self.assertEqual(self.selection, before)
+
+    def test_single_method_budget_and_absent_target(self):
+        self.assertIs(self.group(1), self.result)
+        self.selection['selected_methods'].pop('13')
+        self.assertIs(self.group(), self.result)
+
+    def test_overridable_implementation_keeps_virtual_dispatch(self):
+        peer = self.fx.files['First']
+        peer.access = peer.cls['access'] = 1
+        self.assertIs(self.group(), self.result)
+        peer.methods[1]['access'] |= 16
+        self.assertEqual(self.group()['request']['direct_method_ids'], [4, 3])
+
+    def test_unrelated_reference_types_stay_out(self):
+        self.fx.assignable = lambda *_: False
+        self.assertIs(self.group(), self.result)
+
+    def test_other_archive_or_missing_class_state_stays_out(self):
+        peer = self.fx.files['First']
+        with patch.dict(peer.cls['origin'], source_id='other'):
+            self.assertIs(self.group(), self.result)
+        self.selection['selected_classes'].pop(2)
+        self.assertIs(self.group(), self.result)
+
+    def test_unmarked_or_inexact_forwarder_stays_out(self):
+        peer = self.fx.files['First']
+        with patch.dict(peer.methods[0], access=1):
+            self.assertIs(self.group(), self.result)
+        peer.bodies[0] = bytes.fromhex('2a b60002 57 01 b0')
+        self.assertIs(self.group(), self.result)
+
+    def test_modified_receiver_table_and_class_digest_rejected(self):
+        with patch.dict(self.fx.table['rows'][0], target=4):
+            self.assertRaises(ValueError, self.group)
+        with patch.dict(self.selection['selected_classes'][2], source_sha256='f' * 64):
+            self.assertRaises(ValueError, self.group)
+
+    def test_wrong_observation_or_changed_call_rejected(self):
+        with patch.dict(self.stop['original_Context'], PC=2):
+            self.assertRaises(ValueError, self.group)
+        with patch.dict(self.result['request']['calls'][0], target=13):
+            self.assertRaises(ValueError, self.group)
+
+
 class OverrideReaders(unittest.TestCase):
     def setUp(self):
         from original_entry_dispatch_batch import ClassFile
