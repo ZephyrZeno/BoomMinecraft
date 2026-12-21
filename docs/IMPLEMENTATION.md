@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 接入捕获两个同类型对象的接口回调（v1301）
+
+`Function.andThen()` 和 `Function.compose()` 都要保存两个 `Function` 引用。[常量池校验](../scripts/original-callback-metadata.py)按实例调用的参数顺序，逐项核对接收者、各个参数和引用返回值在两个类加载器中的类型编号。同一类型可以占据多个位置。缺项、多项、顺序错误或任一位置的类型不一致都会使校验失败。
+
+两个回调的 Java 实现方法此前都已链接。[栈跟踪生成器](../scripts/normal-lambda-mixed-stack-trace-source.py)可以直接在当前表上追加生成方法，保留旧表的 101,147 条记录和全部名称数据。链接后在程序中核对了 6 条新增记录、2 处工厂调用、6 处生成方法调用、10 张分派表中的 20 条新增记录和 2 个异常引用槽。
+
+新增 6 项测试，完整回归 4,635 项通过。两处回调均已链接，本轮启动只确认越过了此前实际命中的 `andThen()`。详见[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 直接调用中的字符串拼接与接口回调（v1300）
 
 [方法检查器](../scripts/original-mixed-methods-linked.py)现在能核对同一方法中的静态调用和动态拼接。每个方法单独汇编时，未解析的调用必须与本批新增的拼接点逐一对应。链接后再检查指令地址、常量池和汇编运行时入口。`ExtraCodecs$4.toString()` 的两次 `String.valueOf(Object)` 调用和一处字符串拼接均已通过检查。

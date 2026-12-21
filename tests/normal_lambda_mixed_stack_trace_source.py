@@ -68,6 +68,32 @@ class MixedStackTraceTests(unittest.TestCase):
         with self.guards(),patch.object(API.M.C.S,'original_class',return_value=self.original_blob):
             return API.project(self.ns,self.actual,self.staged,self.stage_source,self.trace,{},sources=self.sources,prefix={},prior=self.prior)
 
+    def generated(self):
+        with self.guards():
+            return API.project_generated(self.ns,self.actual,self.trace,{},sources=self.sources,prefix={},prior=self.prior)
+
+    def test_generated_frames_append_directly_to_the_installed_owner(self):
+        plan,records=self.generated()
+        self.assertEqual(plan['previous'],self.actual['object'])
+        self.assertEqual(plan['replaced_object'],self.actual['object'])
+        self.assertEqual(plan['original_assembly'],self.actual['assembly'])
+        self.assertTrue(plan['exact_complete_source_inverse'])
+        self.assertEqual(sorted(API.rom(plan['text'])['rows']),[0,*range(11,17)])
+        self.assertEqual([r['uid']for r in records],list(range(11,17)))
+        detail=plan['detail']
+        self.assertEqual((detail['old_rows'],detail['new_rows'],detail['new_generated_methods']),(1,7,6))
+        self.assertTrue(detail['all_previous_rows_byte_equal'] and detail['all_previous_payload_bytes_equal'])
+        self.assertEqual(detail['qualification']['Trace_Source'],self.trace['assembly'])
+
+    def test_generated_frames_reject_changed_capture_method_trace(self):
+        self.trace=self.unit('changed',self.trace_text().replace('DWORD 12,20','DWORD 12,0'))
+        with self.assertRaises(ValueError):self.generated()
+
+    def test_generated_frames_cannot_be_appended_twice(self):
+        plan,_=self.generated()
+        self.actual=self.unit('already',plan['text'])
+        with self.assertRaises(ValueError):self.generated()
+
     def test_real_Class_parser_and_hidden_constructor_flags_for_multiple_Classes(self):
         records,proof=self.qualify()
         self.assertEqual([r['uid']for r in records],list(range(11,17)))

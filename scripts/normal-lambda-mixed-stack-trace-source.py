@@ -138,6 +138,20 @@ def append(current_unit, records):
     return plan, actual
 
 
+def project_generated(namespace, actual_unit, trace_unit, authority, *, sources, prefix, prior):
+    """Append callbacks whose Java implementation methods are already linked."""
+    records, qualification = qualify_records(namespace, trace_unit, authority, sources=sources,
+                                             prefix=prefix, prior=prior)
+    plan, written = append(actual_unit, records)
+    need(plan['original_assembly'] == actual_unit['assembly'] and
+         plan['replaced_object'] == actual_unit['object'] and plan['exact_complete_source_inverse'],
+         'Generated frames must replace the current stack trace owner')
+    plan['previous'] = actual_unit['object']
+    plan['detail'].update(qualification=qualification, new_generated_methods=len(written),
+                          previous_actual_owner_retained_until_link=True)
+    return plan, written
+
+
 def qualify_stage(actual_unit, staged_unit, staged_source, parsed_trace, *, sources):
     need(staged_source['verified'] is True and staged_source['plan']['exact_complete_source_inverse'] is True,
          'Independently qualified staged original-frame Source required')
