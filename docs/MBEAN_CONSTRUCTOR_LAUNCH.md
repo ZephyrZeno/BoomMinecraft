@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 取到属性值后，停在集合迭代器入口（v1322）
+
+三个隔离目录的无账号 `nogui` 运行都已越过 `BooleanProperty.getPossibleValues()`。流动水类初始化失败的位置从 `StateDefinition.Builder.validateProperty` 的字节码偏移 40 推进到 76。此处调用 `Collection.iterator()`，诊断 62067 指向 Guava 的 `RegularImmutableSet.iterator()`。该桥接方法返回 `Iterator`，内部转调返回 `UnmodifiableIterator` 的同名实现。
+
+三次运行均以 86 退出，无超时，均有 3,379 个类就绪。每次原生内存跟踪记录 1,401 次分配和 1,401 次释放。未使用 JVM 回退，服务端尚未就绪，未创建世界或启动客户端。
+
 ## 属性取值方法已汇编，等待链接（v1321）
 
 上轮三次运行都停在 `BooleanProperty.getPossibleValues()` 的入口。已将它和同一分派表中的 `EnumProperty`、`IntegerProperty` 实现汇编为一个目标文件。后两个方法由分派表选出，尚无执行记录。本轮未重新链接或启动服务端，最后一次实际启动结果仍见下节。

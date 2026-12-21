@@ -223,6 +223,57 @@ class FieldGetter(unittest.TestCase):
         return dict(sources=SimpleNamespace(classes=classes, assignable=assignable),
                     call=call, site=site, table=table)
 
+    def public_reader(self):
+        sources = self.virtual_reader()['sources']
+        self.method['access'] = self.raw.methods[0]['access'] = 1
+        self.raw.fields[0]['descriptor'] = self.raw.member(3)['descriptor'] = 'LSubMap;'
+        self.layout['candidate']['fields'][0]['member']['descriptor'] = 'LSubMap;'
+        return sources
+
+    def test_public_reader_rechecks_widening_at_link(self):
+        sources = self.public_reader()
+        self.assertRaises(ValueError, self.check)
+        plan = G.project(self.method, self.raw, self.layout, self.maps, sources=sources)
+        args = self, self.symbols, self.obj, self.method, self.labels, plan
+        self.assertEqual(G.verify(*args, sources=sources)['load_RVA'], self.load)
+        self.assertRaises(ValueError, G.verify, *args)
+        sources.assignable = lambda *_: False
+        self.assertRaises(ValueError, G.verify, *args, sources=sources)
+        self.assertRaises(ValueError, G.project, self.method, self.raw, self.layout, self.maps, sources=sources)
+
+    def test_public_reader_loader_comes_from_implementation(self):
+        sources = self.public_reader()
+        sources.classes[5]['origin']['loader'] = 'bootstrap'
+        plan = G.project(self.method, self.raw, self.layout, self.maps, sources=sources)
+        sources.classes[6]['origin']['loader'] = 'bootstrap'
+        self.assertRaises(ValueError, G.verify, self, self.symbols, self.obj, self.method,
+                          self.labels, plan, sources=sources)
+
+    def test_public_reader_requires_original_slot_and_owner(self):
+        for change in [dict(id=3), dict(method_ids=[29]), dict(name='Other'),
+                       dict(origin=dict(loader='app', sha256='c' * 64))]:
+            with self.subTest(change=change):
+                sources = self.public_reader()
+                plan = G.project(self.method, self.raw, self.layout, self.maps, sources=sources)
+                sources.classes[6].update(change)
+                self.assertRaises(ValueError, G.verify, self, self.symbols, self.obj, self.method,
+                                  self.labels, plan, sources=sources)
+                self.assertRaises(ValueError, G.project, self.method, self.raw, self.layout, self.maps, sources=sources)
+
+    def test_public_loader_cannot_grant_nonpublic_access(self):
+        for access in (0, 2, 4):
+            with self.subTest(access=access):
+                sources = self.public_reader()
+                self.method['access'] = self.raw.methods[0]['access'] = access
+                self.assertRaises(ValueError, G.project, self.method, self.raw, self.layout, self.maps, sources=sources)
+
+    def test_public_widening_still_checks_exact_machine_load(self):
+        sources = self.public_reader()
+        plan = G.project(self.method, self.raw, self.layout, self.maps, sources=sources)
+        self.data[self.load] ^= 1
+        self.assertRaises(ValueError, G.verify, self, self.symbols, self.obj, self.method,
+                          self.labels, plan, sources=sources)
+
     def test_package_reader_requires_virtual_evidence_and_checks_linked_load(self):
         evidence = self.virtual_reader()
         self.assertRaises(ValueError, self.check)

@@ -17,9 +17,23 @@ STEPS = _load('original-method-steps-linked')
 require = FIELDS.require
 
 
-def project(method, raw, layout, maps):
+def _public_loader(method, name, sources):
+    """Bind a widened result to the loader that defined this implementation."""
+    cid, slot = method['Class'], method['declared_slot']
+    require(type(cid) is int and 0 <= cid < len(sources.classes) and method['access'] & 7 == 1,
+            'Expected a public field reader')
+    owner = sources.classes[cid]
+    require(owner['id'] == cid and owner['name'] == name
+            and owner['origin']['sha256'] == method['Class_SHA256']
+            and type(slot) is int and 0 <= slot < len(owner['method_ids'])
+            and owner['method_ids'][slot] == method['UID'], 'Different field reader declaration')
+    return owner['origin']['loader']
+
+
+def project(method, raw, layout, maps, *, sources=None):
     """Bind a field reader to its exact bytecode, declared field and storage type."""
-    return _project(method, raw, layout, maps)
+    loader = _public_loader(method, raw.name, sources) if sources is not None else None
+    return _project(method, raw, layout, maps, sources=sources, public_loader=loader)
 
 
 def project_package_virtual(method, raw, layout, maps, *, sources, call, site, table):
@@ -57,11 +71,11 @@ def project_package_virtual(method, raw, layout, maps, *, sources, call, site, t
     return _project(method, raw, layout, maps, sources=sources, package_loader=receiver['origin']['loader'])
 
 
-def _project(method, raw, layout, maps, *, sources=None, package_loader=None):
+def _project(method, raw, layout, maps, *, sources=None, package_loader=None, public_loader=None):
     sites = FIELDS.plan(method, raw, layout, maps)
     kind = GETTER.shape(method['descriptor'])
     getter = GETTER.reader(raw, raw.methods[method['declared_slot']], sources=sources,
-                           package_loader=package_loader)
+                           package_loader=package_loader, public_loader=public_loader)
     require(getter is not None and kind is not None and method['max_stack'] == kind.slots
             and method['max_locals'] == 1 and method['original_handlers'] == [] and len(sites) == 1,
             'Expected a direct field reader with one local and no handlers')
@@ -161,7 +175,9 @@ def verify(image, symbols, materialized, method, assembly, plan, *, sources=None
         result_type = method['descriptor'][2:]
     kind = GETTER.shape('()' + result_type)
     loader = None
-    if sources is not None and not method['access'] & 7 and not static:
+    if sources is not None and not static and method['access'] & 7 == 1:
+        loader = _public_loader(method, site['field']['owner'], sources)
+    elif sources is not None and not method['access'] & 7 and not static:
         owner = sources.classes[method['Class']]
         require(owner['origin']['sha256'] == method['Class_SHA256'] and owner['name'] == site['field']['owner'],
                 'Wrong field reader class')
