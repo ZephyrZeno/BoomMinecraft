@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 复用完整的哈希分派表，区分不同启动路径（v1335）
+
+`BasicEntry.hashCode()` 已纳入当前原生映像。[分派表检查工具](../scripts/original-object-dispatch-linked.py)在两份 COFF 对象中逐行核对接收类、目标符号、错误标记、数组默认入口和重定位。两份对象各有 54,208 个地址引用。链接后，表 9162 的 47,854 条原始记录、6,362 条生成类记录和 10 个错误项全部保留。错误项已包含在总行数中。调用点由 115 个增至 116 个。
+
+[原生入口检查工具](../scripts/original-identity-entry-linked.py)核对 `System.identityHashCode` 使用的类初始化、操作编号、空引用分支、堆与类型检查以及汇编内核调用。当前只支持项目现有的 Win64 包装代码和非移动堆布局。
+
+[启动记录分组工具](../scripts/original-entry-observation-groups.py)先核对映像、进程结果和执行记录是否独立，再按诊断号、外层上下文及类初始化失败位置分组。每组单独解析原始方法。就绪类总数的波动不会拆分相同调用路径。
+
+当前映像纳入 116,302 个原版方法，链接 1,685 个对象，检查 138,078 处栈保护和 2,994,241 项引用。[分派表](../tests/original_object_dispatch_linked.py)、[原生入口](../tests/original_identity_entry_linked.py)和[启动记录](../tests/original_entry_observation_groups.py)共新增 29 项测试，整套 5,279 项通过。
+
 ## 核对条目迭代器的两条分支（v1334）
 
 `Reference2ObjectArrayMap$EntrySet$2` 的桥接方法、返回条目的 `next()` 和 `hasNext()` 已纳入原生映像。两张新分派表各有一个接收类。[迭代器检查工具](../scripts/original-iterator-guard-linked.py)对照原版字节码，检查 Win64 代码里 `hasNext()` 的结果、条件跳转、异常类初始化、分配、构造和抛出路径。

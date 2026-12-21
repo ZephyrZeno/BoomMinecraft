@@ -1,5 +1,18 @@
 # 原生服务端启动记录
 
+## 已越过条目哈希计算，出现两个可复现停点（v1335）
+
+同一原生程序在隔离目录做了六次无账号 `nogui` 启动，全部进入原版 `Main` 并越过诊断 109538。前三次的停点不同，追加三次后得到以下两组独立记录。
+
+| 运行 | 失败位置 | 待补方法 | 诊断 |
+| --- | --- | --- | --- |
+| A、D、E | `StateHolder.populateNeighbours(Map)`，偏移 102 | `AbstractReference2ObjectMap$BasicEntry.getValue()` | 109535 |
+| B、C、F | `HashMap.putVal()`，偏移 91 | `AbstractReference2ObjectMap.equals(Object)` | 109512 |
+
+六次都以 86 退出，没有超时。每次有 3,391 个就绪类，跟踪的 1,401 次原生分配均已释放。未使用 JVM 回退。两组结果无法确定哪条路径更常见。服务端尚未就绪，未创建世界或启动客户端。
+
+下一批的 18 个 `getValue()` 和 1 个 `equals(Object)` 已分别从原字节码生成汇编，两次生成的 COFF 对象逐字节一致。18 个读取方法需要的 40 个符号都能解析。`equals` 另需 3 处接口调用，已找到可复用的分派表 12793、12804 和 13029。这 19 个方法均未链接到本次启动的程序中。
+
 ## 已取出映射条目，停在计算条目哈希值（v1334）
 
 三次独立的无账号 `nogui` 运行都进入原版 `Main`，越过诊断 119910。流体初始化期间，`AbstractReference2ObjectMap.hashCode()` 越过偏移 21 的迭代器调用，在偏移 29 调用条目的 `hashCode()`。三次均报告缺失 `AbstractReference2ObjectMap$BasicEntry.hashCode()`，诊断 109538。
