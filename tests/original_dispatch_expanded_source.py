@@ -334,6 +334,59 @@ class SerializableComparatorDispatch(unittest.TestCase):
         self.assertEqual(rows, [dict(receiver=88, target=102, error=0), dict(receiver=89, target=106, error=0)])
         self.assertTrue(all(record['class_file'] in inputs for record in self.records))
 
+    def equals_selection(self):
+        root = self.classes['java/lang/Object']
+        root['method_ids'] = [47]
+        for cls in self.classes.values():
+            cls['origin']['source_id'] = 'jdk:java.base'
+        obj = SimpleNamespace(access=0x21, methods=[dict(name='equals', descriptor='(Ljava/lang/Object;)Z', access=1)],
+                              code=lambda m: dict(bytes=b'\x03\xac'))
+        original = self.sources.raw
+        self.sources.raw = lambda cls: obj if cls['id'] == 7 else original(cls)
+        equals = D.T.C.source_member(self.sources, root, 'equals', '(Ljava/lang/Object;)Z')
+        for r in self.records:
+            r['class_mirror']['superclass'] = 7
+            r['contract']['object_equals'] = dict(equals)
+        return {'47': dict(class_id=7, name='equals', descriptor=equals['descriptor'],
+                           source_sha256=equals['class_sha256'], code_sha256=equals['code_sha256'])}
+
+    def equality_rows(self, selected):
+        signature = ('equals', '(Ljava/lang/Object;)Z')
+        with patch.object(D, 'interface_method', return_value=(6353, signature, True)):
+            return D.interface_extension(self.sources, dict(rows=[]), {}, self.records, selected_methods=selected)[0]
+
+    def test_objects_share_original_equals_and_retain_distinct_compare_methods(self):
+        selected = self.equals_selection()
+        self.assertEqual(self.equality_rows(selected), [dict(receiver=i, target=47, error=0) for i in (88, 89)])
+        self.assertEqual([row['target'] for row in self.extend()[0]], [102, 106])
+
+    def test_comparator_equals_requires_selected_object_code(self):
+        selected = self.equals_selection()
+        self.assertRaises(ValueError, self.equality_rows, {})
+        for change in (dict(code_sha256='wrong'), dict(class_id=6353), dict(name='compare')):
+            self.assertRaises(ValueError, self.equality_rows, {'47': dict(selected['47'], **change)})
+
+    def test_comparator_equals_rechecks_stored_target_and_superclass(self):
+        selected = self.equals_selection()
+        self.records[1]['contract']['object_equals']['method'] = 48
+        self.assertRaises(ValueError, self.equality_rows, selected)
+        self.records[1]['contract']['object_equals']['method'] = 47
+        self.records[1]['class_mirror']['superclass'] = 8
+        self.assertRaises(ValueError, self.equality_rows, selected)
+
+    def test_equals_cannot_replace_an_override_or_another_method(self):
+        selected = self.equals_selection()
+        with patch.object(D, 'interface_method', return_value=(6353, ('equals', '(I)Z'), True)):
+            self.assertRaises(ValueError, D.interface_extension, self.sources, dict(rows=[]), {},
+                              self.records, selected_methods=selected)
+        self.records[0]['methods'].append(dict(name='equals', descriptor='(Ljava/lang/Object;)Z'))
+        self.assertRaises(ValueError, self.equality_rows, selected)
+
+    def test_comparator_equals_verifies_serializable_marker(self):
+        selected = self.equals_selection()
+        self.records[1]['contract']['marker_interface']['source_sha256'] = 'changed'
+        self.assertRaises(ValueError, self.equality_rows, selected)
+
     def test_marker_is_not_accepted_for_unrelated_factories(self):
         self.records[0]['contract']['rule'] = 'ordinary'
         self.assertRaises(ValueError, self.extend)

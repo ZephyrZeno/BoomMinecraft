@@ -2,8 +2,8 @@
 
 Single sites retain their existing reference or exact-primitive source rule.
 The additive shared branch requires every original method/Code/PC occurrence
-and preserves one factory identity. A noncapturing Consumer may also forward
-a single reference to an exact void implementation without boxing.
+and preserves one factory identity. Reference captures precede the original
+SAM arguments in calls to static Consumer, BiConsumer and Comparator targets.
 """
 import copy
 import re
@@ -49,28 +49,93 @@ def reference_consumer(plan):
             == '(' + args[0] + ')V' and plan['implementation_member']['descriptor'] == target['descriptor'])
 
 
-def captured_biconsumer(plan):
-    """Two erased arguments follow the exact reference captures in the static call."""
-    if (plan.get('rule') != C.RULE or plan.get('sam_name') != 'accept'
-            or plan.get('interface', {}).get('name') != 'java/util/function/BiConsumer'):
+def _captured_static(plan, interface, name, arity, result):
+    """Keep both the constructor and the static target within the 16-cell call frame."""
+    if (plan.get('rule') != C.RULE or plan.get('sam_name') != name
+            or plan.get('interface', {}).get('name') != interface):
         return False
     captures = plan.get('captures')
     args = plan.get('instantiated_arguments')
-    if (not isinstance(captures, list) or not 1 <= len(captures) <= 14
-            or not isinstance(args, list) or len(args) != 2
+    if (not isinstance(captures, list) or not 1 <= len(captures) <= 16 - arity
+            or not isinstance(args, list) or len(args) != arity
             or not all(isinstance(t, str) and C.reference(t) for t in captures + args)):
         return False
     member, handle = plan.get('implementation_member', {}), plan.get('implementation', {})
-    signature = '(' + ''.join(captures + args) + ')V'
-    return (plan.get('factory_descriptor') == '(' + ''.join(captures) + ')Ljava/util/function/BiConsumer;'
-            and plan.get('sam_descriptor') == '(Ljava/lang/Object;Ljava/lang/Object;)V'
-            and plan.get('sam_arguments') == ['Ljava/lang/Object;'] * 2
-            and plan.get('instantiated_descriptor') == '(' + ''.join(args) + ')V'
+    signature = '(' + ''.join(captures + args) + ')' + result
+    erased = ['Ljava/lang/Object;'] * arity
+    return (plan.get('factory_descriptor') == '(' + ''.join(captures) + ')L' + interface + ';'
+            and plan.get('sam_descriptor') == '(' + ''.join(erased) + ')' + result
+            and plan.get('sam_arguments') == erased
+            and plan.get('instantiated_descriptor') == '(' + ''.join(args) + ')' + result
             and plan.get('implementation_arguments') == captures + args
-            and all(plan.get(k + '_result') == 'V' for k in ('sam', 'instantiated', 'implementation'))
+            and all(plan.get(k + '_result') == result for k in ('sam', 'instantiated', 'implementation'))
             and handle.get('reference_kind') == 6 and handle.get('interface') is False
             and handle.get('descriptor') == member.get('descriptor') == signature
+            and all(handle.get(k) and handle[k] == member.get(k) for k in ('name', 'owner'))
             and member.get('access', 0) & 0x508 == 8 and bool(member.get('code_sha256')))
+
+
+def captured_consumer(plan):
+    return _captured_static(plan, 'java/util/function/Consumer', 'accept', 1, 'V')
+
+
+def captured_biconsumer(plan):
+    return _captured_static(plan, 'java/util/function/BiConsumer', 'accept', 2, 'V')
+
+
+_COMPARE = ('compare', '(Ljava/lang/Object;Ljava/lang/Object;)I')
+_EQUALS = ('equals', '(Ljava/lang/Object;)Z')
+
+
+def _comparator_declarations(sources, interface, abstract, name, sam):
+    """Prove exactly which Comparator declaration is implemented by Object."""
+    require((name, sam) == _COMPARE and abstract == {_COMPARE, _EQUALS},
+            'Unexpected Comparator abstract methods')
+    root = sources.lookup('bootstrap', 'java/lang/Object')
+    for cls, expected in ((interface, 'java/util/Comparator'), (root, 'java/lang/Object')):
+        require(cls and cls['name'] == expected and cls['origin']['loader'] == 'bootstrap'
+                and cls['origin']['source_id'] == 'jdk:java.base'
+                and not cls['origin'].get('generated') and not cls['origin'].get('transformed'),
+                'Expected original java.base Comparator and Object')
+    compare = C.source_member(sources, interface, *_COMPARE)
+    equals = C.source_member(sources, interface, *_EQUALS)
+    inherited = C.source_member(sources, root, *_EQUALS)
+    require(all(m['access'] == 0x401 and m['code_sha256'] is None for m in (compare, equals))
+            and inherited['access'] == 1 and inherited['code_sha256'],
+            'Comparator.equals must match the original public Object.equals')
+    return dict(compare=compare, equals=equals, inherited=inherited)
+
+
+# Apply the Object rule only to Comparator. All other static sites keep their
+# original single-abstract-method check, including shared constants.
+_comparator_site, COMPARATOR_SOURCE_INVERSE = H.project(C.site, [
+    ("require(abstract=={(name,sam)},'single_exact_erased_SAM_required')",
+     "members=_comparator_declarations(sources,interface,abstract,name,sam)"),
+    ("return dict(schema=1,rule=RULE,host=", "return dict(schema=1,rule=RULE,comparator_declarations=members,host=")
+], dict(_comparator_declarations=_comparator_declarations))
+
+
+def captured_comparator(plan):
+    if not _captured_static(plan, 'java/util/Comparator', 'compare', 2, 'I'):
+        return False
+    proof = plan.get('comparator_declarations', {})
+    interface = plan['interface']
+    if not isinstance(proof, dict) or not interface.get('source_sha256') or type(interface.get('class_id')) is not int:
+        return False
+    for key, signature in (('compare', _COMPARE), ('equals', _EQUALS)):
+        m = proof.get(key, {})
+        if (not isinstance(m, dict) or (m.get('name'), m.get('descriptor')) != signature
+                or m.get('loader') != 'bootstrap' or m.get('source_id') != 'jdk:java.base'
+                or m.get('owner') != interface['name'] or m.get('class_id') != interface['class_id']
+                or m.get('class_sha256') != interface['source_sha256']
+                or m.get('access') != 0x401 or m.get('code_sha256') is not None):
+            return False
+    inherited = proof.get('inherited', {})
+    return (isinstance(inherited, dict) and (inherited.get('name'), inherited.get('descriptor')) == _EQUALS
+            and inherited.get('loader') == 'bootstrap' and inherited.get('source_id') == 'jdk:java.base'
+            and inherited.get('owner') == 'java/lang/Object' and inherited.get('access') == 1
+            and type(inherited.get('class_id')) is int and bool(inherited.get('class_sha256'))
+            and bool(inherited.get('code_sha256')))
 
 
 def reference_to_int(plan):
@@ -264,7 +329,7 @@ def interface_initializer_action(plan):
 def domain(plan):
     if 'host_initializer' in plan:
         return interface_initializer_action(plan)
-    if int_function(plan) or reference_to_int(plan):
+    if int_function(plan) or reference_to_int(plan) or captured_comparator(plan) or captured_consumer(plan):
         return True
     if captured_biconsumer(plan) or reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):
         return True
@@ -283,6 +348,10 @@ def site(sources,host,constant):
         plan=_shared(sources,host,constant);require(plan['source_instructions']==rows,'Complete original shared CP occurrences required')
     elif CLOCK.handle(impl):
         plan=H.MODULE._cross_source_static_site(sources,host,constant,clock=True)
+    elif (C.method_type(raw, args[0]) == _COMPARE[1]
+          and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/Comparator;')):
+        plan = _comparator_site(sources, host, constant)
+        require(captured_comparator(plan), 'Expected captured static Comparator with exact int result')
     elif (C.method_type(raw,args[0]) == '(I)Ljava/lang/Object;'
           and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/function/IntFunction;')):
         plan = E.primitive_site(sources,host,constant)

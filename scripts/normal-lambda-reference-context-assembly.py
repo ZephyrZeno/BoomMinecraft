@@ -33,9 +33,9 @@ def body(generated, sources):
         check(original['rule'] == F.C.RULE and F.domain(original),
               'Original ordinary static reference contract required')
     F.verify_contract(sources, original)
-    int_callback = original['sam_result'] == 'I' and F.reference_to_int(original)
+    int_callback = original['sam_result'] == 'I' and (F.reference_to_int(original) or F.captured_comparator(original))
     void_callback = handler or (original['sam_result'] == 'V' and (
-        F.reference_consumer(original) or F.captured_biconsumer(original)))
+        F.reference_consumer(original) or F.captured_consumer(original) or F.captured_biconsumer(original)))
     try:
         host = sources.classes[original['host']['class_id']]
         target = sources.classes[original['implementation_member']['class_id']]

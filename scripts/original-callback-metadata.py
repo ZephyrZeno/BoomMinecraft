@@ -34,9 +34,12 @@ def _supported(plan):
     kind = plan['implementation']['reference_kind']
     if kind == 9:
         return _interface(plan)
-    if kind == 6 and M.STATIC.F.OLD.F.captured_biconsumer(plan):
-        member, handle = plan['implementation_member'], plan['implementation']
-        return all(member[k] == handle[k] for k in ('name', 'owner', 'descriptor'))
+    if kind == 6:
+        static = M.STATIC.F.OLD.F
+        if static.reference_consumer(plan):
+            return CONSUMERS._static(plan)
+        if static.captured_consumer(plan) or static.captured_biconsumer(plan) or static.captured_comparator(plan):
+            return True
     return kind in (5, 6) and CONSUMERS._reference(plan)
 
 
@@ -53,6 +56,11 @@ def check_bindings(record, bindings, normal):
     plan = record['contract']
     require(_supported(plan), 'Unsupported generated callback metadata')
     M.member_layout(record)
+    if plan['interface']['name'] == 'java/util/Comparator':
+        inherited = plan['comparator_declarations']['inherited']
+        require(inherited['class_id'] == record['object_constructor']['class_id']
+                and inherited['class_sha256'] == record['object_constructor']['class_sha256'],
+                'Comparator.equals and constructor must use the same Object class')
     proof = normal['per_record'][str(record['type_id'])]
     types = proof['type_ids']
     original = {}

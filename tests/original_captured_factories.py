@@ -3,6 +3,7 @@ from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
 
@@ -14,6 +15,8 @@ CLOSURE = load('original-callback-closure')
 ENTRY = load('original-entry-target-factories')
 BATCH = load('original-ready-batch')
 STATIC = load('normal-lambda-static-cohort-source')
+METADATA = load('original-callback-metadata')
+ASSEMBLY = load('normal-lambda-ref-z-static-assembly')
 OBJECT = 'Ljava/lang/Object;'
 SET = 'Ljava/util/Set;'
 LABEL = 'boom_batch_call_12_7_186'
@@ -88,6 +91,173 @@ class StaticCallbacks(unittest.TestCase):
                 p['implementation_member'], **change))))
         for change in (dict(reference_kind=5), dict(interface=True), dict(descriptor='()V')):
             self.assertFalse(STATIC.captured_biconsumer(dict(p, implementation=dict(p['implementation'], **change))))
+
+
+def captured_single(captures=None):
+    refs = ['Lp/Host;', OBJECT, 'Lp/Codec;', 'Ljava/util/Map;', 'Ljava/util/List;']
+    p = consumer(refs if captures is None else captures, ['Ljava/util/List;'])
+    p['interface']['name'] = 'java/util/function/Consumer'
+    p['factory_descriptor'] = p['factory_descriptor'].replace('BiConsumer', 'Consumer')
+    p.update(sam_arguments=[OBJECT], sam_descriptor='(' + OBJECT + ')V')
+    return p
+
+
+def comparator_sources():
+    def original(i, name, methods):
+        raw = SimpleNamespace(methods=[dict(name=k, descriptor=d, access=a) for k, d, a in methods],
+                              code=lambda m: None if m['access'] & 0x400 else dict(bytes=b'\x03\xac'))
+        return dict(id=i, name=name, method_ids=list(range(i * 10, i * 10 + len(methods))), raw=raw,
+                    origin=dict(loader='bootstrap', source_id='jdk:java.base', sha256=str(i) * 64))
+
+    interface = original(3, 'java/util/Comparator', [(*STATIC._COMPARE, 0x401), (*STATIC._EQUALS, 0x401)])
+    root = original(1, 'java/lang/Object', [(*STATIC._EQUALS, 1)])
+    sources = SimpleNamespace(lookup=lambda loader, name: root, raw=lambda cl: cl['raw'])
+    return sources, interface, root
+
+
+def comparator(captures=None):
+    sources, interface, _ = comparator_sources()
+    proof = STATIC._comparator_declarations(sources, interface, {STATIC._COMPARE, STATIC._EQUALS}, *STATIC._COMPARE)
+    captures = ['Ljava/util/Comparator;'] if captures is None else captures
+    p = consumer(captures, ['Ljava/util/Map$Entry;'] * 2)
+    p.update(interface=dict(name=interface['name'], class_id=3, source_sha256='3' * 64),
+             factory_descriptor='(' + ''.join(captures) + ')Ljava/util/Comparator;',
+             sam_name='compare', sam_descriptor='(' + OBJECT * 2 + ')I', sam_result='I',
+             implementation_result='I', instantiated_result='I', comparator_declarations=proof)
+    p['instantiated_descriptor'] = p['instantiated_descriptor'][:-1] + 'I'
+    for key in ('implementation', 'implementation_member'):
+        p[key]['descriptor'] = p[key]['descriptor'][:-1] + 'I'
+    return p
+
+
+class CapturedStaticArguments(unittest.TestCase):
+    def test_uncaptured_consumer_in_mixed_batch_keeps_static_target_check(self):
+        p = captured_single([])
+        self.assertTrue(METADATA._supported(p))
+        self.assertFalse(STATIC.captured_consumer(p))
+        p['implementation_member']['owner'] = 'unrelated/Host'
+        self.assertFalse(METADATA._supported(p))
+
+    def test_five_references_precede_the_single_sam_argument(self):
+        p = captured_single()
+        self.assertTrue(STATIC.captured_consumer(p))
+        self.assertTrue(METADATA._supported(p))
+        blob = STATIC.generated_class(p)
+        raw = STATIC.C.I.Source(blob)
+        ops = operations(blob)
+        self.assertEqual([op['opcode'] for op in ops], [42, 180] * 5 + [25, 192, 184, 177])
+        self.assertEqual([raw.member(op['operand']['Constant'])['name'] for op in ops if op['opcode'] == 180],
+                         ['c0', 'c1', 'c2', 'c3', 'c4'])
+        self.assertEqual(raw.class_name(ops[-3]['operand']['Constant']), 'java/util/List')
+        self.assertEqual(raw.member(ops[-2]['operand']['Constant'])['descriptor'], p['implementation']['descriptor'])
+
+    def test_both_erased_operands_are_cast_before_comparison(self):
+        p = comparator()
+        self.assertTrue(STATIC.captured_comparator(p))
+        self.assertTrue(METADATA._supported(p))
+        blob = STATIC.generated_class(p)
+        raw = STATIC.C.I.Source(blob)
+        ops = operations(blob)
+        self.assertEqual([m['name'] for m in raw.methods], ['<init>', '$capture', 'compare'])
+        self.assertEqual([op['opcode'] for op in ops], [42, 180, 25, 192, 25, 192, 184, 172])
+        self.assertEqual([op['operand']['Local'] for op in ops if op['opcode'] == 25], [1, 2])
+        self.assertEqual([raw.class_name(op['operand']['Constant']) for op in ops if op['opcode'] == 192],
+                         ['java/util/Map$Entry'] * 2)
+        self.assertTrue(FACTORIES.PROFILE.semantics(blob, p)['verified'])
+
+    def test_argument_capacity_includes_every_capture_and_operand(self):
+        for size in (0, 1, 5, 14, 15, 16):
+            self.assertEqual(STATIC.captured_consumer(captured_single([SET] * size)), 1 <= size <= 15)
+            self.assertEqual(STATIC.captured_comparator(comparator([SET] * size)), 1 <= size <= 14)
+
+    def test_comparison_machine_return_maps_to_ireturn(self):
+        p = comparator()
+        blob = STATIC.generated_class(p)
+        raw = STATIC.C.I.Source(blob)
+        methods = [dict(id=i, name=m['name'], descriptor=m['descriptor'],
+                        code_sha256=sha256(raw.code(m)['bytes']).hexdigest()) for i, m in enumerate(raw.methods, 40)]
+        layout = STATIC.capture_layout(p)
+        field, = layout['fields']
+        backend = ASSEMBLY.BASE
+        text = (backend.pc_source(40, 1) + backend.field_store(field) + ' jmp lambda_m40_done\n'
+                + backend.pc_source(41, 6) + ' jmp lambda_m41_done\n'
+                + backend.field_load(field) + ' jmp lambda_m42_done\n')
+        with TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.boom') as tmp:
+            path = Path(tmp) / 'Comparison.class'
+            path.write_bytes(blob)
+            record = dict(contract=p, methods=methods, layout=layout, class_file=dict(path=str(path)))
+            mapped, proof = ASSEMBLY._all_method_PCs(record, text)
+            self.assertTrue(proof['whole_PC_inverse'])
+            self.assertIn(backend.pc_source(42, operations(blob)[-1]['pc']) + ' jmp lambda_m42_done', mapped)
+            code = raw.code(raw.methods[-1])['bytes']
+            for op in (0xb0, 0xb1, 0xad):
+                path.write_bytes(blob.replace(code, code[:-1] + bytes([op])))
+                self.assertRaises(ValueError, ASSEMBLY._all_method_PCs, record, text)
+            path.write_bytes(blob)
+            methods[-1]['descriptor'] = '(' + OBJECT + ')I'
+            self.assertRaises(ValueError, ASSEMBLY._all_method_PCs, record, text)
+
+    def test_wrong_arity_return_or_capture_type_rejected(self):
+        for build, accepts in ((captured_single, STATIC.captured_consumer), (comparator, STATIC.captured_comparator)):
+            p = build()
+            for key, value in (('captures', ['I']), ('instantiated_arguments', [OBJECT] * 3),
+                               ('sam_result', 'J'), ('instantiated_result', 'Z'), ('implementation_result', OBJECT),
+                               ('implementation_arguments', p['implementation_arguments'][::-1]),
+                               ('factory_descriptor', '()V'), ('sam_descriptor', '(I)I')):
+                with self.subTest(callback=p['sam_name'], key=key):
+                    self.assertFalse(accepts(dict(p, **{key: value})))
+
+    def test_wrong_static_target_rejected(self):
+        for p in (captured_single(), comparator()):
+            for key, change in (('implementation', dict(reference_kind=9)), ('implementation', dict(interface=True)),
+                                ('implementation_member', dict(owner='other/Host')),
+                                ('implementation_member', dict(name='another')),
+                                ('implementation_member', dict(access=0x108)),
+                                ('implementation_member', dict(code_sha256=None))):
+                bad = dict(p, **{key: dict(p[key], **change)})
+                self.assertFalse(STATIC.domain(bad))
+                self.assertFalse(METADATA._supported(bad))
+
+    def test_unrelated_object_or_extra_abstract_method_is_never_ignored(self):
+        sources, interface, _ = comparator_sources()
+        for other in (('equals', '(I)Z'), ('hashCode', '()I'), ('other', '()V')):
+            for abstract in ({STATIC._COMPARE, other}, {STATIC._COMPARE, STATIC._EQUALS, other}):
+                self.assertRaises(ValueError, STATIC._comparator_declarations, sources, interface,
+                                  abstract, *STATIC._COMPARE)
+
+    def test_require_bootstrap_origin_for_both_declarations(self):
+        for key, value in (('loader', 'app'), ('source_id', 'replacement'), ('generated', True), ('transformed', True)):
+            for role in ('interface', 'root'):
+                sources, interface, root = comparator_sources()
+                (root if role == 'root' else interface)['origin'][key] = value
+                self.assertRaises(ValueError, STATIC._comparator_declarations, sources, interface,
+                                  {STATIC._COMPARE, STATIC._EQUALS}, *STATIC._COMPARE)
+
+    def test_only_public_instance_equals_with_code_can_be_inherited(self):
+        for flags in (0, 2, 9, 0x11, 0x401):
+            sources, interface, root = comparator_sources()
+            root['raw'].methods[0]['access'] = flags
+            self.assertRaises(ValueError, STATIC._comparator_declarations, sources, interface,
+                              {STATIC._COMPARE, STATIC._EQUALS}, *STATIC._COMPARE)
+
+    def test_metadata_rejects_changed_or_missing_comparator_declarations(self):
+        for key in ('compare', 'equals', 'inherited'):
+            for changed in ({'loader': 'app'}, {'descriptor': '()V'}, {'owner': 'other/Type'}, {'access': 8}):
+                p = comparator()
+                p['comparator_declarations'][key].update(changed)
+                self.assertFalse(METADATA._supported(p))
+            p = comparator()
+            del p['comparator_declarations'][key]
+            self.assertFalse(STATIC.domain(p))
+
+    def test_object_constructor_and_inherited_equals_must_agree(self):
+        p = comparator()
+        record = dict(contract=p, object_constructor=dict(class_id=1, class_sha256='1' * 64))
+        for altered in ({'class_id': 10}, {'class_sha256': '2' * 64}):
+            bad = dict(record, object_constructor=dict(record['object_constructor'], **altered))
+            with patch.object(METADATA.M, 'member_layout'):
+                with self.assertRaisesRegex(ValueError, 'same Object class'):
+                    METADATA.check_bindings(bad, {}, {})
 
 
 class CapturedInterface(unittest.TestCase):

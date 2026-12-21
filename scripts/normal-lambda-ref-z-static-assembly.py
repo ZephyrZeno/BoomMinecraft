@@ -211,8 +211,11 @@ def _all_method_PCs(g, text):
             check(method['descriptor'] in ('(J)J', '()J') and ops[-1]['opcode'] == 173,
                   'Expected an exact long return')
         elif name == g['contract']['sam_name'] and g['contract']['sam_result'] == 'I':
-            check(method['descriptor'] == '(Ljava/lang/Object;)I' and ops[-1]['opcode'] == 172,
-                  'Expected an exact int return from a reference argument')
+            comparator = (name == 'compare' and g['contract']['interface']['name'] == 'java/util/Comparator'
+                          and method['descriptor'] == '(Ljava/lang/Object;Ljava/lang/Object;)I')
+            check((comparator or method['descriptor'] == '(Ljava/lang/Object;)I')
+                  and method['descriptor'] == g['contract']['sam_descriptor'] and ops[-1]['opcode'] == 172,
+                  'Expected the original reference arguments and an exact int return')
         elif name == g['contract']['sam_name'] and g['contract']['sam_result'] == 'V':
             check(method['descriptor'].endswith(')V') and ops[-1]['opcode'] == 177,
                   'Expected a void SAM return')

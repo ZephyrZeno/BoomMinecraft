@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `Block.createBlockStateDefinition()`，当前停在 `StateDefinition.Builder.create()` 调用处。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端停在 `StateDefinition.Builder.create()` 调用处。相关方法和回调已生成机器码，尚未接入启动程序。
 
 ## 文档
 

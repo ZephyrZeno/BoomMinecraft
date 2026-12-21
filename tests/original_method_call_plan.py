@@ -232,6 +232,55 @@ class ExpandedCalls(unittest.TestCase):
         self.add(self.data, 1)
         self.assertEqual(replay(self)[11][0]['kind'], 'original-code')
 
+    def package_child(self, name='Child'):
+        child = ClassFile(name, 2, [])
+        child.parent = self.data.name
+        self.data.access = self.data.cls['access'] = 1
+        self.data.methods[0]['access'] |= 0x10
+        self.data.methods[1]['access'] = 8
+        self.files[name] = child
+        self.classes.append(child.cls)
+        self.host.refs[2]['owner'] = name
+        return child
+
+    def test_package_static_resolves_to_old_or_new_declaring_class(self):
+        self.package_child()
+        call = replay(self)[11][0]
+        self.assertEqual((call['kind'], call['defining_class'], call['label']), ('selected', 1, 'boom_m21'))
+        del self.previous['21']
+        self.assertRaises(ValueError, replay, self)
+        self.add(self.data, 1)
+        self.assertEqual(replay(self)[11][0]['kind'], 'original-code')
+
+    def test_package_static_cannot_cross_package_boundary(self):
+        child = self.package_child('other/Child')
+        self.assertRaises(ValueError, replay, self)
+        with patch.dict(self.data.methods[1], access=9):
+            self.assertEqual(replay(self)[11][0]['target'], 21)
+        self.assertEqual(child.parent, self.data.name)
+
+    def test_package_static_requires_same_defining_loader(self):
+        self.package_child()
+        with patch.dict(self.data.cls['origin'], loader='platform'):
+            self.assertRaises(ValueError, replay, self)
+
+    def test_package_static_rechecks_intermediate_owner(self):
+        child = self.package_child()
+        middle = ClassFile('lib/Middle', 3, [])
+        middle.parent = self.data.name
+        self.files[middle.name] = middle
+        self.classes.append(middle.cls)
+        child.parent = middle.name
+        self.assertRaises(ValueError, replay, self)
+
+    def test_package_static_rejects_transformation_and_nonstatic_targets(self):
+        child = self.package_child()
+        with patch.dict(child.cls['origin'], transformed=True):
+            self.assertRaises(ValueError, replay, self)
+        for flags in (0, 1, 10):
+            with patch.dict(self.data.methods[1], access=flags):
+                self.assertRaises(ValueError, replay, self)
+
 
 def replay(fixture, imports=(), sites=None, new_sites=None, *, units=()):
     previous = dict(selected_methods=fixture.previous)

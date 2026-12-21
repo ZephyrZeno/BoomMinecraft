@@ -150,18 +150,22 @@ def _direct(calls):
 
 
 def _static_parent(sources, method, call, selected, previous):
-    """Resolve a public static class method from its original symbolic subclass."""
+    """Resolve inherited static Code, checking the runtime package for non-public access."""
     member = call['member']
     caller = sources.classes[method['Class']]
     need = member['name'], member['descriptor']
     require(call['opcode'] == 184 and not member['interface'] and need[0] not in ('<init>', '<clinit>')
             and sources.raw(caller).member(call['constant']) == member, 'Expected original static Methodref')
     cls = sources.lookup(caller['origin']['loader'], member['owner'])
+    package = (caller['origin']['loader'], caller['name'].rpartition('/')[0])
+    same_package = not (caller['origin'].get('generated') or caller['origin'].get('transformed'))
     visited = set()
     while cls is not None:
         cid, origin = cls['id'], cls['origin']
-        require(cid not in visited and not origin.get('generated') and not cls['access'] & 0x200,
+        require(cid not in visited and not origin.get('generated') and not origin.get('transformed')
+                and not cls['access'] & 0x200,
                 'Expected an acyclic original superclass chain')
+        same_package = same_package and (origin['loader'], cls['name'].rpartition('/')[0]) == package
         raw = sources.raw(cls)
         require(raw.name == cls['name'] and raw.access == cls['access']
                 and len(raw.methods) == len(cls['method_ids']), 'Different static owner inventory')
@@ -169,8 +173,9 @@ def _static_parent(sources, method, call, selected, previous):
         if hits:
             require(visited and len(hits) == 1, 'Expected exactly one inherited declaration')
             target, _, code = SOURCE._method(sources, cls, hits[0], selected)
-            require(code and target['already_selected_Code'] and target['access'] & 0xF == 9,
-                    'Selected public static Java target required')
+            access = target['access'] & 0xF
+            require(code and target['already_selected_Code'] and (access == 9 or (access == 8 and same_package)),
+                    'Selected and accessible static Java target required')
             uid = target['UID']
             return dict(call, defining_class=cid, target=uid,
                         kind='selected' if str(uid) in previous else 'original-code')

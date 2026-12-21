@@ -675,6 +675,43 @@ class ReadyBatchTests(unittest.TestCase):
         self.assertEqual(result['directory']['row_counts']['ready'], 1)
         self.assertEqual([row['uid'] for row in result['records']], [1000, 1100])
 
+    def test_constructor_on_source_frontier_retires_only_in_constructor_bank(self):
+        sources = self.constructor_sources()
+        self.delta['removed_diagnostic_symbols'].append('boom_m1100')
+        result = self.project(constructor_sources=sources)
+        self.assertEqual(result['batch']['retired'], ['boom_m1000'])
+        self.assertEqual(result['batch']['constructor_retired'], ['boom_m1100'])
+        self.assertEqual(result['constructors']['retirement']['retained_constructor_stops'], 0)
+
+    def test_retained_receiver_evidence_excludes_verified_constructor_stops(self):
+        sources = self.constructor_sources()
+        incoming = self.incoming()
+        for removed in (['boom_m1000'], ['boom_m1000', 'boom_m1100']):
+            self.delta['removed_diagnostic_symbols'] = removed
+            result = self.project(constructor_sources=sources, incoming_dispatch=incoming)
+            self.assertEqual(result['batch']['retired'], ['boom_m1000'])
+            self.assertEqual(result['batch']['constructor_retired'], ['boom_m1100'])
+
+    def test_constructor_frontier_does_not_hide_an_ordinary_stop(self):
+        sources = self.constructor_sources()
+        self.delta['removed_diagnostic_symbols'].append('boom_m1100')
+        self.diagnostics += stop(1100)
+        with self.assertRaisesRegex(ValueError, 'Diagnostic bank'):
+            self.project(constructor_sources=sources)
+
+    def test_duplicate_constructor_frontier_entry_rejected(self):
+        sources = self.constructor_sources()
+        self.delta['removed_diagnostic_symbols'] += ['boom_m1100'] * 2
+        with self.assertRaisesRegex(ValueError, 'Duplicate source diagnostic'):
+            self.project(constructor_sources=sources)
+
+    def test_constructor_frontier_still_needs_machine_replacement(self):
+        sources = self.constructor_sources()
+        self.delta['removed_diagnostic_symbols'].append('boom_m1100')
+        self.machine['diagnostic_replacements_required'].remove('boom_m1100')
+        with self.assertRaisesRegex(ValueError, 'constructor replacement'):
+            self.project(constructor_sources=sources)
+
     def initialized_owner(self):
         sources = self.constructor_sources()
         names = ['<init>', '<clinit>']
@@ -729,6 +766,74 @@ class ReadyBatchTests(unittest.TestCase):
         self.assertTrue({'boom_class3', 'boom_class_ensure32', 'boom_s11_0'} <= set(batch['imports']))
         self.assertEqual([r['uid'] for r in result['records']], [1000, 1100, 1101])
 
+    def explicit_initializer(self):
+        args = self.initialized_owner()
+        entry = 'boom_m1101'
+        self.combined[entry] = self.replayed[1101][entry]
+        self.delta['new_original_function_sha256'][entry] = B.DIRECTORY.sha(self.combined[entry])
+        method = self.methods[2]
+        args['initializer_requests'] = [dict(method_id=1101, class_id=11, name='<clinit>', descriptor='()V',
+                                             class_sha256=method['Class_SHA256'], code_sha256=method['Code_SHA256'])]
+        return args
+
+    def test_explicit_initializer_is_not_an_ordinary_method(self):
+        result = self.project(**self.explicit_initializer())
+        self.assertIn('boom_m1101', result['batch']['exports'])
+        self.assertEqual(result['batch']['new_entries'], ['boom_m1100'])
+        self.assertEqual(result['directory']['row_counts']['ready'], 1)
+        self.assertEqual(result['replay']['initializers'], 1)
+
+    def test_explicit_initializer_needs_one_matching_request(self):
+        args = self.explicit_initializer()
+        request, = args.pop('initializer_requests')
+        for requests in ([], [request, request], [dict(request, method_id=1100)], [dict(request, class_id=10)],
+                         [dict(request, code_sha256='0' * 64)], [dict(request, class_sha256='0' * 64)]):
+            with self.subTest(requests=requests), self.assertRaises(ValueError):
+                self.project(**args, initializer_requests=requests)
+
+    def test_explicit_initializer_rejects_direct_imports(self):
+        args = self.explicit_initializer()
+        imports = self.machine['units'][0]['imports']
+        for symbol in ('boom_m1101', 'boom_m1101_body', 'boom_batch_initialize_11'):
+            with self.subTest(symbol=symbol), self.assertRaisesRegex(ValueError, 'direct initializer call'):
+                imports.append(symbol)
+                self.project(**args)
+            imports.pop()
+
+    def test_explicit_initializer_replays_entry_against_compiler_output(self):
+        args = self.explicit_initializer()
+        entry = 'boom_m1101'
+        self.combined[entry] = self.combined[entry].replace('jmp boom_m1101_body', 'ret')
+        self.delta['new_original_function_sha256'][entry] = B.DIRECTORY.sha(self.combined[entry])
+        with self.assertRaisesRegex(ValueError, 'initializer entry differs'):
+            self.project(**args)
+
+    def test_thunk_imports_constant_cell_without_method_reference(self):
+        args = self.initialized_owner()
+        state = self.delta['new_Class_states'][0]
+        field = dict(index=1, access=24, reference=False, constant=54, initial_bits=4, string_constant=None)
+        state['fields'].append(field)
+        self.selection['selected_classes'][1] = deepcopy(state)
+        self.delta['new_static_scalar_fields'] = [dict(class_id=11, field=field)]
+        args['class_storage']['provided_data_symbols'].append('boom_s11_1')
+        label = 'boom_batch_initialize_11'
+        self.combined[label] = B.REPLAY.STATE.initialization_body(state) + '\n'
+        self.delta['new_original_function_sha256'][label] = B.DIRECTORY.sha(self.combined[label])
+        result = self.project(**args)
+        self.assertIn('boom_s11_1', result['batch']['imports'])
+        self.assertFalse(any('boom_s11_1' in unit['imports'] for unit in self.machine['units']))
+
+    def test_thunk_imports_string_constant_loader(self):
+        args = self.initialized_owner()
+        state = self.delta['new_Class_states'][0]
+        state['fields'][0].update(constant=42, string_constant=31)
+        self.selection['selected_classes'][1] = deepcopy(state)
+        label = 'boom_batch_initialize_11'
+        self.combined[label] = B.REPLAY.STATE.initialization_body(state) + '\n'
+        self.delta['new_original_function_sha256'][label] = B.DIRECTORY.sha(self.combined[label])
+        result = self.project(**args)
+        self.assertIn('boom_batch_literal_load_11_31', result['batch']['imports'])
+
     def test_initialized_owner_rejects_missing_or_reordered_storage(self):
         args = self.initialized_owner()
         storage = args['class_storage']
@@ -769,6 +874,41 @@ class ReadyBatchTests(unittest.TestCase):
         self.machine.update(assembly_emitted=1, diagnostic_replacements_required=['boom_m1100'])
         self.delta.update(new_method_ids=[1100], removed_diagnostic_symbols=[])
         return sources
+
+    def direct_constructor(self, only=False):
+        sources = self.only_constructor() if only else self.constructor_sources()
+        sources['pending']['rows'] = []
+        sources['pending_source'] = B.PENDING.CANONICAL._canonical_pending([])
+        self.delta['removed_diagnostic_symbols'].append('boom_m1100')
+        self.diagnostics += stop(1100) + 'boom_diagnostic_row1100 DWORD 1100,1,11,1100,0,0\n'
+        return sources
+
+    def test_direct_constructor_retires_from_general_diagnostics(self):
+        result = self.project(constructor_sources=self.direct_constructor())
+        self.assertEqual(result['batch']['constructor_retired'], [])
+        self.assertEqual(result['batch']['retired'], ['boom_m1000', 'boom_m1100'])
+        self.assertEqual(result['constructors']['ordinary_stops'], ['boom_m1100'])
+        self.assertEqual(result['constructors']['update']['added_ready_indices'], [0])
+        self.assertEqual(result['directory']['row_counts']['ready'], 1)
+
+    def test_direct_constructor_only_keeps_method_handle_directory(self):
+        result = self.project(constructor_sources=self.direct_constructor(only=True))
+        self.assertIsNone(result['promotion'])
+        self.assertEqual(result['batch']['retired'], ['boom_m1100'])
+        self.assertNotIn('boom_m1100 PROC', result['diagnostics'])
+        self.assertIn('boom_m1000 PROC', result['diagnostics'])
+
+    def test_direct_constructor_needs_frontier_and_matching_row(self):
+        sources = self.direct_constructor()
+        original = self.diagnostics
+        for changed in ('', '1100,1,12,1100,0,0', '1100,1,11,1101,0,0'):
+            self.diagnostics = original.replace('1100,1,11,1100,0,0', changed)
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.project(constructor_sources=sources)
+        self.diagnostics = original
+        self.delta['removed_diagnostic_symbols'].remove('boom_m1100')
+        with self.assertRaisesRegex(ValueError, 'direct constructor diagnostic'):
+            self.project(constructor_sources=sources)
 
     def test_constructor_only_preserves_ordinary_directory_and_stops(self):
         sources = self.only_constructor()

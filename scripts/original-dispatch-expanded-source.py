@@ -322,6 +322,37 @@ def _inherited_default(sources, record, raw, signature, selected, resolver):
     return uid
 
 
+def _comparator_equals(sources, receiver, raw, interface, selected):
+    """Comparator declares equals, but its generated implementations inherit Object.equals."""
+    plan, typ = receiver['contract'], receiver['type']
+    root = sources.lookup('bootstrap', 'java/lang/Object')
+    signature = ('equals', '(Ljava/lang/Object;)Z')
+    require(root and root['name'] == raw.parent == 'java/lang/Object'
+            and root['id'] == typ['parent_component'] == receiver['class_mirror']['superclass']
+            and interface['name'] == 'java/util/Comparator'
+            and (plan['sam_name'], plan['sam_descriptor']) == ('compare', '(Ljava/lang/Object;Ljava/lang/Object;)I')
+            and all(cls['origin']['loader'] == 'bootstrap' and cls['origin']['source_id'] == 'jdk:java.base'
+                    and not cls['origin'].get('generated') and not cls['origin'].get('transformed')
+                    for cls in (interface, root))
+            and not any((m['name'], m['descriptor']) == signature for m in raw.methods + receiver['methods']),
+            'Expected an unshadowed Comparator.equals with original Object superclass')
+    member = T.C.source_member(sources, root, *signature)
+    if 'marker_interface' in plan:
+        expected = plan.get('object_equals')
+    else:
+        proof = plan.get('comparator_declarations', {})
+        require(typ['ancestors'] == sorted({root['id'], interface['id']})
+                and proof.get('equals') == T.C.source_member(sources, interface, *signature),
+                'Different Comparator declaration or ancestry')
+        expected = proof.get('inherited')
+    require(expected == member and member['access'] == 1 and member['code_sha256']
+            and selected and selected.get(str(member['method'])) == dict(
+                class_id=root['id'], name=signature[0], descriptor=signature[1],
+                source_sha256=member['class_sha256'], code_sha256=member['code_sha256']),
+            'Missing or changed selected Object.equals')
+    return member['method']
+
+
 def interface_extension(sources, table, sites, records, *, selected_methods=None):
     """Reconstruct generated implementations without filtering the original receiver set."""
     owner, signature, abstract = interface_method(sources, table, sites)
@@ -384,12 +415,18 @@ def interface_extension(sources, table, sites, records, *, selected_methods=None
             rows.append(dict(receiver=cid, target=uid, error=0))
             inputs.append(ref)
             continue
-        require((plan['sam_name'], plan['sam_descriptor']) == signature,
-                'Generated receiver must implement the original SAM')
         if 'marker_interface' in plan or raw.interfaces != [direct['name']]:
             if comparator is None:
                 comparator = _load('serializable-comparator-source')
             _serializable_comparator(sources, record, blob, comparator)
+        if (signature == ('equals', '(Ljava/lang/Object;)Z') and owner == declared
+                and direct['name'] == 'java/util/Comparator'):
+            uid = _comparator_equals(sources, record, raw, resolved, selected_methods)
+            rows.append(dict(receiver=cid, target=uid, error=0))
+            inputs.append(ref)
+            continue
+        require((plan['sam_name'], plan['sam_descriptor']) == signature,
+                'Generated receiver must implement the original SAM')
         matches = [m for m in record['methods'] if (m['name'], m['descriptor']) == signature]
         definitions = [m for m in raw.methods if (m['name'], m['descriptor']) == signature]
         require(len(matches) == len(definitions) == 1, 'One declared generated SAM is required')
