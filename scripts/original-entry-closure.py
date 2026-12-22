@@ -107,6 +107,81 @@ def dependency_requests(sources, selected, methods, units, adapters, unresolved)
     return dict(requests=rows, targets=sorted(receivers), receivers=receivers, methods=sorted(direct), origins=origins)
 
 
+def cohort_requests(sources, previous, methods, units, cohort):
+    """Reconcile a selector pass with emitted objects before compiling the next batch.
+
+    The selector may list a method both as a direct dependency and as a lazy
+    receiver target. Only original bytecode enters the compiler. Keep native
+    declarations visible so callers cannot mistake an empty queue for closure.
+    """
+    current = set(_uids((m['UID'] for m in methods), 'compiled caller'))
+    requested = set(_uids(cohort['requested'], 'selector input'))
+    require(current == requested and not cohort['differences'] and not any(cohort['native'].values()),
+            'Different selector roots or implicit native additions')
+    known = previous['selected_methods']
+    by_uid = {u['UID']: u for u in units}
+    require(len(units) == len(by_uid) and by_uid.keys() == current, 'Missing or duplicate compiled object')
+    selected = cohort['methods']
+    require(all(isinstance(k, str) and re.fullmatch('0|[1-9][0-9]*', k) for k in selected),
+            'Invalid selector method key')
+    ids = set(_uids(map(int, selected), 'selector method'))
+    require(current <= ids and known.keys().isdisjoint(selected), 'Incomplete or overlapping method selection')
+    for method in methods:
+        uid = method['UID']
+        unit = by_uid[uid]
+        identity = dict(class_id=method['Class'], name=method['name'], descriptor=method['descriptor'],
+                        source_sha256=method['Class_SHA256'], code_sha256=method['Code_SHA256'])
+        require(selected[str(uid)] == identity and unit['complete_COFF_equal']
+                and unit['assembly']['digest']['sha256'] == method['assembly_SHA256']
+                and sorted(unit['exports']) == [f'boom_m{uid}', f'boom_m{uid}_body'],
+                'Replayed method or object changed')
+
+    labels = cohort['lazy']
+    require(all(isinstance(n, str) and re.fullmatch(r'boom_m(0|[1-9][0-9]*)', n) for n in labels),
+            'Invalid deferred method symbol')
+    lazy = set(_uids((int(n[6:]) for n in labels), 'deferred method'))
+    require(lazy.isdisjoint(current) and all(str(uid) not in known for uid in lazy),
+            'Deferred method already available')
+    additional = ids - current
+    pending = additional | lazy
+    owners = {}
+    for cls in sources.classes:
+        for slot, uid in enumerate(cls['method_ids']):
+            if uid in pending:
+                require(uid not in owners, 'Duplicate original declaration')
+                owners[uid] = cls, slot
+    require(owners.keys() == pending, 'Missing original declaration')
+    requests, deferred, origins = [], {}, {}
+    for uid in sorted(pending):
+        cls, slot = owners[uid]
+        origin = cls['origin']
+        require(not origin.get('generated') and re.fullmatch('[0-9a-f]{64}', origin['sha256']),
+                'Expected original class for deferred method')
+        raw = sources.raw(cls)
+        require(raw.name == cls['name'] and len(raw.methods) == len(cls['method_ids']),
+                'Different original declaration inventory')
+        method = raw.methods[slot]
+        name, flags = method['name'], method['access']
+        if uid in lazy:
+            require(not flags & 0x0a and name not in ('<init>', '<clinit>'), 'Expected virtual method')
+        code = raw.code(method)
+        origins[uid] = dict(owner=cls['name'], slot=slot, class_id=cls['id'], source_sha256=origin['sha256'],
+                            direct=uid in additional, virtual=uid in lazy)
+        if flags & 0x100:
+            require(code is None and uid not in additional and not flags & 0x400,
+                    'Inconsistent native declaration')
+            deferred[uid] = dict(owner=cls['name'], name=name, descriptor=method['descriptor'], flags=flags)
+            continue
+        require(code and code['bytes'] and not flags & 0x400, 'Original Java body required')
+        item = dict(class_id=cls['id'], name=name, descriptor=method['descriptor'],
+                    source_sha256=origin['sha256'], code_sha256=sha256(code['bytes']).hexdigest())
+        if uid in additional:
+            require(selected[str(uid)] == item, 'Original dependency differs from selector')
+        requests.append(_request(uid, item))
+    return dict(requests=requests, deferred=deferred, origins=origins, additional=sorted(additional),
+                delayed=sorted(lazy - additional), linked=False, executed=False)
+
+
 def walk(roots, select, *, max_methods=4096):
     """Call select(tuple_of_explicit_UIDs) until both kinds of dependency close.
 

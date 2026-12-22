@@ -31,6 +31,80 @@ def step(ids, lazy=()):
                 new_native_selections={'other': []}, constructors=constructors)
 
 
+class CohortRequests(unittest.TestCase):
+    def setUp(self):
+        self.cls = dict(id=4, name='game/Work', method_ids=[1, 2, 3, 4, 5], origin=dict(sha256='c' * 64))
+        self.raw = SimpleNamespace(name=self.cls['name'], code=lambda method: method['code'], methods=[
+            dict(name='work' + str(uid), descriptor='()V', access=257 if uid == 5 else 1,
+                 code=None if uid == 5 else dict(bytes=b'\xb1')) for uid in range(1, 6)])
+        self.sources = SimpleNamespace(classes=[self.cls], raw=lambda cls: self.raw)
+        digest = sha256(b'\xb1').hexdigest()
+        self.methods = [dict(UID=1, Class=4, name='work1', descriptor='()V', Class_SHA256='c' * 64,
+                             Code_SHA256=digest, assembly_SHA256='e' * 64)]
+        self.units = [dict(UID=1, assembly=dict(digest=dict(sha256='e' * 64)), complete_COFF_equal=True,
+                           exports=['boom_m1', 'boom_m1_body'])]
+        self.previous = dict(selected_methods={'7': {}})
+        selected = {str(uid): dict(class_id=4, name='work' + str(uid), descriptor='()V',
+                                   source_sha256='c' * 64, code_sha256=digest) for uid in (1, 2, 3)}
+        self.cohort = dict(methods=selected, requested=[1], lazy=['boom_m5', 'boom_m3', 'boom_m4'],
+                           differences=[], native={'other': []})
+
+    def collect(self):
+        return X.cohort_requests(self.sources, self.previous, self.methods, self.units, self.cohort)
+
+    def test_shared_direct_and_virtual_dependency_compiled_once(self):
+        plan = self.collect()
+        self.assertEqual([r['method_id'] for r in plan['requests']], [2, 3, 4])
+        self.assertEqual(plan['additional'], [2, 3])
+        self.assertEqual(plan['delayed'], [4, 5])
+        self.assertEqual(plan['deferred'], {5: dict(owner='game/Work', name='work5', descriptor='()V', flags=257)})
+        self.assertEqual(plan['origins'][3], dict(owner='game/Work', slot=2, class_id=4,
+                         source_sha256='c' * 64, direct=True, virtual=True))
+        self.assertFalse(plan['linked'] or plan['executed'])
+
+    def test_native_only_is_still_pending(self):
+        self.cohort['methods'] = {'1': self.cohort['methods']['1']}
+        self.cohort['lazy'] = ['boom_m5']
+        result = self.collect()
+        self.assertFalse(result['requests'])
+        self.assertIn(5, result['deferred'])
+
+    def test_reject_reused_or_malformed_lazy_symbols(self):
+        for entry in ('boom_m7', 'boom_m1', 'boom_m04', 'boom_m3', 'boom_m19', 'boom_class4'):
+            with self.subTest(entry=entry):
+                self.cohort['lazy'].append(entry)
+                self.assertRaises(ValueError, self.collect)
+                self.cohort['lazy'].pop()
+
+    def test_check_compiled_objects_and_selector_inputs(self):
+        for row, key, wrong in ((self.cohort, 'requested', [1, 1]), (self.cohort, 'differences', ['changed']),
+                                (self.cohort, 'native', {'implicit': [7]}), (self.units[0], 'exports', ['boom_m1']),
+                                (self.units[0], 'complete_COFF_equal', False), (self.methods[0], 'Class', 3),
+                                (self.methods[0], 'assembly_SHA256', 'a' * 64),
+                                (self.cohort['methods']['2'], 'code_sha256', 'b' * 64)):
+            with self.subTest(key=key):
+                before = row[key]
+                row[key] = wrong
+                self.assertRaises(ValueError, self.collect)
+                row[key] = before
+
+    def test_forbid_missing_or_ambiguous_owner(self):
+        self.cls['method_ids'][0] = 3
+        self.assertRaises(ValueError, self.collect)
+        self.cls['method_ids'][0] = 1
+        self.cls['origin']['generated'] = True
+        self.assertRaises(ValueError, self.collect)
+
+    def test_no_bytecode_fallback_for_virtual_target(self):
+        row = self.raw.methods[3]
+        for flags in (2, 8, 257, 1025):
+            with self.subTest(flags=flags):
+                row['access'] = flags
+                self.assertRaises(ValueError, self.collect)
+        row.update(access=1, code=None)
+        self.assertRaises(ValueError, self.collect)
+
+
 class DependencyRequests(unittest.TestCase):
     def setUp(self):
         cls = dict(id=7, name='example/Jobs', method_ids=[10, 11, 12],

@@ -108,6 +108,47 @@ def plan(states, storage, constructors, ready_indices, static_model, code_export
                 fields=fields, field_count=len(static_model['rows']), constructors=sites)
 
 
+def _descriptor(image, symbols, cid, call, failure):
+    desc = symbols[f'boom_class{cid}']
+    entry = struct.pack('<2Q', image.base + desc, 0)
+    expected = struct.pack('<4IQ2I4Q', 0x434c4153, 2, 0, 0, image.base + symbols[call],
+                           cid, 0, 0, 0, 0, image.base + symbols[failure])
+    require(image.at(symbols[CLASS_MAP] + cid * 16, len(entry)) == entry, 'Class map mismatch')
+    require(image.at(desc, len(expected)) == expected, 'Class descriptor mismatch')
+
+
+def verify_retained_descriptor(image, symbols, state, *, span, span_count):
+    """Check one previously selected descriptor in a mixed code/data object.
+
+    The caller supplies resolved RVAs and the verified provider span count from
+    the same image. Initializer code and constructor readiness are separate checks.
+    """
+    cid = state['class_id']
+    require(type(cid) is int and 0 <= cid <= 0xffffffff and state['diagnostic'] is None
+            and state['initializer'] is None and state['fields'] == [] and state['dependencies'],
+            'Expected an original dependency-only Class')
+    call = f'boom_batch_initialize_{cid}'
+    failure = f'boom_batch_class_failure_root{cid}'
+    table = 'boom_selected_provider_root_spans'
+    required = {CLASS_MAP, f'boom_class{cid}', call, failure, span, table}
+    require(required <= symbols.keys() and all(type(symbols[n]) is int and symbols[n] > 0 for n in required),
+            'Incomplete retained Class symbol map')
+    require(type(span_count) is int and span_count > 0, 'Missing provider root spans')
+    _descriptor(image, symbols, cid, call, failure)
+    root, start = symbols[failure], symbols[span]
+    require(start % 8 == root % 8 == 0 and start <= root, 'Misaligned retained failure root')
+    spans = image.at(symbols[table], 16 * span_count)
+    require(len(spans) == 16 * span_count, 'Incomplete provider root span table')
+    matches = [(i, address, cells) for i, (address, cells) in enumerate(struct.iter_unpack('<QQ', spans))
+               if address <= image.base + root < address + 8 * cells]
+    require(len(matches) == 1 and matches[0][1] == image.base + start,
+            'Retained failure root must have exactly one registered owner')
+    index, _, count = matches[0]
+    require(image.initial_zero(root, 8), 'Retained failure root must start zeroed')
+    return dict(class_id=cid, descriptor=f'boom_class{cid}', initializer=call, root=failure,
+                span_index=index, span=span, count=count, offset_cells=(root - start) // 8)
+
+
 def verify_linked(image, symbols, model):
     """Validate the complete new Class records, field bindings, root tail and constructor sites."""
     require(set(model['symbols']) <= symbols.keys(), 'Incomplete initializer symbol map')
@@ -126,10 +167,7 @@ def verify_linked(image, symbols, model):
     for i, name in enumerate(model['roots']):
         require(symbols[name] == tail + i * 8, 'Root storage moved away from its registered index')
     for record in model['descriptors']:
-        cid = record['cid']
-        desc = symbols[f'boom_class{cid}']
-        exact(symbols[CLASS_MAP] + cid * 16, '2Q', base + desc, 0)
-        exact(desc, '4IQ2I4Q', 0x434c4153, 2, 0, 0, va(record['call']), cid, 0, 0, 0, 0, va(record['failure']))
+        _descriptor(image, symbols, record['cid'], record['call'], record['failure'])
     pool = symbols[POOL]
     exact(pool, '3I', 0x54534655, 1, 128)
     exact(pool + 24, '3Q', va(FIELDS), va(ROOTS), va(COUNT))

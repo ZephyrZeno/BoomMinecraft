@@ -71,6 +71,36 @@ class LinkedInitializer(unittest.TestCase):
     def test_linked(self):
         self.assertEqual(self.check_image(), dict(classes=1, new_roots=2, static_bindings=2, constructors=1))
 
+    def retained(self):
+        state = dict(class_id=1, diagnostic=None, fields=[], dependencies=[2], initializer=None)
+        self.names.update(boom_selected_provider_root_spans=672, retained_roots=96)
+        self.image.put(672, '2Q', self.image.base + 96, 4)
+        return lambda: M.verify_retained_descriptor(self.image, self.names, state,
+                                                    span='retained_roots', span_count=2)
+
+    def test_retained_descriptor_uses_registered_failure_cell(self):
+        self.assertEqual(self.retained()(), dict(class_id=1, descriptor='boom_class1',
+            initializer='boom_batch_initialize_1', root='boom_batch_class_failure_root1', span_index=0,
+            span='retained_roots', count=4, offset_cells=3))
+
+    def test_reject_duplicate_and_short_provider_spans(self):
+        check = self.retained()
+        self.image.put(688, '2Q', self.image.base + 120, 1)
+        self.assertRaises(ValueError, check)
+        self.image.put(688, '2Q', 0, 0)
+        self.image.put(680, 'Q', 3)
+        self.assertRaises(ValueError, check)
+
+    def test_reject_changed_map_descriptor_pointer_or_failure_root(self):
+        check = self.retained()
+        for offset in (48, 56, 120, 160, 176, 184, 216):
+            with self.subTest(offset=offset):
+                self.image.data[offset] ^= 1
+                self.assertRaises(ValueError, check)
+                self.image.data[offset] ^= 1
+        del self.names['boom_batch_initialize_1']
+        self.assertRaises(ValueError, check)
+
     def dependency_only(self):
         reference = path.with_name('verify-batch-class-state.py')
         loader = importlib.util.spec_from_file_location('reference_class_init', reference)
