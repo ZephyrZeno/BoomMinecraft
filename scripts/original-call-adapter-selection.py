@@ -1,4 +1,4 @@
-"""Select original dispatch and StringConcatFactory adapters for an emitted Java batch.
+"""Select dispatch, array clone and StringConcatFactory adapters for an emitted Java batch.
 
 Existing tables are compared in full. The caller must verify their addresses in
 the native image and link the new code and data before executing the batch.
@@ -23,7 +23,11 @@ T = DISPATCH.T
 CONCAT = _load('original-concat-data-source')
 require = T.require
 MAPS = ('selected_dispatch_sites', 'selected_dispatch_tables', 'selected_dispatch_data_sha256',
-        'selected_String_concat_sites', 'selected_concat_data_sha256', 'selected_function_sha256')
+        'selected_String_concat_sites', 'selected_concat_data_sha256', 'selected_function_sha256',
+        'selected_array_clone_contracts')
+CLONE_DESC = '()Ljava/lang/Object;'
+CLONE_POOL = ('boom_batch_array_clone_pool DWORD 041434C50h,1\n'
+              ' QWORD OFFSET boom_heap_ptr,OFFSET boom_runtime_type_map,0\n')
 
 
 def _digest(text):
@@ -49,10 +53,17 @@ def requests(methods, missing):
             op, cp = item['opcode'], item['constant']
             require(item['caller_method'] == uid and item['caller_class'] == cid
                     and op in (182, 185, 186) and 0 < cp <= 65535
-                    and item['kind'] == ('invokedynamic' if op == 186 else 'virtual_dispatch')
                     and label == f'boom_batch_call_{cid}_{cp}_{op}', 'Invalid original adapter binding')
             identity = {key: item[key] for key in ('caller_class', 'constant', 'opcode', 'descriptor')}
-            if op != 186:
+            if item['kind'] == 'array_clone':
+                require(op == 182 and item['descriptor'] == CLONE_DESC and item['resolved_method'] is None
+                        and type(item.get('array_type')) is int and item['array_type'] >= 0,
+                        'Expected a typed invokevirtual array clone')
+                identity['array_type'] = item['array_type']
+            elif op == 186:
+                require(item['kind'] == 'invokedynamic', 'Invalid dynamic adapter binding')
+            else:
+                require(item['kind'] == 'virtual_dispatch', 'Invalid virtual adapter binding')
                 identity.update(dispatch=item['dispatch'], resolved_method=item['resolved_method'])
             row = rows.setdefault(label, dict(identity=identity, class_sha256=method['Class_SHA256'], callers=set()))
             require(row['identity'] == identity and row['class_sha256'] == method['Class_SHA256'],
@@ -76,19 +87,90 @@ def requests(methods, missing):
     return rows, positions
 
 
-def _concat_sites(contract, labels):
+def _indexed_sites(contract, labels):
     found = {}
     with ZipFile(T.A.checked(contract['index'])) as archive:
-        require(archive.namelist() == ['sites.jsonl'], 'Unexpected concat index')
+        require(archive.namelist() == ['sites.jsonl'], 'Unexpected call site index')
         with archive.open('sites.jsonl') as stream:
             for line in stream:
                 site = json.loads(line)
                 name = site['label']
                 if name in labels:
-                    require(name not in found, 'Duplicate concat site')
+                    require(name not in found, 'Duplicate call site')
                     found[name] = site
-    require(found.keys() == labels, 'Missing concat site')
+    require(found.keys() == labels, 'Missing call site')
     return found
+
+
+def _concat_sites(contract, labels):
+    return _indexed_sites(contract, labels)
+
+
+def _clone_body(name, array_type):
+    return (f'{name} PROC\n lea r8,boom_batch_array_clone_pool\n lea r9,boom_t{array_type}\n'
+            f' jmp boom_array_clone\n{name} ENDP\n')
+
+
+def _clone_sites(sources, previous, labels, inputs):
+    """Reuse the original clone pool only after verifying its ABI and native implementation."""
+    contract = sources.summary['array_clone']
+    spec = contract['contract']
+    native = Path(__file__).resolve().parents[1] / 'native/runtime/array_clone.asm'
+    require((contract['abi'], contract['context_bytes']) == (1, 32)
+            and (spec['pool_abi'], spec['heap_abi'], spec['runtime_map_abi']) == (1, 1, 2)
+            and spec['kernel_sha256'] == sha256(native.read_bytes()).hexdigest()
+            and previous.get('selected_array_clone_pool_sha256') == _digest(CLONE_POOL),
+            'Array clone requires the installed pool and matching assembly kernel')
+    pool = contract['units'][spec['pool_unit']]['assembly']
+    require(T.A.checked(pool).read_text('ascii').count(CLONE_POOL) == 1, 'Original clone pool differs')
+    inputs.extend([pool, contract['index']])
+    return _indexed_sites(contract, labels)
+
+
+def _verify_clone(sources, current, site, row):
+    """Check the array owner through the caller loader and replay all original callers."""
+    cid, cp = site['caller_class'], site['constant']
+    host = sources.classes[cid]
+    raw = sources.raw(host)
+    require(host['id'] == cid and host['origin']['sha256'] == site['class_sha256']
+            and cp < len(raw.cp) and raw.cp[cp] and raw.cp[cp][0] == 10, 'Original array Methodref required')
+    member = raw.member(cp)
+    owner = member['owner']
+    require(owner.startswith('[') and member['name'] == 'clone' and member['descriptor'] == CLONE_DESC
+            and member['interface'] is False, 'Array clone must reference the original array class')
+    array = sources.ty(host['origin']['loader'], owner)
+    require(array is not None and array['id'] == site['array_type'], 'Array clone component loader differs')
+    callers = []
+    for uid, method in zip(host['method_ids'], raw.methods, strict=True):
+        code = raw.code(method)
+        if code is None or not any(op['opcode'] == 182 and op['operand']['Constant'] == cp
+                                   for op in T.C.I.stream(code['bytes'])):
+            continue
+        callers.append(uid)
+        require(current['selected_methods'].get(str(uid)) == dict(
+            class_id=cid, name=method['name'], descriptor=method['descriptor'],
+            code_sha256=sha256(code['bytes']).hexdigest(), source_sha256=site['class_sha256']),
+            'Original array clone caller differs from the selected method')
+    require(callers == site['caller_methods'] and set(callers) == row['callers'],
+            'Missing or extra original array clone caller')
+
+
+def clone_imports(contracts, methods, units):
+    """A selected clone consumes a pool and an array type, never a receiver table."""
+    if not contracts:
+        return set()
+    rows, _ = requests(methods, list(contracts))
+    imports = {'boom_batch_array_clone_pool', 'boom_array_clone'}
+    for label, site in contracts.items():
+        row = rows[label]
+        require('array_type' in row['identity'] and site['label'] == label
+                and all(site[k] == v for k, v in row['identity'].items())
+                and site['class_sha256'] == row['class_sha256']
+                and site['caller_methods'] == sorted(row['callers'])
+                and {u['UID'] for u in units if label in u['imports']} == row['callers'],
+                'Array clone site differs from its original Code or machine callers')
+        imports.add('boom_t' + str(site['array_type']))
+    return imports
 
 
 def _dispatch_body(name, table):
@@ -100,8 +182,9 @@ def select(sources, previous, methods, missing):
     """Extend the selection of caller methods without changing the parent or its receiver sets."""
     rows, positions = requests(methods, missing)
     require(previous['dispatch_rows_pruned'] is False, 'Complete dispatch tables required')
-    current = dict(previous, **{key: previous[key].copy() for key in MAPS})
+    current = dict(previous, **{key: previous.get(key, {}).copy() for key in MAPS})
     concat = {name for name, row in rows.items() if row['identity']['opcode'] == 186}
+    clones = {name for name, row in rows.items() if 'array_type' in row['identity']}
     dynamic, virtual = sources.summary['string_concat'], sources.summary['dispatch']
     cache = T.B.Sources()
     reader = T.D.Dispatch(virtual, cache)
@@ -109,19 +192,27 @@ def select(sources, previous, methods, missing):
     procedures, retained, inputs = {}, set(), []
     if concat:
         inputs.append(dynamic['index'])
-    if rows.keys() - concat:
+    if clones:
+        sites.update(_clone_sites(sources, previous, clones, inputs))
+    if rows.keys() - concat - clones:
         T.A.checked(virtual['index'])
         inputs.append(virtual['index'])
     for name, row in sorted(rows.items()):
         require(name not in current['selected_function_sha256']
                 and name not in current['selected_dispatch_sites']
-                and name not in current['selected_String_concat_sites'], 'Adapter already installed')
-        site = sites[name] if name in concat else reader.site(name)
-        require(site['diagnostic'] is None and site['label'] == name
+                and name not in current['selected_String_concat_sites']
+                and name not in current['selected_array_clone_contracts'], 'Adapter already installed')
+        site = sites[name] if name in sites else reader.site(name)
+        require((name in clones or 'diagnostic' in site) and site.get('diagnostic') is None
+                and site['label'] == name
                 and all(site[k] == v for k, v in row['identity'].items())
                 and site['class_sha256'] == row['class_sha256']
                 and row['callers'] <= set(site['caller_methods']), 'Source record differs from emitted call')
-        if name in concat:
+        if name in clones:
+            _verify_clone(sources, current, site, row)
+            current['selected_array_clone_contracts'][name] = site
+            code, contract = _clone_body(name, site['array_type']), sources.summary['array_clone']
+        elif name in concat:
             current['selected_String_concat_sites'][name] = site
             data, code = CONCAT.V.body(name, site['plan'], dynamic['bootstrap']['class_id'],
                                        dynamic['source_layout']).split('.code\n')

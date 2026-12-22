@@ -24,6 +24,7 @@ CONSTRUCTORS = load('original-constructor-family-linked')
 PENDING = load('original-constructor-pending-retirement-batch-source')
 RUNTIME = load('original-runtime-dispatch-source')
 CONCAT = load('original-concat-data-source')
+ADAPTERS = load('original-call-adapter-selection')
 BATCH_SOURCE = load('batch-source')
 require = DIRECTORY.need
 
@@ -379,6 +380,75 @@ def _concat_imports(additions, proof, contract, methods, units):
     return required | set(pools)
 
 
+def adapter_assembly(adapters, methods, units, *, concat_contract=None):
+    """Render selected call entries as a separate MASM unit with explicit external data."""
+    additions = adapters['additions']
+    virtual = additions.get('selected_dispatch_sites', {})
+    clones = additions.get('selected_array_clone_contracts', {})
+    concat = additions.get('selected_String_concat_sites', {})
+    labels = set(virtual) | set(clones) | set(concat)
+    bodies = adapters['procedures']
+    require(labels and len(labels) == len(virtual) + len(clones) + len(concat)
+            and labels == bodies.keys() == additions['selected_function_sha256'].keys(),
+            'Expected one checked procedure per original call adapter')
+    rows, positions = ADAPTERS.requests(methods, sorted(labels))
+    require(positions == adapters['positions'], 'Original adapter positions differ')
+    callers = {name: set() for name in labels}
+    require(len(methods) == len(units) == len({m['UID'] for m in methods})
+            and {u['UID'] for u in units} == {m['UID'] for m in methods},
+            'Caller object inventory differs from original methods')
+    for unit in units:
+        require(unit['complete_COFF_equal'], 'Unverified adapter caller object')
+        for label in labels.intersection(unit['imports']):
+            callers[label].add(unit['UID'])
+    for name, site in (virtual | clones | concat).items():
+        row = rows[name]
+        require(site['label'] == name and row['class_sha256'] == site['class_sha256']
+                and all(site.get(k) == value for k, value in row['identity'].items())
+                and callers[name] == row['callers'] <= set(site['caller_methods'])
+                and sha256(bodies[name].encode('ascii')).hexdigest() == additions['selected_function_sha256'][name],
+                'Adapter assembly, source or caller object mismatch')
+    functions, data = set(), set()
+    if virtual:
+        tables = additions.get('selected_dispatch_tables', {})
+        used = {str(site['table']) for site in virtual.values()}
+        require(tables.keys() <= used and sorted(used - tables.keys()) == adapters['retained_tables'],
+                'Unexpected new or retained dispatch table')
+        expected = {'boom_batch_vconstraints_' + label for label in virtual}
+        expected.update('boom_batch_vtable' + key for key in tables)
+        proof = adapters['dispatch_data']
+        require(proof and proof['complete_cached_data_replay'] and not proof['receiver_pruning']
+                and not proof['unselected_target_UIDs'] and set(proof['tables']) == tables.keys()
+                and set(proof['sites']) == virtual.keys() and set(proof['exports']) == expected,
+                'Incomplete receiver tables or dispatch data')
+        for label, site in virtual.items():
+            require(site['diagnostic'] is None and bodies[label] == ADAPTERS._dispatch_body(label, site['table']),
+                    'Dispatch entry must use its original table and constraints')
+        functions.add('boom_batch_virtual_invoke')
+        data.update(expected)
+        data.update('boom_batch_vtable' + key for key in adapters['retained_tables'])
+    if clones:
+        for label, site in clones.items():
+            require(bodies[label] == ADAPTERS._clone_body(label, site['array_type']),
+                    'Array clone entry uses a different type')
+        functions.add('boom_array_clone')
+        data.update(ADAPTERS.clone_imports(clones, methods, units) - functions)
+    needed = _concat_imports(additions, adapters['concat_data'], concat_contract, methods, units)
+    if concat:
+        pools = {name + '_pool' for name in concat}
+        pools.add('boom_class' + str(concat_contract['bootstrap']['class_id']))
+        require(pools <= needed, 'Missing concat bootstrap or pool')
+        data.update(pools)
+        functions.update(needed - pools)
+    require(not functions & data and not labels & (functions | data), 'Conflicting adapter symbol roles')
+    text = ('option casemap:none\n' + ''.join(f'EXTERN {n}:BYTE\n' for n in sorted(data))
+            + ''.join(f'EXTERN {n}:PROC\n' for n in sorted(functions))
+            + ''.join(f'PUBLIC {n}\n' for n in sorted(labels))
+            + '.code\n' + '\n'.join(bodies[n] for n in sorted(labels)) + '\nEND\n')
+    return dict(assembly=text, imports=sorted(functions | data), exports=sorted(labels),
+                positions=positions, linked=False, executed=False)
+
+
 def _method_procedures(selection, combined, proof, new):
     """Keep call stubs out of the method directory and check their complete dispatch sequence."""
     if proof is None:
@@ -529,14 +599,21 @@ def _implicit_classes(delta, methods, storage):
     cells, thunks, dependencies, hidden = set(), set(), set(), set()
     for state in states:
         cid, init = state['class_id'], state['initializer']
-        require(init and init['assembly_emitted'] and init['method'] in initializers
-                and state['diagnostic'] is None and not state.get('vm_post_initializer'),
-                'Missing implicit original initializer')
-        method = initializers[init['method']]
-        require(method['Class'] == cid and method['access'] & 8 and method['descriptor'] == '()V'
-                and method['Class_SHA256'] == state['source_sha256']
-                and method['Code_SHA256'] == init['code_sha256'], 'Different initializer source')
-        hidden.add(f"boom_m{init['method']}")
+        require(state['diagnostic'] is None and not state.get('vm_post_initializer'),
+                'Unsupported class initialization')
+        if init is None:
+            # The generated thunk still initializes dependencies and assigns
+            # ConstantValue fields. REPLAY checks its entire instruction sequence.
+            require(state['dependencies'] or any(f['constant'] is not None for f in state['fields']),
+                    'Missing implicit original initializer')
+        else:
+            require(init and init['assembly_emitted'] is True and init['method'] in initializers,
+                    'Missing implicit original initializer')
+            method = initializers[init['method']]
+            require(method['Class'] == cid and method['access'] & 8 and method['descriptor'] == '()V'
+                    and method['Class_SHA256'] == state['source_sha256']
+                    and method['Code_SHA256'] == init['code_sha256'], 'Different initializer source')
+            hidden.add(f"boom_m{init['method']}")
         thunks.add(f'boom_batch_initialize_{cid}')
         cells.add(f'boom_class{cid}')
         for dep in state['dependencies']:
@@ -555,7 +632,7 @@ def _implicit_classes(delta, methods, storage):
                 roots.append(label)
             (references if field['reference'] else scalars).append(dict(class_id=cid, field=field))
         roots.append(f'boom_batch_class_failure_root{cid}')
-    require(len(hidden) == len(initializers) == len(states)
+    require(len(hidden) == len(initializers)
             and references == delta['new_static_reference_fields'] and scalars == delta['new_static_scalar_fields']
             and roots == storage['root_symbols'] and sorted(cells | set(roots)) == storage['provided_data_symbols']
             and len(roots) == storage['ordinary_roots_after'] - storage['ordinary_roots_before']
@@ -629,7 +706,12 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
     concat = additions.get('selected_String_concat_sites', {})
     if concat:
         allowed.update(('selected_String_concat_sites', 'selected_concat_data_sha256'))
-    adapters = sites.keys() | concat.keys()
+    clones = additions.get('selected_array_clone_contracts', {})
+    if clones:
+        allowed.add('selected_array_clone_contracts')
+        require(clones.keys().isdisjoint(sites) and clones.keys().isdisjoint(concat),
+                'An array clone cannot share a dispatch or concat procedure')
+    adapters = sites.keys() | concat.keys() | clones.keys()
     if sites:
         allowed.update(('selected_dispatch_sites', 'selected_dispatch_data_sha256'))
     if sites and additions.get('selected_dispatch_tables'):
@@ -685,6 +767,7 @@ def plan(delta, machine, methods, *, retained_literals=None, inline_handlers=Non
     imports.update(needed)
     external.update(needed - exports)
     external.update(_dispatch_imports(additions, retained_dispatch, methods, machine['units']))
+    external.update(ADAPTERS.clone_imports(clones, methods, machine['units']))
     _check_literal_imports(literals, retained_literals, methods, machine['units'])
     _check_inline_handlers(handlers, inline_handlers, methods, machine['units'])
     _separate_handlers(external, inline_handlers, methods, machine['units'])
@@ -756,6 +839,12 @@ def project(delta, machine, methods, selection, replayed, combined, *,
         require(selection['selected_dispatch_sites'].get(label) == site, 'Selected dispatch site differs')
     new = delta['source_map_additions'].get('selected_dispatch_tables', {})
     procedures = _method_procedures(selection, combined, retained_dispatch, new)
+    clones = delta['source_map_additions'].get('selected_array_clone_contracts', {})
+    if clones:
+        require(selection.get('selected_array_clone_pool_sha256') == ADAPTERS._digest(ADAPTERS.CLONE_POOL)
+                and all(selection['selected_array_clone_contracts'].get(label) == site
+                        for label, site in clones.items()), 'Selected array clone contract or pool differs')
+        procedures = {k: v for k, v in procedures.items() if k not in clones}
     if concat_data:
         for key in ('selected_String_concat_sites', 'selected_concat_data_sha256'):
             for label, value in delta['source_map_additions'][key].items():
@@ -766,7 +855,8 @@ def project(delta, machine, methods, selection, replayed, combined, *,
         procedures = dict(procedures)
         for state in states:
             del procedures[f"boom_batch_initialize_{state['class_id']}"]
-            del procedures[f"boom_m{state['initializer']['method']}_body"]
+            if state['initializer'] is not None:
+                del procedures[f"boom_m{state['initializer']['method']}_body"]
         for uid in explicit:
             del procedures[f'boom_m{uid}']
         for method in methods:

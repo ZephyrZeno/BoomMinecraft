@@ -88,6 +88,94 @@ class AdapterCalls(unittest.TestCase):
                     self.assertRaises(ValueError, M._concat_sites, {'index': archive}, {'name'})
 
 
+class ArrayClones(unittest.TestCase):
+    def setUp(self):
+        self.method = method(7, 30, [(9, 182), (9, 182)])
+        for b in self.method['bindings']:
+            b.pop('dispatch')
+            b.update(kind='array_clone', resolved_method=None, descriptor=M.CLONE_DESC, array_type=81)
+        self.label = self.method['bindings'][0]['label']
+        self.site = dict(label=self.label, caller_class=30, class_sha256='class-30', opcode=182,
+                         caller_methods=[7], descriptor=M.CLONE_DESC, array_type=81, constant=9, assembly_unit=0)
+        self.units = [dict(UID=7, imports=[self.label]), dict(UID=8, imports=[])]
+        self.member = dict(owner='[J', interface=False, name='clone', descriptor=M.CLONE_DESC)
+        self.raw = SimpleNamespace(cp=[None] * 9 + [(10, 0)], member=lambda _: self.member,
+                                   methods=[dict(name='copy', descriptor='()V')],
+                                   code=lambda _: dict(bytes=bytes.fromhex(self.method['Code_hex'])))
+        host = dict(id=30, method_ids=[7], origin=dict(loader='test-loader', sha256='class-30'))
+        self.sources = SimpleNamespace(classes={30: host}, raw=lambda _: self.raw,
+                                       ty=lambda loader, name: dict(id=81) if (loader, name) == ('test-loader', '[J') else None,
+                                       summary=dict(string_concat={}, dispatch={}, array_clone=dict(units=[dict(assembly='asm')])))
+        self.previous = dict(dispatch_rows_pruned=False, **{key: {} for key in M.MAPS})
+        self.previous['selected_methods'] = {'7': dict(class_id=30, name='copy', descriptor='()V',
+            code_sha256=self.method['Code_SHA256'], source_sha256='class-30')}
+        self.rows, self.positions = M.requests([self.method], [self.label])
+
+    def select(self, array_type=81):
+        cache = SimpleNamespace(function=lambda path, name: M._clone_body(name, array_type))
+        def difference(old, new):
+            return dict(source_map_additions={k: {n: v for n, v in new[k].items() if n not in old[k]}
+                                              for k in M.MAPS})
+        with (patch.object(M, '_clone_sites', return_value={self.label: self.site}),
+              patch.object(M.T.B, 'Sources', return_value=cache),
+              patch.object(M.T.D, 'Dispatch', return_value=None),
+              patch.object(M.T.A, 'checked', side_effect=lambda ref: ref),
+              patch.object(M.T.A, 'source_difference', side_effect=difference)):
+            return M.select(self.sources, self.previous, [self.method], [self.label])
+
+    def test_repeated_calls_share_only_the_typed_clone_entry(self):
+        old = deepcopy(self.previous)
+        result = self.select()
+        self.assertEqual(old, self.previous)
+        self.assertEqual([r['PC'] for r in result['positions']], [0, 3])
+        self.assertEqual(result['procedures'], {self.label: M._clone_body(self.label, 81)})
+        self.assertEqual(set(result['additions']), {'selected_array_clone_contracts', 'selected_function_sha256'})
+        self.assertIsNone(result['dispatch_data'])
+        self.assertIsNone(result['concat_data'])
+        self.assertEqual(M.clone_imports(result['additions']['selected_array_clone_contracts'],
+                                        [self.method], self.units),
+                         {'boom_batch_array_clone_pool', 'boom_t81', 'boom_array_clone'})
+
+    def test_object_clone_and_wrong_component_are_rejected(self):
+        for key, value in [('owner', 'java/lang/Object'), ('owner', '[I'), ('interface', True),
+                           ('name', 'copy'), ('descriptor', '()[J')]:
+            with self.subTest(key=key), patch.dict(self.member, {key: value}), self.assertRaises(ValueError):
+                self.select()
+        self.raw.cp[9] = (11, 0)
+        self.assertRaises(ValueError, self.select)
+
+    def test_real_selected_caller_and_cached_procedure_required(self):
+        self.assertRaises(ValueError, self.select, 82)
+        with patch.dict(self.previous['selected_methods']['7'], code_sha256='other'):
+            self.assertRaises(ValueError, self.select)
+        with patch.dict(self.site, caller_methods=[7, 8]):
+            self.assertRaises(ValueError, self.select)
+        with patch.dict(self.previous['selected_array_clone_contracts'], {self.label: self.site}):
+            self.assertRaises(ValueError, self.select)
+
+    def test_untyped_or_conflicting_binding_is_rejected(self):
+        for key, value in [('array_type', None), ('array_type', True), ('array_type', -1), ('array_type', 82),
+                           ('descriptor', '()V'), ('resolved_method', 8), ('opcode', 185)]:
+            with self.subTest(key=key), patch.dict(self.method['bindings'][1], {key: value}), self.assertRaises(ValueError):
+                M.requests([self.method], [self.label])
+
+    def test_missing_and_unexpected_machine_caller(self):
+        for unit, imports in [(0, []), (1, [self.label])]:
+            with self.subTest(unit=unit), patch.dict(self.units[unit], imports=imports), self.assertRaises(ValueError):
+                M.clone_imports({self.label: self.site}, [self.method], self.units)
+
+    def test_pool_hash_and_kernel_abi_are_required(self):
+        native = path.parents[1] / 'native/runtime/array_clone.asm'
+        spec = dict(pool_abi=1, heap_abi=1, runtime_map_abi=2, kernel_sha256=sha256(native.read_bytes()).hexdigest(),
+                    pool_unit=0)
+        self.sources.summary['array_clone'].update(contract=spec, abi=1, context_bytes=32, index='index')
+        self.assertRaises(ValueError, M._clone_sites, self.sources, self.previous, {self.label}, [])
+        self.previous['selected_array_clone_pool_sha256'] = M._digest(M.CLONE_POOL)
+        for key, value in [('heap_abi', 0), ('runtime_map_abi', 1), ('kernel_sha256', 'stale')]:
+            with self.subTest(key=key), patch.dict(spec, {key: value}), self.assertRaises(ValueError):
+                M._clone_sites(self.sources, self.previous, {self.label}, [])
+
+
 class ReceiverTables(unittest.TestCase):
     def setUp(self):
         self.previous = dict(dispatch_rows_pruned=False, **{k: {} for k in M.MAPS})

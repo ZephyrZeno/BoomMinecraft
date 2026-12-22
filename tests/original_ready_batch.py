@@ -170,6 +170,73 @@ class ReadyBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Frame delta'):
             self.project()
 
+    def with_array_clone(self):
+        code = b'\x01\xb6\x00\x07\x57\xb1'
+        contract = frames.F.record('example/C10', 10, [], [dict(name='caller', descriptor='()V', access=9, code=code)])
+        contract['traces'] = [dict(id=1000, class_id=10, flags=0, code_length=len(code))]
+        self.contracts[0] = contract
+        label = 'boom_batch_call_10_7_182'
+        site = dict(label=label, caller_class=10, class_sha256=contract['Class']['origin']['sha256'],
+                    caller_methods=[1000], opcode=182, constant=7, descriptor=B.ADAPTERS.CLONE_DESC, array_type=73)
+        call = dict(label=label, kind='array_clone', caller_class=10, caller_method=1000, opcode=182, constant=7,
+                    descriptor=site['descriptor'], array_type=73, resolved_method=None)
+        digest = sha256(code).hexdigest()
+        self.methods[0].update(bindings=[call], Code_hex=code.hex(), Code_SHA256=digest,
+                               Class_SHA256=site['class_sha256'], emitted_PCs=[0, 1, 4, 5])
+        self.methods[1].update(Code_hex='b1', emitted_PCs=[0])
+        self.selection['selected_methods']['1000'].update(source_sha256=site['class_sha256'], code_sha256=digest)
+        self.selection['selected_array_clone_pool_sha256'] = B.ADAPTERS._digest(B.ADAPTERS.CLONE_POOL)
+        self.selection['selected_array_clone_contracts'] = {label: site}
+        self.delta['source_map_additions']['selected_array_clone_contracts'] = {label: deepcopy(site)}
+        body = 'boom_m1000_body'
+        self.combined[body] = self.combined[body].replace(' ret\n', f' call {label}\n ret\n')
+        self.replayed[1000][body] = self.combined[body]
+        self.combined[label] = B.ADAPTERS._clone_body(label, 73)
+        for name in (body, label):
+            self.selection['selected_function_sha256'][name] = B.DIRECTORY.sha(self.combined[name])
+        self.machine['units'][0]['imports'].append(label)
+        self.machine.update(all_imports_resolved=False, absent_imports=[label])
+        return label
+
+    def test_clone_uses_kernel_pool_and_type_without_directory_slot(self):
+        label = self.with_array_clone()
+        result = self.project()
+        self.assertEqual(set(result['batch']['imports']),
+                         {'boom_array_clone', 'boom_batch_array_clone_pool', 'boom_t73', 'boom_trace_enter'})
+        self.assertIn(label, result['batch']['exports'])
+        self.assertEqual(result['directory']['row_counts']['ready'], 2)
+        self.assertEqual(result['replay']['array_clones'], 1)
+
+    def test_different_clone_pool_or_selection_rejected(self):
+        label = self.with_array_clone()
+        self.selection['selected_array_clone_contracts'][label]['array_type'] = 72
+        with self.assertRaisesRegex(ValueError, 'Selected array clone'):
+            self.project()
+        self.selection['selected_array_clone_contracts'][label]['array_type'] = 73
+        self.selection['selected_array_clone_pool_sha256'] = 'different'
+        with self.assertRaisesRegex(ValueError, 'Selected array clone'):
+            self.project()
+
+    def test_clone_procedure_binds_type_and_call_pc(self):
+        label = self.with_array_clone()
+        adapter = dict(procedures={label: self.combined[label]}, additions=dict(
+            selected_array_clone_contracts=self.selection['selected_array_clone_contracts'],
+            selected_function_sha256={label: B.DIRECTORY.sha(self.combined[label])}),
+            concat_data=None, positions=[dict(caller=1000, PC=1, end_PC=4, opcode=182, label=label)])
+        render = lambda: B.adapter_assembly(adapter, self.methods, self.machine['units'])
+        emitted = render()
+        self.assertEqual(emitted['exports'], [label])
+        self.assertEqual(emitted['imports'], ['boom_array_clone', 'boom_batch_array_clone_pool', 'boom_t73'])
+        self.assertIn(' lea r9,boom_t73\n jmp boom_array_clone', emitted['assembly'])
+        adapter['positions'][0]['PC'] = 0
+        with self.assertRaisesRegex(ValueError, 'positions'):
+            render()
+        adapter['positions'][0]['PC'] = 1
+        adapter['procedures'][label] = B.ADAPTERS._clone_body(label, 74)
+        adapter['additions']['selected_function_sha256'][label] = B.DIRECTORY.sha(adapter['procedures'][label])
+        with self.assertRaisesRegex(ValueError, 'different type'):
+            render()
+
     def with_class_literal(self):
         label = 'boom_batch_literal_load_10_7'
         method = self.methods[0]
@@ -787,6 +854,55 @@ class ReadyBatchTests(unittest.TestCase):
         self.assertEqual(result['directory']['row_counts']['ready'], 1)
         self.assertTrue({'boom_class3', 'boom_class_ensure32', 'boom_s11_0'} <= set(batch['imports']))
         self.assertEqual([r['uid'] for r in result['records']], [1000, 1100, 1101])
+
+    def dependent_child(self):
+        args = self.initialized_owner()
+        child = dict(class_id=12, source_sha256='c' * 64, diagnostic=None, fields=[],
+                     dependencies=[11], initializer=None)
+        self.selection['selected_classes'].append(child)
+        self.delta['new_Class_states'].append(child)
+        self.delta['ordinary_root_cells_after'] += 1
+        storage = args['class_storage']
+        storage['added_class_ids'].append(12)
+        storage['ordinary_roots_after'] += 1
+        storage['root_symbols'].append('boom_batch_class_failure_root12')
+        storage['provided_data_symbols'] = sorted(storage['provided_data_symbols'] + [
+            'boom_class12', 'boom_batch_class_failure_root12'])
+        label = 'boom_batch_initialize_12'
+        self.diagnostics += stop(13).replace('boom_m13', label)
+        self.delta['removed_diagnostic_symbols'].append(label)
+        self.combined[label] = B.REPLAY.STATE.initialization_body(child) + '\n'
+        self.delta['new_original_function_sha256'][label] = B.DIRECTORY.sha(self.combined[label])
+        return args, child
+
+    def test_dependent_child_without_clinit_keeps_its_thunk(self):
+        args, _ = self.dependent_child()
+        result = self.project(**args)
+        self.assertEqual(result['replay']['initializers'], 1)
+        for key in ('exports', 'retired'):
+            self.assertIn('boom_batch_initialize_12', result['batch'][key])
+        self.assertIn('boom_class11', result['batch']['imports'])
+        self.assertEqual([r['uid'] for r in result['records']], [1000, 1100, 1101])
+
+    def test_dependent_child_replays_the_exact_parent_call(self):
+        args, _ = self.dependent_child()
+        name = 'boom_batch_initialize_12'
+        self.combined[name] = self.combined[name].replace('boom_class11', 'boom_class10')
+        self.delta['new_original_function_sha256'][name] = B.DIRECTORY.sha(self.combined[name])
+        with self.assertRaisesRegex(ValueError, 'Class initialization sequence'):
+            self.project(**args)
+
+    def test_no_initializer_requires_supported_work_and_no_orphan_body(self):
+        args, child = self.dependent_child()
+        for change in (dict(dependencies=[]), dict(vm_post_initializer='unsafe_constants'),
+                       dict(diagnostic=5)):
+            delta = deepcopy(self.delta)
+            delta['new_Class_states'][-1].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                B._implicit_classes(delta, self.methods, args['class_storage'])
+        self.delta['new_Class_states'][0]['initializer'] = None
+        with self.assertRaises(ValueError):
+            B._implicit_classes(self.delta, self.methods, args['class_storage'])
 
     def implicit_source(self):
         args = self.initialized_owner()
