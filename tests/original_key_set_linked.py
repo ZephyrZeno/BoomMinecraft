@@ -29,6 +29,30 @@ class KeySet(unittest.TestCase):
     def test_source_order(self):
         self.assertEqual([x['PC'] for x in self.plan()], [1, 11, 15])
 
+    def test_entry_view_uses_its_own_factory(self):
+        self.method['name'] = 'entrySet'
+        self.call['member']['name'] = 'createEntrySet'
+        self.assertEqual(self.plan(), [self.fields[0], self.call, self.fields[1]])
+
+    def test_crossed_factories(self):
+        for view, factory in (('entrySet', 'createKeySet'), ('keySet', 'createEntrySet'),
+                              ('other', 'createOther')):
+            self.method['name'] = view
+            self.call['member']['name'] = factory
+            self.assertRaises(ValueError, self.plan)
+
+    def test_different_entry_owner(self):
+        self.method['name'] = 'entrySet'
+        self.call['member'].update(owner='Other', name='createEntrySet')
+        self.assertRaises(ValueError, self.plan)
+
+    def test_unhandled_control_flow(self):
+        for mask in (8, 32, 256, 1024):
+            self.method['access'] = 1 | mask
+            self.assertRaises(ValueError, self.plan)
+        self.method.update(access=1, original_handlers=[dict(start=1, end=14)])
+        self.assertRaises(ValueError, self.plan)
+
     def test_missing_dup_x1(self):
         self.method['Code_hex'] = self.method['Code_hex'].replace('5a', '59')
         self.assertRaises(ValueError, self.plan)

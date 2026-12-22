@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 从读取集合长度推进到获取键迭代器（v1344）
+
+三次隔离的无账号 `nogui` 启动均通过了 `Maps$ViewCachingAbstractMap.entrySet()`。回到 `java.util.AbstractCollection.toArray()` 后，程序从偏移 1 的 `size()` 推进到偏移 9 的 `iterator()`，三次都触发诊断 61749，目标为 Guava 的 `Maps$KeySet.iterator()`。
+
+三次均进入原版 `Main`，就绪类数分别为 3,398、3,400、3,399。每次跟踪的 1,401 次原生分配均已释放。进程均以 86 退出，未超时，未使用 JVM 回退。服务端尚未就绪，未创建世界或启动客户端。
+
+下一批 4 个方法包括 `Maps$KeySet.iterator()`、`Maps.keyIterator()` 和两个构造方法。它们共覆盖 49 字节原始代码、23 个字节码位置，两次独立汇编生成的目标文件一致。已有的 `map()` 调用可以复用，`Map.entrySet()` 和 `Set.iterator()` 两处接口调用仍需接入。这批代码尚未链接运行。
+
 ## 从键集合长度推进到创建条目视图（v1343）
 
 三次隔离的无账号 `nogui` 启动均通过 `Maps$KeySet.size()`，进入 `java.util.AbstractMap.size()`。在字节码偏移 1 调用 `entrySet()` 时触发诊断 61891，目标为 Guava 的 `Maps$ViewCachingAbstractMap.entrySet()`。

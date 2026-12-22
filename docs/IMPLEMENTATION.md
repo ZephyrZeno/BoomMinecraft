@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 接入条目视图并核对沿字段调用的接口方法（v1344）
+
+[集合视图检查](../scripts/original-key-set-linked.py)现在分别核对 `keySet()` 和 `entrySet()` 对应的工厂方法。它检查缓存命中时返回的引用，以及缓存未命中时创建、写回并返回的对象。本轮保留了 `createEntrySet()` 的全部 17 行分派记录，其中包括 2 行错误记录。
+
+上轮自动追加的 `StandardTable$RowMap$EntrySet.size()` 也已链接。[字段查询检查](../scripts/original-field-query-linked.py)从视图的分配类型出发，核对三次引用字段读取和最终的 `Map.size()` 调用，再在 Windows x64 程序中检查每次取值、异常跳转和整数返回。链接检查能确认代码已装入程序，无法单独证明运行时选中了这个实现。
+
+本轮接入 11 个普通方法和 11 个构造方法，累计纳入 116,420 个原版及依赖方法。链接 1,702 个目标文件后，核对了 138,196 处栈保护和 2,996,082 项引用。[集合视图测试](../tests/original_key_set_linked.py)和[字段查询测试](../tests/original_field_query_linked.py)合计新增 16 项，回归通过 5,466 项。
+
 ## 验证接口查询并合并相邻调用（v1343）
 
 [接口查询检查](../scripts/original-interface-query-linked.py)核对原始字节码、常量池引用和 Windows x64 调用路径。`Maps$KeySet.size()` 先调用 `map()`，再用返回的引用调用 `Map.size()`。检查覆盖两次空引用判断、异常处理、整数返回，以及两张分派表的 19 行和 1,812 行记录。

@@ -8,16 +8,19 @@ spec = spec_from_file_location('key_steps', Path(__file__).with_name('original-m
 STEPS = module_from_spec(spec)
 spec.loader.exec_module(STEPS)
 require = STEPS.require
+FACTORIES = {'keySet': 'createKeySet', 'entrySet': 'createEntrySet'}
 PCS = [0, 1, 4, 5, 6, 9, 10, 11, 14, 15, 18, 21, 22]
 
 
 def plan(method, fields, call):
     """A hit returns the local copy. A miss stores and returns the same created view."""
     code = bytes.fromhex(method['Code_hex'])
-    require(method['name'] == 'keySet' and method['descriptor'] == '()Ljava/util/Set;'
-            and not method['access'] & 8 and method['emitted_PCs'] == PCS and len(code) == 23
+    factory = FACTORIES.get(method['name'])
+    require(factory is not None and method['descriptor'] == '()Ljava/util/Set;'
+            and not method['access'] & 0x528 and not method.get('original_handlers')
+            and method['emitted_PCs'] == PCS and len(code) == 23
             and [code[pc] for pc in PCS] == [42, 180, 76, 43, 199, 42, 42, 182, 90, 181, 167, 43, 176]
-            and code[7:9] == b'\x00\x0f' and code[19:21] == b'\x00\x04', 'Wrong keySet branches')
+            and code[7:9] == b'\x00\x0f' and code[19:21] == b'\x00\x04', 'Wrong cached view branches')
     require(len(fields) == 2 and [f['PC'] for f in fields] == [1, 15]
             and all(fields[0][k] == fields[1][k] for k in
                     ('field', 'map_id', 'index', 'offset', 'reference', 'label', 'constant', 'storage_bytes')),
@@ -26,7 +29,7 @@ def plan(method, fields, call):
     require(load['field']['descriptor'] == 'Ljava/util/Set;' and load['reference'] and load['storage_bytes'] == 8
             and load['label'] == 'boom_field_map' + str(load['map_id']), 'Expected a Set reference')
     require(call['PC'] == 11 and call['kind'] == 'virtual-dispatch' and call['defining_class'] == method['Class']
-            and call['member'] == dict(owner=load['field']['owner'], name='createKeySet',
+            and call['member'] == dict(owner=load['field']['owner'], name=factory,
                                        descriptor=method['descriptor'], interface=False)
             and call['label'] == f"boom_batch_call_{method['Class']}_{call['constant']}_182",
             'Wrong view factory')
