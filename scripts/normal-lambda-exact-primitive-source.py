@@ -108,7 +108,7 @@ def _host_initializer(sources, host, interface, initializers, occurrence):
     return member
 
 
-def primitive_site(sources,cls,constant,*,allow_host_initializer=False):
+def primitive_site(sources,cls,constant,*,allow_host_initializer=False,allow_scalar_result_only=False):
     raw=sources.raw(cls);loader=cls['origin']['loader']
     require(not cls['origin'].get('generated'),'original_host_required')
     tag,(bootstrap,nt)=raw.cp[constant];require(tag==18,'InvokeDynamic_constant_required')
@@ -132,7 +132,12 @@ def primitive_site(sources,cls,constant,*,allow_host_initializer=False):
     target_args,target_result=P.signature(implementation['descriptor'])
     require(len(sam_args)==len(dynamic_args) and len(captures)+len(dynamic_args)==len(target_args),'capture_SAM_target_arity')
     require(len(captures)<=15 and len(sam_args)<=15 and len(target_args)<=16,'normal_value_ABI_capacity')
-    parameter_boundary(captures,sam_args,dynamic_args,target_args)
+    # A Predicate or a supplier may have its only primitive at the return
+    # boundary. Preserve the existing parameter policy for other profiles.
+    if not (allow_scalar_result_only and sam_result==dynamic_result==target_result
+            and sam_result in ('I','Z')
+            and all(reference(t) for t in captures+sam_args+dynamic_args+target_args)):
+        parameter_boundary(captures,sam_args,dynamic_args,target_args)
     require(captures==target_args[:len(captures)],'exact_static_capture_types_required')
     require(all(adaptable(sources,loader,t,u) for u,t in zip(sam_args,dynamic_args)),'instantiated_argument_subtype_required')
     require(all(adaptable(sources,loader,t,a) for t,a in zip(dynamic_args,target_args[len(captures):])),

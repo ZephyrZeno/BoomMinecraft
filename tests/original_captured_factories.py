@@ -218,6 +218,137 @@ class PrimitivePredicates(unittest.TestCase):
                     ASSEMBLY._all_method_PCs(record, body)
 
 
+def static_callback(interface, name, captures, result, *, argument=None):
+    """Model a typed original REF_invokeStatic signature and its erased SAM."""
+    erased, actual = ([OBJECT], [argument]) if argument else ([], [])
+    owner = 'java/util/function/' + interface
+    p = predicate(captures, erased)
+    descriptor = '(' + ''.join(captures + actual) + ')' + result
+    p.update(interface=dict(name=owner, class_id=11), sam_name=name,
+             factory_descriptor='(' + ''.join(captures) + ')L' + owner + ';',
+             sam_descriptor='(' + ''.join(erased) + ')' + result, sam_result=result,
+             instantiated_descriptor='(' + ''.join(actual) + ')' + result,
+             instantiated_arguments=actual, instantiated_result=result,
+             implementation_arguments=captures + actual, implementation_result=result)
+    p['implementation']['descriptor'] = p['implementation_member']['descriptor'] = descriptor
+    return p
+
+
+class StaticPredicateAndSupplierTests(unittest.TestCase):
+    profile = FACTORIES.M.STATIC.F
+
+    def test_argument_pc_belongs_only_to_sam_even_when_constructor_loads_same_slot(self):
+        find = FACTORIES.M.STATIC.ASM._argument_offset
+        load = ASSEMBLY.BASE.argument_load(OBJECT, 8)
+        constructor = 'boom_m40_body PROC FRAME\n' + load + 'boom_m40_body ENDP\n'
+        start, end = 'boom_m42_body PROC FRAME\n', 'boom_m42_body ENDP\n'
+        text = constructor + start + load + end
+        self.assertEqual(find(text, 42, load), len(constructor + start))
+        for code in (constructor, constructor + start + end, start + load * 2 + end, text * 2):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                find(code, 42, load)
+
+    def checked_class(self, p):
+        self.assertTrue(self.profile.exact_callback(p))
+        self.assertTrue(METADATA._supported(p))
+        blob = FACTORIES.PROFILE.generated_class(p)
+        self.assertTrue(FACTORIES.PROFILE.semantics(blob, p)['verified'])
+        raw, ops = STATIC.C.I.Source(blob), operations(blob)
+        self.assertEqual(raw.member(ops[-2]['operand']['Constant'])['descriptor'], p['implementation']['descriptor'])
+        return raw, ops
+
+    def test_reference_predicate_cast_before_direct_call(self):
+        for captures in ([], [OBJECT]):
+            p = static_callback('Predicate', 'test', captures, 'Z', argument=SET)
+            raw, ops = self.checked_class(p)
+            self.assertEqual([op['opcode'] for op in ops], [42, 180] * len(captures) + [25, 192, 184, 172])
+            self.assertEqual(ops[-4]['operand']['Local'], 1)
+            self.assertEqual(raw.class_name(ops[-3]['operand']['Constant']), 'java/util/Set')
+        _, ops = self.checked_class(static_callback('Predicate', 'test', [], 'Z', argument=OBJECT))
+        self.assertEqual([op['opcode'] for op in ops], [25, 184, 172])
+
+    def test_no_argument_suppliers_return_the_exact_type(self):
+        for interface, name, capture, result, opcode in (
+                ('IntSupplier', 'getAsInt', 'I', 'I', 172),
+                ('BooleanSupplier', 'getAsBoolean', SET, 'Z', 172),
+                ('Supplier', 'get', 'J', OBJECT, 176)):
+            with self.subTest(interface=interface):
+                p = static_callback(interface, name, [capture], result)
+                raw, ops = self.checked_class(p)
+                self.assertEqual([op['opcode'] for op in ops], [42, 180, 184, opcode])
+                self.assertEqual(raw.code(raw.methods[2])['max_locals'], 1)
+                self.assertEqual(raw.code(raw.methods[1])['max_locals'], 2 if capture == 'J' else 1)
+                self.assertEqual(p['capture_layout']['reference_prefix'], int(capture == SET))
+
+    def test_long_occupies_two_jvm_locals_and_one_native_cell(self):
+        p = static_callback('Supplier', 'get', ['I', 'J', SET, 'Z'], OBJECT)
+        raw, ops = self.checked_class(p)
+        layout = p['capture_layout']
+        self.assertEqual(layout['physical_field_order'], [2, 1, 0, 3])
+        self.assertEqual([f['offset'] for f in layout['fields']], [16, 8, 0, 20])
+        self.assertEqual(ASSEMBLY.BASE.field_load(layout['fields'][1]), ' mov rax,QWORD PTR [r14+8]\n')
+        self.assertEqual(ASSEMBLY.marshal_bounds(p)['SAM_target_cells'], 4)
+        self.assertEqual([raw.member(op['operand']['Constant'])['name'] for op in ops if op['opcode'] == 180],
+                         ['c0', 'c1', 'c2', 'c3'])
+        for m, first in zip(raw.methods[:2], (1, 0)):
+            loads = [op for op in STATIC.C.I.stream(raw.code(m)['bytes']) if op['opcode'] in (21, 22, 25)]
+            self.assertEqual([(op['opcode'], op['operand']['Local'] - first) for op in loads],
+                             [(21, 0), (22, 1), (25, 3), (21, 4)])
+
+    def test_reject_conversion_wrong_arity_or_modified_target(self):
+        p = static_callback('Predicate', 'test', [OBJECT], 'Z', argument=SET)
+        for bad in (dict(p, sam_name='wrong'), dict(p, sam_arguments=[SET]), dict(p, instantiated_arguments=[]),
+                    dict(p, instantiated_arguments=['I']), dict(p, implementation_arguments=[SET, OBJECT]),
+                    dict(p, instantiated_descriptor='(Ljava/lang/Object;)Z'), dict(p, primitive_type_adaptation='box'),
+                    dict(p, implementation=dict(p['implementation'], interface=True)),
+                    dict(p, implementation_member=dict(p['implementation_member'], access=0x108)),
+                    dict(p, ordinary_target=dict(p['ordinary_target'], CallerSensitive=True)),
+                    static_callback('Predicate', 'test', [SET] * 16, 'Z', argument=SET),
+                    static_callback('BooleanSupplier', 'getAsBoolean', ['D'], 'Z'),
+                    static_callback('IntSupplier', 'getAsInt', ['J'], 'J'),
+                    static_callback('IntSupplier', 'getAsInt', ['I'], 'I', argument=SET),
+                    static_callback('Supplier', 'get', ['J'], 'I')):
+            with self.subTest(descriptor=bad['factory_descriptor']):
+                self.assertFalse(self.profile.exact_callback(bad))
+                self.assertFalse(METADATA._supported(bad))
+
+    def test_long_scalar_type_cannot_alias_any_class_or_another_scalar(self):
+        p = static_callback('Supplier', 'get', ['J', 'I'], OBJECT)
+        layout = p['capture_layout']
+        g = dict(type_id=20, contract=p, object_constructor=dict(class_id=1),
+                 layout=dict(layout, fields=[dict(f, id=i) for i, f in enumerate(layout['fields'])]))
+        ids = {OBJECT: 1, 'J': 2, 'I': 3}
+        proof = dict(original_classes=[dict(name='java/lang/Object', type_id=1)], original_array_types=[],
+                     per_record={'20': dict(host_type_id=10, interface_type_id=11, type_ids=ids)})
+        bindings = {p['generated_name']: 20, 'java/lang/Object': 1, p['interface']['name']: 11, 'p/Host': 10}
+        self.assertEqual(METADATA.check_bindings(g, bindings, proof), bindings)
+        for value in (True, -1, 1, 3, 10, 11, 20, None):
+            with self.subTest(value=value), patch.dict(ids, J=value), self.assertRaises(ValueError):
+                METADATA.check_bindings(g, bindings, proof)
+
+    def test_int_supplier_checks_actual_return_opcode_and_erased_method(self):
+        p = static_callback('IntSupplier', 'getAsInt', [], 'I')
+        raw, ops = self.checked_class(p)
+        blob = FACTORIES.PROFILE.generated_class(p)
+        code = raw.code(raw.methods[2])['bytes']
+        methods = [dict(id=i, name=m['name'], descriptor=m['descriptor'],
+                        code_sha256=sha256(raw.code(m)['bytes']).hexdigest()) for i, m in enumerate(raw.methods, 40)]
+        body = (ASSEMBLY.BASE.pc_source(40, 1) + ' jmp lambda_m40_done\n'
+                + ASSEMBLY.BASE.pc_source(41, 4) + ' jmp lambda_m41_done\n jmp lambda_m42_done\n')
+        with TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.boom') as tmp:
+            path = Path(tmp) / 'IntSupplier.class'
+            record = dict(contract=p, methods=methods, layout=p['capture_layout'], class_file=dict(path=str(path)))
+            path.write_bytes(blob)
+            text, proof = ASSEMBLY._all_method_PCs(record, body)
+            self.assertTrue(proof['whole_PC_inverse'])
+            self.assertIn(ASSEMBLY.BASE.pc_source(42, ops[-1]['pc']) + ' jmp lambda_m42_done', text)
+            with patch.dict(p['interface'], name='p/Other'), self.assertRaises(ValueError):
+                ASSEMBLY._all_method_PCs(record, body)
+            path.write_bytes(blob.replace(code, code[:-1] + b'\xb0'))
+            with self.assertRaises(ValueError):
+                ASSEMBLY._all_method_PCs(record, body)
+
+
 class StaticCallbacks(unittest.TestCase):
     def test_capture_layout_and_casts_precede_static_call(self):
         p = consumer()

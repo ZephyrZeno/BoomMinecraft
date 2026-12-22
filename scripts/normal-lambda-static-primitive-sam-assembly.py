@@ -1,4 +1,4 @@
-"""Lower exact I/Z and unary long callbacks through the maintained Context32 template."""
+"""Lower typed static callbacks through the maintained Context32 template."""
 from pathlib import Path
 import importlib.util, hashlib
 
@@ -16,6 +16,15 @@ F = load('primitive_SAM_original_source', 'normal-lambda-static-primitive-sam-so
 B = load('primitive_SAM_Context_template', 'normal-lambda-ref-z-static-assembly.py')
 OLD = load('primitive_SAM_preserved_renderers', 'normal-lambda-static-module-cohort-assembly.py')
 check = F.require
+
+
+def _argument_offset(text, mid, load):
+    """Only the SAM owns the argument PC. Its constructor may use the same argv slot."""
+    start, end = f'boom_m{mid}_body PROC FRAME\n', f'boom_m{mid}_body ENDP\n'
+    check(text.count(start) == text.count(end) == 1, 'Unique SAM procedure required')
+    first, last = text.index(start) + len(start), text.index(end)
+    check(text.count(load, first, last) == 1, 'Unique typed dynamic argument load in SAM')
+    return text.index(load, first, last)
 
 
 def body(g, sources):
@@ -61,8 +70,8 @@ def body(g, sources):
             continue
         old = B.BASE.argument_load(descriptor, index * 8)
         new = B.BASE.pc_source(mid, op['pc']) + old
-        check(text.count(old) == 1, 'Unique typed dynamic argument load')
-        at = text.index(old); text = text[:at] + new + text[at + len(old):]
+        at = _argument_offset(text, mid, old)
+        text = text[:at] + new + text[at + len(old):]
         edits.append(dict(offset=at,before=old,after=new))
         mappings.append(dict(PC=op['pc'],local=slot,descriptor=descriptor,argv_offset=index * 8,
                              value_bits=64 if F.C.reference(descriptor) or descriptor == 'J' else 32,
@@ -74,16 +83,21 @@ def body(g, sources):
         restored = restored[:at] + edit['before'] + restored[at + len(edit['after']):]
     check(restored == before, 'Complete maintained template inverse after typed argument PCs')
     capability = 'static-exact-long-unary-v1' if unary else 'static-exact-I-Z-SAM-reference-result-v1'
-    if p['sam_result'] == 'Z':
-        check(F.exact_predicate(p), 'Expected an exact integer or boolean predicate')
+    callback = F.exact_callback(p)
+    if callback:
+        capability = 'static-exact-' + p['interface']['name'].split('/')[-1] + '-v1'
+    if p['sam_result'] == 'Z' or callback:
+        check(callback or F.exact_predicate(p), 'Expected a checked static predicate or supplier')
         target = p['implementation_member']['method']
-        # A pending exception must leave before the low bit is published.
+        # Preserve the full reference or normalize the exact scalar only on success.
         returned = (f' call boom_m{target}\n cmp DWORD PTR [rbx],0\n jne lambda_m{mid}_throw\n'
                     f' cmp QWORD PTR [rbx+16],0\n jne lambda_m{mid}_throw\n'
                     f' cmp DWORD PTR [rbx],0\n jne lambda_m{mid}_throw\n'
-                    ' and eax,1\n mov QWORD PTR [rsp+320],rax\n')
-        check(text.count(returned) == 1, 'Expected guarded and normalized predicate return')
-        capability = 'static-exact-I-Z-predicate-v1'
+                    + {'Z': ' and eax,1\n', 'I': ' mov eax,eax\n', 'Ljava/lang/Object;': ''}[p['sam_result']]
+                    + ' mov QWORD PTR [rsp+320],rax\n')
+        check(text.count(returned) == 1, 'Expected guarded exact callback return')
+        if not callback:
+            capability = 'static-exact-I-Z-predicate-v1'
     if p['sam_result'] == 'V':
         check(F.OLD.F.interface_initializer_action(p), 'Unqualified void callback')
         capability = 'static-interface-initializer-action-v1'

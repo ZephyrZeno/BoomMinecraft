@@ -5,6 +5,8 @@ loader/access proofs. Exact int/boolean arguments can feed a reference result
 or an uncaptured void action in the originating interface. Exact predicates
 preserve each primitive argument and return a boolean. An exact (J)J callback
 passes one full-width value through the same Context32 boundary.
+Reference predicates preserve the erased argument cast. Suppliers with no
+dynamic arguments read captured state in declaration order.
 """
 from pathlib import Path
 import importlib.util
@@ -35,18 +37,24 @@ def exact_predicate(plan):
             or not all(isinstance(t, str) and (C.reference(t) or t in ('I', 'Z')) for t in captures)
             or not all(t in ('I', 'Z') for t in args)):
         return False
+    return _exact_static(plan, captures, args, args, 'Z')
+
+
+def _exact_static(plan, captures, erased, instantiated, result):
+    """Check the complete signature again at the metadata and assembly boundaries."""
     target, member = plan.get('implementation', {}), plan.get('implementation_member', {})
     ordinary = plan.get('ordinary_target', {})
     interface = plan.get('interface', {}).get('name')
-    sam = '(' + ''.join(args) + ')Z'
-    full = '(' + ''.join(captures + args) + ')Z'
+    sam = '(' + ''.join(erased) + ')' + result
+    dynamic = '(' + ''.join(instantiated) + ')' + result
+    full = '(' + ''.join(captures + instantiated) + ')' + result
     return (isinstance(interface, str) and bool(interface)
             and plan.get('factory_descriptor') == '(' + ''.join(captures) + ')L' + interface + ';'
             and plan.get('capture_layout') == E.capture_layout(captures)
-            and plan.get('sam_descriptor') == plan.get('instantiated_descriptor') == sam
-            and plan.get('instantiated_arguments') == args
-            and plan.get('implementation_arguments') == captures + args
-            and plan.get('sam_result') == plan.get('instantiated_result') == plan.get('implementation_result') == 'Z'
+            and plan.get('sam_arguments') == erased and plan.get('sam_descriptor') == sam
+            and plan.get('instantiated_arguments') == instantiated and plan.get('instantiated_descriptor') == dynamic
+            and plan.get('implementation_arguments') == captures + instantiated
+            and plan.get('sam_result') == plan.get('instantiated_result') == plan.get('implementation_result') == result
             and target.get('reference_kind') == 6 and target.get('interface') is False
             and target.get('descriptor') == member.get('descriptor') == full
             and all(target.get(k) is not None and target[k] == member.get(k) for k in ('owner', 'name'))
@@ -55,10 +63,38 @@ def exact_predicate(plan):
             and ordinary.get('CallerSensitive') is False and ordinary.get('signature_polymorphic') is False)
 
 
+_OBJECT = 'Ljava/lang/Object;'
+_CALLBACKS = {
+    'java/util/function/Predicate': ('test', [_OBJECT], 'Z'),
+    'java/util/function/BooleanSupplier': ('getAsBoolean', [], 'Z'),
+    'java/util/function/IntSupplier': ('getAsInt', [], 'I'),
+    'java/util/function/Supplier': ('get', [], _OBJECT),
+}
+
+
+def exact_callback(plan):
+    """Allow one erased reference predicate or an exact no-argument supplier."""
+    shape = _CALLBACKS.get(plan.get('interface', {}).get('name'))
+    if (shape is None or plan.get('rule') != E.RULE or 'host_initializer' in plan
+            or plan.get('primitive_type_adaptation') != 'exact_descriptor_identity_only'):
+        return False
+    name, erased, result = shape
+    captures, actual = plan.get('captures'), plan.get('instantiated_arguments')
+    if (plan.get('sam_name') != name or not isinstance(captures, list) or len(captures) > 15
+            or not isinstance(actual, list) or len(actual) != len(erased)
+            or not all(isinstance(t, str) and C.reference(t) for t in actual)
+            or not all(isinstance(t, str) and (C.reference(t) or t in ('I', 'J', 'Z')) for t in captures)):
+        return False
+    # Existing reference-only and int/float Supplier records keep their rule.
+    if result == _OBJECT and 'J' not in captures:
+        return False
+    return _exact_static(plan, captures, erased, actual, result)
+
+
 def primitive_sam_domain(plan):
     if 'host_initializer' in plan:
         return OLD.F.interface_initializer_action(plan)
-    if exact_predicate(plan) or OLD.F.long_unary(plan) or OLD.F.array_int_function(plan):
+    if exact_predicate(plan) or exact_callback(plan) or OLD.F.long_unary(plan) or OLD.F.array_int_function(plan):
         return True
     return (plan.get('rule') == E.RULE and plan['implementation']['reference_kind'] == 6
             and plan['primitive_type_adaptation'] == 'exact_descriptor_identity_only'
@@ -88,6 +124,15 @@ def site(sources, host, constant):
             and tuple(raw.cp[i][0] for i in args) == (16, 15, 16),
             'Original standard MethodType/Handle/MethodType constants required')
     sam_args, result = C.P.signature(C.method_type(raw, args[0]))
+    factory = raw.symbol(constant)['InvokeDynamic']
+    captures, interface = C.P.signature(factory['descriptor'])
+    shape = _CALLBACKS.get(interface[1:-1]) if interface.startswith('L') else None
+    if (shape is not None and shape[1:] == (sam_args, result)
+            and (result != _OBJECT or 'J' in captures)
+            and all(C.reference(t) or t in ('I', 'J', 'Z') for t in captures)):
+        plan = E.primitive_site(sources, host, constant, allow_scalar_result_only=True)
+        require(exact_callback(plan), 'Expected an exact static predicate or supplier')
+        return plan
     if not any(not C.reference(t) for t in sam_args):
         return OLD.site(sources, host, constant)
     if result == 'V':
