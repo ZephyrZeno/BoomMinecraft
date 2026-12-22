@@ -22,6 +22,50 @@ SET = 'Ljava/util/Set;'
 LABEL = 'boom_batch_call_12_7_186'
 
 
+class SharedCallbackTests(unittest.TestCase):
+    def setUp(self):
+        self.plan = dict(host=dict(class_id=12, origin=dict(sha256='a' * 64)))
+        self.rows = [dict(method=uid, name=f'call{uid}', descriptor='()V', code_sha256=f'{uid:064x}', pc=pc)
+                     for uid, pc in ((23, 0), (23, 5), (24, 0))]
+        self.methods = {r['method']: dict(class_id=12, name=r['name'], descriptor=r['descriptor'],
+                                         source_sha256='a' * 64, code_sha256=r['code_sha256'])
+                        for r in self.rows}
+        replace = patch.object(FACTORIES.PROFILE, 'instructions', return_value=self.rows)
+        replace.start()
+        self.addCleanup(replace.stop)
+
+    def caller(self, uid):
+        return FACTORIES._factory_caller(self.plan, dict(caller_method=uid), self.methods)
+
+    def test_choose_requested_caller_across_repeated_positions(self):
+        self.assertEqual(self.caller(24), self.rows[2])
+        self.assertEqual(self.caller(23), self.rows[0])
+        with self.assertRaisesRegex(ValueError, 'matching caller'):
+            self.caller(25)
+
+    def test_all_original_methods_must_match(self):
+        self.methods[24]['code_sha256'] = 'f' * 64
+        with self.assertRaisesRegex(ValueError, 'caller Code'):
+            self.caller(23)
+        del self.methods[24]
+        with self.assertRaisesRegex(ValueError, 'caller Code'):
+            self.caller(23)
+
+    def test_duplicate_pc_is_not_another_invocation(self):
+        self.rows.append(self.rows[0].copy())
+        with self.assertRaisesRegex(ValueError, 'repeated callback position'):
+            self.caller(24)
+
+    def test_revalidate_shared_caller_after_reselection(self):
+        walk = object.__new__(FACTORIES.Expansion)
+        walk.last, walk.rounds = dict(methods=self.methods, frontiers=[]), []
+        walk.factories = {LABEL: dict(contract=self.plan, frontier=dict(binding=dict(caller_method=23)))}
+        walk._targets = lambda: {}
+        del self.methods[24]
+        with self.assertRaisesRegex(ValueError, 'caller Code'):
+            walk.proposal()
+
+
 def consumer(captures=None, args=None):
     captures = [SET, 'Lp/Host;'] if captures is None else captures
     args = ['Lp/Key;', '[Lp/Value;'] if args is None else args

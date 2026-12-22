@@ -5,6 +5,7 @@ constructors made visible by a newly selected class both require another pass.
 The caller supplies the original selector and its projected constructor directory.
 This module neither synthesizes Java implementations nor invokes the linker.
 """
+from hashlib import sha256
 import importlib.util
 from pathlib import Path
 import re
@@ -31,6 +32,79 @@ def _request(uid, method):
                     for k in ('source_sha256', 'code_sha256')), 'Incomplete original method identity')
     return dict(class_id=method['class_id'], method_id=uid, class_sha256=method['source_sha256'],
                 code_sha256=method['code_sha256'], name=method['name'], descriptor=method['descriptor'])
+
+
+def dependency_requests(sources, selected, methods, units, adapters, unresolved):
+    """Join complete receiver tables and actual caller imports before requesting more Code.
+
+    An entry may be referenced by several receivers, an array fallback and
+    ordinary callers. Keep each reason even though the compiler gets one UID.
+    Missing native bodies and dynamically generated classes require separate work.
+    """
+    current = set(map(int, selected))
+    callers = {m['UID']: m for m in methods}
+    require(len(callers) == len(methods) == len(units) and callers.keys() == {u['UID'] for u in units}
+            and current.isdisjoint(callers), 'Expected distinct new caller methods and objects')
+    current.update(callers)
+    missing, stops = set(unresolved['missing']), set(unresolved['diagnostics'])
+    require(not missing & stops, 'A missing import cannot be a diagnostic')
+    direct = {int(n[6:]): [] for n in missing | stops if re.fullmatch(r'boom_m(0|[1-9][0-9]*)', n)}
+    for unit in units:
+        uid = unit['UID']
+        require(unit['complete_COFF_equal'] and unit['assembly']['digest']['sha256'] == callers[uid]['assembly_SHA256']
+                and sorted(unit['exports']) == [f'boom_m{uid}', f'boom_m{uid}_body'],
+                'Incomplete caller object or different assembly')
+        for name in set(unit['imports']):
+            if name in missing or name in stops:
+                if re.fullmatch(r'boom_m(0|[1-9][0-9]*)', name):
+                    direct[int(name[6:])].append(uid)
+    require(all(direct.values()) and current.isdisjoint(direct), 'Unbound or already selected direct method')
+
+    data = adapters['dispatch_data']
+    tables = adapters['additions']['selected_dispatch_tables']
+    require(data['complete_cached_data_replay'] and data['receiver_pruning'] is False
+            and sorted(tables) == data['tables'], 'Expected complete original dispatch data')
+    targets, receivers = set(), {}
+    for key, table in tables.items():
+        require(key == str(table['id']) and table['diagnostic'] is None, 'Unresolved or mismatched table')
+        rows = [(r['receiver'], r['target'], r['error']) for r in table['rows']]
+        rows.append((None, table['array_target'], table['array_error']))
+        for receiver, uid, error in rows:
+            if uid is None:
+                continue
+            require(type(uid) is int and uid >= 0 and not error, 'Invalid dispatch method or error')
+            targets.add(uid)
+            if uid not in current:
+                receivers.setdefault(uid, []).append([table['id'], receiver])
+    require(data['unselected_target_UIDs'] == sorted(receivers)
+            and data['target_Code_selection'] == [dict(UID=i, original_Code_selected=i in current)
+                                                  for i in sorted(targets)], 'Stale target selection')
+
+    wanted = direct.keys() | receivers.keys()
+    owners = {}
+    for cls in sources.classes:
+        for slot, uid in enumerate(cls['method_ids']):
+            if uid in wanted:
+                require(uid not in owners, 'Duplicate original method owner')
+                owners[uid] = cls, slot
+    require(owners.keys() == wanted, 'Missing original method owner')
+    rows, origins = [], {}
+    for uid in sorted(wanted):
+        cls, slot = owners[uid]
+        raw, origin = sources.raw(cls), cls['origin']
+        require(not origin.get('generated') and raw.name == cls['name']
+                and len(raw.methods) == len(cls['method_ids']), 'Original class inventory required')
+        method = raw.methods[slot]
+        code = raw.code(method)
+        require(code and code['bytes'] and not method['access'] & 0x500, 'Original Java body required')
+        if uid in receivers:
+            require(not method['access'] & 0x0a and method['name'] not in ('<init>', '<clinit>'),
+                    'Expected an instance dispatch target')
+        rows.append(_request(uid, dict(class_id=cls['id'], name=method['name'], descriptor=method['descriptor'],
+                                       source_sha256=origin['sha256'], code_sha256=sha256(code['bytes']).hexdigest())))
+        origins[uid] = dict(slot=slot, access=method['access'], class_name=cls['name'], loader=origin['loader'],
+                            receiver_rows=receivers.get(uid, []), callers=sorted(direct.get(uid, [])))
+    return dict(requests=rows, targets=sorted(receivers), receivers=receivers, methods=sorted(direct), origins=origins)
 
 
 def walk(roots, select, *, max_methods=4096):

@@ -321,12 +321,30 @@ def replay_factory(sources, selection, record, blob, unit):
     return callers
 
 
+def _factory_caller(plan, binding, methods):
+    """Validate every occurrence of a shared constant before choosing its reported caller."""
+    host = plan['host']
+    positions, caller = set(), None
+    for row in PROFILE.instructions(plan):
+        uid, pc = row['method'], row['pc']
+        require(type(uid) is int and type(pc) is int and uid >= 0 and pc >= 0
+                and (uid, pc) not in positions, 'Invalid or repeated callback position')
+        positions.add((uid, pc))
+        expected = dict(class_id=host['class_id'], name=row['name'], descriptor=row['descriptor'],
+                        source_sha256=host['origin']['sha256'], code_sha256=row['code_sha256'])
+        require(methods.get(uid) == expected, 'Shared callback caller Code is absent or different')
+        if uid == binding['caller_method'] and caller is None:
+            caller = row
+    require(caller is not None, 'Callback binding has no matching caller')
+    return caller
+
+
 class Expansion(BASE.Expansion):
     """Follow concrete Java targets. Keep interface declarations for dispatch replay."""
 
     @staticmethod
     def qualify(sources, row, methods):
-        return BASE.qualify(sources, row, methods, profile=PROFILE)
+        return BASE.qualify(sources, row, methods, profile=PROFILE, caller_for_binding=_factory_caller)
 
     def _targets(self):
         targets = {}
@@ -341,6 +359,8 @@ class Expansion(BASE.Expansion):
 
     def proposal(self):
         result = super().proposal()
+        for factory in result['factories'].values():
+            _factory_caller(factory['contract'], factory['frontier']['binding'], self.last['methods'])
         result['interface_declarations'] = {
             label: factory['contract']['implementation_member']['method']
             for label, factory in self.factories.items() if interface(factory['contract'])}
