@@ -43,6 +43,26 @@ class FlowTests(unittest.TestCase):
         self.assertEqual([p['PC'] for p in positions], [12])
         self.assertEqual(list(F.reachable(self.m)[1]), [0])
 
+    def test_new_with_a_missing_interface_preserves_its_exceptional_edge(self):
+        body = bytearray.fromhex(self.m['Code_hex'])
+        body[0] = 187
+        self.m.update(Code_hex=body.hex(), Code_SHA256=sha256(body).hexdigest())
+        binding = self.m['bindings'][0]
+        binding.update(opcode=187, label='boom_batch_missing_class_4_9_187',
+                       descriptor='p/Present', resolution_path=[11])
+        ops, stops = F.reachable(self.m)
+        self.assertEqual([op['pc'] for op in ops], [0, 10, 11, 12, 17])
+        self.assertEqual(stops, {0: binding})
+        for path in ([], [11, 11], [False], [-1], '11'):
+            binding['resolution_path'] = path
+            self.assertRaises(ValueError, F.reachable, self.m)
+        del binding['resolution_path']
+        self.assertRaises(ValueError, F.reachable, self.m)
+
+    def test_resolution_path_does_not_override_a_member_reference(self):
+        self.m['bindings'][0]['resolution_path'] = [17]
+        self.assertRaises(ValueError, F.reachable, self.m)
+
     def test_handler_inside_handler(self):
         self.m['original_handlers'][1]['start'] = 10
         self.m['original_handlers'][1]['end'] = 18
@@ -154,6 +174,63 @@ class FlowTests(unittest.TestCase):
         self.assertRaises(ValueError, F.roots, [unit], set(unit['imports']))
 
 
+class StaticForwarderTests(unittest.TestCase):
+    def setUp(self):
+        code = bytes.fromhex('2a b80009 990006 1208 b0 01 b0 4c 01 b0')
+        pcs = [0, 1, 4, 7, 9, 10, 11, 12, 13, 14]
+        signature = '(Lp/Absent;)Ljava/lang/String;'
+        self.label = 'boom_batch_literal_load_4_8'
+        binding = dict(kind='string_literal_resolution', caller_class=4, caller_method=5, opcode=18,
+                       constant=8, descriptor='Ljava/lang/String;', protocol='java/lang/String',
+                       resolved_method=None, implemented=False, label=self.label)
+        handlers = [dict(start=0, end=4, target=12, catch_type='java/lang/Exception')]
+        self.method = dict(method(), name='wrap', access=9, descriptor=signature, bindings=[binding],
+                           Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(), emitted_PCs=pcs,
+                           original_handlers=handlers, reference_maps=[dict(pc=i) for i in pcs],
+                           deferred_types=[dict(initiating_loader='vanilla-application', descriptor='Lp/Absent;')])
+        self.owner = dict(id=4, method_ids=[5, 6], name='p/Host', origin=dict(loader='vanilla-application'))
+        member = dict(name='check', descriptor='(Lp/Absent;)Z')
+        self.raw = SimpleNamespace(name='p/Host', methods=[dict(name='wrap', descriptor=signature, access=9),
+                                                        dict(member, access=10)], cp={8: (8, 3)},
+                                   code=lambda _: dict(bytes=code, handlers=handlers),
+                                   member=lambda _: dict(member, owner='p/Host', interface=False))
+        self.sources = SimpleNamespace(raw=lambda _: self.raw, lookup=lambda _, n: None if n == 'p/Absent'
+                                       else self.owner)
+        self.imports = {self.label, 'boom_m6'}
+        ops = {1: '    call boom_m6\n', 4: '    je boom_m5_body_L10\n', 7: '    call ' + self.label + '\n'}
+        self.text = ''.join(f'boom_m5_body_L{i}:\n' + ops.get(i, '') for i in pcs)
+        self.text += ('    call boom_exception_match32\n    cmp DWORD PTR [rsp+96], 13\n'
+                      '    je boom_m5_body_L12\nboom_m5_body_unhandled:\n')
+
+    def check(self):
+        return F.check_static_forwarder(self.sources, self.owner, self.method, self.text, self.imports)
+
+    def test_complete_control_flow_does_not_create_a_missing_class_call(self):
+        result = self.check()
+        self.assertEqual(result['calls'], [dict(PC=1, target=6)])
+        self.assertEqual(result['handler_targets'], [12])
+        pending, = F.unresolved_calls(self.method, self.text, {self.label}, complete_reference=True)
+        self.assertEqual((pending['PC'], pending['kind']), (7, 'string_literal_resolution'))
+        self.assertRaises(ValueError, F.reachable, self.method)
+
+    def test_branch_handler_and_call_targets_are_required(self):
+        original = self.text
+        for old, new in [('call boom_m6', 'call boom_m9'), ('je boom_m5_body_L10', 'jne boom_m5_body_L10'),
+                         ('96], 13', '96], 14'), ('call ' + self.label, 'call boom_batch_literal_load_4_9')]:
+            self.text = original.replace(old, new)
+            self.assertRaises(ValueError, self.check)
+        self.text = original
+        self.method['emitted_PCs'].remove(12)
+        self.assertRaises(ValueError, self.check)
+
+    def test_static_method_and_unavailable_signature_must_match(self):
+        self.raw.methods[1]['access'] = 2
+        self.assertRaises(ValueError, self.check)
+        self.raw.methods[1]['access'] = 10
+        self.method['deferred_types'][0]['descriptor'] = 'Lp/Other;'
+        self.assertRaises(ValueError, self.check)
+
+
 class DeferredClassOperandTests(unittest.TestCase):
     def operand(self, opcode):
         row = method()
@@ -198,6 +275,21 @@ class DeferredClassOperandTests(unittest.TestCase):
     def test_allocation_cannot_bypass_resolution(self):
         row, sites, text = self.operand(187)
         self.assertRaises(ValueError, F.check_emission, row, sites, text + 'boom_m5_body_P1_unresolved_null:\n')
+
+    def test_emitted_resolution_keeps_the_definition_path_at_the_right_pc(self):
+        for opcode in (187, 189, 192, 193):
+            row, sites, text = self.operand(opcode)
+            row['bindings'][0].update(descriptor='p/Present', resolution_path=[17])
+            self.assertRaises(ValueError, F.check_emission, row, sites, text)
+            path = [dict(class_id=17, internal_name='p/Present', defining_loader='vanilla-application',
+                         class_sha256='b' * 64)]
+            sites[0]['definition_path'] = path
+            self.assertEqual(F.check_emission(row, sites, text)['resolution_PCs'], [1])
+            for k, v in [('class_id', 18), ('internal_name', 'p/Other'), ('defining_loader', 'custom'),
+                         ('class_sha256', 'abc')]:
+                changed = deepcopy(sites)
+                changed[0]['definition_path'][0][k] = v
+                self.assertRaises(ValueError, F.check_emission, row, changed, text)
 
 
 if __name__ == '__main__':

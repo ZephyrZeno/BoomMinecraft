@@ -311,6 +311,10 @@ pub struct Binding {
     pub array_type: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub literal_type: Option<usize>,
+    /// Present nominal classes leading to a missing superclass or interface.
+    /// The last class defines the loader for the failed request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolution_path: Vec<usize>,
 }
 pub struct Environment<'a> {
     pub catalog: &'a Catalog,
@@ -320,6 +324,7 @@ pub struct Environment<'a> {
     pub method_index: usize,
     pub bindings: RefCell<Vec<Binding>>,
     pub deferred_types: RefCell<Vec<DeferredType>>,
+    replay_hierarchy: bool,
     joins: RefCell<Vec<Vec<Type>>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -343,8 +348,15 @@ impl<'a> Environment<'a> {
             method_index,
             bindings: RefCell::new(vec![]),
             deferred_types: RefCell::new(vec![]),
+            replay_hierarchy: false,
             joins: RefCell::new(vec![]),
         }
+    }
+    /// Only original replay consumers verify the defining-loader path before
+    /// they project the exception import. Keep other pipelines strict.
+    pub(super) fn with_hierarchy_replay(mut self) -> Self {
+        self.replay_hierarchy = true;
+        self
     }
     fn loader(&self) -> &str {
         &self.catalog.nodes[self.caller].key.loader
@@ -362,21 +374,24 @@ impl<'a> Environment<'a> {
             _ => None,
         };
         if leaf.is_some_and(|name| self.catalog.find(self.loader(), name).is_none()) {
-            let key = DeferredType {
-                initiating_loader: self.loader().into(),
-                descriptor: descriptor(ty),
-            };
-            let mut types = self.deferred_types.borrow_mut();
-            let index = if let Some(index) = types.iter().position(|value| value == &key) {
-                index
-            } else {
-                let index = types.len();
-                types.push(key);
-                index
-            };
-            return Ok(Type::DeferredReference(index));
+            return Ok(self.deferred_reference(ty));
         }
         self.universe.ty(self.catalog, self.loader(), ty)
+    }
+    fn deferred_reference(&self, ty: &JavaType) -> Type {
+        let key = DeferredType {
+            initiating_loader: self.loader().into(),
+            descriptor: descriptor(ty),
+        };
+        let mut types = self.deferred_types.borrow_mut();
+        let index = if let Some(index) = types.iter().position(|value| value == &key) {
+            index
+        } else {
+            let index = types.len();
+            types.push(key);
+            index
+        };
+        Type::DeferredReference(index)
     }
     fn signature_of(&self, text: &str) -> Result<Signature> {
         let method = MethodType::parse(text)?;
@@ -444,6 +459,7 @@ impl<'a> Environment<'a> {
             protocol: None,
             array_type: None,
             literal_type: None,
+            resolution_path: Vec::new(),
         });
         label
     }
@@ -943,9 +959,22 @@ impl StaticLinker for Environment<'_> {
             },
             _ => None,
         };
-        let Some(owner) = leaf.filter(|name| self.catalog.find(self.loader(), name).is_none())
-        else {
+        let Some(owner) = leaf else {
             return Ok(None);
+        };
+        let dependency = match self.catalog.find(self.loader(), owner) {
+            None => None,
+            Some(id)
+                if self.replay_hierarchy
+                    && owner == name
+                    && matches!(opcode, 0x12 | 0x13 | 0xbb | 0xbd | 0xc0 | 0xc1) =>
+            {
+                let Some(missing) = self.catalog.missing_supertype(id) else {
+                    return Ok(None);
+                };
+                Some(missing)
+            }
+            Some(_) => return Ok(None),
         };
         let label = self.binding(
             cp,
@@ -955,8 +984,15 @@ impl StaticLinker for Environment<'_> {
             None,
             format!("boom_batch_missing_class_{}_{}_{}", self.caller, cp, opcode),
         );
-        self.bindings.borrow_mut().last_mut().unwrap().protocol = Some(owner.into());
-        Ok(Some((label, self.verification_type(&ty)?)))
+        let mut bindings = self.bindings.borrow_mut();
+        let binding = bindings.last_mut().unwrap();
+        if let Some(missing) = dependency {
+            binding.protocol = Some(missing.name.clone());
+            binding.resolution_path = missing.path.clone();
+        } else {
+            binding.protocol = Some(owner.into());
+        }
+        Ok(Some((label, self.deferred_reference(&ty))))
     }
     fn runtime_frames(&self) -> bool {
         true

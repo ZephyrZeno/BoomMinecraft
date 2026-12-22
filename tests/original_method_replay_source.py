@@ -98,6 +98,74 @@ END
             self.assertEqual((site['PC'], site['binding']['opcode']), (0, opcode))
             self.assertFalse(site['negative_proof_qualified'])
 
+    def indirect(self, opcode=18):
+        self.literal(opcode, 9)
+        self.classes[0]['origin']['loader'] = 'vanilla-application'
+        self.binding.update(protocol='q/Unavailable', resolution_path=[1, 2])
+        self.dependencies = {}
+
+        def add(name, parent, interfaces, loader):
+            cp = []
+            for text in [name, parent, *interfaces]:
+                raw = text.encode('ascii')
+                cp.extend([b'\1' + struct.pack('>H', len(raw)) + raw,
+                           b'\7' + struct.pack('>H', len(cp) + 1)])
+            blob = (bytes.fromhex('cafebabe00000041') + struct.pack('>H', 1 + len(cp))
+                    + b''.join(cp) + struct.pack('>HHHH', 33, 2, 4 if parent else 0, len(interfaces))
+                    + (b'\0\6' if interfaces else b'') + bytes(6))
+            cid = len(self.classes)
+            self.classes.append(dict(id=cid, name=name, access=33, superclass=parent, interfaces=interfaces,
+                                     method_ids=[], origin=dict(loader=loader, sha256=API.sha(blob),
+                                                                 java_class_major=65)))
+            self.dependencies[cid] = blob
+
+        add('p/Missing', 'p/Base', [], 'vanilla-application')
+        add('p/Base', 'java/lang/Object', ['q/Unavailable'], 'platform')
+        add('java/lang/Object', '', [], 'bootstrap')
+        self.report['nominal_classes'] = len(self.classes)
+
+    def checked_indirect(self):
+        return API.qualify(self.report, self.requests, self.classes,
+                           lambda row: self.dependencies.get(row['id'], self.blob), lambda ref: self.asm)
+
+    def test_missing_interface_preserves_the_present_owner_and_defining_loaders(self):
+        for opcode in (18, 19, 187, 189, 192, 193):
+            self.setUp()
+            self.indirect(opcode)
+            call, = self.checked_indirect()['missing_class_call_sites']
+            self.assertEqual([r['internal_name'] for r in call['definition_path']], ['p/Missing', 'p/Base'])
+            self.assertEqual(call['definition_path'][-1]['defining_loader'], 'platform')
+            self.assertEqual(call['binding']['protocol'], 'q/Unavailable')
+            self.assertFalse(call['negative_proof_qualified'])
+
+    def test_missing_interface_requires_the_entire_original_path(self):
+        self.indirect()
+        for path in ([], [1], [1, 2, 1], [2, 1], [1, 3], [True, 2], [1, 999]):
+            self.binding['resolution_path'] = path
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.checked_indirect()
+        self.binding['resolution_path'] = [1, 2]
+        self.binding['protocol'] = 'q/Wrong'
+        self.assertRaises(ValueError, self.checked_indirect)
+        del self.binding['resolution_path']
+        self.binding['protocol'] = self.binding['descriptor']
+        self.assertRaises(ValueError, self.checked_indirect)
+
+    def test_missing_interface_checks_both_original_definitions(self):
+        self.indirect()
+        for cid in (1, 2, 3):
+            blob = self.dependencies[cid]
+            self.dependencies[cid] = blob[:-1] + b'\1'
+            self.assertRaises(ValueError, self.checked_indirect)
+            self.dependencies[cid] = blob
+        self.classes[2]['interfaces'] = ['q/Changed']
+        self.binding['protocol'] = 'q/Changed'
+        self.assertRaises(ValueError, self.checked_indirect)
+
+    def test_member_reference_cannot_claim_a_supertype_chain(self):
+        self.binding['resolution_path'] = [0]
+        self.assertRaises(ValueError, self.qualify)
+
     def test_ldc_rejects_missing_target_or_member_constant(self):
         self.literal(18, 9)
         self.binding['descriptor'] = 'Ljava/lang/Class;'

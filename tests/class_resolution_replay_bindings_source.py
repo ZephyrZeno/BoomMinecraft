@@ -29,6 +29,48 @@ class BindingTests(unittest.TestCase):
         self.classes[0]['origin']['loader'] = 'vanilla-application'
     def project(self): return API.project(self.qualified, self.classes)
 
+    def test_missing_interface_uses_the_final_defining_loader(self):
+        fixture = F.ReplaySourceTests()
+        fixture.setUp()
+        fixture.indirect(187)
+        self.qualified, self.classes = fixture.checked_indirect(), fixture.classes
+        plan, asm = self.project()
+        target = plan['shims'][0]['target']
+        self.assertEqual(target['descriptor'], 'p/Missing')
+        self.assertEqual(target['internal_name'], 'q/Unavailable')
+        self.assertEqual(target['initiating_loader_key'], 1)
+        self.assertEqual([r['class_id'] for r in target['definition_path']], [1, 2])
+        self.assertIn('mov r9d,1', asm)
+        self.assertFalse(plan['negative_proof_qualified'])
+        self.classes[2]['origin']['loader'] = 'vanilla-application'
+        self.assertRaises(ValueError, self.project)
+
+    def test_projection_rejects_a_changed_or_ambiguous_definition_path(self):
+        fixture = F.ReplaySourceTests()
+        fixture.setUp()
+        fixture.indirect()
+        self.qualified, self.classes = fixture.checked_indirect(), fixture.classes
+        site, = self.qualified['missing_class_call_sites']
+        evidence = site.pop('definition_path')
+        self.assertRaises(ValueError, self.project)
+        site['definition_path'] = evidence
+        self.classes[2]['interfaces'].append('q/Another')
+        self.assertRaises(ValueError, self.project)
+        self.classes[2]['interfaces'].pop()
+        self.classes[2]['superclass'] = 'p/Missing'
+        self.assertRaises(ValueError, self.project)
+
+    def test_present_owner_cannot_turn_into_a_direct_absence(self):
+        fixture = F.ReplaySourceTests()
+        fixture.setUp()
+        fixture.indirect()
+        self.qualified, self.classes = fixture.checked_indirect(), fixture.classes
+        site, = self.qualified['missing_class_call_sites']
+        del site['definition_path']
+        del site['binding']['resolution_path']
+        site['binding']['protocol'] = site['binding']['descriptor']
+        self.assertRaises(ValueError, self.project)
+
     def test_tail_shim_preserves_context_and_remains_unqualified(self):
         before = copy.deepcopy(self.qualified)
         plan, asm = self.project()

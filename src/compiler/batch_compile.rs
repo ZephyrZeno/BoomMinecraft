@@ -1080,6 +1080,7 @@ mod tests {
             let mut optional = root.clone();
             optional["class_id"] = serde_json::json!(headers.len());
             optional["name"] = serde_json::json!("p/Optional");
+            optional["superclass"] = serde_json::json!("java/lang/Object");
             optional["origin"]["loader"] = serde_json::json!("vanilla-application");
             optional["origin"]["binary_name"] = serde_json::json!("p.Optional");
             optional["interfaces"] = serde_json::json!(["p/Unavailable"]);
@@ -1369,6 +1370,53 @@ mod tests {
                 diagnostic.contains("Definition required: p/Unavailable"),
                 "{diagnostic}"
             );
+        }
+    }
+    #[test]
+    fn original_replay_resolves_the_missing_interface_at_the_class_operand() {
+        for (code, opcode) in [
+            (&[0x12, 20, 0x57, 0x03, 0xac, 0x57, 0x04, 0xac][..], 18),
+            (&[0x13, 0, 20, 0x57, 0x03, 0xac, 0x57, 0x04, 0xac][..], 19),
+            (&[0xbb, 0, 20, 0x57, 0x03, 0xac, 0x57, 0x04, 0xac][..], 187),
+        ] {
+            let target = (code.len() - 3) as u16;
+            let (source, unit, catalog, universe, layouts) = fixture_bytes(
+                deferred_fixture_with_handlers("(I)I", code, None, &[[0, target, target, 18]]),
+                true,
+            );
+            let id = catalog.find("vanilla-application", "p/Optional").unwrap();
+            assert!(catalog.lookup("vanilla-application", "p/Optional").is_err());
+            let env = Environment::new(&catalog, &universe, &layouts, 1, 0).with_hierarchy_replay();
+            let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+            let (asm, _) =
+                numeric::emit_prepared_linked_function(&source, 0, 781, &env, &prepared).unwrap();
+            let rows = env.bindings.borrow();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].resolution_path, vec![id]);
+            assert_eq!(rows[0].descriptor, "p/Optional");
+            assert_eq!(rows[0].protocol.as_deref(), Some("p/Unavailable"));
+            assert!(asm.contains(&format!("call boom_batch_missing_class_1_20_{opcode}")));
+            assert!(asm.contains(&format!("je boom_m781_body_L{target}")));
+            assert!(!asm.contains("boom_m781_body_L2:") && !asm.contains("boom_m781_body_L3:"));
+            assert!(!asm.contains("call boom_object_new"));
+        }
+    }
+    #[test]
+    fn original_replay_preserves_null_when_the_cast_target_has_an_unavailable_parent() {
+        for opcode in [0xc0, 0xc1] {
+            let code = [0x01, opcode, 0, 20, 0x57, 0x03, 0xac, 0x57, 0x04, 0xac];
+            let (source, unit, catalog, universe, layouts) = fixture_bytes(
+                deferred_fixture_with_handlers("(I)I", &code, None, &[[0, 4, 7, 18]]),
+                true,
+            );
+            let env = Environment::new(&catalog, &universe, &layouts, 1, 0).with_hierarchy_replay();
+            let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+            let (asm, _) =
+                numeric::emit_prepared_linked_function(&source, 0, 782, &env, &prepared).unwrap();
+            assert!(asm.contains("je boom_m782_body_P1_unresolved_null"));
+            assert!(asm.contains("boom_m782_body_L4:"));
+            assert!(asm.contains(&format!("call boom_batch_missing_class_1_20_{opcode}")));
+            assert_eq!(env.deferred_types.borrow()[0].descriptor, "Lp/Optional;");
         }
     }
     #[test]

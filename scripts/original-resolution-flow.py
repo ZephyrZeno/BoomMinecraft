@@ -30,7 +30,22 @@ def resolution_key(op):
     return None
 
 
-def reachable(method):
+def _resolution_operand(binding):
+    opcode = binding['opcode']
+    if 178 <= opcode <= 185:
+        return 'resolution_path' not in binding
+    owner, missing = binding.get('descriptor'), binding.get('protocol')
+    if opcode not in CLASS_OPERANDS or not all(isinstance(n, str) and n and not n.startswith('[')
+                                                for n in (owner, missing)):
+        return False
+    if 'resolution_path' not in binding:
+        return owner == missing
+    path = binding['resolution_path']
+    return (owner != missing and isinstance(path, list) and 0 < len(path) <= 128
+            and all(type(i) is int and i >= 0 for i in path) and len(set(path)) == len(path))
+
+
+def reachable(method, *, complete_reference=False):
     """Replay the verifier's normal and exceptional successors for linkage failures.
 
     Allocation and member resolution failures prevent normal fallthrough.
@@ -49,15 +64,15 @@ def reachable(method):
         if binding['kind'] != 'missing_class_resolution':
             continue
         op, cp = key = binding['opcode'], binding['constant']
-        require((178 <= op <= 185 or (op in CLASS_OPERANDS and binding.get('descriptor') == binding.get('protocol')
-                                      and not (binding.get('protocol') or '').startswith('[')))
+        require(_resolution_operand(binding)
                 and 0 < cp <= 65535 and binding['implemented'] is False
                 and binding['caller_class'] == method['Class'] and binding['caller_method'] == method['UID']
                 and binding.get('protocol') and binding.get('descriptor')
                 and binding['label'] == f"boom_batch_missing_class_{method['Class']}_{cp}_{op}"
                 and bindings.setdefault(key, binding) == binding, 'Wrong terminal resolution binding')
         counts[key] += 1
-    require(bindings and counts == Counter(k for k in map(resolution_key, ops.values()) if k in bindings),
+    require(bool(bindings) != complete_reference
+            and counts == Counter(k for k in map(resolution_key, ops.values()) if k in bindings),
             'Incomplete caller resolution operands')
     edges, resolutions = {}, {}
     for pc, op in ops.items():
@@ -85,7 +100,7 @@ def reachable(method):
                 'Reachable execution falls off original Code')
         pending.extend(edges[pc] - seen)
     stops = {pc: binding for pc, binding in resolutions.items() if pc in seen}
-    require(stops and method['emitted_PCs'] == sorted(seen)
+    require((stops or (complete_reference and seen == ops.keys())) and method['emitted_PCs'] == sorted(seen)
             and [r['pc'] for r in method.get('reference_maps', [])] == sorted(seen),
             'Incomplete caller control flow or reference maps')
     return [op for pc, op in ops.items() if pc in seen], stops
@@ -106,12 +121,30 @@ def _null_branch(prefix, pc, binding, text):
     require(tail == expected, 'Changed null cast result')
 
 
-def check_emission(method, sites, text):
+def check_emission(method, sites, text, *, complete_reference=False):
     """Match each reachable resolution site and the actual MASM exception dispatcher."""
-    live, stops = reachable(method)
+    live, stops = reachable(method, complete_reference=complete_reference)
     uid = method['UID']
     wanted = [dict(UID=uid, Class=method['Class'], PC=pc, label=b['label'], binding=b,
                    negative_proof_qualified=False) for pc, b in stops.items()]
+    require(len(sites) == len(wanted), 'Different number of emitted resolution sites')
+    for site, expected in zip(sites, wanted):
+        binding = expected['binding']
+        if 'resolution_path' not in binding:
+            continue
+        # The source reader and the bridge independently walk the class graph.
+        # Keep the exact path attached to its reachable instruction here.
+        path = site.get('definition_path')
+        require(isinstance(path, list) and len(path) == len(binding['resolution_path'])
+                and all(isinstance(row, dict) and type(row.get('class_id')) is int
+                        and row['class_id'] == cid and row.get('internal_name')
+                        and row['internal_name'] != binding['protocol']
+                        and row.get('defining_loader') in ('bootstrap', 'platform', 'vanilla-application')
+                        and re.fullmatch('[0-9a-f]{64}', row.get('class_sha256', ''))
+                        for row, cid in zip(path, binding['resolution_path']))
+                and path[0]['internal_name'] == binding['descriptor'],
+                'Changed or missing definition path for reachable resolution')
+        expected['definition_path'] = path
     require(sites == wanted, 'Emitted resolution sites differ from reachable instructions')
     prefix = f'boom_m{uid}_body'
     labels = [int(n) for n in re.findall(rf'^{prefix}_L(\d+):\s*$', text, re.M)]
@@ -180,6 +213,97 @@ def handler_table(sources, owner, method, text):
     require(text.count('.const\n') == 1 and text.count(result + '.code\n') == 1,
             'Original handler table differs from replay')
     return result
+
+
+def check_static_forwarder(sources, owner, method, text, imports):
+    """Verify complete static Code passing unresolved references between declared methods.
+
+    An unavailable descriptor type need not trigger resolution. Preserve both
+    branches, exception handlers and all calls to actual instructions.
+    """
+    code = original_code(sources, owner, method)
+    uid, cid = method['UID'], owner['id']
+    raw, loader = sources.raw(owner), owner['origin']['loader']
+    require(method['access'] & 8 and not method['access'] & 0x500 and method['Class'] == cid,
+            'Expected original static Java method')
+    flow = check_emission(method, [], text, complete_reference=True)
+    prefix = f'boom_m{uid}_body_L'
+    ops = list(RAW.stream(code['bytes']))
+    missing, calls, bindings, fields, expected = set(), [], [], set(), []
+
+    def descriptors(value):
+        for desc in re.findall(r'\[*L[^;]+;', value):
+            if sources.lookup(loader, desc.lstrip('[')[1:-1]) is None:
+                missing.add(desc)
+
+    descriptors(method['descriptor'])
+    for op in ops:
+        pc, opcode = op['pc'], op['opcode']
+        block = text.split(f'{prefix}{pc}:\n', 1)[1].split('\n' + prefix, 1)[0]
+        if opcode in (1, 42, 43, 44, 45, 75, 76, 77, 78, 176, 177):
+            continue
+        if opcode in (153, 154):
+            branch = 'je' if opcode == 153 else 'jne'
+            require(block.splitlines().count(f"    {branch} {prefix}{op['operand']['Branch']}") == 1,
+                    'Changed deferred-reference branch')
+            continue
+        require(opcode in (18, 19, 178, 184, 185), 'Unsupported static reference operation')
+        cp = resolution_key(op)[1]
+        if opcode in (18, 19):
+            require(raw.cp[cp][0] == 8, 'Expected original String constant')
+            label = f'boom_batch_literal_load_{cid}_{cp}'
+            identity = dict(kind='string_literal_resolution', descriptor='Ljava/lang/String;',
+                            protocol='java/lang/String', resolved_method=None)
+        else:
+            ref = raw.member(cp)
+            cls = sources.lookup(loader, ref['owner'])
+            require(cls and not cls['origin'].get('generated') and not cls['origin'].get('transformed'),
+                    'Expected original reference owner')
+            target = sources.raw(cls)
+            members = target.fields if opcode == 178 else target.methods
+            matches = [(i, r) for i, r in enumerate(members)
+                       if r['name'] == ref['name'] and r['descriptor'] == ref['descriptor']]
+            require(len(matches) == 1, 'Expected unique declared member')
+            slot, member = matches[0]
+            descriptors(ref['descriptor'])
+            if opcode == 178:
+                require(raw.cp[cp][0] == 9 and cls['id'] == cid and member['access'] & 8,
+                        'Expected own static field')
+                symbol = f'boom_s{cid}_{slot}'
+                require(block.count('[' + symbol + ']') == 1, 'Changed static field load')
+                fields.add(symbol)
+                continue
+            callee = cls['method_ids'][slot]
+            if opcode == 184:
+                require(cls['id'] == cid and ref.get('interface') is False and not ref['name'].startswith('<')
+                        and member['access'] & 0x508 == 8, 'Expected own static Java target')
+                calls.append(dict(PC=pc, target=callee))
+                expected.append((pc, f'boom_m{callee}'))
+                continue
+            require(ref.get('interface') is True and target.access & 0x200 and member['access'] & 0xb == 1,
+                    'Expected original public interface member')
+            label = f'boom_batch_call_{cid}_{cp}_185'
+            identity = dict(kind='virtual_dispatch', descriptor=ref['descriptor'], resolved_method=callee,
+                            dispatch=dict(symbolic_owner=cls['id'], receiver_constraint=cls['id'],
+                                          resolved_owner=cls['id'], resolved_index=slot, interface=True))
+        expected.append((pc, label))
+        bindings.append(dict(identity, caller_class=cid, caller_method=uid, opcode=opcode, constant=cp,
+                             label=label, implemented=False))
+    actual, pc = [], None
+    for line in text.splitlines():
+        if label := re.fullmatch(rf'{prefix}(\d+):', line):
+            pc = int(label[1])
+        elif call := re.fullmatch(r'\s*call (boom_m\d+|boom_batch_\w+)', line):
+            actual.append((pc, call[1]))
+    require(expected == actual and bindings == method['bindings']
+            and fields | {label for _, label in expected}
+            == {n for n in imports if re.fullmatch(r'boom_(m\d+|s\d+_\d+|batch_\w+)', n)},
+            'Static reference calls, fields or bindings differ')
+    deferred = method['deferred_types']
+    require(missing and len(deferred) == len(missing) and all(r['initiating_loader'] == loader for r in deferred)
+            and {r['descriptor'] for r in deferred} == missing, 'Deferred signature or loader differs')
+    return dict(UID=uid, loader=loader, descriptors=sorted(missing), calls=calls,
+                handler_targets=flow['handler_targets'], complete_reference=True)
 
 
 def check_reference_forwarder(sources, owner, method, text, imports):
@@ -272,11 +396,11 @@ def roots(units, provided):
     return dict(classes=sorted(classes), methods=sorted(methods), calls=sorted(calls), literals=sorted(literals))
 
 
-def unresolved_calls(method, assembly, names):
+def unresolved_calls(method, assembly, names, *, complete_reference=False):
     """Account for unselected imports at their live bytecode positions only."""
     uid, cid = method['UID'], method['Class']
     positions, missing = [], set(names)
-    live, _ = reachable(method)
+    live, _ = reachable(method, complete_reference=complete_reference)
     for op in live:
         pc, opcode = op['pc'], op['opcode']
         if opcode in (182, 185):
@@ -286,7 +410,7 @@ def unresolved_calls(method, assembly, names):
         elif opcode in (18, 19):
             cp = op['operand']['Constant']
             label = f'boom_batch_literal_load_{cid}_{cp}'
-            kinds = ('literal_resolution',)
+            kinds = ('literal_resolution', 'string_literal_resolution')
         else:
             continue
         if label not in names:

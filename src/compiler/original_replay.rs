@@ -227,7 +227,8 @@ pub fn replay(
                     .context("Original Java Code required")?
                     .bytes
                     .len();
-                let env = Environment::new(&catalog, &universe, &layouts, class.class_id, index);
+                let env = Environment::new(&catalog, &universe, &layouts, class.class_id, index)
+                    .with_hierarchy_replay();
                 let mut method = MethodResult {
                     id: request.method_id,
                     name: request.name.clone(),

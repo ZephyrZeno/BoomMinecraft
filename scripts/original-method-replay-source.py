@@ -36,6 +36,77 @@ def constant_index(ins):
     return operand.get('Constant') if isinstance(operand, dict) else None
 
 
+def dependency_path(binding, caller, classes, read_class=None):
+    """Recompute a single unresolved parent edge from the original class graph.
+
+    Class IDs in the compiler report are a claim, never a source for lookup.
+    The locked built-in loaders are the only supported lookup domain. Reject
+    shadowed names instead of guessing a module or a loader.
+    """
+    path = binding.get('resolution_path')
+    require(binding['opcode'] in (18, 19, 187, 189, 192, 193)
+            and isinstance(path, list) and 0 < len(path) <= 128
+            and all(type(i) is int and i in classes for i in path)
+            and len(set(path)) == len(path) and binding['descriptor'] != binding['protocol'],
+            'Invalid missing-supertype path')
+    names = {}
+    for cls in classes.values():
+        names.setdefault(cls['name'], []).append(cls)
+    order = ('bootstrap', 'platform', 'vanilla-application')
+    visiting, complete = set(), {}
+
+    def walk(name, loader, edge, depth):
+        require(loader in order and isinstance(name, str) and all(name.split('/'))
+                and not any(x in name for x in '.;[\0'), 'Invalid nominal dependency')
+        found = names.get(name, [])
+        if not found:
+            return [], name
+        require(len(found) == 1 and depth < 128, 'Ambiguous loader or excessive hierarchy')
+        cls, = found
+        origin, access, cid = cls['origin'], cls['access'], cls['id']
+        defining = origin['loader']
+        require(defining in order[:order.index(loader) + 1] and not origin.get('generated')
+                and not cls.get('diagnostic') and not access & 0x8000 and access & 0x410 != 0x410
+                and (edge != 'class' or not access & 0x210)
+                and (edge != 'interface' or access & 0x200)
+                and cid not in visiting, 'Invalid original dependency or hierarchy cycle')
+        if cid in complete:
+            return complete[cid]
+        if read_class is not None:
+            blob = read_class(cls)
+            require(sha(blob) == origin['sha256'] and int.from_bytes(blob[6:8], 'big') == origin['java_class_major'],
+                    'Original dependency class changed')
+            raw = RAW.Source(blob)
+            require(raw.name == name and raw.access == access and raw.parent == (cls['superclass'] or '')
+                    and raw.interfaces == cls['interfaces'], 'Original supertype declarations differ')
+        visiting.add(cid)
+        parent, interfaces = cls['superclass'], cls['interfaces']
+        if name == 'java/lang/Object':
+            require(defining == 'bootstrap' and not parent and not interfaces and not access & 0x200,
+                    'Invalid root Object')
+            result = None
+        else:
+            require(parent and len(set(interfaces)) == len(interfaces) and parent not in interfaces
+                    and (not access & 0x200 or (access & 0x400 and parent == 'java/lang/Object')),
+                    'Invalid superclass or repeated interface')
+            failures = []
+            for index, target in enumerate([parent, *interfaces]):
+                cause = walk(target, defining, 'interface' if index else 'class', depth + 1)
+                if cause is not None:
+                    failures.append(cause)
+            require(len(failures) <= 1, 'Multiple unresolved supertypes')
+            result = ([cid, *failures[0][0]], failures[0][1]) if failures else None
+        visiting.remove(cid)
+        complete[cid] = result
+        return result
+
+    require(walk(binding['descriptor'], caller['origin']['loader'], None, 0) == (path, binding['protocol']),
+            'Unresolved supertype or original path differs')
+    return [dict(class_id=cid, internal_name=classes[cid]['name'],
+                 defining_loader=classes[cid]['origin']['loader'],
+                 class_sha256=classes[cid]['origin']['sha256']) for cid in path]
+
+
 def qualify(report, requests, classes, read_class, read_assembly):
     """Check every requested result, including failed and un-emitted methods.
 
@@ -110,7 +181,7 @@ def qualify(report, requests, classes, read_class, read_assembly):
         require(labels and len({int(m[1]) for m in labels}) == len(labels)
                 and all(int(m[1]) in instructions for m in labels), 'Assembly bytecode PC differs')
         require(all(ref['pc'] in instructions for ref in method['references']), 'Reference map PC differs')
-        bindings = {}
+        bindings, dependencies = {}, {}
         for binding in method['bindings']:
             if binding['kind'] != 'missing_class_resolution':
                 continue
@@ -129,10 +200,16 @@ def qualify(report, requests, classes, read_class, read_assembly):
             if binding['opcode'] in (18, 19, 187, 189, 192, 193):
                 # Literals, allocation and casts use a CONSTANT_Class directly.
                 name = raw.class_name(binding['constant'])
-                require(name and not name.startswith('[') and name == binding['protocol'] == binding['descriptor'],
+                require(name and not name.startswith('[') and name == binding['descriptor'],
                         'Missing class differs from original class constant')
+                if 'resolution_path' in binding:
+                    dependencies[label] = dependency_path(binding, cls, by_id, read_class)
+                else:
+                    require(name == binding['protocol'] and not any(row['name'] == name for row in classes),
+                            'Direct missing class is present or differs from the class constant')
             else:
-                require(178 <= binding['opcode'] <= 185 and raw.cp[binding['constant']][0] in (9, 10, 11),
+                require('resolution_path' not in binding and 178 <= binding['opcode'] <= 185
+                        and raw.cp[binding['constant']][0] in (9, 10, 11),
                         'Expected original field or method reference')
                 member = raw.member(binding['constant'])
                 require(member['owner'] == binding['protocol'] and member['descriptor'] == binding['descriptor'],
@@ -156,6 +233,8 @@ def qualify(report, requests, classes, read_class, read_assembly):
                     'Resolution failure lost the original Context PC/UID')
             missing_sites.append(dict(UID=uid, Class=cid, PC=pc, label=label, binding=binding,
                                       negative_proof_qualified=False))
+            if label in dependencies:
+                missing_sites[-1]['definition_path'] = dependencies[label]
         methods.append(dict(UID=uid, Class=cid, declared_slot=index, access=original['access'],
                             name=original['name'], descriptor=original['descriptor'],
                             Class_SHA256=cls['origin']['sha256'], Code_SHA256=code_sha,

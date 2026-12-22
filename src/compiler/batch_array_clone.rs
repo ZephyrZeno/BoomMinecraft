@@ -219,6 +219,7 @@ mod tests {
             protocol: None,
             array_type: Some(9),
             literal_type: None,
+            resolution_path: vec![],
         };
         let mut sites = BTreeMap::new();
         record(&mut sites, 1, "hash", &binding).unwrap();

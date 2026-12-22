@@ -65,12 +65,24 @@ def _project(owners, methods, calls):
              and REPLAY.constant_index(instructions[pc]) == binding['constant']
              and pc in method['emitted_PCs'], 'Original emitted missing-Class instruction required')
         name, loader = binding['protocol'], owner['origin']['loader']
+        if 'resolution_path' in binding:
+            path = REPLAY.dependency_path(binding, owner, owners)
+            need(call.get('definition_path') == path and binding in method['bindings'],
+                 'Unverified supertype dependency or changed class identity')
+            loader = path[-1]['defining_loader']
+        else:
+            need('definition_path' not in call and
+                 (binding['opcode'] not in FLOW.CLASS_OPERANDS or
+                  (binding['descriptor'] == name and not any(c.get('name') == name for c in owners.values()))),
+                 'Unexpected indirect class resolution')
         need(loader in BASE.LOADER_KEYS and isinstance(name, str) and name
              and not any(c in name for c in '.;[\0') and not name.startswith('/')
              and not name.endswith('/') and '//' not in name, 'Fixed builtin loader and scalar internal name required')
         key = BASE.LOADER_KEYS[loader], name
         fact = dict(class_id=cid, constant=binding['constant'], opcode=binding['opcode'],
                     descriptor=binding['descriptor'], initiating_loader_key=key[0], internal_name=name)
+        if 'resolution_path' in binding:
+            fact['definition_path'] = path
         label = call['label']
         need(label not in labels or labels[label]['target'] == fact,
              'Shared missing-Class label has contradictory source facts')
@@ -252,6 +264,7 @@ def _select(selection, owners, methods, units, sites, known, read_assembly, sour
         if sources is not None:
             need(uid not in handlers, 'Unexpected existing exception table')
             text = assembly.decode('utf8').replace('\r\n', '\n')
+            complete_reference = not sites[uid] and bool(m['access'] & 8)
             if sites[uid]:
                 FLOW.check_emission(m, sites[uid], text)
                 if m['original_handlers']:
@@ -262,17 +275,21 @@ def _select(selection, owners, methods, units, sites, known, read_assembly, sour
                 need(selection['selected_classes'].get(cid, {}).get('source_sha256') == m['Class_SHA256']
                      and symbol not in known and symbol + '_body' not in known,
                      'Forwarder requires a selected class and an unbound method')
-                forwarders[uid] = FLOW.check_reference_forwarder(sources, owners[cid], m, text, imports)
+                check = FLOW.check_static_forwarder if complete_reference else FLOW.check_reference_forwarder
+                forwarders[uid] = check(sources, owners[cid], m, text, imports)
+                if complete_reference and m['original_handlers']:
+                    handlers[uid] = FLOW.handler_table(sources, owners[cid], m, text)
             roots = FLOW.roots([unit], known)
             # The final check requires every pending peer to be selected in this transaction.
             need(set(roots['classes']) <= selection['selected_classes'].keys()
                  and all(target in selected or target in sites for target in roots['methods']),
                  'Unselected replay class or method')
             pending_calls = set(roots['calls'] + roots['literals'])
-            need(sites[uid] or not pending_calls, 'Direct reference replay has pending call adapters')
+            need(sites[uid] or complete_reference or not pending_calls,
+                 'Direct reference replay has pending call adapters')
             unprovided = pending_calls - functions.keys() - selection.get('selected_class_sites', {}).keys()
-            if sites[uid]:
-                frontiers.extend(FLOW.unresolved_calls(m, text, unprovided))
+            if sites[uid] or complete_reference:
+                frontiers.extend(FLOW.unresolved_calls(m, text, unprovided, complete_reference=complete_reference))
         for name in imports - labels - known - pending_calls:
             if sources is not None and re.fullmatch(r'boom_(?:class|m)\d+', name):
                 continue  # Already checked against the selected class and method maps.

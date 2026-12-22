@@ -142,7 +142,16 @@ pub struct Catalog {
     index: BTreeMap<ClassKey, usize>,
     packages: Packages,
     ancestors: Vec<BTreeSet<usize>>,
+    missing_supertypes: BTreeMap<usize, MissingSupertype>,
     pub type_mentions: Vec<(String, String)>,
+}
+
+/// Present definitions from the symbolic owner through the class that
+/// requested the unavailable parent, in defining-loader order.
+#[derive(Debug)]
+pub(super) struct MissingSupertype {
+    pub path: Vec<usize>,
+    pub name: String,
 }
 
 /// The class exists, but its superclass or interface graph could not be linked.
@@ -346,6 +355,7 @@ impl Catalog {
         }
         let mut catalog = Self {
             ancestors: vec![BTreeSet::new(); nodes.len()],
+            missing_supertypes: BTreeMap::new(),
             nodes,
             index,
             packages,
@@ -356,8 +366,81 @@ impl Catalog {
         for id in 0..catalog.nodes.len() {
             let _ = catalog.build_ancestors(id, &mut states, 0);
         }
+        for (id, state) in states.iter().enumerate() {
+            if *state == 3
+                && let Some(reason) = catalog.missing_parent_path(&headers, id)
+            {
+                catalog.missing_supertypes.insert(id, reason);
+            }
+        }
         Ok(catalog)
     }
+    pub(super) fn missing_supertype(&self, id: usize) -> Option<&MissingSupertype> {
+        self.missing_supertypes.get(&id)
+    }
+
+    // Use the original names, including edges that could not get a nominal ID.
+    // A diagnostic alone cannot distinguish malformed classes or ambiguous
+    // failures from one unavailable definition.
+    fn missing_parent_path(&self, headers: &[Header], mut id: usize) -> Option<MissingSupertype> {
+        let mut path = Vec::new();
+        loop {
+            let h = &headers[id];
+            if path.len() >= 128
+                || path.contains(&id)
+                || h.diagnostic.is_some()
+                || h.origin.generated.is_some()
+                || h.name == "java/lang/Object"
+                || h.superclass.is_empty()
+                || h.access & 0x8000 != 0
+                || h.access & 0x410 == 0x410
+                || (h.access & 0x200 != 0
+                    && (h.access & 0x400 == 0 || h.superclass != "java/lang/Object"))
+            {
+                return None;
+            }
+            path.push(id);
+            let mut failed = None;
+            let mut seen = BTreeSet::new();
+            for (index, name) in std::iter::once(&h.superclass)
+                .chain(&h.interfaces)
+                .enumerate()
+            {
+                if !seen.insert(name)
+                    || name.split('/').any(str::is_empty)
+                    || name.contains(['.', ';', '[', '\0'])
+                {
+                    return None;
+                }
+                let parent = self.find(&h.origin.loader, name);
+                if let Some(parent) = parent {
+                    let node = &self.nodes[parent];
+                    if (node.access & 0x200 != 0) != (index != 0)
+                        || (index == 0 && node.access & 0x10 != 0)
+                        || (node.access & 1 == 0 && !self.same_package(id, parent).ok()?)
+                    {
+                        return None;
+                    }
+                    if node.hierarchy_error.is_none() {
+                        continue;
+                    }
+                }
+                if failed.replace((name, parent)).is_some() {
+                    return None;
+                }
+            }
+            match failed? {
+                (_, Some(parent)) => id = parent,
+                (name, None) => {
+                    return Some(MissingSupertype {
+                        path,
+                        name: name.clone(),
+                    });
+                }
+            }
+        }
+    }
+
     fn build_ancestors(&mut self, id: usize, states: &mut [u8], depth: usize) -> Result<()> {
         if states[id] == 2 {
             return Ok(());
@@ -639,6 +722,47 @@ mod tests {
         assert_eq!(base.fields[0].offset, 0);
         assert_eq!(child.fields[1].offset, 8);
         assert!(Metadata::assignable(&catalog, 2, 1));
+    }
+    #[test]
+    fn missing_supertype_keeps_the_original_edge_and_defining_class() {
+        let mut base = header(1, "p/Base", "java/lang/Object", "vanilla-application");
+        base.interfaces.push("q/Absent".into());
+        let catalog = Catalog::new(vec![
+            header(0, "java/lang/Object", "", "bootstrap"),
+            base,
+            header(2, "p/Child", "p/Base", "vanilla-application"),
+            header(3, "p/Direct", "p/NoParent", "vanilla-application"),
+        ])
+        .unwrap();
+        let parent = catalog.missing_supertype(2).unwrap();
+        assert_eq!(parent.name, "q/Absent");
+        assert_eq!(parent.path, [2, 1]);
+        assert_eq!(catalog.missing_supertype(3).unwrap().name, "p/NoParent");
+        assert!(catalog.missing_supertype(0).is_none());
+        assert!(catalog.lookup("vanilla-application", "p/Child").is_err());
+    }
+    #[test]
+    fn ambiguous_or_invalid_hierarchies_cannot_become_missing_class_calls() {
+        let mut ambiguous = header(1, "p/A", "p/Absent", "vanilla-application");
+        ambiguous.interfaces.push("p/Other".into());
+        let mut rejected = header(2, "p/B", "p/Absent", "vanilla-application");
+        rejected.diagnostic = Some("Definition required: p/Absent".into());
+        let mut wrong = header(3, "p/C", "p/Absent", "vanilla-application");
+        wrong.interfaces.push("java/lang/Object".into());
+        let catalog = Catalog::new(vec![
+            header(0, "java/lang/Object", "", "bootstrap"),
+            ambiguous,
+            rejected,
+            wrong,
+            header(4, "p/D", "p/E", "vanilla-application"),
+            header(5, "p/E", "p/D", "vanilla-application"),
+            header(6, "p/F", "p/A", "vanilla-application"),
+        ])
+        .unwrap();
+        for id in 1..=6 {
+            assert!(catalog.class_view(id).is_err());
+            assert!(catalog.missing_supertype(id).is_none());
+        }
     }
     #[test]
     fn missing_and_circular_parents_do_not_become_object() {
