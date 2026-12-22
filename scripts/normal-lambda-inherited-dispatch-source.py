@@ -15,6 +15,7 @@ I=load('inherited_dispatch_original_index','normal-lambda-indexed-dispatch-sourc
 A=load('inherited_dispatch_original_IO','original-source-delta.py')
 H=load('inherited_dispatch_Source_inverses','normal-lambda-initializer-source.py')
 FRAMES=load('inherited_dispatch_annotation_reader','verify-batch-frames.py')
+FUNCTION=load('inherited_function_declarations','normal-lambda-function-declarations.py')
 require=I.B.require
 
 
@@ -33,17 +34,22 @@ def choose(object_id,ancestors,signature,declarations,type_rows):
     return concrete[0],dict(kind='original-maximally-specific-interface',candidates=sorted(row['UID']for row in candidates),maximal=sorted(row['UID']for row in maximal))
 
 
-def _check_comparator_equals(record, declaration, target, originals, selected):
-    """Comparator redeclares equals. Its generated implementations inherit Object.equals."""
+def _check_inherited_equals(record, declaration, target, originals, selected):
+    """Verify the exact abstract redeclaration before inheriting Object.equals."""
     plan = record['contract']
     iface, obj = plan['interface'], record['object_constructor']
-    members = plan.get('comparator_declarations')
-    require(isinstance(members, dict) and iface['name'] == 'java/util/Comparator'
-            and (plan['sam_name'], plan['sam_descriptor']) == ('compare', '(Ljava/lang/Object;Ljava/lang/Object;)I')
-            and declaration['holder'] == iface['class_id'] and target['holder'] == obj['class_id']
-            and selected is not None, 'Expected a selected Comparator.equals implementation')
+    if iface['name'] == FUNCTION.FUNCTION:
+        FUNCTION.check_object(require, plan, obj)
+        members = plan['function_declarations']
+    else:
+        members = plan.get('comparator_declarations')
+        require(isinstance(members, dict) and iface['name'] == 'java/util/Comparator'
+                and (plan['sam_name'], plan['sam_descriptor']) == ('compare', '(Ljava/lang/Object;Ljava/lang/Object;)I'),
+                'Expected an original Comparator declaration')
+    require(declaration['holder'] == iface['class_id'] and target['holder'] == obj['class_id']
+            and selected is not None, 'Expected a selected Object.equals implementation')
     for key, row, owner, digest, flags in (
-            ('equals', declaration, 'java/util/Comparator', iface['source_sha256'], 0x401),
+            ('equals', declaration, iface['name'], iface['source_sha256'], 0x401),
             ('inherited', target, 'java/lang/Object', obj['class_sha256'], 1)):
         original = originals.get(row['UID'])
         member = members.get(key)
@@ -51,16 +57,16 @@ def _check_comparator_equals(record, declaration, target, originals, selected):
                 and (row['name'], row['descriptor'], row['access']) == ('equals', '(Ljava/lang/Object;)Z', flags)
                 and (original['holder'], original['name'], original['descriptor'], original['access'])
                 == (row['holder'], row['name'], row['descriptor'], flags),
-                'Different Comparator.equals or Object.equals declaration')
+                'Different interface or Object.equals declaration')
         origin = original['original_Class_origin']
-        require(origin['loader'] == 'bootstrap' and origin['source_id'] == 'jdk:java.base'
+        require((owner == FUNCTION.FUNCTION or (origin['loader'] == 'bootstrap' and origin['source_id'] == 'jdk:java.base'))
                 and not origin.get('transformed') and not origin.get('generated')
                 and origin['sha256'] == digest and origin['binary_name'] == owner.replace('/', '.')
                 and bool(original['Code_SHA256']) == (key == 'inherited')
                 and member == dict(method=row['UID'], class_id=row['holder'], owner=owner, name='equals',
                                    descriptor=row['descriptor'], access=flags, loader=origin['loader'],
                                    source_id=origin['source_id'], class_sha256=digest, code_sha256=original['Code_SHA256']),
-                'Different Comparator.equals or Object.equals origin')
+                'Different interface or Object.equals origin')
 
 
 class Resolution:
@@ -80,7 +86,7 @@ class Resolution:
         require(all(row['holder']in self.types for row in self.methods.values()),'Complete locked original type rows')
 
     def _check_abstract(self, record, declaration, target, selected):
-        _check_comparator_equals(record, declaration, target, self.methods, selected)
+        _check_inherited_equals(record, declaration, target, self.methods, selected)
 
     def target(self,g,decl,declarations):
         signature=(decl['name'],decl['descriptor']);ancestors=g['type']['ancestors'];interface=g['contract']['interface']['class_id'];obj=g['object_constructor']['class_id']
@@ -110,7 +116,8 @@ _guard="""require(decl['holder']in(g['object_constructor']['class_id'],g['contra
                 target=decl['UID']"""
 _resolution = [
     ("elif not decl['access']&(8|2|0x400):",
-     "elif not decl['access']&(8|2|0x400) or (decl['access']==0x401 and 'comparator_declarations' in g['contract']):"),
+     "elif not decl['access']&(8|2|0x400) or (decl['access']==0x401 and "
+     "('comparator_declarations' in g['contract'] or 'function_declarations' in g['contract'])):"),
     (_guard, 'target=RESOLVER.target(g,decl,declarations)'),
 ]
 _expanded,RESOLUTION_INVERSE=H.project(I.B.append_dispatch_rows,_resolution,{})

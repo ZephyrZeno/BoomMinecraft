@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 让两个 Function 接口调用同一个列键回调（v1349）
+
+Guava 的 `Function` 继承 Java 的 `Function`，重新声明了 `apply(Object)`，还声明了 `equals(Object)`。[声明检查](../scripts/normal-lambda-function-declarations.py)从原始类文件核对继承关系、方法签名和加载来源。两个接口的 `apply` 共用同一个生成方法，`equals` 沿用已选入程序的 `Object.equals`。另一个回调保存一个比较器引用，供合并迭代器比较当前元素。
+
+[分派表更新工具](../scripts/normal-lambda-dispatch-owners.py)从汇编中的表头确定每张表归属的目标文件，分别写入接收类型和所需的外部符号。两个目标文件共更新 18 张表，新增 26 行。逐行比对确认原有 447,976 行的数据和目标引用保持一致。Java 的 `Function.apply` 表从 5,025 行增至 5,026 行，Guava 的表从 47 行增至 48 行。
+
+两个生成类的元数据涉及 19 个汇编运行时组件，均通过成对目标文件校验。其中 3 个组件保留了上一版的栈保护设置。另行检查了初始化表末尾的两个类指针、两条构造函数记录，以及比较器参数的类型和地址引用。新增的 6 条栈帧记录已覆盖两组回调。
+
+[回归测试](../tests/normal_lambda_function_dispatch.py)覆盖父接口缺失、抽象方法不匹配、错误的调用目标和重复的表归属等情况。本轮新增 29 项，完整回归通过 5,605 项。
+
 ## 核对行视图的桥接方法和外层对象引用（v1348）
 
 原生程序已链接 Guava 的两个 `apply(Object)` 方法。桥接方法返回 `Object`，它把同一个参数交给返回 `Map` 的实现。后者沿 `this$2`、`this$1`、`this$0` 三个字段取得表格，再调用 `row()`。

@@ -22,6 +22,7 @@ def _load(name):
 
 BASE = _load('original-dispatch-retained-table-source')
 VIRTUAL = _load('original-virtual-receiver-batch')
+FUNCTION = _load('normal-lambda-function-declarations')
 T, require = BASE.T, BASE.require
 SIGNATURES = {('equals', '(Ljava/lang/Object;)Z'), ('hashCode', '()I'),
               ('toString', '()Ljava/lang/String;')}
@@ -354,6 +355,26 @@ def _comparator_equals(sources, receiver, raw, interface, selected):
     return member['method']
 
 
+def _function_equals(sources, receiver, raw, interface, selected):
+    """Check the original Guava, Java Function and Object declarations before extending equals."""
+    plan, typ = receiver['contract'], receiver['type']
+    FUNCTION.check_object(require, plan, receiver['object_constructor'])
+    proof = plan['function_declarations']
+    root = proof['inherited']
+    require(FUNCTION.declarations(T.C, sources, interface, {FUNCTION.APPLY, FUNCTION.EQUALS},
+                                  *FUNCTION.APPLY) == proof
+            and root['class_id'] == typ['parent_component'] == receiver['class_mirror']['superclass']
+            and typ['ancestors'] == sorted({m['class_id'] for m in proof.values()})
+            and raw.parent == FUNCTION.OBJECT and raw.interfaces == [FUNCTION.FUNCTION]
+            and not any((m['name'], m['descriptor']) == FUNCTION.EQUALS for m in raw.methods + receiver['methods']),
+            'Generated Function does not inherit the original Object.equals')
+    require(selected and selected.get(str(root['method'])) == dict(
+                class_id=root['class_id'], name=root['name'], descriptor=root['descriptor'],
+                source_sha256=root['class_sha256'], code_sha256=root['code_sha256']),
+            'Missing selected Object.equals for Function')
+    return root['method']
+
+
 def interface_extension(sources, table, sites, records, *, selected_methods=None):
     """Reconstruct generated implementations without filtering the original receiver set."""
     owner, signature, abstract = interface_method(sources, table, sites)
@@ -426,6 +447,19 @@ def interface_extension(sources, table, sites, records, *, selected_methods=None
             rows.append(dict(receiver=cid, target=uid, error=0))
             inputs.append(ref)
             continue
+        if 'function_declarations' in plan:
+            FUNCTION.check_object(require, plan, record['object_constructor'])
+            proof = plan['function_declarations']
+            if signature == FUNCTION.EQUALS and owner == declared:
+                uid = _function_equals(sources, record, raw, resolved, selected_methods)
+                rows.append(dict(receiver=cid, target=uid, error=0))
+                inputs.append(ref)
+                continue
+            member = proof['apply'] if owner == declared else proof['parent']
+            require(signature == FUNCTION.APPLY and member['class_id'] == owner
+                    and member['method'] == table['resolved_method']
+                    and member == T.C.source_member(sources, sources.classes[owner], *FUNCTION.APPLY),
+                    'Unexpected original Function.apply target')
         require((plan['sam_name'], plan['sam_descriptor']) == signature,
                 'Generated receiver must implement the original SAM')
         matches = [m for m in record['methods'] if (m['name'], m['descriptor']) == signature]

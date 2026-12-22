@@ -12,6 +12,7 @@ def _load(name):
 
 CAPTURED = _load('original-captured-factories')
 M = CAPTURED.PROFILE
+FUNCTION = _load('normal-lambda-function-declarations')
 CONSUMERS = M.private_module(_load('original-static-lambda-consumers'), M=M)
 require = M.require
 
@@ -52,6 +53,9 @@ def _static_object_argument(plan):
 
 def _supported(plan):
     kind = plan['implementation']['reference_kind']
+    if kind == 6 and (plan.get('interface', {}).get('name') == FUNCTION.FUNCTION
+                      or 'function_declarations' in plan):
+        return FUNCTION.matches(plan) and CONSUMERS._reference(plan)
     if kind == 7:
         return CAPTURED.bound_comparator(plan)
     if kind == 9:
@@ -82,6 +86,8 @@ def check_bindings(record, bindings, normal):
     plan = record['contract']
     require(_supported(plan), 'Unsupported generated callback metadata')
     M.member_layout(record)
+    if 'function_declarations' in plan:
+        FUNCTION.check_object(require, plan, record['object_constructor'])
     if plan['interface']['name'] == 'java/util/Comparator':
         inherited = plan['comparator_declarations']['inherited']
         require(inherited['class_id'] == record['object_constructor']['class_id']

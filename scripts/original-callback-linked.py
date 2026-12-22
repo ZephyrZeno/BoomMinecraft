@@ -14,12 +14,50 @@ def _load(name):
 
 META = _load('original-callback-metadata')
 LINK = _load('original-static-lambda-linked')
+FUNCTION = _load('normal-lambda-function-declarations')
 require = META.require
+
+
+def sam_declarations(sources, plan):
+    """Read every erased declaration and bind the method on the direct interface."""
+    iface = plan['interface']
+    direct = iface['class_id']
+    rows = []
+    for holder in sorted({direct, *sources.types[direct]['ancestors']}):
+        cls = sources.classes[holder]
+        raw = sources.raw(cls)
+        require(cls['id'] == holder and cls['name'] == raw.name
+                and len(cls['method_ids']) == len(raw.methods), 'Different callback declaring class')
+        for uid, method in zip(cls['method_ids'], raw.methods):
+            if ((method['name'], method['descriptor']) == (plan['sam_name'], plan['sam_descriptor'])
+                    and method['access'] & 0x400 and not method['access'] & 8):
+                rows.append(dict(UID=uid, holder=holder, name=method['name'], descriptor=method['descriptor'],
+                                 access=method['access'], original_Class_SHA256=cls['origin']['sha256']))
+    primary = [m['UID'] for m in rows if m['holder'] == direct]
+    require(len(primary) == 1, 'Missing or ambiguous direct interface method')
+    proof = dict(host_type_id=plan['host']['class_id'], interface_type_id=direct,
+                 SAM_original_UID=primary[0], SAM_original_declarations=rows)
+    _declaration(plan, proof)
+    return proof
 
 
 def _declaration(p, proof):
     interface = p['interface']
     declarations = proof['SAM_original_declarations']
+    if 'function_declarations' in p:
+        require(FUNCTION.matches(p), 'Invalid Function hierarchy')
+        methods = p['function_declarations']
+        require(proof['SAM_original_UID'] == methods['apply']['method']
+                and len(declarations) == 2
+                and len({m['UID'] for m in declarations}) == len(declarations),
+                'Unexpected number or identity of Function declarations')
+        for decl in declarations:
+            member = methods['apply'] if decl['UID'] == proof['SAM_original_UID'] else methods['parent']
+            require((decl['holder'], decl['UID'], decl['name'], decl['descriptor'],
+                     decl['access'], decl['original_Class_SHA256']) ==
+                    (member['class_id'], member['method'], *FUNCTION.APPLY, 0x401, member['class_sha256']),
+                    'Unrelated Function.apply declaration')
+        declarations = [m for m in declarations if m['UID'] == proof['SAM_original_UID']]
     require(len(declarations) == 1, 'Ambiguous callback declaration')
     decl = declarations[0]
     require(decl['holder'] == proof['interface_type_id'] == interface['class_id']
@@ -33,6 +71,13 @@ def _declaration(p, proof):
 def _inherited_target(record, uid, interface):
     """Keep the table's declared method separate from the concrete entry in each row."""
     plan = record['contract']
+    if 'function_declarations' in plan:
+        FUNCTION.check_object(require, plan, record['object_constructor'])
+        members = plan['function_declarations']
+        if uid == members['equals']['method']:
+            require(interface, 'Function.equals needs an interface table')
+            return members['inherited']['method']
+        return uid
     proof = plan.get('comparator_declarations')
     if not proof or proof['equals']['method'] != uid:
         return uid
@@ -53,6 +98,14 @@ def _tables(records, declarations, changes, inherited, selected, before, after):
     """Project only the receivers implementing each table's declaration."""
     by_id = {g['type_id']: g for g in records}
     require(len(by_id) == len(records) and list(by_id) == sorted(by_id), 'Repeated or unordered receiver')
+    sam_ids = {cid: {declarations[cid]} for cid in by_id}
+    for cid, record in by_id.items():
+        plan = record['contract']
+        if 'function_declarations' in plan:
+            FUNCTION.check_object(require, plan, record['object_constructor'])
+            proof = plan['function_declarations']
+            require(declarations[cid] == proof['apply']['method'], 'Wrong primary Function declaration')
+            sam_ids[cid].add(proof['parent']['method'])
     expected = Counter()
     virtual = set()
     tables = {}
@@ -64,12 +117,13 @@ def _tables(records, declarations, changes, inherited, selected, before, after):
         require(tid not in tables and table['id'] == tid and table['resolved_method'] == uid
                 and ids and ids == sorted(set(ids)) and set(ids) <= by_id.keys() and end == start + len(ids),
                 'Wrong receiver interval or dispatch table')
-        if uid in declarations.values():
-            require(table['interface'] and ids == [cid for cid in by_id if declarations[cid] == uid],
+        implementations = [cid for cid in by_id if uid in sam_ids[cid]]
+        if implementations:
+            require(table['interface'] and ids == implementations,
                     'Functional interface receiver set changed')
         rows = []
         for cid in ids:
-            if declarations[cid] == uid:
+            if uid in sam_ids[cid]:
                 target = by_id[cid]['methods'][2]['id']
             else:
                 target = _inherited_target(by_id[cid], uid, table['interface'])
@@ -84,20 +138,27 @@ def _tables(records, declarations, changes, inherited, selected, before, after):
         tables[tid] = dict(id=tid, method=uid, old_rows=start, new_rows=end, appended=rows,
                            prefix_sha256=hashlib.sha256(prefix.encode()).hexdigest())
     sam = set(declarations.values())
+    aliases = set().union(*sam_ids.values())
     require({t['method'] for t in tables.values()} >= sam
-            and all(t['id'] in tables for t in selected.values() if t['resolved_method'] in sam),
+            and all(t['id'] in tables for t in selected.values() if t['resolved_method'] in aliases),
             'Missing functional interface table')
     actual = Counter()
     for row in inherited:
         cid, uid = row['type_id'], row['resolved_UID']
-        require(cid in by_id and uid != declarations[cid], 'Unexpected inherited receiver')
+        require(cid in by_id and uid not in sam_ids[cid], 'Unexpected inherited receiver')
         record = by_id[cid]
         p, target, choice = record['contract'], row['selected_target'], row['selection']
         default = choice['kind'] == 'original-maximally-specific-interface'
         owner = p['interface']['class_id'] if default else record['object_constructor']['class_id']
+        if default and 'function_declarations' in p:
+            parent = p['function_declarations']['parent']
+            require(target['original_Class_origin']['sha256'] == parent['class_sha256']
+                    and row['original_Code_selected'] and target['Code_SHA256'],
+                    'Unverified default method from the parent Function')
+            owner = parent['class_id']
         concrete = _inherited_target(record, uid, (cid, uid) not in virtual)
         if concrete != uid:
-            inherited_member = p['comparator_declarations']['inherited']
+            inherited_member = (p.get('function_declarations') or p['comparator_declarations'])['inherited']
             require(not default and row['original_Code_selected'] and target['access'] == 1
                     and (target['name'], target['descriptor']) == ('equals', '(Ljava/lang/Object;)Z')
                     and target['Code_SHA256'] == inherited_member['code_sha256']

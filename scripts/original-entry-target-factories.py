@@ -72,7 +72,7 @@ def call_bindings(sources, selection, methods, records, unit):
         # Replay the same caller entry and failure storage used by their writer.
         comparator = (plan.get('interface', {}).get('name') == 'java/util/Comparator'
                       and plan.get('implementation', {}).get('reference_kind') in (6, 7))
-        if mixed or comparator or plan.get('rule') == F.M.PRIVATE.F.RULE:
+        if mixed or comparator or 'function_declarations' in plan or plan.get('rule') == F.M.PRIVATE.F.RULE:
             if captured is None:
                 captured = _load('original-captured-factories')
             callers = captured.replay_factory(sources, selection, record, blob, unit)

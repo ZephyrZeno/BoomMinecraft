@@ -21,6 +21,7 @@ def load(name,filename):
 H=load('static_cohort_existing_reference','normal-lambda-initializer-source.py')
 E=load('static_cohort_existing_exact_int','normal-lambda-exact-primitive-source.py')
 X=load('static_cohort_original_occurrences','normal-lambda-shared-cp-source.py')
+FUNCTION=load('static_cohort_function_declarations','normal-lambda-function-declarations.py')
 C=H.C
 CLOCK=H.MODULE.CLOCK
 require=C.require
@@ -106,13 +107,19 @@ def _comparator_declarations(sources, interface, abstract, name, sam):
     return dict(compare=compare, equals=equals, inherited=inherited)
 
 
-# Apply the Object rule only to Comparator. All other static sites keep their
-# original single-abstract-method check, including shared constants.
+# Both exceptions require original member evidence, including the inherited Object method.
 _comparator_site, COMPARATOR_SOURCE_INVERSE = H.project(C.site, [
     ("require(abstract=={(name,sam)},'single_exact_erased_SAM_required')",
      "members=_comparator_declarations(sources,interface,abstract,name,sam)"),
     ("return dict(schema=1,rule=RULE,host=", "return dict(schema=1,rule=RULE,comparator_declarations=members,host=")
 ], dict(_comparator_declarations=_comparator_declarations))
+
+
+_function_site, FUNCTION_SOURCE_INVERSE = H.project(C.site, [
+    ("require(abstract=={(name,sam)},'single_exact_erased_SAM_required')",
+     "members=declarations(source,sources,interface,abstract,name,sam)"),
+    ("return dict(schema=1,rule=RULE,host=", "return dict(schema=1,rule=RULE,function_declarations=members,host=")
+], dict(declarations=FUNCTION.declarations, source=C))
 
 
 def captured_comparator(plan):
@@ -337,6 +344,9 @@ def interface_initializer_action(plan):
 
 
 def domain(plan):
+    if (plan.get('interface', {}).get('name') == FUNCTION.FUNCTION or 'function_declarations' in plan):
+        if not FUNCTION.matches(plan):
+            return False
     if 'host_initializer' in plan:
         return interface_initializer_action(plan)
     if int_function(plan) or reference_to_int(plan) or static_comparator(plan) or captured_consumer(plan):
@@ -362,6 +372,9 @@ def site(sources,host,constant):
           and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/Comparator;')):
         plan = _comparator_site(sources, host, constant)
         require(static_comparator(plan), 'Expected a static Comparator with exact int result')
+    elif raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')L' + FUNCTION.FUNCTION + ';'):
+        plan = _function_site(sources, host, constant)
+        require(FUNCTION.matches(plan), 'Invalid Guava Function declaration identities')
     elif (C.method_type(raw,args[0]) == '(I)Ljava/lang/Object;'
           and raw.symbol(constant)['InvokeDynamic']['descriptor'].endswith(')Ljava/util/function/IntFunction;')):
         plan = E.primitive_site(sources,host,constant)
