@@ -57,7 +57,7 @@ def _supported(plan):
                       or 'function_declarations' in plan):
         return FUNCTION.matches(plan) and CONSUMERS._reference(plan)
     if kind == 7:
-        return CAPTURED.bound_comparator(plan)
+        return CAPTURED.bound_private(plan)
     if kind == 9:
         return _interface(plan) or CAPTURED.private_interface(plan)
     if kind == 5 and CAPTURED.public_getter(plan):
@@ -103,7 +103,8 @@ def check_bindings(record, bindings, normal):
     for item in normal['original_array_types']:
         original.setdefault(item['name'], set()).add(item['id'])
     scalars = set()
-    if M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
+    getter = CAPTURED.public_getter(plan)
+    if getter or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'J', 'Z'}
         for descriptor in scalars:
             ident = types.get(descriptor)
@@ -119,8 +120,8 @@ def check_bindings(record, bindings, normal):
                 'Capture has no matching original class or array')
         if descriptor == 'L' + plan['host']['name'] + ';':
             require(ident == plan['host']['class_id'], 'Capture owner differs from the lookup class')
-    if plan['implementation']['reference_kind'] in (7, 9):
-        receiver = plan['captures'][0]
+    if getter or plan['implementation']['reference_kind'] in (7, 9):
+        receiver = plan['implementation_arguments'][0] if getter else plan['captures'][0]
         owner = plan['implementation_member']['class_id']
         require(types[receiver] == owner, 'Captured receiver differs from its declaring class')
         # The instance resolver emits one constraint per position, including

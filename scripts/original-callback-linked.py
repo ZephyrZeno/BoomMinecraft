@@ -19,7 +19,7 @@ require = META.require
 
 
 def sam_declarations(sources, plan):
-    """Read every erased declaration and bind the method on the direct interface."""
+    """Keep the implemented interface separate from the owner of the erased method."""
     iface = plan['interface']
     direct = iface['class_id']
     rows = []
@@ -34,14 +34,46 @@ def sam_declarations(sources, plan):
                 rows.append(dict(UID=uid, holder=holder, name=method['name'], descriptor=method['descriptor'],
                                  access=method['access'], original_Class_SHA256=cls['origin']['sha256']))
     primary = [m['UID'] for m in rows if m['holder'] == direct]
-    require(len(primary) == 1, 'Missing or ambiguous direct interface method')
+    if not primary and len(rows) == 1:
+        primary = [rows[0]['UID']]
+    require(len(primary) == 1, 'Missing or ambiguous interface method')
     proof = dict(host_type_id=plan['host']['class_id'], interface_type_id=direct,
                  SAM_original_UID=primary[0], SAM_original_declarations=rows)
-    _declaration(plan, proof)
+    _declaration(plan, proof, sources=sources)
     return proof
 
 
-def _declaration(p, proof):
+def _inherited_sam(sources, plan, declaration):
+    """Replay a single direct superinterface edge and its unique abstract method."""
+    iface = plan['interface']
+    direct, holder = iface['class_id'], declaration['holder']
+    require(sources is not None and type(holder) is int and holder >= 0
+            and holder in sources.types[direct]['ancestors'], 'Unverified parent interface')
+    child, parent = sources.classes[direct], sources.classes[holder]
+    sub, base = sources.raw(child), sources.raw(parent)
+    require(child['id'] == direct and parent['id'] == holder
+            and sub.name == child['name'] == iface['name'] and base.name == parent['name']
+            and sub.access == child['access'] and base.access == parent['access']
+            and sub.access & 0x601 == base.access & 0x601 == 0x601
+            and child['origin']['sha256'] == iface['source_sha256']
+            and parent['origin']['sha256'] == declaration['original_Class_SHA256']
+            and list(sub.interfaces) == [base.name] and not base.interfaces
+            and sources.ty(child['origin']['loader'], 'L' + base.name + ';')['id'] == holder,
+            'Different original interface, loader or parent')
+    signature = plan['sam_name'], plan['sam_descriptor']
+
+    def relevant(method):
+        return method['access'] & 0x400 or (method['name'], method['descriptor']) == signature
+
+    require(not any(relevant(m) for m in sub.methods), 'Interface redeclares or shadows the inherited method')
+    matches = [(uid, m) for uid, m in zip(parent['method_ids'], base.methods, strict=True) if relevant(m)]
+    require(len(matches) == 1 and matches[0][0] == declaration['UID']
+            and matches[0][1]['access'] == declaration['access'] == 0x401
+            and (matches[0][1]['name'], matches[0][1]['descriptor']) == signature,
+            'Different or ambiguous inherited method')
+
+
+def _declaration(p, proof, *, sources=None):
     interface = p['interface']
     declarations = proof['SAM_original_declarations']
     if 'function_declarations' in p:
@@ -60,11 +92,14 @@ def _declaration(p, proof):
         declarations = [m for m in declarations if m['UID'] == proof['SAM_original_UID']]
     require(len(declarations) == 1, 'Ambiguous callback declaration')
     decl = declarations[0]
-    require(decl['holder'] == proof['interface_type_id'] == interface['class_id']
-            and decl['original_Class_SHA256'] == interface['source_sha256']
+    require(proof['interface_type_id'] == interface['class_id']
             and decl['UID'] == proof['SAM_original_UID'] and decl['access'] & 0x409 == 0x401
             and (decl['name'], decl['descriptor']) == (p['sam_name'], p['sam_descriptor'])
             and proof['host_type_id'] == p['host']['class_id'], 'Callback declaration changed')
+    if decl['holder'] == interface['class_id']:
+        require(decl['original_Class_SHA256'] == interface['source_sha256'], 'Callback interface changed')
+    else:
+        _inherited_sam(sources, p, decl)
     return decl['UID']
 
 
@@ -185,7 +220,7 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
         cid, p = record['type_id'], record['contract']
         META.M.verify_contract(sources, p)
         require(META._supported(p) and cid not in declarations, 'Invalid or repeated callback')
-        declarations[cid] = _declaration(p, normal['per_record'][str(cid)])
+        declarations[cid] = _declaration(p, normal['per_record'][str(cid)], sources=sources)
         ctor, factory, bridge = record['methods']
         member = p['implementation_member']
         if META.CAPTURED.public_instance(p):

@@ -138,10 +138,26 @@ def invocation_constant(op):
     return op['operand']['Interface']['constant']if op['opcode']==185 else op['operand']['Constant']
 
 
+def exact_long_result(plan, method, declaration):
+    """Check the erased SAM and the actual Class before mapping lreturn."""
+    descriptor = method['descriptor']
+    if descriptor != declaration['descriptor'] or descriptor != plan['sam_descriptor']:
+        return False
+    if descriptor in ('(J)J', '()J'):
+        return True
+    return (descriptor == '(Ljava/lang/Object;)J' and not plan['captures']
+            and plan['sam_arguments'] == ['Ljava/lang/Object;']
+            and plan['implementation']['reference_kind'] == 5
+            and plan['invocation']['receiver_source'] == 'SAM0'
+            and plan['implementation']['descriptor'] == '()J'
+            and plan['instantiated_result'] == plan['implementation_result'] == 'J')
+
+
 _all_method_PCs,PC_INVERSE=H.project(B._all_method_PCs,[
     ("raw.member(o['operand']['Constant'])","raw.member(invocation_constant(o))"),
+    ("method['descriptor'] in ('(J)J', '()J')", "exact_long_result(g['contract'], method, declaration)"),
     ("(177 if name == '<init>' else 176)",'return_opcode(g,name)'),
-],dict(return_opcode=return_opcode,invocation_constant=invocation_constant))
+],dict(return_opcode=return_opcode,invocation_constant=invocation_constant,exact_long_result=exact_long_result))
 
 
 def body(g,sources,route,*,selection,available_symbols):

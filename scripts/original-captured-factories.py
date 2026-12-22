@@ -93,10 +93,37 @@ def private_interface(plan):
         return False
 
 
+def _value_getter(plan):
+    """A public no-argument method, with exactly one receiver and no boxing."""
+    impl, call = plan['implementation'], plan['invocation']
+    member = plan['implementation_member']
+    owner = 'L' + impl['owner'] + ';'
+    result = plan['implementation_result']
+    if not (PUBLIC.domain(plan) and GETTERS._ordinary(plan)
+            and impl['reference_kind'] == call['reference_kind'] == 5 and call['opcode'] == 182
+            and member['access'] & 15 == 1 and not call['declaring_owner_initialization_requested']
+            and not call['direct_declared_Java_body_required'] and impl['descriptor'] == '()' + result
+            and plan['implementation_arguments'] == [owner] and plan['instantiated_result'] == result):
+        return False
+    sam = plan['sam_result']
+    arguments = plan['sam_arguments']
+    dynamic = plan['instantiated_arguments']
+    if (plan['sam_descriptor'] != '(' + ''.join(arguments) + ')' + sam
+            or plan['instantiated_descriptor'] != '(' + ''.join(dynamic) + ')' + result
+            or plan['factory_descriptor'] != '(' + ''.join(plan['captures']) + ')L' + plan['interface']['name'] + ';'):
+        return False
+    if plan['captures']:
+        return (plan['captures'] == [owner] and call['receiver_source'] == 'capture0'
+                and arguments == dynamic == []
+                and (sam == result == 'Z' or M.C.reference(sam) and M.C.reference(result)))
+    return (call['receiver_source'] == 'SAM0' and arguments == ['Ljava/lang/Object;']
+            and dynamic == [owner] and sam == result == 'J')
+
+
 def public_getter(plan):
     try:
         return ('private_access' not in plan and 'normalized_invocation_kind' not in plan
-                and GETTERS.getter(plan) and plan['invocation']['declared_arguments'] == []
+                and (GETTERS.getter(plan) or _value_getter(plan)) and plan['invocation']['declared_arguments'] == []
                 and plan['invocation']['effective_arguments'] == plan['implementation_arguments'])
     except (AttributeError, KeyError, TypeError, ValueError):
         return False
@@ -124,8 +151,34 @@ def bound_comparator(plan):
             and plan['ordinary_target']['signature_polymorphic'] is False)
 
 
+def bound_reference(plan):
+    """Private REF_invokeSpecial with two erased reference operands and a reference return."""
+    if not BASE.F.F.domain(plan):
+        return False
+    try:
+        host, args, result = plan['host'], plan['instantiated_arguments'], plan['implementation_result']
+        receiver, obj = 'L' + host['name'] + ';', 'Ljava/lang/Object;'
+        return (not host['origin'].get('transformed') and not plan['object_overrides']
+                and not plan['private_access']['lookup_host']['access'] & 0x200
+                and plan['ordinary_target']['CallerSensitive'] is False
+                and plan['ordinary_target']['signature_polymorphic'] is False
+                and plan['captures'] == [receiver]
+                and plan['factory_descriptor'] == '(' + receiver + ')L' + plan['interface']['name'] + ';'
+                and plan['sam_arguments'] == [obj, obj] and plan['sam_result'] == obj
+                and plan['sam_descriptor'] == '(' + obj + obj + ')' + obj
+                and len(args) == 2 and args == plan['invocation']['declared_arguments']
+                and plan['instantiated_result'] == result and M.C.reference(result)
+                and plan['instantiated_descriptor'] == plan['implementation']['descriptor'])
+    except (AttributeError, KeyError, TypeError):
+        return False
+
+
+def bound_private(plan):
+    return bound_comparator(plan) or bound_reference(plan)
+
+
 def domain(plan):
-    return public_instance(plan) or private_interface(plan) or bound_comparator(plan) or M.domain(plan)
+    return public_instance(plan) or private_interface(plan) or bound_private(plan) or M.domain(plan)
 
 
 def _record_semantics(record, blob):
@@ -154,12 +207,12 @@ def _private_runtime():
 
 
 PRIVATE_INTERFACE = _private_runtime()
-BOUND_COMPARATOR = BASE.F.PROFILE.PRIVATE
+BOUND_PRIVATE = BASE.F.PROFILE.PRIVATE
 
 
 def _runtime(plan):
-    if bound_comparator(plan):
-        return BOUND_COMPARATOR
+    if bound_private(plan):
+        return BOUND_PRIVATE
     if private_interface(plan):
         return PRIVATE_INTERFACE
     return INSTANCE if public_instance(plan) else M._runtime(plan)
@@ -179,7 +232,7 @@ def site(sources, host, constant):
     kind = handle['reference_kind']
     if kind == 7:
         plan = BASE.F.F.site(sources, host, constant)
-        require(bound_comparator(plan), 'Expected a receiver-bound private Comparator')
+        require(bound_private(plan), 'Unsupported receiver-bound private method reference')
         return plan
     if kind in (5, 9) and handle['owner'] == host['name']:
         member = M.C.source_member(sources, host, handle['name'], handle['descriptor'])
@@ -191,7 +244,7 @@ def site(sources, host, constant):
             return plan
     if kind == 5:
         plan = I.F.site(sources, host, constant)
-        require(public_getter(plan), 'Expected an unbound public reference getter')
+        require(public_getter(plan), 'Expected a public getter with a supported receiver and result')
         return plan
     if kind == 9:
         plan = I.F.site(sources, host, constant)
@@ -227,7 +280,7 @@ def _target(sources, plan, selection, available=None):
 
 
 def _body(record, sources, selection, available):
-    if bound_comparator(record['contract']):
+    if bound_private(record['contract']):
         return BASE.F.body(record, sources, selection=selection, available_symbols=available)
     if private_interface(record['contract']):
         M.selected_member(record['contract']['implementation_member'], selection, available)
@@ -240,8 +293,10 @@ def _counts(records):
     counts = Counter()
     for record in records:
         runtime = _runtime(record['contract'])
-        counts['bound_comparator_REF7' if runtime is BOUND_COMPARATOR else
+        counts['bound_reference_REF7' if bound_reference(record['contract']) else
+               'bound_comparator_REF7' if runtime is BOUND_PRIVATE else
                'own_private_REF9' if runtime is PRIVATE_INTERFACE else
+               'bound_virtual_REF5' if public_getter(record['contract']) and record['contract']['captures'] else
                'unbound_virtual_REF5' if public_getter(record['contract']) else
                'bound_interface_REF9' if runtime is INSTANCE else
                'own_private_REF5' if runtime is M.PRIVATE else 'typed_static'] += 1
@@ -254,7 +309,7 @@ def _profile():
     original_layout = api.capture_layout
 
     def capture_layout(plan):
-        if bound_comparator(plan):
+        if bound_private(plan):
             return BASE.F.F.capture_layout(plan)
         return original_layout(plan)
 
@@ -270,10 +325,10 @@ def _profile():
         ("selected_member(plan['implementation_member'], selection, available_symbols)",
          "_target(sources, plan, selection, available_symbols)"),
         ("if _runtime(g['contract']) is PRIVATE:",
-         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE, BOUND_COMPARATOR):\n"
+         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE, BOUND_PRIVATE):\n"
          "            return _body(g, inputs, selection, available_symbols)\n"
          "        if _runtime(g['contract']) is PRIVATE:")
-    ], dict(INSTANCE=INSTANCE, PRIVATE_INTERFACE=PRIVATE_INTERFACE, BOUND_COMPARATOR=BOUND_COMPARATOR,
+    ], dict(INSTANCE=INSTANCE, PRIVATE_INTERFACE=PRIVATE_INTERFACE, BOUND_PRIVATE=BOUND_PRIVATE,
             _target=_target, _body=_body))
     api._members = M.clone(M.STATIC._members, PROFILE=SimpleNamespace(domain=domain),
                            member_layout=api.member_layout,
@@ -303,7 +358,7 @@ def replay_factory(sources, selection, record, blob, unit):
         body, _ = PUBLIC.body(record, sources, binding, selection=selection, available_symbols=available)
     else:
         label = 'boom_m' + str(plan['implementation_member']['method'])
-        if bound_comparator(plan) or private_interface(plan):
+        if bound_private(plan) or private_interface(plan):
             body, _ = _body(record, sources, selection, available)
         elif _runtime(plan) is M.PRIVATE:
             body, _ = M.PRIVATE_ASM.body(record, sources, selection=selection, available_symbols=available)

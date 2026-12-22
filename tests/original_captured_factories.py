@@ -743,6 +743,124 @@ def getter():
     return plan
 
 
+def bound_getter(result=OBJECT):
+    p = getter()
+    owner = 'Lp/Box;'
+    iface = 'java/util/function/BooleanSupplier' if result == 'Z' else 'java/util/function/Supplier'
+    sam = 'Z' if result == 'Z' else OBJECT
+    p.update(captures=[owner], interface=dict(name=iface), factory_descriptor='(' + owner + ')L' + iface + ';',
+             sam_name='getAsBoolean' if result == 'Z' else 'get', sam_arguments=[], sam_descriptor='()' + sam,
+             sam_result=sam, instantiated_arguments=[], instantiated_result=result,
+             instantiated_descriptor='()' + result, implementation_result=result)
+    p['invocation']['receiver_source'] = 'capture0'
+    for k in ('implementation', 'implementation_member'):
+        p[k]['descriptor'] = '()' + result
+    return p
+
+
+def bound_transformer():
+    plan = bound_comparator()
+    plan.pop('comparator_declarations')
+    args = [OBJECT, 'Ljava/util/Collection;']
+    descriptor = '(' + ''.join(args) + ')' + args[1]
+    plan.update(interface=dict(name='p/Transform'), object_overrides=[], sam_name='transform',
+                factory_descriptor='(Lp/Host;)Lp/Transform;', sam_descriptor='(' + OBJECT * 2 + ')' + OBJECT,
+                sam_result=OBJECT, instantiated_arguments=args, instantiated_descriptor=descriptor,
+                implementation_arguments=plan['captures'] + args, instantiated_result=args[1],
+                implementation_result=args[1])
+    plan['invocation'].update(declared_arguments=args[:], effective_arguments=plan['implementation_arguments'][:])
+    for key in ('implementation', 'implementation_member'):
+        plan[key]['descriptor'] = descriptor
+    return plan
+
+
+class ReceiverReferences(unittest.TestCase):
+    def test_bound_getter_reads_only_the_captured_receiver(self):
+        for result, opcode in (('Z', 172), ('Ljava/lang/String;', 176)):
+            with self.subTest(result=result):
+                p = bound_getter(result)
+                self.assertTrue(FACTORIES.public_getter(p) and METADATA._supported(p))
+                blob = FACTORIES.PROFILE.generated_class(p)
+                self.assertEqual([op['opcode'] for op in operations(blob)], [42, 180, 182, opcode])
+                self.assertEqual(FACTORIES.PROFILE.capture_layout(p)['reference_prefix'], 1)
+
+    def test_unbound_long_getter_casts_without_boxing(self):
+        p = getter()
+        p.update(interface=dict(name='java/util/function/ToLongFunction'), sam_name='applyAsLong',
+                 factory_descriptor='()Ljava/util/function/ToLongFunction;', sam_descriptor='(' + OBJECT + ')J',
+                 sam_result='J', instantiated_result='J', implementation_result='J',
+                 instantiated_descriptor='(Lp/Box;)J')
+        for key in ('implementation', 'implementation_member'):
+            p[key]['descriptor'] = '()J'
+        self.assertTrue(FACTORIES.public_getter(p) and METADATA._supported(p))
+        blob = FACTORIES.PROFILE.generated_class(p)
+        self.assertEqual([op['opcode'] for op in operations(blob)], [25, 192, 182, 173])
+        raw = STATIC.C.I.Source(blob)
+        methods = [dict(id=i, name=m['name'], descriptor=m['descriptor'],
+                        code_sha256=sha256(raw.code(m)['bytes']).hexdigest()) for i, m in enumerate(raw.methods, 40)]
+        body = (ASSEMBLY.BASE.pc_source(40, 1) + ' jmp lambda_m40_done\n'
+                + ASSEMBLY.BASE.pc_source(41, 4) + ' jmp lambda_m41_done\n jmp lambda_m42_done\n')
+        with TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.boom') as tmp:
+            path = Path(tmp) / 'ToLongFunction.class'
+            record = dict(contract=p, methods=methods, layout=FACTORIES.PROFILE.capture_layout(p),
+                          class_file=dict(path=str(path)))
+            path.write_bytes(blob)
+            mapper = FACTORIES.PUBLIC._all_method_PCs
+            text, proof = mapper(record, body)
+            self.assertTrue(proof['whole_PC_inverse'])
+            self.assertIn(ASSEMBLY.BASE.pc_source(42, operations(blob)[-1]['pc']) + ' jmp lambda_m42_done', text)
+            with patch.dict(methods[-1], descriptor='()J'), self.assertRaises(ValueError):
+                mapper(record, body)
+            with patch.dict(p['invocation'], receiver_source='capture0'), self.assertRaises(ValueError):
+                mapper(record, body)
+            code = raw.code(raw.methods[-1])['bytes']
+            path.write_bytes(blob.replace(code, code[:-1] + b'\xac'))
+            with self.assertRaises(ValueError):
+                mapper(record, body)
+        p['sam_result'] = OBJECT
+        self.assertFalse(FACTORIES.public_getter(p))
+
+    def test_getter_does_not_infer_a_missing_receiver_or_convert_a_result(self):
+        for key, change in [('invocation', dict(receiver_source='SAM0')),
+                            ('invocation', dict(effective_arguments=[OBJECT])),
+                            ('invocation', dict(declaring_owner_initialization_requested=True)),
+                            ('implementation_member', dict(access=9)), ('implementation', dict(reference_kind=7)),
+                            ('ordinary_target', dict(CallerSensitive=True))]:
+            p = bound_getter('Z')
+            p[key].update(change)
+            self.assertFalse(FACTORIES.public_getter(p))
+        for change in (dict(captures=[OBJECT]), dict(sam_descriptor='()I'),
+                       dict(instantiated_result=OBJECT), dict(factory_descriptor='()Lp/Getter;')):
+            p = bound_getter('Z')
+            p.update(change)
+            self.assertFalse(FACTORIES.public_getter(p))
+
+    def test_private_two_argument_reference_preserves_cast_and_result(self):
+        p = bound_transformer()
+        self.assertTrue(FACTORIES.bound_reference(p) and METADATA._supported(p))
+        self.assertFalse(FACTORIES.bound_comparator(p))
+        blob = FACTORIES.PROFILE.generated_class(p)
+        ops = operations(blob)
+        self.assertEqual([op['opcode'] for op in ops], [42, 180, 25, 25, 192, 182, 176])
+        self.assertEqual([op['operand']['Local'] for op in ops if op['opcode'] == 25], [1, 2])
+        proof = FACTORIES.PROFILE.semantics(blob, p)
+        self.assertEqual((proof['implementation_kind'], proof['invocation_opcode']), (7, 182))
+
+    def test_private_reference_rejects_overrides_and_incompatible_return(self):
+        for key, change in [('invocation', dict(virtual_override_selection_required=True)),
+                            ('invocation', dict(receiver_source='SAM0')),
+                            ('private_access', dict(hidden_nestmate=False)),
+                            ('implementation_member', dict(access=1))]:
+            p = bound_transformer()
+            p[key].update(change)
+            self.assertFalse(FACTORIES.bound_reference(p))
+        for change in (dict(object_overrides=[list(STATIC._EQUALS)]), dict(sam_result='I'),
+                       dict(instantiated_result=OBJECT), dict(sam_descriptor='()' + OBJECT)):
+            p = bound_transformer()
+            p.update(change)
+            self.assertFalse(FACTORIES.bound_reference(p))
+
+
 class MixedReferenceCallbacks(unittest.TestCase):
     def test_private_interface_uses_its_original_entry_and_both_captures(self):
         p = private_supplier()

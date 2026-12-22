@@ -1,11 +1,64 @@
 """Check receiver subsets and preservation of the original table prefix."""
 from copy import deepcopy
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from management_library import load
 
 
 LINK = load('original-callback-linked')
+
+
+class InheritedDeclaration(unittest.TestCase):
+    def setUp(self):
+        method = dict(name='call', descriptor='()Ljava/lang/Object;', access=0x401)
+        self.child = SimpleNamespace(name='p/Task', access=0x601, interfaces=['p/Callable'], methods=[])
+        self.parent = SimpleNamespace(name='p/Callable', access=0x601, interfaces=[], methods=[method])
+        classes = {i: dict(id=i, name=raw.name, access=raw.access, method_ids=ids,
+                           origin=dict(loader='app', sha256=str(i) * 64))
+                   for i, raw, ids in [(1, self.child, []), (2, self.parent, [41])]}
+        self.sources = SimpleNamespace(classes=classes, types={1: dict(ancestors=[2])},
+                                       raw=lambda row: {1: self.child, 2: self.parent}[row['id']],
+                                       ty=lambda loader, desc: dict(id=2 if (loader, desc) ==
+                                                                    ('app', 'Lp/Callable;') else 3))
+        self.plan = dict(interface=dict(class_id=1, name='p/Task', source_sha256='1' * 64),
+                         host=dict(class_id=5), sam_name=method['name'], sam_descriptor=method['descriptor'])
+
+    def test_inherited_method_keeps_child_interface_identity(self):
+        proof = LINK.sam_declarations(self.sources, self.plan)
+        self.assertEqual(proof['interface_type_id'], 1)
+        self.assertEqual(proof['SAM_original_declarations'][0]['holder'], 2)
+        self.assertEqual(LINK._declaration(self.plan, proof, sources=self.sources), 41)
+        self.assertRaises(ValueError, LINK._declaration, self.plan, proof)
+
+    def test_rejects_changed_parent_or_shared_name_in_another_loader(self):
+        proof = LINK.sam_declarations(self.sources, self.plan)
+        for origin, change in [(1, dict(loader='other')), (1, dict(sha256='3' * 64)),
+                               (2, dict(sha256='4' * 64))]:
+            with self.subTest(origin=origin, change=change), patch.dict(
+                    self.sources.classes[origin]['origin'], change), self.assertRaises(ValueError):
+                LINK._declaration(self.plan, proof, sources=self.sources)
+        for edges in ([], ['other/Callable'], ['p/Callable', 'p/Another']):
+            with patch.object(self.child, 'interfaces', edges), self.assertRaises(ValueError):
+                LINK.sam_declarations(self.sources, self.plan)
+
+    def test_rejects_shadowed_or_ambiguous_inherited_method(self):
+        proof = LINK.sam_declarations(self.sources, self.plan)
+        for method in [dict(self.parent.methods[0], access=1), dict(self.parent.methods[0], name='other')]:
+            with patch.object(self.child, 'methods', [method]), self.assertRaises(ValueError):
+                LINK._declaration(self.plan, proof, sources=self.sources)
+        with patch.object(self.parent, 'methods', self.parent.methods * 2), patch.dict(
+                self.sources.classes[2], method_ids=[41, 42]), self.assertRaises(ValueError):
+            LINK.sam_declarations(self.sources, self.plan)
+
+    def test_rejects_unverified_method_id_and_access(self):
+        proof = LINK.sam_declarations(self.sources, self.plan)
+        row = proof['SAM_original_declarations'][0]
+        with patch.dict(proof, SAM_original_UID=82), patch.dict(row, UID=82), self.assertRaises(ValueError):
+            LINK._declaration(self.plan, proof, sources=self.sources)
+        with patch.dict(self.parent.methods[0], access=1), self.assertRaises(ValueError):
+            LINK._declaration(self.plan, proof, sources=self.sources)
 
 
 def table(tid, rows):
