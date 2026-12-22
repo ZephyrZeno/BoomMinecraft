@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对条目迭代器的引用传递，批量翻译数组填充循环（v1346）
+
+本轮接入 `StandardTable$RowMap$EntrySet.iterator()`、`Maps.asMapEntryIterator()` 和两个构造方法。[引用栈检查工具](../scripts/original-reference-stack-linked.py)根据原始字节码和方法签名推导每次引用的取值和写入位置，再核对链接后程序的栈槽、调用与异常跳转。4 个方法共检查 31 条字节码和 16 处原生调用，其中包含字段访问和对象分配。两张相关分派表共 3,904 行。
+
+当前原生程序累计纳入 116,428 个原版及依赖方法，链接 1,706 个目标文件，核对 138,204 处栈保护和 2,996,269 项引用。构建构造方法表时复用 6 个版本的选择结果，读取 29 次增量补丁，逐个恢复这些版本需要读取 118 次。
+
+[数组迭代器批量翻译工具](../scripts/original-array-iterator-batch.py)检查循环边界、提前返回的 `Arrays.copyOf()`、数组写入、索引递增和回跳。只有同一迭代器的全部候选接收类都指向同一个 `next()` 实现时，才把读取操作和 `hasNext()` 一起交给翻译器。遇到分派结果分歧、缺失、异常处理或超出方法数量上限时，保留原请求。
+
+[引用栈测试](../tests/original_reference_stack_linked.py)和[数组迭代器测试](../tests/original_array_iterator_batch.py)各新增 21 项，回归通过 5,538 项。
+
 ## 接入键迭代器并复用方法选择记录（v1345）
 
 [引用调用检查](../scripts/original-reference-chain-linked.py)沿 `map()`、`entrySet()` 和 `iterator()` 核对每个返回引用如何传给下一次调用，最后检查静态方法 `Maps.keyIterator()` 的参数与返回类型。在链接后的 Windows x64 程序中，检查还覆盖 3 次空引用判断和 4 次调用后的异常判断，确保它们都跳到同一段异常处理代码。
