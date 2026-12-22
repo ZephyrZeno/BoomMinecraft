@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 把列键迭代回调接入汇编运行时（v1350）
+
+两个回调类只增加实例数据。[运行时表生成器](../scripts/normal-lambda-coupled-tables.py)同步扩展方法、字段和分配目录，并核对原有 74,550 个静态引用位置。新增两个类初始化失败引用单独登记，供垃圾回收时扫描。
+
+[回调绑定检查](../scripts/original-callback-installation.py)从替换后的目标文件重新查找符号，补齐 6 个方法的栈帧引用。链接后按原始字节码位置核对 41 处调用，并逐行验证 18 张分派表中新增的 26 条接收类型记录。5 个静态入口经过类初始化检查，其余 15 个入口直接跳到方法体。
+
+[栈帧表重建](../scripts/original-stack-trace-delta-source.py)把 31 批历史变更合并后一次写出，避免逐批生成整张中间表。重建结果与上一版汇编摘要一致。本轮新增 20 条记录，合计 121,928 条。
+
+新版链接了 1,714 个目标文件，核对了 138,278 处栈保护和 349 条方法签名。新增 30 项测试，完整回归通过 5,635 项。[实际启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)单独列出运行结果。
+
 ## 让两个 Function 接口调用同一个列键回调（v1349）
 
 Guava 的 `Function` 继承 Java 的 `Function`，重新声明了 `apply(Object)`，还声明了 `equals(Object)`。[声明检查](../scripts/normal-lambda-function-declarations.py)从原始类文件核对继承关系、方法签名和加载来源。两个接口的 `apply` 共用同一个生成方法，`equals` 沿用已选入程序的 `Object.equals`。另一个回调保存一个比较器引用，供合并迭代器比较当前元素。

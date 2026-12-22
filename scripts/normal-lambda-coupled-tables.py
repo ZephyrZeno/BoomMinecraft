@@ -23,6 +23,52 @@ check = STATIC.check
 
 def project(previous, namespace, prior_runtime_rows, virtual_tail, fields, storage, dispatch_sha256):
     """Use final storage order and require every previous directory row to survive."""
+    static = _extend_storage(previous['UFST'], fields, storage, dispatch_sha256)
+    return _project(previous, namespace, prior_runtime_rows, virtual_tail, static)
+
+
+def project_callbacks(previous, namespace, prior_runtime_rows, virtual_tail, selection_patch, dispatch_sha256):
+    """Extend callback instance layouts while retaining the original static root bank."""
+    check(selection_patch['schema'] == 1 and selection_patch['classes'] == []
+          and selection_patch['additions']['selected_methods'],
+          'Expected method additions without new original class storage')
+    uf = previous['UFST']
+    static = STATIC.extend_bindings(uf, [], root_cells=uf['root_cells'], source_sha256=dispatch_sha256)
+    check(static == dict(uf, source_sha256=dispatch_sha256),
+          'A callback must not introduce static field bindings or change registered roots')
+    return _project(previous, namespace, prior_runtime_rows, virtual_tail, static)
+
+
+def _extend_storage(uf, fields, storage, dispatch_sha256):
+    start = uf['type_capacity']
+    check(storage['verified'] and storage['original_root_prefix_preserved']
+          and storage['complete_source_inverse'] and storage['ordinary_roots_before'] == uf['root_cells'],
+          'Static root bank does not extend the installed prefix')
+    additions = fields['additions']
+    owners = storage['added_class_ids']
+    check(owners and len(set(owners)) == len(owners) and all(0 <= cid < start for cid in owners),
+          'Duplicate or generated class in the original static storage')
+    by_owner = {cid: [] for cid in owners}
+    for field in additions:
+        cid = field['holder']
+        check(cid in by_owner, 'Static field has no storage owner')
+        if field['reference']:
+            by_owner[cid].append(field)
+    tail = []
+    for cid in owners:
+        for field in sorted(by_owner[cid], key=lambda f: f['field_index']):
+            check(field['registered_root_index'] == uf['root_cells'] + len(tail),
+                  'Static reference moved away from its registered root')
+            tail.append(field['storage_symbol'])
+        tail.append(f'boom_batch_class_failure_root{cid}')
+    check(tail == storage['root_symbols'] and fields['root_cells'] == storage['ordinary_roots_after']
+          == uf['root_cells'] + len(tail), 'Class failure roots or static references differ')
+    static = STATIC.extend_bindings(uf, additions, root_cells=fields['root_cells'],
+                                    source_sha256=dispatch_sha256)
+    return static
+
+
+def _project(previous, namespace, prior_runtime_rows, virtual_tail, static):
     vm, uf, ua = (previous[k] for k in ('MHVR', 'UFST', 'UAIP'))
     start = namespace['old_type_capacity']
     end = namespace['type_capacity']
@@ -57,30 +103,6 @@ def project(previous, namespace, prior_runtime_rows, virtual_tail, fields, stora
           'Unexpected virtual method tail or selector drift')
     virtual['rows'] = vm['rows'] + rows
 
-    check(storage['verified'] and storage['original_root_prefix_preserved']
-          and storage['complete_source_inverse'] and storage['ordinary_roots_before'] == uf['root_cells'],
-          'Static root bank does not extend the installed prefix')
-    additions = fields['additions']
-    owners = storage['added_class_ids']
-    check(owners and len(set(owners)) == len(owners) and all(0 <= cid < start for cid in owners),
-          'Duplicate or generated class in the original static storage')
-    by_owner = {cid: [] for cid in owners}
-    for field in additions:
-        cid = field['holder']
-        check(cid in by_owner, 'Static field has no storage owner')
-        if field['reference']:
-            by_owner[cid].append(field)
-    tail = []
-    for cid in owners:
-        for field in sorted(by_owner[cid], key=lambda f: f['field_index']):
-            check(field['registered_root_index'] == uf['root_cells'] + len(tail),
-                  'Static reference moved away from its registered root')
-            tail.append(field['storage_symbol'])
-        tail.append(f'boom_batch_class_failure_root{cid}')
-    check(tail == storage['root_symbols'] and fields['root_cells'] == storage['ordinary_roots_after']
-          == uf['root_cells'] + len(tail), 'Class failure roots or static references differ')
-    static = STATIC.extend_bindings(uf, additions, root_cells=fields['root_cells'],
-                                    source_sha256=dispatch_sha256)
     static.update(type_capacity=end, field_capacity=namespace['field_capacity'])
 
     check(ua['normal_runtime_rows'] == sum(x is not None for x in ua['index'])

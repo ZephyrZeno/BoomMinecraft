@@ -43,6 +43,58 @@ def read_rows(text, count):
     return begin, at, rows
 
 
+def _encode(records):
+    # The maintained encoder validates flags, Code lengths, UTF16 limits and
+    # canonical LineNumberTable bounds before any retained Source is edited.
+    encoded = S.data(dict(native=dict(class_id=0)), records, 'boom_t0')
+    prefix = 'original_ste_' + str(records[0]['uid']) + '_'
+    encoded = encoded.replace('ste_text_', prefix + 'text_').replace('ste_lines_', prefix + 'lines_')
+    begin, end, added = read_rows(encoded, len(records))
+    payload = encoded[end:].removesuffix('END\n')
+    return prefix, added, payload
+
+
+def rebuild(text, history, first_object, installed_object, installed_sha256):
+    """Merge retained frame batches once, preserving the original payload and import order."""
+    headers = list(HEADER.finditer(text))
+    require(history and len(headers) == 1 and text.endswith('\nEND\n'),
+            'Expected frame batches and one complete base directory')
+    header = headers[0]
+    start, stop, directory = read_rows(text, int(header[1]))
+    require(header.end() < start, 'Misplaced stack trace header')
+    payloads, imports = [], []
+    previous = first_object
+    for receipt in history:
+        unit, plan = receipt['unit'], receipt['edits']
+        records, detail = receipt['records'], plan['detail']
+        require(receipt['verified'] and unit['complete_COFF_equal'] and plan['exact_complete_source_inverse']
+                and unit['role'] == plan['role'] == 'StackTraceElement-original-frame-ROM'
+                and plan['replaced_object'] == unit['previous'] == previous and unit['object'] != previous,
+                'Frame batch has a different predecessor or role')
+        ids = [row['uid'] for row in records]
+        require(ids and ids == detail['added_UIDs'] == sorted(set(ids))
+                and detail['old_rows'] == len(directory)
+                and detail['new_rows'] == len(directory) + len(ids) <= 1048576
+                and detail['retained_rows_and_payload_exact'], 'Frame batch row inventory changed')
+        prefix, added, payload = _encode(records)
+        require(not directory.keys() & added.keys() and prefix not in text,
+                'Repeated frame or retained payload name')
+        names = sorted('boom_trace_method' + str(uid) for uid in ids)
+        lines = ['EXTERN ' + name + ':BYTE' for name in names]
+        require(lines == plan['added_externs'], 'Frame import list changed')
+        imports.append('\n'.join(lines) + '\n')
+        directory.update(added)
+        payloads.append(payload)
+        previous = unit['object']
+    require(previous == installed_object and history[-1]['unit']['projected_sha256'] == installed_sha256,
+            'The retained history does not end at the installed frame object')
+    result = ''.join(reversed(imports)) + text[:header.start(1)] + str(len(directory))
+    result += text[header.end(1):start] + ''.join(directory[uid] for uid in sorted(directory))
+    result += text[stop:-4] + ''.join(payloads) + 'END\n'
+    require(R.sha(result) == installed_sha256, 'Reconstructed stack trace source differs from installed assembly')
+    return result
+
+
 def project(current_unit, contracts):
     """contracts contain original Class/bytes and exact immutable Trace rows."""
     require(contracts, 'Nonempty original frame source cohort required')
@@ -56,13 +108,7 @@ def project(current_unit, contracts):
         records.extend(S.frames(cls, contract['bytes'], contract['traces']))
     records.sort(key=lambda row: row['uid'])
     require(len({row['uid'] for row in records}) == len(records), 'Unique original method UID cohort required')
-    # The maintained encoder validates flags, Code lengths, UTF16 limits and
-    # canonical LineNumberTable bounds before any retained Source is edited.
-    encoded = S.data(dict(native=dict(class_id=0)), records, 'boom_t0')
-    prefix = 'original_ste_' + str(records[0]['uid']) + '_'
-    encoded = encoded.replace('ste_text_', prefix + 'text_').replace('ste_lines_', prefix + 'lines_')
-    begin, end, added = read_rows(encoded, len(records))
-    payload = encoded[end:].removesuffix('END\n')
+    prefix, added, payload = _encode(records)
     edit = R.Edit(current_unit)
     headers = list(HEADER.finditer(edit.text))
     require(len(headers) == 1 and edit.text.endswith('\nEND\n'), 'One complete retained STE ROM required')

@@ -65,6 +65,68 @@ END
         self.assertTrue(plan['exact_complete_source_inverse'])
         self.assertEqual(plan['detail']['runtime_roots_added'], 0)
 
+    def batches(self):
+        original = self.owner['object']
+        receipts = []
+        for cid in (10, 2):
+            contract = F.record('example/Batch' + str(cid), cid, [], [dict(
+                name='run', descriptor='()V', access=9, code=b'\0\xb1', lines=[(0, 11), (1, 12)])])
+            contract['traces'] = [dict(id=contract['Class']['method_ids'][0], class_id=cid,
+                                       flags=0, code_length=2)]
+            plan, records = API.project(self.owner, [contract])
+            text = plan.pop('text')
+            previous = self.owner['object']
+            self.unit(text)
+            unit = dict(role=self.owner['role'], previous=previous, object=self.owner['object'],
+                        projected_sha256=API.R.sha(text), complete_COFF_equal=True)
+            receipts.append(dict(verified=True, records=records, edits=plan, unit=unit))
+        return text, (self.text, receipts, original, self.owner['object'], API.R.sha(text))
+
+    def test_history_merge_matches_separate_inserts(self):
+        final, args = self.batches()
+        self.assertEqual(API.rebuild(*args), final)
+        self.assertEqual(list(API.read_rows(final, 4)[2]), [1, 200, 1000, 5000])
+
+    def test_history_must_follow_object_order(self):
+        _, args = self.batches()
+        args[1].reverse()
+        self.assertRaises(ValueError, API.rebuild, *args)
+
+    def test_history_must_end_at_installed_object(self):
+        _, args = self.batches()
+        self.assertRaises(ValueError, API.rebuild, *args[:3], args[2], args[-1])
+
+    def test_history_preserves_payload(self):
+        _, args = self.batches()
+        args[1][0]['records'][0]['file_name'] = 'Other.java'
+        self.assertRaisesRegex(ValueError, 'differs from installed', API.rebuild, *args)
+
+    def test_history_checks_predecessor_count(self):
+        _, args = self.batches()
+        args[1][-1]['edits']['detail']['old_rows'] -= 1
+        self.assertRaises(ValueError, API.rebuild, *args)
+
+    def test_history_rejects_duplicate_frames(self):
+        _, args = self.batches()
+        batch = args[1][-1]
+        batch['records'][0]['uid'] = 1000
+        batch['edits']['detail']['added_UIDs'] = [1000]
+        self.assertRaises(ValueError, API.rebuild, *args)
+
+    def test_history_checks_externs(self):
+        _, args = self.batches()
+        args[1][0]['edits']['added_externs'].clear()
+        self.assertRaises(ValueError, API.rebuild, *args)
+
+    def test_history_needs_a_verified_pair(self):
+        _, args = self.batches()
+        args[1][0]['unit']['complete_COFF_equal'] = False
+        self.assertRaises(ValueError, API.rebuild, *args)
+
+    def test_changed_base_payload(self):
+        _, args = self.batches()
+        self.assertRaises(ValueError, API.rebuild, args[0].replace('111,108', '110,108'), *args[1:])
+
     def test_old_header_count_must_not_hide_extra_row(self):
         self.unit(self.text.replace('1,2,128', '1,1,128'))
         with self.assertRaisesRegex(ValueError, 'entire method directory'):

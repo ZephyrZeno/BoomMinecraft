@@ -61,6 +61,42 @@ class Object:
 
 
 class CoupledProjection(unittest.TestCase):
+    def callbacks(self):
+        params = fixture()
+        del params['storage'], params['fields']
+        params['selection_patch'] = dict(schema=1, classes=[], additions=dict(selected_methods={'1': {}}))
+        return params
+
+    def test_callback_without_new_static_owner(self):
+        args = self.callbacks()
+        before = deepcopy(args)
+        result = M.project_callbacks(**args)
+        self.assertEqual(args, before)
+        self.assertEqual(result['UFST'], dict(args['previous']['UFST'], type_capacity=3,
+                                             field_capacity=3, source_sha256=args['dispatch_sha256']))
+        self.assertEqual(result['UAIP']['index'], [0, None, 40])
+        self.assertEqual(result['MHVR']['rows'][2:], args['virtual_tail']['rows'])
+
+    def test_callback_cannot_skip_storage_for_an_original_class(self):
+        args = self.callbacks()
+        args['selection_patch']['classes'] = [1]
+        self.assertRaises(ValueError, M.project_callbacks, **args)
+
+    def test_callback_requires_a_method_batch(self):
+        args = self.callbacks()
+        args['selection_patch']['additions']['selected_methods'].clear()
+        self.assertRaises(ValueError, M.project_callbacks, **args)
+
+    def test_callback_cannot_change_old_field_slots(self):
+        args = self.callbacks()
+        args['previous']['UFST']['rows'][0]['root_index'] += 1
+        self.assertRaises(ValueError, M.project_callbacks, **args)
+
+    def test_callback_cannot_add_an_unaccounted_field(self):
+        args = self.callbacks()
+        args['namespace']['field_capacity'] += 1
+        self.assertRaises(ValueError, M.project_callbacks, **args)
+
     def test_two_distinct_field_populations(self):
         params = fixture()
         before = deepcopy(params)
