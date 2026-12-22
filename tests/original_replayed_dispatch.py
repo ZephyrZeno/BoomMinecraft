@@ -1,0 +1,167 @@
+"""Whole-class call and receiver checks for previously unindexed virtual adapters."""
+from copy import deepcopy
+from hashlib import sha256
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from zipfile import ZipFile
+
+
+spec = importlib.util.spec_from_file_location(
+    'virtual_replay', Path(__file__).resolve().parents[1] / 'scripts/original-replayed-dispatch.py')
+R = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(R)
+
+
+class Replay(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.classes, self.raw, self.types = [], [], {}
+        for i, name in enumerate(('demo/Caller', 'demo/Task', 'demo/Base', 'demo/Child')):
+            parent = 'demo/Base' if i == 3 else None
+            access = 0x601 if i == 1 else 1
+            cls = dict(id=i, name=name, access=access, superclass=parent, method_ids=[] if i == 3 else [10+i],
+                       origin=dict(loader='app', sha256=sha256(name.encode()).hexdigest()))
+            self.classes.append(cls)
+            self.raw.append(SimpleNamespace(name=name, parent=parent, access=access, methods=[],
+                                            code=lambda m: m.get('code')))
+            self.types[i] = dict(id=i, kind=2 if i == 1 else 1, defining_loader='app', name=name,
+                                 source_sha256=cls['origin']['sha256'], ancestors=[1, 2] if i == 3 else [1] if i == 2 else [])
+        self.raw[1].methods = [dict(name='run', descriptor='()V', access=0x401)]
+        self.raw[2].methods = [dict(name='run', descriptor='()V', access=1, code=dict(bytes=b'\xb1'))]
+        self.member = dict(owner='demo/Task', interface=True, name='run', descriptor='()V')
+        self.raw[0].cp = [None, (11, 0)]
+        self.raw[0].member = lambda cp: self.member
+        body = bytes.fromhex('b900010100b1')
+        self.raw[0].methods = [dict(name='call', descriptor='()V', access=1, code=dict(bytes=body))]
+        self.label = 'boom_batch_call_0_1_185'
+        self.binding = dict(label=self.label, caller_class=0, caller_method=10, opcode=185, constant=1,
+                            descriptor='()V', kind='virtual_dispatch', resolved_method=11,
+                            dispatch=dict(symbolic_owner=1, receiver_constraint=1, resolved_owner=1,
+                                          resolved_index=0, interface=True))
+        self.method = dict(UID=10, Class=0, name='call', descriptor='()V', Code_hex=body.hex(),
+                           Code_SHA256=sha256(body).hexdigest(), Class_SHA256=self.classes[0]['origin']['sha256'],
+                           bindings=[self.binding], emitted_PCs=[0, 5], assembly_SHA256='e' * 64)
+        self.unit = dict(UID=10, complete_COFF_equal=True, assembly=dict(digest=dict(sha256='e' * 64)),
+                         exports=['boom_m10', 'boom_m10_body'], imports=[self.label])
+        self.selected = dict(dispatch_rows_pruned=False, selected_dispatch_sites={}, selected_dispatch_tables={},
+                             selected_function_sha256={}, selected_methods={'10': R.X._paired_method(self.method, self.unit)})
+        self.target = dict(class_id=2, name='run', descriptor='()V', code_sha256=sha256(b'\xb1').hexdigest(),
+                           source_sha256=self.classes[2]['origin']['sha256'])
+        with ZipFile(self.root / 'types.zip', 'w') as z:
+            z.writestr('types.jsonl', '\n'.join(map(json.dumps, self.types.values())))
+        layouts = [dict(class_id=i, defining_loader='app', name=c['name'], source_sha256=c['origin']['sha256'],
+                        candidate=None if i == 1 else {'class': i}) for i, c in enumerate(self.classes)]
+        (self.root / 'layouts').write_text('\n'.join(map(json.dumps, layouts)), 'utf8')
+        summary = dict(layouts=R.T.A.artifact(self.root / 'layouts'), candidate_layouts=3,
+                       runtime_metadata=dict(index=R.T.A.artifact(self.root / 'types.zip')))
+        self.sources = SimpleNamespace(summary=summary, types=self.types, classes=self.classes,
+                                       raw=lambda cls: self.raw[cls['id']],
+                                       lookup=lambda loader, name: next((c for c in self.classes
+                                           if c['origin']['loader'] == loader and c['name'] == name), None))
+        self.index([], [])
+
+    def index(self, sites, tables):
+        path = self.root / 'index.zip'
+        with ZipFile(path, 'w') as z:
+            z.writestr('sites.jsonl', '\n'.join(map(json.dumps, sites)))
+            z.writestr('tables.jsonl', '\n'.join(map(json.dumps, tables)))
+        self.sources.summary['dispatch'] = dict(index=R.T.A.artifact(path), units=[])
+
+    def prepare(self):
+        return R.prepare(self.sources, self.selected, [self.method], [self.unit], [self.label])
+
+    def test_shared_inherited_target_is_requested_once_and_blocks_entire_site(self):
+        plan = self.prepare()
+        self.assertEqual(plan['rebuilt'], [23])
+        self.assertEqual(plan['missing'], {23: [12]})
+        self.assertEqual(plan['requests'], [R.X._request(12, self.target)])
+        self.assertEqual(plan['parts'], {})
+        self.assertFalse(plan['linked'] or plan['executed'] or plan['actual_graph_installed'])
+
+    def test_rebuild_keeps_all_receivers_and_original_invocation(self):
+        self.selected['selected_methods']['12'] = self.target
+        original = deepcopy(self.selected)
+        result = self.prepare()
+        self.assertEqual(result['ready'], [self.label])
+        self.assertEqual(result['tables'][23]['rows'], [dict(receiver=i, target=12, error=0) for i in (2, 3)])
+        self.assertEqual(result['positions'], [dict(caller=10, PC=0, end_PC=5, opcode=185, label=self.label)])
+        self.assertEqual(result['parts']['dispatch']['assembly'].count(' QWORD OFFSET boom_m12\n'), 2)
+        self.assertIn(R.A._dispatch_body(self.label, 23), result['parts']['adapters']['assembly'])
+        self.assertEqual(original, self.selected)
+
+    def test_own_override_requires_its_own_body(self):
+        self.raw[3].methods.append(deepcopy(self.raw[2].methods[0]))
+        self.classes[3]['method_ids'].append(13)
+        self.assertEqual(self.prepare()['missing'], {23: [12, 13]})
+        self.raw[3].methods[0].update(access=0x101, code=None)
+        plan = self.prepare()
+        self.assertEqual(set(plan['native']), {13})
+        self.assertEqual([r['method_id'] for r in plan['requests']], [12])
+        self.assertFalse(plan['parts'])
+
+    def test_incomplete_or_ambiguous_class_hierarchy_is_rejected(self):
+        for flags in (0x401, 2, 9):
+            self.raw[2].methods[0]['access'] = flags
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                self.prepare()
+        self.raw[2].methods.clear()
+        self.classes[2]['method_ids'].clear()
+        self.assertRaisesRegex(ValueError, 'full method selection', self.prepare)
+
+    def test_conflicting_loader_cp_or_declaration_is_rejected(self):
+        for row, field, wrong in [(self.binding['dispatch'], 'resolved_index', 1),
+                                  (self.binding['dispatch'], 'receiver_constraint', 3),
+                                  (self.binding, 'resolved_method', 12), (self.member, 'interface', False),
+                                  (self.member, 'name', 'other'), (self.member, 'descriptor', '(I)V'),
+                                  (self.classes[0]['origin'], 'loader', 'other')]:
+            before = row[field]
+            row[field] = wrong
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.prepare()
+            row[field] = before
+
+    def test_no_incomplete_objects_or_already_installed_entries(self):
+        self.unit['imports'] = []
+        self.assertRaisesRegex(ValueError, 'imports', self.prepare)
+        self.unit['imports'] = [self.label]
+        self.unit['complete_COFF_equal'] = False
+        self.assertRaises(ValueError, self.prepare)
+        self.unit['complete_COFF_equal'] = True
+        self.selected['selected_dispatch_sites'][self.label] = {}
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_tampered_layout_and_type_inventories_are_rejected(self):
+        self.types[3]['ancestors'] = []
+        self.assertRaisesRegex(ValueError, 'type inventory', self.prepare)
+        self.types[3]['ancestors'] = [1, 2]
+        (self.root / 'layouts').write_text('', 'utf8')
+        self.assertRaisesRegex(ValueError, 'Changed source', self.prepare)
+
+    def test_index_gap_or_inconsistent_cached_rows_cannot_be_repaired_by_pruning(self):
+        table = dict(self.prepare()['tables'][23], assembly_unit=0)
+        self.index([], [table])
+        self.assertRaisesRegex(ValueError, 'reordered', self.prepare)
+        table.update(id=0)
+        table['rows'].pop()
+        self.index([], [table])
+        self.assertRaisesRegex(ValueError, 'Missing, reordered', self.prepare)
+
+    def test_existing_database_entry_cannot_be_silently_replaced(self):
+        ready = self.prepare()
+        prior = dict(ready['records'][self.label], table=0, assembly_unit=0, diagnostic=None)
+        table = dict(ready['tables'][23], id=0, assembly_unit=0)
+        self.index([prior], [table])
+        self.assertRaisesRegex(ValueError, 'Only missing original callers', self.prepare)
+        self.index([prior], [])
+        self.assertRaisesRegex(ValueError, 'no original table', self.prepare)
+
+    def test_reordered_physical_calls_cannot_hide_a_caller(self):
+        body = self.raw[0].methods[0]['code']
+        body['bytes'] = b'\x00' + body['bytes']
+        self.assertRaisesRegex(ValueError, 'caller Code', self.prepare)
