@@ -12,7 +12,14 @@ def require(condition, message):
 
 
 def requests(model, projection, selection, assembly):
-    """Read the changed directory entries in a verified constructor projection."""
+    """The strict caller may only use previously emitted targets."""
+    groups = partition(model, projection, selection, assembly)
+    require(not groups['requires_replay'], 'Constructor dependency needs an independent backend replay')
+    return groups['requests']
+
+
+def partition(model, projection, selection, assembly):
+    """Keep original constructors rejected by the cached backend visible."""
     rows = model['records']
     require(projection['verified'] is True and projection['original_constructor_rows'] == len(rows),
             'Expected the complete constructor projection')
@@ -28,7 +35,7 @@ def requests(model, projection, selection, assembly):
     pending = set(projection['pending_method_UIDs'])
     classes = {item['class_id']: item['source_sha256'] for item in selection['selected_classes']}
     require(len(classes) == len(selection['selected_classes']), 'Ambiguous constructor class')
-    result = []
+    result = dict(requests=[], requires_replay=[])
     seen = set()
     for i in changed:
         row = rows[i]
@@ -44,8 +51,9 @@ def requests(model, projection, selection, assembly):
                     'Ready constructor lacks its original method')
             continue
         require(lines[i] == f' QWORD 0,OFFSET boom_m{uid}' and method is None
-                and uid in pending and row['target_emitted'] and row['code_sha256'],
+                and uid in pending and type(row['target_emitted']) is bool and row['code_sha256'],
                 'Constructor dependency does not identify a pending original method')
-        result.append(dict(class_id=owner, method_id=uid, class_sha256=classes[owner],
-                           code_sha256=row['code_sha256'], name='<init>', descriptor=row['descriptor']))
+        group = 'requests' if row['target_emitted'] else 'requires_replay'
+        result[group].append(dict(class_id=owner, method_id=uid, class_sha256=classes[owner],
+                                  code_sha256=row['code_sha256'], name='<init>', descriptor=row['descriptor']))
     return result

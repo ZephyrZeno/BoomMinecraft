@@ -89,4 +89,79 @@ class BindingTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.project()
 
 
+class ReplaySelectionTests(unittest.TestCase):
+    def setUp(self):
+        fixture = F.ReplaySourceTests()
+        fixture.setUp()
+        self.classes = fixture.classes
+        self.classes[0]['origin']['loader'] = 'vanilla-application'
+        self.qualified = fixture.qualify()
+        self.assembly = fixture.asm.encode()
+        method = self.qualified['original_methods'][0]
+        self.site = self.qualified['missing_class_call_sites'][0]
+        self.unit = dict(UID=0, complete_COFF_equal=True, exports=['boom_m0', 'boom_m0_body'],
+                         assembly=dict(digest=dict(sha256=method['assembly_SHA256'])),
+                         imports=[self.site['label']])
+        self.machine = dict(verified=True, complete_COFF_equal=True, linked=False, executed=False,
+                            actual_graph_installed=False, units=[self.unit])
+        self.cached = dict(id=0, stage='operand_verification', assembly_emitted=False, assembly_unit=None,
+                           code_sha256=method['Code_SHA256'], name='run', descriptor='()V')
+        rejected = dict(kind='method', symbol='boom_m0', method=self.cached,
+                        class_id=0, source_sha256=method['Class_SHA256'])
+        self.selection = dict(frontiers=[dict(kind='method', symbol='boom_m7'), rejected],
+                              selected_methods={}, selected_classes={}, functions={})
+
+    def select(self):
+        return API.select_replays(self.selection, self.qualified, self.machine, self.classes,
+                                  {'boom_trace_pool'}, lambda _: self.assembly)
+
+    def test_replaces_only_original_rejection_and_keeps_unresolved_call(self):
+        before = copy.deepcopy(self.selection)
+        result = self.select()
+        self.assertEqual(self.selection, before)
+        self.assertEqual(result['frontiers'][0], before['frontiers'][0])
+        self.assertEqual(result['selected_methods'][0]['code_sha256'], self.cached['code_sha256'])
+        self.assertIn('call ' + self.site['label'], result['functions']['boom_m0_body'])
+        edge = result['frontiers'][1]
+        self.assertEqual((edge['kind'], edge['symbol'], edge['UID'], edge['PC']),
+                         ('missing_class_resolution', self.site['label'], 0, 0))
+        self.assertFalse(edge['negative_proof_qualified'])
+
+    def test_only_selected_storage_and_existing_providers_are_allowed(self):
+        self.unit['imports'].extend(['boom_s0_3', 'boom_trace_pool'])
+        with self.assertRaises(ValueError): self.select()
+        self.selection['selected_classes'][0] = dict(fields=[dict(index=3)])
+        self.select()
+        self.unit['imports'].append('boom_m8')
+        with self.assertRaises(ValueError): self.select()
+
+    def test_changed_rejection_or_duplicate_must_fail(self):
+        for key, value in [('id', 1), ('name', 'other'), ('stage', 'native'),
+                           ('code_sha256', '0' * 64), ('assembly_emitted', True)]:
+            with self.subTest(key=key):
+                old, self.cached[key] = self.cached[key], value
+                with self.assertRaises(ValueError): self.select()
+                self.cached[key] = old
+        self.selection['frontiers'].append(self.selection['frontiers'][-1])
+        with self.assertRaises(ValueError): self.select()
+        self.selection['frontiers'].clear()
+        with self.assertRaises(ValueError): self.select()
+
+    def test_missing_or_different_machine_evidence_fails(self):
+        for key, value in [('imports', []), ('exports', ['boom_m0']), ('complete_COFF_equal', False)]:
+            old, self.unit[key] = self.unit[key], value
+            with self.assertRaises(ValueError): self.select()
+            self.unit[key] = old
+        self.assembly += b'\n'
+        with self.assertRaises(ValueError): self.select()
+
+    def test_changed_body_or_unmatched_binding_fails(self):
+        m = self.qualified['original_methods'][0]
+        m['bindings'] = []
+        with self.assertRaises(ValueError): self.select()
+        m['bindings'] = [self.site['binding']]
+        m['Code_hex'] += 'b1'
+        with self.assertRaises(ValueError): self.select()
+
+
 if __name__ == '__main__': unittest.main()

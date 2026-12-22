@@ -843,6 +843,27 @@ class ReadyBatchTests(unittest.TestCase):
                        ordinary_roots_before=9, ordinary_roots_after=11)
         return dict(class_storage=storage, constructor_sources=sources)
 
+    def test_unemitted_initializer_keeps_its_original_body_import_during_scan(self):
+        args = self.initialized_owner()
+        state = self.delta['new_Class_states'][0]
+        state['initializer']['assembly_emitted'] = False
+        pending = dict(class_id=11, method_id=1101, name='<clinit>', descriptor='()V',
+                       class_sha256=state['source_sha256'], code_sha256=state['initializer']['code_sha256'])
+        methods = self.methods[:-1]
+        def scan(rows):
+            return B._implicit_classes(self.delta, methods, args['class_storage'], pending_initializers=rows)
+        hidden, thunks, cells, imports = scan([pending])
+        self.assertFalse(hidden)
+        self.assertEqual(thunks, {'boom_batch_initialize_11'})
+        self.assertIn('boom_class11', cells)
+        self.assertIn('boom_m1101_body', imports)
+        self.assertRaises(ValueError, B._implicit_classes, self.delta, methods, args['class_storage'])
+        for rows in ([pending, pending], [dict(pending, class_id=12)], [dict(pending, code_sha256='0' * 64)],
+                     [dict(pending, name='other')], [pending, dict(pending, method_id=1102)]):
+            self.assertRaises(ValueError, scan, rows)
+        self.assertRaises(ValueError, B._implicit_classes, self.delta, self.methods, args['class_storage'],
+                          pending_initializers=[pending])
+
     def test_implicit_initializer_and_new_constructor(self):
         result = self.project(**self.initialized_owner())
         batch = result['batch']

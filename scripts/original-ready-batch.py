@@ -691,12 +691,18 @@ def _check_diagnostic_rows(diagnostics, selected, by_name, covered):
     require(found == rows.keys(), 'Missing retained diagnostic metadata')
 
 
-def _implicit_classes(delta, methods, storage):
-    """Bind class initializer bodies and static cells to the projected storage tail."""
+def _implicit_classes(delta, methods, storage, *, pending_initializers=()):
+    """Bind initializer bodies and static storage. Only a dependency scan
+    may supply pending declarations, which remain explicit body imports.
+    The linker calls this without any pending declarations.
+    """
     states = delta['new_Class_states']
     initializers = {m['UID']: m for m in methods if m['name'] == '<clinit>'}
+    pending = {r['method_id']: r for r in pending_initializers}
+    require(len(pending) == len(pending_initializers) and pending.keys().isdisjoint(initializers),
+            'Duplicate or already selected pending initializer')
     if not states:
-        require(storage is None and not initializers and not delta['new_static_reference_fields']
+        require(storage is None and not initializers and not pending and not delta['new_static_reference_fields']
                 and not delta['new_static_scalar_fields']
                 and delta['ordinary_root_cells_before'] == delta['ordinary_root_cells_after'],
                 'Unexpected class initializer or static storage')
@@ -718,6 +724,13 @@ def _implicit_classes(delta, methods, storage):
             # ConstantValue fields. REPLAY checks its entire instruction sequence.
             require(state['dependencies'] or any(f['constant'] is not None for f in state['fields']),
                     'Missing implicit original initializer')
+        elif init['method'] in pending:
+            uid = init['method']
+            require(init['assembly_emitted'] is False and init['code_sha256']
+                    and pending.pop(uid) == dict(method_id=uid, class_id=cid, name='<clinit>', descriptor='()V',
+                                                class_sha256=state['source_sha256'], code_sha256=init['code_sha256']),
+                    'Pending initializer must match its original declaration')
+            dependencies.add(f'boom_m{uid}_body')
         else:
             require(init and init['assembly_emitted'] is True and init['method'] in initializers,
                     'Missing implicit original initializer')
@@ -744,7 +757,7 @@ def _implicit_classes(delta, methods, storage):
                 roots.append(label)
             (references if field['reference'] else scalars).append(dict(class_id=cid, field=field))
         roots.append(f'boom_batch_class_failure_root{cid}')
-    require(len(hidden) == len(initializers)
+    require(not pending and len(hidden) == len(initializers)
             and references == delta['new_static_reference_fields'] and scalars == delta['new_static_scalar_fields']
             and roots == storage['root_symbols'] and sorted(cells | set(roots)) == storage['provided_data_symbols']
             and len(roots) == storage['ordinary_roots_after'] - storage['ordinary_roots_before']

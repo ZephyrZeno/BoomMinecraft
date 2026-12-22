@@ -376,10 +376,10 @@ def replay_factory(sources, selection, record, blob, unit):
     return callers
 
 
-def _factory_caller(plan, binding, methods):
-    """Validate every occurrence of a shared constant before choosing its reported caller."""
+def _caller_dependencies(plan, binding, methods):
+    """Identify unselected co-callers while requiring the reported caller's original Code."""
     host = plan['host']
-    positions, caller = set(), None
+    positions, missing, caller = set(), {}, None
     for row in PROFILE.instructions(plan):
         uid, pc = row['method'], row['pc']
         require(type(uid) is int and type(pc) is int and uid >= 0 and pc >= 0
@@ -387,11 +387,48 @@ def _factory_caller(plan, binding, methods):
         positions.add((uid, pc))
         expected = dict(class_id=host['class_id'], name=row['name'], descriptor=row['descriptor'],
                         source_sha256=host['origin']['sha256'], code_sha256=row['code_sha256'])
+        if uid not in methods and uid != binding['caller_method']:
+            require(missing.setdefault(uid, expected) == expected, 'Conflicting shared callback caller Code')
+            continue
         require(methods.get(uid) == expected, 'Shared callback caller Code is absent or different')
         if uid == binding['caller_method'] and caller is None:
             caller = row
     require(caller is not None, 'Callback binding has no matching caller')
+    return caller, missing
+
+
+def _factory_caller(plan, binding, methods):
+    """Only admit the factory once every original shared caller is present."""
+    caller, missing = _caller_dependencies(plan, binding, methods)
+    require(not missing, 'Shared callback caller Code is absent or different')
     return caller
+
+
+def shared_caller_requests(sources, selection, units, frontiers):
+    """Re-read shared constants from the original hosts without admitting the factories."""
+    methods = {int(uid): method for uid, method in selection['selected_methods'].items()}
+    jobs, sites, calls = {}, {}, set()
+
+    def collect(plan, binding, selected):
+        caller, missing = _caller_dependencies(plan, binding, selected)
+        label = plan['binding_label']
+        require(sites.setdefault(label, sorted(missing)) == sorted(missing),
+                'Shared constant has different missing callers')
+        for uid, row in missing.items():
+            request = dict(method_id=uid, class_id=row['class_id'], name=row['name'], descriptor=row['descriptor'],
+                           class_sha256=row['source_sha256'], code_sha256=row['code_sha256'])
+            require(jobs.setdefault(uid, request) == request, 'Different Code for the same shared caller')
+        return caller
+
+    for row in frontiers:
+        uid, label = row['binding']['caller_method'], row['symbol']
+        unit = units.get(uid)
+        require(unit and unit['UID'] == uid and unit['complete_COFF_equal'] is True
+                and label in unit['imports'] and (label, uid) not in calls,
+                'Expected a unique shared callback import in a paired caller')
+        calls.add((label, uid))
+        BASE.qualify(sources, row, methods, profile=PROFILE, caller_for_binding=collect)
+    return dict(requests=[jobs[i] for i in sorted(jobs)], sites=sites, linked=False, executed=False)
 
 
 class Expansion(BASE.Expansion):

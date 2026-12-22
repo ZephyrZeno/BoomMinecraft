@@ -76,6 +76,50 @@ def _supported(plan):
     return kind in (5, 6) and CONSUMERS._reference(plan)
 
 
+def implementation_requests(sources, selection, units, frontiers):
+    """Collect concrete original targets of source-qualified callback sites.
+
+    A shared constant may be imported by several callers. Recheck each caller,
+    emit one request per missing implementation, and leave virtual dispatch
+    to the receiver table builder. This does not install any factory.
+    """
+    methods = {int(uid): method for uid, method in selection['selected_methods'].items()}
+    require(len(methods) == len(selection['selected_methods']), 'Ambiguous selected method')
+    jobs, targets, dispatch, calls, contracts = {}, {}, {}, set(), {}
+    for row in frontiers:
+        label, caller = row['symbol'], row['binding']['caller_method']
+        unit = units.get(caller)
+        require(unit and unit['UID'] == caller and unit['complete_COFF_equal'] is True
+                and label in unit['imports'] and (label, caller) not in calls,
+                'Expected a unique callback import in a paired caller')
+        calls.add((label, caller))
+        proof = CAPTURED.Expansion.qualify(sources, row, methods)
+        plan = proof['contract']
+        require(_supported(plan) and plan['binding_label'] == label and contracts.setdefault(label, plan) == plan,
+                'Unsupported or conflicting callback contract')
+        member = plan['implementation_member']
+        uid = member['method']
+        require(type(uid) is int and uid >= 0, 'Invalid callback method identity')
+        if CAPTURED.public_instance(plan):
+            dispatch[label] = uid
+            continue
+        kind, flags = plan['implementation']['reference_kind'], member['access']
+        require(not flags & 0x500 and member['code_sha256']
+                and ((kind == 6 and flags & 8) or (kind in (5, 7, 9) and flags & 0xa == 2)),
+                'Expected a concrete static or private callback target')
+        targets[label] = uid
+        target = proof['target']
+        if uid in methods:
+            require(methods[uid] == target, 'Selected callback implementation changed')
+            continue
+        request = dict(method_id=uid, class_id=target['class_id'], name=target['name'],
+                       descriptor=target['descriptor'], class_sha256=target['source_sha256'],
+                       code_sha256=target['code_sha256'])
+        require(jobs.setdefault(uid, request) == request, 'Conflicting callback implementation identities')
+    return dict(requests=[jobs[i] for i in sorted(jobs)], targets=targets, dispatch=dispatch,
+                caller_count=len(calls), linked=False, executed=False)
+
+
 def check_tail(records, old, new):
     return CONSUMERS._tail(records, old, new, _supported)
 

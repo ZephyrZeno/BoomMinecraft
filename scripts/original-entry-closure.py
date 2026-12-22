@@ -121,7 +121,16 @@ def _paired_method(method, unit):
                 source_sha256=method['Class_SHA256'], code_sha256=method['Code_SHA256'])
 
 
-def cohort_requests(sources, previous, methods, units, cohort):
+def _directory_requests(previous, cohort, view):
+    selection = dict(selected_methods={**previous['selected_methods'], **cohort['methods']},
+                     selected_classes=[*previous['selected_classes'], *cohort['classes']])
+    groups = C.partition(view['model'], view['projection'], selection, view['assembly'])
+    rows = groups['requests'] + groups['requires_replay']
+    ids = _uids((row['method_id'] for row in rows), 'constructor')
+    return dict(zip(ids, rows, strict=True)), {r['method_id'] for r in groups['requires_replay']}
+
+
+def cohort_requests(sources, previous, methods, units, cohort, *, constructors=None):
     """Reconcile a selector pass with emitted objects before compiling the next batch.
 
     The selector may list a method both as a direct dependency and as a lazy
@@ -151,7 +160,10 @@ def cohort_requests(sources, previous, methods, units, cohort):
     require(lazy.isdisjoint(current) and all(str(uid) not in known for uid in lazy),
             'Deferred method already available')
     additional = ids - current
-    pending = additional | lazy
+    directory, uncompiled = ({}, set()) if constructors is None else _directory_requests(previous, cohort, constructors)
+    require(directory.keys().isdisjoint(current | additional | lazy),
+            'Constructor already selected or requested by another edge')
+    pending = additional | lazy | directory.keys()
     owners = {}
     for cls in sources.classes:
         for slot, uid in enumerate(cls['method_ids']):
@@ -159,7 +171,7 @@ def cohort_requests(sources, previous, methods, units, cohort):
                 require(uid not in owners, 'Duplicate original declaration')
                 owners[uid] = cls, slot
     require(owners.keys() == pending, 'Missing original declaration')
-    requests, deferred, origins = [], {}, {}
+    requests, deferred, origins, backend = [], {}, {}, []
     for uid in sorted(pending):
         cls, slot = owners[uid]
         origin = cls['origin']
@@ -172,6 +184,8 @@ def cohort_requests(sources, previous, methods, units, cohort):
         name, flags = method['name'], method['access']
         if uid in lazy:
             require(not flags & 0x0a and name not in ('<init>', '<clinit>'), 'Expected virtual method')
+        if uid in directory:
+            require(name == '<init>' and not flags & 0x508, 'Original instance constructor required')
         code = raw.code(method)
         origins[uid] = dict(owner=cls['name'], slot=slot, class_id=cls['id'], source_sha256=origin['sha256'],
                             direct=uid in additional, virtual=uid in lazy)
@@ -185,19 +199,29 @@ def cohort_requests(sources, previous, methods, units, cohort):
                     source_sha256=origin['sha256'], code_sha256=sha256(code['bytes']).hexdigest())
         if uid in additional:
             require(selected[str(uid)] == item, 'Original dependency differs from selector')
-        requests.append(_request(uid, item))
-    return dict(requests=requests, deferred=deferred, origins=origins, additional=sorted(additional),
-                delayed=sorted(lazy - additional), linked=False, executed=False)
+        row = _request(uid, item)
+        if uid in directory:
+            require(row == directory[uid], 'Constructor directory differs from original bytecode')
+            origins[uid]['constructor'] = True
+            if uid in uncompiled:
+                backend.append(row)
+                continue
+        requests.append(row)
+    result = dict(requests=requests, deferred=deferred, origins=origins, additional=sorted(additional),
+                  delayed=sorted(lazy - additional), linked=False, executed=False)
+    if backend:
+        result['requires_replay'] = backend
+    return result
 
 
-def advance_cohort(sources, previous, methods, units, cohort, replay, machine):
+def advance_cohort(sources, previous, methods, units, cohort, replay, machine, *, constructors=None):
     """Derive the next selector roots from a complete, unlinked compiler batch.
 
     Recompute the queue from the preceding selection. Worker completion order
     cannot change the root order. Native declarations and unresolved call sites
     remain visible until the next selection has rechecked them.
     """
-    plan = cohort_requests(sources, previous, methods, units, cohort)
+    plan = cohort_requests(sources, previous, methods, units, cohort, constructors=constructors)
     require(plan['requests'] and replay['verified'] is True and replay['Source_only'] is True
             and not replay['failed_methods'] and replay['actual_graph_installed'] is False
             and machine['verified'] is True and machine['complete_COFF_equal'] is True
@@ -225,39 +249,68 @@ def advance_cohort(sources, previous, methods, units, cohort, replay, machine):
                 selection_complete=False, linked=False, executed=False)
 
 
-def replay_cohorts(sources, previous, methods, units, cohort, compile_batch, select):
+def replay_cohorts(sources, previous, methods, units, cohort, compile_batch, select, *, project_constructors=None):
     """Compile successive Java batches until selection has no more bytecode to request.
 
     compile_batch(plan) returns an original replay and its paired objects.
     select(ids) reruns the same selector against the same linked program. This
     loop adds methods only. Resolving native or dynamic sites is a separate
     step, so a disappearing site would indicate a different input graph.
+
+    When provided, project_constructors(selection) returns the model, projection
+    and assembly against the original linked directory. Revisit it after each
+    run of ordinary Java batches, even if native targets remain deferred.
+    An original constructor without cached assembly needs separate backend
+    qualification. Keep its Class and Code identity through intervening batches.
     """
     def sites(selection):
         return Counter(json.dumps(row, sort_keys=True) for row in selection['frontiers'])
 
+    def queue(selection):
+        plan = cohort_requests(sources, previous, methods, units, selection)
+        if plan['requests'] or project_constructors is None:
+            return plan, None
+        view = project_constructors(selection)
+        plan = cohort_requests(sources, previous, methods, units, selection, constructors=view)
+        ready = {view['model']['records'][i]['method'] for i in view['projection']['added_ready_indices']}
+        require(compiled_constructors <= ready, 'Compiled constructor missing from ready directory')
+        current = {r['method_id']: r for r in plan.get('requires_replay', [])}
+        require(all(current.get(uid) == row for uid, row in backend.items()),
+                'Uncompiled constructor changed or disappeared during selection')
+        backend.update(current)
+        return plan, view
+
     methods, units = list(methods), list(units)
+    compiled_constructors = set()
+    backend = {}
     rounds = []
-    pending = cohort_requests(sources, previous, methods, units, cohort)
+    pending, directory = queue(cohort)
     while pending['requests']:
         before = sites(cohort)
         replay, machine = compile_batch(deepcopy(pending))
-        step = advance_cohort(sources, previous, methods, units, cohort, replay, machine)
+        step = advance_cohort(sources, previous, methods, units, cohort, replay, machine,
+                              constructors=directory)
+        if directory is not None:
+            compiled_constructors.update(step['added'])
+            del directory
         requested = step['requested']
         cohort = select(tuple(requested))
         require(cohort['requested'] == requested and before <= sites(cohort),
                 'Different selector roots or missing call sites after replay')
         methods.extend(replay['original_methods'])
         units.extend(machine['units'])
-        following = cohort_requests(sources, previous, methods, units, cohort)
+        following, directory = queue(cohort)
         require(all(following['deferred'].get(uid) == row for uid, row in pending['deferred'].items()),
                 'Native declaration changed or disappeared during bytecode selection')
         rounds.append(dict(added=step['added'], total=len(requested),
                            remaining=len(following['requests'])))
         pending = following
 
-    return dict(requested=list(cohort['requested']), rounds=rounds, deferred=pending['deferred'],
-                frontiers=cohort['frontiers'], selection_complete=False, linked=False, executed=False)
+    result = dict(requested=list(cohort['requested']), rounds=rounds, deferred=pending['deferred'],
+                  frontiers=cohort['frontiers'], selection_complete=False, linked=False, executed=False)
+    if backend:
+        result['requires_replay'] = [backend[i] for i in sorted(backend)]
+    return result
 
 
 def walk(roots, select, *, max_methods=4096):

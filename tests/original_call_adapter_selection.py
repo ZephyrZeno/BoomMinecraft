@@ -36,6 +36,37 @@ def method(uid, cid, sites):
 
 
 class AdapterCalls(unittest.TestCase):
+    def failed_resolution(self, opcode=185):
+        code = bytes.fromhex('2ab40001') + (bytes.fromhex('b900090100') if opcode == 185
+                                             else bytes.fromhex('b20009')) + bytes.fromhex('b6000ab1')
+        row = method(7, 30, [(9, opcode)])
+        row.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(),
+                   original_handlers=[], emitted_PCs=[0, 1, 4])
+        row['bindings'][0].update(kind='missing_class_resolution', implemented=False,
+                                  label=f'boom_batch_missing_class_30_9_{opcode}')
+        return row
+
+    def test_terminal_resolution_keeps_unreachable_calls_out_of_adapter_inventory(self):
+        ordinary = method(8, 30, [(10, 182)])
+        for opcode in (178, 185):
+            _, positions = M.requests([self.failed_resolution(opcode), ordinary], ['boom_batch_call_30_10_182'])
+            self.assertEqual([p['caller'] for p in positions], [8])
+
+    def test_incomplete_caller_cannot_hide_a_branch_handler_or_missing_pc(self):
+        base = self.failed_resolution()
+        branch = bytes.fromhex('2aa70003b900090100b6000ab1')
+        for change in (dict(original_handlers=[dict(target=9)]), dict(emitted_PCs=[0, 4]),
+                       dict(Code_hex=branch.hex(), Code_SHA256=sha256(branch).hexdigest())):
+            self.assertRaisesRegex(ValueError, 'Incomplete caller', M.requests,
+                                   [dict(base, **change)], ['boom_batch_call_30_10_182'])
+
+    def test_terminal_binding_must_be_owned_by_original_caller_and_pc(self):
+        for change in (dict(caller_method=8), dict(implemented=True), dict(constant=8), dict(label='wrong')):
+            row = self.failed_resolution()
+            row['bindings'][0].update(change)
+            self.assertRaisesRegex(ValueError, 'terminal resolution', M.requests,
+                                   [row], ['boom_batch_call_30_10_182'])
+
     def test_index_one_scan_per_method_including_unselected_callers(self):
         a = method(7, 30, [(9, 182), (9, 185), (9, 182)])
         b = method(8, 30, [(9, 182)])

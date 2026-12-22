@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 构造方法与回调依赖（v1360）
+
+[依赖选择器](../scripts/original-entry-closure.py)在普通 Java 方法队列清空后，按当前类清单重建构造方法目录。每个新增请求必须对应原版类中的声明槽、方法签名和字节码摘要。再选依赖时，已编译的构造方法必须进入可用目录，尚未实现的原生声明单独保留。
+
+[回调目标检查](../scripts/original-callback-metadata.py)按方法编号合并相同实现，保留公开虚方法的接收者分派。[共享常量检查](../scripts/original-captured-factories.py)回查同一常量的所有调用者。[私有回调检查](../scripts/original-private-scalar-targets.py)核对同一类中的私有方法，按 JVM 规则为 `long` 分配两个局部变量槽。8 个实现方法已通过汇编和 COFF 比对，生成的回调类还未安装。
+
+[缺类调用检查](../scripts/class-resolution-replay-bindings-source.py)只在原始方法、校验失败记录、汇编和目标文件一致时接纳新方法体。Netty 日志适配器的 12 处调用共用 6 个符号。其中 10 处与[异常构造测试](MISSING_CLASS_RUNTIME_CONSTRUCTION.md)中的方法编号、指令位置及异常原因链一致，另两处只核对过[原版输入](LOCKED_CLASSPATH_NEGATIVES.md)。运行时仍需确认类加载器的可见范围，6 个符号继续计入缺失项。
+
 ## 自动追踪下一批字节码依赖（v1359）
 
 [依赖选择器](../scripts/original-entry-closure.py)的 `replay_cohorts` 在每批汇编和目标文件核对通过后，按稳定顺序追加方法，再从同一个已链接程序重新选择依赖。旧调用点及其出现次数、原生声明、已编译方法和目标文件必须能逐项对上。没有新的 Java 方法时循环停止，原生声明、动态调用和新类引出的构造方法仍需分别处理。

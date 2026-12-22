@@ -34,6 +34,34 @@ def _digest(text):
     return sha256(text.encode('ascii')).hexdigest()
 
 
+def _adapter_instructions(method, ops):
+    """A straight-line replay can terminate at a missing class resolution.
+
+    The resolution call has its own symbol. No invocation in the tail can
+    supply an ordinary adapter. Any branch or exception handler requires a
+    separate control-flow proof before accepting partial instruction coverage.
+    """
+    pcs = method['emitted_PCs']
+    if pcs == [op['pc'] for op in ops]:
+        return ops
+    n = len(pcs)
+    require(0 < n < len(ops) and pcs == [op['pc'] for op in ops[:n]]
+            and method.get('original_handlers') == []
+            and all(op['opcode'] in (42, 43, 44, 45, 178, 180) for op in ops[:n-1])
+            and ops[n-1]['opcode'] in (178, 185), 'Incomplete caller PC sequence')
+    op = ops[n-1]
+    opcode, operand = op['opcode'], op['operand']
+    cp = operand['Interface']['constant'] if opcode == 185 else operand['Constant']
+    cid, uid = method['Class'], method['UID']
+    label = f'boom_batch_missing_class_{cid}_{cp}_{opcode}'
+    bindings = method['bindings']
+    require(bindings and all(b['kind'] == 'missing_class_resolution' and b['implemented'] is False
+                             and b['caller_class'] == cid and b['caller_method'] == uid for b in bindings)
+            and any(b['constant'] == cp and b['opcode'] == opcode and b['label'] == label for b in bindings),
+            'Incomplete caller lacks the original terminal resolution binding')
+    return []
+
+
 def requests(methods, missing):
     """One record per new symbol with one binding for each original call PC."""
     wanted = set(missing)
@@ -71,8 +99,7 @@ def requests(methods, missing):
             row['callers'].add(uid)
             bound[label] += 1
         ops = list(T.C.I.stream(body))
-        require([op['pc'] for op in ops] == method['emitted_PCs'], 'Incomplete caller PC sequence')
-        for op in ops:
+        for op in _adapter_instructions(method, ops):
             opcode = op['opcode']
             if opcode not in (182, 185, 186):
                 continue

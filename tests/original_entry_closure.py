@@ -115,6 +115,116 @@ class CohortRequests(unittest.TestCase):
         self.assertEqual(set(result['deferred']), {5})
         self.assertFalse(result['selection_complete'])
 
+    def directory_case(self):
+        self.previous['selected_classes'] = []
+        self.raw.methods[1]['name'] = '<init>'
+        self.cohort['methods']['2']['name'] = '<init>'
+        owner = dict(class_id=4, source_sha256='c' * 64)
+        record = dict(owner=4, method=2, descriptor='()V', available=True, target_emitted=True,
+                      source_sha256=owner['source_sha256'], code_sha256=sha256(b'\xb1').hexdigest())
+
+        def select(roots):
+            lazy = ['boom_m5']
+            if 2 in roots and 3 not in roots:
+                lazy.append('boom_m3')
+            return dict(self.cohort, requested=list(roots), lazy=lazy, classes=[owner], frontiers=[],
+                        methods={str(i): self.cohort['methods'][str(i)] for i in roots})
+
+        def project(selection):
+            ready = 2 in selection['requested']
+            entry = ' QWORD OFFSET provider_cinvoke_site0,0' if ready else ' QWORD 0,OFFSET boom_m2'
+            return dict(model=dict(records=[record]),
+                        assembly='boom_provider_constructor_selected_sites LABEL QWORD\n' + entry + '\nEND\n',
+                        projection=dict(verified=True, original_constructor_rows=1, changed_indices=[0],
+                                        added_ready_indices=[0] if ready else [], pending_method_UIDs=[] if ready else [2]))
+
+        return select, project
+
+    def test_native_target_does_not_block_constructor_or_its_virtual_dependency(self):
+        select, project = self.directory_case()
+        projections, batches = [], []
+
+        def checked_view(selection):
+            projections.append(selection['requested'])
+            return project(selection)
+
+        def compile_batch(plan):
+            batches.append(plan)
+            return self.compile_batch(plan)
+
+        result = X.replay_cohorts(self.sources, self.previous, self.methods, self.units, select((1,)),
+                                  compile_batch, select, project_constructors=checked_view)
+        self.assertEqual(projections, [[1], [1, 2, 3]])
+        self.assertEqual([step['added'] for step in result['rounds']], [[2], [3]])
+        self.assertTrue(batches[0]['origins'][2]['constructor'])
+        self.assertTrue(batches[1]['origins'][3]['virtual'])
+        self.assertEqual(set(result['deferred']), {5})
+        self.assertFalse(result['selection_complete'] or result['linked'] or result['executed'])
+
+    def test_reject_directory_with_wrong_owner_bytecode_or_pending_entry(self):
+        select, project = self.directory_case()
+        cohort = select((1,))
+        for change in (dict(owner=7), dict(code_sha256='b' * 64), dict(descriptor='(I)V'), dict(method=5), None):
+            view = copy.deepcopy(project(cohort))
+            if change:
+                view['model']['records'][0].update(change)
+            else:
+                view['assembly'] = view['assembly'].replace('boom_m2', 'boom_m3')
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                X.cohort_requests(self.sources, self.previous, self.methods, self.units, cohort, constructors=view)
+
+    def test_unemitted_constructor_stays_pending_without_becoming_a_native_or_ready_site(self):
+        select, project = self.directory_case()
+        def pending(selection):
+            view = project(selection)
+            view['model']['records'][0]['target_emitted'] = False
+            return view
+        cohort = select((1,))
+        result = X.replay_cohorts(self.sources, self.previous, self.methods, self.units, cohort,
+                                  self.fail, self.fail, project_constructors=pending)
+        self.assertEqual(result['rounds'], [])
+        self.assertEqual(result['requested'], [1])
+        self.assertEqual(set(result['deferred']), {5})
+        self.assertEqual([r['method_id'] for r in result['requires_replay']], [2])
+        self.assertFalse(result['selection_complete'])
+        view = pending(cohort)
+        view['model']['records'][0]['code_sha256'] = 'd' * 64
+        self.assertRaisesRegex(ValueError, 'bytecode', X.cohort_requests, self.sources,
+                               self.previous, self.methods, self.units, cohort, constructors=view)
+
+    def test_original_constructor_partition_requires_an_explicit_emission_state(self):
+        select, project = self.directory_case()
+        cohort = select((1,))
+        view = project(cohort)
+        for invalid in (None, 0, 'false'):
+            view['model']['records'][0]['target_emitted'] = invalid
+            self.assertRaisesRegex(ValueError, 'pending original', X.cohort_requests, self.sources,
+                                   self.previous, self.methods, self.units, cohort, constructors=view)
+
+    def test_constructor_requires_an_original_instance_initializer(self):
+        select, project = self.directory_case()
+        cohort = select((1,))
+        for change in (dict(name='work2'), dict(access=9), dict(access=257, code=None), dict(access=1025)):
+            old = self.raw.methods[1]
+            self.raw.methods[1] = dict(old, **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                X.cohort_requests(self.sources, self.previous, self.methods, self.units, cohort,
+                                  constructors=project(cohort))
+            self.raw.methods[1] = old
+
+    def test_compiled_constructor_cannot_disappear_from_the_next_directory(self):
+        select, project = self.directory_case()
+
+        def missing(selection):
+            view = project(selection)
+            if 2 in selection['requested']:
+                view['projection'].update(added_ready_indices=[], changed_indices=[])
+            return view
+
+        with self.assertRaisesRegex(ValueError, 'missing from ready directory'):
+            X.replay_cohorts(self.sources, self.previous, self.methods, self.units, select((1,)),
+                             self.compile_batch, select, project_constructors=missing)
+
     def test_rejects_dropped_or_changed_pending_sites_and_roots(self):
         self.cohort['frontiers'] = [dict(symbol='site', binding=dict(caller_method=i)) for i in (1, 2)]
         for change in (dict(lazy=[]), dict(requested=[2, 1, 3, 4]),

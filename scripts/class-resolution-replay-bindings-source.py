@@ -6,6 +6,7 @@ does not grant a closed-loader-profile proof or emit a qualified runtime pool.
 import copy
 import importlib.util
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,6 +20,7 @@ def module(name, filename):
 
 BASE = module('resolution_replay_base', 'class-resolution-missing-source.py')
 REPLAY = module('resolution_replay_reader', 'original-method-replay-source.py')
+SOURCE = module('resolution_replay_assembly', 'batch-source.py')
 
 
 def project(qualified, classes):
@@ -100,3 +102,79 @@ def project(qualified, classes):
                 production_profile_bound=False, negative_proof_qualified=False, actual_graph_installed=False,
                 full_game_ready=False)
     return plan, '\n'.join(lines) + '\n'
+
+
+def select_replays(selection, qualified, machine, classes, known, read_assembly):
+    """Reconcile previously rejected methods in an unlinked dependency scan.
+
+    A missing class can stop the original verifier before it emits a body.
+    The replay may end at the resolution site. Only include such a body if
+    every other import already has a provider or selected static storage.
+    Keep one unresolved edge per emitted site, including shared CP labels.
+    """
+    need = BASE.require
+    project(qualified, classes)
+    need(not qualified['failed_methods'] and machine['verified'] is True
+         and machine['complete_COFF_equal'] is True and machine['linked'] is False
+         and machine['executed'] is False and machine['actual_graph_installed'] is False,
+         'Expected independently assembled, unlinked replay')
+    methods = {m['UID']: m for m in qualified['original_methods']}
+    units = {u['UID']: u for u in machine['units']}
+    need(len(units) == len(machine['units']) and units.keys() == methods.keys(),
+         'Replay object inventory differs')
+    sites = {}
+    for call in qualified['missing_class_call_sites']:
+        sites.setdefault(call['UID'], []).append(call)
+    owners = {c['id']: c for c in classes}
+    selected = selection['selected_methods'].copy()
+    functions = selection['functions'].copy()
+    frontiers = []
+    pending = {f'boom_m{uid}': uid for uid in sites}
+    for row in selection['frontiers']:
+        symbol = row['symbol']
+        if row['kind'] != 'method' or symbol not in pending:
+            frontiers.append(row)
+            continue
+        uid = pending[symbol]
+        m, unit, cached = methods[uid], units[uid], row['method']
+        cid, slot = m['Class'], m['declared_slot']
+        need(uid not in selected and 0 <= slot < len(owners[cid]['method_ids'])
+             and owners[cid]['method_ids'][slot] == uid and row['class_id'] == cid
+             and row['source_sha256'] == m['Class_SHA256'] and cached['id'] == uid
+             and cached['name'] == m['name'] and cached['descriptor'] == m['descriptor']
+             and cached['code_sha256'] == m['Code_SHA256'] == REPLAY.sha(bytes.fromhex(m['Code_hex']))
+             and cached['stage'] == 'operand_verification' and cached['assembly_emitted'] is False
+             and cached['assembly_unit'] is None, 'Original verifier rejection differs')
+        labels = {s['label'] for s in sites[uid]}
+        imports = set(unit['imports'])
+        need({s for s in imports if s.startswith('boom_batch_missing_class_')} == labels
+             and labels.isdisjoint(known) and labels.isdisjoint(functions),
+             'Missing-Class import inventory differs')
+        for name in imports - labels - known:
+            field = re.fullmatch(r'boom_s(\d+)_(\d+)', name)
+            need(field and any(f['index'] == int(field[2]) for f in
+                               selection['selected_classes'].get(int(field[1]), {}).get('fields', [])),
+                 'Additional replay dependency requires selection: ' + name)
+        assembly = read_assembly(unit['assembly'])
+        spans = SOURCE.procedure_spans(assembly)
+        need(unit['complete_COFF_equal'] is True and unit['assembly']['digest']['sha256']
+             == m['assembly_SHA256'] == REPLAY.sha(assembly)
+             and sorted(unit['exports']) == sorted(spans) == [symbol, symbol + '_body']
+             and functions.keys().isdisjoint(spans) and not m['original_handlers'],
+             'Replayed procedure or paired object differs')
+        for name, (start, stop) in spans.items():
+            functions[name] = assembly[start:stop].decode('utf8').replace('\r\n', '\n')
+        selected[uid] = dict(class_id=cid, source_sha256=m['Class_SHA256'], code_sha256=m['Code_SHA256'],
+                             name=m['name'], descriptor=m['descriptor'])
+        for site in sites[uid]:
+            binding = site['binding']
+            need(binding in m['bindings'] and site['label'] ==
+                 f"boom_batch_missing_class_{cid}_{binding['constant']}_{binding['opcode']}",
+                 'Emitted replay binding differs')
+            frontiers.append(dict(kind='missing_class_resolution', symbol=site['label'],
+                                  class_id=cid, source_sha256=m['Class_SHA256'], UID=uid, PC=site['PC'],
+                                  binding=copy.deepcopy(binding), negative_proof_qualified=False,
+                                  reason='Missing class requires independent classpath verification'))
+    need(all(uid in selected and uid not in selection['selected_methods'] for uid in sites),
+         'Expected one original rejection per missing-Class method')
+    return dict(selection, selected_methods=selected, functions=functions, frontiers=frontiers)

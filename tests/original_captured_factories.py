@@ -51,6 +51,38 @@ class SharedCallbackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'caller Code'):
             self.caller(23)
 
+    def test_plan_missing_co_caller_without_admitting_factory(self):
+        del self.methods[23]
+        self.plan['binding_label'] = LABEL
+        selection = dict(selected_methods={'24': self.methods[24]})
+        units = {24: dict(UID=24, complete_COFF_equal=True, imports=[LABEL])}
+        row = dict(symbol=LABEL, binding=dict(caller_method=24))
+
+        def qualify(sources, frontier, methods, *, profile, caller_for_binding):
+            self.assertIs(profile, FACTORIES.PROFILE)
+            self.assertEqual(caller_for_binding(self.plan, frontier['binding'], methods), self.rows[2])
+
+        with patch.object(FACTORIES.BASE, 'qualify', side_effect=qualify):
+            result = FACTORIES.shared_caller_requests(None, selection, units, [row])
+            self.assertEqual(result['sites'], {LABEL: [23]})
+            self.assertEqual(result['requests'], [dict(class_id=12, method_id=23, class_sha256='a' * 64,
+                                                       code_sha256=f'{23:064x}', name='call23', descriptor='()V')])
+            self.assertFalse(result['linked'] or result['executed'])
+            units[24]['imports'] = []
+            self.assertRaises(ValueError, FACTORIES.shared_caller_requests, None, selection, units, [row])
+        self.assertRaisesRegex(ValueError, 'caller Code', self.caller, 24)
+
+    def test_missing_caller_cannot_hide_a_changed_or_absent_reported_caller(self):
+        del self.methods[23]
+        for change in (dict(code_sha256='0' * 64), dict(name='other')):
+            with self.subTest(change=change), patch.dict(self.methods[24], change):
+                self.assertRaises(ValueError, FACTORIES._caller_dependencies, self.plan,
+                                  dict(caller_method=24), self.methods)
+        self.assertRaises(ValueError, FACTORIES._caller_dependencies, self.plan, dict(caller_method=23), self.methods)
+        self.rows[1]['descriptor'] = '(I)V'
+        self.assertRaisesRegex(ValueError, 'Conflicting', FACTORIES._caller_dependencies, self.plan,
+                               dict(caller_method=24), self.methods)
+
     def test_duplicate_pc_is_not_another_invocation(self):
         self.rows.append(self.rows[0].copy())
         with self.assertRaisesRegex(ValueError, 'repeated callback position'):
@@ -832,6 +864,50 @@ def bound_transformer():
     for key in ('implementation', 'implementation_member'):
         plan[key]['descriptor'] = descriptor
     return plan
+
+
+class CallbackRequests(unittest.TestCase):
+    def setUp(self):
+        self.selection = dict(selected_methods={'21': {}, '22': {}})
+        self.units = {i: dict(UID=i, complete_COFF_equal=True, imports=[LABEL]) for i in (21, 22)}
+        self.rows = [dict(symbol=LABEL, binding=dict(caller_method=i)) for i in self.units]
+        self.static = dict(predicate([], ['I']), binding_label=LABEL)
+        self.target = FACTORIES.BASE._method(self.static['implementation_member'])
+
+    def collect(self, plan=None):
+        plan = self.static if plan is None else plan
+        proof = dict(contract=plan, target=FACTORIES.BASE._method(plan['implementation_member']))
+        with patch.object(METADATA.CAPTURED.Expansion, 'qualify', return_value=proof) as qualify:
+            result = METADATA.implementation_requests(None, self.selection, self.units, self.rows)
+            self.assertEqual(qualify.call_count, len(self.rows))
+            return result
+
+    def test_shared_site_preserves_callers_and_compiles_once(self):
+        result = self.collect()
+        self.assertEqual(result['caller_count'], 2)
+        self.assertEqual(result['targets'], {LABEL: 17})
+        self.assertEqual(result['requests'], [dict(method_id=17, class_id=10, name='check', descriptor='(I)Z',
+                                                   code_sha256='c' * 64, class_sha256='d' * 64)])
+        self.assertFalse(result['linked'] or result['executed'])
+
+    def test_public_virtual_body_does_not_replace_dispatch(self):
+        result = self.collect(dict(bound_getter('Z'), binding_label=LABEL))
+        self.assertEqual(result['dispatch'], {LABEL: 15})
+        self.assertEqual(result['targets'], {})
+        self.assertEqual(result['requests'], [])
+
+    def test_previously_compiled_target_requires_unchanged_code(self):
+        self.selection['selected_methods']['17'] = self.target
+        self.assertEqual(self.collect()['requests'], [])
+        self.target['code_sha256'] = 'f' * 64
+        self.assertRaisesRegex(ValueError, 'implementation changed', self.collect)
+
+    def test_missing_import_duplicate_caller_or_unpaired_object_stops_batch(self):
+        for change in (dict(imports=[]), dict(UID=21), dict(complete_COFF_equal=False)):
+            with self.subTest(change=change), patch.dict(self.units[22], change):
+                self.assertRaisesRegex(ValueError, 'paired caller', self.collect)
+        self.rows.append(self.rows[0])
+        self.assertRaisesRegex(ValueError, 'paired caller', self.collect)
 
 
 class ReceiverReferences(unittest.TestCase):
