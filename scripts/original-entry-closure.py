@@ -130,6 +130,43 @@ def _directory_requests(previous, cohort, view):
     return dict(zip(ids, rows, strict=True)), {r['method_id'] for r in groups['requires_replay']}
 
 
+def _method_frontiers(cohort, current, known):
+    """Index incomplete method selections without losing duplicate call sites."""
+    sites = {}
+    for site in cohort.get('frontiers', []):
+        if site.get('kind') != 'method':
+            continue
+        method = site['method']
+        uid = method['id']
+        require(type(uid) is int and 0 <= uid <= 0xffffffff and uid not in current
+                and str(uid) not in known and type(site['class_id']) is int
+                and (site['symbol'] == f'boom_m{uid}'
+                     or (method['name'] == '<clinit>' and site['symbol'] == f'boom_m{uid}_body'))
+                and method['assembly_emitted'] is False and method['assembly_unit'] is None,
+                'Invalid or already compiled method frontier')
+        binding = site.get('binding')
+        if binding is not None:
+            require(binding['label'] == site['symbol'] and binding['resolved_method'] == uid,
+                    'Method frontier binding differs from target')
+        sites.setdefault(uid, []).append(site)
+    return sites
+
+
+def _check_method_frontier(site, cls, method, code):
+    """Recover only a real Code attribute rejected by the earlier operand pass."""
+    record = site['method']
+    require(site['class_id'] == cls['id'] and site['source_sha256'] == cls['origin']['sha256']
+            and record['name'] == method['name'] and record['descriptor'] == method['descriptor'],
+            'Different method frontier declaration')
+    if method['access'] & 0x500:
+        require(code is None and record['stage'] == 'declaration' and record['code_sha256'] is None,
+                'Expected a declaration without Java Code')
+    else:
+        require(code and code['bytes'] and record['stage'] == 'operand_verification'
+                and record['code_sha256'] == sha256(code['bytes']).hexdigest(),
+                'Different or unsupported method frontier Code')
+
+
 def cohort_requests(sources, previous, methods, units, cohort, *, constructors=None):
     """Reconcile a selector pass with emitted objects before compiling the next batch.
 
@@ -163,7 +200,8 @@ def cohort_requests(sources, previous, methods, units, cohort, *, constructors=N
     directory, uncompiled = ({}, set()) if constructors is None else _directory_requests(previous, cohort, constructors)
     require(directory.keys().isdisjoint(current | additional | lazy),
             'Constructor already selected or requested by another edge')
-    pending = additional | lazy | directory.keys()
+    frontiers = _method_frontiers(cohort, current, known)
+    pending = additional | lazy | directory.keys() | frontiers.keys()
     owners = {}
     for cls in sources.classes:
         for slot, uid in enumerate(cls['method_ids']):
@@ -189,9 +227,13 @@ def cohort_requests(sources, previous, methods, units, cohort, *, constructors=N
         code = raw.code(method)
         origins[uid] = dict(owner=cls['name'], slot=slot, class_id=cls['id'], source_sha256=origin['sha256'],
                             direct=uid in additional, virtual=uid in lazy)
-        if flags & 0x100:
-            require(code is None and uid not in additional and not flags & 0x400,
-                    'Inconsistent native declaration')
+        if uid in frontiers:
+            for site in frontiers[uid]:
+                _check_method_frontier(site, cls, method, code)
+            origins[uid]['method_sites'] = len(frontiers[uid])
+        if flags & 0x100 or (uid in frontiers and flags & 0x400):
+            require(code is None and uid not in additional and flags & 0x500 != 0x500,
+                    'Inconsistent native or abstract declaration')
             deferred[uid] = dict(owner=cls['name'], name=name, descriptor=method['descriptor'], flags=flags)
             continue
         require(code and code['bytes'] and not flags & 0x400, 'Original Java body required')
@@ -254,22 +296,22 @@ def replay_cohorts(sources, previous, methods, units, cohort, compile_batch, sel
 
     compile_batch(plan) returns an original replay and its paired objects.
     select(ids) reruns the same selector against the same linked program. This
-    loop adds methods only. Resolving native or dynamic sites is a separate
-    step, so a disappearing site would indicate a different input graph.
+    loop adds methods only. Only a method frontier covered by the verified
+    batch may disappear. Native and dynamic sites remain outstanding.
 
     When provided, project_constructors(selection) returns the model, projection
-    and assembly against the original linked directory. Revisit it after each
-    run of ordinary Java batches, even if native targets remain deferred.
+    and assembly against the original linked directory. Revisit it on each
+    selection to compile eligible constructors in the same pass as other Code.
     An original constructor without cached assembly needs separate backend
     qualification. Keep its Class and Code identity through intervening batches.
     """
-    def sites(selection):
-        return Counter(json.dumps(row, sort_keys=True) for row in selection['frontiers'])
+    def sites(selection, compiled=frozenset()):
+        return Counter(json.dumps(row, sort_keys=True) for row in selection['frontiers']
+                       if not (row.get('kind') == 'method' and row['method']['id'] in compiled))
 
     def queue(selection):
-        plan = cohort_requests(sources, previous, methods, units, selection)
-        if plan['requests'] or project_constructors is None:
-            return plan, None
+        if project_constructors is None:
+            return cohort_requests(sources, previous, methods, units, selection), None
         view = project_constructors(selection)
         plan = cohort_requests(sources, previous, methods, units, selection, constructors=view)
         ready = {view['model']['records'][i]['method'] for i in view['projection']['added_ready_indices']}
@@ -286,12 +328,13 @@ def replay_cohorts(sources, previous, methods, units, cohort, compile_batch, sel
     rounds = []
     pending, directory = queue(cohort)
     while pending['requests']:
-        before = sites(cohort)
         replay, machine = compile_batch(deepcopy(pending))
         step = advance_cohort(sources, previous, methods, units, cohort, replay, machine,
                               constructors=directory)
+        before = sites(cohort, set(step['added']))
         if directory is not None:
-            compiled_constructors.update(step['added'])
+            compiled_constructors.update(uid for uid in step['added']
+                                         if pending['origins'][uid].get('constructor'))
             del directory
         requested = step['requested']
         cohort = select(tuple(requested))

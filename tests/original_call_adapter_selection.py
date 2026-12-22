@@ -232,6 +232,77 @@ class ArrayClones(unittest.TestCase):
             with self.subTest(unit=unit), patch.dict(self.units[unit], imports=imports), self.assertRaises(ValueError):
                 M.clone_imports({self.label: self.site}, [self.method], self.units)
 
+    def replay_input(self):
+        digest = sha256(b'caller class').hexdigest()
+        self.raw.name = 'example/Copy'
+        self.sources.classes[30].update(name=self.raw.name)
+        self.sources.classes[30]['origin']['sha256'] = digest
+        self.previous['selected_methods']['7']['source_sha256'] = self.method['Class_SHA256'] = digest
+        self.previous['selected_array_clone_pool_sha256'] = M._digest(M.CLONE_POOL)
+        native = path.parents[1] / 'native/runtime/array_clone.asm'
+        contract = dict(pool_abi=1, heap_abi=1, runtime_map_abi=2, pool_unit=0,
+                        kernel_sha256=sha256(native.read_bytes()).hexdigest())
+        self.sources.summary['array_clone'].update(abi=1, context_bytes=32, contract=contract, index='index')
+
+    def test_missing_clone_recovers_original_callers_and_array_type(self):
+        self.replay_input()
+        self.sources.classes[30]['method_ids'].append(8)
+        self.raw.methods.append(dict(name='anotherCopy', descriptor='()V', access=1))
+        site = M._replay_clone_site(self.sources, self.label)
+        self.assertEqual(site['caller_methods'], [7, 8])
+        self.assertEqual(site['array_type'], 81)
+        self.assertTrue(site['from_original_code'])
+        self.assertIsNone(site['assembly_unit'])
+        self.assertRaises(ValueError, M._verify_clone, self.sources, self.previous, site,
+                          self.rows[self.label])
+
+    def test_unindexed_clone_uses_the_original_pool_and_typed_assembly(self):
+        self.replay_input()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            pool = base / 'pool.asm'
+            pool.write_text(M.CLONE_POOL, encoding='ascii')
+            index = base / 'index.zip'
+            with ZipFile(index, 'w') as archive:
+                archive.writestr('sites.jsonl', '')
+            with (patch.object(M.T.A, 'checked', side_effect={'index': index, 'asm': pool}.__getitem__),
+                  patch.object(M.T.B, 'Sources', return_value=None),
+                  patch.object(M.T.D, 'Dispatch', return_value=None),
+                  patch.object(M.T.A, 'source_difference',
+                               side_effect=lambda old, new: dict(source_map_additions={k: new[k] for k in M.MAPS}))):
+                result = M.select(self.sources, self.previous, [self.method], [self.label])
+                self.assertEqual(result['procedures'], {self.label: M._clone_body(self.label, 81)})
+                self.assertEqual(result['inputs'], ['asm', 'index'])
+                self.assertEqual([p['PC'] for p in result['positions']], [0, 3])
+                self.assertNotIn(self.label, self.previous['selected_array_clone_contracts'])
+                pool.write_text('invalid pool', encoding='ascii')
+                self.assertRaisesRegex(ValueError, 'pool differs', M.select, self.sources, self.previous,
+                                       [self.method], [self.label])
+
+    def test_unindexed_clone_requires_original_class_member_and_invocation(self):
+        self.replay_input()
+        for label in ('boom_batch_call_030_9_182', 'boom_batch_call_30_9_185', 'boom_batch_call_31_9_182',
+                      'boom_batch_call_30_8_182', 'boom_batch_call_30_65536_182'):
+            with self.subTest(label=label):
+                self.assertRaises(ValueError, M._replay_clone_site, self.sources, label)
+        for key, value in [('owner', 'java/lang/Object'), ('owner', '[I'), ('interface', True),
+                           ('name', 'copy'), ('descriptor', '()[J')]:
+            with self.subTest(key=key), patch.dict(self.member, {key: value}), self.assertRaises(ValueError):
+                M._replay_clone_site(self.sources, self.label)
+        with patch.dict(self.sources.classes[30]['origin'], generated=True):
+            self.assertRaises(ValueError, M._replay_clone_site, self.sources, self.label)
+        self.raw.code = lambda _: dict(bytes=b'\xb1')
+        self.assertRaisesRegex(ValueError, 'No original invocation', M._replay_clone_site, self.sources, self.label)
+
+    def test_cached_clone_cannot_be_relabelled_as_replayed(self):
+        self.replay_input()
+        for change in (dict(assembly_unit=None), dict(assembly_unit=True), dict(assembly_unit=-1),
+                       dict(assembly_unit=4), dict(from_original_code=True)):
+            pool = SimpleNamespace(read_text=lambda _: M.CLONE_POOL)
+            with (self.subTest(change=change), patch.object(M.T.A, 'checked', return_value=pool),
+                  patch.object(M, '_indexed_sites', return_value={self.label: dict(self.site, **change)})):
+                self.assertRaises(ValueError, M._clone_sites, self.sources, self.previous, {self.label}, [])
+
     def test_pool_hash_and_kernel_abi_are_required(self):
         native = path.parents[1] / 'native/runtime/array_clone.asm'
         spec = dict(pool_abi=1, heap_abi=1, runtime_map_abi=2, kernel_sha256=sha256(native.read_bytes()).hexdigest(),

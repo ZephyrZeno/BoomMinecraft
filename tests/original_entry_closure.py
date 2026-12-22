@@ -154,12 +154,96 @@ class CohortRequests(unittest.TestCase):
 
         result = X.replay_cohorts(self.sources, self.previous, self.methods, self.units, select((1,)),
                                   compile_batch, select, project_constructors=checked_view)
-        self.assertEqual(projections, [[1], [1, 2, 3]])
+        self.assertEqual(projections, [[1], [1, 2], [1, 2, 3]])
         self.assertEqual([step['added'] for step in result['rounds']], [[2], [3]])
         self.assertTrue(batches[0]['origins'][2]['constructor'])
         self.assertTrue(batches[1]['origins'][3]['virtual'])
         self.assertEqual(set(result['deferred']), {5})
         self.assertFalse(result['selection_complete'] or result['linked'] or result['executed'])
+
+    def test_constructor_and_virtual_target_share_one_compiler_invocation(self):
+        select, project = self.directory_case()
+        initial = select((1,))
+        initial['lazy'].append('boom_m3')
+        batches = []
+
+        def compile_batch(plan):
+            batches.append(plan)
+            return self.compile_batch(plan)
+
+        result = X.replay_cohorts(self.sources, self.previous, self.methods, self.units,
+                                  initial, compile_batch, select, project_constructors=project)
+        self.assertEqual([step['added'] for step in result['rounds']], [[2, 3]])
+        self.assertEqual(len(batches), 1)
+        self.assertTrue(batches[0]['origins'][2]['constructor'])
+        self.assertTrue(batches[0]['origins'][3]['virtual'])
+        self.assertEqual(set(result['deferred']), {5})
+
+    def frontier(self, uid):
+        method = self.raw.methods[uid - 1]
+        code = method['code']
+        return dict(kind='method', class_id=4, symbol=f'boom_m{uid}', source_sha256='c' * 64,
+                    method=dict(id=uid, name=method['name'], descriptor=method['descriptor'],
+                                stage='operand_verification' if code else 'declaration',
+                                code_sha256=sha256(code['bytes']).hexdigest() if code else None,
+                                assembly_emitted=False, assembly_unit=None))
+
+    def test_frontier_only_code_requested_and_consumed_once(self):
+        self.cohort.update(methods={'1': self.cohort['methods']['1']}, lazy=['boom_m5'],
+                           frontiers=[self.frontier(4), self.frontier(5)])
+        self.assertEqual([r['method_id'] for r in self.collect()['requests']], [4])
+
+        def select(roots):
+            result = dict(self.cohort, requested=list(roots), methods=self.cohort['methods'].copy())
+            result['frontiers'] = [self.frontier(5)]
+            result['methods']['4'] = dict(self.cohort['methods']['1'], name='work4')
+            return result
+
+        result = self.run_cohorts(self.compile_batch, select)
+        self.assertEqual(result['requested'], [1, 4])
+        self.assertEqual(result['frontiers'], [self.frontier(5)])
+        self.assertEqual(set(result['deferred']), {5})
+        self.assertFalse(result['selection_complete'] or result['linked'])
+
+    def test_shared_method_frontiers_validate_every_site_and_compile_one_body(self):
+        self.cohort['frontiers'] = [self.frontier(3), self.frontier(3), self.frontier(5)]
+        plan = self.collect()
+        self.assertEqual([row['method_id'] for row in plan['requests']], [2, 3, 4])
+        self.assertEqual(plan['origins'][3]['method_sites'], 2)
+        self.assertTrue(plan['origins'][3]['direct'] and plan['origins'][3]['virtual'])
+        self.cohort['frontiers'][1]['method']['code_sha256'] = 'b' * 64
+        self.assertRaisesRegex(ValueError, 'frontier Code', self.collect)
+
+    def test_declarations_without_lazy_targets_stay_visible(self):
+        self.raw.methods[3].update(access=1025, code=None)
+        self.cohort.update(methods={'1': self.cohort['methods']['1']}, lazy=[],
+                           frontiers=[self.frontier(4), self.frontier(5)])
+        result = self.run_cohorts(self.fail, self.fail)
+        self.assertEqual(set(result['deferred']), {4, 5})
+        self.assertFalse(result['selection_complete'])
+        self.assertEqual(result['frontiers'], self.cohort['frontiers'])
+
+    def test_frontier_rejects_changed_metadata_or_unjustified_replay(self):
+        for change in (dict(symbol='boom_m4_body'), dict(class_id=3), dict(source_sha256='a' * 64),
+                       dict(binding=dict(label='boom_m4', resolved_method=3))):
+            self.cohort['frontiers'] = [dict(self.frontier(4), **change)]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.collect()
+        for change in (dict(id=True), dict(name='other'), dict(descriptor='(I)V'),
+                       dict(stage='declaration'), dict(assembly_emitted=True),
+                       dict(assembly_unit='unit'), dict(stage='unknown')):
+            site = self.frontier(4)
+            site['method'].update(change)
+            self.cohort['frontiers'] = [site]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.collect()
+
+    def test_method_site_cannot_disappear_without_verified_code(self):
+        self.cohort['frontiers'] = [self.frontier(4), self.frontier(5)]
+        with self.assertRaisesRegex(ValueError, 'missing call sites'):
+            self.run_cohorts(self.compile_batch, lambda roots: dict(self.select(roots), frontiers=[]))
+        with self.assertRaisesRegex(ValueError, 'already compiled'):
+            self.run_cohorts(self.compile_batch, self.select)
 
     def test_reject_directory_with_wrong_owner_bytecode_or_pending_entry(self):
         select, project = self.directory_case()

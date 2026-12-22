@@ -8,6 +8,7 @@ from hashlib import sha256
 import importlib.util
 import json
 from pathlib import Path
+import re
 from zipfile import ZipFile
 
 
@@ -147,7 +148,7 @@ def requests(methods, missing):
     return rows, positions
 
 
-def _indexed_sites(contract, labels):
+def _indexed_sites(contract, labels, *, allow_unindexed_clones=False):
     found = {}
     with ZipFile(T.A.checked(contract['index'])) as archive:
         require(archive.namelist() == ['sites.jsonl'], 'Unexpected call site index')
@@ -158,7 +159,7 @@ def _indexed_sites(contract, labels):
                 if name in labels:
                     require(name not in found, 'Duplicate call site')
                     found[name] = site
-    require(found.keys() == labels, 'Missing call site')
+    require(allow_unindexed_clones or found.keys() == labels, 'Missing call site')
     return found
 
 
@@ -184,28 +185,71 @@ def _clone_sites(sources, previous, labels, inputs):
     pool = contract['units'][spec['pool_unit']]['assembly']
     require(T.A.checked(pool).read_text('ascii').count(CLONE_POOL) == 1, 'Original clone pool differs')
     inputs.extend([pool, contract['index']])
-    return _indexed_sites(contract, labels)
+    found = _indexed_sites(contract, labels, allow_unindexed_clones=True)
+    for site in found.values():
+        unit = site['assembly_unit']
+        require(type(unit) is int and 0 <= unit < len(contract['units']) and 'from_original_code' not in site,
+                'Cached clone has no original assembly unit')
+    for name in sorted(labels - found.keys()):
+        found[name] = _replay_clone_site(sources, name)
+    return found
 
 
-def _verify_clone(sources, current, site, row):
-    """Check the array owner through the caller loader and replay all original callers."""
-    cid, cp = site['caller_class'], site['constant']
+def _clone_target(sources, cid, cp):
     host = sources.classes[cid]
     raw = sources.raw(host)
-    require(host['id'] == cid and host['origin']['sha256'] == site['class_sha256']
-            and cp < len(raw.cp) and raw.cp[cp] and raw.cp[cp][0] == 10, 'Original array Methodref required')
+    require(host['id'] == cid and not host['origin'].get('generated')
+            and 0 < cp < len(raw.cp) and raw.cp[cp] and raw.cp[cp][0] == 10,
+            'Original array Methodref required')
     member = raw.member(cp)
     owner = member['owner']
     require(owner.startswith('[') and member['name'] == 'clone' and member['descriptor'] == CLONE_DESC
             and member['interface'] is False, 'Array clone must reference the original array class')
     array = sources.ty(host['origin']['loader'], owner)
-    require(array is not None and array['id'] == site['array_type'], 'Array clone component loader differs')
-    callers = []
+    require(array is not None and type(array['id']) is int and array['id'] >= 0,
+            'Array clone component loader differs')
+    return host, raw, array['id']
+
+
+def _clone_callers(host, raw, cp):
+    """Scan the entire original class, including methods absent from the batch."""
+    require(len(host['method_ids']) == len(raw.methods)
+            and len(set(host['method_ids'])) == len(raw.methods), 'Different original clone inventory')
     for uid, method in zip(host['method_ids'], raw.methods, strict=True):
         code = raw.code(method)
-        if code is None or not any(op['opcode'] == 182 and op['operand']['Constant'] == cp
-                                   for op in T.C.I.stream(code['bytes'])):
-            continue
+        if code and any(op['opcode'] == 182 and op['operand']['Constant'] == cp
+                        for op in T.C.I.stream(code['bytes'])):
+            require(not method['access'] & 0x500, 'Array clone caller has no Java body')
+            yield uid, method, code
+
+
+def _replay_clone_site(sources, name):
+    """Rebuild a clone contract when its class failed compilation before indexing."""
+    match = re.fullmatch(r'boom_batch_call_(0|[1-9][0-9]*)_([1-9][0-9]*)_182', name)
+    require(match is not None, 'Expected a typed array clone label')
+    cid, cp = map(int, match.groups())
+    require(cid <= 0xffffffff and cp <= 65535, 'Invalid array clone identity')
+    try:
+        host, raw, array_type = _clone_target(sources, cid, cp)
+    except (KeyError, IndexError) as error:
+        raise ValueError('Missing original array clone class or constant') from error
+    require(raw.name == host['name'] and re.fullmatch('[0-9a-f]{64}', host['origin']['sha256']),
+            'Original clone class identity required')
+    callers = [uid for uid, _, _ in _clone_callers(host, raw, cp)]
+    require(callers, 'No original invocation of the clone Methodref')
+    return dict(label=name, caller_class=cid, class_sha256=host['origin']['sha256'], opcode=182,
+                caller_methods=callers, descriptor=CLONE_DESC, array_type=array_type, constant=cp,
+                assembly_unit=None, from_original_code=True)
+
+
+def _verify_clone(sources, current, site, row):
+    """Check the array owner through the caller loader and replay all original callers."""
+    cid, cp = site['caller_class'], site['constant']
+    host, raw, array_type = _clone_target(sources, cid, cp)
+    require(array_type == site['array_type'] and host['origin']['sha256'] == site['class_sha256'],
+            'Array clone component loader or caller differs')
+    callers = []
+    for uid, method, code in _clone_callers(host, raw, cp):
         callers.append(uid)
         require(current['selected_methods'].get(str(uid)) == dict(
             class_id=cid, name=method['name'], descriptor=method['descriptor'],
@@ -295,13 +339,17 @@ def select(sources, previous, methods, missing):
             code, contract = _dispatch_body(name, key), virtual
         # Dispatch, concat and array clone contracts number their units independently.
         slot = site['assembly_unit']
-        ref = contract['units'][slot]['assembly']
-        key = (id(contract), slot)
-        if key not in unit_paths:
-            unit_paths[key] = ref, T.A.checked(ref)
-        original, path = unit_paths[key]
-        require(original == ref and cache.function(path, name) == code, 'Original adapter assembly differs')
-        inputs.append(ref)
+        if name in clones and site.get('from_original_code') is True:
+            require(slot is None and site == _replay_clone_site(sources, name),
+                    'Replayed clone differs from the original class')
+        else:
+            ref = contract['units'][slot]['assembly']
+            key = (id(contract), slot)
+            if key not in unit_paths:
+                unit_paths[key] = ref, T.A.checked(ref)
+            original, path = unit_paths[key]
+            require(original == ref and cache.function(path, name) == code, 'Original adapter assembly differs')
+            inputs.append(ref)
         procedures[name] = code
         current['selected_function_sha256'][name] = _digest(code)
     delta = T.A.source_difference(previous, current)

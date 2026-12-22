@@ -243,6 +243,9 @@ def project_code(summary,classes,current,delta):
             origin=summary['string_concat']['units'][site['assembly_unit']]['assembly'];kind='original_string_concat_thunk'
         elif symbol in current['selected_array_clone_contracts']:
             site=current['selected_array_clone_contracts'][symbol]
+            require('from_original_code' not in site and type(site['assembly_unit']) is int
+                    and 0 <= site['assembly_unit'] < len(summary['array_clone']['units']),
+                    'Replayed clone requires its verified batch assembly')
             origin=summary['array_clone']['units'][site['assembly_unit']]['assembly'];kind='original_array_clone_thunk'
         else:raise ValueError('Unclassified new compiler function: '+symbol)
         path=checked(origin);inputs.append(origin);text=cache.function(path,symbol)
