@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 验证带接口分派的实例方法（v1367）
+
+[引用检查器](../scripts/original-resolution-flow.py)现在可以区分签名里出现的缺失类型与指令实际触发的类解析。它从原始 Class 文件核对字段序号、对象分配和构造方法、分支目标、父类实现及接口声明。接口方法可以从父接口继承。分派表仍以调用点声明的接收者类型为约束。遇到循环、多个可能的声明或不匹配的调用位置时，检查失败。
+
+在 `BrotliEncoder.handlerAdded` 中，`Encoder$Parameters` 只作为字段和构造方法参数传递。位置 22、30、36 的三次接口调用保留原始分派。位置 30 的 `Channel.attr` 声明来自 `AttributeMap`。位置 51 的父类调用沿继承链找到 `ChannelHandlerAdapter.handlerAdded`。沿位置 10 的构造路径进入 `Writer` 后，实际缺少的 `BrotliEncoderChannel` 在构造方法的字节码位置 5 触发解析。
+
+原始方法通过了 9 项故意改错的反向检查，覆盖布局、字段、分支与调用目标。[回归测试](../tests/original_resolution_flow.py)还检查了接口参数槽数和静态入口的类初始化。共通过 5,868 项测试。实际启动范围见[服务端记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 生成带基本类型参数的私有回调（v1366）
 
 [回调选择器](../scripts/original-callback-queue.py)从原始 `invokedynamic` 指令和调用方目标文件查找实现方法。它按原版方法编号合并普通请求与回调请求，要求重复项的类、方法描述符和字节码摘要一致。已生成的回调仍要复核原始目标。没有配对目标文件的调用方、尚不支持的引导方法和需要接收者分派的调用分别保留。

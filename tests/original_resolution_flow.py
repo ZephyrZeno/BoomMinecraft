@@ -230,6 +230,128 @@ class StaticForwarderTests(unittest.TestCase):
         self.method['deferred_types'][0]['descriptor'] = 'Lp/Other;'
         self.assertRaises(ValueError, self.check)
 
+    def test_own_class_check_precedes_static_code(self):
+        self.imports.add('boom_class4')
+        self.assertRaises(ValueError, self.check)
+        self.text = '    lea rcx, boom_class4\n    call boom_class_ensure32\n' + self.text
+        self.assertTrue(self.check()['complete_reference'])
+        self.text = self.text.replace('rcx, boom_class4', 'rcx, boom_class5')
+        self.assertRaises(ValueError, self.check)
+
+
+class InstanceForwarderTests(unittest.TestCase):
+    def setUp(self):
+        code = bytes.fromhex('2a b40001 b900020100 a70003 2a b70003 b1')
+        pcs = [0, 1, 4, 9, 12, 13, 16]
+        self.label = 'boom_batch_call_4_2_185'
+        binding = dict(kind='virtual_dispatch', caller_class=4, caller_method=5, opcode=185,
+                       constant=2, descriptor='()V', resolved_method=7, implemented=False, label=self.label,
+                       dispatch=dict(symbolic_owner=2, receiver_constraint=2, resolved_owner=1,
+                                     resolved_index=0, interface=True))
+        self.method = dict(method(), bindings=[binding], Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(),
+                           original_handlers=[], emitted_PCs=pcs, reference_maps=[dict(pc=i) for i in pcs],
+                           deferred_types=[dict(initiating_loader='vanilla-application', descriptor='Lp/Absent;')])
+        field = dict(name='service', descriptor='Lp/Child;', access=2)
+        method_ref = dict(name='send', descriptor='()V')
+        members = {1: dict(name='service', descriptor='Lp/Child;', owner='p/Host'),
+                   2: dict(method_ref, owner='p/Child', interface=True),
+                   3: dict(name='run', descriptor='()V', owner='p/Parent', interface=False)}
+        base = SimpleNamespace(name='p/Base', access=33, parent='', methods=[dict(members[3], access=1)])
+        parent = SimpleNamespace(name='p/Parent', access=33, parent='p/Base', methods=[])
+        iface = SimpleNamespace(name='p/API', access=1537, interfaces=[], methods=[dict(method_ref, access=1025)])
+        child = SimpleNamespace(name='p/Child', access=1537, interfaces=['p/API'], methods=[])
+        host = SimpleNamespace(name='p/Host', access=33, parent='p/Parent', fields=[field],
+                               methods=[dict(name='run', descriptor='(Lp/Absent;)V', access=1)],
+                               code=lambda _: dict(bytes=code, handlers=[]), cp={1: (9, 1)},
+                               member=lambda cp: members[cp])
+        self.method['descriptor'] = host.methods[0]['descriptor']
+        self.raw = [base, iface, child, parent, host]
+        classes = [dict(id=i, name=row.name, origin=dict(loader='vanilla-application'),
+                        fields=getattr(row, 'fields', []), method_ids=ids)
+                   for i, (row, ids) in enumerate(zip(self.raw, [[6], [7], [], [], [5]]))]
+        names = {cls['name']: cls for cls in classes}
+        self.owner = classes[4]
+        self.sources = SimpleNamespace(classes=classes, raw=lambda cls: self.raw[cls['id']],
+                                       lookup=lambda _, name: names.get(name))
+        self.imports = {self.label, 'boom_m6', 'boom_field_map0'}
+        ops = {1: '    call boom_field_map0\n    mov rax, QWORD PTR [rax+0]\n', 4: '    call ' + self.label + '\n',
+               9: '    jmp boom_m5_body_L12\n', 13: '    call boom_m6\n'}
+        self.text = ''.join(f'boom_m5_body_L{i}:\n' + ops.get(i, '') for i in pcs)
+
+    def check(self):
+        return F.check_instance_forwarder(self.sources, self.owner, self.method, self.text, self.imports)
+
+    def test_inherited_dispatch_and_superclass_call(self):
+        self.assertEqual(self.check()['calls'], [dict(PC=13, target=6)])
+        point, = F.unresolved_calls(self.method, self.text, {self.label}, complete_reference=True)
+        self.assertEqual((point['PC'], point['symbol']), (4, self.label))
+        self.method['bindings'][0]['dispatch']['resolved_owner'] = 2
+        self.assertRaises(ValueError, self.check)
+
+    def test_unrelated_interface_and_superclass_targets_rejected(self):
+        self.raw[2].interfaces = []
+        self.assertRaises(ValueError, self.check)
+        self.raw[2].interfaces = ['p/API']
+        self.raw[3].parent = 'p/Parent'
+        self.assertRaises(ValueError, self.check)
+        self.raw[3].parent = 'p/Base'
+        self.raw[0].methods[0]['access'] = 2
+        self.assertRaises(ValueError, self.check)
+
+    def test_ambiguous_interface_method_and_wrong_argument_count(self):
+        second = deepcopy(self.sources.classes[1])
+        second.update(id=5, name='p/Second', method_ids=[8])
+        self.sources.classes.append(second)
+        self.raw.append(deepcopy(self.raw[1]))
+        self.raw[5].name = second['name']
+        lookup = self.sources.lookup
+        self.sources.lookup = lambda loader, name: second if name == second['name'] else lookup(loader, name)
+        self.raw[2].interfaces.append(second['name'])
+        self.assertRaises(ValueError, self.check)
+        self.raw[2].interfaces.pop()
+        code = bytes.fromhex(self.method['Code_hex'].replace('b900020100', 'b900020200'))
+        self.raw[4].code = lambda _: dict(bytes=code, handlers=[])
+        self.method.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest())
+        self.assertRaises(ValueError, self.check)
+
+    def test_constructor_needs_matching_allocation_and_layout(self):
+        code = bytes.fromhex('bb0004 59 b70005 4c 2a b40001 b900020100 b1')
+        pcs = [0, 3, 4, 7, 8, 9, 12, 17]
+        self.method.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(),
+                           emitted_PCs=pcs, reference_maps=[dict(pc=i) for i in pcs])
+        host = self.raw[4]
+        host.code = lambda _: dict(bytes=code, handlers=[])
+        host.cp[4] = (7, 6)
+        host.class_name = lambda _: 'p/Base'
+        constructor = dict(name='<init>', descriptor='()V', interface=False, owner='p/Base')
+        self.raw[0].methods.append(dict(constructor, access=1))
+        self.sources.classes[0]['method_ids'].append(8)
+        member = host.member
+        host.member = lambda cp: constructor if cp == 5 else member(cp)
+        self.imports.update(('boom_class0', 'boom_layout0', 'boom_m8'))
+        self.imports.remove('boom_m6')
+        ops = {0: '    lea rcx, boom_class0\n    call boom_class_ensure32\n'
+                  '    lea rdx, boom_layout0\n    call boom_object_new\n',
+               4: '    call boom_m8\n', 9: '    call boom_field_map0\n    mov rax, QWORD PTR [rax+0]\n',
+               12: '    call ' + self.label + '\n'}
+        self.text = ''.join(f'boom_m5_body_L{i}:\n' + ops.get(i, '') for i in pcs)
+        self.assertEqual(self.check()['calls'], [dict(PC=4, target=8)])
+        original = self.text
+        for old, new in [('boom_layout0', 'boom_layout3'), ('boom_object_new', 'boom_m8'),
+                         ('boom_class_ensure32', 'boom_m6'), ('boom_m8', 'boom_m6')]:
+            self.text = original.replace(old, new)
+            self.assertRaises(ValueError, self.check)
+
+    def test_field_branch_and_call_must_match(self):
+        original = self.text
+        for old, new in [('map0', 'map1'), ('rax+0', 'rax+8'), ('jmp boom_m5_body_L12', 'jmp boom_m5_body_L16'),
+                         ('call boom_m6', 'call boom_m7'), ('call ' + self.label, 'call boom_batch_call_4_3_185')]:
+            self.text = original.replace(old, new)
+            self.assertRaises(ValueError, self.check)
+        self.text = original
+        self.imports.add('boom_layout2')
+        self.assertRaises(ValueError, self.check)
+
 
 class DeferredClassOperandTests(unittest.TestCase):
     def operand(self, opcode):

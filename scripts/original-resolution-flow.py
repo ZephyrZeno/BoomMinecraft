@@ -215,8 +215,83 @@ def handler_table(sources, owner, method, text):
     return result
 
 
+def _original_owner(sources, loader, name):
+    cls = sources.lookup(loader, name)
+    require(cls and not cls['origin'].get('generated') and not cls['origin'].get('transformed'),
+            'Expected original reference owner')
+    raw = sources.raw(cls)
+    require(raw.name == name, 'Changed reference owner')
+    return cls, raw
+
+
+def _instance_method(sources, owner, ref, opcode):
+    """Resolve only direct constructors, superclass calls and unique interface declarations."""
+    loader = owner['origin']['loader']
+    interface = opcode == 185
+    constructor = ref['name'] == '<init>'
+    require(ref.get('interface') is interface and (not ref['name'].startswith('<')
+            or (constructor and not interface)), 'Unexpected instance method reference')
+    if not interface and not constructor:
+        require(sources.raw(owner).parent == ref['owner'], 'Expected an immediate superclass reference')
+    found, active = {}, set()
+
+    def visit(current_loader, name):
+        cls, raw = _original_owner(sources, current_loader, name)
+        cid = cls['id']
+        require(cid not in active and bool(raw.access & 0x200) == interface,
+                'Invalid reference hierarchy')
+        active.add(cid)
+        matches = [(i, m) for i, m in enumerate(raw.methods)
+                   if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
+        if matches:
+            require(len(matches) == 1, 'Duplicate instance method declaration')
+            found[cid] = cls, *matches[0]
+        elif not constructor:
+            for parent in (raw.interfaces if interface else [raw.parent] if raw.parent else []):
+                visit(cls['origin']['loader'], parent)
+        active.remove(cid)
+
+    visit(loader, ref['owner'])
+    require(len(found) == 1, 'Missing or ambiguous instance method declaration')
+    cls, slot, member = next(iter(found.values()))
+    access = member['access']
+    if interface:
+        require(access & 0xb == 1, 'Expected public instance interface method')
+    else:
+        same_package = (loader == cls['origin']['loader'] and
+                        owner['name'].rpartition('/')[0] == cls['name'].rpartition('/')[0])
+        require(not access & 0x50a and (same_package or access & 1 or (not constructor and access & 4)),
+                'Expected accessible Java instance target')
+    return cls, slot, member
+
+
+def _instance_field(sources, owner, slot, member, opcode, block):
+    # The compiler numbers fields in declaration order, including static slots.
+    cid = owner['id']
+    require(sources.classes[cid] == owner and not member['access'] & 8 and
+            (opcode == 180 or not member['access'] & 16), 'Unexpected instance field access')
+    index = sum(len(cls['fields']) for cls in sources.classes[:cid]) + slot
+    label = f'boom_field_map{index}'
+    if member['descriptor'] == 'Z' and opcode == 180:
+        operation = '    movzx eax, BYTE PTR [rax+0]'
+    else:
+        require(member['descriptor'].startswith(('L', '[')), 'Unsupported instance field type')
+        operation = '    mov rax, QWORD PTR [rax+0]' if opcode == 180 else '    mov QWORD PTR [r11+0], rax'
+    require(block.splitlines().count(operation) == 1 and
+            0 <= block.find(f'    call {label}\n') < block.index(operation), 'Changed instance field access')
+    return label
+
+
 def check_static_forwarder(sources, owner, method, text, imports):
-    """Verify complete static Code passing unresolved references between declared methods.
+    return _check_complete_forwarder(sources, owner, method, text, imports, instance=False)
+
+
+def check_instance_forwarder(sources, owner, method, text, imports):
+    return _check_complete_forwarder(sources, owner, method, text, imports, instance=True)
+
+
+def _check_complete_forwarder(sources, owner, method, text, imports, *, instance):
+    """Verify complete Code passing unresolved references between declared methods.
 
     An unavailable descriptor type need not trigger resolution. Preserve both
     branches, exception handlers and all calls to actual instructions.
@@ -224,12 +299,22 @@ def check_static_forwarder(sources, owner, method, text, imports):
     code = original_code(sources, owner, method)
     uid, cid = method['UID'], owner['id']
     raw, loader = sources.raw(owner), owner['origin']['loader']
-    require(method['access'] & 8 and not method['access'] & 0x500 and method['Class'] == cid,
-            'Expected original static Java method')
+    require(bool(method['access'] & 8) != instance and not method['access'] & 0x500 and method['Class'] == cid,
+            'Expected original Java forwarder of matching kind')
     flow = check_emission(method, [], text, complete_reference=True)
     prefix = f'boom_m{uid}_body_L'
     ops = list(RAW.stream(code['bytes']))
     missing, calls, bindings, fields, expected = set(), [], [], set(), []
+
+    allocations = []
+    # A static entry can ensure its own class before reaching the first Code label.
+    if not instance and f'boom_class{cid}' in imports:
+        entry = text.split(f'{prefix}0:\n', 1)[0].splitlines()
+        setup = [f'    lea rcx, boom_class{cid}', '    call boom_class_ensure32']
+        require([line for line in entry if line in setup] == setup, 'Changed static entry class preparation')
+        fields.add(f'boom_class{cid}')
+    ordinary = (18, 19, 178, 184, 185)
+    allowed = ordinary + (180, 181, 183, 187) if instance else ordinary
 
     def descriptors(value):
         for desc in re.findall(r'\[*L[^;]+;', value):
@@ -242,13 +327,27 @@ def check_static_forwarder(sources, owner, method, text, imports):
         block = text.split(f'{prefix}{pc}:\n', 1)[1].split('\n' + prefix, 1)[0]
         if opcode in (1, 42, 43, 44, 45, 75, 76, 77, 78, 176, 177):
             continue
-        if opcode in (153, 154):
-            branch = 'je' if opcode == 153 else 'jne'
+        if instance and opcode == 89:
+            continue
+        if opcode in (153, 154) or (instance and opcode == 167):
+            branch = {153: 'je', 154: 'jne', 167: 'jmp'}[opcode]
             require(block.splitlines().count(f"    {branch} {prefix}{op['operand']['Branch']}") == 1,
                     'Changed deferred-reference branch')
             continue
-        require(opcode in (18, 19, 178, 184, 185), 'Unsupported static reference operation')
+        require(opcode in allowed, 'Unsupported deferred reference operation')
         cp = resolution_key(op)[1]
+        if opcode == 187:
+            require(raw.cp[cp][0] == 7, 'Expected original allocation type')
+            cls, target = _original_owner(sources, loader, raw.class_name(cp))
+            require(not target.access & 0x600, 'Expected concrete allocation type')
+            allocated = cls['id']
+            setup = [f'    lea rcx, boom_class{allocated}', '    call boom_class_ensure32',
+                     f'    lea rdx, boom_layout{allocated}', '    call boom_object_new']
+            lines = block.splitlines()
+            require([l for l in lines if l in setup] == setup, 'Changed allocation or class preparation')
+            fields.update((f'boom_class{allocated}', f'boom_layout{allocated}'))
+            allocations.append(cls['id'])
+            continue
         if opcode in (18, 19):
             require(raw.cp[cp][0] == 8, 'Expected original String constant')
             label = f'boom_batch_literal_load_{cid}_{cp}'
@@ -256,16 +355,32 @@ def check_static_forwarder(sources, owner, method, text, imports):
                             protocol='java/lang/String', resolved_method=None)
         else:
             ref = raw.member(cp)
-            cls = sources.lookup(loader, ref['owner'])
-            require(cls and not cls['origin'].get('generated') and not cls['origin'].get('transformed'),
-                    'Expected original reference owner')
-            target = sources.raw(cls)
-            members = target.fields if opcode == 178 else target.methods
-            matches = [(i, r) for i, r in enumerate(members)
-                       if r['name'] == ref['name'] and r['descriptor'] == ref['descriptor']]
-            require(len(matches) == 1, 'Expected unique declared member')
-            slot, member = matches[0]
+            cls, target = _original_owner(sources, loader, ref['owner'])
             descriptors(ref['descriptor'])
+            symbolic = cls['id']
+            if instance and opcode in (183, 185):
+                cls, slot, member = _instance_method(sources, owner, ref, opcode)
+                if opcode == 185:
+                    args = RAW.descriptor(ref['descriptor'])['parameters']
+                    slots = 1 + sum(2 if p in ('Long', 'Double') else 1 for p in args)
+                    require(op['operand']['Interface']['count'] == slots, 'Changed interface argument count')
+                else:
+                    if ref['name'] == '<init>':
+                        require(allocations and allocations.pop() == cls['id'], 'Unmatched allocation')
+                    callee = cls['method_ids'][slot]
+                    calls.append(dict(PC=pc, target=callee))
+                    expected.append((pc, f'boom_m{callee}'))
+                    continue
+            else:
+                members = target.fields if opcode in (178, 180, 181) else target.methods
+                matches = [(i, r) for i, r in enumerate(members)
+                           if r['name'] == ref['name'] and r['descriptor'] == ref['descriptor']]
+                require(len(matches) == 1, 'Expected unique declared member')
+                slot, member = matches[0]
+            if opcode in (180, 181):
+                require(raw.cp[cp][0] == 9 and cls['id'] == cid, 'Expected own instance field')
+                expected.append((pc, _instance_field(sources, owner, slot, member, opcode, block)))
+                continue
             if opcode == 178:
                 require(raw.cp[cp][0] == 9 and cls['id'] == cid and member['access'] & 8,
                         'Expected own static field')
@@ -284,7 +399,7 @@ def check_static_forwarder(sources, owner, method, text, imports):
                     'Expected original public interface member')
             label = f'boom_batch_call_{cid}_{cp}_185'
             identity = dict(kind='virtual_dispatch', descriptor=ref['descriptor'], resolved_method=callee,
-                            dispatch=dict(symbolic_owner=cls['id'], receiver_constraint=cls['id'],
+                            dispatch=dict(symbolic_owner=symbolic, receiver_constraint=symbolic,
                                           resolved_owner=cls['id'], resolved_index=slot, interface=True))
         expected.append((pc, label))
         bindings.append(dict(identity, caller_class=cid, caller_method=uid, opcode=opcode, constant=cp,
@@ -293,12 +408,12 @@ def check_static_forwarder(sources, owner, method, text, imports):
     for line in text.splitlines():
         if label := re.fullmatch(rf'{prefix}(\d+):', line):
             pc = int(label[1])
-        elif call := re.fullmatch(r'\s*call (boom_m\d+|boom_batch_\w+)', line):
+        elif call := re.fullmatch(r'\s*call (boom_m\d+|boom_batch_\w+|boom_field_map\d+)', line):
             actual.append((pc, call[1]))
-    require(expected == actual and bindings == method['bindings']
+    require(not allocations and expected == actual and bindings == method['bindings']
             and fields | {label for _, label in expected}
-            == {n for n in imports if re.fullmatch(r'boom_(m\d+|s\d+_\d+|batch_\w+)', n)},
-            'Static reference calls, fields or bindings differ')
+            == {n for n in imports if re.fullmatch(r'boom_(m\d+|s\d+_\d+|batch_\w+|field_map\d+|class\d+|layout\d+)', n)},
+            'Reference calls, fields or bindings differ')
     deferred = method['deferred_types']
     require(missing and len(deferred) == len(missing) and all(r['initiating_loader'] == loader for r in deferred)
             and {r['descriptor'] for r in deferred} == missing, 'Deferred signature or loader differs')

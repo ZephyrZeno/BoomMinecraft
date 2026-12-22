@@ -264,7 +264,7 @@ def _select(selection, owners, methods, units, sites, known, read_assembly, sour
         if sources is not None:
             need(uid not in handlers, 'Unexpected existing exception table')
             text = assembly.decode('utf8').replace('\r\n', '\n')
-            complete_reference = not sites[uid] and bool(m['access'] & 8)
+            complete_reference = not sites[uid] and bool(m['access'] & 8 or m['bindings'])
             if sites[uid]:
                 FLOW.check_emission(m, sites[uid], text)
                 if m['original_handlers']:
@@ -275,7 +275,12 @@ def _select(selection, owners, methods, units, sites, known, read_assembly, sour
                 need(selection['selected_classes'].get(cid, {}).get('source_sha256') == m['Class_SHA256']
                      and symbol not in known and symbol + '_body' not in known,
                      'Forwarder requires a selected class and an unbound method')
-                check = FLOW.check_static_forwarder if complete_reference else FLOW.check_reference_forwarder
+                if m['access'] & 8:
+                    check = FLOW.check_static_forwarder
+                elif complete_reference:
+                    check = FLOW.check_instance_forwarder
+                else:
+                    check = FLOW.check_reference_forwarder
                 forwarders[uid] = check(sources, owners[cid], m, text, imports)
                 if complete_reference and m['original_handlers']:
                     handlers[uid] = FLOW.handler_table(sources, owners[cid], m, text)
