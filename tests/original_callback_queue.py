@@ -99,6 +99,24 @@ class CallbackQueue(unittest.TestCase):
                           side_effect=[dict(contract=dict(self.contract, constant=i)) for i in (1, 2)]):
             self.assertRaises(ValueError, self.plan)
 
+    def test_request_only_missing_default_bodies_once_across_factories(self):
+        defaults = {str(i): dict(method=i, class_id=9, access=1, name='target', descriptor='()V',
+                                 class_sha256='a' * 64, code_sha256='b' * 64) for i in (10, 11)}
+        defaults['abstract'] = dict(method=15, access=0x401)
+        contract = dict(long_function_declarations=defaults)
+        self.selected['selected_methods']['10'] = {}
+        jobs = {}
+        with patch.object(Q.FACTORY.M.STATIC.F, 'long_function', return_value=True), \
+                patch.object(Q.FACTORY.M, 'selected_member') as selected:
+            Q._default_requests(contract, self.selected, jobs)
+            Q._default_requests(contract, self.selected, jobs)
+            self.assertEqual(jobs, {11: request(11)})
+            self.assertEqual(selected.call_count, 2)
+            selected.assert_called_with(defaults['10'], self.selected)
+            defaults['11']['code_sha256'] = 'd' * 64
+            self.assertRaises(ValueError, Q._default_requests, contract, self.selected, jobs)
+        self.assertRaises(ValueError, Q._default_requests, contract, self.selected, jobs)
+
 
 if __name__ == '__main__':
     unittest.main()

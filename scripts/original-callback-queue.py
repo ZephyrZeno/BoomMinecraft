@@ -45,6 +45,24 @@ def merge(primary, dependencies, selected):
                 selection_complete=False, linked=False, executed=False)
 
 
+def _default_requests(contract, selection, jobs):
+    """A generated SAM inherits original default methods which need their own Java entries."""
+    if 'long_function_declarations' not in contract:
+        return
+    require(FACTORY.M.STATIC.F.long_function(contract), 'Unverified inherited function declarations')
+    for member in contract['long_function_declarations'].values():
+        if member['access'] != 1:
+            continue
+        uid = member['method']
+        if str(uid) in selection['selected_methods']:
+            FACTORY.M.selected_member(member, selection)
+            continue
+        request = dict(method_id=uid, class_id=member['class_id'], name=member['name'],
+                       descriptor=member['descriptor'], class_sha256=member['class_sha256'],
+                       code_sha256=member['code_sha256'])
+        require(jobs.setdefault(uid, request) == request, 'Conflicting inherited method identities')
+
+
 def plan(sources, selection, units, frontiers, primary, *, records=()):
     """Recheck every caller, including all callers of a shared constant.
 
@@ -83,7 +101,7 @@ def plan(sources, selection, units, frontiers, primary, *, records=()):
         groups[label].append(row)
     require(prior.keys() <= groups.keys(), 'Generated callback lost its original caller')
 
-    pending, retained, unsupported = [], {}, {}
+    pending, retained, unsupported, defaults = [], {}, {}, {}
     for label, group in sorted(groups.items()):
         if any(row['binding']['protocol'] != FACTORY.PROTOCOL for row in group):
             require(label not in prior, 'Generated callback bootstrap changed')
@@ -105,10 +123,16 @@ def plan(sources, selection, units, frontiers, primary, *, records=()):
             retained[label] = FACTORY._target(sources, contract, selection)
         elif META._supported(contract):
             require(label not in unpaired, 'A supported callback requires every paired caller')
+            _default_requests(contract, selection, defaults)
             pending.extend(group)
         else:
             unsupported[label] = 'metadata'
     dependencies = META.implementation_requests(sources, selection, units, pending)
+    if defaults:
+        for request in dependencies['requests']:
+            require(defaults.setdefault(request['method_id'], request) == request,
+                    'Different callback implementation and default method identities')
+        dependencies = dict(dependencies, requests=[defaults[uid] for uid in sorted(defaults)])
     covered = set(dependencies['targets']) | set(dependencies['dispatch'])
     require(covered == {row['symbol'] for row in pending} and dependencies['caller_count'] == len(pending),
             'Callback dependency inventory is incomplete')

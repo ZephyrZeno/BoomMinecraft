@@ -60,11 +60,13 @@ def _supported(plan):
         return CAPTURED.bound_private(plan)
     if kind == 9:
         return _interface(plan) or CAPTURED.private_interface(plan)
-    if kind == 5 and (CAPTURED.public_getter(plan) or CAPTURED.SCALAR.F.domain(plan)):
+    if kind == 5 and (CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan)
+                      or CAPTURED.SCALAR.F.domain(plan)):
         return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
-        if (M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)
+        if (M.STATIC.F.long_function(plan) or M.STATIC.F.shared_int_callback(plan)
+                or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)
                 or M.STATIC.F.exact_reference_result(plan)):
             return True
         if _static_object_argument(plan):
@@ -148,10 +150,11 @@ def check_bindings(record, bindings, normal):
     for item in normal['original_array_types']:
         original.setdefault(item['name'], set()).add(item['id'])
     scalars = set()
-    getter = CAPTURED.public_getter(plan)
+    virtual = CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
-    factory = M.STATIC.F.exact_reference_result(plan)
-    if getter or private_scalar or factory or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
+    factory = (M.STATIC.F.exact_reference_result(plan) or M.STATIC.F.long_function(plan)
+               or M.STATIC.F.shared_int_callback(plan))
+    if virtual or private_scalar or factory or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'J', 'Z'}
         for descriptor in scalars:
             ident = types.get(descriptor)
@@ -167,9 +170,9 @@ def check_bindings(record, bindings, normal):
                 'Capture has no matching original class or array')
         if descriptor == 'L' + plan['host']['name'] + ';':
             require(ident == plan['host']['class_id'], 'Capture owner differs from the lookup class')
-    instance = getter or private_scalar or plan['implementation']['reference_kind'] in (7, 9)
+    instance = virtual or private_scalar or plan['implementation']['reference_kind'] in (7, 9)
     if instance:
-        receiver = plan['implementation_arguments'][0] if getter else plan['captures'][0]
+        receiver = plan['implementation_arguments'][0] if virtual else plan['captures'][0]
         owner = plan['implementation_member']['class_id']
         require(types[receiver] == owner, 'Captured receiver differs from its declaring class')
     if instance or factory:

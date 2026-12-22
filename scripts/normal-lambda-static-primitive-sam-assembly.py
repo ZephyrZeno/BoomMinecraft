@@ -17,6 +17,12 @@ B = load('primitive_SAM_Context_template', 'normal-lambda-ref-z-static-assembly.
 OLD = load('primitive_SAM_preserved_renderers', 'normal-lambda-static-module-cohort-assembly.py')
 check = F.require
 
+# Keep the int return opcode and descriptor checks in the common PC mapper.
+# Only this profile can supply the verified shared primitive contract.
+_typed_PCs, TYPED_PC_INVERSE = F.H.project(B._all_method_PCs, [
+    ("check((comparator or supplier or", "check((shared_int_callback(g['contract']) or comparator or supplier or")
+], dict(shared_int_callback=F.shared_int_callback))
+
 
 def _argument_offset(text, mid, load):
     """Only the SAM owns the argument PC. Its constructor may use the same argv slot."""
@@ -47,7 +53,7 @@ def body(g, sources):
     scope = dict(B.BASE.__dict__, _ref_z_domain=F.primitive_sam_domain, _ref_z_template=template_once)
     exec(compile(B._projected, str(Path(__file__).resolve()), 'exec'), scope)
     text, proof = scope['primitive_body'](g, sources)
-    text, PCs = B._all_method_PCs(g, text)
+    text, PCs = _typed_PCs(g, text)
     raw = F.C.I.Source(blob); sam = raw.methods[2]; ops = list(F.C.I.stream(raw.code(sam)['bytes']))
     unary = F.OLD.F.long_unary(p)
     loads = [op for op in ops if op['opcode'] in (21, 22, 25)]
@@ -83,7 +89,7 @@ def body(g, sources):
         restored = restored[:at] + edit['before'] + restored[at + len(edit['after']):]
     check(restored == before, 'Complete maintained template inverse after typed argument PCs')
     capability = 'static-exact-long-unary-v1' if unary else 'static-exact-I-Z-SAM-reference-result-v1'
-    callback = F.exact_callback(p)
+    callback = F.exact_callback(p) or F.long_function(p) or F.shared_int_callback(p)
     if callback:
         capability = 'static-exact-' + p['interface']['name'].split('/')[-1] + '-v1'
     if p['sam_result'] == 'Z' or callback:
@@ -104,7 +110,7 @@ def body(g, sources):
     return text, dict(proof, capability=capability,
         independent_actual_Class=independent, generated_Class_SHA256=hashlib.sha256(blob).hexdigest(),
         actual_argument_loads=mappings, argument_PC_edits=edits, whole_argument_PC_inverse=True,
-        checked_marshal_spans=spans, actual_three_method_PC_mapping=PCs,
+        checked_marshal_spans=spans, actual_three_method_PC_mapping=PCs, typed_PC_inverse=TYPED_PC_INVERSE,
         published_body_Source_inverse=B.SOURCE_INVERSE, pending_template_inverse=inverse,
         incoming_kind_and_pending_guarded=True, first_Context32_preserved_through_cleanup=True,
         target_business_Java_Code_generated=False, actual_runtime_or_machine_admission=False)

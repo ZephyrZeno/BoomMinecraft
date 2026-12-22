@@ -115,7 +115,117 @@ def exact_reference_result(plan):
     return _exact_static(plan, captures, args, args, result, erased_result=erased)
 
 
+_LONG_FUNCTION = 'it/unimi/dsi/fastutil/longs/Long2ObjectFunction'
+_FUNCTION = 'it/unimi/dsi/fastutil/Function'
+_JAVA_FUNCTION = 'java/util/function/Function'
+_JAVA_LONG = 'java/util/function/LongFunction'
+_WIDE = '(J)' + _OBJECT
+_GENERIC = '(' + _OBJECT + ')' + _OBJECT
+# The erased get and both apply declarations have original default bodies.
+_LONG_MEMBERS = {
+    'sam': (_LONG_FUNCTION, 'get', _WIDE, 0x401),
+    'erased': (_FUNCTION, 'get', _GENERIC, 0x401),
+    'wide_apply': (_JAVA_LONG, 'apply', _WIDE, 0x401),
+    'apply': (_JAVA_FUNCTION, 'apply', _GENERIC, 0x401),
+    'default_get': (_LONG_FUNCTION, 'get', _GENERIC, 1),
+    'default_wide_apply': (_LONG_FUNCTION, 'apply', _WIDE, 1),
+    'default_apply': (_FUNCTION, 'apply', _GENERIC, 1),
+}
+
+
+def _long_declarations(sources, interface, abstract, name, sam):
+    """Resolve only the verified fastutil hierarchy with its three default overrides."""
+    require(interface['name'] == _LONG_FUNCTION and (name, sam) == ('get', _WIDE)
+            and abstract == {(n, d) for _, n, d, a in _LONG_MEMBERS.values() if a == 0x401},
+            'Unexpected long function abstract methods')
+    owners = {}
+    for owner, parents in ((_LONG_FUNCTION, [_FUNCTION, _JAVA_LONG]), (_FUNCTION, [_JAVA_FUNCTION]),
+                           (_JAVA_FUNCTION, []), (_JAVA_LONG, [])):
+        cls = sources.lookup(interface['origin']['loader'], owner)
+        require(cls and cls['name'] == owner and not cls['origin'].get('generated')
+                and not cls['origin'].get('transformed'), 'Original function interface required')
+        raw = sources.raw(cls)
+        require(raw.name == owner and raw.access & 0x601 == 0x601 and raw.interfaces == parents,
+                'Different long function inheritance')
+        origin = cls['origin']
+        if owner in (_JAVA_FUNCTION, _JAVA_LONG):
+            require(origin['loader'] == 'bootstrap' and origin['source_id'] == 'jdk:java.base',
+                    'Original java.base function required')
+        else:
+            require(origin['loader'] == interface['origin']['loader']
+                    and origin['source_id'] == interface['origin']['source_id'],
+                    'Both fastutil interfaces must share a defining loader and archive')
+        # Check the declaring owner too. A redeclaration can mask a default
+        # without introducing a new signature in the set of abstract methods.
+        shapes = {(n, d) for _, n, d, _ in _LONG_MEMBERS.values()}
+        actual = [(m['name'], m['descriptor'], m['access']) for m in raw.methods
+                  if (m['name'], m['descriptor']) in shapes or m['access'] & 0x400]
+        expected = [(n, d, a) for o, n, d, a in _LONG_MEMBERS.values() if o == owner]
+        require(sorted(actual) == sorted(expected), 'Different default method or abstract redeclaration')
+        owners[owner] = cls
+    require(owners[_LONG_FUNCTION] == interface, 'Different long function class')
+    return {key: C.source_member(sources, owners[o], n, d) for key, (o, n, d, _) in _LONG_MEMBERS.items()}
+
+
+def long_function(plan):
+    if (plan.get('rule') != E.RULE or plan.get('interface', {}).get('name') != _LONG_FUNCTION
+            or plan.get('sam_name') != 'get' or plan.get('captures') != [] or 'host_initializer' in plan
+            or 'source_instructions' in plan or plan.get('primitive_type_adaptation') != 'exact_descriptor_identity_only'):
+        return False
+    result = plan.get('implementation_result')
+    members = plan.get('long_function_declarations')
+    if (not isinstance(result, str) or not C.reference(result) or not isinstance(members, dict)
+            or members.keys() != _LONG_MEMBERS.keys()
+            or not _exact_static(plan, [], ['J'], ['J'], result, erased_result=_OBJECT)):
+        return False
+    owners = {}
+    for key, (owner, name, descriptor, access) in _LONG_MEMBERS.items():
+        m = members[key]
+        if not isinstance(m, dict):
+            return False
+        identity = tuple(m.get(k) for k in ('class_id', 'class_sha256', 'loader', 'source_id'))
+        if (type(identity[0]) is not int or not all(identity[1:]) or owners.setdefault(owner, identity) != identity
+                or (m.get('owner'), m.get('name'), m.get('descriptor'), m.get('access')) != (owner, name, descriptor, access)
+                or type(m.get('method')) is not int or (not m.get('code_sha256') if access == 1 else m.get('code_sha256') is not None)):
+            return False
+    return (owners[_LONG_FUNCTION][:2] == (plan['interface']['class_id'], plan['interface']['source_sha256'])
+            and owners[_LONG_FUNCTION][2:] == owners[_FUNCTION][2:]
+            and owners[_JAVA_LONG][2:] == owners[_JAVA_FUNCTION][2:] == ('bootstrap', 'jdk:java.base')
+            and len({m['method'] for m in members.values()}) == len(members))
+
+
+def shared_int_callback(plan):
+    """One noncapturing factory per CP entry, retaining every original caller."""
+    rows = plan.get('source_instructions')
+    args = ['I', _OBJECT]
+    if (plan.get('rule') != E.RULE or 'host_initializer' in plan or 'long_function_declarations' in plan
+            or plan.get('primitive_type_adaptation') != 'exact_descriptor_identity_only'
+            or plan.get('captures') != [] or not isinstance(rows, list) or len(rows) < 2
+            or rows[0] != plan.get('source_instruction') or not _exact_static(plan, [], args, args, 'I')):
+        return False
+    return (all(isinstance(r, dict) and type(r.get('method')) is int and type(r.get('pc')) is int
+                and r['pc'] >= 0 and r['method'] >= 0 and r.get('code_sha256') and r.get('name') and r.get('descriptor')
+                for r in rows) and len({(r['method'], r['pc']) for r in rows}) == len(rows))
+
+
+_long_site, LONG_SOURCE_INVERSE = H.project(E.primitive_site, [
+    ("require(abstract=={(name,sam)},'single_exact_erased_SAM_required')",
+     "members=_long_declarations(sources,interface,abstract,name,sam)"),
+    ("extra = {}", "extra = dict(long_function_declarations=members)")
+], dict(_long_declarations=_long_declarations))
+
+_shared_int_site, SHARED_INT_SOURCE_INVERSE = H.project(E.primitive_site, [
+    ("require(len(occurrences)==1,'shared_constant_pool_entry_multiple_instructions_deferred')",
+     "require(len(occurrences)>1,'shared_int_callback_needs_multiple_positions')"),
+    ("extra = {}", "extra = dict(source_instructions=occurrences)")
+], {})
+
+
 def primitive_sam_domain(plan):
+    if 'long_function_declarations' in plan:
+        return long_function(plan)
+    if plan.get('rule') == E.RULE and 'source_instructions' in plan:
+        return shared_int_callback(plan)
     if 'host_initializer' in plan:
         return OLD.F.interface_initializer_action(plan)
     if exact_predicate(plan) or exact_callback(plan) or OLD.F.long_unary(plan) or OLD.F.array_int_function(plan):
@@ -134,6 +244,8 @@ def primitive_sam_domain(plan):
 
 
 def domain(plan):
+    if 'long_function_declarations' in plan or (plan.get('rule') == E.RULE and 'source_instructions' in plan):
+        return primitive_sam_domain(plan)
     return OLD.domain(plan) or primitive_sam_domain(plan)
 
 
@@ -150,6 +262,15 @@ def site(sources, host, constant):
     sam_args, result = C.P.signature(C.method_type(raw, args[0]))
     factory = raw.symbol(constant)['InvokeDynamic']
     captures, interface = C.P.signature(factory['descriptor'])
+    if interface == 'L' + _LONG_FUNCTION + ';' and not captures and sam_args == ['J'] and result == _OBJECT:
+        plan = _long_site(sources, host, constant)
+        require(long_function(plan), 'Expected original long function defaults and exact long argument')
+        return plan
+    if (not captures and sam_args == ['I', _OBJECT] and result == 'I'
+            and len(OLD.F.X.occurrences(sources, host, constant)) > 1):
+        plan = _shared_int_site(sources, host, constant)
+        require(shared_int_callback(plan), 'Expected an exact shared int callback')
+        return plan
     shape = _CALLBACKS.get(interface[1:-1]) if interface.startswith('L') else None
     if (shape is not None and shape[1:] == (sam_args, result)
             and (result != _OBJECT or 'J' in captures)
@@ -168,9 +289,23 @@ def site(sources, host, constant):
     return plan
 
 
-instructions = OLD.instructions
-instruction_origin = OLD.instruction_origin
 capture_layout = OLD.capture_layout
+
+
+def instructions(plan):
+    if plan.get('rule') == E.RULE and 'source_instructions' in plan:
+        require(shared_int_callback(plan), 'Incomplete shared integer callback')
+        return plan['source_instructions']
+    return OLD.instructions(plan)
+
+
+def instruction_origin(plan):
+    if plan.get('rule') == E.RULE and 'source_instructions' in plan:
+        rows = instructions(plan)
+        primary = rows[0]
+        return dict(host_method=primary['method'], host_Code_sha256=primary['code_sha256'],
+                    site=plan['constant'], pc=primary['pc'], host_instructions=[dict(r) for r in rows])
+    return OLD.instruction_origin(plan)
 
 
 def verify_contract(sources, plan):

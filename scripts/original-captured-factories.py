@@ -25,9 +25,36 @@ I = _load('normal-lambda-instance-cohort-runtime-source')
 GETTERS = _load('normal-lambda-entry-target-source')
 OWN = _load('normal-lambda-private-interface-runtime-source')
 OWN_ASM = _load('normal-lambda-private-interface-assembly')
-PUBLIC = I.ASM.OLD
 require = M.require
 PROTOCOL = BASE.PROTOCOL
+
+
+def _public_source():
+    """Use the original instance reader with the same Object.equals proof as static comparators."""
+    static = M.STATIC.F.OLD.F
+    original = I.F.BASE.BASE
+    comparator, _ = static.H.project(original.instance_site, [
+        ("require(abstract=={(name,sam)},'single_exact_erased_SAM_required')",
+         "members=_comparator_declarations(sources,interface,abstract,name,sam)"),
+        ("return dict(schema=1,rule=RULE,host=",
+         "return dict(schema=1,rule=RULE,comparator_declarations=members,host=")
+    ], dict(_comparator_declarations=static._comparator_declarations))
+
+    def instance_site(sources, host, constant):
+        raw = sources.raw(host)
+        if raw.symbol(constant)['InvokeDynamic']['descriptor'] == '()Ljava/util/Comparator;':
+            plan = comparator(sources, host, constant)
+            require(public_comparator(plan), 'Expected an unbound virtual Comparator')
+            return plan
+        return original.instance_site(sources, host, constant)
+
+    reader = M.private_module(original, instance_site=instance_site)
+    shared = M.private_module(I.F.BASE, BASE=reader)
+    return M.private_module(I.F, BASE=shared, record=shared.record)
+
+
+_PUBLIC_SOURCE = _public_source()
+PUBLIC = M.private_module(I.ASM.OLD, F=_PUBLIC_SOURCE.BASE)
 
 
 def interface(plan):
@@ -130,8 +157,33 @@ def public_getter(plan):
         return False
 
 
+def public_comparator(plan):
+    """The first erased operand supplies the virtual receiver after its checked cast."""
+    try:
+        impl, call = plan['implementation'], plan['invocation']
+        owner = 'L' + impl['owner'] + ';'
+        args = plan['instantiated_arguments']
+        return (PUBLIC.domain(plan) and GETTERS._ordinary(plan)
+                and M.STATIC.F.OLD.F.comparator_declarations_match(plan)
+                and 'private_access' not in plan and 'normalized_invocation_kind' not in plan
+                and impl['reference_kind'] == call['reference_kind'] == 5 and call['opcode'] == 182
+                and plan['implementation_member']['access'] & 0xf == 1
+                and not call['declaring_owner_initialization_requested'] and not call['direct_declared_Java_body_required']
+                and call['receiver_source'] == 'SAM0' and plan['captures'] == []
+                and plan['factory_descriptor'] == '()Ljava/util/Comparator;'
+                and plan['sam_name'] == 'compare' and plan['sam_arguments'] == ['Ljava/lang/Object;'] * 2
+                and plan['sam_descriptor'] == '(Ljava/lang/Object;Ljava/lang/Object;)I'
+                and len(args) == 2 and args[0] == args[1]
+                and plan['instantiated_descriptor'] == '(' + ''.join(args) + ')I'
+                and call['declared_arguments'] == [owner] and impl['descriptor'] == '(' + owner + ')I'
+                and call['effective_arguments'] == plan['implementation_arguments'] == [owner, owner]
+                and plan['sam_result'] == plan['instantiated_result'] == plan['implementation_result'] == 'I')
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
 def public_instance(plan):
-    return interface(plan) or public_getter(plan)
+    return interface(plan) or public_getter(plan) or public_comparator(plan)
 
 
 def bound_comparator(plan):
@@ -189,7 +241,8 @@ def _record_semantics(record, blob):
     return I.V.semantics(blob, record['contract'], record)
 
 
-INSTANCE = SimpleNamespace(F=I.F, record=I.record, normal_record=I.normal_record,
+INSTANCE = SimpleNamespace(F=_PUBLIC_SOURCE, record=M.clone(I.MIRROR.record, S=_PUBLIC_SOURCE),
+                           normal_record=I.normal_record,
                            semantics=I.V.semantics, record_semantics=_record_semantics)
 
 
@@ -258,8 +311,8 @@ def site(sources, host, constant):
             require(private_interface(plan), 'Expected the lookup interface private declaration')
             return plan
     if kind == 5:
-        plan = I.F.site(sources, host, constant)
-        require(public_getter(plan), 'Expected a public getter with a supported receiver and result')
+        plan = _PUBLIC_SOURCE.site(sources, host, constant)
+        require(public_getter(plan) or public_comparator(plan), 'Unsupported public virtual callback')
         return plan
     if kind == 9:
         plan = I.F.site(sources, host, constant)
@@ -274,8 +327,9 @@ def route(sources, plan, selection, available):
             'Expected complete public instance dispatch')
     binding = PUBLIC.binding(sources, plan, selection, available)
     if binding['kind'] == 'source-final-normal-entry':
-        require(public_getter(plan) and binding['label'] in available and binding['normal_entry_not_body']
-                and (binding['final_owner'] or binding['final_member']), 'Expected a final public getter')
+        require((public_getter(plan) or public_comparator(plan)) and binding['label'] in available
+                and binding['normal_entry_not_body'] and (binding['final_owner'] or binding['final_member']),
+                'Expected a final public virtual target')
         return binding
     require(binding['kind'] == 'ordinary-original-dispatch' and binding['label'] in available
             and binding['source_table_and_constraints_replayed'] and binding['receiver_checked_by_original_dispatch']
@@ -286,6 +340,10 @@ def route(sources, plan, selection, available):
 
 def _target(sources, plan, selection, available=None):
     if not public_instance(plan):
+        if M.STATIC.F.long_function(plan):
+            for declaration in plan['long_function_declarations'].values():
+                if declaration['access'] == 1:
+                    M.selected_member(declaration, selection, available)
         return M.selected_member(plan['implementation_member'], selection, available)
     if available is None:
         available = set(selection['selected_function_sha256'])
@@ -314,6 +372,7 @@ def _counts(records):
                'bound_reference_REF7' if bound_reference(record['contract']) else
                'bound_comparator_REF7' if runtime is BOUND_PRIVATE else
                'own_private_REF9' if runtime is PRIVATE_INTERFACE else
+               'unbound_comparator_REF5' if public_comparator(record['contract']) else
                'bound_virtual_REF5' if public_getter(record['contract']) and record['contract']['captures'] else
                'unbound_virtual_REF5' if public_getter(record['contract']) else
                'bound_interface_REF9' if runtime is INSTANCE else

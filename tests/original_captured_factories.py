@@ -538,6 +538,157 @@ def bound_comparator():
     return p
 
 
+def virtual_comparator():
+    plan = comparator([])
+    impl = dict(owner='p/Base', name='order', descriptor='(Lp/Base;)I')
+    args = ['Lp/Base;', 'Lp/Base;']
+    plan.update(rule=FACTORIES.PUBLIC.F.BASE.RULE,
+                implementation=dict(impl, reference_kind=5, interface=False),
+                implementation_member=dict(impl, method=15, class_id=2, access=1, class_sha256='b' * 64,
+                                           code_sha256='c' * 64),
+                invocation=dict(opcode=182, reference_kind=5, receiver_source='SAM0',
+                                direct_declared_Java_body_required=False, declaring_owner_initialization_requested=False,
+                                declared_arguments=args[1:], effective_arguments=args),
+                implementation_arguments=args, instantiated_arguments=['Lp/Child;'] * 2,
+                instantiated_descriptor='(Lp/Child;Lp/Child;)I',
+                ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False, class_sha256='b' * 64))
+    return plan
+
+
+class InheritedCallbacks(unittest.TestCase):
+    profile = FACTORIES.M.STATIC.F
+
+    def test_comparison_preserves_virtual_receiver_and_two_erased_casts(self):
+        plan = virtual_comparator()
+        self.assertTrue(FACTORIES.public_comparator(plan))
+        self.assertTrue(METADATA._supported(plan))
+        blob = FACTORIES.PROFILE.generated_class(plan)
+        raw, ops = STATIC.C.I.Source(blob), operations(blob)
+        self.assertEqual([op['opcode'] for op in ops], [25, 192, 25, 192, 182, 172])
+        self.assertEqual([raw.class_name(op['operand']['Constant']) for op in ops if op['opcode'] == 192],
+                         ['p/Child', 'p/Child'])
+        call = raw.member(ops[-2]['operand']['Constant'])
+        self.assertEqual((call['owner'], call['name'], call['descriptor']), ('p/Base', 'order', '(Lp/Base;)I'))
+
+    def test_virtual_comparison_requires_original_object_equals_and_public_target(self):
+        for key, name, value in [('invocation', 'receiver_source', 'capture0'),
+                                 ('invocation', 'direct_declared_Java_body_required', True),
+                                 ('implementation', 'reference_kind', 9), ('implementation_member', 'access', 2),
+                                 ('ordinary_target', 'CallerSensitive', True)]:
+            plan = virtual_comparator()
+            plan[key][name] = value
+            self.assertFalse(FACTORIES.public_comparator(plan))
+        plan = virtual_comparator()
+        plan['comparator_declarations']['inherited']['owner'] = 'p/Impostor'
+        self.assertFalse(FACTORIES.public_comparator(plan))
+        self.assertFalse(METADATA._supported(plan))
+
+    def shared(self):
+        p = predicate([], ['I', OBJECT])
+        descriptor = '(I' + OBJECT + ')I'
+        rows = [dict(method=uid, name='<init>', descriptor='(I)V', pc=5, code_sha256=str(uid) * 64)
+                for uid in (1, 2, 3)]
+        p.update(sam_descriptor=descriptor, instantiated_descriptor=descriptor, sam_result='I',
+                 instantiated_result='I', implementation_result='I', constant=7,
+                 source_instruction=deepcopy(rows[0]), source_instructions=rows)
+        for key in ('implementation', 'implementation_member'):
+            p[key]['descriptor'] = descriptor
+        return p
+
+    def test_shared_callback_retains_every_source_and_uses_two_typed_locals(self):
+        plan = self.shared()
+        self.assertTrue(self.profile.shared_int_callback(plan))
+        self.assertTrue(METADATA._supported(plan))
+        origin = FACTORIES.PROFILE.instruction_origin(plan)
+        self.assertEqual(origin['host_instructions'], plan['source_instructions'])
+        blob = FACTORIES.PROFILE.generated_class(plan)
+        self.assertEqual([op['opcode'] for op in operations(blob)], [21, 25, 184, 172])
+        self.assertTrue(FACTORIES.PROFILE.semantics(blob, plan)['verified'])
+
+    def test_duplicate_or_incomplete_shared_position_rejected(self):
+        for change in ('duplicate', 'primary', 'single', 'descriptor', 'missing'):
+            plan = self.shared()
+            rows = plan['source_instructions']
+            if change == 'duplicate':
+                rows[-1] = rows[0]
+            elif change == 'primary':
+                plan['source_instruction']['pc'] += 1
+            elif change == 'single':
+                del rows[1:]
+            elif change == 'descriptor':
+                plan['implementation']['descriptor'] = '(JLjava/lang/Object;)I'
+            else:
+                del rows[1]['code_sha256']
+            self.assertFalse(self.profile.domain(plan))
+            self.assertRaises(ValueError, self.profile.instructions, plan)
+
+    def long_function(self):
+        profile = self.profile
+        owners = {}
+        parents = {profile._LONG_FUNCTION: [profile._FUNCTION, profile._JAVA_LONG],
+                   profile._FUNCTION: [profile._JAVA_FUNCTION], profile._JAVA_FUNCTION: [], profile._JAVA_LONG: []}
+        for i, (name, bases) in enumerate(parents.items(), 1):
+            methods = [dict(name=n, descriptor=d, access=a)
+                       for o, n, d, a in profile._LONG_MEMBERS.values() if o == name]
+            raw = SimpleNamespace(name=name, methods=methods, interfaces=bases, access=0x601,
+                                  code=lambda m: None if m['access'] & 0x400 else dict(bytes=b'\x01\xb0'))
+            java = name.startswith('java/')
+            origin = dict(loader='bootstrap' if java else 'app', source_id='jdk:java.base' if java else 'fixture.jar',
+                          sha256=str(i) * 64)
+            owners[name] = dict(id=i, name=name, method_ids=list(range(i * 10, i * 10 + len(methods))),
+                                origin=origin, raw=raw)
+        sources = SimpleNamespace(raw=lambda cl: cl['raw'], lookup=lambda loader, name: owners.get(name))
+        abstract = {(n, d) for _, n, d, a in profile._LONG_MEMBERS.values() if a == 0x401}
+        interface = owners[profile._LONG_FUNCTION]
+        args = (sources, interface, abstract, 'get', profile._WIDE)
+        p = predicate([], ['J'])
+        p.update(sam_name='get', sam_descriptor=profile._WIDE, instantiated_descriptor='(J)Lp/Value;',
+                 sam_result=OBJECT, instantiated_result='Lp/Value;', implementation_result='Lp/Value;',
+                 interface=dict(class_id=1, source_sha256='1' * 64, name=profile._LONG_FUNCTION),
+                 factory_descriptor='()L' + profile._LONG_FUNCTION + ';',
+                 long_function_declarations=profile._long_declarations(*args))
+        for key in ('implementation', 'implementation_member'):
+            p[key]['descriptor'] = p['instantiated_descriptor']
+        return p, args
+
+    def test_default_methods_do_not_consume_a_second_sam(self):
+        plan, _ = self.long_function()
+        self.assertTrue(self.profile.long_function(plan))
+        self.assertTrue(METADATA._supported(plan))
+        blob = FACTORIES.PROFILE.generated_class(plan)
+        raw = STATIC.C.I.Source(blob)
+        self.assertEqual(len(raw.methods), 3)
+        self.assertEqual(raw.code(raw.methods[2])['max_locals'], 3)
+        self.assertEqual([op['opcode'] for op in operations(blob)], [22, 184, 176])
+        self.assertTrue(FACTORIES.PROFILE.semantics(blob, plan)['verified'])
+
+    def test_default_method_must_really_override_the_parent_declaration(self):
+        for change in ('edge', 'reabstract', 'module', 'mask'):
+            _, args = self.long_function()
+            sources, interface = args[:2]
+            if change == 'edge':
+                sources.raw(interface).interfaces.pop()
+            elif change == 'reabstract':
+                sources.raw(interface).methods[-1]['access'] = 0x401
+            elif change == 'module':
+                sources.lookup('bootstrap', self.profile._JAVA_LONG)['origin']['loader'] = 'app'
+            else:
+                sources.raw(interface).methods.append(dict(name='apply', descriptor=self.profile._GENERIC, access=0x401))
+            self.assertRaises(ValueError, self.profile._long_declarations, *args)
+
+    def test_default_proof_and_exact_long_signature_required(self):
+        for change in ('code', 'erased', 'argument'):
+            plan, _ = self.long_function()
+            members = plan['long_function_declarations']
+            if change == 'code':
+                members['default_get']['code_sha256'] = None
+            elif change == 'erased':
+                members['erased']['access'] = 1
+            else:
+                plan['instantiated_arguments'] = ['I']
+            self.assertFalse(self.profile.domain(plan))
+
+
 class ComparatorBridges(unittest.TestCase):
     def test_static_initialization_has_a_class_entry_and_a_method_body(self):
         api = FACTORIES.PROFILE
