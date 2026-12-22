@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 通过行视图转换，停在列键计数（v1348）
+
+三次隔离的无账号 `nogui` 启动均进入原版 `Main`，通过了此前在 `Maps$3.transform()` 中触发的 `Function.apply()` 调用。随后在 `AbstractCollection.toArray()` 的字节码偏移 1 调用 `size()` 时，三次均触发诊断 62288，目标为 `StandardTable$ColumnKeySet.size()`。
+
+三次就绪类数分别为 3,405、3,405 和 3,404。每次跟踪到的 1,401 次原生分配均已释放。进程均以 86 退出，无超时，未使用 JVM 回退。服务端尚未就绪，未创建世界或启动客户端。
+
+下一批 12 个方法的 314 字节原始代码共覆盖 152 个字节码位置，已生成汇编并通过成对目标文件比对。已为 11 个虚方法和接口调用入口核对分派来源，复用 8 张表，另需新增 2 张表。还要接入 `TreeBasedTable` 的列键迭代函数和 `Iterators$MergingIterator` 的比较器工厂。该批方法尚未链接或执行。
+
 ## 通过迭代器检查，进入行视图转换（v1347）
 
 三次隔离的无账号 `nogui` 启动都通过了此前 `AbstractCollection.toArray()` 中的 `hasNext()` 调用，进入 `Maps$3.transform()`。在字节码偏移 6 调用 Guava 的 `Function.apply()` 时，三次均触发诊断 62325，目标为 `StandardTable$RowMap$EntrySet$1.apply(Object)`。

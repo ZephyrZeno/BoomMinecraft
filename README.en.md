@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server enters vanilla `Main` and passes the iterator’s `hasNext()` check. Startup stops at `Function.apply()` while Guava builds a table row view.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server enters vanilla `Main` and passes the Guava row view’s `apply()` call. Startup stops at `ColumnKeySet.size()` while counting column keys.
 
 ## Documentation (Chinese)
 
