@@ -45,6 +45,14 @@ def merge(primary, dependencies, selected):
                 selection_complete=False, linked=False, executed=False)
 
 
+def _enqueue(jobs, member):
+    uid = member['method']
+    request = dict(method_id=uid, class_id=member['class_id'], name=member['name'],
+                   descriptor=member['descriptor'], class_sha256=member['class_sha256'],
+                   code_sha256=member['code_sha256'])
+    require(jobs.setdefault(uid, request) == request, 'Conflicting callback method identities')
+
+
 def _default_requests(contract, selection, jobs):
     """A generated SAM inherits original default methods which need their own Java entries."""
     if 'long_function_declarations' not in contract:
@@ -57,13 +65,15 @@ def _default_requests(contract, selection, jobs):
         if str(uid) in selection['selected_methods']:
             FACTORY.M.selected_member(member, selection)
             continue
-        request = dict(method_id=uid, class_id=member['class_id'], name=member['name'],
-                       descriptor=member['descriptor'], class_sha256=member['class_sha256'],
-                       code_sha256=member['code_sha256'])
-        require(jobs.setdefault(uid, request) == request, 'Conflicting inherited method identities')
+        _enqueue(jobs, member)
 
 
 def plan(sources, selection, units, frontiers, primary, *, records=()):
+    """Expand the bytecode queue without preparing new factory classes."""
+    return _discover(sources, selection, units, frontiers, primary, records, {})
+
+
+def _discover(sources, selection, units, frontiers, primary, records, candidates):
     """Recheck every caller, including all callers of a shared constant.
 
     records are previously generated candidate classes. Their factories are
@@ -124,6 +134,7 @@ def plan(sources, selection, units, frontiers, primary, *, records=()):
         elif META._supported(contract):
             require(label not in unpaired, 'A supported callback requires every paired caller')
             _default_requests(contract, selection, defaults)
+            candidates[label] = contract
             pending.extend(group)
         else:
             unsupported[label] = 'metadata'
@@ -138,3 +149,87 @@ def plan(sources, selection, units, frontiers, primary, *, records=()):
             'Callback dependency inventory is incomplete')
     return dict(merge(primary, dependencies, selected), retained=retained, unsupported=unsupported,
                 unpaired={label: sorted(ids) for label, ids in unpaired.items()})
+
+
+def caller_units(labels, objects):
+    """Find all paired importers, including callers of a shared constant."""
+    labels = set(labels)
+    found = {}
+    for unit in objects:
+        if labels.isdisjoint(unit['imports']):
+            continue
+        uid = unit['UID']
+        require(type(uid) is int and uid >= 0 and uid not in found and unit['complete_COFF_equal'] is True,
+                'Duplicate or unpaired callback object')
+        found[uid] = unit
+    return found
+
+
+def _check_callers(contracts, units, frontiers):
+    """The selector may retain just one binding per constant. Verify every import."""
+    bound, imports = defaultdict(set), defaultdict(set)
+    for row in frontiers:
+        if row['kind'] == 'invokedynamic' and row['symbol'] in contracts:
+            bound[row['symbol']].add(row['binding']['caller_method'])
+    for uid, unit in units.items():
+        for label in unit['imports']:
+            if label in contracts:
+                require(type(uid) is int and uid == unit['UID'] and unit['complete_COFF_equal'] is True,
+                        'Expected a paired object for every original callback caller')
+                imports[label].add(uid)
+    for label, contract in contracts.items():
+        expected = {row['method'] for row in FACTORY.PROFILE.instructions(contract)}
+        require(bound[label] and bound[label] <= expected and expected == imports[label],
+                'Factory caller inventory differs from original instructions or object imports')
+
+
+def prepare(sources, selection, units, frontiers, primary, *, records=()):
+    """Select a whole batch for propose() while retaining every outstanding dependency.
+
+    Missing virtual dispatch cannot be replaced by the declaration body.
+    A proven final method can be requested only after binding verifies its
+    original owner, flags and Code. Existing records never get renumbered.
+    """
+    records = list(records)
+    candidates = {}
+    queue = _discover(sources, selection, units, frontiers, primary, records, candidates)
+    contracts = {r['contract']['binding_label']: r['contract'] for r in records}
+    _check_callers({**contracts, **candidates}, units, frontiers)
+    available = set(selection['selected_function_sha256'])
+    selected = set(map(int, selection['selected_methods']))
+    deps = queue['callbacks']
+    jobs = {row['method_id']: row for row in deps['requests']}
+    ready, waiting, targets = {}, {}, {}
+    for label, contract in candidates.items():
+        member = contract['implementation_member']
+        uid = member['method']
+        defaults = {}
+        _default_requests(contract, selection, defaults)
+        missing = set(defaults)
+        if label in deps['targets'] and uid not in selected:
+            missing.add(uid)
+        if missing:
+            require(missing <= jobs.keys(), 'Missing callback Code has no compiler request')
+            waiting[label] = dict(kind='methods', methods=sorted(missing))
+            continue
+        try:
+            target = FACTORY._target(sources, contract, selection, available)
+        except FACTORY.PUBLIC.A.MissingDispatch:
+            require(deps['dispatch'].get(label) == uid, 'Expected a virtual callback')
+            waiting[label] = dict(kind='dispatch', declaration=uid)
+            continue
+        except FACTORY.PUBLIC.MissingFinalEntry:
+            require(deps['dispatch'].get(label) == uid and uid not in selected,
+                    'Expected a missing final method')
+            _enqueue(jobs, member)
+            waiting[label] = dict(kind='methods', methods=[uid])
+            continue
+        FACTORY.PROFILE.selected_callers(sources, contract, selection)
+        ready[label] = contract
+        targets[label] = target
+    requests = sorted((p['host']['class_id'], p['constant']) for p in ready.values())
+    require(len(requests) == len(set(requests)), 'Conflicting factory coordinates')
+    updated = dict(deps, requests=[jobs[uid] for uid in sorted(jobs)])
+    queue.update(merge(primary, updated, selected))
+    return dict(queue=queue, sites=ready, targets=targets, requests=requests, waiting=waiting,
+                linked=False, executed=False, actual_graph_installed=False)

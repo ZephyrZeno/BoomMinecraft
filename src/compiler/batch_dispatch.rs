@@ -767,6 +767,7 @@ mod tests {
             array_type: None,
             literal_type: None,
             resolution_path: vec![],
+            resolution_owner: None,
         };
         let mut requests = Requests::default();
         requests

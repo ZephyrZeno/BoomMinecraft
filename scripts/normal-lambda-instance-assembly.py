@@ -31,6 +31,10 @@ def check(value, message):
         raise ValueError(message)
 
 
+class MissingDispatch(ValueError):
+    """No matching call site is available yet. A malformed table is a separate error."""
+
+
 def original_dispatch(plan, selection, available_symbols):
     """Select only an already provided, exact original member dispatch recipe."""
     implementation = plan['implementation']
@@ -58,7 +62,8 @@ def original_dispatch(plan, selection, available_symbols):
         check(table is not None and table['resolved_method'] == member['method'],
               'The original dispatch table does not bind the exact target member')
         candidates.append(row)
-    check(candidates, 'No already linked source-selected dispatch for this instance target')
+    if not candidates:
+        raise MissingDispatch('No already linked source-selected dispatch for this instance target')
     chosen = min(candidates, key=lambda row: (row['caller_class'], row['constant'], row['label']))
     return dict(label=chosen['label'], site=copy.deepcopy(chosen),
                 table=copy.deepcopy(selection['selected_dispatch_tables'][str(chosen['table'])]),

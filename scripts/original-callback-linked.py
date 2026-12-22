@@ -73,6 +73,50 @@ def _inherited_sam(sources, plan, declaration):
             'Different or ambiguous inherited method')
 
 
+def _redeclared_sam(sources, plan, proof):
+    """Check the child's own SAM and identical abstract declarations on direct parents."""
+    iface = plan['interface']
+    direct = iface['class_id']
+    require(sources is not None, 'Original sources required for redeclared callbacks')
+    child = sources.classes[direct]
+    sub = sources.raw(child)
+    require(child['name'] == sub.name == iface['name']
+            and child['origin']['sha256'] == iface['source_sha256']
+            and sub.interfaces and len(set(sub.interfaces)) == len(sub.interfaces),
+            'Changed callback interface or parent list')
+    parents = {}
+    for name in sub.interfaces:
+        cid = sources.ty(child['origin']['loader'], 'L' + name + ';')['id']
+        require(cid in sources.types[direct]['ancestors'] and cid != direct and cid not in parents,
+                'Missing or ambiguous callback parent')
+        parents[cid] = name
+
+    expected = []
+    signature = plan['sam_name'], plan['sam_descriptor']
+    for cid, name in sorted({**parents, direct: iface['name']}.items()):
+        cls = sources.classes[cid]
+        raw = sources.raw(cls)
+        require(cls['id'] == cid and raw.name == cls['name'] == name
+                and raw.access == cls['access'] and raw.access & 0x601 == 0x601
+                and (cid == direct or not raw.interfaces)
+                and len(raw.methods) == len(cls['method_ids']), 'Changed interface or indirect parent')
+        matches = []
+        for uid, m in zip(cls['method_ids'], raw.methods):
+            same = (m['name'], m['descriptor']) == signature
+            if not same and not m['access'] & 0x400:
+                continue
+            require(same and m['access'] == 0x401, 'Unrelated or non-abstract callback declaration')
+            matches.append(dict(UID=uid, holder=cid, name=m['name'], descriptor=m['descriptor'],
+                                access=m['access'], original_Class_SHA256=cls['origin']['sha256']))
+        require(len(matches) <= 1, 'Repeated callback declaration')
+        if cid == direct:
+            require(matches and matches[0]['UID'] == proof['SAM_original_UID'],
+                    'Missing direct callback declaration')
+        expected.extend(matches)
+    require(len(expected) > 1 and len({d['UID'] for d in expected}) == len(expected)
+            and proof['SAM_original_declarations'] == expected, 'Different parent declarations')
+
+
 def _declaration(p, proof, *, sources=None):
     interface = p['interface']
     declarations = proof['SAM_original_declarations']
@@ -90,6 +134,9 @@ def _declaration(p, proof, *, sources=None):
                     (member['class_id'], member['method'], *FUNCTION.APPLY, 0x401, member['class_sha256']),
                     'Unrelated Function.apply declaration')
         declarations = [m for m in declarations if m['UID'] == proof['SAM_original_UID']]
+    elif len(declarations) > 1:
+        _redeclared_sam(sources, p, proof)
+        declarations = [m for m in declarations if m['holder'] == interface['class_id']]
     require(len(declarations) == 1, 'Ambiguous callback declaration')
     decl = declarations[0]
     require(proof['interface_type_id'] == interface['class_id']
@@ -129,11 +176,14 @@ def _inherited_target(record, uid, interface):
     return target['method']
 
 
-def _tables(records, declarations, changes, inherited, selected, before, after):
+def _tables(records, declarations, changes, inherited, selected, before, after, *, parents=None):
     """Project only the receivers implementing each table's declaration."""
     by_id = {g['type_id']: g for g in records}
     require(len(by_id) == len(records) and list(by_id) == sorted(by_id), 'Repeated or unordered receiver')
     sam_ids = {cid: {declarations[cid]} for cid in by_id}
+    for cid, methods in (parents or {}).items():
+        require(cid in by_id and declarations[cid] not in methods, 'Unexpected parent method')
+        sam_ids[cid].update(methods)
     for cid, record in by_id.items():
         plan = record['contract']
         if 'function_declarations' in plan:
@@ -215,12 +265,16 @@ def _tables(records, declarations, changes, inherited, selected, before, after):
 def project(sources, records, normal, selection, changes, inherited, before, after):
     """Bind direct callbacks to normal entries and overridable targets to dispatch adapters."""
     available = set(selection['selected_function_sha256'])
-    declarations, targets, sites, dispatch = {}, [], [], {}
+    declarations, targets, sites, dispatch, parents = {}, [], [], {}, {}
     for record in records:
         cid, p = record['type_id'], record['contract']
         META.M.verify_contract(sources, p)
         require(META._supported(p) and cid not in declarations, 'Invalid or repeated callback')
-        declarations[cid] = _declaration(p, normal['per_record'][str(cid)], sources=sources)
+        proof = sam_declarations(sources, p)
+        supplied = normal['per_record'][str(cid)]
+        require(all(supplied.get(k) == v for k, v in proof.items()), 'Callback declarations changed')
+        declarations[cid] = proof['SAM_original_UID']
+        parents[cid] = {m['UID'] for m in proof['SAM_original_declarations']} - {declarations[cid]}
         ctor, factory, bridge = record['methods']
         member = p['implementation_member']
         if META.CAPTURED.public_instance(p):
@@ -244,7 +298,7 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
             and len({(site['caller'], site['PC']) for site in sites}) == len(sites),
             'Missing or repeated callback entry')
     tables = _tables(records, declarations, changes, inherited, selection['selected_dispatch_tables'],
-                     before, after)
+                     before, after, parents=parents)
     return dict(receivers=list(declarations), tables=tables, sites=sites, targets=targets, dispatch=dispatch)
 
 

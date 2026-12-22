@@ -315,6 +315,9 @@ pub struct Binding {
     /// The last class defines the loader for the failed request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolution_path: Vec<usize>,
+    /// For a member reference, descriptor is the member signature, not its class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_owner: Option<String>,
 }
 pub struct Environment<'a> {
     pub catalog: &'a Catalog,
@@ -373,7 +376,9 @@ impl<'a> Environment<'a> {
             },
             _ => None,
         };
-        if leaf.is_some_and(|name| self.catalog.find(self.loader(), name).is_none()) {
+        if leaf.is_some_and(|name| self.catalog.find(self.loader(), name).is_none())
+            || matches!(ty, JavaType::Object(name) if self.unlinked_parent(name).is_some())
+        {
             return Ok(self.deferred_reference(ty));
         }
         self.universe.ty(self.catalog, self.loader(), ty)
@@ -404,6 +409,16 @@ impl<'a> Environment<'a> {
             result: self.verification_type(&method.result)?,
         })
     }
+    fn unlinked_parent(&self, owner: &str) -> Option<&super::batch_catalog::MissingSupertype> {
+        if !self.replay_hierarchy {
+            return None;
+        }
+        let id = self.catalog.find(self.loader(), owner)?;
+        self.catalog.missing_supertype(id)
+    }
+    fn unresolved_owner(&self, owner: &str) -> bool {
+        self.catalog.find(self.loader(), owner).is_none() || self.unlinked_parent(owner).is_some()
+    }
     fn missing_owner(
         &self,
         owner: &str,
@@ -415,8 +430,8 @@ impl<'a> Environment<'a> {
         constructor: bool,
     ) -> Result<SymbolicReference> {
         ensure!(
-            self.catalog.find(self.loader(), owner).is_none(),
-            "Deferred owner must be absent from the locked catalog"
+            self.unresolved_owner(owner),
+            "Member resolution requires a missing owner or original supertype"
         );
         if receiver {
             operands.insert(0, self.ty(&format!("L{owner};"))?);
@@ -429,7 +444,15 @@ impl<'a> Environment<'a> {
             None,
             format!("boom_batch_missing_class_{}_{}_{}", self.caller, cp, opcode),
         );
-        self.bindings.borrow_mut().last_mut().unwrap().protocol = Some(owner.into());
+        let mut bindings = self.bindings.borrow_mut();
+        let binding = bindings.last_mut().unwrap();
+        if let Some(missing) = self.unlinked_parent(owner) {
+            binding.protocol = Some(missing.name.clone());
+            binding.resolution_path = missing.path.clone();
+            binding.resolution_owner = Some(owner.into());
+        } else {
+            binding.protocol = Some(owner.into());
+        }
         Ok(SymbolicReference::ResolutionFailure(
             label,
             operands,
@@ -460,6 +483,7 @@ impl<'a> Environment<'a> {
             array_type: None,
             literal_type: None,
             resolution_path: Vec::new(),
+            resolution_owner: None,
         });
         label
     }
@@ -1012,7 +1036,7 @@ impl StaticLinker for Environment<'_> {
                 name,
                 descriptor,
             } => {
-                if self.catalog.find(self.loader(), owner).is_none() {
+                if self.unresolved_owner(owner) {
                     ensure!(
                         matches!(opcode, 0xb2..=0xb5),
                         "Field CP entry requires a field opcode"
@@ -1041,7 +1065,7 @@ impl StaticLinker for Environment<'_> {
                 descriptor,
                 interface,
             } => {
-                if !owner.starts_with('[') && self.catalog.find(self.loader(), owner).is_none() {
+                if !owner.starts_with('[') && self.unresolved_owner(owner) {
                     ensure!(
                         matches!(opcode, 0xb6..=0xb9)
                             && (opcode != 0xb9 || *interface)

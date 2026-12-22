@@ -81,7 +81,8 @@ END
         self.assertEqual(before, (self.report, self.requests, self.classes))
 
     def literal(self, opcode, cp):
-        code = bytes([opcode]) + cp.to_bytes(1 if opcode == 18 else 2, 'big') + b'\x57\xb1'
+        tail = b'\xb1' if opcode == 184 else b'\x57\xb1'
+        code = bytes([opcode]) + cp.to_bytes(1 if opcode == 18 else 2, 'big') + tail
         self.blob, _ = fixture(code=code)
         record = self.report['methods'][0]
         record['original_code_bytes'] = len(code)
@@ -162,9 +163,35 @@ END
         self.binding['protocol'] = 'q/Changed'
         self.assertRaises(ValueError, self.checked_indirect)
 
-    def test_member_reference_cannot_claim_a_supertype_chain(self):
+    def test_member_reference_cannot_claim_an_unverified_supertype_chain(self):
         self.binding['resolution_path'] = [0]
         self.assertRaises(ValueError, self.qualify)
+
+    def test_present_member_owner_requires_the_exact_class_path_and_member_signature(self):
+        self.indirect()
+        self.literal(184, 12)
+        self.binding.update(descriptor='()V', resolution_owner='p/Missing')
+        site, = self.checked_indirect()['missing_class_call_sites']
+        self.assertEqual(site['binding']['descriptor'], '()V')
+        self.assertEqual([r['class_id'] for r in site['definition_path']], [1, 2])
+        expected = self.binding.copy()
+        for changes in (dict(resolution_owner='p/Base', resolution_path=[2]),
+                        dict(resolution_path=[1]), dict(descriptor='()I'),
+                        dict(protocol='p/Missing'), dict(resolution_owner=None)):
+            self.binding.update(expected)
+            self.binding.update(changes)
+            self.assertRaises(ValueError, self.checked_indirect)
+        self.binding.update(expected)
+        del self.binding['resolution_path']
+        self.assertRaises(ValueError, self.checked_indirect)
+        del self.binding['resolution_owner']
+        self.binding['protocol'] = 'p/Missing'
+        self.assertRaises(ValueError, self.checked_indirect)
+
+    def test_class_reference_cannot_borrow_a_member_owner(self):
+        self.indirect()
+        self.binding['resolution_owner'] = 'p/Missing'
+        self.assertRaises(ValueError, self.checked_indirect)
 
     def test_ldc_rejects_missing_target_or_member_constant(self):
         self.literal(18, 9)

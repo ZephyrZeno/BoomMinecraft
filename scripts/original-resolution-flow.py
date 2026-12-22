@@ -33,10 +33,16 @@ def resolution_key(op):
 def _resolution_operand(binding):
     opcode = binding['opcode']
     if 178 <= opcode <= 185:
-        return 'resolution_path' not in binding
-    owner, missing = binding.get('descriptor'), binding.get('protocol')
-    if opcode not in CLASS_OPERANDS or not all(isinstance(n, str) and n and not n.startswith('[')
-                                                for n in (owner, missing)):
+        if 'resolution_path' not in binding:
+            return 'resolution_owner' not in binding
+        owner = binding.get('resolution_owner')
+    elif opcode in CLASS_OPERANDS and 'resolution_owner' not in binding:
+        owner = binding.get('descriptor')
+    else:
+        return False
+    missing = binding.get('protocol')
+    if not all(isinstance(n, str) and n and all(n.split('/')) and not any(c in n for c in '.;[\0')
+               for n in (owner, missing)):
         return False
     if 'resolution_path' not in binding:
         return owner == missing
@@ -142,7 +148,7 @@ def check_emission(method, sites, text, *, complete_reference=False):
                         and row.get('defining_loader') in ('bootstrap', 'platform', 'vanilla-application')
                         and re.fullmatch('[0-9a-f]{64}', row.get('class_sha256', ''))
                         for row, cid in zip(path, binding['resolution_path']))
-                and path[0]['internal_name'] == binding['descriptor'],
+                and path[0]['internal_name'] == binding.get('resolution_owner', binding['descriptor']),
                 'Changed or missing definition path for reachable resolution')
         expected['definition_path'] = path
     require(sites == wanted, 'Emitted resolution sites differ from reachable instructions')

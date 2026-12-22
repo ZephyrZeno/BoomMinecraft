@@ -60,6 +60,30 @@ class InheritedDeclaration(unittest.TestCase):
         with patch.dict(self.parent.methods[0], access=1), self.assertRaises(ValueError):
             LINK._declaration(self.plan, proof, sources=self.sources)
 
+    def redeclare(self):
+        self.child.methods = [dict(self.parent.methods[0])]
+        self.sources.classes[1]['method_ids'] = [43]
+        return LINK.sam_declarations(self.sources, self.plan)
+
+    def test_same_erased_method_on_direct_parent_and_child(self):
+        proof = self.redeclare()
+        self.assertEqual(proof['SAM_original_UID'], 43)
+        self.assertEqual([m['UID'] for m in proof['SAM_original_declarations']], [43, 41])
+        for key, value in [('UID', 43), ('holder', 1), ('original_Class_SHA256', 'f' * 64)]:
+            with patch.dict(proof['SAM_original_declarations'][1], {key: value}), self.assertRaises(ValueError):
+                LINK._declaration(self.plan, proof, sources=self.sources)
+        self.assertRaises(ValueError, LINK._declaration, self.plan, proof)
+
+    def test_redeclared_parent_must_be_the_exact_loaded_abstract_method(self):
+        proof = self.redeclare()
+        for change in [dict(access=1), dict(name='other'), dict(descriptor='()V')]:
+            with patch.dict(self.parent.methods[0], change), self.assertRaises(ValueError):
+                LINK._declaration(self.plan, proof, sources=self.sources)
+        with patch.dict(self.sources.classes[1]['origin'], loader='other'), self.assertRaises(ValueError):
+            LINK._declaration(self.plan, proof, sources=self.sources)
+        with patch.object(self.parent, 'interfaces', ['p/Other']), self.assertRaises(ValueError):
+            LINK._declaration(self.plan, proof, sources=self.sources)
+
 
 def table(tid, rows):
     body = ''.join(f' DWORD {cid},0\n QWORD OFFSET boom_m{uid}\n' for cid, uid in rows)
@@ -96,6 +120,20 @@ class CallbackTables(unittest.TestCase):
         tables = self.project()
         self.assertEqual([len(t['appended']) for t in tables], [1, 1, 2])
         self.assertEqual(tables[1]['appended'], [dict(receiver=11, target=61)])
+
+    def test_redeclaration_dispatches_the_parent_to_the_same_generated_bridge(self):
+        self.selected['4'] = dict(id=4, resolved_method=81, interface=True)
+        self.before += table(4, [(4, 5)])
+        self.after += table(4, [(4, 5), (10, 60)])
+        change = dict(id=4, resolved_method=81, old_rows=1, new_rows=2, appended_receiver_types=[10])
+        args = (self.inherited, self.selected, self.before, self.after)
+        self.assertRaises(ValueError, LINK._tables, self.records, self.sam, self.changes, *args,
+                          parents={10: {81}})
+        result = LINK._tables(self.records, self.sam, self.changes + [change], *args, parents={10: {81}})
+        self.assertEqual(result[-1]['appended'], result[0]['appended'])
+        self.selected['4']['interface'] = False
+        self.assertRaises(ValueError, LINK._tables, self.records, self.sam, self.changes + [change], *args,
+                          parents={10: {81}})
 
     def comparator(self):
         signature = dict(name='equals', descriptor='(Ljava/lang/Object;)Z')

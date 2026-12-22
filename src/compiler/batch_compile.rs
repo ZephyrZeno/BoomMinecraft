@@ -1373,6 +1373,50 @@ mod tests {
         }
     }
     #[test]
+    fn original_replay_reads_the_field_before_resolving_the_unlinked_method_owner() {
+        // Load the available host's field, then pass the host to Optional.call.
+        let code = [0x2a, 0xb4, 0, 16, 0x2a, 0xb6, 0, 21, 0xac, 0x57, 0x04, 0xac];
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(
+            deferred_fixture_with_handlers(
+                "(Lp/IR;)I",
+                &code,
+                Some(("Lp/Optional;", 1)),
+                &[[5, 8, 9, 18]],
+            ),
+            true,
+        );
+        let id = catalog.find("vanilla-application", "p/Optional").unwrap();
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0).with_hierarchy_replay();
+        let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+        let (asm, _) =
+            numeric::emit_prepared_linked_function(&source, 0, 783, &env, &prepared).unwrap();
+        let rows = env.bindings.borrow();
+        let row = rows.iter().find(|r| r.constant == 21).unwrap();
+        assert_eq!(row.resolution_path, vec![id]);
+        assert_eq!(row.resolution_owner.as_deref(), Some("p/Optional"));
+        assert_eq!(row.protocol.as_deref(), Some("p/Unavailable"));
+        assert_eq!(row.descriptor, "(Lp/IR;)I");
+        assert_eq!(env.deferred_types.borrow().len(), 1);
+        assert!(asm.contains("boom_m783_body_L1:"));
+        assert!(asm.contains("boom_m783_body_L5:"));
+        assert!(asm.contains("call boom_batch_missing_class_1_21_182"));
+        assert!(asm.contains("je boom_m783_body_L9"));
+        assert!(!asm.contains("boom_m783_body_L8:"));
+    }
+    #[test]
+    fn original_replay_rejects_an_incompatible_unlinked_receiver() {
+        let code = [0x2a, 0x2a, 0xb6, 0, 21, 0xac, 0x57, 0x04, 0xac];
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(
+            deferred_fixture_with_handlers("(Lp/IR;)I", &code, None, &[[2, 5, 6, 18]]),
+            true,
+        );
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0).with_hierarchy_replay();
+        let err = numeric::prepare_symbolic_method(&source, 0, &unit, &env)
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains("bytecode 2"));
+    }
+    #[test]
     fn original_replay_resolves_the_missing_interface_at_the_class_operand() {
         for (code, opcode) in [
             (&[0x12, 20, 0x57, 0x03, 0xac, 0x57, 0x04, 0xac][..], 18),

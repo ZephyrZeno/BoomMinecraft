@@ -44,10 +44,16 @@ def dependency_path(binding, caller, classes, read_class=None):
     shadowed names instead of guessing a module or a loader.
     """
     path = binding.get('resolution_path')
-    require(binding['opcode'] in (18, 19, 187, 189, 192, 193)
+    if 178 <= binding['opcode'] <= 185:
+        root = binding.get('resolution_owner')
+    else:
+        require(binding['opcode'] in (18, 19, 187, 189, 192, 193) and 'resolution_owner' not in binding,
+                'Expected a class or member operand')
+        root = binding['descriptor']
+    require(isinstance(root, str) and root
             and isinstance(path, list) and 0 < len(path) <= 128
             and all(type(i) is int and i in classes for i in path)
-            and len(set(path)) == len(path) and binding['descriptor'] != binding['protocol'],
+            and len(set(path)) == len(path) and root != binding['protocol'],
             'Invalid missing-supertype path')
     names = {}
     for cls in classes.values():
@@ -100,7 +106,7 @@ def dependency_path(binding, caller, classes, read_class=None):
         complete[cid] = result
         return result
 
-    require(walk(binding['descriptor'], caller['origin']['loader'], None, 0) == (path, binding['protocol']),
+    require(walk(root, caller['origin']['loader'], None, 0) == (path, binding['protocol']),
             'Unresolved supertype or original path differs')
     return [dict(class_id=cid, internal_name=classes[cid]['name'],
                  defining_loader=classes[cid]['origin']['loader'],
@@ -200,7 +206,8 @@ def qualify(report, requests, classes, read_class, read_assembly):
             if binding['opcode'] in (18, 19, 187, 189, 192, 193):
                 # Literals, allocation and casts use a CONSTANT_Class directly.
                 name = raw.class_name(binding['constant'])
-                require(name and not name.startswith('[') and name == binding['descriptor'],
+                require(name and not name.startswith('[') and name == binding['descriptor']
+                        and 'resolution_owner' not in binding,
                         'Missing class differs from original class constant')
                 if 'resolution_path' in binding:
                     dependencies[label] = dependency_path(binding, cls, by_id, read_class)
@@ -208,12 +215,22 @@ def qualify(report, requests, classes, read_class, read_assembly):
                     require(name == binding['protocol'] and not any(row['name'] == name for row in classes),
                             'Direct missing class is present or differs from the class constant')
             else:
-                require('resolution_path' not in binding and 178 <= binding['opcode'] <= 185
-                        and raw.cp[binding['constant']][0] in (9, 10, 11),
+                op = binding['opcode']
+                tag = raw.cp[binding['constant']][0]
+                require(178 <= op <= 185 and (tag == 9 if op <= 181 else
+                        tag == 10 if op == 182 else tag == 11 if op == 185 else tag in (10, 11)),
                         'Expected original field or method reference')
                 member = raw.member(binding['constant'])
-                require(member['owner'] == binding['protocol'] and member['descriptor'] == binding['descriptor'],
+                require(member['descriptor'] == binding['descriptor'],
                         'Missing-Class target differs from original constant pool')
+                if 'resolution_path' in binding:
+                    require(member['owner'] == binding.get('resolution_owner'),
+                            'Definition path must start at the original member owner')
+                    dependencies[label] = dependency_path(binding, cls, by_id, read_class)
+                else:
+                    require('resolution_owner' not in binding and member['owner'] == binding['protocol']
+                            and not any(row['name'] == member['owner'] for row in classes),
+                            'Missing member owner differs from the original class inventory')
         calls = list(re.finditer(r'(?m)^\s*call (boom_batch_missing_class_\d+_\d+_\d+)\s*$', text))
         for call in calls:
             label = call[1]

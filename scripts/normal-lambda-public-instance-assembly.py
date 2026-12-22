@@ -36,6 +36,10 @@ def domain(plan):
         and len(plan['captures'])<=15 and len(plan['implementation_arguments'])<=16)
 
 
+class MissingFinalEntry(ValueError):
+    """The original declaration is final and concrete but its Code is still unselected."""
+
+
 def binding(sources,plan,selection,available_symbols):
     """Return a canonical, revalidated invocation recipe; do not select any Code."""
     check(domain(plan)and isinstance(available_symbols,set),'Qualified instance domain and explicit available symbols required')
@@ -45,7 +49,7 @@ def binding(sources,plan,selection,available_symbols):
         not plan['invocation']['declaring_owner_initialization_requested']and not plan['invocation']['direct_declared_Java_body_required'],
         'Ordinary non-CallerSensitive instance invocation only')
     try:ordinary=A.original_dispatch(plan,selection,available_symbols)
-    except ValueError:ordinary=None
+    except A.MissingDispatch:ordinary=None
     if ordinary is not None:
         reader=dispatch_reader(sources);site=reader.site(ordinary['label']);table=reader.table(site['table'])
         check(ordinary['site']==site and ordinary['table']==table,'Complete original site/table replay; receiver pruning forbidden')
@@ -53,14 +57,16 @@ def binding(sources,plan,selection,available_symbols):
         return dict(kind='ordinary-original-dispatch',label=ordinary['label'],ordinary_dispatch=ordinary,
             source_table_and_constraints_replayed=True,receiver_checked_by_original_dispatch=True,
             declaring_owner_initialized=False,direct_declaration_body=False)
-    check(plan['implementation']['reference_kind']==5 and not owner['access']&0x200 and bool((owner['access']|member['access'])&16),
-        'Overridable target requires a selected complete original dispatch contract')
+    if not (plan['implementation']['reference_kind']==5 and not owner['access']&0x200 and (owner['access']|member['access'])&16):
+        raise A.MissingDispatch('Overridable target requires a selected complete original dispatch contract')
     check(member['code_sha256']and not member['access']&(8|0x100|0x400),'Non-overridable normal concrete Java entry required')
     declaration=next(m for uid,m in zip(owner['method_ids'],raw.methods)if uid==member['method']);code=raw.code(declaration)
     check(declaration['access']==member['access']and hashlib.sha256(code['bytes']).hexdigest()==member['code_sha256'],
         'Actual original final owner/member flags and Code required')
     expected=dict(class_id=member['class_id'],name=member['name'],descriptor=member['descriptor'],code_sha256=member['code_sha256'],source_sha256=member['class_sha256'])
     uid=member['method'];entry='boom_m'+str(uid)
+    if str(uid) not in selection['selected_methods']:
+        raise MissingFinalEntry('Actual original normal entry and body must already be Source selected')
     check(selection['selected_methods'].get(str(uid))==expected and entry in available_symbols and
         all(re.fullmatch('[0-9a-f]{64}',selection['selected_function_sha256'].get(name,''))for name in(entry,entry+'_body')),
         'Actual original normal entry and body must already be Source selected')

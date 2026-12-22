@@ -63,6 +63,19 @@ class FlowTests(unittest.TestCase):
         self.m['bindings'][0]['resolution_path'] = [17]
         self.assertRaises(ValueError, F.reachable, self.m)
 
+    def test_member_resolution_keeps_the_signature_and_original_handler(self):
+        record = self.m['bindings'][0]
+        record.update(resolution_owner='p/Present', resolution_path=[17])
+        ops, stops = F.reachable(self.m)
+        self.assertEqual([op['pc'] for op in ops], [0, 10, 11, 12, 17])
+        self.assertEqual(stops[0]['descriptor'], '()V')
+        for owner in ('p/Missing', 'Lp/Present;', '[Lp/Present;', None):
+            record['resolution_owner'] = owner
+            self.assertRaises(ValueError, F.reachable, self.m)
+        record['resolution_owner'] = 'p/Present'
+        del record['resolution_path']
+        self.assertRaises(ValueError, F.reachable, self.m)
+
     def test_handler_inside_handler(self):
         self.m['original_handlers'][1]['start'] = 10
         self.m['original_handlers'][1]['end'] = 18
