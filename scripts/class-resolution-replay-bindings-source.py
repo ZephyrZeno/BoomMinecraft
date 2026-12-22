@@ -21,6 +21,7 @@ def module(name, filename):
 BASE = module('resolution_replay_base', 'class-resolution-missing-source.py')
 REPLAY = module('resolution_replay_reader', 'original-method-replay-source.py')
 SOURCE = module('resolution_replay_assembly', 'batch-source.py')
+FLOW = module('resolution_handler_flow', 'original-resolution-flow.py')
 
 
 def project(qualified, classes):
@@ -104,13 +105,13 @@ def project(qualified, classes):
     return plan, '\n'.join(lines) + '\n'
 
 
-def select_replays(selection, qualified, machine, classes, known, read_assembly):
+def select_replays(selection, qualified, machine, classes, known, read_assembly, *, sources=None):
     """Reconcile previously rejected methods in an unlinked dependency scan.
 
     A missing class can stop the original verifier before it emits a body.
-    The replay may end at the resolution site. Only include such a body if
-    every other import already has a provider or selected static storage.
-    Keep one unresolved edge per emitted site, including shared CP labels.
+    A straight-line replay requires selected storage or known providers.
+    With original sources, recheck exception tables and the exact flow of
+    partial callers. Keep unresolved calls visible at every emitted site.
     """
     need = BASE.require
     project(qualified, classes)
@@ -128,8 +129,13 @@ def select_replays(selection, qualified, machine, classes, known, read_assembly)
     owners = {c['id']: c for c in classes}
     selected = selection['selected_methods'].copy()
     functions = selection['functions'].copy()
+    handlers = selection.get('handler_data', {}).copy()
     frontiers = []
     pending = {f'boom_m{uid}': uid for uid in sites}
+    # Initializer thunks reference the body directly. An explicitly requested
+    # <clinit> can also have a rejection for the public method entry.
+    pending.update({f'boom_m{uid}_body': uid for uid in sites if methods[uid]['name'] == '<clinit>'})
+    seen_symbols = set()
     for row in selection['frontiers']:
         symbol = row['symbol']
         if row['kind'] != 'method' or symbol not in pending:
@@ -138,30 +144,53 @@ def select_replays(selection, qualified, machine, classes, known, read_assembly)
         uid = pending[symbol]
         m, unit, cached = methods[uid], units[uid], row['method']
         cid, slot = m['Class'], m['declared_slot']
-        need(uid not in selected and 0 <= slot < len(owners[cid]['method_ids'])
+        need(symbol not in seen_symbols and uid not in selection['selected_methods']
+             and 0 <= slot < len(owners[cid]['method_ids'])
              and owners[cid]['method_ids'][slot] == uid and row['class_id'] == cid
              and row['source_sha256'] == m['Class_SHA256'] and cached['id'] == uid
              and cached['name'] == m['name'] and cached['descriptor'] == m['descriptor']
              and cached['code_sha256'] == m['Code_SHA256'] == REPLAY.sha(bytes.fromhex(m['Code_hex']))
              and cached['stage'] == 'operand_verification' and cached['assembly_emitted'] is False
              and cached['assembly_unit'] is None, 'Original verifier rejection differs')
+        seen_symbols.add(symbol)
+        if uid in selected:
+            continue
+        symbol = f'boom_m{uid}'
         labels = {s['label'] for s in sites[uid]}
         imports = set(unit['imports'])
         need({s for s in imports if s.startswith('boom_batch_missing_class_')} == labels
              and labels.isdisjoint(known) and labels.isdisjoint(functions),
              'Missing-Class import inventory differs')
-        for name in imports - labels - known:
-            field = re.fullmatch(r'boom_s(\d+)_(\d+)', name)
-            need(field and any(f['index'] == int(field[2]) for f in
-                               selection['selected_classes'].get(int(field[1]), {}).get('fields', [])),
-                 'Additional replay dependency requires selection: ' + name)
         assembly = read_assembly(unit['assembly'])
         spans = SOURCE.procedure_spans(assembly)
         need(unit['complete_COFF_equal'] is True and unit['assembly']['digest']['sha256']
              == m['assembly_SHA256'] == REPLAY.sha(assembly)
              and sorted(unit['exports']) == sorted(spans) == [symbol, symbol + '_body']
-             and functions.keys().isdisjoint(spans) and not m['original_handlers'],
+             and functions.keys().isdisjoint(spans),
              'Replayed procedure or paired object differs')
+        pending_calls = set()
+        need(sources is not None or not m['original_handlers'], 'Original handler sources required')
+        if sources is not None:
+            need(uid not in handlers, 'Unexpected existing exception table')
+            text = assembly.decode('utf8').replace('\r\n', '\n')
+            FLOW.check_emission(m, sites[uid], text)
+            if m['original_handlers']:
+                handlers[uid] = FLOW.handler_table(sources, owners[cid], m, text)
+            else:
+                FLOW.original_code(sources, owners[cid], m)
+            roots = FLOW.roots([unit], known)
+            need(set(roots['classes']) <= selection['selected_classes'].keys()
+                 and set(roots['methods']) <= selected.keys(), 'Unselected replay class or method')
+            pending_calls = set(roots['calls'] + roots['literals'])
+            unprovided = pending_calls - functions.keys() - selection.get('selected_class_sites', {}).keys()
+            frontiers.extend(FLOW.unresolved_calls(m, text, unprovided))
+        for name in imports - labels - known - pending_calls:
+            if sources is not None and re.fullmatch(r'boom_(?:class|m)\d+', name):
+                continue  # Already checked against the selected class and method maps.
+            field = re.fullmatch(r'boom_s(\d+)_(\d+)', name)
+            need(field and any(f['index'] == int(field[2]) for f in
+                               selection['selected_classes'].get(int(field[1]), {}).get('fields', [])),
+                 'Additional replay dependency requires selection: ' + name)
         for name, (start, stop) in spans.items():
             functions[name] = assembly[start:stop].decode('utf8').replace('\r\n', '\n')
         selected[uid] = dict(class_id=cid, source_sha256=m['Class_SHA256'], code_sha256=m['Code_SHA256'],
@@ -177,4 +206,7 @@ def select_replays(selection, qualified, machine, classes, known, read_assembly)
                                   reason='Missing class requires independent classpath verification'))
     need(all(uid in selected and uid not in selection['selected_methods'] for uid in sites),
          'Expected one original rejection per missing-Class method')
-    return dict(selection, selected_methods=selected, functions=functions, frontiers=frontiers)
+    result = dict(selection, selected_methods=selected, functions=functions, frontiers=frontiers)
+    if handlers:
+        result['handler_data'] = handlers
+    return result

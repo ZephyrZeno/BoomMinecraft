@@ -12,7 +12,7 @@ API = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(API)
 
 
-def fixture(interface=False):
+def fixture(interface=False, *, code=None):
     def utf(value):
         raw = value.encode('utf8')
         return b'\1' + struct.pack('>H', len(raw)) + raw
@@ -21,7 +21,8 @@ def fixture(interface=False):
           utf('absent'), b'\14\0\12\0\6', b'\12\0\11\0\13']
     if interface:
         cp[-1] = b'\13\0\11\0\13'
-    code = b'\xb9\0\x0c\1\0\xb1' if interface else b'\xb8\0\x0c\xb1'
+    if code is None:
+        code = b'\xb9\0\x0c\1\0\xb1' if interface else b'\xb8\0\x0c\xb1'
     attribute = struct.pack('>HHI', 0, 0, len(code)) + code + b'\0\0\0\0'
     blob = (b'\xca\xfe\xba\xbe\0\0\0A' + struct.pack('>H', len(cp) + 1) + b''.join(cp)
             + struct.pack('>7H', 33, 2, 4, 0, 0, 1, 9)
@@ -78,6 +79,31 @@ END
         self.assertFalse(out['complete_classpath_negative_proven'])
         self.assertFalse(out['method_machine_admitted'])
         self.assertEqual(before, (self.report, self.requests, self.classes))
+
+    def literal(self, opcode, cp):
+        code = bytes([opcode]) + cp.to_bytes(1 if opcode == 18 else 2, 'big') + b'\x57\xb1'
+        self.blob, _ = fixture(code=code)
+        record = self.report['methods'][0]
+        record['original_code_bytes'] = len(code)
+        record['class_sha256'] = self.requests[0]['class_sha256'] = self.classes[0]['origin']['sha256'] = API.sha(self.blob)
+        record['method']['code_sha256'] = self.requests[0]['code_sha256'] = API.sha(code)
+        label = f'boom_batch_missing_class_0_{cp}_{opcode}'
+        self.asm = self.asm.replace(self.binding['label'], label)
+        self.binding.update(opcode=opcode, constant=cp, label=label, descriptor='p/Missing')
+
+    def test_ldc_and_ldc_w_require_original_class_constant(self):
+        for opcode in (18, 19):
+            self.literal(opcode, 9)
+            site, = self.qualify()['missing_class_call_sites']
+            self.assertEqual((site['PC'], site['binding']['opcode']), (0, opcode))
+            self.assertFalse(site['negative_proof_qualified'])
+
+    def test_ldc_rejects_missing_target_or_member_constant(self):
+        self.literal(18, 9)
+        self.binding['descriptor'] = 'Ljava/lang/Class;'
+        self.assertRaises(ValueError, self.qualify)
+        self.literal(19, 12)
+        self.assertRaises(ValueError, self.qualify)
 
     def test_changed_raw_source_is_rejected(self):
         self.blob = self.blob[:-1] + b'\1'

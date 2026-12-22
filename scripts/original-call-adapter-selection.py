@@ -21,6 +21,7 @@ def _load(name):
 DISPATCH = _load('original-dispatch-retained-table-source')
 T = DISPATCH.T
 CONCAT = _load('original-concat-data-source')
+FLOW = _load('original-resolution-flow')
 require = T.require
 MAPS = ('selected_dispatch_sites', 'selected_dispatch_tables', 'selected_dispatch_data_sha256',
         'selected_String_concat_sites', 'selected_concat_data_sha256', 'selected_function_sha256',
@@ -37,13 +38,14 @@ def _digest(text):
 def _adapter_instructions(method, ops):
     """A straight-line replay can terminate at a missing class resolution.
 
-    The resolution call has its own symbol. No invocation in the tail can
-    supply an ordinary adapter. Any branch or exception handler requires a
-    separate control-flow proof before accepting partial instruction coverage.
+    The resolution call has its own symbol. For methods with handlers,
+    independently walk normal and exceptional edges from the original Code.
     """
     pcs = method['emitted_PCs']
     if pcs == [op['pc'] for op in ops]:
         return ops
+    if method.get('original_handlers') or 'reference_maps' in method:
+        return FLOW.reachable(method)[0]
     n = len(pcs)
     require(0 < n < len(ops) and pcs == [op['pc'] for op in ops[:n]]
             and method.get('original_handlers') == []
@@ -62,6 +64,36 @@ def _adapter_instructions(method, ops):
     return []
 
 
+def _live_bindings(method, ops, active, wanted):
+    """A CP entry can be invoked from both a dead tail and a reachable catch."""
+    if len(ops) == len(active) or not active:
+        return method['bindings']
+    live = set(method['emitted_PCs'])
+    labels = Counter()
+    surviving = Counter()
+    for op in ops:
+        opcode = op['opcode']
+        if opcode not in (182, 185, 186):
+            continue
+        cp = op['operand']['Interface']['constant'] if opcode == 185 else op['operand']['Constant']
+        name = f"boom_batch_call_{method['Class']}_{cp}_{opcode}"
+        if name in wanted:
+            labels[name] += 1
+            if op['pc'] in live:
+                surviving[name] += 1
+    seen, examples, rows = Counter(), {}, []
+    for binding in method['bindings']:
+        name = binding['label']
+        if name not in wanted:
+            continue
+        require(examples.setdefault(name, binding) == binding, 'Conflicting partial caller binding')
+        seen[name] += 1
+        if seen[name] <= surviving[name]:
+            rows.append(binding)
+    require(seen == labels, 'Partial caller binding count differs from original Code')
+    return rows
+
+
 def requests(methods, missing):
     """One record per new symbol with one binding for each original call PC."""
     wanted = set(missing)
@@ -74,7 +106,9 @@ def requests(methods, missing):
                 'Repeated caller or changed original Code')
         callers.add(uid)
         bound = Counter()
-        for item in method['bindings']:
+        ops = list(T.C.I.stream(body))
+        active = _adapter_instructions(method, ops)
+        for item in _live_bindings(method, ops, active, wanted):
             label = item['label']
             if label not in wanted:
                 continue
@@ -98,8 +132,7 @@ def requests(methods, missing):
                     'Conflicting uses of one constant-pool entry')
             row['callers'].add(uid)
             bound[label] += 1
-        ops = list(T.C.I.stream(body))
-        for op in _adapter_instructions(method, ops):
+        for op in active:
             opcode = op['opcode']
             if opcode not in (182, 185, 186):
                 continue

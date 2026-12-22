@@ -356,6 +356,9 @@ enum Binary {
 #[derive(Debug, Clone)]
 enum Op {
     Nop,
+    /// A constant pool reference to an existing class with an incomplete hierarchy.
+    /// No execution path, including an exception edge, may reach this instruction.
+    UnlinkedHierarchy(String),
     Constant(Type, u64),
     ExternalCall(String, Signature, bool),
     /// Resolve an absent CP owner at this instruction, before a null check.
@@ -2521,6 +2524,7 @@ fn verify_method_with_links(
         let mut frame = before.clone();
         let result = (|| -> Result<()> {
             match &inst.op {
+                Op::UnlinkedHierarchy(error) => bail!("{error}"),
                 Op::CheckCast(_, ty) => {
                     pop(&mut frame, Type::AnyRef)?;
                     frame.stack.push(*ty);
@@ -3501,6 +3505,18 @@ impl PreparedMethod {
     }
 }
 
+/// Symbolic operands are decoded in bytecode order, before we have verifier
+/// frames. A prior resolution failure can make a later optional dependency
+/// unreachable. Only defer the catalog's hierarchy error to the frame walk.
+fn verify_hierarchy_on_use(operation: Result<Op>) -> Result<Op> {
+    match operation {
+        Err(error) if error.is::<super::batch_catalog::UnlinkedHierarchy>() => {
+            Ok(Op::UnlinkedHierarchy(format!("{error:#}")))
+        }
+        other => other,
+    }
+}
+
 /// Resolve portable IR operands into the same typed operations used by MASM
 /// generation. Runtime/native bindings may stay external, never become stubs.
 pub(super) fn prepare_symbolic_method(
@@ -3625,7 +3641,7 @@ pub(super) fn prepare_symbolic_method(
                 };
                 Op::Constant(Type::I32, value as u32 as u64)
             }
-            0x12..=0x14 | 0xb2..=0xba => reference()?,
+            0x12..=0x14 | 0xb2..=0xba => verify_hierarchy_on_use(reference())?,
             0x15..=0x18 => Op::Load(Type::from_opcode(op - 0x15), local()?),
             0x19 | 0x2a..=0x2d => Op::Load(Type::AnyRef, local()?),
             0x1a..=0x29 => Op::Load(Type::from_opcode((op - 0x1a) / 4), local()?),
@@ -3736,7 +3752,9 @@ pub(super) fn prepare_symbolic_method(
                 if let Some((label, _)) = links.deferred_class(name, raw.constant().unwrap(), op)? {
                     Op::ResolutionFailure(label, vec![], false)
                 } else {
-                    Op::NewLinkedObject(links.allocate_class(class, name)?)
+                    verify_hierarchy_on_use(
+                        links.allocate_class(class, name).map(Op::NewLinkedObject),
+                    )?
                 }
             }
             0xbc => {
@@ -3978,6 +3996,7 @@ fn emit_prepared_function(
         }
         let mut emit = |text: String| lines.push(format!("    {text}"));
         match &inst.op {
+            Op::UnlinkedHierarchy(error) => bail!("Unverified instruction at {}: {error}", inst.pc),
             Op::Nop => (),
             Op::RequireNonNull => {
                 emit(format!("cmp {}, 0", stack(depth - 1)));
@@ -6020,10 +6039,14 @@ fn emit_prepared_function(
                 "    call boom_exception_take32".into(),
                 format!("    mov {}, rax", memory(stack_base, true)),
             ]);
+            // The matcher reads the original ordered table. Every protected
+            // instruction with a frame also gives its handlers a frame. Rows
+            // covering only dead code cannot match an emitted bytecode PC.
             for pc in code
                 .handlers
                 .iter()
                 .map(|h| h.handler_pc)
+                .filter(|pc| frames.contains_key(&usize::from(*pc)))
                 .collect::<BTreeSet<_>>()
             {
                 lines.push(format!(

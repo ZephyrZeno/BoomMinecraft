@@ -144,6 +144,20 @@ pub struct Catalog {
     ancestors: Vec<BTreeSet<usize>>,
     pub type_mentions: Vec<(String, String)>,
 }
+
+/// The class exists, but its superclass or interface graph could not be linked.
+/// Keep this distinct from a missing constant, invalid opcode or access error.
+#[derive(Debug)]
+pub(super) struct UnlinkedHierarchy(String);
+
+impl std::fmt::Display for UnlinkedHierarchy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnlinkedHierarchy {}
+
 #[derive(Debug, Serialize)]
 pub struct Layout {
     pub class_id: usize,
@@ -547,11 +561,9 @@ impl Catalog {
 impl Metadata for Catalog {
     fn class_view(&self, id: usize) -> Result<(&ClassKey, u16, Option<usize>, &[usize])> {
         let node = self.nodes.get(id).context("Invalid nominal class ID")?;
-        ensure!(
-            node.hierarchy_error.is_none(),
-            "{}",
-            node.hierarchy_error.as_deref().unwrap_or("")
-        );
+        if let Some(error) = &node.hierarchy_error {
+            bail!(UnlinkedHierarchy(error.clone()));
+        }
         Ok((&node.key, node.access, node.superclass, &node.interfaces))
     }
     fn methods(&self, id: usize) -> Result<&[Method]> {

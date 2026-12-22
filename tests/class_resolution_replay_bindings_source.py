@@ -135,6 +135,24 @@ class ReplaySelectionTests(unittest.TestCase):
         self.unit['imports'].append('boom_m8')
         with self.assertRaises(ValueError): self.select()
 
+    def test_initializer_body_and_entry_only_replay_once(self):
+        method = self.qualified['original_methods'][0]
+        self.cached['name'] = method['name'] = '<clinit>'
+        entry = self.selection['frontiers'][-1]
+        body = copy.deepcopy(entry)
+        body['symbol'] += '_body'
+        for rows in ([body], [entry, body], [body, entry]):
+            self.selection['frontiers'] = list(rows)
+            result = self.select()
+            self.assertEqual(len(result['frontiers']), 1)
+            self.assertEqual(set(result['functions']), {'boom_m0', 'boom_m0_body'})
+        body['method']['code_sha256'] = 'b' * 64
+        self.assertRaises(ValueError, self.select)
+
+    def test_ordinary_method_body_cannot_replace_an_entry_rejection(self):
+        self.selection['frontiers'][-1]['symbol'] += '_body'
+        self.assertRaises(ValueError, self.select)
+
     def test_changed_rejection_or_duplicate_must_fail(self):
         for key, value in [('id', 1), ('name', 'other'), ('stage', 'native'),
                            ('code_sha256', '0' * 64), ('assembly_emitted', True)]:

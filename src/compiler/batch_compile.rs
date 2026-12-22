@@ -1076,6 +1076,14 @@ mod tests {
                 header["origin"]["binary_name"] = serde_json::json!(name.replace('/', "."));
                 headers.push(serde_json::from_value(header).unwrap());
             }
+            // This class is present, but cannot be linked without its optional interface.
+            let mut optional = root.clone();
+            optional["class_id"] = serde_json::json!(headers.len());
+            optional["name"] = serde_json::json!("p/Optional");
+            optional["origin"]["loader"] = serde_json::json!("vanilla-application");
+            optional["origin"]["binary_name"] = serde_json::json!("p.Optional");
+            optional["interfaces"] = serde_json::json!(["p/Unavailable"]);
+            headers.push(serde_json::from_value(optional).unwrap());
         }
         let catalog = Catalog::new(headers).unwrap();
         let universe = Universe::new(&catalog).unwrap();
@@ -1089,6 +1097,15 @@ mod tests {
         code: &[u8],
         field: Option<(&str, u16)>,
         catches: bool,
+    ) -> Vec<u8> {
+        let handlers: &[[u16; 4]] = if catches { &[[0, 4, 5, 18]] } else { &[] };
+        deferred_fixture_with_handlers(descriptor, code, field, handlers)
+    }
+    fn deferred_fixture_with_handlers(
+        descriptor: &str,
+        code: &[u8],
+        field: Option<(&str, u16)>,
+        handlers: &[[u16; 4]],
     ) -> Vec<u8> {
         let utf = |text: &str| {
             let mut row = vec![1];
@@ -1114,8 +1131,14 @@ mod tests {
             vec![12, 0, 13, 0, 14],
             vec![9, 0, 2, 0, 15],
         ];
-        if catches {
-            cp.extend([utf("java/lang/LinkageError"), vec![7, 0, 17]]);
+        if !handlers.is_empty() {
+            cp.extend([
+                utf("java/lang/LinkageError"),
+                vec![7, 0, 17],
+                utf("p/Optional"),
+                vec![7, 0, 19],
+                vec![10, 0, 20, 0, 11],
+            ]);
         }
         let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];
         bytes.extend(((cp.len() + 1) as u16).to_be_bytes());
@@ -1133,15 +1156,13 @@ mod tests {
         for value in [1u16, 9, 5, 6, 1, 7] {
             bytes.extend(value.to_be_bytes());
         }
-        bytes.extend((12 + code.len() as u32 + if catches { 8 } else { 0 }).to_be_bytes());
+        bytes.extend((12 + code.len() as u32 + 8 * handlers.len() as u32).to_be_bytes());
         bytes.extend([0, 16, 0, 16]);
         bytes.extend((code.len() as u32).to_be_bytes());
         bytes.extend(code);
-        bytes.extend(u16::from(catches).to_be_bytes());
-        if catches {
-            for value in [0u16, 4, 5, 18] {
-                bytes.extend(value.to_be_bytes());
-            }
+        bytes.extend((handlers.len() as u16).to_be_bytes());
+        for value in handlers.iter().flatten() {
+            bytes.extend(value.to_be_bytes());
         }
         bytes.extend([0, 0, 0, 0]);
         bytes
@@ -1261,6 +1282,94 @@ mod tests {
         assert!(asm.contains("DWORD 0, 4, 5, 0\n    QWORD OFFSET boom_t4"));
         assert!(asm.contains("boom_m776_body_L5:") && asm.contains("call boom_exception_match32"));
         assert!(asm.contains("call boom_exception_materialize"));
+    }
+    #[test]
+    fn terminal_resolution_preserves_table_but_branches_only_to_emitted_handlers() {
+        let code = [
+            0x1a, 0xb8, 0, 12, // p/Missing.call always fails resolution
+            0xbb, 0, 20, 0x57, 0xb8, 0, 21, 0xac, // p/Optional in dead fallthrough
+            0x57, 0x04, 0xac, // reachable handler at 12
+            0x57, 0x05, 0xac, // dead handler at 15
+        ];
+        let handlers = [[0, 4, 12, 18], [4, 12, 15, 0], [15, 16, 15, 0]];
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(
+            deferred_fixture_with_handlers("(I)I", &code, None, &handlers),
+            true,
+        );
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+        let (asm, _) =
+            numeric::emit_prepared_linked_function(&source, 0, 779, &env, &prepared).unwrap();
+        let (module, _, _) = Symbols::new().unwrap().module(&asm);
+        assert!(module.contains("call boom_batch_missing_class_1_12_184"));
+        assert!(module.contains("boom_handlers779 DWORD 045584348h, 1, 3, 0"));
+        assert!(module.contains("DWORD 4, 12, 15, 0"));
+        assert!(module.contains("DWORD 15, 16, 15, 0"));
+        assert!(module.contains("je boom_m779_body_L12"));
+        assert!(module.contains("boom_m779_body_L12:"));
+        assert!(!module.contains("boom_m779_body_L15"));
+        assert!(!module.contains("boom_m779_body_L4"));
+    }
+    #[test]
+    fn handler_reached_from_another_handler_keeps_its_label() {
+        let code = [0x1a, 0xb8, 0, 12, 0xac, 0xbf, 0x57, 0x04, 0xac];
+        let handlers = [[0, 4, 5, 18], [5, 6, 6, 0], [6, 7, 6, 0]];
+        let (source, unit, catalog, universe, layouts) = fixture_bytes(
+            deferred_fixture_with_handlers("(I)I", &code, None, &handlers),
+            true,
+        );
+        let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+        let prepared = numeric::prepare_symbolic_method(&source, 0, &unit, &env).unwrap();
+        let (asm, _) =
+            numeric::emit_prepared_linked_function(&source, 0, 780, &env, &prepared).unwrap();
+        for pc in [5, 6] {
+            assert!(asm.contains(&format!("boom_m780_body_L{pc}:")));
+            assert_eq!(
+                asm.matches(&format!("je boom_m780_body_L{pc}\n")).count(),
+                1
+            );
+        }
+    }
+    #[test]
+    fn unlinked_hierarchy_is_an_error_on_normal_and_exceptional_edges() {
+        for (code, target, pc) in [
+            // ifeq reaches new even though the other path terminates at p/Missing.call.
+            (
+                &[
+                    0x1a, 0x99, 0, 8, 0x1a, 0xb8, 0, 12, 0xac, 0xbb, 0, 20, 0x57, 0x03, 0xac, 0xbf,
+                ][..],
+                15,
+                9,
+            ),
+            (
+                &[0x1a, 0xb8, 0, 12, 0xac, 0x57, 0xbb, 0, 20, 0x57, 0x03, 0xac][..],
+                5,
+                6,
+            ),
+            (
+                &[0x1a, 0xb8, 0, 12, 0xac, 0x57, 0x1a, 0xb8, 0, 21, 0xac][..],
+                5,
+                7,
+            ),
+        ] {
+            let (source, unit, catalog, universe, layouts) = fixture_bytes(
+                deferred_fixture_with_handlers("(I)I", code, None, &[[0, 4, target, 18]]),
+                true,
+            );
+            let env = Environment::new(&catalog, &universe, &layouts, 1, 0);
+            let err = numeric::prepare_symbolic_method(&source, 0, &unit, &env)
+                .err()
+                .unwrap();
+            let diagnostic = format!("{err:#}");
+            assert!(
+                diagnostic.contains(&format!("bytecode {pc}")),
+                "{diagnostic}"
+            );
+            assert!(
+                diagnostic.contains("Definition required: p/Unavailable"),
+                "{diagnostic}"
+            );
+        }
     }
     #[test]
     fn deferred_class_literal_allocation_and_array_resolve_at_their_original_pc() {
