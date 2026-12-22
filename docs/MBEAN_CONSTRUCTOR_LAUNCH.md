@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 通过迭代器检查，进入行视图转换（v1347）
+
+三次隔离的无账号 `nogui` 启动都通过了此前 `AbstractCollection.toArray()` 中的 `hasNext()` 调用，进入 `Maps$3.transform()`。在字节码偏移 6 调用 Guava 的 `Function.apply()` 时，三次均触发诊断 62325，目标为 `StandardTable$RowMap$EntrySet$1.apply(Object)`。
+
+三次均进入原版 `Main`，就绪类数分别为 3,403、3,402 和 3,403。每次跟踪的 1,401 次原生分配均已释放。进程以 86 退出，无超时，未使用 JVM 回退。服务端尚未就绪，未创建世界或启动客户端。
+
+下一批包含两个 `apply()` 方法。返回 `Object` 的桥接方法转发给返回 `Map` 的实现，后者沿三个字段取得表格并调用 `StandardTable.row()`。两者的 21 字节原始代码共 11 个字节码位置，已生成汇编并通过成对目标文件检查。两个虚调用对应两张分派表，共 5 行，尚待链接并重新启动验证。
+
 ## 完成迭代器创建，停在数组填充前的首次检查（v1346）
 
 三次隔离的无账号 `nogui` 启动都通过了上一轮的条目迭代器创建，回到 `java.util.AbstractCollection.toArray()`。在字节码偏移 22 调用 `Iterator.hasNext()` 时，三次均触发诊断 62512，目标为 Guava 的 `TransformedIterator.hasNext()`。本轮没有观察到偏移 39 的 `next()` 执行。

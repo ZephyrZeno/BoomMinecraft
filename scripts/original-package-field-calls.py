@@ -11,8 +11,8 @@ FIELDS = INHERITED.FIELDS
 require = FIELDS.require
 
 
-def plan(method, sources, layouts, maps):
-    """Qualify external, nonprivate instance fields against both physical layouts."""
+def plan(method, sources, layouts, maps, *, include_caller=False):
+    """Resolve inherited fields on other receivers and optionally fields on the caller itself."""
     cid, slot = method['Class'], method['declared_slot']
     caller = sources.classes[cid]
     loader = caller['origin']['loader']
@@ -39,23 +39,23 @@ def plan(method, sources, layouts, maps):
         if index not in constants:
             member = raw.member(index)
             receiver, source = INHERITED._class(sources, loader, member['owner'])
-            require(receiver != caller, 'Expected an external receiver')
+            require(include_caller or receiver != caller, 'Expected an external receiver')
             layout = register(receiver, source)[2]
             declaring, original, chain = INHERITED._declaring(sources, receiver, member)
-            require(len(chain) > 1, 'Expected an inherited declaration')
+            require(receiver == caller or len(chain) > 1, 'Expected an inherited declaration')
             register(declaring, original)
             constants[index] = dict(member, owner=declaring['name']), member['owner'], layout, chain
         return constants[index][0]
 
     view = SimpleNamespace(methods=raw.methods, code=raw.code, member=resolve)
     sites = FIELDS._plan(method, view, maps, owners.get)
-    require(sites, 'Expected external field uses')
+    require(any(constants[site['constant']][3][0] != cid for site in sites), 'Expected external field uses')
     records = {row['id']: row['rows'] for row in maps}
     for site in sites:
         _, name, layout, chain = constants[site['constant']]
         _, owner, _, slots, _ = owners[site['field']['owner']]
         index = site['index']
-        require(not owner.fields[index]['access'] & 2, 'Private external field')
+        require(chain[-1] == cid or not owner.fields[index]['access'] & 2, 'Private external field')
         actual = [f for f in layout['fields'] if f['member'] == slots[index]['member']]
         width = site['storage_bytes']
         require(len(actual) == 1 and actual[0]['reference'] is site['reference']

@@ -1,4 +1,4 @@
-"""Bind reference-only straight-line bytecode to its operand slots in a linked Win64 body."""
+"""Bind straight-line reference transfers and forwarded predicates to linked Win64 stack slots."""
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -23,7 +23,8 @@ def plan(method, calls, fields, objects):
     """Use declared argument counts and stack effects, never frame offsets from the assembly."""
     code = bytes.fromhex(method['Code_hex'])
     uid, locals_ = method['UID'], method['max_locals']
-    args, result = signature(method['descriptor'])
+    predicate = method['descriptor'] == '()Z'
+    args, result = (0, 1) if predicate else signature(method['descriptor'])
     require(code and not method['access'] & 0x520 and not method['original_handlers']
             and not method['deferred_types'] and hashlib.sha256(code).hexdigest() == method['Code_SHA256']
             and locals_ == args + int(not method['access'] & 8), 'Wrong original method or argument frame')
@@ -42,12 +43,15 @@ def plan(method, calls, fields, objects):
         elif op == 89:
             require(depth and edge is None, 'Invalid reference duplication')
             source = locals_ + depth - 1
-        elif op in (176, 177):
-            require(pc + 1 == len(code) and depth == result == int(op == 176) and edge is None,
+        elif op in (172, 176, 177):
+            require(pc + 1 == len(code) and depth == result == int(op != 177) and edge is None
+                    and (op == 172) == predicate
+                    and (not predicate or rows and rows[-1]['opcode'] in (182, 185)
+                         and rows[-1]['edge']['member']['descriptor'] == '()Z'),
                     'Invalid return or remaining operands')
             pop, push = result, 0
         else:
-            require(op in (180, 181, 183, 184, 185, 187) and edge is not None, 'Unsupported reference operation')
+            require(op in (180, 181, 182, 183, 184, 185, 187) and edge is not None, 'Unsupported reference operation')
             size = 5 if op == 185 else 3
             require(pc + size <= len(code) and edge['end_PC'] == pc + size
                     and int.from_bytes(code[pc+1:pc+3], 'big') == edge['constant'] > 0,
@@ -61,14 +65,21 @@ def plan(method, calls, fields, objects):
                 pop, push = (1, 1) if op == 180 else (2, 0)
             else:
                 require(edge in calls and edge['opcode'] == op, 'Different call site')
-                pop, push = signature(edge['member']['descriptor'])
+                desc = edge['member']['descriptor']
+                if desc == '()Z':
+                    require(predicate and op in (182, 185) and code[pc+size:] == b'\xac',
+                            'Expected immediate return of the boolean result')
+                    pop, push = 0, 1
+                else:
+                    pop, push = signature(desc)
                 pop += int(op != 184)
                 require(0 < pop <= 8, 'Unsupported Win64 argument block')
-                if op == 185:
-                    require(edge['kind'] == 'interface-dispatch' and edge['member']['interface']
-                            and code[pc+3:pc+5] == bytes((pop, 0))
-                            and edge['label'] == f"boom_batch_call_{method['Class']}_{edge['constant']}_185",
-                            'Wrong interface argument count or binding')
+                if op in (182, 185):
+                    dispatch = 'interface-dispatch' if op == 185 else 'virtual-dispatch'
+                    require(edge['kind'] == dispatch and edge['member']['interface'] is (op == 185)
+                            and (op != 185 or code[pc+3:pc+5] == bytes((pop, 0)))
+                            and edge['label'] == f"boom_batch_call_{method['Class']}_{edge['constant']}_{op}",
+                            'Wrong dispatch argument count or binding')
                 else:
                     require(edge['kind'] in ('original-code', 'selected')
                             and edge['label'] == 'boom_m' + str(edge['target'])
@@ -82,7 +93,7 @@ def plan(method, calls, fields, objects):
         depth += push
         peak = max(peak, depth)
         pc += size
-    require(not by_pc and not depth and peak == method['max_stack'] and rows[-1]['opcode'] in (176, 177)
+    require(not by_pc and not depth and peak == method['max_stack'] and rows[-1]['opcode'] in (172, 176, 177)
             and [r['PC'] for r in rows] == method['emitted_PCs'], 'Incomplete operand stack plan')
     return rows
 
@@ -106,10 +117,10 @@ def store(slot):
 def _invoke(body, lo, at, hi, row, uid, throw):
     pc, slot = row['PC'], row['slot']
     context = hx('4c8b542430')
-    if row['opcode'] == 185:
+    if row['opcode'] in (182, 185):
         stamp = hx('41c74204') + word(pc) + hx('41c74208') + word(uid)
         check = context + stamp + mem('4883bc24', slot) + b'\x00'
-        require(body[lo:lo+len(check)] == check, 'Wrong interface receiver slot')
+        require(body[lo:lo+len(check)] == check, 'Wrong dispatch receiver slot')
         lo, nonnull = CHAIN._branch(body, lo+len(check), True)
         error = context + hx('41c702 04000000') + stamp
         require(body[lo:lo+len(error)] == error, 'Wrong receiver error')
@@ -141,7 +152,9 @@ def _field(body, lo, at, hi, row, uid, throw):
 def verify(image, symbols, material, method, assembly, calls, fields, objects, steps):
     """Check data movement after the linked call and allocation targets have been verified."""
     rows = plan(method, calls, fields, objects)
-    require(len(rows) >= 2 and steps, 'Expected reference operations with calls')
+    identity = (method['access'] & 8 and method['descriptor'] == '(Ljava/lang/Object;)Ljava/lang/Object;'
+                and method['Code_hex'] == '2ab0')
+    require(len(rows) >= 2 and (steps or identity), 'Expected a call or a static reference identity')
     uid = method['UID']
     start = symbols[f'boom_m{uid}_body']
     end, = [hi for lo, hi, _ in material['runtime_functions'] if lo == start]
@@ -150,7 +163,10 @@ def verify(image, symbols, material, method, assembly, calls, fields, objects, s
     trace = 216 + 8 * (method['max_locals'] + method['max_stack'])
     last = rows[-1]
     pos = spans[rows[-2]['PC']][2]
-    result = load(last['slot']) if last['pop'] else hx('33c0')
+    if last['opcode'] == 172:
+        result = mem('8b8424', last['slot']) + hx('83e001')
+    else:
+        result = load(last['slot']) if last['pop'] else hx('33c0')
     tail = hx('c78424') + word(trace) + word(last['PC']) + result + hx('eb0c')
     throw = pos + len(tail)
     require(body[pos:throw] == tail and len(body) >= throw+20
