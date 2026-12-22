@@ -57,6 +57,123 @@ def operations(blob):
     return list(STATIC.C.I.stream(raw.code(raw.methods[-1])['bytes']))
 
 
+def predicate(captures=None, args=None):
+    captures = [SET, 'I', OBJECT, 'I'] if captures is None else captures
+    args = ['I'] * 3 if args is None else args
+    sam = '(' + ''.join(args) + ')Z'
+    impl = dict(owner='p/Host', name='check', descriptor='(' + ''.join(captures + args) + ')Z')
+    return dict(rule=STATIC.E.RULE, host=dict(name='p/Host', class_id=10),
+                interface=dict(name='p/Predicate', class_id=11), generated_name='p/Host$$Predicate',
+                captures=captures, capture_layout=STATIC.E.capture_layout(captures),
+                factory_descriptor='(' + ''.join(captures) + ')Lp/Predicate;',
+                sam_name='check', sam_arguments=args, sam_descriptor=sam, sam_result='Z',
+                instantiated_arguments=list(args), instantiated_descriptor=sam, instantiated_result='Z',
+                implementation_arguments=captures + args, implementation_result='Z',
+                implementation=dict(impl, reference_kind=6, interface=False),
+                implementation_member=dict(impl, access=0x100a, method=17, class_id=10,
+                                           code_sha256='c' * 64, class_sha256='d' * 64),
+                primitive_type_adaptation='exact_descriptor_identity_only',
+                ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False, class_sha256='d' * 64))
+
+
+class PrimitivePredicates(unittest.TestCase):
+    profile = FACTORIES.M.STATIC.F
+
+    def test_mixed_captures_keep_declaration_order_and_reference_prefix(self):
+        p = predicate()
+        self.assertTrue(self.profile.exact_predicate(p))
+        self.assertTrue(METADATA._supported(p))
+        layout = FACTORIES.PROFILE.capture_layout(p)
+        self.assertEqual([f['offset'] for f in layout['fields']], [0, 16, 8, 20])
+        self.assertEqual((layout['reference_prefix'], layout['payload_bytes']), (2, 24))
+        blob = FACTORIES.PROFILE.generated_class(p)
+        self.assertTrue(FACTORIES.PROFILE.semantics(blob, p)['verified'])
+        raw, ops = STATIC.C.I.Source(blob), operations(blob)
+        self.assertEqual([op['opcode'] for op in ops], [42, 180] * 4 + [21] * 3 + [184, 172])
+        self.assertEqual([op['operand']['Local'] for op in ops if op['opcode'] == 21], [1, 2, 3])
+        self.assertEqual([raw.member(op['operand']['Constant'])['name'] for op in ops if op['opcode'] == 180],
+                         ['c0', 'c1', 'c2', 'c3'])
+        self.assertEqual(raw.member(ops[-2]['operand']['Constant'])['descriptor'], p['implementation']['descriptor'])
+
+    def test_exact_boolean_locals_and_field_width(self):
+        p = predicate(['Z', OBJECT, 'I'], ['Z', 'I'])
+        self.assertTrue(self.profile.exact_predicate(p))
+        fields = p['capture_layout']['fields']
+        self.assertEqual([(f['storage_bytes'], f['offset']) for f in fields], [(1, 12), (8, 0), (4, 8)])
+        self.assertEqual(ASSEMBLY.BASE.field_store(fields[0]), ' and eax,1\n mov BYTE PTR [r14+12],al\n')
+        self.assertEqual(ASSEMBLY.BASE.argument_load('Z', 8), ' mov eax,DWORD PTR [r12+8]\n and eax,1\n')
+        self.assertTrue(FACTORIES.PROFILE.semantics(FACTORIES.PROFILE.generated_class(p), p)['verified'])
+
+    def test_constructor_and_target_cells_are_bounded_separately(self):
+        for captures, args, accepted in [(0, 1, True), (0, 15, True), (0, 16, False), (5, 0, False),
+                                          (13, 3, True), (14, 3, False), (15, 1, True), (16, 1, False)]:
+            p = predicate([OBJECT] * captures, ['I'] * args)
+            with self.subTest(captures=captures, args=args):
+                self.assertEqual(self.profile.exact_predicate(p), accepted)
+                if accepted:
+                    self.assertLessEqual(ASSEMBLY.marshal_bounds(p)['argv_end_exclusive'], 192)
+
+    def test_reject_changed_descriptors_and_primitive_adaptation(self):
+        p = predicate()
+        for bad in (predicate(['J']), predicate(args=['F']), predicate(args=[OBJECT]),
+                    dict(p, sam_descriptor='(IZI)Z'), dict(p, instantiated_descriptor='(III)I'),
+                    dict(p, instantiated_arguments=['I', 'Z', 'I']), dict(p, sam_result='I'),
+                    dict(p, implementation_result='I'), dict(p, instantiated_result=OBJECT),
+                    dict(p, implementation_arguments=p['implementation_arguments'][::-1]),
+                    dict(p, primitive_type_adaptation='box'), dict(p, factory_descriptor='()Lp/Predicate;'),
+                    dict(p, capture_layout=STATIC.E.capture_layout(['I', SET, OBJECT, 'I']))):
+            with self.subTest(descriptor=bad['factory_descriptor']):
+                self.assertFalse(self.profile.exact_predicate(bad))
+                self.assertFalse(METADATA._supported(bad))
+
+    def test_original_static_body_and_ordinary_lookup_required(self):
+        p = predicate()
+        for group, key, value in [('implementation', 'reference_kind', 5), ('implementation', 'interface', True),
+                                  ('implementation_member', 'owner', 'p/Other'), ('implementation_member', 'name', 'x'),
+                                  ('implementation_member', 'access', 2), ('implementation_member', 'access', 0x108),
+                                  ('implementation_member', 'access', 0x408), ('implementation_member', 'code_sha256', None),
+                                  ('ordinary_target', 'CallerSensitive', True), ('ordinary_target', 'class_sha256', 'other'),
+                                  ('ordinary_target', 'signature_polymorphic', True)]:
+            with self.subTest(group=group, key=key, value=value):
+                self.assertFalse(self.profile.exact_predicate(dict(p, **{group: dict(p[group], **{key: value})})))
+
+    def test_scalar_type_ids_are_distinct_from_reference_bindings(self):
+        p = predicate()
+        layout = p['capture_layout']
+        record = dict(type_id=20, contract=p, object_constructor=dict(class_id=1),
+                      layout=dict(layout, fields=[dict(f, id=i) for i, f in enumerate(layout['fields'])]))
+        ids = {OBJECT: 1, SET: 2, 'I': 3, 'Z': 4}
+        original = [dict(name='java/lang/Object', type_id=1), dict(name='java/util/Set', type_id=2)]
+        evidence = dict(original_classes=original, original_array_types=[],
+                        per_record={'20': dict(host_type_id=10, interface_type_id=11, type_ids=ids)})
+        bindings = {'p/Host$$Predicate': 20, 'java/lang/Object': 1, 'p/Predicate': 11, 'p/Host': 10}
+        self.assertEqual(METADATA.check_bindings(record, bindings, evidence), bindings)
+        for change in ({'I': None}, {'I': True}, {'I': 2}, {'I': 11}, {'Z': 3}, {'Z': -1}, {SET: 1}):
+            with self.subTest(change=change), patch.dict(ids, change), self.assertRaises(ValueError):
+                METADATA.check_bindings(record, bindings, evidence)
+
+    def test_return_pc_requires_ireturn(self):
+        p = predicate([], ['I', 'Z'])
+        blob = FACTORIES.PROFILE.generated_class(p)
+        raw = STATIC.C.I.Source(blob)
+        code = raw.code(raw.methods[-1])['bytes']
+        methods = [dict(id=i, name=m['name'], descriptor=m['descriptor'],
+                        code_sha256=sha256(raw.code(m)['bytes']).hexdigest()) for i, m in enumerate(raw.methods, 40)]
+        body = (ASSEMBLY.BASE.pc_source(40, 1) + ' jmp lambda_m40_done\n'
+                + ASSEMBLY.BASE.pc_source(41, 4) + ' jmp lambda_m41_done\n jmp lambda_m42_done\n')
+        with TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.boom') as tmp:
+            path = Path(tmp) / 'Predicate.class'
+            record = dict(contract=p, methods=methods, layout=p['capture_layout'], class_file=dict(path=str(path)))
+            path.write_bytes(blob)
+            text, proof = ASSEMBLY._all_method_PCs(record, body)
+            self.assertTrue(proof['whole_PC_inverse'])
+            self.assertIn(ASSEMBLY.BASE.pc_source(42, len(code) - 1) + ' jmp lambda_m42_done', text)
+            for opcode in (173, 176, 177):
+                path.write_bytes(blob.replace(code, code[:-1] + bytes([opcode])))
+                with self.subTest(opcode=opcode), self.assertRaises(ValueError):
+                    ASSEMBLY._all_method_PCs(record, body)
+
+
 class StaticCallbacks(unittest.TestCase):
     def test_capture_layout_and_casts_precede_static_call(self):
         p = consumer()

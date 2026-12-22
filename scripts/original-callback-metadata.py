@@ -64,6 +64,8 @@ def _supported(plan):
         return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
+        if M.STATIC.F.exact_predicate(plan):
+            return True
         if _static_object_argument(plan):
             return True
         if static.reference_consumer(plan):
@@ -100,7 +102,18 @@ def check_bindings(record, bindings, normal):
         original.setdefault('L' + item['name'] + ';', set()).add(item['type_id'])
     for item in normal['original_array_types']:
         original.setdefault(item['name'], set()).add(item['id'])
+    predicate = M.STATIC.F.exact_predicate(plan)
+    if predicate:
+        scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'Z'}
+        for descriptor in scalars:
+            ident = types.get(descriptor)
+            require(type(ident) is int and ident >= 0 and ident not in bindings.values()
+                    and all(ident not in ids for ids in original.values())
+                    and all(other == descriptor or value != ident for other, value in types.items()),
+                    'Predicate scalar must have a distinct primitive type')
     for descriptor in plan['captures']:
+        if predicate and descriptor in ('I', 'Z'):
+            continue
         ident = types.get(descriptor)
         require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ()),
                 'Capture has no matching original class or array')

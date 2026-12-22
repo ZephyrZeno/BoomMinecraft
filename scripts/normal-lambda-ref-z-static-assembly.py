@@ -210,6 +210,10 @@ def _all_method_PCs(g, text):
         if name == g['contract']['sam_name'] and g['contract']['sam_result'] == 'J':
             check(method['descriptor'] in ('(J)J', '()J') and ops[-1]['opcode'] == 173,
                   'Expected an exact long return')
+        elif name == g['contract']['sam_name'] and g['contract']['sam_result'] == 'Z':
+            check(method['descriptor'] == declaration['descriptor'] == g['contract']['sam_descriptor']
+                  and method['descriptor'].endswith(')Z') and ops[-1]['opcode'] == 172,
+                  'Expected an exact boolean SAM with ireturn')
         elif name == g['contract']['sam_name'] and g['contract']['sam_result'] == 'I':
             comparator = (name == 'compare' and g['contract']['interface']['name'] == 'java/util/Comparator'
                           and method['descriptor'] == '(Ljava/lang/Object;Ljava/lang/Object;)I')

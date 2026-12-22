@@ -74,6 +74,16 @@ def body(g, sources):
         restored = restored[:at] + edit['before'] + restored[at + len(edit['after']):]
     check(restored == before, 'Complete maintained template inverse after typed argument PCs')
     capability = 'static-exact-long-unary-v1' if unary else 'static-exact-I-Z-SAM-reference-result-v1'
+    if p['sam_result'] == 'Z':
+        check(F.exact_predicate(p), 'Expected an exact integer or boolean predicate')
+        target = p['implementation_member']['method']
+        # A pending exception must leave before the low bit is published.
+        returned = (f' call boom_m{target}\n cmp DWORD PTR [rbx],0\n jne lambda_m{mid}_throw\n'
+                    f' cmp QWORD PTR [rbx+16],0\n jne lambda_m{mid}_throw\n'
+                    f' cmp DWORD PTR [rbx],0\n jne lambda_m{mid}_throw\n'
+                    ' and eax,1\n mov QWORD PTR [rsp+320],rax\n')
+        check(text.count(returned) == 1, 'Expected guarded and normalized predicate return')
+        capability = 'static-exact-I-Z-predicate-v1'
     if p['sam_result'] == 'V':
         check(F.OLD.F.interface_initializer_action(p), 'Unqualified void callback')
         capability = 'static-interface-initializer-action-v1'
