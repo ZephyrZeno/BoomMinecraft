@@ -5,8 +5,11 @@ constructors made visible by a newly selected class both require another pass.
 The caller supplies the original selector and its projected constructor directory.
 This module neither synthesizes Java implementations nor invokes the linker.
 """
+from collections import Counter
+from copy import deepcopy
 from hashlib import sha256
 import importlib.util
+import json
 from pathlib import Path
 import re
 
@@ -220,6 +223,41 @@ def advance_cohort(sources, previous, methods, units, cohort, replay, machine):
     return dict(requested=[*cohort['requested'], *wanted], added=wanted,
                 deferred=plan['deferred'], frontiers=cohort['frontiers'],
                 selection_complete=False, linked=False, executed=False)
+
+
+def replay_cohorts(sources, previous, methods, units, cohort, compile_batch, select):
+    """Compile successive Java batches until selection has no more bytecode to request.
+
+    compile_batch(plan) returns an original replay and its paired objects.
+    select(ids) reruns the same selector against the same linked program. This
+    loop adds methods only. Resolving native or dynamic sites is a separate
+    step, so a disappearing site would indicate a different input graph.
+    """
+    def sites(selection):
+        return Counter(json.dumps(row, sort_keys=True) for row in selection['frontiers'])
+
+    methods, units = list(methods), list(units)
+    rounds = []
+    pending = cohort_requests(sources, previous, methods, units, cohort)
+    while pending['requests']:
+        before = sites(cohort)
+        replay, machine = compile_batch(deepcopy(pending))
+        step = advance_cohort(sources, previous, methods, units, cohort, replay, machine)
+        requested = step['requested']
+        cohort = select(tuple(requested))
+        require(cohort['requested'] == requested and before <= sites(cohort),
+                'Different selector roots or missing call sites after replay')
+        methods.extend(replay['original_methods'])
+        units.extend(machine['units'])
+        following = cohort_requests(sources, previous, methods, units, cohort)
+        require(all(following['deferred'].get(uid) == row for uid, row in pending['deferred'].items()),
+                'Native declaration changed or disappeared during bytecode selection')
+        rounds.append(dict(added=step['added'], total=len(requested),
+                           remaining=len(following['requests'])))
+        pending = following
+
+    return dict(requested=list(cohort['requested']), rounds=rounds, deferred=pending['deferred'],
+                frontiers=cohort['frontiers'], selection_complete=False, linked=False, executed=False)
 
 
 def walk(roots, select, *, max_methods=4096):

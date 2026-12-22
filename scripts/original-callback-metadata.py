@@ -64,7 +64,8 @@ def _supported(plan):
         return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
-        if M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
+        if (M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)
+                or M.STATIC.F.exact_reference_result(plan)):
             return True
         if _static_object_argument(plan):
             return True
@@ -104,7 +105,8 @@ def check_bindings(record, bindings, normal):
         original.setdefault(item['name'], set()).add(item['id'])
     scalars = set()
     getter = CAPTURED.public_getter(plan)
-    if getter or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
+    factory = M.STATIC.F.exact_reference_result(plan)
+    if getter or factory or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'J', 'Z'}
         for descriptor in scalars:
             ident = types.get(descriptor)
@@ -120,21 +122,26 @@ def check_bindings(record, bindings, normal):
                 'Capture has no matching original class or array')
         if descriptor == 'L' + plan['host']['name'] + ';':
             require(ident == plan['host']['class_id'], 'Capture owner differs from the lookup class')
-    if getter or plan['implementation']['reference_kind'] in (7, 9):
+    instance = getter or plan['implementation']['reference_kind'] in (7, 9)
+    if instance:
         receiver = plan['implementation_arguments'][0] if getter else plan['captures'][0]
         owner = plan['implementation_member']['class_id']
         require(types[receiver] == owner, 'Captured receiver differs from its declaring class')
-        # The instance resolver emits one constraint per position, including
-        # the receiver and any reference result. Several may share a type.
+    if instance or factory:
+        # The original resolver emits one constraint per reference position.
+        # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
+        if factory:
+            descriptors = [t for t in descriptors if M.C.reference(t)]
         if M.C.reference(plan['implementation_result']):
             descriptors.append(plan['implementation_result'])
-        constraints = plan['reference_loader_constraints']
-        require(len(constraints) == len(descriptors), 'Missing or extra instance loader constraint')
+        constraints = plan.get('reference_loader_constraints', [])
+        require(len(constraints) == len(descriptors), 'Missing or extra callback loader constraint')
         for descriptor, constraint in zip(descriptors, constraints, strict=True):
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ())
                     and constraint['descriptor'] == descriptor
+                    and type(constraint['host_type_id']) is int and type(constraint['declaring_loader_type_id']) is int
                     and constraint['host_type_id'] == constraint['declaring_loader_type_id'] == ident,
-                    'Instance argument or result resolves to a different class or loader')
+                    'Callback argument or result resolves to a different class or loader')
     return CONSUMERS._bindings(record, bindings, normal)

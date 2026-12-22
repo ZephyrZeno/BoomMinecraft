@@ -54,8 +54,11 @@ class CohortRequests(unittest.TestCase):
 
     def batch(self):
         self.cohort['frontiers'] = [dict(kind='invokedynamic', symbol='pending')]
+        return self.compile_batch(self.collect())
+
+    def compile_batch(self, plan):
         methods, units = [], []
-        for req in self.collect()['requests']:
+        for req in plan['requests']:
             uid, digest = req['method_id'], f'{req["method_id"]:064x}'
             methods.append(dict(UID=uid, Class=req['class_id'], name=req['name'], descriptor=req['descriptor'],
                                 Class_SHA256=req['class_sha256'], Code_SHA256=req['code_sha256'],
@@ -70,6 +73,78 @@ class CohortRequests(unittest.TestCase):
 
     def advance(self, replay, machine):
         return X.advance_cohort(self.sources, self.previous, self.methods, self.units, self.cohort, replay, machine)
+
+    def run_cohorts(self, compile_batch, select):
+        return X.replay_cohorts(self.sources, self.previous, self.methods, self.units,
+                                self.cohort, compile_batch, select)
+
+    def select(self, roots):
+        result = copy.deepcopy(self.cohort)
+        result.update(requested=list(roots), lazy=['boom_m5'])
+        if 4 in roots:
+            result['methods']['4'] = dict(result['methods']['3'], name='work4')
+        else:
+            result['lazy'].append('boom_m4')
+        return result
+
+    def test_reselects_until_the_java_queue_is_empty(self):
+        self.cohort['frontiers'] = [dict(kind='invokedynamic', symbol='pending')]
+        self.cohort['lazy'].remove('boom_m4')
+        before = copy.deepcopy((self.cohort, self.methods, self.units))
+        calls = []
+
+        def compile_batch(plan):
+            calls.append([row['method_id'] for row in plan['requests']])
+            plan['deferred'].clear()
+            return self.compile_batch(plan)
+
+        result = self.run_cohorts(compile_batch, self.select)
+        self.assertEqual(calls, [[2, 3], [4]])
+        self.assertEqual(result['requested'], [1, 2, 3, 4])
+        self.assertEqual(result['rounds'], [dict(added=[2, 3], total=3, remaining=1),
+                                            dict(added=[4], total=4, remaining=0)])
+        self.assertEqual(result['deferred'], self.collect()['deferred'])
+        self.assertEqual(result['frontiers'], self.cohort['frontiers'])
+        self.assertFalse(result['selection_complete'] or result['linked'] or result['executed'])
+        self.assertEqual(before, (self.cohort, self.methods, self.units))
+
+    def test_native_only_selection_does_not_start_a_compiler(self):
+        self.cohort.update(methods={'1': self.cohort['methods']['1']}, lazy=['boom_m5'], frontiers=[])
+        result = self.run_cohorts(self.fail, self.fail)
+        self.assertEqual(result['rounds'], [])
+        self.assertEqual(set(result['deferred']), {5})
+        self.assertFalse(result['selection_complete'])
+
+    def test_rejects_dropped_or_changed_pending_sites_and_roots(self):
+        self.cohort['frontiers'] = [dict(symbol='site', binding=dict(caller_method=i)) for i in (1, 2)]
+        for change in (dict(lazy=[]), dict(requested=[2, 1, 3, 4]),
+                       dict(frontiers=self.cohort['frontiers'][:1]),
+                       dict(frontiers=self.cohort['frontiers'][:1] * 2)):
+            def select(roots):
+                return dict(self.select(roots), **change)
+
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.run_cohorts(self.compile_batch, select)
+
+    def test_rejects_different_code_after_the_last_selection(self):
+        self.cohort['frontiers'] = []
+
+        def changed(roots):
+            result = self.select(roots)
+            result['methods']['4']['code_sha256'] = '0' * 64
+            return result
+
+        self.assertRaises(ValueError, self.run_cohorts, self.compile_batch, changed)
+
+    def test_incomplete_compilation_cannot_reach_reselection(self):
+        self.cohort['frontiers'] = []
+
+        def incomplete(plan):
+            replay, machine = self.compile_batch(plan)
+            machine['units'].pop()
+            return replay, machine
+
+        self.assertRaises(ValueError, self.run_cohorts, incomplete, self.fail)
 
     def test_next_roots_are_stable_and_keep_outstanding_work(self):
         replay, machine = self.batch()

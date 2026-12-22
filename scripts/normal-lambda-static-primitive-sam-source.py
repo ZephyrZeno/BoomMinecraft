@@ -40,12 +40,14 @@ def exact_predicate(plan):
     return _exact_static(plan, captures, args, args, 'Z')
 
 
-def _exact_static(plan, captures, erased, instantiated, result):
+def _exact_static(plan, captures, erased, instantiated, result, *, erased_result=None):
     """Check the complete signature again at the metadata and assembly boundaries."""
     target, member = plan.get('implementation', {}), plan.get('implementation_member', {})
     ordinary = plan.get('ordinary_target', {})
     interface = plan.get('interface', {}).get('name')
-    sam = '(' + ''.join(erased) + ')' + result
+    if erased_result is None:
+        erased_result = result
+    sam = '(' + ''.join(erased) + ')' + erased_result
     dynamic = '(' + ''.join(instantiated) + ')' + result
     full = '(' + ''.join(captures + instantiated) + ')' + result
     return (isinstance(interface, str) and bool(interface)
@@ -54,7 +56,8 @@ def _exact_static(plan, captures, erased, instantiated, result):
             and plan.get('sam_arguments') == erased and plan.get('sam_descriptor') == sam
             and plan.get('instantiated_arguments') == instantiated and plan.get('instantiated_descriptor') == dynamic
             and plan.get('implementation_arguments') == captures + instantiated
-            and plan.get('sam_result') == plan.get('instantiated_result') == plan.get('implementation_result') == result
+            and plan.get('sam_result') == erased_result
+            and plan.get('instantiated_result') == plan.get('implementation_result') == result
             and target.get('reference_kind') == 6 and target.get('interface') is False
             and target.get('descriptor') == member.get('descriptor') == full
             and all(target.get(k) is not None and target[k] == member.get(k) for k in ('owner', 'name'))
@@ -89,6 +92,27 @@ def exact_callback(plan):
     if result == _OBJECT and 'J' not in captures:
         return False
     return _exact_static(plan, captures, erased, actual, result)
+
+
+def exact_reference_result(plan):
+    """A static factory takes exact I/Z and reference parameters and returns a reference.
+
+    Only the result may erase to Object. No parameter casts, boxing, or
+    narrowing of the implementation result are needed for this case.
+    """
+    if (plan.get('rule') != E.RULE or 'host_initializer' in plan
+            or plan.get('primitive_type_adaptation') != 'exact_descriptor_identity_only'):
+        return False
+    captures, args = plan.get('captures'), plan.get('sam_arguments')
+    result, erased = plan.get('instantiated_result'), plan.get('sam_result')
+    if (not isinstance(captures, list) or not isinstance(args, list)
+            or len(captures) > 15 or len(args) > 15 or len(captures) + len(args) > 16
+            or not all(isinstance(t, str) and C.reference(t) for t in captures)
+            or not any(t in ('I', 'Z') for t in args)
+            or not all(isinstance(t, str) and (C.reference(t) or t in ('I', 'Z')) for t in args)
+            or not isinstance(result, str) or not C.reference(result) or erased not in (result, _OBJECT)):
+        return False
+    return _exact_static(plan, captures, args, args, result, erased_result=erased)
 
 
 def primitive_sam_domain(plan):

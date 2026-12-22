@@ -120,6 +120,66 @@ def predicate(captures=None, args=None):
                 ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False, class_sha256='d' * 64))
 
 
+class ReferenceFactories(unittest.TestCase):
+    @staticmethod
+    def factory(captures, args, erased):
+        plan = predicate(captures, args)
+        target = '(' + ''.join(captures + args) + ')' + SET
+        params = '(' + ''.join(args) + ')'
+        plan.update(sam_descriptor=params + erased, sam_result=erased,
+                    instantiated_descriptor=params + SET, instantiated_result=SET, implementation_result=SET)
+        plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = target
+        ids = {OBJECT: 1, SET: 2}
+        plan['reference_loader_constraints'] = [
+            dict(descriptor=t, host_type_id=ids[t], declaring_loader_type_id=ids[t])
+            for t in captures + args + [SET] if t in ids]
+        return plan
+
+    def test_mixed_arguments_and_erased_result_preserve_static_descriptor(self):
+        for captures, args, erased, loads in [
+                ([OBJECT], ['I', 'I'], OBJECT, [42, 180, 21, 21]),
+                ([], ['I', SET, OBJECT, SET], SET, [21, 25, 25, 25]),
+                ([], ['Z', 'I'], SET, [21, 21])]:
+            p = self.factory(captures, args, erased)
+            with self.subTest(args=args):
+                self.assertTrue(METADATA._supported(p))
+                blob = FACTORIES.PROFILE.generated_class(p)
+                self.assertTrue(FACTORIES.PROFILE.semantics(blob, p)['verified'])
+                ops = operations(blob)
+                self.assertEqual([o['opcode'] for o in ops], loads + [184, 176])
+                raw = STATIC.C.I.Source(blob)
+                self.assertEqual(raw.methods[-1]['descriptor'], p['sam_descriptor'])
+                self.assertEqual(raw.member(ops[-2]['operand']['Constant'])['descriptor'],
+                                 p['implementation']['descriptor'])
+
+    def test_reject_changed_parameter_order_boxing_and_result_cast(self):
+        p = self.factory([OBJECT], ['I', SET], OBJECT)
+        for change in (dict(sam_arguments=[SET, 'I']), dict(sam_descriptor='(Z' + SET + ')' + OBJECT),
+                       dict(instantiated_arguments=[OBJECT, SET]), dict(implementation_result=OBJECT),
+                       dict(sam_result='Lp/Other;', sam_descriptor='(I' + SET + ')Lp/Other;'),
+                       dict(implementation_member=dict(p['implementation_member'], access=0x108)),
+                       dict(ordinary_target=dict(p['ordinary_target'], CallerSensitive=True))):
+            with self.subTest(change=change):
+                self.assertFalse(METADATA._supported(dict(p, **change)))
+
+    def test_match_each_reference_position_and_keep_primitive_ids_distinct(self):
+        p = self.factory([], ['I', SET, OBJECT, SET], SET)
+        bindings = {'p/Host$$Predicate': 20, 'java/lang/Object': 1, 'p/Predicate': 11, 'p/Host': 10}
+        ids = {OBJECT: 1, SET: 2, 'I': 3}
+        evidence = dict(original_classes=[dict(name='java/lang/Object', type_id=1),
+                                          dict(name='java/util/Set', type_id=2)], original_array_types=[],
+                        per_record={'20': dict(host_type_id=10, interface_type_id=11, type_ids=ids)})
+        record = dict(type_id=20, contract=p, object_constructor=dict(class_id=1), layout=p['capture_layout'])
+        self.assertEqual(METADATA.check_bindings(record, bindings, evidence), bindings)
+        rows = p['reference_loader_constraints']
+        for altered in (rows[:-1], rows[::-1], [dict(rows[0], declaring_loader_type_id=4), *rows[1:]],
+                        [rows[0], dict(rows[1], host_type_id=True), *rows[2:]]):
+            with self.subTest(rows=altered), patch.dict(p, reference_loader_constraints=altered):
+                self.assertRaises(ValueError, METADATA.check_bindings, record, bindings, evidence)
+        with patch.dict(ids, I=2):
+            self.assertRaises(ValueError, METADATA.check_bindings, record, bindings, evidence)
+
+
 class PrimitivePredicates(unittest.TestCase):
     profile = FACTORIES.M.STATIC.F
 
