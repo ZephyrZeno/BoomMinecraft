@@ -60,7 +60,7 @@ def _supported(plan):
         return CAPTURED.bound_private(plan)
     if kind == 9:
         return _interface(plan) or CAPTURED.private_interface(plan)
-    if kind == 5 and CAPTURED.public_getter(plan):
+    if kind == 5 and (CAPTURED.public_getter(plan) or CAPTURED.SCALAR.F.domain(plan)):
         return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
@@ -149,8 +149,9 @@ def check_bindings(record, bindings, normal):
         original.setdefault(item['name'], set()).add(item['id'])
     scalars = set()
     getter = CAPTURED.public_getter(plan)
+    private_scalar = CAPTURED.SCALAR.F.domain(plan)
     factory = M.STATIC.F.exact_reference_result(plan)
-    if getter or factory or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
+    if getter or private_scalar or factory or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'J', 'Z'}
         for descriptor in scalars:
             ident = types.get(descriptor)
@@ -166,7 +167,7 @@ def check_bindings(record, bindings, normal):
                 'Capture has no matching original class or array')
         if descriptor == 'L' + plan['host']['name'] + ';':
             require(ident == plan['host']['class_id'], 'Capture owner differs from the lookup class')
-    instance = getter or plan['implementation']['reference_kind'] in (7, 9)
+    instance = getter or private_scalar or plan['implementation']['reference_kind'] in (7, 9)
     if instance:
         receiver = plan['implementation_arguments'][0] if getter else plan['captures'][0]
         owner = plan['implementation_member']['class_id']
@@ -175,7 +176,7 @@ def check_bindings(record, bindings, normal):
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
-        if factory:
+        if factory or private_scalar:
             descriptors = [t for t in descriptors if M.C.reference(t)]
         if M.C.reference(plan['implementation_result']):
             descriptors.append(plan['implementation_result'])

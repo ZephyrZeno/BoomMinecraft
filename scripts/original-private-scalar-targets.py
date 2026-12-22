@@ -1,7 +1,7 @@
 """Find original Java bodies behind same-host REF5 callbacks with scalar captures.
 
-Only discover dependencies of a future factory. Serializing the hidden class
-and independently decoding it does not install a factory or a method table.
+The discovery API preserves the original method and field identities for
+the assembly producer. Neither operation installs a factory or a method table.
 """
 import importlib.util
 from pathlib import Path
@@ -18,6 +18,7 @@ def _load(name):
 BATCH = _load('original-bound-lambda-batch')
 VERIFY = _load('verify-normal-lambda-exact-primitive-source')
 F = BATCH.F.F
+C = F.C
 require, reference, project = F.require, F.C.reference, F.H.project
 RULE = 'normal-lambda-own-private-scalar-REF5-source-v1'
 
@@ -92,9 +93,45 @@ def generated_class(plan):
     return _write(plan)
 
 
-def semantics(blob, plan):
+def semantics(blob, plan, record=None):
     _check(plan)
-    return _decode(blob, plan)
+    return _decode(blob, plan, record)
+
+
+def domain(plan):
+    """The private scalar producer only handles exact primitive values."""
+    try:
+        if plan.get('rule') != RULE:
+            return False
+        _check(plan)
+        return (not plan['host']['origin'].get('transformed')
+                and not plan['private_access']['lookup_host']['access'] & 0x200
+                and plan['ordinary_target']['CallerSensitive'] is False
+                and plan['ordinary_target']['signature_polymorphic'] is False
+                and (reference(plan['sam_result']) or plan['sam_result'] in ('V', 'I', 'J', 'Z')))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return False
+
+
+def verify_contract(sources, plan):
+    require(domain(plan) and site(sources, sources.classes[plan['host']['class_id']], plan['constant']) == plan,
+            'Private scalar factory differs from the original host and handle')
+    return True
+
+
+def instructions(plan):
+    require(domain(plan), 'Invalid private scalar callback')
+    return [plan['source_instruction'].copy()]
+
+
+def instruction_origin(plan):
+    row, = instructions(plan)
+    return dict(host_method=row['method'], host_Code_sha256=row['code_sha256'], site=plan['constant'], pc=row['pc'])
+
+
+def capture_layout(plan):
+    require(domain(plan), 'Invalid private scalar capture layout')
+    return F.EXACT.capture_layout(plan['captures'])
 
 
 _PROFILE = SimpleNamespace(site=site, instructions=lambda plan: [plan['source_instruction']],

@@ -1,5 +1,6 @@
 """Private scalar callbacks keep Java local slots separate from heap offsets."""
 from copy import deepcopy
+from hashlib import sha256
 import unittest
 from unittest.mock import patch
 
@@ -8,6 +9,9 @@ import normal_lambda_bound_private as bound
 
 
 M = load('original-private-scalar-targets')
+META = load('original-callback-metadata')
+CAP = META.CAPTURED
+ASM = CAP.SCALAR
 
 
 def contract(*types):
@@ -100,6 +104,75 @@ class PrivateScalarTargets(unittest.TestCase):
             selection['selected_methods'].clear()
             units[10]['imports'].pop()
             self.assertRaises(ValueError, collect, rows)
+
+
+class ScalarAssembly(unittest.TestCase):
+    def setUp(self):
+        self.p = contract('J', 'Ljava/lang/String;', 'I', 'Z')
+        self.p['private_access']['lookup_host'].setdefault('access', 1)
+        self.blob = M.generated_class(self.p)
+        self.raw = M.C.I.Source(self.blob)
+        self.layout = deepcopy(self.p['capture_layout'])
+        for i, field in enumerate(self.layout['fields']):
+            field['id'] = i + 40
+        self.record = dict(contract=self.p, layout=self.layout, origin=dict(generated=dict(generator=M.RULE)),
+                           methods=[dict(id=i + 100, code_length=len(code), code_sha256=sha256(code).hexdigest())
+                                    for i, m in enumerate(self.raw.methods)
+                                    for code in [self.raw.code(m)['bytes']]])
+
+    def test_scalar_record_and_mixed_producer_agree(self):
+        self.assertTrue(META._supported(self.p))
+        self.assertIs(CAP._runtime(self.p), ASM)
+        self.assertEqual(CAP.PROFILE.generated_class(self.p), self.blob)
+        self.assertEqual(CAP.PROFILE.capture_layout(self.p), self.p['capture_layout'])
+        self.assertEqual(CAP._counts([self.record]), {'own_private_scalar_REF5': 1})
+        self.assertTrue(CAP.PROFILE.record_semantics(self.record, self.blob)['verified'])
+        CAP.PROFILE.member_layout(self.record)
+        self.assertFalse(M.F.domain(self.p))
+
+    def test_getfield_and_call_follow_declaration_order(self):
+        code = self.raw.code(self.raw.methods[2])['bytes']
+        text, proof = ASM._lower(self.record, None, self.raw, code)
+        expected = ['mov rax,QWORD PTR [rax+0]', 'mov rax,QWORD PTR [rax+16]',
+                    'mov rax,QWORD PTR [rax+8]', 'mov eax,DWORD PTR [rax+24]',
+                    'movzx eax,BYTE PTR [rax+28]', 'cmp QWORD PTR [rsp+64],0', 'call boom_m11\n']
+        positions = [text.index(op) for op in expected]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(proof['maximum_operand_stack_cells'], 5)
+        self.assertEqual(proof['original_calls'][0]['opcode'], 182)
+        self.assertIn('cmp QWORD PTR [rbx+16],0', text)
+        self.assertNotIn('boom_m11_body', text)
+
+    def test_private_record_rejects_changed_heap_offsets_and_code(self):
+        for item, changes in [(self.layout, dict(reference_prefix=3)), (self.layout['fields'][1], dict(offset=8)),
+                              (self.layout['fields'][4], dict(storage_bytes=8)),
+                              (self.record['methods'][2], dict(code_sha256='0' * 64))]:
+            with self.subTest(change=changes), patch.dict(item, changes):
+                self.assertRaises(ValueError, ASM.record_semantics, self.record, self.blob)
+
+    def test_primitive_fields_must_keep_width_alignment_and_reference_bit(self):
+        for index, change in [(1, dict(offset=12)), (1, dict(storage_bytes=4)), (1, dict(reference=True)),
+                              (4, dict(storage_bytes=4)), (4, dict(descriptor='B')), (0, dict(reference=False))]:
+            with self.subTest(index=index, change=change):
+                self.assertRaises(ValueError, ASM._field_read, dict(self.layout['fields'][index], **change))
+
+    def test_int_sam_local_cannot_alias_receiver_or_reference(self):
+        p = dict(sam_arguments=['I', 'Ljava/lang/String;'], instantiated_arguments=['I', 'Ljava/lang/String;'])
+        self.assertEqual(ASM._int_argument(p, 1, 'dest'), ' mov eax,DWORD PTR [r12+8]\n mov dest,rax\n')
+        for index in [0, True, 2, 3, -1]:
+            self.assertRaises(ValueError, ASM._int_argument, p, index, 'dest')
+        p['instantiated_arguments'][0] = 'Z'
+        self.assertRaises(ValueError, ASM._int_argument, p, 1, 'dest')
+
+    def test_source_rule_cannot_admit_transformed_or_sensitive_targets(self):
+        for target, change in [(self.p['host']['origin'], dict(transformed=True)),
+                               (self.p['private_access']['lookup_host'], dict(access=0x200)),
+                               (self.p['ordinary_target'], dict(CallerSensitive=True)),
+                               (self.p['ordinary_target'], dict(signature_polymorphic=True)),
+                               (self.p['implementation'], dict(reference_kind=7))]:
+            with self.subTest(change=change), patch.dict(target, change):
+                self.assertFalse(M.domain(self.p))
+                self.assertRaises(ValueError, CAP._runtime, self.p)
 
 
 if __name__ == '__main__':

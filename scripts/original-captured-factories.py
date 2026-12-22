@@ -17,7 +17,8 @@ def _load(name):
     return mod
 
 
-BASE = _load('original-bound-lambda-batch')
+SCALAR = _load('original-private-scalar-runtime')
+BASE = SCALAR.F.BATCH
 CALLERS = _load('normal-lambda-long-supplier-runtime-source')
 M = BASE.F.MIXED
 I = _load('normal-lambda-instance-cohort-runtime-source')
@@ -178,7 +179,8 @@ def bound_private(plan):
 
 
 def domain(plan):
-    return public_instance(plan) or private_interface(plan) or bound_private(plan) or M.domain(plan)
+    return (SCALAR.F.domain(plan) or public_instance(plan) or private_interface(plan)
+            or bound_private(plan) or M.domain(plan))
 
 
 def _record_semantics(record, blob):
@@ -211,6 +213,9 @@ BOUND_PRIVATE = BASE.F.PROFILE.PRIVATE
 
 
 def _runtime(plan):
+    if plan.get('rule') == SCALAR.F.RULE:
+        require(SCALAR.F.domain(plan), 'Invalid private scalar callback')
+        return SCALAR
     if bound_private(plan):
         return BOUND_PRIVATE
     if private_interface(plan):
@@ -238,6 +243,16 @@ def site(sources, host, constant):
         member = M.C.source_member(sources, host, handle['name'], handle['descriptor'])
         if member['access'] & 2:
             if kind == 5:
+                # Select the profile from the original factory descriptor before
+                # checking the implementation. A rejected site stays rejected.
+                _, nt = raw.cp[constant][1]
+                require(type(nt) is int and 0 < nt < len(raw.cp) and raw.cp[nt]
+                        and raw.cp[nt][0] == 12, 'Expected factory NameAndType')
+                captures, _ = M.C.P.signature(raw.text(raw.cp[nt][1][1]))
+                if any(t in ('I', 'J') for t in captures):
+                    plan = SCALAR.F.site(sources, host, constant)
+                    require(SCALAR.F.domain(plan), 'Invalid private scalar callback')
+                    return plan
                 return M.site(sources, host, constant)
             plan = OWN.F.site(sources, host, constant)
             require(private_interface(plan), 'Expected the lookup interface private declaration')
@@ -280,6 +295,8 @@ def _target(sources, plan, selection, available=None):
 
 
 def _body(record, sources, selection, available):
+    if _runtime(record['contract']) is SCALAR:
+        return SCALAR.body(record, sources, selection=selection, available_symbols=available)
     if bound_private(record['contract']):
         return BASE.F.body(record, sources, selection=selection, available_symbols=available)
     if private_interface(record['contract']):
@@ -293,7 +310,8 @@ def _counts(records):
     counts = Counter()
     for record in records:
         runtime = _runtime(record['contract'])
-        counts['bound_reference_REF7' if bound_reference(record['contract']) else
+        counts['own_private_scalar_REF5' if runtime is SCALAR else
+               'bound_reference_REF7' if bound_reference(record['contract']) else
                'bound_comparator_REF7' if runtime is BOUND_PRIVATE else
                'own_private_REF9' if runtime is PRIVATE_INTERFACE else
                'bound_virtual_REF5' if public_getter(record['contract']) and record['contract']['captures'] else
@@ -309,6 +327,8 @@ def _profile():
     original_layout = api.capture_layout
 
     def capture_layout(plan):
+        if _runtime(plan) is SCALAR:
+            return SCALAR.F.capture_layout(plan)
         if bound_private(plan):
             return BASE.F.F.capture_layout(plan)
         return original_layout(plan)
@@ -325,10 +345,10 @@ def _profile():
         ("selected_member(plan['implementation_member'], selection, available_symbols)",
          "_target(sources, plan, selection, available_symbols)"),
         ("if _runtime(g['contract']) is PRIVATE:",
-         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE, BOUND_PRIVATE):\n"
+         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE, BOUND_PRIVATE, SCALAR):\n"
          "            return _body(g, inputs, selection, available_symbols)\n"
          "        if _runtime(g['contract']) is PRIVATE:")
-    ], dict(INSTANCE=INSTANCE, PRIVATE_INTERFACE=PRIVATE_INTERFACE, BOUND_PRIVATE=BOUND_PRIVATE,
+    ], dict(INSTANCE=INSTANCE, PRIVATE_INTERFACE=PRIVATE_INTERFACE, BOUND_PRIVATE=BOUND_PRIVATE, SCALAR=SCALAR,
             _target=_target, _body=_body))
     api._members = M.clone(M.STATIC._members, PROFILE=SimpleNamespace(domain=domain),
                            member_layout=api.member_layout,
@@ -341,7 +361,7 @@ propose = PROFILE.propose
 render = PROFILE.render
 namespace = PROFILE.namespace
 members = PROFILE.members
-project_units = M.clone(BASE.F._producer, PROFILE=PROFILE)()
+project_units = M.clone(BASE.F._producer, PROFILE=PROFILE, checked_layout=SCALAR.checked_layout)()
 
 
 def replay_factory(sources, selection, record, blob, unit):
@@ -358,7 +378,7 @@ def replay_factory(sources, selection, record, blob, unit):
         body, _ = PUBLIC.body(record, sources, binding, selection=selection, available_symbols=available)
     else:
         label = 'boom_m' + str(plan['implementation_member']['method'])
-        if bound_private(plan) or private_interface(plan):
+        if bound_private(plan) or private_interface(plan) or _runtime(plan) is SCALAR:
             body, _ = _body(record, sources, selection, available)
         elif _runtime(plan) is M.PRIVATE:
             body, _ = M.PRIVATE_ASM.body(record, sources, selection=selection, available_symbols=available)
