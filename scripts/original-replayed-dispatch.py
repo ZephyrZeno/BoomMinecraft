@@ -30,16 +30,68 @@ def _key(row):
     return row['resolved_method'], row['dispatch']['interface']
 
 
+def _same_package(a, b):
+    return (a['origin']['loader'] == b['origin']['loader']
+            and a['name'].rpartition('/')[0] == b['name'].rpartition('/')[0])
+
+
+def _declared(sources, cls, signature):
+    raw = sources.raw(cls)
+    require(raw.name == cls['name'] and raw.access == cls['access'] and raw.parent == cls['superclass']
+            and not cls['origin'].get('generated') and len(raw.methods) == len(cls['method_ids']),
+            'Different virtual declaration inventory')
+    matches = [(cls['id'], slot, m) for slot, m in enumerate(raw.methods)
+               if (m['name'], m['descriptor']) == signature]
+    require(len(matches) <= 1, 'Duplicate virtual declaration')
+    return matches[0] if matches else None
+
+
+def _resolve(sources, symbolic, signature):
+    """Replay class lookup before choosing among maximally specific superinterfaces."""
+    direct = _declared(sources, symbolic, signature)
+    if direct:
+        return direct
+    ancestors = set(sources.types[symbolic['id']]['ancestors'])
+    if symbolic['access'] & 0x200:
+        root = sources.lookup('bootstrap', 'java/lang/Object')
+        require(root is not None and root['id'] in ancestors, 'Missing original Object superclass')
+        method = _declared(sources, root, signature)
+        if method and method[2]['access'] & 9 == 1:
+            return method
+    else:
+        cls, visited = symbolic, {symbolic['id']}
+        while cls['superclass']:
+            cls = sources.lookup(cls['origin']['loader'], cls['superclass'])
+            require(cls is not None and cls['id'] in ancestors and cls['id'] not in visited
+                    and not cls['access'] & 0x200, 'Invalid virtual superclass chain')
+            visited.add(cls['id'])
+            method = _declared(sources, cls, signature)
+            if method:
+                return method
+    candidates = {}
+    for cid in ancestors - {symbolic['id']}:
+        cls = sources.classes[cid]
+        if cls['access'] & 0x200:
+            method = _declared(sources, cls, signature)
+            if method and not method[2]['access'] & 10:
+                candidates[cid] = method
+    maximal = [cid for cid in sorted(candidates) if not any(
+        cid != other and cid in sources.types[other]['ancestors'] for other in candidates)]
+    require(maximal, 'Missing inherited virtual declaration')
+    concrete = [cid for cid in maximal if not candidates[cid][2]['access'] & 0x400]
+    # Match hierarchy::resolve_method. Conflicts are handled by receiver selection.
+    return candidates[concrete[0] if len(concrete) == 1 else maximal[0]]
+
+
 def _declaration(sources, row):
     d = row['dispatch']
     cid, cp = row['caller_class'], row['constant']
     owner, slot = d['resolved_owner'], d['resolved_index']
     require(all(type(i) is int and i >= 0 for i in (cid, cp, owner, slot, row['resolved_method'],
                                                     d['symbolic_owner'], d['receiver_constraint']))
-            and cid < len(sources.classes) and owner < len(sources.classes)
-            and type(d['interface']) is bool and row['opcode'] == (185 if d['interface'] else 182)
-            and owner == d['symbolic_owner'] == d['receiver_constraint'],
-            'Expected a direct virtual declaration and original receiver constraint')
+            and max(cid, owner, d['symbolic_owner']) < len(sources.classes)
+            and type(d['interface']) is bool and row['opcode'] == (185 if d['interface'] else 182),
+            'Expected a virtual declaration and original receiver constraint')
     host = sources.classes[cid]
     raw = sources.raw(host)
     require(host['id'] == cid and not host['origin'].get('generated')
@@ -47,21 +99,25 @@ def _declaration(sources, row):
             and raw.cp[cp][0] == (11 if d['interface'] else 10), 'Original virtual Methodref required')
     member = raw.member(cp)
     loader = host['origin']['loader']
-    cls = sources.lookup(loader, member['owner'])
-    require(cls is not None and cls == sources.classes[owner] and cls['id'] == owner
-            and not cls['origin'].get('generated') and cls['name'] == member['owner']
+    symbolic = sources.lookup(loader, member['owner'])
+    require(symbolic is not None and symbolic == sources.classes[d['symbolic_owner']]
+            and symbolic['id'] == d['symbolic_owner'] and symbolic['name'] == member['owner']
+            and bool(symbolic['access'] & 0x200) == d['interface'] and not symbolic['access'] & 0x10
+            and (symbolic['access'] & 1 or _same_package(host, symbolic))
             and member['interface'] is d['interface'] and member['descriptor'] == row['descriptor']
             and not member['name'].startswith('<'), 'Virtual symbolic owner, loader or signature changed')
-    declaration = sources.raw(cls)
-    require(bool(declaration.access & 0x200) == d['interface']
-            and (declaration.access & 1 or (cls['origin']['loader'] == loader
-                 and cls['name'].rpartition('/')[0] == host['name'].rpartition('/')[0]))
-            and len(declaration.methods) == len(cls['method_ids']) > slot
+    resolved, index, method = _resolve(sources, symbolic, (member['name'], member['descriptor']))
+    cls = sources.classes[owner]
+    require((resolved, index) == (owner, slot) and cls['id'] == owner
             and cls['method_ids'][slot] == row['resolved_method'], 'Wrong virtual owner or method slot')
-    method = declaration.methods[slot]
-    require(method['access'] & 1 and not method['access'] & 10
-            and method['name'] == member['name'] and method['descriptor'] == member['descriptor'],
-            'Public instance declaration required')
+    flags = method['access']
+    require(not flags & 0x1a and (not d['interface'] or flags & 1),
+            'Expected an overridable instance declaration')
+    constraint = symbolic['id']
+    if not flags & 1 and not _same_package(host, cls):
+        require(flags & 4 and owner in sources.types[cid]['ancestors'], 'Inaccessible virtual method')
+        constraint = cid
+    require(d['receiver_constraint'] == constraint, 'Different protected receiver constraint')
     return method
 
 
@@ -101,11 +157,11 @@ def _receivers(sources, owners):
     return result
 
 
-def _implementation(sources, receiver, method):
-    """Handle public concrete class implementations, including inherited ones.
+def _implementation(sources, receiver, method, owner):
+    """Check concrete class implementations, including inherited ones.
 
-    A default-method search or an inaccessible override needs the general
-    hierarchy resolver. Never guess a target or discard the receiver.
+    A default-method search or an indirect cross-package override needs the
+    general hierarchy resolver. Never guess a target or discard the receiver.
     """
     visited = set()
     cls = sources.classes[receiver]
@@ -119,8 +175,13 @@ def _implementation(sources, receiver, method):
         matches = [(i, m) for i, m in enumerate(raw.methods)
                    if m['name'] == method['name'] and m['descriptor'] == method['descriptor']]
         if matches:
-            require(len(matches) == 1 and matches[0][1]['access'] & 1
-                    and not matches[0][1]['access'] & 0x40a, 'Public concrete implementation required')
+            flags = matches[0][1]['access']
+            access = method['access']
+            require(len(matches) == 1 and not flags & 0x40a
+                    and (not access & 1 or flags & 1)
+                    and (not access & 4 or flags & 5)
+                    and (access & 5 or _same_package(cls, sources.classes[owner])),
+                    'Concrete implementation with compatible access required')
             return cls['method_ids'][matches[0][0]]
         cls = sources.lookup(cls['origin']['loader'], raw.parent) if raw.parent else None
     raise ValueError('Interface default or absent implementation needs full method selection')
@@ -135,7 +196,7 @@ def _table(sources, identity, method, receivers, count):
     number = count + 2 * uid + int(interface)
     require(number <= 0xffffffff, 'Dispatch table index overflow')
     return dict(id=number, resolved_method=uid, interface=interface, diagnostic=None, assembly_unit=None,
-                rows=[dict(receiver=i, target=_implementation(sources, i, method), error=0) for i in receivers],
+                rows=[dict(receiver=i, target=_implementation(sources, i, method, owner), error=0) for i in receivers],
                 array_target=None, array_error=13)
 
 

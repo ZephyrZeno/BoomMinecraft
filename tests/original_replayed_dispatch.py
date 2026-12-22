@@ -76,6 +76,84 @@ class Replay(unittest.TestCase):
     def prepare(self):
         return R.prepare(self.sources, self.selected, [self.method], [self.unit], [self.label])
 
+    def class_call(self, symbolic=3, flags=1):
+        self.raw[0].cp[1] = (10, 0)
+        self.member.update(owner=self.classes[symbolic]['name'], interface=False)
+        self.raw[2].methods[0]['access'] = flags
+        self.label = 'boom_batch_call_0_1_182'
+        self.binding.update(label=self.label, opcode=182, resolved_method=12)
+        self.binding['dispatch'].update(symbolic_owner=symbolic, receiver_constraint=symbolic,
+                                        resolved_owner=2, interface=False)
+        body = bytes.fromhex('b60001b1')
+        self.raw[0].methods[0]['code']['bytes'] = body
+        self.method.update(Code_hex=body.hex(), Code_SHA256=sha256(body).hexdigest(), emitted_PCs=[0, 3])
+        self.unit['imports'] = [self.label]
+        self.selected['selected_methods']['10'] = R.X._paired_method(self.method, self.unit)
+        self.selected['selected_methods']['12'] = self.target
+        return self.binding['dispatch']
+
+    def test_inherited_class_call_uses_symbolic_constraint_and_full_declaration_table(self):
+        self.class_call(flags=4)
+        result = self.prepare()
+        self.assertEqual(result['ready'], [self.label])
+        self.assertEqual([r['receiver'] for r in result['tables'][24]['rows']], [2, 3])
+        self.assertIn('QWORD OFFSET boom_t3,OFFSET boom_t3', result['parts']['dispatch']['assembly'])
+        self.assertEqual(result['positions'][0]['end_PC'], 3)
+
+    def test_nearer_declaration_cannot_be_skipped(self):
+        self.class_call()
+        self.classes[3]['method_ids'].append(13)
+        self.raw[3].methods.append(deepcopy(self.raw[2].methods[0]))
+        self.assertRaisesRegex(ValueError, 'owner or method slot', self.prepare)
+
+    def test_protected_receiver_depends_on_caller_package_and_ancestry(self):
+        dispatch = self.class_call(symbolic=2, flags=4)
+        self.classes[0]['name'] = self.raw[0].name = 'other/Caller'
+        self.assertRaisesRegex(ValueError, 'Inaccessible', R._declaration, self.sources, self.binding)
+        self.types[0]['ancestors'] = [1, 2]
+        self.assertRaisesRegex(ValueError, 'protected receiver', R._declaration, self.sources, self.binding)
+        dispatch['receiver_constraint'] = 0
+        self.assertEqual(R._declaration(self.sources, self.binding)['access'], 4)
+        self.raw[2].methods[0]['access'] = 0
+        self.assertRaisesRegex(ValueError, 'Inaccessible', R._declaration, self.sources, self.binding)
+
+    def test_package_override_requires_same_loader_and_package(self):
+        self.class_call(symbolic=2, flags=0)
+        self.raw[3].methods.append(deepcopy(self.raw[2].methods[0]))
+        self.classes[3]['method_ids'].append(13)
+        self.assertEqual(self.prepare()['requests'][0]['method_id'], 13)
+        self.classes[3]['origin']['loader'] = 'foreign'
+        self.assertRaisesRegex(ValueError, 'compatible access', R._implementation,
+                               self.sources, 3, self.raw[2].methods[0], 2)
+        self.classes[3]['origin']['loader'] = 'app'
+        self.classes[3]['name'] = self.raw[3].name = 'other/Child'
+        self.assertRaisesRegex(ValueError, 'compatible access', R._implementation,
+                               self.sources, 3, self.raw[2].methods[0], 2)
+
+    def test_interface_inherits_declaration_but_cannot_skip_a_redeclaration(self):
+        self.classes[3].update(access=0x601, superclass='java/lang/Object')
+        self.raw[3].access, self.raw[3].parent = 0x601, 'java/lang/Object'
+        self.classes.append(dict(id=4, name='java/lang/Object', access=1, superclass=None,
+                                 origin=dict(loader='bootstrap'), method_ids=[]))
+        self.raw.append(SimpleNamespace(name='java/lang/Object', access=1, parent=None, methods=[]))
+        self.types[3]['ancestors'] = [1, 4]
+        self.member['owner'] = 'demo/Child'
+        self.binding['dispatch'].update(symbolic_owner=3, receiver_constraint=3)
+        self.assertEqual(R._declaration(self.sources, self.binding), self.raw[1].methods[0])
+        self.raw[3].methods.append(deepcopy(self.raw[1].methods[0]))
+        self.classes[3]['method_ids'].append(13)
+        self.assertRaisesRegex(ValueError, 'owner or method slot', R._declaration, self.sources, self.binding)
+
+    def test_virtual_call_cannot_target_private_static_or_final_methods(self):
+        self.class_call()
+        for flags in (2, 9, 17):
+            self.raw[2].methods[0]['access'] = flags
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, 'overridable'):
+                R._declaration(self.sources, self.binding)
+        self.raw[2].methods[0]['access'] = 1
+        self.classes[3]['access'] = self.raw[3].access = 17
+        self.assertRaisesRegex(ValueError, 'symbolic owner', R._declaration, self.sources, self.binding)
+
     def test_shared_inherited_target_is_requested_once_and_blocks_entire_site(self):
         plan = self.prepare()
         self.assertEqual(plan['rebuilt'], [23])
