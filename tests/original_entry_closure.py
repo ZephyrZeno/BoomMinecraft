@@ -52,6 +52,67 @@ class CohortRequests(unittest.TestCase):
     def collect(self):
         return X.cohort_requests(self.sources, self.previous, self.methods, self.units, self.cohort)
 
+    def batch(self):
+        self.cohort['frontiers'] = [dict(kind='invokedynamic', symbol='pending')]
+        methods, units = [], []
+        for req in self.collect()['requests']:
+            uid, digest = req['method_id'], f'{req["method_id"]:064x}'
+            methods.append(dict(UID=uid, Class=req['class_id'], name=req['name'], descriptor=req['descriptor'],
+                                Class_SHA256=req['class_sha256'], Code_SHA256=req['code_sha256'],
+                                access=1, declared_slot=uid - 1, assembly_SHA256=digest))
+            units.append(dict(UID=uid, complete_COFF_equal=True, assembly=dict(digest=dict(sha256=digest)),
+                              exports=[f'boom_m{uid}', f'boom_m{uid}_body']))
+        replay = dict(verified=True, Source_only=True, failed_methods=[], original_methods=methods[::-1],
+                      actual_graph_installed=False)
+        machine = dict(verified=True, units=units, assembly_emitted=len(units), complete_COFF_equal=True,
+                       linked=False, executed=False, actual_graph_installed=False)
+        return replay, machine
+
+    def advance(self, replay, machine):
+        return X.advance_cohort(self.sources, self.previous, self.methods, self.units, self.cohort, replay, machine)
+
+    def test_next_roots_are_stable_and_keep_outstanding_work(self):
+        replay, machine = self.batch()
+        before = copy.deepcopy((self.cohort, replay, machine))
+        result = self.advance(replay, machine)
+        self.assertEqual(result['requested'], [1, 2, 3, 4])
+        self.assertEqual(result['added'], [2, 3, 4])
+        self.assertEqual(result['deferred'], self.collect()['deferred'])
+        self.assertEqual(result['frontiers'], self.cohort['frontiers'])
+        self.assertFalse(result['selection_complete'] or result['linked'] or result['executed'])
+        self.assertEqual(before, (self.cohort, replay, machine))
+
+    def test_cannot_advance_past_a_native_or_missing_body(self):
+        for uid in (1, 3, 5, True):
+            replay, machine = self.batch()
+            replay['original_methods'][0]['UID'] = machine['units'][-1]['UID'] = uid
+            with self.subTest(uid=uid), self.assertRaises(ValueError):
+                self.advance(replay, machine)
+        replay, machine = self.batch()
+        replay['failed_methods'].append(dict(UID=4))
+        self.assertRaises(ValueError, self.advance, replay, machine)
+
+    def test_next_roots_require_the_original_slot_and_code(self):
+        for key, value in [('declared_slot', 1), ('access', 9), ('Class_SHA256', 'd' * 64),
+                           ('Code_SHA256', '0' * 64), ('descriptor', '()I')]:
+            replay, machine = self.batch()
+            replay['original_methods'][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.advance(replay, machine)
+
+    def test_next_roots_require_complete_matching_object_pairs(self):
+        for change in [dict(UID=2), dict(complete_COFF_equal=False), dict(exports=['boom_m4']),
+                       dict(assembly=dict(digest=dict(sha256='0' * 64)))]:
+            replay, machine = self.batch()
+            machine['units'][-1].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.advance(replay, machine)
+        for key, value in [('linked', True), ('executed', True), ('assembly_emitted', 1)]:
+            replay, machine = self.batch()
+            machine[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.advance(replay, machine)
+
     def test_shared_direct_and_virtual_dependency_compiled_once(self):
         plan = self.collect()
         self.assertEqual([r['method_id'] for r in plan['requests']], [2, 3, 4])

@@ -107,6 +107,17 @@ def dependency_requests(sources, selected, methods, units, adapters, unresolved)
     return dict(requests=rows, targets=sorted(receivers), receivers=receivers, methods=sorted(direct), origins=origins)
 
 
+def _paired_method(method, unit):
+    uid = method['UID']
+    require(type(unit['UID']) is int and unit['UID'] == uid and unit['complete_COFF_equal'] is True
+            and re.fullmatch('[0-9a-f]{64}', method['assembly_SHA256'] or '')
+            and unit['assembly']['digest']['sha256'] == method['assembly_SHA256']
+            and sorted(unit['exports']) == [f'boom_m{uid}', f'boom_m{uid}_body'],
+            'Replayed method or object changed')
+    return dict(class_id=method['Class'], name=method['name'], descriptor=method['descriptor'],
+                source_sha256=method['Class_SHA256'], code_sha256=method['Code_SHA256'])
+
+
 def cohort_requests(sources, previous, methods, units, cohort):
     """Reconcile a selector pass with emitted objects before compiling the next batch.
 
@@ -128,13 +139,7 @@ def cohort_requests(sources, previous, methods, units, cohort):
     require(current <= ids and known.keys().isdisjoint(selected), 'Incomplete or overlapping method selection')
     for method in methods:
         uid = method['UID']
-        unit = by_uid[uid]
-        identity = dict(class_id=method['Class'], name=method['name'], descriptor=method['descriptor'],
-                        source_sha256=method['Class_SHA256'], code_sha256=method['Code_SHA256'])
-        require(selected[str(uid)] == identity and unit['complete_COFF_equal']
-                and unit['assembly']['digest']['sha256'] == method['assembly_SHA256']
-                and sorted(unit['exports']) == [f'boom_m{uid}', f'boom_m{uid}_body'],
-                'Replayed method or object changed')
+        require(selected[str(uid)] == _paired_method(method, by_uid[uid]), 'Replayed method or object changed')
 
     labels = cohort['lazy']
     require(all(isinstance(n, str) and re.fullmatch(r'boom_m(0|[1-9][0-9]*)', n) for n in labels),
@@ -180,6 +185,41 @@ def cohort_requests(sources, previous, methods, units, cohort):
         requests.append(_request(uid, item))
     return dict(requests=requests, deferred=deferred, origins=origins, additional=sorted(additional),
                 delayed=sorted(lazy - additional), linked=False, executed=False)
+
+
+def advance_cohort(sources, previous, methods, units, cohort, replay, machine):
+    """Derive the next selector roots from a complete, unlinked compiler batch.
+
+    Recompute the queue from the preceding selection. Worker completion order
+    cannot change the root order. Native declarations and unresolved call sites
+    remain visible until the next selection has rechecked them.
+    """
+    plan = cohort_requests(sources, previous, methods, units, cohort)
+    require(plan['requests'] and replay['verified'] is True and replay['Source_only'] is True
+            and not replay['failed_methods'] and replay['actual_graph_installed'] is False
+            and machine['verified'] is True and machine['complete_COFF_equal'] is True
+            and machine['actual_graph_installed'] is machine['linked'] is machine['executed'] is False,
+            'Expected a complete source batch and unlinked paired objects')
+    emitted = replay['original_methods']
+    pairs = machine['units']
+    wanted = [row['method_id'] for row in plan['requests']]
+    require(sorted(_uids((m['UID'] for m in emitted), 'emitted method')) == wanted
+            and sorted(_uids((u['UID'] for u in pairs), 'paired method')) == wanted
+            and machine['assembly_emitted'] == len(wanted), 'Compiler batch differs from original requests')
+    rows = {m['UID']: m for m in emitted}
+    objects = {u['UID']: u for u in pairs}
+    owners = {cls['id']: cls for cls in sources.classes}
+    for request in plan['requests']:
+        uid = request['method_id']
+        method, origin = rows[uid], plan['origins'][uid]
+        identity = _paired_method(method, objects[uid])
+        require(_request(uid, identity) == request and type(method['declared_slot']) is int
+                and method['declared_slot'] == origin['slot']
+                and method['access'] == sources.raw(owners[origin['class_id']]).methods[origin['slot']]['access'],
+                'Original dependency, declaration slot or access flags changed')
+    return dict(requested=[*cohort['requested'], *wanted], added=wanted,
+                deferred=plan['deferred'], frontiers=cohort['frontiers'],
+                selection_complete=False, linked=False, executed=False)
 
 
 def walk(roots, select, *, max_methods=4096):
