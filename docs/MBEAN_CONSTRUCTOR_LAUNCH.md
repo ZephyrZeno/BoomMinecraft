@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 从键集合视图推进到读取集合大小（v1342）
+
+三次隔离的无账号 `nogui` 启动均通过了 Guava 的 `Maps$ViewCachingAbstractMap.keySet()`。在 `java.util.AbstractCollection.toArray()` 中，字节码偏移 1 调用 `size()` 时触发诊断 61751。对应的目标为 `Maps$KeySet.size()`。
+
+三次均进入原版 `Main`，就绪类数分别为 3,397、3,398、3,398。每次跟踪的 1,401 次原生分配均已释放。进程均以 86 退出，没有超时或 JVM 回退。服务端尚未就绪，未创建世界或启动客户端。
+
+下一步所需的 `Maps$KeySet.size()` 已由自研后端生成汇编并完成两次独立汇编校验。方法内的 `map()` 和 `Map.size()` 分别复用含 19 行和 1,812 行的分派表。这两个调用入口尚未链接到实际运行的程序。
+
 ## 从属性哈希推进到键集合视图（v1341）
 
 三次隔离的无账号 `nogui` 启动均通过了 `Property.hashCode()`。在 Guava 的 `StandardTable.rowKeySet()` 中，字节码偏移 4 通过接口调用 `Map.keySet()`，触发诊断 61892。对应的目标为 `Maps$ViewCachingAbstractMap.keySet()`。
