@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 从键集合长度推进到创建条目视图（v1343）
+
+三次隔离的无账号 `nogui` 启动均通过 `Maps$KeySet.size()`，进入 `java.util.AbstractMap.size()`。在字节码偏移 1 调用 `entrySet()` 时触发诊断 61891，目标为 Guava 的 `Maps$ViewCachingAbstractMap.entrySet()`。
+
+三次均进入原版 `Main`，就绪类数分别为 3,398、3,397、3,398。每次跟踪的 1,401 次原生分配均已释放。进程均以 86 退出，未超时，未使用 JVM 回退。服务端尚未就绪，未创建世界或启动客户端。
+
+下一批原有 21 个方法，包括 `entrySet()`、9 个 `createEntrySet()` 实现和 11 个构造方法。根据 `AbstractMap.size()` 的后续调用，自动追加了候选方法 `StandardTable$RowMap$EntrySet.size()`。22 个方法共覆盖 237 字节原始代码、133 个字节码位置。前 21 个方法重新生成的汇编逐字节一致，复用了已独立比对的目标文件。新增方法通过两次独立汇编比对。整批尚未链接运行。
+
 ## 从键集合视图推进到读取集合大小（v1342）
 
 三次隔离的无账号 `nogui` 启动均通过了 Guava 的 `Maps$ViewCachingAbstractMap.keySet()`。在 `java.util.AbstractCollection.toArray()` 中，字节码偏移 1 调用 `size()` 时触发诊断 61751。对应的目标为 `Maps$KeySet.size()`。
