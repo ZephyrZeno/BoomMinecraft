@@ -25,6 +25,7 @@ PENDING = load('original-constructor-pending-retirement-batch-source')
 RUNTIME = load('original-runtime-dispatch-source')
 CONCAT = load('original-concat-data-source')
 ADAPTERS = load('original-call-adapter-selection')
+ENTRY_CLOSURE = load('original-entry-closure')
 BATCH_SOURCE = load('batch-source')
 require = DIRECTORY.need
 
@@ -378,6 +379,117 @@ def _concat_imports(additions, proof, contract, methods, units):
     expected = CONCAT.render(parts, pools)
     require(all(proof[key] == value for key, value in expected.items()), 'Concat pool assembly or symbols differ')
     return required | set(pools)
+
+
+def clone_requests(sources, selection, methods, missing):
+    """Collect uncompiled callers of the same array clone constant before assembly."""
+    wanted = set(missing)
+    names = {b['label'] for m in methods for b in m['bindings']
+             if b['kind'] == 'array_clone' and b['label'] in wanted}
+    if not names:
+        return dict(requests=[], origins={}, inputs=[])
+    rows, _ = ADAPTERS.requests(methods, sorted(names))
+    inputs, origins, requests = [], {}, {}
+    sites = ADAPTERS._clone_sites(sources, selection, names, inputs)
+    for label in sorted(names):
+        row, site = rows[label], sites[label]
+        require(site['label'] == label and row['class_sha256'] == site['class_sha256']
+                and all(site[k] == v for k, v in row['identity'].items()),
+                'Different original clone binding')
+        host = sources.classes[site['caller_class']]
+        raw, callers = sources.raw(host), site['caller_methods']
+        require(not host['origin'].get('generated') and len(callers) == len(set(callers))
+                and row['callers'] <= set(callers), 'Missing or duplicate array clone caller')
+        projected = {}
+        for uid, method in zip(host['method_ids'], raw.methods, strict=True):
+            if uid not in callers:
+                continue
+            code = raw.code(method)
+            require(code and code['bytes'] and not method['access'] & 0x500, 'Original array clone Code required')
+            item = dict(class_id=host['id'], name=method['name'], descriptor=method['descriptor'],
+                        source_sha256=host['origin']['sha256'], code_sha256=sha256(code['bytes']).hexdigest())
+            projected[str(uid)] = item
+            if uid in row['callers']:
+                require(selection['selected_methods'].get(str(uid)) == item, 'Selected array clone caller changed')
+            else:
+                require(str(uid) not in selection['selected_methods'], 'Selected clone caller absent from batch')
+                request = ENTRY_CLOSURE._request(uid, item)
+                require(requests.setdefault(uid, request) == request, 'Conflicting array clone caller identities')
+        # Re-scan the entire original class. The index cannot hide a caller or
+        # create a request for a method that never uses this constant.
+        ADAPTERS._verify_clone(sources, dict(selected_methods=projected), site, dict(callers=set(callers)))
+        origins[label] = dict(callers=callers, missing=sorted(set(callers) - row['callers']))
+    return dict(requests=[requests[k] for k in sorted(requests)], origins=origins, inputs=inputs)
+
+
+def _pending_dispatch(adapters, selected):
+    """Defer every site sharing a table with a missing receiver or array target."""
+    data = adapters['dispatch_data']
+    if data is None:
+        return {}
+    additions = adapters['additions']
+    sites = additions['selected_dispatch_sites']
+    tables = additions.get('selected_dispatch_tables', {})
+    require(data['complete_cached_data_replay'] and data['receiver_pruning'] is False
+            and data['tables'] == sorted(tables) and data['sites'] == sorted(sites),
+            'Expected complete original receiver tables and call sites')
+    absent = {}
+    for key, table in tables.items():
+        require(key == str(table['id']), 'Mismatched original receiver table')
+        missing = set()
+        for row in [*table['rows'], dict(target=table['array_target'], error=table['array_error'])]:
+            uid = row['target']
+            if uid is not None:
+                require(type(uid) is int and uid >= 0 and not row['error'], 'Inconsistent receiver target')
+                if str(uid) not in selected:
+                    missing.add(uid)
+        if missing:
+            absent[key] = sorted(missing)
+    deferred = {label: dict(table=site['table'], absent=absent[str(site['table'])])
+                for label, site in sites.items() if str(site['table']) in absent}
+    require({str(site['table']) for site in deferred.values()} == absent.keys()
+            and sorted({i for values in absent.values() for i in values}) == data['unselected_target_UIDs'],
+            'Incomplete deferred receiver inventory')
+    return deferred
+
+
+def prepare_adapters(sources, previous, methods, units, names):
+    """Emit whole, closed call sites while keeping all deferred dependency evidence."""
+    proposed = ADAPTERS.select(sources, previous, methods, names)
+    deferred = _pending_dispatch(proposed, previous['selected_methods'])
+    by_uid = {m['UID']: m for m in methods}
+    require(len(by_uid) == len(methods) == len(units) and by_uid.keys() == {u['UID'] for u in units},
+            'Expected one object per original caller')
+    callers = {name: set() for name in names}
+    for pos in proposed['positions']:
+        callers[pos['label']].add(pos['caller'])
+    actual = {name: set() for name in names}
+    for unit in units:
+        uid = unit['UID']
+        require(unit['complete_COFF_equal'] and unit['assembly']['digest']['sha256'] == by_uid[uid]['assembly_SHA256'],
+                'Unverified original caller assembly')
+        for name in actual.keys() & set(unit['imports']):
+            actual[name].add(uid)
+    require(callers == actual and all(callers.values()), 'Original call positions and object imports differ')
+    ready = proposed
+    if deferred:
+        # Rebuild from the original input, so a deferred table cannot leak a
+        # constraint, procedure or relocation into the ready assembly.
+        labels = sorted(set(names) - deferred.keys())
+        ready = ADAPTERS.select(sources, previous, methods, labels) if labels else None
+        if ready is not None:
+            require(ready['positions'] == [p for p in proposed['positions'] if p['label'] not in deferred]
+                    and ready['procedures'] == {k: proposed['procedures'][k] for k in labels}
+                    and not _pending_dispatch(ready, previous['selected_methods']),
+                    'Different ready call sites after deferring whole tables')
+            for key, entries in ready['additions'].items():
+                require(all(proposed['additions'][key][name] == row for name, row in entries.items()),
+                        'Original call or receiver data changed during selection')
+    unit = adapter_assembly(ready, methods, units, concat_contract=sources.summary['string_concat']) if ready else None
+    return dict(ready=ready, unit=unit, deferred_whole_sites=deferred,
+                deferred_positions=[p for p in proposed['positions'] if p['label'] in deferred],
+                unselected_for_deferred=sorted({uid for row in deferred.values() for uid in row['absent']}),
+                inputs=proposed['inputs'], linked=False, executed=False)
 
 
 def adapter_assembly(adapters, methods, units, *, concat_contract=None):

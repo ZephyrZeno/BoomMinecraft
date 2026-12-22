@@ -13,8 +13,8 @@ M = auto.M._load('original-entry-record-batch')
 F = M.RECORD.F
 
 
-def record_class():
-    """A one-component class with two declared methods using one bootstrap."""
+def record_class(descriptors=('Ljava/lang/Object;',)):
+    """Two declared methods use the same original component getters."""
     pool = []
 
     def cp(tag, *words, data=b''):
@@ -29,10 +29,13 @@ def record_class():
     owner = cp(7, utf(F.OWNER))
     method = cp(10, owner, cp(12, utf('bootstrap'), utf(F.DESCRIPTOR)))
     bsm = cp(15, data=struct.pack('>BH', 6, method))
-    field = utf('item')
-    desc = utf('Ljava/lang/Object;')
-    getter = cp(15, data=struct.pack('>BH', 1, cp(9, this, cp(12, field, desc))))
-    display = cp(8, field)
+    fields, getters = [], []
+    for i, descriptor in enumerate(descriptors):
+        field = utf('item' if not i else 'item' + str(i))
+        desc = utf(descriptor)
+        fields.append((field, desc))
+        getters.append(cp(15, data=struct.pack('>BH', 1, cp(9, this, cp(12, field, desc)))))
+    display = cp(8, fields[0][0])
     code_attr, record_attr, bootstrap_attr = map(utf, ['Code', 'Record', 'BootstrapMethods'])
     methods, sites = [], []
     for name, signature, dynamic, load in [
@@ -45,9 +48,13 @@ def record_class():
         methods.append(struct.pack('>5HI', 17, name_id, utf(signature), 1, code_attr, len(code)) + code)
         sites.append(site)
     blob = bytes.fromhex('cafebabe 00000041') + struct.pack('>H', len(pool) + 1) + b''.join(pool)
-    blob += struct.pack('>10H', 49, this, parent, 0, 1, 18, field, desc, 0, len(methods))
-    blob += b''.join(methods) + struct.pack('>HHI4H', 2, record_attr, 8, 1, field, desc, 0)
-    blob += struct.pack('>HI6H', bootstrap_attr, 12, 1, bsm, 3, this, display, getter)
+    blob += struct.pack('>5H', 49, this, parent, 0, len(fields))
+    blob += b''.join(struct.pack('>4H', 18, field, desc, 0) for field, desc in fields)
+    blob += struct.pack('>H', len(methods)) + b''.join(methods)
+    blob += struct.pack('>HHIH', 2, record_attr, 2 + 6 * len(fields), len(fields))
+    blob += b''.join(struct.pack('>3H', field, desc, 0) for field, desc in fields)
+    blob += struct.pack('>HI5H', bootstrap_attr, 10 + 2 * len(fields), 1, bsm, 2 + len(fields), this, display)
+    blob += b''.join(struct.pack('>H', getter) for getter in getters)
     return blob, sites
 
 
@@ -112,6 +119,82 @@ class RecordEntry(unittest.TestCase):
 
     def prepare(self):
         return auto.M.prepare(*self.args())
+
+    def install_components(self, descriptors, offsets):
+        self.blob, self.sites = record_class(descriptors)
+        self.record = F.C.I.Source(self.blob)
+        digest = self.classes[0]['origin']['sha256'] = sha256(self.blob).hexdigest()
+        for uid, method in zip([11, 12], self.record.methods, strict=True):
+            self.methods[str(uid)].update(source_sha256=digest,
+                code_sha256=sha256(self.record.code(method)['bytes']).hexdigest())
+        self.fields.clear()
+        for i, (ty, offset) in enumerate(zip(descriptors, offsets, strict=True)):
+            self.fields[0, i] = dict(storage_bytes=4 if ty == 'I' else 8, reference=ty.startswith('L'),
+                                     id=5+i, rows=[dict(receiver_class=0, offset=offset)])
+
+    def test_mixed_equality_int_short_circuit_precedes_reference_call(self):
+        self.install_components(['Ljava/lang/Object;', 'I'], [0, 8])
+        plan = F.site(self, self.classes[0], self.sites[1])
+        text, _ = M.RECORD.body(plan, {})
+        self.assertEqual(plan['rule'], F.INT_RULE)
+        self.assertEqual(text.count(' mov eax,DWORD PTR [rax]\n'), 2)
+        self.assertEqual(text.count(' mov rax,QWORD PTR [rax]\n'), 2)
+        compare = text.index(' cmp eax,DWORD PTR [rsp+72]\n jne ' + plan['binding_label'] + '_false')
+        self.assertLess(compare, text.index(' call boom_field_map5\n'))
+        self.assertLess(compare, text.index(' lea rcx,boom_class2\n'))
+        self.assertEqual(text.count(' call boom_m22\n'), 1)
+
+    def test_primitive_fields_after_reference_prefix_keep_declaration_order(self):
+        self.install_components(['I', 'Ljava/lang/Object;', 'I'], [8, 0, 12])
+        plan = F.site(self, self.classes[0], self.sites[0])
+        text, _ = M.RECORD.body(plan, {})
+        self.assertEqual(text.count(' imul r10d,31\n'), 3)
+        self.assertEqual(text.count(' call boom_m21\n'), 1)
+        self.assertLess(text.index(' call boom_field_map5'), text.index(' call boom_field_map6'))
+        self.assertLess(text.index(' call boom_field_map6'), text.index(' call boom_field_map7'))
+        parts = M.RECORD.concat_plan(dict(plan, recipe_utf16=[1, 44, 1, 44, 1]))['parts']
+        self.assertEqual([p['operation'] for p in parts if p['kind'] == 'argument'], [1, 5, 1])
+
+    def test_int_only_does_not_call_reference_operations(self):
+        self.install_components(['I', 'I'], [0, 4])
+        del self.methods['21'], self.methods['22']
+        for cp in self.sites:
+            plan = F.site(self, self.classes[0], cp)
+            M._qualify(plan, self.selection)
+            text, proof = M.RECORD.body(plan, {})
+            self.assertNotIn(' call boom_m', text)
+            self.assertIsNone(proof['original_reference_target'])
+
+    def test_mixed_field_map_cannot_alias_reference_storage(self):
+        self.install_components(['Ljava/lang/Object;', 'I'], [0, 8])
+        for change in (dict(reference=True), dict(storage_bytes=8), dict(id=5),
+                       dict(rows=[dict(receiver_class=0, offset=0)]), dict(rows=[dict(receiver_class=1, offset=8)])):
+            with self.subTest(change=change), patch.dict(self.fields[0, 1], change), self.assertRaises(ValueError):
+                F.site(self, self.classes[0], self.sites[1])
+        self.install_components(['J'], [0])
+        self.assertRaises(ValueError, F.site, self, self.classes[0], self.sites[0])
+
+    def test_prelink_record_requires_exact_caller_object_and_position(self):
+        self.install_components(['Ljava/lang/Object;', 'I'], [0, 8])
+        plan = F.site(self, self.classes[0], self.sites[1])
+        label = plan['binding_label']
+        self.selection['unprovided_diagnostic_symbols'] = []
+        binding = dict(label=label, kind='invokedynamic', caller_method=12, caller_class=0, opcode=186,
+                       descriptor=plan['source']['descriptor'], constant=self.sites[1])
+        caller = dict(UID=12, Class=0, Code_hex=self.record.code(self.record.methods[1])['bytes'].hex(),
+                      Code_SHA256=self.methods['12']['code_sha256'], Class_SHA256=self.methods['12']['source_sha256'],
+                      assembly_SHA256='f' * 64, bindings=[binding], emitted_PCs=[0, 1, 2, 7])
+        obj = dict(UID=12, assembly=dict(digest=dict(sha256='f' * 64)), complete_COFF_equal=True, imports=[label])
+        args = self, self.selection, [caller], [obj], [label]
+        result = M.project_calls(*args)
+        self.assertEqual(result['exports'], [label])
+        self.assertFalse(result['original_stop_observed'] or result['linked'] or result['executed'])
+        for owner, change in ((caller, dict(emitted_PCs=[0, 1, 7])), (caller, dict(bindings=[binding, binding])),
+                              (caller, dict(Code_hex='00')), (obj, dict(imports=[])), (obj, dict(complete_COFF_equal=False)),
+                              (binding, dict(opcode=182)), (binding, dict(descriptor='()I')),
+                              (self.selection, dict(unprovided_diagnostic_symbols=[label]))):
+            with self.subTest(change=change), patch.dict(owner, change), self.assertRaises(ValueError):
+                M.project_calls(*args)
 
     def test_direct_main_context(self):
         self.runs = {tag: entries.run(tag, 0xb001, 54, []) for tag in 'abc'}

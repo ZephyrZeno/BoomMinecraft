@@ -141,14 +141,34 @@ def run(args):
         assert g['count'].value<=512
         return[tuple(events[4*i+j]for j in range(3))for i in range(g['count'].value)]
     def good(p,name,condition):assert condition,(p['name'],name,log());cases.append(dict(operation=p['name'],case=name))
-    first=(U64*2)(0x1111,0x2222);second=(U64*2)(0x3333,0x4444)
+    # Two adjacent words with independent padding catch accidental 64-bit
+    # comparisons of a 32-bit component. The high bit tests signed int data.
+    mixed=plans[0]['components'][1]['descriptor']=='I'
+    assert all(len(p['components'])==2 and p['components'][0]['mapping']['reference']
+               and (p['components'][1]['descriptor']=='I' if mixed else p['components'][1]['mapping']['reference'])
+               for p in plans)
+    first=(U64*2)(0x1111,0xABCDEF0180000001 if mixed else 0x2222)
+    second=(U64*2)(0x3333,0x7654321080000001 if mixed else 0x4444)
     for p in plans:
         name=p['name'];argv=(U64*2)(T.addressof(first),T.addressof(second));target='boom_m'+str(p['reference_targets'][name]['method']);reset();ctx=context()
         if name=='hashCode':results[0]=0xDEADBEEF7FFFFFFF;results[1]=0xDEADBEEF80000000
         if name=='toString':results[0]=0xAAAA;results[1]=0xBBBB
         result=call(p,ctx,argv);sample=log();calls=[e for e in sample if e[0]==ids[target]]
         good(p,'normal_Context',ctx.kind==ctx.pending==0 and ctx.depth==3 and ctx.aux==0x123456789ABCDEF0)
-        if name=='equals':good(p,'reverse_components_and_preserved_other',result==1 and[(e[1],e[2])for e in calls]==[(0x2222,0x4444),(0x1111,0x3333)])
+        if mixed and name=='equals':
+            good(p,'int_ignores_padding_before_reference',result==1 and [(e[1],e[2])for e in calls]==[(0x1111,0x3333)])
+            reset();ctx=context();second[1]^=1
+            different=call(p,ctx,argv);second[1]^=1
+            ref_map='boom_field_map'+str(p['components'][0]['field_id'])
+            good(p,'int_mismatch_short_circuits',different==0 and ctx.kind==ctx.pending==0
+                 and g['method_count'].value==0 and not any(e[0]==ids[ref_map] for e in log()))
+        elif mixed and name=='hashCode':
+            good(p,'int_hash_without_boxing',result==((0x7FFFFFFF*31+0x80000001)&0xFFFFFFFF)
+                 and [e[1]for e in calls]==[0x1111])
+        elif mixed and name=='toString':
+            good(p,'int_passed_directly_to_concat',result==g['concat_result'].value
+                 and [e[1]for e in calls]==[0x1111] and list(captured)[:2]==[0xAAAA,0x80000001])
+        elif name=='equals':good(p,'reverse_components_and_preserved_other',result==1 and[(e[1],e[2])for e in calls]==[(0x2222,0x4444),(0x1111,0x3333)])
         elif name=='hashCode':good(p,'ordered_int32_overflow',result==((0x7FFFFFFF*31+0x80000000)&0xFFFFFFFF)and[e[1]for e in calls]==[0x1111,0x2222])
         else:good(p,'ordered_conversion_and_concat',result==g['concat_result'].value and[e[1]for e in calls]==[0x1111,0x2222]and list(captured)[:2]==[0xAAAA,0xBBBB])
         for kind,pending in((7,0),(0,1),(0,1<<40),(9,1<<40)):

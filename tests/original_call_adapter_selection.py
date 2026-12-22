@@ -15,6 +15,7 @@ path = Path(__file__).resolve().parents[1] / 'scripts' / 'original-call-adapter-
 spec = importlib.util.spec_from_file_location('call_adapter_selection', path)
 M = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(M)
+READY = M._load('original-ready-batch')
 
 
 def method(uid, cid, sites):
@@ -35,6 +36,22 @@ def method(uid, cid, sites):
 
 
 class AdapterCalls(unittest.TestCase):
+    def test_index_one_scan_per_method_including_unselected_callers(self):
+        a = method(7, 30, [(9, 182), (9, 185), (9, 182)])
+        b = method(8, 30, [(9, 182)])
+        raw = SimpleNamespace(methods=[a, b, None],
+                              code=lambda m: dict(bytes=bytes.fromhex(m['Code_hex'])) if m else None)
+        host = dict(method_ids=[7, 8, 9])
+        wanted = {(182, 9), (185, 9), (182, 10)}
+        with patch.object(M.T.C.I, 'stream', wraps=M.T.C.I.stream) as scan:
+            hits = M.T._callers(host, raw, wanted)
+        self.assertEqual(scan.call_count, 2)
+        self.assertEqual(hits[182, 9], [(7, a, [0, 8], a['Code_SHA256']), (8, b, [0], b['Code_SHA256'])])
+        self.assertEqual(hits[185, 9], [(7, a, [3], a['Code_SHA256'])])
+        self.assertEqual(hits[182, 10], [])
+        host['method_ids'].pop()
+        self.assertRaises(ValueError, M.T._callers, host, raw, wanted)
+
     def setUp(self):
         self.a = method(7, 30, [(9, 182), (9, 182), (11, 185), (27, 186)])
         self.b = method(8, 30, [(9, 182)])
@@ -100,7 +117,7 @@ class ArrayClones(unittest.TestCase):
         self.units = [dict(UID=7, imports=[self.label]), dict(UID=8, imports=[])]
         self.member = dict(owner='[J', interface=False, name='clone', descriptor=M.CLONE_DESC)
         self.raw = SimpleNamespace(cp=[None] * 9 + [(10, 0)], member=lambda _: self.member,
-                                   methods=[dict(name='copy', descriptor='()V')],
+                                   methods=[dict(name='copy', descriptor='()V', access=1)],
                                    code=lambda _: dict(bytes=bytes.fromhex(self.method['Code_hex'])))
         host = dict(id=30, method_ids=[7], origin=dict(loader='test-loader', sha256='class-30'))
         self.sources = SimpleNamespace(classes={30: host}, raw=lambda _: self.raw,
@@ -110,6 +127,26 @@ class ArrayClones(unittest.TestCase):
         self.previous['selected_methods'] = {'7': dict(class_id=30, name='copy', descriptor='()V',
             code_sha256=self.method['Code_SHA256'], source_sha256='class-30')}
         self.rows, self.positions = M.requests([self.method], [self.label])
+
+    def test_request_every_unselected_clone_caller_once(self):
+        digest = sha256(b'original test class').hexdigest()
+        self.sources.classes[30]['origin']['sha256'] = self.site['class_sha256'] = digest
+        self.previous['selected_methods']['7']['source_sha256'] = self.method['Class_SHA256'] = digest
+        self.sources.classes[30]['method_ids'].append(8)
+        self.raw.methods.append(dict(name='anotherCopy', descriptor='()V', access=1))
+        self.site['caller_methods'].append(8)
+        def collect():
+            return READY.clone_requests(self.sources, self.previous, [self.method], [self.label])
+        with patch.object(READY.ADAPTERS, '_clone_sites', return_value={self.label: self.site}):
+            result = collect()
+            self.assertEqual(result['origins'][self.label], dict(callers=[7, 8], missing=[8]))
+            self.assertEqual(result['requests'], [dict(method_id=8, class_id=30, name='anotherCopy',
+                descriptor='()V', class_sha256=digest, code_sha256=self.method['Code_SHA256'])])
+            self.site['caller_methods'].pop()
+            self.assertRaises(ValueError, collect)
+            self.site['caller_methods'].append(8)
+            self.previous['selected_methods']['7']['code_sha256'] = 'changed'
+            self.assertRaises(ValueError, collect)
 
     def select(self, array_type=81):
         cache = SimpleNamespace(function=lambda path, name: M._clone_body(name, array_type))
@@ -191,7 +228,7 @@ class ReceiverTables(unittest.TestCase):
         self.sources = SimpleNamespace(summary=dict(dispatch=sources, string_concat={}))
         self.reader = SimpleNamespace(site=self.sites.__getitem__, table=lambda _: self.table)
 
-    def select(self, body=M._dispatch_body):
+    def select(self, body=M._dispatch_body, checked=lambda ref: ref):
         cache = SimpleNamespace(function=lambda _, label: body(label, '2'))
 
         def delta(old, new):
@@ -201,11 +238,70 @@ class ReceiverTables(unittest.TestCase):
         with (patch.object(M.T.B, 'Sources', return_value=cache), patch.object(M.T.D, 'Dispatch', return_value=self.reader),
               patch.object(M.T.D, 'constraint_source', return_value='constraint'),
               patch.object(M.T.D, 'table_source', return_value='complete table'),
-              patch.object(M.T.A, 'checked', side_effect=lambda ref: ref),
+              patch.object(M.T.A, 'checked', side_effect=checked),
               patch.object(M.T.A, 'source_difference', side_effect=delta),
               patch.object(M.T, 'project', return_value=dict(inputs=[], tables=['2'])),
               patch.object(M.DISPATCH, '_constraints', return_value=dict(inputs=[], tables=[]))):
             return M.select(self.sources, self.previous, self.methods, list(self.sites))
+
+    def test_shared_assembly_rechecked_after_all_bodies(self):
+        visits = []
+        def check(ref):
+            visits.append(ref)
+            return ref
+        self.select(checked=check)
+        self.assertEqual(visits.count('asm'), 2)
+        visits.clear()
+        def changed(ref):
+            check(ref)
+            return 'changed' if visits.count('asm') == 2 else ref
+        self.assertRaises(ValueError, self.select, checked=changed)
+
+    def proposal(self, missing):
+        positions = M.requests(self.methods, list(self.sites))[1]
+        data = dict(complete_cached_data_replay=True, receiver_pruning=False, tables=['2'],
+                    sites=sorted(self.sites), unselected_target_UIDs=missing)
+        additions = dict(selected_dispatch_tables={'2': self.table}, selected_dispatch_sites=self.sites)
+        return dict(dispatch_data=data, additions=additions, positions=positions, inputs=['original'])
+
+    def test_unselected_array_or_receiver_target_defers_every_site(self):
+        selected = {'90': {}}
+        self.assertEqual(READY._pending_dispatch(self.proposal([91]), selected),
+                         {label: dict(table=2, absent=[91]) for label in self.sites})
+        selected['91'] = {}
+        self.assertEqual(READY._pending_dispatch(self.proposal([]), selected), {})
+        self.table.update(array_target=92, array_error=0)
+        self.assertEqual(READY._pending_dispatch(self.proposal([92]), selected),
+                         {label: dict(table=2, absent=[92]) for label in self.sites})
+        self.assertRaises(ValueError, READY._pending_dispatch, self.proposal([]), selected)
+        self.table['array_error'] = 13
+        self.assertRaises(ValueError, READY._pending_dispatch, self.proposal([92]), selected)
+
+    def test_deferred_calls_keep_positions_and_check_caller_objects(self):
+        proposed = self.proposal([90, 91])
+        self.previous['selected_methods'] = {}
+        units = []
+        for m in self.methods:
+            m['assembly_SHA256'] = 'asm-' + str(m['UID'])
+            units.append(dict(UID=m['UID'], imports=[m['bindings'][0]['label']], complete_COFF_equal=True,
+                              assembly=dict(digest=dict(sha256=m['assembly_SHA256']))))
+        def prepare():
+            return READY.prepare_adapters(self.sources, self.previous, self.methods, units, list(self.sites))
+        with patch.object(READY.ADAPTERS, 'select', return_value=proposed):
+            result = prepare()
+            self.assertIsNone(result['ready'])
+            self.assertIsNone(result['unit'])
+            self.assertEqual(result['deferred_positions'], proposed['positions'])
+            self.assertEqual(result['unselected_for_deferred'], [90, 91])
+            self.assertEqual(result['inputs'], ['original'])
+            proposed['dispatch_data']['receiver_pruning'] = True
+            self.assertRaises(ValueError, prepare)
+            proposed['dispatch_data']['receiver_pruning'] = False
+            units[0]['imports'].clear()
+            self.assertRaises(ValueError, prepare)
+            units[0]['imports'].append(self.methods[0]['bindings'][0]['label'])
+            units[1]['complete_COFF_equal'] = False
+            self.assertRaises(ValueError, prepare)
 
     def test_new_table_emitted_once_for_two_callers(self):
         before = deepcopy(self.previous)

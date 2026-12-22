@@ -1,4 +1,4 @@
-"""Original ObjectMethods sites with direct reference component getters.
+"""Original ObjectMethods sites with direct reference and int component getters.
 
 This is a build-time expansion contract. Display names remain separate from
 field identity; every original Code occurrence and the locked JDK strategy are
@@ -22,6 +22,7 @@ C=load('record_original_Class','normal-lambda-source.py')
 A=load('record_original_artifacts','original-source-delta.py')
 require=C.require
 RULE='normal-record-direct-reference-components-v1'
+INT_RULE='normal-record-direct-int-components-v1'
 OWNER='java/lang/runtime/ObjectMethods'
 DESCRIPTOR=('(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;'
     'Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;')
@@ -73,6 +74,23 @@ def field_maps(sources):
     return cache[1]
 
 
+def component_layout(declared):
+    """Field maps pack references before 32-bit ints. Getter order remains the Record order."""
+    require(0 < len(declared) <= 20 and all(C.reference(f['descriptor']) or f['descriptor'] == 'I'
+            for f in declared), 'Expected one to twenty reference or int record components')
+    ref_offset = 0
+    int_offset = sum(C.reference(f['descriptor']) for f in declared) * 8
+    result = []
+    for field in declared:
+        if field['descriptor'] == 'I':
+            result.append((False, 4, int_offset))
+            int_offset += 4
+        else:
+            result.append((True, 8, ref_offset))
+            ref_offset += 8
+    return result
+
+
 def site(sources,cls,constant):
     require(not cls['origin'].get('generated'),'Original record host required')
     raw=sources.raw(cls);require(raw.access&0x610==0x10 and raw.parent=='java/lang/Record','Final concrete Record subclass required')
@@ -80,8 +98,7 @@ def site(sources,cls,constant):
     bsm=source['bootstrap'];require(bsm==dict(owner=OWNER,name='bootstrap',descriptor=DESCRIPTOR,interface=False,reference_kind=6),'Exact ObjectMethods bootstrap required')
     name=source['name'];expected={'toString':f'(L{raw.name};)Ljava/lang/String;','hashCode':f'(L{raw.name};)I','equals':f'(L{raw.name};Ljava/lang/Object;)Z'}
     require(name in expected and source['descriptor']==expected[name],'Original ObjectMethods method type required')
-    declared=components(raw);require(0<len(declared)<=20 and all(C.reference(v['descriptor'])for v in declared),
-        'Nonempty direct reference records through the locked twenty-slot concat chunk required')
+    declared=components(raw);layout=component_layout(declared)
     args=source['arguments'];require(len(args)==len(declared)+2 and raw.symbol(args[0])=={'Class':raw.name},'Original component/getter arity and host identity required')
     value=raw.symbol(args[1]);require(set(value)=={'StringUtf16'},'Static component display names required');names=value['StringUtf16']
     display=[]
@@ -103,9 +120,12 @@ def site(sources,cls,constant):
         require(len(matches)==1,'Unique original component field required');slot,field=matches[0]
         require(field['access']&0x18==0x10,'Final instance component field required')
         mapping=maps[cls['id'],slot]
-        require(mapping['storage_bytes']==8 and mapping['reference']is True and mapping['rows']==[dict(receiver_class=cls['id'],offset=index*8)],
-            'Actual final record reference-prefix field map required')
+        reference,width,offset=layout[index]
+        require(type(mapping['id']) is int and mapping['id'] >= 0 and mapping['storage_bytes']==width
+                and mapping['reference'] is reference and mapping['rows']==[dict(receiver_class=cls['id'],offset=offset)],
+                'Record field map must match the final receiver, offset, width and reference prefix')
         fields.append(dict(component,field_index=slot,field_id=mapping['id'],mapping=mapping,getter_constant=cp,getter=handle))
+    require(len({f['field_id'] for f in fields}) == len(fields), 'Duplicate record field identity')
     occurrences=[]
     for uid,m in zip(cls['method_ids'],raw.methods):
         code=raw.code(m)
@@ -132,7 +152,8 @@ def site(sources,cls,constant):
         if i:recipe +=[44,32]
         recipe +=label+[61,1]
     recipe +=[93]
-    return dict(schema=1,rule=RULE,host=dict(class_id=cls['id'],name=cls['name'],origin=cls['origin']),constant=constant,source=source,name=name,
+    rule=INT_RULE if any(f['descriptor']=='I' for f in fields) else RULE
+    return dict(schema=1,rule=rule,host=dict(class_id=cls['id'],name=cls['name'],origin=cls['origin']),constant=constant,source=source,name=name,
         binding_label=f'boom_batch_call_{cls["id"]}_{constant}_186',source_instructions=occurrences,components=fields,display_names_utf16=display,simple_name_utf16=units,
         recipe_utf16=recipe if name=='toString'else None,bootstrap_member=strategy['bootstrap'],locked_strategy=strategy,reference_targets=targets,
         component_order='reverse'if name=='equals'else'forward',equals_same_reference_shortcut=True,hash_multiplier=31,field_accessors_invoked=False,

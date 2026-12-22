@@ -1,9 +1,10 @@
-"""Recognize selected reference Record operations behind an original Main stop.
+"""Recognize original Record operations in compiled callers and at a Main stop.
 
 The normal Java caller keeps its trace/exception envelope. Only canonical
 unresolved invokedynamic adapters for its own Record are eligible here.
 """
 from importlib.util import module_from_spec, spec_from_file_location
+from hashlib import sha256
 from pathlib import Path
 
 
@@ -63,7 +64,9 @@ def _qualify(plan, selection):
     selected = selection['selected_methods']
     require(all(_selected(selected, call, host['class_id'], host['origin']['sha256'])
                 for call in plan['source_instructions']), 'Unselected or changed original Record caller')
-    required = [plan['bootstrap_member'], plan['reference_targets'][plan['name']]]
+    required = [plan['bootstrap_member']]
+    if any(RECORD.F.C.reference(f['descriptor']) for f in plan['components']):
+        required.append(plan['reference_targets'][plan['name']])
     active = {host['class_id']}
     for method in required:
         require(_selected(selected, method, method['class_id'], method['class_sha256']),
@@ -78,6 +81,54 @@ def _qualify(plan, selection):
             body = selected.get(str(init['method']))
             require(body and body['class_id'] == state['class_id']
                     and body['code_sha256'] == init['code_sha256'], 'Unselected class initializer')
+
+
+def project_calls(sources, selection, methods, units, names):
+    """Qualify newly emitted call sites without retiring an installed diagnostic."""
+    labels = set(names)
+    objects = {u['UID']: u for u in units}
+    require(labels and len(labels) == len(names) and len(objects) == len(units) == len(methods)
+            and objects.keys() == {m['UID'] for m in methods}, 'Distinct Record sites and callers required')
+    require(labels.isdisjoint(selection['selected_function_sha256'])
+            and labels.isdisjoint(selection['unprovided_diagnostic_symbols']),
+            'An existing Record entry needs its original owner and retirement evidence')
+    plans, positions = {}, {}
+    for method in methods:
+        uid, cid = method['UID'], method['Class']
+        obj = objects[uid]
+        calls = {}
+        for call in method['bindings']:
+            if call['label'] in labels:
+                calls.setdefault(call['label'], []).append(call)
+        require(calls.keys() == labels.intersection(obj['imports']), 'Record imports and bindings differ')
+        if not calls:
+            continue
+        host = sources.classes[cid]
+        require(obj['complete_COFF_equal'] and obj['assembly']['digest']['sha256'] == method['assembly_SHA256']
+                and host['origin']['sha256'] == method['Class_SHA256']
+                and sha256(bytes.fromhex(method['Code_hex'])).hexdigest() == method['Code_SHA256'],
+                'Record caller assembly or original Code changed')
+        for label, bindings in calls.items():
+            cp = bindings[0]['constant']
+            if label not in plans:
+                plans[label] = RECORD.F.site(sources, host, cp)
+                _qualify(plans[label], selection)
+            plan = plans[label]
+            require(plan['binding_label'] == label and plan['host']['class_id'] == cid
+                    and all(b['caller_method'] == uid and b['caller_class'] == cid and b['opcode'] == 186
+                            and b['constant'] == plan['constant'] == cp and b['kind'] == 'invokedynamic'
+                            and b['descriptor'] == plan['source']['descriptor'] for b in bindings),
+                    'Different original Record bootstrap or binding')
+            hits = [r for r in plan['source_instructions'] if r['method'] == uid]
+            require(len(hits) == len(bindings) and all(r['code_sha256'] == method['Code_SHA256']
+                    and r['pc'] in method['emitted_PCs'] for r in hits), 'Incomplete Record caller positions')
+            positions.setdefault(label, []).extend(hits)
+    require(plans.keys() == labels and all(sorted(positions[k], key=lambda p: (p['method'], p['pc'])) ==
+            sorted(plan['source_instructions'], key=lambda p: (p['method'], p['pc'])) for k, plan in plans.items()),
+            'Every original Record occurrence must have a compiled caller')
+    contracts = [plans[k] for k in sorted(plans)]
+    return dict(RECORD.render(sources, contracts), contracts=contracts, positions=positions,
+                original_stop_observed=False, linked=False, executed=False)
 
 
 def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1):

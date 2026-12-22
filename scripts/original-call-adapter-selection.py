@@ -190,6 +190,7 @@ def select(sources, previous, methods, missing):
     reader = T.D.Dispatch(virtual, cache)
     sites = _concat_sites(dynamic, concat) if concat else {}
     procedures, retained, inputs = {}, set(), []
+    unit_paths = {}
     if concat:
         inputs.append(dynamic['index'])
     if clones:
@@ -232,8 +233,14 @@ def select(sources, previous, methods, missing):
             current['selected_dispatch_sites'][name] = site
             current['selected_dispatch_data_sha256']['boom_batch_vconstraints_' + name] = _digest(T.D.constraint_source(site))
             code, contract = _dispatch_body(name, key), virtual
-        ref = contract['units'][site['assembly_unit']]['assembly']
-        require(cache.function(T.A.checked(ref), name) == code, 'Original adapter assembly differs')
+        # Dispatch, concat and array clone contracts number their units independently.
+        slot = site['assembly_unit']
+        ref = contract['units'][slot]['assembly']
+        key = (id(contract), slot)
+        if key not in unit_paths:
+            unit_paths[key] = ref, T.A.checked(ref)
+        original, path = unit_paths[key]
+        require(original == ref and cache.function(path, name) == code, 'Original adapter assembly differs')
         inputs.append(ref)
         procedures[name] = code
         current['selected_function_sha256'][name] = _digest(code)
@@ -247,6 +254,8 @@ def select(sources, previous, methods, missing):
     if concat:
         concat_data = CONCAT.project(sources, current, delta)
         inputs.extend(concat_data['inputs'])
+    for ref, path in unit_paths.values():
+        require(T.A.checked(ref) == path, 'Adapter assembly path changed')
     return dict(procedures=procedures, dispatch_data=dispatch_data, concat_data=concat_data,
                 retained_tables=sorted(retained), positions=positions, inputs=inputs,
                 additions={k: changes[k] for k in MAPS if changes[k]}, linked=False, executed=False)
