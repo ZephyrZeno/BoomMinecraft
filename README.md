@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入原版 `Main`，通过了 `entrySet()` 调用，当前停在 Guava 的 `Maps.KeySet.iterator()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入原版 `Main`。在获取键迭代器时，程序停在 Guava 的 `StandardTable.RowMap.EntrySet.iterator()`。
 
 ## 文档
 

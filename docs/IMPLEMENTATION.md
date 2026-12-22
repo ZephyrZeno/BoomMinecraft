@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 接入键迭代器并复用方法选择记录（v1345）
+
+[引用调用检查](../scripts/original-reference-chain-linked.py)沿 `map()`、`entrySet()` 和 `iterator()` 核对每个返回引用如何传给下一次调用，最后检查静态方法 `Maps.keyIterator()` 的参数与返回类型。在链接后的 Windows x64 程序中，检查还覆盖 3 次空引用判断和 4 次调用后的异常判断，确保它们都跳到同一段异常处理代码。
+
+本轮接入 4 个方法，复用 `map()` 的调用入口，并为 `Map.entrySet()` 和 `Set.iterator()` 接入已有分派表。三张表共 3,923 行。检查还覆盖了两个构造方法的入口、类型转换以及写入 `backingIterator` 的位置。累计纳入 116,424 个原版及依赖方法，链接 1,704 个目标文件，核对 138,200 处栈保护和 2,996,173 项引用。
+
+[方法选择记录恢复工具](../scripts/original-selection-history.py)按顺序读取基底和每次增量补丁，逐个检查父版本和完整摘要，只保留构建需要的版本。用本轮及此前四个版本的构造表复核时，补丁处理次数由 89 次降至 28 次。生成的汇编摘要与本轮实际编译的构造表一致。
+
+[引用调用测试](../tests/original_reference_chain_linked.py)和[版本恢复测试](../tests/original_selection_history.py)新增 30 项，回归通过 5,496 项。
+
 ## 接入条目视图并核对沿字段调用的接口方法（v1344）
 
 [集合视图检查](../scripts/original-key-set-linked.py)现在分别核对 `keySet()` 和 `entrySet()` 对应的工厂方法。它检查缓存命中时返回的引用，以及缓存未命中时创建、写回并返回的对象。本轮保留了 `createEntrySet()` 的全部 17 行分派记录，其中包括 2 行错误记录。
