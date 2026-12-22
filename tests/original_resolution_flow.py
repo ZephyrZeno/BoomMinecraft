@@ -154,5 +154,51 @@ class FlowTests(unittest.TestCase):
         self.assertRaises(ValueError, F.roots, [unit], set(unit['imports']))
 
 
+class DeferredClassOperandTests(unittest.TestCase):
+    def operand(self, opcode):
+        row = method()
+        body = bytes([1 if opcode != 189 else 3, opcode, 0, 9, 87, 177])
+        binding = dict(row['bindings'][0], opcode=opcode, descriptor='p/Missing',
+                       label=f'boom_batch_missing_class_4_9_{opcode}')
+        pcs = [0, 1, 4, 5] if opcode in (192, 193) else [0, 1]
+        row.update(Code_hex=body.hex(), Code_SHA256=sha256(body).hexdigest(), original_handlers=[],
+                   bindings=[binding], emitted_PCs=pcs, reference_maps=[dict(pc=pc) for pc in pcs])
+        sites = [dict(UID=5, Class=4, PC=1, label=binding['label'], binding=binding,
+                      negative_proof_qualified=False)]
+        text = 'boom_m5_body_L0:\nboom_m5_body_L1:\n'
+        if opcode in (192, 193):
+            text += '    cmp QWORD PTR [rsp+224],0\n    je boom_m5_body_P1_unresolved_null\n'
+        text += f"    call {binding['label']}\n    jmp boom_m5_body_throw\n"
+        if opcode in (192, 193):
+            text += '    boom_m5_body_P1_unresolved_null:\n'
+            if opcode == 193:
+                text += '    mov QWORD PTR [rsp+224],0\n'
+            text += 'boom_m5_body_L4:\nboom_m5_body_L5:\n'
+        return row, sites, text
+
+    def test_new_and_anewarray_stop_before_fallthrough(self):
+        for opcode in (187, 189):
+            row, sites, text = self.operand(opcode)
+            self.assertEqual(F.check_emission(row, sites, text)['reachable_PCs'], [0, 1])
+            self.assertRaises(ValueError, F.check_emission, row, sites, text + 'boom_m5_body_L4:\n')
+
+    def test_nullable_casts_retain_normal_fallthrough(self):
+        for opcode in (192, 193):
+            row, sites, text = self.operand(opcode)
+            self.assertEqual(F.check_emission(row, sites, text)['reachable_PCs'], [0, 1, 4, 5])
+            row['emitted_PCs'] = [0, 1]
+            self.assertRaises(ValueError, F.reachable, row)
+
+    def test_cast_branch_target_and_stack_slot_must_match(self):
+        row, sites, text = self.operand(193)
+        for source, replacement in [('je ', 'jne '), ('_P1_', '_P4_'), ('mov QWORD PTR [rsp+224]', 'mov QWORD PTR [rsp+232]'),
+                                    ('jmp boom_m5_body_throw', 'jmp boom_m5_body_L4')]:
+            self.assertRaises(ValueError, F.check_emission, row, sites, text.replace(source, replacement))
+
+    def test_allocation_cannot_bypass_resolution(self):
+        row, sites, text = self.operand(187)
+        self.assertRaises(ValueError, F.check_emission, row, sites, text + 'boom_m5_body_P1_unresolved_null:\n')
+
+
 if __name__ == '__main__':
     unittest.main()

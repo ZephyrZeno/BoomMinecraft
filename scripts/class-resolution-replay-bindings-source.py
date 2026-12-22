@@ -24,7 +24,7 @@ SOURCE = module('resolution_replay_assembly', 'batch-source.py')
 FLOW = module('resolution_handler_flow', 'original-resolution-flow.py')
 
 
-def project(qualified, classes):
+def _inventory(qualified, classes):
     need = BASE.require
     need(qualified.get('verified') is True and qualified.get('Source_only') is True
          and qualified.get('nominal_ids_unchanged') is True
@@ -38,7 +38,16 @@ def project(qualified, classes):
     need(len(owners) == len(classes), 'Unique original Class owners required')
     methods = {row['UID']: row for row in qualified['original_methods']}
     need(len(methods) == len(qualified['original_methods']), 'Unique original replay methods required')
-    calls = qualified['missing_class_call_sites']
+    return owners, methods
+
+
+def project(qualified, classes):
+    owners, methods = _inventory(qualified, classes)
+    return _project(owners, methods, qualified['missing_class_call_sites'])
+
+
+def _project(owners, methods, calls):
+    need = BASE.require
     need(calls, 'At least one actual emitted original missing-Class call required')
     labels, sites, keys = {}, set(), set()
     for call in calls:
@@ -105,28 +114,97 @@ def project(qualified, classes):
     return plan, '\n'.join(lines) + '\n'
 
 
-def select_replays(selection, qualified, machine, classes, known, read_assembly, *, sources=None):
-    """Reconcile previously rejected methods in an unlinked dependency scan.
-
-    A missing class can stop the original verifier before it emits a body.
-    A straight-line replay requires selected storage or known providers.
-    With original sources, recheck exception tables and the exact flow of
-    partial callers. Keep unresolved calls visible at every emitted site.
-    """
+def _paired_inventory(qualified, machine, classes):
     need = BASE.require
-    project(qualified, classes)
+    owners, methods = _inventory(qualified, classes)
+    if qualified['missing_class_call_sites']:
+        project(qualified, classes)
     need(not qualified['failed_methods'] and machine['verified'] is True
          and machine['complete_COFF_equal'] is True and machine['linked'] is False
          and machine['executed'] is False and machine['actual_graph_installed'] is False,
          'Expected independently assembled, unlinked replay')
-    methods = {m['UID']: m for m in qualified['original_methods']}
     units = {u['UID']: u for u in machine['units']}
     need(len(units) == len(machine['units']) and units.keys() == methods.keys(),
          'Replay object inventory differs')
     sites = {}
     for call in qualified['missing_class_call_sites']:
         sites.setdefault(call['UID'], []).append(call)
-    owners = {c['id']: c for c in classes}
+    return owners, methods, units, sites
+
+
+def _batches(pairs, classes):
+    methods, units, sites, labels = {}, {}, {}, {}
+    owners = None
+    for replay, machine in pairs:
+        owners, part, objects, calls = _paired_inventory(replay, machine, classes)
+        BASE.require(methods.keys().isdisjoint(part), 'Overlapping replay batches')
+        methods.update(part)
+        units.update(objects)
+        sites.update(calls)
+        for group in calls.values():
+            for call in group:
+                binding = call['binding']
+                name = binding['label']
+                identity = (binding['caller_class'], binding['constant'], binding['opcode'],
+                            binding['protocol'], binding['descriptor'])
+                BASE.require(labels.setdefault(name, identity) == identity, 'Conflicting shared resolution label')
+    BASE.require(owners is not None, 'Original replay batches required')
+    return owners, methods, units, sites
+
+
+def project_batches(pairs, classes, read_assembly):
+    """Produce one row per loader and name and one shim per shared import.
+
+    Only actual emitted calls enter the plan. Retain their source locations
+    across all batches. This never grants runtime classpath qualification.
+    """
+    owners, methods, units, sites = _batches(pairs, classes)
+    calls = []
+    for uid, unit in units.items():
+        group = sites.get(uid, [])
+        labels = {s for s in unit['imports'] if s.startswith('boom_batch_missing_class_')}
+        BASE.require(labels == {row['label'] for row in group}, 'Resolution object imports differ')
+        if not group:
+            continue
+        data = read_assembly(unit['assembly'])
+        name = f'boom_m{uid}'
+        BASE.require(unit['complete_COFF_equal'] is True and sorted(unit['exports']) == [name, name + '_body']
+                     and REPLAY.sha(data) == unit['assembly']['digest']['sha256'] == methods[uid]['assembly_SHA256'],
+                     'Different assembled resolution caller')
+        FLOW.check_emission(methods[uid], group, data.decode('utf8').replace('\r\n', '\n'))
+        calls.extend(group)
+    return _project(owners, methods, calls)
+
+
+def select_batches(selection, pairs, classes, known, read_assembly, *, sources):
+    """Reconcile independently assembled batches in a single selection.
+
+    A signature-only method may call a method from a later batch. Check every
+    batch before selection so the result is independent of compilation order.
+    """
+    owners, methods, units, sites = _batches(pairs, classes)
+    BASE.require(sources is not None, 'Original sources required')
+    forwarders = {uid for uid, m in methods.items() if uid not in sites and m.get('deferred_types')
+                  and uid not in selection['selected_methods']}
+    return _select(selection, owners, methods, units, sites, known, read_assembly, sources, sorted(forwarders))
+
+
+def select_replays(selection, qualified, machine, classes, known, read_assembly, *, sources=None,
+                   reference_forwarders=()):
+    """Keep every unresolved call visible when replacing an original rejection."""
+    inventory = _paired_inventory(qualified, machine, classes)
+    return _select(selection, *inventory, known, read_assembly, sources, reference_forwarders)
+
+
+def _select(selection, owners, methods, units, sites, known, read_assembly, sources, reference_forwarders):
+    need = BASE.require
+    forwarders = selection.get('reference_forwarders', {}).copy()
+    for uid in reference_forwarders:
+        need(sources is not None and type(uid) is int and uid in methods and uid not in sites
+             and uid not in forwarders and methods[uid].get('deferred_types'),
+             'Expected a distinct replay with deferred references')
+        sites[uid] = []
+    need(sites, 'No resolution or reference replay to select')
     selected = selection['selected_methods'].copy()
     functions = selection['functions'].copy()
     handlers = selection.get('handler_data', {}).copy()
@@ -146,6 +224,7 @@ def select_replays(selection, qualified, machine, classes, known, read_assembly,
         cid, slot = m['Class'], m['declared_slot']
         need(symbol not in seen_symbols and uid not in selection['selected_methods']
              and 0 <= slot < len(owners[cid]['method_ids'])
+             and owners[cid]['origin']['sha256'] == m['Class_SHA256']
              and owners[cid]['method_ids'][slot] == uid and row['class_id'] == cid
              and row['source_sha256'] == m['Class_SHA256'] and cached['id'] == uid
              and cached['name'] == m['name'] and cached['descriptor'] == m['descriptor']
@@ -173,17 +252,27 @@ def select_replays(selection, qualified, machine, classes, known, read_assembly,
         if sources is not None:
             need(uid not in handlers, 'Unexpected existing exception table')
             text = assembly.decode('utf8').replace('\r\n', '\n')
-            FLOW.check_emission(m, sites[uid], text)
-            if m['original_handlers']:
-                handlers[uid] = FLOW.handler_table(sources, owners[cid], m, text)
+            if sites[uid]:
+                FLOW.check_emission(m, sites[uid], text)
+                if m['original_handlers']:
+                    handlers[uid] = FLOW.handler_table(sources, owners[cid], m, text)
+                else:
+                    FLOW.original_code(sources, owners[cid], m)
             else:
-                FLOW.original_code(sources, owners[cid], m)
+                need(selection['selected_classes'].get(cid, {}).get('source_sha256') == m['Class_SHA256']
+                     and symbol not in known and symbol + '_body' not in known,
+                     'Forwarder requires a selected class and an unbound method')
+                forwarders[uid] = FLOW.check_reference_forwarder(sources, owners[cid], m, text, imports)
             roots = FLOW.roots([unit], known)
+            # The final check requires every pending peer to be selected in this transaction.
             need(set(roots['classes']) <= selection['selected_classes'].keys()
-                 and set(roots['methods']) <= selected.keys(), 'Unselected replay class or method')
+                 and all(target in selected or target in sites for target in roots['methods']),
+                 'Unselected replay class or method')
             pending_calls = set(roots['calls'] + roots['literals'])
+            need(sites[uid] or not pending_calls, 'Direct reference replay has pending call adapters')
             unprovided = pending_calls - functions.keys() - selection.get('selected_class_sites', {}).keys()
-            frontiers.extend(FLOW.unresolved_calls(m, text, unprovided))
+            if sites[uid]:
+                frontiers.extend(FLOW.unresolved_calls(m, text, unprovided))
         for name in imports - labels - known - pending_calls:
             if sources is not None and re.fullmatch(r'boom_(?:class|m)\d+', name):
                 continue  # Already checked against the selected class and method maps.
@@ -205,8 +294,10 @@ def select_replays(selection, qualified, machine, classes, known, read_assembly,
                                   binding=copy.deepcopy(binding), negative_proof_qualified=False,
                                   reason='Missing class requires independent classpath verification'))
     need(all(uid in selected and uid not in selection['selected_methods'] for uid in sites),
-         'Expected one original rejection per missing-Class method')
+         'Expected an original rejection for every replayed method')
     result = dict(selection, selected_methods=selected, functions=functions, frontiers=frontiers)
+    if forwarders:
+        result['reference_forwarders'] = forwarders
     if handlers:
         result['handler_data'] = handlers
     return result

@@ -126,12 +126,14 @@ def qualify(report, requests, classes, read_class, read_assembly):
             matches = [ins for ins in instructions.values() if ins['opcode'] == binding['opcode']
                        and constant_index(ins) == binding['constant']]
             require(matches, 'Missing-Class binding has no original instruction')
-            if binding['opcode'] in (18, 19):
-                # ldc and ldc_w resolve the class constant itself, with no member descriptor.
+            if binding['opcode'] in (18, 19, 187, 189, 192, 193):
+                # Literals, allocation and casts use a CONSTANT_Class directly.
                 name = raw.class_name(binding['constant'])
                 require(name and not name.startswith('[') and name == binding['protocol'] == binding['descriptor'],
-                        'Missing-Class literal differs from original constant pool')
+                        'Missing class differs from original class constant')
             else:
+                require(178 <= binding['opcode'] <= 185 and raw.cp[binding['constant']][0] in (9, 10, 11),
+                        'Expected original field or method reference')
                 member = raw.member(binding['constant'])
                 require(member['owner'] == binding['protocol'] and member['descriptor'] == binding['descriptor'],
                         'Missing-Class target differs from original constant pool')

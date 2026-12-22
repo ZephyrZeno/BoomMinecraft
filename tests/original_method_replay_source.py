@@ -105,6 +105,22 @@ END
         self.literal(19, 12)
         self.assertRaises(ValueError, self.qualify)
 
+    def test_allocations_and_casts_resolve_class_constants(self):
+        for opcode in (187, 189, 192, 193):
+            with self.subTest(opcode=opcode):
+                self.literal(opcode, 9)
+                site, = self.qualify()['missing_class_call_sites']
+                self.assertEqual((site['PC'], site['binding']['opcode']), (0, opcode))
+                self.assertFalse(site['negative_proof_qualified'])
+                self.binding['protocol'] = 'p/Other'
+                self.assertRaises(ValueError, self.qualify)
+                self.binding['protocol'] = 'p/Missing'
+
+    def test_new_and_checkcast_reject_member_constants(self):
+        for opcode in (187, 192):
+            self.literal(opcode, 12)
+            self.assertRaises(ValueError, self.qualify)
+
     def test_changed_raw_source_is_rejected(self):
         self.blob = self.blob[:-1] + b'\1'
         with self.assertRaises(ValueError): self.qualify()
