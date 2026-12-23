@@ -38,7 +38,7 @@ def _invocations(cls, raw, caller, selected, site, bodies):
 
 
 def project(sources, selection, stop, request, prefix, namespace):
-    """Rebuild every selected caller of the requested field readers on this symbolic owner."""
+    """Rebuild every selected caller of the requested field readers including adjacent virtual calls."""
     witness = GROUP.BATCH.invocation(stop)
     require(witness is not None, 'Missing getter instruction')
     context, location = witness
@@ -71,12 +71,14 @@ def project(sources, selection, stop, request, prefix, namespace):
     ids = [reader['root']['UID'] for reader in readers]
     require(ids == request['direct_method_ids'] and ids[0] == target and len(set(ids)) == len(ids),
             'Changed or duplicate field readers')
+    scopes = {scope} if interface else GROUP.BATCH.virtual_scopes(readers, uid, op['pc'])
     expected = {i: [] for i in ids}
     retained, originals, bodies, positions = {}, {}, {}, {}
     for name, site in sites.items():
         if (site['caller_class'], site['opcode']) != (owner, opcode) or site['diagnostic'] is not None:
             continue
-        if site['dispatch']['symbolic_owner'] != scope:
+        site_owner = site['dispatch']['symbolic_owner']
+        if site_owner not in scopes:
             continue
         targets = []
         for reader in readers:
@@ -88,7 +90,7 @@ def project(sources, selection, stop, request, prefix, namespace):
             # An interface route can have different declarations and implementations.
             if not interface:
                 slot = site['dispatch']['resolved_index']
-                declaration = sources.classes[scope]
+                declaration = sources.classes[site_owner]
                 require(type(slot) is int and 0 <= slot < len(declaration['method_ids'])
                         and declaration['method_ids'][slot] == root['UID'],
                         'Virtual getter declaration differs from the resolved slot')
@@ -98,7 +100,7 @@ def project(sources, selection, stop, request, prefix, namespace):
         constant = site['constant']
         member = raw.member(constant)
         require(site['class_sha256'] == cls['origin']['sha256'] and member['interface'] is interface
-                and member['descriptor'] == site['descriptor'] and member['owner'] == sources.classes[scope]['name']
+                and member['descriptor'] == site['descriptor'] and member['owner'] == sources.classes[site_owner]['name']
                 and all((r['root']['name'], r['root']['descriptor']) == (member['name'], member['descriptor'])
                         for r in readers if r['root']['UID'] in targets),
                 'Different getter member or source class')

@@ -274,6 +274,82 @@ class Batch(unittest.TestCase):
         self.set_reader(1, 'Z', 0xb0)
         self.assertEqual(self.expand()['additional_getters'], [])
 
+    def chain(self):
+        self.add_peer()
+        self.set_reader(0, 'Lp/Peer;', 0xb0)
+        self.virtual_site(0)
+        site = self.virtual_site(1)
+        site.update(caller_methods=[30], resolved_method=41,
+                    dispatch=dict(interface=False, symbolic_owner=3, resolved_owner=3,
+                                  receiver_constraint=3, resolved_index=1))
+        self.table.update(resolved_method=41, rows=[dict(receiver=3, target=41, error=0)])
+        self.caller.refs[8]['owner'] = self.peer.name
+        self.caller.bodies[0] = bytes.fromhex('2a b60007 b60008 ac')
+        self.caller.methods[0]['descriptor'] = '()I'
+        self.sel['selected_methods']['30'] = self.caller.selection(0)
+        self.sel['unprovided_diagnostic_symbols'] = ['boom_m41']
+        return site
+
+    def test_adjacent_virtual_getters_share_one_request(self):
+        self.chain()
+        before = deepcopy((self.stop, self.req, self.sel))
+        batch = self.expand()
+        self.assertEqual(batch['direct_method_ids'], [20, 41])
+        self.assertEqual([r['class_id'] for r in batch['compiler_requests']], [0, 3])
+        sources = batch['getter_sources']
+        self.assertEqual(B.virtual_scopes(sources, 30, 1), {0, 3})
+        self.assertEqual(sources[1]['sites'], [dict(caller=30, PCs=[4], label='boom_batch_call_1_8_182', table=41)])
+        self.assertEqual(batch['observed_getter'], 20)
+        self.assertFalse(batch['execution_inferred'])
+        self.assertEqual(before, (self.stop, self.req, self.sel))
+
+    def test_chain_under_initializer_respects_limit(self):
+        self.chain()
+        self.nested()
+        self.assertEqual(self.expand(limit=1)['direct_method_ids'], [20])
+        self.assertEqual(self.expand(limit=2)['direct_method_ids'], [20, 41])
+
+    def test_intervening_opcode_ends_chain(self):
+        self.chain()
+        self.caller.bodies[0] = bytes.fromhex('2a b60007 57 2b b60008 ac')
+        self.sel['selected_methods']['30'] = self.caller.selection(0)
+        self.assertEqual(self.expand()['direct_method_ids'], [20])
+
+    def test_chain_requires_declared_return_owner(self):
+        self.chain()
+        self.peer.cls['name'] = 'p/Other'
+        self.assertEqual(self.expand()['direct_method_ids'], [20])
+
+    def test_chain_requires_pending_target(self):
+        self.chain()
+        self.sel['unprovided_diagnostic_symbols'] = []
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_chain_requires_same_unmodified_source(self):
+        self.chain()
+        self.peer.cls['origin']['transformed'] = True
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_chain_requires_ready_receiver(self):
+        self.chain()
+        self.sel['selected_classes'][0]['diagnostic'] = True
+        self.assertEqual(self.expand()['additional_getters'], [])
+
+    def test_chain_requires_original_slot(self):
+        site = self.chain()
+        site['dispatch']['resolved_index'] = 0
+        self.assertRaises(ValueError, self.expand)
+
+    def test_chain_cannot_reuse_different_layout(self):
+        self.chain()
+        self.sel['selected_classes'][0]['source_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.expand)
+
+    def test_chain_excludes_volatile_reader(self):
+        self.chain()
+        self.peer.fields[1]['access'] |= 0x40
+        self.assertEqual(self.expand()['additional_getters'], [])
+
     def test_virtual_long_peers(self):
         for i in (0, 1):
             self.set_reader(i, 'J', 0xad)

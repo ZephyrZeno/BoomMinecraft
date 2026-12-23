@@ -152,13 +152,14 @@ def verify(stop, request, methods, path, linked, *, layouts=None):
     caller, op = location['original'], location['operation']
     opcode, host = op['opcode'], caller['ClassID']
     actual = context['UID'], context['PC'], cid
-    require((opcode == 185 or (opcode == 182 and len(receivers) == 1))
+    require(opcode in (182, 185)
             and actual == (caller['UID'], op['pc'], cid) and actual in requested,
             'Original invocation is missing')
     constant = op['operand']['Constant'] if opcode == 182 else op['operand']['Interface']['constant']
     label = f'boom_batch_call_{host}_{constant}_{opcode}'
     require(requested[actual][:2] == (ids[0], label), 'Observed caller selects a different reader')
     scope = path['sites'][label]['dispatch']['symbolic_owner']
+    scopes = {scope} if opcode == 185 else BATCH.virtual_scopes(sources, *actual[:2])
     tables = dict(selected_dispatch_tables=path['tables'])
     seen, addresses, matched = set(), set(), {}
     for original, call in zip(path['calls'], linked['calls']['calls'], strict=True):
@@ -176,7 +177,8 @@ def verify(stop, request, methods, path, linked, *, layouts=None):
                 'Linked call and dispatch site differ')
         # A second caller class can use the same table. It was outside the
         # original expansion scope and must never stand in for the first one.
-        if (site['caller_class'], site['opcode'], site['dispatch']['symbolic_owner']) != (host, opcode, scope):
+        if ((site['caller_class'], site['opcode']) != (host, opcode)
+                or site['dispatch']['symbolic_owner'] not in scopes):
             continue
         # A single invokeinterface instruction can lead to several distinct
         # readers. Keep each receiver's evidence separate from the call count.

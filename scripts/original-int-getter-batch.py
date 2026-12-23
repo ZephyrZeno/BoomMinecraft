@@ -1,4 +1,4 @@
-"""Group int, long and reference field readers reached through one symbolic Java owner.
+"""Group int, long and reference field readers reached from a selected Java caller.
 
 Only the original diagnostic is a runtime observation. Additional roots are
 discovered from selected callers, original class bytes and intact dispatch rows.
@@ -88,6 +88,35 @@ def _peers(selection, classes, cid, anchor):
     return sorted(candidates)
 
 
+def virtual_scopes(readers, caller, pc):
+    """Recover the allowed virtual owners from contiguous, typed calls in the traced method."""
+    anchor = readers[0]['root']
+    owners = {r['root']['ClassID'] for r in readers}
+    if len(owners) == 1:
+        return owners
+    by_pc = {}
+    for reader in readers:
+        for site in reader['sites']:
+            if site['caller'] == caller:
+                for at in site['PCs']:
+                    require(at not in by_pc, 'Ambiguous virtual reader instruction')
+                    by_pc[at] = reader['root']
+    require(by_pc.get(pc) == anchor, 'Missing virtual reader anchor')
+    covered = {anchor['UID']}
+    previous = anchor
+    while pc + 3 in by_pc:
+        pc += 3
+        current = by_pc[pc]
+        if previous['descriptor'] != '()L' + current['Class'] + ';':
+            break
+        require(same_source(anchor['origin'], current['origin']), 'Different chained reader source')
+        covered.add(current['UID'])
+        previous = current
+    require(all(r['root']['ClassID'] == anchor['ClassID'] or r['root']['UID'] in covered for r in readers),
+            'Unrelated virtual reader')
+    return owners
+
+
 def expand(stop, request, selection, classes, read_class, *, max_methods=512, peer_classes=()):
     """Expand a leaf. Pass None for automatic peer discovery, or explicit interface peer IDs."""
     require(request['compiler_requests'] == REPLAY.requests(stop, request)
@@ -133,7 +162,6 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512, pe
     require(cls['name'] == first['Class'] and cls['origin'] == first['origin']
             and host['origin'] == origin['origin'], 'Diagnostic and class identities differ')
     scope = anchor['dispatch']['symbolic_owner']
-    owner = classes[scope]['name']
     eligible = {}
 
     def collect(receiver, cls, raw, declarations, label, site):
@@ -150,6 +178,7 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512, pe
         if reader is None:
             return
         field, body = reader
+        owner = classes[site['dispatch']['symbolic_owner']]['name']
         require(site['class_sha256'] == host['origin']['sha256'] and source.member(site['constant']) ==
                 dict(owner=owner, name=method['name'], descriptor=method['descriptor'], interface=opcode == 185),
                 'Original member or caller class differs')
@@ -184,6 +213,46 @@ def expand(stop, request, selection, classes, read_class, *, max_methods=512, pe
             and any(e['caller'] == origin['UID'] and e['label'] == observed and op['pc'] in e['PCs']
                     for e in eligible[uid]['sites']), 'Missing original field getter or observed caller')
     ids = [uid, *sorted(set(eligible) - {uid})][:max_methods]
+    if opcode == 182 and len(ids) < max_methods and first['descriptor'].startswith('()L'):
+        # Follow only adjacent no-argument calls. A checkcast, store, branch or
+        # intervening stack operation ends the proof that the result is the receiver.
+        states = {row['class_id']: row for row in selection.get('selected_classes', ())}
+        pending = set(selection.get('unprovided_diagnostic_symbols', ()))
+        body = source.code(callers[origin['UID']])['bytes']
+        ops = {i['pc']: i for i in IR.stream(body)}
+        pc, previous = op['pc'], first
+        while len(ids) < max_methods:
+            pc += 3
+            step = ops.get(pc)
+            if not step or step['opcode'] != 182:
+                break
+            label = f"boom_batch_call_{caller}_{step['operand']['Constant']}_182"
+            site = sites.get(label)
+            if not site or origin['UID'] not in site['caller_methods'] or site['diagnostic'] is not None:
+                break
+            receiver = site['dispatch']['symbolic_owner']
+            state = states.get(receiver)
+            if not state or state['diagnostic'] or type(receiver) is not int or not 0 <= receiver < len(classes):
+                break
+            peer = classes[receiver]
+            if (previous['descriptor'] != '()L' + peer['name'] + ';'
+                    or not same_source(cls['origin'], peer['origin'])):
+                break
+            target = _target(selection, label, site, receiver, 182)
+            if target is None or f'boom_m{target}' not in pending or target in eligible:
+                break
+            require(state['name'] == peer['name'] and state['source_sha256'] == peer['origin']['sha256']
+                    and target in peer['method_ids'], 'Chained reader class or declaration differs')
+            decl = read(receiver)
+            # The linked proof must cover all sites for this declaration in the host.
+            for other, sibling in sites.items():
+                if (sibling['caller_class'] == caller and sibling['opcode'] == 182
+                        and sibling['resolved_method'] == target):
+                    collect(receiver, *decl, other, sibling)
+            if target not in eligible:
+                break
+            ids.append(target)
+            previous = eligible[target]['root']
     if peer_classes is None and opcode == 185 and len(ids) < max_methods:
         peer_classes = _peers(selection, classes, cid, anchor)[:4096]
     if peer_classes:

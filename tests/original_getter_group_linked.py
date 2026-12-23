@@ -213,6 +213,55 @@ class LinkedGetterGroup(unittest.TestCase):
             self.batch['original_method_roots'][1]['origin'][key] = val
             self.reject()
 
+    def virtual_chain(self, next_pc=4, result='LPeer;'):
+        first, second = self.batch['getter_sources']
+        for item in (first, second):
+            item['root']['origin'].update(loader='app', source_id='archive')
+        code = bytes.fromhex('2a b40005 b0')
+        digest = sha256(code).hexdigest()
+        first['field']['descriptor'] = result
+        first['root'].update(descriptor='()' + result, Code_SHA256=digest)
+        self.methods[0].update(descriptor='()' + result, Code_SHA256=digest, Code_hex=code.hex())
+        self.path['sites'][first['sites'][0]['label']]['descriptor'] = '()' + result
+        read = self.linked['readers']['30']['plan']
+        read['code'] = digest
+        read['site'].update(reference=True, field=deepcopy(first['field']))
+        self.stop['target'] = deepcopy(first['root'])
+        second['root'].update(Class='Peer', ClassID=10,
+                              origin=dict(first['root']['origin'], sha256='b' * 64))
+        second['field']['owner'] = 'Peer'
+        second['sites'][0]['PCs'] = [next_pc]
+        self.batch['original_method_roots'] = deepcopy([first['root'], second['root']])
+        self.methods[1].update(Class=10, Class_SHA256='b' * 64)
+        site = self.path['sites'][second['sites'][0]['label']]
+        site['dispatch'].update(symbolic_owner=10, resolved_owner=10, receiver_constraint=10)
+        self.path['tables']['401']['rows'][0]['receiver'] = 10
+        self.linked['entries'][1]['Class'] = 10
+        self.reader['plan'].update(owner=10, rows=[dict(receiver_class=10, offset=8)])
+        self.reader['plan']['site']['field'] = deepcopy(second['field'])
+        for call in (self.path['calls'][1], self.calls[1]):
+            call.update(PC=next_pc, end_PC=next_pc + 3)
+
+    def test_virtual_chained_receivers(self):
+        self.virtual_chain()
+        result = GROUP.verify(*self.args)
+        self.assertEqual([r['callers'][0]['PC'] for r in result['readers']], [1, 4])
+        self.assertEqual(result['observed_getter'], 30)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_virtual_chain_rejects_nonadjacent_reader(self):
+        self.virtual_chain(next_pc=7)
+        self.reject()
+
+    def test_virtual_chain_rejects_unrelated_receiver(self):
+        self.virtual_chain(result='LOther;')
+        self.reject()
+
+    def test_virtual_chain_checks_second_receiver(self):
+        self.virtual_chain()
+        self.path['tables']['401']['rows'][0]['receiver'] = 9
+        self.reject()
+
     def test_virtual_with_other_host_sharing_table(self):
         label = 'boom_batch_call_9_44_182'
         self.path['sites'][label] = dict(next(iter(self.path['sites'].values())), caller_class=9,
