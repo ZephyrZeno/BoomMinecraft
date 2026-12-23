@@ -53,7 +53,14 @@ def semantics(blob,contract,record=None):
     sam.append((opcode,impl['owner'],impl['name'],impl['descriptor'],impl['interface'],
         1+len(C.P.signature(impl['descriptor'])[0])if opcode==185 else None))
     returned,wanted=contract['implementation_result'],contract['instantiated_result']
-    if wanted=='V'and returned!='V':sam.append((88 if returned in('J','D')else 87,))
+    if wanted == 'Z' and returned == 'Ljava/lang/Boolean;':
+        unbox = contract.get('result_unbox')
+        S.check(contract['sam_result'] == 'Z' and isinstance(unbox, dict)
+                and (unbox.get('owner'), unbox.get('name'), unbox.get('descriptor')) ==
+                    ('java/lang/Boolean', 'booleanValue', '()Z'),
+                'Missing original Boolean unboxing contract')
+        sam.append((182, 'java/lang/Boolean', 'booleanValue', '()Z', False, None))
+    elif wanted=='V'and returned!='V':sam.append((88 if returned in('J','D')else 87,))
     elif C.reference(wanted)and returned!=wanted:sam.append((192,wanted if wanted.startswith('[')else wanted[1:-1]))
     result=contract['sam_result'];sam.append((176 if C.reference(result)else{'V':177,'J':173,'F':174,'D':175}.get(result,172),))
     S.check([steps(raw,m)for m in raw.methods]==[ctor,factory,sam],

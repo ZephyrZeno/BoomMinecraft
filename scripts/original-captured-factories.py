@@ -426,7 +426,10 @@ def _target(sources, plan, selection, available=None):
             for declaration in plan['long_function_declarations'].values():
                 if declaration['access'] == 1:
                     M.selected_member(declaration, selection, available)
-        return M.selected_member(plan['implementation_member'], selection, available)
+        target = M.selected_member(plan['implementation_member'], selection, available)
+        if M.STATIC.F.OLD.F.boolean_result(plan):
+            target['result_unbox'] = M.selected_member(plan['result_unbox'], selection, available)
+        return target
     if available is None:
         available = set(selection['selected_function_sha256'])
     binding = route(sources, plan, selection, available)

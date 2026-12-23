@@ -33,6 +33,77 @@ _shared,SHARED_SOURCE_INVERSE=H.project(C.site,[
      'source_instruction=occurrences[0],source_instructions=occurrences,binding_label=')],dict(RULE=SHARED_RULE))
 
 
+BOOLEAN_RULE = 'normal-lambda-static-boolean-result-v1'
+BOXED_BOOLEAN = 'Ljava/lang/Boolean;'
+
+# Keep the original access, handle, loader, SAM and Code checks. A single
+# constant can occur at multiple PCs, all belonging to one generated factory.
+_boolean_site, BOOLEAN_SOURCE_INVERSE = H.project(C.site, [
+    ("require(dynamic_result=='V' or target_result==dynamic_result,'primitive_result_exact_or_void_required')",
+     "require(dynamic_result=='Z' and target_result==BOXED_BOOLEAN,'Expected a boxed Boolean predicate')"),
+    ("require(len(occurrences)==1,'shared_constant_pool_entry_multiple_instructions_deferred')",
+     "require(occurrences,'Missing original boolean factory')"),
+    ('source_instruction=occurrences[0],binding_label=',
+     'source_instruction=occurrences[0],source_instructions=occurrences,binding_label=')],
+    dict(RULE=BOOLEAN_RULE, BOXED_BOOLEAN=BOXED_BOOLEAN))
+
+_boolean_class, BOOLEAN_CLASS_INVERSE = H.project(C.generated_class, [
+    ("if desired=='V' and result!='V':sam.append(0x58 if result in ('J','D') else 0x57)",
+     "if result==BOXED_BOOLEAN:ref(sam,0xb6,p.member(10,'java/lang/Boolean','booleanValue','()Z'))")],
+    dict(BOXED_BOOLEAN=BOXED_BOOLEAN))
+
+
+def boolean_result(plan):
+    """Accept only a noncapturing static predicate with an boxed Boolean result."""
+    if plan.get('rule') != BOOLEAN_RULE or plan.get('captures') != []:
+        return False
+    try:
+        impl, member = plan['implementation'], plan['implementation_member']
+        result = plan['implementation_result']
+        args = plan['implementation_arguments']
+        if not (impl['reference_kind'] == 6 and not impl['interface']
+                and impl['owner'] == member['owner'] == plan['host']['name']
+                and member['class_id'] == plan['host']['class_id']
+                and impl['name'] == member['name'] and member['access'] & 0x508 == 8
+                and member['code_sha256'] and impl['descriptor'] == member['descriptor']
+                and plan['sam_result'] == plan['instantiated_result'] == 'Z'
+                and result == BOXED_BOOLEAN and 0 < len(args) <= 15
+                and plan['factory_descriptor'] == '()L' + plan['interface']['name'] + ';'):
+            return False
+        for field, descriptor, ret in (('sam_arguments', plan['sam_descriptor'], 'Z'),
+                                       ('instantiated_arguments', plan['instantiated_descriptor'], 'Z'),
+                                       ('implementation_arguments', impl['descriptor'], result)):
+            parts = plan[field]
+            if not (len(parts) == len(args) and all(C.reference(t) for t in parts)
+                    and descriptor == '(' + ''.join(parts) + ')' + ret):
+                return False
+        unbox = plan['result_unbox']
+        return (unbox['owner'] == 'java/lang/Boolean' and unbox['name'] == 'booleanValue'
+                and unbox['descriptor'] == '()Z' and unbox['loader'] == 'bootstrap'
+                and unbox['source_id'] == 'jdk:java.base' and unbox['access'] & 0x50f == 1
+                and type(unbox['method']) is int and unbox['method'] >= 0 and bool(unbox['code_sha256']))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def _boolean_contract(sources, host, constant, occurrences):
+    plan = _boolean_site(sources, host, constant)
+    require(occurrences == plan['source_instructions'], 'Incomplete original boolean factory positions')
+    member = plan['implementation_member']
+    interface = sources.classes[plan['interface']['class_id']]
+    result = plan['implementation_result']
+    cls = sources.lookup('bootstrap', 'java/lang/Boolean')
+    require(cls and cls['access'] & 0x211 == 0x11 and not cls['origin'].get('generated')
+            and sources.lookup(host['origin']['loader'], cls['name']) == cls,
+            'Expected the original final Boolean class in both loader views')
+    unbox = C.source_member(sources, cls, 'booleanValue', '()Z')
+    boundary = E.ordinary_static_boundary(sources, host, sources.classes[member['class_id']], member,
+                                          interface, plan['implementation_arguments'], result)
+    plan = dict(plan, result_unbox=unbox, **boundary)
+    require(boolean_result(plan), 'Unsupported boolean result adapter')
+    return plan
+
+
 def reference_consumer(plan):
     """Permit Object -> T checkcast, including array T, with no result conversion."""
     if (plan.get('rule') != C.RULE or plan.get('captures') != []
@@ -390,6 +461,8 @@ def reference_action(plan):
 
 
 def domain(plan):
+    if plan.get('rule') == BOOLEAN_RULE:
+        return boolean_result(plan)
     if 'action_interface_owner' in plan:
         return reference_action(plan)
     if (plan.get('interface', {}).get('name') == FUNCTION.FUNCTION or 'function_declarations' in plan):
@@ -412,6 +485,11 @@ def site(sources,host,constant):
     raw=sources.raw(host);tag,(bootstrap,_)=raw.cp[constant];require(tag==18,'Original InvokeDynamic required');_,args=raw.bootstraps[bootstrap]
     require(len(args)==3,'Original standard metafactory required');impl=C.handle(raw,args[1]);require(impl['reference_kind']==6,'Original static handle required')
     rows=X.occurrences(sources,host,constant)
+    if (impl['owner'] == host['name'] and not impl['interface']
+            and C.method_type(raw, args[0]).endswith(')Z') and C.method_type(raw, args[2]).endswith(')Z')
+            and raw.symbol(constant)['InvokeDynamic']['descriptor'].startswith('()')
+            and impl['descriptor'].endswith(')' + BOXED_BOOLEAN)):
+        return _boolean_contract(sources, host, constant, rows)
     if len(rows)>1:
         plan=_shared(sources,host,constant);require(plan['source_instructions']==rows,'Complete original shared CP occurrences required')
     elif CLOCK.handle(impl):
@@ -454,6 +532,10 @@ def site(sources,host,constant):
 
 def instructions(plan):
     primary=plan['source_instruction'];rows=plan.get('source_instructions')
+    if plan['rule'] == BOOLEAN_RULE:
+        require(rows and rows[0] == primary and len({(r['method'], r['pc']) for r in rows}) == len(rows),
+                'Expected unique original boolean factory instructions')
+        return rows
     if rows is None:
         require(plan['rule']!=SHARED_RULE,'Shared rule needs complete original occurrences');return[primary]
     require(plan['rule']==SHARED_RULE and len(rows)>1 and rows[0]==primary and len({(r['method'],r['pc'])for r in rows})==len(rows),
@@ -476,6 +558,8 @@ def instruction_origin(plan):
 
 def generated_class(plan):
     require(domain(plan),'Qualified static callback Class program required');instructions(plan)
+    if plan['rule'] == BOOLEAN_RULE:
+        return _boolean_class(plan)
     return E.generated_class(plan)if plan['rule']==E.RULE else C.generated_class(plan)
 
 

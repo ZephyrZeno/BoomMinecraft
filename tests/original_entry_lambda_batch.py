@@ -47,7 +47,8 @@ class LambdaEntry(unittest.TestCase):
                         original_Context=dict(kind=0xb001, UID=10, PC=6, depth=0))
         self.text = stub(54, 8) + stub(55, 9)
         # The static inventory has its own classfile tests. Keep the report and Code walker real here.
-        checker = SimpleNamespace(C=M.STATIC.C, site=self.site, verify_contract=lambda sources, contract: True,
+        checker = SimpleNamespace(C=M.STATIC.C, F=M.STATIC.F, site=self.site,
+                                  verify_contract=lambda sources, contract: True,
                                   instructions=lambda contract: [contract['source_instruction']])
         for mock in (patch.object(M, 'STATIC', checker), patch.object(M.Q.V.I, '_cache', return_value={})):
             mock.start()
@@ -145,6 +146,19 @@ class LambdaEntry(unittest.TestCase):
     def test_different_factory_signature_is_not_batched(self):
         self.symbol['descriptor'] = '()Lp/Other;'
         self.assertEqual(len(self.resolve()['factories']), 1)
+
+    def test_primitive_peer_separate_from_boxed_factory_without_relaxing_observed_stop(self):
+        first = dict(self.site(self, self.classes[0], 9), rule=M.STATIC.F.BOOLEAN_RULE)
+        self.text = stub(55, 9)
+        target = dict(name='primitive', descriptor='(Lp/Value;)Z', reference_kind=6, interface=False)
+        with patch.object(M.STATIC.C, 'handle', return_value=target), \
+                patch.object(M.STATIC, 'site', return_value=first) as site:
+            stop = self.resolve()
+            self.assertEqual([9], [c['contract']['constant'] for c in stop['factories']])
+            site.assert_called_once_with(self, self.classes[0], 9)
+            self.text = stub(54, 8)
+            with self.assertRaisesRegex(ValueError, 'Missing canonical factory stop'):
+                self.resolve()
 
     def test_virtual_peer_with_same_sam_does_not_block_static_factory(self):
         self.text = stub(55, 9)

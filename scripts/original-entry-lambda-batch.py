@@ -74,6 +74,14 @@ def _virtual_companion(raw, symbol):
     return True
 
 
+def _separate_result_adapter(first, raw, symbol):
+    """A primitive predicate and a boxed predicate use different factories."""
+    if first.get('rule') != STATIC.F.BOOLEAN_RULE:
+        return False
+    handle = STATIC.C.handle(raw, symbol['arguments'][1])
+    return handle['reference_kind'] == 6 and handle['descriptor'].endswith(')Z')
+
+
 def _private_interface(sources, host, raw, cp):
     """Only the lookup interface's own private method can bypass virtual dispatch here."""
     if not host['access'] & 0x200:
@@ -125,7 +133,7 @@ def _calls(sources, selection, uid, pc):
                 continue
             # A method reference and a static lambda can use the same SAM.
             # Only filter optional peers. The observed PC always needs a full contract.
-            if _virtual_companion(raw, symbol):
+            if _virtual_companion(raw, symbol) or _separate_result_adapter(first, raw, symbol):
                 seen.add(cp)
                 continue
         contract = _private_interface(sources, host, raw, cp) if not result else None

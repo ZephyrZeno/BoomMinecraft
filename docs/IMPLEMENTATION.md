@@ -1,5 +1,23 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 方块属性的链式注册与布尔回调拆箱（v1404）
+
+[链式注册检查器](../scripts/original-array-registration-chain.py)对照原版 Code、字段声明和链接后的 x64 指令，检查四次独立的数组构造、属性写入和构建器调用。方法 257099 在偏移 11、24、37、50 共用常量池项 99 和分派表 52681，目标均为 260676。首个属性声明在父类 `SaplingBlock`，其余三个在当前类。[对应测试](../tests/original_array_registration_chain.py)覆盖字段顺序、调用位置、参数槽和空接收者路径。
+
+实际链接保留 1,811 个目标文件，替换 3 个并增加 3 个。检查了 370 个组件、3,051,134 处重定位、140,266 处栈保护和 123,916 行栈帧记录。三次隔离运行都通过了旧停点 66524，在 `Blocks.<clinit>` 中的 `invokedynamic` 指令停下。此处的诊断只证明进入工厂调用。
+
+[静态回调分析](../scripts/normal-lambda-static-cohort-source.py)识别同一宿主上的无捕获静态引用参数回调。接口要求 `boolean`，原版实现返回 `java.lang.Boolean`。分析器按加载器、声明、描述符和原始 Code 核对 `Boolean.booleanValue()Z`，逐一保留同一常量的所有使用位置。[工厂选择](../scripts/original-entry-lambda-batch.py)将直接返回基本类型的工厂分开处理，仍要求实际停点和每个入选工厂具备对应诊断。
+
+| 常量池项 | 原版实现方法 | 初始化方法内的调用处 | 全类调用处 |
+| --- | --- | --- | --- |
+| 1267 | 255360 | 20 | 21 |
+| 1301 | 255362 | 2 | 3 |
+| 3192 | 255361 | 5 | 5 |
+
+[生成类校验](../scripts/verify-normal-lambda-shared-cp-source.py)检查静态调用、拆箱与返回指令。[汇编后端](../scripts/normal-lambda-reference-context-assembly.py)按实际字节码偏移记录方法调用位置。三个生成方法在偏移 11 调用原版实现，偏移 14 检查空值并调用方法 40874，偏移 17 返回。两次调用后均检查异常状态，拆箱成功后才把结果缩为一位。空引用走当前方法的空指针异常路径。
+
+三个原版实现已通过双份汇编检查，未发现缺失的直接导入。三个生成类的代码和异常根存储也已分别汇编两次，尚未链接进本轮实跑程序。定向测试 1,413 项，完整回归 6,361 项，均通过。新增 17 项测试包含[布尔拆箱](../tests/normal_lambda_boolean_result.py)和[工厂选择](../tests/original_entry_lambda_batch.py)。
+
 ## 方块偏移回调的原生链接验证（v1403）
 
 [回调批次检查器](../scripts/original-callback-batch-linked.py)按原始字节码顺序核对调用位置和常量池索引。它在独立的运行时表副本上追加接收者，保留原始选择结果，随后核对 COFF 重定位、同一代码段内的直接调用和最终可执行文件中的目标地址。[回归测试](../tests/original_callback_batch_linked.py)覆盖重复使用同一工厂、调用缺失、桥接目标互换和提前改写原表等情况。

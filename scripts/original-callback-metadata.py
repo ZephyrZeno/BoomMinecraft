@@ -93,7 +93,7 @@ def _supported(plan):
         return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
-        if (M.STATIC.F.long_function(plan) or M.STATIC.F.shared_int_callback(plan)
+        if (static.boolean_result(plan) or M.STATIC.F.long_function(plan) or M.STATIC.F.shared_int_callback(plan)
                 or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)
                 or M.STATIC.F.exact_reference_result(plan)):
             return True
@@ -181,7 +181,8 @@ def check_bindings(record, bindings, normal):
     scalars = set()
     virtual = CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
-    factory = (M.STATIC.F.exact_reference_result(plan) or M.STATIC.F.long_function(plan)
+    factory = (M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
+               or M.STATIC.F.long_function(plan)
                or M.STATIC.F.shared_int_callback(plan))
     if virtual or private_scalar or factory or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'J', 'Z'}

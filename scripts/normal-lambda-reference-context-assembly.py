@@ -26,10 +26,62 @@ VERIFY = load('reference_context_independent_Class', 'verify-normal-lambda-share
 check = F.require
 
 
+# Public-module projections supply their own contract module to body().
+_boxed_predicate = F.boolean_result
+
+
+def _boolean_sam(generated):
+    """Read the call PCs from the verified generated Code, including compact local loads."""
+    plan = generated['contract']
+    check(F.boolean_result(plan), 'Boxed predicate contract required')
+    raw = B.SOURCE.I.Source(B.SOURCE.S.checked(generated['class_file']).read_bytes())
+    key = plan['sam_name'], plan['sam_descriptor']
+    [decl] = [m for m in raw.methods if (m['name'], m['descriptor']) == key]
+    [method] = [m for m in generated['methods'] if (m['name'], m['descriptor']) == key]
+    code = raw.code(decl)['bytes']
+    check(method['code_length'] == len(code) and method['code_sha256'] == hashlib.sha256(code).hexdigest(),
+          'Changed predicate SAM Code')
+    ops = list(B.SOURCE.I.stream(code))
+    check([op['opcode'] for op in ops[-3:]] == [184, 182, 172]
+          and not any(182 <= op['opcode'] <= 186 for op in ops[:-3]),
+          'Expected invokestatic followed by Boolean.booleanValue and ireturn')
+    target, unbox = ops[-3:-1]
+    check(raw.member(target['operand']['Constant']) ==
+          {k: plan['implementation'][k] for k in ('owner', 'name', 'descriptor', 'interface')}
+          and raw.member(unbox['operand']['Constant']) ==
+          dict(owner='java/lang/Boolean', name='booleanValue', descriptor='()Z', interface=False),
+          'Different predicate target or unboxing Methodref')
+    return method, code, ops, target['pc']
+
+
+def _unbox(text, plan, mid, pc):
+    """Call the normal entry on final Boolean after checking the original static call."""
+    target = plan['implementation_member']['method']
+    uid = plan['result_unbox']['method']
+    throw = f'lambda_m{mid}_throw'
+    guard = (f' cmp DWORD PTR [rbx],0\n jne {throw}\n'
+             f' cmp QWORD PTR [rbx+16],0\n jne {throw}\n')
+    caller = f' call boom_m{target}\n' + guard + f' cmp DWORD PTR [rbx],0\n jne {throw}\n'
+    result = B.BASE.normalize_result('Z') + ' mov QWORD PTR [rsp+320],rax\n'
+    check(text.count(caller + result) == 1 and text.count(f'lambda_m{mid}_null:\n mov DWORD PTR [rbx],4\n') == 1,
+          'Expected a guarded implementation call and the SAM null exception path')
+    # Only the unboxed primitive may be narrowed. Preserve the object in the
+    # first outgoing argument cell until the Java method consumes it.
+    added = (B.BASE.pc_source(mid, pc) +
+             f' test rax,rax\n jz lambda_m{mid}_null\n mov QWORD PTR [rsp+64],rax\n'
+             f' mov rcx,rbx\n lea rdx,[rsp+64]\n call boom_m{uid}\n' + guard)
+    offset = text.index(caller + result) + len(caller)
+    emitted = text[:offset] + added + text[offset:]
+    check(emitted[:offset] + emitted[offset + len(added):] == text, 'Predicate adapter inverse')
+    return emitted, dict(method=uid, opcode=182, actual_pc=pc, null_kind=4, guarded=True,
+                         offset=offset, added=added, complete_inverse=True)
+
+
 def body(generated, sources):
     original = generated['contract']
     handler = original['sam_result'] == 'V' and F.thread_handler(original)
-    if not handler:
+    predicate = _boxed_predicate(original)
+    if not (handler or predicate):
         check(original['rule'] == F.C.RULE and F.domain(original),
               'Original ordinary static reference contract required')
     F.verify_contract(sources, original)
@@ -45,7 +97,7 @@ def body(generated, sources):
             original['implementation_member'], interface,
             original['implementation_arguments'], original['implementation_result'])
     except ValueError:
-        if void_callback or int_callback:
+        if void_callback or int_callback or predicate:
             raise
         # Existing contracts outside the ordinary exact-static access domain
         # retain their previous renderer and its separately stated scope.
@@ -55,12 +107,12 @@ def body(generated, sources):
               and bool(target['access'] & 0x200) == original['action_interface_owner'],
               'Static action declaration or loader boundary changed')
     if boundary['ordinary_target']['CallerSensitive']:
-        check(not (void_callback or int_callback), 'Caller-sensitive callback')
+        check(not (void_callback or int_callback or predicate), 'Caller-sensitive callback')
         return STATIC.body(generated, sources)
     check(all(F.C.reference(t) for t in original['captures'] + original['sam_arguments'] + original['instantiated_arguments'])
-          and (void_callback or int_callback or all(F.C.reference(original[key]) for key in
+          and (void_callback or int_callback or predicate or all(F.C.reference(original[key]) for key in
                                ('sam_result', 'instantiated_result', 'implementation_result'))),
-          'Expected a reference result or a supported void or integer callback')
+          'Expected a supported reference, void, integer or boolean callback')
     before = hashlib.sha256(json.dumps(generated, sort_keys=True).encode()).hexdigest()
     blob = B.SOURCE.S.checked(generated['class_file']).read_bytes()
     class_proof = VERIFY.semantics(blob, original, generated)
@@ -94,7 +146,13 @@ def body(generated, sources):
         _ref_z_template=template_once, _reference_contract_matches=lambda plan: plan == original,
         _reference_boundary=boundary)
     exec(compile(projected, str(Path(__file__).resolve()), 'exec'), scope)
+    if predicate:
+        sam = _boolean_sam(generated)
+        scope['actual_sam'] = lambda record: sam if record is generated else _boolean_sam(record)
     text, proof = scope['primitive_body'](generated, sources)
+    if predicate:
+        text, proof['result_unbox'] = _unbox(text, original, sam[0]['id'], sam[2][-2]['pc'])
+        proof['complete_shared_original_instructions'] = F.instructions(original)
     text, PCs = B._all_method_PCs(generated, text)
     check(before == hashlib.sha256(json.dumps(generated, sort_keys=True).encode()).hexdigest(),
           'Recorded rule, provenance, identities and Class metadata must remain unchanged')
@@ -102,6 +160,8 @@ def body(generated, sources):
         check(text.count(' mov eax,eax\n mov QWORD PTR [rsp+320],rax\n') == 1,
               'Expected a single 32-bit callback result stored in the Java value cell')
     capability = 'static-reference-to-int-v1' if int_callback else 'ordinary-static-reference-full-Context32-v1'
+    if predicate:
+        capability = 'static-reference-unbox-boolean-v1'
     return text, dict(proof, capability=capability,
         recorded_rule=original['rule'], ordinary_static_boundary=boundary,
         reference_body_Source_inverse=dict(edits=edits, whole_previous_function_inverse=True),
