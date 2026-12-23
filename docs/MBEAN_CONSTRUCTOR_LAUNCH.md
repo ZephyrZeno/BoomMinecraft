@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 方块初始化越过硬度与抗爆性设置（v1396）
+
+三次无账号的原生 `nogui` 测试均进入原版 `Main`，越过 `Blocks.<clinit>` 偏移 70 的 `strength()`，在偏移 343 触发的类初始化中以诊断码 86 退出。三次就绪的类分别为 3,430、3,431 和 3,430 个。服务端尚未就绪，也未进入世界。
+
+三个类报告了同一处失败。沿 `GrassBlock → SpreadingSnowyDirtBlock → SnowyDirtBlock` 核对直接父类，实际停止点是 `SnowyDirtBlock.<clinit>` 偏移 0 的 `invokedynamic`，对应构造器引用 `SnowyDirtBlock::new`。当前程序中该指令仍调用诊断行 3487。原版构造器已链接，生成 `Function` 的工厂及其回调已通过独立汇编比对，尚未链接和执行。
+
 ## 方块初始化越过地图颜色设置（v1395）
 
 原生程序已链接 118,296 个原版方法。三次独立的 `nogui` 实跑都进入原版服务端 `Main`，越过 `Blocks.<clinit>` 偏移 52 的 `mapColor()`，在偏移 70 调用 `BlockBehaviour.Properties.strength(float, float)` 时触发诊断行 66822，以 86 退出。三次分别有 3,430、3,429、3,430 个类就绪，均未超时。服务端、世界和客户端尚未就绪。

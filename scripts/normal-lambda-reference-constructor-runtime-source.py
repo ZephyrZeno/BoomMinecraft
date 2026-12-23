@@ -22,7 +22,7 @@ require, clone = F.require, F.clone
 
 
 def semantics(blob, plan, record=None):
-    require(plan['rule'] in (F.RULE, F.PRIVATE_RULE), 'Exact reference constructor rule required')
+    require(plan['rule'] in F.RULES, 'Exact reference constructor rule required')
     raw = C.I.Source(blob)
     require(not plan['captures'] and raw.name == plan['generated_name'] and raw.parent == 'java/lang/Object'
             and raw.access == 0x1030 and raw.interfaces == [plan['interface']['name']]
@@ -93,7 +93,7 @@ def render(records, sources, failure_symbol):
                 real_runtime_graph_admitted=False)
 
 
-_members = clone(OLD.R._members, PROFILE=types.SimpleNamespace(domain=lambda p: p['rule'] in (F.RULE, F.PRIVATE_RULE)),
+_members = clone(OLD.R._members, PROFILE=types.SimpleNamespace(domain=lambda p: p['rule'] in F.RULES),
                  V=types.SimpleNamespace(C=C, I=C.I, semantics=semantics))
 
 

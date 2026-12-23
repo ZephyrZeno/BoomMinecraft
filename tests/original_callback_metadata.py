@@ -279,6 +279,37 @@ class ConstructorCallbacks(unittest.TestCase):
                 p['invocation'].update(change)
                 self.assertFalse(META._supported(p))
 
+    def test_lookup_constructor_preserves_original_access(self):
+        ctor = META.CAPTURED.CTOR.F
+        for mode in (0, 4):
+            with self.subTest(access=mode):
+                record, bindings, normal = self.make(False)
+                plan = record['contract']
+                member, host = plan['implementation_member'], plan['host']
+                member['access'] = mode
+                plan.update(rule=ctor.LOOKUP_RULE, access_proof=ctor.LOOKUP_ACCESS,
+                            lookup_access=dict(class_id=host['class_id'], name=host['name'],
+                                               origin=deepcopy(host['origin']), method=member['method'], access=mode))
+                self.assertEqual(META.check_bindings(record, bindings, normal), bindings)
+                blob = META.M.generated_class(plan)
+                self.assertTrue(META.M.semantics(blob, plan)['verified'])
+                for key, change in [('implementation_member', dict(loader='other')),
+                                    ('implementation_member', dict(source_id='other')),
+                                    ('implementation_member', dict(access=1)),
+                                    ('implementation_member', dict(access=2)),
+                                    ('implementation_member', dict(class_id=5)),
+                                    ('implementation_member', dict(class_sha256='d' * 64)),
+                                    ('lookup_access', dict(method=24)),
+                                    ('lookup_access', dict(access=4 - mode)),
+                                    ('lookup_access', dict(origin={})),
+                                    ('host', dict(name='p/Other'))]:
+                    bad = deepcopy(plan)
+                    bad[key].update(change)
+                    self.assertFalse(META._supported(bad), (key, change))
+                for change in (dict(private_access={}), dict(access_proof=ctor.PUBLIC_ACCESS),
+                               dict(rule=ctor.PRIVATE_RULE), dict(lookup_access=None)):
+                    self.assertFalse(META._supported(dict(plan, **change)))
+
     def test_private_constructor_requires_own_original_host(self):
         record, _, _ = self.make(True)
         for name, change in [('implementation_member', dict(loader='other')),

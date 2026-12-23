@@ -233,7 +233,7 @@ def bound_private(plan):
 
 def reference_constructor(plan):
     """Check the REF_newInvokeSpecial contract before reusing a generated class."""
-    if plan.get('rule') not in (CTOR.F.RULE, CTOR.F.PRIVATE_RULE):
+    if plan.get('rule') not in CTOR.F.RULES:
         return False
     try:
         handle, member = plan['implementation'], plan['implementation_member']
@@ -241,7 +241,20 @@ def reference_constructor(plan):
         owner = 'L' + handle['owner'] + ';'
         args, result = M.C.P.signature(handle['descriptor'])
         erased, actual = plan['sam_arguments'], plan['instantiated_arguments']
-        if plan['rule'] == CTOR.F.PRIVATE_RULE:
+        if ('lookup_access' in plan) != (plan['rule'] == CTOR.F.LOOKUP_RULE):
+            return False
+        if ('private_access' in plan) != (plan['rule'] == CTOR.F.PRIVATE_RULE):
+            return False
+        if plan['rule'] == CTOR.F.LOOKUP_RULE:
+            origin = host['origin']
+            if not (plan['access_proof'] == CTOR.F.LOOKUP_ACCESS and member['access'] & 7 in (0, 4)
+                    and host['class_id'] == member['class_id'] and host['name'] == member['owner']
+                    and not origin.get('generated') and member['class_sha256'] == origin['sha256']
+                    and member['loader'] == origin['loader'] and member['source_id'] == origin['source_id']
+                    and plan['lookup_access'] == dict(class_id=host['class_id'], name=host['name'], origin=origin,
+                                                      method=member['method'], access=member['access'])):
+                return False
+        elif plan['rule'] == CTOR.F.PRIVATE_RULE:
             proof = plan['private_access']
             lookup = proof['lookup_host']
             if not (plan['access_proof'] == CTOR.F.PRIVATE_ACCESS and member['access'] & 7 == 2
@@ -322,7 +335,7 @@ BOUND_PRIVATE = BASE.F.PROFILE.PRIVATE
 
 
 def _runtime(plan):
-    if plan.get('rule') in (CTOR.F.RULE, CTOR.F.PRIVATE_RULE):
+    if plan.get('rule') in CTOR.F.RULES:
         require(reference_constructor(plan), 'Invalid original constructor callback')
         return CTOR.R
     if plan.get('rule') == SCALAR.F.RULE:
@@ -349,11 +362,12 @@ def site(sources, host, constant):
     kind = handle['reference_kind']
     if kind == 8:
         require(handle['name'] == '<init>' and handle['interface'] is False, 'Expected a constructor handle')
-        private = False
+        private = lookup = False
         if handle['owner'] == host['name']:
             member = M.C.source_member(sources, host, handle['name'], handle['descriptor'])
             private = member['access'] & 7 == 2
-        plan = CTOR.F.site(sources, host, constant, private=private)
+            lookup = member['access'] & 7 in (0, 4)
+        plan = CTOR.F.site(sources, host, constant, private=private, lookup=lookup)
         require(reference_constructor(plan), 'Unsupported reference constructor')
         return plan
     if kind == 7:
@@ -439,7 +453,8 @@ def _counts(records):
     counts = Counter()
     for record in records:
         runtime = _runtime(record['contract'])
-        counts['private_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_RULE else
+        counts['lookup_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_RULE else
+               'private_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_RULE else
                'public_constructor_REF8' if runtime is CTOR.R else
                'own_private_scalar_REF5' if runtime is SCALAR else
                'bound_reference_REF7' if bound_reference(record['contract']) else
