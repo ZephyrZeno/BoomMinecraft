@@ -4,6 +4,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 def load(name):
@@ -69,6 +70,8 @@ class FluentSetters(unittest.TestCase):
                     code=dict(bytes=bytes.fromhex(body), handlers=[], max_stack=2, max_locals=1 + bool(arg)))
 
     def member(self, index):
+        if index == 5:
+            return self.forwarded
         if index == 4:
             return dict(owner='p/Id', name='DEFAULT', descriptor='Lp/Id;')
         field = self.fields[index - 1]
@@ -80,6 +83,93 @@ class FluentSetters(unittest.TestCase):
     def group(self, limit=512):
         seed = dict(kind='bytecode', stop=self.stop, request=self.seed)
         return AUTO._group_methods(self.sources, self.selection, seed, None, limit)
+
+    def forwarding_case(self, arg='F', value='0b'):
+        target = self.method('amount', arg, '2a2323b60006572ab0' if arg == 'F' else '2a1b1bb60006572ab0')
+        target['code']['max_stack'] = 3
+        self.methods[0] = target
+        self.methods[1] = self.method('minimum', '', '2a' + value + 'b60005b0')
+        self.selection['selected_dispatch_sites']['boom_batch_call_7_8_182']['descriptor'] = target['descriptor']
+        item = B.CALLS._method(self.sources, self.sources.classes[1], 0, {})[0]
+        self.forwarded = dict(owner=self.name, name='amount', interface=False, descriptor=target['descriptor'])
+        self.stop['target'] = item
+        self.stop['diagnostic']['canonical_symbol'] = 'boom_m8'
+        self.stop['context_location']['member'] = self.forwarded.copy()
+        self.stop['context_location']['operation']['operand']['Constant'] = 8
+        self.seed.update(original_method_roots=[dict(item, owner=self.name, loader='vanilla-application')],
+                         direct_method_ids=[8], calls=[dict(caller=8, kind='virtual-dispatch', PC=3,
+                                                           opcode=182, target=13)],
+                         virtual_sites=[dict(caller=8, PC=3, table=13, table_selected=True)])
+        self.seed['compiler_requests'] = B.READERS.REPLAY.requests(self.stop, self.seed)
+
+    def partition(self, sources, selection, stop, **options):
+        self.assertTrue(options['reuse_virtual_tables'])
+        plan = deepcopy(self.seed)
+        for method in options['extra_roots']:
+            uid = method['UID']
+            plan['direct_method_ids'].append(uid)
+            plan['original_method_roots'].append(dict(method, owner=self.name, loader='vanilla-application'))
+            plan['calls'].append(dict(caller=uid, PC=2, opcode=182, target=8, defining_class=1,
+                                      kind='virtual-dispatch', member=self.forwarded))
+            plan['virtual_sites'].append(dict(caller=uid, PC=2, table=8, table_selected=True))
+        plan.update(required_interface_sites=[], required_interface_tables=[])
+        return plan
+
+    def test_forwarders_keep_observed_method_first(self):
+        for arg, value in [('F', '0b'), ('I', '02')]:
+            self.forwarding_case(arg, value)
+            before = deepcopy((self.seed, self.selection, self.stop))
+            with patch.object(AUTO.ENTRY.DIAG.BATCH, 'partition', self.partition):
+                result = self.group()
+            self.assertEqual(result['expansion'], 'fluent-forwarders')
+            batch = result['request']
+            self.assertEqual([m['method_id'] for m in batch['compiler_requests']], [8, 9])
+            self.assertEqual(batch['calls'][:1], self.seed['calls'])
+            self.assertFalse(batch['fluent_forwarders']['execution_inferred'])
+            self.assertEqual(before, (self.seed, self.selection, self.stop))
+
+    def test_forwarders_respect_limit_and_declaration_order(self):
+        self.forwarding_case()
+        self.methods[3] = self.method('maximum', '', '2a0db60005b0')
+        with patch.object(AUTO.ENTRY.DIAG.BATCH, 'partition', self.partition):
+            self.assertIs(self.group(1)['request'], self.seed)
+            self.assertEqual(self.group(2)['request']['direct_method_ids'], [8, 9])
+            self.assertEqual(self.group(3)['request']['direct_method_ids'], [8, 9, 11])
+
+    def test_skip_unrelated_forwarders(self):
+        for body in ['2a03b60005b0', '2a0bb60004b0', '2a0bb70005b0', '2a0bb60005572ab0']:
+            self.forwarding_case()
+            self.methods[1]['code']['bytes'] = bytes.fromhex(body)
+            self.assertIs(self.group()['request'], self.seed)
+        self.forwarding_case()
+        self.methods[1]['code']['handlers'] = [dict(start=0, end=5, target=5)]
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_forwarders_require_pending_monomorphic_sites(self):
+        self.forwarding_case()
+        self.selection['selected_dispatch_tables']['9']['rows'].append(dict(receiver=2, target=14, error=0))
+        self.assertIs(self.group()['request'], self.seed)
+        self.selection['selected_dispatch_tables']['9']['rows'].pop()
+        self.selection['unprovided_diagnostic_symbols'].remove('boom_m9')
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_reject_changed_forwarding_source_or_location(self):
+        self.forwarding_case()
+        self.stop['target']['Code_SHA256'] = 'f' * 64
+        self.assertRaises(ValueError, self.group)
+        self.forwarding_case()
+        self.stop['context_location']['member']['name'] = 'different'
+        self.assertRaises(ValueError, self.group)
+
+    def test_forwarders_recheck_resolved_calls_and_tables(self):
+        self.forwarding_case()
+        for key, field, value in [('calls', 'target', 12), ('calls', 'PC', 1), ('virtual_sites', 'table', 12)]:
+            def changed(*args, **kwargs):
+                plan = self.partition(*args, **kwargs)
+                plan[key][-1][field] = value
+                return plan
+            with patch.object(AUTO.ENTRY.DIAG.BATCH, 'partition', changed):
+                self.assertRaises(ValueError, self.group)
 
     def test_priority_and_identity(self):
         before = deepcopy((self.seed, self.selection, self.stop))

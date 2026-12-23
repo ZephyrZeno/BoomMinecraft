@@ -735,6 +735,94 @@ def _checked_bridges(sources, selection, stop, seed, limit):
     return plan
 
 
+def _fluent_forwarders(sources, selection, stop, seed, limit):
+    """Include no-argument methods that call the observed fluent method with a constant."""
+    target = stop['target']
+    owner = target.get('Class')
+    if (limit <= 1 or not owner or target.get('access') != 1 or len(seed['calls']) != 1
+            or seed['calls'][0].get('kind') != 'virtual-dispatch'
+            or target['descriptor'] not in (f'(F)L{owner};', f'(I)L{owner};')
+            or seed['pending_interface_targets'] or selection.get('dispatch_rows_pruned') is not False
+            or target['origin'].get('transformed') or target['origin'].get('generated')):
+        return None
+    setters = _load('original-fluent-setter-batch')
+    witness = setters.READERS.invocation(stop)
+    if witness is None:
+        return None
+    position, location = witness
+    op = location['operation']
+    if not op or op['opcode'] != 182:
+        return None
+    cid, uid = target['ClassID'], target['UID']
+    cls = sources.classes[cid]
+    selected = selection['selected_methods']
+    require(cls['id'] == cid and cls['name'] == owner and cls['origin'] == target['origin']
+            and len(set(cls['method_ids'])) == len(cls['method_ids']) and uid in cls['method_ids'],
+            'Different fluent method owner')
+    walker = setters.CALLS
+    first, raw, _ = walker._method(sources, cls, cls['method_ids'].index(uid), selected)
+    require(first == target and seed['direct_method_ids'] == [uid], 'Different fluent method source')
+    diagnostics = set(selection['unprovided_diagnostic_symbols'])
+    pending = {i for i in cls['method_ids'] if str(i) not in selected and f'boom_m{i}' in diagnostics}
+    sites = setters._sites(selection, cls, pending)
+    host = location['original']
+    label = f"boom_batch_call_{host['ClassID']}_{op['operand']['Constant']}_182"
+    if label not in sites.get(uid, ()):
+        return None
+    anchor = selection['selected_dispatch_sites'][label]
+    member = dict(owner=owner, name=target['name'], descriptor=target['descriptor'], interface=False)
+    require((host['UID'], op['pc']) == (position['UID'], position['PC'])
+            and host['UID'] in anchor['caller_methods'] and host['origin']['sha256'] == anchor['class_sha256']
+            and location['member'] == member and anchor['descriptor'] == member['descriptor'],
+            'Different fluent method invocation')
+    constants = range(11, 14) if target['descriptor'].startswith('(F)') else range(2, 9)
+    peers = []
+    for slot, candidate in enumerate(cls['method_ids']):
+        if candidate == uid or candidate not in sites:
+            continue
+        method = raw.methods[slot]
+        if method['access'] != 1 or method['descriptor'] != f'()L{owner};':
+            continue
+        code = raw.code(method)
+        if not code or code['handlers'] or code['max_locals'] != 1 or code['max_stack'] != 2:
+            continue
+        # aload_0, iconst/fconst, invokevirtual, areturn
+        body = code['bytes']
+        if (len(body) != 6 or body[0] != 42 or body[1] not in constants or body[2] != 182 or body[5] != 176
+                or raw.member(int.from_bytes(body[3:5], 'big')) != member):
+            continue
+        require(all(selection['selected_dispatch_sites'][s]['descriptor'] == method['descriptor']
+                    for s in sites[candidate]), 'Different forwarder descriptor')
+        peers.append(walker._method(sources, cls, slot, selected)[0])
+        if len(peers) + 1 == limit:
+            break
+    if not peers:
+        return None
+    batch = ENTRY.DIAG.BATCH
+    try:
+        plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                               include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True,
+                               extra_roots=peers)
+    except batch.Q.BatchLimitExceeded:
+        return None
+    ids = [uid, *(p['UID'] for p in peers)]
+    if (plan['deferred_UIDs'] or plan['additional_virtual_ids'] or plan['pending_interface_targets']
+            or plan['required_interface_sites'] or plan['required_interface_tables']
+            or any(not r['table_selected'] for r in plan['virtual_sites'])):
+        return None
+    calls = plan['calls'][1:]
+    require(plan['direct_method_ids'] == ids == [m['UID'] for m in plan['original_method_roots']]
+            and [c['caller'] for c in calls] == ids[1:]
+            and all(c['kind'] == 'virtual-dispatch' and c['PC'] == 2 and c['opcode'] == 182
+                    and c['target'] == uid and c['defining_class'] == cid and c['member'] == member for c in calls)
+            and [(s['caller'], s['PC'], s['table']) for s in plan['virtual_sites'][1:]]
+                == [(i, 2, anchor['table']) for i in ids[1:]], 'Different fluent forwarder dispatch')
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                fluent_forwarders=dict(site=label, target=uid, methods=ids[1:], execution_inferred=False))
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
 def _expanded(result, batch, mode, limit):
     seed = result['request']
     require(batch['compiler_requests'] == ENTRY.DIAG.REPLAY.requests(result['stop'], batch)
@@ -760,6 +848,9 @@ def _group_methods(sources, selection, result, read_class, limit):
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
+    forwarders = _fluent_forwarders(sources, selection, stop, seed, limit)
+    if forwarders is not None:
+        return _expanded(result, forwarders, 'fluent-forwarders', limit)
     bridges = _covariant_bridges(sources, selection, stop, seed, limit)
     if bridges is not None:
         return _expanded(result, bridges, 'covariant-bridges', limit)
