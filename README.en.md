@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server reaches vanilla `Main` and stops in `ArrayTable.put()` because `SingletonImmutableBiMap.get(Object)` is missing.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server reaches vanilla `Main`. Fluid initialization stops at the missing `LavaFluid$Flowing.createFluidStateDefinition` method.
 
 ## Documentation (Chinese)
 
