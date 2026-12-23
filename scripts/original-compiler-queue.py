@@ -9,6 +9,7 @@ from hashlib import sha256
 import json
 import importlib.util
 from pathlib import Path
+from zipfile import ZipFile
 
 
 def _load(name):
@@ -63,23 +64,93 @@ def _missing_targets(dispatch, selected):
     return new, old
 
 
-def prepare(sources, selected_methods, cohort, callbacks, dispatch):
+def _clone_requests(sources, selected, clones):
+    if clones is None:
+        return []
+    missing = set()
+    for label, entry in clones['origins'].items():
+        original = DISPATCH.A._replay_clone_site(sources, label)
+        callers = original['caller_methods']
+        absent = set(callers) - selected
+        require(entry['callers'] == callers and len(callers) == len(set(callers))
+                and all(type(uid) is int for uid in entry['callers'] + entry['missing'])
+                and selected.intersection(callers) and sorted(absent) == entry['missing'],
+                'Different original array clone callers')
+        missing.update(absent)
+    jobs = clones['requests']
+    require([r['method_id'] for r in jobs] == sorted(missing), 'Incomplete array clone caller queue')
+    return jobs
+
+
+def _cached_targets(sources, selected, adapters):
+    """Reopen deferred indexed tables, including their array receiver."""
+    if adapters is None:
+        return set()
+    require(adapters['linked'] is adapters['executed'] is False, 'Expected unlinked adapter plan')
+    sites = adapters['deferred_whole_sites']
+    tables = {}
+    for label, row in sites.items():
+        number, absent = row['table'], row['absent']
+        require(label not in adapters['procedures'] and type(number) is int and number >= 0
+                and absent and all(type(uid) is int and uid >= 0 for uid in absent)
+                and tables.setdefault(number, absent) == absent,
+                'Inconsistent deferred adapter sites')
+    missing = set()
+    if sites:
+        index = sources.summary['dispatch']['index']
+        with ZipFile(DISPATCH.T.A.checked(index)) as archive:
+            cached = DISPATCH._indexed_callers(archive, sites)
+            require(cached.keys() == sites.keys() and archive.namelist().count('tables.jsonl') == 1,
+                    'Incomplete original dispatch index')
+            for label, site in cached.items():
+                require(site['diagnostic'] is None and site['table'] == sites[label]['table'],
+                        'Different original dispatch site')
+            with archive.open('tables.jsonl') as stream:
+                for number, line in enumerate(stream):
+                    if number not in tables:
+                        continue
+                    table = json.loads(line)
+                    require(table['id'] == number and table['diagnostic'] is None,
+                            'Different original dispatch table')
+                    targets = set()
+                    array = dict(target=table['array_target'], error=table['array_error'])
+                    for receiver in [*table['rows'], array]:
+                        uid, error = receiver['target'], receiver['error']
+                        require(type(error) is int and ((uid is None and error > 0)
+                                or (type(uid) is int and uid >= 0 and error == 0)),
+                                'Inconsistent cached receiver target')
+                        if uid is not None:
+                            targets.add(uid)
+                    absent = targets - selected
+                    require(sorted(absent) == tables.pop(number), 'Stale deferred receiver targets')
+                    missing.update(absent)
+    require(not tables and sorted(missing) == adapters['unselected_for_deferred'],
+            'Incomplete cached receiver queue')
+    return missing
+
+
+def prepare(sources, selected_methods, cohort, callbacks, dispatch, *, adapters=None, clones=None):
     """Join qualified discovery results without dropping any pending implementation.
 
     The first group contains ordinary dependencies, constructors, callbacks
-    and targets for new tables. Additional targets of existing tables follow.
+    and targets for cached or replayed tables. Additional targets of existing tables follow.
     Their requests can be compiled independently against the same selection.
     """
     selected = set(_ids(selected_methods))
     new, retained = _missing_targets(dispatch, selected)
-    targets, native = DISPATCH._requests(sources, new | retained)
+    cached = _cached_targets(sources, selected, adapters)
+    clone_jobs = _clone_requests(sources, selected, clones)
+    targets, native = DISPATCH._requests(sources, new | retained | cached)
     require([r for r in targets if r['method_id'] in new] == dispatch['requests']
             and {uid: r for uid, r in native.items() if uid in new} == _ids(dispatch['native']),
             'Different original virtual implementation')
     deferred = _ids(cohort['deferred'])
+    replayed = new | retained
     jobs, origins = {}, {}
     for kind, rows in [('method', cohort['requests']), ('constructor', cohort.get('requires_replay', [])),
-                       ('callback', callbacks['requests']), ('virtual', targets)]:
+                       ('callback', callbacks['requests']), ('array_clone', clone_jobs),
+                       ('virtual', [r for r in targets if r['method_id'] in replayed]),
+                       ('cached_virtual', [r for r in targets if r['method_id'] in cached])]:
         for row in rows:
             uid = row['method_id']
             require(type(uid) is int and 0 <= uid <= 0xffffffff and uid not in selected
@@ -181,6 +252,40 @@ def replay_batches(sources, queue, compile_batch):
                 deferred=deferred, native=native, selection_complete=False, linked=False, executed=False)
 
 
+def _protected_static_reference(sources, host, owner, method):
+    """Resolve an invokestatic Methodref naming the caller's own subclass.
+
+    Only a single defining loader and source are admitted here. A matching
+    declaration at any intervening class would hide the inherited member.
+    """
+    origin = owner['origin']
+    loader, source = origin['loader'], origin.get('source_id')
+    require(source and host != owner and not owner['access'] & 0x10,
+            'Expected an inheritable protected static declaration')
+    seen = set()
+    current = host
+    while current != owner:
+        cid = current['id']
+        require(type(cid) is int and 0 <= cid < len(sources.classes) and cid not in seen
+                and sources.classes[cid] == current and not current['origin'].get('generated')
+                and current['origin']['loader'] == loader and current['origin']['source_id'] == source
+                and sources.lookup(loader, current['name']) == current,
+                'Different protected caller hierarchy or loader')
+        raw = sources.raw(current)
+        require(raw.name == current['name'] and raw.parent == current['superclass'] and raw.parent
+                and raw.access == current['access'] and not raw.access & 0x200
+                and (current == host or not raw.access & 0x10)
+                and len(raw.methods) == len(current['method_ids'])
+                and not any(m['name'] == method['name'] and m['descriptor'] == method['descriptor']
+                            for m in raw.methods), 'Hidden or unrelated protected static declaration')
+        seen.add(cid)
+        parent = sources.lookup(loader, raw.parent)
+        require(parent and parent['name'] == raw.parent, 'Original superclass unavailable')
+        current = parent
+    require(sources.raw(owner).access == owner['access'], 'Different protected declaration owner')
+    return host['name']
+
+
 def native_reference(sources, site, binding):
     """Check an original direct native call without granting it an implementation."""
     target = site['method']
@@ -217,20 +322,22 @@ def native_reference(sources, site, binding):
 
     # For a virtual invocation a native declaration alone does not establish
     # the receiver target. Only a final declaration or final owner suffices.
-    require(owner['access'] & 0x201 == 1 and flags & 7 == 1
-            and ((opcode == 184 and flags & 8)
-                 or (opcode == 182 and not flags & 8 and (flags | owner['access']) & 0x10)),
-            'Expected a public static or non-overridable virtual call')
+    protected = opcode == 184 and flags & 0xf == 0xc
+    require(owner['access'] & 0x201 == 1
+            and (protected or (opcode == 184 and flags & 0xf == 9)
+                 or (opcode == 182 and flags & 0xf == 1 and (flags | owner['access']) & 0x10)),
+            'Expected a checked static or non-overridable virtual call')
     host_id, caller, cp = (binding[k] for k in ('caller_class', 'caller_method', 'constant'))
     require(type(host_id) is int and 0 <= host_id < len(sources.classes) and type(caller) is int
             and type(cp) is int and cp > 0, 'Invalid native caller identity')
     host = sources.classes[host_id]
     raw = sources.raw(host)
+    symbolic = _protected_static_reference(sources, host, owner, method) if protected else owner['name']
     require(host['id'] == host_id and raw.name == host['name'] and not host['origin'].get('generated')
             and sources.lookup(host['origin']['loader'], owner['name']) == owner
             and len(raw.methods) == len(host['method_ids']) and host['method_ids'].count(caller) == 1
             and cp < len(raw.cp) and raw.cp[cp] and raw.cp[cp][0] == 10
-            and raw.member(cp) == dict(owner=owner['name'], name=method['name'],
+            and raw.member(cp) == dict(owner=symbolic, name=method['name'],
                                        descriptor=method['descriptor'], interface=False),
             'Different original native caller, loader or Methodref')
     member = raw.methods[host['method_ids'].index(caller)]

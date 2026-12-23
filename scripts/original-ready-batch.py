@@ -338,26 +338,41 @@ def _concat_imports(additions, proof, contract, methods, units):
             and proof and proof['complete_cached_data_replay'] and proof['original_recipe_and_conversions_replayed']
             and not proof['writable_data'] and not proof['Code_emitted'] and proof['sites'] == sorted(sites),
             'Expected complete read-only concat evidence')
-    callers = proof['original_callers']
-    require({r['label'] for r in callers} == sites.keys(), 'Unexpected concat callers')
-    imports = {u['UID']: u['imports'] for u in units}
+    # Most methods do not concatenate strings. Index each input once so
+    # adding more bootstrap sites does not rescan the entire program.
+    rows_by_site = {name: [] for name in sites}
+    for row in proof['original_callers']:
+        require(row['label'] in sites, 'Unexpected concat callers')
+        rows_by_site[row['label']].append(row)
+    by_method = {m['UID']: m for m in methods}
+    compiled = {u['UID'] for u in units}
+    require(len(by_method) == len(methods) == len(compiled) == len(units)
+            and compiled == by_method.keys(), 'Different concat caller inventory')
+    imported = {name: set() for name in sites}
+    for unit in units:
+        for name in unit['imports']:
+            if name in imported:
+                imported[name].add(unit['UID'])
+    bound = {name: {} for name in sites}
+    for method in methods:
+        for call in method['bindings']:
+            name = call['label']
+            if name in bound:
+                bound[name].setdefault(method['UID'], []).append(call)
     bootstrap = contract['bootstrap']['class_id']
     required = {'boom_java_concat', 'boom_class_ensure32', f'boom_class{bootstrap}'}
     parts, pools = [], []
     for label, site in sorted(sites.items()):
-        rows = [r for r in callers if r['label'] == label]
+        rows = rows_by_site[label]
         by_uid = {r['UID']: r for r in rows}
         require(label == site['label'] == f"boom_batch_call_{site['caller_class']}_{site['constant']}_186"
                 and site['opcode'] == 186 and site['diagnostic'] is None
                 and len(rows) == len(by_uid) and list(by_uid) == site['caller_methods']
-                and by_uid.keys() & imports.keys(), 'Incomplete concat caller list')
-        for method in methods:
-            uid = method['UID']
-            calls = [b for b in method['bindings'] if b['label'] == label]
-            require((uid in by_uid) == bool(calls) == (label in imports[uid]),
-                    'Concat binding and object import differ')
-            if not calls:
-                continue
+                and by_uid.keys() & compiled, 'Incomplete concat caller list')
+        require(by_uid.keys() & compiled == bound[label].keys() == imported[label],
+                'Concat binding and object import differ')
+        for uid, calls in bound[label].items():
+            method = by_method[uid]
             code = bytes.fromhex(method['Code_hex'])
             pcs = [op['pc'] for op in IR.stream(code) if op['opcode'] == 186
                    and op['operand']['Constant'] == site['constant']]

@@ -200,15 +200,23 @@ def _table(sources, identity, method, receivers, count):
                 array_target=None, array_error=13)
 
 
-def _index(contract, labels, keys):
-    sites, tables = {}, {}
-    with ZipFile(T.A.checked(contract['index'])) as archive:
-        for line in archive.open('sites.jsonl'):
+def _indexed_callers(archive, labels):
+    require(archive.namelist().count('sites.jsonl') == 1, 'Expected one virtual call index')
+    sites = {}
+    with archive.open('sites.jsonl') as stream:
+        for line in stream:
             row = json.loads(line)
             label = row['label']
             if label in labels:
                 require(label not in sites, 'Duplicate indexed caller')
                 sites[label] = row
+    return sites
+
+
+def _index(contract, labels, keys):
+    tables = {}
+    with ZipFile(T.A.checked(contract['index'])) as archive:
+        sites = _indexed_callers(archive, labels)
         count = 0
         for line in archive.open('tables.jsonl'):
             table = json.loads(line)
@@ -284,6 +292,46 @@ def _check_callers(sources, selected, methods, units, labels):
         records[label] = dict(identity, label=label, class_sha256=row['class_sha256'],
                               caller_methods=callers, selected_callers=sorted(row['callers']))
     return records, positions
+
+
+def partition(sources, selection, methods, units, labels):
+    """Route virtual calls before emitting cached adapters or replaying missing callers.
+
+    An unselected method can share the same constant pool entry. Check all
+    original Code in its class, even when every current COFF caller is indexed.
+    The producers must still verify tables, target methods and assembly.
+    """
+    require(selection['dispatch_rows_pruned'] is False
+            and not set(labels).intersection(selection['selected_dispatch_sites'])
+            and not set(labels).intersection(selection['selected_function_sha256']),
+            'Expected new virtual sites and full original dispatch data')
+    records, positions = _check_callers(sources, selection['selected_methods'], methods, units, labels)
+    index = sources.summary['dispatch']['index']
+    with ZipFile(T.A.checked(index)) as archive:
+        sites = _indexed_callers(archive, records)
+    cached, absent, incomplete = [], [], {}
+    for label, record in sorted(records.items()):
+        if label not in sites:
+            absent.append(label)
+            continue
+        row = sites[label]
+        require(row['diagnostic'] is None and type(row['table']) is int and row['table'] >= 0
+                and type(row['assembly_unit']) is int and row['assembly_unit'] >= 0
+                and all(row.get(k) == v for k, v in record.items()
+                        if k not in ('caller_methods', 'selected_callers')),
+                'Indexed virtual declaration differs from original call')
+        original, indexed = record['caller_methods'], row['caller_methods']
+        require(all(type(uid) is int for uid in indexed)
+                and sorted(set(indexed)) == indexed and set(indexed) <= set(original),
+                'Unexpected or duplicate indexed virtual caller')
+        if original == indexed:
+            cached.append(label)
+        else:
+            missing = sorted(set(original) - set(indexed))
+            require(missing, 'Reordered original virtual callers')
+            incomplete[label] = missing
+    return dict(cached=cached, replay=sorted(absent + list(incomplete)), absent=absent,
+                incomplete=incomplete, positions=positions, index=index, linked=False, executed=False)
 
 
 def _requests(sources, targets):

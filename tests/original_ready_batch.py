@@ -620,6 +620,39 @@ class ReadyBatchTests(unittest.TestCase):
                      sites=[label], original_callers=[row])
         return dict(retained_dispatch=dispatch, concat_data=proof, concat_contract=contract)
 
+    def test_concat_index_rejects_new_external_or_duplicate_object(self):
+        args = self.concat_sites()
+        label, = args['concat_data']['sites']
+        additions = self.delta['source_map_additions']
+        units = self.machine['units']
+        for extra in [units[0], dict(units[1], UID=9999, imports=[label])]:
+            with self.subTest(uid=extra['UID']), self.assertRaisesRegex(ValueError, 'caller inventory'):
+                B._concat_imports(additions, args['concat_data'], args['concat_contract'],
+                                  self.methods, units + [extra])
+
+    def test_concat_index_checks_binding_without_matching_import(self):
+        args = self.concat_sites()
+        method, other = self.methods
+        other['bindings'].append(dict(method['bindings'][-1], caller_method=other['UID']))
+        with self.assertRaises(ValueError):
+            self.project(**args)
+
+    def test_concat_index_keeps_uncompiled_original_callers(self):
+        args = self.concat_sites()
+        proof = args['concat_data']
+        label, = proof['sites']
+        additions = self.delta['source_map_additions']
+        site = additions['selected_String_concat_sites'][label]
+        site['caller_methods'].append(9999)
+        proof['original_callers'].append(dict(proof['original_callers'][0], UID=9999))
+        additions['selected_function_sha256'] = {label: B.DIRECTORY.sha(self.combined[label])}
+        needed = B._concat_imports(additions, proof, args['concat_contract'],
+                                   self.methods, self.machine['units'])
+        self.assertIn(label + '_pool', needed)
+        proof['original_callers'].reverse()
+        with self.assertRaises(ValueError):
+            B._concat_imports(additions, proof, args['concat_contract'], self.methods, self.machine['units'])
+
     def test_concat_and_mixed_dispatch_share_one_projection(self):
         result = self.project(**self.concat_sites())
         label = 'boom_batch_call_10_9_186'

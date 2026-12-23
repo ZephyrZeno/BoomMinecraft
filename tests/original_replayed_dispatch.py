@@ -243,3 +243,66 @@ class Replay(unittest.TestCase):
         body = self.raw[0].methods[0]['code']
         body['bytes'] = b'\x00' + body['bytes']
         self.assertRaisesRegex(ValueError, 'caller Code', self.prepare)
+
+    def _partition(self):
+        return R.partition(self.sources, self.selected, [self.method], [self.unit], [self.label])
+
+    def _indexed(self):
+        record = self.prepare()['records'][self.label]
+        return dict(record, table=0, assembly_unit=0, diagnostic=None)
+
+    def test_absent_and_exact_virtual_entries_are_routed_separately(self):
+        missing = self._partition()
+        self.assertEqual(missing['absent'], [self.label])
+        self.assertEqual(missing['replay'], [self.label])
+        self.assertFalse(missing['cached'])
+        self.index([self._indexed()], [])
+        exact = self._partition()
+        self.assertEqual(exact['cached'], [self.label])
+        self.assertFalse(exact['replay'])
+        self.assertFalse(exact['linked'] or exact['executed'])
+        self.assertEqual(exact['positions'], missing['positions'])
+
+    def test_unselected_method_sharing_constant_also_requires_replay(self):
+        prior = self._indexed()
+        self.index([prior], [])
+        self.classes[0]['method_ids'].append(17)
+        self.raw[0].methods.append(dict(self.raw[0].methods[0], name='another'))
+        split = self._partition()
+        self.assertEqual(split['incomplete'], {self.label: [17]})
+        self.assertEqual(split['replay'], [self.label])
+        self.assertEqual(split['cached'], [])
+        self.assertEqual([p['caller'] for p in split['positions']], [10])
+
+    def test_partition_rejects_fabricated_or_duplicate_callers(self):
+        prior = self._indexed()
+        for ids in ([10, 10], [10, 11], [10.0], [99]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                self.index([dict(prior, caller_methods=ids)], [])
+                self._partition()
+        self.index([prior, prior], [])
+        self.assertRaises(ValueError, self._partition)
+
+    def test_partition_checks_index_identity_before_route(self):
+        prior = self._indexed()
+        for key, value in [('class_sha256', '0' * 64), ('constant', 2), ('diagnostic', 1),
+                           ('opcode', 182), ('descriptor', '()I'), ('table', None),
+                           ('assembly_unit', False), ('dispatch', {})]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.index([dict(prior, **{key: value})], [])
+                self._partition()
+
+    def test_partition_requires_live_original_call_and_matching_objects(self):
+        self.index([self._indexed()], [])
+        self.unit['imports'] = []
+        self.assertRaises(ValueError, self._partition)
+        self.unit['imports'] = [self.label]
+        self.raw[0].methods[0]['code']['bytes'] = b'\xb1'
+        self.assertRaises(ValueError, self._partition)
+
+    def test_partition_excludes_existing_calls_and_pruned_tables(self):
+        self.selected['dispatch_rows_pruned'] = True
+        self.assertRaises(ValueError, self._partition)
+        self.selected['dispatch_rows_pruned'] = False
+        self.selected['selected_dispatch_sites'][self.label] = {}
+        self.assertRaises(ValueError, self._partition)

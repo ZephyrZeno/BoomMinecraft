@@ -2,6 +2,9 @@
 from copy import deepcopy
 from hashlib import sha256
 import importlib.util
+import json
+import tempfile
+from zipfile import ZipFile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -43,6 +46,70 @@ class CompilerQueue(unittest.TestCase):
 
     def prepare(self):
         return Q.prepare(self.sources, self.selected, self.cohort, self.callbacks, self.dispatch)
+
+    def _adapters(self, *, array=6, regular=5, number=0, diagnostic=None):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / 'index.zip'
+        rows = [dict(receiver=11, target=regular, error=0), dict(receiver=12, target=1, error=0)]
+        table = dict(id=number, diagnostic=diagnostic, rows=rows, array_target=array, array_error=0)
+        with ZipFile(path, 'w') as archive:
+            sites = [dict(label=label, table=0, diagnostic=None) for label in ('first', 'second')]
+            archive.writestr('sites.jsonl', '\n'.join(map(json.dumps, sites)))
+            archive.writestr('tables.jsonl', json.dumps(table))
+        self.sources.summary = dict(dispatch=dict(index=Q.DISPATCH.T.A.artifact(path)))
+        return dict(linked=False, executed=False, procedures={},
+                    deferred_whole_sites={name: dict(table=0, absent=[5, 6]) for name in ('first', 'second')},
+                    unselected_for_deferred=[5, 6])
+
+    def _combined(self, **kwargs):
+        return Q.prepare(self.sources, self.selected, self.cohort, self.callbacks, self.dispatch, **kwargs)
+
+    def test_shared_cached_implementations_and_array_receiver(self):
+        result = self._combined(adapters=self._adapters())
+        self.assertEqual(result['retained_only'], [7])
+        self.assertEqual(result['origins'][5], ['virtual', 'cached_virtual'])
+        self.assertEqual(result['origins'][6], ['virtual', 'cached_virtual'])
+        self.assertEqual([r['method_id'] for part in result['batches'] for r in part], list(range(2, 8)))
+
+    def test_cached_native_receiver_is_never_a_bytecode_request(self):
+        self.methods[5].update(access=0x101, code=None)
+        result = self._combined(adapters=self._adapters())
+        self.assertEqual(set(result['native']), {6})
+        self.assertNotIn(6, result['origins'])
+
+    def test_cached_sites_must_keep_complete_targets(self):
+        for changes in ({'array': 4}, {'regular': 6}, {'number': 1}, {'diagnostic': 2}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self._combined(adapters=self._adapters(**changes))
+        for mutate in (lambda a: a['unselected_for_deferred'].pop(),
+                       lambda a: a['deferred_whole_sites']['first']['absent'].pop(),
+                       lambda a: a['procedures'].update(second='partial'),
+                       lambda a: a.update(linked=True)):
+            adapters = self._adapters()
+            mutate(adapters)
+            self.assertRaises(ValueError, self._combined, adapters=adapters)
+
+    def test_shared_array_clone_caller_is_compiled_only_once(self):
+        origins = {label: dict(callers=[1, 4, 7], missing=[4, 7]) for label in ('a', 'b')}
+        clones = dict(origins=origins, requests=[self.jobs[4], self.jobs[7]])
+        with patch.object(Q.DISPATCH.A, '_replay_clone_site', return_value=dict(caller_methods=[1, 4, 7])):
+            result = self._combined(clones=clones)
+        self.assertEqual(result['origins'][4], ['callback', 'array_clone'])
+        self.assertEqual(result['origins'][7], ['array_clone', 'virtual'])
+        self.assertEqual(result['retained_only'], [6])
+        self.assertEqual(sum(len(b) for b in result['batches']), 6)
+
+    def test_array_clone_plan_cannot_lose_or_change_an_original_caller(self):
+        clones = dict(origins={'a': dict(callers=[1, 4], missing=[4])}, requests=[self.jobs[4]])
+        with patch.object(Q.DISPATCH.A, '_replay_clone_site', return_value=dict(caller_methods=[1, 4])):
+            for mutate in (lambda c: c['origins']['a']['callers'].pop(),
+                           lambda c: c['origins']['a']['missing'].clear(),
+                           lambda c: c['requests'].clear(),
+                           lambda c: c['requests'][0].update(name='other')):
+                changed = deepcopy(clones)
+                mutate(changed)
+                self.assertRaises(ValueError, self._combined, clones=changed)
 
     def test_existing_tables_do_not_hide_targets_or_repeat_shared_implementations(self):
         before = deepcopy((self.selected, self.cohort, self.callbacks, self.dispatch))
@@ -256,3 +323,77 @@ class NativeRepresentatives(unittest.TestCase):
                     method=dict(id=17, stage='operand_verification', code_sha256='a' * 64))
         self.assertEqual(check(self.sources, [code], [], [17]), [])
         self.assertRaises(ValueError, check, self.sources, [code], [code], [17])
+
+    def inherited_static(self):
+        self.native['access'] = 0x10c
+        self.cls['access'] = 0x21
+        self.cls['origin']['source_id'] = 'jdk:java.desktop'
+        host = self.sources.classes[1]
+        host['origin']['source_id'] = self.cls['origin']['source_id']
+        host.update(access=0x21, name='q/Sub', superclass='p/Middle')
+        middle = dict(id=2, name='p/Middle', origin=dict(self.cls['origin'], sha256='c' * 64),
+                      access=0x21, superclass=self.cls['name'], method_ids=[23])
+        self.sources.classes.append(middle)
+        self.member['owner'] = host['name']
+        parent_raw, caller_raw = self.sources.raw(self.cls), self.sources.raw(host)
+        parent_raw.access = self.cls['access']
+        caller_raw.name, caller_raw.parent, caller_raw.access = host['name'], middle['name'], host['access']
+        for method in caller_raw.methods:
+            method.update(name='caller' + str(method['slot']), descriptor='()V')
+        middle_raw = SimpleNamespace(name=middle['name'], access=middle['access'], parent=self.cls['name'],
+                                     methods=[dict(name='nativeCall', descriptor='(I)V')])
+        self.sources.raw = lambda c: [parent_raw, caller_raw, middle_raw][c['id']]
+        self.sources.lookup = lambda loader, name: next((c for c in self.sources.classes
+                                                         if c['name'] == name), None)
+        for row in (self.first, self.last):
+            row['binding']['opcode'] = 184
+        self.codes = [bytes.fromhex('b80001b1'), bytes.fromhex('b80002b80002b1')]
+        return host, middle, caller_raw, middle_raw
+
+    def test_inherited_static_checks_full_superclass_chain(self):
+        host, middle, raw, parent = self.inherited_static()
+        change, = self.check()
+        self.assertEqual(change['after']['PCs'], [0, 3])
+        raw.parent = host['superclass'] = self.cls['name']
+        self.assertEqual(self.check(), [change])
+
+    def test_hidden_static_declaration_at_any_depth(self):
+        host, middle, raw, parent = self.inherited_static()
+        parent.methods[0]['descriptor'] = '()V'
+        self.assertRaises(ValueError, self.check)
+        parent.methods[0]['descriptor'] = '(I)V'
+        raw.methods[0]['name'] = 'nativeCall'
+        self.assertRaises(ValueError, self.check)
+
+    def test_protected_reference_requires_own_symbolic_class(self):
+        host, middle, raw, parent = self.inherited_static()
+        for name in (self.cls['name'], middle['name'], 'q/Other'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.member['owner'] = name
+                self.check()
+
+    def test_mismatched_superclass_and_cyclic_hierarchy(self):
+        host, middle, raw, parent = self.inherited_static()
+        for name in ('no/Parent', host['name'], middle['name']):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                parent.parent = middle['superclass'] = name
+                self.check()
+        parent.parent = self.cls['name']
+        self.assertRaises(ValueError, self.check)
+
+    def test_inherited_static_rejects_changed_loader_and_generated_owner(self):
+        host, middle, raw, parent = self.inherited_static()
+        for key, value in [('loader', 'other'), ('source_id', 'other'), ('generated', True)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                middle['origin'] = dict(host['origin'], **{key: value})
+                self.check()
+
+    def test_no_interface_or_final_superclass_substitution(self):
+        host, middle, raw, parent = self.inherited_static()
+        for access in (0x201, 0x31):
+            with self.subTest(access=access), self.assertRaises(ValueError):
+                parent.access = middle['access'] = access
+                self.check()
+        parent.access = middle['access'] = 0x21
+        self.sources.raw(self.cls).access = self.cls['access'] = 0x31
+        self.assertRaises(ValueError, self.check)
