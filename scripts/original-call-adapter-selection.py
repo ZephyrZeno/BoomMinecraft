@@ -1,4 +1,4 @@
-"""Select dispatch, array clone and StringConcatFactory adapters for an emitted Java batch.
+"""Select dispatch, special error, array clone and concat adapters for an emitted Java batch.
 
 Existing tables are compared in full. The caller must verify their addresses in
 the native image and link the new code and data before executing the batch.
@@ -23,6 +23,7 @@ DISPATCH = _load('original-dispatch-retained-table-source')
 T = DISPATCH.T
 CONCAT = _load('original-concat-data-source')
 FLOW = _load('original-resolution-flow')
+SPECIAL = _load('original-special-call-source')
 require = T.require
 MAPS = ('selected_dispatch_sites', 'selected_dispatch_tables', 'selected_dispatch_data_sha256',
         'selected_String_concat_sites', 'selected_concat_data_sha256', 'selected_function_sha256',
@@ -74,7 +75,7 @@ def _live_bindings(method, ops, active, wanted):
     surviving = Counter()
     for op in ops:
         opcode = op['opcode']
-        if opcode not in (182, 185, 186):
+        if opcode not in (182, 183, 185, 186):
             continue
         cp = op['operand']['Interface']['constant'] if opcode == 185 else op['operand']['Constant']
         name = f"boom_batch_call_{method['Class']}_{cp}_{opcode}"
@@ -115,7 +116,7 @@ def requests(methods, missing):
                 continue
             op, cp = item['opcode'], item['constant']
             require(item['caller_method'] == uid and item['caller_class'] == cid
-                    and op in (182, 185, 186) and 0 < cp <= 65535
+                    and op in (182, 183, 185, 186) and 0 < cp <= 65535
                     and label == f'boom_batch_call_{cid}_{cp}_{op}', 'Invalid original adapter binding')
             identity = {key: item[key] for key in ('caller_class', 'constant', 'opcode', 'descriptor')}
             if item['kind'] == 'array_clone':
@@ -123,6 +124,11 @@ def requests(methods, missing):
                         and type(item.get('array_type')) is int and item['array_type'] >= 0,
                         'Expected a typed invokevirtual array clone')
                 identity['array_type'] = item['array_type']
+            elif op == 183:
+                require(item['kind'] == 'special_selection_error' and item.get('implemented') is False
+                        and type(item.get('resolved_method')) is int and item['resolved_method'] >= 0,
+                        'Invalid invokespecial error binding')
+                identity['resolved_method'] = item['resolved_method']
             elif op == 186:
                 require(item['kind'] == 'invokedynamic', 'Invalid dynamic adapter binding')
             else:
@@ -135,7 +141,7 @@ def requests(methods, missing):
             bound[label] += 1
         for op in active:
             opcode = op['opcode']
-            if opcode not in (182, 185, 186):
+            if opcode not in (182, 183, 185, 186):
                 continue
             cp = op['operand']['Interface']['constant'] if opcode == 185 else op['operand']['Constant']
             label = f'boom_batch_call_{cid}_{cp}_{opcode}'
@@ -289,6 +295,9 @@ def select(sources, previous, methods, missing):
     current = dict(previous, **{key: previous.get(key, {}).copy() for key in MAPS})
     concat = {name for name, row in rows.items() if row['identity']['opcode'] == 186}
     clones = {name for name, row in rows.items() if 'array_type' in row['identity']}
+    by_uid = {m['UID']: m for m in methods}
+    special = {name: SPECIAL.replay(sources, current['selected_methods'], row, by_uid, positions, T.C.I.stream)
+               for name, row in rows.items() if row['identity']['opcode'] == 183}
     dynamic, virtual = sources.summary['string_concat'], sources.summary['dispatch']
     cache = T.B.Sources()
     reader = T.D.Dispatch(virtual, cache)
@@ -299,7 +308,7 @@ def select(sources, previous, methods, missing):
         inputs.append(dynamic['index'])
     if clones:
         sites.update(_clone_sites(sources, previous, clones, inputs))
-    if rows.keys() - concat - clones:
+    if rows.keys() - concat - clones - special.keys():
         T.A.checked(virtual['index'])
         inputs.append(virtual['index'])
     for name, row in sorted(rows.items()):
@@ -307,6 +316,11 @@ def select(sources, previous, methods, missing):
                 and name not in current['selected_dispatch_sites']
                 and name not in current['selected_String_concat_sites']
                 and name not in current['selected_array_clone_contracts'], 'Adapter already installed')
+        if name in special:
+            code = SPECIAL.body(special[name])
+            procedures[name] = code
+            current['selected_function_sha256'][name] = _digest(code)
+            continue
         site = sites[name] if name in sites else reader.site(name)
         require((name in clones or 'diagnostic' in site) and site.get('diagnostic') is None
                 and site['label'] == name
@@ -364,6 +378,6 @@ def select(sources, previous, methods, missing):
         inputs.extend(concat_data['inputs'])
     for ref, path in unit_paths.values():
         require(T.A.checked(ref) == path, 'Adapter assembly path changed')
-    return dict(procedures=procedures, dispatch_data=dispatch_data, concat_data=concat_data,
+    return dict(procedures=procedures, dispatch_data=dispatch_data, concat_data=concat_data, special=special,
                 retained_tables=sorted(retained), positions=positions, inputs=inputs,
                 additions={k: changes[k] for k in MAPS if changes[k]}, linked=False, executed=False)

@@ -345,9 +345,27 @@ def validate_lineage(prefix, prior, namespace):
     return ledger(prefix, namespace)
 
 
+def _mirror_index(stored, current, prefix_ref):
+    """Allow the same root substitution as checked_prefix for an index inside the batch summary."""
+    if current == stored:
+        return stored
+    base = json.loads(STATIC.B.checked(prefix_ref).read_bytes())['base']
+    old = STATIC.B._project_root(base['batch'])
+    new = STATIC.B._project_root(prefix_ref['path'])
+    require(old != new and STATIC.B._project_root(stored['path']) == old
+            and STATIC.B._project_root(current['path']) == new
+            and current == dict(stored, path=new + stored['path'][len(old):]),
+            'Only the original project root may change for a host mirror index')
+    A.checked(current)
+    return current
+
+
 def namespace(parent_ref, parent, prior_ref, prior, prefix_ref, prefix, record_inputs, root_storage_plan, *, sources):
     _source_domain(sources, prefix, prior)
-    view = types.SimpleNamespace(**dict(STATIC.__dict__, validator=lambda authority: validator(authority, sources=sources)))
+    def local_validator(authority):
+        index = _mirror_index(authority, sources.summary['class_literals']['index'], prior['base_prefix'])
+        return validator(index, sources=sources)
+    view = types.SimpleNamespace(**dict(STATIC.__dict__, validator=local_validator))
     result = clone(AFTER.namespace, S=view)(parent_ref, parent, prior_ref, prior, prefix_ref, prefix,
                                           record_inputs, root_storage_plan)
     validate_lineage(prefix, prior, result)

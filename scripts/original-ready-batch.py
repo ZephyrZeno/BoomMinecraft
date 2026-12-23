@@ -498,9 +498,10 @@ def adapter_assembly(adapters, methods, units, *, concat_contract=None):
     virtual = additions.get('selected_dispatch_sites', {})
     clones = additions.get('selected_array_clone_contracts', {})
     concat = additions.get('selected_String_concat_sites', {})
-    labels = set(virtual) | set(clones) | set(concat)
+    special = adapters.get('special', {})
+    labels = set(virtual) | set(clones) | set(concat) | set(special)
     bodies = adapters['procedures']
-    require(labels and len(labels) == len(virtual) + len(clones) + len(concat)
+    require(labels and len(labels) == len(virtual) + len(clones) + len(concat) + len(special)
             and labels == bodies.keys() == additions['selected_function_sha256'].keys(),
             'Expected one checked procedure per original call adapter')
     rows, positions = ADAPTERS.requests(methods, sorted(labels))
@@ -513,7 +514,7 @@ def adapter_assembly(adapters, methods, units, *, concat_contract=None):
         require(unit['complete_COFF_equal'], 'Unverified adapter caller object')
         for label in labels.intersection(unit['imports']):
             callers[label].add(unit['UID'])
-    for name, site in (virtual | clones | concat).items():
+    for name, site in (virtual | clones | concat | special).items():
         row = rows[name]
         require(site['label'] == name and row['class_sha256'] == site['class_sha256']
                 and all(site.get(k) == value for k, value in row['identity'].items())
@@ -521,6 +522,9 @@ def adapter_assembly(adapters, methods, units, *, concat_contract=None):
                 and sha256(bodies[name].encode('ascii')).hexdigest() == additions['selected_function_sha256'][name],
                 'Adapter assembly, source or caller object mismatch')
     functions, data = set(), set()
+    for label, site in special.items():
+        require(bodies[label] == ADAPTERS.SPECIAL.body(site),
+                'Special call must propagate the verified JVM exception kind')
     if virtual:
         tables = additions.get('selected_dispatch_tables', {})
         used = {str(site['table']) for site in virtual.values()}

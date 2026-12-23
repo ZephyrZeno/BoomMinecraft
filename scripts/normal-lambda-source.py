@@ -3,8 +3,10 @@
 This module does not patch a batch or mark a structural candidate executed.
 The rule is selected by bootstrap/signatures/access, never a caller method name.
 """
+from contextlib import contextmanager
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import struct
@@ -67,7 +69,54 @@ def method_type(raw,index):
     tag,name=raw.cp[index];require(tag==16,'source_method_type_required');return raw.text(name)
 
 
+def archive_class(sources, cls):
+    """Read from the current batch's immutable JAR bytes when a scope is active."""
+    origin = cls['origin']
+    sid = origin['source_id']
+    path = sources.archive_paths.get(sid)
+    require(path is not None, 'locked_non_JDK_archive_required')
+    snapshots = getattr(sources, '_archive_snapshots', None)
+    if snapshots is None:
+        with zipfile.ZipFile(path) as archive:
+            return archive.read(origin['jar_entry'])
+    path = Path(path).resolve(strict=True)
+    record = sources.archive_records.get(sid)
+    require(record and Path(record['path']).resolve(strict=True) == path, 'locked_archive_path_changed')
+    digest = record['digest']
+    key = (path, digest['size'], digest['sha256'])
+    if sid not in snapshots:
+        data = path.read_bytes()
+        require(len(data) == key[1] and hashlib.sha256(data).hexdigest() == key[2],
+                'locked_archive_digest_changed')
+        snapshots[sid] = (key, zipfile.ZipFile(io.BytesIO(data)))
+    locked, archive = snapshots[sid]
+    require(key == locked, 'locked_archive_identity_changed')
+    return archive.read(origin['jar_entry'])
+
+
 class Sources:
+    @contextmanager
+    def archive_scope(self):
+        """Share verified archive directories for a single batch and check inputs on exit."""
+        require(getattr(self, '_archive_snapshots', None) is None, 'nested_archive_scope')
+        previous = self.parsed
+        self.parsed = {}
+        self._archive_snapshots = snapshots = {}
+        try:
+            yield snapshots.keys()
+            for sid, ((path, size, sha), _) in snapshots.items():
+                record = self.archive_records[sid]
+                require(Path(self.archive_paths[sid]).resolve(strict=True) == path
+                        and Path(record['path']).resolve(strict=True) == path
+                        and (record['digest']['size'], record['digest']['sha256']) == (size, sha)
+                        and S.digest(path) == dict(size=size, sha256=sha),
+                        'locked_archive_changed_during_batch')
+        finally:
+            self.parsed = previous
+            self._archive_snapshots = None
+            for _, archive in snapshots.values():
+                archive.close()
+
     def __init__(self,batch,plan,lock=None):
         self.base,self.summary,self.classes=S.base(batch,plan)
         self.names={(c['origin']['loader'],c['name']):c for c in self.classes}
@@ -99,10 +148,10 @@ class Sources:
                 path=self.archive_paths.get(cls['origin']['source_id'])
                 require(path is not None,'locked_non_JDK_archive_required')
                 record=self.archive_records.get(cls['origin']['source_id'])
-                if record:
+                if record and getattr(self, '_archive_snapshots', None) is None:
                     actual=S.digest(path)
                     require(all(actual[k]==record['digest'][k] for k in ('size','sha256')),'locked_archive_digest_changed')
-                with zipfile.ZipFile(path) as archive:blob=archive.read(cls['origin']['jar_entry'])
+                blob=archive_class(self,cls)
             require(hashlib.sha256(blob).hexdigest()==cls['origin']['sha256'],'original_class_digest_changed')
             raw=I.Source(blob)
             require(raw.name==cls['name'] and len(raw.methods)==len(cls['method_ids']),'original_class_inventory_changed')

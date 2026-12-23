@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 import struct
 import sys
-import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('instance_reference_original_source',ROOT/'scripts/normal-lambda-source.py')
@@ -70,9 +69,7 @@ def ordinary_instance_target(sources,cls,member):
     if cls['origin']['source_id'].startswith('jdk:'):
         blob=S.original_class(sources.summary,cls)
     else:
-        path=sources.archive_paths.get(cls['origin']['source_id'])
-        require(path is not None,'locked_non_JDK_archive_required')
-        with zipfile.ZipFile(path) as archive:blob=archive.read(cls['origin']['jar_entry'])
+        blob=C.archive_class(sources,cls)
     require(hashlib.sha256(blob).hexdigest()==cls['origin']['sha256'],'original_target_Class_digest_changed')
     F=C.module('verify-batch-frames')
     owner,methods=F.original_methods(blob)

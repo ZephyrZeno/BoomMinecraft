@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import io
+import json
 from pathlib import Path
 import types
 import unittest
@@ -299,6 +300,37 @@ class SelectionAndProposalTests(unittest.TestCase):
         self.assertEqual([c[1:] for c in calls],[(10,20,30),(11,23,30)])
         self.assertEqual(out['proposed_capacities'],dict(type_capacity=12,method_capacity=26,field_capacity=31))
         self.assertEqual(prior,before); self.assertFalse(out['actual_graph_admitted'])
+
+
+class MirrorIndexTests(unittest.TestCase):
+    def setUp(self):
+        self.prefix = dict(path=r'F:\new\.boom\prefix.json')
+        self.old = dict(path=r'E:\old\.boom\batch\a\index.zip', digest=dict(size=37, sha256=SHA))
+        self.current = dict(self.old, path=r'F:\new\.boom\batch\a\index.zip')
+        pinned = json.dumps(dict(base=dict(batch=r'E:\old\.boom\batch\a'))).encode()
+        original = patch.object(API.STATIC.B, 'checked')
+        original.start().return_value.read_bytes.return_value = pinned
+        self.addCleanup(original.stop)
+
+    def test_identical_and_relocated_mirror(self):
+        with patch.object(API.A, 'checked') as verify:
+            self.assertEqual(API._mirror_index(self.old, self.old, self.prefix), self.old)
+            verify.assert_not_called()
+            self.assertEqual(API._mirror_index(self.old, self.current, self.prefix), self.current)
+            verify.assert_called_once_with(self.current)
+
+    def test_reject_other_project_batch_digest_or_traversal(self):
+        for other in (dict(self.current, path=r'F:\other\.boom\batch\a\index.zip'),
+                      dict(self.current, path=r'F:\new\.boom\batch\b\index.zip'),
+                      dict(self.current, path=r'F:\new\.boom\batch\b\..\a\index.zip'),
+                      dict(self.current, digest=dict(size=37, sha256='b' * 64))):
+            with self.subTest(other=other):
+                self.assertRaises(ValueError, API._mirror_index, self.old, other, self.prefix)
+
+    def test_relocated_bytes_must_match_the_pinned_index(self):
+        with patch.object(API.A, 'checked', side_effect=ValueError('changed index')):
+            self.assertRaisesRegex(ValueError, 'changed index', API._mirror_index,
+                                   self.old, self.current, self.prefix)
 
 
 class LedgerAndCompositionTests(unittest.TestCase):

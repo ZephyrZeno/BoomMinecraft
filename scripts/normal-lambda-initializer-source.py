@@ -43,8 +43,7 @@ def ordinary_constructor(sources,cls,member):
         'Public concrete original Java constructor required')
     blob=PUBLIC.S.original_class(sources.summary,cls)if cls['origin']['source_id'].startswith('jdk:')else None
     if blob is None:
-        import zipfile
-        with zipfile.ZipFile(sources.archive_paths[cls['origin']['source_id']])as archive:blob=archive.read(cls['origin']['jar_entry'])
+        blob=C.archive_class(sources,cls)
     require(hashlib.sha256(blob).hexdigest()==cls['origin']['sha256'],'Original constructor Class changed')
     owner,methods=C.module('verify-batch-frames').original_methods(blob)
     decl,=[m for m in methods if(m['name'],m['descriptor'])==(member['name'],member['descriptor'])]
