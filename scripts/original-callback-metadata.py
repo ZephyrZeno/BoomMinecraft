@@ -51,6 +51,30 @@ def _static_object_argument(plan):
             and all(r['host_type_id'] == r['declaring_loader_type_id'] for r in plan['reference_loader_constraints']))
 
 
+def _unbound_private_action(plan):
+    """An own-private virtual handle can take its receiver from the first SAM argument."""
+    if (plan.get('rule') != M.PRIVATE.F.RULE or plan.get('captures') != []
+            or not M._private_domain(plan)):
+        return False
+    host = plan['host']
+    invocation = plan['invocation']
+    receiver = 'L' + host['name'] + ';'
+    declared, result = M.C.P.signature(plan['implementation']['descriptor'])
+    effective = [receiver, *declared]
+    erased = plan['sam_arguments']
+    return (plan['private_access'].get('original_handle_preserved') is True
+            and invocation.get('receiver_source') == 'SAM0'
+            and invocation.get('declared_arguments') == declared
+            and invocation.get('effective_arguments') == effective
+            and plan['implementation_arguments'] == plan['instantiated_arguments'] == effective
+            and len(effective) == len(erased) <= 15
+            and all(a in (b, 'Ljava/lang/Object;') for a, b in zip(erased, effective, strict=True))
+            and result == plan['implementation_result'] == plan['instantiated_result'] == plan['sam_result'] == 'V'
+            and plan['factory_descriptor'] == '()L' + plan['interface']['name'] + ';'
+            and plan['sam_descriptor'] == '(' + ''.join(erased) + ')V'
+            and plan['instantiated_descriptor'] == '(' + ''.join(effective) + ')V')
+
+
 def _supported(plan):
     kind = plan['implementation']['reference_kind']
     if kind == 6 and (plan.get('interface', {}).get('name') == FUNCTION.FUNCTION
@@ -61,7 +85,7 @@ def _supported(plan):
     if kind == 9:
         return _interface(plan) or CAPTURED.private_interface(plan)
     if kind == 5 and (CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan)
-                      or CAPTURED.SCALAR.F.domain(plan)):
+                      or CAPTURED.SCALAR.F.domain(plan) or _unbound_private_action(plan)):
         return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
@@ -170,11 +194,12 @@ def check_bindings(record, bindings, normal):
                 'Capture has no matching original class or array')
         if descriptor == 'L' + plan['host']['name'] + ';':
             require(ident == plan['host']['class_id'], 'Capture owner differs from the lookup class')
-    instance = virtual or private_scalar or plan['implementation']['reference_kind'] in (7, 9)
+    unbound = _unbound_private_action(plan)
+    instance = virtual or unbound or private_scalar or plan['implementation']['reference_kind'] in (7, 9)
     if instance:
-        receiver = plan['implementation_arguments'][0] if virtual else plan['captures'][0]
+        receiver = plan['implementation_arguments'][0] if virtual or unbound else plan['captures'][0]
         owner = plan['implementation_member']['class_id']
-        require(types[receiver] == owner, 'Captured receiver differs from its declaring class')
+        require(types.get(receiver) == owner, 'Receiver differs from its declaring class')
     if instance or factory:
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.

@@ -476,21 +476,27 @@ def _caller_dependencies(plan, binding, methods):
     return caller, missing
 
 
+class MissingSharedCallers(ValueError):
+    """The reported caller matches, but other methods share this constant."""
+
+
 def _factory_caller(plan, binding, methods):
     """Only admit the factory once every original shared caller is present."""
     caller, missing = _caller_dependencies(plan, binding, methods)
-    require(not missing, 'Shared callback caller Code is absent or different')
+    if missing:
+        raise MissingSharedCallers('Shared callback caller Code is absent')
     return caller
 
 
 def shared_caller_requests(sources, selection, units, frontiers):
     """Re-read shared constants from the original hosts without admitting the factories."""
     methods = {int(uid): method for uid, method in selection['selected_methods'].items()}
-    jobs, sites, calls = {}, {}, set()
+    jobs, sites, calls, contracts = {}, {}, set(), {}
 
     def collect(plan, binding, selected):
         caller, missing = _caller_dependencies(plan, binding, selected)
         label = plan['binding_label']
+        require(contracts.setdefault(label, plan) == plan, 'Conflicting shared callback contracts')
         require(sites.setdefault(label, sorted(missing)) == sorted(missing),
                 'Shared constant has different missing callers')
         for uid, row in missing.items():
@@ -507,7 +513,8 @@ def shared_caller_requests(sources, selection, units, frontiers):
                 'Expected a unique shared callback import in a paired caller')
         calls.add((label, uid))
         BASE.qualify(sources, row, methods, profile=PROFILE, caller_for_binding=collect)
-    return dict(requests=[jobs[i] for i in sorted(jobs)], sites=sites, linked=False, executed=False)
+    return dict(requests=[jobs[i] for i in sorted(jobs)], sites=sites, contracts=contracts,
+                linked=False, executed=False)
 
 
 class Expansion(BASE.Expansion):

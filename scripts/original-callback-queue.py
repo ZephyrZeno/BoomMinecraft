@@ -112,6 +112,7 @@ def _discover(sources, selection, units, frontiers, primary, records, candidates
     require(prior.keys() <= groups.keys(), 'Generated callback lost its original caller')
 
     pending, retained, unsupported, defaults = [], {}, {}, {}
+    shared, partial = {}, {}
     for label, group in sorted(groups.items()):
         if any(row['binding']['protocol'] != FACTORY.PROTOCOL for row in group):
             require(label not in prior, 'Generated callback bootstrap changed')
@@ -119,6 +120,27 @@ def _discover(sources, selection, units, frontiers, primary, records, candidates
             continue
         try:
             contracts = [FACTORY.Expansion.qualify(sources, row, selected)['contract'] for row in group]
+        except FACTORY.MissingSharedCallers as error:
+            if label in prior:
+                raise
+            if label in unpaired:
+                unsupported[label] = str(error)
+                continue
+            # Re-read every occurrence and verify the binding even if the first
+            # reported method was sufficient to discover the missing callers.
+            proof = FACTORY.shared_caller_requests(sources, selection, units, group)
+            contract = proof['contracts'][label]
+            if not META._supported(contract):
+                unsupported[label] = 'metadata'
+                continue
+            missing = proof['sites'][label]
+            require(missing and missing == sorted({r['method_id'] for r in proof['requests']})
+                    and not selected.keys() & set(missing), 'Invalid shared caller requests')
+            shared[label] = missing
+            partial[label] = contract
+            for job in proof['requests']:
+                require(defaults.setdefault(job['method_id'], job) == job, 'Conflicting shared caller Code')
+            continue
         except (ValueError, AssertionError) as error:
             if label in prior:
                 raise
@@ -138,11 +160,15 @@ def _discover(sources, selection, units, frontiers, primary, records, candidates
             pending.extend(group)
         else:
             unsupported[label] = 'metadata'
+    if partial:
+        _check_callers(partial, units, frontiers, missing=shared)
     dependencies = META.implementation_requests(sources, selection, units, pending)
+    if shared:
+        dependencies = dict(dependencies, shared_callers=shared)
     if defaults:
         for request in dependencies['requests']:
             require(defaults.setdefault(request['method_id'], request) == request,
-                    'Different callback implementation and default method identities')
+                    'Different callback dependency identities')
         dependencies = dict(dependencies, requests=[defaults[uid] for uid in sorted(defaults)])
     covered = set(dependencies['targets']) | set(dependencies['dispatch'])
     require(covered == {row['symbol'] for row in pending} and dependencies['caller_count'] == len(pending),
@@ -165,7 +191,7 @@ def caller_units(labels, objects):
     return found
 
 
-def _check_callers(contracts, units, frontiers):
+def _check_callers(contracts, units, frontiers, *, missing=None):
     """The selector may retain just one binding per constant. Verify every import."""
     bound, imports = defaultdict(set), defaultdict(set)
     for row in frontiers:
@@ -179,7 +205,9 @@ def _check_callers(contracts, units, frontiers):
                 imports[label].add(uid)
     for label, contract in contracts.items():
         expected = {row['method'] for row in FACTORY.PROFILE.instructions(contract)}
-        require(bound[label] and bound[label] <= expected and expected == imports[label],
+        absent = set(missing[label]) if missing is not None else set()
+        require(bound[label] and bound[label] <= imports[label] and absent <= expected
+                and expected - absent == imports[label],
                 'Factory caller inventory differs from original instructions or object imports')
 
 
@@ -199,7 +227,9 @@ def prepare(sources, selection, units, frontiers, primary, *, records=()):
     selected = set(map(int, selection['selected_methods']))
     deps = queue['callbacks']
     jobs = {row['method_id']: row for row in deps['requests']}
-    ready, waiting, targets = {}, {}, {}
+    ready, targets = {}, {}
+    waiting = {label: dict(kind='methods', methods=ids)
+               for label, ids in deps.get('shared_callers', {}).items()}
     for label, contract in candidates.items():
         member = contract['implementation_member']
         uid = member['method']

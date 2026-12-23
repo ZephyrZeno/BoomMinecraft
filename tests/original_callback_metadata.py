@@ -136,5 +136,76 @@ class Metadata(unittest.TestCase):
         self.assertRaises(ValueError, META.check_tail, [record], old, new)
 
 
+class UnboundPrivateAction(unittest.TestCase):
+    def setUp(self):
+        origin = dict(loader='application', source_id='library', sha256='a' * 64)
+        host = dict(class_id=3, name='p/Host', origin=origin)
+        lookup = dict(id=3, name=host['name'], origin=origin, access=1)
+        target = dict(owner=host['name'], name='run', descriptor='(Lp/Key;)V')
+        member = dict(target, method=25, class_id=3, class_sha256=origin['sha256'],
+                      loader=origin['loader'], source_id=origin['source_id'], access=2, code_sha256='c' * 64)
+        arguments = ['Lp/Host;', 'Lp/Key;']
+        self.plan = p = dict(
+            rule=META.M.PRIVATE.F.RULE, host=host, interface=dict(class_id=4, name='p/Action'),
+            factory_descriptor='()Lp/Action;', captures=[], generated_name='p/Hidden',
+            implementation=dict(target, reference_kind=5, interface=False), implementation_member=member,
+            implementation_result='V', implementation_arguments=arguments.copy(),
+            sam_arguments=[OBJECT, OBJECT], sam_result='V', sam_descriptor='(' + OBJECT * 2 + ')V',
+            instantiated_descriptor='(Lp/Host;Lp/Key;)V', instantiated_result='V',
+            instantiated_arguments=arguments.copy(),
+            invocation=dict(reference_kind=5, opcode=182, receiver_source='SAM0',
+                            declared_arguments=arguments[1:], effective_arguments=arguments.copy(),
+                            exact_original_normal_member_entry_required=True,
+                            virtual_override_selection_required=False, declaring_owner_initialization_requested=False,
+                            direct_declared_Java_body_required=False),
+            private_access=dict(lookup_host=lookup, declaring_Class=origin, original_handle_preserved=True,
+                                target_method=25, hidden_nestmate=True, STRONG=True, raw_NestHost_invented=False,
+                                private_method_non_overridable=True, handle_normalization_required=False),
+            ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False),
+            reference_loader_constraints=[dict(descriptor=d, host_type_id=i, declaring_loader_type_id=i)
+                                          for d, i in zip(arguments, (3, 6), strict=True)])
+        self.record, _, self.proof = fixture(False)
+        self.record.update(contract=p, layout=META.M.capture_layout(p))
+        self.bindings = {'java/lang/Object': 1, 'p/Hidden': 10, 'p/Action': 4, 'p/Key': 6, 'p/Host': 3}
+
+    def test_receiver_and_argument_cast_without_capture_fields(self):
+        self.assertTrue(META._supported(self.plan))
+        self.assertEqual(self.record['layout']['fields'], [])
+        self.assertEqual(META.check_bindings(self.record, self.bindings, self.proof), self.bindings)
+
+    def test_preserve_normal_entry_and_private_access(self):
+        for key, change in [('implementation_member', dict(access=1)), ('implementation_member', dict(access=10)),
+                            ('private_access', dict(original_handle_preserved=False)),
+                            ('private_access', dict(private_method_non_overridable=False)),
+                            ('invocation', dict(receiver_source='capture0')),
+                            ('invocation', dict(virtual_override_selection_required=True)),
+                            ('invocation', dict(direct_declared_Java_body_required=True)),
+                            ('invocation', dict(effective_arguments=['Lp/Key;', 'Lp/Host;'])),
+                            ('invocation', dict(declared_arguments=[OBJECT]))]:
+            with self.subTest(change=change):
+                plan = deepcopy(self.plan)
+                plan[key].update(change)
+                self.assertFalse(META._supported(plan))
+
+    def test_reject_wrong_signature_or_receiver_adaptation(self):
+        for change in [dict(factory_descriptor='(Lp/Host;)Lp/Action;'), dict(sam_result='I'),
+                       dict(instantiated_descriptor='(Lp/Key;Lp/Host;)V'), dict(implementation_result='I'),
+                       dict(sam_arguments=[OBJECT]), dict(sam_descriptor='(I)V'),
+                       dict(instantiated_arguments=[OBJECT, 'Lp/Key;']),
+                       dict(sam_arguments=[SET, OBJECT], sam_descriptor='(' + SET + OBJECT + ')V')]:
+            with self.subTest(change=change):
+                self.assertFalse(META._supported(dict(self.plan, **change)))
+
+    def test_reject_wrong_loader_or_unresolved_cast(self):
+        for index in (0, 1):
+            record = deepcopy(self.record)
+            record['contract']['reference_loader_constraints'][index]['declaring_loader_type_id'] = 41
+            self.assertRaises(ValueError, META.check_bindings, record, self.bindings, self.proof)
+        for name in ('p/Host', 'p/Key'):
+            bindings = self.bindings.copy()
+            del bindings[name]
+            self.assertRaises(ValueError, META.check_bindings, self.record, bindings, self.proof)
+
+
 if __name__ == '__main__':
     unittest.main()

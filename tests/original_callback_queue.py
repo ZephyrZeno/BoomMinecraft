@@ -213,5 +213,72 @@ class CallbackQueue(unittest.TestCase):
         self.assertNotIsInstance(failure.exception, assembly.MissingDispatch)
 
 
+class PartialCallerQueue(unittest.TestCase):
+    def setUp(self):
+        self.contract = dict(binding_label='factory', host=dict(class_id=9, origin=dict(sha256='a' * 64)))
+        self.occurrences = [dict(method=i, pc=pc, name='target', descriptor='()V', code_sha256='b' * 64)
+                            for i, pc in ((1, 2), (2, 1), (8, 0), (8, 5))]
+        method = dict(name='target', descriptor='()V', class_id=9,
+                      source_sha256='a' * 64, code_sha256='b' * 64)
+        self.selection = dict(selected_methods={str(i): method.copy() for i in (1, 2)},
+                              selected_function_sha256={})
+        self.units = {i: dict(UID=i, imports=['factory'], complete_COFF_equal=True) for i in (1, 2)}
+        self.rows = [dict(kind='invokedynamic', symbol='factory',
+                          binding=dict(label='factory', opcode=186, protocol=Q.FACTORY.PROTOCOL, caller_method=1))]
+        self.primary = dict(requests=[], deferred={})
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(Q.FACTORY.PROFILE, 'instructions', return_value=self.occurrences))
+        self.support = stack.enter_context(patch.object(Q.META, '_supported', return_value=True))
+
+        def qualify(sources, row, methods, *, profile, caller_for_binding):
+            caller_for_binding(self.contract, row['binding'], methods)
+            return dict(contract=self.contract)
+        stack.enter_context(patch.object(Q.FACTORY.BASE, 'qualify', side_effect=qualify))
+
+    def prepare(self, **kwargs):
+        return Q.prepare(None, self.selection, self.units, self.rows, self.primary, **kwargs)
+
+    def test_queue_only_missing_caller_once_and_keep_factory_pending(self):
+        result = self.prepare()
+        self.assertEqual(result['queue']['requests'], [request(8)])
+        self.assertEqual(result['queue']['callbacks']['shared_callers'], {'factory': [8]})
+        self.assertEqual(result['waiting'], {'factory': dict(kind='methods', methods=[8])})
+        self.assertFalse(result['sites'] or result['targets'] or result['requests'])
+        self.assertEqual(result['queue']['unsupported'], {})
+
+    def test_same_code_merges_with_primary_but_different_code_fails(self):
+        self.primary['requests'].append(request(8))
+        self.assertEqual(self.prepare()['queue']['overlap'], [8])
+        self.primary['requests'][0]['code_sha256'] = 'c' * 64
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_cross_check_selected_imports_even_before_all_bodies_are_ready(self):
+        for uid in (2, 8, 9):
+            with self.subTest(uid=uid), patch.dict(self.units):
+                if uid == 2:
+                    del self.units[uid]
+                else:
+                    self.units[uid] = dict(self.units[1], UID=uid)
+                self.assertRaisesRegex(ValueError, 'caller inventory', self.prepare)
+
+    def test_wrong_code_does_not_schedule_missing_callers(self):
+        self.selection['selected_methods']['2']['code_sha256'] = '0' * 64
+        result = self.prepare()
+        self.assertIn('factory', result['queue']['unsupported'])
+        self.assertFalse(result['queue']['requests'] or result['waiting'])
+
+    def test_cannot_regress_an_existing_factory(self):
+        self.assertRaises(Q.FACTORY.MissingSharedCallers, self.prepare, records=[dict(contract=self.contract)])
+
+    def test_no_requests_for_unsupported_metadata_or_declarations(self):
+        self.support.return_value = False
+        self.assertEqual(self.prepare()['queue']['unsupported'], {'factory': 'metadata'})
+        self.assertFalse(self.prepare()['queue']['requests'])
+        self.support.return_value = True
+        self.primary['deferred']['8'] = dict(flags=0x100)
+        self.assertRaises(ValueError, self.prepare)
+
+
 if __name__ == '__main__':
     unittest.main()
