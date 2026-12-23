@@ -1042,7 +1042,7 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         constructors = _load('original-entry-constructor-factory')
         if constructors.matches(sources, sources.classes[cid], cp):
             return constructors.prepare(sources, selection, runs, owner, assembly, read_class,
-                                        cid=cid, cp=cp, argc=argc, max_methods=max_methods)
+                                        cid=cid, cp=cp, argc=argc, max_methods=max_methods, namespace=namespace)
 
     nested = _load('original-nested-suppliers')
     site = LAMBDA.factory_site(first['observation']['original_Context'], failures)

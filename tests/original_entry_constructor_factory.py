@@ -65,5 +65,65 @@ class ConstructorFactory(unittest.TestCase):
                     self.assertRaises(ValueError, M._reports, self.sources, {}, 1, 1)
 
 
+class InitializerCallback(unittest.TestCase):
+    def setUp(self):
+        self.source = M.CAPTURED.CTOR.F.BASE.C
+        self.host = dict(id=3, origin=dict(sha256='original'))
+        self.caller = dict(UID=5, name='a', descriptor='(I)V', access=0x100a, Code_SHA256='body')
+        method = dict(method=5, class_id=3, class_sha256='original', name='a',
+                      descriptor='(I)V', access=0x100a, code_sha256='body')
+        self.label = 'boom_batch_call_3_7_186'
+        self.contract = dict(rule=self.source.RULE, host=dict(class_id=3), constant=7,
+                             binding_label=self.label, captures=[], implementation_member=method,
+                             implementation=dict(reference_kind=6),
+                             source_instruction=dict(method=6, name='<clinit>', descriptor='()V',
+                                                     pc=0, code_sha256='init'))
+        self.record = dict(type_id=8, contract=self.contract)
+        self.namespace = dict(all_normal_additions=[self.record])
+        self.initializer = dict(class_id=3, name='<clinit>', descriptor='()V',
+                                source_sha256='original', code_sha256='init')
+        self.selection = dict(selected_methods={'6': self.initializer}, unprovided_diagnostic_symbols=[self.label])
+
+    def check(self, assembly='', replay=None):
+        with patch.object(self.source, 'site', return_value=replay or self.contract) as site:
+            result = M._initializer_callback(None, self.selection, self.namespace,
+                                             self.host, self.caller, assembly)
+            site.assert_called_once_with(None, self.host, 7)
+            return result
+
+    def test_retained_callback_can_replace_original_stop(self):
+        proof = self.check('PUBLIC boom_batch_call_3_77_186\n')
+        self.assertEqual((proof['type_id'], proof['implementation'], proof['label']), (8, 5, self.label))
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_retained_diagnostic_is_rejected(self):
+        self.assertRaisesRegex(ValueError, 'diagnostic', self.check, 'PUBLIC ' + self.label + '\n')
+
+    def test_namespace_must_identify_only_one_factory(self):
+        for records in ([], [self.record, dict(self.record, type_id=9)]):
+            with self.subTest(count=len(records)), patch.dict(self.namespace, all_normal_additions=records):
+                self.assertRaisesRegex(ValueError, 'ambiguous', self.check)
+
+    def test_static_synthetic_is_required(self):
+        for bit in (2, 8, 0x1000):
+            with patch.dict(self.caller, access=self.caller['access'] ^ bit):
+                self.assertRaisesRegex(ValueError, 'synthetic', self.check)
+
+    def test_changed_implementation(self):
+        for change in (dict(name='b'), dict(Code_SHA256='other'), dict(descriptor='()V')):
+            with patch.dict(self.caller, change):
+                self.assertRaisesRegex(ValueError, 'original method', self.check)
+
+    def test_changed_initializer(self):
+        for change in (dict(code_sha256='other'), dict(source_sha256='other'), dict(class_id=4)):
+            with patch.dict(self.initializer, change):
+                self.assertRaisesRegex(ValueError, 'selected initializer', self.check)
+
+    def test_changed_bootstrap(self):
+        self.assertRaisesRegex(ValueError, 'bootstrap', self.check, replay=dict(self.contract, constant=8))
+        with patch.dict(self.contract, captures=['I']):
+            self.assertRaisesRegex(ValueError, 'bootstrap', self.check)
+
+
 if __name__ == '__main__':
     unittest.main()

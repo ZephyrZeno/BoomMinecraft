@@ -87,7 +87,46 @@ def _reports(sources, runs, argc, cid):
                 implementation_observed=False, full_game_ready=False)
 
 
-def prepare(sources, selection, runs, owner, assembly, read_class, *, cid, cp, argc=1, max_methods=512):
+def _initializer_callback(sources, selection, namespace, host, caller, assembly):
+    """Prove a selected synthetic body belongs to a factory in this class initializer."""
+    require(namespace and caller['access'] & 0x100a == 0x100a
+            and caller['name'] not in ('<init>', '<clinit>'), 'Expected private static synthetic callback')
+    source = CAPTURED.CTOR.F.BASE.C
+    candidates = []
+    for record in namespace['all_normal_additions']:
+        plan = record.get('contract') or {}
+        if (plan.get('rule') == source.RULE and plan['host']['class_id'] == host['id']
+                and plan['source_instruction']['name'] == '<clinit>'
+                and plan['implementation_member']['method'] == caller['UID']):
+            candidates.append(record)
+    require(len(candidates) == 1, 'Missing or ambiguous initializer callback')
+    record = candidates[0]
+    plan = record['contract']
+    require(source.site(sources, host, plan['constant']) == plan and not plan['captures']
+            and plan['implementation']['reference_kind'] == 6,
+            'Initializer factory differs from original bootstrap')
+    target = plan['implementation_member']
+    require(target['class_id'] == host['id'] and target['class_sha256'] == host['origin']['sha256']
+            and target['name'] == caller['name'] and target['descriptor'] == caller['descriptor']
+            and target['access'] == caller['access'] and target['code_sha256'] == caller['Code_SHA256'],
+            'Initializer callback differs from original method')
+    origin = plan['source_instruction']
+    selected = selection['selected_methods'].get(str(origin['method']))
+    require(selected and selected['class_id'] == host['id'] and selected['name'] == '<clinit>'
+            and selected['descriptor'] == origin['descriptor'] == '()V'
+            and selected['source_sha256'] == host['origin']['sha256']
+            and selected['code_sha256'] == origin['code_sha256'], 'Expected selected initializer')
+    # The original selection predates generated factories. Check the current diagnostic object.
+    label = plan['binding_label']
+    require(not any(match[1] == label for match in LAMBDA.D.STUBS.PUBLIC.finditer(assembly))
+            and not any(match[1] == label for match in LAMBDA.D.STUBS.STUB.finditer(assembly)),
+            'Initializer callback still bound to a diagnostic')
+    return dict(type_id=record['type_id'], label=plan['binding_label'], initializer=origin,
+                implementation=caller['UID'], execution_inferred=False)
+
+
+def prepare(sources, selection, runs, owner, assembly, read_class, *, cid, cp, argc=1, max_methods=512,
+            namespace=None):
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
             'Full dispatch and a positive compiler budget required')
     stop = _reports(sources, runs, argc, cid)
@@ -97,10 +136,13 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, cid, cp, a
     op, caller = loc['operation'], loc['original']
     require(all(locations[key] == loc for key in stop['initializer_chain'])
             and caller['ClassID'] == cid and caller['UID'] == site['UID']
-            and caller['name'] == '<clinit>' and caller['descriptor'] == '()V' and caller['access'] & 8
             and op['opcode'] == 186 and op['pc'] == site['PC'] and op['next'] == op['pc'] + 5
             and op['operand']['Constant'] == cp, 'Expected original initializer invokedynamic')
     host = sources.classes[cid]
+    if caller['name'] == '<clinit>':
+        require(caller['descriptor'] == '()V' and caller['access'] & 8, 'Invalid class initializer')
+    else:
+        stop['initializer_callback'] = _initializer_callback(sources, selection, namespace, host, caller, assembly)
     require(matches(sources, host, cp), 'Expected zero-capture constructor handle')
     contract = CAPTURED.site(sources, host, cp)
     rows = CAPTURED.CTOR.F.verify_contract(sources, contract)
