@@ -39,8 +39,14 @@ def project(function,changes,globals_):
 
 
 def ordinary_constructor(sources,cls,member):
-    require(member['name']=='<init>'and member['code_sha256']and member['access']&7==1 and not member['access']&(8|0x100|0x400),
-        'Public concrete original Java constructor required')
+    require(member['access']&7==1, 'Public concrete original Java constructor required')
+    return constructor_declaration(sources,cls,member)
+
+
+def constructor_declaration(sources,cls,member):
+    """Check the original constructor bytes after the caller has proved access."""
+    require(member['name']=='<init>'and member['code_sha256']and not member['access']&(8|0x100|0x400),
+        'Concrete original Java constructor required')
     blob=PUBLIC.S.original_class(sources.summary,cls)if cls['origin']['source_id'].startswith('jdk:')else None
     if blob is None:
         blob=C.archive_class(sources,cls)

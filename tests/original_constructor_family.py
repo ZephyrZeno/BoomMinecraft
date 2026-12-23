@@ -177,3 +177,69 @@ class LinkedConstructors(unittest.TestCase):
         self.selected['7']['code_sha256'] = 'other'
         with self.assertRaises(ValueError):
             self.verify()
+
+    def replay(self):
+        source = hashlib.sha256(b'class').hexdigest()
+        code = hashlib.sha256(b'\x2a\xb7\x00\x01\xb1').hexdigest()
+        asm = hashlib.sha256(b'assembly').hexdigest()
+        self.record.update(slot=2, modifiers=1, target_emitted=False, source_sha256=source, code_sha256=code)
+        self.selected['7'].update(source_sha256=source, code_sha256=code)
+        method = dict(UID=7, Class=3, declared_slot=2, access=1, name='<init>', descriptor='(LT;)V',
+                      Class_SHA256=source, Code_hex='2ab70001b1', Code_SHA256=code, assembly_SHA256=asm)
+        unit = dict(UID=7, complete_COFF_equal=True, exports=['boom_m7', 'boom_m7_body'],
+                    assembly=dict(digest=dict(sha256=asm)), canonical_assembly=dict(digest=dict(sha256=asm)),
+                    object=dict(path='actual.obj'), canonical_object=dict(path='reference.obj'))
+        return method, unit
+
+    def projected(self, *pairs):
+        return L.plan(dict(records=[self.record]), self.delta, self.selected, [7], replayed=pairs)
+
+    def test_replay_requires_real_entry(self):
+        plan = self.projected(self.replay())
+        self.assertEqual(plan['replayed_methods'], [7])
+        self.assertIs(self.record['target_emitted'], False)
+        self.assertEqual(L.verify(self.image, self.symbols, plan)[0]['entry_RVA'], 320)
+        self.image.data[320] = 0xba
+        with self.assertRaises(ValueError):
+            L.verify(self.image, self.symbols, plan)
+
+    def test_replay_must_cover_exactly_unemitted_entries(self):
+        method, unit = pair = self.replay()
+        for pairs in ([], [pair, pair], [(dict(method, UID=8), unit)]):
+            with self.subTest(pairs=pairs), self.assertRaises(ValueError):
+                self.projected(*pairs)
+        self.record['target_emitted'] = True
+        with self.assertRaises(ValueError):
+            self.projected(pair)
+        self.assertNotIn('replayed_methods', self.projected())
+
+    def test_replay_cannot_enable_unavailable_or_pending_entries(self):
+        pair = self.replay()
+        self.record['available'] = False
+        with self.assertRaises(ValueError):
+            self.projected(pair)
+        self.record['available'] = True
+        self.delta['pending_method_UIDs'] = [7]
+        with self.assertRaises(ValueError):
+            self.projected(pair)
+
+    def test_replay_rejects_different_class_slot_or_code(self):
+        method, unit = self.replay()
+        for field, value in [('Class', 4), ('Class_SHA256', '0' * 64), ('declared_slot', 3),
+                             ('access', 2), ('name', 'apply'), ('descriptor', '()V'),
+                             ('Code_hex', 'b1'), ('Code_SHA256', '0' * 64), ('assembly_SHA256', '0' * 64)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.projected((dict(method, **{field: value}), unit))
+        for flags in (0x8, 0x100, 0x400):
+            self.record['modifiers'] = flags
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                self.projected((dict(method, access=flags), unit))
+
+    def test_replay_rejects_incomplete_machine_pair(self):
+        method, unit = self.replay()
+        changed = dict(digest=dict(sha256='0' * 64))
+        for field, value in [('UID', 8), ('complete_COFF_equal', False), ('exports', ['boom_m7']),
+                             ('assembly', changed), ('canonical_assembly', changed),
+                             ('canonical_object', unit['object'])]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.projected((method, dict(unit, **{field: value})))

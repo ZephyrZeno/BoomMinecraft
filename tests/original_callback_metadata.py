@@ -207,5 +207,123 @@ class UnboundPrivateAction(unittest.TestCase):
             self.assertRaises(ValueError, META.check_bindings, self.record, bindings, self.proof)
 
 
+class ConstructorCallbacks(unittest.TestCase):
+    def make(self, private, args=('Lp/Key;',)):
+        record, _, normal = fixture(False)
+        ctor = META.CAPTURED.CTOR.F
+        origin = dict(sha256='c' * 64, source_id='source', loader='application')
+        owner = 'Lp/Host;'
+        sig = '(' + ''.join(args) + ')'
+        erased = [OBJECT] * len(args)
+        handle = dict(reference_kind=8, interface=False, owner='p/Host', name='<init>', descriptor=sig + 'V')
+        member = dict(class_id=3, method=25, name=handle['name'], descriptor=handle['descriptor'],
+                      owner=handle['owner'], access=2 if private else 1, code_sha256='a' * 64,
+                      class_sha256=origin['sha256'], loader=origin['loader'], source_id=origin['source_id'])
+        plan = dict(rule=ctor.PRIVATE_RULE if private else ctor.RULE,
+                    access_proof=ctor.PRIVATE_ACCESS if private else ctor.PUBLIC_ACCESS,
+                    host=dict(class_id=3, name='p/Host', origin=origin), generated_name='p/Hidden',
+                    interface=dict(class_id=4, name='p/Action'), captures=[], factory_descriptor='()Lp/Action;',
+                    sam_name='apply', sam_descriptor='(' + ''.join(erased) + ')' + OBJECT,
+                    sam_arguments=erased, sam_result=OBJECT, instantiated_arguments=list(args),
+                    instantiated_result=owner, instantiated_descriptor=sig + owner,
+                    implementation=handle, implementation_member=member, implementation_result=owner,
+                    implementation_arguments=list(args),
+                    invocation=dict(reference_kind=8, opcode=183, allocation_opcode=187,
+                                    declared_arguments=list(args), effective_arguments=[owner, *args],
+                                    receiver_source='new_original_target_object',
+                                    result_source='allocated_object_not_void_constructor_result',
+                                    declaring_owner_initialization_requested=True, target_initialization_at_factory=False,
+                                    exact_original_normal_member_entry_required=True,
+                                    virtual_override_selection_required=False),
+                    ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False, class_sha256='c' * 64))
+        ids = normal['per_record']['10']['type_ids']
+        plan['reference_loader_constraints'] = [
+            dict(descriptor=t, host_type_id=ids[t], declaring_loader_type_id=ids[t]) for t in [*args, owner]]
+        if private:
+            plan['private_access'] = dict(lookup_host=dict(id=3, name='p/Host', origin=deepcopy(origin)),
+                                          declaring_Class=deepcopy(origin), target_method=25, hidden_nestmate=True,
+                                          STRONG=True, raw_NestHost_invented=False, original_handle_preserved=True)
+        record.update(contract=plan, layout=META.M.capture_layout(plan))
+        bindings = {'java/lang/Object': 1, 'p/Action': 4, 'p/Hidden': 10, 'p/Host': 3}
+        if args:
+            bindings['p/Key'] = 6
+        return record, bindings, normal
+
+    def test_new_dup_cast_constructor_and_reference_return(self):
+        for private in (False, True):
+            for size in (0, 1, 15):
+                with self.subTest(private=private, size=size):
+                    record, bindings, normal = self.make(private, ('Lp/Key;',) * size)
+                    self.assertEqual(META.check_bindings(record, bindings, normal), bindings)
+                    plan = record['contract']
+                    blob = META.M.generated_class(plan)
+                    self.assertTrue(META.M.semantics(blob, plan)['verified'])
+                    src = META.M.C.I.Source(blob)
+                    ops = [row['opcode'] for row in META.M.C.I.stream(src.code(src.methods[2])['bytes'])]
+                    self.assertEqual(ops, [187, 89] + [25, 192] * size + [183, 176])
+
+    def test_no_access_fallback_across_constructor_rules(self):
+        for private in (False, True):
+            record, _, _ = self.make(private)
+            for mode in (0, 1 if private else 2, 4, 8, 0x100, 0x400):
+                p = deepcopy(record['contract'])
+                p['implementation_member']['access'] = mode
+                self.assertFalse(META._supported(p))
+            for change in (dict(opcode=182), dict(allocation_opcode=0), dict(receiver_source='SAM0'),
+                           dict(declaring_owner_initialization_requested=False), dict(target_initialization_at_factory=True),
+                           dict(virtual_override_selection_required=True), dict(effective_arguments=['Lp/Key;']),
+                           dict(result_source='return_register'), dict(exact_original_normal_member_entry_required=False)):
+                p = deepcopy(record['contract'])
+                p['invocation'].update(change)
+                self.assertFalse(META._supported(p))
+
+    def test_private_constructor_requires_own_original_host(self):
+        record, _, _ = self.make(True)
+        for name, change in [('implementation_member', dict(loader='other')),
+                             ('implementation_member', dict(class_id=5)),
+                             ('implementation_member', dict(source_id='other')),
+                             ('implementation_member', dict(class_sha256='d' * 64)),
+                             ('private_access', dict(hidden_nestmate=False)),
+                             ('private_access', dict(raw_NestHost_invented=True)),
+                             ('private_access', dict(original_handle_preserved=False)),
+                             ('private_access', dict(target_method=24)),
+                             ('private_access', dict(STRONG=False))]:
+            plan = deepcopy(record['contract'])
+            plan[name].update(change)
+            self.assertFalse(META._supported(plan))
+
+    def test_constructor_denies_static_handle_and_invalid_return_or_capture(self):
+        record, _, _ = self.make(False)
+        for name, change in [('implementation', dict(interface=True)), ('implementation', dict(name='method')),
+                             ('implementation', dict(descriptor='(Lp/Key;)Lp/Host;')),
+                             ('implementation_member', dict(code_sha256=None)),
+                             ('ordinary_target', dict(CallerSensitive=True))]:
+            plan = deepcopy(record['contract'])
+            plan[name].update(change)
+            self.assertFalse(META._supported(plan))
+        for change in (dict(captures=[OBJECT]), dict(implementation_result='V'), dict(sam_result='V'),
+                       dict(instantiated_arguments=['I']), dict(factory_descriptor='(I)Lp/Action;')):
+            self.assertFalse(META._supported(dict(record['contract'], **change)))
+        plan = deepcopy(record['contract'])
+        plan['implementation']['reference_kind'] = 6
+        self.assertFalse(META.CAPTURED.reference_constructor(plan))
+
+    def test_constructor_rechecks_allocated_class_and_loader_positions(self):
+        record, bindings, normal = self.make(False)
+        for i in (0, 1):
+            bad = deepcopy(record)
+            bad['contract']['reference_loader_constraints'][i]['declaring_loader_type_id'] = 19
+            self.assertRaises(ValueError, META.check_bindings, bad, bindings, normal)
+        del normal['per_record']['10']['type_ids']['Lp/Host;']
+        self.assertRaises(ValueError, META.check_bindings, record, bindings, normal)
+
+    def test_cannot_return_the_result_of_void_invokespecial(self):
+        plan = self.make(True)[0]['contract']
+        blob = META.M.generated_class(plan)
+        signature = b'\xb0\x00\x00\x00\x00\x00\x00'
+        self.assertTrue(blob.endswith(signature))
+        self.assertRaises(ValueError, META.M.semantics, blob[:-7] + b'\xb1' + blob[-6:], plan)
+
+
 if __name__ == '__main__':
     unittest.main()

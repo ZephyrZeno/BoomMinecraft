@@ -25,6 +25,7 @@ I = _load('normal-lambda-instance-cohort-runtime-source')
 GETTERS = _load('normal-lambda-entry-target-source')
 OWN = _load('normal-lambda-private-interface-runtime-source')
 OWN_ASM = _load('normal-lambda-private-interface-assembly')
+CTOR = _load('normal-lambda-reference-constructor-assembly')
 require = M.require
 PROTOCOL = BASE.PROTOCOL
 
@@ -230,8 +231,63 @@ def bound_private(plan):
     return bound_comparator(plan) or bound_reference(plan)
 
 
+def reference_constructor(plan):
+    """Check the REF_newInvokeSpecial contract before reusing a generated class."""
+    if plan.get('rule') not in (CTOR.F.RULE, CTOR.F.PRIVATE_RULE):
+        return False
+    try:
+        handle, member = plan['implementation'], plan['implementation_member']
+        host, target = plan['host'], plan['ordinary_target']
+        owner = 'L' + handle['owner'] + ';'
+        args, result = M.C.P.signature(handle['descriptor'])
+        erased, actual = plan['sam_arguments'], plan['instantiated_arguments']
+        if plan['rule'] == CTOR.F.PRIVATE_RULE:
+            proof = plan['private_access']
+            lookup = proof['lookup_host']
+            if not (plan['access_proof'] == CTOR.F.PRIVATE_ACCESS and member['access'] & 7 == 2
+                    and host['class_id'] == lookup['id'] == member['class_id']
+                    and host['name'] == lookup['name'] == member['owner']
+                    and lookup['origin'] == proof['declaring_Class'] == host['origin']
+                    and not host['origin'].get('generated')
+                    and member['class_sha256'] == host['origin']['sha256']
+                    and member['loader'] == host['origin']['loader']
+                    and member['source_id'] == host['origin']['source_id']
+                    and proof['target_method'] == member['method']
+                    and proof['hidden_nestmate'] is proof['STRONG'] is proof['original_handle_preserved'] is True
+                    and proof['raw_NestHost_invented'] is False):
+                return False
+        elif not (plan['access_proof'] == CTOR.F.PUBLIC_ACCESS and member['access'] & 7 == 1
+                  and 'private_access' not in plan):
+            return False
+        call = plan['invocation']
+        return (handle['reference_kind'] == call['reference_kind'] == 8 and handle['interface'] is False
+                and handle['name'] == member['name'] == '<init>' and handle['owner'] == member['owner']
+                and handle['descriptor'] == member['descriptor'] and result == 'V'
+                and not member['access'] & 0x508 and bool(member['code_sha256'])
+                and target['CallerSensitive'] is target['signature_polymorphic'] is False
+                and target['class_sha256'] == member['class_sha256']
+                and call['opcode'] == 183 and call['allocation_opcode'] == 187
+                and call['receiver_source'] == 'new_original_target_object'
+                and call['result_source'] == 'allocated_object_not_void_constructor_result'
+                and call['declaring_owner_initialization_requested'] is True
+                and call['target_initialization_at_factory'] is False
+                and call['exact_original_normal_member_entry_required'] is True
+                and call['virtual_override_selection_required'] is False
+                and plan['captures'] == [] and plan['implementation_result'] == owner
+                and call['declared_arguments'] == plan['implementation_arguments'] == args
+                and call['effective_arguments'] == [owner, *args]
+                and len(erased) == len(actual) == len(args) <= 15
+                and all(M.C.reference(t) for t in erased + actual + args
+                        + [plan['instantiated_result'], plan['sam_result']])
+                and plan['factory_descriptor'] == '()L' + plan['interface']['name'] + ';'
+                and plan['sam_descriptor'] == '(' + ''.join(erased) + ')' + plan['sam_result']
+                and plan['instantiated_descriptor'] == '(' + ''.join(actual) + ')' + plan['instantiated_result'])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
 def domain(plan):
-    return (SCALAR.F.domain(plan) or public_instance(plan) or private_interface(plan)
+    return (reference_constructor(plan) or SCALAR.F.domain(plan) or public_instance(plan) or private_interface(plan)
             or bound_private(plan) or M.domain(plan))
 
 
@@ -266,6 +322,9 @@ BOUND_PRIVATE = BASE.F.PROFILE.PRIVATE
 
 
 def _runtime(plan):
+    if plan.get('rule') in (CTOR.F.RULE, CTOR.F.PRIVATE_RULE):
+        require(reference_constructor(plan), 'Invalid original constructor callback')
+        return CTOR.R
     if plan.get('rule') == SCALAR.F.RULE:
         require(SCALAR.F.domain(plan), 'Invalid private scalar callback')
         return SCALAR
@@ -288,6 +347,15 @@ def site(sources, host, constant):
     # Route by the original implementation handle before applying either access policy.
     handle = M.C.handle(raw, args[1])
     kind = handle['reference_kind']
+    if kind == 8:
+        require(handle['name'] == '<init>' and handle['interface'] is False, 'Expected a constructor handle')
+        private = False
+        if handle['owner'] == host['name']:
+            member = M.C.source_member(sources, host, handle['name'], handle['descriptor'])
+            private = member['access'] & 7 == 2
+        plan = CTOR.F.site(sources, host, constant, private=private)
+        require(reference_constructor(plan), 'Unsupported reference constructor')
+        return plan
     if kind == 7:
         plan = BASE.F.F.site(sources, host, constant)
         require(bound_private(plan), 'Unsupported receiver-bound private method reference')
@@ -353,6 +421,9 @@ def _target(sources, plan, selection, available=None):
 
 
 def _body(record, sources, selection, available):
+    if _runtime(record['contract']) is CTOR.R:
+        M.selected_member(record['contract']['implementation_member'], selection, available)
+        return CTOR.body(record, sources)
     if _runtime(record['contract']) is SCALAR:
         return SCALAR.body(record, sources, selection=selection, available_symbols=available)
     if bound_private(record['contract']):
@@ -368,7 +439,9 @@ def _counts(records):
     counts = Counter()
     for record in records:
         runtime = _runtime(record['contract'])
-        counts['own_private_scalar_REF5' if runtime is SCALAR else
+        counts['private_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_RULE else
+               'public_constructor_REF8' if runtime is CTOR.R else
+               'own_private_scalar_REF5' if runtime is SCALAR else
                'bound_reference_REF7' if bound_reference(record['contract']) else
                'bound_comparator_REF7' if runtime is BOUND_PRIVATE else
                'own_private_REF9' if runtime is PRIVATE_INTERFACE else
@@ -404,10 +477,10 @@ def _profile():
         ("selected_member(plan['implementation_member'], selection, available_symbols)",
          "_target(sources, plan, selection, available_symbols)"),
         ("if _runtime(g['contract']) is PRIVATE:",
-         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE, BOUND_PRIVATE, SCALAR):\n"
+         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE, BOUND_PRIVATE, SCALAR, CTOR.R):\n"
          "            return _body(g, inputs, selection, available_symbols)\n"
          "        if _runtime(g['contract']) is PRIVATE:")
-    ], dict(INSTANCE=INSTANCE, PRIVATE_INTERFACE=PRIVATE_INTERFACE, BOUND_PRIVATE=BOUND_PRIVATE, SCALAR=SCALAR,
+    ], dict(INSTANCE=INSTANCE, PRIVATE_INTERFACE=PRIVATE_INTERFACE, BOUND_PRIVATE=BOUND_PRIVATE, SCALAR=SCALAR, CTOR=CTOR,
             _target=_target, _body=_body))
     api._members = M.clone(M.STATIC._members, PROFILE=SimpleNamespace(domain=domain),
                            member_layout=api.member_layout,
@@ -437,7 +510,7 @@ def replay_factory(sources, selection, record, blob, unit):
         body, _ = PUBLIC.body(record, sources, binding, selection=selection, available_symbols=available)
     else:
         label = 'boom_m' + str(plan['implementation_member']['method'])
-        if bound_private(plan) or private_interface(plan) or _runtime(plan) is SCALAR:
+        if bound_private(plan) or private_interface(plan) or _runtime(plan) in (CTOR.R, SCALAR):
             body, _ = _body(record, sources, selection, available)
         elif _runtime(plan) is M.PRIVATE:
             body, _ = M.PRIVATE_ASM.body(record, sources, selection=selection, available_symbols=available)

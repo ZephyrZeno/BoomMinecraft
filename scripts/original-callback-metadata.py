@@ -77,6 +77,8 @@ def _unbound_private_action(plan):
 
 def _supported(plan):
     kind = plan['implementation']['reference_kind']
+    if kind == 8:
+        return CAPTURED.reference_constructor(plan)
     if kind == 6 and (plan.get('interface', {}).get('name') == FUNCTION.FUNCTION
                       or 'function_declarations' in plan):
         return FUNCTION.matches(plan) and CONSUMERS._reference(plan)
@@ -131,8 +133,9 @@ def implementation_requests(sources, selection, units, frontiers):
             continue
         kind, flags = plan['implementation']['reference_kind'], member['access']
         require(not flags & 0x500 and member['code_sha256']
-                and ((kind == 6 and flags & 8) or (kind in (5, 7, 9) and flags & 0xa == 2)),
-                'Expected a concrete static or private callback target')
+                and ((kind == 6 and flags & 8) or (kind in (5, 7, 9) and flags & 0xa == 2)
+                     or (kind == 8 and CAPTURED.reference_constructor(plan))),
+                'Expected a concrete static, private or constructor callback target')
         targets[label] = uid
         target = proof['target']
         if uid in methods:
@@ -200,7 +203,11 @@ def check_bindings(record, bindings, normal):
         receiver = plan['implementation_arguments'][0] if virtual or unbound else plan['captures'][0]
         owner = plan['implementation_member']['class_id']
         require(types.get(receiver) == owner, 'Receiver differs from its declaring class')
-    if instance or factory:
+    constructor = plan['implementation']['reference_kind'] == 8
+    if constructor:
+        require(types.get(plan['implementation_result']) == plan['implementation_member']['class_id'],
+                'Allocated class differs from the constructor owner')
+    if instance or factory or constructor:
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
