@@ -106,7 +106,13 @@ def expanded(sources, request, methods, previous, current, additions, new_positi
     steps = [step for m in methods for step in paths[m['UID']]]
     dynamic = [step for step in steps if step['kind'] in ('interface-dispatch', 'virtual-dispatch')]
     positions = [{k: step[k] for k in ('caller', 'PC', 'end_PC', 'opcode', 'label')} for step in dynamic]
-    dispatch = _partition(methods, previous, current, additions, new_positions, positions)
+    if positions:
+        dispatch = _partition(methods, previous, current, additions, new_positions, positions)
+    else:
+        require(not new_positions and all(not additions.get(key) and previous[key] == current[key]
+                                          for key in ('selected_dispatch_sites', 'selected_dispatch_tables')),
+                'Dispatch additions or changes in direct-only batch')
+        dispatch = _direct_only(methods, steps)
     require(labels == dispatch['sites'].keys(), 'Unused dispatch binding')
     for step in steps:
         if step['kind'] in ('selected', 'original-code'):
@@ -160,9 +166,38 @@ def _check_targets(image, symbols, coff, calls):
     return local
 
 
+def _direct_only(methods, steps):
+    """Confirm the entire original invoke sequence before skipping adapter checks."""
+    expected = []
+    for method in methods:
+        code = bytes.fromhex(method['Code_hex'])
+        ops = list(SOURCE.T.C.I.stream(code))
+        require([op['pc'] for op in ops] == method['emitted_PCs'], 'Incomplete method trace')
+        require(not any(b['kind'] == 'virtual_dispatch' for b in method['bindings']),
+                'Unexpected dispatch binding')
+        for op in ops:
+            if 182 <= op['opcode'] <= 186:
+                pc = op['pc']
+                expected.append((method['UID'], pc, op['next'], op['opcode'],
+                                 int.from_bytes(code[pc + 1:pc + 3], 'big')))
+    require(steps and all(s['kind'] in ('selected', 'original-code')
+                          and s['label'] == f"boom_m{s['target']}" for s in steps),
+            'Expected resolved direct calls')
+    require(expected == [(s['caller'], s['PC'], s['end_PC'], s['opcode'], s['constant']) for s in steps],
+            'Direct call trace differs from original invokes')
+    return dict(positions=[], sites={}, tables={}, new_calls=0, reused_calls=0)
+
+
 def verify_expanded(image, symbols, coff, methods, batch):
     """Check the PC intervals in the linked frames and all dispatch and direct targets."""
-    result = verify(image, symbols, coff, methods, batch['dispatch'])
+    if batch['dispatch']['positions']:
+        result = verify(image, symbols, coff, methods, batch['dispatch'])
+    else:
+        require(batch['dispatch'] == _direct_only(methods, batch['steps']), 'Unexpected adapter metadata')
+        result = dict(verified=True, calls=[], new_calls=0, reused_calls=0, execution_inferred=False,
+                      checked_calls=dict(verified=True, calls=0, adapters={}, helper_RVA=None,
+                                         execution_inferred=False),
+                      summary=dict(tables=0, sites=0, rows=0))
     starts = {symbols[f"boom_m{m['UID']}_body"] for m in methods}
     frames = [frame for frame in image.frames if frame[0] in starts]
     calls = CALLS.DISPATCH.verify(image, symbols, dict(runtime_functions=frames), batch['steps'])

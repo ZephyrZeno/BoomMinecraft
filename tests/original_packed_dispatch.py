@@ -140,6 +140,106 @@ class MixedResolution(unittest.TestCase):
         self.assertRaises(ValueError, self.expand)
 
 
+class DirectResolution(unittest.TestCase):
+    def setUp(self):
+        self.host = ClassFile('Host', 0, [(10, 'run', '()V', 9, 'b80001 b1')])
+        self.target = ClassFile('Target', 1, [(20, 'go', '()V', 9, 'b1')])
+        self.host.refs[1] = dict(owner='Target', name='go', descriptor='()V', interface=False)
+        self.classes = [self.host.cls, self.target.cls]
+        selected = {'20': self.target.selection(0)}
+        source = D.CALLS.SOURCE
+        root = source._method(self, self.host.cls, 0, selected)[0]
+        self.request = source.discover_roots(self, dict(selected_methods=selected), [root])
+        self.request['dispatch_rows_pruned'] = False
+        self.previous = dict(selected_methods=selected, selected_dispatch_sites={}, selected_dispatch_tables={})
+        self.added = dict(selected_methods={'10': self.host.selection(0)})
+        self.current = deepcopy(self.previous)
+        self.current['selected_methods'].update(self.added['selected_methods'])
+        code = self.host.bodies[0]
+        self.method = dict(self.host.methods[0], UID=10, Class=0, Class_SHA256=self.host.cls['origin']['sha256'],
+                           Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(), emitted_PCs=[0, 3],
+                           bindings=[])
+        self.symbols = dict(boom_m10_body=100, boom_m20=200)
+        marker = bytes.fromhex('c7442420')
+        body = marker + struct.pack('<IBi', 0, 0xe8, 87) + marker + struct.pack('<I', 3) + b'\xc3'
+        self.image = SimpleNamespace(frames=[(100, 100 + len(body), 0)],
+                                     virtual_section=lambda addr, size: dict(flags=0x60000020),
+                                     at=lambda addr, size: body[addr-100:addr-100+size])
+        self.moves = [(9, 4, 4, ('boom_m20',))]
+        self.coff = SimpleNamespace(sections={1: dict(flags=0x60000020, size=len(body))},
+                                    public=dict(boom_m10_body=('boom_m10_body', 0, 1)),
+                                    relocations=lambda section: self.moves,
+                                    bytes=lambda section, pos, size: b'\xe8' + bytes(4))
+
+    def raw(self, cls):
+        return (self.host, self.target)[cls['id']]
+
+    def lookup(self, loader, name):
+        if loader == 'bootstrap':
+            return next((row for row in self.classes if row['name'] == name), None)
+
+    def expand(self, positions=None):
+        return D.expanded(self, self.request, [self.method], self.previous, self.current, self.added,
+                          [] if positions is None else positions)
+
+    def verify(self, batch):
+        return D.verify_expanded(self.image, self.symbols, self.coff, [self.method], batch)
+
+    def test_resolved_static_call_without_dispatch(self):
+        result = self.verify(self.expand())
+        self.assertEqual([r['call_RVA'] for r in result['direct']], [108])
+        self.assertEqual(result['checked_calls']['calls'], 0)
+        self.assertEqual(result['summary'], dict(tables=0, sites=0, rows=0))
+        self.assertFalse(result['execution_inferred'])
+
+    def test_empty_invokes_are_not_a_direct_batch(self):
+        batch = self.expand()
+        batch['steps'].clear()
+        self.assertRaisesRegex(ValueError, 'resolved direct', self.verify, batch)
+
+    def test_new_position_without_dispatch(self):
+        self.assertRaisesRegex(ValueError, 'Dispatch additions', self.expand, [dict(caller=10, PC=0)])
+
+    def test_unrequested_table_change(self):
+        self.current['selected_dispatch_tables']['9'] = {}
+        self.assertRaisesRegex(ValueError, 'Dispatch additions', self.expand)
+
+    def test_unused_dispatch_addition(self):
+        self.added['selected_dispatch_sites'] = {'unexpected': {}}
+        self.assertRaisesRegex(ValueError, 'Dispatch additions', self.expand)
+
+    def test_changed_invoke_offset(self):
+        batch = self.expand()
+        batch['steps'][0]['end_PC'] = 4
+        self.assertRaisesRegex(ValueError, 'Direct call trace', self.verify, batch)
+
+    def test_duplicate_invoke(self):
+        batch = self.expand()
+        batch['steps'] *= 2
+        self.assertRaisesRegex(ValueError, 'Direct call trace', self.verify, batch)
+
+    def test_unseen_table_at_link_time(self):
+        batch = self.expand()
+        batch['dispatch']['tables']['1'] = {}
+        self.assertRaisesRegex(ValueError, 'adapter metadata', self.verify, batch)
+
+    def test_wrong_target_in_object(self):
+        self.moves[0] = (9, 4, 4, ('boom_m21',))
+        self.assertRaisesRegex(ValueError, 'method relocation', self.verify, self.expand())
+
+    def test_wrong_target_in_program(self):
+        self.symbols['boom_m20'] += 1
+        self.assertRaisesRegex(ValueError, 'one linked call', self.verify, self.expand())
+
+    def test_incomplete_original_code(self):
+        self.method['emitted_PCs'].pop()
+        self.assertRaisesRegex(ValueError, 'Incomplete method trace', self.expand)
+
+    def test_legacy_dispatch_plan_still_requires_adapters(self):
+        self.assertRaisesRegex(ValueError, 'No virtual', D.plan, [self.method], self.previous,
+                               self.current, self.added, [])
+
+
 class MixedObject(unittest.TestCase):
     def setUp(self):
         self.symbols = dict(boom_m1_body=108, boom_m2=144, boom_m3=300)
