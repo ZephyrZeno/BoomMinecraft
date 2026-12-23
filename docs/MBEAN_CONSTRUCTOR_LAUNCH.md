@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 流体注册开始读取状态定义（v1390）
+
+用同一份 Windows x64 原生程序独立启动原版 1.21.1 服务端三次，均以 `nogui` 进入 `Main`，通过了上次停在偏移 90 的 `MappedRegistry.iterator()`。三次都在 `Fluids.<clinit>` 偏移 116 调用 `Fluid.getStateDefinition()` 时退出，退出码均为 86。原生程序没有使用 JVM 或 GraalVM 回退。服务端尚未就绪，未创建世界，也未验证客户端启动。
+
+首个缺失方法的诊断行是 67661。原始类文件中，偏移 116 的 `invokevirtual` 引用常量池第 100 项，对应方法 268125。该方法读取流体的状态定义字段，单独翻译后已通过双份汇编对象校验，6 个导入均有提供方，尚未链接进上述程序。
+
+后续字节码还引用了 `StateDefinition.getPossibleStates()` 和 `IdMapper.add()`。两者仍在待接入清单中，三次运行均未到达这两处调用。
+
 ## 原版迭代器遍历与类初始化（v1389）
 
 隔离测试调用原版 `MappedRegistry.iterator()`，再调用返回对象的 `hasNext()` 和 `next()`。原版 Guava 迭代器通过 `transform`、`Function.apply` 和 `Holder.value` 取值。测试入口没有直接调用回调。下列 5 种输入各用两个独立进程验证，共 10 次通过。
