@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 方块初始化越过地图颜色设置（v1395）
+
+原生程序已链接 118,296 个原版方法。三次独立的 `nogui` 实跑都进入原版服务端 `Main`，越过 `Blocks.<clinit>` 偏移 52 的 `mapColor()`，在偏移 70 调用 `BlockBehaviour.Properties.strength(float, float)` 时触发诊断行 66822，以 86 退出。三次分别有 3,430、3,429、3,430 个类就绪，均未超时。服务端、世界和客户端尚未就绪。
+
+在链接后的 `Blocks.<clinit>` 中核对了 202 处调用 `strength` 的位置，实跑只确认了第一处。该方法依次设置方块硬度和抗爆性。`destroyTime` 已接入，`explosionResistance` 依赖的 `Math.max(float, float)` 也已有实现。`strength` 和 `explosionResistance` 已自动翻译，两次汇编的目标文件分别一致。下一步需接入 `strength` 偏移 2 和 6 的两个虚调用点，再替换两个方法的诊断入口并重新链接。
+
 ## 方块初始化推进到地图颜色设置（v1394）
 
 原生服务端接入 13 个遮光判断方法，当前程序共包含 118,294 个原版方法。三次 `nogui` 实跑均进入原版 `Main`，越过上版的遮光判断，在 `Blocks.<clinit>` 偏移 52 调用 `BlockBehaviour.Properties.mapColor(MapColor)` 时触发诊断行 66813，以 86 退出。三次均有 3,429 个类就绪，服务端和世界尚未就绪。

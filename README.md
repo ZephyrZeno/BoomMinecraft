@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入原版 `Main`，当前在初始化方块时停在地图颜色设置 `mapColor()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入原版 `Main`，方块初始化已越过 `mapColor()`，当前停在设置硬度和抗爆性的 `strength()`。
 
 ## 文档
 
