@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 树苗编解码器通过，进入方块偏移设置（v1401）
+
+三次无账号隔离启动均进入原版服务端 `Main`，越过了 `SaplingBlock::new` 工厂的创建位置。随后，`Blocks.<clinit>` 在偏移 1382 调用 `BlockBehaviour.Properties.offsetType(OffsetType)`，三次都触发诊断行 66844，以 86 退出。分别有 3,447、3,448、3,448 个类就绪。三次均无超时，服务端尚未就绪，未创建世界，未验证客户端。
+
+已核对 `Blocks` 中共用该调用入口的 33 个位置，实际停点是第一处。`offsetType` 和两个偏移计算回调的汇编产物均通过 COFF 比对，尚未链接或执行。这一批还缺两个回调工厂、五个虚方法调用入口，以及两个回调共用的 `Mth.getSeed(int, int, int)`。其中三个虚方法找到了候选分派表，仍需核对接收者和实际调用目标。
+
 ## 方块初始化推进到树苗编解码器（v1400）
 
 三次无账号隔离运行都通过了雪地泥土方块设置默认状态的 `StateHolder.setValue` 调用。随后，`Blocks.<clinit>` 在偏移 1005 创建树苗方块，`SaplingBlock.lambda$static$1` 在偏移 26 遇到尚未接入的 `SaplingBlock::new` 构造器引用。它是编解码器使用的 `BiFunction` 工厂。

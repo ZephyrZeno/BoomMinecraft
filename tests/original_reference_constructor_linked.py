@@ -1,0 +1,168 @@
+"""Exercise argument and exceptional control flow in linked reference constructor callbacks."""
+import struct
+import unittest
+
+from management_library import load
+
+
+LINK = load('original-reference-constructor-linked')
+Rejected = LINK.SOURCE.C.Deferred
+
+
+class ConstructorCallback(unittest.TestCase):
+    def setUp(self):
+        self.base = 0x10000
+        self.body = bytearray()
+        self.labels = {}
+        self.fixups = []
+        self.steps = []
+        self.symbols = {name: 0x4000 + i * 32 for i, name in enumerate((
+            'boom_class3', 'boom_class_ensure32', 'boom_heap_ptr', 'boom_layout3',
+            'boom_object_new', 'boom_heap_contains', 'boom_runtime_type_map',
+            'boom_t4', 'boom_t5', 'boom_runtime_cast', 'boom_m8'))}
+
+    def emit(self, code):
+        self.body.extend(bytes.fromhex(code))
+
+    def ref(self, code, symbol):
+        self.emit(code)
+        self.fixups.append((len(self.body), symbol))
+        self.body.extend(bytes(4))
+
+    def mark(self, name):
+        self.labels[name] = self.base + len(self.body)
+
+    def pc(self, offset, opcode, operand=None):
+        self.steps.append((offset, opcode, operand))
+        self.body.extend(struct.pack('<3sII3sI3sI', b'\xc7\x84\x24', 280, offset,
+                                     b'\xc7\x43\x04', offset, b'\xc7\x43\x08', 17))
+
+    def guards(self):
+        self.ref('833b00 0f85', 'fail')
+        self.ref('48837b1000 0f85', 'fail')
+
+    def build(self, count=2, cast=True):
+        self.pc(0, 187)
+        self.ref('488d0d', 'boom_class3')
+        self.ref('488bd3 e8', 'boom_class_ensure32')
+        self.guards()
+        self.guards()
+        self.ref('488b0d', 'boom_heap_ptr')
+        self.ref('488d15', 'boom_layout3')
+        self.ref('4c8bc3 e8', 'boom_object_new')
+        self.guards()
+        self.ref('4885c0 0f84', 'fail')
+        self.guards()
+        self.emit('48898424 60010000 4c8bf0')
+        self.pc(3, 89)
+        self.emit('488b8424 60010000 48898424 68010000')
+        pc = 4
+        for i in range(count):
+            cell = struct.pack('<I', 368 + 8 * i).hex()
+            self.pc(pc, 25, i + 1)
+            self.emit(f'498b4424 {8 * (i + 1):02x} 48898424 {cell}')
+            pc += 2
+            if not cast:
+                continue
+            self.pc(pc, 192, i + 4)
+            self.ref(f'488b8424 {cell} 4885c0 0f84', f'cast{i}')
+            self.ref('488b0d', 'boom_heap_ptr')
+            self.ref('488bd0 e8', 'boom_heap_contains')
+            self.ref('85c0 0f84', 'invalid')
+            self.mark(f'cast{i}')
+            self.ref(f'488b8c24 {cell} 488d15', 'boom_runtime_type_map')
+            self.ref('4c8d05', f'boom_t{i + 4}')
+            self.ref('4c8bcb e8', 'boom_runtime_cast')
+            self.guards()
+            self.guards()
+            self.emit(f'48898424 {cell}')
+            pc += 3
+        self.pc(pc, 183)
+        for i in range(count + 1):
+            self.emit('488b8424')
+            self.body.extend(struct.pack('<I', 360 + i * 8))
+            if i < 8:
+                self.emit(f'48894424 {64 + 8 * i:02x}')
+            else:
+                self.emit('48898424')
+                self.body.extend(struct.pack('<I', 64 + 8 * i))
+        self.emit('488bcb 488d542440')
+        self.mark('call')
+        self.ref('e8', 'boom_m8')
+        self.guards()
+        self.guards()
+        self.pc(pc + 3, 176)
+        self.ref('488b8424 60010000 48898424 40010000 e9', 'done')
+        self.mark('invalid')
+        self.ref('c70307000000 e9', 'fail')
+        self.emit('c70304000000')
+        self.mark('fail')
+        self.emit('48c78424 40010000 00000000')
+        self.mark('done')
+        self.emit('c3')
+        offsets = {**self.symbols, **self.labels}
+        for at, name in self.fixups:
+            struct.pack_into('<i', self.body, at, offsets[name] - self.base - at - 4)
+
+    def check(self):
+        return LINK._check_body(self.body, self.base, self.symbols, 17,
+                                dict(class_id=3, method=8), self.steps)
+
+    def test_constructor_receives_both_cast_values(self):
+        self.build()
+        result = self.check()
+        self.assertEqual(result['constructor_call_RVA'], self.labels['call'])
+        self.assertEqual(result['failure_RVA'], self.labels['fail'])
+        self.assertEqual([(v['argument'], v['type_id']) for v in result['casts']], [(1, 4), (2, 5)])
+        self.assertFalse(result['execution_inferred'])
+
+    def test_non_cast_arguments_with_large_stack_offsets(self):
+        self.build(15, cast=False)
+        self.assertEqual(self.check()['arguments'], 15)
+
+    def test_no_argument_constructor(self):
+        self.build(0)
+        self.assertEqual(self.check()['casts'], [])
+
+    def test_cast_target_changed(self):
+        self.build()
+        self.symbols['boom_t5'] = self.symbols['boom_t4']
+        self.assertRaises(Rejected, self.check)
+
+    def test_constructor_relocation_changed(self):
+        self.build()
+        self.symbols['boom_m8'] += 1
+        self.assertRaises(Rejected, self.check)
+
+    def test_wrong_argument_slot(self):
+        self.build()
+        self.body[self.body.index(bytes.fromhex('4889442450')) + 4] = 72
+        self.assertRaises(Rejected, self.check)
+
+    def test_changed_argument_index(self):
+        self.build()
+        self.body[self.body.index(bytes.fromhex('498b442410')) + 4] = 8
+        self.assertRaises(Rejected, self.check)
+
+    def test_wrong_object_returned(self):
+        self.build()
+        self.body[self.body.rindex(bytes.fromhex('488b842460010000')) + 4] = 104
+        self.assertRaises(Rejected, self.check)
+
+    def test_failure_path_skips_result_clear(self):
+        self.build()
+        at = next(i for i, name in self.fixups if name == 'fail')
+        struct.pack_into('<i', self.body, at, self.labels['done'] - self.base - at - 4)
+        self.assertRaises(Rejected, self.check)
+
+    def test_failed_cast_must_keep_null_bypass_local(self):
+        self.build()
+        at = next(i for i, name in self.fixups if name == 'cast0')
+        struct.pack_into('<i', self.body, at, self.labels['cast1'] - self.base - at - 4)
+        self.assertRaises(Rejected, self.check)
+
+    def test_ambiguous_trace_start(self):
+        self.build()
+        marker_size = struct.calcsize('<3sII3sI3sI')
+        self.body.extend(self.body[:marker_size])
+        self.assertRaises(Rejected, self.check)
