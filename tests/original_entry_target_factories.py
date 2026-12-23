@@ -299,6 +299,60 @@ class ReadyReceiverEntries(unittest.TestCase):
         self.units[0]['imports'].append('boom_m4')
         self.assertRaisesRegex(ValueError, 'Direct entry', self.choose)
 
+    def retained(self):
+        self.table.update(id=12)
+        self.known.remove('boom_m9')
+        self.bank = {'boom_m4', 'boom_m9'}
+        self.previous = dict(dispatch_rows_pruned=False, selected_methods={},
+                             selected_dispatch_tables={'12': dict(self.table)},
+                             unprovided_diagnostic_symbols=sorted(self.bank))
+
+        def choose():
+            return LAZY.ready_entries(self.methods, self.units, self.known, [self.table], [1],
+                                      previous=self.previous, diagnostic_symbols=self.bank)
+        return choose
+
+    def test_retained_missing_and_blocked_targets_stay_pending(self):
+        batch = self.retained()()
+        self.assertEqual(batch['methods'], [1, 2, 3])
+        self.assertEqual(batch['pending'], [4, 9])
+        self.assertFalse(batch['receiver_pruning'])
+
+    def test_retained_method_can_replace_its_diagnostic(self):
+        choose = self.retained()
+        self.known.add('missing')
+        self.assertEqual(choose()['methods'], [1, 2, 3, 4, 5])
+        self.assertEqual(choose()['pending'], [9])
+
+    def test_retained_diagnostic_cannot_supply_a_direct_call(self):
+        choose = self.retained()
+        self.units[0]['imports'].append('boom_m9')
+        self.assertRaisesRegex(ValueError, 'Direct entry', choose)
+        self.known.add('boom_m9')
+        self.assertRaisesRegex(ValueError, 'Diagnostic counted', choose)
+
+    def test_retained_target_needs_both_sources(self):
+        choose = self.retained()
+        self.bank.remove('boom_m9')
+        self.assertRaisesRegex(ValueError, 'physical', choose)
+        self.bank.add('boom_m9')
+        self.previous['unprovided_diagnostic_symbols'].remove('boom_m4')
+        self.assertRaisesRegex(ValueError, 'physical', choose)
+
+    def test_retained_selected_method_requires_real_entry(self):
+        choose = self.retained()
+        self.previous['selected_methods']['9'] = {}
+        self.assertRaisesRegex(ValueError, 'Selected receiver', choose)
+
+    def test_retained_rows_and_array_target_must_be_unchanged(self):
+        choose = self.retained()
+        with patch.dict(self.table, rows=self.table['rows'][:-1]):
+            self.assertRaisesRegex(ValueError, 'Retained receiver table', choose)
+        with patch.dict(self.table, array_target=9, array_error=0):
+            self.assertRaisesRegex(ValueError, 'Retained receiver table', choose)
+        self.previous['dispatch_rows_pruned'] = True
+        self.assertRaisesRegex(ValueError, 'Complete previous', choose)
+
     def test_missing_or_ambiguous_provider(self):
         self.known.remove('boom_m9')
         self.assertRaisesRegex(ValueError, 'receiver entry', self.choose)

@@ -5,7 +5,20 @@ current selection. Discovery never creates a receiver or a method identity.
 After compiler replay, pack the already qualified MASM into one code unit.
 """
 from hashlib import sha256
+import importlib.util
+from pathlib import Path
 import re
+
+
+def _packer():
+    path = Path(__file__).with_name('original-method-pack.py')
+    spec = importlib.util.spec_from_file_location('original_method_pack', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PACK = _packer()
 
 
 def require(ok, message):
@@ -104,65 +117,27 @@ def discover(classes, selection, index, raw_class):
     return dict(requests=requests, unresolved=unresolved, linked=False, executed=False)
 
 
+def _bridge(m, declarations, body):
+    uid = m['UID']
+    require(m['access'] == 0x1041 and m['emitted_PCs'] == [0, 1, 4]
+            and not m['original_handlers'] and m['max_locals'] == m['max_stack'] == 1
+            and re.fullmatch('2ab6[0-9a-f]{4}b0', m['Code_hex'])
+            and sha256(bytes.fromhex(m['Code_hex'])).hexdigest() == m['Code_SHA256'],
+            'Expected an exact reference bridge replay')
+    cp = int(m['Code_hex'][4:8], 16)
+    call = f"boom_batch_call_{m['Class']}_{cp}_182"
+    require(len(m['bindings']) == 1, 'Expected one bridge call')
+    binding = m['bindings'][0]
+    require(binding['label'] == call and binding['kind'] == 'virtual_dispatch'
+            and binding['caller_method'] == uid and binding['caller_class'] == m['Class']
+            and binding['opcode'] == 182 and binding['constant'] == cp and cp > 0,
+            'Different call binding')
+    require(declarations.get(call) == 'PROC' and body.count(f'    call {call}\n') == 1,
+            'Unexpected bridge call')
+
+
 def pack(methods, units, read_assembly, procedure_spans):
-    """Preserve each compiler procedure verbatim and share external declarations."""
-    objects = {u['UID']: u for u in units}
-    require(objects and len(objects) == len(methods) == len(units)
-            and objects.keys() == {m['UID'] for m in methods}, 'Expected one object per method')
-    imports, public, blocks, hashes = {}, [], [], {}
-    for m in sorted(methods, key=lambda item: item['UID']):
-        uid = m['UID']
-        unit = objects[uid]
-        entry = f'boom_m{uid}'
-        labels = [entry, entry + '_body']
-        require(type(uid) is int and uid >= 0 and m['access'] == 0x1041 and m['emitted_PCs'] == [0, 1, 4]
-                and not m['original_handlers'] and m['max_locals'] == m['max_stack'] == 1
-                and re.fullmatch('2ab6[0-9a-f]{4}b0', m['Code_hex'])
-                and sha256(bytes.fromhex(m['Code_hex'])).hexdigest() == m['Code_SHA256'],
-                'Expected an exact reference bridge replay')
-        cp = int(m['Code_hex'][4:8], 16)
-        call = f"boom_batch_call_{m['Class']}_{cp}_182"
-        require(len(m['bindings']) == 1, 'Expected one bridge call')
-        binding = m['bindings'][0]
-        require(binding['label'] == call and binding['kind'] == 'virtual_dispatch'
-                and binding['caller_method'] == uid and binding['caller_class'] == m['Class']
-                and binding['opcode'] == 182 and binding['constant'] == cp and cp > 0,
-                'Different call binding')
-        text = read_assembly(unit['assembly'])
-        require(unit['complete_COFF_equal'] is True and sorted(unit['exports']) == labels
-                and '\r' not in text and sha256(text.encode('ascii')).hexdigest()
-                == m['assembly_SHA256'] == unit['assembly']['digest']['sha256'], 'Unqualified bridge code')
-        header, marker, body = text.partition('.code\n')
-        require(marker and body.endswith('\nEND\n'), 'Expected a complete MASM unit')
-        body = body[:-4]
-        declarations, exports = {}, []
-        for line in header.splitlines():
-            if line == 'option casemap:none' or line.startswith(';') or not line:
-                continue
-            if line.startswith('PUBLIC '):
-                exports.append(line[7:])
-                continue
-            match = re.fullmatch(r'EXTERN (boom_\w+):(BYTE|PROC)', line)
-            require(match and match[1] not in declarations, 'Invalid external declaration')
-            name, kind = match.groups()
-            require(imports.setdefault(name, kind) == kind, 'Conflicting external declarations')
-            declarations[name] = kind
-        require(exports == labels and declarations.keys() == set(unit['imports'])
-                and declarations.get(call) == 'PROC' and body.count(f'    call {call}\n') == 1,
-                'Unexpected bridge exports, imports or call')
-        spans = procedure_spans(body)
-        require(list(spans) == labels and body.startswith(entry + ' PROC\n')
-                and body[spans[labels[-1]][1]:].strip() == '', 'Unexpected procedure boundaries')
-        gap = body[spans[entry][1]:spans[labels[-1]][0]]
-        require(all(line.startswith(';') or not line for line in gap.splitlines()),
-                'Unexpected data between procedures')
-        for name, (start, end) in spans.items():
-            hashes[name] = sha256(body[start:end].encode('ascii')).hexdigest()
-        blocks.append(body)
-        public.extend(labels)
-    require(not set(public).intersection(imports), 'Bridge imports a local export')
-    result = ('option casemap:none\n' + ''.join(f'EXTERN {n}:{k}\n' for n, k in sorted(imports.items()))
-              + ''.join('PUBLIC ' + n + '\n' for n in public) + '.code\n' + ''.join(blocks) + 'END\n')
-    require({name: sha256(result[a:b].encode('ascii')).hexdigest()
-             for name, (a, b) in procedure_spans(result).items()} == hashes, 'Packed procedure changed')
-    return dict(assembly=result, imports=sorted(imports), exports=public, procedure_hashes=hashes)
+    """Keep bridge-specific checks on top of the shared method packer."""
+    result = PACK.pack(methods, units, read_assembly, procedure_spans, check_method=_bridge)
+    require(not result.pop('resolved_imports'), 'Bridge imports a local export')
+    return result

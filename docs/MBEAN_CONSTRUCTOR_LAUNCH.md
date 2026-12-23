@@ -1,5 +1,18 @@
 # 原生服务端启动记录
 
+## 构建映射后出现两条启动路径（v1379）
+
+六次独立启动同一份 1.21.1 服务端原生程序，均进入 `Main` 并越过 `ImmutableMap.Builder.buildOrThrow()`。按实际诊断和类初始化失败位置分组，保留每次运行的原始记录。
+
+| 复现次数 | 类初始化报告中的调用位置 | 缺少的原始方法 |
+| --- | --- | --- |
+| 4 | `RegularImmutableMap.checkNoConflictInKeyBucket` 偏移 12 | 原版 `duc.equals(Object)` |
+| 2 | `AbstractTable.putAll` 偏移 6 | `AbstractTable.CellSet.iterator()` |
+
+两组均以诊断码 86 退出，服务端尚未就绪。已分别提取 26 个和 16 个方法，全部 42 个方法都已通过两次独立汇编比对。下一批仍缺 34 个调用入口、`Iterators.EmptyModifiableIterator` 的类状态及一个静态字段，尚未链接和执行。
+
+本轮接入 1,019 个方法，替换 579 个缺失诊断，其余 440 个是额外依赖。实际程序累计选入 118,050 个原始方法，保留 80,047 项待补方法诊断。核对了 6 个变更对象、296 个复用组件及 3,069,063 项重定位和地址检查。6,026 项开发测试与单独复跑的 650 项专项测试均通过，两组有重叠。
+
 ## 原版入口越过 ImmutableList.iterator（v1378）
 
 三次独立运行 1.21.1 服务端的 `nogui` 入口，均进入原版 `Main`。`Maps.indexMap()` 从偏移 17 的 `Collection.iterator()` 推进到偏移 58 的 `ImmutableMap.Builder.buildOrThrow()`。三次都因缺少后者的实现以诊断码 86 退出，服务端未就绪。已从原始字节码生成 `buildOrThrow`、`build(boolean)` 和 `lastEntryForEachKey` 三个方法的翻译请求。

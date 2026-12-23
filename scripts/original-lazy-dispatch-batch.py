@@ -21,12 +21,15 @@ Z = _load('original-diagnostic-retirement-source')
 D, require = P.D, P.require
 
 
-def ready_entries(methods, units, known, tables, roots):
+def ready_entries(methods, units, known, tables, roots, *, previous=None, diagnostic_symbols=()):
     """Find executable Code before emitting an unpruned dispatch table.
 
     Direct calls must resolve transitively. A virtual target can stay pending
     only at the receiver boundary, where project() reopens its original Code.
     Callers supply real imports, including the separately qualified adapters.
+    For already installed tables, pass the previous selection and the exports
+    of the actual diagnostic bank. Unchanged diagnostic entries remain pending
+    and never satisfy a direct import.
     """
     by_uid = {m['UID']: m for m in methods}
     objects = {u['UID']: u for u in units}
@@ -47,8 +50,17 @@ def ready_entries(methods, units, known, tables, roots):
         symbols[name] = symbols[name + '_body'] = uid
     available = set(known)
     require(not available.intersection(symbols), 'Executable provider already present')
+    diagnostics = set(diagnostic_symbols)
+    require(available.isdisjoint(diagnostics), 'Diagnostic counted as an executable provider')
+    if previous is not None:
+        require(previous['dispatch_rows_pruned'] is False, 'Complete previous tables required')
+        diagnostics.intersection_update(previous['unprovided_diagnostic_symbols'])
     targets = set()
     for table in tables:
+        if previous is not None:
+            require(type(table.get('id')) is int
+                    and previous['selected_dispatch_tables'].get(str(table['id'])) == table,
+                    'Retained receiver table differs from previous selection')
         require(table['diagnostic'] is None, 'Unresolved receiver table')
         for row in [*table['rows'], dict(target=table['array_target'], error=table['array_error'])]:
             uid, error = row['target'], row['error']
@@ -57,7 +69,11 @@ def ready_entries(methods, units, known, tables, roots):
                     'Inconsistent receiver result')
             if uid is not None and f'boom_m{uid}' not in available:
                 targets.add(uid)
-    require(targets <= by_uid.keys(), 'Unverified receiver entry')
+    if previous is None:
+        require(targets <= by_uid.keys(), 'Unverified receiver entry')
+    else:
+        require(all(str(uid) not in previous['selected_methods'] for uid in targets),
+                'Selected receiver lacks executable entry')
 
     # Propagate blocked imports backwards. Recursive groups with complete
     # imports survive, including cycles containing a static method body.
@@ -80,13 +96,16 @@ def ready_entries(methods, units, known, tables, roots):
                 failed.add(caller)
                 pending.append(caller)
     require(roots.isdisjoint(failed), 'Direct entry depends on an unavailable import')
-    selected = roots | (targets - failed)
+    selected = roots | ((targets & by_uid.keys()) - failed)
     pending = list(selected)
     while pending:
         for uid in dependencies[pending.pop()] - selected:
             selected.add(uid)
             pending.append(uid)
     require(selected.isdisjoint(failed), 'Pending entry reached by a direct call')
+    if previous is not None:
+        require(all(f'boom_m{uid}' in diagnostics for uid in targets - selected),
+                'Retained target lacks a physical and selected diagnostic')
     return dict(methods=sorted(selected), pending=sorted(targets - selected),
                 blocked=blocked, receiver_pruning=False, linked=False, executed=False)
 
