@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 原版入口越过 ImmutableList.iterator（v1378）
+
+三次独立运行 1.21.1 服务端的 `nogui` 入口，均进入原版 `Main`。`Maps.indexMap()` 从偏移 17 的 `Collection.iterator()` 推进到偏移 58 的 `ImmutableMap.Builder.buildOrThrow()`。三次都因缺少后者的实现以诊断码 86 退出，服务端未就绪。已从原始字节码生成 `buildOrThrow`、`build(boolean)` 和 `lastEntryForEachKey` 三个方法的翻译请求。
+
+本次选入 509 个原始方法，累计 117,031 个。当前构建中待补的方法诊断从 81,135 项减至 80,626 项。这个计数不代表启动必经的方法数。核对了 6 个变更对象、293 个复用组件和 3,063,150 项具名重定位及地址检查。6,011 项开发测试与单独复跑的 635 项专项测试通过，两组有重叠。
+
 ## 原版入口越过 next（v1377）
 
 三次独立的无账号服务端启动均越过了 `AbstractIterator.next()`，进入 `Maps.indexMap()`。类初始化报告指向偏移 17 的 `Collection.iterator()` 调用。三次均以诊断码 86 退出，缺少的是 `ImmutableList.iterator()Ljava/util/Iterator;` 这个桥接方法。服务端尚未就绪。
