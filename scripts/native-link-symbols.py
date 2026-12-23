@@ -7,6 +7,7 @@ from hashlib import file_digest, sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
+import struct
 
 
 def _load(name):
@@ -21,6 +22,23 @@ ARCHIVE = _load('windows-ordinal-import-source')
 LINK = _load('canonical-link-response')
 require = COFF.check
 STACK_HELPER = 'boom_java_check_deep_stack'
+STATIC_POOL = 'boom_unsafe_static_pool'
+ROOT_COUNT = 'boom_probe_static_root_count'
+STATIC_HEADERS = {STATIC_POOL: 128, ROOT_COUNT: 8}
+
+
+def _check_static_roots(headers):
+    # The directory and root bank may be in different generations of objects.
+    # Check both actual owners, including any unchanged object carried forward.
+    if STATIC_POOL not in headers:
+        return
+    pool = headers[STATIC_POOL]
+    require(ROOT_COUNT in headers and struct.unpack_from('<3I', pool) == (0x54534655, 1, 128),
+            'Missing static root count or invalid UFST128 header')
+    expected, = struct.unpack_from('<I', pool, 84)
+    actual, = struct.unpack('<Q', headers[ROOT_COUNT])
+    require(0 < expected <= 0xffffff and expected == actual,
+            f'Static root count mismatch (UFST {expected}, root bank {actual})')
 
 
 _POSITION = re.compile(rb'[0-9a-fA-F]{4}:[0-9a-fA-F]{8}')
@@ -226,9 +244,11 @@ def verify(objects, libraries, changed_units, exports, *, checked, required_owne
             'Duplicate changed object or role')
     require(len(exports) == len(set(exports)), 'Duplicate requested export')
     owners, references, count = {}, set(), 0
+    headers = {}
     for index, path in enumerate(paths(objects, '.obj')):
         ref = objects[index]
-        defined, undefined = COFF.link_symbols(path)
+        defined, undefined, constants = COFF.link_inventory(path, STATIC_HEADERS)
+        headers.update(constants)
         unit = units.pop(ref['path'], None)
         if unit is not None:
             require(unit['object'] == ref, 'Changed object digest differs')
@@ -240,6 +260,7 @@ def verify(objects, libraries, changed_units, exports, *, checked, required_owne
         references.update(undefined)
         count += len(undefined)
     require(not units, 'Changed object missing from link inputs')
+    _check_static_roots(headers)
     require('boom_process_entry' in owners and all(name in owners for name in exports),
             'Missing native entry point or requested object export')
     for name, ref in required_owners.items():

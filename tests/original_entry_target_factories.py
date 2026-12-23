@@ -250,5 +250,67 @@ class Pending(unittest.TestCase):
             self.assertRaises(ValueError, LAZY._check_payload, source, item, index)
 
 
+class ReadyReceiverEntries(unittest.TestCase):
+    def setUp(self):
+        self.methods = [dict(UID=i, assembly_SHA256=str(i)) for i in range(1, 7)]
+        edges = [['dispatch'], ['boom_m3_body'], ['boom_m2'], ['boom_m5'], ['missing'], []]
+        self.units = [dict(UID=i, assembly={'digest': {'sha256': str(i)}},
+                           imports=imports, exports=[f'boom_m{i}', f'boom_m{i}_body'],
+                           complete_COFF_equal=True) for i, imports in enumerate(edges, 1)]
+        self.table = dict(diagnostic=None, rows=[dict(target=i, error=0) for i in (2, 4, 4, 9)],
+                          array_target=None, array_error=14)
+        self.known = {'dispatch', 'boom_m9'}
+
+    def choose(self, roots=(1,)):
+        return LAZY.ready_entries(self.methods, self.units, self.known, [self.table], roots)
+
+    def test_recursive_group_and_repeated_receiver(self):
+        batch = self.choose()
+        self.assertEqual(batch['methods'], [1, 2, 3])
+        self.assertEqual(batch['pending'], [4])
+        self.assertEqual(batch['blocked'], {5: ['missing']})
+        self.assertFalse(batch['receiver_pruning'] or batch['linked'] or batch['executed'])
+
+    def test_array_target_and_dependencies_become_ready(self):
+        self.table.update(array_target=6, array_error=0)
+        self.known.add('missing')
+        self.assertEqual(self.choose()['methods'], list(range(1, 7)))
+        self.assertEqual(self.choose()['pending'], [])
+
+    def test_blocked_body_propagates_around_cycle(self):
+        self.units[2]['imports'].append('unknown')
+        self.assertEqual(self.choose()['pending'], [2, 4])
+        self.assertEqual(self.choose()['methods'], [1])
+        self.assertRaisesRegex(ValueError, 'Direct entry', self.choose, (1, 3))
+
+    def test_direct_import_cannot_be_deferred(self):
+        self.units[0]['imports'].append('boom_m4')
+        self.assertRaisesRegex(ValueError, 'Direct entry', self.choose)
+
+    def test_missing_or_ambiguous_provider(self):
+        self.known.remove('boom_m9')
+        self.assertRaisesRegex(ValueError, 'receiver entry', self.choose)
+        self.known.update({'boom_m9', 'boom_m5_body'})
+        self.assertRaisesRegex(ValueError, 'provider', self.choose)
+
+    def test_unknown_root_or_repeated_method(self):
+        for roots in ((), (True,), (9,)):
+            self.assertRaises(ValueError, self.choose, roots)
+        self.methods.append(self.methods[0])
+        self.assertRaises(ValueError, self.choose)
+
+    def test_receivers_include_arrays_and_exact_error_rows(self):
+        for row in [dict(array_target=False, array_error=0), dict(array_target=2),
+                    dict(array_error=0), dict(array_error=True), dict(diagnostic='incomplete')]:
+            with self.subTest(row=row), patch.dict(self.table, row):
+                self.assertRaises(ValueError, self.choose)
+
+    def test_reject_mixed_assembly_or_missing_entry(self):
+        for change in (dict(UID=7), dict(complete_COFF_equal=False),
+                       dict(exports=['boom_m1']), dict(assembly={'digest': {'sha256': 'wrong'}})):
+            with self.subTest(change=change), patch.dict(self.units[0], change):
+                self.assertRaises(ValueError, self.choose)
+
+
 if __name__ == '__main__':
     unittest.main()

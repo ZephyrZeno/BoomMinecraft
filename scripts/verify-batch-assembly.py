@@ -32,7 +32,7 @@ def artifact(root, metadata, subdirectory=""):
 
 
 def coff_symbols(path, allowed_foreign=frozenset()):
-    defined, undefined = _read_symbols(path, link=False)
+    defined, undefined, _ = _read_symbols(path, link=False)
     # __imp_boom_* is the Windows IAT address of our own runtime export.
     # Foreign imports still require an explicit caller-supplied allowlist.
     check(all(name.startswith(("boom_","__imp_boom_")) or name in allowed_foreign for name in undefined), "Unexpected foreign runtime symbol")
@@ -45,10 +45,15 @@ def link_symbols(path):
     This is an inventory, not per-module import authorization. The caller must
     resolve every reference against the sealed object and library inputs.
     """
-    return _read_symbols(path, link=True)
+    return _read_symbols(path, link=True)[:2]
 
 
-def _read_symbols(path, *, link):
+def link_inventory(path, readonly_sizes):
+    """Collect fixed-size read-only data for selected definitions during the link scan."""
+    return _read_symbols(path, link=True, readonly_sizes=readonly_sizes)
+
+
+def _read_symbols(path, *, link, readonly_sizes=None):
     data = Path(path).read_bytes()
     check(len(data) >= 20, "Truncated COFF header")
     machine, sections, _, offset, count, optional, _ = struct.unpack_from("<HHIIIHH", data)
@@ -62,7 +67,7 @@ def _read_symbols(path, *, link):
         for sid in range(sections):
             flags, = struct.unpack_from("<I", data, 20 + sid * 40 + 36)
             check(not flags & 0x1000, "COMDAT selection requires linker resolution")
-    defined, undefined = set(), set()
+    defined, undefined, constants = set(), set(), {}
     index = 0
     while index < count:
         at = offset+index*18
@@ -83,10 +88,21 @@ def _read_symbols(path, *, link):
                       "Expected a named strong definition or an external reference")
                 check(name not in defined and name not in undefined, "Repeated external COFF symbol")
         if storage == 2:
-            if section > 0: defined.add(name)
-            elif section == 0: undefined.add(name)
+            if section > 0:
+                defined.add(name)
+                if readonly_sizes and name in readonly_sizes:
+                    size = readonly_sizes[name]
+                    header = 20 + (section - 1) * 40
+                    length, start = struct.unpack_from("<II", data, header + 16)
+                    flags, = struct.unpack_from("<I", data, header + 36)
+                    check(flags & 0xe0000040 == 0x40000040 and 0 < size <= length - value
+                          and 20 + sections * 40 <= start and start + length <= offset,
+                          "Expected initialized read-only COFF data for " + name)
+                    constants[name] = data[start + value:start + value + size]
+            elif section == 0:
+                undefined.add(name)
         index += 1+auxiliary
-    return defined, undefined
+    return defined, undefined, constants
 
 
 def verify(root, plan, ir=None):

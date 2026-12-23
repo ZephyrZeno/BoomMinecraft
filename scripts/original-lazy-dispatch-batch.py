@@ -21,6 +21,76 @@ Z = _load('original-diagnostic-retirement-source')
 D, require = P.D, P.require
 
 
+def ready_entries(methods, units, known, tables, roots):
+    """Find executable Code before emitting an unpruned dispatch table.
+
+    Direct calls must resolve transitively. A virtual target can stay pending
+    only at the receiver boundary, where project() reopens its original Code.
+    Callers supply real imports, including the separately qualified adapters.
+    """
+    by_uid = {m['UID']: m for m in methods}
+    objects = {u['UID']: u for u in units}
+    require(len(by_uid) == len(methods) == len(objects) == len(units)
+            and by_uid.keys() == objects.keys()
+            and all(type(uid) is int and 0 <= uid <= 0xffffffff for uid in by_uid),
+            'Expected unique original methods and objects')
+    roots = set(roots)
+    require(roots and all(type(uid) is int for uid in roots) and roots <= by_uid.keys(),
+            'Missing entry or initializer')
+    symbols = {}
+    for uid, unit in objects.items():
+        name = f'boom_m{uid}'
+        require(unit['complete_COFF_equal'] is True
+                and unit['assembly']['digest']['sha256'] == by_uid[uid]['assembly_SHA256']
+                and sorted(unit['exports']) == [name, name + '_body'],
+                'Different executable entry or method body')
+        symbols[name] = symbols[name + '_body'] = uid
+    available = set(known)
+    require(not available.intersection(symbols), 'Executable provider already present')
+    targets = set()
+    for table in tables:
+        require(table['diagnostic'] is None, 'Unresolved receiver table')
+        for row in [*table['rows'], dict(target=table['array_target'], error=table['array_error'])]:
+            uid, error = row['target'], row['error']
+            require(type(error) is int and ((uid is None and error > 0)
+                    or (type(uid) is int and uid >= 0 and error == 0)),
+                    'Inconsistent receiver result')
+            if uid is not None and f'boom_m{uid}' not in available:
+                targets.add(uid)
+    require(targets <= by_uid.keys(), 'Unverified receiver entry')
+
+    # Propagate blocked imports backwards. Recursive groups with complete
+    # imports survive, including cycles containing a static method body.
+    dependencies = {}
+    callers = {}
+    blocked = {}
+    for uid, unit in objects.items():
+        missing = set(unit['imports']) - available
+        dependencies[uid] = {symbols[n] for n in missing if n in symbols}
+        for other in dependencies[uid]:
+            callers.setdefault(other, set()).add(uid)
+        absent = missing - symbols.keys()
+        if absent:
+            blocked[uid] = sorted(absent)
+    pending = list(blocked)
+    failed = set(blocked)
+    while pending:
+        for caller in callers.get(pending.pop(), ()):
+            if caller not in failed:
+                failed.add(caller)
+                pending.append(caller)
+    require(roots.isdisjoint(failed), 'Direct entry depends on an unavailable import')
+    selected = roots | (targets - failed)
+    pending = list(selected)
+    while pending:
+        for uid in dependencies[pending.pop()] - selected:
+            selected.add(uid)
+            pending.append(uid)
+    require(selected.isdisjoint(failed), 'Pending entry reached by a direct call')
+    return dict(methods=sorted(selected), pending=sorted(targets - selected),
+                blocked=blocked, receiver_pruning=False, linked=False, executed=False)
+
+
 def _frontier(row):
     return {k: value for k, value in row.items() if k not in ('id', 'category')}
 

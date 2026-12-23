@@ -109,6 +109,54 @@ class NativeLink(unittest.TestCase):
         return LINK.verify(self.objects, self.libs, [self.unit], ['boom_m4'],
                            checked=lambda r: LINK.COFF.artifact(self.root, r), required_owners=self.owners)
 
+    def add_constant(self, symbol, data, flags=0x40000040):
+        obj = object_bytes([(symbol, 1)])
+        # Non-zero section offset ensures the reader uses the symbol's value.
+        payload = bytes(8) + data
+        struct.pack_into('<I', obj, 8, 60 + len(payload))
+        struct.pack_into('<8s8I', obj, 20, b'.rdata', 0, 0, len(payload), 60, 0, 0, 0, flags)
+        struct.pack_into('<I', obj, 68, 8)
+        obj[60:60] = payload
+        self.objects.insert(0, self.write(symbol + '.obj', obj))
+
+    def add_directory(self, count, abi=1):
+        pool = bytearray(128)
+        struct.pack_into('<3I', pool, 0, 0x54534655, abi, 128)
+        struct.pack_into('<I', pool, 84, count)
+        self.add_constant(LINK.STATIC_POOL, pool)
+
+    def test_matching_root_count_across_retained_objects(self):
+        self.add_constant(LINK.ROOT_COUNT, struct.pack('<Q', 74552))
+        self.add_directory(74552)
+        self.assertTrue(self.verify()['verified'])
+
+    def test_stale_directory_after_class_initialization_growth(self):
+        self.add_directory(74550)
+        self.add_constant(LINK.ROOT_COUNT, struct.pack('<Q', 74552))
+        self.assertRaisesRegex(ValueError, 'UFST 74550, root bank 74552', self.verify)
+
+    def test_full_root_qword_must_match(self):
+        self.add_constant(LINK.ROOT_COUNT, struct.pack('<Q', (1 << 32) + 4))
+        self.add_directory(4)
+        self.assertRaisesRegex(ValueError, 'root count mismatch', self.verify)
+
+    def test_directory_requires_root_count(self):
+        self.add_directory(4)
+        self.assertRaisesRegex(ValueError, 'Missing static root count', self.verify)
+
+    def test_directory_abi_must_match(self):
+        self.add_directory(4, abi=2)
+        self.add_constant(LINK.ROOT_COUNT, struct.pack('<Q', 4))
+        self.assertRaisesRegex(ValueError, 'invalid UFST128', self.verify)
+
+    def test_refuse_truncated_directory(self):
+        self.add_constant(LINK.STATIC_POOL, bytes(127))
+        self.assertRaisesRegex(ValueError, 'read-only COFF data', self.verify)
+
+    def test_refuse_writable_count(self):
+        self.add_constant(LINK.ROOT_COUNT, bytes(8), 0xc0000040)
+        self.assertRaisesRegex(ValueError, 'read-only COFF data', self.verify)
+
     def test_thunk_slot_and_guard(self):
         report = self.verify()
         self.assertEqual(report['definitions'], 3)
