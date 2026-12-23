@@ -264,6 +264,18 @@ class ReadyReceiverEntries(unittest.TestCase):
     def choose(self, roots=(1,)):
         return LAZY.ready_entries(self.methods, self.units, self.known, [self.table], roots)
 
+    def test_direct_replay_uses_previous_entry_without_new_tables(self):
+        self.units[0]['imports'] = ['boom_m9', 'boom_m2']
+        batch = LAZY.ready_entries(self.methods, self.units, self.known, [], [1])
+        self.assertEqual(batch['methods'], [1, 2, 3])
+        self.assertEqual(batch['pending'], [])
+        self.assertFalse(batch['linked'] or batch['executed'])
+
+    def test_direct_replay_needs_exact_entry_even_if_body_is_available(self):
+        self.units[0]['imports'] = ['boom_m9']
+        self.assertRaisesRegex(ValueError, 'Direct entry', LAZY.ready_entries,
+                               self.methods, self.units, {'boom_m9_body'}, [], [1])
+
     def test_recursive_group_and_repeated_receiver(self):
         batch = self.choose()
         self.assertEqual(batch['methods'], [1, 2, 3])
