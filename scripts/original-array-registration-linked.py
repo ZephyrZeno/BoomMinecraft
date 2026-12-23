@@ -1,0 +1,213 @@
+"""Verify original builder varargs, static declarations and actual x64 argument slots."""
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import struct
+
+
+def _load(name):
+    spec = spec_from_file_location(name, Path(__file__).with_name('original-' + name + '.py'))
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ARRAYS = _load('array-steps-linked')
+FIELDS = _load('inherited-field-calls')
+require = ARRAYS.require
+
+
+def _declaration(sources, root, member):
+    """Search the named type, its direct superinterfaces recursively, then its superclass."""
+    signature = member['name'], member['descriptor']
+    seen = set()
+
+    def visit(cls, raw, chain):
+        cid = cls['id']
+        require(cid not in chain, 'Cycle in static property hierarchy')
+        if cid in seen:
+            return None
+        seen.add(cid)
+        path = [*chain, cid]
+        matches = [i for i, field in enumerate(raw.fields)
+                   if (field['name'], field['descriptor']) == signature]
+        if matches:
+            require(len(matches) == 1, 'Ambiguous static property')
+            return cls, raw, path, matches[0]
+        loader = cls['origin']['loader']
+        for name in raw.interfaces:
+            parent, interface = FIELDS._class(sources, loader, name)
+            require(interface.access & 0x200, 'Expected a superinterface')
+            found = visit(parent, interface, path)
+            if found:
+                return found
+        if raw.parent and not raw.access & 0x200:
+            parent, base = FIELDS._class(sources, loader, raw.parent)
+            require(not base.access & 0x200, 'Expected a superclass')
+            return visit(parent, base, path)
+        return None
+
+    result = visit(root, sources.raw(root), [])
+    require(result, 'No declaration for static property')
+    return result
+
+
+def _storage(sources, caller, member, classes):
+    """Use the declaring class for getstatic, even for a reference through a subclass."""
+    root, _ = FIELDS._class(sources, caller['origin']['loader'], member['owner'])
+    owner, raw, path, index = _declaration(sources, root, member)
+    cid = owner['id']
+    access = raw.fields[index]['access']
+    require(access & 8 and member['descriptor'].startswith('L') and member['descriptor'].endswith(';'),
+            'Expected a static reference property')
+    if root != caller:
+        require(root['access'] & 1 and access & 1, 'Expected public external property')
+    elif owner != caller:
+        local = (owner['origin']['loader'] == caller['origin']['loader']
+                 and owner['name'].rpartition('/')[0] == caller['name'].rpartition('/')[0])
+        require(not access & 2 and (access & 5 or local), 'Inaccessible inherited property')
+    storage = classes[cid]
+    require(storage['class_id'] == cid and storage['source_sha256'] == owner['origin']['sha256']
+            and storage['name'] == owner['name'] and storage['diagnostic'] is None,
+            'Different property class or origin')
+    hits = [f for f in storage['fields'] if f['index'] == index]
+    require(len(hits) == 1 and hits[0]['reference'] and hits[0]['declared_storage_bytes'] == 8
+            and hits[0]['access'] == access and hits[0]['name'] == member['name']
+            and hits[0]['descriptor'] == member['descriptor'], 'Different static property storage')
+    return dict(declaration=cid, index=index, path=path, ensure=cid != caller['id'], symbol=f'boom_s{cid}_{index}')
+
+
+def plan(sources, method, record, classes, call):
+    """Re-read the class file independently of the compiler's bindings and the batch record."""
+    uid = method['UID']
+    cls = sources.classes[method['Class']]
+    raw = sources.raw(cls)
+    slot = cls['method_ids'].index(uid)
+    declaration = raw.methods[slot]
+    code = raw.code(declaration)
+    require(cls['origin']['sha256'] == method['Class_SHA256'] and declaration['access'] == method['access']
+            and declaration['name'] == method['name'] and declaration['descriptor'] == method['descriptor']
+            and code and not code['handlers'] and code['max_locals'] == method['max_locals'] == 2
+            and code['max_stack'] == method['max_stack'] == 5 and method['access'] in (1, 4)
+            and uid == record['UID'] == call['caller'], 'Different registration declaration')
+    body = code['bytes']
+    count = len(record['fields'])
+    require(body.hex() == method['Code_hex'] and sha256(body).hexdigest() == method['Code_SHA256']
+            and 1 <= count <= 5 and len(body) == 10 + 6 * count and body[:3] == bytes([43, 3 + count, 189])
+            and body[-5] == 182 and body[-2:] == b'\x57\xb1', 'Different original registration code')
+    const = int.from_bytes(body[3:5], 'big')
+    target = int.from_bytes(body[-4:-2], 'big')
+    element = raw.class_name(const)
+    member = raw.member(target)
+    builder = 'L' + member['owner'] + ';'
+    require(record['element'] == element and len(body) - 5 == record['PC'] == call['PC']
+            and target == record['constant'] == call['constant'] and member == call['member']
+            and call['opcode'] == 182 and not member['interface'] and member['descriptor'] == f'([L{element};){builder}'
+            and method['descriptor'] == f'({builder})V', 'Different array, builder or invocation')
+    pcs = [0, 1, 2]
+    fields = []
+    for index, item in enumerate(record['fields']):
+        pc = 7 + 6 * index
+        require((item['index'], item['PC']) == (index, pc)
+                and body[pc-2:pc+1] == bytes([89, 3 + index, 178]) and body[pc+3] == 83,
+                'Different property store or index')
+        field = raw.member(int.from_bytes(body[pc+1:pc+3], 'big'))
+        require(field == item['field'], 'Different property constant')
+        fields.append(dict(PC=pc, position=index, **_storage(sources, cls, field, classes)))
+        pcs.extend([pc - 2, pc - 1, pc, pc + 3])
+    require(method['emitted_PCs'] == pcs + [len(body) - 5, len(body) - 2, len(body) - 1],
+            'Incomplete registration trace')
+    return dict(UID=uid, fields=fields, constants={const: element}, PC=record['PC'], label=call['label'])
+
+
+def _word(value):
+    return struct.pack('<I', value)
+
+
+def _load_slot(slot):
+    return bytes.fromhex('488b8424') + _word(slot)
+
+
+def _save_slot(slot):
+    return bytes.fromhex('48898424') + _word(slot)
+
+
+def _relative(op, at, target):
+    opcode = bytes.fromhex(op)
+    return opcode + struct.pack('<i', target - (at + len(opcode) + 4))
+
+
+def _field(block, at, symbols, uid, field, failure):
+    """A cross-class read must initialize its declaring class and branch to the same throw path."""
+    hx = bytes.fromhex
+    if field['ensure']:
+        start = (_relative('488d0d', at, symbols['boom_class' + str(field['declaration'])])
+                 + hx('488b542430') + _relative('e8', at + 12, symbols['boom_class_ensure32']) + hx('85c074'))
+        fault = hx('4c8b542430 41c74204') + _word(field['PC']) + hx('41c74208') + _word(uid)
+        jump = at + len(start) + 1 + len(fault)
+        expected = start + bytes([len(fault) + 5]) + fault + _relative('e9', jump, failure)
+        require(block.startswith(expected), 'Different property class initialization or failure path')
+        at += len(expected)
+        block = block[len(expected):]
+    require(block == _relative('488b05', at, symbols[field['symbol']]) + _save_slot(240),
+            'Unexpected static property reference')
+
+
+def _builder(block, at, uid, request, call, failure):
+    hx = bytes.fromhex
+    fault = hx('41c74204') + _word(request['PC']) + hx('41c74208') + _word(uid)
+    guard = (hx('4c8b542430') + fault + hx('4883bc24 d0000000 00 751e 4c8b542430 41c702 04000000')
+             + fault)
+    args = (_load_slot(208) + hx('4889442440') + _load_slot(216) + hx('4889442448')
+            + hx('488b4c2430 488d542440'))
+    require(call['call_RVA'] == at + len(guard) + 2 + len(args) and call['caller'] == uid
+            and call['PC'] == request['PC'] and call['label'] == request['label'],
+            'Different builder position')
+    expected = (guard + hx('eb')
+                + struct.pack('<b', failure - (at + len(guard) + 2)) + args
+                + _relative('e8', call['call_RVA'], call['adapter_RVA']) + hx('4c8b542430 41833a00 75'))
+    require(block == expected + struct.pack('<b', failure - (at + len(expected) + 1)) + _save_slot(208),
+            'Different builder receiver, array argument or throw path')
+
+
+def verify(image, symbols, material, method, assembly, request, array, element, call):
+    """Verify each array allocation, ordered getstatic/aastore pair, invocation and return."""
+    uid = request['UID']
+    fields = request['fields']
+    require(uid == method['UID'] and call['adapter_RVA'] == symbols[request['label']],
+            'Different builder target')
+    proof = ARRAYS.verify(image, symbols, material, method, assembly, request['constants'], array, element)
+    steps = proof['steps']
+    require([(row['PC'], row['opcode'], row['slot']) for row in steps]
+            == [(2, 189, 1)] + [(field['PC'] + 3, 83, 2) for field in fields],
+            'Different allocation or property stores')
+    start = symbols[f'boom_m{uid}_body']
+    end, = [hi for lo, hi, _ in material['runtime_functions'] if lo == start]
+    body = image.at(start, end - start)
+    spans = ARRAYS.STEPS._trace(body, uid, method['emitted_PCs'], assembly)
+    failure = steps[0]['failure_RVA']
+    hx = bytes.fromhex
+
+    def block(pc):
+        _, lo, hi = spans[pc]
+        return body[lo:hi]
+
+    def constant(number, slot):
+        return hx('48c7c0') + _word(number) + _save_slot(slot)
+
+    require(body[:spans[0][1]].endswith(hx('488b9424 30010000 488b02') + _save_slot(192)
+                                      + hx('488b4208') + _save_slot(200) + hx('c78424 10010000 00000000'))
+            and block(0) == _load_slot(200) + _save_slot(208)
+            and block(1) == constant(len(fields), 216), 'Different builder or array length')
+    for index, field in enumerate(fields):
+        pc = field['PC']
+        require(index == field['position'] and block(pc - 2) == _load_slot(216) + _save_slot(224)
+                and block(pc - 1) == constant(index, 232), 'Different duplicated array or property index')
+        _field(block(pc), start + spans[pc][1], symbols, uid, field, failure)
+    pc = request['PC']
+    _builder(block(pc), start + spans[pc][1], uid, request, call, failure)
+    result = spans[pc + 3][2]
+    require(not block(pc + 3) and result + start + 15 == failure
+            and body[result:result + 15] == hx('c78424 10010000') + _word(pc + 4) + hx('33c0 eb0c'),
+            'Expected discarded builder result and void return')
+    return dict(proof, fields=fields, builder=call, original_argument=1, array_type=array['id'])
