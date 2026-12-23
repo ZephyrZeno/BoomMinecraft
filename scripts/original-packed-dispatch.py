@@ -5,6 +5,8 @@ adapter can also be called by a new body, including at repeated offsets. Use
 the original instructions to enumerate both groups before checking the PE.
 """
 import importlib.util
+import re
+import struct
 from pathlib import Path
 
 
@@ -16,6 +18,7 @@ def _load(name):
 
 
 SOURCE = _load('original-call-adapter-selection')
+CALLS = _load('original-method-call-plan')
 PACKED = _load('original-packed-calls')
 LINK = _load('original-dispatch-adapters-linked')
 TABLE = _load('original-mixed-dispatch-source')
@@ -41,7 +44,10 @@ def _positions(methods):
 
 def plan(methods, previous, current, additions, new_positions):
     """Partition original dispatch calls without changing the selected receiver sets."""
-    positions = _positions(methods)
+    return _partition(methods, previous, current, additions, new_positions, _positions(methods))
+
+
+def _partition(methods, previous, current, additions, new_positions, positions):
     names = {p['label'] for p in positions}
     require(names, 'No virtual or interface calls')
     bound, replayed = SOURCE.requests(methods, sorted(names))
@@ -89,3 +95,82 @@ def verify(image, symbols, coff, methods, dispatch):
             'Incomplete linked dispatch coverage')
     return dict(verified=True, calls=calls, checked_calls=checked, summary=summary,
                 new_calls=dispatch['new_calls'], reused_calls=dispatch['reused_calls'], execution_inferred=False)
+
+
+def expanded(sources, request, methods, previous, current, additions, new_positions):
+    """Separate direct calls only after member resolution against the original classes."""
+    labels = {b['label'] for m in methods for b in m['bindings'] if b['kind'] == 'virtual_dispatch'}
+    sites = {name: current['selected_dispatch_sites'][name] for name in labels}
+    paths = CALLS.expanded(sources, request, methods, sites, previous['selected_methods'],
+                           additions['selected_methods'])
+    steps = [step for m in methods for step in paths[m['UID']]]
+    dynamic = [step for step in steps if step['kind'] in ('interface-dispatch', 'virtual-dispatch')]
+    positions = [{k: step[k] for k in ('caller', 'PC', 'end_PC', 'opcode', 'label')} for step in dynamic]
+    dispatch = _partition(methods, previous, current, additions, new_positions, positions)
+    require(labels == dispatch['sites'].keys(), 'Unused dispatch binding')
+    for step in steps:
+        if step['kind'] in ('selected', 'original-code'):
+            key = str(step['target'])
+            source = previous if step['kind'] == 'selected' else additions
+            require(source['selected_methods'][key] == current['selected_methods'].get(key),
+                    'Changed direct method selection')
+    return dict(dispatch=dispatch, steps=steps)
+
+
+def _check_targets(image, symbols, coff, calls):
+    """Match each invoke to its object bytes, including local calls resolved by ML64."""
+    relocations = {}
+    for sid, section in coff.sections.items():
+        if not section['flags'] & 0x20000000:
+            continue
+        for pos, kind, width, sym in coff.relocations(section):
+            if re.fullmatch(r'boom_m[0-9]+|boom_batch_call_[0-9]+_[0-9]+_[0-9]+', sym[0]):
+                require(kind == width == 4 and (sid, pos) not in relocations, 'Invalid method relocation')
+                relocations[sid, pos] = sym[0]
+
+    local = []
+    seen = set()
+    for call in calls:
+        body = f"boom_m{call['caller']}_body"
+        name, offset, sid, *_ = coff.public[body]
+        section = coff.sections[sid]
+        base = symbols[body] - offset
+        addr, target = call['call_RVA'], call['label']
+        at = addr - base
+        require(name == body and addr >= symbols[body] and section['flags'] & 0x20000000
+                and 0 <= at <= section['size'] - 5 and (sid, at) not in seen,
+                'Call outside object code or repeated')
+        seen.add((sid, at))
+        raw = coff.bytes(section, at, 5)
+        linked = image.at(addr, 5)
+        require(raw[0] == linked[0] == 0xe8
+                and addr + 5 + struct.unpack_from('<i', linked, 1)[0] == symbols[target],
+                'Linked invoke differs from resolved target')
+        symbol = relocations.pop((sid, at + 1), None)
+        if symbol is not None:
+            require(symbol == target and raw[1:] == bytes(4), 'Wrong method relocation or addend')
+        else:
+            # A call to a peer in this code section has no external relocation.
+            entry = coff.public.get(target)
+            require(call['kind'] == 'original-code' and entry and entry[0] == target and entry[2] == sid
+                    and 0 <= entry[1] < section['size'] and symbols[target] == base + entry[1]
+                    and raw == linked, 'Unproven local method call')
+            local.append(addr)
+    require(not relocations, 'Unclaimed method relocation')
+    return local
+
+
+def verify_expanded(image, symbols, coff, methods, batch):
+    """Check the PC intervals in the linked frames and all dispatch and direct targets."""
+    result = verify(image, symbols, coff, methods, batch['dispatch'])
+    starts = {symbols[f"boom_m{m['UID']}_body"] for m in methods}
+    frames = [frame for frame in image.frames if frame[0] in starts]
+    calls = CALLS.DISPATCH.verify(image, symbols, dict(runtime_functions=frames), batch['steps'])
+    adapters = {(r['caller'], r['PC']): r['call_RVA'] for r in result['calls']}
+    dynamic = {(r['caller'], r['PC']): r['call_RVA'] for r in calls
+               if r['kind'] in ('interface-dispatch', 'virtual-dispatch')}
+    require(adapters == dynamic, 'Linked adapter lies outside the original invoke interval')
+    local = _check_targets(image, symbols, coff, calls)
+    direct = [r for r in calls if r['kind'] in ('selected', 'original-code')]
+    require(len(direct) + len(dynamic) == len(batch['steps']), 'Incomplete mixed call coverage')
+    return dict(result, direct=direct, local_calls=local)

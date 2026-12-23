@@ -3,7 +3,11 @@ from copy import deepcopy
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
+import struct
+from types import SimpleNamespace
 import unittest
+
+from original_entry_dispatch_batch import ClassFile
 
 
 _spec = importlib.util.spec_from_file_location(
@@ -81,6 +85,109 @@ class PackedDispatch(unittest.TestCase):
         for data in (self.previous, self.selection):
             data['selected_dispatch_sites'][self.old]['class_sha256'] = 'b' * 64
         self.assertRaisesRegex(ValueError, 'Unqualified', self.plan)
+
+
+class MixedResolution(unittest.TestCase):
+    def setUp(self):
+        self.host = ClassFile('Host', 0, [(10, 'copy', '(LData;)V', 9, '2a b60001 2a b60002 b1')])
+        self.data = ClassFile('Data', 1, [(20, 'key', '()V', 17, 'b1'), (21, 'visit', '()V', 1, 'b1')])
+        self.classes = [self.host.cls, self.data.cls]
+        for cp, name in enumerate(('key', 'visit'), 1):
+            self.host.refs[cp] = dict(owner='Data', name=name, descriptor='()V', interface=False)
+        selected = {'20': self.data.selection(0)}
+        source = D.CALLS.SOURCE
+        start = source._method(self, self.host.cls, 0, selected)[0]
+        self.request = source.discover_roots(self, dict(selected_methods=selected), [start])
+        self.request['dispatch_rows_pruned'] = False
+        label = 'boom_batch_call_0_2_182'
+        digest = self.host.cls['origin']['sha256']
+        binding = dict(label=label, caller_class=0, opcode=182, constant=2, resolved_method=21,
+                       descriptor='()V', dispatch=dict(interface=False, symbolic_owner=1, receiver_constraint=1))
+        code = self.host.bodies[0]
+        self.method = dict(self.host.methods[0], UID=10, Class=0, Class_SHA256=digest, Code_hex=code.hex(),
+                           Code_SHA256=sha256(code).hexdigest(), emitted_PCs=[0, 1, 4, 5, 8],
+                           bindings=[dict(binding, caller_method=10, kind='virtual_dispatch')])
+        site = dict(binding, class_sha256=digest, caller_methods=[10], diagnostic=None, table=3)
+        table = dict(id=3, resolved_method=21, interface=False, diagnostic=None, rows=[])
+        self.previous = dict(selected_methods=selected, selected_dispatch_sites={label: site},
+                             selected_dispatch_tables={'3': table})
+        self.added = dict(selected_methods={'10': self.host.selection(0)})
+        self.current = deepcopy(self.previous)
+        self.current['selected_methods'].update(self.added['selected_methods'])
+
+    def raw(self, cls):
+        return (self.host, self.data)[cls['id']]
+
+    def lookup(self, loader, name):
+        if loader == 'bootstrap':
+            return next((row for row in self.classes if row['name'] == name), None)
+
+    def expand(self):
+        return D.expanded(self, self.request, [self.method], self.previous, self.current, self.added, [])
+
+    def test_final_and_dynamic_with_same_opcode(self):
+        plan = self.expand()
+        self.assertEqual([(row['PC'], row['label']) for row in plan['steps']],
+                         [(1, 'boom_m20'), (5, 'boom_batch_call_0_2_182')])
+        self.assertEqual([p['PC'] for p in plan['dispatch']['positions']], [5])
+
+    def test_direct_target_changed_after_projection(self):
+        self.current['selected_methods']['20']['code_sha256'] = '0' * 64
+        self.assertRaisesRegex(ValueError, 'Changed direct', self.expand)
+
+    def test_method_can_now_be_overridden(self):
+        self.data.methods[0]['access'] = 1
+        self.assertRaises(ValueError, self.expand)
+
+
+class MixedObject(unittest.TestCase):
+    def setUp(self):
+        self.symbols = dict(boom_m1_body=108, boom_m2=144, boom_m3=300)
+        self.calls = [dict(caller=1, label='boom_m2', call_RVA=110, kind='original-code'),
+                      dict(caller=1, label='boom_m3', call_RVA=121, kind='selected')]
+        self.sections = {1: dict(flags=0x60000020, size=60)}
+        self.public = dict(boom_m1_body=('boom_m1_body', 8, 1), boom_m2=('boom_m2', 44, 1))
+        self.moves = [(22, 4, 4, ('boom_m3',))]
+        self.raw = {10: struct.pack('<Bi', 0xe8, 29), 21: struct.pack('<Bi', 0xe8, 0)}
+        self.linked = {110: self.raw[10], 121: struct.pack('<Bi', 0xe8, 174)}
+        self.coff = SimpleNamespace(sections=self.sections, public=self.public,
+                                    bytes=lambda section, pos, size: self.raw[pos][:size],
+                                    relocations=lambda section: self.moves)
+        self.image = SimpleNamespace(at=lambda addr, size: self.linked[addr][:size])
+
+    def check(self):
+        return D._check_targets(self.image, self.symbols, self.coff, self.calls)
+
+    def test_same_section_and_external(self):
+        self.assertEqual(self.check(), [110])
+
+    def test_local_displacement_mismatch(self):
+        self.raw[10] = struct.pack('<Bi', 0xe8, 28)
+        self.assertRaisesRegex(ValueError, 'local method', self.check)
+
+    def test_local_symbol_in_another_section(self):
+        self.public['boom_m2'] = ('boom_m2', 44, 2)
+        self.assertRaisesRegex(ValueError, 'local method', self.check)
+
+    def test_wrong_external_addend(self):
+        self.raw[21] = struct.pack('<Bi', 0xe8, 1)
+        self.assertRaisesRegex(ValueError, 'addend', self.check)
+
+    def test_misdirected_linked_call(self):
+        self.linked[121] = struct.pack('<Bi', 0xe8, 173)
+        self.assertRaisesRegex(ValueError, 'resolved target', self.check)
+
+    def test_repeated_relocation(self):
+        self.moves *= 2
+        self.assertRaisesRegex(ValueError, 'Invalid method relocation', self.check)
+
+    def test_extra_unclaimed_target(self):
+        self.moves.append((35, 4, 4, ('boom_m4',)))
+        self.assertRaisesRegex(ValueError, 'Unclaimed', self.check)
+
+    def test_reused_target_must_have_relocation(self):
+        self.moves.clear()
+        self.assertRaisesRegex(ValueError, 'local method', self.check)
 
 
 if __name__ == '__main__':
