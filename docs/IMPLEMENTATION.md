@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 注册表迭代器的接口分派（v1389）
+
+[Function 分派检查](../scripts/normal-lambda-function-link.py)按原始声明和接收类型的继承关系找出 11 张需要扩展的表。核对原有 443,844 行后，每张表都追加了接收类型 117285。Guava 和 JDK 的 `Function.apply` 均指向生成的汇编方法 552372。重建字段信息时，已有的带捕获字段的类继续使用原来的布局校验。
+
+从原版 `Main` 上次使用的 118,114 个方法出发，候选清单增加了 110 个普通方法、44 个构造方法和 8 个静态初始化方法。另有一个生成类及其 3 个方法。新接入的 6 个 `hasNext()` 和 `next()` 实现覆盖数组、单元素和空迭代器。两处 `next()` 内部调用按实际接收类型分派给对应的 `hasNext()`，原有的 6 条缺失诊断已移除。
+
+本次隔离链接替换 31 个目标文件并增加 13 个，共核对 1,783 个目标文件。普通静态引用根从 74,557 个增至 74,585 个，另为回调工厂增加 1 个初始化失败引用。尚未接入的 4 个 `ObjectImmutableList.<clinit>` 动态调用保留明确的失败诊断。仍需同步其余运行时表并从原版入口验证。
+
+[新增 14 项测试](../tests/normal_lambda_function_link.py)。专项测试 783 项、回归测试 6,159 项全部通过，两组有重叠。原生遍历结果与类初始化限制见[启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 注册表迭代器和无捕获的 Function（v1388）
 
 [汇编生成器](../scripts/normal-lambda-function-instance-runtime.py)核对同一常量的全部调用位置，为无捕获的 Guava `Function` 生成构造方法、工厂和 `apply`。调用时按原有接口分派表查找接收对象的实现，并校验类加载器约束。原版 `Holder::value` 在本次测试中分派到 `Holder.Reference.value()`。

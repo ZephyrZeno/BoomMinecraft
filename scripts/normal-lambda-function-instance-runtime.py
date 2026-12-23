@@ -187,7 +187,14 @@ def check_bindings(record, bindings, normal):
     return CONSUMERS._bindings(record, bindings, normal)
 
 
+RETAINED = _load('original-private-scalar-runtime')
+
+
 def checked_layout(record, declarations):
+    # Field metadata is rebuilt for the complete retained class namespace.
+    # Only this rule guarantees a class without capture fields.
+    if record['contract']['rule'] != SOURCE.RULE:
+        return RETAINED.checked_layout(record, declarations)
     blob = M.A.checked(record['class_file']).read_bytes()
     semantics(blob, record['contract'], record)
     PROFILE.member_layout(record)
