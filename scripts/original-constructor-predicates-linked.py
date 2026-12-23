@@ -1,6 +1,8 @@
 """Verify constructor queries and their shared virtual calls in one Win64 image."""
+from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import struct
 
 
 def _load(name):
@@ -132,3 +134,103 @@ def verify(image, symbols, material, assembly, methods, calls, current, host, ho
     adapters = LINK.ADAPTERS.verify(image, symbols, linked, sites)
     dispatch = LINK.ENTRIES.TABLES.verify_linked(image, symbols, tables, sites)
     return dict(verified=True, linked=linked, adapters=adapters, dispatch=dispatch, execution_inferred=False)
+
+
+def _constant_body(body, start, symbols, assembly, method, root):
+    """Bind iconst_0 or iconst_1 and ireturn to the same slot in the linked method."""
+    uid = method['UID']
+    code = bytes.fromhex(method['Code_hex'])
+    require(uid == root['UID'] and method['Class'] == root['ClassID']
+            and method['Class_SHA256'] == root['origin']['sha256']
+            and method['name'] == root['name'] and method['descriptor'] == root['descriptor']
+            and method['descriptor'].endswith(')Z') and method['access'] == root['access']
+            and not method['access'] & 0x52a and not root['already_selected_Code']
+            and code in (b'\x03\xac', b'\x04\xac') and root['Code_length'] == len(code)
+            and sha256(code).hexdigest() == root['Code_SHA256'] == method['Code_SHA256']
+            and method['max_stack'] == 1 and method['max_locals'] >= 1
+            and method['emitted_PCs'] == [0, 1] and not method['original_handlers']
+            and not method['bindings'] and not method['deferred_types'], 'Wrong original predicate')
+    _, lo, hi = STEPS._trace(body, uid, method['emitted_PCs'], assembly)[0]
+    value = code[0] - 3
+    slot = 192 + 8 * method['max_locals']
+    trace, spill = slot + 8, slot + 56
+    hx = bytes.fromhex
+
+    def memory(op, offset):
+        return hx(op) + struct.pack('<I', offset)
+
+    marker = memory('c78424', trace + 24)
+    require(lo >= 11 and body[lo-11:lo] == marker + bytes(4)
+            and body[lo:hi] == memory('48c7c0', value) + memory('48898424', slot),
+            'Different linked boolean constant')
+    tail = marker + struct.pack('<I', 1) + memory('8b8424', slot) + hx('83e001 eb0c')
+    require(body.startswith(tail, hi), 'Wrong predicate return slot or normalization')
+    expected = bytearray(hx('488b4c2430'))
+    throw = hi + len(tail)
+
+    def relative(prefix, name):
+        expected.extend(hx(prefix))
+        target = symbols[name]
+        require(target > 0, 'Missing predicate runtime symbol')
+        expected.extend(struct.pack('<i', target - (start + throw + len(expected) + 4)))
+
+    relative('e8', 'boom_exception_materialize')
+    expected.extend(hx('33c0') + memory('48898424', spill))
+    relative('488d0d', 'boom_trace_pool')
+    expected.extend(memory('488d9424', trace) + hx('4c8b442430'))
+    relative('e8', 'boom_trace_leave')
+    expected.extend(memory('488b8424', spill) + hx('4c8b542430 41ff4a0c eb'))
+    at = throw + len(expected)
+    require(at < len(body) and body[throw:at] == expected, 'Wrong exception or return spill')
+    end = at + 1 + struct.unpack_from('<b', body, at)[0]
+    frame = ((slot + 64 + 15) & ~15) + 8
+    require(at < end and body[end:] == memory('4881c4', frame) + b'\xc3'
+            and body.startswith(memory('4881ec', frame)), 'Wrong predicate return frame')
+    return dict(UID=uid, value=value, constant_RVA=start+lo, return_RVA=start+hi)
+
+
+def _predicate_rows(request, methods, table):
+    """Match the receiver sets exactly, including rows that share an inherited method."""
+    roots = {m['UID']: m for m in request['original_method_roots']}
+    groups = request['predicate_receivers']
+    require(request['verified'] and not request['dispatch_rows_pruned'] and not request['execution_inferred']
+            and table['id'] == request['table'] and not table['interface'] and table['diagnostic'] is None
+            and len(roots) == len(request['original_method_roots']) == len(methods) == len(groups) > 0
+            and set(roots) == {m['UID'] for m in methods}
+            and list(roots) == [g['UID'] for g in groups] == request['direct_method_ids']
+            and request['observed_method'] == next(iter(roots)), 'Different predicate batch')
+    by_method = {uid: [] for uid in roots}
+    seen = set()
+    for row in table['rows']:
+        cid, uid = row['receiver'], row['target']
+        require(cid not in seen, 'Duplicate predicate receiver')
+        seen.add(cid)
+        if not row['error'] and uid in roots:
+            by_method[uid].append(cid)
+    require(all(g['receivers'] and sorted(by_method[g['UID']]) == g['receivers'] for g in groups),
+            'Changed predicate receiver set')
+    return roots
+
+
+def verify_constants(image, symbols, material, assembly, methods, current, request, host, host_assembly, incoming):
+    """Verify both the constructor's retained virtual call and each newly compiled predicate."""
+    label = request['site']
+    site = current['selected_dispatch_sites'][label]
+    table = current['selected_dispatch_tables'][str(request['table'])]
+    roots = _predicate_rows(request, methods, table)
+    require(len(incoming) == 1 and incoming[0]['label'] == label and site['table'] == table['id']
+            and host['UID'] in site['caller_methods'] and site['opcode'] == incoming[0]['opcode'] == 182
+            and all(r['descriptor'] == site['descriptor'] for r in roots.values()),
+            'Different incoming predicate call')
+    linked = verify(image, symbols, material, assembly, methods, {uid: [] for uid in roots},
+                    current, host, host_assembly, incoming)
+    frames = {lo: hi for lo, hi, _ in material['runtime_functions']}
+    bodies = []
+    for method in methods:
+        uid = method['UID']
+        start = symbols[f'boom_m{uid}_body']
+        size = frames[start] - start
+        require(size > 0 and image.virtual_section(start, size)['flags'] & 0xa0000000 == 0x20000000,
+                'Missing executable predicate body')
+        bodies.append(_constant_body(image.at(start, size), start, symbols, assembly, method, roots[uid]))
+    return dict(linked, predicates=bodies, receivers=sum(len(g['receivers']) for g in request['predicate_receivers']))

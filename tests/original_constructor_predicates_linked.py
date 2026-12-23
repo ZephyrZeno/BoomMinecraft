@@ -1,5 +1,7 @@
 """Check constructor dispatch evidence before accepting linked query batches."""
 from copy import deepcopy
+from hashlib import sha256
+from struct import pack
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
@@ -161,6 +163,102 @@ class SelectorCalls(unittest.TestCase):
         self.fx.selection['selected_methods']['22'] = self.fx.grid.selection(1)
         with self.assertRaises(ValueError):
             self.plan()
+
+
+class PredicateConstants(unittest.TestCase):
+    def setUp(self):
+        self.root = dict(UID=8, ClassID=2, name='flag', descriptor='(LX;)Z', access=4, Code_length=2,
+                         already_selected_Code=False, origin=dict(sha256='c' * 64))
+        self.method = dict(UID=8, Class=2, name='flag', descriptor='(LX;)Z', access=4, Class_SHA256='c' * 64,
+                           max_stack=1, max_locals=2, emitted_PCs=[0, 1], original_handlers=[],
+                           deferred_types=[], bindings=[])
+        self.request = dict(verified=True, table=19, direct_method_ids=[8], observed_method=8,
+                            original_method_roots=[self.root], dispatch_rows_pruned=False,
+                            execution_inferred=False, predicate_receivers=[dict(UID=8, receivers=[3, 4])])
+        self.table = dict(id=19, interface=False, diagnostic=None, rows=[
+            dict(receiver=3, target=8, error=0), dict(receiver=4, target=8, error=0),
+            dict(receiver=5, target=9, error=0), dict(receiver=6, target=None, error=14)])
+        self.start = 0x4000
+        self.symbols = dict(boom_exception_materialize=0x7000, boom_trace_pool=0x8000, boom_trace_leave=0x9000)
+        self.asm = ''.join(f'boom_m8_body_L{pc}:\n    mov DWORD PTR [rsp+240], {pc}\n' for pc in (0, 1))
+        self.build(1)
+
+    def build(self, value):
+        code = bytes([3 + value, 172])
+        self.method.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest())
+        self.root['Code_SHA256'] = self.method['Code_SHA256']
+        hx = bytes.fromhex
+        body = bytearray.fromhex('4881ec 18010000 c78424 f0000000 00000000 48c7c0')
+        body += pack('<I', value)
+        body += hx('48898424 d0000000 c78424 f0000000 01000000 8b8424 d0000000 83e001 eb0c 488b4c2430 e8')
+        body += pack('<i', 0x7000 - self.start - len(body) - 4)
+        body += hx('33c0 48898424 08010000 488d0d')
+        body += pack('<i', 0x8000 - self.start - len(body) - 4)
+        body += hx('488d9424 d8000000 4c8b442430 e8')
+        body += pack('<i', 0x9000 - self.start - len(body) - 4)
+        body += hx('488b8424 08010000 4c8b542430 41ff4a0c eb1e') + bytes(30) + hx('4881c4 18010000 c3')
+        self.body = body
+
+    def verify(self):
+        roots = L._predicate_rows(self.request, [self.method], self.table)
+        return L._constant_body(self.body, self.start, self.symbols, self.asm, self.method, roots[8])
+
+    def test_both_constant_results(self):
+        before = deepcopy(self.table)
+        for value in (0, 1):
+            self.build(value)
+            self.assertEqual(self.verify()['value'], value)
+        self.assertEqual(self.table, before)
+
+    def test_wrong_constant_or_result(self):
+        for pattern in ('48c7c0 01000000', '48898424 d0000000', '8b8424 d0000000', '83e001',
+                        'eb0c', '48898424 08010000', '488b8424 08010000', 'eb1e', '4881c4 18010000'):
+            with self.subTest(code=pattern):
+                data = bytes.fromhex(pattern)
+                pos = self.body.index(data) + len(data) - 1
+                self.body[pos] ^= 1
+                self.assertRaises(ValueError, self.verify)
+                self.body[pos] ^= 1
+
+    def test_different_reference_or_code(self):
+        for change in (dict(UID=11), dict(Class=3), dict(name='other'), dict(access=9),
+                       dict(descriptor='(LX;)I'), dict(Code_hex='05ac'), dict(Code_SHA256='d' * 64),
+                       dict(Class_SHA256='d' * 64), dict(emitted_PCs=[0, 2]), dict(max_stack=2),
+                       dict(max_locals=1), dict(original_handlers=[1]), dict(bindings=[1])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                L._constant_body(self.body, self.start, self.symbols, self.asm,
+                                 dict(self.method, **change), self.root)
+
+    def test_wrong_runtime_reference(self):
+        for name in self.symbols:
+            with self.subTest(symbol=name):
+                self.symbols[name] += 4
+                self.assertRaises(ValueError, self.verify)
+                self.symbols[name] -= 4
+
+    def test_duplicate_receiver(self):
+        self.table['rows'].append(self.table['rows'][0])
+        self.assertRaises(ValueError, self.verify)
+
+    def test_wrong_implementation(self):
+        self.table['rows'][0]['target'] = 9
+        self.assertRaises(ValueError, self.verify)
+
+    def test_lost_dispatched_receiver(self):
+        self.request['predicate_receivers'][0]['receivers'].pop()
+        self.assertRaises(ValueError, self.verify)
+
+    def test_error_row_cannot_count_as_implementation(self):
+        self.table['rows'][1]['error'] = 14
+        self.assertRaises(ValueError, self.verify)
+
+    def test_extra_body(self):
+        self.assertRaises(ValueError, L._predicate_rows, self.request, [self.method, self.method], self.table)
+
+    def test_unobserved_or_pruned_table(self):
+        for change in (dict(observed_method=7), dict(dispatch_rows_pruned=True), dict(execution_inferred=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                L._predicate_rows(dict(self.request, **change), [self.method], self.table)
 
 
 if __name__ == '__main__':
