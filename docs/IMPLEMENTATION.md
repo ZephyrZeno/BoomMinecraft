@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 混合调用核对与共享的接口方法引用（v1387）
+
+[调用检查工具](../scripts/original-linked-invocations.py)从已解析的原始指令收集每个方法的入口、方法体、直接调用目标、虚调用入口和接收类型约束。对分派表逐行收集目标，保留数组默认目标、编号为零的目标和错误记录。若已生成的类扩展了表，工具会重建并校验对应的汇编摘要，原始选择保持不变。随后按字节码偏移对照对象文件和链接后的指令，核对入口、约束和整张分派表。[测试](../tests/original_linked_invocations.py)覆盖了直接调用和混合调用。
+
+实测用例为 `LavaFluid$Flowing.createFluidStateDefinition`。偏移 2 的 `invokespecial` 从 `LavaFluid` 向上解析到 `FlowingFluid`。偏移 16 的 `invokevirtual` 通过新入口调用 `StateDefinition.Builder.add`。两处链接目标均与原始解析结果一致。
+
+[接口方法引用的翻译规则](../scripts/normal-lambda-function-instance-source.py)支持无捕获的 Guava `Function`，由唯一的输入参数提供接收对象。翻译器检查 Guava 和 JDK 的两份 `apply` 声明、Guava 重声明的 `equals` 及继承的 `Object.equals`。同一常量对应的每条原始指令都要保留。生成的 `apply` 先按具体参数类型进行必要的转换，再执行 `invokeinterface`。不直接调用抽象声明。
+
+原版 `MappedRegistry.iterator` 的偏移 9 和 `entrySet` 的偏移 4 共用常量池项 370。两处都引用 `Holder::value`。已核对生成类中的 `Holder.Reference` 类型转换、接口调用和返回指令，并在现有程序中核对 26 个相关调用入口及分派表的 3 条记录。仍有一个目标保留缺失诊断。生成的类用于编译，工厂及其元数据尚未装入原生程序。[测试](../tests/normal_lambda_function_instance_source.py)覆盖共享调用位置、类型、声明及生成指令变化。
+
 ## 单条目映射的查找与原生程序重建（v1386）
 
 `SingletonImmutableBiMap.get(Object)` 在字节码偏移 5 调用 `Object.equals(Object)`。同一个调用位置可能遇到多种键类型。编译器为它新增调用入口和接收类型约束，复用原有分派表。已在链接后的原生程序中核对调用指令、目标地址、约束和全部 54,218 条表记录。仍缺少实现的目标继续保留诊断。
