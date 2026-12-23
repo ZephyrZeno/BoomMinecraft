@@ -1,6 +1,8 @@
 """Generated callback identities are checked independently of the assembly writer."""
 from copy import deepcopy
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from management_library import load
 from original_captured_factories import OBJECT, SET, consumer, interface_plan, private_supplier
@@ -327,3 +329,108 @@ class ConstructorCallbacks(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StaticReferenceActions(unittest.TestCase):
+    def setUp(self):
+        self.static = META.M.STATIC.F.OLD.F
+        self.record, self.bindings, self.normal = fixture(False)
+        p = self.record['contract']
+        digest = 'd' * 64
+        p['host']['origin'] = dict(source_id='library', loader='app', sha256=digest)
+        p['implementation'].update(interface=True)
+        p['implementation_member'].update(source_id='library', loader='app', class_sha256=digest)
+        p.update(action_interface_owner=True, access_proof='same_original_lookup_host',
+                 ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False, class_sha256=digest))
+        types = self.normal['per_record']['10']['type_ids']
+        p['reference_loader_constraints'] = [
+            dict(descriptor=t, host_type_id=types[t], declaring_loader_type_id=types[t])
+            for t in p['implementation_arguments']]
+        self.plan = p
+
+    def test_static_interface_action_preserves_class_reference_kind(self):
+        verify = load('verify-normal-lambda-shared-cp-source')
+        for flag in (True, False):
+            p = deepcopy(self.plan)
+            p['implementation']['interface'] = p['action_interface_owner'] = flag
+            self.assertTrue(self.static.reference_action(p))
+            self.assertTrue(META._supported(p))
+            blob = self.static.generated_class(p)
+            self.assertEqual(verify.semantics(blob, p)['invocation_opcode'], 184)
+            p['implementation']['interface'] = not flag
+            self.assertFalse(META._supported(p))
+            with self.assertRaises((ValueError, AssertionError)):
+                verify.semantics(blob, p)
+
+    def test_static_reference_action_checks_capture_and_argument_loaders(self):
+        self.assertEqual(META.check_bindings(self.record, self.bindings, self.normal), self.bindings)
+        for i in range(len(self.plan['implementation_arguments'])):
+            for key in ('host_type_id', 'declaring_loader_type_id'):
+                record = deepcopy(self.record)
+                record['contract']['reference_loader_constraints'][i][key] += 1
+                with self.subTest(i=i, key=key), self.assertRaises(ValueError):
+                    META.check_bindings(record, self.bindings, self.normal)
+        row = self.plan['reference_loader_constraints'][-1]
+        row.update(host_type_id=5, declaring_loader_type_id=5)
+        with self.assertRaises(ValueError):
+            META.check_bindings(self.record, self.bindings, self.normal)
+
+    def test_static_reference_action_rejects_wrong_owner_or_access(self):
+        for field, value in [('access', 2), ('access', 0x108), ('access', 0x408), ('code_sha256', None),
+                             ('class_id', 9), ('loader', 'other'), ('source_id', 'other'),
+                             ('owner', 'p/Other'), ('class_sha256', 'f' * 64)]:
+            p = deepcopy(self.plan)
+            p['implementation_member'][field] = value
+            with self.subTest(field=field, value=value):
+                self.assertFalse(META._supported(p))
+        for key in ('CallerSensitive', 'signature_polymorphic'):
+            p = deepcopy(self.plan)
+            p['ordinary_target'][key] = True
+            self.assertFalse(self.static.domain(p))
+
+    def test_static_reference_action_rejects_wrong_signature(self):
+        for field, value in [('sam_result', 'I'), ('instantiated_result', OBJECT),
+                             ('implementation_result', 'Z'), ('sam_descriptor', '()V'),
+                             ('factory_descriptor', '()Ljava/lang/Runnable;'),
+                             ('instantiated_arguments', [OBJECT]), ('implementation_arguments', []),
+                             ('reference_loader_constraints', []), ('captures', ['I'])]:
+            with self.subTest(field=field):
+                self.assertFalse(META._supported(dict(self.plan, **{field: value})))
+        p = deepcopy(self.plan)
+        p['implementation']['reference_kind'] = 5
+        self.assertFalse(META._supported(p))
+
+    def test_action_marshal_limits(self):
+        for count in (14, 15):
+            captures = [SET] * count
+            p = deepcopy(self.plan)
+            fields = consumer(captures)
+            for name in ('captures', 'factory_descriptor', 'implementation_arguments'):
+                p[name] = fields[name]
+            for name in ('implementation', 'implementation_member'):
+                p[name]['descriptor'] = fields[name]['descriptor']
+            constraints = p['reference_loader_constraints']
+            p['reference_loader_constraints'] = [constraints[0]] * count + constraints[2:]
+            self.assertEqual(self.static.reference_action(p), count == 14)
+
+    def test_module_reference_uses_its_own_access_check(self):
+        assembly = load('normal-lambda-static-module-cohort-assembly')
+        plan = deepcopy(self.plan)
+        plan.pop('action_interface_owner')
+        plan.update(rule=assembly.F.M.RULE, sam_result=OBJECT, instantiated_result=OBJECT,
+                    implementation_result=OBJECT)
+        plan['sam_descriptor'] = plan['sam_descriptor'][:-1] + OBJECT
+        plan['instantiated_descriptor'] = plan['instantiated_descriptor'][:-1] + OBJECT
+        for k in ('implementation', 'implementation_member'):
+            plan[k]['descriptor'] = plan[k]['descriptor'][:-1] + OBJECT
+        sources = SimpleNamespace(classes={3: {}, 4: {}})
+
+        def boundary(*args):
+            self.assertIs(args[0], sources)
+            self.assertEqual(args[-1], OBJECT)
+            raise LookupError('reached module boundary')
+
+        with patch.object(assembly.F, 'verify_contract'), patch.dict(
+                assembly._body.__globals__, module_boundary=boundary):
+            with self.assertRaisesRegex(LookupError, 'reached module boundary'):
+                assembly._body(dict(contract=plan), sources)

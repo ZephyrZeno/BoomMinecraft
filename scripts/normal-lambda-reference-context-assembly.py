@@ -34,7 +34,8 @@ def body(generated, sources):
               'Original ordinary static reference contract required')
     F.verify_contract(sources, original)
     int_callback = original['sam_result'] == 'I' and (F.reference_to_int(original) or F.static_comparator(original))
-    void_callback = handler or (original['sam_result'] == 'V' and (
+    action = original['sam_result'] == 'V' and F.reference_action(original)
+    void_callback = action or handler or (original['sam_result'] == 'V' and (
         F.reference_consumer(original) or F.captured_consumer(original) or F.captured_biconsumer(original)))
     try:
         host = sources.classes[original['host']['class_id']]
@@ -49,6 +50,10 @@ def body(generated, sources):
         # Existing contracts outside the ordinary exact-static access domain
         # retain their previous renderer and its separately stated scope.
         return STATIC.body(generated, sources)
+    if action:
+        check(all(original[key] == value for key, value in boundary.items())
+              and bool(target['access'] & 0x200) == original['action_interface_owner'],
+              'Static action declaration or loader boundary changed')
     if boundary['ordinary_target']['CallerSensitive']:
         check(not (void_callback or int_callback), 'Caller-sensitive callback')
         return STATIC.body(generated, sources)

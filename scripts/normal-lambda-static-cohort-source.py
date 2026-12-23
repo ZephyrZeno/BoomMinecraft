@@ -343,7 +343,55 @@ def interface_initializer_action(plan):
             and plan['ordinary_target']['signature_polymorphic'] is False)
 
 
+def _action_signature(plan):
+    """Single-site static void calls with only reference captures and arguments."""
+    if (plan.get('rule') != C.RULE or plan.get('sam_result') != 'V'
+            or plan.get('instantiated_result') != 'V' or plan.get('implementation_result') != 'V'):
+        return False
+    captures, erased, args = plan['captures'], plan['sam_arguments'], plan['instantiated_arguments']
+    handle, member = plan['implementation'], plan['implementation_member']
+    target = captures + args
+    return (len(captures) <= 15 and len(erased) == len(args) <= 15 and len(target) <= 16
+            and all(C.reference(t) for t in captures + erased + args)
+            and plan['implementation_arguments'] == target
+            and plan['factory_descriptor'] == '(' + ''.join(captures) + ')L' + plan['interface']['name'] + ';'
+            and plan['sam_descriptor'] == '(' + ''.join(erased) + ')V'
+            and plan['instantiated_descriptor'] == '(' + ''.join(args) + ')V'
+            and handle['reference_kind'] == 6 and type(handle['interface']) is bool
+            and handle['descriptor'] == member['descriptor'] == '(' + ''.join(target) + ')V'
+            and all(handle[k] == member[k] for k in ('name', 'owner'))
+            and member['access'] & 0x508 == 8 and bool(member['code_sha256']))
+
+
+def reference_action(plan):
+    """Preserve the Class vs InterfaceMethodref tag and original access proof."""
+    if 'action_interface_owner' not in plan:
+        return False
+    try:
+        host, member, proof = plan['host'], plan['implementation_member'], plan['ordinary_target']
+        same = host['class_id'] == member['class_id']
+        access = 'same_original_lookup_host' if same else 'same_locked_module_ordinary_member_access'
+        return (_action_signature(plan) and plan['access_proof'] == access and plan['action_interface_owner'] is plan['implementation']['interface']
+                and member['source_id'] == host['origin']['source_id']
+                and member['loader'] == host['origin']['loader']
+                and not member['name'].startswith('<') and (not member['access'] & 2 or same)
+                and (same or bool(member['access'] & 1) or
+                     host['name'].rpartition('/')[0] == member['owner'].rpartition('/')[0])
+                and (not same or (host['name'] == member['owner']
+                                  and host['origin']['sha256'] == member['class_sha256']))
+                and proof['class_sha256'] == member['class_sha256']
+                and proof['CallerSensitive'] is proof['signature_polymorphic'] is False
+                and [row['descriptor'] for row in plan['reference_loader_constraints']]
+                == plan['implementation_arguments']
+                and all(row['host_type_id'] == row['declaring_loader_type_id']
+                        for row in plan['reference_loader_constraints']))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def domain(plan):
+    if 'action_interface_owner' in plan:
+        return reference_action(plan)
     if (plan.get('interface', {}).get('name') == FUNCTION.FUNCTION or 'function_declarations' in plan):
         if not FUNCTION.matches(plan):
             return False
@@ -390,6 +438,16 @@ def site(sources,host,constant):
     else:
         params,_=C.P.signature(raw.symbol(constant)['InvokeDynamic']['descriptor'])
         plan=E.primitive_site(sources,host,constant)if any(not C.reference(t)for t in params)else H.MODULE.site(sources,host,constant)
+    # Keep existing profiles and their generated identities byte-for-byte.
+    # The original site parser already checks the metafactory, single abstract
+    # method, access, capture prefix and each erased-to-instantiated cast.
+    if not domain(plan) and _action_signature(plan):
+        member = plan['implementation_member']
+        target = sources.classes[member['class_id']]
+        interface = sources.classes[plan['interface']['class_id']]
+        boundary = E.ordinary_static_boundary(sources, host, target, member, interface,
+                                              plan['implementation_arguments'], 'V')
+        plan = dict(plan, action_interface_owner=bool(target['access'] & 0x200), **boundary)
     require(domain(plan),'Expected a supported static callback signature')
     return plan
 

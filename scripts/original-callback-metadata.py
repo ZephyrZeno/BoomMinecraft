@@ -79,6 +79,8 @@ def _supported(plan):
     kind = plan['implementation']['reference_kind']
     if kind == 8:
         return CAPTURED.reference_constructor(plan)
+    if 'action_interface_owner' in plan:
+        return M.STATIC.F.OLD.F.reference_action(plan)
     if kind == 6 and (plan.get('interface', {}).get('name') == FUNCTION.FUNCTION
                       or 'function_declarations' in plan):
         return FUNCTION.matches(plan) and CONSUMERS._reference(plan)
@@ -207,7 +209,7 @@ def check_bindings(record, bindings, normal):
     if constructor:
         require(types.get(plan['implementation_result']) == plan['implementation_member']['class_id'],
                 'Allocated class differs from the constructor owner')
-    if instance or factory or constructor:
+    if instance or factory or constructor or M.STATIC.F.OLD.F.reference_action(plan):
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])

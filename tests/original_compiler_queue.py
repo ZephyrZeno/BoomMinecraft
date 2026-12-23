@@ -98,3 +98,161 @@ class CompilerQueue(unittest.TestCase):
         budget = max(len(Q.REPLAY._encoded([r])) for r in self.jobs.values())
         with patch.object(Q.REPLAY, 'MAX_REQUEST_BYTES', budget):
             self.assertEqual([len(part) for part in self.prepare()['batches']], [1] * 6)
+
+
+    def compile(self, index, rows):
+        methods, units = [], []
+        for r in reversed(rows):
+            uid = r['method_id']
+            digest = sha256(str(uid).encode()).hexdigest()
+            methods.append(dict(UID=uid, Class=0, declared_slot=uid - 1, access=1, name=r['name'],
+                                descriptor=r['descriptor'], Class_SHA256=r['class_sha256'],
+                                Code_hex='b1', Code_SHA256=r['code_sha256'], assembly_SHA256=digest))
+            units.append(dict(UID=uid, exports=[f'boom_m{uid}', f'boom_m{uid}_body'], complete_COFF_equal=True,
+                              assembly=dict(digest=dict(sha256=digest)), canonical_assembly=dict(digest=dict(sha256=digest)),
+                              object=dict(path=f'{uid}.obj'), canonical_object=dict(path=f'{uid}-check.obj')))
+        pending = dict(verified=True, linked=False, executed=False, actual_graph_installed=False)
+        replay = dict(pending, Source_only=True, nominal_ids_unchanged=True, original_methods=methods, failed_methods=[])
+        machine = dict(pending, complete_COFF_equal=True, assembly_emitted=len(rows), units=units)
+        return replay, machine
+
+    def test_replay_mixed_partitions_in_queue_order(self):
+        plan = self.prepare()
+        before = deepcopy(plan)
+        result = Q.replay_batches(self.sources, plan, self.compile)
+        self.assertEqual(result['batch_sizes'], [4, 2])
+        self.assertEqual(result['added'], [2, 3, 4, 5, 6, 7])
+        for key in ('original_methods', 'units'):
+            self.assertEqual([m['UID'] for m in result[key]], result['added'])
+        self.assertEqual(result['origins'][3], ['method', 'callback', 'virtual'])
+        self.assertEqual(plan, before)
+        self.assertFalse(result['selection_complete'] or result['linked'] or result['executed'])
+
+    def test_late_failure_prevents_partial_candidate(self):
+        plan = self.prepare()
+        calls = []
+
+        def fail_last(index, requests):
+            calls.append(index)
+            r, m = self.compile(index, requests)
+            if index:
+                r['failed_methods'].append(r['original_methods'].pop())
+            return r, m
+
+        self.assertRaises(ValueError, Q.replay_batches, self.sources, plan, fail_last)
+        self.assertEqual(calls, [0, 1])
+        self.assertEqual(plan, self.prepare())
+
+    def test_no_unknown_or_repeated_method_before_compiling(self):
+        for key in ('origins', 'deferred', 'native', 'batches'):
+            plan = self.prepare()
+            if key == 'batches':
+                plan[key][0].append(self.jobs[4])
+            elif key == 'origins':
+                del plan[key][4]
+            else:
+                plan[key][4] = {}
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                Q.replay_batches(self.sources, plan, lambda *_: self.fail('unqualified partition'))
+
+    def test_replay_reopens_class_slot_and_code(self):
+        for field, value in [('access', 9), ('Class', 1), ('declared_slot', 0), ('Code_hex', '00b1'),
+                             ('Code_SHA256', '4' * 64), ('Class_SHA256', '6' * 64)]:
+            def corrupt(index, requests):
+                replay, machine = self.compile(index, requests)
+                replay['original_methods'][0][field] = value
+                return replay, machine
+
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                Q.replay_batches(self.sources, self.prepare(), corrupt)
+
+    def test_replay_checks_both_objects_and_assembly(self):
+        for field, value in [('UID', 2), ('complete_COFF_equal', False), ('exports', ['boom_m5']),
+                             ('canonical_assembly', dict(digest=dict(sha256='a' * 64))),
+                             ('canonical_object', dict(path='5.obj'))]:
+            def corrupt(index, requests):
+                replay, machine = self.compile(index, requests)
+                machine['units'][0][field] = value
+                return replay, machine
+
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                Q.replay_batches(self.sources, self.prepare(), corrupt)
+
+
+class NativeRepresentatives(unittest.TestCase):
+    def setUp(self):
+        origin = dict(loader='bootstrap', sha256='a' * 64)
+        owner = dict(id=0, name='p/Owner', origin=origin, access=0x31, method_ids=[12])
+        caller = dict(id=1, name='p/Caller', origin=dict(origin, sha256='b' * 64), method_ids=[17, 19])
+        self.native = dict(name='nativeCall', descriptor='()V', access=0x101)
+        self.member = dict(owner=owner['name'], name='nativeCall', descriptor='()V', interface=False)
+        self.cls = owner
+        self.codes = [bytes.fromhex('2ab60001b1'), bytes.fromhex('2ab600022ab60002b1')]
+        self.cp = [None, (10, ()), (10, ())]
+        raws = [SimpleNamespace(name=owner['name'], methods=[self.native], code=lambda m: None),
+                SimpleNamespace(name=caller['name'], methods=[dict(access=1, slot=i) for i in (0, 1)],
+                                member=lambda cp: self.member, cp=self.cp,
+                                code=lambda m: dict(bytes=self.codes[m['slot']]))]
+        self.sources = SimpleNamespace(classes=[owner, caller], raw=lambda c: raws[c['id']],
+                                       lookup=lambda loader, name: owner)
+        target = dict(id=12, name='nativeCall', descriptor='()V', stage='declaration',
+                      code_sha256=None, assembly_emitted=False, assembly_unit=None)
+        binding = dict(label='boom_m12', kind='native_declaration', caller_class=1, caller_method=17,
+                       constant=1, opcode=182, descriptor='()V', implemented=False, resolved_method=12)
+        self.first = dict(kind='method', class_id=0, method=target, source_sha256=origin['sha256'],
+                          binding=binding, symbol=binding['label'])
+        self.last = dict(self.first, binding=dict(binding, caller_method=19, constant=2))
+
+    def check(self):
+        return Q.check_frontiers(self.sources, [self.first], [self.last], [19])
+
+    def test_new_representative_checks_every_occurrence(self):
+        before = deepcopy((self.first, self.last))
+        change, = self.check()
+        self.assertEqual((change['before']['PCs'], change['after']['PCs']), ([1], [1, 5]))
+        self.assertEqual(change['after']['code_sha256'], sha256(self.codes[1]).hexdigest())
+        self.assertEqual(before, (self.first, self.last))
+
+    def test_static_native_still_needs_a_matching_original_invokestatic(self):
+        self.native['access'] |= 8
+        for row in (self.first, self.last):
+            row['binding']['opcode'] = 184
+        self.assertRaises(ValueError, self.check)
+        self.codes = [bytes.fromhex('b80001b1'), bytes.fromhex('b80002b1')]
+        self.assertEqual(self.check()[0]['after']['PCs'], [0])
+
+    def test_no_overridable_native_or_new_static_target(self):
+        self.cls['access'] &= ~0x10
+        self.assertRaises(ValueError, self.check)
+        self.native['access'] |= 0x10
+        self.assertEqual(self.check()[0]['symbol'], 'boom_m12')
+        self.last['binding']['opcode'] = 184
+        self.assertRaises(ValueError, self.check)
+
+    def test_reject_different_loader_or_symbolic_owner(self):
+        self.member['owner'] = 'p/Other'
+        self.assertRaises(ValueError, self.check)
+        self.member['owner'] = self.cls['name']
+        self.sources.lookup = lambda loader, name: dict(self.cls, id=2)
+        self.assertRaises(ValueError, self.check)
+
+    def test_changed_native_binding_or_declaration(self):
+        for name, value in [('implemented', True), ('constant', 1), ('descriptor', '(I)V'),
+                            ('resolved_method', 99), ('caller_method', 5)]:
+            changed = dict(self.last, binding=dict(self.last['binding'], **{name: value}))
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                Q.check_frontiers(self.sources, [self.first], [changed], [])
+        self.native['access'] = 1
+        self.assertRaises(ValueError, self.check)
+
+    def test_unchanged_sites_keep_multiplicity_and_native_declarations(self):
+        site = dict(kind='invokedynamic', symbol='separate')
+        check = Q.check_frontiers
+        self.assertEqual(check(self.sources, [site], [site, self.first], []), [])
+        self.assertRaises(ValueError, check, self.sources, [site, site], [site], [])
+        self.assertRaises(ValueError, check, self.sources, [self.first], [], [12])
+        self.assertRaises(ValueError, check, self.sources, [self.first], [self.last, self.last], [])
+        code = dict(kind='method', symbol='boom_m17',
+                    method=dict(id=17, stage='operand_verification', code_sha256='a' * 64))
+        self.assertEqual(check(self.sources, [code], [], [17]), [])
+        self.assertRaises(ValueError, check, self.sources, [code], [code], [17])
