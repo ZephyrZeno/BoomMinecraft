@@ -113,3 +113,92 @@ def discover(sources, selection, stop, linked, location, *, max_methods=512):
     batch['compiler_requests'] = REPLAY.requests(stop, batch)
     return dict(batch, observed_method=target['UID'], sibling_methods=[r['UID'] for r in roots[1:]],
                 parent=base['id'], table=site['table'], site=site['label'])
+
+
+def _declaration(sources, cls, signature, origin):
+    """Find the first class declaration in this archive, including an inherited implementation."""
+    seen = set()
+    while cls is not None:
+        source = cls['origin']
+        if (source.get('source_id') != origin['source_id'] or source['loader'] != origin['loader']
+                or source.get('generated') or source.get('transformed')):
+            return None
+        require(cls['id'] not in seen and not cls['access'] & 0x200
+                and sources.lookup(source['loader'], cls['name']) == cls, 'Invalid receiver hierarchy')
+        seen.add(cls['id'])
+        raw = sources.raw(cls)
+        require(raw.parent == cls['superclass'] and raw.name == cls['name']
+                and raw.access == cls['access'] and len(raw.methods) == len(cls['method_ids']),
+                'Changed original receiver or superclass')
+        hits = [i for i, method in enumerate(raw.methods)
+                if (method['name'], method['descriptor']) == signature]
+        require(len(hits) <= 1, 'Duplicate predicate declaration')
+        if hits:
+            return cls, hits[0]
+        cls = sources.lookup(source['loader'], raw.parent) if raw.parent else None
+    return None
+
+
+def constant_predicates(sources, selection, stop, linked, location, *, max_methods=512):
+    """Collect original constant boolean implementations at one verified virtual call.
+
+    Inherited targets are grouped by declaration, including a concrete method of
+    an abstract base class. Other branches keep their original dispatch entries.
+    """
+    require(type(max_methods) is int and 0 < max_methods <= REPLAY.MAX_REQUESTS, 'Invalid method limit')
+    member, site, rows = _table(sources, selection, stop, linked, location)
+    target = stop['target']
+    origin = _owner(sources, target)['origin']
+    signature = member['name'], member['descriptor']
+    require(origin.get('source_id') and signature == (target['name'], target['descriptor'])
+            and member['descriptor'].endswith(')Z') and not member['name'].startswith('<'),
+            'Expected an original virtual boolean method')
+    key = str(site['table'])
+    require(linked['sites'][site['label']] == site
+            and linked['tables'][key] == selection['selected_dispatch_tables'][key],
+            'Different linked predicate table')
+    symbolic = sources.lookup(origin['loader'], member['owner'])
+    declaration = _declaration(sources, symbolic, signature, origin)
+    require(declaration is not None, 'Missing symbolic predicate declaration')
+    owner, index = declaration
+    spec = site['dispatch']
+    require(spec['symbolic_owner'] == spec['receiver_constraint'] == symbolic['id']
+            and not spec['interface'] and spec['resolved_owner'] == owner['id']
+            and spec['resolved_index'] == index and site['resolved_method'] == owner['method_ids'][index],
+            'Different virtual predicate resolution')
+
+    pending = set(selection['unprovided_diagnostic_symbols'])
+    selected = selection['selected_methods']
+    installed = {row['class_id'] for row in selection['selected_classes'] if not row['diagnostic']}
+    methods, receivers = {}, {}
+    for cid, row in rows.items():
+        uid = row['target']
+        if row['error'] or uid is None or f'boom_m{uid}' not in pending:
+            continue
+        require(type(cid) is int and 0 <= cid < len(sources.classes) and sources.classes[cid]['id'] == cid,
+                'Invalid predicate receiver')
+        pair = _declaration(sources, sources.classes[cid], signature, origin)
+        if pair is None:
+            continue
+        cls, slot = pair
+        require(cls['method_ids'][slot] == uid and str(uid) not in selected, 'Wrong pending override')
+        if cls['id'] not in installed:
+            continue
+        item, _, code = SOURCE._method(sources, cls, slot, selected)
+        if (not code or code['handlers'] or code['bytes'] not in (b'\x03\xac', b'\x04\xac')
+                or item['access'] & 0x52a or not item['access'] & 5):
+            continue
+        require(methods.setdefault(uid, item) == item, 'Ambiguous predicate method')
+        receivers.setdefault(uid, []).append(cid)
+    observed = target['UID']
+    require(methods.get(observed) == target and len(methods) <= max_methods,
+            'Missing observed constant predicate or too many overrides')
+    order = [observed, *sorted(methods.keys() - {observed})]
+    batch = SOURCE.discover_roots(sources, selection, [methods[i] for i in order], max_methods=max_methods)
+    require(not batch['calls'] and not batch['deferred_UIDs'], 'Unexpected predicate dependencies')
+    batch.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                 observed_method=observed, direct_method_ids=order, table=site['table'], site=site['label'],
+                 predicate_receivers=[dict(UID=i, receivers=sorted(receivers[i])) for i in order],
+                 dispatch_rows_pruned=False, execution_inferred=False, actual_graph_installed=False)
+    batch['compiler_requests'] = REPLAY.requests(stop, batch)
+    return batch

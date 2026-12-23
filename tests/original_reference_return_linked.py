@@ -12,8 +12,8 @@ VALUE = 'Lpkg/Value;'
 
 
 def method_class(cid, uid, name, method, target, member, *, field=False, descriptor=VALUE,
-                 tag=None, access=None, last=176):
-    """Generate a class with one method whose sole operand refers to constant 6."""
+                 tag=None, access=None, last=176, receiver=False):
+    """Generate a class with one method returning this or using constant 6."""
     def utf(text):
         return pack('>BH', 1, len(text)) + text.encode('ascii')
 
@@ -25,15 +25,15 @@ def method_class(cid, uid, name, method, target, member, *, field=False, descrip
             + pack('>BHH', 12, 3, 4) + pack('>BHH', tag, 2, 5) + utf(name)
             + pack('>BH', 7, 7) + utf('java/lang/Object') + pack('>BH', 7, 9)
             + utf(method) + utf(typ) + utf('Code'))
-    code = bytes([178 if field else 184, 0, 6, last])
-    body = pack('>HHI', 1, locals_count, 4) + code + bytes(4)
+    code = bytes([42, last]) if receiver else bytes([178 if field else 184, 0, 6, last])
+    body = pack('>HHI', 1, locals_count, len(code)) + code + bytes(4)
     blob = (pack('>IHHH', 0xcafebabe, 0, 52, 14) + pool + pack('>5H', 33, 8, 10, 0, 0)
             + pack('>6HI', 1, access, 11, 12, 1, 13, len(body)) + body + bytes(2))
     digest = sha256(blob).hexdigest()
     cls = dict(id=cid, name=name, access=33, method_ids=[uid], origin=dict(loader='example', sha256=digest))
     row = dict(Class=cid, UID=uid, declared_slot=0, name=method, descriptor=typ, access=access,
                Class_SHA256=digest, Code_SHA256=sha256(code).hexdigest(), Code_hex=code.hex(),
-               emitted_PCs=[0, 3], max_stack=1, max_locals=locals_count, original_handlers=[])
+               emitted_PCs=[0, len(code) - 1], max_stack=1, max_locals=locals_count, original_handlers=[])
     return row, cls, blob
 
 
@@ -91,7 +91,7 @@ class OriginalPair(unittest.TestCase):
 class ReferenceFlow(unittest.TestCase):
     start = 0x5000
 
-    def fixture(self, static=False, symbols=None):
+    def fixture(self, static=False, symbols=None, *, receiver=False):
         uid, pc_slot, frame, slot, spill = (20, 224, 264, 192, 248) if static else (10, 232, 280, 200, 256)
         self.method = dict(UID=uid, max_locals=int(not static), emitted_PCs=[0, 3])
         self.symbols = {}
@@ -103,8 +103,8 @@ class ReferenceFlow(unittest.TestCase):
 
         def relative(prefix, name):
             emit(prefix)
-            address = self.symbols[name] = (symbols[name] if symbols is not None
-                                             else 0x3000 + 0x100 * len(self.symbols))
+            address = self.symbols.setdefault(name, symbols[name] if symbols is not None
+                                              else 0x3000 + 0x100 * len(self.symbols))
             self.body.extend(pack('<i', address - self.start - len(self.body) - 4))
 
         def marker(pc):
@@ -116,8 +116,24 @@ class ReferenceFlow(unittest.TestCase):
             emit(opcode)
             self.body.extend(pack('<I', offset))
 
+        if receiver:
+            self.method['emitted_PCs'] = [0, 1]
+            self.kwargs = dict(receiver=True)
+            emit('48894c2430 48c78424 d0000000 00000000 48899424 08010000')
+            emit('81790c 80000000 7218 81790c 00010000 0f83 cc000000')
+            relative('e8', 'boom_java_check_deep_stack')
+            emit('0f82 c1000000 ff410c')
+            relative('488d0d', 'boom_trace_pool')
+            stack('488d9424', 208)
+            relative('4c8d05', 'boom_trace_method10')
+            emit('4c8b4c2430')
+            relative('e8', 'boom_trace_enter')
+            emit('85c0 7417 4c8b542430 41c74204 00000000 41c74208 0a000000 eb43')
+            emit('488b9424 08010000 488b02 48898424 c0000000')
         marker(0)
-        if static:
+        if receiver:
+            stack('488b8424', 192)
+        elif static:
             self.kwargs = dict(field=dict(owner=7, symbol='boom_s7_0'))
             relative('488d0d', 'boom_class7')
             emit('488b542430')
@@ -130,7 +146,7 @@ class ReferenceFlow(unittest.TestCase):
             relative('e8', 'boom_m20')
             emit('4c8b542430 41833a00 751d')
         stack('48898424', slot)
-        marker(3)
+        marker(1 if receiver else 3)
         stack('488b8424', slot)
         emit('eb0c 488b4c2430')
         relative('e8', 'boom_exception_materialize')
@@ -142,7 +158,10 @@ class ReferenceFlow(unittest.TestCase):
         relative('e8', 'boom_trace_leave')
         stack('488b8424', spill)
         emit('4c8b542430 41ff4a0c eb1e')
-        self.body.extend(bytes(30))
+        if receiver:
+            emit('4c8b542430 41c702 0a000000 41c74204 00000000 41c74208 0a000000 33c0')
+        else:
+            self.body.extend(bytes(30))
         stack('4881c4', frame)
         emit('c3')
 
@@ -198,6 +217,105 @@ class ReferenceFlow(unittest.TestCase):
         self.assembly = self.assembly.split('boom_m10_body_L3:')[0]
         with self.assertRaises(ValueError):
             self.flow()
+
+
+class ReceiverReturn(unittest.TestCase):
+    def setUp(self):
+        self.method, self.cls, self.blob = method_class(
+            1, 10, 'pkg/Value', 'self', 'pkg/Reader', 'unused', receiver=True)
+        self.method.update(bindings=[], deferred_types=[])
+        fixture = ReferenceFlow()
+        fixture.fixture(receiver=True)
+        self.body = fixture.body
+        self.assembly = fixture.assembly
+        self.start = fixture.start
+        self.entry = bytes.fromhex('eb00')
+        self.symbols = dict(fixture.symbols, boom_m10=self.start - 2, boom_m10_body=self.start)
+        self.frame_starts = [self.start]
+        self.frames = [(self.start, self.start + len(self.body), 0x6100)]
+        material = dict(verified=True, runtime_function_count=1, runtime_functions=self.frames.copy(),
+                        all_source_bound_COFF_sections_bytes_relocations_initial_BSS_and_unwind_materialized=True)
+        self.record = dict(verified=True, materialization=material)
+
+    def virtual_section(self, rva, size):
+        return dict(flags=0x20000000)
+
+    def at(self, rva, size):
+        offset = rva - self.start + 2
+        return (self.entry + self.body)[offset:offset+size]
+
+    def verify(self):
+        return R.verify_receiver(self, self.symbols, self.record, self.method, self.assembly, self.cls, self.blob)
+
+    def test_returns_original_receiver(self):
+        result = self.verify()
+        self.assertTrue(result['verified'])
+        self.assertFalse(result['execution_inferred'])
+        self.assertEqual(result['receiver']['result_bits'], 64)
+        self.assertLess(result['receiver']['producer_RVA'], result['receiver']['return_RVA'])
+
+    def test_wrong_original(self):
+        self.blob += b'0'
+        self.assertRaises(ValueError, self.verify)
+
+    def test_different_slot_or_body(self):
+        for change in (dict(declared_slot=-1), dict(UID=11), dict(Class=2), dict(name='other'),
+                       dict(access=9), dict(Code_hex='01b0'), dict(Code_SHA256='0' * 64),
+                       dict(max_stack=2), dict(max_locals=2), dict(emitted_PCs=[0, 2]),
+                       dict(deferred_types=[2]), dict(original_handlers=[{}]), dict(bindings=[{}])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                R._receiver_source(dict(self.method, **change), self.cls, self.blob)
+
+    def test_wrong_return_type(self):
+        row, cls, blob = method_class(1, 10, 'pkg/Other', 'self', 'pkg/Reader', 'unused', receiver=True)
+        self.assertRaises(ValueError, R._receiver_source, dict(row, bindings=[], deferred_types=[]), cls, blob)
+
+    def test_static_method(self):
+        row, cls, blob = method_class(1, 10, 'pkg/Value', 'self', 'pkg/Reader', 'unused', receiver=True, access=9)
+        self.assertRaises(ValueError, R._receiver_source, dict(row, bindings=[], deferred_types=[]), cls, blob)
+
+    def test_changed_origin(self):
+        self.cls['origin']['transformed'] = True
+        self.assertRaises(ValueError, self.verify)
+
+    def test_wrong_entry(self):
+        self.entry = bytes.fromhex('eb01')
+        self.assertRaises(ValueError, self.verify)
+
+    def test_wrong_argument_or_local(self):
+        for pattern in ('48899424 08010000', '488b9424 08010000', '488b02', '48898424 c0000000',
+                        '488b8424 c0000000', '48898424 c8000000', '488b8424 c8000000'):
+            with self.subTest(pattern=pattern):
+                code = bytes.fromhex(pattern)
+                at = self.body.index(code) + len(code) - 1
+                self.body[at] ^= 1
+                self.assertRaises(ValueError, self.verify)
+                self.body[at] ^= 1
+
+    def test_truncated_return(self):
+        self.body[self.body.index(bytes.fromhex('488b8424 00010000'))] = 0x40
+        self.assertRaises(ValueError, self.verify)
+
+    def test_wrong_linked_helper(self):
+        for name in self.symbols:
+            if not name.startswith('boom_m'):
+                with self.subTest(name=name):
+                    self.symbols[name] += 1
+                    self.assertRaises(ValueError, self.verify)
+                    self.symbols[name] -= 1
+
+    def test_guard_or_trace_exit(self):
+        for pattern in ('7218', '0f82 c1000000', 'eb43', 'eb1e', '41c702 0a000000'):
+            with self.subTest(pattern=pattern):
+                code = bytes.fromhex(pattern)
+                at = self.body.index(code) + len(code) - 1
+                self.body[at] ^= 1
+                self.assertRaises(ValueError, self.verify)
+                self.body[at] ^= 1
+
+    def test_stale_unwind_data(self):
+        self.frames[0] = (self.start, self.start + len(self.body) + 1, 0x6100)
+        self.assertRaises(ValueError, self.verify)
 
 
 class LinkedObjects(unittest.TestCase):

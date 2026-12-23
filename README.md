@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入原版 `Main`，现停在方块状态构造时调用的 `BlockState.asState()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入原版 `Main`，当前在构造方块状态时停在遮光判断 `useShapeForLightOcclusion()`。
 
 ## 文档
 

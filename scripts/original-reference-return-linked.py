@@ -1,9 +1,10 @@
-"""Verify no-argument Java reference getters and their forwarding instance methods.
+"""Verify Java reference getters, their instance forwarders and methods returning this.
 
 The verifier consumes the original class bytes, a replayed method pair and the
 linked Win64 image. It checks the call and return paths without executing Java.
 """
 from bisect import bisect_left
+from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ def _load(name):
     return module
 
 
+BUDGET = _load('java-stack-budget-linked')
 STATIC = _load('original-static-int-linked')
 GETTER = _load('original-int-getter-linked')
 ENTRIES = _load('original-dispatch-entries-linked')
@@ -69,12 +71,40 @@ def project(caller, getter, classes, blobs, directory):
     return field
 
 
-def _flow(body, start, symbols, method, assembly, *, target=None, field=None):
+def _receiver_source(method, cls, blob):
+    """Require the original declaring class and an exact no-argument return of this."""
+    slot = method['declared_slot']
+    origin = cls['origin']
+    require(not origin.get('generated') and not origin.get('transformed')
+            and sha256(blob).hexdigest() == origin['sha256'] == method['Class_SHA256']
+            and cls['id'] == method['Class'] and 0 <= slot < len(cls['method_ids'])
+            and cls['method_ids'][slot] == method['UID'] and cls['method_ids'].count(method['UID']) == 1,
+            'Different receiver class or declaration slot')
+    owner = STATIC.IR.Source(blob)
+    require(owner.name == cls['name'] and not owner.access & 0x200
+            and len(owner.methods) == len(cls['method_ids']), 'Wrong receiver declaration')
+    item = owner.methods[slot]
+    require(item['name'] == method['name'] and not item['name'].startswith('<')
+            and item['access'] == method['access'] and not item['access'] & 0x528
+            and item['descriptor'] == method['descriptor'] == '()L' + owner.name + ';',
+            'Expected an instance method returning its declaring type')
+    code = owner.code(item)
+    require(code and code['bytes'] == b'\x2a\xb0' and method['Code_hex'] == code['bytes'].hex()
+            and sha256(code['bytes']).hexdigest() == method['Code_SHA256']
+            and code['max_locals'] == method['max_locals'] == 1
+            and code['max_stack'] == method['max_stack'] == 1
+            and code['handlers'] == method['original_handlers'] == []
+            and method['emitted_PCs'] == [0, 1] and not method['bindings'] and not method['deferred_types'],
+            'Expected only aload_0 and areturn')
+
+
+def _flow(body, start, symbols, method, assembly, *, target=None, field=None, receiver=False):
     """Check the linked trace interval, failure edges and the full-width return spill."""
-    require((field is None) != (target is None), 'Expected one reference producer')
+    require(sum((field is not None, target is not None, receiver)) == 1, 'Expected one reference producer')
+    return_pc = 1 if receiver else 3
     uid = method['UID']
     spans = STATIC.STEPS._trace(body, uid, method['emitted_PCs'], assembly)
-    require(set(spans) == {0} and spans[0][0] == 3, 'Unexpected getter trace')
+    require(set(spans) == {0} and spans[0][0] == return_pc, 'Unexpected getter trace')
     _, lo, hi = spans[0]
     slot = 192 + method['max_locals'] * 8
     # Reserve the trace and spill area, then account for the return address at entry.
@@ -83,7 +113,7 @@ def _flow(body, start, symbols, method, assembly, *, target=None, field=None):
     require(body.startswith(b'\x48\x81\xec' + size), 'Wrong reference frame allocation')
     trace = slot + 8
     result = slot + 56
-    marker = bytes.fromhex('c78424') + struct.pack('<II', trace + 24, 3)
+    marker = bytes.fromhex('c78424') + struct.pack('<II', trace + 24, return_pc)
     require(body.startswith(marker, hi), 'Invalid areturn position')
     at = lo
 
@@ -107,22 +137,55 @@ def _flow(body, start, symbols, method, assembly, *, target=None, field=None):
     check = bytes.fromhex('4c8b542430')
     # In this two-instruction shape areturn loads the reference and jumps over the throw path.
     throw = hi + len(marker) + 8 + 2
-    if field is None:
-        exact(context + bytes.fromhex('488d542440'))
-        source = start + at
-        relative('e8', 'boom_m' + str(target))
-        exact(check + bytes.fromhex('41833a00 75'))
-    else:
-        relative('488d0d', 'boom_class' + str(field['owner']))
-        exact(bytes.fromhex('488b542430'))
-        relative('e8', 'boom_class_ensure32')
+    if receiver:
+        # Win64 passes the Java argument vector in RDX. Its first pointer is local zero.
+        saved = result + 8
+        at = 7  # after sub rsp, frame
+        exact(bytes.fromhex('48894c2430'))
+        stack('48c78424', trace)
+        exact(bytes(4))
+        stack('48899424', saved)
+        exact(bytes.fromhex('81790c 80000000'))
+        at, fast = BUDGET.branch(body, at, 0x72)
+        exact(bytes.fromhex('81790c 00010000'))
+        at, overflow = BUDGET.branch(body, at, 0x73)
+        relative('e8', 'boom_java_check_deep_stack')
+        at, low = BUDGET.branch(body, at, 0x72)
+        require(at == fast and low == overflow, 'Wrong receiver stack guard path')
+        exact(bytes.fromhex('ff410c'))
+        relative('488d0d', 'boom_trace_pool')
+        stack('488d9424', trace)
+        relative('4c8d05', 'boom_trace_method' + str(uid))
+        exact(bytes.fromhex('4c8b4c2430'))
+        relative('e8', 'boom_trace_enter')
         exact(bytes.fromhex('85c0 7417') + check + bytes.fromhex('41c74204 00000000 41c74208'))
         exact(struct.pack('<I', uid) + b'\xeb')
-    require(0 < throw - at - 1 < 128, 'Invalid exception branch')
-    exact(bytes([throw - at - 1]))
-    if field is not None:
+        require(0 < throw - at - 1 < 128, 'Invalid trace failure branch')
+        exact(bytes([throw - at - 1]))
+        stack('488b9424', saved)
+        exact(bytes.fromhex('488b02'))
+        stack('48898424', 192)
+        exact(bytes.fromhex('c78424') + struct.pack('<II', trace + 24, 0))
+        require(at == lo, 'Wrong start of receiver load')
         source = start + at
-        relative('488b05', field['symbol'])
+        stack('488b8424', 192)
+    else:
+        if field is None:
+            exact(context + bytes.fromhex('488d542440'))
+            source = start + at
+            relative('e8', 'boom_m' + str(target))
+            exact(check + bytes.fromhex('41833a00 75'))
+        else:
+            relative('488d0d', 'boom_class' + str(field['owner']))
+            exact(bytes.fromhex('488b542430'))
+            relative('e8', 'boom_class_ensure32')
+            exact(bytes.fromhex('85c0 7417') + check + bytes.fromhex('41c74204 00000000 41c74208'))
+            exact(struct.pack('<I', uid) + b'\xeb')
+        require(0 < throw - at - 1 < 128, 'Invalid exception branch')
+        exact(bytes([throw - at - 1]))
+        if field is not None:
+            source = start + at
+            relative('488b05', field['symbol'])
     stack('48898424', slot)
     require(at == hi, 'Unexpected instructions before areturn')
     exact(marker)
@@ -141,6 +204,10 @@ def _flow(body, start, symbols, method, assembly, *, target=None, field=None):
     epilogue = at + 1 + struct.unpack_from('<b', body, at)[0]
     require(epilogue > at and body[epilogue:] == b'\x48\x81\xc4' + size + b'\xc3',
             'Return does not reach the matching Win64 epilogue')
+    if receiver:
+        require(at + 1 == overflow and body[overflow:epilogue] == check
+                + bytes.fromhex('41c702 0a000000 41c74204 00000000 41c74208')
+                + struct.pack('<I', uid) + bytes.fromhex('33c0'), 'Wrong receiver stack limit exit')
     return dict(UID=uid, producer_RVA=source, return_RVA=start + hi, throw_RVA=start + throw,
                 epilogue_RVA=start + epilogue, result_bits=64)
 
@@ -161,6 +228,20 @@ def _object_frames(image, record):
         require(0 < start < end and index < len(image.frames)
                 and tuple(image.frames[index]) == (start, end, unwind), 'Stale object unwind interval')
     return material
+
+
+def verify_receiver(image, symbols, record, method, assembly, cls, blob):
+    """Check the instance entry and the full-width path from argument zero through areturn."""
+    _receiver_source(method, cls, blob)
+    material = _object_frames(image, record)
+    frames = {lo: hi for lo, hi, _ in material['runtime_functions']}
+    require(len(frames) == len(material['runtime_functions']), 'Duplicate receiver frame')
+    uid = method['UID']
+    ENTRIES.instance_entry(image, symbols, uid, method['access'], frames)
+    start = symbols[f'boom_m{uid}_body']
+    body = ENTRIES._code(image, start, frames[start] - start)
+    flow = _flow(body, start, symbols, method, assembly, receiver=True)
+    return dict(verified=True, receiver=flow, execution_inferred=False)
 
 
 def verify_separate(image, symbols, caller_record, getter_record, caller, getter,
