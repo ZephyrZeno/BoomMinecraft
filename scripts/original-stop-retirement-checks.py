@@ -24,6 +24,39 @@ CTOR_BANK = 'original-constructor-pending-stops'
 ORDINARY_BANK = 'remaining-original-diagnostics'
 
 
+def linked_banks(build_ref, pe, *, read):
+    """Locate both diagnostic objects in this image, including unchanged ones."""
+    build = read(build_ref)
+    if not (build['verified'] and pe['verified'] and pe['complete_named_relocation_closure']
+            and pe['actual_build'] == build_ref and pe['EXE'] == build['EXE']
+            and pe['linked_object_count'] == len(build['objects'])):
+        raise ValueError('Expected the verified PE for this build')
+    roles = {CTOR_BANK, ORDINARY_BANK}
+    banks = {}
+    for ref in pe['records']:
+        role = Path(ref['path']).stem
+        if role not in roles:
+            continue
+        record = read(ref)
+        obj = record['object']
+        material = record['materialization']
+        if not (role not in banks and record['verified'] and record['EXE'] == build['EXE']
+                and material['verified'] and material['role'] == role
+                and material['all_source_bound_COFF_sections_bytes_relocations_initial_BSS_and_unwind_materialized']
+                and build['objects'].count(obj) == 1):
+            raise ValueError('Missing or conflicting materialized diagnostic bank')
+        banks[role] = obj
+    if banks.keys() != roles:
+        raise ValueError('Both diagnostic banks are required')
+    for unit in build['changed_units']:
+        if unit['role'] in roles and banks[unit['role']] != unit['object']:
+            raise ValueError('Replaced diagnostic bank differs from the linked object')
+    paths = {obj['path'].casefold() for obj in banks.values()}
+    if len(paths) != len(roles) or sum(o['path'].casefold() in paths for o in build['objects']) != len(roles):
+        raise ValueError('Diagnostic bank paths must be unique')
+    return {obj['path']: role for role, obj in banks.items()}
+
+
 def _digest(text):
     return hashlib.sha256(text.encode('utf8')).hexdigest()
 

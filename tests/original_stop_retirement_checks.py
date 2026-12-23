@@ -15,6 +15,74 @@ def ordinary(name, row):
             f' lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\n{name} ENDP\n')
 
 
+class LinkedBanks(unittest.TestCase):
+    def setUp(self):
+        self.objects = [dict(path='methods.obj'), dict(path='constructors.obj'), dict(path='code.obj')]
+        self.build = dict(verified=True, EXE='image', objects=self.objects,
+                          changed_units=[dict(role=M.ORDINARY_BANK, object=self.objects[0])])
+        self.pe = dict(verified=True, complete_named_relocation_closure=True,
+                       actual_build='build', EXE='image', linked_object_count=3, records=[])
+        self.records = {}
+        for role, obj in zip((M.ORDINARY_BANK, M.CTOR_BANK), self.objects):
+            self.pe['records'].append(dict(path=role + '.json'))
+            self.records[role] = dict(verified=True, EXE='image', object=obj, materialization=dict(
+                role=role, verified=True,
+                all_source_bound_COFF_sections_bytes_relocations_initial_BSS_and_unwind_materialized=True))
+
+    def read(self, ref):
+        return self.build if ref == 'build' else self.records[Path(ref['path']).stem]
+
+    def banks(self):
+        return M.linked_banks('build', self.pe, read=self.read)
+
+    def test_unchanged_constructor_bank_is_not_a_provider(self):
+        self.assertEqual(self.banks(), {'methods.obj': M.ORDINARY_BANK, 'constructors.obj': M.CTOR_BANK})
+
+    def test_no_diagnostic_objects_replaced(self):
+        self.build['changed_units'] = [dict(role='code', object=self.objects[2])]
+        self.assertEqual(len(self.banks()), 2)
+
+    def test_previous_image_record(self):
+        self.records[M.CTOR_BANK]['EXE'] = 'parent'
+        self.assertRaises(ValueError, self.banks)
+
+    def test_unverified_materialization(self):
+        self.records[M.ORDINARY_BANK]['materialization']['verified'] = False
+        self.assertRaises(ValueError, self.banks)
+
+    def test_wrong_build(self):
+        self.pe['actual_build'] = 'older'
+        self.assertRaises(ValueError, self.banks)
+
+    def test_missing_bank(self):
+        self.pe['records'].pop()
+        self.assertRaises(ValueError, self.banks)
+
+    def test_duplicate_bank(self):
+        self.pe['records'].append(self.pe['records'][0])
+        self.assertRaises(ValueError, self.banks)
+
+    def test_both_roles_cannot_share_an_object(self):
+        self.records[M.CTOR_BANK]['object'] = self.objects[0]
+        self.assertRaises(ValueError, self.banks)
+
+    def test_mismatched_role(self):
+        self.records[M.CTOR_BANK]['materialization']['role'] = M.ORDINARY_BANK
+        self.assertRaises(ValueError, self.banks)
+
+    def test_stale_object(self):
+        self.records[M.CTOR_BANK]['object'] = dict(path='old.obj')
+        self.assertRaises(ValueError, self.banks)
+
+    def test_changed_unit_disagrees(self):
+        self.build['changed_units'][0]['object'] = self.objects[2]
+        self.assertRaises(ValueError, self.banks)
+
+    def test_alias_of_diagnostic_object(self):
+        self.objects[2]['path'] = 'Methods.OBJ'
+        self.assertRaises(ValueError, self.banks)
+
+
 class Retirement(unittest.TestCase):
     def setUp(self):
         self.names = ['boom_m12', 'boom_m13', 'boom_m14']
