@@ -67,6 +67,62 @@ class CoupledProjection(unittest.TestCase):
         params['selection_patch'] = dict(schema=1, classes=[], additions=dict(selected_methods={'1': {}}))
         return params
 
+    def retained_constructor(self):
+        from original_callback_metadata import ConstructorCallbacks
+        args = self.callbacks()
+        namespace = args['namespace']
+        namespace.update(field_capacity=2, new_reference_fields=0)
+        record, = namespace['new_normal_additions']
+        source, _, _ = ConstructorCallbacks().make(False)
+        plan = deepcopy(source['contract'])
+        label = 'boom_batch_call_1_7_186'
+        plan.update(constant=7, binding_label=label)
+        plan['host']['class_id'] = 1
+        plan['implementation_member'].update(method=1, class_id=1)
+        record.update(contract=plan, layout=dict(fields=[]))
+        for method, name, descriptor in zip(record['methods'], ('<init>', '$capture', plan['sam_name']),
+                                            ('()V', plan['factory_descriptor'], plan['sam_descriptor']), strict=True):
+            method.update(name=name, descriptor=descriptor)
+        args['selection_patch'].update(additions={}, pending=[], retired=[label],
+                                       tails=dict(requested_method_roots=[], exports=[]))
+        return args
+
+    def test_retained_constructor_only_expands_method_and_type_directories(self):
+        args = self.retained_constructor()
+        before = deepcopy(args)
+        result = M.project_callbacks(**args)
+        self.assertEqual(args, before)
+        self.assertEqual(result['UFST'], dict(args['previous']['UFST'], type_capacity=3,
+                                             source_sha256=args['dispatch_sha256']))
+        self.assertEqual(result['UAIP']['index'], [0, None, 40])
+        self.assertEqual(result['MHVR']['rows'][2:], args['virtual_tail']['rows'])
+
+    def test_retained_constructor_requires_exact_diagnostic_change(self):
+        for change in (dict(classes=[1]), dict(retired=[]), dict(retired=['boom_m1']),
+                       dict(retired=['boom_batch_call_1_8_186']), dict(pending=['boom_m2']),
+                       dict(tails=dict(requested_method_roots=[], exports=['boom_m2'])),
+                       dict(additions=dict(selected_dispatch_sites={'1': {}}))):
+            args = self.retained_constructor()
+            args['selection_patch'].update(change)
+            self.assertRaises(ValueError, M.project_callbacks, **args)
+
+    def test_retained_constructor_rejects_unrelated_methods_and_fields(self):
+        for change in ('capture', 'member', 'handle', 'factory', 'fields'):
+            args = self.retained_constructor()
+            record, = args['namespace']['new_normal_additions']
+            contract = record['contract']
+            if change == 'capture':
+                contract['captures'] = ['Lp/Key;']
+            elif change == 'member':
+                contract['implementation_member']['method'] = 2
+            elif change == 'handle':
+                contract['implementation']['reference_kind'] = 6
+            elif change == 'factory':
+                record['methods'][1]['descriptor'] = '()V'
+            else:
+                record['layout']['fields'] = [dict(id=2)]
+            self.assertRaises(ValueError, M.project_callbacks, **args)
+
     def test_callback_without_new_static_owner(self):
         args = self.callbacks()
         before = deepcopy(args)

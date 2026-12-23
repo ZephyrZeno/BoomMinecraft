@@ -27,11 +27,36 @@ def project(previous, namespace, prior_runtime_rows, virtual_tail, fields, stora
     return _project(previous, namespace, prior_runtime_rows, virtual_tail, static)
 
 
+def _retained_constructor(namespace, patch):
+    """An installed Java constructor needs only its unresolved factory replaced."""
+    if (patch['additions'] != {} or patch.get('pending') != []
+            or patch.get('tails') != dict(requested_method_roots=[], exports=[])
+            or namespace['new_reference_fields'] or namespace['new_scalar_fields']
+            or len(namespace['new_normal_additions']) != 1):
+        return False
+    record, = namespace['new_normal_additions']
+    plan = record.get('contract', {})
+    host, cp = plan.get('host', {}).get('class_id'), plan.get('constant')
+    if (type(host) is not int or not 0 <= host < namespace['old_type_capacity']
+            or type(cp) is not int or not 0 < cp <= 65535):
+        return False
+    label = f'boom_batch_call_{host}_{cp}_186'
+    method = plan.get('implementation_member', {}).get('method')
+    return (plan.get('binding_label') == label and patch.get('retired') == [label]
+            and type(method) is int and 0 <= method < namespace['old_method_capacity']
+            and record.get('layout', {}).get('fields') == []
+            and _load('original-captured-factories').reference_constructor(plan)
+            and [(m['name'], m.get('descriptor')) for m in record['methods']] == [
+                ('<init>', '()V'), ('$capture', plan['factory_descriptor']),
+                (plan['sam_name'], plan['sam_descriptor'])])
+
+
 def project_callbacks(previous, namespace, prior_runtime_rows, virtual_tail, selection_patch, dispatch_sha256):
     """Extend callback instance layouts while retaining the original static root bank."""
     check(selection_patch['schema'] == 1 and selection_patch['classes'] == []
-          and selection_patch['additions']['selected_methods'],
-          'Expected method additions without new original class storage')
+          and (selection_patch['additions'].get('selected_methods')
+               or _retained_constructor(namespace, selection_patch)),
+          'Expected method additions or a retained constructor factory without new original storage')
     uf = previous['UFST']
     static = STATIC.extend_bindings(uf, [], root_cells=uf['root_cells'], source_sha256=dispatch_sha256)
     check(static == dict(uf, source_sha256=dispatch_sha256),
