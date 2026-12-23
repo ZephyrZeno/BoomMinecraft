@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `SaplingBlock` 编解码器初始化，目前停在方块偏移设置 `Properties.offsetType`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端仍停在 `Properties.offsetType`。坐标读取与种子计算已通过隔离测试，待接入服务端。
 
 ## 文档
 
