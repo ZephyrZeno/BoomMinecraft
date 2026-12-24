@@ -110,12 +110,12 @@ class InterfaceInitializerActions(unittest.TestCase):
         self.normal['per_record']['20']['interface_type_id'] = 4
         self.bindings = {host: 4, p['generated_name']: 20, 'java/lang/Object': 2}
 
-    def signature(self, args):
+    def signature(self, args, result='V'):
         p = self.plan
-        descriptor = '(' + ''.join(args) + ')V'
+        descriptor = '(' + ''.join(args) + ')' + result
         for key in ('sam', 'instantiated', 'implementation'):
             p[key + '_arguments'] = args.copy()
-            p[key + '_result'] = 'V'
+            p[key + '_result'] = result
         p['sam_descriptor'] = p['instantiated_descriptor'] = descriptor
         p['implementation']['descriptor'] = p['implementation_member']['descriptor'] = descriptor
         self.rec['methods'][2].update(name='emit', descriptor=descriptor)
@@ -134,6 +134,89 @@ class InterfaceInitializerActions(unittest.TestCase):
                 self.assertEqual(proof['invocation_opcode'], 184)
                 self.assertEqual(proof['constructor_factory_SAM_max_locals'][-1], len(args) + 1)
                 self.assertEqual(proof['primitive_SAM_arguments'], [t for t in args if t in ('I', 'Z')])
+
+    def test_initializer_predicate_keeps_typed_locals_interface_handle_and_boolean_return(self):
+        for args in (['Z', 'Z'], ['I'], ['I', 'Z', 'I'], ['Z'] * 15):
+            with self.subTest(args=args):
+                self.signature(args, 'Z')
+                self.assertTrue(self.cohort.domain(self.plan))
+                self.assertFalse(self.cohort.interface_initializer_action(self.plan))
+                self.assertTrue(self.api.exact_predicate(self.plan))
+                self.assertTrue(self.api.primitive_sam_domain(self.plan))
+                self.assertEqual(S.check_tail([self.rec], self.old, self.new), [20])
+                self.assertEqual(S.check_bindings(self.rec, self.bindings, self.normal), self.bindings)
+                blob = self.api.generated_class(self.plan)
+                proof = S.M.STATIC.ASM.B.VERIFY.semantics(blob, self.plan)
+                self.assertEqual(proof['SAM_result'], 'Z')
+                self.assertEqual(proof['primitive_SAM_arguments'], args)
+                self.assertEqual(proof['constructor_factory_SAM_max_locals'][-1], len(args) + 1)
+                raw = self.api.C.I.Source(blob)
+                ops = list(self.api.C.I.stream(raw.code(raw.methods[2])['bytes']))
+                self.assertEqual([op['opcode'] for op in ops], [21] * len(args) + [184, 172])
+                member = raw.member(ops[-2]['operand']['Constant'])
+                self.assertTrue(member['interface'])
+                self.assertEqual((member['owner'], member['name'], member['descriptor']),
+                                 ('example/Effect', 'draw', self.plan['sam_descriptor']))
+
+    def test_initializer_predicate_rejects_boxing_widening_and_illegal_arity(self):
+        for args, result in (([], 'Z'), ([OBJ, 'Z'], 'Z'), (['B'], 'Z'), (['Z'] * 16, 'Z'),
+                             (['I'], 'I'), (['Z', 'Z'], 'Ljava/lang/Boolean;')):
+            with self.subTest(args=args, result=result):
+                self.signature(args, result)
+                self.assertFalse(self.api.exact_predicate(self.plan))
+                self.assertFalse(self.api.primitive_sam_domain(self.plan))
+                self.assertFalse(S._supported(self.plan))
+
+    def test_initializer_predicate_requires_the_same_host_and_original_code(self):
+        self.signature(['Z', 'Z'], 'Z')
+        for key, name, value in [('host_initializer', 'method', 99), ('host_initializer', 'class_id', 3),
+                                 ('host_initializer', 'code_sha256', 'other'), ('source_instruction', 'name', 'make'),
+                                 ('implementation_member', 'access', 0x108), ('implementation', 'interface', False),
+                                 ('implementation', 'owner', 'other/Host'), ('implementation', 'reference_kind', 9),
+                                 (None, 'captures', ['Z']), (None, 'sam_result', 'V'),
+                                 (None, 'instantiated_result', 'I'), ('implementation', 'descriptor', '(ZZ)V'),
+                                 (None, 'implementation_arguments', ['I', 'Z'])]:
+            with self.subTest(key=key, name=name):
+                candidate = deepcopy(self.plan)
+                (candidate[key] if key else candidate)[name] = value
+                self.assertFalse(self.api.exact_predicate(candidate))
+                self.assertFalse(self.api.primitive_sam_domain(candidate))
+                self.assertFalse(S._supported(candidate))
+
+    def _predicate_site(self, method):
+        self.signature(['Z', 'Z'], 'Z')
+        factory = dict(descriptor=self.plan['factory_descriptor'])
+        raw = SimpleNamespace(cp=[None, (18, (0, 0)), (16, 0), (15, 0), (16, 0)],
+                              methods=[dict(name=method)], bootstraps=[(0, [2, 3, 4])],
+                              symbol=lambda _: {'InvokeDynamic': factory})
+        host = dict(name=self.plan['host']['name'], access=0x601)
+        return SimpleNamespace(raw=lambda _: raw), host
+
+    def test_self_returning_interface_without_initializer_keeps_static_class_predicate(self):
+        sources, host = self._predicate_site('make')
+        p = self.plan
+        del p['host_initializer']
+        p['source_instruction'].update(name='make', descriptor=p['factory_descriptor'])
+        p['implementation'].update(owner='example/Helpers', interface=False)
+        p['implementation_member'].update(owner='example/Helpers', access=9, class_id=5,
+                                          class_sha256='helper-class', code_sha256='helper-code')
+        p['ordinary_target']['class_sha256'] = 'helper-class'
+        p['capture_layout'] = self.api.E.capture_layout([])
+        with patch.object(self.api.C, 'method_type', return_value='(ZZ)Z'), \
+                patch.object(self.api.E, 'primitive_site', return_value=p) as ordinary, \
+                patch.object(self.api.OLD, 'site') as initializer:
+            self.assertEqual(self.api.site(sources, host, 1), p)
+            ordinary.assert_called_once_with(sources, host, 1)
+            initializer.assert_not_called()
+
+    def test_initializer_predicate_site_requires_verified_interface_contract(self):
+        sources, host = self._predicate_site('<clinit>')
+        with patch.object(self.api.C, 'method_type', return_value='(ZZ)Z'), \
+                patch.object(self.api.OLD, 'site', return_value=self.plan) as validated:
+            self.assertEqual(self.api.site(sources, host, 1), self.plan)
+            validated.assert_called_once_with(sources, host, 1)
+            del self.plan['host_initializer']
+            self.assertRaises(ValueError, self.api.site, sources, host, 1)
 
     def test_unqualified_argument_shapes(self):
         for args in ([], [OBJ], ['F'], ['I', 'J'], ['Z', 'B'], ['I'] * 16):

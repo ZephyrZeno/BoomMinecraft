@@ -28,7 +28,9 @@ require = C.require
 
 def exact_predicate(plan):
     """Reference or I/Z captures followed by exact I/Z parameters and a Z return."""
-    if (plan.get('rule') != E.RULE or 'host_initializer' in plan
+    if 'host_initializer' in plan:
+        return plan.get('sam_result') == 'Z' and OLD.F.interface_initializer_callback(plan)
+    if (plan.get('rule') != E.RULE
             or plan.get('primitive_type_adaptation') != 'exact_descriptor_identity_only'):
         return False
     captures, args = plan.get('captures'), plan.get('sam_arguments')
@@ -227,7 +229,7 @@ def primitive_sam_domain(plan):
     if plan.get('rule') == E.RULE and 'source_instructions' in plan:
         return shared_int_callback(plan)
     if 'host_initializer' in plan:
-        return OLD.F.interface_initializer_action(plan)
+        return OLD.F.interface_initializer_callback(plan)
     if exact_predicate(plan) or exact_callback(plan) or OLD.F.long_unary(plan) or OLD.F.array_int_function(plan):
         return True
     return (plan.get('rule') == E.RULE and plan['implementation']['reference_kind'] == 6
@@ -280,9 +282,11 @@ def site(sources, host, constant):
         return plan
     if not any(not C.reference(t) for t in sam_args):
         return OLD.site(sources, host, constant)
-    if result == 'V':
+    if result == 'V' or (result == 'Z' and not captures and host.get('access', 0) & 0x200
+                         and interface == 'L' + host['name'] + ';'
+                         and any(m['name'] == '<clinit>' for m in raw.methods)):
         plan = OLD.site(sources, host, constant)
-        require(OLD.F.interface_initializer_action(plan), 'Expected an exact interface initializer action')
+        require(OLD.F.interface_initializer_callback(plan), 'Expected an exact interface initializer callback')
         return plan
     plan = E.primitive_site(sources, host, constant)
     require(primitive_sam_domain(plan), 'Expected a supported exact primitive SAM')

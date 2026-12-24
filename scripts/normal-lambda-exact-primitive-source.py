@@ -85,6 +85,16 @@ def capture_layout(captures):
     return dict(abi=2,payload_bytes=cursor,reference_prefix=sum(reference(t) for t in captures),
         fields=[fields[i] for i in range(len(captures))],physical_field_order=order)
 
+def initializer_signature(arguments, result):
+    """Allow exact scalar predicates and actions with at least one typed scalar."""
+    if not 1 <= len(arguments) <= 15:
+        return False
+    if result == 'Z':
+        return all(t in ('I', 'Z') for t in arguments)
+    return (result == 'V' and any(t in ('I', 'Z') for t in arguments)
+            and all(reference(t) or t in ('I', 'Z') for t in arguments))
+
+
 def _host_initializer(sources, host, interface, initializers, occurrence):
     """The active interface need not be initialized to construct an implementing class.
 
@@ -189,8 +199,7 @@ def primitive_site(sources,cls,constant,*,allow_host_initializer=False,allow_sca
     extra = {}
     if allow_host_initializer and initializers:
         require(same_host and implementation['interface'] and not captures and sam == dynamic == implementation['descriptor']
-                and sam_result == 'V' and any(t in ('I', 'Z') for t in sam_args)
-                and all(reference(t) or t in ('I', 'Z') for t in sam_args),
+                and initializer_signature(sam_args, sam_result),
                 'SAM_interface_initializer_deferred')
         extra['host_initializer'] = _host_initializer(sources, cls, interface, initializers, occurrences[0])
     generated=cls['name']+MARKER+format(constant,'04x')
