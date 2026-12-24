@@ -1,7 +1,7 @@
-"""Run the emitted integer constructor callback with controlled x64 ABI peers.
+"""Run emitted unboxing constructor callbacks with controlled x64 ABI peers.
 
 The two production objects are linked intact. The heap, tracing, type checks,
-intValue and the original constructor are test doubles. This checks argument
+the wrapper method and the original constructor are test doubles. This checks argument
 flow, result ownership and exception exits, without claiming a game launch.
 """
 import ctypes as C
@@ -22,6 +22,7 @@ class Context(C.Structure):
 
 def _exercise(dll, record):
     contract = record['contract']
+    boolean = contract['implementation_arguments'][0] == 'Z'
     constructor = contract['implementation_member']['method']
     unbox = contract['constructor_unbox']['member']['method']
     fields = {n: Q.in_dll(dll, 'test_' + n) for n in
@@ -41,7 +42,7 @@ def _exercise(dll, record):
     assert not any(events[i * 4] in (constructor, unbox) for i in range(fields['count'].value))
 
     def call(values, *, null=None, fault=0, kind=0, pending=0):
-        # Poison the unused high half of each mock intValue result.
+        # Poison the unused high half of each mock wrapper result.
         slots = [Q((0x5a5a5a5a << 32) | (n & 0xffffffff)) for n in values]
         cells = [0 if i == null else C.addressof(slot) for i, slot in enumerate(slots)]
         ctx = Context(depth=3)
@@ -54,17 +55,26 @@ def _exercise(dll, record):
         return result, ctx, rows, cells
 
     vectors = [(-2147483648, 2147483647), (2147483647, -2147483648), (-1, 0), (0, -1), (73, 73)]
+    if boolean:
+        vectors = [(0, 17), (1, 17), (0xfffffffe, 19), (0xffffffff, 19)]
     for values in vectors:
         result, ctx, rows, cells = call(values)
         assert ctx.kind == ctx.pending == 0
-        assert [r[0] for r in rows if r[0] in (unbox, constructor)] == [unbox, unbox, constructor]
-        assert [r[1] for r in rows if r[0] == unbox] == cells
+        receivers = cells[:1] if boolean else cells
+        assert [r[0] for r in rows if r[0] in (unbox, constructor)] == [unbox] * len(receivers) + [constructor]
+        assert [r[1] for r in rows if r[0] == unbox] == receivers
         allocation, = [r[3] for r in rows if r[0] == peers.HELPERS['object_new']]
         assert result == allocation == observed[0] and result != fields['ctor_rax'].value
-        assert observed[1:3] == [Q(n).value for n in values]
+        expected = [values[0] & 1, cells[1]] if boolean else [Q(n).value for n in values]
+        assert observed[1:3] == expected
     reference = rows
     for index in (0, 1):
         result, ctx, rows, _ = call((1, 2), null=index)
+        if boolean and index == 1:
+            assert result == observed[0] != 0 and ctx.kind == ctx.pending == 0
+            assert observed[1:3] == [1, 0]
+            assert [r[0] for r in rows if r[0] in (unbox, constructor)] == [unbox, constructor]
+            continue
         assert result == 0 and ctx.kind == 4 and ctx.pending == 0
         assert [r[0] for r in rows if r[0] in (unbox, constructor)] == [unbox] * index
         assert ctx.pc == (9, 17)[index] and ctx.method == record['methods'][2]['id']
@@ -81,6 +91,10 @@ def _exercise(dll, record):
             assert all(r[0] == peers.HELPERS['trace_leave'] for r in rows[step:])
             faults += 1
     assert faults >= 10
+    if boolean:
+        return dict(boolean_reference_pairs=len(vectors), null_wrapper_rejected=True, null_reference_forwarded=True,
+                    exceptional_exits=faults, generated_code_executed=True,
+                    original_callees_executed=False, full_game_ready=False)
     return dict(signed_pairs=len(vectors), null_arguments=2, exceptional_exits=faults,
                 generated_code_executed=True, original_callees_executed=False, full_game_ready=False)
 
@@ -91,7 +105,8 @@ def run(record, code, bank, directory, tools):
         raise RuntimeError('Native ABI tests require assertions')
     from _ctypes import FreeLibrary
     assert Path(directory).resolve().is_relative_to(peers.ROOT / '.boom')
-    assert record['contract']['implementation_arguments'] == ['I', 'I']
+    args = record['contract']['implementation_arguments']
+    assert args == ['I', 'I'] or (len(args) == 2 and args[0] == 'Z' and args[1].startswith(('L', '[')))
     assert record['contract']['sam_name'] == 'apply' and not record['contract']['captures']
     for unit in (code, bank):
         assert unit['complete_COFF_equal']

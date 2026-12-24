@@ -99,8 +99,8 @@ def prepare(stop, namespace, record, dispatch, host, blob, selection, bindings):
     wanted = {'boom_heap_ptr', 'boom_runtime_type_map', 'boom_class_ensure32', 'boom_object_new',
               'boom_heap_contains', 'boom_runtime_cast', 'boom_class' + str(target['class_id']),
               'boom_layout' + str(target['class_id']), 'boom_m' + str(target['method']) + '_body'}
-    if plan.get('rule') == ABI.SOURCE.F.PRIVATE_INT_RULE:
-        require(ABI.SOURCE.F.integer_shape(plan), 'Invalid int constructor adapter')
+    if plan.get('rule') in ABI.SOURCE.F.UNBOX_RULES:
+        require(ABI.SOURCE.F.conversion_shape(plan), 'Invalid constructor adapter')
         member = plan['constructor_unbox']['member']
         CALLBACK.META.M.selected_member(member, selection, set(selection['selected_function_sha256']))
         wanted.update([f"boom_m{member['method']}", f"boom_m{member['method']}_body"])
@@ -267,13 +267,14 @@ def verify(image, symbols, plan, assembly, materialized, record, blob, bindings,
             and edges[0]['callee'] == 'boom_m' + str(abi['constructor'])
             and abi['constructor'] == target['method'] and len(calls) == len(report['calls']),
             'Constructor dispatch and argument flow disagree')
-    if record['contract'].get('rule') == ABI.SOURCE.F.PRIVATE_INT_RULE:
+    if record['contract'].get('rule') in ABI.SOURCE.F.UNBOX_RULES:
         member = record['contract']['constructor_unbox']['member']
         uid = member['method']
         unbox = abi['unboxing']
-        require([r['argument'] for r in unbox] == list(range(1, abi['arguments'] + 1))
+        require(abi['arguments'] == len(record['contract']['sam_arguments'])
+                and tuple(r['argument'] for r in unbox) == ABI.SOURCE.F.unbox_arguments(record['contract'])
                 and all(r['method'] == uid and r['call_RVA'] < abi['constructor_call_RVA'] for r in unbox),
-                'Missing or incorrect intValue calls before the constructor')
+                'Missing or incorrect unboxing calls before the constructor')
         abi['unbox_entry'] = ENTRY.instance_entry(image, symbols, uid, member['access'], image.frame_starts)
     return dict(verified=True, constructor_abi=abi, retained_entry=entry, initializer=outer,
                 calls=calls, report=report, execution_inferred=False)

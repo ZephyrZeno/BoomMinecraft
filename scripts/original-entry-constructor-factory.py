@@ -129,7 +129,7 @@ def _initializer_callback(sources, selection, namespace, host, caller, assembly)
 
 def retained_methods(contract):
     methods = [contract['implementation_member']['method']]
-    if contract.get('rule') == CAPTURED.CTOR.F.PRIVATE_INT_RULE:
+    if contract.get('rule') in CAPTURED.CTOR.F.UNBOX_RULES:
         methods.append(contract['constructor_unbox']['member']['method'])
     return methods
 

@@ -81,6 +81,7 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
     invoke = None
     result = None
     owner = str(target['class_id'])
+    boolean = target.get('descriptor', '').startswith('(Z')
     for pc, opcode, operand in steps:
         r.expect(_marker(method, pc))
         if opcode == 187:
@@ -125,7 +126,10 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             casts.append(dict(PC=pc, argument=argc, type_id=operand, call_RVA=call))
         elif opcode == 182:
             require(len(unboxed) == argc - 1 and len(casts) == argc and casts[-1]['argument'] == argc
-                    and casts[-1]['type_id'] == operand['class_id'], 'Wrong Integer receiver or unboxing order')
+                    and casts[-1]['type_id'] == operand['class_id'], 'Wrong wrapper receiver or unboxing order')
+            if boolean:
+                require(argc == 1 and operand['descriptor'] == '()Z' and operand['owner'] == 'java/lang/Boolean'
+                        and operand['name'] == 'booleanValue', 'Expected booleanValue on the first argument')
             cell = 360 + 8 * argc
             r.expect(_slot('4883bc24', cell) + bytes(1))
             nulls.add(r.branch('zero'))
@@ -133,10 +137,13 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             call = r.relative('e8', 'boom_m' + str(operand['method']))
             r.guards(failures)
             r.guards(failures)
-            r.expect(bytes.fromhex('4863c0') + _slot('48898424', cell))
+            r.expect(bytes.fromhex('83e001' if boolean else '4863c0') + _slot('48898424', cell))
             unboxed.append(dict(PC=pc, argument=argc, method=operand['method'], call_RVA=call))
         elif opcode == 183:
-            require(not unboxed or len(unboxed) == argc, 'Missing unboxing before constructor')
+            if boolean:
+                require(argc == 2 and len(unboxed) == 1, 'Expected boolean and reference operands')
+            else:
+                require(not unboxed or len(unboxed) == argc, 'Missing unboxing before constructor')
             for i in range(argc + 1):
                 out = 64 + 8 * i
                 r.expect(_slot('488b8424', 360 + 8 * i))
@@ -189,7 +196,7 @@ def _program(record, blob, bindings):
             operand = op['operand']['Local']
         elif opcode == 182:
             operand = plan['constructor_unbox']['member']
-            require(bindings.get(operand['owner']) == operand['class_id'], 'Different intValue receiver class')
+            require(bindings.get(operand['owner']) == operand['class_id'], 'Different wrapper receiver class')
         steps.append((op['pc'], opcode, operand))
     return method, target, steps
 

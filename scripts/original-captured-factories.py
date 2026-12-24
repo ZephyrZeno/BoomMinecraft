@@ -291,8 +291,8 @@ def reference_constructor(plan):
                 and call['declared_arguments'] == plan['implementation_arguments'] == args
                 and call['effective_arguments'] == [owner, *args]
                 and len(erased) == len(actual) == len(args) <= 15
-                and CTOR.F.integer_shape(plan)
-                and (plan['rule'] == CTOR.F.PRIVATE_INT_RULE or all(M.C.reference(t) for t in args))
+                and CTOR.F.conversion_shape(plan)
+                and (plan['rule'] in CTOR.F.UNBOX_RULES or all(M.C.reference(t) for t in args))
                 and all(M.C.reference(t) for t in erased + actual
                         + [plan['instantiated_result'], plan['sam_result']])
                 and plan['factory_descriptor'] == '()L' + plan['interface']['name'] + ';'
@@ -445,8 +445,8 @@ def _target(sources, plan, selection, available=None):
                 if declaration['access'] == 1:
                     M.selected_member(declaration, selection, available)
         target = M.selected_member(plan['implementation_member'], selection, available)
-        if plan['rule'] == CTOR.F.PRIVATE_INT_RULE:
-            require(reference_constructor(plan), 'Invalid private integer constructor')
+        if plan['rule'] in CTOR.F.UNBOX_RULES:
+            require(reference_constructor(plan), 'Invalid unboxing constructor')
             target['constructor_unbox'] = M.selected_member(plan['constructor_unbox']['member'], selection, available)
         if M.STATIC.F.OLD.F.boolean_result(plan):
             target['result_unbox'] = M.selected_member(plan['result_unbox'], selection, available)
@@ -484,6 +484,7 @@ def _counts(records):
                'unbox_integer_REF6' if runtime is INTEGER.F else
                'lookup_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_RULE else
                'private_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_INT_RULE else
+               'public_boolean_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_BOOLEAN_RULE else
                'private_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_RULE else
                'public_constructor_REF8' if runtime is CTOR.R else
                'own_private_scalar_REF5' if runtime is SCALAR else
@@ -566,9 +567,9 @@ def replay_factory(sources, selection, record, blob, unit):
             body, _ = M.PRIVATE_ASM.body(record, sources, selection=selection, available_symbols=available)
         else:
             body, _ = M.STATIC.ASM.body(record, sources)
-    if plan['rule'] == CTOR.F.PRIVATE_INT_RULE:
+    if plan['rule'] in CTOR.F.UNBOX_RULES:
         conversion = 'boom_m' + str(plan['constructor_unbox']['member']['method'])
-        require(conversion in unit['imports'] and body.splitlines().count(' call ' + conversion) == len(plan['sam_arguments']),
+        require(conversion in unit['imports'] and body.splitlines().count(' call ' + conversion) == len(CTOR.F.unbox_arguments(plan)),
                 'Missing original constructor unboxing call')
     # The batch writer moves just the failure cell into the shared root bank.
     cell = 'boom_lambda_failure_root' + str(record['type_id'])

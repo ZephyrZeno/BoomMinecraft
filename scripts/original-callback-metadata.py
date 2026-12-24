@@ -194,14 +194,16 @@ def check_bindings(record, bindings, normal):
         original.setdefault(item['name'], set()).add(item['id'])
     scalars = set()
     integer = CAPTURED.INTEGER.F.domain(plan)
-    int_constructor = plan.get('rule') == CAPTURED.CTOR.F.PRIVATE_INT_RULE
-    if integer or int_constructor:
-        wrapper = (plan['constructor_unbox'] if int_constructor else plan['integer_adapter'])['member']
-        for descriptor, owner in ((CAPTURED.INTEGER.F.INTEGER, wrapper['class_id']),
+    unboxing = plan.get('rule') in CAPTURED.CTOR.F.UNBOX_RULES
+    if integer or unboxing:
+        wrapper = (plan['constructor_unbox'] if unboxing else plan['integer_adapter'])['member']
+        boolean = plan.get('rule') == CAPTURED.CTOR.F.PUBLIC_BOOLEAN_RULE
+        wrapper_type = CAPTURED.CTOR.F.BOOLEAN if boolean else CAPTURED.INTEGER.F.INTEGER
+        for descriptor, owner in ((wrapper_type, wrapper['class_id']),
                                   ('L' + plan['host']['name'] + ';', plan['host']['class_id'])):
             ident = types.get(descriptor)
             require(type(ident) is int and ident == owner and ident in original.get(descriptor, ()),
-                    'Integer conversion resolves to a different class')
+                    'Wrapper conversion resolves to a different class')
     virtual = CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan) or CAPTURED.INTEGER.virtual(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
     array_lookup = M.STATIC.F.OLD.F.array_int_function(plan)
@@ -216,11 +218,11 @@ def check_bindings(record, bindings, normal):
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ()),
                     'Missing original ToIntFunction argument type')
-    if (integer or int_constructor or to_int or virtual or private_scalar or factory
+    if (integer or unboxing or to_int or virtual or private_scalar or factory
             or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'D', 'I', 'J', 'Z'}
-        if integer or int_constructor:
-            scalars.add('I')
+        if integer or unboxing:
+            scalars.add('Z' if boolean else 'I')
         for descriptor in scalars:
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident not in bindings.values()
@@ -250,7 +252,7 @@ def check_bindings(record, bindings, normal):
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
-        if factory or private_scalar or integer or int_constructor:
+        if factory or private_scalar or integer or unboxing:
             descriptors = [t for t in descriptors if M.C.reference(t)]
         if M.C.reference(plan['implementation_result']):
             descriptors.append(plan['implementation_result'])

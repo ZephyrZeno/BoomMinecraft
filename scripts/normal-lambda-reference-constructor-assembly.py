@@ -29,6 +29,8 @@ STACK_CELLS = 17
 
 def lower(g, sources, raw, code):
     plan = g['contract']
+    check(F.conversion_shape(plan), 'Unexpected constructor conversion')
+    conversions = F.unbox_arguments(plan)
     mid = g['methods'][2]['id']
     stack, program, parts, calls = [], [], [], []
     maximum = 0
@@ -78,22 +80,25 @@ def lower(g, sources, raw, code):
             text += f' mov {cell(len(stack)-1)},rax\n'
             stack[-1] = desc
         elif opcode == 182:
-            # Keep the allocated object, receiver and any preceding int arguments
+            # Keep the allocated object, receiver and any preceding arguments
             # in disjoint operand cells while reusing the outgoing argument area.
             index = len(stack) - 1
             member = raw.member(op['operand']['Constant'])
             cls = sources.lookup(loader, member['owner'])
-            check(plan['rule'] == F.PRIVATE_INT_RULE and 2 <= index < 17
-                  and stack[2:index] == ['I'] * (index - 2) and stack[index] == F.INTEGER
+            check(2 <= index < 17 and len(calls) < len(conversions) and conversions[len(calls)] == index - 1
+                  and stack[2:index] == plan['implementation_arguments'][:index - 2]
+                  and stack[index] == plan['instantiated_arguments'][index - 2]
                   and not member['interface'] and cls and cls['access'] & 0x10,
-                  'Expected a final Integer receiver in argument order')
+                  'Expected a final wrapper receiver in argument order')
             target = F.C.source_member(sources, cls, member['name'], member['descriptor'])
-            check(target == plan['constructor_unbox']['member'], 'Different intValue target')
+            check(target == plan['constructor_unbox']['member'], 'Different wrapper method')
             text += (f' cmp {cell(index)},0\n je lambda_m{mid}_null\n'
                      f' mov rax,{cell(index)}\n mov QWORD PTR [rsp+64],rax\n'
                      f' mov rcx,rbx\n lea rdx,[rsp+64]\n call boom_m{target["method"]}\n') + guards()
-            text += f' movsxd rax,eax\n mov {cell(index)},rax\n'
-            stack[index] = 'I'
+            primitive = plan['implementation_arguments'][index - 2]
+            text += ' and eax,1\n' if primitive == 'Z' else ' movsxd rax,eax\n'
+            text += f' mov {cell(index)},rax\n'
+            stack[index] = primitive
             calls.append(dict(PC=pc, opcode=182, original_member=target, normal_Java_envelope=True,
                               argument=index - 1, unboxing=True, primitive_widening=False))
         elif opcode == 183:
@@ -104,8 +109,8 @@ def lower(g, sources, raw, code):
             argc = 1 + len(args)
             check(target == plan['implementation_member'] and member['name'] == '<init>' and result == 'V'
                   and argc <= 16 and len(stack) == argc + 1, 'Exact original constructor receiver/arguments required')
-            if plan['rule'] == F.PRIVATE_INT_RULE:
-                check(stack[2:] == args and len(calls) == len(args), 'Missing int constructor operand')
+            if conversions:
+                check(stack[2:] == args and len(calls) == len(conversions), 'Missing constructor operand')
             for i in range(argc):
                 text += f' mov rax,{cell(i+1)}\n mov QWORD PTR [rsp+{64+8*i}],rax\n'
             text += f' mov rcx,rbx\n lea rdx,[rsp+64]\n call boom_m{target["method"]}\n' + guards()
@@ -121,7 +126,7 @@ def lower(g, sources, raw, code):
         maximum = max(maximum, len(stack))
         program.append(dict(PC=pc, opcode=opcode, stack_before=before, stack_after=len(stack)))
         parts.append(text)
-    expected_calls = 1 + (len(plan['sam_arguments']) if plan['rule'] == F.PRIVATE_INT_RULE else 0)
+    expected_calls = 1 + len(conversions)
     check(program and program[-1]['opcode'] == 176 and not stack and len(calls) == expected_calls,
           'Complete original reference constructor SAM required')
     return ''.join(parts), dict(actual_program=program, maximum_operand_stack_cells=maximum,
