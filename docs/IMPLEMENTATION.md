@@ -1,5 +1,16 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 整数装箱、拆箱与虚方法分派（v1410）
+
+`ConstantInt` 初始化时会创建两个无捕获的 `Function`。[翻译器](../scripts/original-integer-function.py)从原版字节码读取引导方法、类加载器和目标签名，只接受 `java.base` 中的 `Integer` 与 `int` 之间的精确转换。每个回调生成一个类，包含构造方法、工厂和 `apply`。
+
+- 偏移 21 创建的回调先检查参数类型，再用 `Integer.intValue()` 拆箱，随后调用 `ConstantInt.of(int)`。
+- 偏移 26 创建的回调通过原有虚方法分派表调用 `getValue()`，再用 `Integer.valueOf(int)` 装箱。本轮补入了 `ConstantInt.getValue()` 的原版方法体，保留了子类覆盖的分派规则。
+
+[汇编生成器](../scripts/original-integer-function-assembly.py)将 32 位整数按有符号值扩展后保存在栈帧里，避免后续类初始化覆盖返回值。[机器码检查](../scripts/original-integer-function-check.py)在目标文件和最终程序中核对参数来源、调用目标和异常分支。两处工厂都已链接。启动记录未单独证明两个 `apply` 都已执行。
+
+新增 [11 项测试](../tests/original_integer_function.py)，包括错误的包装类型、类加载器不一致、虚调用被替换为直接调用和有符号值传递。1,505 项专项测试和 6,429 项去重回归测试均通过，两组有重叠。实跑结果见[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 亮度回调的继承调用与类型检查（v1409）
 
 `Blocks` 的 41 个亮度回调中，有五处通过继承关系调用 `StateHolder.getValue`。原有分派表已覆盖这些接收者，但方法入口仍会触发诊断。[依赖分析](../scripts/original-entry-lambda-batch.py)现在会检查每一行。只有所有接收者都指向继承解析得到的同一个声明，且没有错误行，才把已安装表中暂缓翻译的这个目标加入本批。运行时仍按原表分派。若有覆盖实现、多个目标或错误行，就保留原有处理。

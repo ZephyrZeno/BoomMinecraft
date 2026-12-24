@@ -86,6 +86,8 @@ def _host_to_int(plan):
 
 
 def _supported(plan):
+    if plan.get('rule') == CAPTURED.INTEGER.F.RULE or 'integer_adapter' in plan:
+        return CAPTURED.INTEGER.F.domain(plan)
     kind = plan['implementation']['reference_kind']
     if kind == 8:
         return CAPTURED.reference_constructor(plan)
@@ -190,7 +192,15 @@ def check_bindings(record, bindings, normal):
     for item in normal['original_array_types']:
         original.setdefault(item['name'], set()).add(item['id'])
     scalars = set()
-    virtual = CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan)
+    integer = CAPTURED.INTEGER.F.domain(plan)
+    if integer:
+        wrapper = plan['integer_adapter']['member']
+        for descriptor, owner in ((CAPTURED.INTEGER.F.INTEGER, wrapper['class_id']),
+                                  ('L' + plan['host']['name'] + ';', plan['host']['class_id'])):
+            ident = types.get(descriptor)
+            require(type(ident) is int and ident == owner and ident in original.get(descriptor, ()),
+                    'Integer Function conversion resolves to a different class')
+    virtual = CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan) or CAPTURED.INTEGER.virtual(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
     factory = (M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
                or M.STATIC.F.long_function(plan)
@@ -203,8 +213,11 @@ def check_bindings(record, bindings, normal):
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ()),
                     'Missing original ToIntFunction argument type')
-    if to_int or virtual or private_scalar or factory or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
+    if (integer or to_int or virtual or private_scalar or factory
+            or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'J', 'Z'}
+        if integer:
+            scalars.add('I')
         for descriptor in scalars:
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident not in bindings.values()
@@ -229,12 +242,12 @@ def check_bindings(record, bindings, normal):
     if constructor:
         require(types.get(plan['implementation_result']) == plan['implementation_member']['class_id'],
                 'Allocated class differs from the constructor owner')
-    if (instance or factory or constructor or M.STATIC.F.OLD.F.reference_action(plan)
+    if (integer or instance or factory or constructor or M.STATIC.F.OLD.F.reference_action(plan)
             or (to_int and 'reference_loader_constraints' in plan)):
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
-        if factory or private_scalar:
+        if factory or private_scalar or integer:
             descriptors = [t for t in descriptors if M.C.reference(t)]
         if M.C.reference(plan['implementation_result']):
             descriptors.append(plan['implementation_result'])

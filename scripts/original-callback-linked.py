@@ -14,6 +14,7 @@ def _load(name):
 
 META = _load('original-callback-metadata')
 LINK = _load('original-static-lambda-linked')
+INTEGER = _load('original-integer-function-check')
 FUNCTION = _load('normal-lambda-function-declarations')
 require = META.require
 
@@ -266,6 +267,7 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
     """Bind direct callbacks to normal entries and overridable targets to dispatch adapters."""
     available = set(selection['selected_function_sha256'])
     declarations, targets, sites, dispatch, parents = {}, [], [], {}, {}
+    conversions = []
     for record in records:
         cid, p = record['type_id'], record['contract']
         META.M.verify_contract(sources, p)
@@ -285,6 +287,9 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
         else:
             META.M.selected_member(member, selection, available)
             dest = 'boom_m' + str(member['method'])
+        if META.CAPTURED.INTEGER.F.domain(p):
+            META.M.selected_member(p['integer_adapter']['member'], selection, available)
+            conversions.append(INTEGER.specification(p, bridge, dest))
         META.M.selected_member(record['object_constructor'], selection, available)
         targets.extend([(ctor['id'], 'boom_m' + str(record['object_constructor']['method'])),
                         (factory['id'], 'boom_m' + str(ctor['id'])), (bridge['id'], dest)])
@@ -299,13 +304,19 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
             'Missing or repeated callback entry')
     tables = _tables(records, declarations, changes, inherited, selection['selected_dispatch_tables'],
                      before, after, parents=parents)
-    return dict(receivers=list(declarations), tables=tables, sites=sites, targets=targets, dispatch=dispatch)
+    result = dict(receivers=list(declarations), tables=tables, sites=sites, targets=targets, dispatch=dispatch)
+    if conversions:
+        result['integer_conversions'] = conversions
+    return result
 
 
 def expand_paths(original, plan):
     """Preserve every previously selected receiver and append each new bridge once."""
     tables, sites = original['tables'].copy(), original['sites'].copy()
     symbols = set(original['symbols'])
+    for spec in plan.get('integer_conversions', ()):
+        symbols.update((spec['cast'], spec['initialize'], spec['first'], spec['second'], 'boom_heap_ptr',
+                        'boom_heap_contains', 'boom_runtime_type_map', 'boom_runtime_cast', 'boom_class_ensure32'))
     for label, dispatch in plan['dispatch'].items():
         site, table = dispatch['site'], dispatch['table']
         key = str(table['id'])
@@ -368,4 +379,8 @@ def verify(image, symbols, plan, calls, materialized):
         ids = [r['receiver'] for r in table['appended']]
         rows.extend(LINK.TABLES.verify(image, symbols, dict(tables=[table], receivers=ids)))
     result = LINK.verify_generated(image, symbols, plan['receivers'], required, plan['targets'], materialized)
+    if plan.get('integer_conversions'):
+        result['integer_conversions'] = [
+            INTEGER.verify_linked(image, symbols, materialized['runtime_functions'], spec)
+            for spec in plan['integer_conversions']]
     return dict(result, receiver_rows=rows)

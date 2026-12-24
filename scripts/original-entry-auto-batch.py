@@ -1081,7 +1081,8 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         return dict(kind='serializable-comparator', stop=stop, routing=stop['routing'], native=None,
                     request=None)
     request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods)
-    kind = 'private-interface-lambda' if stop['next_source_kind'] == LAMBDA.PRIVATE_KIND else 'static-lambda'
+    kind = {LAMBDA.PRIVATE_KIND: 'private-interface-lambda',
+            LAMBDA.INTEGER_KIND: 'integer-function'}.get(stop['next_source_kind'], 'static-lambda')
     if request.get('factory_only'):
         return dict(kind=kind + '-factory', stop=stop, routing=stop['routing'], request=request, native=None)
     require(request['compiler_requests'] == LAMBDA.D.REPLAY._verified_rows(stop, request),

@@ -19,6 +19,8 @@ D = _load('original-entry-diagnostic-batch')
 STATIC = _load('normal-lambda-static-inventory-source')
 PRIVATE = _load('normal-lambda-private-interface-source')
 CLOCK = _load('normal-lambda-system-clock')
+INTEGER = _load('original-integer-function')
+INTEGER_KIND = 'original-integer-function-factory'
 PRIVATE_KIND = 'original-private-interface-lambda-factory'
 STATIC_KIND = 'original-static-lambda-factory'
 Q = D.BATCH.Q
@@ -102,7 +104,16 @@ def _private_interface(sources, host, raw, cp):
     return plan
 
 
+def _integer_function(raw, host, cp, symbol):
+    if symbol['descriptor'] != INTEGER.FACTORY or symbol['name'] != 'apply':
+        return False
+    args = symbol['arguments']
+    return len(args) == 3 and INTEGER.candidate(raw, host, cp, STATIC.C.handle(raw, args[1]))
+
+
 def _kind(calls):
+    if calls[0]['contract'].get('rule') == INTEGER.RULE:
+        return INTEGER_KIND
     return PRIVATE_KIND if calls[0]['contract'].get('rule') == PRIVATE.RULE else STATIC_KIND
 
 
@@ -125,18 +136,26 @@ def _calls(sources, selection, uid, pc):
                 'Malformed invokedynamic instruction')
         if cp in seen:
             continue
+        symbol = raw.symbol(cp)['InvokeDynamic']
         if result:
-            symbol = raw.symbol(cp)['InvokeDynamic']
             first = result[0]['contract']
             if (symbol['name'], symbol['descriptor'], symbol['bootstrap']) != (
                     first['sam_name'], first['factory_descriptor'], first['bootstrap']):
                 continue
             # A method reference and a static lambda can use the same SAM.
             # Only filter optional peers. The observed PC always needs a full contract.
-            if _virtual_companion(raw, symbol) or _separate_result_adapter(first, raw, symbol):
+            if first.get('rule') == INTEGER.RULE:
+                if not _integer_function(raw, host, cp, symbol):
+                    continue
+            elif _virtual_companion(raw, symbol) or _separate_result_adapter(first, raw, symbol):
                 seen.add(cp)
                 continue
-        contract = _private_interface(sources, host, raw, cp) if not result else None
+        contract = None
+        if (not result or _kind(result) == INTEGER_KIND) and _integer_function(raw, host, cp, symbol):
+            contract = INTEGER.site(sources, host, cp)
+            INTEGER.verify_contract(sources, contract)
+        elif not result:
+            contract = _private_interface(sources, host, raw, cp)
         if contract is None:
             contract = STATIC.site(sources, host, cp)
             STATIC.verify_contract(sources, contract)
@@ -211,7 +230,7 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
 
 
 def _implementations(sources, selection, stop):
-    require(stop['verified'] and stop['next_source_kind'] in (STATIC_KIND, PRIVATE_KIND)
+    require(stop['verified'] and stop['next_source_kind'] in (STATIC_KIND, PRIVATE_KIND, INTEGER_KIND)
             and stop['target'] is None and not stop['next_is_original_Java_Code_gap'],
             'A verified factory stop is required')
     site = factory_site(stop['original_Context'], stop.get('failures', ()))
@@ -244,7 +263,25 @@ def _implementations(sources, selection, stop):
                     'Different native System declaration')
             CLOCK.selected(member, selection, require)
             continue
-        if private:
+        if stop['next_source_kind'] == INTEGER_KIND:
+            require(INTEGER.domain(plan) and method['access'] == member['access']
+                    and member['class_id'] == caller['ClassID']
+                    and (method['name'], method['descriptor']) == (member['name'], member['descriptor']),
+                    'Different integer Function implementation')
+            # The JDK conversion is a real call, possibly another compiler root.
+            wrapper = plan['integer_adapter']['member']
+            cls = sources.classes[wrapper['class_id']]
+            conversion, _, body = D.CODE._method(
+                sources, cls, cls['method_ids'].index(wrapper['method']), selection['selected_methods'])
+            require(body and conversion['Code_SHA256'] == wrapper['code_sha256']
+                    and conversion['origin']['sha256'] == wrapper['class_sha256']
+                    and conversion['access'] == wrapper['access']
+                    and (conversion['name'], conversion['descriptor']) == (wrapper['name'], wrapper['descriptor']),
+                    'Different java.base Integer conversion')
+            if not conversion['already_selected_Code']:
+                key = conversion['UID']
+                require(targets.setdefault(key, conversion) == conversion, 'Conflicting Integer conversion')
+        elif private:
             require(method['access'] == member['access'] and method['access'] & 0x53f == 2
                     and method['ClassID'] == caller['ClassID']
                     and (method['name'], method['descriptor']) == (member['name'], member['descriptor']),

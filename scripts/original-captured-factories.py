@@ -26,6 +26,7 @@ GETTERS = _load('normal-lambda-entry-target-source')
 OWN = _load('normal-lambda-private-interface-runtime-source')
 OWN_ASM = _load('normal-lambda-private-interface-assembly')
 CTOR = _load('normal-lambda-reference-constructor-assembly')
+INTEGER = _load('original-integer-function-assembly')
 require = M.require
 PROTOCOL = BASE.PROTOCOL
 
@@ -184,7 +185,7 @@ def public_comparator(plan):
 
 
 def public_instance(plan):
-    return interface(plan) or public_getter(plan) or public_comparator(plan)
+    return INTEGER.virtual(plan) or interface(plan) or public_getter(plan) or public_comparator(plan)
 
 
 def bound_comparator(plan):
@@ -300,7 +301,8 @@ def reference_constructor(plan):
 
 
 def domain(plan):
-    return (reference_constructor(plan) or SCALAR.F.domain(plan) or public_instance(plan) or private_interface(plan)
+    return (INTEGER.F.domain(plan) or reference_constructor(plan) or SCALAR.F.domain(plan)
+            or public_instance(plan) or private_interface(plan)
             or bound_private(plan) or M.domain(plan))
 
 
@@ -335,6 +337,9 @@ BOUND_PRIVATE = BASE.F.PROFILE.PRIVATE
 
 
 def _runtime(plan):
+    if plan.get('rule') == INTEGER.F.RULE:
+        require(INTEGER.F.domain(plan), 'Invalid Integer Function')
+        return INTEGER.F
     if plan.get('rule') in CTOR.F.RULES:
         require(reference_constructor(plan), 'Invalid original constructor callback')
         return CTOR.R
@@ -360,6 +365,8 @@ def site(sources, host, constant):
     # Route by the original implementation handle before applying either access policy.
     handle = M.C.handle(raw, args[1])
     kind = handle['reference_kind']
+    if INTEGER.F.candidate(raw, host, constant, handle):
+        return INTEGER.F.site(sources, host, constant)
     if kind == 8:
         require(handle['name'] == '<init>' and handle['interface'] is False, 'Expected a constructor handle')
         private = lookup = False
@@ -407,6 +414,8 @@ def route(sources, plan, selection, available):
     """Replay the original site and all receivers before emitting a generated SAM."""
     require(public_instance(plan) and selection['dispatch_rows_pruned'] is False,
             'Expected complete public instance dispatch')
+    if INTEGER.virtual(plan):
+        return INTEGER.binding(sources, plan, selection, available)
     binding = PUBLIC.binding(sources, plan, selection, available)
     if binding['kind'] == 'source-final-normal-entry':
         require((public_getter(plan) or public_comparator(plan)) and binding['label'] in available
@@ -421,6 +430,13 @@ def route(sources, plan, selection, available):
 
 
 def _target(sources, plan, selection, available=None):
+    if INTEGER.F.domain(plan):
+        conversion = M.selected_member(plan['integer_adapter']['member'], selection, available)
+        target = M.selected_member(plan['implementation_member'], selection, available)
+        if INTEGER.virtual(plan):
+            symbols = set(selection['selected_function_sha256']) if available is None else available
+            target.update(dispatch=route(sources, plan, selection, symbols), direct_declaration_body=False)
+        return dict(target, integer_conversion=conversion)
     if not public_instance(plan):
         if M.STATIC.F.long_function(plan):
             for declaration in plan['long_function_declarations'].values():
@@ -438,6 +454,9 @@ def _target(sources, plan, selection, available=None):
 
 
 def _body(record, sources, selection, available):
+    if _runtime(record['contract']) is INTEGER.F:
+        _target(sources, record['contract'], selection, available)
+        return INTEGER.body(record, sources, selection, available)
     if _runtime(record['contract']) is CTOR.R:
         M.selected_member(record['contract']['implementation_member'], selection, available)
         return CTOR.body(record, sources)
@@ -456,7 +475,9 @@ def _counts(records):
     counts = Counter()
     for record in records:
         runtime = _runtime(record['contract'])
-        counts['lookup_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_RULE else
+        counts['box_integer_REF5' if INTEGER.virtual(record['contract']) else
+               'unbox_integer_REF6' if runtime is INTEGER.F else
+               'lookup_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_RULE else
                'private_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_RULE else
                'public_constructor_REF8' if runtime is CTOR.R else
                'own_private_scalar_REF5' if runtime is SCALAR else
@@ -495,11 +516,11 @@ def _profile():
         ("selected_member(plan['implementation_member'], selection, available_symbols)",
          "_target(sources, plan, selection, available_symbols)"),
         ("if _runtime(g['contract']) is PRIVATE:",
-         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE, BOUND_PRIVATE, SCALAR, CTOR.R):\n"
+         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE, BOUND_PRIVATE, SCALAR, CTOR.R, INTEGER.F):\n"
          "            return _body(g, inputs, selection, available_symbols)\n"
          "        if _runtime(g['contract']) is PRIVATE:")
     ], dict(INSTANCE=INSTANCE, PRIVATE_INTERFACE=PRIVATE_INTERFACE, BOUND_PRIVATE=BOUND_PRIVATE, SCALAR=SCALAR, CTOR=CTOR,
-            _target=_target, _body=_body))
+            INTEGER=INTEGER, _target=_target, _body=_body))
     api._members = M.clone(M.STATIC._members, PROFILE=SimpleNamespace(domain=domain),
                            member_layout=api.member_layout,
                            V=SimpleNamespace(C=M.C, I=M.C.I, semantics=api.semantics))
@@ -522,7 +543,12 @@ def replay_factory(sources, selection, record, blob, unit):
     PROFILE.record_semantics(record, blob)
     available = set(selection['selected_function_sha256'])
     target = _target(sources, plan, selection, available)
-    if public_instance(plan):
+    if _runtime(plan) is INTEGER.F:
+        label = target['dispatch']['label'] if INTEGER.virtual(plan) else 'boom_m' + str(plan['implementation_member']['method'])
+        conversion = 'boom_m' + str(plan['integer_adapter']['member']['method'])
+        require(conversion in unit['imports'], 'Missing original Integer conversion')
+        body, _ = _body(record, sources, selection, available)
+    elif public_instance(plan):
         binding = target['dispatch']
         label = binding['label']
         body, _ = PUBLIC.body(record, sources, binding, selection=selection, available_symbols=available)
