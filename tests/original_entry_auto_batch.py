@@ -676,6 +676,50 @@ class NewInterface(unittest.TestCase):
         stop['target'] = diag.CODE._method(fx, fx.classes[0], 0, self.selection['selected_methods'])[0]
         self.result['request'] = self.seed = diag.prepare(fx, self.selection, stop)
 
+    def nested_interface(self):
+        fx = self.fx
+        host = fx.files['Host']
+        host.refs[17] = dict(owner='Host', name='work', descriptor='()V', interface=False)
+        host.cls['method_ids'].append(17)
+        host.methods.append(dict(name='work', descriptor='()V', access=10))
+        host.bodies.append(host.bodies[0])
+        host.bodies[0] = bytes.fromhex('b80011 b1')
+        fx.reader.site(fx.site['label'])['caller_methods'] = [17]
+        stop = self.result['stop']
+        diag = M.ENTRY.DIAG
+        stop['target'] = diag.CODE._method(fx, fx.classes[0], 0, self.selection['selected_methods'])[0]
+        self.result['request'] = self.seed = diag.prepare(fx, self.selection, stop)
+
+    def test_nested_interface_in_direct_dependency_preserves_original_prefix(self):
+        self.nested_interface()
+        before, selection = deepcopy(self.seed), deepcopy(self.selection)
+        result = self.expand(4)
+        self.assertEqual(result['expansion'], 'new-interface')
+        plan = result['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [1, 17, 3, 4])
+        self.assertEqual(plan['compiler_requests'][:2], before['compiler_requests'])
+        self.assertEqual(plan['calls'][:len(before['calls'])], before['calls'])
+        self.assertEqual(plan['verified_interface_calls'], before['verified_interface_calls'])
+        self.assertEqual(plan['verified_interface_calls'][0]['error_rows'], self.fx.table['rows'][-1:])
+        self.assertEqual(plan['pending_interface_targets'], [5])
+        self.assertFalse(plan['link_ready'] or plan['dispatch_rows_pruned'])
+        self.assertEqual(self.seed, before)
+        self.assertEqual(self.selection, selection)
+
+    def test_nested_interface_over_budget_keeps_original_batch_intact(self):
+        self.nested_interface()
+        before = deepcopy(self.seed)
+        for limit in (2, 3):
+            self.assertIs(self.expand(limit), self.result)
+            self.assertEqual(self.seed, before)
+
+    def test_nested_interface_rejects_changed_sources_and_inventory(self):
+        self.nested_interface()
+        with patch.dict(self.seed, pending_interface_targets=[3]):
+            self.assertRaisesRegex(ValueError, 'interface inventory', self.expand)
+        self.seed['compiler_requests'][1]['code_sha256'] = 'f' * 64
+        self.assertRaisesRegex(ValueError, 'Changed original request', self.expand)
+
     def test_new_and_retained_interface_tables_in_one_method(self):
         self.mixed_interfaces()
         before = deepcopy(self.selection)

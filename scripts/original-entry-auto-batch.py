@@ -354,27 +354,33 @@ def _forwarded_interface(sources, selection, stop, seed, site, limit):
 
 
 def _new_interface(sources, selection, stop, seed, limit):
-    """Expand the observed method's own interface call independently of the outer failure PC."""
+    """Close new interface tables over the original roots and their direct dependencies."""
     batch = ENTRY.DIAG.BATCH
     sites = batch.interface_calls(sources, selection, seed)
     new = [site for site in sites if not site['table_selected']]
+    roots = seed['original_method_roots']
+    scheduled = {m['UID'] for m in roots}
     pending = sorted({uid for site in new for uid in site['groups']
-                      if uid != stop['target']['UID'] and str(uid) not in selection['selected_methods']})
+                      if uid not in scheduled and str(uid) not in selection['selected_methods']})
     require(new and all(not site['site_selected'] for site in new)
             and seed['verified_interface_calls'] == sites
             and seed['required_interface_sites'] == sorted({s['site'] for s in sites if not s['site_selected']})
             and seed['required_interface_tables'] == sorted({s['table'] for s in new})
             and seed['pending_interface_targets'] == pending, 'Changed new interface inventory')
-    if len(pending) + 1 > limit:
+    if len(roots) >= limit:
         return None
+    # Re-submit the original prefix in its existing order. Walking every
+    # parent again keeps nested calls, receiver constraints and error rows.
+    extra = [{k: v for k, v in m.items() if k not in ('loader', 'owner')} for m in roots[1:]]
     try:
         plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
-                               include_interfaces=True, reuse_interface_tables=True)
+                               include_interfaces=True, reuse_interface_tables=True, extra_roots=extra,
+                               follow_final_calls=True)
     except batch.Q.BatchLimitExceeded:
         # Keep the complete original request. Never shorten a receiver table to fit.
         return None
     require(plan['verified_interface_calls'][:len(sites)] == sites, 'Different expanded interface calls')
-    if not plan['additional_virtual_ids']:
+    if len(plan['original_method_roots']) == len(roots):
         return None
     plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'])
     plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
@@ -846,6 +852,9 @@ def _group_methods(sources, selection, result, read_class, limit):
     if checked is not None:
         return dict(result, request=checked, initial_request=seed, expansion='checked-bridges')
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
+    if not seed['deferred_UIDs'] and seed.get('pending_interface_targets') and (interfaces or len(seed['original_method_roots']) > 1):
+        batch = _new_interface(sources, selection, stop, seed, limit)
+        return result if batch is None else _expanded(result, batch, 'new-interface', limit)
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
     forwarders = _fluent_forwarders(sources, selection, stop, seed, limit)
@@ -876,9 +885,6 @@ def _group_methods(sources, selection, result, read_class, limit):
         setters = _load('original-fluent-setter-batch')
         batch = setters.expand(sources, selection, stop, seed, limit)
         return result if batch is None else _expanded(result, batch, 'fluent-setters', limit)
-    if interfaces and seed['pending_interface_targets']:
-        batch = _new_interface(sources, selection, stop, seed, limit)
-        return result if batch is None else _expanded(result, batch, 'new-interface', limit)
     forward = interfaces and len(seed['calls']) == 1
     conditional = (not seed['calls'] and target['Code_length'] in (15, 16, 17)
                    and target['descriptor'] == '()Ljava/lang/String;' and target['access'] == 1)

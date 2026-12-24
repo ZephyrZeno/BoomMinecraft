@@ -259,6 +259,24 @@ def _inherited_special(sources, caller, raw, owner, ref):
     return None
 
 
+def _direct_superinterface(sources, caller, raw, owner, ref, method):
+    """An InterfaceMethodref can select a default declared by a direct parent."""
+    if (ref.get('interface') is not True or ref['name'].startswith('<')
+            or owner['access'] & 0x601 != 0x601 or method['access'] & 0x53f != 1
+            or owner['name'] != ref['owner'] or owner['name'] == raw.name
+            or owner['name'] not in getattr(raw, 'interfaces', ())):
+        return False
+    # The source reader supplies the owners from the original constant pool.
+    # Confirm that the lookup class declares the same *direct* parent list.
+    host = sources.lookup(caller['origin']['loader'], raw.name)
+    require(host and host['id'] == caller.get('ClassID', caller.get('id'))
+            and host['name'] == raw.name and host['origin'] == caller['origin']
+            and host['access'] == raw.access and host['id'] != owner['id']
+            and host.get('interfaces') == raw.interfaces and raw.interfaces.count(owner['name']) == 1,
+            'Different direct superinterface inventory')
+    return True
+
+
 def _resolve(sources, selected, caller, raw, op):
     opcode = op['opcode']
     edge = dict(PC=op['pc'], opcode=opcode)
@@ -310,11 +328,14 @@ def _resolve(sources, selected, caller, raw, op):
         # Other special calls still need a separate resolution decision.
         same_package = (caller['origin']['loader'] == cls['origin']['loader']
                         and raw.name.rpartition('/')[0] == cls['name'].rpartition('/')[0])
-        if not (raw.access & 0x20 and not (raw.access | cls['access']) & 0x200
-                and ref.get('interface') is False and raw.parent == cls['name'] != raw.name
-                and (flags & 5 or same_package)):
+        if _direct_superinterface(sources, caller, raw, cls, ref, item):
+            edge['direct_superinterface'] = cls['id']
+        elif (raw.access & 0x20 and not (raw.access | cls['access']) & 0x200
+              and ref.get('interface') is False and raw.parent == cls['name'] != raw.name
+              and (flags & 5 or same_package)):
+            edge['direct_superclass'] = cls['id']
+        else:
             return dict(edge, kind='special-resolution'), None
-        edge['direct_superclass'] = cls['id']
     if code is None:
         return dict(edge, kind='native' if flags & 0x100 else 'abstract'), None
     if item['already_selected_Code']:

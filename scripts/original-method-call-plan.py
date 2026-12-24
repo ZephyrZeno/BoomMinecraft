@@ -97,7 +97,7 @@ def _original_calls(sources, request, methods, previous):
 
 def _super_imports(calls, machine, available):
     """Check imports on each caller before the linker combines methods into one unit."""
-    inherited = [c for c in calls if 'super_chain' in c or
+    inherited = [c for c in calls if 'super_chain' in c or 'direct_superinterface' in c or
                  (c.get('inherited_final') and c['kind'] == 'original-code')]
     if not inherited:
         return
@@ -105,17 +105,18 @@ def _super_imports(calls, machine, available):
     by_uid = {u['UID']: u for u in units}
     require(len(by_uid) == len(units), 'Duplicate superclass caller unit')
     for call in inherited:
+        owner = 'superinterface' if 'direct_superinterface' in call else 'superclass'
         caller = by_uid.get(call['caller'])
         target = call['target']
         label = 'boom_m' + str(target)
         require(caller and caller['complete_COFF_equal'] and label in caller['imports'],
-                'Missing superclass import on caller')
+                f'Missing {owner} import on caller')
         if call['kind'] == 'selected':
-            require(label in available and target not in by_uid, 'Missing retained superclass entry')
+            require(label in available and target not in by_uid, f'Missing retained {owner} entry')
         else:
             peer = by_uid.get(target)
             require(peer and peer['complete_COFF_equal'] and label in peer['exports']
-                    and label not in available, 'Wrong batch superclass entry')
+                    and label not in available, f'Wrong batch {owner} entry')
 
 
 def _replay_inherited_finals(sources, previous, roots, calls, evidence):

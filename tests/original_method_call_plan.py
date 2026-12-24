@@ -294,6 +294,50 @@ def replay(fixture, imports=(), sites=None, new_sites=None, *, units=()):
     return C.replay(fixture, fixture.request, fixture.methods, previous, current, delta, machine, {})
 
 
+class SuperinterfaceCalls(unittest.TestCase):
+    raw = ExpandedCalls.raw
+    lookup = ExpandedCalls.lookup
+    add = ExpandedCalls.add
+
+    def prepare(self, *, retained):
+        child = ClassFile('app/Child', 0, [(10, 'read', '()V', 1, '2a b70001 b1')])
+        parent = ClassFile('lib/Base', 1, [(20, 'read', '()V', 1, 'b1')])
+        child.interfaces = child.cls['interfaces'] = [parent.name]
+        child.access = child.cls['access'] = parent.access = parent.cls['access'] = 0x601
+        child.refs[1] = dict(owner=parent.name, name='read', descriptor='()V', interface=True)
+        self.files = {f.name: f for f in (child, parent)}
+        self.classes = [f.cls for f in self.files.values()]
+        self.previous = {'20': parent.selection(0)} if retained else {}
+        start = C.SOURCE._method(self, child.cls, 0, self.previous)[0]
+        self.request = C.SOURCE.discover_roots(self, dict(selected_methods=self.previous), [start])
+        self.request['dispatch_rows_pruned'] = False
+        self.methods, self.added = [], {}
+        self.add(child, 0)
+        self.units = [dict(UID=10, complete_COFF_equal=True, imports=['boom_m20'])]
+        self.imports = ['boom_m20'] if retained else []
+        if not retained:
+            self.add(parent, 0)
+            self.units.append(dict(UID=20, complete_COFF_equal=True, exports=['boom_m20']))
+
+    def plan(self):
+        return replay(self, self.imports, units=self.units)
+
+    def test_direct_default_needs_its_caller_import_and_peer_export(self):
+        self.prepare(retained=False)
+        row, = self.plan()[10]
+        self.assertEqual((row['PC'], row['kind'], row['label']), (1, 'original-code', 'boom_m20'))
+        with patch.dict(self.units[0], imports=[]):
+            self.assertRaisesRegex(ValueError, 'superinterface import on caller', self.plan)
+        with patch.dict(self.units[1], exports=['boom_m10']):
+            self.assertRaisesRegex(ValueError, 'batch superinterface', self.plan)
+
+    def test_retained_default_needs_a_verified_provider(self):
+        self.prepare(retained=True)
+        self.assertEqual(self.plan()[10][0]['kind'], 'selected')
+        self.imports.clear()
+        self.assertRaisesRegex(ValueError, 'retained superinterface', self.plan)
+
+
 class InheritedSuperCalls(unittest.TestCase):
     raw = ExpandedCalls.raw
     lookup = ExpandedCalls.lookup

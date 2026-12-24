@@ -1,5 +1,7 @@
 # 原生服务端启动记录
 
+[后续编译进展](IMPLEMENTATION.md#补齐-putall-调用的接口实现v1418)已覆盖 `putAll` 及其依赖的 73 个方法。最近一次实际启动仍是下方的 v1417。
+
 ## 带默认值的索引回调通过原生启动验证（v1417）
 
 三次隔离运行都越过了 `ByIdMap.continuous` 偏移 60 的回调创建指令。程序仍在初始化染料颜色 `DyeColor`，这次停在 fastutil 的 `Int2ObjectOpenHashMap.putAll(Map)`。服务端尚未就绪，未创建世界或启动客户端。

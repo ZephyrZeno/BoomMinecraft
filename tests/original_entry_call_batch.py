@@ -158,6 +158,52 @@ class EntryCalls(unittest.TestCase):
         self.src.methods[0]['access'] = self.stop['target']['access'] = 1
         return parent
 
+    def default_call(self, *, host_access=0x601, direct='lib/Base', interface=True, access=1):
+        parent = self.super_call(direct='java/lang/Object', interface=interface, access=access)
+        parent.access = parent.cls['access'] = 0x601
+        self.src.access = self.src.cls['access'] = host_access
+        self.src.interfaces = self.src.cls['interfaces'] = [direct]
+        return parent
+
+    def test_direct_superinterface_default_keeps_call_sites_and_deduplicates_body(self):
+        for host_access in (0x21, 0x601):
+            with self.subTest(host_access=host_access):
+                self.default_call(host_access=host_access)
+                plan = self.discover()
+                self.assertEqual([r['UID'] for r in plan['original_method_roots']], [10, 20])
+                self.assertEqual([(e['PC'], e['kind'], e['direct_superinterface'], e['target'])
+                                  for e in plan['calls']], [(1, 'original-code', 2, 20), (5, 'original-code', 2, 20)])
+                self.assertFalse(any('direct_superclass' in e for e in plan['calls']))
+
+    def test_direct_superinterface_selected_body_must_match(self):
+        parent = self.default_call()
+        row = dict(class_id=2, name='parent', descriptor='()V', code_sha256=hashlib.sha256(b'\xb1').hexdigest(),
+                   source_sha256=parent.origin['sha256'])
+        self.selection['selected_methods']['20'] = row
+        plan = self.discover()
+        self.assertEqual([r['UID'] for r in plan['original_method_roots']], [10])
+        self.assertEqual([e['kind'] for e in plan['calls']], ['selected', 'selected'])
+        row['code_sha256'] = '0' * 64
+        self.assertRaisesRegex(ValueError, 'Existing method selection', self.discover)
+
+    def test_superinterface_does_not_infer_indirect_abstract_or_mistagged_targets(self):
+        for options in (dict(direct='lib/Middle'), dict(access=0x401), dict(interface=False), dict(access=0)):
+            with self.subTest(options=options):
+                self.default_call(**options)
+                plan = self.discover()
+                self.assertEqual([r['UID'] for r in plan['original_method_roots']], [10])
+                self.assertEqual([e['kind'] for e in plan['calls']], ['special-resolution'] * 2)
+        parent = self.default_call()
+        parent.methods[0]['name'] = 'unrelated'
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_direct_superinterface_rechecks_class_inventory(self):
+        self.default_call()
+        self.src.cls['interfaces'] = ['lib/Middle']
+        self.assertRaisesRegex(ValueError, 'direct superinterface inventory', self.discover)
+        self.src.interfaces = self.src.cls['interfaces'] = ['lib/Base'] * 2
+        self.assertRaisesRegex(ValueError, 'direct superinterface inventory', self.discover)
+
     def test_super_call_does_not_guess_inherited_or_interface_resolution(self):
         for options in [dict(direct='lib/Intermediate'), dict(interface=True), dict(access=0)]:
             self.super_call(**options)
