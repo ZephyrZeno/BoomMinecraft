@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 跟踪索引合并回调的接收方法（v1426）
+
+[三次无账号启动](MBEAN_CONSTRUCTOR_LAUNCH.md#读取合并坐标列表v1426)均通过了 `BitSetDiscreteVoxelShape.join` 里创建首层回调的位置。服务端接下来在床方块初始化期间读取合并后的坐标列表，停在 `IndirectMerger.getList()`。
+
+[回调依赖分析](../scripts/original-entry-lambda-batch.py)现在会检查工厂返回的回调是否作为最后一个参数传入紧接着的调用。调用方、指令位置和接口类型都匹配时，翻译器会继续检查分派表中仍指向诊断入口的各个 Java 实现。这样就能发现 `NonOverlappingMerger` 里交换前两个索引的包装回调。所有新增依赖共用同一方法数量上限。保留的接收者仍由运行时选择。
+
+本轮接入了 13 个原版方法和 4 个回调类。每个回调类生成 3 个方法，全部 25 个新增入口均已加上栈保护。链接后核对了 32 处原版调用、4 个工厂入口和 36 行新增分派记录。程序现选入 118,685 个原版方法。启动记录只反映实际走过的路径，无法据此确认每一种合并器都执行过。
+
+下一步所需的 `IndirectMerger.getList()` 已生成 x64 汇编。两次汇编的目标文件一致，9 个外部引用均可解析，包括 `DoubleArrayList.wrap`。仍需替换诊断入口、重新链接并启动验证。本轮 6,577 项回归测试全部通过，包含 7 项[新增测试](../tests/original_entry_lambda_batch.py)。
+
 ## 读取合并结果并展开嵌套回调（v1425）
 
 [三次无账号启动](MBEAN_CONSTRUCTOR_LAUNCH.md#合并离散体素形状v1425)均通过了原先的 `IndirectMerger.size()` 停止位置。本轮还接入了 `IdenticalMerger.getList()`，原生程序共选入 118,672 个方法。链接检查覆盖 6 处接口调用、两张表的 8 行分派记录、两个实例字段的布局、实际读取指令和返回路径。

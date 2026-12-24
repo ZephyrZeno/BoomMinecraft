@@ -251,16 +251,11 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
                 selected_caller_not_misclassified_as_missing_Code=True, full_game_ready=False)
 
 
-def _nested_predicates(sources, selection, contracts, targets, limit):
-    """Walk same-interface predicate bodies. Only the entry factory has a runtime witness."""
-    queue = [p for p in contracts if PRIMITIVE.exact_predicate(p)]
-    seen, nested = set(), []
-    for parent in queue:
-        member = parent['implementation_member']
-        uid = member['method']
-        if uid not in targets:
-            continue
-        caller = targets[uid]
+def _nested_predicates(sources, selection, seeds, targets, limit, seen):
+    """Check same-interface factories in original implementations and their consumers."""
+    queue, nested = list(seeds), []
+    for caller, parent in queue:
+        uid = caller['UID']
         key = uid, parent['interface']['class_id'], parent['sam_name'], parent['sam_descriptor']
         if key in seen:
             continue
@@ -301,12 +296,12 @@ def _nested_predicates(sources, selection, contracts, targets, limit):
             if not item['already_selected_Code']:
                 require(targets.setdefault(target_id, item) == item and len(targets) <= limit,
                         'Conflicting predicate method or exceeded method limit')
-                queue.append(plan)
+                queue.append((item, plan))
             nested.append(dict(caller=uid, operation=op, contract=plan, observed=False))
     return nested
 
 
-def _implementations(sources, selection, stop, limit):
+def _implementations(sources, selection, stop):
     require(stop['verified'] and stop['next_source_kind'] in (STATIC_KIND, PRIVATE_KIND, INTEGER_KIND)
             and stop['target'] is None and not stop['next_is_original_Java_Code_gap'],
             'A verified factory stop is required')
@@ -369,8 +364,7 @@ def _implementations(sources, selection, stop, limit):
                 and method['origin']['sha256'] == member['class_sha256'], 'Different implementation body')
         if not method['already_selected_Code']:
             require(targets.setdefault(uid, method) == method, 'Conflicting implementation identity')
-    nested = _nested_predicates(sources, selection, [call['contract'] for call in calls], targets, limit)
-    return list(targets.values()), nested
+    return targets
 
 
 def _inherited_dependency(site, groups, implementations):
@@ -394,12 +388,25 @@ def _inherited_dependency(site, groups, implementations):
     return None
 
 
+def _factory_argument(site, results):
+    """An immediately preceding factory supplies the last argument on its fall-through edge."""
+    if not results:
+        return None
+    contract = results.get((site['caller'], site['PC']))
+    if contract is None:
+        return None
+    parameters, _ = STATIC.C.P.signature(site['member']['descriptor'])
+    if parameters[-1:] == ['L' + contract['interface']['name'] + ';']:
+        return contract
+    return None
+
+
 def prepare(sources, selection, stop, *, max_methods=512):
     """Walk direct and retained virtual edges from distinct implementation IDs."""
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
             'Full dispatch and a positive compiler budget required')
-    roots, nested = _implementations(sources, selection, stop, max_methods)
-    if not roots:
+    implementations = _implementations(sources, selection, stop)
+    if not implementations:
         # Retained Java bodies and registered native entries need no bytecode replay.
         plans = [r['contract'] for r in stop['factories']]
         return dict(verified=True, factory_only=True, actual_build=stop['actual_build'],
@@ -411,11 +418,24 @@ def prepare(sources, selection, stop, *, max_methods=512):
                     actual_graph_installed=False, factories_installed=False)
     cache = Q.V.I._cache(sources)
     pending = set(selection.get('unprovided_diagnostic_symbols', ()))
-    implementations = {m['UID']: m for m in roots}
+    seeds = []
+    for factory in stop['factories']:
+        contract = factory['contract']
+        uid = contract['implementation_member']['method']
+        if uid in implementations and PRIMITIVE.exact_predicate(contract):
+            seeds.append((implementations[uid], contract))
+    scanned, nested, results = set(), [], {}
     extra, visited, sites, evidence = {}, set(), [], []
     final_calls = {}
     while True:
-        batch = D.CODE.discover_roots(sources, selection, [*roots, *extra.values()], max_methods=max_methods)
+        for child in _nested_predicates(sources, selection, seeds, implementations, max_methods, scanned):
+            key = child['caller'], child['operation']['next']
+            require(key not in results, 'Duplicate predicate factory instruction')
+            results[key] = child['contract']
+            nested.append(child)
+        seeds = []
+        batch = D.CODE.discover_roots(sources, selection, [*implementations.values(), *extra.values()],
+                                      max_methods=max_methods)
         require(not batch['deferred_UIDs'], 'Incomplete implementation dependency batch')
         layer = [m for m in batch['original_method_roots'] if m['UID'] not in visited]
         visited.update(m['UID'] for m in layer)
@@ -425,6 +445,9 @@ def prepare(sources, selection, stop, *, max_methods=512):
             require(not site['site_selected'] or site['table_selected'], 'Installed site has no table')
             groups = site.pop('groups')
             dependency = _inherited_dependency(site, groups, implementations)
+            # A previously installed table may still point to diagnostic entries.
+            # Queue all Java consumers without guessing which receiver will run.
+            predicate = _factory_argument(site, results)
             for uid, receivers in groups.items():
                 item, code = methods[uid]
                 require((item['name'], item['descriptor']) == (site['member']['name'], site['member']['descriptor'])
@@ -437,15 +460,17 @@ def prepare(sources, selection, stop, *, max_methods=512):
                     status = 'native'
                 elif uid in visited:
                     status = 'direct' if uid not in extra else 'request'
-                elif site['table_selected'] and f'boom_m{uid}' in pending and uid != dependency:
+                elif site['table_selected'] and f'boom_m{uid}' in pending and uid != dependency and not predicate:
                     status = 'retained'
                 else:
                     require(extra.setdefault(uid, item) == item, 'Conflicting receiver method')
+                    if predicate:
+                        seeds.append((item, predicate))
                     status = 'request'
                 evidence.append(dict(caller=site['caller'], PC=site['PC'], site=site['site'], table=site['table'],
                                      UID=uid, receivers=receivers, status=status))
             sites.append(site)
-        if len(extra) == previous:
+        if len(extra) == previous and not seeds:
             break
     # Another site can require a body that an earlier table already referenced.
     for row in evidence:
@@ -463,7 +488,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
             edge = edges.get((child['caller'], op['pc']))
             require(edge and edge['operand'] == op['operand'], 'Missing nested predicate edge')
         batch['nested_factories'] = nested
-    return dict(batch, implementation_ids=[m['UID'] for m in roots], additional_virtual_ids=list(extra),
+    return dict(batch, implementation_ids=list(implementations), additional_virtual_ids=list(extra),
                 virtual_sites=sites, dispatch_sources=evidence, dispatch_rows_pruned=False, compiler_requests=requests,
                 inherited_final_calls=finals, dispatch_emitted=False,
                 required_sites=sorted({s['site'] for s in sites if not s['site_selected']}),

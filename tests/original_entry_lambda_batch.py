@@ -588,6 +588,104 @@ class NestedPredicates(unittest.TestCase):
     def test_nested_body_counts_toward_limit(self):
         self.assertRaises(ValueError, self.prepare, 2)
 
+    def consumer_plan(self, *, limit=5, gap='', selected=False, wrapper=False):
+        from original_entry_dispatch_batch import ClassFile
+
+        desc = '(Lp/Check;)Z'
+        self.bodies[1] = bytes.fromhex('011bba000a0000' + gap + 'b60005ac')
+        digest = sha256(self.bodies[1]).hexdigest()
+        self.plans[9]['implementation_member']['code_sha256'] = digest
+        self.plans[10]['source_instruction'].update(pc=2, code_sha256=digest)
+        owner = ClassFile('p/Visitor', 1, [(14, 'accept', desc, 1, '04ac')])
+        child = ClassFile('p/Other', 2, [(15, 'accept', desc, 1, '03ac')])
+        if wrapper:
+            impl = '(Lp/Check;III)Z'
+            child = ClassFile('p/Other', 2, [(15, 'accept', desc, 1, '2bba000c00005703ac'),
+                                              (16, 'wrap', impl, 0x100a, '04ac')])
+            plan = deepcopy(self.plans[9])
+            plan.update(captures=['Lp/Check;'], implementation_arguments=['Lp/Check;'] + ['I'] * 3,
+                        capture_layout=M.PRIMITIVE.E.capture_layout(['Lp/Check;']),
+                        factory_descriptor='(Lp/Check;)Lp/Check;', constant=12,
+                        binding_label='boom_batch_call_2_12_186')
+            plan['source_instruction'].update(method=15, name='accept', descriptor=desc,
+                                              code_sha256=child.selection(0)['code_sha256'])
+            plan['implementation'].update(owner=child.name, name='wrap', descriptor=impl)
+            plan['implementation_member'].update(plan['implementation'], method=16, class_id=2,
+                class_sha256=child.cls['origin']['sha256'], code_sha256=child.selection(1)['code_sha256'])
+            plan['ordinary_target']['class_sha256'] = child.cls['origin']['sha256']
+            self.plans[12] = plan
+            child.cp = [None, (16, 3), (15, (6, 4))]
+            child.text = lambda _: '(III)Z'
+            child.refs[4] = {k: v for k, v in plan['implementation'].items() if k != 'reference_kind'}
+            child.symbol = lambda cp: dict(InvokeDynamic=dict(self.symbols[9], descriptor=plan['factory_descriptor']))
+        child.parent = owner.name
+        check = ClassFile('p/Check', 3, [])
+        for plan in self.plans.values():
+            plan['interface']['class_id'] = 3
+        self.classes = [self.host, owner.cls, child.cls, check.cls]
+        host = self.raw(self.host)
+        original = host.member
+        host.member = lambda i: dict(owner=owner.name, name='accept', descriptor=desc, interface=False) \
+            if i == 5 else original(i)
+        label = 'boom_batch_call_0_5_182'
+        site = dict(label=label, caller_class=0, caller_methods=[11], class_sha256='a' * 64,
+                    constant=5, opcode=182, descriptor=desc, resolved_method=14, diagnostic=None, table=8,
+                    dispatch=dict(symbolic_owner=1, resolved_owner=1, resolved_index=0, interface=False))
+        table = dict(id=8, interface=False, rows=[dict(receiver=i, target=i+13, error=0) for i in (1, 2)],
+                     resolved_method=14, diagnostic=None, array_target=None)
+        self.selection.update(selected_dispatch_tables={'8': deepcopy(table)}, selected_dispatch_sites={},
+                              unprovided_diagnostic_symbols=['boom_m15'] if selected else ['boom_m14', 'boom_m15'])
+        if selected:
+            self.selection['selected_methods']['14'] = owner.selection(0)
+        cache = SimpleNamespace(site={label: site}.__getitem__, table={8: table}.__getitem__)
+        with patch.object(self, 'lookup', lambda loader, name: next(c for c in self.classes if c['name'] == name)), \
+                patch.object(self, 'raw', lambda c: [host, owner, child, check][c['id']]), \
+                patch.object(M.Q.V.I, '_cache', return_value=cache):
+            return self.prepare(limit)
+
+    def test_adjacent_predicate_queues_every_pending_consumer(self):
+        batch = self.consumer_plan()
+        self.assertEqual(batch['additional_virtual_ids'], [14, 15])
+        self.assertEqual([(r['UID'], r['status'], r['receivers']) for r in batch['dispatch_sources']],
+                         [(14, 'request', [1]), (15, 'request', [2])])
+        self.assertEqual(batch['required_tables'], [])
+        self.assertFalse(batch['dispatch_rows_pruned'] or batch['execution_inferred'])
+
+    def test_already_compiled_consumer_not_requested_twice(self):
+        batch = self.consumer_plan(selected=True)
+        self.assertEqual(batch['additional_virtual_ids'], [15])
+        self.assertEqual([r['status'] for r in batch['dispatch_sources']], ['selected', 'request'])
+
+    def test_consumers_share_the_method_limit(self):
+        self.assertRaises(ValueError, self.consumer_plan, limit=4)
+
+    def test_cross_class_consumer_adds_an_unobserved_wrapper(self):
+        batch = self.consumer_plan(limit=6, wrapper=True)
+        self.assertEqual(batch['implementation_ids'], [11, 12, 13, 16])
+        self.assertEqual(batch['additional_virtual_ids'], [14, 15])
+        wrapper = batch['nested_factories'][-1]
+        self.assertEqual((wrapper['caller'], wrapper['operation']['pc'], wrapper['observed']), (15, 1, False))
+        self.assertEqual(wrapper['contract']['binding_label'], 'boom_batch_call_2_12_186')
+        self.assertEqual(len(batch['compiler_requests']), 6)
+
+    def test_wrapper_shares_limit_with_original_receivers(self):
+        self.assertRaises(ValueError, self.consumer_plan, wrapper=True)
+
+    def test_discarded_predicate_keeps_pending_receivers(self):
+        batch = self.consumer_plan(gap='5701')
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual([r['status'] for r in batch['dispatch_sources']], ['retained', 'retained'])
+
+    def test_consumer_requires_same_caller_pc_and_last_argument(self):
+        results = {(11, 7): self.plans[10]}
+        for caller, pc, desc, expected in (
+                (11, 7, '(ILp/Check;)V', True), (11, 7, '(Lp/Check;I)V', False),
+                (11, 7, '()Z', False), (11, 7, '([Lp/Check;)Z', False),
+                (12, 7, '(Lp/Check;)Z', False), (11, 8, '(Lp/Check;)Z', False)):
+            with self.subTest(caller=caller, pc=pc, desc=desc):
+                site = dict(caller=caller, PC=pc, member=dict(descriptor=desc))
+                self.assertIs(M._factory_argument(site, results), self.plans[10] if expected else None)
+
     def test_preselected_inner_target_keeps_factory_dependency(self):
         self.selection['selected_methods']['13'] = self.selected(3)
         batch = self.prepare(2)
