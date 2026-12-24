@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now gets the source fluid state in the `LiquidBlock` constructor and stops at `FlowingFluid.getFlowing(int, boolean)`.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server gets past the flowing state calls in `LiquidBlock` and stops while creating the light level callback for lava.
 
 ## Documentation (Chinese)
 

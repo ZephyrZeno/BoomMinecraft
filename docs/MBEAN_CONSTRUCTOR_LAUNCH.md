@@ -1,5 +1,20 @@
 # 原生服务端启动记录
 
+## 原生服务端通过流动状态调用（v1408）
+
+同一个 Windows x64 原生程序在隔离目录运行三次 `nogui`，都越过了上版停住的 `LiquidBlock.<init>` 偏移 50，回到 `Blocks.<clinit>`，随后在注册熔岩方块时以诊断码 86 退出。三次均未超时，服务端尚未就绪，未创建世界。本轮未运行客户端，未读取账号文件。
+
+| 检查项 | 结果 |
+| --- | --- |
+| 选入的原版方法与目标文件 | 118,475 个方法，1,828 个目标文件 |
+| 三次就绪类数 | 3,452、3,454、3,454 |
+| 初始化失败记录 | 仅 `Blocks`，方法 255437，偏移 1543 |
+| 首条诊断 | 第 3243 行，`invokedynamic`，常量池项 1786 |
+
+偏移 1543 创建 `ToIntFunction`，原版字节码随后在偏移 1548 将它传给 `BlockBehaviour.Properties.lightLevel`。实跑证据止于创建回调的位置，没有证明 `applyAsInt` 或其实现 `Blocks.lambda$static$8` 已执行。同类的另外 40 个工厂来自静态分析。
+
+[流动状态的两次类型转换与引用传递](IMPLEMENTATION.md)
+
 ## 原生服务端通过源流体状态调用（v1407）
 
 同一份 Windows x64 原生程序在隔离目录运行三次 `nogui`，修复构建工具的输入管道后又复跑一次。四次都进入原版 `Main`，通过 `LiquidBlock.<init>` 偏移 23 的 `FlowingFluid.getSource(boolean)`，在偏移 50 调用 `FlowingFluid.getFlowing(int, boolean)` 时以诊断码 86 退出。四次均无超时。服务端尚未就绪，未创建世界，本轮未启动客户端。
