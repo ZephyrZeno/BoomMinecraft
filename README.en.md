@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server has passed `BooleanOp` initialization and now stops at `VoxelShape.isEmpty()` while merging the bed block’s collision shapes.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · Native server startup now passes the bed shape’s `isEmpty()` check and stops at `ArrayVoxelShape.getCoords()`.
 
 ## Documentation (Chinese)
 

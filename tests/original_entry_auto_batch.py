@@ -1534,3 +1534,84 @@ class ConstructorSelectors(unittest.TestCase):
     def test_already_selected_method_is_retained(self):
         self.selection['selected_methods']['22'] = self.grid.selection(1)
         self.assertIs(self.group(), self.result)
+
+
+class EnumSwitchMap(unittest.TestCase):
+    def setUp(self):
+        from original_entry_dispatch_batch import ClassFile
+        self.reader = reader = ClassFile('Picker', 0, [
+            (20, 'read', '(LKey;)I', 1, 'b20001 2b b60002 2e aa000000 00000014 '
+             '00000001 00000001 00000016 03ac 04ac')])
+        self.helper = helper = ClassFile('Tables', 1, [
+            (21, '<clinit>', '()V', 8, 'b80003 be bc0a b30001 b20001 b20004 b60002 04 4f b1')])
+        self.key = key = ClassFile('Key', 2, [(22, 'values', '()[LKey;', 9, '01b0')])
+        base = ClassFile('java/lang/Enum', 3, [(23, 'ordinal', '()I', 17, '03ac')])
+        key.parent = base.name
+        key.access = key.cls['access'] = 0x4001
+        helper.access = helper.cls['access'] = 0x1020
+        helper.fields = [dict(name='indices', descriptor='[I', access=0x1018, constant_value=None)]
+        reader.refs = {1: dict(owner='Tables', name='indices', descriptor='[I'),
+                       2: dict(owner='Key', name='ordinal', descriptor='()I', interface=False)}
+        helper.refs = {**deepcopy(reader.refs),
+                       3: dict(owner='Key', name='values', descriptor='()[LKey;', interface=False),
+                       4: dict(owner='Key', name='FIRST', descriptor='LKey;')}
+        files = {f.name: f for f in (reader, helper, key, base)}
+        self.sources = SimpleNamespace(classes=[f.cls for f in files.values()], raw=lambda cls: files[cls['name']],
+                                       lookup=lambda loader, name: files[name].cls if name in files else None)
+        patcher = patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value=SimpleNamespace())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        selected = {'22': key.selection(0), '23': base.selection(0)}
+        self.selection = dict(selected_methods=selected, selected_classes=[dict(class_id=0), dict(class_id=2)],
+                              dispatch_rows_pruned=False, selected_dispatch_sites={}, selected_dispatch_tables={},
+                              unprovided_diagnostic_symbols=['boom_m20', 'boom_batch_initialize_1'])
+        walker = M.ENTRY.DIAG.BATCH.Q.B
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True,
+                         target=walker._method(self.sources, reader.cls, 0, selected)[0],
+                         diagnostic=dict(canonical_symbol='boom_m20'), actual_observation='run',
+                         actual_build='original', actual_PE='image')
+        seed = M.ENTRY.DIAG.prepare(self.sources, self.selection, self.stop)
+        self.result = dict(kind='bytecode', stop=self.stop, request=seed)
+
+    def group(self, limit=2):
+        return M._group_methods(self.sources, self.selection, self.result, None, limit)
+
+    def test_preserves_reader_and_replays_switch_table_initializer(self):
+        before = deepcopy((self.selection, self.result))
+        out = self.group()
+        self.assertEqual((self.selection, self.result), before)
+        self.assertEqual(out['expansion'], 'enum-switch-map')
+        group = out['request']
+        self.assertEqual([r['method_id'] for r in group['compiler_requests']], [20, 21])
+        self.assertEqual(group['implicit_initializer_ids'], [21])
+        self.assertEqual(group['switch_map']['write_PC'], 6)
+        self.assertEqual([(c['caller'], c['target']) for c in group['calls']], [(20, 23), (21, 22), (21, 23)])
+        self.assertFalse(group['executed'] or group['linked'] or group['actual_graph_installed'])
+
+    def test_budget_keeps_seed(self):
+        self.assertIs(self.group(1), self.result)
+
+    def test_installed_map_is_not_requested_again(self):
+        self.selection['selected_classes'].append(dict(class_id=1))
+        self.assertIs(self.group(), self.result)
+
+    def test_ordinary_field_is_not_a_switch_map(self):
+        self.helper.fields[0]['access'] = 0x18
+        self.assertIs(self.group(), self.result)
+
+    def test_different_write_target(self):
+        self.helper.refs[1]['name'] = 'other'
+        self.assertIs(self.group(), self.result)
+
+    def test_different_values_owner(self):
+        self.helper.refs[3]['owner'] = 'OtherKey'
+        self.assertIs(self.group(), self.result)
+
+    def test_unselected_values_dependency_cannot_fit(self):
+        self.selection['selected_methods'].pop('22')
+        self.assertIs(self.group(), self.result)
+
+    def test_reader_code_changed_after_resolution(self):
+        self.reader.bodies[0] = bytes.fromhex('03ac')
+        with self.assertRaisesRegex(ValueError, 'Changed switch reader'):
+            self.group()
