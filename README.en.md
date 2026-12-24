@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now creates the `Blocks.never` callback and stops at the `LiquidBlock::new` constructor reference during codec initialization.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now enters the `LiquidBlock` constructor and stops at the call to `FlowingFluid.getSource(boolean)`.
 
 ## Documentation (Chinese)
 
