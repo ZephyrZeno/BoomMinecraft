@@ -128,6 +128,101 @@ def prepare(stop, namespace, record, dispatch, host, blob, selection, bindings):
     return dict(symbols=sorted(wanted), traces=traces, enclosing=enclosing, outer=outer, owner=host['id'])
 
 
+def prepare_initializers(batch, records, dispatch, classes, read_class, selection, bindings):
+    """Bind every original initializer site to one generated receiver, independent of discovery order."""
+    items = batch['factories']
+    by_label = {item['contract']['binding_label']: item for item in items}
+    receivers = [record['type_id'] for record in records]
+    require(batch['verified'] and not batch['execution_inferred'] and not batch['factories_installed']
+            and not batch['linked'] and not batch['executed'] and not selection['dispatch_rows_pruned']
+            and len(records) > 1 and len(records) == len(items) == len(by_label)
+            and items[0]['observed'] and not any(item['observed'] for item in items[1:])
+            and dispatch['receivers'] == receivers == sorted(set(receivers)) and not dispatch['dispatch'],
+            'Different initializer receiver group')
+    targets = [edge for record in records for edge in _targets(record)]
+    require(len({uid for uid, _ in targets}) == len(targets)
+            and [list(t) for t in dispatch['targets']] == targets,
+            'Missing, aliased or misdirected constructor target')
+    sites = {site['label']: site for site in dispatch['sites']}
+    require(sites.keys() == by_label.keys() and len(sites) == len(dispatch['sites'])
+            and {r['contract']['binding_label'] for r in records} == sites.keys(),
+            'Different initializer factory sites')
+    wanted = {'boom_heap_ptr', 'boom_runtime_type_map', 'boom_class_ensure32', 'boom_object_new',
+              'boom_heap_contains', 'boom_runtime_cast'}
+    for uid, name in targets:
+        wanted.update([f'boom_m{uid}', f'boom_m{uid}_body', name])
+    bridges = [dict(receiver=r['type_id'], target=r['methods'][2]['id']) for r in records]
+    require(any(table['appended'] == bridges for table in dispatch['tables']),
+            'Missing constructor bridge table')
+    for table in dispatch['tables']:
+        require([row['receiver'] for row in table['appended']] == receivers
+                and table['new_rows'] == table['old_rows'] + len(records), 'Incomplete receiver rows')
+        wanted.add('boom_batch_vtable' + str(table['id']))
+        wanted.update('boom_m' + str(row['target']) for row in table['appended'])
+    traces = []
+    for record in records:
+        plan, cid = record['contract'], record['type_id']
+        label = plan['binding_label']
+        item = by_label[label]
+        host = classes[plan['host']['class_id']]
+        origin = plan['source_instruction']
+        target = plan['implementation_member']
+        uid = origin['method']
+        require(plan == item['contract'] and plan['host']['origin'] == host['origin']
+                and target['class_id'] == host['id'] and target['name'] == '<init>'
+                and not plan['captures'] and plan['implementation']['reference_kind'] == 8
+                and origin['name'] == '<clinit>' and origin['pc'] == 0 and plan['source_instructions'] == [origin]
+                and sites[label] == dict(caller=uid, PC=0, end_PC=5, label=label, factory=record['methods'][1]['id']),
+                'Wrong original constructor initializer')
+        blob = read_class(host)
+        require(sha256(blob).hexdigest() == host['origin']['sha256'], 'Changed allocation class')
+        raw = ABI.SOURCE.C.I.Source(blob)
+        require(raw.name == host['name'] and len(raw.methods) == len(host['method_ids']),
+                'Wrong allocation class inventory')
+        trace = _trace(host, raw, uid, [dict(sites[label], opcode=186)], plan['constant'],
+                       selection['selected_methods'][str(uid)])
+        traces.append(trace)
+        wanted.update([label, f'boom_class{cid}', f'boom_lambda_failure_root{cid}', f'boom_m{uid}_body',
+                       'boom_class' + str(host['id']), 'boom_layout' + str(host['id']),
+                       'boom_m' + str(target['method']) + '_body'])
+        for desc in plan['instantiated_arguments']:
+            name = desc[1:-1] if desc.startswith('L') else desc
+            wanted.add('boom_t' + str(bindings[str(cid)][name]))
+    return dict(symbols=sorted(wanted), receivers=receivers, traces=traces,
+                observed_label=items[0]['contract']['binding_label'], execution_inferred=False)
+
+
+def verify_initializers(image, symbols, plan, assembly, materialized, records, read_class, bindings, dispatch):
+    """Verify one shared machine object and each constructor's argument path in the linked image."""
+    require(all(name in symbols for name in plan['symbols'])
+            and plan['receivers'] == dispatch['receivers'] == [r['type_id'] for r in records],
+            'Incomplete constructor batch symbol map')
+    frames = dict(runtime_functions=image.frames)
+    calls = []
+    for trace in plan['traces']:
+        calls.extend(STEPS.verify(image, symbols, frames, trace, assembly[trace['UID']], trace['sites']))
+    report = CALLBACK.verify(image, symbols, dispatch, calls, materialized)
+    require(len(records) == len(plan['traces']) == len(calls) == len(report['calls'])
+            and len(report['receiver_rows']) == len(records) * len(dispatch['tables']),
+            'Incomplete linked initializer coverage')
+    edges = {r['caller']: r for r in report['edges']}
+    require(len(edges) == len(report['edges']) == 3 * len(records), 'Missing or repeated callback edge')
+    paths = []
+    for record in records:
+        blob = read_class(record)
+        require(sha256(blob).hexdigest() == record['class_file']['digest']['sha256'],
+                'Changed generated initializer class')
+        target = record['contract']['implementation_member']
+        entry = ENTRY.instance_entry(image, symbols, target['method'], target['access'], image.frame_starts)
+        abi = ABI.verify(image, symbols, record, blob, bindings[str(record['type_id'])])
+        edge = edges.get(abi['method'])
+        require(edge and edge['call_RVA'] == abi['constructor_call_RVA']
+                and edge['callee'] == 'boom_m' + str(abi['constructor']) and abi['constructor'] == target['method'],
+                'Initializer target and argument flow disagree')
+        paths.append(dict(receiver=record['type_id'], constructor_abi=abi, retained_entry=entry))
+    return dict(verified=True, calls=calls, report=report, constructors=paths, execution_inferred=False)
+
+
 def _verify_outer(image, symbols, plan, frames, assembly):
     outer, trace = plan['outer'], plan['enclosing']
     if outer is None:

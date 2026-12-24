@@ -87,6 +87,70 @@ class CoupledProjection(unittest.TestCase):
                                        tails=dict(requested_method_roots=[], exports=[]))
         return args
 
+    def constructor_batch(self):
+        args = self.retained_constructor()
+        ns = args['namespace']
+        ns.update(type_capacity=4, method_capacity=8, runtime_rows=3)
+        second = deepcopy(ns['new_normal_additions'][0])
+        second['type_id'] = 3
+        label = 'boom_batch_call_1_10_186'
+        second['contract'].update(constant=10, binding_label=label)
+        for uid, method in enumerate(second['methods'], 5):
+            method.update(id=uid, class_id=3)
+        ns['new_normal_additions'].append(second)
+        args['selection_patch']['retired'].insert(0, label)
+        tail = args['virtual_tail']
+        tail.update(original_Class_count=4, original_method_capacity=8, normal_method_rows=5)
+        tail['rows'].extend([i + 5, 3, i, 0, 0, 0] for i in range(3))
+        return args
+
+    def test_constructor_batch_keeps_static_bank_and_method_order(self):
+        args = self.constructor_batch()
+        before = deepcopy(args)
+        result = M.project_callbacks(**args)
+        self.assertEqual(args, before)
+        self.assertEqual(result['UFST'], dict(args['previous']['UFST'], type_capacity=4,
+                                             source_sha256=args['dispatch_sha256']))
+        self.assertEqual(result['UAIP']['index'], [0, None, 40, 80])
+        self.assertEqual(result['MHVR']['rows'][2:], args['virtual_tail']['rows'])
+
+    def test_constructor_batch_requires_unique_exact_retirements(self):
+        for change in ('missing', 'extra', 'duplicate', 'same_site', 'out_of_order'):
+            with self.subTest(change=change):
+                args = self.constructor_batch()
+                retired = args['selection_patch']['retired']
+                if change == 'missing':
+                    retired.pop(0)
+                elif change == 'extra':
+                    retired.append('boom_batch_call_1_8_186')
+                elif change == 'duplicate':
+                    retired[0] = retired[1]
+                elif change == 'same_site':
+                    first, second = args['namespace']['new_normal_additions']
+                    second['contract'] = deepcopy(first['contract'])
+                    retired.pop(0)
+                else:
+                    retired.reverse()
+                self.assertRaises(ValueError, M.project_callbacks, **args)
+
+    def test_constructor_batch_checks_every_record(self):
+        for change in ('label', 'descriptor', 'layout', 'host', 'method'):
+            with self.subTest(change=change):
+                args = self.constructor_batch()
+                record = args['namespace']['new_normal_additions'][1]
+                plan = record['contract']
+                if change == 'label':
+                    plan['binding_label'] = 'boom_batch_call_1_7_186'
+                elif change == 'descriptor':
+                    record['methods'][2]['descriptor'] = '()V'
+                elif change == 'layout':
+                    record['layout']['fields'] = [dict(id=2)]
+                elif change == 'host':
+                    plan['host']['class_id'] = True
+                else:
+                    plan['implementation_member']['method'] = 2
+                self.assertRaises(ValueError, M.project_callbacks, **args)
+
     def test_retained_constructor_only_expands_method_and_type_directories(self):
         args = self.retained_constructor()
         before = deepcopy(args)

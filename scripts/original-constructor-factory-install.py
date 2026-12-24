@@ -29,6 +29,11 @@ def _check_request(stop, request, record):
             and stop['contract'] == plan and request['factory_labels'] == [label]
             and request['retained_implementation_ids'] == ROUTE.retained_methods(plan)
             and request['binding']['original_member'] == member, 'Different constructor factory request')
+    _check_record(record)
+
+
+def _check_record(record):
+    plan = record['contract']
     require(CAPTURED.reference_constructor(plan), 'Expected a reference constructor')
     receiver = record['type_id']
     methods = record['methods']
@@ -39,22 +44,77 @@ def _check_request(stop, request, record):
                 (plan['sam_name'], plan['sam_descriptor'])], 'Wrong generated constructor factory methods')
 
 
-def _check_exports(record, code, storage, traces):
-    """Require one real entry and body per generated method and a distinct failure cell."""
-    plan = record['contract']
-    label, cid = plan['binding_label'], record['type_id']
-    ids = [m['id'] for m in record['methods']]
-    target = 'boom_m' + str(plan['implementation_member']['method'])
-    root = 'boom_lambda_failure_root' + str(cid)
-    expected = {f'boom_m{uid}{suffix}' for uid in ids for suffix in ('', '_body')}
-    expected.update({label, 'boom_class' + str(cid), 'boom_layout' + str(cid), 'boom_t' + str(cid)})
-    required = {f'boom_trace_method{uid}' for uid in ids}
-    require(set(code['exports']) == expected and len(code['exports']) == len(expected)
-            and required | {root, target} <= set(code['imports']) and target + '_body' not in code['imports']
-            and root in storage['exports'] and not expected.intersection(storage['exports'])
+def _check_bundle(records, code, storage, traces):
+    """Check the entire shared object. No two factories may own the same method or cell."""
+    expected, required, targets, roots = set(), set(), set(), set()
+    for record in records:
+        plan, cid = record['contract'], record['type_id']
+        ids = [m['id'] for m in record['methods']]
+        names = {f'boom_m{uid}{suffix}' for uid in ids for suffix in ('', '_body')}
+        names.update({plan['binding_label'], f'boom_class{cid}', f'boom_layout{cid}', f'boom_t{cid}'})
+        require(len(names) == 10 and expected.isdisjoint(names), 'Aliased constructor callback symbols')
+        expected.update(names)
+        required.update(f'boom_trace_method{uid}' for uid in ids)
+        targets.add('boom_m' + str(plan['implementation_member']['method']))
+        roots.add(f'boom_lambda_failure_root{cid}')
+    imports = set(code['imports'])
+    require(records and set(code['exports']) == expected and len(code['exports']) == len(expected)
+            and targets.isdisjoint(expected) and required | roots | targets <= imports
+            and all(target + '_body' not in imports for target in targets)
+            and roots <= set(storage['exports']) and expected.isdisjoint(storage['exports'])
+            and len(storage['exports']) == len(set(storage['exports']))
             and len(traces) == len(required) and set(traces) == required
             and code['complete_COFF_equal'] and storage['complete_COFF_equal'],
             'Missing or conflicting constructor callback machine symbols')
+
+
+def _check_exports(record, code, storage, traces):
+    _check_bundle([record], code, storage, traces)
+
+
+def project_initializers(sources, selection, assembly, stop, request, namespace, batch, records,
+                         read_class, units, traces, *, max_methods):
+    """Retire a whole verified initializer batch in one pass over the original diagnostics."""
+    require(len(units) == 2 and len(records) > 1 and not selection['dispatch_rows_pruned'],
+            'Expected a complete shared constructor object and failure storage')
+    code, storage = units
+    # JSON converts integer keys in the class failure directory to strings.
+    locations = stop['class_failure_locations']
+    numeric = {int(k): value for k, value in locations.items()}
+    require(len(numeric) == len(locations), 'Ambiguous class failure directory')
+    original = dict(stop, class_failure_locations=numeric)
+    replay = ROUTE.initializer_batch(sources, selection, original, assembly, namespace, max_methods=max_methods)
+    require(replay and all(batch.get(key) == value for key, value in replay.items()),
+            'Initializer group differs from the original allocations')
+    items = replay['factories']
+    labels = {item['contract']['binding_label']: item for item in items}
+    generated = {r['contract']['binding_label']: r for r in records}
+    require(len(labels) == len(items) == len(records) == len(generated) and labels.keys() == generated.keys(),
+            'Missing, extra or repeated initializer factory')
+    first = items[0]
+    require(first['observed'] and first['diagnostic'] == stop['diagnostic']
+            and first['diagnostic']['row'] == stop['routing']['main']
+            and first['binding'] == request['binding'], 'Different observed constructor request')
+    _check_request(stop, request, generated[first['contract']['binding_label']])
+    _check_bundle(records, code, storage, traces)
+    for index, record in enumerate(records):
+        _check_record(record)
+        item = labels[record['contract']['binding_label']]
+        start = namespace['method_capacity'] + 3 * index
+        require(record['contract'] == item['contract'] and record['type_id'] == namespace['type_capacity'] + index
+                and [m['id'] for m in record['methods']] == [start, start + 1, start + 2],
+                'Different generated class, method range or constructor contract')
+        CAPTURED.replay_factory(sources, selection, record, read_class(record), code)
+    pending = selection['unprovided_diagnostic_symbols']
+    require(len(pending) == len(set(pending)) and labels.keys() <= set(pending),
+            'Initializer factories must still be unresolved')
+    ordered = sorted(labels)
+    text, inverse = RETIRE.retire(assembly, ordered, factories=set(ordered), allowed_missing=set())
+    expected = [dict(symbol=name, row=labels[name]['diagnostic']['row'], ordinary_factory=True,
+                     old_Source=labels[name]['diagnostic']['canonical_stop']) for name in ordered]
+    require(inverse['retired'] == expected, 'Retired a different initializer diagnostic')
+    updated = dict(selection, unprovided_diagnostic_symbols=sorted(set(pending) - labels.keys()))
+    return updated, text, inverse
 
 
 def _replace(selection, assembly, stop, occurrences):
