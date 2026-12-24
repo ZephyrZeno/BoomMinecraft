@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已能读取合并后的坐标列表，当前在 `VoxelShape.optimize()` 优化形状时停止。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `VoxelShape.optimize()` 的旧停止位置，当前缺少 `NonOverlappingMerger.size()`。
 
 ## 文档
 
