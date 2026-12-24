@@ -65,6 +65,61 @@ def repeated_interface():
     return record, bindings, normal
 
 
+class ToIntMetadata(unittest.TestCase):
+    def fixture(self, accepts_object=False):
+        from original_to_int_function import batch, ENUM
+
+        records, normal, *_ = batch(argument=OBJECT if accepts_object else ENUM)
+        record = records[0]
+        normal['original_classes'] = [dict(name='java/lang/Object', type_id=2),
+                                      dict(name='java/lang/Enum', type_id=8)]
+        normal['per_record']['20']['type_ids']['I'] = 9
+        bindings = {'example/Host$Fn': 20, 'example/Host': 4, 'java/lang/Object': 2,
+                    'java/util/function/ToIntFunction': 3, 'java/lang/Enum': 8}
+        return record, bindings, normal
+
+    def test_non_capturing_int_tail_and_narrowed_class_constant(self):
+        old = dict(type_capacity=20, method_capacity=40, field_capacity=10)
+        new = dict(type_capacity=21, method_capacity=43, field_capacity=10, new_capture_fields=0,
+                   new_reference_fields=0, new_scalar_fields=0, **{'old_' + k: v for k, v in old.items()})
+        for wide in (False, True):
+            record, bindings, normal = self.fixture(wide)
+            self.assertEqual(META.check_tail([record], old, new), [20])
+            self.assertEqual(META.check_bindings(record, bindings, normal), bindings)
+
+    def test_unrelated_host_or_boxed_result_is_not_a_direct_int_call(self):
+        record, _, _ = self.fixture()
+        for field, value in (('class_id', 42), ('access', 1)):
+            plan = deepcopy(record['contract'])
+            plan['implementation_member'][field] = value
+            self.assertFalse(META._supported(plan))
+        plan = record['contract']
+        plan['result_unbox'] = {}
+        self.assertFalse(META._supported(plan))
+
+    def test_int_result_needs_a_separate_primitive_id(self):
+        record, bindings, normal = self.fixture()
+        for bad in (None, 8, True, -1, 2):
+            normal['per_record']['20']['type_ids']['I'] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'primitive type'):
+                META.check_bindings(record, bindings, normal)
+
+    def test_narrowed_argument_cannot_be_replaced_by_constant_pool_alone(self):
+        record, bindings, normal = self.fixture(True)
+        normal['original_classes'].pop()
+        with self.assertRaisesRegex(ValueError, 'original ToIntFunction'):
+            META.check_bindings(record, bindings, normal)
+
+    def test_loader_constraints_must_match_the_target_signature(self):
+        record, bindings, normal = self.fixture(True)
+        row = dict(descriptor=OBJECT, host_type_id=2, declaring_loader_type_id=2)
+        record['contract']['reference_loader_constraints'] = [row]
+        self.assertEqual(META.check_bindings(record, bindings, normal), bindings)
+        row['declaring_loader_type_id'] = 8
+        with self.assertRaisesRegex(ValueError, 'different class or loader'):
+            META.check_bindings(record, bindings, normal)
+
+
 class Metadata(unittest.TestCase):
     def test_private_receiver_and_second_capture_use_the_same_interface(self):
         record, bindings, normal = repeated_interface()

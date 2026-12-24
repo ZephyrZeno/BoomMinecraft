@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 亮度回调的继承调用与类型检查（v1409）
+
+`Blocks` 的 41 个亮度回调中，有五处通过继承关系调用 `StateHolder.getValue`。原有分派表已覆盖这些接收者，但方法入口仍会触发诊断。[依赖分析](../scripts/original-entry-lambda-batch.py)现在会检查每一行。只有所有接收者都指向继承解析得到的同一个声明，且没有错误行，才把已安装表中暂缓翻译的这个目标加入本批。运行时仍按原表分派。若有覆盖实现、多个目标或错误行，就保留原有处理。
+
+这条规则为原有 45 个方法补入 `StateHolder.getValue` 和它依赖的 `Property.getValueClass`，合计 47 个原版方法。另有 41 个无捕获的 `ToIntFunction` 生成类，每个类包含构造方法、工厂和 `applyAsInt` 三个方法。[类型检查](../scripts/original-callback-metadata.py)核对静态实现的声明类、原版参数类型、强制转换和 `int` 返回值。即使实现接收 `Object`，也必须保留回调参数的具体类型。
+
+[依赖分析测试](../tests/original_entry_lambda_batch.py)和[类型检查测试](../tests/original_callback_metadata.py)共增加 11 项。专项测试 1,494 项、去重回归测试 6,418 项通过，两组有重叠。启动结果见[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 流动状态的两次类型转换与引用传递（v1408）
 
 已把 `FlowingFluid.getFlowing(int, boolean)`、`LavaFluid.getFlowing()` 和 `WaterFluid.getFlowing()` 接入原生服务端。`LiquidBlock` 构造方法偏移 50、73 共用一个入口。无参调用保留七行分派，其中熔岩和水各有三个接收者，抽象基类保留错误行。原版方法目录新增三个可执行入口，移除一个诊断入口。

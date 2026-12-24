@@ -308,16 +308,19 @@ class LambdaEntry(unittest.TestCase):
             M.prepare(self, self.selection, stop)
 
     def inherited_plan(self, *, access=17, stale=False, missing=False, parent='p/Base', retained=False,
-                       corrupt_table=False, pending=False, compiled=True):
+                       corrupt_table=False, pending=False, compiled=True, parent_targets=(), repeat=False,
+                       max_methods=512):
         from original_entry_dispatch_batch import ClassFile
 
-        self.impl = bytes.fromhex('2ab60001b60002b0')
+        self.impl = bytes.fromhex('2ab6000159b6000257b60002b0' if repeat else '2ab60001b60002b0')
         first = ClassFile('p/Box', 1, [(12, 'get', '()Lp/Value;', 1, '01b0')])
         child = ClassFile('p/Value', 2, [])
         child.parent = parent
         base = ClassFile('p/Base', 3, [(13, 'read', '()Ljava/lang/Object;', access, '01b0')])
         base.parent = None
-        other = {f.name: f for f in [first, child, base]}
+        override = ClassFile('p/Other', 4, [(14, 'read', '()Ljava/lang/Object;', 1, '01b0')])
+        override.parent = child.name
+        other = {f.name: f for f in [first, child, base, override]}
         self.classes = self.classes[:1] + [f.cls for f in other.values()]
         host = self.raw(self.classes[0])
         host.member = {4: host.member(4),
@@ -342,7 +345,21 @@ class LambdaEntry(unittest.TestCase):
             self.selection['selected_methods']['13'] = base.selection(0)
         if stale:
             self.selection['selected_methods']['13']['code_sha256'] = 'not-current'
-        cache = SimpleNamespace(site={label: site}.__getitem__, table={8: table}.__getitem__)
+        sites, tables = {label: site}, {8: table}
+        if parent_targets:
+            inherited = 'boom_batch_call_0_2_182'
+            sites[inherited] = dict(site, label=inherited, constant=2, table=9, resolved_method=13,
+                                    descriptor='()Ljava/lang/Object;',
+                                    dispatch=dict(symbolic_owner=2, resolved_owner=3, receiver_constraint=2,
+                                                  resolved_index=0, interface=False))
+            rows = [dict(receiver=receiver, target=target, error=14 if target is None else 0)
+                    for receiver, target in parent_targets]
+            tables[9] = dict(table, id=9, resolved_method=13, rows=rows)
+            self.selection['selected_dispatch_tables']['9'] = deepcopy(tables[9])
+            self.selection['unprovided_diagnostic_symbols'].extend(
+                f'boom_m{target}' for target in sorted({n for _, n in parent_targets if n is not None})
+                if str(target) not in self.selection['selected_methods'])
+        cache = SimpleNamespace(site=sites.__getitem__, table=tables.__getitem__)
         def lookup(loader, name):
             if name == 'p/Host':
                 return self.classes[0]
@@ -350,7 +367,43 @@ class LambdaEntry(unittest.TestCase):
         with patch.object(self, 'lookup', lookup), \
                 patch.object(self, 'raw', lambda c: host if c['id'] == 0 else other[c['name']]), \
                 patch.object(M.Q.V.I, '_cache', return_value=cache):
-            return M.prepare(self, self.selection, self.resolve())
+            return M.prepare(self, self.selection, self.resolve(), max_methods=max_methods)
+
+    def test_repeated_inherited_calls_schedule_one_body_and_keep_the_table(self):
+        batch = self.inherited_plan(access=1, missing=True, repeat=True, parent_targets=[(2, 13), (3, 13)])
+        self.assertEqual(batch['additional_virtual_ids'], [13])
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [11, 13])
+        rows = [r for r in batch['dispatch_sources'] if r['table'] == 9]
+        self.assertEqual([(r['PC'], r['UID'], r['receivers'], r['status']) for r in rows],
+                         [(5, 13, [2, 3], 'request'), (9, 13, [2, 3], 'request')])
+        self.assertNotIn(9, batch['required_tables'])
+        self.assertEqual(self.selection['unprovided_diagnostic_symbols'], ['boom_m13'])
+        self.assertFalse(batch['execution_inferred'] or batch['dispatch_emitted'])
+
+    def test_already_selected_inherited_body_stays_selected(self):
+        batch = self.inherited_plan(access=1, parent_targets=[(2, 13)])
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual(batch['dispatch_sources'][-1]['status'], 'selected')
+
+    def test_multiple_overrides_keep_their_existing_diagnostics(self):
+        batch = self.inherited_plan(access=1, missing=True, parent_targets=[(2, 13), (4, 14)])
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual([(r['UID'], r['status']) for r in batch['dispatch_sources'] if r['table'] == 9],
+                         [(13, 'retained'), (14, 'retained')])
+
+    def test_single_override_is_not_the_inherited_declaration(self):
+        batch = self.inherited_plan(access=1, missing=True, parent_targets=[(4, 14)])
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual(batch['dispatch_sources'][-1]['status'], 'retained')
+
+    def test_error_receiver_prevents_inherited_promotion(self):
+        batch = self.inherited_plan(access=1, missing=True, parent_targets=[(2, 13), (4, None)])
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual(batch['virtual_sites'][-1]['error_rows'], [dict(receiver=4, target=None, error=14)])
+
+    def test_inherited_target_counts_against_batch_limit(self):
+        with self.assertRaisesRegex(ValueError, 'Incomplete implementation dependency batch'):
+            self.inherited_plan(access=1, missing=True, parent_targets=[(2, 13)], max_methods=1)
 
     def test_new_table_and_inherited_final_in_one_factory(self):
         batch = self.inherited_plan()

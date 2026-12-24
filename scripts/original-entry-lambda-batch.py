@@ -286,7 +286,14 @@ def prepare(sources, selection, stop, *, max_methods=512):
         previous = len(extra)
         for site in calls:
             require(not site['site_selected'] or site['table_selected'], 'Installed site has no table')
-            for uid, receivers in site.pop('groups').items():
+            groups = site.pop('groups')
+            # A verified inherited call can still land on a diagnostic in an
+            # installed table. Schedule the declaration when every receiver
+            # maps to it. Keep virtual dispatch and all original receiver rows.
+            inherited = site.get('inherited')
+            sole_declaration = (inherited is not None and not site['error_rows']
+                                and len(groups) == 1 and inherited['resolved_method'] in groups)
+            for uid, receivers in groups.items():
                 item, code = methods[uid]
                 require((item['name'], item['descriptor']) == (site['member']['name'], site['member']['descriptor'])
                         and not item['access'] & 0x40a
@@ -298,9 +305,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
                     status = 'native'
                 elif uid in visited:
                     status = 'direct' if uid not in extra else 'request'
-                elif site['table_selected'] and f'boom_m{uid}' in pending:
-                    # The dispatch layer already matched the installed table against the
-                    # original receivers. Keep its diagnostic until that body is needed.
+                elif site['table_selected'] and f'boom_m{uid}' in pending and not sole_declaration:
                     status = 'retained'
                 else:
                     require(extra.setdefault(uid, item) == item, 'Conflicting receiver method')

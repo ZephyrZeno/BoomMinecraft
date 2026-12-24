@@ -75,6 +75,16 @@ def _unbound_private_action(plan):
             and plan['instantiated_descriptor'] == '(' + ''.join(effective) + ')V')
 
 
+def _host_to_int(plan):
+    """A noncapturing ToIntFunction that calls its lookup class directly."""
+    if not M.STATIC.F.OLD.F.reference_to_int(plan):
+        return False
+    host, member = plan['host'], plan['implementation_member']
+    return (plan['implementation'].get('interface') is False
+            and member['owner'] == host['name'] and member['class_id'] == host['class_id']
+            and 'result_unbox' not in plan)
+
+
 def _supported(plan):
     kind = plan['implementation']['reference_kind']
     if kind == 8:
@@ -93,7 +103,8 @@ def _supported(plan):
         return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
-        if (static.boolean_result(plan) or M.STATIC.F.long_function(plan) or M.STATIC.F.shared_int_callback(plan)
+        if (_host_to_int(plan) or static.boolean_result(plan) or M.STATIC.F.long_function(plan)
+                or M.STATIC.F.shared_int_callback(plan)
                 or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)
                 or M.STATIC.F.exact_reference_result(plan)):
             return True
@@ -184,7 +195,15 @@ def check_bindings(record, bindings, normal):
     factory = (M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
                or M.STATIC.F.long_function(plan)
                or M.STATIC.F.shared_int_callback(plan))
-    if virtual or private_scalar or factory or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
+    to_int = _host_to_int(plan)
+    if to_int:
+        # The erased SAM still casts to the instantiated type when the
+        # implementation accepts Object. Both resolve in the lookup loader.
+        for descriptor in [*plan['sam_arguments'], *plan['instantiated_arguments']]:
+            ident = types.get(descriptor)
+            require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ()),
+                    'Missing original ToIntFunction argument type')
+    if to_int or virtual or private_scalar or factory or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'J', 'Z'}
         for descriptor in scalars:
             ident = types.get(descriptor)
@@ -210,7 +229,8 @@ def check_bindings(record, bindings, normal):
     if constructor:
         require(types.get(plan['implementation_result']) == plan['implementation_member']['class_id'],
                 'Allocated class differs from the constructor owner')
-    if instance or factory or constructor or M.STATIC.F.OLD.F.reference_action(plan):
+    if (instance or factory or constructor or M.STATIC.F.OLD.F.reference_action(plan)
+            or (to_int and 'reference_loader_constraints' in plan)):
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
