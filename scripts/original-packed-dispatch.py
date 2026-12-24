@@ -19,6 +19,7 @@ def _load(name):
 
 SOURCE = _load('original-call-adapter-selection')
 CALLS = _load('original-method-call-plan')
+STEPS = _load('original-method-steps-linked')
 PACKED = _load('original-packed-calls')
 LINK = _load('original-dispatch-adapters-linked')
 TABLE = _load('original-mixed-dispatch-source')
@@ -188,7 +189,27 @@ def _direct_only(methods, steps):
     return dict(positions=[], sites={}, tables={}, new_calls=0, reused_calls=0)
 
 
-def verify_expanded(image, symbols, coff, methods, batch):
+def _linked_steps(image, symbols, frames, methods, steps, assembly):
+    materialized = dict(runtime_functions=frames)
+    if assembly is None:
+        return CALLS.DISPATCH.verify(image, symbols, materialized, steps)
+    # PC zero can also match a frame clear. Use the declared slot and the
+    # complete trace from each caller, keeping calls in the original plan order.
+    grouped = {}
+    for step in steps:
+        grouped.setdefault(step['caller'], []).append(step)
+    by_uid = {method['UID']: method for method in methods}
+    require(len(by_uid) == len(methods) and grouped.keys() <= by_uid.keys(), 'Unknown or duplicate caller')
+    matched = {}
+    for uid, group in grouped.items():
+        for row in STEPS.verify(image, symbols, materialized, by_uid[uid], assembly, group):
+            matched[uid, row['PC']] = row
+    require(steps and len(steps) == len(matched) == len({r['call_RVA'] for r in matched.values()}),
+            'Overlapping packed calls')
+    return [matched[row['caller'], row['PC']] for row in steps]
+
+
+def verify_expanded(image, symbols, coff, methods, batch, *, assembly=None):
     """Check the PC intervals in the linked frames and all dispatch and direct targets."""
     if batch['dispatch']['positions']:
         result = verify(image, symbols, coff, methods, batch['dispatch'])
@@ -200,7 +221,7 @@ def verify_expanded(image, symbols, coff, methods, batch):
                       summary=dict(tables=0, sites=0, rows=0))
     starts = {symbols[f"boom_m{m['UID']}_body"] for m in methods}
     frames = [frame for frame in image.frames if frame[0] in starts]
-    calls = CALLS.DISPATCH.verify(image, symbols, dict(runtime_functions=frames), batch['steps'])
+    calls = _linked_steps(image, symbols, frames, methods, batch['steps'], assembly)
     adapters = {(r['caller'], r['PC']): r['call_RVA'] for r in result['calls']}
     dynamic = {(r['caller'], r['PC']): r['call_RVA'] for r in calls
                if r['kind'] in ('interface-dispatch', 'virtual-dispatch')}

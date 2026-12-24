@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过床方块的形状判空检查，当前停在 `ArrayVoxelShape.getCoords()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已能读取床方块的形状坐标，当前在合并坐标时停在 `DoubleArrayList.getDouble(int)`。
 
 ## 文档
 

@@ -182,8 +182,41 @@ class DirectResolution(unittest.TestCase):
         return D.expanded(self, self.request, [self.method], self.previous, self.current, self.added,
                           [] if positions is None else positions)
 
-    def verify(self, batch):
-        return D.verify_expanded(self.image, self.symbols, self.coff, [self.method], batch)
+    def verify(self, batch, *, assembly=None):
+        return D.verify_expanded(self.image, self.symbols, self.coff, [self.method], batch, assembly=assembly)
+
+    def traced_method(self, prologue, after_call=b''):
+        marker = bytes.fromhex('c7442420')
+        body = (prologue + marker + struct.pack('<IBi', 0, 0xe8, 87 - len(prologue)) +
+                after_call + marker + struct.pack('<I', 3) + b'\xc3')
+        self.image.at = lambda addr, size: body[addr-100:addr-100+size]
+        self.image.frames = [(100, 100 + len(body), 0)]
+        self.moves[:] = [(9 + len(prologue), 4, 4, ('boom_m20',))]
+        self.coff.sections[1]['size'] = len(body)
+        return ''.join(f'boom_m10_body_L{pc}:\n    mov DWORD PTR [rsp+32], {pc}\n' for pc in (0, 3))
+
+    def test_full_trace_disambiguates_frame_clear_and_branch_displacement(self):
+        clear = bytes.fromhex('48 c7 84 24 e0 00 00 00 00 00 00 00')
+        assembly = self.traced_method(clear, bytes.fromhex('75 48'))
+        batch = self.expand()
+        self.assertRaisesRegex(ValueError, 'ambiguous', self.verify, batch)
+        result = self.verify(batch, assembly=assembly)
+        self.assertEqual(result['direct'][0]['call_RVA'], 108 + len(clear))
+
+    def test_full_trace_requires_the_emitted_slot_and_labels(self):
+        assembly = self.traced_method(b'')
+        for invalid in (assembly.replace('rsp+32', 'rsp+40'), assembly.replace('_L3:', '_L4:'), ''):
+            with self.subTest(assembly=invalid):
+                self.assertRaises(ValueError, self.verify, self.expand(), assembly=invalid)
+
+    def test_full_trace_rejects_duplicate_marker_in_declared_slot(self):
+        assembly = self.traced_method(bytes.fromhex('c7 44 24 20 00 00 00 00'))
+        self.assertRaisesRegex(ValueError, 'Linked trace', self.verify, self.expand(), assembly=assembly)
+
+    def test_full_trace_still_requires_the_correct_object_relocation(self):
+        assembly = self.traced_method(b'')
+        self.moves[0] = (9, 4, 4, ('boom_m21',))
+        self.assertRaisesRegex(ValueError, 'relocation', self.verify, self.expand(), assembly=assembly)
 
     def test_resolved_static_call_without_dispatch(self):
         result = self.verify(self.expand())

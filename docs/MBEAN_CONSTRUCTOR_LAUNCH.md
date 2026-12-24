@@ -1,5 +1,20 @@
 # 原生服务端启动记录
 
+## 合并床方块的形状坐标（v1422）
+
+[本次构建](IMPLEMENTATION.md#链接体素形状坐标读取方法v1422)在三次独立的无账号 `nogui` 测试中都进入原版服务端 `Main`，通过了上轮的坐标读取调用。床方块初始化继续到 `Shapes.createIndexMerger`，该方法在字节码偏移 70 处调用 `DoubleList.getDouble(int)`。三次运行都停在 `DoubleArrayList.getDouble(int)` 的诊断入口。
+
+| 检查项 | 第一次 | 第二次 | 第三次 |
+| --- | --- | --- | --- |
+| 完成初始化的类 | 3,527 | 3,528 | 3,529 |
+| 初始化失败的类 | 2 | 2 | 2 |
+| 首个诊断编号 | 88295 | 88295 | 88295 |
+| 退出码 | 86 | 86 | 86 |
+
+三次均自然退出，原生错误计数为 0，每次记录的 1,401 次原生内存分配均已释放。未读取账号或令牌，未使用 JVM 或 GraalVM 回退。服务端尚未就绪，尚未创建世界或启动客户端。
+
+自动翻译器已为 `DoubleArrayList.getDouble(int)` 生成汇编，并通过两次独立汇编比对。其 26 个外部引用均有对应符号。该方法尚未链接到上述程序，运行结果待下一轮验证。
+
 ## 读取体素形状坐标（v1421）
 
 [本次构建](IMPLEMENTATION.md#链接体素形状判空方法v1421)在三次独立的免账号服务端启动中均进入原版 `Main`。`Shapes.joinUnoptimized` 越过偏移 69 处的判空调用，在偏移 112 处请求 `VoxelShape.getCoords(Direction.Axis)`。此次接收者对应的实现是 `ArrayVoxelShape.getCoords`，尚未链接。
