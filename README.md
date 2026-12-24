@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已进入 `LiquidBlock` 构造方法，目前停在 `FlowingFluid.getSource(boolean)` 调用处。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `LiquidBlock` 构造方法中的源流体状态调用，目前停在 `FlowingFluid.getFlowing(int, boolean)`。
 
 ## 文档
 

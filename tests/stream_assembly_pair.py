@@ -41,6 +41,58 @@ class StreamTests(unittest.TestCase):
         self.assertNotEqual(*proof['object_sha256'])
         self.assertFalse(list(self.folder.iterdir()))
 
+    @staticmethod
+    def disconnect():
+        error = BrokenPipeError('disconnected')
+        error.winerror = 109
+        return error
+
+    def test_disconnect_discards_partial_object_and_rechecks_both_outputs(self):
+        runs = []
+
+        def assemble(tool, data, output, log, remaining):
+            self.assertFalse(output.exists())
+            self.assertEqual(data, SOURCE)
+            runs.append((log.name, remaining))
+            if len(runs) == 1:
+                output.write_bytes(b'partial')
+                raise self.disconnect()
+            output.write_bytes(sample(len(runs)))
+
+        with patch.object(B, '_run_pipe', assemble):
+            pair, _ = self.build(timeout=10)
+        self.assertEqual(pair, (sample(2), sample(3)))
+        self.assertEqual([Path(name).name for name, _ in runs], ['actual.log', 'actual.log', 'canonical.log'])
+        self.assertTrue(0 < runs[1][1] <= runs[0][1])
+        self.assertIn(b'109', (self.folder / 'actual.log').read_bytes())
+        self.assertFalse(list(self.folder.rglob('*.obj')))
+
+    def test_repeated_disconnect_is_fatal(self):
+        with patch.object(B, '_run_pipe', side_effect=self.disconnect()) as run:
+            self.assertRaises(BrokenPipeError, self.build)
+        self.assertEqual(run.call_count, 2)
+
+    def test_no_retry_for_other_errors(self):
+        for index, error in enumerate([BrokenPipeError('other'), OSError('spawn'), RuntimeError('assembly')]):
+            with self.subTest(index=index), patch.object(B, '_run_pipe', side_effect=error) as run:
+                self.folder = self.root / str(index)
+                self.assertRaises(type(error), self.build)
+                self.assertEqual(run.call_count, 1)
+
+    def test_disconnect_cannot_extend_timeout(self):
+        with patch.object(B, '_run_pipe', side_effect=self.disconnect()) as run, \
+                patch.object(B.time, 'monotonic', side_effect=[1, 4]):
+            self.assertRaises(TimeoutError, B._run, Path(__file__), SOURCE,
+                              self.root / 'test.obj', self.root / 'test.log', 2)
+        self.assertEqual(run.call_count, 1)
+
+    def test_disconnect_refuses_changed_tool(self):
+        with patch.object(B, '_run_pipe', side_effect=self.disconnect()) as run, \
+                patch.object(B.PAIR, '_digest', side_effect=['first', 'changed']):
+            self.assertRaisesRegex(ValueError, 'changed', B._run, Path(__file__), SOURCE,
+                                   self.root / 'test.obj', self.root / 'test.log', 10)
+        self.assertEqual(run.call_count, 1)
+
     def test_instruction_change_is_rejected(self):
         self.stub(sample(1), sample(2, 0x90))
         self.assertRaises(ValueError, self.build)

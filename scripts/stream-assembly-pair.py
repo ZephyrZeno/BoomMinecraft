@@ -62,8 +62,10 @@ def _send(handle, reader, ready, source):
     return sent
 
 
-def _run(assembler, source, obj, log, timeout):
+def _run_pipe(assembler, source, obj, stream, timeout):
     import _winapi as win
+
+    log = stream.name
 
     pipe = r'\\.\pipe\boom_ml64_' + uuid.uuid4().hex + '.asm'
     flags = PIPE_ACCESS_OUTBOUND | win.FILE_FLAG_FIRST_PIPE_INSTANCE
@@ -72,7 +74,7 @@ def _run(assembler, source, obj, log, timeout):
     cwd = obj.parent
     reader, ready = Future(), Event()
     try:
-        with log.open('xb') as stream, ThreadPoolExecutor(max_workers=1) as sender:
+        with ThreadPoolExecutor(max_workers=1) as sender:
             future = sender.submit(_send, handle, reader, ready, source)
             try:
                 check(ready.wait(min(10, timeout)), 'ML64 input writer failed to start')
@@ -112,6 +114,31 @@ def _run(assembler, source, obj, log, timeout):
     finally:
         if handle is not None:
             win.CloseHandle(handle)
+
+
+def _run(assembler, source, obj, log, timeout):
+    """Retry a disconnected ML64 input once, with a fresh pipe under the same deadline."""
+    deadline = time.monotonic() + timeout
+    tool = PAIR._digest(assembler)
+    with log.open('xb') as stream:
+        try:
+            _run_pipe(assembler, source, obj, stream, timeout)
+            return
+        except BrokenPipeError as exc:
+            if getattr(exc, 'winerror', None) != 109:
+                raise
+        # _run_pipe has joined the writer and closed the child and pipe handles.
+        # Never let a partial first output satisfy the second invocation.
+        if os.path.lexists(obj):
+            check(obj.resolve(strict=True) == obj and obj.is_file(), 'Unexpected partial assembler output')
+            obj.unlink()
+        check(PAIR._digest(assembler) == tool, 'Assembler changed after pipe disconnect')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('ML64 input deadline exceeded')
+        stream.write(b'\nML64 input pipe disconnected (109), retrying once\n')
+        stream.flush()
+        _run_pipe(assembler, source, obj, stream, remaining)
 
 
 def build(assembler, directory, source, *, expected_sha256, reserve_bytes, object_budget, timeout=900):
