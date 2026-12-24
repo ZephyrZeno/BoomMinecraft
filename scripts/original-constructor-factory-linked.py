@@ -135,7 +135,7 @@ def prepare_initializers(batch, records, dispatch, classes, read_class, selectio
     receivers = [record['type_id'] for record in records]
     require(batch['verified'] and not batch['execution_inferred'] and not batch['factories_installed']
             and not batch['linked'] and not batch['executed'] and not selection['dispatch_rows_pruned']
-            and len(records) > 1 and len(records) == len(items) == len(by_label)
+            and len(records) > 0 and len(records) == len(items) == len(by_label)
             and items[0]['observed'] and not any(item['observed'] for item in items[1:])
             and dispatch['receivers'] == receivers == sorted(set(receivers)) and not dispatch['dispatch'],
             'Different initializer receiver group')
@@ -167,12 +167,16 @@ def prepare_initializers(batch, records, dispatch, classes, read_class, selectio
         host = classes[plan['host']['class_id']]
         origin = plan['source_instruction']
         target = plan['implementation_member']
-        uid = origin['method']
+        uid, pc = origin['method'], origin['pc']
+        op = item['operation']
         require(plan == item['contract'] and plan['host']['origin'] == host['origin']
                 and target['class_id'] == host['id'] and target['name'] == '<init>'
                 and not plan['captures'] and plan['implementation']['reference_kind'] == 8
-                and origin['name'] == '<clinit>' and origin['pc'] == 0 and plan['source_instructions'] == [origin]
-                and sites[label] == dict(caller=uid, PC=0, end_PC=5, label=label, factory=record['methods'][1]['id']),
+                and origin['name'] == '<clinit>' and plan['source_instructions'] == [origin]
+                and type(pc) is int and pc >= 0 and op['opcode'] == 186 and op['pc'] == pc
+                and op['next'] == pc + 5 and op['operand']['Constant'] == plan['constant']
+                and sites[label] == dict(caller=uid, PC=pc, end_PC=op['next'], label=label,
+                                         factory=record['methods'][1]['id']),
                 'Wrong original constructor initializer')
         blob = read_class(host)
         require(sha256(blob).hexdigest() == host['origin']['sha256'], 'Changed allocation class')

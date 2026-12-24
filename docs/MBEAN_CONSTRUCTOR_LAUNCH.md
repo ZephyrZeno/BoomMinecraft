@@ -1,5 +1,19 @@
 # 原生服务端启动记录
 
+## DispenserBlock 初始化推进到物品行为表（v1414）
+
+同一份 Windows x64 程序在三个隔离目录以 `nogui` 运行。三次都进入原版 `Main`，越过 `DispenserBlock.<clinit>` 中偏移 6 的构造器回调创建指令，随后停在偏移 46。三次都以诊断码 86 退出，无超时，未读取账号文件，也没有回退到 JVM。服务端尚未就绪，未创建世界或启动客户端。
+
+| 位置 | 三次运行的共同结果 |
+| --- | --- |
+| `Blocks.<clinit>` | 方法 255437 仍停在偏移 3880，等待发射器初始化 |
+| `DispenserBlock.<clinit>` | 方法 256307，偏移 46 的 `invokedynamic`，常量池项 438，诊断行 3351 |
+| 下一处回调 | 原版通过 `Consumer` 设置物品行为表的默认返回值。诊断发生在创建回调时，尚未观察到回调方法 256306 的执行 |
+
+三次结束时分别有 3,512、3,510 和 3,510 个类完成初始化。[自动分析](../scripts/original-entry-lambda-batch.py)已为回调方法生成编译请求。其偏移 4 调用 `Object2ObjectOpenHashMap.defaultReturnValue`，需要新增一个调用点。已有分派表 85290 覆盖 21 种接收类型，三个目标仍是诊断入口。下一步需要接入回调及其实际依赖，再验证初始化能否继续。
+
+[实现与验证](IMPLEMENTATION.md#识别初始化方法中带前置指令的构造器回调v1414)记录了原版指令定位、汇编生成和链接检查。
+
 ## 服务端已越过 MangroveRootsBlock 初始化（v1413）
 
 装入 70 个构造器回调后，同一份 Windows x64 程序在三个隔离目录以 `nogui` 运行。三次都进入原版 `Main`，越过上轮的 `MangroveRootsBlock.<clinit>`，在 `DispenserBlock.<clinit>` 停下，诊断退出码均为 86。没有超时，没有读取账号文件，也没有回退到 JVM。服务端尚未就绪，未创建世界或启动客户端。

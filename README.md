@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 `MangroveRootsBlock` 初始化，目前停在 `DispenserBlock` 的构造器回调。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已创建 `DispenserBlock` 的构造器回调，随后在创建物品行为表的 `Consumer` 回调时停下。
 
 ## 文档
 

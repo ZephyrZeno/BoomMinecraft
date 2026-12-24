@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 识别初始化方法中带前置指令的构造器回调（v1414）
+
+`DispenserBlock.<clinit>` 在偏移 0 调用 `LogUtils.getLogger()`，在偏移 3 保存日志对象，随后才在偏移 6 创建构造器回调。[选择器](../scripts/original-entry-constructor-factory.py)按指令边界遍历字节码，要求实际报错的方法、偏移和常量池项与原版类文件一致。同一方法中其他位置的回调不能代替报错位置。对于后面分配的类，选择器只把它们当作预编译候选。
+
+[安装器](../scripts/original-constructor-factory-install.py)现在也能处理仅有一个回调的情况。它重新核对原版类和调用位置，复用已选入的构造器 256289，为新增的一个类生成三个汇编方法。10 张分派表各增加一行，保留原有 444,938 行及其重定位信息。类初始化异常引用新增一个 8 字节槽，普通静态引用仍占 74,585 个槽。
+
+[链接检查](../scripts/original-constructor-factory-linked.py)从原版指令的起止偏移 6 和 11 追到 EXE 中的调用位置，核对工厂、参数转换、对象分配和构造器地址。核对调用地址只能证明程序已链接这条路径，无法证明延迟构造器已被调用。
+
+本轮新增 [选择测试](../tests/original_constructor_initializer_batch.py) 4 项和 [安装测试](../tests/original_constructor_batch_install.py) 3 项。针对性测试通过 1,558 项，完整回归集去重后通过 6,468 项，两组结果有重叠。
+
 ## 在原版初始化方法中批量接入构造器回调（v1413）
 
 [安装器](../scripts/original-constructor-factory-install.py)将上轮选出的 70 个无捕获回调作为一批处理。它逐项重放原版类文件、调用位置和构造器绑定，检查整批的符号归属。只有全部吻合才替换对应的 70 个诊断入口。原有的 118,523 个方法保持不变，新增的 210 个方法来自生成类。

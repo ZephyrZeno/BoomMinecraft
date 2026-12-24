@@ -135,7 +135,7 @@ def retained_methods(contract):
 
 
 def _initializer_factory(sources, selection, host, seed, pending):
-    """Match a selected initializer's first instruction and its own selected constructor."""
+    """Find a pending reference to the allocating class's own selected constructor."""
     raw = sources.raw(host)
     slots = [i for i, method in enumerate(raw.methods) if method['name'] == '<clinit>']
     if not slots:
@@ -146,10 +146,21 @@ def _initializer_factory(sources, selection, host, seed, pending):
     if not caller['already_selected_Code']:
         return None
     require(caller['descriptor'] == '()V' and caller['access'] & 8 and body, 'Invalid initializer')
-    first = next(ENTRY.DIAG.CODE.IR.stream(body['bytes']))
-    if first['opcode'] != 186:
-        return None
-    cp = first['operand']['Constant']
+    # The observed class can contain other factories. Never substitute a nearby site.
+    observed = host['id'] == seed['host']['class_id']
+    for op in ENTRY.DIAG.CODE.IR.stream(body['bytes']):
+        if op['opcode'] != 186 or (observed and op['pc'] != seed['source_instruction']['pc']):
+            continue
+        item = _initializer_instruction(sources, selection, host, seed, pending, raw, caller, op)
+        if item is not None:
+            return item
+    return None
+
+
+def _initializer_instruction(sources, selection, host, seed, pending, raw, caller, op):
+    """Validate the actual instruction independently of its position in the initializer."""
+    cp = op['operand']['Constant']
+    selected = selection['selected_methods']
     label = f"boom_batch_call_{host['id']}_{cp}_186"
     if label not in pending:
         return None
@@ -176,16 +187,18 @@ def _initializer_factory(sources, selection, host, seed, pending):
         return None
     origin, = occurrences
     require((origin['method'], origin['pc'], origin['code_sha256']) ==
-            (caller['UID'], 0, caller['Code_SHA256']), 'Different initializer instruction')
+            (caller['UID'], op['pc'], caller['Code_SHA256']), 'Different initializer instruction')
     CAPTURED.PROFILE.selected_callers(sources, plan, selection)
-    return dict(contract=plan, binding=CAPTURED._target(sources, plan, selection), operation=first)
+    return dict(contract=plan, binding=CAPTURED._target(sources, plan, selection), operation=op)
 
 
-def initializer_batch(sources, selection, stop, assembly, namespace, *, max_methods):
+def initializer_batch(sources, selection, stop, assembly, namespace, *, max_methods, include_single=False):
     """Use later NEW operands as compilation hints. Only the seed has an execution report."""
     require(type(max_methods) is int and 1 <= max_methods <= 4096, 'Invalid method budget')
     seed, site = stop['contract'], stop['site']
-    if (not namespace or max_methods < 6 or site['PC'] != 0 or stop['caller']['original']['name'] != '<clinit>'
+    if (not namespace or max_methods < (3 if include_single else 6)
+            or stop['caller']['original']['name'] != '<clinit>'
+            or site['PC'] != seed['source_instruction']['pc'] or site['UID'] != seed['source_instruction']['method']
             or seed['factory_descriptor'] != '()Ljava/util/function/Function;'
             or seed['implementation']['owner'] != seed['host']['name']
             or len(seed['source_instructions']) != 1 or len(seed['instantiated_arguments']) != 1):
@@ -247,7 +260,7 @@ def initializer_batch(sources, selection, stop, assembly, namespace, *, max_meth
             break
     require(items and items[0]['observed'] and items[0]['contract'] == seed
             and items[0]['operation'] == stop['caller']['operation'], 'Missing observed initializer factory')
-    if len(items) == 1:
+    if len(items) == 1 and not include_single:
         return None
     owner = stop['diagnostic']['actual_owner']
     require(sha256(assembly.encode('utf8')).hexdigest() == owner['assembly_sha256'],
@@ -306,7 +319,8 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, cid, cp, a
                    linked=False, executed=False, full_game_ready=False)
     result = dict(kind='reference-constructor-factory', stop=stop, request=request,
                   routing=stop['routing'], native=None)
-    group = initializer_batch(sources, selection, stop, assembly, namespace, max_methods=max_methods)
+    group = initializer_batch(sources, selection, stop, assembly, namespace,
+                              max_methods=max_methods, include_single=True)
     if group is not None:
         result['initializer_batch'] = group
     return result

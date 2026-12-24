@@ -92,6 +92,59 @@ class InitializerBatch(unittest.TestCase):
         return M.initializer_batch(self.sources, self.selection, self.stop, self.text,
                                    self.namespace, max_methods=limit)
 
+    def prefix(self, cid, raw):
+        self.bodies[cid] = raw + self.bodies[cid]
+        digest = sha256(self.bodies[cid]).hexdigest()
+        self.selected[str(10 + cid)]['code_sha256'] = digest
+        self.plans[cid]['source_instruction'].update(pc=len(raw), code_sha256=digest)
+        if cid == 1:
+            self.site['PC'] = len(raw)
+            self.stop['caller'] = self.location(cid, len(raw))
+
+    def test_initializer_with_static_call_and_store(self):
+        self.prefix(1, b'\xb8\x00\x01\xb3\x00\x02')
+        self.prefix(2, b'\x04\x57')
+        group = self.batch()
+        self.assertEqual([(i['operation']['pc'], i['operation']['next'], i['observed'])
+                          for i in group['factories']], [(6, 11, True), (2, 7, False), (0, 5, False)])
+        self.assertEqual(group['observed_count'], 1)
+        self.assertEqual(self.stop['caller']['operation'], group['factories'][0]['operation'])
+
+    def test_skip_prior_invokedynamic_and_embedded_opcode(self):
+        # The 0xba byte in a SIPUSH operand is not an instruction boundary.
+        prefix = b'\x11\x00\xba\x57\xba\x00\x09\x00\x00\x57'
+        self.prefix(1, prefix)
+        self.prefix(3, prefix)
+        self.selection['unprovided_diagnostic_symbols'].append('boom_batch_call_1_9_186')
+        result = self.batch()
+        self.assertEqual([r['operation']['pc'] for r in result['factories']], [10, 0, 10])
+        self.assertEqual(result['requests'], [[1, 7], [2, 7], [3, 7]])
+
+    def test_last_constructor_uses_three_method_budget(self):
+        self.prefix(1, b'\xb8\x00\x01\xb3\x00\x02')
+        del self.selected['22'], self.selected['23']
+        def discover(limit):
+            return M.initializer_batch(self.sources, self.selection, self.stop, self.text, self.namespace,
+                                       max_methods=limit, include_single=True)
+        self.assertIsNone(discover(2))
+        self.assertIsNone(self.batch())
+        one = discover(3)
+        self.assertEqual(one, discover(128))
+        self.assertEqual(one['requests'], [[1, 7]])
+        self.assertEqual(one['generated_method_count'], 3)
+        self.assertTrue(one['factories'][0]['observed'])
+        self.assertFalse(one['execution_inferred'])
+
+    def test_stale_nonzero_caller_or_contract_is_rejected(self):
+        self.prefix(1, b'\x04\x57')
+        with patch.dict(self.stop['caller']['operation'], next=5):
+            self.assertRaises(ValueError, self.batch)
+        with patch.dict(self.selected['11'], code_sha256='0'*64):
+            self.assertRaises(ValueError, self.batch)
+        self.prefix(2, b'\x04\x57')
+        with patch.dict(self.plans[2]['source_instruction'], pc=1):
+            self.assertRaises(ValueError, self.batch)
+
     def test_order_budget_and_observation_boundary(self):
         before = deepcopy((self.selection, self.stop, self.namespace))
         batch = self.batch()

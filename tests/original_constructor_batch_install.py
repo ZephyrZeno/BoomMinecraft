@@ -46,6 +46,7 @@ class Batch(unittest.TestCase):
                             implementation=dict(reference_kind=8), implementation_member=member,
                             factory_descriptor='()LF;', sam_name='apply', sam_descriptor='(LO;)LO;')
             item = dict(contract=contract, observed=i == 1, binding=dict(original_member=member),
+                        operation=dict(pc=0, next=5, opcode=186, operand=dict(Constant=7)),
                         diagnostic=dict(row=i+1, canonical_stop=stub(label, i+1)))
             self.items.insert(0, item)
             methods = [dict(id=uid, name='<init>', descriptor='()V'),
@@ -95,6 +96,51 @@ class Batch(unittest.TestCase):
         with patch.object(K.ABI.SOURCE.C.I, 'Source', source):
             return K.prepare_initializers(self.batch, self.records, self.dispatch, self.classes,
                                           lambda host: host['name'].encode(), self.selection, self.bindings)
+
+    def set_prefix(self):
+        self.body = b'\xb8\x00\x01\xb3\x00\x02' + self.body
+        for record, site in zip(self.records, self.dispatch['sites'], strict=True):
+            record['contract']['source_instruction']['pc'] = 6
+            site.update(PC=6, end_PC=11)
+            self.selection['selected_methods'][str(site['caller'])]['code_sha256'] = sha256(self.body).hexdigest()
+        for item in self.items:
+            item['operation'].update(pc=6, next=11)
+
+    def test_link_plan_includes_prefix_boundaries(self):
+        self.set_prefix()
+        result = self.prepare()
+        for trace in result['traces']:
+            self.assertEqual(trace['emitted_PCs'], [0, 3, 6, 11])
+            self.assertEqual((trace['sites'][0]['PC'], trace['sites'][0]['end_PC']), (6, 11))
+
+    def test_nonzero_site_rejects_changed_opcode_constant_or_offset(self):
+        self.set_prefix()
+        for change in (dict(pc=0), dict(next=5), dict(opcode=184), dict(operand=dict(Constant=8))):
+            with self.subTest(change=change), patch.dict(self.items[0]['operation'], change):
+                self.assertRaises(ValueError, self.prepare)
+        with patch.dict(self.dispatch['sites'][0], PC=0, end_PC=5):
+            self.assertRaises(ValueError, self.prepare)
+        # Even a consistent set of edited metadata must match the class file.
+        self.items[0]['operation'].update(pc=3, next=8)
+        self.records[1]['contract']['source_instruction']['pc'] = 3
+        self.dispatch['sites'][1].update(PC=3, end_PC=8)
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_final_singleton_factory_has_one_receiver(self):
+        self.set_prefix()
+        del self.items[1]
+        del self.records[0]
+        self.dispatch.update(receivers=[21], targets=K._targets(self.records[0]), sites=self.dispatch['sites'][1:])
+        self.dispatch['tables'][0].update(new_rows=5, appended=[dict(receiver=21, target=45)])
+        trace, = self.prepare()['traces']
+        self.assertEqual((trace['UID'], trace['sites'][0]['PC']), (11, 6))
+        self.code['exports'] = self.code['exports'][10:]
+        self.storage['exports'] = ['bank', 'boom_lambda_failure_root21']
+        self.traces = self.traces[3:]
+        self.namespace.update(type_capacity=21, method_capacity=43)
+        updated, code, _ = self.install()
+        self.assertIn('boom_batch_call_0_7_186', updated['unprovided_diagnostic_symbols'])
+        self.assertNotIn('boom_batch_call_1_7_186', code)
 
     def test_single_atomic_retirement_preserves_other_symbols(self):
         before = deepcopy(self.selection)

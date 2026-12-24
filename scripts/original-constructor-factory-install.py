@@ -75,7 +75,7 @@ def _check_exports(record, code, storage, traces):
 def project_initializers(sources, selection, assembly, stop, request, namespace, batch, records,
                          read_class, units, traces, *, max_methods):
     """Retire a whole verified initializer batch in one pass over the original diagnostics."""
-    require(len(units) == 2 and len(records) > 1 and not selection['dispatch_rows_pruned'],
+    require(len(units) == 2 and len(records) > 0 and not selection['dispatch_rows_pruned'],
             'Expected a complete shared constructor object and failure storage')
     code, storage = units
     # JSON converts integer keys in the class failure directory to strings.
@@ -83,7 +83,8 @@ def project_initializers(sources, selection, assembly, stop, request, namespace,
     numeric = {int(k): value for k, value in locations.items()}
     require(len(numeric) == len(locations), 'Ambiguous class failure directory')
     original = dict(stop, class_failure_locations=numeric)
-    replay = ROUTE.initializer_batch(sources, selection, original, assembly, namespace, max_methods=max_methods)
+    replay = ROUTE.initializer_batch(sources, selection, original, assembly, namespace,
+                                     max_methods=max_methods, include_single=True)
     require(replay and all(batch.get(key) == value for key, value in replay.items()),
             'Initializer group differs from the original allocations')
     items = replay['factories']
