@@ -109,7 +109,7 @@ def _supported(plan):
                 or M.STATIC.F.long_function(plan)
                 or M.STATIC.F.shared_int_callback(plan)
                 or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)
-                or M.STATIC.F.exact_reference_result(plan)):
+                or M.STATIC.F.exact_reference_result(plan) or M.STATIC.F.exact_void_consumer(plan)):
             return True
         if _static_object_argument(plan):
             return True
@@ -207,7 +207,7 @@ def check_bindings(record, bindings, normal):
     array_lookup = M.STATIC.F.OLD.F.array_int_function(plan)
     factory = (array_lookup or M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
                or M.STATIC.F.long_function(plan)
-               or M.STATIC.F.shared_int_callback(plan))
+               or M.STATIC.F.shared_int_callback(plan) or M.STATIC.F.exact_void_consumer(plan))
     to_int = _host_to_int(plan)
     if to_int:
         # The erased SAM still casts to the instantiated type when the
@@ -218,7 +218,7 @@ def check_bindings(record, bindings, normal):
                     'Missing original ToIntFunction argument type')
     if (integer or int_constructor or to_int or virtual or private_scalar or factory
             or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)):
-        scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'J', 'Z'}
+        scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'D', 'I', 'J', 'Z'}
         if integer or int_constructor:
             scalars.add('I')
         for descriptor in scalars:

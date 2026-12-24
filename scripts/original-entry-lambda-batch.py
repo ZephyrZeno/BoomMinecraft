@@ -118,7 +118,7 @@ def _kind(calls):
     return PRIVATE_KIND if calls[0]['contract'].get('rule') == PRIVATE.RULE else STATIC_KIND
 
 
-def _predicate(sources, host, raw, cp, symbol):
+def primitive_callback(sources, host, raw, cp, symbol, *, void_only=False):
     """Select by the erased SAM, independently of the types of captured values."""
     if symbol['bootstrap'].get('owner') != STATIC.C.BOOTSTRAP:
         return None
@@ -126,14 +126,24 @@ def _predicate(sources, host, raw, cp, symbol):
     if len(args) != 3:
         return None
     parameters, result = STATIC.C.P.signature(STATIC.C.method_type(raw, args[0]))
-    if result != 'Z' or not parameters or any(t not in ('I', 'Z') for t in parameters):
+    if not parameters:
+        return None
+    if result == 'V':
+        captures, _ = STATIC.C.P.signature(symbol['descriptor'])
+        if (not captures or not all(STATIC.C.reference(t) for t in captures)
+                or any(t not in ('I', 'D') for t in parameters)):
+            return None
+        check = PRIMITIVE.exact_void_consumer
+    elif not void_only and result == 'Z' and all(t in ('I', 'Z') for t in parameters):
+        check = PRIMITIVE.exact_predicate
+    else:
         return None
     handle = STATIC.C.handle(raw, args[1])
-    if handle['reference_kind'] != 6 or handle['interface'] or not handle['descriptor'].endswith(')Z'):
+    if handle['reference_kind'] != 6 or handle['interface'] or not handle['descriptor'].endswith(')' + result):
         return None
     plan = PRIMITIVE.site(sources, host, cp)
     PRIMITIVE.verify_contract(sources, plan)
-    require(PRIMITIVE.exact_predicate(plan), 'Expected an exact primitive predicate')
+    require(check(plan), 'Expected an exact primitive callback')
     return plan
 
 
@@ -177,7 +187,7 @@ def _calls(sources, selection, uid, pc):
         elif not result:
             contract = _private_interface(sources, host, raw, cp)
         if contract is None:
-            contract = _predicate(sources, host, raw, cp, symbol)
+            contract = primitive_callback(sources, host, raw, cp, symbol)
         if contract is None:
             contract = STATIC.site(sources, host, cp)
             STATIC.verify_contract(sources, contract)
@@ -275,7 +285,7 @@ def _nested_predicates(sources, selection, seeds, targets, limit, seen):
             at = op['pc']
             require(op['next'] == at + 5 and body['bytes'][at:at+5] == b'\xba' + cp.to_bytes(2, 'big') + b'\0\0',
                     'Malformed nested predicate instruction')
-            plan = _predicate(sources, host, raw, cp, symbol)
+            plan = primitive_callback(sources, host, raw, cp, symbol)
             require(plan and plan['interface'] == parent['interface']
                     and plan['sam_descriptor'] == parent['sam_descriptor']
                     and plan['binding_label'] == f"boom_batch_call_{host['id']}_{cp}_186"

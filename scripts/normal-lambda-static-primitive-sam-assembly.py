@@ -56,16 +56,16 @@ def body(g, sources):
     text, PCs = _typed_PCs(g, text)
     raw = F.C.I.Source(blob); sam = raw.methods[2]; ops = list(F.C.I.stream(raw.code(sam)['bytes']))
     unary = F.OLD.F.long_unary(p)
-    loads = [op for op in ops if op['opcode'] in (21, 22, 25)]
+    loads = [op for op in ops if op['opcode'] in (21, 22, 24, 25)]
     # All generated SAM argument locals use the noncompact typed encoding;
     # capture receivers use aload_0 and have separate checked field mappings.
     check(len(loads) == len(p['sam_arguments']), 'Every actual dynamic argument local required')
     mid = g['methods'][2]['id']; mappings = []; edits = []; before = text
-    # The receiver occupies local zero. A long consumes two JVM locals and one argv cell.
+    # The receiver occupies local zero. Longs and doubles use two locals and one argv cell.
     local = 1
     for index, (descriptor, op) in enumerate(zip(p['sam_arguments'], loads), 1):
         slot = local
-        local += 2 if descriptor == 'J' else 1
+        local += 2 if descriptor in ('J', 'D') else 1
         check(op['operand']['Local'] == slot and op['opcode'] == F.E.load_opcode(descriptor),
               'Exact generated JVM local index and typed load required')
         # Reference adaptations perform their own checked cast. Exact loads
@@ -80,7 +80,7 @@ def body(g, sources):
         text = text[:at] + new + text[at + len(old):]
         edits.append(dict(offset=at,before=old,after=new))
         mappings.append(dict(PC=op['pc'],local=slot,descriptor=descriptor,argv_offset=index * 8,
-                             value_bits=64 if F.C.reference(descriptor) or descriptor == 'J' else 32,
+                             value_bits=64 if F.C.reference(descriptor) or descriptor in ('J', 'D') else 32,
                              boolean_low_bit=descriptor == 'Z'))
     check(raw.code(sam)['max_locals'] == local, 'Different generated JVM local span')
     restored = text
@@ -105,8 +105,11 @@ def body(g, sources):
         if not callback:
             capability = 'static-exact-I-Z-predicate-v1'
     if p['sam_result'] == 'V':
-        check(F.OLD.F.interface_initializer_action(p), 'Unqualified void callback')
-        capability = 'static-interface-initializer-action-v1'
+        if F.exact_void_consumer(p):
+            capability = 'static-exact-captured-void-consumer-v1'
+        else:
+            check(F.OLD.F.interface_initializer_action(p), 'Unqualified void callback')
+            capability = 'static-interface-initializer-action-v1'
     return text, dict(proof, capability=capability,
         independent_actual_Class=independent, generated_Class_SHA256=hashlib.sha256(blob).hexdigest(),
         actual_argument_loads=mappings, argument_PC_edits=edits, whole_argument_PC_inverse=True,

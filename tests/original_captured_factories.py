@@ -152,6 +152,91 @@ def predicate(captures=None, args=None):
                 ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False, class_sha256='d' * 64))
 
 
+def void_consumer(captures, args):
+    p = predicate(captures, args)
+    sam = '(' + ''.join(args) + ')V'
+    full = '(' + ''.join(captures + args) + ')V'
+    p.update(sam_name='consume', sam_descriptor=sam, instantiated_descriptor=sam,
+             sam_result='V', instantiated_result='V', implementation_result='V')
+    p['implementation'].update(name='forward', descriptor=full)
+    p['implementation_member'].update(name='forward', descriptor=full)
+    return p
+
+
+class CapturedVoidConsumers(unittest.TestCase):
+    profile = FACTORIES.M.STATIC.F
+
+    def test_static_void_target_preserves_capture_order_and_jvm_slot_widths(self):
+        for fields, args, locals_ in [(['[Lp/Host;'], 'DDDDDD', [1, 3, 5, 7, 9, 11]),
+                                      ([SET, OBJECT, OBJECT, OBJECT], 'IIIIII', [1, 2, 3, 4, 5, 6]),
+                                      ([OBJECT], 'DIDI', [1, 3, 4, 6])]:
+            with self.subTest(args=args):
+                p = void_consumer(fields, list(args))
+                self.assertTrue(self.profile.exact_void_consumer(p))
+                self.assertTrue(METADATA._supported(p))
+                blob = FACTORIES.PROFILE.generated_class(p)
+                self.assertTrue(FACTORIES.PROFILE.semantics(blob, p)['verified'])
+                raw, ops = STATIC.C.I.Source(blob), operations(blob)
+                self.assertEqual([op['opcode'] for op in ops],
+                                 [42, 180] * len(fields) + [24 if t == 'D' else 21 for t in args] + [184, 177])
+                self.assertEqual([op['operand']['Local'] for op in ops if op['opcode'] in (21, 24)], locals_)
+                self.assertEqual(raw.code(raw.methods[2])['max_locals'], 1 + len(args) + args.count('D'))
+                self.assertEqual(raw.member(ops[-2]['operand']['Constant'])['descriptor'],
+                                 p['implementation_member']['descriptor'])
+                self.assertEqual(ASSEMBLY.marshal_bounds(p)['SAM_target_cells'], len(fields) + len(args))
+
+    def test_bad_dynamic_load_index_or_return_is_rejected(self):
+        p = void_consumer([OBJECT], ['D', 'I'])
+        blob = FACTORIES.PROFILE.generated_class(p)
+        raw, ops = STATIC.C.I.Source(blob), operations(blob)
+        code = raw.code(raw.methods[2])['bytes']
+        self.assertEqual(blob.count(code), 1)
+        for pos, value in ((ops[2]['pc'], 22), (ops[3]['pc'] + 1, 2), (ops[-1]['pc'], 176)):
+            bad = bytearray(blob)
+            bad[blob.index(code) + pos] = value
+            with self.subTest(pos=pos), self.assertRaises(ValueError):
+                FACTORIES.PROFILE.semantics(bytes(bad), p)
+
+    def test_only_exact_captured_static_void_signatures_are_accepted(self):
+        p = void_consumer([SET], ['D'])
+        for bad in [void_consumer([], ['I']), void_consumer(['I'], ['D']), void_consumer([SET], []),
+                    void_consumer([SET], ['J']), void_consumer([SET], ['F']), void_consumer([SET], [OBJECT]),
+                    dict(p, instantiated_descriptor='(I)V'), dict(p, implementation_result='I'),
+                    dict(p, sam_descriptor='(I)V'), dict(p, source_instructions=[]),
+                    dict(p, primitive_type_adaptation='box'), dict(p, host_initializer={}),
+                    dict(p, implementation=dict(p['implementation'], interface=True)),
+                    dict(p, implementation_member=dict(p['implementation_member'], access=0x108)),
+                    dict(p, ordinary_target=dict(p['ordinary_target'], CallerSensitive=True))]:
+            with self.subTest(descriptor=bad['sam_descriptor']):
+                self.assertFalse(self.profile.exact_void_consumer(bad))
+
+    def test_wide_parameters_count_once_against_native_argument_capacity(self):
+        for captures, args, ok in [(15, 1, True), (1, 15, True), (15, 2, False), (1, 16, False)]:
+            p = void_consumer([OBJECT] * captures, ['D'] * args)
+            self.assertEqual(self.profile.exact_void_consumer(p), ok)
+            if ok:
+                self.assertEqual(ASSEMBLY.marshal_bounds(p)['argv_end_exclusive'], 192)
+
+    def test_scalar_bindings_and_repeated_capture_constraints_are_distinct(self):
+        p = void_consumer([SET, SET], ['D', 'I'])
+        row = dict(descriptor=SET, host_type_id=2, declaring_loader_type_id=2)
+        p['reference_loader_constraints'] = [row, dict(row)]
+        layout = p['capture_layout']
+        record = dict(type_id=20, contract=p, object_constructor=dict(class_id=1),
+                      layout=dict(layout, fields=[dict(f, id=i) for i, f in enumerate(layout['fields'])]))
+        ids = {OBJECT: 1, SET: 2, 'I': 3, 'D': 4}
+        normal = dict(original_classes=[dict(name='java/lang/Object', type_id=1), dict(name='java/util/Set', type_id=2)],
+                      original_array_types=[], per_record={'20': dict(host_type_id=10, interface_type_id=11, type_ids=ids)})
+        bindings = {'p/Host$$Predicate': 20, 'java/lang/Object': 1, 'p/Predicate': 11, 'p/Host': 10}
+        self.assertEqual(METADATA.check_bindings(record, bindings, normal), bindings)
+        for value in (True, -1, None, 1, 2, 3, 11):
+            with self.subTest(value=value), patch.dict(ids, D=value), self.assertRaises(ValueError):
+                METADATA.check_bindings(record, bindings, normal)
+        for constraints in ([row], [row, dict(row, declaring_loader_type_id=3)]):
+            with patch.dict(p, reference_loader_constraints=constraints), self.assertRaises(ValueError):
+                METADATA.check_bindings(record, bindings, normal)
+
+
 class ReferenceFactories(unittest.TestCase):
     @staticmethod
     def factory(captures, args, erased):

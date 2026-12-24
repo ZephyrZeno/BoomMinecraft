@@ -1,10 +1,11 @@
-"""Compose exact I/Z arguments and unary long callbacks with the static module profile.
+"""Compose exact primitive callbacks with the static module profile.
 
 The existing primitive Source API owns eligibility, Class serialization and
 loader/access proofs. Exact int/boolean arguments can feed a reference result
 or an uncaptured void action in the originating interface. Exact predicates
 preserve each primitive argument and return a boolean. An exact (J)J callback
 passes one full-width value through the same Context32 boundary.
+Captured void consumers forward exact int and double arguments after references.
 Reference predicates preserve the erased argument cast. Suppliers with no
 dynamic arguments read captured state in declaration order.
 """
@@ -40,6 +41,21 @@ def exact_predicate(plan):
             or not all(t in ('I', 'Z') for t in args)):
         return False
     return _exact_static(plan, captures, args, args, 'Z')
+
+
+def exact_void_consumer(plan):
+    """A concrete static void target takes captured references followed by exact I/D values."""
+    if (plan.get('rule') != E.RULE or 'host_initializer' in plan or 'source_instructions' in plan
+            or 'long_function_declarations' in plan
+            or plan.get('primitive_type_adaptation') != 'exact_descriptor_identity_only'):
+        return False
+    captures, args = plan.get('captures'), plan.get('sam_arguments')
+    if (not isinstance(captures, list) or not isinstance(args, list)
+            or not 1 <= len(captures) <= 15 or not 1 <= len(args) <= 15 or len(captures) + len(args) > 16
+            or not all(isinstance(t, str) and C.reference(t) for t in captures)
+            or not all(t in ('I', 'D') for t in args)):
+        return False
+    return _exact_static(plan, captures, args, args, 'V')
 
 
 def _exact_static(plan, captures, erased, instantiated, result, *, erased_result=None):
@@ -230,6 +246,8 @@ def primitive_sam_domain(plan):
         return shared_int_callback(plan)
     if 'host_initializer' in plan:
         return OLD.F.interface_initializer_callback(plan)
+    if plan.get('sam_result') == 'V':
+        return exact_void_consumer(plan)
     if exact_predicate(plan) or exact_callback(plan) or OLD.F.long_unary(plan) or OLD.F.array_int_function(plan):
         return True
     return (plan.get('rule') == E.RULE and plan['implementation']['reference_kind'] == 6
@@ -282,6 +300,10 @@ def site(sources, host, constant):
         return plan
     if not any(not C.reference(t) for t in sam_args):
         return OLD.site(sources, host, constant)
+    if result == 'V' and captures:
+        plan = E.primitive_site(sources, host, constant)
+        require(exact_void_consumer(plan), 'Expected an exact static void consumer with reference captures')
+        return plan
     if result == 'V' or (result == 'Z' and not captures and host.get('access', 0) & 0x200
                          and interface == 'L' + host['name'] + ';'
                          and any(m['name'] == '<clinit>' for m in raw.methods)):

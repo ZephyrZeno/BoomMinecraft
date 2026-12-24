@@ -1,5 +1,6 @@
 """Replay ordinary and dynamic call sites through the same batch entry point."""
 from copy import deepcopy
+from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
@@ -178,6 +179,91 @@ class InitializerFactory(unittest.TestCase):
                     observation=run['observation'], receipt=run['receipt'], owner=self.owner,
                     assembly=self.fx.text, sources=self.fx, selection=self.fx.selection)
             emit.assert_not_called()
+
+
+class CapturedConsumers(unittest.TestCase):
+    def setUp(self):
+        from original_captured_factories import void_consumer
+        self.selection = dict(dispatch_rows_pruned=False, selected_methods={})
+        self.host = dict(id=0, name='p/Host', access=1, method_ids=[10, 11, 12],
+                         origin=dict(loader='vanilla-application', sha256='a' * 64))
+        self.classes = [self.host]
+        self.bodies = [bytes.fromhex('01 ba00090000 57 b1'), bytes.fromhex('b80018 b1'), b'\xb1']
+        self.plan = p = void_consumer(['[Lp/Host;'], ['D'] * 6)
+        p.update(constant=9, binding_label='boom_batch_call_0_9_186',
+                 source_instruction=dict(method=10, pc=1, name='run', descriptor='()V',
+                                         code_sha256=sha256(self.bodies[0]).hexdigest()))
+        p['host']['class_id'] = 0
+        p['ordinary_target']['class_sha256'] = self.host['origin']['sha256']
+        p['implementation_member'].update(class_id=0, method=11, class_sha256='a' * 64,
+                                          code_sha256=sha256(self.bodies[1]).hexdigest())
+        self.methods = [dict(name='run', descriptor='()V', access=9),
+                        dict(name='forward', descriptor=p['implementation']['descriptor'], access=0x100a),
+                        dict(name='work', descriptor='()V', access=10)]
+        self.symbol = dict(name='consume', descriptor=p['factory_descriptor'], arguments=[1, 2, 1],
+                           bootstrap=dict(owner=M.LAMBDA.STATIC.C.BOOTSTRAP, name='metafactory'))
+        # The source parser is covered separately. Replay the original method and dependency walkers here.
+        for stub in (patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value={}),
+                     patch.object(M.LAMBDA.PRIMITIVE, 'site', return_value=p),
+                     patch.object(M.LAMBDA.PRIMITIVE, 'verify_contract', return_value=True)):
+            stub.start()
+            self.addCleanup(stub.stop)
+        target = M.ENTRY.DIAG.CODE._method(self, self.host, 0, {})[0]
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True, diagnostic=dict(canonical_symbol='boom_m10'),
+                         target=target, actual_build='build', actual_PE='pe', actual_observation='first')
+        seed = M.ENTRY.DIAG.prepare(self, self.selection, self.stop)
+        self.result = dict(kind='bytecode', stop=self.stop, request=seed)
+
+    def raw(self, cls):
+        work = dict(name='work', owner='p/Host', descriptor='()V', interface=False)
+        forward = {k: v for k, v in self.plan['implementation'].items() if k != 'reference_kind'}
+        return SimpleNamespace(name=cls['name'], access=1, methods=self.methods,
+            symbol=lambda cp: dict(InvokeDynamic=self.symbol), cp=[None, (16, 3), (15, (6, 4))],
+            text=lambda _: '(DDDDDD)V', member=lambda cp: work if cp == 24 else forward,
+            code=lambda m: dict(bytes=self.bodies[self.methods.index(m)]))
+
+    def lookup(self, loader, name):
+        return self.host if (loader, name) == ('vanilla-application', 'p/Host') else None
+
+    def expand(self, limit=3):
+        return M._group_methods(self, self.selection, self.result, None, limit)
+
+    def test_consumer_and_its_direct_dependency_are_scheduled_before_link(self):
+        before = deepcopy(self.selection)
+        result = self.expand()
+        self.assertEqual(result['expansion'], 'captured-void-consumers')
+        plan = result['request']
+        self.assertEqual([row['method_id'] for row in plan['compiler_requests']], [10, 11, 12])
+        self.assertEqual(plan['consumer_method_ids'], [11])
+        factory, = plan['nested_factories']
+        self.assertEqual((factory['caller'], factory['operation']['pc'], factory['operation']['next']), (10, 1, 6))
+        self.assertFalse(factory['observed'] or plan['factories_installed'] or plan['execution_inferred'])
+        self.assertEqual(self.selection, before)
+
+    def test_one_limit_applies_to_the_consumer_and_its_dependencies(self):
+        for limit in (1, 2):
+            self.assertIs(self.expand(limit), self.result)
+
+    def test_retained_implementation_is_checked_without_recompiling(self):
+        self.selection['selected_methods']['11'] = dict(class_id=0, name='forward',
+            descriptor=self.methods[1]['descriptor'], code_sha256=sha256(self.bodies[1]).hexdigest(),
+            source_sha256='a' * 64)
+        plan = self.expand(1)['request']
+        self.assertEqual(plan['consumer_method_ids'], [])
+        self.assertEqual(len(plan['nested_factories']), 1)
+        self.selection['selected_methods']['11']['code_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.expand)
+
+    def test_stale_code_origin_or_factory_must_not_add_a_method(self):
+        for record, key, wrong in [(self.plan['source_instruction'], 'pc', 0),
+                                   (self.plan['implementation_member'], 'code_sha256', 'f' * 64),
+                                   (self.plan, 'binding_label', 'boom_batch_call_1_9_186')]:
+            with self.subTest(key=key), patch.dict(record, {key: wrong}), self.assertRaises(ValueError):
+                self.expand()
+
+    def test_different_bootstrap_does_not_expand(self):
+        self.symbol['bootstrap']['owner'] = 'java/lang/invoke/StringConcatFactory'
+        self.assertIs(self.expand(), self.result)
 
 
 class ForwardedInterface(unittest.TestCase):

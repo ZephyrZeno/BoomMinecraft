@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 自动翻译捕获引用的整型和双精度回调（v1428）
+
+[上次三次无账号启动](MBEAN_CONSTRUCTOR_LAUNCH.md#合并后优化体素形状v1427)都停在 `VoxelShape.optimize()`。[批量翻译器](../scripts/original-entry-auto-batch.py)现在能从原版字节码中的 `invokedynamic` 找到两处回调的实现，并把它们与原先的 8 个方法一起翻译。10 个方法都通过了两次独立汇编的目标文件比对。新增的两个实现来自静态分析，启动记录尚未覆盖这两处调用。
+
+第一处回调捕获一个数组，接收 6 个 `double`。第二处捕获 4 个对象引用，接收 6 个 `int`。两者均无返回值。[汇编生成器](../scripts/normal-lambda-static-primitive-sam-assembly.py)为每个 `double` 读取两个 Java 局部变量槽，在原生调用时保留一个 64 位参数的全部位。[独立原生测试](../tests/normal_lambda_static_primitive_sam_native.py)用受控的被调函数验证了 266 个用例，覆盖参数顺序、负零、无穷大、非规格化数、NaN 载荷和异常返回。
+
+本轮 6,593 项回归测试全部通过，包含 10 项新增测试。候选分派表保留了原有 434,920 行并新增 18 行。新方法和回调尚未链接到启动程序，最近实测的版本仍为 v1427。
+
 ## 核对坐标数组和长度的读取（v1427）
 
 原生程序已接入 `IndirectMerger.getList()`，选入的原版方法增至 118,686 个。[三次无账号启动](MBEAN_CONSTRUCTOR_LAUNCH.md#合并后优化体素形状v1427)均从 `Shapes.joinUnoptimized` 返回，随后在 `Shapes.join` 调用 `VoxelShape.optimize()` 时停止。
