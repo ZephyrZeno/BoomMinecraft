@@ -1,4 +1,6 @@
 """Resolve original, zero-capture constructor factories with an installed target."""
+from hashlib import sha256
+from itertools import chain
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -132,6 +134,135 @@ def retained_methods(contract):
     return methods
 
 
+def _initializer_factory(sources, selection, host, seed, pending):
+    """Match a selected initializer's first instruction and its own selected constructor."""
+    raw = sources.raw(host)
+    slots = [i for i, method in enumerate(raw.methods) if method['name'] == '<clinit>']
+    if not slots:
+        return None
+    require(len(slots) == 1, 'Duplicate initializer')
+    selected = selection['selected_methods']
+    caller, raw, body = ENTRY.DIAG.CODE._method(sources, host, slots[0], selected)
+    if not caller['already_selected_Code']:
+        return None
+    require(caller['descriptor'] == '()V' and caller['access'] & 8 and body, 'Invalid initializer')
+    first = next(ENTRY.DIAG.CODE.IR.stream(body['bytes']))
+    if first['opcode'] != 186:
+        return None
+    cp = first['operand']['Constant']
+    label = f"boom_batch_call_{host['id']}_{cp}_186"
+    if label not in pending:
+        return None
+    entry = raw.symbol(cp)['InvokeDynamic']
+    if entry['descriptor'] != seed['factory_descriptor'] or not matches(sources, host, cp):
+        return None
+    handle = CAPTURED.M.C.handle(raw, entry['arguments'][1])
+    descriptor = seed['implementation']['descriptor']
+    if handle['owner'] != host['name'] or handle['descriptor'] != descriptor:
+        return None
+    target = CAPTURED.M.C.source_member(sources, host, '<init>', descriptor)
+    if str(target['method']) not in selected:
+        return None
+    plan = CAPTURED.site(sources, host, cp)
+    if (plan['interface'] != seed['interface'] or plan['sam_name'] != seed['sam_name']
+            or plan['sam_descriptor'] != seed['sam_descriptor']
+            or plan['instantiated_arguments'] != seed['instantiated_arguments']
+            or plan['instantiated_result'] != 'L' + host['name'] + ';'):
+        return None
+    require(CAPTURED.reference_constructor(plan) and not plan['captures'] and plan['binding_label'] == label
+            and plan['implementation_member'] == target, 'Constructor changed during discovery')
+    occurrences = CAPTURED.CTOR.F.verify_contract(sources, plan)
+    if len(occurrences) != 1:
+        return None
+    origin, = occurrences
+    require((origin['method'], origin['pc'], origin['code_sha256']) ==
+            (caller['UID'], 0, caller['Code_SHA256']), 'Different initializer instruction')
+    CAPTURED.PROFILE.selected_callers(sources, plan, selection)
+    return dict(contract=plan, binding=CAPTURED._target(sources, plan, selection), operation=first)
+
+
+def initializer_batch(sources, selection, stop, assembly, namespace, *, max_methods):
+    """Use later NEW operands as compilation hints. Only the seed has an execution report."""
+    require(type(max_methods) is int and 1 <= max_methods <= 4096, 'Invalid method budget')
+    seed, site = stop['contract'], stop['site']
+    if (not namespace or max_methods < 6 or site['PC'] != 0 or stop['caller']['original']['name'] != '<clinit>'
+            or seed['factory_descriptor'] != '()Ljava/util/function/Function;'
+            or seed['implementation']['owner'] != seed['host']['name']
+            or len(seed['source_instructions']) != 1 or len(seed['instantiated_arguments']) != 1):
+        return None
+    parents = [row for row in stop['failures'] if row['depth'] == site['depth'] - 1]
+    if len(parents) != 1:
+        return None
+    parent, = parents
+    loc = stop['class_failure_locations'][parent['class_id']]
+    caller, first = loc['original'], loc['operation']
+    if (caller['name'] != '<clinit>' or parent['class_id'] != caller['ClassID'] or first['opcode'] != 187):
+        return None
+    outer = sources.classes[caller['ClassID']]
+    loader = outer['origin']['loader']
+    if loader != seed['host']['origin']['loader']:
+        return None
+    require(stop['verified'] and not stop['implementation_observed'] and selection['dispatch_rows_pruned'] is False
+            and parent['UID'] == caller['UID'] and parent['PC'] == first['pc']
+            and outer['method_ids'].count(parent['UID']) == 1, 'Inconsistent outer initializer')
+    actual, raw, body = ENTRY.DIAG.CODE._method(sources, outer, outer['method_ids'].index(parent['UID']),
+                                               selection['selected_methods'])
+    require(actual == caller and actual['already_selected_Code'] and actual['descriptor'] == '()V'
+            and actual['access'] & 8 and body, 'Different outer initializer')
+    ops = ENTRY.DIAG.CODE.IR.stream(body['bytes'])
+    require(next((op for op in ops if op['pc'] >= parent['PC']), None) == first,
+            'Allocation PC differs from original initializer')
+    if raw.class_name(first['operand']['Constant']) != seed['host']['name']:
+        return None
+
+    pending = set(selection['unprovided_diagnostic_symbols'])
+    require(len(pending) == len(selection['unprovided_diagnostic_symbols']), 'Duplicate unresolved symbol')
+    # The original method selection predates generated factories. A previously
+    # installed callback can still be listed among its diagnostic symbols.
+    installed = {r['contract']['binding_label'] for r in namespace['all_normal_additions']
+                 if r.get('contract') and 'binding_label' in r['contract']}
+    pending.difference_update(installed)
+    seen, labels, items = set(), {}, []
+    for op in chain((first,), ops):
+        if op['opcode'] != 187:
+            continue
+        name = raw.class_name(op['operand']['Constant'])
+        if name in seen:
+            continue
+        seen.add(name)
+        host = sources.lookup(loader, name)
+        if (not host or host['origin']['loader'] != loader or host['origin'].get('generated')
+                or host['origin']['source_id'] != seed['host']['origin']['source_id']):
+            continue
+        require(host['name'] == name and sources.classes[host['id']] == host, 'Inconsistent allocation owner')
+        item = _initializer_factory(sources, selection, host, seed, pending)
+        if item is None:
+            continue
+        plan = item['contract']
+        label = plan['binding_label']
+        require(label not in labels, 'Duplicate constructor factory')
+        labels[label] = host['id'], plan['source_instruction']['method'], plan['constant']
+        items.append(dict(item, allocation=op, observed=op == first))
+        if len(items) == max_methods // 3:
+            break
+    require(items and items[0]['observed'] and items[0]['contract'] == seed
+            and items[0]['operation'] == stop['caller']['operation'], 'Missing observed initializer factory')
+    if len(items) == 1:
+        return None
+    owner = stop['diagnostic']['actual_owner']
+    require(sha256(assembly.encode('utf8')).hexdigest() == owner['assembly_sha256'],
+            'Different diagnostic assembly')
+    found = LAMBDA._diagnostics(assembly, owner, labels)
+    require(found[seed['binding_label']] == stop['diagnostic'], 'Seed diagnostic changed')
+    for item in items:
+        item['diagnostic'] = found[item['contract']['binding_label']]
+    return dict(verified=True, actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
+                outer_initializer=caller, factories=items, generated_method_count=3 * len(items),
+                requests=[[cid, cp] for cid, _, cp in labels.values()], observed_count=1,
+                original_method_roots=[], compiler_requests=[], execution_inferred=False,
+                factories_installed=False, linked=False, executed=False, full_game_ready=False)
+
+
 def prepare(sources, selection, runs, owner, assembly, read_class, *, cid, cp, argc=1, max_methods=512,
             namespace=None):
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
@@ -173,5 +304,9 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, cid, cp, a
                    original_method_roots=[], compiler_requests=[], dispatch_rows_pruned=False,
                    execution_inferred=False, actual_graph_installed=False, factories_installed=False,
                    linked=False, executed=False, full_game_ready=False)
-    return dict(kind='reference-constructor-factory', stop=stop, request=request,
-                routing=stop['routing'], native=None)
+    result = dict(kind='reference-constructor-factory', stop=stop, request=request,
+                  routing=stop['routing'], native=None)
+    group = initializer_batch(sources, selection, stop, assembly, namespace, max_methods=max_methods)
+    if group is not None:
+        result['initializer_batch'] = group
+    return result

@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 `ConstantInt` 初始化，目前停在 `UniformInt` 的构造器回调。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 `UniformInt` 初始化，目前停在 `MangroveRootsBlock` 的构造器回调。
 
 ## 文档
 

@@ -1,5 +1,20 @@
 # 原生服务端启动记录
 
+## 服务端已越过 UniformInt 初始化（v1412）
+
+原生服务端在隔离目录以 `nogui` 运行三次，均进入原版 `Main`。三次都越过了 `UniformInt.lambda$static$2` 的偏移 41，随后在 `MangroveRootsBlock.<clinit>` 的第一条指令停下，诊断退出码为 86。没有超时，服务端尚未就绪，世界与客户端未启动。
+
+| 核对位置 | 结果 |
+| --- | --- |
+| `UniformInt` | 已链接的回调包含两次 `Integer.intValue()` 和一次 `UniformInt(int, int)` 调用。此次日志只证明初始化越过了工厂创建点，未单独证明延迟回调的执行 |
+| `Blocks.<clinit>` | 方法 255437，偏移 2341 的 `new` 指向 `MangroveRootsBlock` |
+| `MangroveRootsBlock.<clinit>` | 方法 257124，偏移 0，常量池项 179 的 `invokedynamic`。三次首条诊断均为第 3420 行 |
+| 下一批候选 | 原版构造器 257118 已选入。缺少创建 `Function` 的入口，已连同 69 处同类回调生成目标文件，待接入分派表和下一版程序 |
+
+当前程序链接了 1,839 个目标文件，选入的原版方法仍为 118,523 个。`UniformInt` 新增的一个生成类型和三个方法已进入本次程序。9 张分派表各增加一行，原有 434,411 行的内容和重定位目标保持一致。本次运行未读取账号文件，未启动 JVM。
+
+清理前重新链接了四个已被替代的测试程序，确认与旧文件逐字节一致后移除旧程序，释放 4.51 GiB。保留了重建所需的输入及验证记录。
+
 ## UniformInt 构造器回调已通过隔离验证（v1411）
 
 最近一次实际启动仍是 v1410 的三次隔离运行。三次都停在 `UniformInt.lambda$static$2` 的偏移 41，常量池项 155。本轮从这处字节码生成了无捕获的 `BiFunction`，复用了已选入的 `Integer.intValue()` 和 `UniformInt(int, int)`。
