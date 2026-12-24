@@ -5,7 +5,14 @@ All existing span stores and every non-snapshot procedure remain unchanged.
 No root cell, Class state, Java field or entry result is pre-populated.
 """
 import hashlib
+import importlib.util
+from pathlib import Path
 import re
+
+_scope = importlib.util.spec_from_file_location('literal_snapshot_scope',
+                                               Path(__file__).with_name('assembly-root-scope.py'))
+SCOPE = importlib.util.module_from_spec(_scope)
+_scope.loader.exec_module(SCOPE)
 
 
 def need(condition,message):
@@ -43,7 +50,9 @@ def project(previous,model,old_span_count):
     need(sorted(stores)==list(range(48,48+16*old_span_count,8)),
          'Every prior snapshot root pointer/count cell must be written exactly once')
     append_at=48+16*old_span_count
-    newproc=proc.replace(f' sub rsp,{frame}\n .allocstack {frame}\n',f' sub rsp,{frame+16}\n .allocstack {frame+16}\n',1)
+    allocation=SCOPE.snapshot_allocation(frame)
+    need(proc.startswith(name+' PROC FRAME\n'+allocation),'Expected original root snapshot allocation and probes')
+    newproc=proc.replace(allocation,SCOPE.snapshot_allocation(frame+16),1)
     newproc=newproc.replace(tail,f' lea rax,{symbol}\n mov QWORD PTR [rsp+{append_at}],rax\n mov QWORD PTR [rsp+{append_at+8}],{cells}\n'+tail.replace(f'mov edx,{old_span_count}',f'mov edx,{old_span_count+1}'),1)
     newproc=newproc.replace(f' add rsp,{frame}\n ret\n',f' add rsp,{frame+16}\n ret\n',1)
     edits=[(proc,newproc),(selected+body+endlabel,selected+body+f' QWORD OFFSET {symbol},{cells}\n'+endlabel),

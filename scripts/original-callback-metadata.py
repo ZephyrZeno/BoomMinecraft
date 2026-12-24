@@ -193,13 +193,14 @@ def check_bindings(record, bindings, normal):
         original.setdefault(item['name'], set()).add(item['id'])
     scalars = set()
     integer = CAPTURED.INTEGER.F.domain(plan)
-    if integer:
-        wrapper = plan['integer_adapter']['member']
+    int_constructor = plan.get('rule') == CAPTURED.CTOR.F.PRIVATE_INT_RULE
+    if integer or int_constructor:
+        wrapper = (plan['constructor_unbox'] if int_constructor else plan['integer_adapter'])['member']
         for descriptor, owner in ((CAPTURED.INTEGER.F.INTEGER, wrapper['class_id']),
                                   ('L' + plan['host']['name'] + ';', plan['host']['class_id'])):
             ident = types.get(descriptor)
             require(type(ident) is int and ident == owner and ident in original.get(descriptor, ()),
-                    'Integer Function conversion resolves to a different class')
+                    'Integer conversion resolves to a different class')
     virtual = CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan) or CAPTURED.INTEGER.virtual(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
     factory = (M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
@@ -213,10 +214,10 @@ def check_bindings(record, bindings, normal):
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ()),
                     'Missing original ToIntFunction argument type')
-    if (integer or to_int or virtual or private_scalar or factory
+    if (integer or int_constructor or to_int or virtual or private_scalar or factory
             or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'I', 'J', 'Z'}
-        if integer:
+        if integer or int_constructor:
             scalars.add('I')
         for descriptor in scalars:
             ident = types.get(descriptor)
@@ -247,7 +248,7 @@ def check_bindings(record, bindings, normal):
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
-        if factory or private_scalar or integer:
+        if factory or private_scalar or integer or int_constructor:
             descriptors = [t for t in descriptors if M.C.reference(t)]
         if M.C.reference(plan['implementation_result']):
             descriptors.append(plan['implementation_result'])

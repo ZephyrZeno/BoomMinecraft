@@ -125,6 +125,13 @@ def _initializer_callback(sources, selection, namespace, host, caller, assembly)
                 implementation=caller['UID'], execution_inferred=False)
 
 
+def retained_methods(contract):
+    methods = [contract['implementation_member']['method']]
+    if contract.get('rule') == CAPTURED.CTOR.F.PRIVATE_INT_RULE:
+        methods.append(contract['constructor_unbox']['member']['method'])
+    return methods
+
+
 def prepare(sources, selection, runs, owner, assembly, read_class, *, cid, cp, argc=1, max_methods=512,
             namespace=None):
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
@@ -162,7 +169,7 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, cid, cp, a
                 next_is_original_Java_Code_gap=False, direct_caller_inferred=False)
     request = dict(verified=True, actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
                    entry=stop['actual_observation'], factory_only=True, factory_labels=[label],
-                   retained_implementation_ids=[binding['original_member']['method']], binding=binding,
+                   retained_implementation_ids=retained_methods(contract), binding=binding,
                    original_method_roots=[], compiler_requests=[], dispatch_rows_pruned=False,
                    execution_inferred=False, actual_graph_installed=False, factories_installed=False,
                    linked=False, executed=False, full_game_ready=False)

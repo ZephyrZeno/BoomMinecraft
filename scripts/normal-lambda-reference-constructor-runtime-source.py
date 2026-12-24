@@ -23,6 +23,7 @@ require, clone = F.require, F.clone
 
 def semantics(blob, plan, record=None):
     require(plan['rule'] in F.RULES, 'Exact reference constructor rule required')
+    require(F.integer_shape(plan), 'Unexpected constructor conversion')
     raw = C.I.Source(blob)
     require(not plan['captures'] and raw.name == plan['generated_name'] and raw.parent == 'java/lang/Object'
             and raw.access == 0x1030 and raw.interfaces == [plan['interface']['name']]
@@ -38,6 +39,8 @@ def semantics(blob, plan, record=None):
         sam.append(('load', i + 1))
         if erased != actual:
             sam.append((192, actual if actual.startswith('[') else actual[1:-1]))
+        if plan['rule'] == F.PRIVATE_INT_RULE:
+            sam.append((182, 'java/lang/Integer', 'intValue', '()I', False, None))
     sam += [(183, impl['owner'], '<init>', impl['descriptor'], False, None), (176,)]
     require([V.steps(raw, m) for m in raw.methods] == [ctor, factory, sam],
             'Actual allocation/cast/constructor/allocated-object-return program differs')

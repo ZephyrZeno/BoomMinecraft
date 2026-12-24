@@ -66,12 +66,10 @@ def _append(edit, declaration, scope):
             and type(cells) is int and 0 < cells <= COFF.MAX_CELLS, 'Expected a new root bank')
     offset = 48 + 16 * total
     frame = offset + 8
-    require(frame + 16 < 4096, 'Larger snapshot frames require stack probing')
     tail = f' lea rcx,[rsp+48]\n mov edx,{total}\n'
     added = (f' lea rax,{name}\n mov QWORD PTR [rsp+{offset}],rax\n'
              f' mov QWORD PTR [rsp+{offset + 8}],{cells}\n')
-    updated = proc.replace(f' sub rsp,{frame}\n .allocstack {frame}\n',
-                           f' sub rsp,{frame + 16}\n .allocstack {frame + 16}\n', 1)
+    updated = proc.replace(SCOPE.snapshot_allocation(frame), SCOPE.snapshot_allocation(frame + 16), 1)
     updated = updated.replace(tail, added + f' lea rcx,[rsp+48]\n mov edx,{total + 1}\n', 1)
     updated = updated.replace(f' add rsp,{frame}\n ret\n', f' add rsp,{frame + 16}\n ret\n', 1)
     edit.externs([name])

@@ -30,9 +30,15 @@ def artifact(path):
 def fixture(imports,records):
     scalar={m['method']:kind for g in records if 'scalar_adapter'in g['contract']for kind,m in
         [('unbox',g['contract']['scalar_adapter']['unbox']),('box',g['contract']['scalar_adapter']['box'])]if m is not None}
-    unsigned=next(g['contract']['implementation_member']['method']for g in records if g['contract']['constant']==1489)
+    unsigned=next((g['contract']['implementation_member']['method'] for g in records
+                   if g['contract']['constant']==1489 and g['contract']['implementation']['reference_kind']==6), None)
     constructors={g['contract']['implementation_member']['method']for g in records if g['contract']['implementation']['reference_kind']==8}
+    integers={g['contract']['implementation_member']['method']: g['contract'] for g in records
+              if 'constructor_unbox' in g['contract']}
+    scalar.update({p['constructor_unbox']['member']['method']: 'unbox' for p in integers.values()})
     data=['option casemap:none','.data','ALIGN 16']
+    if integers:
+        data+=['PUBLIC test_integer_args','test_integer_args QWORD 16 DUP(0)']
     for name in ('count','fail_event','fail_kind','fail_pending','alloc_index'):
         data +=['PUBLIC test_'+name,'test_'+name+' QWORD 0']
     data +=['PUBLIC test_ctor_rax','test_ctor_rax QWORD 0123456789ABCDEFh','PUBLIC test_box','test_box QWORD 0',
@@ -42,6 +48,9 @@ def fixture(imports,records):
         if name.startswith('boom_lambda_failure_root'):continue
         if re.fullmatch(r'boom_m\d+',name):
             uid=int(name[6:]);code=' mov r10,rcx\n mov r8,QWORD PTR [rdx]\n mov r9,QWORD PTR [rdx+8]\n'
+            if uid in integers:
+                for i in range(1+len(integers[uid]['implementation_arguments'])):
+                    code+=f' mov rax,QWORD PTR [rdx+{8*i}]\n mov QWORD PTR [test_integer_args+{8*i}],rax\n'
             if uid in constructors:code+=' mov rax,QWORD PTR [test_ctor_rax]\n'
             elif scalar.get(uid)=='unbox':code+=' mov rax,QWORD PTR [r8]\n'
             elif scalar.get(uid)=='box':code+=' mov QWORD PTR [test_box],r8\n lea rax,test_box\n'

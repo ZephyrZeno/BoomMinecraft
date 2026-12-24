@@ -41,7 +41,9 @@ class ConstructorCallback(unittest.TestCase):
         self.ref('833b00 0f85', 'fail')
         self.ref('48837b1000 0f85', 'fail')
 
-    def build(self, count=2, cast=True):
+    def build(self, count=2, cast=True, unbox=False):
+        if unbox:
+            self.symbols['boom_m9'] = 0x8200
         self.pc(0, 187)
         self.ref('488d0d', 'boom_class3')
         self.ref('488bd3 e8', 'boom_class_ensure32')
@@ -64,19 +66,30 @@ class ConstructorCallback(unittest.TestCase):
             pc += 2
             if not cast:
                 continue
-            self.pc(pc, 192, i + 4)
+            owner = 4 if unbox else i + 4
+            self.pc(pc, 192, owner)
             self.ref(f'488b8424 {cell} 4885c0 0f84', f'cast{i}')
             self.ref('488b0d', 'boom_heap_ptr')
             self.ref('488bd0 e8', 'boom_heap_contains')
             self.ref('85c0 0f84', 'invalid')
             self.mark(f'cast{i}')
             self.ref(f'488b8c24 {cell} 488d15', 'boom_runtime_type_map')
-            self.ref('4c8d05', f'boom_t{i + 4}')
+            self.ref('4c8d05', f'boom_t{owner}')
             self.ref('4c8bcb e8', 'boom_runtime_cast')
             self.guards()
             self.guards()
             self.emit(f'48898424 {cell}')
             pc += 3
+            if unbox:
+                self.pc(pc, 182, dict(class_id=4, method=9))
+                self.ref(f'4883bc24 {cell} 00 0f84', 'null')
+                self.emit(f'488b8424 {cell} 4889442440 488bcb 488d542440')
+                self.mark(f'unbox{i}')
+                self.ref('e8', 'boom_m9')
+                self.guards()
+                self.guards()
+                self.emit(f'4863c0 48898424 {cell}')
+                pc += 3
         self.pc(pc, 183)
         for i in range(count + 1):
             self.emit('488b8424')
@@ -95,6 +108,7 @@ class ConstructorCallback(unittest.TestCase):
         self.ref('488b8424 60010000 48898424 40010000 e9', 'done')
         self.mark('invalid')
         self.ref('c70307000000 e9', 'fail')
+        self.mark('null')
         self.emit('c70304000000')
         self.mark('fail')
         self.emit('48c78424 40010000 00000000')
@@ -115,6 +129,36 @@ class ConstructorCallback(unittest.TestCase):
         self.assertEqual(result['failure_RVA'], self.labels['fail'])
         self.assertEqual([(v['argument'], v['type_id']) for v in result['casts']], [(1, 4), (2, 5)])
         self.assertFalse(result['execution_inferred'])
+
+    def test_each_integer_has_a_separate_unboxing_call(self):
+        self.build(unbox=True)
+        result = self.check()
+        self.assertEqual([(v['PC'], v['argument'], v['method'], v['call_RVA']) for v in result['unboxing']],
+                         [(9, 1, 9, self.labels['unbox0']), (17, 2, 9, self.labels['unbox1'])])
+        self.assertEqual(result['constructor_call_RVA'], self.labels['call'])
+
+    def test_second_unbox_cannot_overwrite_first_argument(self):
+        self.build(unbox=True)
+        at = self.body.rindex(bytes.fromhex('4863c0 48898424'))
+        struct.pack_into('<I', self.body, at + 7, 368)
+        self.assertRaises(Rejected, self.check)
+
+    def test_integer_return_requires_sign_extension(self):
+        self.build(unbox=True)
+        self.body[self.body.index(bytes.fromhex('4863c0'))] = 0x90
+        self.assertRaises(Rejected, self.check)
+
+    def test_null_cannot_enter_constructor_or_generic_failure_exit(self):
+        self.build(unbox=True)
+        at = next(i for i, name in self.fixups if name == 'null')
+        struct.pack_into('<i', self.body, at, self.labels['fail'] - self.base - at - 4)
+        self.assertRaises(Rejected, self.check)
+
+    def test_second_unbox_must_call_the_original_wrapper(self):
+        self.build(unbox=True)
+        at = self.labels['unbox1'] - self.base + 1
+        struct.pack_into('<i', self.body, at, self.symbols['boom_m8'] - self.base - at - 4)
+        self.assertRaises(Rejected, self.check)
 
     def test_non_cast_arguments_with_large_stack_offsets(self):
         self.build(15, cast=False)

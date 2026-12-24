@@ -81,6 +81,53 @@ END
         self.assertIn(' add rsp,248\n ret\n', new)
         self.assertTrue(new.endswith('main PROC\n ret\nmain ENDP\nEND\n'))
 
+    def large_snapshot(self, total):
+        roots = [dict(symbol=f'boom_bank{i}', count=1, kind='strong_oop') for i in range(total - 10)]
+        exports = {s for pair in R.COFF.STANDARD_SOURCE_SPANS + [R.COFF.PRIMORDIAL_SPAN] for s in pair}
+        # Only the physical directory is supplied here. Exercise the real snapshot emitter.
+        from unittest.mock import patch
+        directory = ('PUBLIC boom_selected_provider_root_spans\nboom_selected_provider_root_spans LABEL QWORD\n'
+                     + ''.join(f" QWORD OFFSET {item['symbol']},1\n" for item in roots)
+                     + 'PUBLIC boom_selected_provider_root_span_count\n'
+                     + f'boom_selected_provider_root_span_count QWORD {len(roots)}\n'
+                     + 'PUBLIC boom_selected_provider_root_cell_count\n'
+                     + f'boom_selected_provider_root_cell_count QWORD {len(roots)}\n')
+        with patch.object(R.COFF, 'directory_assembly', return_value=(directory, set())):
+            emitted, _ = R.COFF.complete_consumer_assembly(roots, source_exports=exports)
+        self.entry = 'OPTION CASEMAP:NONE\n' + emitted + 'END\n'
+        self.scope = dict(total_spans=total, selected_spans=len(roots), selected_cells=len(roots))
+
+    def test_first_page_crossing_and_second_append(self):
+        self.large_snapshot(252)
+        self.assertNotIn('test BYTE PTR [rsp-', self.entry)
+        first = self.append()
+        self.assertIn(' test BYTE PTR [rsp-4096],0\n test BYTE PTR [rsp-4104],0\n'
+                      ' sub rsp,4104\n .allocstack 4104\n .endprolog\n', first['text'])
+        self.assertEqual(first['detail']['selected_cells'], 244)
+        self.entry = first['text']
+        self.bank = dict(self.bank, symbol='boom_second_bank')
+        self.scope = dict(total_spans=253, selected_spans=243, selected_cells=244)
+        second = self.append()
+        self.assertTrue(second['exact_complete_source_inverse'])
+        self.assertNotIn('[rsp-4104]', second['text'])
+        self.assertIn(' test BYTE PTR [rsp-4120],0\n sub rsp,4120\n', second['text'])
+
+    def test_missing_or_reordered_page_access_is_rejected(self):
+        self.large_snapshot(509)
+        original = self.entry
+        self.assertIn(' test BYTE PTR [rsp-4096],0\n test BYTE PTR [rsp-8192],0\n'
+                      ' test BYTE PTR [rsp-8200],0\n', original)
+        for wrong in ('', ' test BYTE PTR [rsp-4096],0\n', ' test BYTE PTR [rsp-8200],0\n'):
+            self.entry = original.replace(' test BYTE PTR [rsp-8192],0\n', wrong)
+            self.assertRaises(ValueError, self.append)
+
+    def test_largest_supported_snapshot_has_bounded_prologue(self):
+        frame = 56 + 16 * 4095
+        allocation = R.SCOPE.snapshot_allocation(frame)
+        self.assertEqual(allocation.count('test BYTE PTR'), 17)
+        self.assertRaises(ValueError, R.SCOPE.snapshot_allocation, frame + 16)
+        self.assertRaises(ValueError, R.SCOPE.snapshot_allocation, 4096)
+
     def test_adjacent_aliases_have_distinct_offsets(self):
         aliases = R._aliases(self.records, self.span, self.code)
         self.assertEqual([(r['symbol'], r['offset_cells']) for r in aliases],

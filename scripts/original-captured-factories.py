@@ -244,7 +244,7 @@ def reference_constructor(plan):
         erased, actual = plan['sam_arguments'], plan['instantiated_arguments']
         if ('lookup_access' in plan) != (plan['rule'] == CTOR.F.LOOKUP_RULE):
             return False
-        if ('private_access' in plan) != (plan['rule'] == CTOR.F.PRIVATE_RULE):
+        if ('private_access' in plan) != (plan['rule'] in CTOR.F.PRIVATE_RULES):
             return False
         if plan['rule'] == CTOR.F.LOOKUP_RULE:
             origin = host['origin']
@@ -255,7 +255,7 @@ def reference_constructor(plan):
                     and plan['lookup_access'] == dict(class_id=host['class_id'], name=host['name'], origin=origin,
                                                       method=member['method'], access=member['access'])):
                 return False
-        elif plan['rule'] == CTOR.F.PRIVATE_RULE:
+        elif plan['rule'] in CTOR.F.PRIVATE_RULES:
             proof = plan['private_access']
             lookup = proof['lookup_host']
             if not (plan['access_proof'] == CTOR.F.PRIVATE_ACCESS and member['access'] & 7 == 2
@@ -291,7 +291,9 @@ def reference_constructor(plan):
                 and call['declared_arguments'] == plan['implementation_arguments'] == args
                 and call['effective_arguments'] == [owner, *args]
                 and len(erased) == len(actual) == len(args) <= 15
-                and all(M.C.reference(t) for t in erased + actual + args
+                and CTOR.F.integer_shape(plan)
+                and (plan['rule'] == CTOR.F.PRIVATE_INT_RULE or all(M.C.reference(t) for t in args))
+                and all(M.C.reference(t) for t in erased + actual
                         + [plan['instantiated_result'], plan['sam_result']])
                 and plan['factory_descriptor'] == '()L' + plan['interface']['name'] + ';'
                 and plan['sam_descriptor'] == '(' + ''.join(erased) + ')' + plan['sam_result']
@@ -443,6 +445,9 @@ def _target(sources, plan, selection, available=None):
                 if declaration['access'] == 1:
                     M.selected_member(declaration, selection, available)
         target = M.selected_member(plan['implementation_member'], selection, available)
+        if plan['rule'] == CTOR.F.PRIVATE_INT_RULE:
+            require(reference_constructor(plan), 'Invalid private integer constructor')
+            target['constructor_unbox'] = M.selected_member(plan['constructor_unbox']['member'], selection, available)
         if M.STATIC.F.OLD.F.boolean_result(plan):
             target['result_unbox'] = M.selected_member(plan['result_unbox'], selection, available)
         return target
@@ -458,7 +463,7 @@ def _body(record, sources, selection, available):
         _target(sources, record['contract'], selection, available)
         return INTEGER.body(record, sources, selection, available)
     if _runtime(record['contract']) is CTOR.R:
-        M.selected_member(record['contract']['implementation_member'], selection, available)
+        _target(sources, record['contract'], selection, available)
         return CTOR.body(record, sources)
     if _runtime(record['contract']) is SCALAR:
         return SCALAR.body(record, sources, selection=selection, available_symbols=available)
@@ -478,6 +483,7 @@ def _counts(records):
         counts['box_integer_REF5' if INTEGER.virtual(record['contract']) else
                'unbox_integer_REF6' if runtime is INTEGER.F else
                'lookup_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_RULE else
+               'private_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_INT_RULE else
                'private_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_RULE else
                'public_constructor_REF8' if runtime is CTOR.R else
                'own_private_scalar_REF5' if runtime is SCALAR else
@@ -560,6 +566,10 @@ def replay_factory(sources, selection, record, blob, unit):
             body, _ = M.PRIVATE_ASM.body(record, sources, selection=selection, available_symbols=available)
         else:
             body, _ = M.STATIC.ASM.body(record, sources)
+    if plan['rule'] == CTOR.F.PRIVATE_INT_RULE:
+        conversion = 'boom_m' + str(plan['constructor_unbox']['member']['method'])
+        require(conversion in unit['imports'] and body.splitlines().count(' call ' + conversion) == len(plan['sam_arguments']),
+                'Missing original constructor unboxing call')
     # The batch writer moves just the failure cell into the shared root bank.
     cell = 'boom_lambda_failure_root' + str(record['type_id'])
     declaration = f'PUBLIC {cell}\n{cell} QWORD ?\n'

@@ -27,7 +27,7 @@ def _check_request(stop, request, record):
             and request['actual_build'] == stop['actual_build'] and request['actual_PE'] == stop['actual_PE']
             and request['entry'] == stop['actual_observation']
             and stop['contract'] == plan and request['factory_labels'] == [label]
-            and request['retained_implementation_ids'] == [member['method']]
+            and request['retained_implementation_ids'] == ROUTE.retained_methods(plan)
             and request['binding']['original_member'] == member, 'Different constructor factory request')
     require(CAPTURED.reference_constructor(plan), 'Expected a reference constructor')
     receiver = record['type_id']

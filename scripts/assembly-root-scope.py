@@ -5,7 +5,16 @@ spans. A later class or provider can change either directory independently.
 The caller binds all three assembly sources and the four linked QWORDs to
 the same build. No previous generation's counters are used.
 """
+import importlib.util
+from pathlib import Path
 import re
+
+
+_spec = importlib.util.spec_from_file_location('snapshot_native_roots',
+                                              Path(__file__).with_name('provider-native-roots.py'))
+_ROOTS = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ROOTS)
+snapshot_allocation = _ROOTS.snapshot_allocation
 
 
 COUNTERS = {
@@ -55,6 +64,8 @@ def snapshot_count(entry, selected):
     count = int(call[1])
     need(0 < len(selected) < count < 4096 and int(frame[1]) == int(call[2]) == 56 + 16 * count,
          'Root span count and stack bounds disagree')
+    need(proc[:frame.end() + 1] == snapshot_allocation(int(frame[1])),
+         'Missing, reordered or unexpected root snapshot probes')
     body = proc[frame.end():call.start()]
     prefix = only(r'\A\n \.endprolog\n(?: mov r10,rcx\n mov r11d,edx\n'
                   r' mov QWORD PTR \[rsp\+32\],r8\n)?', body, 'snapshot prologue')

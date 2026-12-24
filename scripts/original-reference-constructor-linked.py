@@ -22,9 +22,11 @@ def _slot(prefix, offset):
 
 class _Reader:
     """Read a single unwind interval. All addresses are relative to the image base."""
-    def __init__(self, body, start, symbols):
+    def __init__(self, body, start, symbols, relocations=None):
         self.body, self.start, self.symbols = body, start, symbols
         self.at = 0
+        self.relocations = relocations
+        self.used = set()
 
     def expect(self, data):
         require(self.body.startswith(data, self.at), f'Wrong constructor instruction at offset {self.at}')
@@ -32,9 +34,14 @@ class _Reader:
 
     def relative(self, prefix, symbol):
         address = self.start + self.at
+        self.expect(bytes.fromhex(prefix))
+        if self.relocations is not None:
+            require(self.relocations.get(self.at) == (4, 4, symbol), 'Wrong constructor REL32 for ' + symbol)
+            self.used.add(self.at)
+            self.expect(bytes(4))
+            return address
         target = self.symbols.get(symbol)
         require(type(target) is int and target > 0, 'Missing constructor symbol ' + symbol)
-        self.expect(bytes.fromhex(prefix))
         displacement = target - (self.start + self.at + 4)
         require(-(1 << 31) <= displacement < (1 << 31), 'Constructor target out of range')
         self.expect(struct.pack('<i', displacement))
@@ -62,12 +69,13 @@ class _Reader:
         failures.add(self.branch('nonzero'))
 
 
-def _check_body(body, start, symbols, method, target, steps):
+def _check_body(body, start, symbols, method, target, steps, *, relocations=None):
     """Follow the emitter's operand cells, outgoing argument area and exceptional exits."""
-    r = _Reader(body, start, symbols)
+    r = _Reader(body, start, symbols, relocations)
     first = _marker(method, 0)
     require(steps and steps[0][:2] == (0, 187) and body.count(first) == 1, 'Missing or ambiguous allocation')
-    r.at = body.index(first)
+    begin = r.at = body.index(first)
+    nulls, unboxed = set(), []
     failures, invalid, casts = set(), set(), []
     argc = 0
     invoke = None
@@ -115,7 +123,20 @@ def _check_body(body, start, symbols, method, target, steps):
             r.guards(failures)
             r.expect(_slot('48898424', cell))
             casts.append(dict(PC=pc, argument=argc, type_id=operand, call_RVA=call))
+        elif opcode == 182:
+            require(len(unboxed) == argc - 1 and len(casts) == argc and casts[-1]['argument'] == argc
+                    and casts[-1]['type_id'] == operand['class_id'], 'Wrong Integer receiver or unboxing order')
+            cell = 360 + 8 * argc
+            r.expect(_slot('4883bc24', cell) + bytes(1))
+            nulls.add(r.branch('zero'))
+            r.expect(_slot('488b8424', cell) + bytes.fromhex('4889442440 488bcb 488d542440'))
+            call = r.relative('e8', 'boom_m' + str(operand['method']))
+            r.guards(failures)
+            r.guards(failures)
+            r.expect(bytes.fromhex('4863c0') + _slot('48898424', cell))
+            unboxed.append(dict(PC=pc, argument=argc, method=operand['method'], call_RVA=call))
         elif opcode == 183:
+            require(not unboxed or len(unboxed) == argc, 'Missing unboxing before constructor')
             for i in range(argc + 1):
                 out = 64 + 8 * i
                 r.expect(_slot('488b8424', 360 + 8 * i))
@@ -135,16 +156,21 @@ def _check_body(body, start, symbols, method, target, steps):
     require(result is not None and (not invalid or invalid == {r.at}), 'Invalid heap failure destination')
     r.expect(bytes.fromhex('c70307000000'))
     failures.add(r.branch('jump'))
+    require(not nulls or nulls == {r.at}, 'Null unboxing must use the null receiver exit')
     r.expect(bytes.fromhex('c70304000000'))
     require(failures == {r.at}, 'Constructor failure exits must clear the result')
     r.expect(_slot('48c78424', 320) + bytes(4))
     require(result == r.at, 'Normal return must skip the failure handlers')
-    return dict(verified=True, method=method, arguments=argc, casts=casts, constructor=target['method'],
+    if relocations is not None:
+        require({at for at in relocations if begin <= at < r.at} == r.used,
+                'Unexpected relocation in constructor path')
+    return dict(verified=True, method=method, arguments=argc, casts=casts, unboxing=unboxed,
+                constructor=target['method'],
                 constructor_call_RVA=invoke, failure_RVA=start + r.at - 12, execution_inferred=False)
 
 
-def verify(image, symbols, record, blob, bindings):
-    """Use the actual generated Class and its source-resolved type bindings."""
+def _program(record, blob, bindings):
+    """Resolve every checkcast and wrapper call from the actual generated class."""
     plan = record['contract']
     SOURCE.semantics(blob, plan, record)
     raw = SOURCE.C.I.Source(blob)
@@ -161,7 +187,36 @@ def verify(image, symbols, record, blob, bindings):
             require(type(operand) is int and operand >= 0, 'Unresolved constructor cast type')
         elif opcode == 25:
             operand = op['operand']['Local']
+        elif opcode == 182:
+            operand = plan['constructor_unbox']['member']
+            require(bindings.get(operand['owner']) == operand['class_id'], 'Different intValue receiver class')
         steps.append((op['pc'], opcode, operand))
+    return method, target, steps
+
+
+def verify_coff(obj, record, blob, bindings):
+    """Check the actual object, including the symbol and addend of each external call."""
+    method, target, steps = _program(record, blob, bindings)
+    _, start, index, _, _ = obj.public[f'boom_m{method}_body']
+    section = obj.sections[index]
+    end = min([s[1] for s in obj.public.values() if s[2] == index and s[1] > start] + [section['size']])
+    body = obj.bytes(section, start, end - start)
+    refs = {}
+    for at, kind, width, dest in obj.relocations(section):
+        if start <= at < end:
+            require(at - start not in refs, 'Duplicate constructor relocation')
+            refs[at - start] = kind, width, dest[0]
+    path = _check_body(body, 0, {}, method, target, steps, relocations=refs)
+    return dict(verified=True, method=method, constructor=path['constructor'],
+                arguments=path['arguments'], constructor_offset=path['constructor_call_RVA'],
+                cast_offsets=[item['call_RVA'] for item in path['casts']],
+                unbox_offsets=[item['call_RVA'] for item in path['unboxing']],
+                linked=False, execution_inferred=False)
+
+
+def verify(image, symbols, record, blob, bindings):
+    """Use the actual generated Class and its source-resolved type bindings."""
+    method, target, steps = _program(record, blob, bindings)
     start = symbols[f'boom_m{method}_body']
     frames = [end for begin, end, _ in image.frames if begin == start and end > begin]
     require(len(frames) == 1 and image.virtual_section(start, frames[0] - start)['flags'] & 0xa0000000 == 0x20000000,

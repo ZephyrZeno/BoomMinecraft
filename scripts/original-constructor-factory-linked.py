@@ -99,6 +99,11 @@ def prepare(stop, namespace, record, dispatch, host, blob, selection, bindings):
     wanted = {'boom_heap_ptr', 'boom_runtime_type_map', 'boom_class_ensure32', 'boom_object_new',
               'boom_heap_contains', 'boom_runtime_cast', 'boom_class' + str(target['class_id']),
               'boom_layout' + str(target['class_id']), 'boom_m' + str(target['method']) + '_body'}
+    if plan.get('rule') == ABI.SOURCE.F.PRIVATE_INT_RULE:
+        require(ABI.SOURCE.F.integer_shape(plan), 'Invalid int constructor adapter')
+        member = plan['constructor_unbox']['member']
+        CALLBACK.META.M.selected_member(member, selection, set(selection['selected_function_sha256']))
+        wanted.update([f"boom_m{member['method']}", f"boom_m{member['method']}_body"])
     wanted.update('boom_batch_vtable' + str(t['id']) for t in dispatch['tables'])
     wanted.update('boom_m' + str(row['target']) for t in dispatch['tables'] for row in t['appended'])
     for desc in plan['instantiated_arguments']:
@@ -163,5 +168,13 @@ def verify(image, symbols, plan, assembly, materialized, record, blob, bindings,
             and edges[0]['callee'] == 'boom_m' + str(abi['constructor'])
             and abi['constructor'] == target['method'] and len(calls) == len(report['calls']),
             'Constructor dispatch and argument flow disagree')
+    if record['contract'].get('rule') == ABI.SOURCE.F.PRIVATE_INT_RULE:
+        member = record['contract']['constructor_unbox']['member']
+        uid = member['method']
+        unbox = abi['unboxing']
+        require([r['argument'] for r in unbox] == list(range(1, abi['arguments'] + 1))
+                and all(r['method'] == uid and r['call_RVA'] < abi['constructor_call_RVA'] for r in unbox),
+                'Missing or incorrect intValue calls before the constructor')
+        abi['unbox_entry'] = ENTRY.instance_entry(image, symbols, uid, member['access'], image.frame_starts)
     return dict(verified=True, constructor_abi=abi, retained_entry=entry, initializer=outer,
                 calls=calls, report=report, execution_inferred=False)

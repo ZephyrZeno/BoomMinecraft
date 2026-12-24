@@ -1,7 +1,7 @@
 """Original public and lookup-class REF8 constructors with complete shared-CP provenance.
 
 This build-time profile accepts zero captures and up to fifteen reference
-arguments. It preserves original access, module, loader, Class and Code checks.
+arguments or an exact Integer-to-int private constructor adaptation. It preserves original access, module, loader, Class and Code checks.
 No identities are allocated and no game graph is admitted here.
 """
 import copy
@@ -29,7 +29,11 @@ require = C.require
 RULE = 'normal-lambda-public-reference-constructor-cohort-v1'
 PRIVATE_RULE = 'normal-lambda-own-private-reference-constructor-v1'
 LOOKUP_RULE = 'normal-lambda-own-package-or-protected-reference-constructor-v1'
-RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE)
+PRIVATE_INT_RULE = 'normal-lambda-own-private-integer-constructor-v1'
+RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE, PRIVATE_INT_RULE)
+PRIVATE_RULES = (PRIVATE_RULE, PRIVATE_INT_RULE)
+INTEGER = 'Ljava/lang/Integer;'
+OBJECT = 'Ljava/lang/Object;'
 LOOKUP_ACCESS = 'same_original_lookup_class_package_or_protected_constructor'
 PUBLIC_ACCESS = 'public_original_constructor_with_original_module_and_loader_identity'
 PRIVATE_ACCESS = 'same_original_lookup_class_hidden_nestmate_private_constructor'
@@ -84,17 +88,73 @@ _site, SOURCE_INVERSE = BASE.project(BASE.PUBLIC.instance_site, _edits,
 
 # Resolve access from the original declaration before selecting the reader.
 def _own_site(rule, check):
-    return BASE.project(BASE.PUBLIC.instance_site, _edits + [
+    extra = []
+    if rule == PRIVATE_INT_RULE:
+        # Keep the constructor reader's access, occurrence and loader checks.
+        # No reference widening rule may silently accept a primitive.
+        extra = [
+            ("require(all(reference(v) for v in captures+sam_args+dynamic_args+target_args),'reference_parameters_only')",
+             "require(not captures and sam_args==[OBJECT]*len(target_args) and dynamic_args==[INTEGER]*len(target_args),"
+             " 'Exact erased Object and instantiated Integer arguments required')"),
+            ("require(all(sources.assignable(loader,t,a) for t,a in zip(dynamic_args,target_args[len(captures):])),\n"
+             "        'instantiated_argument_must_widen_to_implementation')",
+             "require(target_args and all(t=='I' for t in target_args),'Only exact int arguments allowed')"),
+            ('loader_constraints=reference_loader_constraints(sources,cls,target_cls,target_args,target_result)',
+             'loader_constraints=reference_loader_constraints(sources,cls,target_cls,[],target_result)'),
+        ]
+    return BASE.project(BASE.PUBLIC.instance_site, _edits + extra + [
         ("require(not target_member['access']&8 and target_member['access']&1 and target_cls['access']&1,\n"
          "        'public_original_declared_instance_target_required')",
          "require(target_cls['id']==cls['id'], 'Constructor lookup class mismatch')"),
         ('ordinary_target=ordinary_constructor(sources,target_cls,target_member)',
          'ordinary_target=own_constructor(sources,cls,target_cls,target_member)'),
-    ], dict(RULE=rule, own_constructor=check))
+    ], dict(RULE=rule, own_constructor=check, INTEGER=INTEGER, OBJECT=OBJECT))
 
 
 _private_site, PRIVATE_SOURCE_INVERSE = _own_site(PRIVATE_RULE, private_constructor)
 _lookup_site, LOOKUP_SOURCE_INVERSE = _own_site(LOOKUP_RULE, lookup_constructor)
+_int_site, INT_SOURCE_INVERSE = _own_site(PRIVATE_INT_RULE, private_constructor)
+
+
+def _integer_unbox(sources, host):
+    wrapper = sources.lookup(host['origin']['loader'], 'java/lang/Integer')
+    require(wrapper is not None and wrapper['origin']['loader'] == 'bootstrap'
+            and wrapper['origin']['source_id'] == 'jdk:java.base' and not wrapper['origin'].get('generated')
+            and wrapper['access'] == sources.raw(wrapper).access and wrapper['access'] & 0x611 == 0x11,
+            'Expected the original public final Integer class')
+    member = C.source_member(sources, wrapper, 'intValue', '()I')
+    require(member['access'] & 0x50f == 1 and member['owner'] == wrapper['name'],
+            'Expected the original public intValue method')
+    ordinary = BASE.PUBLIC.ordinary_instance_target(sources, wrapper, member)
+    return dict(member=member, ordinary_target=_with_code(sources, wrapper, member, ordinary),
+                module_access=BASE.PUBLIC.public_module_access(sources, host, wrapper),
+                final_wrapper=True, primitive_widening=False)
+
+
+def integer_shape(plan):
+    """Recheck cached contracts without accepting a new wrapper or access mode."""
+    try:
+        if plan['rule'] != PRIVATE_INT_RULE:
+            return 'constructor_unbox' not in plan
+        adapter = plan['constructor_unbox']
+        unbox = adapter['member']
+        origin = adapter['ordinary_target']
+        args = plan['implementation_arguments']
+        return (1 <= len(args) <= 15 and args == ['I'] * len(args)
+                and plan['sam_arguments'] == [OBJECT] * len(args)
+                and plan['instantiated_arguments'] == [INTEGER] * len(args)
+                and plan['implementation']['descriptor'] == '(' + 'I' * len(args) + ')V'
+                and plan['instantiated_result'] == plan['implementation_result']
+                and unbox['owner'] == 'java/lang/Integer' and unbox['loader'] == 'bootstrap'
+                and unbox['source_id'] == 'jdk:java.base' and unbox['name'] == 'intValue'
+                and unbox['descriptor'] == '()I' and unbox['access'] & 0x50f == 1
+                and unbox['class_id'] != plan['implementation_member']['class_id']
+                and unbox['method'] != plan['implementation_member']['method']
+                and unbox['class_sha256'] == origin['class_sha256'] and bool(unbox['code_sha256'])
+                and adapter['final_wrapper'] is True and adapter['primitive_widening'] is False
+                and origin['CallerSensitive'] is origin['signature_polymorphic'] is False)
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def site(sources, host, constant, *, private=False, lookup=False):
@@ -115,7 +175,12 @@ def site(sources, host, constant, *, private=False, lookup=False):
             and tuple(raw.cp[i][0] for i in args) == (16, 15, 16),
             'Original MethodType/Handle/MethodType constants required')
     reader = _private_site if private else _lookup_site if lookup else _site
+    if private and re.fullmatch(r'\(I{1,15}\)V', C.handle(raw, args[1])['descriptor']):
+        reader = _int_site
     plan = reader(sources, host, constant)
+    if plan['rule'] == PRIVATE_INT_RULE:
+        plan['constructor_unbox'] = _integer_unbox(sources, host)
+        require(integer_shape(plan), 'Expected exact private integer constructor adaptation')
     require(C.reference(plan['sam_result']) and C.reference(plan['instantiated_result'])
             and sources.assignable(host['origin']['loader'], plan['implementation_result'], plan['instantiated_result']),
             'Allocated object must widen to a reference SAM result')
@@ -157,7 +222,7 @@ def instructions(plan):
 def verify_contract(sources, plan):
     rows = instructions(plan)
     host = sources.classes[plan['host']['class_id']]
-    require(site(sources, host, plan['constant'], private=plan['rule'] == PRIVATE_RULE,
+    require(site(sources, host, plan['constant'], private=plan['rule'] in PRIVATE_RULES,
                  lookup=plan['rule'] == LOOKUP_RULE) == plan,
             'Original constructor Class/bootstrap/Code-PC contract differs')
     return rows
@@ -181,10 +246,17 @@ def clone(function, **bindings):
 
 
 _writers = {rule: clone(BASE.generated_class, CTOR_RULE=rule) for rule in RULES}
+_UNBOX = load('reference_constructor_integer_writer', 'normal-lambda-unboxing-constructor-source.py')
+_integer_class = clone(_UNBOX.generated_class, RULE=PRIVATE_INT_RULE)
 
 
 def generated_class(plan):
     require(plan['rule'] in _writers, 'Expected a reference constructor')
+    require(integer_shape(plan), 'Unexpected constructor conversion')
+    if plan['rule'] == PRIVATE_INT_RULE:
+        # The existing class writer emits one checkcast and invokevirtual per argument.
+        adapters = [dict(unbox=plan['constructor_unbox']['member']) for _ in plan['sam_arguments']]
+        return _integer_class(dict(plan, constructor_adapters=adapters))
     return _writers[plan['rule']](plan)
 
 

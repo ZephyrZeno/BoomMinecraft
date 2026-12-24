@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 私有构造方法的整数拆箱与跨页栈帧（v1411）
+
+`UniformInt` 在 `lambda$static$2` 中创建 `BiFunction`。[构造器读取器](../scripts/normal-lambda-reference-constructor-source.py)现在识别由原类查找、无捕获的私有 `REF_newInvokeSpecial`。新增路径接受 1 至 15 个参数，要求每个参数从擦除后的 `Object` 转为 `java.base` 的 `Integer`，再拆箱成 `int`。类加载器、私有访问权限和两个原版目标方法都要通过校验。
+
+[汇编生成器](../scripts/normal-lambda-reference-constructor-assembly.py)按参数顺序检查类型和空值，调用两次 `Integer.intValue()`。每个返回值用 `movsxd` 做符号扩展，存入独立的栈槽。调用 `UniformInt(int, int)` 后，回调返回原先分配的对象。[机器码检查](../scripts/original-reference-constructor-linked.py)核对了两次拆箱、构造调用、重定位目标和异常分支。给三个生成方法加入栈深度检查后，回调内的五个调用位置整体后移 20 字节，调用区间的指令和目标保持一致。
+
+新增的异常根使快照目录增至 253 段，栈帧从 4,088 字节增至 4,104 字节。[根快照生成器](../scripts/provider-native-roots.py)在调整栈指针前逐页探测，覆盖最后一个栈地址。隔离测试使用新异常根和其余各段的测试数据，检查了空根、非空根、重复值、容量不足和地址重叠，并核对了 Windows x64 展开信息。
+
+本轮新增 14 项单元测试。1,533 项专项测试及 6,443 项去重回归测试均通过，两组有重叠。另有[原生回调测试](../tests/normal_lambda_integer_constructor_native.py)使用汇编测试替身，验证 5 组有符号整数、2 个空参数位置和 18 次异常退出。完整程序的验证范围见[启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 整数装箱、拆箱与虚方法分派（v1410）
 
 `ConstantInt` 初始化时会创建两个无捕获的 `Function`。[翻译器](../scripts/original-integer-function.py)从原版字节码读取引导方法、类加载器和目标签名，只接受 `java.base` 中的 `Integer` 与 `int` 之间的精确转换。每个回调生成一个类，包含构造方法、工厂和 `apply`。

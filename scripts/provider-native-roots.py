@@ -203,6 +203,21 @@ boom_selected_provider_root_cell_count QWORD {sum(row['count'] for row in spans)
     return text,symbols
 
 
+def snapshot_allocation(frame):
+    """Probe the Windows stack without changing RSP or clobbering argument registers.
+
+    The full snapshot uses 56 bytes plus 16 per span. Even the largest
+    supported directory needs only 17 reads, keeping the unwind prologue
+    below 255 bytes. Small frames keep the original instruction sequence.
+    """
+    check(type(frame) is int and frame % 16 == 8 and 56 < frame < 56 + 16 * 4096,
+         'Invalid full snapshot frame')
+    pages = range(4096, frame, 4096)
+    offsets = [*pages, frame] if frame >= 4096 else []
+    probes = ''.join(f' test BYTE PTR [rsp-{offset}],0\n' for offset in offsets)
+    return probes + f' sub rsp,{frame}\n .allocstack {frame}\n'
+
+
 def complete_consumer_assembly(selected,*,source_exports):
     """Consume all nine ordinary banks, actual main/primordial cells and natives.
 
@@ -219,7 +234,7 @@ def complete_consumer_assembly(selected,*,source_exports):
     text+='''.code
 PUBLIC boom_provider_native_roots_full_snapshot
 boom_provider_native_roots_full_snapshot PROC FRAME
-'''+f' sub rsp,{frame}\n .allocstack {frame}\n .endprolog\n'
+'''+snapshot_allocation(frame)+' .endprolog\n'
     text+=' mov r10,rcx\n mov r11d,edx\n mov QWORD PTR [rsp+32],r8\n'
     for index,(name,counter) in enumerate(base):
         at=48+16*index

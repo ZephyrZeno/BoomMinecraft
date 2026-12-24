@@ -11,6 +11,11 @@ from pathlib import Path
 import re
 import sys
 
+_scope = importlib.util.spec_from_file_location('initializer_snapshot_scope',
+                                               Path(__file__).with_name('assembly-root-scope.py'))
+SCOPE = importlib.util.module_from_spec(_scope)
+_scope.loader.exec_module(SCOPE)
+
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('initializer_entry_storage', ROOT / 'scripts/class-initializer-source.py')
@@ -35,6 +40,8 @@ def root_model(text):
     need(len(spans) == count and sum(n for _, n in spans) == cells, 'All selected native span and cell counts agree')
     proc = single(r'^boom_provider_native_roots_full_snapshot PROC FRAME\n.*?^boom_provider_native_roots_full_snapshot ENDP\n', text)[0]
     frame = int(single(r'^ sub rsp,(\d+)\n', proc)[1])
+    need(proc.split('\n', 1)[1].startswith(SCOPE.snapshot_allocation(frame)),
+         'Expected root snapshot stack probes and allocation')
     need(' .allocstack ' + str(frame) + '\n' in proc and ' add rsp,' + str(frame) + '\n' in proc and frame % 16 == 8,
          'Matching aligned snapshot allocation, unwind and restoration')
     full = int(single(r'^ mov edx,(\d+)\n', proc)[1])
@@ -92,8 +99,7 @@ def prepare(args):
          'boom_selected_provider_root_span_count QWORD ' + str(model['selected_spans'] + 1) + '\n')
     edit('boom_selected_provider_root_cell_count QWORD ' + str(model['selected_cells']) + '\n',
          'boom_selected_provider_root_cell_count QWORD ' + str(model['selected_cells'] + count) + '\n')
-    edit(' sub rsp,' + str(model['frame']) + '\n .allocstack ' + str(model['frame']) + '\n',
-         ' sub rsp,' + str(model['frame'] + 16) + '\n .allocstack ' + str(model['frame'] + 16) + '\n')
+    edit(SCOPE.snapshot_allocation(model['frame']), SCOPE.snapshot_allocation(model['frame'] + 16))
     offset = 48 + model['full_spans'] * 16
     edit(' lea rcx,[rsp+48]\n mov edx,' + str(model['full_spans']) + '\n',
          ' lea rax,' + symbol + '\n mov QWORD PTR [rsp+' + str(offset) + '],rax\n'
