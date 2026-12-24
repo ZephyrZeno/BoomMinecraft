@@ -60,7 +60,52 @@ def create_with_strings(parent, request, methods, procedures, *, ordinary, const
     return patch, positions
 
 
-def _create(parent, request, methods, procedures, ordinary, constructors, read, literal_callers):
+def create_with_interfaces(parent, request, methods, procedures, *, ordinary, read, sources, units):
+    """Reuse existing interface entries and return the per-instruction checks for the linker."""
+    retained = _load('original-retained-invocations-linked')
+    callers = _index(methods, 'UID')
+    machine = _index(units, 'UID')
+    require(callers and callers.keys() == machine.keys() and request['calls']
+            and not request['pending_interface_targets'] and not request['virtual_sites']
+            and all(edge['kind'] == 'interface-dispatch' and edge['caller'] in callers
+                    for edge in request['calls']), 'Expected only existing interface calls')
+    previous = read(parent)
+    classes = {}
+    for uid, method in callers.items():
+        unit = machine[uid]
+        bindings = method['bindings']
+        require(bindings and all(b['kind'] == 'virtual_dispatch' and b['opcode'] == 185
+                                 for b in bindings), 'Unexpected interface caller binding')
+        names = {b['label'] for b in bindings}
+        imports = {n for n in unit['imports'] if n.startswith('boom_batch_call_')}
+        require(unit['complete_COFF_equal'] and names == imports
+                and names <= previous['selected_dispatch_sites'].keys(),
+                'Interface bindings differ from retained caller imports')
+        cls = sources.classes[method['Class']]
+        require(cls['origin']['sha256'] == method['Class_SHA256']
+                and cls['method_ids'][method['declared_slot']] == uid,
+                'Original interface caller changed')
+        classes[uid] = sources.raw(cls)
+    for edge in request['calls']:
+        require(classes[edge['caller']].member(edge['constant']) == edge['member'],
+                'Interface member differs from the original constant pool')
+    for call in request['verified_interface_calls']:
+        site = previous['selected_dispatch_sites'].get(call['site'])
+        table = previous['selected_dispatch_tables'].get(str(call['table']))
+        require(site and table and not site['diagnostic'] and not table['diagnostic']
+                and site['table'] == table['id'] == call['table'] and table['interface'] is True
+                and site['resolved_method'] == table['resolved_method'],
+                'Missing or changed retained interface target')
+    locked = lambda ref: previous if ref == parent else read(ref)
+    patch = _create(parent, request, methods, procedures, ordinary, dict(verified=True, retired=[]),
+                    locked, callers.keys())
+    current = PATCH.restore(patch, read=locked)
+    positions = retained.CALLS.qualify(methods, current, request['calls'])
+    proof = retained.plan(sources, previous, current, request, methods, positions, set())
+    return patch, proof
+
+
+def _create(parent, request, methods, procedures, ordinary, constructors, read, bound_callers):
     require(request['verified'] and request['selection'] == parent and not request['dispatch_rows_pruned']
             and not request['deferred_UIDs'] and not request['required_interface_sites']
             and not request['required_interface_tables'], 'Unresolved dispatch or different parent')
@@ -100,7 +145,7 @@ def _create(parent, request, methods, procedures, ordinary, constructors, read, 
         require(not original['already_selected_Code'] and str(uid) not in selected
                 and symbol not in exports and m['name'] != '<clinit>' and not m['access'] & 0x500
                 and all(original[k] == m[k] for k in ('name', 'descriptor', 'access', 'Code_SHA256'))
-                and (not m['bindings'] or uid in literal_callers)
+                and (not m['bindings'] or uid in bound_callers)
                 and not m['deferred_types'] and not m['original_handlers'],
                 'Expected fresh direct Code without additional runtime data')
         if uid in pending:

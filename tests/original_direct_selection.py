@@ -3,6 +3,7 @@ from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
 import json
+from types import SimpleNamespace
 import unittest
 import zipfile
 
@@ -98,6 +99,109 @@ class DirectSelection(unittest.TestCase):
         patch['additions']['selected_methods']['2']['name'] = 'unrelated'
         self.assertRaises(ValueError, D.PATCH.restore, patch, read=self.read)
         self.request['selection'] = 'other'
+        self.assertRaises(ValueError, self.create)
+
+
+class RetainedInterfaces(unittest.TestCase):
+    def setUp(self):
+        # Two calls on the same receiver share a constant and a single imported adapter.
+        direct = DirectSelection()
+        direct.setUp()
+        self.parent = direct.parent
+        self.request = direct.request
+        self.ordinary = direct.ordinary
+        self.blocks = {1: direct.blocks[1]}
+        self.methods = direct.methods[:1]
+        self.request['original_method_roots'] = direct.roots[:1]
+        code = bytes.fromhex('2a b9 00 07 01 00 2a b9 00 07 01 00 60 ac')
+        for item in (self.methods[0], self.request['original_method_roots'][0]):
+            item.update(name='sum', descriptor='()I', Code_SHA256=sha256(code).hexdigest())
+        label = 'boom_batch_call_4_7_185'
+        dispatch = dict(symbolic_owner=5, receiver_constraint=5, resolved_owner=5,
+                        resolved_index=0, interface=True)
+        binding = dict(label=label, constant=7, caller_class=4, opcode=185, descriptor='()I',
+                       dispatch=dispatch, resolved_method=22)
+        self.site = dict(binding, class_sha256='a' * 64, caller_methods=[1, 3],
+                         table=8, diagnostic=None)
+        error = dict(receiver=12, target=None, error=2)
+        self.table = dict(id=8, resolved_method=22, interface=True, diagnostic=None,
+                          rows=[dict(receiver=4, target=21, error=0), error.copy()])
+        self.parent.update(selected_dispatch_sites={label: self.site},
+                           selected_dispatch_tables={'8': self.table}, dispatch_rows_pruned=False)
+        self.methods[0].update(Code_hex=code.hex(), emitted_PCs=[0, 1, 6, 7, 12, 13],
+                               bindings=[dict(binding, caller_method=1, kind='virtual_dispatch')
+                                         for _ in range(2)])
+        self.units = [dict(UID=1, complete_COFF_equal=True, imports=[label])]
+        member = dict(owner='List', name='size', descriptor='()I', interface=True)
+        cls = dict(origin=dict(sha256='a' * 64), method_ids=[1, 2])
+        raw = SimpleNamespace(member=lambda i: member if i == 7 else None)
+        self.sources = SimpleNamespace(classes={4: cls}, raw=lambda _: raw)
+        self.request.update(execution_inferred=False, pending_interface_targets=[], virtual_sites=[],
+                            dispatch_sources=[], calls=[], verified_interface_calls=[])
+        for pc in (1, 7):
+            self.request['calls'].append(dict(caller=1, PC=pc, kind='interface-dispatch', opcode=185,
+                                              constant=7, member=member.copy()))
+            self.request['verified_interface_calls'].append(dict(
+                caller=1, PC=pc, site=label, table=8, site_selected=True, table_selected=True,
+                member=member.copy(), groups={'21': [4]}, error_rows=[error.copy()]))
+
+    def create(self):
+        return D.create_with_interfaces('base', self.request, self.methods, self.blocks,
+                                        ordinary=self.ordinary, read=lambda _: self.parent,
+                                        sources=self.sources, units=self.units)
+
+    def test_shared_import_preserves_both_positions_and_complete_table(self):
+        before = deepcopy(self.parent)
+        patch, plan = self.create()
+        self.assertEqual(self.parent, before)
+        self.assertEqual([r['PC'] for r in plan['calls']], [1, 7])
+        self.assertEqual([r['end_PC'] for r in plan['calls']], [6, 12])
+        self.assertEqual(plan['tables'], {'8': self.table})
+        self.assertFalse(plan['execution_inferred'])
+        self.assertEqual(patch['retired'], ['boom_m1'])
+        self.assertEqual(set(patch['additions']), {'selected_methods', 'selected_function_sha256'})
+
+    def test_missing_or_repeated_position(self):
+        self.request['verified_interface_calls'][1]['PC'] = 1
+        self.assertRaises(ValueError, self.create)
+        self.request['verified_interface_calls'].pop()
+        self.assertRaises(ValueError, self.create)
+
+    def test_each_instruction_requires_its_binding(self):
+        self.methods[0]['bindings'].pop()
+        self.assertRaises(ValueError, self.create)
+
+    def test_drop_receiver_or_error(self):
+        proof = self.request['verified_interface_calls'][1]
+        errors = proof.pop('error_rows')
+        proof['error_rows'] = []
+        self.assertRaises(ValueError, self.create)
+        proof.update(error_rows=errors, groups={})
+        self.assertRaises(ValueError, self.create)
+
+    def test_constant_pool_member_cannot_be_substituted(self):
+        self.request['calls'][0]['member']['name'] = 'other'
+        self.request['verified_interface_calls'][0]['member']['name'] = 'other'
+        self.assertRaises(ValueError, self.create)
+
+    def test_unpaired_or_wrong_import(self):
+        self.units[0]['complete_COFF_equal'] = False
+        self.assertRaises(ValueError, self.create)
+        self.units[0].update(complete_COFF_equal=True, imports=['boom_batch_call_4_8_185'])
+        self.assertRaises(ValueError, self.create)
+
+    def test_new_or_redirected_dispatch(self):
+        self.request['required_interface_tables'] = [8]
+        self.assertRaises(ValueError, self.create)
+        self.request['required_interface_tables'].clear()
+        self.table['resolved_method'] = 23
+        self.assertRaises(ValueError, self.create)
+
+    def test_other_bindings_and_pending_targets_rejected(self):
+        self.request['pending_interface_targets'] = [21]
+        self.assertRaises(ValueError, self.create)
+        self.request['pending_interface_targets'].clear()
+        self.methods[0]['bindings'][1]['kind'] = 'native_declaration'
         self.assertRaises(ValueError, self.create)
 
 
