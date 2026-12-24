@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 核对坐标数组和长度的读取（v1427）
+
+原生程序已接入 `IndirectMerger.getList()`，选入的原版方法增至 118,686 个。[三次无账号启动](MBEAN_CONSTRUCTOR_LAUNCH.md#合并后优化体素形状v1427)均从 `Shapes.joinUnoptimized` 返回，随后在 `Shapes.join` 调用 `VoxelShape.optimize()` 时停止。
+
+[链接后检查器](../scripts/original-typed-reads-linked.py)现在按字段描述符和对象布局核对同一方法内的两种读取。偏移 1 和 19 读取 32 位整数 `resultLength`，偏移 15 读取 64 位 `double[]` 引用。长度不超过 1 时返回空列表，较长时在偏移 22 调用 `DoubleArrayList.wrap`。两条分支在偏移 25 返回同一栈槽中的引用。检查还覆盖了异常分支、6 处接口调用和两张分派表的 8 行记录。两条分支的机器码均已核对，启动记录无法证明两条路径都实际执行过。
+
+下一批 8 个原版方法已分别生成两份一致的 x64 目标文件。还缺 12 个调用入口，其中两处动态回调分别接收 6 个 `double` 和 6 个 `int`，均无返回值。已核对这两处回调的捕获参数和局部变量槽位，回调实现尚未接入。这批方法尚未链接到启动程序。本轮 6,583 项回归测试全部通过，包含 6 项[新增测试](../tests/original_typed_reads_linked.py)。
+
 ## 跟踪索引合并回调的接收方法（v1426）
 
 [三次无账号启动](MBEAN_CONSTRUCTOR_LAUNCH.md#读取合并坐标列表v1426)均通过了 `BitSetDiscreteVoxelShape.join` 里创建首层回调的位置。服务端接下来在床方块初始化期间读取合并后的坐标列表，停在 `IndirectMerger.getList()`。

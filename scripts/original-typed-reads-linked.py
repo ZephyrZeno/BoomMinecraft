@@ -11,8 +11,19 @@ FIELDS, STEPS, require = GETTER.FIELDS, GETTER.STEPS, GETTER.require
 TYPE_CALLS = {192: 'boom_runtime_cast', 193: 'boom_runtime_instanceof'}
 
 
+def _field_load(site):
+    """Bind the load from the field helper's address to the packed JVM field."""
+    desc = site['field']['descriptor']
+    reference = desc.startswith(('L', '['))
+    require(site['opcode'] == 180 and (reference or desc == 'I')
+            and site['reference'] is reference and site['storage_bytes'] == (8 if reference else 4),
+            'Expected a packed int or reference read')
+    # mov rax, [rax] for an object or array, mov eax, [rax] for an int.
+    return b'\x48\x8b\x00' if reference else b'\x8b\x00'
+
+
 def plan(method, sources, layouts, maps):
-    """Collect same-class static references, declared integer fields and non-array type checks."""
+    """Collect static references, instance int and reference reads, and non-array type checks."""
     uid, cid = method['UID'], method['Class']
     fields = FIELDS.plan_resolved(method, sources, layouts, maps)
     host = sources.classes[cid]
@@ -23,8 +34,7 @@ def plan(method, sources, layouts, maps):
             'Expected an original method with a common exception exit')
     static, types, records = [], [], {}
     for site in fields:
-        require(site['opcode'] == 180 and site['field']['descriptor'] == 'I'
-                and site['storage_bytes'] == 4 and not site['reference'], 'Expected an int field read')
+        _field_load(site)
         record, = [m for m in maps if m['id'] == site['map_id']]
         records[str(site['map_id'])] = record['rows']
     for op in FIELDS.IR.stream(body['bytes']):
@@ -67,7 +77,7 @@ def _operand(code, prefix, method):
     return slot
 
 
-def _result(body, start, call, end, uid, pc, slot, field):
+def _result(body, start, call, end, uid, pc, slot, load):
     # Both helpers set Context32 on failure. The two branches must preserve the
     # trace coordinates and bypass the load or spill on the exceptional edge.
     code = body[call+5:end]
@@ -83,7 +93,7 @@ def _result(body, start, call, end, uid, pc, slot, field):
     else:
         resume = jump + 5
         dest = _relative(code, 0, jump, b'\xe9')
-    store = (b'\x8b\x00' if field else b'') + b'\x48\x89\x84\x24' + struct.pack('<I', slot)
+    store = load + b'\x48\x89\x84\x24' + struct.pack('<I', slot)
     require(branch + code[branch-1] == resume and code[resume:] == store,
             'Wrong normal branch, field width or result slot')
     throw = call + 5 + dest
@@ -121,6 +131,7 @@ def verify(image, symbols, materialized, method, assembly, proof):
         slot = _operand(body[lo:call], b'\x48\x8b\x8c\x24', method)
         if pc in fields:
             item = fields[pc]
+            load = _field_load(item)
             key = str(item['map_id'])
             require(edge['label'] == item['label'] == 'boom_field_map' + key
                     and body[lo+8:call] == bytes.fromhex('488b542430'), 'Wrong field call operands')
@@ -128,11 +139,12 @@ def verify(image, symbols, materialized, method, assembly, proof):
                 maps[key] = GETTER._field_map(image, symbols, item, proof['records'][key])
         else:
             item = types[pc]
+            load = b''
             require(edge['label'] == TYPE_CALLS[item['opcode']]
                     and _relative(body, start, lo+8, b'\x48\x8d\x15') == symbols['boom_runtime_type_map']
                     and _relative(body, start, lo+15, b'\x4c\x8d\x05') == symbols['boom_t' + str(item['type'])]
                     and body[lo+22:call] == bytes.fromhex('4c8b4c2430'), 'Wrong type call operands')
-        exits.add(_result(body, start, call, hi, uid, pc, slot, pc in fields))
+        exits.add(_result(body, start, call, hi, uid, pc, slot, load))
     require(len(exits) == 1, 'Inconsistent exception exits')
     throw, = exits
     require(_relative(body, start, throw-start+5, b'\xe8') == symbols['boom_exception_materialize'],

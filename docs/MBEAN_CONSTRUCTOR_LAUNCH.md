@@ -1,5 +1,18 @@
 # 原生服务端启动记录
 
+## 合并后优化体素形状（v1427）
+
+[本次构建](IMPLEMENTATION.md#核对坐标数组和长度的读取v1427)在隔离目录中完成三次无账号启动。三个独立的原生进程均以 `nogui` 进入原版服务端 `Main`，通过了 `IndirectMerger.getList()` 的旧停止位置。床方块初始化已从 `Shapes.joinUnoptimized` 返回到 `Shapes.join`，在偏移 6 处调用 `VoxelShape.optimize()` 时停止。
+
+| 检查项 | 第一次 | 第二次 | 第三次 |
+| --- | --- | --- | --- |
+| 完成初始化的类 | 3,535 | 3,534 | 3,536 |
+| 初始化失败的类 | 2 | 2 | 2 |
+| 首个诊断编号 | 68081 | 68081 | 68081 |
+| 退出码 | 86 | 86 | 86 |
+
+三次运行各记录了 1,401 次原生内存分配和 1,401 次释放，均未超时。服务端尚未就绪，未创建世界，未验证客户端启动。
+
 ## 读取合并坐标列表（v1426）
 
 [本次构建](IMPLEMENTATION.md#跟踪索引合并回调的接收方法v1426)在隔离目录中以 `nogui` 启动了三个独立的原生服务端进程。三次均进入原版 `Main`，越过了 `BitSetDiscreteVoxelShape.join` 偏移 82 处的回调创建步骤。床方块初始化随后在 `Shapes.joinUnoptimized` 偏移 264 处调用 `IndexMerger.getList()`。三个进程的首个诊断均指向 `IndirectMerger.getList()`（方法 271155）。

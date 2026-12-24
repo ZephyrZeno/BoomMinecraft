@@ -16,15 +16,21 @@ class TypedReads(unittest.TestCase):
     base = 0x140000000
 
     def setUp(self):
-        code = bytes.fromhex('2a c10002 99000b 2a c00002 b40003 ac b20004 57 03 ac')
-        decl = dict(name='read', descriptor='()I', access=1)
+        self.build('I')
+
+    def build(self, descriptor):
+        reference = descriptor.startswith(('L', '['))
+        width = 8 if reference else 4
+        tail = 'b0 b20004 57 01 b0' if reference else 'ac b20004 57 03 ac'
+        code = bytes.fromhex('2a c10002 99000b 2a c00002 b40003 ' + tail)
+        decl = dict(name='read', descriptor='()' + descriptor, access=1)
         pcs = [0, 1, 4, 7, 8, 11, 14, 15, 18, 19, 20]
         self.method = dict(decl, UID=32, Class=4, declared_slot=0, Class_SHA256='a' * 64,
                            Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(),
                            emitted_PCs=pcs, max_locals=1, max_stack=1, original_handlers=[])
         default = dict(name='DEFAULT', descriptor='LRoot;', access=26)
-        value = dict(name='value', descriptor='I', access=18)
-        self.pool = {3: dict(owner='Item', name='value', descriptor='I'),
+        value = dict(name='value', descriptor=descriptor, access=18)
+        self.pool = {3: dict(owner='Item', name='value', descriptor=descriptor),
                      4: dict(owner='Root', name='DEFAULT', descriptor='LRoot;')}
         self.main = SimpleNamespace(name='Root', methods=[decl], fields=[default], member=self.pool.get,
                                     class_name={2: 'Item'}.get,
@@ -36,12 +42,13 @@ class TypedReads(unittest.TestCase):
         self.sources = SimpleNamespace(classes=classes, raw=lambda c: self.main if c['id'] == 4 else self.other,
                                        lookup=lambda loader, name: next((c for c in classes.values()
                                            if c['name'] == name and c['origin']['loader'] == loader), None))
-        packed = dict(member=dict(value, index=0, owner=5), storage_bytes=4, offset=0, reference=False)
+        packed = dict(member=dict(value, index=0, owner=5), storage_bytes=width, offset=0, reference=reference)
         self.layouts = {i: dict(class_id=i, defining_loader=c['origin']['loader'], diagnostic=None,
                                 source_sha256=c['origin']['sha256'], name=c['name'],
                                 candidate={'class': i, 'fields': [packed] if i == 5 else [],
-                                           'reference_prefix': 0, 'payload_bytes': 8}) for i, c in classes.items()}
-        self.maps = [dict(id=17, declaring_class=5, declaring_field=0, reference=False, storage_bytes=4,
+                                           'reference_prefix': int(reference and i == 5), 'payload_bytes': 8})
+                        for i, c in classes.items()}
+        self.maps = [dict(id=17, declaring_class=5, declaring_field=0, reference=reference, storage_bytes=width,
                           rows=[dict(receiver_class=5, offset=0)])]
         self.labels = ''.join(f'boom_m32_body_L{p}:\n mov DWORD PTR [rsp+240], {p}\n' for p in pcs)
         self.symbols = dict(boom_m32_body=128, boom_runtime_instanceof=32, boom_runtime_cast=48,
@@ -51,7 +58,7 @@ class TypedReads(unittest.TestCase):
         self.data = bytearray(1400)
         struct.pack_into('<3si3siBi', self.data, 800, bytes.fromhex('4c8d05'), 1024-807,
                          bytes.fromhex('4c8d0d'), 1080-814, 0xe9, 80-819)
-        struct.pack_into('<6IQ2I', self.data, 1024, 0x464d4150, 1, 1, 4, 0, 0, self.base+1056, 5, 0)
+        struct.pack_into('<6IQ2I', self.data, 1024, 0x464d4150, 1, 1, width, int(reference), 0, self.base+1056, 5, 0)
         self.starts, self.calls, jumps = {}, {}, []
         body = bytearray()
 
@@ -80,7 +87,10 @@ class TypedReads(unittest.TestCase):
             body.append(18 if pc == 11 else 21)
             body.extend(bytes.fromhex('41c74204') + struct.pack('<I', pc) + bytes.fromhex('41c74208 20000000'))
             jumps.append((len(body), pc == 11))
-            body.extend(bytes.fromhex('eb00 8b00' if pc == 11 else 'e900000000'))
+            if pc == 11:
+                body.extend(bytes.fromhex('eb00 488b00' if reference else 'eb00 8b00'))
+            else:
+                body.extend(bytes.fromhex('e900000000'))
             body.extend(bytes.fromhex('48898424 c8000000'))
         for position, short in jumps:
             size, fmt = (2, '<b') if short else (5, '<i')
@@ -154,6 +164,47 @@ class TypedReads(unittest.TestCase):
 
     def test_integer_width_and_result_slot(self):
         self.reject_changes(self.starts[14]-21, self.starts[14]-15)
+
+    def test_array_and_object_reads_use_reference_storage(self):
+        for descriptor in ('[D', 'LItem;', '[[I'):
+            with self.subTest(descriptor=descriptor):
+                self.build(descriptor)
+                field, = self.plan()['fields']
+                self.assertEqual((field['PC'], field['storage_bytes'], field['reference']), (11, 8, True))
+                self.assertEqual(self.check()['maps']['17']['table_RVA'], 1056)
+
+    def test_reference_read_cannot_truncate_or_change_the_result_register(self):
+        self.build('[D')
+        load = self.starts[14] - 22
+        self.assertEqual(self.at(load, 3), bytes.fromhex('488b00'))
+        for rex in (0x40, 0x49, 0x4c):
+            with self.subTest(rex=rex):
+                self.data[load] = rex
+                self.assertRaises(ValueError, self.check)
+
+    def test_reference_map_must_keep_width_and_reference_flag(self):
+        self.build('LItem;')
+        self.reject_changes(1024 + 12, 1024 + 16)
+        self.maps[0]['reference'] = False
+        self.assertRaises(ValueError, self.plan)
+
+    def test_reference_field_cannot_overlap_scalar_storage(self):
+        self.build('[D')
+        self.layouts[5]['candidate']['reference_prefix'] = 0
+        self.assertRaises(ValueError, self.plan)
+
+    def test_reject_changed_reference_descriptor(self):
+        self.build('LItem;')
+        self.pool[3]['descriptor'] = '[D'
+        self.assertRaises(ValueError, self.plan)
+
+    def test_reference_access_still_rejects_writes_and_scalar_aliases(self):
+        self.build('[D')
+        field, = self.plan()['fields']
+        for changed in (dict(opcode=181), dict(storage_bytes=4), dict(reference=False),
+                        dict(field=dict(field['field'], descriptor='J'))):
+            with self.subTest(changed=changed):
+                self.assertRaises(ValueError, R._field_load, dict(field, **changed))
 
     def test_missing_position(self):
         self.labels = self.labels.replace('body_L8:', 'body_L6:')
