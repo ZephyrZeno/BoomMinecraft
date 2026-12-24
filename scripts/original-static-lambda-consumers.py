@@ -1,4 +1,5 @@
 """Verify static and private receiver-bound lambda batches before runtime admission."""
+from hashlib import sha256
 import importlib.util
 from pathlib import Path
 
@@ -200,6 +201,35 @@ def check_bound_bindings(record, bindings, normal):
     return _bindings(record, bindings, normal)
 
 
+def _unbox_class(plan, proof, normal):
+    """Resolve the generated invokevirtual against the original bootstrap Boolean class."""
+    require(M.STATIC.F.OLD.F.boolean_result(plan), 'Expected the original boxed predicate')
+    member = plan['result_unbox']
+    cid = member.get('class_id')
+    require(type(cid) is int and cid >= 0 and cid == proof['type_ids'].get('Ljava/lang/Boolean;'),
+            'Boolean result and unboxing owner differ')
+    candidates = [item for item in normal['original_classes']
+                  if item['type_id'] == cid and item['name'] == member['owner']]
+    require(len(candidates) == 1, 'Unique original Boolean class required')
+    cls = candidates[0]
+    origin = cls['origin']
+    require((origin['loader'], origin['source_id']) == ('bootstrap', 'jdk:java.base')
+            and not origin.get('generated') and
+            cls['class_file']['digest']['sha256'] == origin['sha256'] == member['class_sha256'],
+            'Unboxing class differs from the original java.base class')
+    raw = M.C.I.Source(M.C.S.checked(cls['class_file']).read_bytes())
+    first, count = cls['current_method_UID_range']
+    index = member['method'] - first
+    require(raw.name == member['owner'] and raw.access & 0x211 == 0x11
+            and len(raw.methods) == count and 0 <= index < count, 'Invalid final Boolean or method index')
+    method = raw.methods[index]
+    require((method['name'], method['descriptor'], method['access']) ==
+            (member['name'], member['descriptor'], member['access']), 'Unboxing declaration changed')
+    body = raw.code(method)
+    require(body and sha256(body['bytes']).hexdigest() == member['code_sha256'], 'Unboxing Code changed')
+    return cid
+
+
 def _bindings(record, bindings, normal):
     """Compare all CONSTANT_Class entries to the owners and casts required by the generated Code."""
     cid, plan = record['type_id'], record['contract']
@@ -221,6 +251,8 @@ def _bindings(record, bindings, normal):
     add('java/lang/Object', record['object_constructor']['class_id'])
     add(plan['interface']['name'], plan['interface']['class_id'])
     add(member['owner'], member['class_id'])
+    if 'result_unbox' in plan or plan.get('rule') == M.STATIC.F.OLD.F.BOOLEAN_RULE:
+        add('java/lang/Boolean', _unbox_class(plan, proof, normal))
     if member['owner'] == host['name']:
         require(member['class_id'] == host['class_id'], 'Original lookup host identity changed')
     casts = list(zip(plan['sam_arguments'], plan['instantiated_arguments'], strict=True))

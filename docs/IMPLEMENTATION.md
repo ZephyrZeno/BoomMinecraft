@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 方块布尔回调的绑定与机器码验证（v1405）
+
+`Blocks` 的三个回调由原版静态方法返回 `java.lang.Boolean`，而调用方需要基本类型 `boolean`。本轮把三个原版方法和九个生成方法接入原生程序。对照原版字节码，三个工厂分别有 21、3、5 处调用，其中 27 处位于 `Blocks.<clinit>`。九张分派表各新增三个接收者，三个初始化异常引用槽也已纳入垃圾回收扫描。
+
+[绑定检查](../scripts/original-static-lambda-consumers.py)按类加载器、模块、类文件摘要和方法编号找到 `java.base` 中的原始声明，再核对 `booleanValue()Z` 的访问标志和方法体。即使返回值无需类型转换，生成类的常量池仍须绑定到该声明。
+
+[链接检查](../scripts/original-boolean-callback-linked.py)在最终可执行文件内沿三条回调路径检查相同的执行顺序。偏移 11 调用原版静态方法，偏移 14 调用 `Boolean.booleanValue()`，偏移 17 返回布尔值。空引用进入空指针异常路径，已有异常进入公共清理路径。另行确认三个原版实现都调用了 `Boolean.valueOf`。这些检查能确认链接后的指令及目标，不代表启动时已执行所有分支。
+
+[新增测试](../tests/original_boolean_callback_linked.py)覆盖同名类、方法重定向、空引用、异常分支、偏移和截断指令等情形。定向测试 1,422 项、去重回归测试 6,370 项均通过，两组有重叠。实跑记录见[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 方块属性的链式注册与布尔回调拆箱（v1404）
 
 [链式注册检查器](../scripts/original-array-registration-chain.py)对照原版 Code、字段声明和链接后的 x64 指令，检查四次独立的数组构造、属性写入和构建器调用。方法 257099 在偏移 11、24、37、50 共用常量池项 99 和分派表 52681，目标均为 260676。首个属性声明在父类 `SaplingBlock`，其余三个在当前类。[对应测试](../tests/original_array_registration_chain.py)覆盖字段顺序、调用位置、参数槽和空接收者路径。
