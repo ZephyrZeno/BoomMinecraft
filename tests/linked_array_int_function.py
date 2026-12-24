@@ -9,9 +9,9 @@ from original_array_int_function import array_factory, batch, object_mapper, ARR
 class Image:
     base = 0x140000000
 
-    def __init__(self, *, bounded=False, factory=False):
-        self.count = 0 if factory else 2 if bounded else 1
-        self.record = (array_factory() if factory else batch(bounded=bounded))[0][0]
+    def __init__(self, *, bounded=False, factory=False, fallback=False):
+        self.count = 0 if factory else 3 if fallback else 2 if bounded else 1
+        self.record = (array_factory() if factory else batch(bounded=bounded, fallback=fallback))[0][0]
         self.factory = dict(edges=[])
         self.frames, self.offsets = [], {}
         self.symbols = dict(boom_layout20=400, boom_batch_field_record10=500,
@@ -28,6 +28,13 @@ class Image:
             self.blocks[400] = bytearray(pack('<IIQII', 0x4f424a43, 2, 12, 1, 2))
             self.blocks[600] = bytearray(pack('<6IQ', 0x464d4150, 1, 1, 4, 0, 0, self.base + 808))
             self.blocks[808] = bytearray(pack('<II', 20, 8))
+        if fallback:
+            self.blocks[400] = bytearray(pack('<IIQII', 0x4f424a43, 2, 20, 2, 3))
+            for i, (width, ref, offset) in enumerate([(4, 0, 16), (8, 1, 0), (8, 1, 8)]):
+                slot, row = 500 + 100 * i, 800 + 8 * i
+                self.symbols[f'boom_batch_field_record{10 + i}'] = slot
+                self.blocks[slot] = bytearray(pack('<6IQ', 0x464d4150, 1, 1, width, ref, 0, self.base + row))
+                self.blocks[row] = bytearray(pack('<II', 20, offset))
         for mid, target in [(40, 7), (41, 40), (42, 13)]:
             self.frame(mid, target)
 
@@ -51,9 +58,11 @@ class Image:
 
         def status():
             for check in ('833b00', '48837b1000', '833b00'):
-                emit(check + '75')
-                branches.append(len(code))
-                emit('00')
+                # Three field stores put constructor cleanup beyond short JNE range.
+                wide = mid == 40 and self.count == 3
+                emit(check + ('0f85' if wide else '75'))
+                branches.append((len(code), 4 if wide else 1))
+                emit('00000000' if wide else '00')
 
         if mid == 40:
             pc(1)
@@ -62,18 +71,27 @@ class Image:
             emit('4c8bf0 4889442440')
             if self.count:
                 emit('498b0424 4889442448', 'capture')
-            if self.count == 2:
+            if self.count >= 2:
                 emit('498b442408 4889442450', 'bound')
+            if self.count == 3:
+                emit('498b442410 4889442458', 'fallback')
             pc(4 + 2 * self.count)
         else:
-            if self.count:
+            if self.count == 3:
+                pc(1)
+                emit('418b4610 4889442440', 'bound')
+                pc(5)
+                emit('498b06 4889442448', 'load')
+                pc(9)
+                emit('498b4608 4889442450', 'fallback')
+            elif self.count:
                 pc(1)
                 emit('498b06 4889442440', 'load')
             if self.count == 2:
                 pc(5)
                 emit('418b4608 4889442448', 'bound')
             pc(4 * self.count)
-            emit('418b442408 8bc0 48894424' + ('40', '48', '50')[self.count], 'index')
+            emit('418b442408 8bc0 48894424' + ('40', '48', '50', '58')[self.count], 'index')
             pc(2 + 4 * self.count)
             ref('488d0d', 'boom_class4')
             emit('488bd3')
@@ -85,7 +103,17 @@ class Image:
         ref('e8', f'boom_m{target}')
         status()
         if mid == 40:
-            if self.count:
+            if self.count == 3:
+                emit('498b442408')
+                pc(7)
+                emit('8bc0 41894610', 'bound')
+                emit('498b442410')
+                pc(13)
+                emit('498906', 'store')
+                emit('498b442418')
+                pc(19)
+                emit('49894608', 'fallback')
+            elif self.count:
                 emit('498b442408')
                 pc(7)
                 emit('498906', 'store')
@@ -98,8 +126,8 @@ class Image:
             emit('4c89b42440010000' if mid == 41 else '4889842440010000', 'save')
             pc(7 + self.count * 2 if mid == 41 else 5 + self.count * 4)
         emit('eb1a c70307000000 eb06 c70304000000', 'done')
-        for site in branches:
-            pack_into('<b', code, site, len(code) - site - 1)
+        for site, width in branches:
+            pack_into('<i' if width == 4 else '<b', code, site, len(code) - site - width)
         emit('48c784244001000000000000 c78424e000000000000000')
         emit_callback_exit(emit, ref, mid)
         self.frames.append((start, start + len(code), 0x5000))
@@ -181,6 +209,20 @@ class LinkedArrayIndex(unittest.TestCase):
         self.assertEqual((proof['result'], proof['result_bits'], proof['call_PC']), (ELEMENT, 64, 6))
         self.assertEqual(proof['failure_branches'], 6)
         self.assertFalse(proof['execution_inferred'])
+
+    def test_fallback_and_array_precede_bound_in_memory_only(self):
+        proof = Image(fallback=True).verify()
+        self.assertEqual(proof['capture_offsets'], [16, 0, 8])
+        self.assertEqual((proof['index_slot'], proof['index_bits'], proof['call_PC']), (3, 32, 14))
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_fallback_rejects_swapped_loads_and_wrong_dynamic_slot(self):
+        for mid, label, pos in [(41, 'fallback', 4), (40, 'bound', 5), (40, 'fallback', 3),
+                                (42, 'bound', 3), (42, 'fallback', 3), (42, 'index', 11)]:
+            image = Image(fallback=True)
+            image.blocks[image.symbols[f'boom_m{mid}_body']][image.offsets[mid, label] + pos] ^= 8
+            with self.subTest(method=mid, label=label), self.assertRaises(ValueError):
+                image.verify()
 
     def test_bound_and_index_use_distinct_slots(self):
         proof = Image(bounded=True).verify()

@@ -402,7 +402,8 @@ def _verify_int_function(image, symbols, record, bindings, factory, *, array):
     elif captures:
         element = result
         descriptor = '[' + element
-        _need(captures in ([descriptor], [descriptor, 'I']), 'Expected an array and optional int capture')
+        _need(captures in ([descriptor], [descriptor, 'I'], ['I', descriptor, element]),
+              'Expected an array, an array and bound, or a bound, array and matching fallback')
     else:
         _need(captures == [] and result.startswith('['), 'Expected a noncapturing array factory')
         element = result[1:]

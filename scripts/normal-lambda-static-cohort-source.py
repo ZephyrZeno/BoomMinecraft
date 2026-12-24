@@ -261,7 +261,9 @@ def array_int_function(plan):
     else:
         element = result
         array = '[' + element
-        if captures not in ([array], [array, 'I']):
+        # An indexed lookup can capture a bound, the array and a fallback
+        # of its element type. The invocation supplies the final int index.
+        if captures not in ([array], [array, 'I'], ['I', array, element]):
             return False
     return bool(re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', element)) and _int_function(plan, captures, result)
 

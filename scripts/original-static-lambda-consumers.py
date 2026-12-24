@@ -165,7 +165,8 @@ def check_bindings(record, bindings, normal):
                     'Invalid original IntFunction argument or result type')
             return _bindings(record, bindings, normal)
         if plan['captures']:
-            array, element = plan['captures'][0], plan['implementation_result']
+            element = plan['implementation_result']
+            array = '[' + element
         else:
             array = plan['implementation_result']
             element = array[1:]

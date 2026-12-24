@@ -27,25 +27,27 @@ def contract():
     return plan
 
 
-def batch(*, bounded=False):
+def batch(*, bounded=False, fallback=False):
     data = fixture.batch()
     record = data[0][0]
     p = record['contract'] = contract()
     p['interface']['source_sha256'] = 'iface'
     p['implementation_member'].update(code_sha256='method', class_sha256='host')
-    if bounded:
-        captures = [ARRAY, 'I']
+    if bounded or fallback:
+        captures = ['I', ARRAY, ELEMENT] if fallback else [ARRAY, 'I']
+        prefix = '(' + ''.join(captures)
         p.update(captures=captures, capture_layout=F.E.capture_layout(captures),
-                 factory_descriptor='(' + ARRAY + 'I)Ljava/util/function/IntFunction;',
-                 implementation_arguments=[ARRAY, 'I', 'I'])
-        p['implementation']['descriptor'] = p['implementation_member']['descriptor'] = '(' + ARRAY + 'II)' + ELEMENT
+                 factory_descriptor=prefix + ')Ljava/util/function/IntFunction;',
+                 implementation_arguments=[*captures, 'I'])
+        p['implementation']['descriptor'] = p['implementation_member']['descriptor'] = prefix + 'I)' + ELEMENT
     record['layout'] = F.capture_layout(p)
     for i, field in enumerate(record['layout']['fields']):
         field['id'] = 10 + i
     ctor, create, sam = record['methods']
-    ctor.update(descriptor='(' + ''.join(p['captures']) + ')V', code_length=17 if bounded else 11)
-    create.update(descriptor=p['factory_descriptor'], code_length=12 if bounded else 10)
-    sam.update(descriptor=p['sam_descriptor'], code_length=14 if bounded else 10)
+    count = len(p['captures'])
+    ctor.update(descriptor='(' + ''.join(p['captures']) + ')V', code_length=5 + 6 * count)
+    create.update(descriptor=p['factory_descriptor'], code_length=8 + 2 * count)
+    sam.update(descriptor=p['sam_descriptor'], code_length=6 + 4 * count)
     data[1]['per_record']['20'].update(type_ids={fixture.OBJ: 2, ELEMENT: 5, ARRAY: 8, 'I': 9},
         SAM_original_declarations=[dict(UID=16, holder=3, name='apply', descriptor=p['sam_descriptor'],
                                         access=0x401, original_Class_SHA256='iface')])
@@ -188,6 +190,40 @@ class ArrayIntFunction(unittest.TestCase):
                            ('factory_descriptor', FACTORY), ('capture_layout', F.E.capture_layout([ARRAY]))]:
             with self.subTest(key=key):
                 self.assertFalse(F.domain(dict(plan, **{key: value})))
+
+    def test_bound_array_and_fallback_keep_declaration_order(self):
+        data = batch(fallback=True)
+        record = data[0][0]
+        plan = record['contract']
+        self.assertTrue(F.array_int_function(plan))
+        self.assertTrue(load('normal-lambda-static-primitive-sam-source').primitive_sam_domain(plan))
+        raw = F.C.I.Source(F.generated_class(plan))
+        self.assertEqual([f['descriptor'] for f in raw.fields], ['I', ARRAY, ELEMENT])
+        self.assertEqual([f['offset'] for f in record['layout']['fields']], [16, 0, 8])
+        self.assertEqual(record['layout']['physical_field_order'], [1, 2, 0])
+        code = raw.code(raw.methods[2])['bytes']
+        self.assertEqual([op['opcode'] for op in F.C.I.stream(code)], [42, 180] * 3 + [21, 184, 176])
+        self.assertEqual(code[13], 1)
+        self.assertEqual(fixture.S.check_bindings(record, BINDINGS, data[1]), BINDINGS)
+        self.assertEqual(fixture.L.project(*data)['edges'][-1], (42, 13))
+
+    def test_fallback_must_match_element_and_capture_order(self):
+        for captures in (['I', ARRAY, fixture.OBJ], ['I', ELEMENT, ARRAY], [ARRAY, 'I', ELEMENT],
+                         ['I', '[' + fixture.OBJ, ELEMENT], ['J', ARRAY, ELEMENT]):
+            p = batch(fallback=True)[0][0]['contract']
+            prefix = '(' + ''.join(captures)
+            p.update(captures=captures, capture_layout=F.E.capture_layout(captures),
+                     factory_descriptor=prefix + ')Ljava/util/function/IntFunction;',
+                     implementation_arguments=[*captures, 'I'])
+            p['implementation']['descriptor'] = p['implementation_member']['descriptor'] = prefix + 'I)' + ELEMENT
+            with self.subTest(captures=captures):
+                self.assertFalse(F.array_int_function(p))
+
+    def test_fallback_requires_original_component_binding(self):
+        data = batch(fallback=True)
+        data[1]['original_array_types'][0]['parent_component'] = 2
+        with self.assertRaises(ValueError):
+            fixture.S.check_bindings(data[0][0], BINDINGS, data[1])
 
     def test_integer_capture_precedes_dynamic_index(self):
         data = batch(bounded=True)
