@@ -295,6 +295,27 @@ def _implementations(sources, selection, stop):
     return list(targets.values())
 
 
+def _inherited_dependency(site, groups, implementations):
+    """Prefer a declared receiver's body without narrowing virtual dispatch."""
+    inherited = site.get('inherited')
+    if not inherited or site['error_rows']:
+        return None
+    target = inherited['resolved_method']
+    if target not in groups:
+        return None
+    if len(groups) == 1:
+        return target
+
+    # The first parameter of a static lambda is a compilation hint. It does
+    # not prove the runtime type. Keep every override in the original table.
+    caller = implementations.get(site['caller'])
+    if (caller and caller['access'] & 8
+            and caller['descriptor'].startswith('(L' + site['member']['owner'] + ';')
+            and inherited['symbolic_owner'] in groups[target]):
+        return target
+    return None
+
+
 def prepare(sources, selection, stop, *, max_methods=512):
     """Walk direct and retained virtual edges from distinct implementation IDs."""
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
@@ -312,6 +333,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
                     actual_graph_installed=False, factories_installed=False)
     cache = Q.V.I._cache(sources)
     pending = set(selection.get('unprovided_diagnostic_symbols', ()))
+    implementations = {m['UID']: m for m in roots}
     extra, visited, sites, evidence = {}, set(), [], []
     final_calls = {}
     while True:
@@ -324,12 +346,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
         for site in calls:
             require(not site['site_selected'] or site['table_selected'], 'Installed site has no table')
             groups = site.pop('groups')
-            # A verified inherited call can still land on a diagnostic in an
-            # installed table. Schedule the declaration when every receiver
-            # maps to it. Keep virtual dispatch and all original receiver rows.
-            inherited = site.get('inherited')
-            sole_declaration = (inherited is not None and not site['error_rows']
-                                and len(groups) == 1 and inherited['resolved_method'] in groups)
+            dependency = _inherited_dependency(site, groups, implementations)
             for uid, receivers in groups.items():
                 item, code = methods[uid]
                 require((item['name'], item['descriptor']) == (site['member']['name'], site['member']['descriptor'])
@@ -342,7 +359,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
                     status = 'native'
                 elif uid in visited:
                     status = 'direct' if uid not in extra else 'request'
-                elif site['table_selected'] and f'boom_m{uid}' in pending and not sole_declaration:
+                elif site['table_selected'] and f'boom_m{uid}' in pending and uid != dependency:
                     status = 'retained'
                 else:
                     require(extra.setdefault(uid, item) == item, 'Conflicting receiver method')

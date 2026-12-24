@@ -309,10 +309,13 @@ class LambdaEntry(unittest.TestCase):
 
     def inherited_plan(self, *, access=17, stale=False, missing=False, parent='p/Base', retained=False,
                        corrupt_table=False, pending=False, compiled=True, parent_targets=(), repeat=False,
-                       max_methods=512):
+                       max_methods=512, parameter=None):
         from original_entry_dispatch_batch import ClassFile
 
         self.impl = bytes.fromhex('2ab6000159b6000257b60002b0' if repeat else '2ab60001b60002b0')
+        if parameter:
+            self.methods[1]['descriptor'] = f'(L{parameter};)Ljava/lang/Object;'
+            self.impl = bytes.fromhex('2ab60002b0')
         first = ClassFile('p/Box', 1, [(12, 'get', '()Lp/Value;', 1, '01b0')])
         child = ClassFile('p/Value', 2, [])
         child.parent = parent
@@ -390,6 +393,46 @@ class LambdaEntry(unittest.TestCase):
         self.assertEqual(batch['additional_virtual_ids'], [])
         self.assertEqual([(r['UID'], r['status']) for r in batch['dispatch_sources'] if r['table'] == 9],
                          [(13, 'retained'), (14, 'retained')])
+
+    def test_typed_parameter_requests_inherited_body_and_keeps_overrides(self):
+        batch = self.inherited_plan(access=1, missing=True, parameter='p/Value',
+                                    parent_targets=[(2, 13), (4, 14)])
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [11, 13])
+        self.assertEqual(batch['additional_virtual_ids'], [13])
+        self.assertEqual([(r['UID'], r['receivers'], r['status']) for r in batch['dispatch_sources']],
+                         [(13, [2], 'request'), (14, [4], 'retained')])
+        self.assertEqual(batch['required_sites'], ['boom_batch_call_0_2_182'])
+        self.assertEqual(batch['required_tables'], [])
+        self.assertEqual(self.selection['unprovided_diagnostic_symbols'], ['boom_m13', 'boom_m14'])
+        self.assertFalse(batch['dispatch_rows_pruned'] or batch['dispatch_emitted'] or batch['execution_inferred'])
+
+    def test_inherited_parameter_must_match_the_class_exactly(self):
+        for name in ('p/ValueExtra', 'p/Base', 'java/lang/Object'):
+            with self.subTest(parameter=name):
+                batch = self.inherited_plan(access=1, missing=True, parameter=name,
+                                            parent_targets=[(2, 13), (4, 14)])
+                self.assertEqual(batch['additional_virtual_ids'], [])
+                self.assertEqual([r['status'] for r in batch['dispatch_sources']], ['retained', 'retained'])
+
+    def test_parameter_hint_cannot_replace_a_missing_receiver_row(self):
+        batch = self.inherited_plan(access=1, missing=True, parameter='p/Value',
+                                    parent_targets=[(3, 13), (4, 14)])
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual(batch['dispatch_sources'][0]['status'], 'retained')
+
+    def test_parameter_hint_keeps_inherited_error_and_selected_rows(self):
+        batch = self.inherited_plan(access=1, missing=True, parameter='p/Value',
+                                    parent_targets=[(2, 13), (3, None), (4, 14)])
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual(batch['virtual_sites'][0]['error_rows'], [dict(receiver=3, target=None, error=14)])
+        batch = self.inherited_plan(access=1, parameter='p/Value', parent_targets=[(2, 13), (4, 14)])
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual([r['status'] for r in batch['dispatch_sources']], ['selected', 'retained'])
+
+    def test_parameter_dependency_obeys_compiler_budget(self):
+        with self.assertRaisesRegex(ValueError, 'Incomplete implementation dependency batch'):
+            self.inherited_plan(access=1, missing=True, parameter='p/Value',
+                                parent_targets=[(2, 13), (4, 14)], max_methods=1)
 
     def test_single_override_is_not_the_inherited_declaration(self):
         batch = self.inherited_plan(access=1, missing=True, parent_targets=[(4, 14)])
