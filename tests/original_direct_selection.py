@@ -1,8 +1,13 @@
 """Check compact direct-call selections against both diagnostic banks."""
 from copy import deepcopy
+from hashlib import sha256
+from io import BytesIO
+import json
 import unittest
+import zipfile
 
 from management_library import load
+from original_string_literals_linked import class_file
 
 
 D = load('original-direct-selection')
@@ -93,4 +98,86 @@ class DirectSelection(unittest.TestCase):
         patch['additions']['selected_methods']['2']['name'] = 'unrelated'
         self.assertRaises(ValueError, D.PATCH.restore, patch, read=self.read)
         self.request['selection'] = 'other'
+        self.assertRaises(ValueError, self.create)
+
+
+class DirectStrings(unittest.TestCase):
+    def setUp(self):
+        # Two loads use the same resolver but have different instruction widths.
+        code = bytes.fromhex('12 09 57 13 00 09 57 b1')
+        blob = class_file(code, b'hi')
+        digest = sha256(blob).hexdigest()
+        origin = dict(loader='bootstrap', sha256=digest)
+        self.originals = {3: (dict(name='Example', id=3, origin=origin, method_ids=[41]), blob)}
+        self.parent = dict.fromkeys(D.PATCH.SOURCE.IDENTITIES, 'locked')
+        self.parent.update(selected_methods={}, selected_function_sha256={}, requested_method_roots=[],
+                           exports=[], unprovided_diagnostic_symbols=['boom_m41', 'boom_m42'],
+                           selected_classes=[dict(class_id=3, name='Example', source_sha256=digest, fields=[])])
+        root = dict(UID=41, name='run', descriptor='()V', access=9, Code_SHA256=sha256(code).hexdigest())
+        self.request = dict(verified=True, selection='parent', deferred_UIDs=[], dispatch_rows_pruned=False,
+                            required_interface_sites=[], required_interface_tables=[],
+                            original_method_roots=[dict(root, ClassID=3, Class='Example', owner='Example',
+                                                        origin=origin, loader='bootstrap', already_selected_Code=False)])
+        label = 'boom_batch_literal_load_3_9'
+        binding = dict(kind='string_literal_resolution', caller_class=3, caller_method=41, constant=9,
+                       resolved_method=None, descriptor='Ljava/lang/String;', label=label, protocol='java/lang/String')
+        self.method = dict(root, Class=3, Class_SHA256=digest, declared_slot=0, Code_hex=code.hex(),
+                           bindings=[dict(binding, opcode=op) for op in (18, 19)], emitted_PCs=[0, 2, 3, 6, 7],
+                           deferred_types=[], original_handlers=[])
+        self.units = [dict(UID=41, complete_COFF_equal=True, imports=[label, 'boom_trace_enter'])]
+        self.procs = {41: {s: f'{s} PROC\n ret\n{s} ENDP\n' for s in ('boom_m41', 'boom_m41_body')}}
+        self.arguments = dict(ordinary=dict(verified=True, retired=[dict(symbol='boom_m41', ordinary_factory=False)]),
+                              constructors=dict(verified=True, retired=[]), read=lambda _: self.parent)
+        self.alias = dict(class_id=3, constant=9, symbol=label, canonical=0)
+        self.entry = dict(id=0, utf16=[104, 105], java_hash=3329)
+
+    def create(self):
+        index = BytesIO()
+        with zipfile.ZipFile(index, 'w') as archive:
+            archive.writestr('bindings.jsonl', json.dumps(self.alias))
+            archive.writestr('canonical.jsonl', json.dumps(self.entry))
+        metadata = dict(abi=1, compact_strings=True, canonical_strings=1, root_cells=2, entry_page_size=256)
+        return D.create_with_strings('parent', self.request, [self.method], self.procs, originals=self.originals,
+                                     metadata=metadata, index=index, units=self.units, **self.arguments)
+
+    def test_distinct_load_positions_reuse_one_import(self):
+        before = deepcopy(self.parent)
+        patch, calls = self.create()
+        self.assertEqual(self.parent, before)
+        self.assertEqual([(row['PC'], row['end_PC'], row['canonical']) for row in calls], [(0, 2, 0), (3, 6, 0)])
+        result = D.PATCH.restore(patch, read=self.arguments['read'])
+        self.assertEqual(result['unprovided_diagnostic_symbols'], ['boom_m42'])
+        self.assertFalse(patch['classes'])
+        self.assertEqual(result['exports'], ['boom_m41'])
+
+    def test_plain_direct_mode_still_rejects_unverified_literals(self):
+        self.assertRaises(ValueError, D.create, 'parent', self.request, [self.method], self.procs, **self.arguments)
+
+    def test_missing_or_unrelated_resolver_import(self):
+        label = self.alias['symbol']
+        for imports in ([], [label, 'boom_batch_literal_load_3_8']):
+            self.units[0]['imports'] = imports
+            self.assertRaisesRegex(ValueError, 'caller imports', self.create)
+
+    def test_unpaired_or_different_object(self):
+        self.units[0]['complete_COFF_equal'] = False
+        self.assertRaises(ValueError, self.create)
+        self.units[0].update(UID=42, complete_COFF_equal=True)
+        self.assertRaises(ValueError, self.create)
+
+    def test_non_string_binding_is_not_admitted(self):
+        self.method['bindings'][1]['kind'] = 'literal_resolution'
+        self.assertRaises(ValueError, self.create)
+
+    def test_missing_repeat_or_changed_original_instruction(self):
+        self.method['bindings'].pop()
+        self.assertRaises(ValueError, self.create)
+        self.method['Code_hex'] = 'b1'
+        self.assertRaises(ValueError, self.create)
+
+    def test_changed_utf16_or_alias(self):
+        self.entry['utf16'][0] = 105
+        self.assertRaises(ValueError, self.create)
+        self.entry['utf16'][0] = 104
+        self.alias['canonical'] = 1
         self.assertRaises(ValueError, self.create)

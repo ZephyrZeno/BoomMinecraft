@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now reads the bed shape’s coordinates and stops at `DoubleArrayList.getDouble(int)` while merging them.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now reads shape coordinates by index and stops at `DoubleArrayList.equals(Object)` when comparing coordinate lists.
 
 ## Documentation (Chinese)
 

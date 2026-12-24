@@ -51,6 +51,36 @@ class InterfaceGetterPath(unittest.TestCase):
     def run_plan(self):
         return G.project(self.sources, self.selection, self.stop, self.request, dict(generated=[]), self.namespace)
 
+    def indexed_calls(self, descriptor, count, *, second=None):
+        second = count if second is None else second
+        body = bytes([185, 0, 5, count, 0, 185, 0, 5, second, 0, 177])
+        raw = SimpleNamespace(methods=[{}], code=lambda _: dict(bytes=body),
+                              member=lambda _: dict(descriptor=descriptor, interface=True))
+        selected = dict(self.selection['selected_methods']['70'], code_sha256=sha256(body).hexdigest())
+        return G.selected_invocations(self.cls, raw, 70, selected, dict(self.site, descriptor=descriptor))
+
+    def test_indexed_reads_count_the_receiver_and_index(self):
+        self.assertEqual([r['pc'] for r in self.indexed_calls('(I)D', 2)], [0, 5])
+        self.assertRaisesRegex(ValueError, 'argument count', self.indexed_calls, '(I)D', 2, second=1)
+
+    def test_only_scalar_long_and_double_parameters_count_twice(self):
+        signature = '(JD[J[[DLjava/lang/String;)V'
+        self.assertEqual(len(self.indexed_calls(signature, 8)), 2)
+        for count in (6, 7, 9, 10):
+            with self.subTest(count=count):
+                self.assertRaisesRegex(ValueError, 'argument count', self.indexed_calls, signature, count)
+
+    def test_unrelated_callers_or_changed_descriptors_are_rejected(self):
+        selected = self.selection['selected_methods']['70']
+        for wrong in (dict(caller_methods=[]), dict(caller_class=13), dict(descriptor='(I)D'), dict(opcode=182)):
+            with self.subTest(wrong=wrong):
+                self.assertRaises(ValueError, G.selected_invocations, self.cls, self.raw, 70,
+                                  selected, dict(self.site, **wrong))
+
+    def test_invalid_interface_slot_counts(self):
+        self.assertRaisesRegex(ValueError, 'parameters', self.indexed_calls, '(V)V', 2)
+        self.assertRaisesRegex(ValueError, 'parameters', self.indexed_calls, '(' + 'J'*128 + ')V', 1)
+
     def test_nested_getter_uses_all_inner_invocations(self):
         self.host['already_selected_Code'] = True
         self.stop.update(failures=[dict(kind=0xb001, UID=70, PC=1, depth=2, class_id=45)],

@@ -18,7 +18,24 @@ GROUP = _load('original-getter-group-linked')
 require = GROUP.require
 
 
-def _invocations(cls, raw, caller, selected, site, bodies):
+def selected_invocations(cls, raw, caller, selected, site):
+    """Recover all calls at a selected virtual or interface site, including indexed reads."""
+    opcode = site['opcode']
+    require(opcode in (182, 185) and site['caller_class'] == cls['id']
+            and site['class_sha256'] == cls['origin']['sha256'] and caller in site['caller_methods'],
+            'Unexpected dispatch owner or caller')
+    member = raw.member(site['constant'])
+    require(member and member['descriptor'] == site['descriptor']
+            and member['interface'] is (opcode == 185), 'Changed invocation member')
+    parameters = READ.FIELDS.IR.descriptor(member['descriptor'])['parameters']
+    # invokeinterface counts the receiver and JVM argument slots. Arrays and
+    # references take one slot even when the array holds long or double values.
+    slots = 1 + sum(2 if p in ('Long', 'Double') else 1 for p in parameters)
+    require('Void' not in parameters and slots <= 255, 'Invalid invocation parameters')
+    return _invocations(cls, raw, caller, selected, site, {}, slots=slots)
+
+
+def _invocations(cls, raw, caller, selected, site, bodies, *, slots=1):
     """Read each selected method once, even if it uses multiple method constants."""
     if caller not in bodies:
         require(cls['method_ids'].count(caller) == 1, 'Missing or duplicate getter caller')
@@ -30,10 +47,10 @@ def _invocations(cls, raw, caller, selected, site, bodies):
     if opcode == 185:
         matches = [r for r in bodies[caller] if r['opcode'] == opcode
                    and r['operand']['Interface']['constant'] == cp]
-        require(all(r['operand']['Interface']['count'] == 1 for r in matches), 'Wrong interface argument count')
+        require(all(r['operand']['Interface']['count'] == slots for r in matches), 'Wrong interface argument count')
     else:
         matches = [r for r in bodies[caller] if r['opcode'] == opcode and r['operand']['Constant'] == cp]
-    require(matches, 'Expected the original no-argument invocation')
+    require(matches, 'Expected the original invocation')
     return matches
 
 

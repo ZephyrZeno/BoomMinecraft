@@ -1,5 +1,14 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 按索引读取形状坐标（v1423）
+
+将 `DoubleArrayList.getDouble(int)` 接入原生程序后，[三次服务端启动](MBEAN_CONSTRUCTOR_LAUNCH.md#比较形状坐标列表v1423)都通过了上轮停止的调用。程序共选入 118,626 个原版方法，链接了 1,863 个目标文件。选入数量只表示构建覆盖范围。
+
+- [接口调用校验](../scripts/original-interface-getter-path.py)按方法签名计算接收者和参数占用的槽位。核对了 `Shapes.createIndexMerger` 中偏移 70、77、104、111 处的四次调用，以及分派表中全部 17 行。
+- [直接方法选择](../scripts/original-direct-selection.py)允许复用已存在的字符串常量。校验原始字节码、字符串索引和目标文件导入后，在最终程序中复核了 8 处直接调用，以及偏移 19、28、40 处的字符串加载和 UTF-16 内容。
+
+本轮 6,547 项回归测试通过，包含 11 项新增测试。
+
 ## 链接体素形状坐标读取方法（v1422）
 
 [三次服务端启动](MBEAN_CONSTRUCTOR_LAUNCH.md#合并床方块的形状坐标v1422)均通过了 `ArrayVoxelShape.getCoords(Direction.Axis)`。本次将该方法和编译器生成的枚举映射类初始化方法接入原生程序，共选入 118,625 个原版方法，链接了 1,862 个目标文件。

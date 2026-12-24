@@ -18,6 +18,7 @@ def _load(name):
 
 PATCH = _load('original-selection-patch')
 REPLAY = _load('original-selected-method-replay')
+STRINGS = _load('original-string-literals-linked')
 require = PATCH.require
 
 
@@ -33,6 +34,33 @@ def create(parent, request, methods, procedures, *, ordinary, constructors, read
     read verifies the locked reference. The input selection and the per-method
     procedure maps are read-only. A subsequent link must check both directories.
     """
+    return _create(parent, request, methods, procedures, ordinary, constructors, read, set())
+
+
+def create_with_strings(parent, request, methods, procedures, *, ordinary, constructors, read,
+                        originals, metadata, index, units):
+    """Select direct methods using existing String aliases and return the required PE checks.
+
+    The caller supplies the locked pool index and original class bytes. The
+    returned positions must still be verified against the final linked image.
+    """
+    by_uid = _index(units, 'UID')
+    require(by_uid.keys() == _index(methods, 'UID').keys(), 'Different methods and assembled callers')
+    for method in methods:
+        unit = by_uid[method['UID']]
+        require(unit['complete_COFF_equal'] and all(
+            b['kind'] == 'string_literal_resolution' for b in method['bindings']),
+            'Only String bindings from paired objects are supported')
+        labels = {b['label'] for b in method['bindings']}
+        imports = {n for n in unit['imports'] if n.startswith('boom_batch_literal_load_')}
+        require(labels == imports, 'String bindings differ from caller imports')
+    positions = STRINGS.plan(methods, originals, metadata, index)
+    patch = _create(parent, request, methods, procedures, ordinary, constructors, read,
+                    {site['caller'] for site in positions})
+    return patch, positions
+
+
+def _create(parent, request, methods, procedures, ordinary, constructors, read, literal_callers):
     require(request['verified'] and request['selection'] == parent and not request['dispatch_rows_pruned']
             and not request['deferred_UIDs'] and not request['required_interface_sites']
             and not request['required_interface_tables'], 'Unresolved dispatch or different parent')
@@ -72,7 +100,8 @@ def create(parent, request, methods, procedures, *, ordinary, constructors, read
         require(not original['already_selected_Code'] and str(uid) not in selected
                 and symbol not in exports and m['name'] != '<clinit>' and not m['access'] & 0x500
                 and all(original[k] == m[k] for k in ('name', 'descriptor', 'access', 'Code_SHA256'))
-                and not m['bindings'] and not m['deferred_types'] and not m['original_handlers'],
+                and (not m['bindings'] or uid in literal_callers)
+                and not m['deferred_types'] and not m['original_handlers'],
                 'Expected fresh direct Code without additional runtime data')
         if uid in pending:
             row = pending[uid]
