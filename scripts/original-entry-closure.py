@@ -110,6 +110,93 @@ def dependency_requests(sources, selected, methods, units, adapters, unresolved)
     return dict(requests=rows, targets=sorted(receivers), receivers=receivers, methods=sorted(direct), origins=origins)
 
 
+def runtime_roots(sources, previous, request, methods, units, adapters, unresolved, states, *,
+                  max_methods=4096):
+    """Extend original calls with missing receiver entries and class initialization.
+
+    Retain existing diagnostic entries only for indirect calls. They still
+    require verification against the linked bank and never count as Code.
+    Class states are returned separately from the original compilation walk.
+    """
+    def load(name):
+        spec = importlib.util.spec_from_file_location('runtime_roots_' + name,
+                                                     Path(__file__).with_name(name + '.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    require(request['verified'] and not request['deferred_UIDs'] and not request['dispatch_rows_pruned']
+            and not previous['dispatch_rows_pruned'] and type(max_methods) is int and max_methods > 0,
+            'Complete original call plan and positive method limit required')
+    selected = previous['selected_methods']
+    pending = set(previous['unprovided_diagnostic_symbols'])
+    deps = dependency_requests(sources, selected, methods, units, adapters, unresolved)
+    retained = [i for i in deps['targets'] if f'boom_m{i}' in pending and i not in deps['methods']]
+    missing = [r for r in deps['requests'] if r['method_id'] not in retained]
+    by_id = {m['UID']: m for m in methods}
+    paired = {u['UID']: u for u in units}
+    original = request['original_method_roots']
+    ids = _uids((r['UID'] for r in original), 'initial method')
+    require(ids and set(ids) == by_id.keys() and len(ids) <= max_methods, 'Different initial batch')
+    for root in original:
+        uid = root['UID']
+        require(_paired_method(by_id[uid], paired[uid]) == dict(
+            class_id=root['ClassID'], name=root['name'], descriptor=root['descriptor'],
+            source_sha256=root['origin']['sha256'], code_sha256=root['Code_SHA256']),
+            'Original caller differs from paired assembly')
+
+    calls = load('original-entry-call-batch')
+    init = load('class-initializer-source')
+    known = set(_uids((r['class_id'] for r in previous['selected_classes']), 'selected class'))
+    owners = {c['id']: c for c in sources.classes}
+    require(len(owners) == len(sources.classes), 'Duplicate class identity')
+    added, initializers = {}, []
+
+    def method(cid, uid):
+        cls = owners[cid]
+        require(cls['method_ids'].count(uid) == 1, 'Different method owner')
+        item, _, code = calls._method(sources, cls, cls['method_ids'].index(uid), selected)
+        require(code and not item['already_selected_Code'], 'Expected unselected original Code')
+        return item
+
+    targets = [{k: v for k, v in r.items() if k not in ('loader', 'owner')} for r in original]
+    extra = [method(r['class_id'], r['method_id']) for r in missing]
+    wanted = {m['ClassID'] for m in targets + extra}
+    while True:
+        new = []
+        todo = sorted(wanted - known - added.keys())
+        for cid in todo:
+            if cid in added:
+                continue
+            require(cid in states and cid in owners, 'Missing original class state')
+            row = states[cid]
+            init.original_state(sources, owners[cid], row)
+            added[cid] = row
+            todo.extend(i for i in row['dependencies'] if i not in known and i not in added)
+            if row['initializer']:
+                uid = row['initializer']['method']
+                initializers.append(uid)
+                if uid not in ids:
+                    new.append(method(cid, uid))
+        targets.extend(sorted(new, key=lambda m: m['ClassID']))
+        targets.extend(extra)
+        extra = []
+        require(len(targets) <= max_methods, 'Runtime roots exceed method limit')
+        walk = calls.discover_roots(sources, previous, targets, max_methods=max_methods)
+        require(not walk['deferred_UIDs'], 'Incomplete runtime dependencies')
+        members = walk['original_method_roots']
+        require(members[:len(original)] == original and [r for r in walk['calls'] if r['caller'] in by_id]
+                == request['calls'], 'Original calls changed during expansion')
+        wanted = {m['ClassID'] for m in members}
+        if wanted <= known | added.keys():
+            break
+        targets = [{k: v for k, v in r.items() if k not in ('loader', 'owner')} for r in members]
+        ids = [r['UID'] for r in members]
+    return dict(walk=walk, classes=[added[i] for i in sorted(added)], initializers=sorted(initializers),
+                retained_targets=retained, requested=[r['method_id'] for r in missing],
+                dependencies=deps, linked=False, executed=False)
+
+
 def _paired_method(method, unit):
     uid = method['UID']
     require(type(unit['UID']) is int and unit['UID'] == uid and unit['complete_COFF_equal'] is True

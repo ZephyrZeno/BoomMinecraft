@@ -1,5 +1,18 @@
 # 原生服务端启动记录
 
+## 读取合并后的坐标数量（v1424）
+
+[本次构建](IMPLEMENTATION.md#自动展开列表比较的启动依赖v1424)在三次独立的无账号 `nogui` 测试中都进入了原版服务端 `Main`，通过 `java.util.Objects.equals` 对 `DoubleArrayList.equals(Object)` 的调用。床方块初始化继续到 `Shapes.joinUnoptimized` 偏移 132 处的 `IndexMerger.size()`，三次均停在 `IndirectMerger.size()` 的诊断入口。
+
+| 检查项 | 第一次 | 第二次 | 第三次 |
+| --- | --- | --- | --- |
+| 完成初始化的类 | 3,535 | 3,536 | 3,535 |
+| 初始化失败的类 | 2 | 2 | 2 |
+| 首个诊断编号 | 68067 | 68067 | 68067 |
+| 退出码 | 86 | 86 | 86 |
+
+每次运行的原生内存记录均显示分配和释放各 1,401 次。服务端尚未就绪，未创建世界，未验证客户端启动。
+
 ## 比较形状坐标列表（v1423）
 
 [本次构建](IMPLEMENTATION.md#按索引读取形状坐标v1423)在三次独立的无账号 `nogui` 测试中都进入了原版服务端 `Main`，并通过 `DoubleArrayList.getDouble(int)`。床方块初始化继续到 `java.util.Objects.equals` 偏移 11 处的虚调用，三次都停在 `DoubleArrayList.equals(Object)` 的诊断入口。

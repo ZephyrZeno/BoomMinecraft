@@ -1214,6 +1214,63 @@ class ReadyBatchTests(unittest.TestCase):
                      unselected_target_UIDs=[], imports=['boom_m1100'])
         return proof
 
+    def with_pending_table(self):
+        proof = self.new_table()
+        proof.update(unselected_target_UIDs=[1100], target_Code_selection=[
+            dict(UID=1100, original_Code_selected=False)])
+        label, = proof['sites']
+        self.methods[0]['emitted_PCs'] = [0, 1, 6]
+        methods, units = self.methods[:1], self.machine['units'][:1]
+        _, positions = B.ADAPTERS.requests(methods, [label])
+        body = B.ADAPTERS._dispatch_body(label, 12)
+        changes = self.delta['source_map_additions']
+        changes['selected_function_sha256'] = {label: sha256(body.encode()).hexdigest()}
+        adapters = dict(dispatch_data=proof, additions=changes, positions=positions, concat_data=None,
+                        procedures={label: body}, retained_tables=[])
+        pending = dict(verified=True, diagnostic_only=True, whole_source_inverse=True, receiver_pruning=False,
+                       provided_methods_added=0, added=[], append=None, retained={'boom_m1100': 31}, retired=[])
+        return adapters, methods, units, pending
+
+    def test_pending_table_is_not_a_ready_batch(self):
+        adapters, methods, units, _ = self.with_pending_table()
+        with self.assertRaisesRegex(ValueError, 'Incomplete receiver'):
+            B.adapter_assembly(adapters, methods, units)
+
+    def test_existing_stop_keeps_the_original_table_call(self):
+        adapters, methods, units, pending = self.with_pending_table()
+        result = B.retained_adapter_assembly(adapters, methods, units, selected={'1000': {}}, pending=pending)
+        self.assertIn('lea r8,boom_batch_vtable12', result['assembly'])
+        self.assertIn('jmp boom_batch_virtual_invoke', result['assembly'])
+        self.assertNotIn('boom_m1100', result['assembly'])
+        self.assertEqual(result['pending_sites'], adapters['dispatch_data']['sites'])
+        self.assertEqual(result['retained_diagnostics'], pending['retained'])
+        self.assertFalse(result['full_game_ready'] or result['linked'] or result['executed'])
+
+    def test_new_or_unverified_diagnostics_cannot_supply_receiver_entries(self):
+        adapters, methods, units, pending = self.with_pending_table()
+        for update in (dict(verified=False), dict(whole_source_inverse=False), dict(added=['boom_m1100']),
+                       dict(provided_methods_added=1), dict(receiver_pruning=True), dict(append={'rows': 1}),
+                       dict(retired=['boom_m1100']), dict(retained={'boom_m1100': -1}), dict(retained={})):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                B.retained_adapter_assembly(adapters, methods, units, selected={'1000': {}},
+                                            pending=dict(pending, **update))
+
+    def test_pending_dispatch_must_match_actual_selection(self):
+        adapters, methods, units, pending = self.with_pending_table()
+        with self.assertRaises(ValueError):
+            B.retained_adapter_assembly(adapters, methods, units, selected=self.selection['selected_methods'],
+                                        pending=pending)
+        adapters['dispatch_data']['target_Code_selection'][0]['original_Code_selected'] = True
+        with self.assertRaisesRegex(ValueError, 'Code selection'):
+            B.retained_adapter_assembly(adapters, methods, units, selected={'1000': {}}, pending=pending)
+
+    def test_pending_receiver_cannot_disappear_from_data(self):
+        adapters, methods, units, pending = self.with_pending_table()
+        for update in (dict(imports=[]), dict(receiver_pruning=True), dict(tables=[]), dict(writable_data=True)):
+            changed = dict(adapters, dispatch_data=dict(adapters['dispatch_data'], **update))
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                B.retained_adapter_assembly(changed, methods, units, selected={'1000': {}}, pending=pending)
+
     def test_new_only_tables_require_no_retained_owner(self):
         result = self.project(retained_dispatch=self.new_table())
         self.assertIn('boom_batch_vtable12', result['batch']['imports'])

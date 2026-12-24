@@ -509,6 +509,39 @@ def prepare_adapters(sources, previous, methods, units, names):
 
 def adapter_assembly(adapters, methods, units, *, concat_contract=None):
     """Render selected call entries as a separate MASM unit with explicit external data."""
+    return _adapter_assembly(adapters, methods, units, concat_contract, ())
+
+
+def retained_adapter_assembly(adapters, methods, units, *, selected, pending):
+    """Render a development batch that reuses verified, non-executable diagnostic entries.
+
+    The ordinary ready path must continue to reject all unresolved receiver
+    targets. Here every such target needs a distinct, pre-existing stop row.
+    """
+    proof = adapters['dispatch_data']
+    require(proof and not proof['writable_data'] and not proof['Code_emitted']
+            and pending['verified'] and pending['diagnostic_only'] and pending['whole_source_inverse']
+            and not pending['receiver_pruning'] and not pending['provided_methods_added']
+            and not pending['added'] and not pending['append'], 'Existing diagnostic rows required')
+    deferred = _pending_dispatch(adapters, selected)
+    uids = proof['unselected_target_UIDs']
+    names = {f'boom_m{uid}' for uid in uids}
+    rows = pending['retained']
+    require(deferred and rows.keys() == names and len(set(rows.values())) == len(rows)
+            and all(type(i) is int and i >= 0 for i in rows.values())
+            and names <= set(proof['imports']) and not names.intersection(pending['retired']),
+            'Different retained dispatch targets or diagnostic rows')
+    targets = {r['target'] for table in adapters['additions']['selected_dispatch_tables'].values()
+               for r in [*table['rows'], dict(target=table['array_target'])] if r['target'] is not None}
+    require(proof['target_Code_selection'] == [dict(UID=i, original_Code_selected=str(i) in selected)
+                                                for i in sorted(targets)],
+            'Dispatch target Code selection differs')
+    result = _adapter_assembly(adapters, methods, units, None, uids)
+    return dict(result, retained_diagnostics=dict(rows), pending_sites=sorted(deferred),
+                full_game_ready=False, receiver_pruning=False)
+
+
+def _adapter_assembly(adapters, methods, units, concat_contract, retained):
     additions = adapters['additions']
     virtual = additions.get('selected_dispatch_sites', {})
     clones = additions.get('selected_array_clone_contracts', {})
@@ -549,7 +582,7 @@ def adapter_assembly(adapters, methods, units, *, concat_contract=None):
         expected.update('boom_batch_vtable' + key for key in tables)
         proof = adapters['dispatch_data']
         require(proof and proof['complete_cached_data_replay'] and not proof['receiver_pruning']
-                and not proof['unselected_target_UIDs'] and set(proof['tables']) == tables.keys()
+                and proof['unselected_target_UIDs'] == list(retained) and set(proof['tables']) == tables.keys()
                 and set(proof['sites']) == virtual.keys() and set(proof['exports']) == expected,
                 'Incomplete receiver tables or dispatch data')
         for label, site in virtual.items():

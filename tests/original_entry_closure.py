@@ -502,6 +502,111 @@ class DependencyRequests(unittest.TestCase):
             self.requests()
 
 
+class RuntimeRoots(unittest.TestCase):
+    def setUp(self):
+        classes, raw = [], {}
+        self.states = {}
+        self.digest = sha256(b'\xb1').hexdigest()
+
+        def make(cid, name, parent, members):
+            owner = dict(id=cid, name=name, access=1, method_ids=[m[0] for m in members],
+                         origin=dict(sha256=f'{cid:064x}', loader='vanilla-application'))
+            classes.append(owner)
+            rows = [dict(name=n, descriptor='()V', access=flags, body=code) for _, n, flags, code in members]
+            raw[cid] = SimpleNamespace(name=name, access=1, parent=parent, fields=[], interfaces=[],
+                                       methods=rows, code=lambda m: dict(bytes=m['body']))
+            initializer = next((dict(method=i, code_sha256=sha256(code).hexdigest(), assembly_emitted=True)
+                                for i, n, _, code in members if n == '<clinit>'), None)
+            self.states[cid] = dict(class_id=cid, source_sha256=owner['origin']['sha256'], name=name,
+                                    access=1, fields=[], diagnostic=None, initializer=initializer,
+                                    dependencies=[c['id'] for c in classes if c['name'] == parent])
+            return owner
+
+        owner = make(1, 'demo/Owner', 'demo/Base', [(10, 'start', 1, b'\xb1')])
+        make(2, 'demo/Base', None, [(20, '<clinit>', 8, b'\xb8\x00\x02\xb1')])
+        make(3, 'demo/Implementation', None, [(30, 'run', 1, b'\xb1')])
+        make(4, 'demo/Helper', None, [(40, 'call', 9, b'\xb1'), (41, '<clinit>', 8, b'\xb1')])
+        self.states[1]['dependencies'] = [2]
+        raw[2].member = lambda index: dict(owner='demo/Helper', name='call', descriptor='()V', interface=False)
+        self.sources = SimpleNamespace(classes=classes, raw=lambda c: raw[c['id']],
+                                       lookup=lambda loader, name: next(c for c in classes if c['name'] == name))
+        self.previous = dict(selected_methods={}, selected_classes=[], unprovided_diagnostic_symbols=[],
+                             dispatch_rows_pruned=False)
+        root = dict(UID=10, ClassID=1, Class=owner['name'], origin=owner['origin'], access=1, name='start',
+                    descriptor='()V', Code_length=1, Code_SHA256=self.digest, already_selected_Code=False,
+                    loader='vanilla-application', owner=owner['name'])
+        self.request = dict(verified=True, original_method_roots=[root], calls=[], deferred_UIDs=[],
+                            dispatch_rows_pruned=False)
+        self.methods = [dict(UID=10, Class=1, name='start', descriptor='()V', Code_SHA256=self.digest,
+                             Class_SHA256=owner['origin']['sha256'], assembly_SHA256='a' * 64)]
+        self.units = [dict(UID=10, complete_COFF_equal=True, assembly=dict(digest=dict(sha256='a' * 64)),
+                           exports=['boom_m10', 'boom_m10_body'], imports=[])]
+        table = dict(id=7, rows=[dict(receiver=3, target=30, error=0)], array_target=None, array_error=0,
+                     diagnostic=None)
+        data = dict(complete_cached_data_replay=True, receiver_pruning=False, tables=['7'],
+                    target_Code_selection=[dict(UID=30, original_Code_selected=False)], unselected_target_UIDs=[30])
+        self.adapters = dict(additions=dict(selected_dispatch_tables={'7': table}), dispatch_data=data)
+        self.unresolved = dict(missing=[], diagnostics=[])
+
+    def expand(self, limit=12):
+        return X.runtime_roots(self.sources, self.previous, self.request, self.methods, self.units,
+                               self.adapters, self.unresolved, self.states, max_methods=limit)
+
+    def test_initializer_calls_add_another_owner_and_its_initializer(self):
+        before = copy.deepcopy((self.previous, self.request, self.states, self.adapters))
+        result = self.expand()
+        self.assertEqual([r['UID'] for r in result['walk']['original_method_roots']], [10, 20, 30, 40, 41])
+        self.assertEqual([r['class_id'] for r in result['classes']], [1, 2, 3, 4])
+        self.assertEqual(result['initializers'], [20, 41])
+        self.assertEqual(result['requested'], [30])
+        self.assertEqual(result['walk']['calls'][0]['target'], 40)
+        self.assertFalse(result['executed'] or result['linked'])
+        self.assertEqual(before, (self.previous, self.request, self.states, self.adapters))
+
+    def test_pending_receiver_stays_visible_without_eager_class_admission(self):
+        self.previous['unprovided_diagnostic_symbols'] = ['boom_m30']
+        result = self.expand()
+        self.assertEqual(result['retained_targets'], [30])
+        self.assertEqual(result['requested'], [])
+        self.assertEqual([c['class_id'] for c in result['classes']], [1, 2, 4])
+
+    def test_direct_caller_requires_code_even_with_receiver_diagnostic(self):
+        self.units[0]['imports'].append('boom_m30')
+        self.previous['unprovided_diagnostic_symbols'] = self.unresolved['diagnostics'] = ['boom_m30']
+        result = self.expand()
+        self.assertEqual(result['requested'], [30])
+        self.assertEqual(result['retained_targets'], [])
+
+    def test_existing_parent_needs_no_duplicate_initializer(self):
+        self.previous['selected_classes'] = [self.states.pop(2)]
+        self.assertEqual(self.expand()['initializers'], [])
+
+    def test_missing_transitive_parent_is_rejected(self):
+        del self.states[2]
+        with self.assertRaisesRegex(ValueError, 'class state'):
+            self.expand()
+
+    def test_original_initializer_hash_is_checked(self):
+        self.states[4]['initializer']['code_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'clinit'):
+            self.expand()
+
+    def test_limit_does_not_publish_a_partial_batch(self):
+        for size in (0, 2, 3, 4):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                self.expand(size)
+
+    def test_changed_root_assembly_identity_is_rejected(self):
+        self.methods[0]['Code_SHA256'] = 'd' * 64
+        with self.assertRaisesRegex(ValueError, 'paired assembly'):
+            self.expand()
+
+    def test_rejects_changed_original_call_plan(self):
+        self.request['calls'].append(dict(caller=10, PC=0, target=40))
+        with self.assertRaisesRegex(ValueError, 'calls changed'):
+            self.expand()
+
+
 class EntryClosure(unittest.TestCase):
     def test_virtual_constructor_virtual(self):
         calls = []
