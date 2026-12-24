@@ -105,7 +105,8 @@ def _supported(plan):
         return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
-        if (_host_to_int(plan) or static.boolean_result(plan) or M.STATIC.F.long_function(plan)
+        if (_host_to_int(plan) or static.boolean_result(plan) or static.array_int_function(plan)
+                or M.STATIC.F.long_function(plan)
                 or M.STATIC.F.shared_int_callback(plan)
                 or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)
                 or M.STATIC.F.exact_reference_result(plan)):
@@ -203,7 +204,8 @@ def check_bindings(record, bindings, normal):
                     'Integer conversion resolves to a different class')
     virtual = CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan) or CAPTURED.INTEGER.virtual(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
-    factory = (M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
+    array_lookup = M.STATIC.F.OLD.F.array_int_function(plan)
+    factory = (array_lookup or M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
                or M.STATIC.F.long_function(plan)
                or M.STATIC.F.shared_int_callback(plan))
     to_int = _host_to_int(plan)
@@ -261,4 +263,7 @@ def check_bindings(record, bindings, normal):
                     and type(constraint['host_type_id']) is int and type(constraint['declaring_loader_type_id']) is int
                     and constraint['host_type_id'] == constraint['declaring_loader_type_id'] == ident,
                     'Callback argument or result resolves to a different class or loader')
+    if array_lookup:
+        # Resolve the array's component even when it has no CONSTANT_Class entry.
+        return CONSUMERS.check_bindings(record, bindings, normal)
     return CONSUMERS._bindings(record, bindings, normal)

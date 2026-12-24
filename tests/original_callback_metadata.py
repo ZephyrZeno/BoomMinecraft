@@ -65,6 +65,48 @@ def repeated_interface():
     return record, bindings, normal
 
 
+class ArrayIndexMetadata(unittest.TestCase):
+    def setUp(self):
+        from original_array_int_function import ARRAY, ELEMENT, BINDINGS, batch
+
+        records, self.normal, *_ = batch(fallback=True)
+        self.record, = records
+        self.bindings = BINDINGS
+        self.normal['original_classes'] = [dict(type_id=2, name='java/lang/Object'),
+                                            dict(type_id=5, name='example/Item')]
+        self.plan = self.record['contract']
+        self.plan['reference_loader_constraints'] = [
+            dict(descriptor=d, host_type_id=i, declaring_loader_type_id=i)
+            for d, i in [(ARRAY, 8), (ELEMENT, 5), (ELEMENT, 5)]]
+
+    def test_bound_array_and_fallback_in_callback_batch(self):
+        old = dict(type_capacity=20, method_capacity=40, field_capacity=10)
+        new = dict(type_capacity=21, method_capacity=43, field_capacity=13,
+                   new_capture_fields=3, new_reference_fields=2, new_scalar_fields=1,
+                   **{'old_' + k: v for k, v in old.items()})
+        self.assertEqual(META.check_tail([self.record], old, new), [20])
+        self.assertEqual(META.check_bindings(self.record, self.bindings, self.normal), self.bindings)
+
+    def test_array_component_must_match_fallback(self):
+        self.normal['original_array_types'][0]['parent_component'] = 2
+        with self.assertRaisesRegex(ValueError, 'original component'):
+            META.check_bindings(self.record, self.bindings, self.normal)
+
+    def test_array_fallback_and_return_each_need_both_loader_ids(self):
+        for index in range(3):
+            for key in ('host_type_id', 'declaring_loader_type_id'):
+                with self.subTest(index=index, key=key):
+                    record = deepcopy(self.record)
+                    record['contract']['reference_loader_constraints'][index][key] = 2
+                    with self.assertRaisesRegex(ValueError, 'different class or loader'):
+                        META.check_bindings(record, self.bindings, self.normal)
+
+    def test_array_index_cannot_reuse_host_id(self):
+        self.normal['per_record']['20']['type_ids']['I'] = self.plan['host']['class_id']
+        with self.assertRaisesRegex(ValueError, 'distinct primitive'):
+            META.check_bindings(self.record, self.bindings, self.normal)
+
+
 class ToIntMetadata(unittest.TestCase):
     def fixture(self, accepts_object=False):
         from original_to_int_function import batch, ENUM

@@ -172,6 +172,41 @@ class LinkedReferenceMapper(unittest.TestCase):
                 self.verify(image)
 
 
+class MixedArrayCallback(unittest.TestCase):
+    def setUp(self):
+        from original_static_lambda import load
+
+        self.verify = load('original-callback-linked').verify_array_callback
+        self.image = Image(fallback=True)
+        self.edges = [dict(edge, callee=f"boom_m{edge['callee']}") for edge in self.image.factory['edges']]
+
+    def check(self, edges):
+        return self.verify(self.image, self.image.symbols, self.image.record, BINDINGS, dict(edges=edges))
+
+    def test_select_only_the_three_calls_for_this_callback(self):
+        proof = self.check([self.edges[1], dict(caller=700), self.edges[2], self.edges[0]])
+        self.assertEqual(proof, self.image.verify())
+        self.assertEqual(proof['capture_offsets'], [16, 0, 8])
+        self.assertEqual(proof['index_slot'], 3)
+
+    def test_missing_or_repeated_edge(self):
+        for edges in (self.edges[1:], [*self.edges, self.edges[0]]):
+            with self.subTest(edges=edges), self.assertRaisesRegex(ValueError, 'Missing or repeated'):
+                self.check(edges)
+
+    def test_same_address_cannot_substitute_for_the_normal_entry(self):
+        edge = self.edges[-1]
+        alias = edge['callee'] + '_body'
+        self.image.symbols[alias] = edge['target_RVA']
+        with self.assertRaisesRegex(ValueError, 'resolved original entry'):
+            self.check([*self.edges[:-1], dict(edge, callee=alias)])
+
+    def test_reject_changed_edge_address(self):
+        self.edges[0]['target_RVA'] += 1
+        with self.assertRaisesRegex(ValueError, 'resolved original entry'):
+            self.check(self.edges)
+
+
 class LinkedArrayIndex(unittest.TestCase):
     def test_length_replaces_receiver_in_argument_zero(self):
         proof = Image(factory=True).verify()
