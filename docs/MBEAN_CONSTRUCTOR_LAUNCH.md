@@ -1,5 +1,20 @@
 # 原生服务端启动记录
 
+## 读取合并后的坐标列表（v1431）
+
+[接入 `IdenticalMerger.size()`](IMPLEMENTATION.md#通过接口分派验证字段读取v1431) 后，三个独立的 Windows x64 原生进程均在隔离目录以 `nogui` 进入原版服务端 `Main`。三次均越过 `Shapes.joinUnoptimized` 的字节码偏移 172，在偏移 264 首次调用 `IndexMerger.getList()` 时停在 `NonOverlappingMerger.getList()`。
+
+| 检查项 | 第一次 | 第二次 | 第三次 |
+| --- | --- | --- | --- |
+| 完成初始化的类 | 3,537 | 3,538 | 3,538 |
+| 初始化失败的类 | 2 | 2 | 2 |
+| 首个诊断编号 | 68072 | 68072 | 68072 |
+| 退出码 | 86 | 86 | 86 |
+
+每次运行都记录到 1,401 次原生内存分配和 1,401 次释放。三次均自然退出，未超时，未读取账号文件。服务端尚未就绪，未创建世界，未验证客户端启动。
+
+偏移 264、271 和 278 共用一张分派表。检查最终程序后确认四个实现中已有两个原生函数体，分别属于 `IdenticalMerger` 和 `IndirectMerger`。随后一起翻译了另外两个实现。`NonOverlappingMerger.getList()` 返回自身，`DiscreteCubeMerger.getList()` 读取字段后返回列表。两者都通过了两次汇编的目标文件一致性检查，7 个外部符号均能解析。这两个方法尚未链接到上述程序，也未执行。
+
 ## 同一接口的下一个实现（v1430）
 
 [接入 `NonOverlappingMerger.size()`](IMPLEMENTATION.md#复用已有接口分派表v1430) 后，三次独立的 Windows x64 原生进程都在隔离目录以 `nogui` 进入原版服务端 `Main`。三次均越过 `Shapes.joinUnoptimized` 的字节码偏移 132，随后在偏移 172 调用 `IndexMerger.size()` 时缺少 `IdenticalMerger.size()`。

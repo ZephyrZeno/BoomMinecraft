@@ -83,6 +83,86 @@ class Query(unittest.TestCase):
                 M.plan(method, self.fields, self.edge, self.site, self.allocation)
 
 
+class RetainedFieldQuery(unittest.TestCase):
+    def setUp(self):
+        Query.setUp(self)
+        self.bind_caller()
+
+    def bind_caller(self):
+        method = self.method
+        self.target = dict(UID=11, ClassID=3, Class='View', name='size', descriptor='()I', access=1,
+                           origin=dict(binary_name='View', sha256='f' * 64),
+                           Code_SHA256=method['Code_SHA256'], already_selected_Code=False)
+        self.location = dict(
+            original=dict(UID=14, ClassID=6, Code_length=33, already_selected_Code=True,
+                          origin=dict(sha256='b' * 64)),
+            operation=dict(pc=12, next=17, opcode=185, operand={'Interface': dict(constant=24, count=1)}),
+            member=dict(owner='Query', name='size', descriptor='()I', interface=True))
+        self.call = dict(caller=14, PC=12, end_PC=17, label='boom_batch_call_6_24_185', table=7)
+        self.caller_site = dict(caller_methods=[14, 19], caller_class=6, class_sha256='b' * 64,
+                                label=self.call['label'], opcode=185, constant=24, descriptor='()I',
+                                dispatch=dict(interface=True), table=7, resolved_method=55, diagnostic=None)
+        self.table = dict(id=7, resolved_method=55, interface=True, diagnostic=None,
+                          rows=[dict(receiver=2, target=None, error=13), dict(receiver=3, target=11, error=0)])
+
+    def plan(self):
+        return M.plan_from_dispatch(self.method, self.fields, self.edge, self.site, target=self.target,
+                                    location=self.location, incoming=self.call, caller_site=self.caller_site,
+                                    table=self.table)
+
+    def test_interface_receiver_and_multiple_fields(self):
+        self.assertEqual(self.plan(), Query.plan(self))
+        self.assertEqual(self.table['rows'][0], dict(receiver=2, target=None, error=13))
+
+    def test_one_field_no_allocation(self):
+        raw = bytes.fromhex('2a b40001 b900050100 ac')
+        self.method.update(Code_hex=raw.hex(), Code_SHA256=hashlib.sha256(raw).hexdigest(),
+                           emitted_PCs=[0, 1, 4, 9])
+        self.fields.pop()
+        self.edge.update(PC=4, end_PC=9)
+        self.edge['member']['owner'] = 'Outer'
+        self.bind_caller()
+        self.assertEqual([x['PC'] for x in self.plan()], [1, 4])
+
+    def test_wrong_call_position_on_shared_site(self):
+        self.call.update(PC=20, end_PC=25)
+        self.assertRaises(ValueError, self.plan)
+
+    def test_receiver_must_be_unique(self):
+        row = self.table['rows'].pop()
+        self.assertRaises(ValueError, self.plan)
+        self.table['rows'].extend([row, row])
+        self.assertRaises(ValueError, self.plan)
+
+    def test_error_or_another_implementation(self):
+        for target, error in [(None, 13), (11, 1), (12, 0)]:
+            self.table['rows'][1].update(target=target, error=error)
+            with self.subTest(target=target, error=error), self.assertRaises(ValueError):
+                self.plan()
+
+    def test_wrong_or_diagnostic_table(self):
+        for change in (dict(id=8), dict(resolved_method=54), dict(interface=False), dict(diagnostic=12)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.table = dict(self.table, **change)
+                self.plan()
+            self.bind_caller()
+
+    def test_different_code_or_source(self):
+        for change in (dict(Code_SHA256='d' * 64), dict(ClassID=4), dict(already_selected_Code=True),
+                       dict(origin=dict(binary_name='View', sha256='f' * 64, transformed=True))):
+            self.target.update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.plan()
+            self.bind_caller()
+
+    def test_changed_incoming_signature_or_constant(self):
+        self.location['member']['name'] = 'other'
+        self.assertRaises(ValueError, self.plan)
+        self.bind_caller()
+        self.location['operation']['operand']['Interface']['constant'] = 23
+        self.assertRaises(ValueError, self.plan)
+
+
 class Flow(unittest.TestCase):
     def setUp(self):
         # Synthetic two-field method with a common exception target after the query.

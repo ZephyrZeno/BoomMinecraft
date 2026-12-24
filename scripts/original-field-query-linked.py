@@ -14,6 +14,48 @@ require = STEPS.require
 
 def plan(method, fields, edge, site, allocation):
     """Bind a queued method to the allocated class, field types and final interface."""
+    require(all(allocation[k] == v for k, v in (
+        ('target_type', method['Class']), ('target_sha256', method['Class_SHA256']),
+        ('label', 'boom_object_new'))), 'View allocation differs from query class')
+    return _plan(method, fields, edge, site, allocation['target_name'])
+
+
+def plan_from_dispatch(method, fields, edge, site, *, target, location, incoming, caller_site, table):
+    """Check a retained interface call and its concrete receiver before following the fields."""
+    uid, cid = method['UID'], method['Class']
+    original, instruction, member = (location[k] for k in ('original', 'operation', 'member'))
+    origin = target['origin']
+    require(target['UID'] == uid and target['ClassID'] == cid
+            and origin['binary_name'] == target['Class'] and origin['sha256'] == method['Class_SHA256']
+            and not origin.get('generated') and not origin.get('transformed')
+            and all(target[k] == method[k] for k in ('name', 'descriptor', 'access', 'Code_SHA256'))
+            and not target['already_selected_Code'] and original['already_selected_Code'],
+            'Different original caller or query implementation')
+    require(instruction['opcode'] == caller_site['opcode'] == 185
+            and instruction['operand'] == {'Interface': {'constant': caller_site['constant'], 'count': 1}}
+            and member['interface'] is True and member['name'] == method['name']
+            and member['descriptor'] == caller_site['descriptor'] == method['descriptor']
+            and incoming['PC'] == instruction['pc']
+            and incoming['end_PC'] == instruction['next'] == incoming['PC'] + 5
+            and 0 <= incoming['PC'] < incoming['end_PC'] < original['Code_length'],
+            'Different invokeinterface instruction or signature')
+    require(incoming['caller'] == original['UID'] and caller_site['caller_methods'].count(original['UID']) == 1
+            and original['ClassID'] == caller_site['caller_class']
+            and original['origin']['sha256'] == caller_site['class_sha256']
+            and incoming['label'] == caller_site['label']
+            == f"boom_batch_call_{original['ClassID']}_{caller_site['constant']}_185"
+            and caller_site['dispatch']['interface'] is True and caller_site['diagnostic'] is None
+            and incoming['table'] == caller_site['table'] == table['id']
+            and caller_site['resolved_method'] == table['resolved_method']
+            and table['interface'] is True and table['diagnostic'] is None,
+            'Different retained interface site or table')
+    receivers = [row for row in table['rows'] if row['receiver'] == cid]
+    require(len(receivers) == 1 and receivers[0]['target'] == uid and receivers[0]['error'] == 0,
+            'Expected one concrete receiver mapped to the original query')
+    return _plan(method, fields, edge, site, target['Class'])
+
+
+def _plan(method, fields, edge, site, owner):
     code = bytes.fromhex(method['Code_hex'])
     uid, cid = method['UID'], method['Class']
     pc = 1 + 3 * len(fields)
@@ -24,10 +66,6 @@ def plan(method, fields, edge, site, allocation):
             and len(code) == pc + 6 and code[0] == 42 and code[pc] == 185
             and code[-3:] == b'\x01\x00\xac' and hashlib.sha256(code).hexdigest() == method['Code_SHA256'],
             'Expected an instance query with one operand slot')
-    require(all(allocation[k] == v for k, v in (
-        ('target_type', cid), ('target_sha256', method['Class_SHA256']), ('label', 'boom_object_new'))),
-        'View allocation differs from query class')
-    owner = allocation['target_name']
     for offset, row in enumerate(fields):
         pos = 1 + 3 * offset
         field = row['field']
@@ -96,6 +134,16 @@ def _flow(body, start, uid, spans, steps, materialize):
 
 def verify(image, symbols, material, method, assembly, fields, edge, site, allocation):
     calls = plan(method, fields, edge, site, allocation)
+    return _verify(image, symbols, material, method, assembly, calls)
+
+
+def verify_from_dispatch(image, symbols, material, method, assembly, fields, edge, site, **dispatch):
+    """Verify the linked implementation without assuming where its receiver was allocated."""
+    calls = plan_from_dispatch(method, fields, edge, site, **dispatch)
+    return _verify(image, symbols, material, method, assembly, calls)
+
+
+def _verify(image, symbols, material, method, assembly, calls):
     steps = STEPS.verify(image, symbols, material, method, assembly, calls)
     uid = method['UID']
     start = symbols[f'boom_m{uid}_body']
