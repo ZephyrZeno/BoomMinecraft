@@ -71,7 +71,7 @@ def project(caller, getter, classes, blobs, directory):
     return field
 
 
-def _receiver_source(method, cls, blob):
+def _receiver_source(method, cls, blob, *, sources=None):
     """Require the original declaring class and an exact no-argument return of this."""
     slot = method['declared_slot']
     origin = cls['origin']
@@ -86,8 +86,17 @@ def _receiver_source(method, cls, blob):
     item = owner.methods[slot]
     require(item['name'] == method['name'] and not item['name'].startswith('<')
             and item['access'] == method['access'] and not item['access'] & 0x528
-            and item['descriptor'] == method['descriptor'] == '()L' + owner.name + ';',
-            'Expected an instance method returning its declaring type')
+            and item['descriptor'] == method['descriptor'] and item['descriptor'].startswith('()'),
+            'Expected an instance method without parameters')
+    result = item['descriptor'][2:]
+    declared = 'L' + owner.name + ';'
+    if result != declared:
+        # A method can return this as a superclass or interface. Resolve both
+        # names in the defining loader, including the original class itself.
+        loader = origin.get('loader')
+        require(sources is not None and loader is not None and sources.lookup(loader, owner.name) == cls
+                and GETTER.GETTER.valid_return(declared, result, sources=sources, loader=loader),
+                'Receiver is not assignable to the declared return type')
     code = owner.code(item)
     require(code and code['bytes'] == b'\x2a\xb0' and method['Code_hex'] == code['bytes'].hex()
             and sha256(code['bytes']).hexdigest() == method['Code_SHA256']
@@ -230,9 +239,9 @@ def _object_frames(image, record):
     return material
 
 
-def verify_receiver(image, symbols, record, method, assembly, cls, blob):
+def verify_receiver(image, symbols, record, method, assembly, cls, blob, *, sources=None):
     """Check the instance entry and the full-width path from argument zero through areturn."""
-    _receiver_source(method, cls, blob)
+    _receiver_source(method, cls, blob, sources=sources)
     material = _object_frames(image, record)
     frames = {lo: hi for lo, hi, _ in material['runtime_functions']}
     require(len(frames) == len(material['runtime_functions']), 'Duplicate receiver frame')

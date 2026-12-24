@@ -1,5 +1,20 @@
 # 原生服务端启动记录
 
+## 按下标读取坐标（v1432）
+
+[接入两个 `getList()` 实现](IMPLEMENTATION.md#验证返回接口类型的对象引用v1432) 后，三次独立的 Windows x64 无账号启动均在隔离目录以 `nogui` 进入原版服务端 `Main`。程序越过了 `Shapes.joinUnoptimized` 的字节码偏移 264，在 `Shapes.createIndexMerger` 的偏移 70 调用 `DoubleList.getDouble(int)` 时停在 `NonOverlappingMerger.getDouble(int)`。
+
+| 检查项 | 第一次 | 第二次 | 第三次 |
+| --- | --- | --- | --- |
+| 完成初始化的类 | 3,537 | 3,537 | 3,538 |
+| 初始化失败的类 | 2 | 2 | 2 |
+| 首个诊断编号 | 68071 | 68071 | 68071 |
+| 退出码 | 86 | 86 | 86 |
+
+每次记录到 1,401 次原生内存分配和 1,401 次释放。三次均自然退出，未超时，未读取账号文件。服务端尚未就绪，未创建世界，未验证客户端启动。
+
+随后已将 `NonOverlappingMerger.getDouble(int)` 翻译成汇编，两次汇编的目标文件通过一致性检查。该方法在偏移 5 和 33 读取列表长度，在偏移 18 和 39 读取坐标值。两张分派表都已存在，9 个外部符号中已有 8 个能解析。读取坐标的两处调用还缺共用的汇编入口 `boom_batch_call_33222_71_185`，因此该方法尚未链接或执行。
+
 ## 读取合并后的坐标列表（v1431）
 
 [接入 `IdenticalMerger.size()`](IMPLEMENTATION.md#通过接口分派验证字段读取v1431) 后，三个独立的 Windows x64 原生进程均在隔离目录以 `nogui` 进入原版服务端 `Main`。三次均越过 `Shapes.joinUnoptimized` 的字节码偏移 172，在偏移 264 首次调用 `IndexMerger.getList()` 时停在 `NonOverlappingMerger.getList()`。

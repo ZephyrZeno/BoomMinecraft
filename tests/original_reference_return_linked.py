@@ -2,6 +2,7 @@
 from hashlib import sha256
 from struct import pack
 import unittest
+from unittest.mock import Mock
 
 from original_static_int_linked import reference_sample
 from original_static_lambda import load
@@ -12,7 +13,7 @@ VALUE = 'Lpkg/Value;'
 
 
 def method_class(cid, uid, name, method, target, member, *, field=False, descriptor=VALUE,
-                 tag=None, access=None, last=176, receiver=False):
+                 tag=None, access=None, last=176, receiver=False, result=VALUE):
     """Generate a class with one method returning this or using constant 6."""
     def utf(text):
         return pack('>BH', 1, len(text)) + text.encode('ascii')
@@ -20,7 +21,7 @@ def method_class(cid, uid, name, method, target, member, *, field=False, descrip
     tag = (9 if field else 10) if tag is None else tag
     access = (9 if field else 1) if access is None else access
     locals_count = 0 if field else 1
-    typ = '()' + VALUE
+    typ = '()' + result
     pool = (utf(target) + pack('>BH', 7, 1) + utf(member) + utf(descriptor if field else typ)
             + pack('>BHH', 12, 3, 4) + pack('>BHH', tag, 2, 5) + utf(name)
             + pack('>BH', 7, 7) + utf('java/lang/Object') + pack('>BH', 7, 9)
@@ -244,8 +245,57 @@ class ReceiverReturn(unittest.TestCase):
         offset = rva - self.start + 2
         return (self.entry + self.body)[offset:offset+size]
 
-    def verify(self):
-        return R.verify_receiver(self, self.symbols, self.record, self.method, self.assembly, self.cls, self.blob)
+    def verify(self, **kwargs):
+        return R.verify_receiver(self, self.symbols, self.record, self.method, self.assembly,
+                                 self.cls, self.blob, **kwargs)
+
+    def widened(self, result=VALUE):
+        self.method, self.cls, self.blob = method_class(
+            1, 10, 'pkg/Child', 'self', 'pkg/Reader', 'unused', receiver=True, result=result)
+        self.method.update(bindings=[], deferred_types=[])
+        sources = Mock(spec=['lookup', 'assignable'])
+        sources.lookup.return_value = self.cls
+        sources.assignable.return_value = True
+        return sources
+
+    def test_widened_uses_defining_loader(self):
+        sources = self.widened()
+        result = self.verify(sources=sources)
+        sources.lookup.assert_called_once_with('example', 'pkg/Child')
+        sources.assignable.assert_called_once_with('example', 'Lpkg/Child;', VALUE)
+        self.assertEqual(result['receiver']['result_bits'], 64)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_widened_unrelated_type(self):
+        sources = self.widened()
+        sources.assignable.return_value = False
+        self.assertRaises(ValueError, self.verify, sources=sources)
+
+    def test_widened_other_definition(self):
+        sources = self.widened()
+        for owner in (None, dict(self.cls, id=2), dict(self.cls, origin=dict(self.cls['origin'], loader='other'))):
+            with self.subTest(owner=owner):
+                sources.lookup.return_value = owner
+                self.assertRaises(ValueError, self.verify, sources=sources)
+        sources.assignable.assert_not_called()
+
+    def test_widened_missing_loader(self):
+        sources = self.widened()
+        del self.cls['origin']['loader']
+        self.assertRaises(ValueError, self.verify, sources=sources)
+        sources.lookup.assert_not_called()
+
+    def test_widened_invalid_result(self):
+        for result in ('I', 'V', '[Lpkg/Value;', 'Lpkg/Value', 'Lpkg/Value;I'):
+            with self.subTest(result=result):
+                sources = self.widened(result)
+                self.assertRaises(ValueError, self.verify, sources=sources)
+                sources.assignable.assert_not_called()
+
+    def test_widened_wrong_return_spill(self):
+        sources = self.widened()
+        self.body[self.body.index(bytes.fromhex('488b8424 00010000'))] = 0x40
+        self.assertRaises(ValueError, self.verify, sources=sources)
 
     def test_returns_original_receiver(self):
         result = self.verify()
