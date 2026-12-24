@@ -17,6 +17,7 @@ def _load(name):
 
 D = _load('original-entry-diagnostic-batch')
 STATIC = _load('normal-lambda-static-inventory-source')
+PRIMITIVE = _load('normal-lambda-static-primitive-sam-source')
 PRIVATE = _load('normal-lambda-private-interface-source')
 CLOCK = _load('normal-lambda-system-clock')
 INTEGER = _load('original-integer-function')
@@ -117,6 +118,25 @@ def _kind(calls):
     return PRIVATE_KIND if calls[0]['contract'].get('rule') == PRIVATE.RULE else STATIC_KIND
 
 
+def _predicate(sources, host, raw, cp, symbol):
+    """Select by the erased SAM, independently of the types of captured values."""
+    if symbol['bootstrap'].get('owner') != STATIC.C.BOOTSTRAP:
+        return None
+    args = symbol['arguments']
+    if len(args) != 3:
+        return None
+    parameters, result = STATIC.C.P.signature(STATIC.C.method_type(raw, args[0]))
+    if result != 'Z' or not parameters or any(t not in ('I', 'Z') for t in parameters):
+        return None
+    handle = STATIC.C.handle(raw, args[1])
+    if handle['reference_kind'] != 6 or handle['interface'] or not handle['descriptor'].endswith(')Z'):
+        return None
+    plan = PRIMITIVE.site(sources, host, cp)
+    PRIMITIVE.verify_contract(sources, plan)
+    require(PRIMITIVE.exact_predicate(plan), 'Expected an exact primitive predicate')
+    return plan
+
+
 def _calls(sources, selection, uid, pc):
     selected = selection['selected_methods']
     require(str(uid) in selected, 'Original caller must already be selected')
@@ -156,6 +176,8 @@ def _calls(sources, selection, uid, pc):
             INTEGER.verify_contract(sources, contract)
         elif not result:
             contract = _private_interface(sources, host, raw, cp)
+        if contract is None:
+            contract = _predicate(sources, host, raw, cp, symbol)
         if contract is None:
             contract = STATIC.site(sources, host, cp)
             STATIC.verify_contract(sources, contract)
@@ -229,7 +251,62 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
                 selected_caller_not_misclassified_as_missing_Code=True, full_game_ready=False)
 
 
-def _implementations(sources, selection, stop):
+def _nested_predicates(sources, selection, contracts, targets, limit):
+    """Walk same-interface predicate bodies. Only the entry factory has a runtime witness."""
+    queue = [p for p in contracts if PRIMITIVE.exact_predicate(p)]
+    seen, nested = set(), []
+    for parent in queue:
+        member = parent['implementation_member']
+        uid = member['method']
+        if uid not in targets:
+            continue
+        caller = targets[uid]
+        key = uid, parent['interface']['class_id'], parent['sam_name'], parent['sam_descriptor']
+        if key in seen:
+            continue
+        seen.add(key)
+        host = sources.classes[caller['ClassID']]
+        current, raw, body = D.CODE._method(sources, host, host['method_ids'].index(uid),
+                                             selection['selected_methods'])
+        require(current == caller and body is not None, 'Changed predicate implementation')
+        for op in D.CODE.IR.stream(body['bytes']):
+            if op['opcode'] != 186:
+                continue
+            cp = op['operand']['Constant']
+            symbol = raw.symbol(cp)['InvokeDynamic']
+            if (symbol['name'] != parent['sam_name'] or symbol['bootstrap'] != parent['bootstrap']
+                    or STATIC.C.P.signature(symbol['descriptor'])[1] != 'L' + parent['interface']['name'] + ';'):
+                continue
+            at = op['pc']
+            require(op['next'] == at + 5 and body['bytes'][at:at+5] == b'\xba' + cp.to_bytes(2, 'big') + b'\0\0',
+                    'Malformed nested predicate instruction')
+            plan = _predicate(sources, host, raw, cp, symbol)
+            require(plan and plan['interface'] == parent['interface']
+                    and plan['sam_descriptor'] == parent['sam_descriptor']
+                    and plan['binding_label'] == f"boom_batch_call_{host['id']}_{cp}_186"
+                    and plan['source_instruction'] == dict(method=uid, pc=at, name=caller['name'],
+                        descriptor=caller['descriptor'], code_sha256=caller['Code_SHA256']),
+                    'Different nested predicate or caller')
+            target = plan['implementation_member']
+            owner = sources.classes[target['class_id']]
+            target_id = target['method']
+            require(owner['method_ids'].count(target_id) == 1, 'Ambiguous nested predicate target')
+            item, _, code = D.CODE._method(sources, owner, owner['method_ids'].index(target_id),
+                                           selection['selected_methods'])
+            require(code and item['access'] & 8 and item['access'] == target['access']
+                    and item['origin']['sha256'] == target['class_sha256']
+                    and item['Code_SHA256'] == target['code_sha256']
+                    and (item['name'], item['descriptor']) == (target['name'], target['descriptor']),
+                    'Different nested predicate implementation')
+            if not item['already_selected_Code']:
+                require(targets.setdefault(target_id, item) == item and len(targets) <= limit,
+                        'Conflicting predicate method or exceeded method limit')
+                queue.append(plan)
+            nested.append(dict(caller=uid, operation=op, contract=plan, observed=False))
+    return nested
+
+
+def _implementations(sources, selection, stop, limit):
     require(stop['verified'] and stop['next_source_kind'] in (STATIC_KIND, PRIVATE_KIND, INTEGER_KIND)
             and stop['target'] is None and not stop['next_is_original_Java_Code_gap'],
             'A verified factory stop is required')
@@ -292,7 +369,8 @@ def _implementations(sources, selection, stop):
                 and method['origin']['sha256'] == member['class_sha256'], 'Different implementation body')
         if not method['already_selected_Code']:
             require(targets.setdefault(uid, method) == method, 'Conflicting implementation identity')
-    return list(targets.values())
+    nested = _nested_predicates(sources, selection, [call['contract'] for call in calls], targets, limit)
+    return list(targets.values()), nested
 
 
 def _inherited_dependency(site, groups, implementations):
@@ -320,7 +398,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
     """Walk direct and retained virtual edges from distinct implementation IDs."""
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
             'Full dispatch and a positive compiler budget required')
-    roots = _implementations(sources, selection, stop)
+    roots, nested = _implementations(sources, selection, stop, max_methods)
     if not roots:
         # Retained Java bodies and registered native entries need no bytecode replay.
         plans = [r['contract'] for r in stop['factories']]
@@ -378,6 +456,13 @@ def prepare(sources, selection, stop, *, max_methods=512):
                      class_sha256=m['origin']['sha256'], code_sha256=m['Code_SHA256'])
                 for m in batch['original_method_roots']]
     require(len(requests) == len(visited) and set(extra) <= visited, 'Missing or duplicate dependency')
+    if nested:
+        edges = {(r['caller'], r['PC']): r for r in batch['calls'] if r['kind'] == 'invokedynamic'}
+        for child in nested:
+            op = child['operation']
+            edge = edges.get((child['caller'], op['pc']))
+            require(edge and edge['operand'] == op['operand'], 'Missing nested predicate edge')
+        batch['nested_factories'] = nested
     return dict(batch, implementation_ids=[m['UID'] for m in roots], additional_virtual_ids=list(extra),
                 virtual_sites=sites, dispatch_sources=evidence, dispatch_rows_pruned=False, compiler_requests=requests,
                 inherited_final_calls=finals, dispatch_emitted=False,

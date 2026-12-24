@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now compares shape coordinate lists and stops at `IndirectMerger.size()` when reading the size of the merged result.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now reads the merged coordinate count and stops when `BitSetDiscreteVoxelShape.join` creates its first callback.
 
 ## Documentation (Chinese)
 

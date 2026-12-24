@@ -1,5 +1,18 @@
 # 原生服务端启动记录
 
+## 合并离散体素形状（v1425）
+
+[本次构建](IMPLEMENTATION.md#读取合并结果并展开嵌套回调v1425)三次均以 `nogui` 进入原版服务端 `Main`。床方块初始化通过了合并坐标数量的读取，在 `BitSetDiscreteVoxelShape.join` 偏移 82 处尝试创建 `IndexMerger.IndexConsumer` 回调时停止。
+
+| 检查项 | 第一次 | 第二次 | 第三次 |
+| --- | --- | --- | --- |
+| 完成初始化的类 | 3,535 | 3,535 | 3,534 |
+| 初始化失败的类 | 2 | 2 | 2 |
+| 首个诊断编号 | 3887 | 3887 | 3887 |
+| 退出码 | 86 | 86 | 86 |
+
+每次运行的原生内存记录均显示分配和释放各 1,401 次。运行记录只确认了首层工厂调用。另两层回调来自字节码分析，需将新增类、方法和分派记录接入程序后重新启动验证。服务端尚未就绪，未创建世界，未验证客户端启动。
+
 ## 读取合并后的坐标数量（v1424）
 
 [本次构建](IMPLEMENTATION.md#自动展开列表比较的启动依赖v1424)在三次独立的无账号 `nogui` 测试中都进入了原版服务端 `Main`，通过 `java.util.Objects.equals` 对 `DoubleArrayList.equals(Object)` 的调用。床方块初始化继续到 `Shapes.joinUnoptimized` 偏移 132 处的 `IndexMerger.size()`，三次均停在 `IndirectMerger.size()` 的诊断入口。

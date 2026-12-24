@@ -503,5 +503,129 @@ class LambdaEntry(unittest.TestCase):
         self.assertRaises(ValueError, self.inherited_plan, corrupt_table=True)
 
 
+class NestedPredicates(unittest.TestCase):
+    """Keep the original instruction, Code and entry walkers active across three lambdas."""
+
+    def setUp(self):
+        self.host = dict(id=0, name='p/Host', access=1, method_ids=[10, 11, 12, 13],
+                         origin=dict(loader='vanilla-application', sha256='a' * 64))
+        self.classes = [self.host]
+        self.bodies = [bytes.fromhex(hexcode) for hexcode in (
+            '01ba0009000057b1', '1bba000a00005704ac', '1bba000b00005704ac', '03ac')]
+        self.methods = [dict(name='run', descriptor='()V', access=9)]
+        self.plans, self.symbols = {}, {}
+        for i, capture in enumerate(('Ljava/lang/Object;', 'I', 'I')):
+            cp, label = i + 9, 'run' + str(i)
+            sam, desc = '(III)Z', '(' + capture + 'III)Z'
+            self.methods.append(dict(name=label, descriptor=desc, access=0x100a))
+            handle = dict(owner='p/Host', reference_kind=6, name=label, descriptor=desc, interface=False)
+            impl = dict(handle, method=11+i, class_id=0, access=0x100a, class_sha256='a' * 64,
+                        code_sha256=sha256(self.bodies[i+1]).hexdigest())
+            source = dict(method=10+i, pc=1, name=self.methods[i]['name'], descriptor=self.methods[i]['descriptor'],
+                          code_sha256=sha256(self.bodies[i]).hexdigest())
+            bootstrap = dict(owner=M.STATIC.C.BOOTSTRAP, name='metafactory')
+            factory = '(' + capture + ')Lp/Check;'
+            self.symbols[cp] = dict(name='test', descriptor=factory, bootstrap=bootstrap, arguments=[1, 2, 1])
+            self.plans[cp] = dict(rule=M.PRIMITIVE.E.RULE, primitive_type_adaptation='exact_descriptor_identity_only',
+                sam_arguments=['I'] * 3, instantiated_arguments=['I'] * 3, sam_result='Z', instantiated_result='Z',
+                implementation_result='Z', implementation_arguments=[capture] + ['I'] * 3,
+                captures=[capture], capture_layout=M.PRIMITIVE.E.capture_layout([capture]),
+                sam_descriptor=sam, instantiated_descriptor=sam, sam_name='test', factory_descriptor=factory,
+                interface=dict(class_id=1, name='p/Check'), bootstrap=bootstrap, source_instruction=source,
+                implementation=handle, implementation_member=impl, constant=cp, binding_label=f'boom_batch_call_0_{cp}_186',
+                ordinary_target=dict(class_sha256='a' * 64, CallerSensitive=False, signature_polymorphic=False))
+        self.selection = dict(dispatch_rows_pruned=False, selected_methods={'10': self.selected(0)})
+        self.report = bytearray(576)
+        struct.pack_into('<2I', self.report, 0, 0x52454d56, 14)
+        struct.pack_into('<6I', self.report, 12, 0xb001, 1, 10, 0, 2, 55)
+        struct.pack_into('<I', self.report, 312, 55)
+        self.obs = dict(verified=True, natural_termination=True, timed_out=False, process_exit=86,
+                        main_source_row=55, first_diagnostic_row=55, context_row_drops=0, Main_stages=[1, 1, 0],
+                        actual_build='image', actual_PE='linked', execution='run',
+                        original_Context=dict(kind=0xb001, UID=10, PC=1, depth=0))
+        # Only the source parser is substituted. Descriptor, capture layout, method and PC checks still run.
+        for p in (patch.object(M.Q.V.I, '_cache', return_value={}),
+                  patch.object(M.PRIMITIVE, 'site', side_effect=lambda _, host, cp: deepcopy(self.plans[cp])),
+                  patch.object(M.PRIMITIVE, 'verify_contract', return_value=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def selected(self, index):
+        m = self.methods[index]
+        return dict(class_id=0, name=m['name'], descriptor=m['descriptor'],
+                    source_sha256='a' * 64, code_sha256=sha256(self.bodies[index]).hexdigest())
+
+    def raw(self, cls):
+        return SimpleNamespace(name=cls['name'], access=1, methods=self.methods,
+                               symbol=lambda cp: dict(InvokeDynamic=self.symbols[cp]),
+                               cp=[None, (16, 3), (15, (6, 4))], text=lambda _: '(III)Z',
+                               member=lambda _: dict(interface=False, descriptor='(IIII)Z'),
+                               code=lambda m: dict(bytes=self.bodies[self.methods.index(m)]))
+
+    def lookup(self, loader, name):
+        return self.host if (loader, name) == ('vanilla-application', 'p/Host') else None
+
+    def resolve(self):
+        return M.resolve(self.report, self.obs, 'receipt', dict(role='remaining-original-diagnostics'),
+                         stub(55, 9), self, self.selection)
+
+    def prepare(self, limit=3):
+        return M.prepare(self, self.selection, self.resolve(), max_methods=limit)
+
+    def test_reference_capture_and_two_nested_scalar_captures(self):
+        before = deepcopy(self.selection)
+        stop = self.resolve()
+        self.assertEqual([f['contract']['constant'] for f in stop['factories']], [9])
+        self.assertFalse(stop['implementation_observed'])
+        batch = M.prepare(self, self.selection, stop)
+        self.assertEqual(batch['implementation_ids'], [11, 12, 13])
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [11, 12, 13])
+        self.assertEqual([(r['caller'], r['contract']['constant'], r['observed']) for r in batch['nested_factories']],
+                         [(11, 10, False), (12, 11, False)])
+        self.assertFalse(batch['execution_inferred'] or batch['factories_installed'])
+        self.assertEqual(self.selection, before)
+
+    def test_nested_body_counts_toward_limit(self):
+        self.assertRaises(ValueError, self.prepare, 2)
+
+    def test_preselected_inner_target_keeps_factory_dependency(self):
+        self.selection['selected_methods']['13'] = self.selected(3)
+        batch = self.prepare(2)
+        self.assertEqual(batch['implementation_ids'], [11, 12])
+        self.assertEqual(len(batch['nested_factories']), 2)
+
+    def test_changed_inner_body_rejected(self):
+        self.bodies[3] = bytes.fromhex('04ac')
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_changed_caller_pc_rejected(self):
+        self.plans[10]['source_instruction']['pc'] = 2
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_different_interface_identity_rejected(self):
+        self.plans[11]['interface']['class_id'] = 2
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_different_capture_layout_rejected(self):
+        self.plans[10]['capture_layout']['fields'][0]['offset'] += 8
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_unrelated_invocation_is_not_a_predicate_dependency(self):
+        self.symbols[10]['name'] = 'different'
+        batch = self.prepare()
+        self.assertEqual(batch['implementation_ids'], [11])
+        self.assertNotIn('nested_factories', batch)
+        self.assertEqual(batch['calls'][0]['kind'], 'invokedynamic')
+
+    def test_replay_cannot_drop_inner_factory(self):
+        stop, batch = self.resolve(), self.prepare()
+        batch['nested_factories'].pop()
+        with patch.object(M.D.REPLAY, '_compile_rows') as emit:
+            self.assertRaises(ValueError, M.compile_batch, stop, batch, report=self.report, observation=self.obs,
+                              receipt='receipt', owner=dict(role='remaining-original-diagnostics'), assembly=stub(55, 9),
+                              sources=self, selection=self.selection)
+        emit.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

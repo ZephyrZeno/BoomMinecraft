@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过形状坐标列表的相等性比较，当前在读取合并结果的大小时停在 `IndirectMerger.size()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已能读取合并后的坐标数量，当前在 `BitSetDiscreteVoxelShape.join` 创建首层回调时停止。
 
 ## 文档
 
