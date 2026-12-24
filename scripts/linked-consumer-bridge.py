@@ -209,6 +209,39 @@ def _callback_exit(cursor, symbols, method):
     return leave
 
 
+def verify_initializer_predicate(image, symbols, spec, edges):
+    """Follow exact I/Z arguments and a boolean return across one static interface call."""
+    method, target, args = spec['method'], spec['target'], spec['arguments']
+    _need(1 <= len(args) <= 15 and all(arg in ('I', 'Z') for arg in args),
+          'Expected exact int or boolean arguments')
+    # Each generated iload has a one-byte local index. invokestatic occupies three bytes.
+    invoke_pc = 2 * len(args)
+    pcs = [*range(0, invoke_pc, 2), invoke_pc, invoke_pc + 3]
+    cursor = _frame(image, symbols, method, pcs)
+    for index, arg in enumerate(args):
+        cursor.take(_pc(method, pcs[index]))
+        # Value slot zero holds the receiver. The static implementation takes no receiver.
+        cursor.take(bytes.fromhex('418b4424') + bytes([8 * (index + 1)]))
+        cursor.take(bytes.fromhex('83e001' if arg == 'Z' else '8bc0'))
+        cursor.take(_write_arg(index))
+    cursor.take(_pc(method, invoke_pc))
+    matching = [edge for edge in edges if edge['caller'] == method]
+    _need(len(matching) == 1 and matching[0]['callee'] == f'boom_m{target}',
+          'Expected one predicate call to the selected implementation')
+    member = dict(method=target, class_id=spec['owner'])
+    factory = dict(edges=[dict(matching[0], callee=target)])
+    errors = []
+    ensure, call, dest = _static_call(cursor, symbols, method, member, factory, errors)
+    cursor.take(bytes.fromhex('83e001 4889842440010000'))
+    cursor.take(_pc(method, invoke_pc + 3))
+    _cleanup(cursor, errors)
+    leave = _callback_exit(cursor, symbols, method)
+    return dict(verified=True, method=method, target=target, arguments=args, result='Z',
+                call_PC=invoke_pc, return_PC=invoke_pc + 3, ensure_RVA=ensure,
+                call_RVA=call, target_RVA=dest, leave_RVA=leave,
+                failure_branches=len(errors), execution_inferred=False)
+
+
 def verify_long_unary(image, symbols, record, bindings, factory):
     """Bind the linked lload, invokestatic and lreturn to an exact long callback."""
     p = record['contract']

@@ -1,4 +1,4 @@
-"""x64 calling convention and cleanup checks for an exact static (J)J target."""
+"""x64 calling convention and cleanup checks for scalar callback bridges."""
 from struct import pack, pack_into
 import unittest
 
@@ -7,7 +7,7 @@ from original_long_unary import batch
 
 
 class UnaryFrame(Frame):
-    def __init__(self, *, handler=False):
+    def __init__(self, *, handler=False, predicate=''):
         self.start, self.flags = 0x1800, 0x60000020
         self.record = batch()[0][0]
         self.record['methods'][2]['code_length'] = 6
@@ -43,25 +43,39 @@ class UnaryFrame(Frame):
                 branches.append(len(self.code))
                 emit('00')
 
-        if not handler:
-            pc(0)
-        emit('498b442408', 'input')
-        emit('4889442440', 'argv')
-        if handler:
-            emit('498b442410', 'throwable')
-            emit('4889442448', 'argv2')
-        pc(4 if handler else 2)
+        if predicate:
+            self.spec = dict(method=42, target=13, owner=4, arguments=list(predicate))
+            for n, arg in enumerate(predicate):
+                pc(2 * n)
+                emit('418b4424' + pack('B', 8 * (n + 1)).hex(), f'input{n}')
+                emit('83e001' if arg == 'Z' else '8bc0', f'width{n}')
+                offset = 64 + 8 * n
+                store = '48894424' + pack('B', offset).hex() if offset < 128 else '48898424' + pack('<I', offset).hex()
+                emit(store, f'argv{n}')
+            pc(2 * len(predicate))
+        else:
+            if not handler:
+                pc(0)
+            emit('498b442408', 'input')
+            emit('4889442440', 'argv')
+            if handler:
+                emit('498b442410', 'throwable')
+                emit('4889442448', 'argv2')
+            pc(4 if handler else 2)
         ref('488d0d', 'boom_class4')
         emit('488bd3')
         ref('e8', 'boom_class_ensure32')
         status()
         emit('488bcb 488d542440')
         call = ref('e8', 'boom_m13')
-        self.factory = dict(edges=[dict(caller=42, callee=13, call_RVA=call, target_RVA=0x900)])
+        callee = 'boom_m13' if predicate else 13
+        self.factory = dict(edges=[dict(caller=42, callee=callee, call_RVA=call, target_RVA=0x900)])
         status()
+        if predicate:
+            emit('83e001', 'result')
         if not handler:
             emit('4889842440010000', 'save')
-        pc(7 if handler else 5)
+        pc(2 * len(predicate) + 3 if predicate else (7 if handler else 5))
         emit('eb1a c70307000000 eb06 c70304000000', 'done')
         for site in branches:
             pack_into('<b', self.code, site, len(self.code) - site - 1)
@@ -72,6 +86,54 @@ class UnaryFrame(Frame):
 
     def verify(self):
         return bridge.verify_long_unary(self, self.symbols, self.record, self.bindings, self.factory)
+
+
+class LinkedInitializerPredicate(unittest.TestCase):
+    @staticmethod
+    def verify(frame):
+        return bridge.verify_initializer_predicate(frame, frame.symbols, frame.spec, frame.factory['edges'])
+
+    def test_argument_widths_slot_order_and_call_positions(self):
+        for args in ('I', 'ZZ', 'IZI', 'Z' * 15):
+            with self.subTest(args=args):
+                proof = self.verify(UnaryFrame(predicate=args))
+                self.assertEqual(proof['arguments'], list(args))
+                self.assertEqual(proof['call_PC'], 2 * len(args))
+                self.assertEqual(proof['return_PC'], 2 * len(args) + 3)
+                self.assertEqual((proof['target'], proof['result'], proof['failure_branches']), (13, 'Z', 6))
+                self.assertFalse(proof['execution_inferred'])
+
+    def test_reject_changed_mask_slot_pc_or_cleanup(self):
+        for key, delta in [('input0', 4), ('width0', 2), ('input1', 4), ('argv1', 4),
+                           ('pc2', 7), ('result', 2), ('save', 4), ('pc7', 7),
+                           ('context_restore', 2), ('restore', 1)]:
+            frame = UnaryFrame(predicate='ZZ')
+            frame.code[frame.offsets[key] + delta] ^= 1
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.verify(frame)
+
+    def test_reject_wrong_owner_target_or_invocation(self):
+        for key in ('boom_class4', 'boom_m13', 'boom_class_ensure32', 'boom_trace_leave'):
+            frame = UnaryFrame(predicate='IZ')
+            frame.symbols[key] += 1
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.verify(frame)
+        for key, value in [('callee', 'boom_m14'), ('target_RVA', 0), ('call_RVA', 0)]:
+            frame = UnaryFrame(predicate='ZZ')
+            frame.factory['edges'][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.verify(frame)
+        frame = UnaryFrame(predicate='ZZ')
+        frame.factory['edges'] *= 2
+        with self.assertRaises(ValueError):
+            self.verify(frame)
+
+    def test_every_failure_must_use_the_same_cleanup(self):
+        for i in range(6):
+            frame = UnaryFrame(predicate='ZZ')
+            frame.code[frame.branches[i]] += 1
+            with self.subTest(branch=i), self.assertRaises(ValueError):
+                self.verify(frame)
 
 
 class LinkedUnary(unittest.TestCase):

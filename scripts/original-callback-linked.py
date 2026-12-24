@@ -264,11 +264,26 @@ def _tables(records, declarations, changes, inherited, selected, before, after, 
     return list(tables.values())
 
 
+def _initializer_predicate(record):
+    """Bind a generated predicate to the exact static member of its initializing interface."""
+    p = record['contract']
+    require(p.get('sam_result') == 'Z' and META.M.STATIC.F.OLD.F.interface_initializer_callback(p),
+            'Expected a noncapturing interface initializer predicate')
+    bridge, member = record['methods'][2], p['implementation_member']
+    args = p['sam_arguments']
+    require((bridge['name'], bridge['descriptor']) == (p['sam_name'], p['sam_descriptor'])
+            and bridge['class_id'] == record['type_id'] and bridge['code_length'] == 2 * len(args) + 4
+            and bridge['id'] != member['method'] and record['layout']['fields'] == [],
+            'Different initializer predicate bridge')
+    return dict(method=bridge['id'], owner=member['class_id'], target=member['method'],
+                arguments=list(args))
+
+
 def project(sources, records, normal, selection, changes, inherited, before, after):
     """Bind direct callbacks to normal entries and overridable targets to dispatch adapters."""
     available = set(selection['selected_function_sha256'])
     declarations, targets, sites, dispatch, parents = {}, [], [], {}, {}
-    conversions = []
+    conversions, predicates = [], []
     for record in records:
         cid, p = record['type_id'], record['contract']
         META.M.verify_contract(sources, p)
@@ -291,6 +306,8 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
         if META.CAPTURED.INTEGER.F.domain(p):
             META.M.selected_member(p['integer_adapter']['member'], selection, available)
             conversions.append(INTEGER.specification(p, bridge, dest))
+        if 'host_initializer' in p and p['sam_result'] == 'Z':
+            predicates.append(_initializer_predicate(record))
         if 'constructor_unbox' in p:
             META.M.selected_member(p['constructor_unbox']['member'], selection, available)
         META.M.selected_member(record['object_constructor'], selection, available)
@@ -310,6 +327,8 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
     result = dict(receivers=list(declarations), tables=tables, sites=sites, targets=targets, dispatch=dispatch)
     if conversions:
         result['integer_conversions'] = conversions
+    if predicates:
+        result['initializer_predicates'] = predicates
     return result
 
 
@@ -320,6 +339,10 @@ def expand_paths(original, plan):
     for spec in plan.get('integer_conversions', ()):
         symbols.update((spec['cast'], spec['initialize'], spec['first'], spec['second'], 'boom_heap_ptr',
                         'boom_heap_contains', 'boom_runtime_type_map', 'boom_runtime_cast', 'boom_class_ensure32'))
+    for spec in plan.get('initializer_predicates', ()):
+        symbols.update(('boom_m' + str(spec['method']) + '_body', 'boom_m' + str(spec['target']),
+                        'boom_class' + str(spec['owner']), 'boom_class_ensure32',
+                        'boom_trace_pool', 'boom_trace_leave'))
     for label, dispatch in plan['dispatch'].items():
         site, table = dispatch['site'], dispatch['table']
         key = str(table['id'])
@@ -409,4 +432,9 @@ def verify(image, symbols, plan, calls, materialized):
         result['integer_conversions'] = [
             INTEGER.verify_linked(image, symbols, materialized['runtime_functions'], spec)
             for spec in plan['integer_conversions']]
+    if plan.get('initializer_predicates'):
+        specs = plan['initializer_predicates']
+        require(len({spec['method'] for spec in specs}) == len(specs), 'Repeated initializer predicate')
+        result['initializer_predicates'] = [
+            BRIDGE.verify_initializer_predicate(image, symbols, spec, result['edges']) for spec in specs]
     return dict(result, receiver_rows=rows)

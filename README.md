@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已完成染料颜色 `DyeColor` 初始化。当前停在床方块 `BedBlock` 所需的首个 `BooleanOp` 回调创建处。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `BooleanOp` 初始化，当前在合并床方块的碰撞形状时停在 `VoxelShape.isEmpty()`。
 
 ## 文档
 

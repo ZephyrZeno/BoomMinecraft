@@ -167,6 +167,19 @@ class InterfaceInitializerActions(unittest.TestCase):
                 self.assertFalse(self.api.primitive_sam_domain(self.plan))
                 self.assertFalse(S._supported(self.plan))
 
+    def test_linked_predicate_requires_the_original_member_and_generated_bridge(self):
+        self.signature(['I', 'Z'], 'Z')
+        spec = load('original-callback-linked')._initializer_predicate
+        bridge = self.rec['methods'][2]
+        bridge['code_length'] = 8
+        self.assertEqual(spec(self.rec), dict(method=42, owner=4, target=13, arguments=['I', 'Z']))
+        for key, value in [('code_length', 7), ('class_id', 4), ('descriptor', '(ZZ)Z'), ('id', 13)]:
+            with self.subTest(key=key), patch.dict(bridge, {key: value}), self.assertRaises(ValueError):
+                spec(self.rec)
+        for key, value in [('host_initializer', None), ('sam_result', 'V'), ('captures', ['Z'])]:
+            with self.subTest(key=key), patch.dict(self.plan, {key: value}), self.assertRaises(ValueError):
+                spec(self.rec)
+
     def test_initializer_predicate_requires_the_same_host_and_original_code(self):
         self.signature(['Z', 'Z'], 'Z')
         for key, name, value in [('host_initializer', 'method', 99), ('host_initializer', 'class_id', 3),
