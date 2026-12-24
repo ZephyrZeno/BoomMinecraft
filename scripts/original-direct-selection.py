@@ -2,7 +2,8 @@
 
 The caller supplies verified Class/Code replays and assembled entry/body
 procedures. This path handles ordinary diagnostic entries and pending
-constructors together. It cannot add dispatch sites, handlers or class state.
+constructors together. New interface entries can reuse complete existing tables.
+Handlers and class state must already be available.
 """
 from hashlib import sha256
 import importlib.util
@@ -61,15 +62,20 @@ def create_with_strings(parent, request, methods, procedures, *, ordinary, const
 
 
 def create_with_interfaces(parent, request, methods, procedures, *, ordinary, read, sources, units):
-    """Reuse existing interface entries and return the per-instruction checks for the linker."""
+    """Bind each invocation and prepare any missing entries for retained tables."""
     retained = _load('original-retained-invocations-linked')
     callers = _index(methods, 'UID')
     machine = _index(units, 'UID')
     require(callers and callers.keys() == machine.keys() and request['calls']
             and not request['pending_interface_targets'] and not request['virtual_sites']
             and all(edge['kind'] == 'interface-dispatch' and edge['caller'] in callers
-                    for edge in request['calls']), 'Expected only existing interface calls')
+                    for edge in request['calls']), 'Expected only interface calls')
     previous = read(parent)
+    required = set(request['required_interface_sites'])
+    sites = previous['selected_dispatch_sites']
+    require(len(required) == len(request['required_interface_sites']) and required.isdisjoint(sites),
+            'Repeated or already selected interface entry')
+    missing = set()
     classes = {}
     for uid, method in callers.items():
         unit = machine[uid]
@@ -78,38 +84,80 @@ def create_with_interfaces(parent, request, methods, procedures, *, ordinary, re
                                  for b in bindings), 'Unexpected interface caller binding')
         names = {b['label'] for b in bindings}
         imports = {n for n in unit['imports'] if n.startswith('boom_batch_call_')}
-        require(unit['complete_COFF_equal'] and names == imports
-                and names <= previous['selected_dispatch_sites'].keys(),
-                'Interface bindings differ from retained caller imports')
+        require(unit['complete_COFF_equal'] and names == imports,
+                'Interface bindings differ from caller imports')
+        missing.update(names - sites.keys())
         cls = sources.classes[method['Class']]
         require(cls['origin']['sha256'] == method['Class_SHA256']
                 and cls['method_ids'][method['declared_slot']] == uid,
                 'Original interface caller changed')
         classes[uid] = sources.raw(cls)
+    require(missing == required, 'Requested interface entries differ from missing caller imports')
     for edge in request['calls']:
         require(classes[edge['caller']].member(edge['constant']) == edge['member'],
                 'Interface member differs from the original constant pool')
+    current, combined = _selection(previous, parent, request, methods, procedures, ordinary,
+                                   dict(verified=True, retired=[]), callers.keys(), required)
+    adapters = None
+    if required:
+        adapters = _add_interfaces(sources, current, methods, units, required)
+        combined.update(adapters['ready']['procedures'])
     for call in request['verified_interface_calls']:
-        site = previous['selected_dispatch_sites'].get(call['site'])
+        site = current['selected_dispatch_sites'].get(call['site'])
         table = previous['selected_dispatch_tables'].get(str(call['table']))
         require(site and table and not site['diagnostic'] and not table['diagnostic']
                 and site['table'] == table['id'] == call['table'] and table['interface'] is True
                 and site['resolved_method'] == table['resolved_method'],
                 'Missing or changed retained interface target')
-    locked = lambda ref: previous if ref == parent else read(ref)
-    patch = _create(parent, request, methods, procedures, ordinary, dict(verified=True, retired=[]),
-                    locked, callers.keys())
-    current = PATCH.restore(patch, read=locked)
     positions = retained.CALLS.qualify(methods, current, request['calls'])
     proof = retained.plan(sources, previous, current, request, methods, positions, set())
-    return patch, proof
+    if adapters:
+        expected = [(r['caller'], r['PC'], r['end_PC'], r['label'])
+                    for r in positions if r['label'] in required]
+        actual = [(r['caller'], r['PC'], r['end_PC'], r['label']) for r in adapters['unit']['positions']]
+        require(sorted(expected) == sorted(actual), 'Different original interface positions')
+        proof['adapters'] = adapters
+    REPLAY.verify(PATCH.SOURCE.source_difference(previous, current), methods, procedures, combined)
+    return PATCH.create(parent, current, read=lambda ref: previous if ref == parent else read(ref)), proof
+
+
+def _add_interfaces(sources, current, methods, units, required):
+    """Emit one adapter and read-only receiver constraints per new call site."""
+    ready = _load('original-ready-batch')
+    result = ready.prepare_adapters(sources, current, methods, units, sorted(required))
+    selected = result['ready']
+    require(selected and result['unit'] and not result['deferred_whole_sites']
+            and not result['deferred_positions'] and not result['unselected_for_deferred'],
+            'Interface adapter has unresolved receiver targets')
+    additions = selected['additions']
+    require(additions.keys() == {'selected_dispatch_sites', 'selected_dispatch_data_sha256',
+                                 'selected_function_sha256'}
+            and additions['selected_dispatch_sites'].keys() == required
+            and additions['selected_dispatch_data_sha256'].keys() ==
+            {'boom_batch_vconstraints_' + name for name in required}
+            and selected['procedures'].keys() == additions['selected_function_sha256'].keys() == required
+            and all(s['opcode'] == 185 and str(s['table']) in current['selected_dispatch_tables']
+                    for s in additions['selected_dispatch_sites'].values()),
+            'Expected only interface entries and constraints for retained tables')
+    for key, rows in additions.items():
+        require(current[key].keys().isdisjoint(rows), 'Existing interface selection changed')
+        current[key] = {**current[key], **rows}
+    return result
 
 
 def _create(parent, request, methods, procedures, ordinary, constructors, read, bound_callers):
-    require(request['verified'] and request['selection'] == parent and not request['dispatch_rows_pruned']
-            and not request['deferred_UIDs'] and not request['required_interface_sites']
-            and not request['required_interface_tables'], 'Unresolved dispatch or different parent')
     previous = read(parent)
+    selection, combined = _selection(previous, parent, request, methods, procedures,
+                                     ordinary, constructors, bound_callers, set())
+    delta = PATCH.SOURCE.source_difference(previous, selection)
+    REPLAY.verify(delta, methods, procedures, combined)
+    return PATCH.create(parent, selection, read=read)
+
+
+def _selection(previous, parent, request, methods, procedures, ordinary, constructors, bound_callers, sites):
+    require(request['verified'] and request['selection'] == parent and not request['dispatch_rows_pruned']
+            and not request['deferred_UIDs'] and set(request['required_interface_sites']) == sites
+            and not request['required_interface_tables'], 'Unresolved dispatch or different parent')
     states = _index(previous['selected_classes'], 'class_id')
     roots = _index(request['original_method_roots'], 'UID')
     replay = _index(methods, 'UID')
@@ -167,6 +215,4 @@ def _create(parent, request, methods, procedures, ordinary, constructors, read, 
         exports.append(symbol)
         hashes.update({name: sha256(body.encode('ascii')).hexdigest() for name, body in pair.items()})
         combined.update(pair)
-    delta = PATCH.SOURCE.source_difference(previous, selection)
-    REPLAY.verify(delta, methods, procedures, combined)
-    return PATCH.create(parent, selection, read=read)
+    return selection, combined

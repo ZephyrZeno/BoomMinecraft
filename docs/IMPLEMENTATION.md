@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 为已有分派表补齐接口入口（v1433）
+
+`NonOverlappingMerger.getDouble(int)` 会根据下标从两个列表中选一个读取坐标。原版字节码在偏移 18 和 39 处都调用 `DoubleList.getDouble(int)`。接收类型和对应实现已经在分派表中，这个调用类还缺一个汇编入口。
+
+翻译器现在可以为这样的调用自动生成入口。它先确认分派表完整，再让引用同一常量池项的指令共用一个入口，并逐条核对调用位置。此次新增一个入口，沿用 `size()` 和 `getDouble(int)` 各自的分派表，保留所有接收类型和异常分支。
+
+新程序选入 118,701 个原版方法。新增 8 项测试，覆盖入口复用、调用位置、接收类型和约束冲突等情况。6,623 项测试全部通过，其中包括 324 项针对性测试。[三次无账号启动](MBEAN_CONSTRUCTOR_LAUNCH.md#活塞方块的构造方法引用v1433)均越过了上次的停止位置。
+
 ## 验证返回接口类型的对象引用（v1432）
 
 这次一起接入了两个 `IndexMerger.getList()` 实现。`NonOverlappingMerger` 返回自身，`DiscreteCubeMerger` 返回字段中保存的 `CubePointRange`。两个方法的声明返回类型都是 `DoubleList`。

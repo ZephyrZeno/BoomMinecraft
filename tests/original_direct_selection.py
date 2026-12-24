@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from management_library import load
@@ -202,6 +203,87 @@ class RetainedInterfaces(unittest.TestCase):
         self.assertRaises(ValueError, self.create)
         self.request['pending_interface_targets'].clear()
         self.methods[0]['bindings'][1]['kind'] = 'native_declaration'
+        self.assertRaises(ValueError, self.create)
+
+
+class NewInterfaceEntries(unittest.TestCase):
+    def setUp(self):
+        RetainedInterfaces.setUp(self)
+        self.label = self.site['label']
+        self.parent.update(selected_dispatch_sites={}, selected_dispatch_data_sha256={})
+        self.request['required_interface_sites'] = [self.label]
+        for call in self.request['verified_interface_calls']:
+            call['site_selected'] = False
+        self.methods[0]['assembly_SHA256'] = 'b' * 64
+        self.units[0]['assembly'] = dict(digest=dict(sha256='b' * 64))
+        self.sources.summary = dict(string_concat={})
+        self.ready = D._load('original-ready-batch')
+        adapter = self.ready.ADAPTERS
+        body = adapter._dispatch_body(self.label, '8')
+        data = 'boom_batch_vconstraints_' + self.label
+        self.additions = dict(selected_dispatch_sites={self.label: self.site},
+                              selected_dispatch_data_sha256={data: 'c' * 64},
+                              selected_function_sha256={self.label: sha256(body.encode()).hexdigest()})
+        self.proposal = dict(
+            additions=self.additions, procedures={self.label: body}, retained_tables=['8'], inputs=[],
+            positions=adapter.requests(self.methods, [self.label])[1], concat_data=None,
+            dispatch_data=dict(complete_cached_data_replay=True, receiver_pruning=False,
+                               tables=[], sites=[self.label], exports=[data], unselected_target_UIDs=[]))
+
+    def create(self):
+        # Supply the cached dispatch fragment but exercise the real assembler
+        # input builder, position checks, replay hashes and selection patch.
+        load_module = D._load
+        def module(name):
+            return self.ready if name == 'original-ready-batch' else load_module(name)
+        with (patch.object(D, '_load', side_effect=module),
+              patch.object(self.ready.ADAPTERS, 'select', return_value=self.proposal)):
+            return RetainedInterfaces.create(self)
+
+    def test_shared_new_entry_keeps_each_original_instruction(self):
+        before = deepcopy(self.parent)
+        delta, proof = self.create()
+        self.assertEqual(self.parent, before)
+        current = D.PATCH.restore(delta, read=lambda _: self.parent)
+        self.assertNotIn('selected_dispatch_tables', delta['additions'])
+        self.assertEqual(current['selected_dispatch_tables'], before['selected_dispatch_tables'])
+        self.assertEqual(current['selected_dispatch_sites'], {self.label: self.site})
+        unit = proof['adapters']['unit']
+        self.assertEqual(unit['exports'], [self.label])
+        self.assertEqual([p['PC'] for p in unit['positions']], [1, 7])
+        self.assertEqual(unit['assembly'].count(self.label + ' PROC'), 1)
+        self.assertIn('boom_batch_vtable8', unit['imports'])
+
+    def test_duplicate_unrequested_or_extra_entry(self):
+        for required in ([], [self.label] * 2, [self.label, 'boom_batch_call_4_8_185']):
+            with self.subTest(required=required):
+                self.request['required_interface_sites'] = required
+                self.assertRaises(ValueError, self.create)
+
+    def test_already_installed_entry(self):
+        self.parent['selected_dispatch_sites'][self.label] = self.site
+        self.assertRaises(ValueError, self.create)
+
+    def test_unavailable_table(self):
+        self.parent['selected_dispatch_tables'].clear()
+        self.assertRaises(ValueError, self.create)
+
+    def test_wrong_position_or_receiver_coverage(self):
+        self.request['verified_interface_calls'][1]['site_selected'] = True
+        self.assertRaises(ValueError, self.create)
+        self.request['verified_interface_calls'][1].update(site_selected=False, error_rows=[])
+        self.assertRaises(ValueError, self.create)
+
+    def test_caller_assembly_mismatch(self):
+        self.units[0]['assembly']['digest']['sha256'] = 'd' * 64
+        self.assertRaises(ValueError, self.create)
+
+    def test_constraint_collision(self):
+        self.parent['selected_dispatch_data_sha256'].update(self.additions['selected_dispatch_data_sha256'])
+        self.assertRaises(ValueError, self.create)
+
+    def test_missing_instruction_in_cached_fragment(self):
+        self.proposal['positions'].pop()
         self.assertRaises(ValueError, self.create)
 
 

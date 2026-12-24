@@ -1,5 +1,20 @@
 # 原生服务端启动记录
 
+## 活塞方块的构造方法引用（v1433）
+
+[补齐接口入口](IMPLEMENTATION.md#为已有分派表补齐接口入口v1433)后，三次独立的 Windows x64 无账号启动均在隔离目录以 `nogui` 进入原版服务端 `Main`。程序通过了 `Shapes.createIndexMerger` 中的 `NonOverlappingMerger.getDouble(int)` 调用，随后停在 `PistonBaseBlock.lambda$static$1` 的字节码偏移 27。
+
+| 检查项 | 第一次 | 第二次 | 第三次 |
+| --- | --- | --- | --- |
+| 完成初始化的类 | 3,546 | 3,547 | 3,546 |
+| 初始化失败的类 | 2 | 2 | 2 |
+| 首个诊断编号 | 133784 | 133784 | 133784 |
+| 退出码 | 86 | 86 | 86 |
+
+停止位置的 `invokedynamic` 指令通过常量池项 647 创建 `BiFunction`。它引用的活塞方块构造方法接收 `boolean` 和方块属性。构造方法和 `Boolean.booleanValue()` 都已选入程序，还需要让生成的汇编在调用构造方法前将第一个参数从 `Boolean` 拆箱，原样传递第二个参数。
+
+三次均自然退出，未超时，每次记录到 1,401 次原生内存分配和 1,401 次释放。未读取账号文件。服务端尚未就绪，未创建世界，未验证客户端启动。
+
 ## 按下标读取坐标（v1432）
 
 [接入两个 `getList()` 实现](IMPLEMENTATION.md#验证返回接口类型的对象引用v1432) 后，三次独立的 Windows x64 无账号启动均在隔离目录以 `nogui` 进入原版服务端 `Main`。程序越过了 `Shapes.joinUnoptimized` 的字节码偏移 264，在 `Shapes.createIndexMerger` 的偏移 70 调用 `DoubleList.getDouble(int)` 时停在 `NonOverlappingMerger.getDouble(int)`。
