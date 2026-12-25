@@ -10,6 +10,7 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -141,7 +142,64 @@ def _run(assembler, source, obj, log, timeout):
         _run_pipe(assembler, source, obj, stream, remaining)
 
 
-def build(assembler, directory, source, *, expected_sha256, reserve_bytes, object_budget, timeout=900):
+def replay_digest(data, output):
+    """Compare separate ML64 runs whose CodeView S_OBJNAME paths differ.
+
+    This supplemental digest accepts a final, non-relocatable .debug$S with
+    exactly one object name and compiler record. Keep the compiler bytes and
+    the entire section, relocation, symbol and string data outside that name.
+    """
+    check(len(data) >= 20, 'Missing ML64 COFF header')
+    machine, count, _, table, symbols, optional, _ = struct.unpack_from('<HHIIIHH', data)
+    headers = 20 + 40 * count
+    strings = table + 18 * symbols
+    check(machine == 0x8664 and count and not optional and headers <= table
+          and strings + 4 <= len(data) and struct.unpack_from('<I', data, strings)[0] == len(data) - strings,
+          'Invalid ML64 COFF boundaries')
+    debug = headers - 40
+    name, virtual, address, size, offset, reloc, lines, nrel, nlines, flags = struct.unpack_from(
+        '<8sIIIIIIHHI', data, debug)
+    check(name == b'.debug$S' and flags == 0x42100040 and not any((virtual, address, reloc, lines, nrel, nlines))
+          and offset >= headers and size >= 24 and offset + size == table, 'Expected final CodeView section')
+    for at in range(20, debug, 40):
+        n, start, ptr, line, num, nl, attrs = struct.unpack_from('<IIIIHHI', data, at + 16)
+        check(not line and not nl and (not start or headers <= start <= offset - n),
+              'Unexpected runtime section extent')
+        if attrs & 0x01000000:
+            check(num == 65535 and headers <= ptr <= offset - 10, 'Invalid relocation overflow')
+            num, = struct.unpack_from('<I', data, ptr)
+        check((not num and not ptr) or (num and headers <= ptr <= offset - 10 * num),
+              'Unexpected runtime relocation extent')
+
+    signature, kind, used, length, record, reserved = struct.unpack_from('<IIIHHI', data, offset)
+    compiler = offset + 14 + length
+    end = offset + 12 + used
+    path = os.fsencode(output)
+    check((signature, kind, record, reserved) == (4, 0xf1, 0x1101, 0)
+          and length == 7 + len(path) and data[offset + 20:compiler] == path + b'\0'
+          and compiler + 4 <= end <= table and table - end < 4 and not any(data[end:table]),
+          'Invalid CodeView object path or alignment')
+    length, record = struct.unpack_from('<HH', data, compiler)
+    check(record == 0x113c and compiler + 2 + length == end, 'Expected one CodeView compiler record')
+
+    # Only the debug section definition has a path-dependent auxiliary size.
+    symbol = struct.pack('<8sIhHBB', name, 0, count, 0, 3, 1)
+    aux = data.find(symbol, table, strings)
+    check(aux >= table and (aux - table) % 18 == 0 and aux + 36 <= strings
+          and data.find(symbol, aux + 1, strings) < 0
+          and data[aux + 18:aux + 36] == struct.pack('<I14x', size), 'Invalid CodeView section symbol')
+    header = bytearray(data[:headers])
+    struct.pack_into('<II', header, 4, 0, offset)
+    struct.pack_into('<I', header, debug + 16, 0)
+    result = sha256(header)
+    view = memoryview(data)
+    for block in (view[headers:offset], view[compiler:end], view[table:aux + 18], bytes(4), view[aux + 22:]):
+        result.update(block)
+    return result.hexdigest()
+
+
+def build(assembler, directory, source, *, expected_sha256, reserve_bytes, object_budget, timeout=900,
+          replay=False):
     """Build independently, comparing all bytes except the COFF time stamp."""
     assembler = Path(assembler).resolve(strict=True)
     directory = Path(directory)
@@ -179,7 +237,10 @@ def build(assembler, directory, source, *, expected_sha256, reserve_bytes, objec
     check(PAIR._digest(assembler) == tool and digests[0] == digests[1]
           and first[:4] == second[:4] and memoryview(first)[8:] == memoryview(second)[8:],
           'Independent assembly differs')
-    return (first, second), dict(projected_sha256=expected_sha256, assembler_sha256=tool,
+    extra = {}
+    if replay:
+        extra['replay_sha256'] = replay_digest(first, obj)
+    return (first, second), dict(projected_sha256=expected_sha256, assembler_sha256=tool, **extra,
                                  source_bytes=len(source), object_bytes=len(first),
                                  normalized_sha256=digests[0], paired_sha256=digests[1],
                                  object_sha256=[sha256(x).hexdigest() for x in results])

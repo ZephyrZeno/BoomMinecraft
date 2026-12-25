@@ -3,6 +3,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import tempfile
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,21 @@ from compact_assembly_pair import sample, SOURCE
 from management_library import load
 
 B = load('stream-assembly-pair')
+
+
+def replay_sample(path, stamp=7):
+    name = struct.pack('<HHI', len(path) + 7, 0x1101, 0) + path + b'\0'
+    compiler = struct.pack('<HH', 7, 0x113c) + b'build'
+    used = len(name) + len(compiler)
+    cv = struct.pack('<III', 4, 0xf1, used) + name + compiler + bytes(-used % 4)
+    tag = b'.debug$S'
+    table = 104 + len(cv)
+    return (struct.pack('<HHIIIHH', 0x8664, 2, stamp, table, 3, 0, 0)
+            + struct.pack('<8sIIIIIIHHI', b'.text', 0, 0, 4, 100, 0, 0, 0, 0, 0x60500020)
+            + struct.pack('<8sIIIIIIHHI', tag, 0, 0, len(cv), 104, 0, 0, 0, 0, 0x42100040)
+            + b'code' + cv + struct.pack('<8sIhHBB', b'entry', 0, 1, 0, 2, 0)
+            + struct.pack('<8sIhHBB', tag, 0, 2, 0, 3, 1)
+            + struct.pack('<I14xI', len(cv), 4))
 
 
 class StreamTests(unittest.TestCase):
@@ -133,6 +149,55 @@ class StreamTests(unittest.TestCase):
             self.assertIn(b'sentinel', blob)
             self.assertIn(b'\x90' * count, blob)
         self.assertEqual(sorted(x.name for x in self.folder.iterdir()), ['actual.log', 'canonical.log'])
+
+    @unittest.skipUnless(os.name == 'nt' and os.environ.get('BOOM_TEST_ML64'), 'Requires ML64')
+    def test_replay_across_real_temporary_paths(self):
+        data = (b'option casemap:none\nEXTERN target:PROC\n.code\nPUBLIC entry\n'
+                b'entry PROC FRAME\n sub rsp,40\n .allocstack 40\n .endprolog\n'
+                b' call target\n add rsp,40\n ret\nentry ENDP\nEND\n')
+
+        def build(folder, source):
+            _, receipt = B.build(os.environ['BOOM_TEST_ML64'], self.root / folder, source,
+                                 expected_sha256=sha256(source).hexdigest(), reserve_bytes=0,
+                                 object_budget=4096, timeout=30, replay=True)
+            self.assertEqual(receipt['normalized_sha256'], receipt['paired_sha256'])
+            return receipt
+
+        a = build('a', data)
+        b = build('a-much-longer-output-path', data)
+        self.assertNotEqual(a['normalized_sha256'], b['normalized_sha256'])
+        self.assertEqual(a['replay_sha256'], b['replay_sha256'])
+        self.assertNotEqual(a['replay_sha256'], build('new', data.replace(b'target', b'callee'))['replay_sha256'])
+
+    def test_replay_preserves_code_debug_and_symbols(self):
+        path = b'C:\\tmp\\unit.obj'
+        obj = replay_sample(path)
+        expected = B.replay_digest(obj, path)
+        self.assertEqual(B.replay_digest(replay_sample(b'long/folder/unit.obj'), b'long/folder/unit.obj'), expected)
+        self.assertEqual(B.replay_digest(replay_sample(path, stamp=100), path), expected)
+        for before, after in [(b'code', b'CODE'), (b'build', b'Build'), (b'entry', b'ENTRY')]:
+            self.assertIn(before, obj)
+            self.assertNotEqual(B.replay_digest(obj.replace(before, after), path), expected)
+
+    def test_replay_rejects_wrong_path_and_corrupt_layout(self):
+        path = b'unit.obj'
+        obj = replay_sample(path)
+        with self.assertRaisesRegex(ValueError, 'path'):
+            B.replay_digest(obj, b'UNIT.OBJ')
+        for pos in (8, 40, 76, 104, 108, 118, obj.index(b'build') - 2, len(obj) - 22):
+            bad = bytearray(obj)
+            bad[pos] ^= 1
+            with self.subTest(offset=pos), self.assertRaises(ValueError):
+                B.replay_digest(bad, path)
+
+    def test_replay_cannot_replace_same_directory_pair_check(self):
+        def run(tool, data, output, log, timeout):
+            destination = output if log.name == 'actual.log' else output.with_name('different.obj')
+            output.write_bytes(replay_sample(os.fsencode(destination)))
+
+        with patch.object(B, '_run', run), self.assertRaisesRegex(ValueError, 'assembly differs'):
+            self.build(replay=True)
+        self.assertFalse(list(self.folder.rglob('*.obj')))
 
     @unittest.skipUnless(os.name == 'nt', 'Requires a Windows named pipe')
     def test_creation_error_releases_waiting_writer(self):
