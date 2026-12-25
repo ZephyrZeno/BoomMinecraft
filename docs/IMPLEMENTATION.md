@@ -1,5 +1,11 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 校验坐标除法的汇编实现（v1446）
+
+`CubePointRange.getDouble(int)` 已接入原生程序。新增的链接检查会核对参数和实例字段的读取顺序、两次有符号整数到双精度数的转换、除法的分子与分母，以及正常返回和异常路径。检查还覆盖了 `VoxelShape.lambda$forAllBoxes$2` 中六处 `getDouble(int)` 调用和分派表中的 17 条接收者记录。
+
+当前镜像选入 118,709 个原版方法。374 项针对性测试和 6,716 项回归测试通过，其中新增 7 项。实际运行结果见[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md#进入双精度列表的相等性比较v1446)。
+
 ## 复用已有入口读取合并尺寸（v1445）
 
 将 `DiscreteCubeMerger.size()` 接入汇编程序，替换该方法的诊断入口。它先读取 `result` 字段，再调用 `CubePointRange.size()`。链接后逐项检查了字段偏移、虚调用入口及分派表 54523，并核对 `Shapes.joinUnoptimized` 中偏移 132、163、172 的三处接口调用。原有入口和接收者记录均可复用。

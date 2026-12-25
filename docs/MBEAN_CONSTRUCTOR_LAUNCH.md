@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 进入双精度列表的相等性比较（v1446）
+
+在三个隔离目录分别启动原生 `nogui` 服务端，均通过 `CubePointRange.getDouble(int)`。三次都在 fastutil 的 `AbstractDoubleList.equals(Object)` 偏移 71 调用 `DoubleListIterator.nextDouble()` 时触发诊断 88635，目标实现为 `DoubleIterators$AbstractIndexBasedIterator.nextDouble()`。系统初始化阶段均为 `[1,1,1]`，主入口阶段均为 `[1,1,0]`，退出码均为 86。未使用 JVM 或 GraalVM 回退，未读取登录信息，服务端尚未就绪或创建世界。
+
+自动翻译已覆盖 11 个类中的 15 个相关方法，包括原版 `OffsetDoubleList.getDouble(int)`。两次汇编的目标文件核对一致。这批方法还缺 7 个虚调用入口、3 个接口调用入口及 5 张分派表，尚未链接和执行。详见[坐标除法的链接检查](IMPLEMENTATION.md#校验坐标除法的汇编实现v1446)。
+
 ## 进入碰撞箱遍历回调（v1445）
 
 在三个隔离目录分别运行原生 `nogui` 服务端，均通过上次缺失的 `DiscreteCubeMerger.size()`。三次均在 `VoxelShape.lambda$forAllBoxes$2` 的偏移 4 调用 `DoubleList.getDouble(int)` 时触发诊断 68054，目标实现为 `CubePointRange.getDouble(int)`，方法编号 271100。

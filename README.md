@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 三次原生服务端启动均通过 `DiscreteCubeMerger.size()`，现停在碰撞箱遍历时的 `CubePointRange.getDouble(int)`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 三次原生服务端启动均通过 `CubePointRange.getDouble(int)`，现停在 fastutil 比较列表时调用的 `nextDouble()`。
 
 ## 文档
 
