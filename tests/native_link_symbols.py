@@ -41,6 +41,59 @@ class AddressIndex(unittest.TestCase):
     def retain(self):
         return LINK.retain_addresses(self.original, self.output)
 
+    def test_buffered_index_matches_the_disk_index_and_releases_scratch(self):
+        expected = self.retain()
+        output = self.root / 'buffered.map'
+        with LINK.buffered_addresses(output, max_bytes=expected['index_bytes']) as (source, receipt):
+            self.assertFalse(output.exists())
+            self.assertEqual(receipt, {})
+            source.write_bytes(self.content)
+        self.assertFalse(source.parent.exists())
+        self.assertEqual(output.read_bytes(), self.output.read_bytes())
+        self.assertEqual(receipt, dict(expected, scratch=source.parent.name))
+        parent = dict(current_link_map=dict(path=str(output), digest=dict(
+            sha256=receipt['index_sha256'], size=receipt['index_bytes'])),
+            EXE=dict(path=str(output.with_suffix('.exe'))), map_projection=receipt)
+        self.assertEqual(LINK._map_output(parent), str(source))
+
+    def test_buffered_index_budget_rejects_the_last_byte_before_publication(self):
+        size = self.retain()['index_bytes']
+        output = self.root / 'budget.map'
+        with self.assertRaisesRegex(ValueError, 'memory budget'):
+            with LINK.buffered_addresses(output, max_bytes=size - 1) as (source, receipt):
+                source.write_bytes(self.content)
+        self.assertFalse(output.exists())
+        self.assertFalse(source.parent.exists())
+        self.assertEqual(receipt, {})
+        for invalid in (True, -1, 0, 1.5):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                with LINK.buffered_addresses(output, max_bytes=invalid):
+                    self.fail('Unexpected linker invocation')
+
+    def test_buffered_index_discards_partial_link_and_invalid_map(self):
+        for interrupted in (True, False):
+            with self.subTest(interrupted=interrupted), self.assertRaises(
+                    RuntimeError if interrupted else ValueError):
+                with LINK.buffered_addresses(self.output, max_bytes=1024) as (source, receipt):
+                    source.write_bytes(self.content.split(b'Static symbols')[0])
+                    if interrupted:
+                        raise RuntimeError('LINK failed')
+            self.assertFalse(self.output.exists())
+            self.assertFalse(source.parent.exists())
+            self.assertEqual(receipt, {})
+
+    def test_buffered_index_respects_existing_and_concurrent_outputs(self):
+        with self.assertRaises(FileExistsError):
+            with LINK.buffered_addresses(self.output, max_bytes=1024) as (source, receipt):
+                source.write_bytes(self.content)
+                self.output.write_bytes(b'other build')
+        self.assertFalse(source.parent.exists())
+        self.assertEqual(receipt, {})
+        with self.assertRaises(ValueError):
+            with LINK.buffered_addresses(self.output, max_bytes=1024):
+                self.fail('Unexpected linker invocation')
+        self.assertEqual(self.output.read_bytes(), b'other build')
+
     def test_public_and_private_names_keep_order_addresses_and_function_flags(self):
         meta = self.retain()
         self.assertEqual(meta['counts'], dict(public=2, static=1))

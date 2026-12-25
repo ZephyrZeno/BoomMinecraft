@@ -3,11 +3,14 @@
 This accounts for strong MASM symbols and short code imports. Final addresses,
 relocations, unwind data and actual DLL binding still need the linked PE.
 """
+from contextlib import contextmanager
 from hashlib import file_digest, sha256
 from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
 from pathlib import Path
 import re
 import struct
+from tempfile import TemporaryDirectory
 
 
 def _load(name):
@@ -70,37 +73,72 @@ def _addresses(source):
     require(stage == 'static', 'Incomplete x64 MAP')
 
 
-def retain_addresses(source, output):
-    """Keep the fields used for PE and function lookup while the full MAP is still available.
-
-    The linker writes to a fresh scratch directory next to the retained index.
-    The index keeps the original address columns in text form. Only the source
-    map contains library and object descriptions. No existing file is replaced.
-    """
-    source, output = Path(source), Path(output)
+def _check_map_paths(source, output):
     require(source.name == output.name and source.parent.parent == output.parent
             and re.fullmatch(r'map-[a-z0-9_]+', source.parent.name)
-            and source.resolve(strict=True) == source and output.resolve() == output,
+            and source.resolve(strict=True) == source and source.is_file() and output.resolve() == output,
             'Expected a local temporary MAP and a fresh sibling index')
+
+
+def _index_addresses(source, index, max_bytes=None):
     counts = dict(public=0, static=0)
     digest = sha256()
-    with source.open('rb') as original, output.open('xb') as index:
+    size = 0
+    with source.open('rb') as original:
         for stage, position, name, va, function in _addresses(original):
             record = b' ' + position + b' ' + name + b' ' + va + (b' f\n' if function else b' -\n')
+            size += len(record)
+            if max_bytes is not None:
+                require(size <= max_bytes, 'MAP address index exceeds its memory budget')
             index.write(record)
             digest.update(record)
             counts[stage] += 1
     require(counts['public'] > 0, 'No public MAP symbols')
-    with source.open('rb') as original, output.open('rb') as index:
+    index.seek(0)
+    with source.open('rb') as original:
         for _, position, name, va, function in _addresses(original):
             require(index.readline().split() == [position, name, va, b'f' if function else b'-'],
                     'Address index differs from linker output')
-        require(not index.read(1), 'Unexpected address index suffix')
+        require(index.tell() == size and not index.read(1), 'Unexpected address index suffix')
     with source.open('rb') as original:
         source_sha256 = file_digest(original, 'sha256').hexdigest()
     return dict(verified=True, scratch=source.parent.name, original_sha256=source_sha256,
-                original_bytes=source.stat().st_size, index_bytes=output.stat().st_size,
+                original_bytes=source.stat().st_size, index_bytes=size,
                 index_sha256=digest.hexdigest(), counts=counts)
+
+
+def retain_addresses(source, output):
+    """Write and verify an address index alongside the original LINK map."""
+    source, output = Path(source), Path(output)
+    _check_map_paths(source, output)
+    with output.open('x+b') as index:
+        return _index_addresses(source, index)
+
+
+@contextmanager
+def buffered_addresses(output, *, max_bytes):
+    """Yield a private LINK map path and a receipt populated on successful exit.
+
+    Keep the checked index in memory until the scratch directory has closed.
+    This limits peak disk usage to the larger of the two files.
+    """
+    output = Path(output)
+    require(type(max_bytes) is int and max_bytes > 0, 'Expected a positive MAP index budget')
+    require(output.is_absolute() and output.parent.resolve(strict=True) == output.parent
+            and output.resolve() == output and not output.exists(), 'Expected a fresh address index')
+    receipt = {}
+    with BytesIO() as index:
+        with TemporaryDirectory(dir=output.parent, prefix='map-') as scratch:
+            source = Path(scratch) / output.name
+            yield source, receipt
+            _check_map_paths(source, output)
+            result = _index_addresses(source, index, max_bytes)
+        with output.open('xb') as stream, index.getbuffer() as data:
+            require(stream.write(data) == result['index_bytes'], 'Incomplete MAP index write')
+    with output.open('rb') as saved:
+        require(file_digest(saved, 'sha256').hexdigest() == result['index_sha256'],
+                'Saved address index differs from checked symbols')
+    receipt.update(result)
 
 
 def _map_output(parent):
