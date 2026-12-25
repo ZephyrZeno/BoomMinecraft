@@ -49,6 +49,61 @@ class CallbackHistory(unittest.TestCase):
                 patch.object(R.TABLES, 'render', side_effect=lambda _, m: 'row' + str(m['last'])):
             return R.replay(self.models, base, changes, self.read)
 
+    def delta_step(self):
+        old = self.store['ns3']
+        old.update(schema=R.NAMESPACE.BASE_SCHEMA, new_normal_additions=[],
+                   new_ordinary_classes=0, new_ordinary_methods=0,
+                   type_capacity=10, method_capacity=13, field_capacity=20,
+                   old_type_capacity=9, old_method_capacity=12, old_field_capacity=19,
+                   old_runtime_rows=82)
+        for key in R.NAMESPACE.LEDGERS:
+            old[key] = []
+        parent = self.views[3]['namespace']
+        parent.update(digest=R.NAMESPACE.digest(old))
+        methods = [dict(id=x) for x in range(13, 16)]
+        row = dict(type_id=10, methods=methods, layout=dict(fields=[]))
+        current = dict(old, old_namespace=parent, new_normal_additions=[row],
+                       new_ordinary_classes=1, new_ordinary_methods=3,
+                       old_type_capacity=10, old_method_capacity=13, old_field_capacity=20,
+                       type_capacity=11, method_capacity=16, old_runtime_rows=83, runtime_rows=84)
+        for key in R.NAMESPACE.LEDGERS:
+            current[key] = [row]
+        self.store['ns4'] = current
+        self.namespace.update(digest=R.NAMESPACE.digest(current))
+        delta = self.put('append', R.NAMESPACE.encode(parent, old, current))
+        self.views[4]['namespace_delta'] = delta
+        self.store['member4'].pop('namespace')
+        self.store['member4']['namespace_delta'] = delta
+        _, base, changes = self.history()
+        return base, changes
+
+    def test_delta_after_full_namespace(self):
+        base, changes = self.delta_step()
+        models, namespace, inputs = self.replay(base, changes)
+        self.assertEqual(models['UAIP']['last'], 4)
+        self.assertEqual(namespace, self.store['ns4'])
+        self.assertIn(dict(path='append'), inputs)
+
+    def test_delta_wrong_source(self):
+        base, changes = self.delta_step()
+        self.store['member4']['namespace_delta'] = dict(path='other')
+        self.assertRaisesRegex(ValueError, 'source delta', self.replay, base, changes)
+
+    def test_delta_wrong_parent(self):
+        base, changes = self.delta_step()
+        self.store['append']['base'] = self.views[2]['namespace']
+        self.assertRaisesRegex(ValueError, 'delta parent', self.replay, base, changes)
+
+    def test_delta_changed_linked_snapshot(self):
+        base, changes = self.delta_step()
+        self.store['ns4']['type_capacity'] += 1
+        self.assertRaisesRegex(ValueError, 'linked namespace', self.replay, base, changes)
+
+    def test_delta_changed_linked_digest(self):
+        base, changes = self.delta_step()
+        self.namespace['digest'] = dict(size=1, sha256='0' * 64)
+        self.assertRaisesRegex(ValueError, 'linked namespace', self.replay, base, changes)
+
     def test_history_stops_at_last_static_change(self):
         self.views[2]['added_static_cells'] = 2
         ref, base, changes = self.history()

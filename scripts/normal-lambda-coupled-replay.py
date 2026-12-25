@@ -8,6 +8,7 @@ _spec = spec_from_file_location('callback_tables', Path(__file__).with_name('nor
 TABLES = module_from_spec(_spec)
 _spec.loader.exec_module(TABLES)
 check = TABLES.check
+NAMESPACE = TABLES._load('normal-lambda-namespace-delta')
 
 
 def history(current, namespace, read):
@@ -40,8 +41,21 @@ def replay(models, base, changes, read):
               and view['static_cells'] == previous['static_cells'] == models['UFST']['root_cells'],
               'Callback history changed static storage or skipped a namespace')
         source = read(view['source'])
-        check(source['verified'] and source['namespace'] == view['namespace'],
-              'Unexpected callback member source')
+        check(source['verified'], 'Unverified callback member source')
+        if 'namespace_delta' in source or 'namespace_delta' in view:
+            ref_delta = source.get('namespace_delta')
+            check(ref_delta and ref_delta == view.get('namespace_delta')
+                  and source.get('namespace', view['namespace']) == view['namespace'],
+                  'Different callback member source delta')
+            delta = read(ref_delta)
+            check(delta['base'] == previous['namespace'], 'Unexpected callback delta parent')
+            # The predecessor was already read and checked in this traversal.
+            rebuilt = NAMESPACE.restore(delta, lambda _: old)
+            check(rebuilt == namespace and delta['result'] == view['namespace']['digest'],
+                  'Callback delta disagrees with the linked namespace')
+            inputs.append(ref_delta)
+        else:
+            check(source.get('namespace') == view['namespace'], 'Unexpected callback member source')
         tail = source['MHVR_delta']
         models = TABLES.project_callbacks(models, namespace, old['runtime_rows'], read(tail),
                                           read(view['selection']), view['dispatch']['digest']['sha256'])
