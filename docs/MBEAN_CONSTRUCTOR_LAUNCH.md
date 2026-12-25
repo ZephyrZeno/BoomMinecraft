@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 进入碰撞箱遍历回调（v1445）
+
+在三个隔离目录分别运行原生 `nogui` 服务端，均通过上次缺失的 `DiscreteCubeMerger.size()`。三次均在 `VoxelShape.lambda$forAllBoxes$2` 的偏移 4 调用 `DoubleList.getDouble(int)` 时触发诊断 68054，目标实现为 `CubePointRange.getDouble(int)`，方法编号 271100。
+
+三次运行的系统初始化阶段均为 `[1,1,1]`，主入口阶段均为 `[1,1,0]`，退出码均为 86。未使用 JVM 或 GraalVM 回退，未读取登录信息。服务端仍未就绪，未创建世界。自动翻译已生成 `CubePointRange.getDouble(int)` 的汇编，两次汇编结果一致，六个导入都有实现。该方法尚未链接到实际启动程序。详见[合并尺寸的链接检查](IMPLEMENTATION.md#复用已有入口读取合并尺寸v1445)。
+
 ## 通过立方体坐标计算（v1444）
 
 三次从独立的隔离目录启动原生 `nogui` 服务端，都通过了 `Shapes.joinUnoptimized` 偏移 112 处的 `CubeVoxelShape.getCoords`。三次均在同一方法的偏移 132 处调用 `IndexMerger.size()` 时进入诊断 68058。对应的实现是 `DiscreteCubeMerger.size()`，方法编号 271107。
