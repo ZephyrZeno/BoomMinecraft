@@ -75,6 +75,66 @@ class Allocation(unittest.TestCase):
         self.assertIsNone(plan['allocation'])
         self.assertEqual([f['PC'] for f in plan['fields']], [1])
 
+    def use_int_argument(self):
+        self.body('bb0004592ab400012bb60002b70003b0')
+        for row in (self.method, self.raw.methods[0]):
+            row['descriptor'] = '(LAxis;)LPair;'
+        call, _, ctor = self.calls
+        self.calls = [call, ctor]
+        ctor.update(PC=12, end_PC=15)
+        for row in (self.pool[2], call['member'], self.selection['selected_dispatch_sites']['get']):
+            row['descriptor'] = '(LAxis;)I'
+        for row in (self.pool[3], ctor['member'], self.owner.methods[0], self.selected):
+            row['descriptor'] = '(I)V'
+
+    def test_virtual_int_result_supplies_constructor_argument(self):
+        self.use_int_argument()
+        plan = self.plan()
+        self.assertEqual(plan['allocation'], 2)
+        self.assertEqual([(s['PC'], s['label']) for s in plan['steps']],
+                         [(0, 'boom_class_ensure32'), (0, 'boom_object_new'), (5, 'boom_field_map20'),
+                          (9, 'get'), (12, 'boom_m41')])
+
+    def test_inherited_factory_field_requires_subclass_offset(self):
+        self.use_int_argument()
+        self.factory.update(superclass='Base', interfaces=[], access=1)
+        self.raw.parent, self.raw.interfaces, self.raw.access = 'Base', [], 1
+        base = dict(id=3, name='Base', superclass='', interfaces=[], access=1, method_ids=[],
+                    origin=dict(loader='app', sha256='c' * 64))
+        base_raw = SimpleNamespace(name='Base', parent=None, interfaces=[], access=1, fields=self.raw.fields)
+        self.raw.fields = []
+        classes = self.sources.classes
+        classes[3] = base
+        self.sources.raw = lambda cls: {1: self.raw, 2: self.owner, 3: base_raw}[cls['id']]
+        self.sources.lookup = lambda loader, name: next(c for c in classes.values() if c['name'] == name)
+        self.layouts[1]['candidate']['fields'][0]['member']['owner'] = 3
+        self.layouts[3] = dict(deepcopy(self.layouts[1]), class_id=3, name='Base', source_sha256='c' * 64)
+        self.layouts[3]['candidate']['class'] = 3
+        self.maps[0]['declaring_class'] = 3
+        self.maps[0]['rows'].append(dict(receiver_class=3, offset=0))
+        args = self.method, self.sources, self.selection, self.calls, self.layouts, self.maps
+        field, = M.plan(*args, inherited=True)['fields']
+        self.assertEqual((field['resolution'], field['receiver_offset']), ([1, 3], 0))
+        self.maps[0]['rows'][0]['offset'] = 8
+        self.assertRaisesRegex(ValueError, 'receiver-specific', M.plan, *args, inherited=True)
+
+    def test_reference_local_cannot_be_loaded_as_int(self):
+        self.use_int_argument()
+        self.body(self.code.hex().replace('2bb6', '1bb6'))
+        self.assertRaisesRegex(ValueError, 'Wrong local type', self.plan)
+
+    def test_virtual_int_result_cannot_initialize_reference_parameter(self):
+        self.use_int_argument()
+        for row in (self.pool[3], self.calls[-1]['member'], self.owner.methods[0], self.selected):
+            row['descriptor'] = '(LObject;)V'
+        self.assertRaisesRegex(ValueError, 'Wrong constructor', self.plan)
+
+    def test_virtual_int_result_cannot_be_returned_as_reference(self):
+        self.use_int_argument()
+        self.body('2ab400012bb60002b0')
+        self.calls = [dict(self.calls[0], PC=5, end_PC=8)]
+        self.assertRaisesRegex(ValueError, 'Invalid reference return', self.plan)
+
     def test_missing_duplicate_or_extra_site(self):
         calls = self.calls
         for self.calls in (calls[1:], calls + calls[:1], calls + [dict(calls[0], PC=12)]):

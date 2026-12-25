@@ -13,6 +13,7 @@ def _load(name):
 
 READ = _load('original-int-getter-linked')
 LINK = _load('original-thread-local-linked')
+INHERITED = _load('original-inherited-field-calls')
 IR = READ.FIELDS.IR
 require = LINK.require
 
@@ -51,9 +52,14 @@ def _invocation(edge, method, raw, index, selected, sites):
     return member
 
 
-def plan(method, sources, selection, calls, layouts, maps):
-    """Account for all calls by PC, keeping the uninitialized pair below constructor arguments."""
-    fields = READ.FIELDS.plan_resolved(method, sources, layouts, maps)
+def plan(method, sources, selection, calls, layouts, maps, *, inherited=False):
+    """Keep the uninitialized pair below constructor arguments at each bytecode position.
+
+    Use inherited mode for fields named through the caller. It checks both the
+    declaring layout and the offset for the actual subclass receiver.
+    """
+    resolve_fields = INHERITED.plan if inherited else READ.FIELDS.plan_resolved
+    fields = resolve_fields(method, sources, layouts, maps)
     caller = sources.classes[method['Class']]
     uid, code = method['UID'], bytes.fromhex(method['Code_hex'])
     raw = sources.raw(caller)
@@ -93,9 +99,10 @@ def plan(method, sources, selection, calls, layouts, maps):
         elif opcode == 89:
             require(i == 1 and stack == ['new'], 'Unexpected dup')
             stack.append('new')
-        elif opcode in (42, 27):
-            slot = int(opcode == 27)
-            require(slot < len(locals_) and locals_[slot] == ('Int' if slot else 'ref'), 'Wrong local type')
+        elif opcode in (42, 43, 27):  # aload_0, aload_1, iload_1
+            slot = 0 if opcode == 42 else 1
+            require(slot < len(locals_) and locals_[slot] == ('Int' if opcode == 27 else 'ref'),
+                    'Wrong local type')
             stack.append(locals_[slot])
         elif opcode == 180:
             field = reads.pop(pc, None)
@@ -125,9 +132,9 @@ def plan(method, sources, selection, calls, layouts, maps):
             else:
                 operands = (['ref'] if opcode == 182 else []) + args
                 start = len(stack) - len(operands)
-                require(ret == 'ref' and not member['name'].startswith('<') and start >= 0
+                require(ret in ('ref', 'Int') and not member['name'].startswith('<') and start >= 0
                         and stack[start:] == operands, 'Wrong factory call inputs or result')
-                stack[start:] = ['ref']
+                stack[start:] = [ret]
             emit(edge['label'])
         else:
             require(opcode == 176 and i == len(ops) - 1 and stack == ['ref'], 'Invalid reference return or opcode')

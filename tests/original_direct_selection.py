@@ -384,6 +384,55 @@ class RetainedVirtualEntries(unittest.TestCase):
         self.assertEqual(current['selected_dispatch_tables'], before['selected_dispatch_tables'])
         self.assertEqual(current['selected_dispatch_sites'], {self.label: self.site})
 
+    def use_constructor(self):
+        # new Number; dup; aload_0; invokevirtual get; invokespecial <init>; areturn
+        code = bytes.fromhex('bb 00 08 59 2a b6 00 07 b7 00 06 b0')
+        descriptor = '()LNumber;'
+        self.raw[4].methods[0]['descriptor'] = descriptor
+        self.raw[4].code = lambda _: dict(bytes=code)
+        for row in (self.methods[0], self.request['original_method_roots'][0]):
+            row.update(descriptor=descriptor, Code_SHA256=sha256(code).hexdigest())
+        self.methods[0].update(Code_hex=code.hex(), emitted_PCs=[0, 3, 4, 5, 8, 11])
+        for row in (self.request['virtual_sites'][0], self.request['dispatch_sources'][0],
+                    self.request['calls'][0]):
+            row['PC'] = 5
+        body = bytes.fromhex('2a b7 00 01 b1')
+        self.raw[7].code = lambda _: dict(bytes=body)
+        self.parent['selected_methods']['23']['code_sha256'] = sha256(body).hexdigest()
+        for row in (self.members[6], self.raw[7].methods[0], self.parent['selected_methods']['23']):
+            row.update(name='<init>', descriptor='(LNumber;)V')
+        self.request['calls'][1].update(PC=8, opcode=183, member=self.members[6].copy())
+        self.proposal['positions'] = self.ready.ADAPTERS.requests(self.methods, [self.label])[1]
+
+    def test_virtual_argument_and_selected_constructor_share_one_caller(self):
+        self.use_constructor()
+        before = deepcopy(self.parent)
+        patch, proof = self.create()
+        self.assertEqual(before, self.parent)
+        self.assertEqual([(r['PC'], r['end_PC'], r['label']) for r in proof['calls']],
+                         [(5, 8, self.label), (8, 11, 'boom_m23')])
+        self.assertEqual(proof['adapters']['unit']['exports'], [self.label])
+        self.assertNotIn('selected_dispatch_tables', patch['additions'])
+
+    def test_constructor_requires_selected_code_and_provider(self):
+        self.use_constructor()
+        self.provided.clear()
+        self.assertRaises(ValueError, self.create)
+        self.provided.add('boom_m23')
+        del self.parent['selected_methods']['23']
+        self.assertRaises(ValueError, self.create)
+
+    def test_constructor_cannot_be_redirected_to_another_import(self):
+        self.use_constructor()
+        self.request['calls'][1]['target'] = 22
+        self.units[0]['imports'].append('boom_m22')
+        self.provided.add('boom_m22')
+        self.assertRaises(ValueError, self.create)
+
+    def test_non_constructor_special_call_is_not_accepted(self):
+        self.request['calls'][1]['opcode'] = 183
+        self.assertRaisesRegex(ValueError, 'selected constructors', self.create)
+
     def test_preexisting_site_requires_no_new_adapter(self):
         self.parent['selected_dispatch_sites'][self.label] = self.site
         self.request['virtual_sites'][0]['site_selected'] = True

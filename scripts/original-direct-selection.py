@@ -64,7 +64,8 @@ def create_with_strings(parent, request, methods, procedures, *, ordinary, const
 def create_with_interfaces(parent, request, methods, procedures, *, ordinary, read, sources, units):
     """Bind each invokeinterface and prepare missing entries for retained tables."""
     require(not request['virtual_sites']
-            and all(edge['kind'] == 'interface-dispatch' for edge in request['calls']),
+            and all(edge['kind'] == 'interface-dispatch' and edge['opcode'] == 185
+                    for edge in request['calls']),
             'Expected only interface calls')
     names = request['required_interface_sites']
     require(len(names) == len(set(names)), 'Repeated interface entry')
@@ -72,13 +73,21 @@ def create_with_interfaces(parent, request, methods, procedures, *, ordinary, re
                           request['verified_interface_calls'], set(names), 185, set())
 
 
+def _class_call(edge):
+    if edge['opcode'] == 182:
+        return edge['kind'] in ('virtual-dispatch', 'inherited-or-special-resolution', 'selected')
+    # A constructor has no receiver table. retained.plan re-resolves its original
+    # invokespecial and checks the selected Code and provider independently.
+    return (edge['opcode'] == 183 and edge['kind'] == 'selected'
+            and edge['member']['name'] == '<init>' and edge['member']['interface'] is False)
+
+
 def create_with_virtuals(parent, request, methods, procedures, *, ordinary, read, sources, units, provided):
-    """Use retained class dispatch tables alongside previously selected final methods."""
+    """Reuse class dispatch tables alongside selected final methods and constructors."""
     sites = request['virtual_sites']
     require(sites and not request['verified_interface_calls'] and not request['required_interface_sites']
-            and all(edge['kind'] in ('virtual-dispatch', 'inherited-or-special-resolution', 'selected')
-                    and edge['opcode'] == 182 for edge in request['calls']),
-            'Expected only class invokevirtual calls')
+            and all(_class_call(edge) for edge in request['calls']),
+            'Expected class invokevirtual calls or selected constructors')
     missing = {site['site'] for site in sites if not site['site_selected']}
     return _with_dispatch(parent, request, methods, procedures, ordinary, read, sources, units,
                           sites, missing, 182, provided)
@@ -91,7 +100,7 @@ def _with_dispatch(parent, request, methods, procedures, ordinary, read, sources
     machine = _index(units, 'UID')
     require(callers and callers.keys() == machine.keys() and request['calls']
             and not request['pending_interface_targets']
-            and all(edge['caller'] in callers and edge['opcode'] == opcode for edge in request['calls']),
+            and all(edge['caller'] in callers for edge in request['calls']),
             'Missing or unrelated dispatch caller')
     previous = read(parent)
     sites = previous['selected_dispatch_sites']
