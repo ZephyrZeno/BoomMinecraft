@@ -287,6 +287,143 @@ class NewInterfaceEntries(unittest.TestCase):
         self.assertRaises(ValueError, self.create)
 
 
+class RetainedVirtualEntries(unittest.TestCase):
+    """An inherited accessor followed by an invokevirtual on a final class."""
+
+    def setUp(self):
+        fixture = DirectSelection()
+        fixture.setUp()
+        self.parent = fixture.parent
+        self.request = fixture.request
+        self.ordinary = fixture.ordinary
+        self.methods = fixture.methods[:1]
+        self.blocks = {1: fixture.blocks[1]}
+        self.label = 'boom_batch_call_4_7_182'
+        self.provided = {'boom_m23'}
+        self.request['original_method_roots'] = fixture.roots[:1]
+        code = bytes.fromhex('2a b6 00 07 b6 00 06 ac')
+        for item in (self.methods[0], self.request['original_method_roots'][0]):
+            item.update(name='read', descriptor='()I', Code_SHA256=sha256(code).hexdigest())
+        inherited = dict(owner='Child', name='get', descriptor='()LNumber;', interface=False)
+        direct = dict(owner='Number', name='value', descriptor='()I', interface=False)
+        self.members = {7: inherited, 6: direct}
+        self.classes = {}
+        self.raw = {}
+        for cid, name, parent, access, uid, member, body in [
+                (4, 'Example', 'Child', 1, 1, dict(name='read', descriptor='()I'), code),
+                (5, 'Child', 'Base', 1, None, None, None),
+                (6, 'Base', None, 1, 22, inherited, b'\x01\xb0'),
+                (7, 'Number', None, 17, 23, direct, b'\x03\xac')]:
+            origin = dict(loader='bootstrap', sha256='a' * 64 if cid == 4 else str(cid) * 64)
+            self.classes[cid] = dict(id=cid, name=name, access=access, origin=origin,
+                                     method_ids=[uid] if uid else [])
+            methods = [dict(name=member['name'], descriptor=member['descriptor'], access=1)] if uid else []
+            self.raw[cid] = SimpleNamespace(name=name, parent=parent, access=access, methods=methods,
+                                            member=self.members.get, code=lambda _, b=body: dict(bytes=b))
+            if uid in (22, 23):
+                self.parent['selected_methods'][str(uid)] = dict(
+                    class_id=cid, name=member['name'], descriptor=member['descriptor'],
+                    source_sha256=origin['sha256'], code_sha256=sha256(body).hexdigest())
+        self.sources = SimpleNamespace(
+            classes=self.classes, raw=lambda cls: self.raw[cls['id']], summary=dict(string_concat={}),
+            lookup=lambda loader, name: next((c for c in self.classes.values() if c['name'] == name), None))
+        dispatch = dict(symbolic_owner=5, receiver_constraint=5, resolved_owner=6,
+                        resolved_index=0, interface=False)
+        binding = dict(label=self.label, constant=7, caller_class=4, opcode=182,
+                       descriptor='()LNumber;', dispatch=dispatch, resolved_method=22)
+        self.site = dict(binding, class_sha256='a' * 64, caller_methods=[1], table=8, diagnostic=None)
+        self.table = dict(id=8, resolved_method=22, interface=False, diagnostic=None,
+                          rows=[dict(receiver=r, target=22, error=0) for r in (4, 5)])
+        self.parent.update(selected_dispatch_sites={}, selected_dispatch_data_sha256={},
+                           selected_dispatch_tables={'8': self.table}, dispatch_rows_pruned=False)
+        self.methods[0].update(Code_hex=code.hex(), emitted_PCs=[0, 1, 4, 7], assembly_SHA256='b' * 64,
+                               bindings=[dict(binding, caller_method=1, kind='virtual_dispatch')])
+        self.units = [dict(UID=1, complete_COFF_equal=True, imports=[self.label, 'boom_m23'],
+                           assembly=dict(digest=dict(sha256='b' * 64)))]
+        site = dict(caller=1, PC=1, site=self.label, table=8, member=inherited.copy(), error_rows=[],
+                    site_selected=False, table_selected=True,
+                    inherited=dict(symbolic_owner=5, resolved_owner=6, resolved_index=0, resolved_method=22))
+        self.request.update(
+            execution_inferred=False, pending_interface_targets=[], verified_interface_calls=[],
+            virtual_sites=[site], dispatch_sources=[dict(caller=1, PC=1, UID=22, receivers=[4, 5])],
+            calls=[dict(caller=1, PC=1, kind='inherited-or-special-resolution', opcode=182,
+                        constant=7, member=inherited.copy()),
+                   dict(caller=1, PC=4, kind='selected', opcode=182, constant=6,
+                        target=23, defining_class=7, member=direct.copy())])
+        self.ready = D._load('original-ready-batch')
+        adapter = self.ready.ADAPTERS
+        proc = adapter._dispatch_body(self.label, '8')
+        data = 'boom_batch_vconstraints_' + self.label
+        self.proposal = dict(
+            additions=dict(selected_dispatch_sites={self.label: self.site},
+                           selected_dispatch_data_sha256={data: 'c' * 64},
+                           selected_function_sha256={self.label: sha256(proc.encode()).hexdigest()}),
+            procedures={self.label: proc}, retained_tables=['8'], inputs=[],
+            positions=adapter.requests(self.methods, [self.label])[1], concat_data=None,
+            dispatch_data=dict(complete_cached_data_replay=True, receiver_pruning=False,
+                               tables=[], sites=[self.label], exports=[data], unselected_target_UIDs=[]))
+
+    def create(self):
+        load_module = D._load
+        def module(name):
+            return self.ready if name == 'original-ready-batch' else load_module(name)
+        with (patch.object(D, '_load', side_effect=module),
+              patch.object(self.ready.ADAPTERS, 'select', return_value=self.proposal)):
+            return D.create_with_virtuals('base', self.request, self.methods, self.blocks,
+                                          ordinary=self.ordinary, read=lambda _: self.parent,
+                                          sources=self.sources, units=self.units, provided=self.provided)
+
+    def test_one_new_adapter_and_one_final_call(self):
+        before = deepcopy(self.parent)
+        delta, proof = self.create()
+        self.assertEqual(before, self.parent)
+        self.assertEqual([(r['PC'], r['label']) for r in proof['calls']], [(1, self.label), (4, 'boom_m23')])
+        self.assertEqual(proof['calls'][0]['inherited']['method'], 22)
+        self.assertEqual(proof['adapters']['unit']['exports'], [self.label])
+        current = D.PATCH.restore(delta, read=lambda _: self.parent)
+        self.assertEqual(current['selected_dispatch_tables'], before['selected_dispatch_tables'])
+        self.assertEqual(current['selected_dispatch_sites'], {self.label: self.site})
+
+    def test_preexisting_site_requires_no_new_adapter(self):
+        self.parent['selected_dispatch_sites'][self.label] = self.site
+        self.request['virtual_sites'][0]['site_selected'] = True
+        delta, proof = self.create()
+        self.assertNotIn('adapters', proof)
+        self.assertNotIn('selected_dispatch_sites', delta['additions'])
+
+    def test_inherited_owner_must_match_original_chain(self):
+        self.request['virtual_sites'][0]['inherited']['resolved_owner'] = 5
+        self.assertRaises(ValueError, self.create)
+
+    def test_all_receivers_required(self):
+        self.request['dispatch_sources'][0]['receivers'].pop()
+        self.assertRaises(ValueError, self.create)
+
+    def test_direct_target_requires_provider_and_caller_import(self):
+        self.provided.clear()
+        self.assertRaises(ValueError, self.create)
+        self.provided.add('boom_m23')
+        self.units[0]['imports'].remove('boom_m23')
+        self.assertRaises(ValueError, self.create)
+
+    def test_overridable_call_cannot_use_direct_target(self):
+        self.classes[7]['access'] = self.raw[7].access = 1
+        self.assertRaises(ValueError, self.create)
+
+    def test_wrong_class_member_or_table_kind(self):
+        self.table['interface'] = True
+        self.assertRaises(ValueError, self.create)
+        self.table['interface'] = False
+        self.members[7]['name'] = 'other'
+        self.assertRaises(ValueError, self.create)
+
+    def test_cannot_omit_direct_edge_or_redirect_to_interface(self):
+        edge = self.request['calls'].pop()
+        self.assertRaises(ValueError, self.create)
+        self.request['calls'].append(dict(edge, opcode=185, kind='interface-dispatch'))
+        self.assertRaises(ValueError, self.create)
+
+
 class DirectStrings(unittest.TestCase):
     def setUp(self):
         # Two loads use the same resolver but have different instruction widths.

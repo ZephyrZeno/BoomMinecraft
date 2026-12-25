@@ -2,7 +2,7 @@
 
 The caller supplies verified Class/Code replays and assembled entry/body
 procedures. This path handles ordinary diagnostic entries and pending
-constructors together. New interface entries can reuse complete existing tables.
+constructors together. New dispatch entries can reuse complete existing tables.
 Handlers and class state must already be available.
 """
 from hashlib import sha256
@@ -62,73 +62,99 @@ def create_with_strings(parent, request, methods, procedures, *, ordinary, const
 
 
 def create_with_interfaces(parent, request, methods, procedures, *, ordinary, read, sources, units):
-    """Bind each invocation and prepare any missing entries for retained tables."""
+    """Bind each invokeinterface and prepare missing entries for retained tables."""
+    require(not request['virtual_sites']
+            and all(edge['kind'] == 'interface-dispatch' for edge in request['calls']),
+            'Expected only interface calls')
+    names = request['required_interface_sites']
+    require(len(names) == len(set(names)), 'Repeated interface entry')
+    return _with_dispatch(parent, request, methods, procedures, ordinary, read, sources, units,
+                          request['verified_interface_calls'], set(names), 185, set())
+
+
+def create_with_virtuals(parent, request, methods, procedures, *, ordinary, read, sources, units, provided):
+    """Use retained class dispatch tables alongside previously selected final methods."""
+    sites = request['virtual_sites']
+    require(sites and not request['verified_interface_calls'] and not request['required_interface_sites']
+            and all(edge['kind'] in ('virtual-dispatch', 'inherited-or-special-resolution', 'selected')
+                    and edge['opcode'] == 182 for edge in request['calls']),
+            'Expected only class invokevirtual calls')
+    missing = {site['site'] for site in sites if not site['site_selected']}
+    return _with_dispatch(parent, request, methods, procedures, ordinary, read, sources, units,
+                          sites, missing, 182, provided)
+
+
+def _with_dispatch(parent, request, methods, procedures, ordinary, read, sources, units,
+                   calls, required, opcode, provided):
     retained = _load('original-retained-invocations-linked')
     callers = _index(methods, 'UID')
     machine = _index(units, 'UID')
     require(callers and callers.keys() == machine.keys() and request['calls']
-            and not request['pending_interface_targets'] and not request['virtual_sites']
-            and all(edge['kind'] == 'interface-dispatch' and edge['caller'] in callers
-                    for edge in request['calls']), 'Expected only interface calls')
+            and not request['pending_interface_targets']
+            and all(edge['caller'] in callers and edge['opcode'] == opcode for edge in request['calls']),
+            'Missing or unrelated dispatch caller')
     previous = read(parent)
-    required = set(request['required_interface_sites'])
     sites = previous['selected_dispatch_sites']
-    require(len(required) == len(request['required_interface_sites']) and required.isdisjoint(sites),
-            'Repeated or already selected interface entry')
+    require(required.isdisjoint(sites), 'Already selected dispatch entry')
     missing = set()
     classes = {}
     for uid, method in callers.items():
         unit = machine[uid]
         bindings = method['bindings']
-        require(bindings and all(b['kind'] == 'virtual_dispatch' and b['opcode'] == 185
-                                 for b in bindings), 'Unexpected interface caller binding')
+        require(bindings and all(b['kind'] == 'virtual_dispatch' and b['opcode'] == opcode
+                                 for b in bindings), 'Unexpected dispatch caller binding')
         names = {b['label'] for b in bindings}
         imports = {n for n in unit['imports'] if n.startswith('boom_batch_call_')}
         require(unit['complete_COFF_equal'] and names == imports,
-                'Interface bindings differ from caller imports')
+                'Dispatch bindings differ from caller imports')
         missing.update(names - sites.keys())
         cls = sources.classes[method['Class']]
         require(cls['origin']['sha256'] == method['Class_SHA256']
                 and cls['method_ids'][method['declared_slot']] == uid,
-                'Original interface caller changed')
+                'Original dispatch caller changed')
         classes[uid] = sources.raw(cls)
-    require(missing == required, 'Requested interface entries differ from missing caller imports')
+    require(missing == required, 'Requested dispatch entries differ from missing caller imports')
     for edge in request['calls']:
-        require(classes[edge['caller']].member(edge['constant']) == edge['member'],
-                'Interface member differs from the original constant pool')
+        uid = edge['caller']
+        require(classes[uid].member(edge['constant']) == edge['member'],
+                'Dispatch member differs from the original constant pool')
+        if edge['kind'] == 'selected':
+            require(f"boom_m{edge['target']}" in machine[uid]['imports'],
+                    'Direct call missing from caller object')
     current, combined = _selection(previous, parent, request, methods, procedures, ordinary,
-                                   dict(verified=True, retired=[]), callers.keys(), required)
+                                   dict(verified=True, retired=[]), callers.keys(),
+                                   required if opcode == 185 else set())
     adapters = None
     if required:
-        adapters = _add_interfaces(sources, current, methods, units, required)
+        adapters = _add_dispatch(sources, current, methods, units, required, opcode)
         combined.update(adapters['ready']['procedures'])
-    for call in request['verified_interface_calls']:
+    for call in calls:
         site = current['selected_dispatch_sites'].get(call['site'])
         table = previous['selected_dispatch_tables'].get(str(call['table']))
         require(site and table and not site['diagnostic'] and not table['diagnostic']
-                and site['table'] == table['id'] == call['table'] and table['interface'] is True
+                and site['table'] == table['id'] == call['table'] and table['interface'] is (opcode == 185)
                 and site['resolved_method'] == table['resolved_method'],
-                'Missing or changed retained interface target')
-    positions = retained.CALLS.qualify(methods, current, request['calls'])
-    proof = retained.plan(sources, previous, current, request, methods, positions, set())
+                'Missing or changed retained dispatch target')
+    positions = retained.CALLS.qualify(methods, current, request['calls'], sources=sources)
+    proof = retained.plan(sources, previous, current, request, methods, positions, provided)
     if adapters:
         expected = [(r['caller'], r['PC'], r['end_PC'], r['label'])
                     for r in positions if r['label'] in required]
         actual = [(r['caller'], r['PC'], r['end_PC'], r['label']) for r in adapters['unit']['positions']]
-        require(sorted(expected) == sorted(actual), 'Different original interface positions')
+        require(sorted(expected) == sorted(actual), 'Different original dispatch positions')
         proof['adapters'] = adapters
     REPLAY.verify(PATCH.SOURCE.source_difference(previous, current), methods, procedures, combined)
     return PATCH.create(parent, current, read=lambda ref: previous if ref == parent else read(ref)), proof
 
 
-def _add_interfaces(sources, current, methods, units, required):
+def _add_dispatch(sources, current, methods, units, required, opcode):
     """Emit one adapter and read-only receiver constraints per new call site."""
     ready = _load('original-ready-batch')
     result = ready.prepare_adapters(sources, current, methods, units, sorted(required))
     selected = result['ready']
     require(selected and result['unit'] and not result['deferred_whole_sites']
             and not result['deferred_positions'] and not result['unselected_for_deferred'],
-            'Interface adapter has unresolved receiver targets')
+            'Dispatch adapter has unresolved receiver targets')
     additions = selected['additions']
     require(additions.keys() == {'selected_dispatch_sites', 'selected_dispatch_data_sha256',
                                  'selected_function_sha256'}
@@ -136,11 +162,11 @@ def _add_interfaces(sources, current, methods, units, required):
             and additions['selected_dispatch_data_sha256'].keys() ==
             {'boom_batch_vconstraints_' + name for name in required}
             and selected['procedures'].keys() == additions['selected_function_sha256'].keys() == required
-            and all(s['opcode'] == 185 and str(s['table']) in current['selected_dispatch_tables']
+            and all(s['opcode'] == opcode and str(s['table']) in current['selected_dispatch_tables']
                     for s in additions['selected_dispatch_sites'].values()),
-            'Expected only interface entries and constraints for retained tables')
+            'Expected only dispatch entries and constraints for retained tables')
     for key, rows in additions.items():
-        require(current[key].keys().isdisjoint(rows), 'Existing interface selection changed')
+        require(current[key].keys().isdisjoint(rows), 'Existing dispatch selection changed')
         current[key] = {**current[key], **rows}
     return result
 
