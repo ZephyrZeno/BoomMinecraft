@@ -268,6 +268,39 @@ def array_int_function(plan):
     return bool(re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', element)) and _int_function(plan, captures, result)
 
 
+def boolean_capture_function(plan):
+    """Static Function.apply with boolean and optional reference captures."""
+    captures = plan.get('captures')
+    args = plan.get('instantiated_arguments')
+    result = plan.get('instantiated_result')
+    if (plan.get('rule') != E.RULE or plan.get('interface', {}).get('name') != 'java/util/function/Function'
+            or not isinstance(captures, list) or 'Z' not in captures or len(captures) > 15
+            or not isinstance(args, list) or len(args) != 1
+            or not all(isinstance(t, str) and C.reference(t) for t in [*args, result])
+            or not all(isinstance(t, str) and (t == 'Z' or C.reference(t)) for t in captures)):
+        return False
+    impl = plan.get('implementation', {})
+    member = plan.get('implementation_member', {})
+    ordinary = plan.get('ordinary_target', {})
+    prefix = '(' + ''.join(captures)
+    return (plan.get('factory_descriptor') == prefix + ')Ljava/util/function/Function;'
+            and plan.get('sam_name') == 'apply'
+            and plan.get('sam_descriptor') == '(Ljava/lang/Object;)Ljava/lang/Object;'
+            and plan.get('sam_arguments') == ['Ljava/lang/Object;']
+            and plan.get('sam_result') == 'Ljava/lang/Object;'
+            and plan.get('instantiated_descriptor') == '(' + args[0] + ')' + result
+            and plan.get('implementation_arguments') == captures + args
+            and plan.get('implementation_result') == result
+            and impl.get('descriptor') == member.get('descriptor') == prefix + args[0] + ')' + result
+            and impl.get('reference_kind') == 6 and impl.get('interface') is False
+            and all(impl.get(k) and impl[k] == member.get(k) for k in ('owner', 'name'))
+            and member.get('access', 0) & 0x508 == 8 and bool(member.get('code_sha256'))
+            and bool(member.get('class_sha256')) and ordinary.get('class_sha256') == member['class_sha256']
+            and ordinary.get('CallerSensitive') is False and ordinary.get('signature_polymorphic') is False
+            and plan.get('primitive_type_adaptation') == 'exact_descriptor_identity_only'
+            and plan.get('capture_layout') == E.capture_layout(captures))
+
+
 def reference_int_function(plan):
     """Match a noncapturing static (int) -> T without a cast, boxing or array conversion."""
     result = plan.get('instantiated_result')
@@ -477,6 +510,8 @@ def domain(plan):
             return False
     if 'host_initializer' in plan:
         return interface_initializer_callback(plan)
+    if boolean_capture_function(plan):
+        return True
     if int_function(plan) or reference_to_int(plan) or static_comparator(plan) or captured_consumer(plan):
         return True
     if captured_biconsumer(plan) or reference_consumer(plan) or long_unary(plan) or thread_handler(plan) or thread_factory(plan) or CLOCK.domain(plan):

@@ -106,6 +106,7 @@ def _supported(plan):
     if kind == 6:
         static = M.STATIC.F.OLD.F
         if (_host_to_int(plan) or static.boolean_result(plan) or static.array_int_function(plan)
+                or static.boolean_capture_function(plan)
                 or M.STATIC.F.long_function(plan)
                 or M.STATIC.F.shared_int_callback(plan)
                 or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)
@@ -208,6 +209,7 @@ def check_bindings(record, bindings, normal):
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
     array_lookup = M.STATIC.F.OLD.F.array_int_function(plan)
     factory = (array_lookup or M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
+               or M.STATIC.F.OLD.F.boolean_capture_function(plan)
                or M.STATIC.F.long_function(plan)
                or M.STATIC.F.shared_int_callback(plan) or M.STATIC.F.exact_void_consumer(plan))
     to_int = _host_to_int(plan)

@@ -848,48 +848,11 @@ def _switch_map(sources, selection, stop, seed, limit):
     if not ordinals:
         return None
     batch = ENTRY.DIAG.BATCH
-    walker = batch.Q.B
-    target = stop['target']
-    selected = selection['selected_methods']
-    owner = sources.classes[target['ClassID']]
-    item, reader, code = walker._method(sources, owner, owner['method_ids'].index(target['UID']), selected)
-    require(item == target and code, 'Changed switch reader')
-    ops = list(walker.IR.stream(code['bytes']))
-    # getstatic int[], aload, invokevirtual ordinal, iaload, tableswitch/lookupswitch.
-    if (len(ops) < 5 or ops[0]['opcode'] != 178 or ops[1]['opcode'] not in (25, 42, 43, 44, 45)
-            or [op['opcode'] for op in ops[2:4]] != [182, 46] or ops[4]['opcode'] not in (170, 171)):
+    found = batch.Q.B.enum_switch_initializer(sources, selection, stop['target'], ordinals)
+    if found is None:
         return None
-    edge = next((c for c in ordinals if c['PC'] == ops[2]['pc']), None)
-    field = reader.member(ops[0]['operand']['Constant'])
-    if not edge or field['descriptor'] != '[I':
-        return None
-    loader = owner['origin']['loader']
-    helper = sources.lookup(loader, field['owner'])
-    enum = sources.lookup(loader, edge['member']['owner'])
-    if (not helper or helper['origin']['loader'] != loader or helper['origin'].get('generated')
-            or not helper['access'] & 0x1000 or not enum or not enum['access'] & 0x4000
-            or any(r['class_id'] == helper['id'] for r in selection['selected_classes'])
-            or f"boom_batch_initialize_{helper['id']}" not in selection['unprovided_diagnostic_symbols']):
-        return None
-    raw = sources.raw(helper)
-    if len(raw.fields) != 1 or len(raw.methods) != 1:
-        return None
-    declared = raw.fields[0]
-    if (declared['name'] != field['name'] or declared['descriptor'] != '[I'
-            or declared['access'] & 0x1018 != 0x1018 or declared['constant_value'] is not None):
-        return None
-    init, _, body = walker._method(sources, helper, 0, selected)
-    if (init['already_selected_Code'] or init['name'] != '<clinit>' or init['descriptor'] != '()V'
-            or not init['access'] & 8 or not body):
-        return None
-    start = list(walker.IR.stream(body['bytes']))[:4]
-    if ([op['opcode'] for op in start] != [184, 190, 188, 179]
-            or body['bytes'][start[2]['pc'] + 1] != 10
-            or raw.member(start[3]['operand']['Constant']) != field):
-        return None
-    values = raw.member(start[0]['operand']['Constant'])
-    if values != dict(owner=enum['name'], name='values', descriptor=f"()[L{enum['name']};", interface=False):
-        return None
+    init, switch = found
+    loader = init['origin']['loader']
 
     # Replay the entire original body, including its exception handlers. Never seed array contents.
     try:
@@ -904,9 +867,7 @@ def _switch_map(sources, selection, stop, seed, limit):
             and group['inherited_final_calls'][:len(seed['inherited_final_calls'])] == seed['inherited_final_calls'],
             'Changed enum switch initializer or final call')
     group.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
-                 implicit_initializer_ids=[init['UID']], initializer_method_ids=[init['UID']],
-                 switch_map=dict(class_id=helper['id'], field_index=0, field=field, enum_id=enum['id'],
-                                 reader=target['UID'], read_PC=ops[0]['pc'], write_PC=start[3]['pc']))
+                 implicit_initializer_ids=[init['UID']], initializer_method_ids=[init['UID']], switch_map=switch)
     group['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, group)
     return group
 

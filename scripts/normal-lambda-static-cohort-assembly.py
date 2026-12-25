@@ -61,7 +61,7 @@ def body(g,sources):
     p=g['contract'];F.verify_contract(sources,p)
     if F.CLOCK.domain(p):
         return _clock_body(g,sources)
-    if F.thread_factory(p):
+    if F.thread_factory(p) or F.boolean_capture_function(p):
         return BOOLEAN.body(g,sources)
     if p['rule']==F.E.RULE:
         return FLOAT.body(g,sources)if FLOAT.domain(p)else INT.body(g,sources)

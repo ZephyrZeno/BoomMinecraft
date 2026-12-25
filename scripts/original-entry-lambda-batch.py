@@ -411,6 +411,44 @@ def _factory_argument(site, results):
     return None
 
 
+def _switch_initializers(sources, selection, batch, limit):
+    """Close static field reads invisible to the method invocation walker."""
+    ordinals = {}
+    for edge in batch['calls']:
+        if (edge['kind'] == 'selected' and edge['opcode'] == 182
+                and (edge.get('inherited_final') or 'final_receiver' in edge)
+                and (edge['member']['name'], edge['member']['descriptor']) == ('ordinal', '()I')):
+            ordinals.setdefault(edge['caller'], []).append(edge)
+    if not ordinals:
+        return batch
+    methods = batch['original_method_roots']
+    known = {m['UID'] for m in methods}
+    initializers, maps = {}, []
+    for method in methods:
+        if method['UID'] not in ordinals:
+            continue
+        target = {k: v for k, v in method.items() if k not in ('owner', 'loader')}
+        result = D.CODE.enum_switch_initializer(sources, selection, target, ordinals[method['UID']])
+        if result is None:
+            continue
+        init, source = result
+        uid = init['UID']
+        if uid not in known:
+            require(initializers.setdefault(uid, init) == init, 'Conflicting switch initializer identity')
+            maps.append(source)
+    if not initializers:
+        return batch
+    # Keep existing roots in discovery order. Only append a closed batch of
+    # initializers whose Java calls are already available in this image.
+    extra = D.CODE.discover_roots(sources, selection, initializers.values(), max_methods=len(initializers))
+    if extra['deferred_UIDs'] or any(c['kind'] != 'selected' for c in extra['calls']):
+        return batch
+    require(len(methods) + len(initializers) <= limit, 'Switch initializers exceed the method budget')
+    return dict(batch, original_method_roots=methods + extra['original_method_roots'],
+                calls=batch['calls'] + extra['calls'], switch_maps=maps,
+                implicit_initializer_ids=list(initializers), initializer_method_ids=list(initializers))
+
+
 def prepare(sources, selection, stop, *, max_methods=512):
     """Walk direct and retained virtual edges from distinct implementation IDs."""
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
@@ -487,6 +525,8 @@ def prepare(sources, selection, stop, *, max_methods=512):
         if row['status'] == 'retained' and row['UID'] in visited:
             row['status'] = 'request' if row['UID'] in extra else 'direct'
     finals = Q.bind_inherited_finals(batch['calls'], final_calls)
+    batch = _switch_initializers(sources, selection, batch, max_methods)
+    visited.update(batch.get('implicit_initializer_ids', ()))
     requests = [dict(class_id=m['ClassID'], method_id=m['UID'], name=m['name'], descriptor=m['descriptor'],
                      class_sha256=m['origin']['sha256'], code_sha256=m['Code_SHA256'])
                 for m in batch['original_method_roots']]

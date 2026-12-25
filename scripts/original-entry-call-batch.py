@@ -356,6 +356,53 @@ def discover(sources, selection, stop, *, max_methods=None):
     return discover_roots(sources, selection, [target], max_methods=max_methods)
 
 
+def enum_switch_initializer(sources, selection, target, ordinals):
+    """Match a synthetic switch table and its writer from the original class files."""
+    selected = selection['selected_methods']
+    owner = sources.classes[target['ClassID']]
+    item, reader, code = _method(sources, owner, owner['method_ids'].index(target['UID']), selected)
+    require(item == target and code, 'Changed switch reader')
+    ops = list(IR.stream(code['bytes']))
+    # getstatic int[], aload, invokevirtual ordinal, iaload, tableswitch/lookupswitch.
+    if (len(ops) < 5 or ops[0]['opcode'] != 178 or ops[1]['opcode'] not in (25, 42, 43, 44, 45)
+            or [op['opcode'] for op in ops[2:4]] != [182, 46] or ops[4]['opcode'] not in (170, 171)):
+        return None
+    edge = next((c for c in ordinals if c['PC'] == ops[2]['pc']), None)
+    field = reader.member(ops[0]['operand']['Constant'])
+    if (not edge or edge['caller'] != target['UID'] or field['descriptor'] != '[I'
+            or reader.member(ops[2]['operand']['Constant']) != edge['member']):
+        return None
+    loader = owner['origin']['loader']
+    helper = sources.lookup(loader, field['owner'])
+    enum = sources.lookup(loader, edge['member']['owner'])
+    if (not helper or helper['origin']['loader'] != loader or helper['origin'].get('generated')
+            or not helper['access'] & 0x1000 or not enum or not enum['access'] & 0x4000
+            or any(r['class_id'] == helper['id'] for r in selection['selected_classes'])
+            or f"boom_batch_initialize_{helper['id']}" not in selection['unprovided_diagnostic_symbols']):
+        return None
+    raw = sources.raw(helper)
+    if len(raw.fields) != 1 or len(raw.methods) != 1:
+        return None
+    declared = raw.fields[0]
+    if (declared['name'] != field['name'] or declared['descriptor'] != '[I'
+            or declared['access'] & 0x1018 != 0x1018 or declared['constant_value'] is not None):
+        return None
+    init, _, body = _method(sources, helper, 0, selected)
+    if (init['already_selected_Code'] or init['name'] != '<clinit>' or init['descriptor'] != '()V'
+            or not init['access'] & 8 or not body):
+        return None
+    start = list(IR.stream(body['bytes']))[:4]
+    if ([op['opcode'] for op in start] != [184, 190, 188, 179]
+            or body['bytes'][start[2]['pc'] + 1] != 10
+            or raw.member(start[3]['operand']['Constant']) != field):
+        return None
+    values = raw.member(start[0]['operand']['Constant'])
+    if values != dict(owner=enum['name'], name='values', descriptor=f"()[L{enum['name']};", interface=False):
+        return None
+    return init, dict(class_id=helper['id'], field_index=0, field=field, enum_id=enum['id'],
+                      reader=target['UID'], read_PC=ops[0]['pc'], write_PC=start[3]['pc'])
+
+
 def discover_roots(sources, selection, targets, *, max_methods=None):
     """Validate all original roots before walking shared dependencies in breadth-first order."""
     require(max_methods is None or type(max_methods) is int and max_methods > 0,

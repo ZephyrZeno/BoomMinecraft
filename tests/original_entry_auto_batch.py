@@ -1701,3 +1701,50 @@ class EnumSwitchMap(unittest.TestCase):
         self.reader.bodies[0] = bytes.fromhex('03ac')
         with self.assertRaisesRegex(ValueError, 'Changed switch reader'):
             self.group()
+
+    def lambda_batch(self, limit=3):
+        # A static lambda forwards to an ordinary reader. The reader and
+        # initializer both select Enum.ordinal through a final enum class.
+        self.key.access = self.key.cls['access'] = 0x4011
+        if 24 not in self.reader.cls['method_ids']:
+            self.reader.cls['method_ids'].append(24)
+            self.reader.methods.append(dict(name='apply', descriptor='(LKey;)I', access=10))
+            self.reader.bodies.append(bytes.fromhex('2a b80005 ac'))
+            self.reader.methods[0]['access'] = 10
+            self.reader.bodies[0] = self.reader.bodies[0][:3] + b'\x2a' + self.reader.bodies[0][4:]
+            self.reader.refs[5] = dict(owner='Picker', name='read', descriptor='(LKey;)I', interface=False)
+        root, _, _ = M.LAMBDA.D.CODE._method(self.sources, self.reader.cls, 1, self.selection['selected_methods'])
+        stop = dict(self.stop, factories=[], next_is_original_Java_Code_gap=False)
+        with patch.object(M.LAMBDA, '_implementations', return_value={24: root}), \
+                patch.object(M.LAMBDA.Q.V.I, '_cache', return_value=SimpleNamespace()):
+            return M.LAMBDA.prepare(self.sources, self.selection, stop, max_methods=limit)
+
+    def test_lambda_switch_replays_reader_and_original_initializer(self):
+        group = self.lambda_batch()
+        self.assertEqual([r['method_id'] for r in group['compiler_requests']], [24, 20, 21])
+        self.assertEqual(group['implementation_ids'], [24])
+        self.assertEqual(group['implicit_initializer_ids'], [21])
+        self.assertEqual(group['initializer_method_ids'], [21])
+        self.assertEqual(group['switch_maps'], [dict(class_id=1, field_index=0, field=self.reader.refs[1],
+                                                    reader=20, enum_id=2, read_PC=0, write_PC=6)])
+        self.assertEqual([(c['caller'], c['target']) for c in group['calls']],
+                         [(24, 20), (20, 23), (21, 22), (21, 23)])
+        self.assertFalse(group['executed'] or group['factories_installed'])
+
+    def test_lambda_switch_initializer_counts_against_budget(self):
+        with self.assertRaisesRegex(ValueError, 'method budget'):
+            self.lambda_batch(limit=2)
+
+    def test_lambda_switch_requires_a_synthetic_table_and_matching_writer(self):
+        self.helper.fields[0]['access'] = 0x18
+        self.assertNotIn('switch_maps', self.lambda_batch())
+        self.helper.fields[0]['access'] = 0x1018
+        self.helper.refs[1]['name'] = 'other'
+        self.assertNotIn('switch_maps', self.lambda_batch())
+
+    def test_lambda_switch_leaves_installed_or_unresolved_tables_alone(self):
+        self.selection['selected_classes'].append(dict(class_id=1))
+        self.assertNotIn('switch_maps', self.lambda_batch())
+        self.selection['selected_classes'].pop()
+        self.selection['selected_methods'].pop('22')
+        self.assertNotIn('switch_maps', self.lambda_batch())
