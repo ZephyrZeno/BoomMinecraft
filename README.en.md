@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The shape array callback is in the candidate dispatch tables. Linking and a new server startup test are pending.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The shape array callback passed method table and constant pool checks. Signature and class loading updates are still needed before the next launch test.
 
 ## Documentation (Chinese)
 
