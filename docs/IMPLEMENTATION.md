@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 批量接入双精度列表迭代器（v1447）
+
+一次接入 11 个类中的 15 个方法，包括 `DoubleIterators$AbstractIndexBasedIterator.nextDouble()` 和原版 `OffsetDoubleList.getDouble(int)`。新增 10 个调用入口和 5 张分派表，复用 2 张已有表。新表保留全部 44 条接收者记录，其中 5 条指向 3 个尚未接入的实现，调用它们仍会明确停止。
+
+新的调用检查从原始类重新解析每处调用，区分抽象声明、已选中的实现和本批新增的直接调用。例如，`DoubleImmutableList$ImmutableSubList` 是 `final` 类，核对继承关系后可以直接调用 `AbstractDoubleList.ensureRestrictedIndex(int)`。链接后核对了 83 处调用，包括 2 处上游调用、37 处方法调用、36 处字段访问和 8 处字符串读取。
+
+程序选入 118,724 个原版方法。387 项针对性测试和 6,729 项回归测试通过，其中新增 13 项。实际运行结果见[原生服务端启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md#读取第二个列表的元素v1447)。
+
 ## 校验坐标除法的汇编实现（v1446）
 
 `CubePointRange.getDouble(int)` 已接入原生程序。新增的链接检查会核对参数和实例字段的读取顺序、两次有符号整数到双精度数的转换、除法的分子与分母，以及正常返回和异常路径。检查还覆盖了 `VoxelShape.lambda$forAllBoxes$2` 中六处 `getDouble(int)` 调用和分派表中的 17 条接收者记录。

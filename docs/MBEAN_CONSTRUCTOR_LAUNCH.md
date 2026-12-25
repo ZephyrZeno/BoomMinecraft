@@ -1,5 +1,11 @@
 # 原生服务端启动记录
 
+## 读取第二个列表的元素（v1447）
+
+三次独立运行原生 `nogui` 服务端，都通过了 `AbstractDoubleList.equals(Object)` 偏移 71 处的 `nextDouble()`，随后在偏移 78 再次调用同一接口时触发诊断 88307。前一次的目标是 `DoubleIterators$AbstractIndexBasedIterator.nextDouble()`，后一次需要 `DoubleArrayList$1.nextDouble()`，方法编号 353529。两个调用使用同一张分派表，实际接收者不同。
+
+三次均进入原版 `Main`，系统初始化阶段为 `[1,1,1]`，主入口阶段为 `[1,1,0]`，退出码为 86。未读取登录信息，未使用 JVM 或 GraalVM 回退。服务端尚未就绪，未创建世界。详见[迭代器的批量链接检查](IMPLEMENTATION.md#批量接入双精度列表迭代器v1447)。
+
 ## 进入双精度列表的相等性比较（v1446）
 
 在三个隔离目录分别启动原生 `nogui` 服务端，均通过 `CubePointRange.getDouble(int)`。三次都在 fastutil 的 `AbstractDoubleList.equals(Object)` 偏移 71 调用 `DoubleListIterator.nextDouble()` 时触发诊断 88635，目标实现为 `DoubleIterators$AbstractIndexBasedIterator.nextDouble()`。系统初始化阶段均为 `[1,1,1]`，主入口阶段均为 `[1,1,0]`，退出码均为 86。未使用 JVM 或 GraalVM 回退，未读取登录信息，服务端尚未就绪或创建世界。

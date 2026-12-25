@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · Three native server runs passed `CubePointRange.getDouble(int)`. Startup now stops at `nextDouble()` during a fastutil list comparison.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · Native server startup passed the first `nextDouble()` in a list comparison. It now stops at `DoubleArrayList$1.nextDouble()` on the second list.
 
 ## Documentation (Chinese)
 
