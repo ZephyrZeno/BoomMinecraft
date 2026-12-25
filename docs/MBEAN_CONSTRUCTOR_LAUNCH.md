@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 进入状态效果初始化（v1448）
+
+三次独立运行原生 `nogui` 服务端，均通过了 `AbstractDoubleList.equals(Object)` 中偏移 78 的第二次取值。`Blocks` 静态初始化的失败位置从偏移 4729 推进到 5578。三次最深的初始化失败记录都在 `MobEffect` 的偏移 3，指向 `Registry.holderByNameCodec()`，诊断编号 128417。
+
+该注册表方法已生成汇编并通过目标文件比对。偏移 6 需要创建不捕获变量的函数对象，其静态方法已生成汇编。偏移 12 需要捕获当前注册表实例并调用已有的私有方法。两个函数对象的创建入口仍待接入，注册表方法尚未链接执行。
+
+三次均进入原版 `Main` 后以退出码 86 结束。未读取登录信息，未使用 JVM 或 GraalVM 回退。服务端尚未就绪，未创建世界。详见[迭代器与分派表的验证](IMPLEMENTATION.md#双精度数组迭代器与分派表v1448)。
+
 ## 读取第二个列表的元素（v1447）
 
 三次独立运行原生 `nogui` 服务端，都通过了 `AbstractDoubleList.equals(Object)` 偏移 71 处的 `nextDouble()`，随后在偏移 78 再次调用同一接口时触发诊断 88307。前一次的目标是 `DoubleIterators$AbstractIndexBasedIterator.nextDouble()`，后一次需要 `DoubleArrayList$1.nextDouble()`，方法编号 353529。两个调用使用同一张分派表，实际接收者不同。

@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端在比较列表时已通过第一次 `nextDouble()`，现停在第二个列表的 `DoubleArrayList$1.nextDouble()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过双精度列表比较，现停在状态效果初始化所需的 `Registry.holderByNameCodec()`。
 
 ## 文档
 
