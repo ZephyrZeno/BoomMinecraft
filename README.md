@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `NonOverlappingMerger.getDouble(int)`，目前停在活塞方块 `PistonBaseBlock` 的初始化阶段。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过活塞方块初始化，目前停在创建方块状态时的遮光判断。
 
 ## 文档
 
