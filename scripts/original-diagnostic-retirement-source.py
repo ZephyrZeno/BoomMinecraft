@@ -11,6 +11,10 @@ PUBLIC=re.compile(r'^PUBLIC (boom_\w+)\n',re.M)
 
 
 def retire(previous,symbols,*,factories,allowed_missing):
+    # A set of COFF exports has no request order. Match the sorted replay
+    # used by the linker, while preserving explicit sequences from callers.
+    if isinstance(symbols, (set, frozenset)):
+        symbols = sorted(symbols)
     if len(symbols)!=len(set(symbols))or not set(allowed_missing)<=set(factories)<=set(symbols):
         raise ValueError('Unique original symbols and explicit factory-only absence domain required')
     wanted=set(symbols);counts={};matches={}

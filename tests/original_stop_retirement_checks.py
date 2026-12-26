@@ -107,6 +107,30 @@ class Retirement(unittest.TestCase):
     def test_exact_ordinary_delta(self):
         self.assertEqual(self.procedures(), {'boom_m12'})
 
+    def test_unordered_exports_match_linker_replay(self):
+        before = self.second + self.first + 'END\n'
+        ordered = self.names[:2]
+        expected = M.ORDINARY.retire(before, ordered, factories=set(), allowed_missing=set())
+        for symbols in (set(ordered), frozenset(ordered)):
+            after, proof = M.ORDINARY.retire(before, symbols, factories=set(), allowed_missing=set())
+            self.assertEqual((after, proof), expected)
+            result = M.qualify(M.ORDINARY_BANK, before, after, proof, symbols)
+            self.assertEqual(result['removed'], ordered)
+
+    def test_unordered_absent_factories_have_stable_order(self):
+        missing = ['boom_batch_call_1_2_186', 'boom_batch_call_1_3_186']
+        _, proof = M.ORDINARY.retire(self.first, {*missing, 'boom_m12'},
+                                     factories=set(missing), allowed_missing=set(missing))
+        self.assertEqual(proof['not_in_parent'], missing)
+
+    def test_explicit_order_is_preserved_and_duplicates_are_rejected(self):
+        names = self.names[1::-1]
+        before = self.first + self.second
+        _, proof = M.ORDINARY.retire(before, names, factories=set(), allowed_missing=set())
+        self.assertEqual([r['symbol'] for r in proof['retired']], names)
+        with self.assertRaises(ValueError):
+            M.ORDINARY.retire(before, names + names, factories=set(), allowed_missing=set())
+
     def test_no_proof_by_inverse_alone(self):
         for case in (self.ctors, self.normal):
             proof = dict(case['proof'], retired=[])
