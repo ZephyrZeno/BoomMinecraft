@@ -744,6 +744,88 @@ class CallbackLookahead(unittest.TestCase):
         self.assertIsNone(self.compile(dict(kind='native', request=None)))
 
 
+class VirtualLookahead(unittest.TestCase):
+    def setUp(self):
+        fx = self.fx = CallbackLookahead()
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        fx.host['access'] = 1
+        fx.methods[1]['access'] = 1
+        fx.code = bytes.fromhex('03 57 2a b60007 2a b60007 b1')
+        label = 'boom_batch_call_0_7_182'
+        self.site = dict(label=label, caller_class=0, class_sha256=fx.host['origin']['sha256'], constant=7,
+                         opcode=182, caller_methods=[11], descriptor='()V', table=4,
+                         resolved_method=12, diagnostic=None)
+        self.table = dict(id=4, interface=False, array_target=None, array_error=13,
+                          resolved_method=12, diagnostic=None,
+                          rows=[dict(receiver=0, target=12, error=0), dict(receiver=2, target=12, error=0),
+                                dict(receiver=3, target=None, error=14)])
+        fx.selection.update(selected_classes=[dict(class_id=0, source_sha256=fx.host['origin']['sha256'])],
+                            selected_dispatch_tables={'4': self.table}, selected_dispatch_sites={label: self.site},
+                            unprovided_diagnostic_symbols=['boom_m12', 'boom_m13'])
+
+    def run_batch(self, at=0, limit=8):
+        return self.fx.compile(self.fx.route(at=at), limit=limit)
+
+    def test_shared_target_is_compiled_once_without_dispatch_changes(self):
+        result = self.run_batch()
+        self.assertEqual(result['prefetched_method_ids'], [12])
+        self.assertEqual([r['method_id'] for r in result['compiler_requests']], [10, 12])
+        self.assertEqual(result['demand_count'], 1)
+        site, = result['virtual_lookahead_sites']
+        self.assertEqual([s['PC'] for s in site['occurrences']], [3, 7])
+        self.assertFalse(site['observed'] or result['dispatch_rows_pruned'] or result['execution_inferred'])
+        self.assertFalse(result['linked'] or result['executed'])
+
+    def test_observed_and_earlier_calls_stay_out_of_lookahead(self):
+        site, = self.run_batch(at=3)['virtual_lookahead_sites']
+        self.assertEqual([s['PC'] for s in site['occurrences']], [7])
+        self.assertEqual(self.run_batch(at=7)['prefetched_method_ids'], [])
+
+    def test_multiple_pending_targets_do_not_select_a_receiver(self):
+        self.table['rows'].append(dict(receiver=4, target=13, error=0))
+        self.assertEqual(self.run_batch()['prefetched_method_ids'], [])
+
+    def test_array_fallback_is_included_in_ambiguity_check(self):
+        self.table.update(array_target=13, array_error=0)
+        self.assertEqual(self.run_batch()['prefetched_method_ids'], [])
+
+    def test_only_pending_diagnostics_are_considered(self):
+        self.fx.selection['unprovided_diagnostic_symbols'] = []
+        self.assertEqual(self.run_batch()['prefetched_method_ids'], [])
+
+    def test_pruned_table_rejected_before_prefetch(self):
+        self.fx.selection['dispatch_rows_pruned'] = True
+        self.assertRaisesRegex(ValueError, 'Unpruned dispatch', self.run_batch)
+
+    def test_interface_call_uses_the_interface_constant(self):
+        self.fx.code = bytes.fromhex('03 57 2a b90007 0100 b1')
+        self.site.update(label='boom_batch_call_0_7_185', opcode=185)
+        self.table['interface'] = True
+        self.fx.selection['selected_dispatch_sites'] = {self.site['label']: self.site}
+        self.assertEqual(self.run_batch()['prefetched_method_ids'], [12])
+
+    def test_changed_caller_or_table_rejected(self):
+        self.site['caller_methods'] = [99]
+        self.assertRaisesRegex(ValueError, 'Retained call', self.run_batch)
+        self.site['caller_methods'] = [11]
+        self.table['resolved_method'] = 13
+        self.assertRaisesRegex(ValueError, 'Retained call', self.run_batch)
+
+    def test_insufficient_budget_preserves_observed_request(self):
+        self.assertEqual(self.run_batch(limit=1)['prefetched_method_ids'], [])
+        route = self.fx.route()
+        queue = M.ENTRY.DIAG.BATCH
+        with patch.object(queue, 'partition', side_effect=queue.Q.BatchLimitExceeded('too large')):
+            result = self.fx.compile(route)
+        self.assertEqual(result['compiler_requests'], route['request']['compiler_requests'])
+        self.assertEqual(result['prefetched_method_ids'], [])
+
+    def test_pending_instance_must_match_the_original_member(self):
+        self.fx.methods[2]['descriptor'] = '(Z)V'
+        self.assertEqual(self.run_batch()['prefetched_method_ids'], [])
+
+
 class ForwardedInterface(unittest.TestCase):
     def setUp(self):
         fx = self.fx = interfaces.InterfaceBatch()

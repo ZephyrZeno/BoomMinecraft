@@ -1,7 +1,8 @@
-"""Precompile direct Java bodies referenced beyond verified initialization stops.
+"""Precompile Java bodies referenced beyond verified initialization stops.
 
 A future factory instruction is a source dependency, not an observed call.
-Only exact declarations in the caller's own class can enter this queue.
+Factory implementations must be exact declarations in the caller's class.
+Retained virtual calls have a separate receiver-table check.
 No class, bootstrap adapter, dispatch choice or diagnostic is installed here.
 """
 from hashlib import sha256
@@ -43,7 +44,7 @@ def _target(diag, constants, sources, selected, host, raw, cp):
     return target
 
 
-def _sites(diag, constants, sources, selection, stop):
+def _sites(diag, constants, sources, selection, stop, *, virtual=None):
     pending = set(selection.get('unprovided_diagnostic_symbols', ()))
     selected = selection['selected_methods']
     sites = {}
@@ -65,6 +66,8 @@ def _sites(diag, constants, sources, selection, stop):
         diag.require(observed is not None and observed == location['operation'],
                      'Changed initialization failure location')
         for op in ops:
+            if virtual is not None and op['opcode'] in (182, 185):
+                virtual.record(host, raw, uid, at, op)
             if op['opcode'] != 186:
                 continue
             cp = op['operand']['Constant']
@@ -87,7 +90,11 @@ def expand(diag, constants, sources, selection, stop, request, limit):
     direct = diag.REPLAY.requests(stop, request)
     diag.require(direct == request['compiler_requests'] and len(direct) <= limit,
                  'Changed demand batch or invalid method budget')
-    sites = _sites(diag, constants, sources, selection, stop)
+    virtual = None
+    if (len(direct) < limit and selection.get('selected_dispatch_sites')
+            and selection.get('selected_classes') and not selection.get('dispatch_rows_pruned')):
+        virtual = diag._load('original-entry-virtual-lookahead').RetainedCalls(diag, selection)
+    sites = _sites(diag, constants, sources, selection, stop, virtual=virtual)
     scheduled = {row['method_id'] for row in direct}
     extra = {}
     for site in sites:
@@ -120,7 +127,8 @@ def expand(diag, constants, sources, selection, stop, request, limit):
         return dict(combined, **states, compiler_requests=rows, lookahead_sites=sites, demand_count=len(direct),
                     prefetched_method_ids=[r['method_id'] for r in rows[len(direct):]],
                     factories_installed=False)
-    return dict(request, lookahead_sites=sites, demand_count=len(direct), prefetched_method_ids=[])
+    demand = dict(request, lookahead_sites=sites, demand_count=len(direct), prefetched_method_ids=[])
+    return virtual.expand(sources, stop, demand, limit) if virtual is not None else demand
 
 
 def _matching_rows(requests, plan, factories):
