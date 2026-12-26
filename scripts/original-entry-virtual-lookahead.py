@@ -24,10 +24,11 @@ class RetainedCalls:
         self.diag = diag
         self.selection = selection
         self.pending = set(selection['unprovided_diagnostic_symbols'])
+        self.known = {cls['class_id'] for cls in selection['selected_classes'] if not cls.get('diagnostic')}
         self.tables = {}
         self.sites = {}
 
-    def record(self, host, raw, caller, after, op):
+    def record(self, host, raw, caller, after, op, *, via=None):
         opcode = op['opcode']
         cp = op['operand']['Interface']['constant'] if opcode == 185 else op['operand']['Constant']
         label = f"boom_batch_call_{host['id']}_{cp}_{opcode}"
@@ -40,7 +41,8 @@ class RetainedCalls:
         self.diag.require(site['label'] == label and site['constant'] == cp and site['opcode'] == opcode
                           and site['caller_class'] == host['id'] and caller in site['caller_methods']
                           and site['class_sha256'] == host['origin']['sha256']
-                          and site['descriptor'] == member['descriptor'] and op['pc'] > after
+                          and site['descriptor'] == member['descriptor']
+                          and (op['pc'] > after if via is None else after is None)
                           and table['id'] == tid and table['resolved_method'] == site['resolved_method']
                           and table['interface'] == (opcode == 185) and table['diagnostic'] is None,
                           'Retained call differs from the original caller or receiver table')
@@ -52,23 +54,55 @@ class RetainedCalls:
         item = self.sites.setdefault(label, dict(label=label, table=tid, target=uid, member=member,
                                                  observed=False, occurrences=[]))
         self.diag.require(item['member'] == member, 'Changed virtual member at repeated call')
-        item['occurrences'].append(dict(caller=caller, PC=op['pc'], after_PC=after))
+        occurrence = dict(caller=caller, PC=op['pc'], after_PC=after)
+        if via is not None:
+            occurrence['via'] = via
+        item['occurrences'].append(occurrence)
+
+    def follow_selected(self, sources, stop, demand):
+        """Scan one layer of already compiled callees reached by the demand batch."""
+        selected = self.selection['selected_methods']
+        requested = {row['method_id'] for row in demand['compiler_requests']}
+        # A failed caller already has a precise starting PC. Do not rewind it
+        # when a callee happens to call back into its initializer.
+        seen = {row['UID'] for row in stop.get('failures', ())}
+        for edge in demand['calls']:
+            if edge['kind'] != 'selected' or edge['caller'] not in requested:
+                continue
+            uid = edge['target']
+            if uid in seen or str(uid) not in selected:
+                continue
+            seen.add(uid)
+            cid = selected[str(uid)]['class_id']
+            host = sources.classes[cid]
+            if host['origin'].get('generated'):
+                continue
+            self.diag.require(cid == edge['defining_class'] == host['id'] and host['method_ids'].count(uid) == 1,
+                              'Selected callee differs from the original declaring class')
+            item, raw, code = self.diag.CODE._method(sources, host, host['method_ids'].index(uid), selected)
+            member = edge['member']
+            self.diag.require(item['already_selected_Code'] and code
+                              and (item['name'], item['descriptor']) == (member['name'], member['descriptor'])
+                              and bool(item['access'] & 8) == (edge['opcode'] == 184),
+                              'Selected callee differs from the requested method')
+            via = {key: edge[key] for key in ('caller', 'PC', 'opcode', 'constant')}
+            for op in self.diag.CODE.IR.stream(code['bytes']):
+                if op['opcode'] in (182, 185):
+                    self.record(host, raw, uid, None, op, via=via)
 
     def _candidates(self, sources, demand):
-        known = {cls['class_id'] for cls in self.selection['selected_classes'] if not cls.get('diagnostic')}
         wanted = {s['target'] for s in self.sites.values()} - {r['method_id'] for r in demand['compiler_requests']}
         if not wanted:
             return
         selected = self.selection['selected_methods']
         declarations = {}
         for cls in sources.classes:
-            if cls['id'] not in known or cls['origin'].get('generated'):
+            if cls['id'] not in self.known or cls['origin'].get('generated'):
                 continue
             for slot, uid in enumerate(cls['method_ids']):
                 if uid in wanted:
                     self.diag.require(uid not in declarations, 'Ambiguous retained method ID')
                     declarations[uid] = cls, slot
-        active = self.diag._load('original-entry-class-batch')
         for site in self.sites.values():
             declaration = declarations.pop(site['target'], None)
             if declaration is None:
@@ -80,9 +114,7 @@ class RetainedCalls:
                 continue
             if (item['name'], item['descriptor']) != (member['name'], member['descriptor']):
                 continue
-            root = dict(item, loader=cls['origin']['loader'], owner=cls['name'])
-            if active._active_uses(self.diag, sources, self.selection, [root]) <= known:
-                yield item
+            yield item
 
     def expand(self, sources, stop, demand, limit):
         """Try one distinct declaration at a time, then compile the accepted set once."""
@@ -93,6 +125,8 @@ class RetainedCalls:
             rows = batch['compiler_requests']
             if len(rows) >= limit:
                 break
+            if item['UID'] in selected:
+                continue
             extra = [{k: v for k, v in m.items() if k not in ('owner', 'loader')}
                      for m in batch['original_method_roots'][1:]]
             try:
@@ -102,20 +136,28 @@ class RetainedCalls:
                     include_interfaces=True, reuse_interface_tables=True)
             except diag.BATCH.Q.BatchLimitExceeded:
                 continue
-            # A speculative callee requiring another dependency walk can wait
-            # for a real stop. Never omit any part of the demand closure.
-            if (proposed['deferred_UIDs'] or proposed['pending_interface_targets']
-                    or len(proposed['original_method_roots']) != len(rows) + 1):
+            if proposed['deferred_UIDs'] or proposed['pending_interface_targets']:
+                continue
+            # An override often calls its superclass. Keep the complete set of
+            # direct dependencies together and leave class initialization to
+            # the normal demand path.
+            added = proposed['original_method_roots'][len(rows):]
+            if not added or any(root['ClassID'] not in self.known for root in added):
+                continue
+            active = diag._load('original-entry-class-batch')
+            if not active._active_uses(diag, sources, self.selection, added) <= self.known:
                 continue
             proposed.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
                             entry=stop['actual_observation'])
             updated = diag.REPLAY.requests(stop, proposed)
-            diag.require(updated[:-1] == rows and updated[-1]['method_id'] == item['UID']
+            ids = [root['UID'] for root in added]
+            diag.require(updated[:len(rows)] == rows and ids[0] == item['UID']
+                         and [row['method_id'] for row in updated[len(rows):]] == ids
                          and proposed['calls'][:len(batch['calls'])] == batch['calls'],
                          'Virtual lookahead changed the demand batch')
-            if len(diag.REPLAY._partitions(updated)) != 1:
+            if len(updated) > limit or len(diag.REPLAY._partitions(updated)) != 1:
                 continue
-            selected.append(item['UID'])
+            selected.extend(ids)
             batch = dict(demand, **proposed, compiler_requests=updated,
                          prefetched_method_ids=list(selected), factories_installed=False)
         if selected:

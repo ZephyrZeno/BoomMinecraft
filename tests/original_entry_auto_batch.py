@@ -826,6 +826,123 @@ class VirtualLookahead(unittest.TestCase):
         self.assertEqual(self.run_batch()['prefetched_method_ids'], [])
 
 
+class SelectedCalleeLookahead(unittest.TestCase):
+    def setUp(self):
+        outer = VirtualLookahead()
+        outer.setUp()
+        self.addCleanup(outer.doCleanups)
+        fx = self.fx = outer.fx
+        fx.code = bytes.fromhex('03 57 b1')
+        fx.methods[0]['access'] = 1
+        fx.methods.append(dict(name='forward', descriptor='()V', access=17))
+        fx.host['method_ids'].append(14)
+        self.body = bytes.fromhex('2a b60008 b1')
+        self.forward = bytes.fromhex('2a b60007 b1')
+        original = fx.raw
+
+        def raw(cls):
+            source = original(cls)
+            member, code = source.member, source.code
+            source.member = lambda cp: dict(member(cp), name='forward') if cp == 8 else member(cp)
+            source.code = lambda m: (dict(bytes=self.body) if m['name'] == 'needed' else
+                                     dict(bytes=self.forward) if m['name'] == 'forward' else code(m))
+            return source
+
+        fx.raw = raw
+        self.site = outer.site
+        self.site['caller_methods'] = [14]
+        self.record = dict(class_id=0, name='forward', descriptor='()V', source_sha256=fx.host['origin']['sha256'],
+                           code_sha256=sha256(self.forward).hexdigest())
+        fx.selection['selected_methods']['14'] = self.record
+
+    def test_one_selected_layer_supplies_a_pending_virtual_method(self):
+        route = self.fx.route()
+        plan = self.fx.compile(route)
+        self.assertEqual(plan['prefetched_method_ids'], [12])
+        self.assertEqual(plan['compiler_requests'][:1], route['request']['compiler_requests'])
+        self.assertEqual(plan['calls'], route['request']['calls'])
+        site, = plan['virtual_lookahead_sites']
+        self.assertFalse(site['observed'] or plan['execution_inferred'])
+        self.assertEqual(site['occurrences'], [dict(caller=14, PC=1, after_PC=None,
+                                                  via=dict(caller=10, PC=1, opcode=182, constant=8))])
+
+    def test_repeated_forwarder_is_scanned_once(self):
+        self.body = bytes.fromhex('2a b60008 2a b60008 b1')
+        plan = self.fx.compile(self.fx.route())
+        self.assertEqual(len(plan['calls']), 2)
+        self.assertEqual(len(plan['virtual_lookahead_sites'][0]['occurrences']), 1)
+
+    def test_no_rewind_of_the_failed_caller(self):
+        route = self.fx.route()
+        route['stop']['failures'].append(dict(class_id=1, UID=14, PC=1))
+        route['stop']['class_failure_locations'][1] = dict(generated=True)
+        self.assertEqual(self.fx.compile(route)['prefetched_method_ids'], [])
+
+    def test_full_demand_budget_keeps_forwarding_out(self):
+        route = self.fx.route()
+        self.assertEqual(self.fx.compile(route, limit=1)['compiler_requests'], route['request']['compiler_requests'])
+
+    def test_changed_selected_body_is_rejected(self):
+        route = self.fx.route()
+        self.forward = bytes.fromhex('b1')
+        self.assertRaisesRegex(ValueError, 'Existing method selection', self.fx.compile, route)
+
+    def test_later_interface_member_is_checked_in_the_declaring_class(self):
+        self.forward = bytes.fromhex('2a b90007 0100 b1')
+        self.record['code_sha256'] = sha256(self.forward).hexdigest()
+        self.site.update(opcode=185, label='boom_batch_call_0_7_185')
+        self.fx.selection['selected_dispatch_sites'] = {self.site['label']: self.site}
+        self.fx.selection['selected_dispatch_tables']['4']['interface'] = True
+        plan = self.fx.compile(self.fx.route())
+        self.assertEqual(plan['prefetched_method_ids'], [12])
+        self.assertEqual(plan['virtual_lookahead_sites'][0]['label'], self.site['label'])
+
+    def test_ambiguous_dispatch_inside_selected_callee_is_skipped(self):
+        table = self.fx.selection['selected_dispatch_tables']['4']
+        table['rows'].append(dict(receiver=7, target=13, error=0))
+        self.assertEqual(self.fx.compile(self.fx.route())['prefetched_method_ids'], [])
+
+
+    def add_direct_dependency(self, body=b'\xb1'):
+        fx = self.fx
+        fx.host['method_ids'].append(15)
+        fx.methods.append(dict(name='detail', descriptor='()V', access=2))
+        fx.selection['unprovided_diagnostic_symbols'].append('boom_m15')
+        original = fx.raw
+
+        def raw(cls):
+            source = original(cls)
+            member, code = source.member, source.code
+            source.member = lambda cp: dict(member(cp), name='detail') if cp == 9 else member(cp)
+            source.code = lambda m: (dict(bytes=bytes.fromhex('2a b70009 b1')) if m['name'] == 'later' else
+                                     dict(bytes=body) if m['name'] == 'detail' else code(m))
+            source.class_name = lambda _: 'p/Extra'
+            return source
+
+        fx.raw = raw
+
+    def test_direct_dependency_is_scheduled_with_virtual_target(self):
+        self.add_direct_dependency()
+        plan = self.fx.compile(self.fx.route())
+        self.assertEqual(plan['prefetched_method_ids'], [12, 15])
+        self.assertEqual([s['target'] for s in plan['virtual_lookahead_sites']], [12])
+        self.assertEqual([row['method_id'] for row in plan['compiler_requests']], [10, 12, 15])
+        self.assertEqual(plan['calls'][-1]['target'], 15)
+
+    def test_no_partial_prefetch_when_direct_dependency_exceeds_limit(self):
+        self.add_direct_dependency()
+        route = self.fx.route()
+        plan = self.fx.compile(route, limit=2)
+        self.assertEqual(plan['prefetched_method_ids'], [])
+        self.assertEqual(plan['compiler_requests'], route['request']['compiler_requests'])
+
+    def test_new_class_in_dependency_waits_for_demand(self):
+        self.add_direct_dependency(bytes.fromhex('bb000a 57 b1'))
+        original = self.fx.lookup
+        self.fx.lookup = lambda loader, name: dict(id=1) if name == 'p/Extra' else original(loader, name)
+        self.assertEqual(self.fx.compile(self.fx.route())['prefetched_method_ids'], [])
+
+
 class ForwardedInterface(unittest.TestCase):
     def setUp(self):
         fx = self.fx = interfaces.InterfaceBatch()

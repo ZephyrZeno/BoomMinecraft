@@ -128,7 +128,10 @@ def expand(diag, constants, sources, selection, stop, request, limit):
                     prefetched_method_ids=[r['method_id'] for r in rows[len(direct):]],
                     factories_installed=False)
     demand = dict(request, lookahead_sites=sites, demand_count=len(direct), prefetched_method_ids=[])
-    return virtual.expand(sources, stop, demand, limit) if virtual is not None else demand
+    if virtual is None:
+        return demand
+    virtual.follow_selected(sources, stop, demand)
+    return virtual.expand(sources, stop, demand, limit)
 
 
 def _matching_rows(requests, plan, factories):
