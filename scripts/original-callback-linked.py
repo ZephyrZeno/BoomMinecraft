@@ -279,6 +279,26 @@ def _initializer_predicate(record):
                 arguments=list(args))
 
 
+def reference_mappers(sources, records):
+    """Resolve the two classes used by each object-returning IntFunction in its host loader."""
+    mappers = []
+    for record in records:
+        plan = record['contract']
+        if not META.M.STATIC.F.OLD.F.reference_int_function(plan):
+            continue
+        interface = plan['interface']
+        member = plan['implementation_member']
+        loader = plan['host']['origin']['loader']
+        bindings = {}
+        for name, expected in ((interface['name'], interface['class_id']), (member['owner'], member['class_id'])):
+            resolved = sources.lookup(loader, name)
+            require(resolved and resolved['name'] == name and resolved['id'] == expected,
+                    'Different IntFunction interface or implementation class')
+            bindings[name] = resolved['id']
+        mappers.append(dict(record=record, bindings=bindings))
+    return mappers
+
+
 def project(sources, records, normal, selection, changes, inherited, before, after):
     """Bind direct callbacks to normal entries and overridable targets to dispatch adapters."""
     available = set(selection['selected_function_sha256'])
@@ -329,6 +349,9 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
         result['integer_conversions'] = conversions
     if predicates:
         result['initializer_predicates'] = predicates
+    mappers = reference_mappers(sources, records)
+    if mappers:
+        result['reference_mappers'] = mappers
     return result
 
 
@@ -390,6 +413,12 @@ def verify_array_callback(image, symbols, record, bindings, linked):
     """Verify an array IntFunction against the three resolved calls in a mixed batch."""
     plan = record['contract']
     require(META.M.STATIC.F.OLD.F.array_int_function(plan), 'Expected an array IntFunction')
+    factory = _int_function_edges(symbols, record, linked)
+    return BRIDGE.verify_array_int_function(image, symbols, record, bindings, factory)
+
+
+def _int_function_edges(symbols, record, linked):
+    plan = record['contract']
     ctor, create, apply = (m['id'] for m in record['methods'])
     expected = {ctor: record['object_constructor']['method'], create: ctor,
                 apply: plan['implementation_member']['method']}
@@ -402,11 +431,26 @@ def verify_array_callback(image, symbols, record, bindings, linked):
         target = expected[caller]
         name = f'boom_m{target}'
         require(edge['callee'] == name and symbols.get(name) == edge['target_RVA'],
-                'Array callback does not call the resolved original entry')
+                'IntFunction does not call the resolved original entry')
         edges.append(dict(edge, callee=target))
     require(Counter(e['caller'] for e in edges) == Counter(expected.keys()),
-            'Missing or repeated array callback edge')
-    return BRIDGE.verify_array_int_function(image, symbols, record, bindings, dict(edges=edges))
+            'Missing or repeated IntFunction edge')
+    return dict(edges=edges)
+
+
+def verify_reference_mappers(image, symbols, plan, linked):
+    """Check capture layout and x64 argument moves for every projected mapper."""
+    reports = []
+    seen = set()
+    for spec in plan['reference_mappers']:
+        record = spec['record']
+        receiver = record['type_id']
+        require(receiver in plan['receivers'] and receiver not in seen, 'Unexpected or repeated IntFunction receiver')
+        seen.add(receiver)
+        require(META.M.STATIC.F.OLD.F.reference_int_function(record['contract']), 'Expected an object IntFunction')
+        factory = _int_function_edges(symbols, record, linked)
+        reports.append(BRIDGE.verify_reference_int_function(image, symbols, record, spec['bindings'], factory))
+    return reports
 
 
 def verify(image, symbols, plan, calls, materialized):
@@ -428,6 +472,8 @@ def verify(image, symbols, plan, calls, materialized):
         ids = [r['receiver'] for r in table['appended']]
         rows.extend(LINK.TABLES.verify(image, symbols, dict(tables=[table], receivers=ids)))
     result = LINK.verify_generated(image, symbols, plan['receivers'], required, plan['targets'], materialized)
+    if plan.get('reference_mappers'):
+        result['reference_mappers'] = verify_reference_mappers(image, symbols, plan, result)
     if plan.get('integer_conversions'):
         result['integer_conversions'] = [
             INTEGER.verify_linked(image, symbols, materialized['runtime_functions'], spec)

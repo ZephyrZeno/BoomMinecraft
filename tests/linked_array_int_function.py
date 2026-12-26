@@ -1,6 +1,8 @@
 """Independent linked x64 fixture for reference array producers and indexed reads."""
 from struct import pack, pack_into
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from linked_consumer_bridge import bridge, emit_callback_exit
 from original_array_int_function import array_factory, batch, object_mapper, ARRAY, BINDINGS, ELEMENT
@@ -211,6 +213,66 @@ class LinkedReferenceMapper(unittest.TestCase):
             image.blocks[image.symbols['boom_m42_body']][image.offsets[42, label] + pos] ^= 8
             with self.subTest(label=label, pos=pos), self.assertRaises(ValueError):
                 self.verify(image)
+
+
+class MixedReferenceMappers(unittest.TestCase):
+    def setUp(self):
+        from original_static_lambda import load
+
+        self.link = load('original-callback-linked')
+        self.image = Image(references=5)
+        self.record = self.image.record
+        self.record['contract']['host'] = dict(origin=dict(loader='app'))
+        self.edges = [dict(edge, callee=f"boom_m{edge['callee']}") for edge in self.image.factory['edges']]
+        self.sources = SimpleNamespace(lookup=lambda loader, name: dict(name=name, id=BINDINGS[name])
+                                       if loader == 'app' else None)
+
+    def plan(self):
+        specs = self.link.reference_mappers(self.sources, [Image().record, self.record])
+        self.assertEqual([s['record'] for s in specs], [self.record])
+        return dict(receivers=[20], sites=[], tables=[], targets=[], reference_mappers=specs)
+
+    def verify(self, plan):
+        with patch.object(self.link.LINK, 'verify_generated', return_value=dict(edges=self.edges)):
+            return self.link.verify(self.image, self.image.symbols, plan, [], {})['reference_mappers']
+
+    def test_selects_only_the_object_mapper_and_checks_its_linked_code(self):
+        self.edges = [self.edges[1], dict(caller=700), self.edges[2], self.edges[0]]
+        result, = self.verify(self.plan())
+        self.assertEqual(result, LinkedReferenceMapper.verify(self.image))
+        self.assertEqual((result['method'], result['argument_slot']), (42, 5))
+
+    def test_rejects_changed_loader_or_implementation_identity(self):
+        self.record['contract']['host']['origin']['loader'] = 'mod'
+        with self.assertRaisesRegex(ValueError, 'implementation class'):
+            self.plan()
+        self.record['contract']['host']['origin']['loader'] = 'app'
+        self.record['contract']['implementation_member']['class_id'] += 1
+        with self.assertRaisesRegex(ValueError, 'implementation class'):
+            self.plan()
+
+    def test_rejects_repeated_or_unselected_receiver(self):
+        plan = self.plan()
+        with self.assertRaisesRegex(ValueError, 'receiver'):
+            self.verify(dict(plan, receivers=[21]))
+        with self.assertRaisesRegex(ValueError, 'receiver'):
+            self.verify(dict(plan, reference_mappers=plan['reference_mappers'] * 2))
+
+    def test_rejects_missing_calls_and_entry_aliases(self):
+        plan = self.plan()
+        edge = self.edges.pop()
+        with self.assertRaisesRegex(ValueError, 'Missing or repeated'):
+            self.verify(plan)
+        alias = edge['callee'] + '_body'
+        self.image.symbols[alias] = edge['target_RVA']
+        self.edges.append(dict(edge, callee=alias))
+        with self.assertRaisesRegex(ValueError, 'resolved original entry'):
+            self.verify(plan)
+
+    def test_rejects_displaced_index_in_linked_mapper(self):
+        self.image.blocks[self.image.symbols['boom_m42_body']][self.image.offsets[42, 'index'] + 11] ^= 8
+        with self.assertRaises(ValueError):
+            self.verify(self.plan())
 
 
 class MixedArrayCallback(unittest.TestCase):
