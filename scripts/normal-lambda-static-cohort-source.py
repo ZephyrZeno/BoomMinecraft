@@ -133,18 +133,50 @@ def _static_references(plan, interface, name, arity, result, *, minimum_captures
             or not all(isinstance(t, str) and C.reference(t) for t in captures + args)):
         return False
     member, handle = plan.get('implementation_member', {}), plan.get('implementation', {})
-    signature = '(' + ''.join(captures + args) + ')' + result
+    target_args = args
+    if 'consumer_widening' in plan:
+        proof = plan['consumer_widening']
+        if (interface != 'java/util/function/Consumer' or arity != 1 or not isinstance(proof, dict)
+                or proof.get('source') != args[0] or not _class_pair(args[0], proof.get('target'))
+                or not proof.get('loader') or proof['loader'] != plan.get('host', {}).get('origin', {}).get('loader')
+                or any(type(proof.get(k)) is not int or proof[k] < 0 for k in ('source_id', 'target_id'))
+                or proof['source_id'] == proof['target_id']):
+            return False
+        target_args = [proof['target']]
+    signature = '(' + ''.join(captures + target_args) + ')' + result
     erased = ['Ljava/lang/Object;'] * arity
     return (plan.get('factory_descriptor') == '(' + ''.join(captures) + ')L' + interface + ';'
             and plan.get('sam_descriptor') == '(' + ''.join(erased) + ')' + result
             and plan.get('sam_arguments') == erased
             and plan.get('instantiated_descriptor') == '(' + ''.join(args) + ')' + result
-            and plan.get('implementation_arguments') == captures + args
+            and plan.get('implementation_arguments') == captures + target_args
             and all(plan.get(k + '_result') == result for k in ('sam', 'instantiated', 'implementation'))
             and handle.get('reference_kind') == 6 and handle.get('interface') is False
             and handle.get('descriptor') == member.get('descriptor') == signature
             and all(handle.get(k) and handle[k] == member.get(k) for k in ('name', 'owner'))
             and member.get('access', 0) & 0x508 == 8 and bool(member.get('code_sha256')))
+
+
+def _class_pair(source, target):
+    return source != target and all(isinstance(t, str) and t.startswith('L') and t.endswith(';')
+                                    and len(t) > 2 for t in (source, target))
+
+
+def _consumer_site(sources, plan):
+    """Preserve the instantiated checkcast when the static Consumer body takes a supertype."""
+    captures = plan['captures']
+    actual, parameters = plan['instantiated_arguments'], plan['implementation_arguments']
+    if (plan['rule'] != C.RULE or not captures or plan['interface']['name'] != 'java/util/function/Consumer'
+            or len(actual) != 1 or len(parameters) != len(captures) + 1
+            or parameters[:-1] != captures or not _class_pair(actual[0], parameters[-1])):
+        return plan
+    source, target = actual[0], parameters[-1]
+    loader = plan['host']['origin']['loader']
+    left, right = sources.ty(loader, source), sources.ty(loader, target)
+    require(right['id'] in left['ancestors'] and sources.assignable(loader, source, target),
+            'Consumer parameter must widen to a resolved supertype')
+    proof = dict(loader=loader, source=source, target=target, source_id=left['id'], target_id=right['id'])
+    return dict(plan, consumer_widening=proof)
 
 
 def captured_consumer(plan):
@@ -501,6 +533,8 @@ def reference_action(plan):
 
 
 def domain(plan):
+    if 'consumer_widening' in plan:
+        return captured_consumer(plan)
     if plan.get('rule') == BOOLEAN_RULE:
         return boolean_result(plan)
     if 'action_interface_owner' in plan:
@@ -559,6 +593,7 @@ def site(sources,host,constant):
     else:
         params,_=C.P.signature(raw.symbol(constant)['InvokeDynamic']['descriptor'])
         plan=E.primitive_site(sources,host,constant)if any(not C.reference(t)for t in params)else H.MODULE.site(sources,host,constant)
+    plan = _consumer_site(sources, plan)
     # Keep existing profiles and their generated identities byte-for-byte.
     # The original site parser already checks the metafactory, single abstract
     # method, access, capture prefix and each erased-to-instantiated cast.

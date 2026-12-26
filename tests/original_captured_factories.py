@@ -859,6 +859,58 @@ class ComparatorBridges(unittest.TestCase):
             self.assertEqual(FACTORIES.PROFILE.instructions(p), [p['source_instruction']])
 
 
+class WidenedConsumer(unittest.TestCase):
+    def setUp(self):
+        self.narrow, self.wide = 'Lp/Flag;', 'Lp/Property;'
+        self.plan = captured_single(['Lp/Builder;'])
+        self.plan.update(host=dict(origin=dict(loader='app')), instantiated_arguments=[self.narrow],
+                         instantiated_descriptor='(' + self.narrow + ')V',
+                         implementation_arguments=['Lp/Builder;', self.wide])
+        for name in ('implementation', 'implementation_member'):
+            self.plan[name]['descriptor'] = '(Lp/Builder;Lp/Property;)V'
+        types = {self.narrow: dict(id=31, ancestors=[12]), self.wide: dict(id=12, ancestors=[])}
+        self.sources = SimpleNamespace(ty=lambda loader, t: types[t],
+                                       assignable=lambda loader, a, b: (loader, a, b) == ('app', self.narrow, self.wide))
+
+    def test_cast_uses_instantiated_type_before_wider_call(self):
+        self.assertFalse(STATIC.captured_consumer(self.plan))
+        p = STATIC._consumer_site(self.sources, self.plan)
+        self.assertTrue(STATIC.domain(p))
+        self.assertTrue(METADATA._supported(p))
+        blob = STATIC.generated_class(p)
+        raw, ops = STATIC.C.I.Source(blob), operations(blob)
+        self.assertEqual([op['opcode'] for op in ops], [42, 180, 25, 192, 184, 177])
+        self.assertEqual(raw.class_name(ops[-3]['operand']['Constant']), 'p/Flag')
+        self.assertEqual(raw.member(ops[-2]['operand']['Constant'])['descriptor'], '(Lp/Builder;Lp/Property;)V')
+
+    def test_missing_ancestor_prevents_admission(self):
+        self.sources.ty('app', self.narrow)['ancestors'] = []
+        self.assertRaises(ValueError, STATIC._consumer_site, self.sources, self.plan)
+
+    def test_loader_must_resolve_the_conversion(self):
+        self.plan['host']['origin']['loader'] = 'other'
+        self.assertRaises(ValueError, STATIC._consumer_site, self.sources, self.plan)
+
+    def test_stale_widening_cannot_change_cast_or_target(self):
+        p = STATIC._consumer_site(self.sources, self.plan)
+        for key, value in [('source', OBJECT), ('target', OBJECT), ('loader', 'other'), ('target_id', 31)]:
+            with self.subTest(key=key):
+                wrong = deepcopy(p)
+                wrong['consumer_widening'][key] = value
+                self.assertFalse(STATIC.domain(wrong))
+
+    def test_mismatched_capture_prefix_stays_unsupported(self):
+        self.plan['implementation_arguments'][0] = OBJECT
+        p = STATIC._consumer_site(self.sources, self.plan)
+        self.assertNotIn('consumer_widening', p)
+        self.assertFalse(STATIC.domain(p))
+
+    def test_identical_types_keep_the_original_contract(self):
+        exact = captured_single()
+        self.assertIs(STATIC._consumer_site(self.sources, exact), exact)
+        self.assertTrue(STATIC.captured_consumer(exact))
+
+
 class CapturedStaticArguments(unittest.TestCase):
     def test_uncaptured_consumer_in_mixed_batch_keeps_static_target_check(self):
         p = captured_single([])

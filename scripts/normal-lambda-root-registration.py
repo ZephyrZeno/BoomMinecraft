@@ -6,6 +6,7 @@ span. Its address and size must agree in the directory and stack snapshot.
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
+import struct
 
 
 def _load(name):
@@ -86,14 +87,61 @@ def _append(edit, declaration, scope):
                      selected_cells=old_cells + cells, frame_bytes=frame + 16)
 
 
-def project(entry, namespace, code, bank, linked_scope):
-    """Check both assembled banks, then emit an invertible entry source update."""
+def _bank_layout(namespace):
     records = namespace['new_normal_additions']
     spans = namespace['new_failure_root_spans']
-    require(len(spans) == 1 and [r['type_id'] for r in records] ==
-            list(range(namespace['old_type_capacity'], namespace['type_capacity'])),
+    first, stop = namespace['old_type_capacity'], namespace['type_capacity']
+    require(len(spans) == 1 and type(first) is int and type(stop) is int and len(records) == stop - first
+            and all(r['type_id'] == first + i for i, r in enumerate(records)),
             'Expected a contiguous generated class tail with one physical failure bank')
     span, = spans
+    ids = [r['type_id'] for r in records]
+    require(ids and ids == span['type_ids'] and type(span['count']) is int and len(ids) == span['count']
+            and all(type(cid) is int and cid >= 0 for cid in ids), 'Expected one root per generated class')
+    return records, span
+
+
+def verify_linked(image, symbols, namespace, spans):
+    """Follow every generated Class failure pointer through the linked GC directory."""
+    records, span = _bank_layout(namespace)
+    name, count = span['symbol'], span['count']
+    cells = [f"boom_lambda_failure_root{r['type_id']}" for r in records]
+    reserved = {name, *cells}
+    require(len(reserved) == count + 1, 'Failure bank cannot alias a cell name')
+    require(spans and tuple(spans[-1]) == (name, count)
+            and all(label not in reserved for label, _ in spans[:-1]),
+            'Expected one owning span at the end of the directory')
+    size = 8 * count
+    start = symbols[name]
+    require(start > 0 and start % 8 == 0 and image.initial_zero(start, size),
+            'Failure storage must be an aligned, initially empty writable bank')
+    table = symbols['boom_selected_provider_root_spans']
+    end = table + 16 * len(spans)
+    require(symbols['boom_selected_provider_root_span_count'] == end
+            and symbols['boom_selected_provider_root_cell_count'] == end + 8
+            and struct.unpack('<QQ', image.at(end, 16)) == (len(spans), sum(n for _, n in spans)),
+            'Linked root directory totals differ')
+    for index, (label, length) in enumerate(spans):
+        address, n = struct.unpack('<QQ', image.at(table + 16 * index, 16))
+        require(address == image.base + symbols[label] and n == length and n > 0,
+                'Linked root span differs from its registered storage')
+        if index < len(spans) - 1:
+            require(address + 8 * n <= image.base + start or address >= image.base + start + size,
+                    'Another registered span overlaps the new failure cells')
+    for index, (record, cell) in enumerate(zip(records, cells, strict=True)):
+        cid = record['type_id']
+        header = symbols[f'boom_class{cid}']
+        owner, = struct.unpack('<I', image.at(header + 24, 4))
+        pointer, = struct.unpack('<Q', image.at(header + 56, 8))
+        require(owner == cid and symbols[cell] == start + 8 * index
+                and pointer == image.base + symbols[cell], 'Class failure cell is missing or out of order')
+    return dict(symbol=name, count=count, bytes=size, bank_RVA=start, type_ids=span['type_ids'],
+                directory_index=len(spans) - 1, verified=True)
+
+
+def project(entry, namespace, code, bank, linked_scope):
+    """Check both assembled banks, then emit an invertible entry source update."""
+    records, span = _bank_layout(namespace)
     require(code['complete_COFF_equal'] and bank['complete_COFF_equal']
             and bank['assembly']['digest'] == span['assembly']['digest'], 'Unverified factory or failure storage')
     aliases = _aliases(records, span, COFF.checked(code['assembly']).read_text('utf8'))

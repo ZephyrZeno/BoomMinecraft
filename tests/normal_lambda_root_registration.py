@@ -1,5 +1,6 @@
 """Verify the generated failure cells and the two complete root enumerations."""
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 
@@ -169,6 +170,82 @@ END
     def test_mismatched_stack_unwind_rejected(self):
         self.entry = self.entry.replace('.allocstack 232', '.allocstack 216')
         self.assertRaises(ValueError, self.append)
+
+
+class LinkedFailureBank(unittest.TestCase):
+    base = 0x140000000
+
+    def configure(self, count):
+        self.memory = bytearray(2048)
+        self.ids = list(range(21, 21 + count))
+        self.namespace = dict(old_type_capacity=21, type_capacity=21 + count,
+                              new_normal_additions=[dict(type_id=i) for i in self.ids],
+                              new_failure_root_spans=[dict(symbol='bank', type_ids=self.ids, count=count)])
+        self.spans = [('old', 2), ('bank', count)]
+        self.symbols = dict(old=240, bank=256, boom_selected_provider_root_spans=32,
+                            boom_selected_provider_root_span_count=64, boom_selected_provider_root_cell_count=72)
+        struct.pack_into('<6Q', self.memory, 32, self.base + 240, 2, self.base + 256, count, 2, 2 + count)
+        for index, cid in enumerate(self.ids):
+            header, cell = 512 + 64 * index, 256 + 8 * index
+            self.symbols[f'boom_lambda_failure_root{cid}'] = cell
+            self.symbols[f'boom_class{cid}'] = header
+            struct.pack_into('<I', self.memory, header + 24, cid)
+            struct.pack_into('<Q', self.memory, header + 56, self.base + cell)
+
+    def at(self, rva, size):
+        return self.memory[rva:rva + size]
+
+    def initial_zero(self, rva, size):
+        return self.at(rva, size) == bytes(size)
+
+    def verify(self):
+        return R.verify_linked(self, self.symbols, self.namespace, self.spans)
+
+    def test_size_follows_class_count(self):
+        for n in (1, 2, 3, 11):
+            with self.subTest(count=n):
+                self.configure(n)
+                report = self.verify()
+                self.assertEqual((report['bytes'], report['directory_index'], report['type_ids']),
+                                 (n * 8, 1, self.ids))
+
+    def test_last_cell_must_be_empty(self):
+        self.configure(3)
+        self.memory[279] = 1
+        self.assertRaises(ValueError, self.verify)
+
+    def test_stale_directory_counters_and_lengths(self):
+        for offset, wrong in ((48, self.base + 248), (56, 1), (64, 1), (72, 3)):
+            with self.subTest(offset=offset):
+                self.configure(3)
+                struct.pack_into('<Q', self.memory, offset, wrong)
+                self.assertRaises(ValueError, self.verify)
+
+    def test_repeated_or_shifted_failure_pointer(self):
+        self.configure(3)
+        struct.pack_into('<Q', self.memory, 640 + 56, self.base + 264)
+        self.assertRaises(ValueError, self.verify)
+        self.symbols['boom_lambda_failure_root23'] = 264
+        self.assertRaises(ValueError, self.verify)
+
+    def test_wrong_class_owns_the_cell(self):
+        self.configure(3)
+        struct.pack_into('<I', self.memory, 576 + 24, 23)
+        self.assertRaises(ValueError, self.verify)
+
+    def test_other_root_cannot_cover_first_cell(self):
+        self.configure(3)
+        self.symbols['old'] = 248
+        struct.pack_into('<Q', self.memory, 32, self.base + 248)
+        self.assertRaises(ValueError, self.verify)
+
+    def test_missing_class_or_reordered_namespace(self):
+        self.configure(3)
+        self.namespace['new_normal_additions'].pop()
+        self.assertRaises(ValueError, self.verify)
+        self.configure(3)
+        self.ids.reverse()
+        self.assertRaises(ValueError, self.verify)
 
 
 if __name__ == '__main__':
