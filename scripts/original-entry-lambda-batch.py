@@ -554,13 +554,13 @@ def prepare(sources, selection, stop, *, max_methods=512):
 
 
 def compile_batch(stop, batch, *, report, observation, receipt, owner, assembly, sources, selection,
-                  **compiler_options):
+                  max_methods=4096, **compiler_options):
     """Replay the observed factory and rebuild its implementation requests before compiling any Code."""
     actual = resolve(report, observation, receipt, owner, assembly, sources, selection)
     require(stop.get('implementation_observed') is False and stop.get('next_is_original_Java_Code_gap') is False
             and all(k in stop and stop[k] == v for k, v in actual.items()),
             'Factory observation or original instruction changed')
-    plan = prepare(sources, selection, actual, max_methods=4096)
+    plan = prepare(sources, selection, actual, max_methods=max_methods)
     require(not plan.get('factory_only'), 'Retained implementations need factory lowering only')
     require(all(batch.get(k) == v for k, v in plan.items()), 'Factory implementation dependency batch changed')
     rows = D.REPLAY._verified_rows(actual, batch)

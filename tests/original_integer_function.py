@@ -162,7 +162,7 @@ class IntegerFunction(unittest.TestCase):
         g['methods'][2]['code_sha256'] = 'a' * 64
         self.assertRaises(ValueError, META.M.record_semantics, g, blob)
 
-    def emit(self, static):
+    def emit(self, static, *, final=False):
         plan = fixture(static)
         g, blob = record(plan)
         types = {VALUE: 3, INTEGER: 2}
@@ -171,7 +171,9 @@ class IntegerFunction(unittest.TestCase):
                                   ty=lambda loader, desc: dict(id=types[desc]),
                                   types={1: dict(kind=1), 4: dict(kind=2)}, classes={4: {}},
                                   raw=lambda cls: SimpleNamespace(methods=[]))
-        route = None if static else dict(label='boom_batch_call_4_12_182')
+        route = None if static else dict(kind='ordinary-original-dispatch', label='boom_batch_call_4_12_182')
+        if final:
+            route = dict(kind='source-final-normal-entry', label='boom_m22')
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'Generated.class'
             path.write_bytes(blob)
@@ -199,12 +201,100 @@ class IntegerFunction(unittest.TestCase):
                 self.assertIn(' call ' + label + '\n cmp DWORD PTR [rbx],0\n jne lambda_m42_throw\n'
                               ' cmp QWORD PTR [rbx+16],0\n jne lambda_m42_throw\n', body)
 
+    def test_final_getter_guards_receiver_then_boxes_signed_result(self):
+        text, report, spec = self.emit(False, final=True)
+        self.assertEqual((spec['first'], spec['second'], spec['initialize']), ('boom_m22', 'boom_m12', 'boom_class2'))
+        self.assertEqual(report['target_original_normal_entry'], spec['first'])
+        self.assertFalse(report['virtual_override_selection_required'])
+        self.assertTrue(report['original_calls'][0]['direct_normal_envelope'])
+        self.assertFalse(report['original_calls'][0]['declaring_owner_initialized'])
+        body = text.split('boom_m42_body PROC FRAME')[1].split('boom_m42_body ENDP')[0]
+        self.assertNotIn('call boom_m22_body', body)
+        self.assertNotIn('lea rcx,boom_class3', body)
+        self.assertNotIn('boom_batch_call_', body)
+        order = ['call boom_heap_contains', 'call boom_runtime_cast', 'jz lambda_m42_null\n mov QWORD',
+                 'call boom_m22\n', 'movsxd rax,eax', 'lea rcx,boom_class2', 'call boom_class_ensure32',
+                 'call boom_m12\n']
+        positions = [body.index(instruction) for instruction in order]
+        self.assertEqual(positions, sorted(positions))
+        for callee in ('boom_runtime_cast', 'boom_m22', 'boom_class_ensure32', 'boom_m12'):
+            self.assertIn(f' call {callee}\n cmp DWORD PTR [rbx],0\n jne lambda_m42_throw\n'
+                          ' cmp QWORD PTR [rbx+16],0\n jne lambda_m42_throw\n', body)
+
     def test_machine_verifier_requires_one_frame_and_one_argument_load(self):
         spec = self.emit(True)[2]
         begin = CHECK._pc(42, 0) + bytes.fromhex('49 8b 44 24 08')
         for body in (b'', begin, begin * 2):
             self.assertRaises(ValueError, CHECK.path, body, spec, None)
         self.assertRaises(ValueError, CHECK.verify_linked, None, {'boom_m42_body': 5}, [], spec)
+
+
+class FinalIntegerGetter(unittest.TestCase):
+    def setUp(self):
+        self.plan = fixture(False)
+        self.member = self.plan['implementation_member']
+        code = bytes.fromhex('2a b4 00 01 ac')
+        self.member['code_sha256'] = sha256(code).hexdigest()
+        self.owner = dict(access=0x31, origin=self.plan['host']['origin'], method_ids=[22])
+        self.raw = SimpleNamespace(access=0x31, methods=[dict(access=1)], code=lambda _: dict(bytes=code))
+        self.sources = SimpleNamespace(classes={3: self.owner}, raw=lambda _: self.raw)
+        self.available = {'boom_m22', 'boom_m22_body'}
+        selected = dict(class_id=3, name='value', descriptor='()I', code_sha256=self.member['code_sha256'],
+                        source_sha256=self.member['class_sha256'])
+        self.selection = dict(dispatch_rows_pruned=False, selected_dispatch_sites={}, selected_dispatch_tables={},
+                              selected_methods={'22': selected}, unprovided_diagnostic_symbols=[],
+                              selected_function_sha256={name: 'a' * 64 for name in self.available})
+
+    def bind(self):
+        with patch.object(F, 'verify_contract', return_value=True):
+            return CAP.route(self.sources, self.plan, self.selection, self.available)
+
+    def test_final_class_allows_only_the_normal_envelope(self):
+        binding = self.bind()
+        self.assertEqual((binding['kind'], binding['label']), ('source-final-normal-entry', 'boom_m22'))
+        self.assertTrue(binding['final_owner'])
+        self.assertFalse(binding['final_member'])
+        self.assertTrue(binding['transformation_or_loader_replacement_requires_revalidation'])
+        self.assertFalse(binding['declaring_owner_initialized'])
+
+    def test_final_method_also_prevents_overrides(self):
+        self.owner['access'] = self.raw.access = 0x21
+        self.member['access'] = self.raw.methods[0]['access'] = 0x11
+        binding = self.bind()
+        self.assertTrue(binding['final_member'])
+        self.assertFalse(binding['final_owner'])
+
+    def test_overridable_receiver_requires_dispatch(self):
+        self.owner['access'] = self.raw.access = 0x21
+        self.assertRaises(ASM.PUBLIC.A.MissingDispatch, self.bind)
+
+    def test_original_flags_must_match_the_class(self):
+        self.raw.access = 0x21
+        self.assertRaises(ValueError, self.bind)
+        self.raw.access = self.owner['access']
+        self.member['access'] = 0x11
+        self.assertRaises(ValueError, self.bind)
+
+    def test_original_code_cannot_change(self):
+        self.raw.code = lambda _: dict(bytes=bytes.fromhex('03 ac'))
+        self.assertRaises(ValueError, self.bind)
+
+    def test_changed_selection_requires_revalidation(self):
+        self.selection['selected_methods']['22']['source_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.bind)
+
+    def test_both_halves_of_final_entry_must_be_available(self):
+        for label in sorted(self.available):
+            self.available.remove(label)
+            self.assertRaises(ValueError, self.bind)
+            self.available.add(label)
+            self.selection['unprovided_diagnostic_symbols'] = [label]
+            self.assertRaises(ValueError, self.bind)
+            self.selection['unprovided_diagnostic_symbols'] = []
+
+    def test_pruned_dispatch_disallowed_even_if_class_is_final(self):
+        self.selection['dispatch_rows_pruned'] = True
+        self.assertRaises(ValueError, self.bind)
 
 
 class SharedIntegerFunction(unittest.TestCase):

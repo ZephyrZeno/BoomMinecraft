@@ -34,6 +34,32 @@ class Routing(unittest.TestCase):
             return M.prepare(self.fx, self.fx.selection, self.runs, self.owner,
                              self.fx.text, self.fx.raw, **options)
 
+    def test_cold_start_replays_all_reports_then_compiles_original_dependencies(self):
+        with patch.object(M, 'LAMBDA', lambdas.M), \
+                patch.object(lambdas.M.D.REPLAY, '_compile_rows', return_value=dict(candidate={})) as compile_rows:
+            result = M.compile_entry(self.fx, self.fx.selection, self.runs, self.owner, self.fx.text, self.fx.raw,
+                                     compiler=None, lock=None, jdk=None, ir=None, work=None,
+                                     classes=self.fx.classes, workers=2, max_methods=8)
+        compile_rows.assert_called_once()
+        self.assertEqual(compile_rows.call_args.args, (result['batch']['compiler_requests'],))
+        self.assertEqual(compile_rows.call_args.kwargs['workers'], 2)
+        self.assertEqual(result['compilation']['implementation_ids'], [11])
+        self.assertEqual(result['compilation']['compiler_invocations'], 1)
+        self.assertEqual(result['compilation']['reused_method_ids'], [])
+        self.assertFalse(result['compilation']['factories_installed'])
+        self.assertFalse(result['compilation']['dispatch_emitted'])
+        self.assertFalse(result['compilation']['implementation_observed'])
+
+    def test_replay_does_not_compile_a_changed_batch(self):
+        route = self.prepare()
+        route['request']['compiler_requests'][0]['method_id'] += 1
+        with patch.object(M, 'LAMBDA', lambdas.M), patch.object(M, 'prepare', return_value=route), \
+                patch.object(lambdas.M.D.REPLAY, '_compile_rows') as compile_rows:
+            with self.assertRaises(ValueError):
+                M.compile_entry(self.fx, self.fx.selection, self.runs, self.owner, self.fx.text, self.fx.raw,
+                                compiler=None, lock=None, jdk=None, ir=None, work=None, classes=self.fx.classes)
+        compile_rows.assert_not_called()
+
     def test_static_lambda_uses_one_original_body_and_three_reports(self):
         with patch.object(M.ENTRY, 'prepare', side_effect=AssertionError('method route')):
             result = self.prepare()
@@ -463,13 +489,43 @@ class CachedCallback(unittest.TestCase):
         reuse.assert_called_once()
         compile_batch.assert_not_called()
 
-    def test_miss_preserves_the_factory_route(self):
-        route = dict(kind='integer-function')
+    def test_cache_miss_compiles_the_complete_callback_batch_once(self):
+        batch = dict(compiler_requests=[self.request, dict(method_id=10)])
+        run = dict(report=b'report', observation='observed', receipt='proof')
+        for kind in ('integer-function', 'static-lambda', 'private-interface-lambda'):
+            route = dict(kind=kind, request=batch, stop=dict(verified=True))
+            with self.subTest(kind=kind), patch.object(M, 'prepare', return_value=route), \
+                    patch.object(M, '_load', return_value=self.reader), \
+                    patch.object(self.reader, 'reuse', return_value=None), \
+                    patch.object(M.LAMBDA, 'compile_batch', return_value=dict(factories_installed=False)) as emit:
+                result = M.compile_entry(None, None, {'a': run}, None, None, None, classes=[], compiler=None,
+                                         lock=None, jdk=None, ir=None, work=None, prefetch=object(),
+                                         workers=2, max_methods=12)
+            self.assertIs(result['route'], route)
+            self.assertIs(result['batch'], batch)
+            self.assertEqual(result['compilation'], dict(compiler_invocations=1, reused_method_ids=[],
+                                                         factories_installed=False))
+            emit.assert_called_once_with(route['stop'], batch, **run, sources=None, selection=None, owner=None,
+                                        assembly=None, compiler=None, lock=None, jdk=None, ir=None, work=None,
+                                        classes=[], read_class=None, max_methods=12, workers=2)
+
+    def test_invalid_prefetch_is_not_a_cache_miss(self):
+        route = dict(kind='integer-function', request=dict(compiler_requests=[self.request]))
         with patch.object(M, 'prepare', return_value=route), patch.object(M, '_load', return_value=self.reader), \
-                patch.object(self.reader, 'reuse', return_value=None):
+                patch.object(self.reader, 'reuse', side_effect=ValueError('stale prefetch')), \
+                patch.object(M.LAMBDA, 'compile_batch') as emit:
+            with self.assertRaisesRegex(ValueError, 'stale prefetch'):
+                M.compile_entry(None, None, {}, None, None, None, classes=[], compiler=None,
+                                lock=None, jdk=None, ir=None, work=None, prefetch=object())
+        emit.assert_not_called()
+
+    def test_retained_method_leaves_only_factory_work(self):
+        route = dict(kind='integer-function-factory', request=dict(factory_only=True))
+        with patch.object(M, 'prepare', return_value=route), patch.object(M.LAMBDA, 'compile_batch') as emit:
             actual = M.compile_entry(None, None, {}, None, None, None, classes=[], compiler=None, lock=None,
                                      jdk=None, ir=None, work=None, prefetch=object())
         self.assertEqual(actual, dict(route=route, batch=None, compilation=None))
+        emit.assert_not_called()
 
 
 class CallbackLookahead(unittest.TestCase):

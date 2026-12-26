@@ -1285,12 +1285,23 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
     require(type(max_methods) is int and 1 <= max_methods <= diag.REPLAY.MAX_REQUESTS, 'Invalid batch limit')
     route = prepare(sources, selection, runs, owner, assembly, read_class, argc=argc,
                     max_methods=max_methods, namespace=namespace)
-    if prefetch is not None and route['kind'] in ('integer-function', 'static-lambda', 'private-interface-lambda'):
-        lookahead = _load('original-entry-callback-lookahead')
-        hit = lookahead.reuse(diag, route, prefetch, compiler=compiler, lock=lock, jdk=jdk, ir=ir,
-                              classes=classes, read_class=read_class)
-        if hit is not None:
-            return dict(route=route, batch=route['request'], compilation=hit)
+    if route['kind'] in ('integer-function', 'static-lambda', 'private-interface-lambda'):
+        batch = route['request']
+        if prefetch is not None:
+            lookahead = _load('original-entry-callback-lookahead')
+            hit = lookahead.reuse(diag, route, prefetch, compiler=compiler, lock=lock, jdk=jdk, ir=ir,
+                                  classes=classes, read_class=read_class)
+            if hit is not None:
+                return dict(route=route, batch=batch, compilation=hit)
+        # On a miss, replay the observed site and compile the whole verified
+        # dependency set. Factory-only routes never request another Code body.
+        first = next(iter(runs.values()))
+        compiled = LAMBDA.compile_batch(
+            route['stop'], batch, report=first['report'], observation=first['observation'],
+            receipt=first['receipt'], owner=owner, assembly=assembly, sources=sources, selection=selection,
+            max_methods=max_methods, compiler=compiler, lock=lock, jdk=jdk, ir=ir, work=work,
+            classes=classes, read_class=read_class, workers=workers)
+        return dict(route=route, batch=batch, compilation=dict(compiled, compiler_invocations=1, reused_method_ids=[]))
     if route['kind'] != 'bytecode':
         return dict(route=route, batch=None, compilation=None)
     lookahead = _load('original-entry-callback-lookahead')

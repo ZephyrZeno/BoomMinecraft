@@ -29,6 +29,20 @@ _binding = F.clone(PUBLIC.binding, F=F, domain=virtual)
 def binding(sources, plan, selection, available):
     require(selection['dispatch_rows_pruned'] is False, 'Full virtual dispatch required')
     result = _binding(sources, plan, selection, available)
+    if result['kind'] == 'source-final-normal-entry':
+        # PUBLIC.binding replays the Class flags, method and selected Code.
+        # A pending stub must never stand in for either half of that entry.
+        member = plan['implementation_member']
+        entry = 'boom_m' + str(member['method'])
+        require(result['label'] == entry and result['original_member'] == member
+                and (result['final_owner'] or result['final_member'])
+                and result['normal_entry_not_body'] and not result['direct_declaration_body']
+                and not result['declaring_owner_initialized']
+                and result['receiver_heap_and_assignability_and_null_checked']
+                and all(symbol in available and symbol not in selection['unprovided_diagnostic_symbols']
+                        for symbol in (entry, entry + '_body')),
+                'Expected a selected final getter with a checked normal entry')
+        return result
     require(result['kind'] == 'ordinary-original-dispatch'
             and re.fullmatch(r'boom_batch_call_\d+_\d+_182', result['label']),
             'Expected an original invokevirtual adapter')
@@ -117,9 +131,10 @@ lambda_m{mid}_cast:
 '''
     program = [dict(PC=op['pc'], opcode=op['opcode'], stack_before=int(op is not load), stack_after=int(op is not ret))
                for op in (load, cast, invoke, static, ret)]
+    dispatch = route is not None and route['kind'] == 'ordinary-original-dispatch'
     return text, dict(actual_program=program, maximum_operand_stack_cells=1, original_calls=calls,
-                      original_dispatch=route, target_original_normal_entry=second if route is None else None,
-                      virtual_override_selection_required=route is not None, owner_initialization_at_SAM=True)
+                      original_dispatch=route, target_original_normal_entry=None if dispatch else (first if route else second),
+                      virtual_override_selection_required=dispatch, owner_initialization_at_SAM=True)
 
 
 # Reuse ctor, factory, trace, first-failure cleanup and automatic call guards.
