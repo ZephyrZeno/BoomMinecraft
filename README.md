@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 已能从启动报告自动批量翻译回调依赖。原生服务端最近一次运行仍停在 `Registry.holderByNameCodec()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过注册表停点，正在适配读取谜之炖菜效果时长的回调。
 
 ## 文档
 

@@ -207,5 +207,53 @@ class IntegerFunction(unittest.TestCase):
         self.assertRaises(ValueError, CHECK.verify_linked, None, {'boom_m42_body': 5}, [], spec)
 
 
+class SharedIntegerFunction(unittest.TestCase):
+    def setUp(self):
+        self.rows = [dict(method=uid, pc=pc, name='make', descriptor='()V',
+                          code_sha256=sha256(bytes([uid])).hexdigest()) for uid, pc in [(17, 3), (20, 9)]]
+        self.plan = dict(fixture(False), constant=10, source_instruction=self.rows[0], source_instructions=self.rows)
+
+    def test_shared_origin_records_every_method_and_pc(self):
+        origin = F.instruction_origin(self.plan)
+        self.assertEqual(origin['host_instructions'], self.rows)
+        self.assertEqual((origin['host_method'], origin['pc']), (17, 3))
+        origin['host_instructions'][1]['pc'] = 0
+        self.assertEqual(self.rows[1]['pc'], 9)
+
+    def test_calls_from_the_same_method_are_distinct(self):
+        self.rows[1] = dict(self.rows[0], pc=9)
+        self.assertEqual(F.instructions(self.plan), self.rows)
+
+    def test_repeated_pc_is_not_a_second_occurrence(self):
+        self.rows[1] = dict(self.rows[0])
+        self.assertRaises(ValueError, F.instructions, self.plan)
+
+    def test_wrong_primary_instruction(self):
+        self.plan['source_instruction'] = self.rows[1]
+        self.assertRaises(ValueError, F.instructions, self.plan)
+
+    def test_incomplete_code_hash(self):
+        self.rows[1]['code_sha256'] = 'ff'
+        self.assertRaises(ValueError, F.instructions, self.plan)
+
+    def test_single_site_representation_unchanged(self):
+        del self.plan['source_instructions']
+        self.assertEqual(F.instructions(self.plan), [self.rows[0]])
+        self.assertEqual(F.instruction_origin(self.plan), F.R.F.SHARED.instruction_origin(self.plan))
+
+    def test_changed_secondary_pc_fails_reverification(self):
+        sources = SimpleNamespace(classes={3: object()})
+        changed = dict(self.plan, source_instructions=[self.rows[0], dict(self.rows[1], pc=12)])
+        with patch.object(F, 'site', return_value=changed):
+            self.assertRaisesRegex(ValueError, 'changed', F.verify_contract, sources, self.plan)
+
+    def test_occurrences_do_not_change_boxing_or_unboxing(self):
+        for static in (True, False):
+            single = dict(fixture(static), constant=10, source_instruction=self.rows[0])
+            multiple = dict(single, source_instructions=self.rows)
+            self.assertEqual(F.generated_class(single), F.generated_class(multiple))
+            self.assertTrue(F.semantics(F.generated_class(multiple), multiple)['verified'])
+
+
 if __name__ == '__main__':
     unittest.main()

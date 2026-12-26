@@ -1,0 +1,142 @@
+"""Complete a Main callback batch using the last full runtime component layout.
+
+The initial prelink proof selects the newly translated Java bodies. Later
+producers can replace existing tables but cannot introduce more code owners.
+All objects must come from independently verified producers. This module plans
+inputs only. The caller still verifies the native symbol closure and linked PE.
+"""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+
+_spec = spec_from_file_location('entry_guarded_inputs', Path(__file__).with_name('guarded-link-inputs.py'))
+GUARD = module_from_spec(_spec)
+_spec.loader.exec_module(GUARD)
+require = GUARD.require
+key = GUARD.SELECT.key
+
+
+def _index(objects):
+    result = {key(obj): i for i, obj in enumerate(objects)}
+    require(len(result) == len(objects), 'Duplicate physical input')
+    return result
+
+
+def _current_roles(bank, updates):
+    """Carry required slots through intervening method-only builds."""
+    objects = bank['objects']
+    require(bank['verified'] is True and objects, 'Missing prior runtime build')
+    slots = _index(objects)
+    roles = {}
+    for unit in bank['changed_units']:
+        if unit.get('previous') is None:
+            # Already installed method and factory objects stay in the image.
+            continue
+        role = unit['role']
+        slot = slots.get(key(unit['object']))
+        require(slot is not None and slot < len(objects) - 1 and objects[slot] == unit['object']
+                and slot not in roles and role not in roles.values(), 'Invalid runtime bank slot')
+        roles[slot] = role
+    require(roles, 'Empty runtime bank')
+
+    for build in updates:
+        after = build['objects']
+        require(build['verified'] is True and len(after) >= len(objects) and after[-1] == objects[-1],
+                'Unexpected runtime layout or stack helper')
+        replaced, added = set(), []
+        for unit in build['changed_units']:
+            previous = unit.get('previous')
+            if previous is None:
+                added.append(unit['object'])
+                continue
+            slot = slots.get(key(previous))
+            require(slot is not None and slot < len(objects) - 1 and slot not in replaced
+                    and objects[slot] == previous and after[slot] == unit['object']
+                    and (slot not in roles or roles[slot] == unit['role']),
+                    'Runtime replacement changed owner or slot')
+            replaced.add(slot)
+        require(after[len(objects) - 1:-1] == added
+                and replaced == {i for i, obj in enumerate(objects[:-1]) if obj != after[i]},
+                'Undeclared object change in runtime history')
+        objects, slots = after, _index(after)
+    return objects, {role: objects[i] for i, role in roles.items()}
+
+
+def _verify_report(report, parent, pe, namespace, selection):
+    require(report['verified'] is True and report['actual_parent'] == parent
+            and report['actual_PE'] == pe and report['namespace'] == namespace
+            and report.get('selection', selection) == selection and report['units']
+            and report['linked'] is False and report['executed'] is False,
+            'Component proof belongs to a different Main batch')
+
+
+def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe, namespace, selection, runtime):
+    """Resolve all physical slots in one pass without hard-coded role counts or IDs."""
+    objects, required = _current_roles(bank, updates)
+    require(guard['objects'] == objects, 'Runtime history does not reach the guarded parent')
+    _verify_report(prepared, parent, pe, namespace, selection)
+    require(not prepared['missing'] and not prepared['duplicates'] and prepared['owners'],
+            'Incomplete provisional symbol ownership')
+    additions = provisional['selection']['added_roles']
+    early = prepared['units']
+    replay = GUARD.compose(guard, early, required_roles={r['role'] for r in early}, additions=additions)
+    require(replay == provisional, 'Provisional link inputs changed')
+
+    units = {}
+    for group in [prepared, *reports]:
+        if group is not prepared:
+            _verify_report(group, parent, pe, namespace, selection)
+        for row in group['units']:
+            role = row['role']
+            require(role not in units and row.get('complete_COFF_equal') is True,
+                    'Duplicate or unqualified component: ' + role)
+            if row.get('previous') is None:
+                require(group is prepared and role in additions and role not in required,
+                        'Unexpected new code owner: ' + role)
+            else:
+                require(row['previous'] == required.get(role), 'Wrong runtime predecessor: ' + role)
+            if role == 'ConstantPool-ROM':
+                require(row['object']['digest'] == row['object_digest']
+                        and row.get('complete_byte_stream_digest_equal') is True,
+                        'Constant pool differs from the verified byte stream')
+            units[role] = row
+    missing = required.keys() - units.keys()
+    require(not missing, 'Missing runtime components: ' + ', '.join(sorted(missing)))
+    plan = GUARD.compose(guard, list(units.values()), required_roles=set(required).union(additions),
+                         additions=additions)
+    require(plan['sites'] == provisional['sites'], 'Late runtime components changed the guard total')
+
+    # Rebind existing imports by physical slot. The subsequent symbol pass must
+    # verify that each replacement actually provides every required definition.
+    positions = _index(provisional['objects'])
+    owners, imports = {}, {}
+    requests = set(prepared['imports']).union(prepared['exported'])
+    # Retained Java calls can also pin the guarded method's implementation.
+    # That internal body has no separate import in the new caller.
+    for name in prepared['owners'].keys() - requests:
+        method = name.removesuffix('_body')
+        require(method != name and method.startswith('boom_m') and method[6:].isdecimal()
+                and method in requests and method not in prepared['runtime']
+                and prepared['owners'][method] == prepared['owners'][name],
+                'Invalid retained method body owner')
+    require(requests <= prepared['owners'].keys()
+            and set(prepared['runtime']) <= set(prepared['imports']) - set(prepared['exported']),
+            'Provisional ownership coverage changed')
+    for name, matches in prepared['owners'].items():
+        require(isinstance(matches, list) and len(matches) == 1, 'Expected exactly one symbol owner')
+        owner = matches[0]
+        if name in prepared['runtime']:
+            binding = prepared['runtime'][name]
+            prior = binding['prior_import']
+            require(owner == runtime and key(owner) not in positions and binding['export'] > 0
+                    and prior['module'] == 'boom-runtime.dll' and prior['iat'] and prior['thunk'],
+                    'Different assembly runtime binding')
+            imports[name] = binding
+            continue
+        slot = positions.get(key(owner))
+        require(slot is not None and provisional['objects'][slot] == owner,
+                'Symbol owner absent from provisional inputs')
+        if name in prepared['exported']:
+            require(prepared['exported'][name] == owner, 'Changed provisional export owner')
+        owners[name] = plan['objects'][slot]
+    return dict(slots=plan, owners=owners, runtime=imports, units=units, added=list(additions))

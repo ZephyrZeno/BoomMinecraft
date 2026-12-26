@@ -4,6 +4,9 @@ A future factory instruction is a source dependency, not an observed call.
 Only exact declarations in the caller's own class can enter this queue.
 No class, bootstrap adapter, dispatch choice or diagnostic is installed here.
 """
+from hashlib import sha256
+import json
+from pathlib import Path
 
 
 def _target(diag, constants, sources, selected, host, raw, cp):
@@ -116,3 +119,80 @@ def expand(diag, constants, sources, selection, stop, request, limit):
                     prefetched_method_ids=[r['method_id'] for r in rows[len(direct):]],
                     factories_installed=False)
     return dict(request, lookahead_sites=sites, demand_count=len(direct), prefetched_method_ids=[])
+
+
+def _matching_rows(requests, plan, factories):
+    """Match a later factory by binding, implementation and complete Code identity."""
+    rows = plan['compiler_requests']
+    future = rows[plan['demand_count']:]
+    index = {row['method_id']: row for row in future}
+    if (not requests or len(index) != len(future) or list(index) != plan['prefetched_method_ids']
+            or any(index.get(row['method_id']) != row for row in requests)):
+        return False
+    wanted = {row['method_id'] for row in requests}
+    observed = {(item['contract']['binding_label'], item['contract']['implementation_member']['method'])
+                for item in factories if item['observed']}
+    return any((item['label'], target['UID']) in observed and target['UID'] in wanted
+               and not item['observed'] and not target['already_selected_Code']
+               for item in plan['lookahead_sites'] if (target := item['target']))
+
+
+def reuse(diag, route, prefetch, *, compiler, lock, jdk, ir, classes, read_class):
+    """Revalidate cached assembly for a newly observed factory against the original classes.
+
+    The caller supplies a pinned source receipt and the same artifact checker
+    used for fresh inputs. No prior dispatch selection or linked object is reused.
+    """
+    source_ref, checked = prefetch
+    source = json.loads(checked(source_ref).read_bytes())
+    require = diag.require
+    require(source['verified'] and source['Source_only'] and not source['failed_methods']
+            and not source['linked'] and not source['executed'] and not source['actual_graph_installed'],
+            'Expected a verified unlinked replay')
+    plan = json.loads(checked(source['plan']).read_bytes())
+    stop, request = route['stop'], route['request']
+    rows = diag.REPLAY._verified_rows(stop, request)
+    require(rows == request['compiler_requests'], 'Changed callback implementation requests')
+    if not _matching_rows(rows, plan, stop['factories']):
+        return None
+    pins = {Path(ref['path']): ref for ref in source['inputs']}
+    require(len(pins) == len(source['inputs']), 'Duplicate source paths in replay')
+    report_path = checked(source['report'])
+    emitted = report_path.parent
+    invocation = json.loads(checked(pins[emitted.parent / 'compiler.json']).read_bytes())
+    expected = [str(Path(compiler).resolve()), '--lock', str(lock), '--jdk-base', str(jdk), '--ir', str(ir),
+                '--requests', str(checked(source['requests'])), '--output', str(emitted)]
+    if invocation['argv'][:-2] != expected or invocation['argv'][-2] != '--workers':
+        return None
+    for path in (Path(compiler).resolve(), Path(lock), Path(jdk), Path(ir) / 'summary.json'):
+        require(path in pins and checked(pins[path]) == path, 'Missing or changed replay input')
+    original = json.loads(checked(source['requests']).read_bytes())
+    require(original == plan['compiler_requests'] and source['prefetched_method_ids'] == plan['prefetched_method_ids']
+            and plan['actual_build'] == source['actual_build'] and plan['actual_PE'] == source['actual_PE'],
+            'Changed prefetch batch')
+    report = json.loads(report_path.read_bytes())
+    files = {}
+
+    def read_assembly(ref):
+        path = emitted / ref['path']
+        require(path.parent == emitted and path in pins and path not in files,
+                'Unknown or repeated precompiled method')
+        data = checked(pins[path]).read_bytes()
+        require(ref['digest']['size'] == len(data) and ref['digest']['sha256'] == sha256(data).hexdigest(),
+                'Different precompiled assembly')
+        files[path] = pins[path]
+        return data.decode('utf8').replace('\r\n', '\n')
+
+    previous = diag.REPLAY.SOURCE.qualify(report, original, classes, read_class, read_assembly)
+    require(previous['original_methods'] == source['original_methods'] and not previous['failed_methods']
+            and previous['missing_class_call_sites'] == source['missing_class_call_sites'],
+            'Different original callback compilation')
+    by_id = {m['UID']: m for m in previous['original_methods']}
+    chosen = [by_id[row['method_id']] for row in rows]
+    methods = {m['UID'] for m in chosen}
+    sites = [site for site in previous['missing_class_call_sites'] if site['UID'] in methods]
+    selected = dict(previous, original_methods=chosen, missing_class_call_sites=sites)
+    assemblies = [files[emitted / f"method-{m['UID']}.asm"] for m in chosen]
+    return dict(candidate=selected, assemblies=assemblies, source=source_ref, implementation_ids=request['implementation_ids'],
+                reused_method_ids=[m['UID'] for m in chosen], compiler_invocations=0,
+                factories_installed=False, dispatch_emitted=False, implementation_observed=False)

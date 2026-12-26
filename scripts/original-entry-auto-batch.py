@@ -1275,7 +1275,7 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
 
 
 def compile_entry(sources, selection, runs, owner, assembly, read_class, *, compiler, lock, jdk, ir, work,
-                  classes, workers=1, argc=1, max_methods=512, namespace=None):
+                  classes, workers=1, argc=1, max_methods=512, namespace=None, prefetch=None):
     """Prepare a Main stop and compile its original Java dependencies in one invocation.
 
     Preserve the demand plan for installation. Speculative bodies must be
@@ -1285,6 +1285,12 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
     require(type(max_methods) is int and 1 <= max_methods <= diag.REPLAY.MAX_REQUESTS, 'Invalid batch limit')
     route = prepare(sources, selection, runs, owner, assembly, read_class, argc=argc,
                     max_methods=max_methods, namespace=namespace)
+    if prefetch is not None and route['kind'] in ('integer-function', 'static-lambda', 'private-interface-lambda'):
+        lookahead = _load('original-entry-callback-lookahead')
+        hit = lookahead.reuse(diag, route, prefetch, compiler=compiler, lock=lock, jdk=jdk, ir=ir,
+                              classes=classes, read_class=read_class)
+        if hit is not None:
+            return dict(route=route, batch=route['request'], compilation=hit)
     if route['kind'] != 'bytecode':
         return dict(route=route, batch=None, compilation=None)
     lookahead = _load('original-entry-callback-lookahead')

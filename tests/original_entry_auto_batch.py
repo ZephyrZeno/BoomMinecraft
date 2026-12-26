@@ -404,6 +404,74 @@ class CallbackDependencies(unittest.TestCase):
             self.assertRaises(ValueError, self.run_batch)
 
 
+class CachedCallback(unittest.TestCase):
+    def setUp(self):
+        self.reader = M._load('original-entry-callback-lookahead')
+        self.request = dict(method_id=9, class_id=5, code_sha256='a' * 64, class_sha256='b' * 64,
+                            name='convert', descriptor='()I')
+        self.site = dict(label='boom_batch_call_5_4_186', observed=False,
+                         target=dict(UID=9, already_selected_Code=False))
+        self.plan = dict(compiler_requests=[dict(method_id=7), dict(self.request)], demand_count=1,
+                         lookahead_sites=[self.site], prefetched_method_ids=[9])
+        contract = dict(binding_label=self.site['label'], implementation_member=dict(method=9))
+        self.factory = dict(observed=True, contract=contract)
+
+    def matches(self):
+        return self.reader._matching_rows([self.request], self.plan, [self.factory])
+
+    def test_same_factory_matches_an_earlier_body(self):
+        self.assertTrue(self.matches())
+
+    def test_different_class_or_code(self):
+        for name in ('code_sha256', 'class_sha256', 'name', 'descriptor', 'class_id', 'method_id'):
+            with self.subTest(name=name):
+                changed = dict(self.request, **{name: None})
+                self.assertFalse(self.reader._matching_rows([changed], self.plan, [self.factory]))
+
+    def test_different_factory_does_not_claim_a_hit(self):
+        self.factory['contract']['binding_label'] += '_other'
+        self.assertFalse(self.matches())
+
+    def test_unobserved_or_previously_installed_target(self):
+        self.factory['observed'] = False
+        self.assertFalse(self.matches())
+        self.factory['observed'] = True
+        self.site['target']['already_selected_Code'] = True
+        self.assertFalse(self.matches())
+
+    def test_demand_body_is_not_speculative(self):
+        self.plan.update(demand_count=2, prefetched_method_ids=[])
+        self.assertFalse(self.matches())
+
+    def test_partial_batch_miss(self):
+        rows = [self.request, dict(self.request, method_id=11)]
+        self.assertFalse(self.reader._matching_rows(rows, self.plan, [self.factory]))
+
+    def test_duplicate_speculative_entry(self):
+        self.plan['compiler_requests'].append(self.request)
+        self.assertFalse(self.matches())
+
+    def test_hit_keeps_new_route_and_skips_the_compiler(self):
+        route = dict(kind='integer-function', request=dict(compiler_requests=[self.request]))
+        result = dict(compiler_invocations=0, factories_installed=False, reused_method_ids=[9])
+        with patch.object(M, 'prepare', return_value=route), patch.object(M, '_load', return_value=self.reader), \
+                patch.object(self.reader, 'reuse', return_value=result) as reuse, \
+                patch.object(M.ENTRY.DIAG.REPLAY, 'compile_batch') as compile_batch:
+            actual = M.compile_entry(None, None, {}, None, None, None, classes=[], compiler=None, lock=None,
+                                     jdk=None, ir=None, work=None, prefetch=object())
+        self.assertEqual(actual, dict(route=route, batch=route['request'], compilation=result))
+        reuse.assert_called_once()
+        compile_batch.assert_not_called()
+
+    def test_miss_preserves_the_factory_route(self):
+        route = dict(kind='integer-function')
+        with patch.object(M, 'prepare', return_value=route), patch.object(M, '_load', return_value=self.reader), \
+                patch.object(self.reader, 'reuse', return_value=None):
+            actual = M.compile_entry(None, None, {}, None, None, None, classes=[], compiler=None, lock=None,
+                                     jdk=None, ir=None, work=None, prefetch=object())
+        self.assertEqual(actual, dict(route=route, batch=None, compilation=None))
+
+
 class CallbackLookahead(unittest.TestCase):
     def setUp(self):
         self.host = dict(id=0, name='p/Host', access=17, method_ids=[10, 11, 12],

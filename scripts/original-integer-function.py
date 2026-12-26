@@ -38,7 +38,14 @@ def candidate(raw, host, constant, handle):
 
 # Retain both original readers' occurrence, accessibility, loader, bootstrap
 # and SAM checks. Each exception to reference adaptation is local and exact.
+_occurrences = [
+    ("require(len(occurrences)==1,'shared_constant_pool_entry_multiple_instructions_deferred')",
+     "require(occurrences,'Missing original Integer Function instruction')"),
+    ("source_instruction=occurrences[0],binding_label=",
+     "source_instruction=occurrences[0],source_instructions=occurrences,binding_label="),
+]
 _unbox, UNBOX_SOURCE = H.project(C.site, [
+    *_occurrences,
     ("require(all(reference(v) for v in captures+sam_args+dynamic_args+target_args),'reference_parameters_only')",
      "require(not captures and target_args==['I'] and dynamic_args==[INTEGER], 'Exact unboxing required')"),
     ("require(all(sources.assignable(loader,t,a) for t,a in zip(dynamic_args,target_args[len(captures):])),\n"
@@ -46,6 +53,7 @@ _unbox, UNBOX_SOURCE = H.project(C.site, [
      "require(target_result==dynamic_result=='L'+cls['name']+';', 'Exact original factory result required')"),
 ], dict(RULE=RULE, INTEGER=INTEGER))
 _box, BOX_SOURCE = H.project(H.PUBLIC.instance_site, [
+    *_occurrences,
     ("require(reference(target_result),'boxing_result_deferred')",
      "require(target_result=='I' and dynamic_result==INTEGER, 'Exact result boxing required')"),
 ], dict(RULE=RULE, INTEGER=INTEGER))
@@ -71,6 +79,12 @@ def site(sources, host, constant):
             and host['access'] & 0x601 == 1, 'Expected a public concrete lookup class')
     static = handle['reference_kind'] == 6
     plan = (_unbox if static else _box)(sources, host, constant)
+    rows = plan['source_instructions']
+    require(rows == R.F.SHARED.occurrences(sources, host, constant) and rows[0] == plan['source_instruction'],
+            'Different original Integer Function instructions')
+    if len(rows) == 1:
+        # Keep the original single-site contract and generated origin byte-exact.
+        del plan['source_instructions']
     loader = host['origin']['loader']
     wrapper = sources.lookup(loader, 'java/lang/Integer')
     interface = sources.lookup(loader, FUNCTION)
@@ -141,8 +155,17 @@ def domain(plan):
         return False
 
 
-instructions = R.F.SHARED.instructions
-instruction_origin = R.F.SHARED.instruction_origin
+_shared_instructions = clone(R.F.SHARED.instructions, RULE=RULE)
+
+
+def instructions(plan):
+    require(plan['rule'] == RULE, 'Different Integer Function rule')
+    if 'source_instructions' not in plan:
+        return [plan['source_instruction']]
+    return _shared_instructions(plan)
+
+
+instruction_origin = clone(R.F.SHARED.instruction_origin, instructions=instructions)
 
 
 def verify_contract(sources, plan):
@@ -202,7 +225,8 @@ def record_semantics(record, blob):
 
 F = SimpleNamespace(instructions=instructions, instruction_origin=instruction_origin, C=C,
                     verify_contract=verify_contract, generated_class=generated_class)
-F.record = clone(R.F.SHARED.record, verify_contract=verify_contract, generated_class=generated_class)
+F.record = clone(R.F.SHARED.record, verify_contract=verify_contract, generated_class=generated_class,
+                 instruction_origin=instruction_origin)
 record = clone(R.MIRROR.record, S=F)
 
 

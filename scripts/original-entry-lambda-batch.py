@@ -147,6 +147,12 @@ def primitive_callback(sources, host, raw, cp, symbol, *, void_only=False):
     return plan
 
 
+def _instructions(contract):
+    if contract.get('rule') == INTEGER.RULE:
+        return INTEGER.instructions(contract)
+    return STATIC.instructions(contract)
+
+
 def _calls(sources, selection, uid, pc):
     selected = selection['selected_methods']
     require(str(uid) in selected, 'Original caller must already be selected')
@@ -193,7 +199,7 @@ def _calls(sources, selection, uid, pc):
             STATIC.verify_contract(sources, contract)
         occurrence = dict(method=uid, name=caller['name'], descriptor=caller['descriptor'],
                           pc=at, code_sha256=caller['Code_SHA256'])
-        require(STATIC.instructions(contract).count(occurrence) == 1 and contract['constant'] == cp
+        require(_instructions(contract).count(occurrence) == 1 and contract['constant'] == cp
                 and contract['binding_label'] == f"boom_batch_call_{host['id']}_{cp}_186",
                 'Factory origin differs from the selected caller')
         seen.add(cp)
@@ -245,7 +251,7 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
     require(len(labels) == len(calls), 'Repeated factory instruction')
     # A shared CP entry has one stub. Its source UID may name a different
     # invocation than the observed UID and PC checked against Code above.
-    origins = {c['contract']['binding_label']: {r['method'] for r in STATIC.instructions(c['contract'])}
+    origins = {c['contract']['binding_label']: {r['method'] for r in _instructions(c['contract'])}
                for c in calls}
     records = _diagnostics(assembly, owner, labels, origins=origins)
     for call in calls:
@@ -330,7 +336,7 @@ def _implementations(sources, selection, stop):
         diag = record['diagnostic']
         require(record == dict(call, diagnostic=diag) and diag['canonical_symbol'] == plan['binding_label']
                 and any(diag['DWORDs'] == [diag['row'], 3, caller['ClassID'], origin['method'], plan['constant'], 186]
-                        for origin in STATIC.instructions(plan)),
+                        for origin in _instructions(plan)),
                 'Factory contract or diagnostic changed')
         member = plan['implementation_member']
         host = sources.classes[member['class_id']]
