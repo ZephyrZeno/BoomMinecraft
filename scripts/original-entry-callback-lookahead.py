@@ -134,13 +134,22 @@ def expand(diag, constants, sources, selection, stop, request, limit):
     return virtual.expand(sources, stop, demand, limit)
 
 
+def _prefetched_rows(requests, plan):
+    rows = plan['compiler_requests']
+    count = plan['demand_count']
+    if type(count) is not int or not 0 < count < len(rows):
+        return False
+    future = rows[count:]
+    index = {row['method_id']: row for row in future}
+    return (bool(requests) and len({row['method_id'] for row in rows}) == len(rows)
+            and len({row['method_id'] for row in requests}) == len(requests)
+            and list(index) == plan['prefetched_method_ids']
+            and all(index.get(row['method_id']) == row for row in requests))
+
+
 def _matching_rows(requests, plan, factories):
     """Match a later factory by binding, implementation and complete Code identity."""
-    rows = plan['compiler_requests']
-    future = rows[plan['demand_count']:]
-    index = {row['method_id']: row for row in future}
-    if (not requests or len(index) != len(future) or list(index) != plan['prefetched_method_ids']
-            or any(index.get(row['method_id']) != row for row in requests)):
+    if not _prefetched_rows(requests, plan):
         return False
     wanted = {row['method_id'] for row in requests}
     observed = {(item['contract']['binding_label'], item['contract']['implementation_member']['method'])
@@ -150,8 +159,8 @@ def _matching_rows(requests, plan, factories):
                for item in plan['lookahead_sites'] if (target := item['target']))
 
 
-def reuse(diag, route, prefetch, *, compiler, lock, jdk, ir, classes, read_class):
-    """Revalidate cached assembly for a newly observed factory against the original classes.
+def reuse(diag, route, prefetch, *, compiler, lock, jdk, ir, classes, read_class, selection=None):
+    """Revalidate cached assembly for a newly observed call against the original classes.
 
     The caller supplies a pinned source receipt and the same artifact checker
     used for fresh inputs. No prior dispatch selection or linked object is reused.
@@ -164,10 +173,22 @@ def reuse(diag, route, prefetch, *, compiler, lock, jdk, ir, classes, read_class
             'Expected a verified unlinked replay')
     plan = json.loads(checked(source['plan']).read_bytes())
     stop, request = route['stop'], route['request']
-    rows = diag.REPLAY._verified_rows(stop, request)
-    require(rows == request['compiler_requests'], 'Changed callback implementation requests')
-    if not _matching_rows(rows, plan, stop['factories']):
-        return None
+    if route['kind'] == 'bytecode':
+        rows = diag.REPLAY.requests(stop, request)
+        require(rows == request['compiler_requests'], 'Changed bytecode requests')
+        if not _prefetched_rows(rows, plan):
+            return None
+        site = diag._load('original-entry-virtual-lookahead').matching_site(stop, selection, plan)
+        if site is None:
+            return None
+        binding = dict(virtual_site=site, entry=request['entry'], actual_build=request['actual_build'],
+                       actual_PE=request['actual_PE'], demand_count=request['demand_count'])
+    else:
+        rows = diag.REPLAY._verified_rows(stop, request)
+        require(rows == request['compiler_requests'], 'Changed callback implementation requests')
+        if not _matching_rows(rows, plan, stop['factories']):
+            return None
+        binding = dict(implementation_ids=request['implementation_ids'])
     pins = {Path(ref['path']): ref for ref in source['inputs']}
     require(len(pins) == len(source['inputs']), 'Duplicate source paths in replay')
     report_path = checked(source['report'])
@@ -199,13 +220,13 @@ def reuse(diag, route, prefetch, *, compiler, lock, jdk, ir, classes, read_class
     previous = diag.REPLAY.SOURCE.qualify(report, original, classes, read_class, read_assembly)
     require(previous['original_methods'] == source['original_methods'] and not previous['failed_methods']
             and previous['missing_class_call_sites'] == source['missing_class_call_sites'],
-            'Different original callback compilation')
+            'Different original lookahead compilation')
     by_id = {m['UID']: m for m in previous['original_methods']}
     chosen = [by_id[row['method_id']] for row in rows]
     methods = {m['UID'] for m in chosen}
     sites = [site for site in previous['missing_class_call_sites'] if site['UID'] in methods]
     selected = dict(previous, original_methods=chosen, missing_class_call_sites=sites)
     assemblies = [files[emitted / f"method-{m['UID']}.asm"] for m in chosen]
-    return dict(candidate=selected, assemblies=assemblies, source=source_ref, implementation_ids=request['implementation_ids'],
+    return dict(candidate=selected, assemblies=assemblies, source=source_ref, **binding,
                 reused_method_ids=[m['UID'] for m in chosen], compiler_invocations=0,
                 factories_installed=False, dispatch_emitted=False, implementation_observed=False)

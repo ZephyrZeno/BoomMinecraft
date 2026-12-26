@@ -153,6 +153,58 @@ class ReplayAssembly(TestCase):
         checked(unit['canonical_object']).write_bytes(b'changed')
         self.assertRaises(ValueError, self.callbacks, request, hit, batch, machine)
 
+    def virtual_inputs(self, count=1):
+        request, hit, batch, machine = self.callback_inputs()
+        del request['implementation_ids'], hit['implementation_ids']
+        ids = hit['reused_method_ids']
+        request.update(compiled=False, execution_inferred=False, demand_count=count,
+                       prefetched_method_ids=ids[count:])
+        site = dict(caller=9, PC=14, label='boom_batch_call_2_9_185', table=6, target=90)
+        hit.update(virtual_site=site, entry=request['entry'], actual_build=request['actual_build'],
+                   actual_PE=request['actual_PE'], demand_count=count)
+        batch['virtual_lookahead_sites'] = [dict(observed=False, table=6, label=site['label'], target=90,
+                                                  occurrences=[dict(caller=9, PC=14)])]
+        return request, hit, batch, machine
+
+    def virtual(self, request, hit, batch, machine):
+        return M.virtual_objects(request, hit, batch, self.replay, self.reports, machine,
+                                 known={'missing'}, diagnostics={'boom_m37', 'pending'},
+                                 artifact=artifact, checked=checked, read_coff=self.coff)
+
+    def test_virtual_only_admits_the_current_demand(self):
+        result = self.virtual(*self.virtual_inputs())
+        self.assertEqual(result['reused_method_ids'], [90])
+        self.assertEqual([u['UID'] for u in result['units']], [90])
+        self.assertEqual(result['prefetched_method_ids'], [37])
+        self.assertEqual(result['assembler_invocations'], 0)
+        self.assertFalse(result['linked'] or result['executed'] or result['implementation_observed'])
+
+    def test_virtual_reclassifies_imports_for_the_current_image(self):
+        result = self.virtual(*self.virtual_inputs(count=2))
+        self.assertEqual(result['reused_method_ids'], [90, 37])
+        self.assertEqual(result['available_imports'], ['missing'])
+        self.assertEqual(result['diagnostic_imports'], ['pending'])
+        self.assertEqual(result['diagnostic_replacements_required'], ['boom_m37'])
+
+    def test_virtual_rejects_stale_entry_or_boundary(self):
+        request, hit, batch, machine = self.virtual_inputs()
+        for edit in (dict(entry='other'), dict(actual_build='old'), dict(actual_PE='old'),
+                     dict(demand_count=True), dict(demand_count=2), dict(prefetched_method_ids=[]),
+                     dict(execution_inferred=True), dict(compiled=True)):
+            self.assertRaises(ValueError, self.virtual, dict(request, **edit), hit, batch, machine)
+
+    def test_virtual_rejects_changed_binding(self):
+        request, hit, batch, machine = self.virtual_inputs()
+        for edit in (dict(caller=8), dict(PC=15), dict(label='other'), dict(table=7), dict(target=37)):
+            altered = dict(hit, virtual_site=dict(hit['virtual_site'], **edit))
+            self.assertRaises(ValueError, self.virtual, request, altered, batch, machine)
+
+    def test_virtual_checks_canonical_object_again(self):
+        request, hit, batch, machine = self.virtual_inputs()
+        unit, = [u for u in machine['units'] if u['UID'] == 90]
+        checked(unit['canonical_object']).write_bytes(b'changed')
+        self.assertRaises(ValueError, self.virtual, request, hit, batch, machine)
+
     def test_demand_separates_speculative_dependencies(self):
         result = self.select(*self.demand_inputs())
         self.assertEqual([u['UID'] for u in result['units']], [24])

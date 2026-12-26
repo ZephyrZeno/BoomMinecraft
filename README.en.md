@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now returns from `Block.asBlock()` and stops at the registry's `getKey()` call during loot table lookup.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now enters the registry's `getKey()` method and stops at the call to `Holder.Reference.key()`.
 
 ## Documentation (Chinese)
 

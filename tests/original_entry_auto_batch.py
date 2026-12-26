@@ -943,6 +943,103 @@ class SelectedCalleeLookahead(unittest.TestCase):
         self.assertEqual(self.fx.compile(self.fx.route())['prefetched_method_ids'], [])
 
 
+class VirtualReuse(unittest.TestCase):
+    def setUp(self):
+        fixture = VirtualLookahead()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.fx, self.site, self.table = fixture.fx, fixture.site, fixture.table
+        self.plan = fixture.run_batch()
+        self.virtual = M._load('original-entry-virtual-lookahead')
+        self.reader = M._load('original-entry-callback-lookahead')
+        self.stop = self.fx.route(at=3)['stop']
+        self.location = self.stop['class_failure_locations'][0]
+        self.location['member'] = self.fx.raw(self.fx.host).member(7)
+        self.stop['target'] = M.ENTRY.DIAG.CODE._method(self.fx, self.fx.host, 2,
+                                                       self.fx.selection['selected_methods'])[0]
+        self.stop['diagnostic']['canonical_symbol'] = 'boom_m12'
+
+    def match(self):
+        return self.virtual.matching_site(self.stop, self.fx.selection, self.plan)
+
+    def test_exact_original_call_site(self):
+        before = deepcopy((self.stop, self.fx.selection, self.plan))
+        self.assertEqual(self.match(), dict(caller=11, PC=3, label=self.site['label'], table=4, target=12))
+        self.assertEqual(before, (self.stop, self.fx.selection, self.plan))
+
+    def test_only_the_observed_caller_and_pc_match(self):
+        old = self.plan['virtual_lookahead_sites'][0]
+        for edits in (dict(caller=9, PC=3), dict(caller=11, PC=7)):
+            old['occurrences'] = [edits]
+            self.assertIsNone(self.match())
+
+    def test_changed_site_identity_misses(self):
+        for edit in (dict(table=5), dict(label='other'), dict(observed=True), dict(target=13),
+                     dict(member=dict(self.location['member'], name='different'))):
+            with self.subTest(edit=edit):
+                plan = deepcopy(self.plan)
+                plan['virtual_lookahead_sites'][0].update(edit)
+                self.assertIsNone(self.virtual.matching_site(self.stop, self.fx.selection, plan))
+
+    def test_generated_frame_or_pruned_table_misses(self):
+        self.location['generated'] = True
+        self.assertIsNone(self.match())
+        del self.location['generated']
+        self.fx.selection['dispatch_rows_pruned'] = True
+        self.assertIsNone(self.match())
+
+    def test_target_is_still_a_real_pending_dispatch_row(self):
+        self.fx.selection['selected_methods']['12'] = {}
+        self.assertIsNone(self.match())
+        del self.fx.selection['selected_methods']['12']
+        self.fx.selection['unprovided_diagnostic_symbols'].remove('boom_m12')
+        self.assertIsNone(self.match())
+        self.fx.selection['unprovided_diagnostic_symbols'].append('boom_m12')
+        for row in self.table['rows']:
+            row['error'] = 13
+        self.assertIsNone(self.match())
+
+    def test_original_method_identity_and_boundary(self):
+        first, row = self.plan['compiler_requests']
+        matches = self.reader._prefetched_rows
+        self.assertTrue(matches([row], self.plan))
+        for wanted in ([], [row, row], [first], [row, first], [dict(row, code_sha256='different')]):
+            self.assertFalse(matches(wanted, self.plan))
+        for count in (0, True, -1, 2):
+            self.assertFalse(matches([row], dict(self.plan, demand_count=count)))
+        duplicate = dict(self.plan, compiler_requests=[row, row])
+        self.assertFalse(matches([row], duplicate))
+
+    def compile(self, hit):
+        diag = M.ENTRY.DIAG
+        route = dict(kind='bytecode', stop=self.stop, request=diag.prepare(self.fx, self.fx.selection, self.stop))
+        load = M._load
+
+        def module(name):
+            return self.reader if name == 'original-entry-callback-lookahead' else load(name)
+
+        with patch.object(M, 'prepare', return_value=route), patch.object(M, '_load', side_effect=module), \
+                patch.object(self.reader, 'reuse', return_value=hit) as reuse, \
+                patch.object(diag.REPLAY, 'compile_batch') as fresh:
+            result = M.compile_entry(self.fx, self.fx.selection, {}, None, None, None, classes=self.fx.classes,
+                                     compiler=None, lock=None, jdk=None, ir=None, work=None, prefetch=('old', None))
+            self.assertIs(result['route'], route)
+            self.assertIs(reuse.call_args.kwargs['selection'], self.fx.selection)
+            self.assertIs(reuse.call_args.args[1]['request'], result['batch'])
+            if hit is None:
+                fresh.assert_called_once()
+                self.assertEqual(fresh.call_args.args, (self.stop, result['batch']))
+            else:
+                fresh.assert_not_called()
+                self.assertIs(result['compilation'], hit)
+
+    def test_hit_keeps_current_request_and_skips_compiler(self):
+        self.compile(dict(compiler_invocations=0, reused_method_ids=[12]))
+
+    def test_miss_compiles_the_full_current_request(self):
+        self.compile(None)
+
+
 class ForwardedInterface(unittest.TestCase):
     def setUp(self):
         fx = self.fx = interfaces.InterfaceBatch()

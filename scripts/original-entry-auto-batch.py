@@ -1391,6 +1391,11 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
         request = classes_batch.expand(diag, sources, selection, route['stop'], request, max_methods)
     lookahead = _load('original-entry-callback-lookahead')
     batch = lookahead.expand(diag, LAMBDA.STATIC.C, sources, selection, route['stop'], request, max_methods)
+    if prefetch is not None:
+        hit = lookahead.reuse(diag, dict(route, request=batch), prefetch, compiler=compiler, lock=lock,
+                              jdk=jdk, ir=ir, classes=classes, read_class=read_class, selection=selection)
+        if hit is not None:
+            return dict(route=route, batch=batch, compilation=hit)
     compiled = diag.REPLAY.compile_batch(route['stop'], batch, compiler=compiler, lock=lock, jdk=jdk, ir=ir,
                                          work=work, classes=classes, read_class=read_class, workers=workers,
                                          max_methods=max_methods)

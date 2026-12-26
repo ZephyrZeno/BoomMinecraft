@@ -19,6 +19,43 @@ def _pending_target(table, pending):
     return next(iter(targets)) if len(targets) == 1 else None
 
 
+def matching_site(stop, selection, plan):
+    """Identify the earlier speculative call at the current failure PC."""
+    if (selection.get('dispatch_rows_pruned') or plan.get('dispatch_rows_pruned')
+            or not plan.get('virtual_lookahead_sites')):
+        return None
+    target = stop['target']['UID']
+    if (str(target) in selection['selected_methods']
+            or f'boom_m{target}' not in selection['unprovided_diagnostic_symbols']):
+        return None
+    for failure in stop.get('failures', ()):
+        location = stop['class_failure_locations'][failure['class_id']]
+        if 'generated' in location:
+            continue
+        host, op = location['original'], location['operation']
+        uid, pc, opcode = failure['UID'], failure['PC'], op['opcode']
+        if host['UID'] != uid or op['pc'] != pc or opcode not in (182, 185):
+            continue
+        cp = op['operand']['Interface']['constant'] if opcode == 185 else op['operand']['Constant']
+        label = f"boom_batch_call_{host['ClassID']}_{cp}_{opcode}"
+        site = selection['selected_dispatch_sites'].get(label)
+        if (not site or site['diagnostic'] is not None or site['label'] != label
+                or site['class_sha256'] != host['origin']['sha256'] or site['caller_class'] != host['ClassID']
+                or uid not in site['caller_methods'] or site['constant'] != cp or site['opcode'] != opcode):
+            continue
+        table = selection['selected_dispatch_tables'][str(site['table'])]
+        if (table['id'] != site['table'] or table['diagnostic'] is not None
+                or table['resolved_method'] != site['resolved_method'] or table['interface'] != (opcode == 185)
+                or _pending_target(table, {f'boom_m{target}'}) != target):
+            continue
+        for old in plan['virtual_lookahead_sites']:
+            if (not old['observed'] and old['target'] == target and old['label'] == label
+                    and old['table'] == site['table'] and old['member'] == location['member']
+                    and any(row['caller'] == uid and row['PC'] == pc for row in old['occurrences'])):
+                return dict(caller=uid, PC=pc, label=label, table=site['table'], target=target)
+    return None
+
+
 class RetainedCalls:
     def __init__(self, diag, selection):
         self.diag = diag

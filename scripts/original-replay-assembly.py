@@ -159,6 +159,31 @@ def callback_objects(demand, hit, batch, replay, reports, machine, *, known, dia
     each selected method to both its revalidated source and the original
     object pair. Never reuse the old image's import classification.
     """
+    require(hit['implementation_ids'] == demand['implementation_ids'],
+            'Different callback implementations')
+    return _reused_objects(demand, hit, batch, replay, reports, machine, len(hit['reused_method_ids']),
+                           known, diagnostics, artifact, checked, read_coff)
+
+
+def virtual_objects(demand, hit, batch, replay, reports, machine, *, known, diagnostics,
+                    artifact, checked, read_coff):
+    """Recheck paired objects for the current demand prefix at a retained call."""
+    site = hit['virtual_site']
+    ids = hit['reused_method_ids']
+    count = demand['demand_count']
+    require(type(count) is int and 0 < count <= len(ids) and demand['prefetched_method_ids'] == ids[count:]
+            and all(demand[k] == hit[k] for k in ('entry', 'actual_build', 'actual_PE', 'demand_count'))
+            and not demand['execution_inferred'] and not demand['compiled']
+            and site['target'] == ids[0], 'Different observed virtual method batch')
+    require(any(not old['observed'] and all(old[k] == site[k] for k in ('target', 'table', 'label'))
+                and any(row['caller'] == site['caller'] and row['PC'] == site['PC'] for row in old['occurrences'])
+                for old in batch['virtual_lookahead_sites']), 'Different virtual lookahead site')
+    return _reused_objects(demand, hit, batch, replay, reports, machine, count,
+                           known, diagnostics, artifact, checked, read_coff)
+
+
+def _reused_objects(demand, hit, batch, replay, reports, machine, count_needed,
+                    known, diagnostics, artifact, checked, read_coff):
     candidate = hit['candidate']
     ids = hit['reused_method_ids']
     rows = batch['compiler_requests']
@@ -172,21 +197,22 @@ def callback_objects(demand, hit, batch, replay, reports, machine, *, known, dia
                     for k in ('linked', 'executed', 'dispatch_rows_pruned', 'actual_graph_installed'))
             and machine['qualified_source'] == hit['source']
             and all(batch[k] == replay[k] == machine[k] for k in ('actual_build', 'actual_PE')),
-            'Expected unlinked lookahead objects and a revalidated callback')
+            'Expected unlinked lookahead objects and a revalidated request')
     require(type(count) is int and 0 < count < len(rows)
             and batch['prefetched_method_ids'] == [r['method_id'] for r in rows[count:]],
-            'Different callback lookahead boundary')
+            'Different lookahead boundary')
     future = {r['method_id']: r for r in rows[count:]}
     require(ids and all(type(i) is int and i in future for i in ids) and len(ids) == len(set(ids))
-            and hit['implementation_ids'] == demand['implementation_ids']
             and demand['compiler_requests'] == [future[i] for i in ids],
-            'Callback does not match precompiled requests')
-    result = _select_objects(batch, replay, reports, machine, ids,
+            'Demand does not match precompiled requests')
+    chosen = ids[:count_needed]
+    result = _select_objects(batch, replay, reports, machine, chosen,
                              known, diagnostics, artifact, checked, read_coff)
-    require(result['original_methods'] == candidate['original_methods']
-            and [checked(u['assembly']) for u in result['units']] == [checked(a) for a in hit['assemblies']],
-            'Different revalidated callback source')
-    return dict(result, reused_method_ids=ids, assembler_invocations=0,
+    require(len(candidate['original_methods']) == len(hit['assemblies']) == len(ids)
+            and result['original_methods'] == candidate['original_methods'][:count_needed]
+            and [checked(u['assembly']) for u in result['units']] == [checked(a) for a in hit['assemblies'][:count_needed]],
+            'Different revalidated source')
+    return dict(result, reused_method_ids=chosen, assembler_invocations=0,
                 factories_installed=False, implementation_observed=False)
 
 
