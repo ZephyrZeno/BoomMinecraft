@@ -160,5 +160,107 @@ class ArrayRegistrations(unittest.TestCase):
                 self.assertIs(BATCH.prepare(None, None, None, None, None, None), prior)
 
 
+class RegistrationOverrides(unittest.TestCase):
+    def setUp(self):
+        self.base = base = ArrayRegistrations()
+        base.setUp()
+        base.target.update(ClassID=1)
+        base.site.update(label='boom_batch_call_6_8_182')
+        base.selection.update(selected_classes=[dict(class_id=1), dict(class_id=2)],
+                              selected_methods={'18': dict(class_id=2)})
+        self.peer = dict(base.target, UID=4, ClassID=2)
+        self.code = base.code()
+        body = self.code['bytes']
+        self.chain = dict(self.code, bytes=body[:-2] + body[1:])
+        self.positions = [11, 24]
+        self.active = {2}
+        self.super_call = None
+
+    def expand(self, limit=4, change=None):
+        f = self.base
+        getters = SimpleNamespace(invocation=lambda stop: (dict(UID=5, PC=4), f.location))
+        active = SimpleNamespace(_active_uses=lambda *args: self.active)
+        declarations = [(self.peer, f.raw, 0, self.chain), (f.target, f.raw, 0, self.code)]
+
+        def partition(*args, **kwargs):
+            self.assertEqual(kwargs['extra_roots'], [self.peer])
+            self.assertEqual(kwargs['max_methods'], limit)
+            plan = f.plan([f.target, self.peer])
+            call, site = plan['calls'].pop(), plan['virtual_sites'].pop()
+            if self.super_call:
+                plan['calls'].append(self.super_call)
+            for pc in self.positions:
+                plan['calls'].append(dict(call, PC=pc))
+                plan['virtual_sites'].append(dict(site, PC=pc))
+            plan.update(dispatch_rows_pruned=False, dispatch_sources=[dict(status='selected')])
+            if change:
+                change(plan)
+            return plan
+
+        with (patch.object(BATCH.AUTO, '_load', return_value=getters),
+              patch.object(BATCH.AUTO, '_pending_overrides', return_value=declarations),
+              patch.object(BATCH.D, '_load', return_value=active),
+              patch.object(BATCH.B, 'partition', side_effect=partition),
+              patch.object(BATCH.D.REPLAY, 'requests', side_effect=lambda _, p: p['direct_method_ids'])):
+            return BATCH.expand_overrides(None, f.selection, f.stop, f.seed, max_methods=limit)
+
+    def test_collect_repeated_builder_calls_without_reordering(self):
+        seed = deepcopy(self.base.seed)
+        batch = self.expand(2)
+        self.assertEqual(batch['compiler_requests'], [9, 4])
+        self.assertEqual([(c['caller'], c['PC']) for c in batch['calls']], [(9, 11), (4, 11), (4, 24)])
+        self.assertEqual(batch['registration_overrides'], dict(
+            site='boom_batch_call_6_8_182', table=7, method_ids=[9, 4], builder_table=2,
+            builder_calls=3, dependency_ids=[], execution_inferred=False))
+        self.assertEqual(self.base.seed, seed)
+
+    def test_preserve_super_call_before_registration(self):
+        self.chain = dict(self.code, bytes=bytes.fromhex('2a2bb70004') + self.code['bytes'])
+        self.positions = [16]
+        self.super_call = dict(caller=4, target=3, kind='selected', PC=2, opcode=183,
+                               member=dict(owner='Base', name='configure', descriptor='(LBuilder;)V'))
+        batch = self.expand()
+        self.assertEqual(batch['calls'][1], self.super_call)
+        self.assertEqual(batch['calls'][2]['PC'], 16)
+
+    def test_fall_back_to_simple_registration_or_single_method(self):
+        self.assertIsNone(self.expand(1))
+        self.chain = self.code
+        self.assertIsNone(self.expand())
+        self.chain = dict(self.code, handlers=[{}])
+        self.assertIsNone(self.expand())
+
+    def test_decline_unknown_class_or_pending_dispatch(self):
+        self.active.add(8)
+        self.assertIsNone(self.expand())
+        self.active.remove(8)
+        self.assertIsNone(self.expand(change=lambda p: p.update(dispatch_sources=[dict(status='retained')])))
+        self.assertIsNone(self.expand(change=lambda p: p.update(required_interface_sites=['missing'])))
+        self.assertIsNone(self.expand(change=lambda p: p.update(dispatch_rows_pruned=True)))
+
+    def test_reject_changed_positions_or_dispatch(self):
+        for key, change in [('calls', dict(PC=17)), ('calls', dict(target=24)),
+                            ('virtual_sites', dict(table=9)), ('virtual_sites', dict(table_selected=False))]:
+            with self.subTest(key=key, change=change), self.assertRaises(ValueError):
+                self.expand(change=lambda p: p[key][-1].update(change))
+
+    def test_decline_unverified_builder_and_unrelated_virtual_call(self):
+        self.base.selection['selected_methods'].clear()
+        self.assertIsNone(self.expand())
+        self.base.selection['selected_methods']['18'] = dict(class_id=2)
+        self.base.seed['virtual_sites'][0]['table_selected'] = False
+        self.assertIsNone(self.expand())
+        self.assertFalse(BATCH._builder_calls(self.peer, self.base.raw, self.chain,
+                                             dict(self.base.member, name='other')))
+
+    def test_dependency_budget_includes_indirect_methods(self):
+        def dependency(plan):
+            plan['original_method_roots'].append(dict(UID=11, ClassID=2))
+            plan['direct_method_ids'].append(11)
+
+        self.assertIsNone(self.expand(2, dependency))
+        self.assertEqual(self.expand(3, dependency)['registration_overrides']['dependency_ids'], [11])
+
+
 if __name__ == '__main__':
     unittest.main()

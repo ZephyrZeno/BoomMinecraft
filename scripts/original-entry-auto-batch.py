@@ -1109,9 +1109,13 @@ def _group_methods(sources, selection, result, read_class, limit):
             return _expanded(result, batch, 'retained-dependencies', limit)
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
-    if (limit > 1 and len(seed['calls']) == 1 and seed['calls'][0].get('kind') == 'virtual-dispatch'
-            and selection.get('selected_classes') and selection.get('selected_dispatch_tables')):
+    if (limit > 1 and selection.get('selected_classes') and selection.get('selected_dispatch_tables')
+            and any(c.get('kind') == 'virtual-dispatch'
+                    and c.get('member', {}).get('descriptor', '').startswith('([L') for c in seed['calls'])):
         registrations = _load('original-array-registration-batch')
+        batch = registrations.expand_overrides(sources, selection, stop, seed, max_methods=limit)
+        if batch is not None:
+            return _expanded(result, batch, 'registration-overrides', limit)
         batch = registrations.expand(sources, selection, stop, seed, max_methods=limit)
         if batch is not None:
             return _expanded(result, batch, 'array-registrations', limit)

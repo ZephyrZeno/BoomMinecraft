@@ -159,19 +159,36 @@ class LinkedProperties(unittest.TestCase):
             with self.subTest(offset=i), self.assertRaises(ValueError):
                 LINK._field(bytes(changed), 0, symbols, 8, field, 768)
 
-    def test_builder_rejects_swapped_arguments_or_different_branch(self):
+    @staticmethod
+    def builder():
         block = bytes.fromhex('4c8b542430 41c74204 0b000000 41c74208 07000000 4883bc24 d0000000 00 751e '
-                              '4c8b542430 41c702 04000000 41c74204 0b000000 41c74208 07000000 eb56 '
+                              '4c8b542430 41c702 04000000 41c74204 0b000000 41c74208 07000000 eb5d '
                               '488b8424 d0000000 4889442440 488b8424 d8000000 4889442448 '
-                              '488b4c2430 488d542440 e8 99000000 4c8b542430 41833a00 7522 48898424 d0000000')
+                              '488b4c2430 488d542440 e8 99000000 4c8b542430 41833a00 7529 49837a1000 7522 48898424 d0000000')
         request = dict(PC=11, label='add')
         call = dict(caller=7, PC=11, label='add', call_RVA=98, adapter_RVA=256)
-        LINK._builder(block, 0, 7, request, call, 148)
-        for offset in (30, 61, 66, 79, 99, 113):
+        return block, request, call
+
+    def test_builder_rejects_swapped_arguments_or_different_branch(self):
+        block, request, call = self.builder()
+        LINK._builder(block, 0, 7, request, call, 155)
+        for offset in (30, 61, 66, 79, 99, 113, 117, 120):
             changed = bytearray(block)
             changed[offset] ^= 1
             with self.subTest(offset=offset), self.assertRaises(ValueError):
-                LINK._builder(bytes(changed), 0, 7, request, call, 148)
+                LINK._builder(bytes(changed), 0, 7, request, call, 155)
+
+    def test_builder_requires_both_error_kind_and_pending_throwable(self):
+        block, request, call = self.builder()
+        for lo, hi in ((108, 114), (114, 121)):
+            with self.subTest(offset=lo):
+                self.assertRaises(ValueError, LINK._builder, block[:lo] + block[hi:], 0, 7, request, call, 155)
+
+    def test_builder_rejects_old_single_guard_even_when_offsets_match(self):
+        block, request, call = self.builder()
+        old = bytearray(block[:114] + block[121:])
+        old[61], old[113] = 0x56, 0x22
+        self.assertRaises(ValueError, LINK._builder, old, 0, 7, request, call, 148)
 
 
 if __name__ == '__main__':

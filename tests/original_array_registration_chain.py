@@ -73,7 +73,7 @@ class BuilderChain(unittest.TestCase):
 class NativeChain(unittest.TestCase):
     def test_short_and_near_failure_targets(self):
         for d in [-129, -128, 127, 128]:
-            branch = CHAIN._branch(512, 514 + d, 0x75, '0f85')
+            branch = CHAIN.REG._branch(512, 514 + d, 0x75, '0f85')
             self.assertEqual(len(branch), 2 if -128 <= d <= 127 else 6)
             target = 512 + len(branch) + int.from_bytes(branch[1 if len(branch) == 2 else 2:], 'little', signed=True)
             self.assertEqual(target, 514 + d)
@@ -88,11 +88,13 @@ class NativeChain(unittest.TestCase):
         call = dict(caller=7, PC=11, label='add', call_RVA=len(code), adapter_RVA=2048)
         code += b'\xe8' + struct.pack('<i', 2048 - len(code) - 5)
         code += bytes.fromhex('4c8b542430 41833a00 0f85')
+        code += struct.pack('<i', 1024 - len(code) - 4)
+        code += bytes.fromhex('49837a1000 0f85')
         code += struct.pack('<i', 1024 - len(code) - 4) + bytes.fromhex('48898424 d0000000')
         group = dict(PC=11, label='add')
-        CHAIN._invoke(code, 0, 7, group, call, 1024)
-        for pos in (30, 62, 69, 82, 102, len(code) - 10, len(code) - 4):
+        CHAIN.REG._builder(code, 0, 7, group, call, 1024)
+        for pos in (30, 62, 69, 82, 102, len(code) - 21, len(code) - 16, len(code) - 10, len(code) - 4):
             with self.subTest(offset=pos):
                 changed = bytearray(code)
                 changed[pos] ^= 1
-                self.assertRaises(ValueError, CHAIN._invoke, changed, 0, 7, group, call, 1024)
+                self.assertRaises(ValueError, CHAIN.REG._builder, changed, 0, 7, group, call, 1024)

@@ -180,21 +180,31 @@ def _field(block, at, symbols, uid, field, failure):
             'Unexpected static property reference')
 
 
+def _branch(at, failure, short, near):
+    displacement = failure - at - 2
+    if -128 <= displacement <= 127:
+        return bytes([short, displacement & 255])
+    return _relative(near, at, failure)
+
+
 def _builder(block, at, uid, request, call, failure):
+    """Save the receiver for the next call only after both exception checks."""
     hx = bytes.fromhex
     fault = hx('41c74204') + _word(request['PC']) + hx('41c74208') + _word(uid)
-    guard = (hx('4c8b542430') + fault + hx('4883bc24 d0000000 00 751e 4c8b542430 41c702 04000000')
-             + fault)
+    check = hx('4c8b542430') + fault + hx('4883bc24 d0000000 00')
+    null = hx('4c8b542430 41c702 04000000') + fault
+    null += _branch(at + len(check) + 2 + len(null), failure, 0xeb, 'e9')
     args = (_load_slot(208) + hx('4889442440') + _load_slot(216) + hx('4889442448')
             + hx('488b4c2430 488d542440'))
-    require(call['call_RVA'] == at + len(guard) + 2 + len(args) and call['caller'] == uid
-            and call['PC'] == request['PC'] and call['label'] == request['label'],
-            'Different builder position')
-    expected = (guard + hx('eb')
-                + struct.pack('<b', failure - (at + len(guard) + 2)) + args
-                + _relative('e8', call['call_RVA'], call['adapter_RVA']) + hx('4c8b542430 41833a00 75'))
-    require(block == expected + struct.pack('<b', failure - (at + len(expected) + 1)) + _save_slot(208),
-            'Different builder receiver, array argument or throw path')
+    expected = check + bytes([0x75, len(null)]) + null + args
+    require(call['call_RVA'] == at + len(expected) and call['caller'] == uid and call['PC'] == request['PC']
+            and call['label'] == request['label'], 'Different builder position')
+    expected += _relative('e8', call['call_RVA'], call['adapter_RVA'])
+    # A callee can set the pending Throwable independently of the error kind.
+    for check in ('4c8b542430 41833a00', '49837a1000'):
+        expected += hx(check)
+        expected += _branch(at + len(expected), failure, 0x75, '0f85')
+    require(block == expected + _save_slot(208), 'Changed builder arguments, result or exception path')
 
 
 def verify(image, symbols, material, method, assembly, request, array, element, call):

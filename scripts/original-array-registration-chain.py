@@ -2,7 +2,6 @@
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-import struct
 
 
 _spec = spec_from_file_location('registration', Path(__file__).with_name('original-array-registration-linked.py'))
@@ -57,30 +56,6 @@ def plan(sources, method, classes, calls):
     return dict(UID=uid, constants=constants, groups=groups, pop_PC=pc)
 
 
-def _branch(at, failure, short, near):
-    displacement = failure - at - 2
-    if -128 <= displacement <= 127:
-        return bytes([short, displacement & 255])
-    return REG._relative(near, at, failure)
-
-
-def _invoke(block, at, uid, group, call, failure):
-    """A result saved in slot 208 must be the receiver of the next call."""
-    hx = bytes.fromhex
-    fault = hx('41c74204') + REG._word(group['PC']) + hx('41c74208') + REG._word(uid)
-    check = hx('4c8b542430') + fault + hx('4883bc24 d0000000 00')
-    null = hx('4c8b542430 41c702 04000000') + fault
-    null += _branch(at + len(check) + 2 + len(null), failure, 0xeb, 'e9')
-    args = (REG._load_slot(208) + hx('4889442440') + REG._load_slot(216) + hx('4889442448')
-            + hx('488b4c2430 488d542440'))
-    expected = check + bytes([0x75, len(null)]) + null + args
-    require(call['call_RVA'] == at + len(expected) and call['caller'] == uid and call['PC'] == group['PC']
-            and call['label'] == group['label'], 'Different chained builder site')
-    expected += REG._relative('e8', call['call_RVA'], call['adapter_RVA']) + hx('4c8b542430 41833a00')
-    expected += _branch(at + len(expected), failure, 0x75, '0f85')
-    require(block == expected + REG._save_slot(208), 'Changed builder arguments, result or exception path')
-
-
 def verify(image, symbols, material, method, assembly, request, array, element, calls):
     """Check the complete original argument flow against linked x64 instructions."""
     uid, groups = request['UID'], request['groups']
@@ -122,7 +97,7 @@ def verify(image, symbols, material, method, assembly, request, array, element, 
             REG._field(block(pc), start + spans[pc][1], symbols, uid, field, failure)
         pc = group['PC']
         require(call['adapter_RVA'] == symbols[group['label']], 'Different builder adapter')
-        _invoke(block(pc), start + spans[pc][1], uid, group, call, failure)
+        REG._builder(block(pc), start + spans[pc][1], uid, group, call, failure)
     pop = request['pop_PC']
     result = spans[pop][2]
     require(not block(pop) and start + result + 15 == failure
