@@ -66,6 +66,15 @@ class LinkedSetters(unittest.TestCase):
         with self.assertRaises(ValueError):
             V._value(block, 0, {}, dict(value_opcode=3), 208)
 
+    def test_boolean_argument(self):
+        source = dict(value_opcode=27, field=dict(descriptor='Z'))
+        block = bytes.fromhex('488b8424c8000000') + self.save
+        V._value(block, 0, {}, source, 208)
+        with self.assertRaises(ValueError):
+            V._value(bytes.fromhex('488b8424c0000000') + self.save, 0, {}, source, 208)
+        with self.assertRaises(ValueError):
+            V._value(block, 0, {}, dict(source, field=dict(descriptor='F')), 208)
+
     def test_argument_slot(self):
         for op in (35, 43):
             V._value(bytes.fromhex('488b8424c8000000') + self.save, 0, {}, dict(value_opcode=op), 208)

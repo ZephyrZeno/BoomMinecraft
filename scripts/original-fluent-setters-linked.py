@@ -35,7 +35,8 @@ def _value(block, pc, symbols, source, value):
                 and _relative(block, len(block) - 15, pc, b'\x48\x8b\x05') == symbols[source['static_field']],
                 'Wrong class initialization or static reference load')
     else:
-        require(op in (3, 4, 35, 43), 'Unsupported setter value')
+        require(op in (3, 4, 35, 43) or (op == 27 and source['field']['descriptor'] == 'Z'),
+                'Unsupported setter value')
         load = (b'\x48\xc7\xc0' + struct.pack('<I', op - 3)
                 if op in (3, 4) else _slot('488b8424', 200))
         require(block == load + save, 'Wrong setter argument or boolean constant')

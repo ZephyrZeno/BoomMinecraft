@@ -183,6 +183,90 @@ class FluentSetters(unittest.TestCase):
         self.assertFalse(batch['execution_inferred'] or batch['linked'])
         self.assertEqual(before, (self.seed, self.selection, self.stop))
 
+    def inherited(self):
+        # A subclass inherits a boolean setter. A second call names the base class.
+        self.methods[1] = self.method('enabled', 'Z', '2a1bb500012ab0')
+        owner = self.sources.classes[1]
+        child = dict(id=2, name='p/Child', access=1, method_ids=[], superclass=self.name,
+                     origin=dict(loader='vanilla-application', sha256='c' * 64))
+        self.child = SimpleNamespace(name=child['name'], access=1, parent=self.name, methods=[])
+        self.sources.classes.append(child)
+        self.sources.raw = lambda cls: self if cls is owner else self.child
+        self.sources.lookup = lambda loader, name: next((c for c in self.sources.classes[1:]
+                                                        if (c['origin']['loader'], c['name']) == (loader, name)), None)
+        target = B.CALLS._method(self.sources, owner, 1, {})[0]
+        self.stop['target'] = target
+        self.stop['context_location']['member'] = dict(
+            owner=child['name'], name=target['name'], descriptor=target['descriptor'], interface=False)
+        self.seed['original_method_roots'] = [dict(target, owner=self.name, loader=owner['origin']['loader'])]
+        self.seed['compiler_requests'] = B.READERS.REPLAY.requests(self.stop, self.seed)
+        self.selection['unprovided_diagnostic_symbols'] = ['boom_m9', 'boom_m10']
+        for uid in (9, 10):
+            self.selection['selected_dispatch_tables'][str(uid)]['rows'].append(dict(receiver=2, target=uid, error=0))
+        site = self.selection['selected_dispatch_sites']['boom_batch_call_7_9_182']
+        site['dispatch'].update(symbolic_owner=2, receiver_constraint=2)
+        site['descriptor'] = target['descriptor']
+        return child
+
+    def test_inherited_boolean_and_reference(self):
+        self.inherited()
+        before = deepcopy((self.stop, self.selection, self.seed))
+        result = self.group()
+        self.assertEqual(result['expansion'], 'fluent-setters')
+        plan = result['request']
+        self.assertEqual(plan['observed_setter'], 9)
+        self.assertEqual(plan['direct_method_ids'], [9, 10])
+        self.assertEqual(plan['compiler_requests'][:1], self.seed['compiler_requests'])
+        self.assertEqual([s['writes'][0]['value_opcode'] for s in plan['setter_sources']], [27, 43])
+        self.assertFalse(plan['linked'] or plan['execution_inferred'])
+        self.assertIs(self.group(1)['request'], self.seed)
+        self.assertEqual(before, (self.stop, self.selection, self.seed))
+
+    def test_inherited_rejects_shadowed_declaration(self):
+        child = self.inherited()
+        child['method_ids'].append(31)
+        self.child.methods.append(dict(self.methods[1], access=2))
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_inherited_requires_original_subclass(self):
+        child = self.inherited()
+        for flag in ('transformed', 'generated'):
+            child['origin'][flag] = True
+            self.assertIs(self.group()['request'], self.seed)
+            del child['origin'][flag]
+        child['origin']['loader'] = 'other'
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_inherited_requires_parent_match(self):
+        self.inherited()
+        self.child.parent = 'p/Other'
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_inherited_rejects_invalid_table(self):
+        self.inherited()
+        rows = self.selection['selected_dispatch_tables']['9']['rows']
+        for change in [dict(receiver=1), dict(receiver=3), dict(error=1), dict(target=77)]:
+            with self.subTest(change=change):
+                rows[1] = dict(dict(receiver=2, target=9, error=0), **change)
+                self.assertIs(self.group()['request'], self.seed)
+        rows.pop()
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_inherited_checks_symbolic_owner(self):
+        self.inherited()
+        self.stop['context_location']['member']['owner'] = self.name
+        with self.assertRaises(ValueError):
+            self.group()
+
+    def test_inherited_requires_boolean_argument(self):
+        for arg, field in [('I', '01'), ('', '01'), ('Z', '02'), ('Z', '03')]:
+            with self.subTest(arg=arg, field=field):
+                self.assertIsNone(B.writes(self, self.method('bad', arg, '2a1bb500' + field + '2ab0')))
+
+    def test_inherited_keeps_forwarder_checks_strict(self):
+        self.inherited()
+        self.assertEqual(B._sites(self.selection, self.sources.classes[1], {9, 10}), {})
+
     def test_bounded(self):
         self.assertIs(self.group(1)['request'], self.seed)
         self.assertEqual(self.group(2)['request']['direct_method_ids'], [9, 8])

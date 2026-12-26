@@ -1,5 +1,19 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 按实际启动需求选取汇编方法（v1456）
+
+[汇编批次选择](../scripts/original-replay-assembly.py) 允许编译器把当前请求和提前发现的回调放进一个批次。安装前，工具复核启动记录、请求顺序、类文件和方法体摘要，再比对每个待选方法的两份目标文件。它只用选中方法和当前程序的已有实现重新计算依赖。提前生成的代码和诊断入口都不能作为缺失依赖的实现。
+
+本轮从上一批四个方法中选取了 `ChatFormatting.getSerializedName()`。最终程序中，`StringRepresentable` 的调用点通过包含 121 行的接口表选中这个方法。检查器在目标方法的字节码位置 1 核对了对现有 `getName()` 的直接调用。其余三个方法留在待用批次中。
+
+### 识别经子类调用的属性设置方法
+
+[批量选择规则](../scripts/original-fluent-setter-batch.py) 现在识别从局部变量 1 读出布尔值、写入当前对象并返回自身的字节码。对于包含多个接收类的虚方法表，工具仅接受声明类及其直接子类。它检查类加载器、原版继承关系、同名同签名声明和每一行分派目标。子类覆盖、目标不一致或来源不明时，保留原请求。[机器码检查](../scripts/original-fluent-setters-linked.py) 也能核对布尔参数的加载位置。
+
+实际的 `Attributes` 初始化代码通过 `RangedAttribute` 调用继承来的 `Attribute.setSyncable(boolean)`，也直接调用 `Attribute.setSentiment`。同一份启动记录在扩展规则前只选出前者，扩展后一次选出两者。两张表的四行均保留。选取预演确认两个方法需要的八个外部符号都有实现，方法目录可以还原。实际执行结果见[启动记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
+本轮增加 17 个回归用例。针对性测试通过 1,098 项，全量回归通过 6,887 项，无跳过。
+
 ## 跨类定位列表构造器回调（v1455）
 
 类初始化失败时，报告中的类名只能说明哪个类没能完成初始化。实际创建回调的指令可能在另一个类的静态方法里。原版初始化 `SuspiciousStewEffects` 时就走到了 `ByteBufCodecs.lambda$list$11`，它与 `lambda$list$12` 共享一个 `IntFunction` 工厂。

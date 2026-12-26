@@ -127,6 +127,57 @@ def classify(units, known, diagnostics):
                 all_imports_resolved=not missing, diagnostic_replacements_required=sorted(provided & diagnostics))
 
 
+def demand_objects(demand, batch, replay, reports, machine, *, known, diagnostics,
+                   artifact, checked, read_coff):
+    """Select the requested methods from a replay that also compiled future callbacks.
+
+    Verify the original compiler requests and both objects for each selected
+    method. Recompute imports with the current providers so a prefetched
+    method cannot silently supply a dependency of the installed program.
+    """
+    requested = demand['compiler_requests']
+    rows = batch['compiler_requests']
+    count = batch['demand_count']
+    require(demand['verified'] and batch['verified'] and demand['entry'] == batch['entry']
+            and demand['actual_build'] == batch['actual_build'] and demand['actual_PE'] == batch['actual_PE']
+            and not demand['dispatch_rows_pruned'] and not batch['dispatch_rows_pruned']
+            and not demand['linked'] and not batch['linked'] and not demand['executed'] and not batch['executed'],
+            'Expected unlinked requests from the same entry')
+    require(machine['verified'] and machine['complete_COFF_equal'] and not machine['actual_graph_installed']
+            and not machine['linked'] and not machine['executed'] and not machine['full_game_ready'],
+            'Expected paired objects from an unlinked replay')
+    require(type(count) is int and count == len(requested) and count > 0 and requested == rows[:count]
+            and demand['calls'] == batch['calls'][:len(demand['calls'])]
+            and [r['method_id'] for r in rows[count:]] == batch['prefetched_method_ids'],
+            'Changed request order or lookahead boundary')
+    sources = {uid: ref for uid, ref in _sources(replay, reports, checked).values()}
+    methods = {m['UID']: m for m in replay['original_methods']}
+    units = {u['UID']: u for u in machine['units']}
+    ids = [r['method_id'] for r in rows]
+    require(all(type(i) is int for i in ids) and all(type(u['UID']) is int for u in machine['units'])
+            and len(rows) == len(set(ids)) == len(machine['units']) == machine['assembly_emitted']
+            and set(ids) == units.keys() == methods.keys(), 'Incomplete or repeated batch methods')
+    for row in rows:
+        method = methods[row['method_id']]
+        require(row == dict(method_id=method['UID'], class_id=method['Class'], name=method['name'],
+                            descriptor=method['descriptor'], class_sha256=method['Class_SHA256'],
+                            code_sha256=method['Code_SHA256']), 'Compiler request no longer matches original Code')
+    selected = []
+    for uid in ids[:count]:
+        unit = units[uid]
+        pair = _pair(uid, sources[uid], checked(unit['object']), checked(unit['canonical_object']),
+                     artifact=artifact, checked=checked, read_coff=read_coff)
+        require(pair == unit, 'Object or compiler input changed since assembly')
+        selected.append(pair)
+    result = classify(selected, known, diagnostics)
+    originals = [methods[i] for i in ids[:count]]
+    return dict(result, verified=True, units=selected, original_methods=originals,
+                original_PCs=sum(len(m['emitted_PCs']) for m in originals),
+                Code_bytes=sum(len(m['Code_hex']) // 2 for m in originals),
+                prefetched_method_ids=ids[count:], actual_graph_installed=False,
+                linked=False, executed=False, full_game_ready=False)
+
+
 def assemble(replay, reports, *, assembler, work, known, diagnostics, artifact, checked, read_coff,
              progress=None):
     """Use the launch compiler's pinned assembler, artifact reader and complete COFF normalizer."""

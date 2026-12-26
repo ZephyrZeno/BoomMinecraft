@@ -48,7 +48,7 @@ def writes(raw, method):
                 return None
         elif len(ops) != 5:
             return None
-        elif (opcode == 35 and desc == 'F') or (opcode == 43 and reference):
+        elif (opcode, desc) in ((27, 'Z'), (35, 'F')) or (opcode == 43 and reference):
             argument = desc
         elif opcode == 178 and reference:
             source = raw.member(value['operand']['Constant'])
@@ -63,8 +63,41 @@ def writes(raw, method):
     return results
 
 
-def _sites(selection, cls, pending):
-    """Keep only direct declarations whose original table still selects the pending method."""
+def _inherited_receivers(sources, cls, slot, symbolic, rows):
+    """Prove every listed receiver inherits the same public declaration without an override."""
+    cid, uid = cls['id'], cls['method_ids'][slot]
+    receivers = [r['receiver'] for r in rows]
+    if (not all(type(i) is int and 0 <= i < len(sources.classes) for i in receivers)
+            or len(set(receivers)) != len(rows) or cid not in receivers or symbolic not in receivers
+            or any(r['target'] != uid or r['error'] != 0 for r in rows)
+            or not cls['access'] & 1 or cls['access'] & 0x210):
+        return False
+    parent = sources.raw(cls)
+    method = parent.methods[slot]
+    loader = cls['origin']['loader']
+    if (parent.name != cls['name'] or parent.access != cls['access']
+            or sources.lookup(loader, parent.name) != cls or method['access'] & 7 != 1):
+        return False
+    signature = method['name'], method['descriptor']
+    for receiver in receivers:
+        if receiver == cid:
+            continue
+        child = sources.classes[receiver]
+        if (not child or child['id'] != receiver or child['origin']['loader'] != loader
+                or child['origin'].get('generated') or child['origin'].get('transformed')
+                or child['access'] & 0x201 != 1 or child['superclass'] != parent.name
+                or sources.lookup(loader, child['name']) != child):
+            return False
+        raw = sources.raw(child)
+        if (raw.parent != parent.name or raw.name != child['name'] or raw.access != child['access']
+                or len(raw.methods) != len(child['method_ids'])
+                or any((m['name'], m['descriptor']) == signature for m in raw.methods)):
+            return False
+    return True
+
+
+def _sites(selection, cls, pending, *, sources=None):
+    """Accept inherited receivers only for setters with the original class files on hand."""
     cid = cls['id']
     result = {}
     for label, site in selection['selected_dispatch_sites'].items():
@@ -72,8 +105,9 @@ def _sites(selection, cls, pending):
         if site['opcode'] != 182 or site['diagnostic'] or uid not in pending:
             continue
         spec = site['dispatch']
-        if (spec['interface'] or spec['symbolic_owner'] != cid or spec['resolved_owner'] != cid
-                or spec['receiver_constraint'] != cid):
+        symbolic = spec['symbolic_owner']
+        if (spec['interface'] or spec['resolved_owner'] != cid or spec['receiver_constraint'] != symbolic
+                or type(symbolic) is not int or (sources is None and symbolic != cid)):
             continue
         slot = spec['resolved_index']
         require(type(slot) is int and 0 <= slot < len(cls['method_ids']) and cls['method_ids'][slot] == uid
@@ -82,8 +116,9 @@ def _sites(selection, cls, pending):
         table = selection['selected_dispatch_tables'][str(site['table'])]
         require(table['id'] == site['table'] and not table['interface'] and table['diagnostic'] is None
                 and table['resolved_method'] == uid, 'Wrong setter dispatch table')
-        if table['rows'] != [dict(receiver=cid, target=uid, error=0)]:
-            continue
+        if symbolic != cid or table['rows'] != [dict(receiver=cid, target=uid, error=0)]:
+            if sources is None or not _inherited_receivers(sources, cls, slot, symbolic, table['rows']):
+                continue
         result.setdefault(uid, []).append(label)
     return result
 
@@ -116,13 +151,14 @@ def expand(sources, selection, stop, request, limit):
     label = f"boom_batch_call_{host['ClassID']}_{op['operand']['Constant']}_182"
     diagnostics = set(selection['unprovided_diagnostic_symbols'])
     pending = [i for i in cls['method_ids'] if str(i) not in selected and f'boom_m{i}' in diagnostics]
-    sites = _sites(selection, cls, set(pending))
+    sites = _sites(selection, cls, set(pending), sources=sources)
     if label not in sites.get(uid, ()):
         return None
     anchor = selection['selected_dispatch_sites'][label]
+    owner = sources.classes[anchor['dispatch']['symbolic_owner']]
     require((host['UID'], op['pc']) == (position['UID'], position['PC'])
             and host['UID'] in anchor['caller_methods'] and host['origin']['sha256'] == anchor['class_sha256']
-            and location['member'] == dict(owner=raw.name, name=target['name'],
+            and location['member'] == dict(owner=owner['name'], name=target['name'],
                                           descriptor=target['descriptor'], interface=False),
             'Observed setter call differs from original instruction')
     roots, evidence = [], []

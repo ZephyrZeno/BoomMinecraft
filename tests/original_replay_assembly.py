@@ -72,6 +72,79 @@ class ReplayAssembly(TestCase):
             (directory / (path.stem + '.obj')).write_bytes(path.read_bytes())
         return dict(log=log, exit_code=0)
 
+    def demand_inputs(self, order=(24, 37, 90), count=1):
+        rows = [dict(method_id=uid, class_id=9, class_sha256='class', code_sha256=str(uid),
+                     name='run', descriptor='()V') for uid in order]
+        demand = dict(verified=True, entry='entry', actual_build='build', actual_PE='image',
+                      dispatch_rows_pruned=False, linked=False, executed=False,
+                      calls=[dict(PC=1)], compiler_requests=rows[:count])
+        batch = dict(demand, compiler_requests=rows, demand_count=count, prefetched_method_ids=list(order[count:]))
+        return demand, batch, self.run_pair(self.emit)
+
+    def select(self, demand, batch, machine):
+        return M.demand_objects(demand, batch, self.replay, self.reports, machine,
+                                known={'external'}, diagnostics={'pending', 'boom_m37'},
+                                artifact=artifact, checked=checked, read_coff=self.coff)
+
+    def test_demand_separates_speculative_dependencies(self):
+        result = self.select(*self.demand_inputs())
+        self.assertEqual([u['UID'] for u in result['units']], [24])
+        self.assertEqual([m['UID'] for m in result['original_methods']], [24])
+        self.assertEqual(result['diagnostic_imports'], ['boom_m37'])
+        self.assertEqual(result['diagnostic_replacements_required'], [])
+        self.assertEqual(result['prefetched_method_ids'], [37, 90])
+        self.assertEqual(result['available_imports'], ['external'])
+        self.assertFalse(result['all_imports_resolved'])
+        self.assertEqual((result['assembly_emitted'], result['Code_bytes'], result['original_PCs']), (1, 1, 1))
+
+    def test_demand_follows_request_order_across_object_order(self):
+        result = self.select(*self.demand_inputs((37, 24, 90), 2))
+        self.assertEqual([u['UID'] for u in result['units']], [37, 24])
+        self.assertEqual(result['diagnostic_replacements_required'], ['boom_m37'])
+        self.assertEqual(result['diagnostic_imports'], ['pending'])
+        self.assertEqual(result['absent_imports'], [])
+        self.assertFalse(result['linked'] or result['executed'] or result['actual_graph_installed'])
+
+    def test_demand_full_batch_preserves_classification(self):
+        demand, batch, machine = self.demand_inputs(count=3)
+        result = self.select(demand, batch, machine)
+        for key in ('assembly_emitted', 'units', 'diagnostic_imports', 'available_imports',
+                    'absent_imports', 'original_PCs', 'Code_bytes', 'diagnostic_replacements_required'):
+            self.assertEqual(result[key], machine[key])
+        self.assertEqual(result['prefetched_method_ids'], [])
+
+    def test_demand_rejects_different_entry_or_image(self):
+        demand, batch, machine = self.demand_inputs()
+        for changes in (dict(entry='other'), dict(actual_build='other'), dict(actual_PE='other'),
+                        dict(dispatch_rows_pruned=True), dict(linked=True), dict(executed=True)):
+            self.assertRaises(ValueError, self.select, demand, dict(batch, **changes), machine)
+
+    def test_demand_rejects_changed_boundary(self):
+        demand, batch, machine = self.demand_inputs()
+        for changes in (dict(demand_count=True), dict(demand_count=0), dict(demand_count=2),
+                        dict(prefetched_method_ids=[90, 37]), dict(calls=[]),
+                        dict(compiler_requests=batch['compiler_requests'][::-1])):
+            self.assertRaises(ValueError, self.select, demand, dict(batch, **changes), machine)
+
+    def test_demand_checks_prefetched_code_identity(self):
+        demand, batch, machine = self.demand_inputs()
+        batch['compiler_requests'][1]['code_sha256'] = 'different'
+        self.assertRaisesRegex(ValueError, 'original Code', self.select, demand, batch, machine)
+
+    def test_demand_refuses_missing_or_duplicated_objects(self):
+        demand, batch, machine = self.demand_inputs()
+        units = machine['units']
+        for rows in (units[:-1], units[:2] + units[:1]):
+            self.assertRaises(ValueError, self.select, demand, batch, dict(machine, units=rows))
+
+    def test_demand_rechecks_imports_and_canonical_bytes(self):
+        demand, batch, machine = self.demand_inputs()
+        unit = machine['units'][0]
+        with mock.patch.dict(unit, imports=[]):
+            self.assertRaisesRegex(ValueError, 'changed since assembly', self.select, demand, batch, machine)
+        Path(unit['canonical_object']['path']).write_bytes(b'changed')
+        self.assertRaisesRegex(ValueError, 'Different bytes', self.select, demand, batch, machine)
+
     def test_both_orders_and_import_boundaries(self):
         with mock.patch.object(M, 'MAX_FILES', 2):
             proof = self.run_pair(self.emit)
