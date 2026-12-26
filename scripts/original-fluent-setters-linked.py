@@ -73,6 +73,43 @@ def _store(block, method, field, receiver, value, throw_offset):
     return len(prefix) - 1
 
 
+def bind_receivers(method, site, rows, receivers, sources, layouts):
+    """Check a putfield map against each packed receiver layout before verifying its machine code."""
+    owner = method['Class']
+    field = site['field']
+    required = set(receivers)
+    require(site['caller'] == method['UID'] and site['opcode'] == 181 and required and rows
+            and sources.classes[owner]['name'] == field['owner'], 'Different setter or field owner')
+    width, reference = site['storage_bytes'], site['reference']
+    require((field['descriptor'], width, reference) in (('Z', 1, False), ('F', 4, False))
+            or (field['descriptor'].startswith(('L', '[')) and width == 8 and reference is True),
+            'Invalid setter field storage')
+    seen = set()
+    for row in rows:
+        cid, offset = row['receiver_class'], row['offset']
+        require(type(cid) is int and 0 <= cid < len(sources.classes) and cid not in seen and cid in layouts,
+                'Missing or duplicate receiver layout')
+        seen.add(cid)
+        cls, layout = sources.classes[cid], layouts[cid]
+        require(cls and cls['id'] == cid and layout['defining_loader'] == cls['origin']['loader']
+                and not cls['origin'].get('generated') and not cls['origin'].get('transformed'),
+                'Different original setter receiver')
+        _, _, data, _, prefix = GETTER.FIELDS._layout(cid, sources.raw(cls), layout, cls['origin']['sha256'])
+        matches = [f for f in data['fields']
+                   if f['member']['owner'] == owner and f['member']['index'] == site['index']]
+        require(len(matches) == 1, 'Missing or ambiguous setter field in receiver')
+        slot = matches[0]
+        member = slot['member']
+        require((member['name'], member['descriptor']) == (field['name'], field['descriptor'])
+                and slot['storage_bytes'] == width and slot['reference'] is reference
+                and type(offset) is int and offset == slot['offset'] and 0 <= offset <= data['payload_bytes'] - width
+                and offset % width == 0 and (offset + width <= prefix if reference else offset >= prefix),
+                'Setter field map differs from packed receiver layout')
+    require(required <= seen and dict(receiver_class=owner, offset=site['offset']) in rows,
+            'Setter map omits a dispatch receiver or declaring field')
+    return dict(site, rows=rows)
+
+
 def verify(image, symbols, materialized, assembly, method, fields, writes):
     """Verify each putfield at its own traced PC, including repeated writes to one receiver."""
     uid = method['UID']

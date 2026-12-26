@@ -2,6 +2,7 @@
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 import unittest
 
 
@@ -13,6 +14,69 @@ spec.loader.exec_module(V)
 
 def rel32(destination, after):
     return struct.pack('<i', destination - after)
+
+
+class SetterReceivers(unittest.TestCase):
+    def setUp(self):
+        self.method = dict(Class=0, UID=5)
+        field = dict(name='enabled', descriptor='Z', access=2)
+        self.site = dict(caller=5, opcode=181, field=dict(owner='Base', name='enabled', descriptor='Z'),
+                         index=0, offset=24, storage_bytes=1, reference=False)
+        self.rows = [dict(receiver_class=0, offset=24), dict(receiver_class=1, offset=40)]
+        self.receivers = [0, 1]
+        self.layouts = {}
+        self.sources = SimpleNamespace(classes=[], raw=lambda cls: cls['raw'])
+        for cid, (name, offset) in enumerate([('Base', 24), ('Child', 40)]):
+            origin = dict(loader='app', sha256=str(cid) * 64)
+            raw = SimpleNamespace(name=name, fields=[] if cid else [field])
+            self.sources.classes.append(dict(id=cid, name=name, origin=origin, raw=raw))
+            slot = dict(member=dict(field, owner=0, index=0), storage_bytes=1, reference=False, offset=offset)
+            data = {'class': cid, 'fields': [slot], 'reference_prefix': 2, 'payload_bytes': offset + 1}
+            self.layouts[cid] = dict(candidate=data, class_id=cid, defining_loader='app', name=name,
+                                     source_sha256=origin['sha256'], diagnostic=False)
+
+    def bind(self):
+        return V.bind_receivers(self.method, self.site, self.rows, self.receivers, self.sources, self.layouts)
+
+    def test_distinct_offsets(self):
+        self.assertEqual(self.bind(), dict(self.site, rows=self.rows))
+        self.assertNotIn('rows', self.site)
+
+    def test_parent_offset_in_subclass(self):
+        self.rows[1]['offset'] = 24
+        with self.assertRaises(ValueError):
+            self.bind()
+
+    def test_missing_subclass(self):
+        self.rows.pop()
+        with self.assertRaises(ValueError):
+            self.bind()
+
+    def test_repeated_receiver(self):
+        self.rows.append(self.rows[1].copy())
+        with self.assertRaises(ValueError):
+            self.bind()
+
+    def test_wrong_inherited_field(self):
+        self.layouts[1]['candidate']['fields'][0]['member']['name'] = 'other'
+        with self.assertRaises(ValueError):
+            self.bind()
+
+    def test_different_source(self):
+        self.layouts[1]['source_sha256'] = 'c' * 64
+        with self.assertRaises(ValueError):
+            self.bind()
+
+    def test_overlap_with_references(self):
+        self.layouts[1]['candidate']['reference_prefix'] = 6
+        self.layouts[1]['candidate']['payload_bytes'] = 48
+        with self.assertRaises(ValueError):
+            self.bind()
+
+    def test_wrong_field_width(self):
+        self.layouts[1]['candidate']['fields'][0]['storage_bytes'] = 4
+        with self.assertRaises(ValueError):
+            self.bind()
 
 
 class LinkedSetters(unittest.TestCase):
