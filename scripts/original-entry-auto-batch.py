@@ -1385,8 +1385,12 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
         return dict(route=route, batch=batch, compilation=dict(compiled, compiler_invocations=1, reused_method_ids=[]))
     if route['kind'] != 'bytecode':
         return dict(route=route, batch=None, compilation=None)
+    request = route['request']
+    if 'selected_classes' in selection:
+        classes_batch = _load('original-entry-class-batch')
+        request = classes_batch.expand(diag, sources, selection, route['stop'], request, max_methods)
     lookahead = _load('original-entry-callback-lookahead')
-    batch = lookahead.expand(diag, LAMBDA.STATIC.C, sources, selection, route['stop'], route['request'], max_methods)
+    batch = lookahead.expand(diag, LAMBDA.STATIC.C, sources, selection, route['stop'], request, max_methods)
     compiled = diag.REPLAY.compile_batch(route['stop'], batch, compiler=compiler, lock=lock, jdk=jdk, ir=ir,
                                          work=work, classes=classes, read_class=read_class, workers=workers,
                                          max_methods=max_methods)

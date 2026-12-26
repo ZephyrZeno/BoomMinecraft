@@ -2,10 +2,13 @@
 from copy import deepcopy
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import original_entry_lambda_batch as lambdas
 import original_entry_interface_batch as interfaces
@@ -526,6 +529,119 @@ class CachedCallback(unittest.TestCase):
                                      jdk=None, ir=None, work=None, prefetch=object())
         self.assertEqual(actual, dict(route=route, batch=None, compilation=None))
         emit.assert_not_called()
+
+
+class ClassDependencies(unittest.TestCase):
+    def setUp(self):
+        self.diag = M.ENTRY.DIAG
+        path = TemporaryDirectory()
+        self.addCleanup(path.cleanup)
+        self.index = Path(path.name) / 'states.zip'
+        self.classes, self.parsed, self.states = [], [], []
+        self.selection = dict(selected_methods={}, selected_classes=[], dispatch_rows_pruned=False)
+        self.add('Reader', [(10, 'read', 'b20001 57 b1')])
+        self.add('Child', [], parent=2)
+        self.add('Parent', [(20, '<clinit>', 'b80002 b1')], field=True)
+        self.add('Helper', [(30, 'work', 'b1'), (31, '<clinit>', 'bb0003 57 b1')])
+        self.add('Allocated', [(40, '<clinit>', 'b1')])
+        self.parsed[0].member = lambda cp: dict(owner='Child', name='flag', descriptor='I', interface=False)
+        self.parsed[2].member = lambda cp: dict(owner='Helper', name='work', descriptor='()V', interface=False)
+        self.parsed[3].class_name = lambda cp: 'Allocated'
+        self.write_index()
+        tables = patch.object(self.diag.BATCH.Q.V.I, '_cache', return_value={})
+        tables.start()
+        self.addCleanup(tables.stop)
+
+    def add(self, name, members, parent=None, field=False):
+        cid = len(self.classes)
+        origin = dict(loader='vanilla-application', sha256=f'{cid:064x}')
+        self.classes.append(dict(id=cid, name=name, access=1, origin=origin,
+                                 method_ids=[uid for uid, _, _ in members]))
+        methods = [dict(name=n, access=8, descriptor='()V', body=bytes.fromhex(code)) for _, n, code in members]
+        clinit = next((dict(method=i, code_sha256=sha256(bytes.fromhex(code)).hexdigest(),
+                            assembly_emitted=True) for i, n, code in members if n == '<clinit>'), None)
+        fields = [dict(name='flag', descriptor='I', access=8, constant_value=None)] if field else []
+        self.parsed.append(SimpleNamespace(name=name, access=1, fields=fields, methods=methods, interfaces=[],
+                                           parent='Parent' if parent is not None else None,
+                                           code=lambda m: dict(bytes=m['body'])))
+        static = [dict(index=0, name='flag', descriptor='I', access=8, reference=False, declared_storage_bytes=4,
+                       constant=None, initial_bits=0, string_constant=None)] if field else []
+        self.states.append(dict(class_id=cid, source_sha256=origin['sha256'], name=name, access=1,
+                                initializer=clinit, diagnostic=None, fields=static,
+                                dependencies=[] if parent is None else [parent]))
+
+    def write_index(self):
+        with ZipFile(self.index, 'w') as archive:
+            archive.writestr('classes.jsonl', '\n'.join(json.dumps(row) for row in self.states))
+        data = self.index.read_bytes()
+        self.summary = dict(class_state=dict(index=dict(path=str(self.index),
+                            digest=dict(size=len(data), sha256=sha256(data).hexdigest()))))
+
+    def raw(self, cls):
+        return self.parsed[cls['id']]
+
+    def lookup(self, loader, name):
+        return next((c for c in self.classes if (c['origin']['loader'], c['name']) == (loader, name)), None)
+
+    def compile(self, limit=8):
+        target = self.diag.CODE._method(self, self.classes[0], 0, {})[0]
+        stop = dict(verified=True, next_is_original_Java_Code_gap=True, target=target,
+                    diagnostic=dict(canonical_symbol='boom_m10'), actual_build='build',
+                    actual_PE='pe', actual_observation='first')
+        route = dict(kind='bytecode', stop=stop, request=self.diag.prepare(self, self.selection, stop))
+        before = deepcopy((route, self.selection))
+        with patch.object(M, 'prepare', return_value=route), patch.object(self.diag.REPLAY, 'compile_batch') as run:
+            result = M.compile_entry(self, self.selection, {}, None, None, None, compiler=None, lock=None,
+                                     jdk=None, ir=None, work=None, classes=self.classes, max_methods=limit)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args, (stop, result['batch']))
+        self.assertEqual(before, (route, self.selection))
+        return result['batch']
+
+    def test_static_declaration_then_initializer_calls_and_new(self):
+        batch = self.compile()
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [10, 20, 30, 31, 40])
+        self.assertEqual([r['class_id'] for r in batch['required_class_states']], [0, 2, 3, 4])
+        self.assertEqual(batch['required_initializers'], [20, 31, 40])
+        self.assertEqual(batch['demand_count'], 5)
+        self.assertFalse(batch['prefetched_method_ids'] or batch['linked'] or batch['executed'])
+
+    def test_putstatic_and_getstatic_share_initializer(self):
+        self.parsed[0].methods[0]['body'] = bytes.fromhex('b20001 b30001 b1')
+        self.assertEqual(self.compile()['required_initializers'], [20, 31, 40])
+
+    def test_installed_states_do_not_need_an_index_read(self):
+        self.selection['selected_classes'] = self.states
+        self.index.unlink()
+        batch = self.compile()
+        self.assertEqual(batch['demand_count'], 1)
+        self.assertNotIn('required_class_states', batch)
+
+    def test_state_with_no_initializer_still_keeps_parent(self):
+        self.parsed[0].methods[0]['body'] = bytes.fromhex('bb0001 57 b1')
+        self.parsed[0].class_name = lambda cp: 'Child'
+        self.assertEqual(self.compile()['required_class_states'], self.states)
+
+    def test_method_limit_rejects_partial_initializer_chain(self):
+        with self.assertRaises(self.diag.BATCH.Q.BatchLimitExceeded):
+            self.compile(limit=4)
+
+    def test_changed_index_stops_before_compilation(self):
+        self.index.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'Changed original class state index'):
+            self.compile()
+
+    def test_reordered_class_state_is_rejected(self):
+        self.states.reverse()
+        self.write_index()
+        with self.assertRaisesRegex(ValueError, 'ID order'):
+            self.compile()
+
+    def test_initializer_code_must_match_original_class(self):
+        self.states[3]['initializer']['code_sha256'] = 'e' * 64
+        self.write_index()
+        with self.assertRaisesRegex(ValueError, 'clinit'):
+            self.compile()
 
 
 class CallbackLookahead(unittest.TestCase):

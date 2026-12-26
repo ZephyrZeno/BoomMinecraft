@@ -100,10 +100,12 @@ def expand(diag, constants, sources, selection, stop, request, limit):
     candidates = list(extra.values())[:limit - len(direct)]
     roots = [{k: v for k, v in item.items() if k not in ('owner', 'loader')}
              for item in request['original_method_roots'][1:]]
+    states = {k: request[k] for k in ('required_class_states', 'required_initializers') if k in request}
+    dispatch = dict(include_interfaces=True, reuse_interface_tables=True) if states else {}
     while candidates:
         try:
             combined = diag.BATCH.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
-                                             follow_final_calls=True, extra_roots=[*roots, *candidates])
+                                             follow_final_calls=True, extra_roots=[*roots, *candidates], **dispatch)
         except diag.BATCH.Q.BatchLimitExceeded:
             candidates = candidates[:len(candidates) // 2]
             continue
@@ -115,7 +117,7 @@ def expand(diag, constants, sources, selection, stop, request, limit):
         if len(diag.REPLAY._partitions(rows)) != 1:
             candidates = candidates[:len(candidates) // 2]
             continue
-        return dict(combined, compiler_requests=rows, lookahead_sites=sites, demand_count=len(direct),
+        return dict(combined, **states, compiler_requests=rows, lookahead_sites=sites, demand_count=len(direct),
                     prefetched_method_ids=[r['method_id'] for r in rows[len(direct):]],
                     factories_installed=False)
     return dict(request, lookahead_sites=sites, demand_count=len(direct), prefetched_method_ids=[])

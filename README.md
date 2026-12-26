@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过集合大小查询，当前停在墙上火把初始化时按索引读取元素的操作。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过集合索引读取，当前停在方块掉落规则设置 `Properties.dropsLike(Block)`。
 
 ## 文档
 
