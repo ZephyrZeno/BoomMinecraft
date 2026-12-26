@@ -23,7 +23,8 @@ def require(ok, message):
 
 def _layout(cid, raw, layout, digest):
     data = layout['candidate']
-    require(not layout['diagnostic'] and layout['class_id'] == data['class'] == cid
+    require(data is not None and not getattr(raw, 'access', 0) & 0x200
+            and not layout['diagnostic'] and layout['class_id'] == data['class'] == cid
             and layout['name'] == raw.name and layout['source_sha256'] == digest,
             'Different declaring class layout')
     own = [f for f in data['fields'] if f['member']['owner'] == cid]
@@ -34,8 +35,22 @@ def _layout(cid, raw, layout, digest):
     return cid, raw, data, by_slot, prefix
 
 
+def _interface_caller(method, raw, layout):
+    """An interface may contain Code but cannot supply instance field storage."""
+    if layout['candidate'] is not None:
+        return False
+    require(getattr(raw, 'access', 0) & 0x600 == 0x600 and not layout['diagnostic']
+            and layout['class_id'] == method['Class'] and layout['name'] == raw.name
+            and layout['source_sha256'] == method['Class_SHA256']
+            and all(field['access'] & 8 for field in raw.fields),
+            'Missing concrete layout or invalid interface caller')
+    return True
+
+
 def plan(method, raw, layout, maps):
     """Bind accesses declared in the caller when only its own class file is available."""
+    if _interface_caller(method, raw, layout):
+        return _plan(method, raw, maps, lambda _: None)
     owner = _layout(method['Class'], raw, layout, method['Class_SHA256'])
     return _plan(method, raw, maps, {raw.name: owner}.get)
 
@@ -65,6 +80,14 @@ def plan_resolved(method, sources, layouts, maps):
             owners[name] = _layout(cls['id'], raw, layout, cls['origin']['sha256'])
         return owners[name]
 
+    layout = layouts.get(cid)
+    if layout is not None and layout['candidate'] is None:
+        raw = sources.raw(caller)
+        require(_interface_caller(method, raw, layout) and raw.name == caller['name']
+                and caller.get('access') == raw.access and layout['defining_loader'] == loader
+                and sources.lookup(loader, caller['name']) == caller,
+                'Different interface caller in loader namespace')
+        return _plan(method, raw, maps, resolve)
     owner = resolve(caller['name'])
     require(owner[0] == cid, 'Different caller in loader namespace')
     return _plan(method, owner[1], maps, resolve)

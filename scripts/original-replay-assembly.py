@@ -143,13 +143,58 @@ def demand_objects(demand, batch, replay, reports, machine, *, known, diagnostic
             and not demand['dispatch_rows_pruned'] and not batch['dispatch_rows_pruned']
             and not demand['linked'] and not batch['linked'] and not demand['executed'] and not batch['executed'],
             'Expected unlinked requests from the same entry')
-    require(machine['verified'] and machine['complete_COFF_equal'] and not machine['actual_graph_installed']
-            and not machine['linked'] and not machine['executed'] and not machine['full_game_ready'],
-            'Expected paired objects from an unlinked replay')
     require(type(count) is int and count == len(requested) and count > 0 and requested == rows[:count]
             and demand['calls'] == batch['calls'][:len(demand['calls'])]
             and [r['method_id'] for r in rows[count:]] == batch['prefetched_method_ids'],
             'Changed request order or lookahead boundary')
+    return _select_objects(batch, replay, reports, machine, [row['method_id'] for row in requested],
+                           known, diagnostics, artifact, checked, read_coff)
+
+
+def callback_objects(demand, hit, batch, replay, reports, machine, *, known, diagnostics,
+                     artifact, checked, read_coff):
+    """Reuse paired objects only after compile_entry has revalidated a later callback.
+
+    The new request can use part of the lookahead in a different order. Bind
+    each selected method to both its revalidated source and the original
+    object pair. Never reuse the old image's import classification.
+    """
+    candidate = hit['candidate']
+    ids = hit['reused_method_ids']
+    rows = batch['compiler_requests']
+    count = batch['demand_count']
+    require(demand['verified'] and batch['verified'] and candidate['verified'] and candidate['Source_only']
+            and not candidate['failed_methods'] and not candidate['method_machine_admitted']
+            and not candidate['actual_graph_installed'] and not candidate['full_game_ready']
+            and not hit['compiler_invocations'] and not hit['factories_installed']
+            and not hit['dispatch_emitted'] and not hit['implementation_observed']
+            and all(not plan[k] for plan in (batch, demand)
+                    for k in ('linked', 'executed', 'dispatch_rows_pruned', 'actual_graph_installed'))
+            and machine['qualified_source'] == hit['source']
+            and all(batch[k] == replay[k] == machine[k] for k in ('actual_build', 'actual_PE')),
+            'Expected unlinked lookahead objects and a revalidated callback')
+    require(type(count) is int and 0 < count < len(rows)
+            and batch['prefetched_method_ids'] == [r['method_id'] for r in rows[count:]],
+            'Different callback lookahead boundary')
+    future = {r['method_id']: r for r in rows[count:]}
+    require(ids and all(type(i) is int and i in future for i in ids) and len(ids) == len(set(ids))
+            and hit['implementation_ids'] == demand['implementation_ids']
+            and demand['compiler_requests'] == [future[i] for i in ids],
+            'Callback does not match precompiled requests')
+    result = _select_objects(batch, replay, reports, machine, ids,
+                             known, diagnostics, artifact, checked, read_coff)
+    require(result['original_methods'] == candidate['original_methods']
+            and [checked(u['assembly']) for u in result['units']] == [checked(a) for a in hit['assemblies']],
+            'Different revalidated callback source')
+    return dict(result, reused_method_ids=ids, assembler_invocations=0,
+                factories_installed=False, implementation_observed=False)
+
+
+def _select_objects(batch, replay, reports, machine, wanted, known, diagnostics, artifact, checked, read_coff):
+    require(machine['verified'] and machine['complete_COFF_equal'] and not machine['actual_graph_installed']
+            and not machine['linked'] and not machine['executed'] and not machine['full_game_ready'],
+            'Expected paired objects from an unlinked replay')
+    rows = batch['compiler_requests']
     sources = {uid: ref for uid, ref in _sources(replay, reports, checked).values()}
     methods = {m['UID']: m for m in replay['original_methods']}
     units = {u['UID']: u for u in machine['units']}
@@ -163,18 +208,20 @@ def demand_objects(demand, batch, replay, reports, machine, *, known, diagnostic
                             descriptor=method['descriptor'], class_sha256=method['Class_SHA256'],
                             code_sha256=method['Code_SHA256']), 'Compiler request no longer matches original Code')
     selected = []
-    for uid in ids[:count]:
+    for uid in wanted:
         unit = units[uid]
         pair = _pair(uid, sources[uid], checked(unit['object']), checked(unit['canonical_object']),
                      artifact=artifact, checked=checked, read_coff=read_coff)
         require(pair == unit, 'Object or compiler input changed since assembly')
         selected.append(pair)
     result = classify(selected, known, diagnostics)
-    originals = [methods[i] for i in ids[:count]]
+    originals = [methods[i] for i in wanted]
+    chosen = set(wanted)
     return dict(result, verified=True, units=selected, original_methods=originals,
                 original_PCs=sum(len(m['emitted_PCs']) for m in originals),
                 Code_bytes=sum(len(m['Code_hex']) // 2 for m in originals),
-                prefetched_method_ids=ids[count:], actual_graph_installed=False,
+                prefetched_method_ids=[i for i in batch['prefetched_method_ids'] if i not in chosen],
+                actual_graph_installed=False,
                 linked=False, executed=False, full_game_ready=False)
 
 

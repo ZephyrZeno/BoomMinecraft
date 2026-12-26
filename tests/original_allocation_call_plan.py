@@ -60,6 +60,79 @@ class Allocation(unittest.TestCase):
     def plan(self):
         return M.plan(self.method, self.sources, self.selection, self.calls, self.layouts, self.maps)
 
+    def captures(self, loads='2a2c2b'):
+        self.method['max_locals'] = 3
+        self.body('bb000459' + loads + 'b70003b0')
+        for row in (self.method, self.raw.methods[0]):
+            row['descriptor'] = '(LObject;LObject;)LPair;'
+        ctor = self.calls[-1]
+        self.calls = [ctor]
+        ctor.update(PC=len(self.code)-4, end_PC=len(self.code)-1)
+        for row in (self.pool[3], ctor['member'], self.owner.methods[0], self.selected):
+            row['descriptor'] = '(LFactory;LObject;LObject;)V'
+
+    def test_capture_reordered_references(self):
+        self.captures()
+        self.assertEqual(self.plan()['allocation'], 2)
+        self.assertEqual(M._capture_slots(self.method), [dict(PC=4, local=0), dict(PC=5, local=2),
+                                                        dict(PC=6, local=1)])
+
+    def test_capture_indexed_and_repeated_references(self):
+        self.captures('2a19021902')
+        self.assertEqual(self.plan()['steps'][-1]['PC'], 9)
+        self.assertEqual([s['local'] for s in M._capture_slots(self.method)], [0, 2, 2])
+        self.captures('2a2d2c')
+        for row in (self.method, self.raw.methods[0]):
+            row['descriptor'] = '(LObject;LObject;LObject;)LPair;'
+        self.method['max_locals'] = 4
+        self.assertEqual(self.plan()['allocation'], 2)
+        self.assertEqual([s['local'] for s in M._capture_slots(self.method)], [0, 3, 2])
+
+    def test_capture_missing_local_or_primitive(self):
+        for loads in ('2a2d2b', '2a19032b', '2a1b2b'):
+            with self.subTest(loads=loads):
+                self.captures(loads)
+                self.assertRaises(ValueError, self.plan)
+                self.assertRaises(ValueError, M._capture_slots, self.method)
+        self.captures()
+        for row in (self.method, self.raw.methods[0]):
+            row['descriptor'] = '(LObject;I)LPair;'
+        self.assertRaises(ValueError, self.plan)
+        self.assertRaises(ValueError, M._capture_slots, self.method)
+
+    def capture_code(self):
+        self.captures()
+        assembly = ''.join(f'boom_m40_body_L{pc}:\n mov DWORD PTR [rsp+280], {pc}\n'
+                           for pc in self.method['emitted_PCs'])
+        marker = lambda pc: bytes.fromhex('c7842418010000') + pc.to_bytes(4, 'little')
+        load = lambda slot: bytes.fromhex('488b8424') + slot.to_bytes(4, 'little')
+        save = lambda slot: bytes.fromhex('48898424') + slot.to_bytes(4, 'little')
+        body = bytes.fromhex('488b02') + save(192) + bytes.fromhex('488b4208') + save(200)
+        body += bytes.fromhex('488b4210') + save(208) + marker(0) + save(216)
+        body += marker(3) + load(216) + save(224)
+        for i, src in enumerate((192, 208, 200)):
+            body += marker(4+i) + load(src) + save(232 + 8*i)
+        body += marker(7)
+        for i in range(4):
+            body += load(224 + 8*i) + bytes.fromhex('48894424') + bytes([64 + 8*i])
+        body += bytes.fromhex('488b4c2430488d542440')
+        return body + bytes.fromhex('e800000000') + marker(10) + load(216), assembly, len(body)
+
+    def test_capture_linked_inputs_and_return(self):
+        body, assembly, call = self.capture_code()
+        self.assertEqual(M._capture_moves(body, self.method, assembly, call), M._capture_slots(self.method))
+        self.assertRaises(ValueError, M._capture_moves, body, self.method, assembly, call + 1)
+
+    def test_capture_linked_swaps_cannot_hide_behind_identical_types(self):
+        body, assembly, call = self.capture_code()
+        for old, new in (('488b4210', '488b4208'), ('488b8424d0', '488b8424c8'),
+                         ('48898424e0', '48898424e8'), ('4889442450', '4889442458'),
+                         ('488b8424d8', '488b8424e0')):
+            with self.subTest(old=old):
+                wrong = body.replace(bytes.fromhex(old), bytes.fromhex(new))
+                self.assertRaises(ValueError, M._capture_moves, wrong, self.method, assembly, call)
+        self.assertRaises(ValueError, M._capture_moves, body[:-1], self.method, assembly, call)
+
     def test_repeated_sites_are_ordered_by_bytecode(self):
         self.calls.reverse()
         plan = self.plan()

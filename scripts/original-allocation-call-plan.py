@@ -52,6 +52,13 @@ def _invocation(edge, method, raw, index, selected, sites):
     return member
 
 
+def _reference_slot(opcode, index):
+    if opcode == 25:  # aload
+        return index
+    require(42 <= opcode <= 45, 'Expected a reference local')
+    return opcode - 42
+
+
 def plan(method, sources, selection, calls, layouts, maps, *, inherited=False):
     """Keep the uninitialized pair below constructor arguments at each bytecode position.
 
@@ -99,9 +106,10 @@ def plan(method, sources, selection, calls, layouts, maps, *, inherited=False):
         elif opcode == 89:
             require(i == 1 and stack == ['new'], 'Unexpected dup')
             stack.append('new')
-        elif opcode in (42, 43, 27):  # aload_0, aload_1, iload_1
-            slot = 0 if opcode == 42 else 1
-            require(slot < len(locals_) and locals_[slot] == ('Int' if opcode == 27 else 'ref'),
+        elif opcode in (25, 27, 42, 43, 44, 45):  # aload, iload_1, aload_0 through aload_3
+            slot = 1 if opcode == 27 else _reference_slot(opcode, index)
+            require(slot < len(locals_) and slot < original.get('max_locals', len(locals_))
+                    and locals_[slot] == ('Int' if opcode == 27 else 'ref'),
                     'Wrong local type')
             stack.append(locals_[slot])
         elif opcode == 180:
@@ -143,7 +151,66 @@ def plan(method, sources, selection, calls, layouts, maps, *, inherited=False):
     return dict(steps=steps, fields=fields, allocation=allocated['id'] if allocated else None)
 
 
-def verify(image, symbols, material, method, assembly, batch, maps):
+def _capture_slots(method):
+    """Read constructor argument order from a direct new/dup/aload*/invokespecial/areturn."""
+    code = bytes.fromhex(method['Code_hex'])
+    ops = list(IR.stream(code))
+    require(sha256(code).hexdigest() == method['Code_SHA256'] and not method['original_handlers']
+            and [op['pc'] for op in ops] == method['emitted_PCs'] and len(ops) >= 5
+            and [op['opcode'] for op in (ops[0], ops[1], ops[-2], ops[-1])] == [187, 89, 183, 176],
+            'Expected straight-line constructor captures')
+    args, result = _signature(method['descriptor'])
+    count = len(args) + int(not method['access'] & 8)
+    require(result == 'ref' and all(kind == 'ref' for kind in args)
+            and 0 < count == method['max_locals'] <= 16
+            and len(ops) - 2 <= method['max_stack'] and len(ops) - 4 <= 7,
+            'Expected compact reference arguments')
+    slots = []
+    for op in ops[2:-2]:
+        pc = op['pc']
+        local = _reference_slot(op['opcode'], code[pc + 1])
+        require(local < count, 'Invalid capture local')
+        slots.append(dict(PC=pc, local=local))
+    return slots
+
+
+def _capture_moves(body, method, assembly, call_offset):
+    """Check each Win64 argument copy, including repeated and reordered references."""
+    slots = _capture_slots(method)
+    pcs = method['emitted_PCs']
+    spans = READ.STEPS._trace(body, method['UID'], pcs, assembly)
+    count = method['max_locals']
+    stack = 192 + 8 * count
+
+    def load(offset):
+        return bytes.fromhex('488b8424') + offset.to_bytes(4, 'little')
+
+    def save(offset):
+        return bytes.fromhex('48898424') + offset.to_bytes(4, 'little')
+
+    def block(pc):
+        _, lo, hi = spans[pc]
+        return body[lo:hi]
+
+    # The trace frame follows the local and operand slots, so its marker uses disp32.
+    first = spans[0][1] - 11
+    init = b''.join((bytes.fromhex('488b42') + bytes([8*i]) if i else bytes.fromhex('488b02'))
+                    + save(192 + 8*i) for i in range(count))
+    require(first >= len(init) and body[first - len(init):first] == init
+            and block(0).endswith(save(stack)) and block(pcs[1]) == load(stack) + save(stack + 8),
+            'Different factory inputs or allocation slots')
+    for i, slot in enumerate(slots):
+        require(block(slot['PC']) == load(192 + 8*slot['local']) + save(stack + 16 + 8*i),
+                'Wrong constructor capture source or destination')
+    outgoing = b''.join(load(stack + 8 + 8*i) + bytes.fromhex('48894424') + bytes([64 + 8*i])
+                        for i in range(1 + len(slots)))
+    _, lo, hi = spans[pcs[-2]]
+    require(body[lo:call_offset] == outgoing + bytes.fromhex('488b4c2430488d542440')
+            and body.startswith(load(stack), hi + 11), 'Different constructor arguments or returned object')
+    return slots
+
+
+def verify(image, symbols, material, method, assembly, batch, maps, *, captures=False):
     """Verify traced calls, allocation operands and field maps in the current linked image."""
     actual = READ.STEPS.verify(image, symbols, material, method, assembly, batch['steps'])
     if batch['allocation'] is not None:
@@ -152,4 +219,12 @@ def verify(image, symbols, material, method, assembly, batch, maps):
     require(len(records) == len(maps), 'Ambiguous receiver map')
     fields = [dict(PC=f['PC'], map_id=f['map_id'], **READ._field_map(image, symbols, f, records[f['map_id']]))
               for f in batch['fields']]
-    return dict(steps=actual, fields=fields, allocation=batch['allocation'], execution_inferred=False)
+    result = dict(steps=actual, fields=fields, allocation=batch['allocation'], execution_inferred=False)
+    if captures:
+        require(batch['allocation'] is not None and len(actual) == 3 and not fields
+                and actual[-1]['PC'] == method['emitted_PCs'][-2], 'Expected one direct constructor')
+        start = symbols[f"boom_m{method['UID']}_body"]
+        end, = [hi for lo, hi, _ in material['runtime_functions'] if lo == start]
+        result['captures'] = _capture_moves(image.at(start, end - start), method, assembly,
+                                            actual[-1]['call_RVA'] - start)
+    return result

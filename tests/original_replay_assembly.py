@@ -86,6 +86,73 @@ class ReplayAssembly(TestCase):
                                 known={'external'}, diagnostics={'pending', 'boom_m37'},
                                 artifact=artifact, checked=checked, read_coff=self.coff)
 
+    def callback_inputs(self, order=(90, 37)):
+        request, batch, machine = self.demand_inputs()
+        batch.update(actual_graph_installed=False)
+        self.replay.update(actual_build='build', actual_PE='image')
+        machine.update(actual_build='build', actual_PE='image', qualified_source='old replay')
+        methods = {m['UID']: m for m in self.replay['original_methods']}
+        sources = {u['UID']: u['assembly'] for u in machine['units']}
+        rows = {row['method_id']: row for row in batch['compiler_requests']}
+        request.update(actual_graph_installed=False, actual_build='next', actual_PE='next image',
+                       entry='later', implementation_ids=list(order), compiler_requests=[rows[i] for i in order])
+        hit = dict(candidate=dict(self.replay, original_methods=[methods[i] for i in order]),
+                   reused_method_ids=list(order), implementation_ids=list(order), source='old replay',
+                   compiler_invocations=0, factories_installed=False, dispatch_emitted=False,
+                   implementation_observed=False, assemblies=[sources[i] for i in order])
+        return request, hit, batch, machine
+
+    def callbacks(self, request, hit, batch, machine):
+        return M.callback_objects(request, hit, batch, self.replay, self.reports, machine,
+                                  known={'missing'}, diagnostics={'boom_m37', 'pending'},
+                                  artifact=artifact, checked=checked, read_coff=self.coff)
+
+    def test_callback_reuses_new_order_and_current_imports(self):
+        result = self.callbacks(*self.callback_inputs())
+        self.assertEqual([u['UID'] for u in result['units']], [90, 37])
+        self.assertEqual(result['available_imports'], ['missing'])
+        self.assertEqual(result['diagnostic_imports'], ['pending'])
+        self.assertEqual(result['diagnostic_replacements_required'], ['boom_m37'])
+        self.assertEqual(result['assembler_invocations'], 0)
+        self.assertFalse(result['factories_installed'] or result['implementation_observed'])
+
+    def test_callback_subset_excludes_previous_demand(self):
+        result = self.callbacks(*self.callback_inputs((90,)))
+        self.assertEqual(result['prefetched_method_ids'], [37])
+        self.assertTrue(result['all_imports_resolved'])
+        self.assertEqual(result['reused_method_ids'], [90])
+
+    def test_callback_rejects_original_demand_duplicate_or_wrong_order(self):
+        request, hit, batch, machine = self.callback_inputs()
+        for ids in ([24], [37, 37], [37, 90], []):
+            self.assertRaises(ValueError, self.callbacks, request, dict(hit, reused_method_ids=ids), batch, machine)
+        self.assertRaises(ValueError, self.callbacks, request, hit, dict(batch, demand_count=2), machine)
+
+    def test_callback_rejects_wrong_image_or_prior_execution(self):
+        request, hit, batch, machine = self.callback_inputs()
+        for edit in (dict(actual_PE='changed'), dict(actual_build='changed'),
+                     dict(qualified_source='other'), dict(executed=True)):
+            self.assertRaises(ValueError, self.callbacks, request, hit, batch, dict(machine, **edit))
+        for edit in (dict(factories_installed=True), dict(implementation_observed=True),
+                     dict(compiler_invocations=1), dict(dispatch_emitted=True)):
+            self.assertRaises(ValueError, self.callbacks, request, dict(hit, **edit), batch, machine)
+        self.assertRaises(ValueError, self.callbacks, dict(request, dispatch_rows_pruned=True), hit, batch, machine)
+
+    def test_callback_rejects_changed_code_or_assembly(self):
+        request, hit, batch, machine = self.callback_inputs()
+        changed = dict(hit['candidate'], original_methods=hit['candidate']['original_methods'][::-1])
+        self.assertRaises(ValueError, self.callbacks, request, dict(hit, candidate=changed), batch, machine)
+        self.assertRaises(ValueError, self.callbacks, request, dict(hit, assemblies=hit['assemblies'][::-1]),
+                          batch, machine)
+        request['compiler_requests'][0] = dict(request['compiler_requests'][0], code_sha256='different')
+        self.assertRaises(ValueError, self.callbacks, request, hit, batch, machine)
+
+    def test_callback_rechecks_object_bytes(self):
+        request, hit, batch, machine = self.callback_inputs()
+        unit, = [u for u in machine['units'] if u['UID'] == 90]
+        checked(unit['canonical_object']).write_bytes(b'changed')
+        self.assertRaises(ValueError, self.callbacks, request, hit, batch, machine)
+
     def test_demand_separates_speculative_dependencies(self):
         result = self.select(*self.demand_inputs())
         self.assertEqual([u['UID'] for u in result['units']], [24])

@@ -121,6 +121,65 @@ class InstanceCalls(unittest.TestCase):
     def resolved(self):
         return F.plan_resolved(self.method, self.sources, self.layouts, self.maps)
 
+    def interface_case(self, code='b1'):
+        self.external_case()
+        self.raw.access = self.sources.classes[4]['access'] = 0x601
+        self.raw.fields = []
+        self.layout['candidate'] = None
+        self.code = bytes.fromhex(code)
+        self.method['descriptor'] = self.raw.methods[0]['descriptor'] = '(LParent;)V'
+        self.method.update(Code_hex=code, Code_SHA256=sha256(self.code).hexdigest(),
+                           emitted_PCs=[op['pc'] for op in F.IR.stream(self.code)])
+
+    def test_interface_code_without_instance_storage(self):
+        self.interface_case()
+        self.raw.fields = [dict(access=0x19)]
+        self.assertEqual(self.plan(), [])
+        self.assertEqual(self.resolved(), [])
+
+    def test_interface_code_can_read_concrete_owner(self):
+        self.interface_case('2bb4000257b1')
+        site, = self.resolved()
+        self.assertEqual((site['caller'], site['PC'], site['map_id']), (42, 1, 51))
+        self.assertRaises(ValueError, self.plan)
+        self.layouts[5]['candidate'] = None
+        self.assertRaises(ValueError, self.resolved)
+
+    def test_interface_code_cannot_use_interface_as_field_owner(self):
+        self.interface_case('2bb4000257b1')
+        self.pool[2]['owner'] = 'List'
+        self.assertRaises(ValueError, self.resolved)
+        self.raw.fields = [dict(access=1)]
+        self.assertRaises(ValueError, self.plan)
+        self.assertRaises(ValueError, self.resolved)
+
+    def test_interface_code_requires_matching_flags_and_layout(self):
+        self.interface_case()
+        self.sources.classes[4]['access'] = 1
+        self.assertRaises(ValueError, self.resolved)
+        self.raw.access = 1
+        self.assertRaises(ValueError, self.plan)
+        self.assertRaises(ValueError, self.resolved)
+        self.setUp()
+        self.external_case()
+        self.raw.access = self.sources.classes[4]['access'] = 0x601
+        self.assertRaises(ValueError, self.resolved)
+
+    def test_interface_code_binds_caller_origin_and_positions(self):
+        self.interface_case()
+        for key, value in (('defining_loader', 'bootstrap'), ('source_sha256', 'f' * 64),
+                           ('name', 'Other'), ('diagnostic', 'invalid')):
+            with self.subTest(key=key):
+                original = self.layout[key]
+                self.layout[key] = value
+                self.assertRaises(ValueError, self.resolved)
+                self.layout[key] = original
+        self.method['emitted_PCs'] = [1]
+        self.assertRaises(ValueError, self.resolved)
+        self.method['emitted_PCs'] = [0]
+        self.method['Code_SHA256'] = 'c' * 64
+        self.assertRaises(ValueError, self.resolved)
+
     def test_mixed_owners_use_declaring_slots_and_callers_loader(self):
         self.external_case()
         sites = self.resolved()
