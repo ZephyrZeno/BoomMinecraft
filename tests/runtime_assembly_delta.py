@@ -90,3 +90,45 @@ class RuntimeAssemblyDelta(unittest.TestCase):
         for changed in (dict(patch, schema='other'), dict(patch, edits=[]), dict(patch, unknown=42)):
             with self.assertRaises(ValueError):
                 D.apply(self.role, 'END', changed)
+
+
+class RuntimeDeltaSeries(unittest.TestCase):
+    def setUp(self):
+        self.role = 'runtime-rows'
+        self.base = 'rows DWORD 1\n' + ' QWORD 0\n' * 60 + 'END\n'
+        self.installed = self.base.replace('DWORD 1', 'DWORD 2').replace('END', ' QWORD 23\nEND')
+        self.patch = D.encode(self.role, self.base, self.installed)
+
+    def test_two_updates_keep_stable_base_and_immediate_rollback(self):
+        target = self.installed.replace('DWORD 2', 'DWORD 3').replace('END', ' QWORD 42\nEND')
+        step, retained = D.advance(self.role, self.base, self.patch, self.installed, target)
+        self.assertEqual(D.apply(self.role, self.installed, step), target)
+        self.assertEqual(D.apply(self.role, target, step, reverse=True), self.installed)
+        self.assertEqual(D.apply(self.role, self.base, retained), target)
+        self.assertEqual(D.apply(self.role, target, retained, reverse=True), self.base)
+
+    def test_multiple_generations_do_not_depend_on_prior_outputs(self):
+        current, patch = self.installed, self.patch
+        for index in range(8):
+            target = current.replace('END', f' QWORD {index}\nEND')
+            _, patch = D.advance(self.role, self.base, patch, current, target)
+            current = target
+        self.assertEqual(D.apply(self.role, self.base, json.loads(json.dumps(patch))), current)
+
+    def test_return_to_base_retains_only_rollback(self):
+        step, retained = D.advance(self.role, self.base, self.patch, self.installed, self.base)
+        self.assertIsNone(retained)
+        self.assertEqual(D.apply(self.role, self.base, step, reverse=True), self.installed)
+
+    def test_changed_installed_input_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'installed assembly'):
+            D.advance(self.role, self.base, self.patch, self.installed + ' ', self.base)
+
+    def test_different_role_rejected(self):
+        with self.assertRaises(ValueError):
+            D.advance('runtime-globals', self.base, self.patch, self.installed, self.base)
+
+    def test_corrupt_prior_patch_rejected(self):
+        self.patch['edits'][0]['after'] += ' '
+        with self.assertRaises(ValueError):
+            D.advance(self.role, self.base, self.patch, self.installed, self.base)

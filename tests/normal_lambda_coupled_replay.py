@@ -40,14 +40,14 @@ class CallbackHistory(unittest.TestCase):
     def history(self):
         return R.history(self.last, self.namespace, self.read)
 
-    def replay(self, base, changes):
+    def replay(self, base, changes, **options):
         def extend(previous, current, rows, delta, selected, digest):
             self.assertEqual((rows, delta, selected, digest), (79+delta, delta, [delta], str(delta)))
             self.assertEqual(current['runtime_rows'], rows + 1)
             return dict(previous, UAIP=dict(last=delta))
         with patch.object(R.TABLES, 'project_callbacks', side_effect=extend), \
                 patch.object(R.TABLES, 'render', side_effect=lambda _, m: 'row' + str(m['last'])):
-            return R.replay(self.models, base, changes, self.read)
+            return R.replay(self.models, base, changes, self.read, **options)
 
     def delta_step(self):
         old = self.store['ns3']
@@ -141,3 +141,32 @@ class CallbackHistory(unittest.TestCase):
         _, base, changes = self.history()
         self.views[2]['units'][0]['projected_sha256'] = '0' * 64
         self.assertRaisesRegex(ValueError, 'allocation', self.replay, base, changes)
+
+    def test_streamed_dispatch_is_resolved_at_its_history_step(self):
+        _, base, changes = self.history()
+        requested = []
+        for i in (1, 4):
+            self.views[i]['dispatch'] = dict(size=i, sha256=str(i))
+
+        def resolve(ref, digest):
+            requested.append(ref['path'])
+            return dict(path='checked-' + ref['path'], digest=digest)
+
+        _, _, inputs = self.replay(base, changes, resolve_dispatch=resolve)
+        self.assertEqual(requested, ['view1', 'view4'])
+        self.assertEqual([r['path'] for r in inputs if r['path'].startswith('checked-')],
+                         ['checked-view1', 'checked-view4'])
+
+    def test_streamed_dispatch_requires_materialization(self):
+        _, base, changes = self.history()
+        self.views[2]['dispatch'] = dict(size=123, sha256='2')
+        self.assertRaisesRegex(ValueError, 'Missing assembly', self.replay, base, changes)
+
+    def test_invalid_materialized_dispatch_is_rejected(self):
+        _, base, changes = self.history()
+        self.views[2]['dispatch'] = dict(size=123, sha256='2')
+        for candidate in (None, dict(path='wrong', digest=dict(size=122, sha256='2')),
+                          dict(path='wrong', digest=dict(size=123, sha256='1')),
+                          dict(digest=dict(size=123, sha256='2'))):
+            with self.subTest(candidate=candidate), self.assertRaisesRegex(ValueError, 'Different assembly'):
+                self.replay(base, changes, resolve_dispatch=lambda *_: candidate)

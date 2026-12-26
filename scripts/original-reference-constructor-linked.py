@@ -81,7 +81,10 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
     invoke = None
     result = None
     owner = str(target['class_id'])
-    boolean = target.get('descriptor', '').startswith('(Z')
+    descriptor = target.get('descriptor', '')
+    boolean = descriptor.startswith('(Z')
+    declared = SOURCE.F.C.P.signature(descriptor)[0] if descriptor else []
+    ref_int = len(declared) == 2 and SOURCE.C.reference(declared[0]) and declared[1] == 'I'
     for pc, opcode, operand in steps:
         r.expect(_marker(method, pc))
         if opcode == 187:
@@ -125,8 +128,14 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             r.expect(_slot('48898424', cell))
             casts.append(dict(PC=pc, argument=argc, type_id=operand, call_RVA=call))
         elif opcode == 182:
-            require(len(unboxed) == argc - 1 and len(casts) == argc and casts[-1]['argument'] == argc
-                    and casts[-1]['type_id'] == operand['class_id'], 'Wrong wrapper receiver or unboxing order')
+            if ref_int:
+                require(argc == 2 and not unboxed and operand.get('owner') == 'java/lang/Integer'
+                        and operand.get('name') == 'intValue' and operand.get('descriptor') == '()I',
+                        'Expected Integer.intValue on the second argument')
+            else:
+                require(len(unboxed) == argc - 1 and len(casts) == argc, 'Wrong unboxing order')
+            require(casts and casts[-1]['argument'] == argc and casts[-1]['type_id'] == operand['class_id'],
+                    'Wrong wrapper receiver')
             if boolean:
                 require(argc == 1 and operand['descriptor'] == '()Z' and operand['owner'] == 'java/lang/Boolean'
                         and operand['name'] == 'booleanValue', 'Expected booleanValue on the first argument')
@@ -140,8 +149,8 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             r.expect(bytes.fromhex('83e001' if boolean else '4863c0') + _slot('48898424', cell))
             unboxed.append(dict(PC=pc, argument=argc, method=operand['method'], call_RVA=call))
         elif opcode == 183:
-            if boolean:
-                require(argc == 2 and len(unboxed) == 1, 'Expected boolean and reference operands')
+            if boolean or ref_int:
+                require(argc == 2 and len(unboxed) == 1, 'Expected one reference and one primitive operand')
             else:
                 require(not unboxed or len(unboxed) == argc, 'Missing unboxing before constructor')
             for i in range(argc + 1):

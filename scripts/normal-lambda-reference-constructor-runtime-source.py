@@ -41,7 +41,7 @@ def semantics(blob, plan, record=None):
             sam.append((192, actual if actual.startswith('[') else actual[1:-1]))
         if plan['rule'] == F.PUBLIC_BOOLEAN_RULE and i == 0:
             sam.append((182, 'java/lang/Boolean', 'booleanValue', '()Z', False, None))
-        elif plan['rule'] == F.PRIVATE_INT_RULE:
+        elif plan['rule'] == F.PRIVATE_INT_RULE or (plan['rule'] == F.PUBLIC_REF_INT_RULE and i == 1):
             sam.append((182, 'java/lang/Integer', 'intValue', '()I', False, None))
     sam += [(183, impl['owner'], '<init>', impl['descriptor'], False, None), (176,)]
     require([V.steps(raw, m) for m in raw.methods] == [ctor, factory, sam],

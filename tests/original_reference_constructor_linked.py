@@ -41,8 +41,8 @@ class ConstructorCallback(unittest.TestCase):
         self.ref('833b00 0f85', 'fail')
         self.ref('48837b1000 0f85', 'fail')
 
-    def build(self, count=2, cast=True, unbox=False):
-        if unbox:
+    def build(self, count=2, cast=True, unbox=False, *, second_only=False):
+        if unbox or second_only:
             self.symbols['boom_m9'] = 0x8200
         self.pc(0, 187)
         self.ref('488d0d', 'boom_class3')
@@ -80,8 +80,9 @@ class ConstructorCallback(unittest.TestCase):
             self.guards()
             self.emit(f'48898424 {cell}')
             pc += 3
-            if unbox:
-                self.pc(pc, 182, dict(class_id=4, method=9))
+            if unbox or (second_only and i == 1):
+                self.pc(pc, 182, dict(class_id=owner, method=9, owner='java/lang/Integer',
+                                      name='intValue', descriptor='()I'))
                 self.ref(f'4883bc24 {cell} 00 0f84', 'null')
                 self.emit(f'488b8424 {cell} 4889442440 488bcb 488d542440')
                 self.mark(f'unbox{i}')
@@ -118,9 +119,28 @@ class ConstructorCallback(unittest.TestCase):
         for at, name in self.fixups:
             struct.pack_into('<i', self.body, at, offsets[name] - self.base - at - 4)
 
-    def check(self):
+    def check(self, descriptor=''):
         return LINK._check_body(self.body, self.base, self.symbols, 17,
-                                dict(class_id=3, method=8), self.steps)
+                                dict(class_id=3, method=8, descriptor=descriptor), self.steps)
+
+    def test_reference_integer_second_argument(self):
+        self.build(second_only=True)
+        result = self.check('(Lsample/Value;I)V')
+        self.assertEqual([(r['argument'], r['call_RVA']) for r in result['unboxing']],
+                         [(2, self.labels['unbox1'])])
+
+    def test_reference_integer_rejects_missing_unbox(self):
+        self.build()
+        self.assertRaises(Rejected, self.check, '(Lsample/Value;I)V')
+
+    def test_reference_integer_rejects_first_unbox(self):
+        self.build(unbox=True)
+        self.assertRaises(Rejected, self.check, '(Lsample/Value;I)V')
+
+    def test_reference_integer_rejects_substitute_wrapper(self):
+        self.build(second_only=True)
+        next(arg for _, op, arg in self.steps if op == 182)['name'] = 'longValue'
+        self.assertRaises(Rejected, self.check, '(Lsample/Value;I)V')
 
     def test_constructor_receives_both_cast_values(self):
         self.build()

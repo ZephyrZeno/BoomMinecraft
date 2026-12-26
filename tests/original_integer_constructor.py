@@ -126,3 +126,79 @@ class IntegerConstructor(unittest.TestCase):
         self.assertLess(code.index(' movsxd rax,eax\n mov QWORD PTR [rsp+368],rax'), code.rindex(' call boom_m11\n'))
         self.assertIn(' movsxd rax,eax\n mov QWORD PTR [rsp+376],rax', code)
         self.assertIn(' mov rax,QWORD PTR [rsp+352]\n mov QWORD PTR [rsp+320],rax', code)
+
+
+def reference_integer_factory(reference='Lsample/Options;'):
+    plan = fixture()
+    del plan['private_access']
+    args = [reference, 'I']
+    descriptor = '(' + reference + 'I)V'
+    plan.update(rule=F.PUBLIC_REF_INT_RULE, access_proof=F.PUBLIC_ACCESS,
+                instantiated_arguments=[reference, INTEGER], implementation_arguments=args,
+                instantiated_descriptor='(' + reference + INTEGER + ')' + VALUE)
+    plan['implementation']['descriptor'] = descriptor
+    plan['implementation_member'].update(access=1, descriptor=descriptor)
+    plan['invocation'].update(declared_arguments=args, effective_arguments=[VALUE, *args])
+    return plan
+
+
+class ReferenceIntegerConstructor(unittest.TestCase):
+    def test_unbox_only_the_second_operand(self):
+        plan = reference_integer_factory()
+        self.assertTrue(CAP.reference_constructor(plan))
+        self.assertEqual(F.unbox_arguments(plan), (2,))
+        self.assertEqual(ENTRY.retained_methods(plan), [23, 11])
+        blob = F.generated_class(plan)
+        self.assertTrue(R.semantics(blob, plan)['verified'])
+        raw = F.C.I.Source(blob)
+        ops = list(F.C.I.stream(raw.code(raw.methods[2])['bytes']))
+        self.assertEqual([op['opcode'] for op in ops], [187, 89, 25, 192, 25, 192, 182, 183, 176])
+        self.assertEqual([raw.class_name(op['operand']['Constant']) for op in ops if op['opcode'] == 192],
+                         ['sample/Options', 'java/lang/Integer'])
+        self.assertEqual([raw.member(op['operand']['Constant'])['name'] for op in ops
+                          if op['opcode'] in (182, 183)], ['intValue', '<init>'])
+
+    def test_first_operand_can_already_be_object(self):
+        plan = reference_integer_factory(OBJECT)
+        self.assertTrue(CAP.reference_constructor(plan))
+        self.assertTrue(R.semantics(F.generated_class(plan), plan)['verified'])
+
+    def test_reject_wrong_argument_type_or_order(self):
+        for args in [[INTEGER, 'Lsample/Options;'], [OBJECT, INTEGER], ['Lsample/Options;', F.BOOLEAN]]:
+            plan = reference_integer_factory()
+            plan['instantiated_arguments'] = args
+            self.assertFalse(CAP.reference_constructor(plan))
+            self.assertRaises(F.C.Deferred, F.generated_class, plan)
+
+    def test_reject_wrong_access_or_interface(self):
+        for key, value in [('implementation_member', {'access': 2}), ('interface', {'name': 'sample/Factory'})]:
+            plan = reference_integer_factory()
+            plan[key].update(value)
+            self.assertFalse(CAP.reference_constructor(plan))
+            self.assertRaises(F.C.Deferred, F.generated_class, plan)
+
+    def test_reject_substituted_wrapper_target(self):
+        plan = reference_integer_factory()
+        blob = F.generated_class(plan)
+        self.assertRaises(F.C.Deferred, R.semantics, blob.replace(b'intValue', b'badValue'), plan)
+        plan['constructor_unbox']['member']['loader'] = 'app'
+        self.assertFalse(CAP.reference_constructor(plan))
+
+    def test_assembly_preserves_reference_and_sign_extends_integer(self):
+        from unittest.mock import patch
+        plan = reference_integer_factory()
+        raw = F.C.I.Source(F.generated_class(plan))
+        wrapper = plan['constructor_unbox']['member']
+        target = plan['implementation_member']
+        classes = {m['owner']: dict(id=m['class_id'], name=m['owner'], access=17) for m in [wrapper, target]}
+        classes['sample/Options'] = dict(id=8, name='sample/Options', access=1)
+        sources = SimpleNamespace(lookup=lambda loader, name: classes[name], ty=lambda loader, desc: classes[desc[1:-1]])
+        record = dict(contract=plan, methods=[{}, {}, dict(id=42)])
+        with patch.object(F.C, 'source_member', side_effect=[wrapper, target]):
+            code, proof = ASM.lower(record, sources, raw, raw.code(raw.methods[2])['bytes'])
+        self.assertEqual([r['PC'] for r in proof['original_calls']], [14, 17])
+        self.assertEqual(code.count(' call boom_m11\n'), 1)
+        self.assertIn(' movsxd rax,eax\n mov QWORD PTR [rsp+376],rax', code)
+        self.assertIn(' mov rax,QWORD PTR [rsp+368]\n mov QWORD PTR [rsp+72],rax', code)
+        self.assertIn(' cmp QWORD PTR [rsp+376],0\n je lambda_m42_null', code)
+        self.assertNotIn(' cmp QWORD PTR [rsp+368],0', code)

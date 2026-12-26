@@ -32,7 +32,9 @@ PRIVATE_RULE = 'normal-lambda-own-private-reference-constructor-v1'
 LOOKUP_RULE = 'normal-lambda-own-package-or-protected-reference-constructor-v1'
 PRIVATE_INT_RULE = 'normal-lambda-own-private-integer-constructor-v1'
 PUBLIC_BOOLEAN_RULE = 'normal-lambda-public-boolean-reference-constructor-v1'
-UNBOX_RULES = (PRIVATE_INT_RULE, PUBLIC_BOOLEAN_RULE)
+PUBLIC_REF_INT_RULE = 'normal-lambda-public-reference-integer-constructor-v1'
+PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE)
+UNBOX_RULES = (PRIVATE_INT_RULE, *PUBLIC_UNBOX_RULES)
 RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE, *UNBOX_RULES)
 PRIVATE_RULES = (PRIVATE_RULE, PRIVATE_INT_RULE)
 INTEGER = 'Ljava/lang/Integer;'
@@ -90,22 +92,33 @@ _site, SOURCE_INVERSE = BASE.project(BASE.PUBLIC.instance_site, _edits,
                                     dict(RULE=RULE, ordinary_constructor=ordinary_constructor))
 
 
-def _boolean_arguments(erased, actual, declared):
-    return (len(declared) == 2 and declared[0] == 'Z' and C.reference(declared[1])
-            and erased == [OBJECT, OBJECT] and actual == [BOOLEAN, declared[1]])
+def _public_arguments(rule, erased, actual, declared):
+    if len(declared) != 2 or erased != [OBJECT, OBJECT]:
+        return False
+    first, second = declared
+    if rule == PUBLIC_BOOLEAN_RULE:
+        return first == 'Z' and C.reference(second) and actual == [BOOLEAN, second]
+    return (rule == PUBLIC_REF_INT_RULE and C.reference(first) and second == 'I'
+            and actual == [first, INTEGER])
 
 
-# The reference parameter must still resolve identically in both loaders.
-_boolean_site, BOOLEAN_SOURCE_INVERSE = BASE.project(BASE.PUBLIC.instance_site, _edits + [
-    ("require(all(reference(v) for v in captures+sam_args+dynamic_args+target_args),'reference_parameters_only')",
-     "require(not captures and boolean_arguments(sam_args,dynamic_args,target_args),"
-     " 'Expected Boolean followed by an exact reference')"),
-    ("require(all(sources.assignable(loader,t,a) for t,a in zip(dynamic_args,target_args[len(captures):])),\n"
-     "        'instantiated_argument_must_widen_to_implementation')",
-     "require(dynamic_args[1:]==target_args[1:], 'Reference argument mismatch')"),
-    ('loader_constraints=reference_loader_constraints(sources,cls,target_cls,target_args,target_result)',
-     'loader_constraints=reference_loader_constraints(sources,cls,target_cls,target_args[1:],target_result)'),
-], dict(RULE=PUBLIC_BOOLEAN_RULE, ordinary_constructor=ordinary_constructor, boolean_arguments=_boolean_arguments))
+def _public_unboxing_site(rule):
+    # Only the original reference operand participates in loader constraints.
+    return BASE.project(BASE.PUBLIC.instance_site, _edits + [
+        ("require(all(reference(v) for v in captures+sam_args+dynamic_args+target_args),'reference_parameters_only')",
+         "require(not captures and public_arguments(RULE,sam_args,dynamic_args,target_args),"
+         " 'Expected an exact wrapper and reference pair')"),
+        ("require(all(sources.assignable(loader,t,a) for t,a in zip(dynamic_args,target_args[len(captures):])),\n"
+         "        'instantiated_argument_must_widen_to_implementation')",
+         "require(all(t==a for t,a in zip(dynamic_args,target_args) if reference(a)), 'Reference argument mismatch')"),
+        ('loader_constraints=reference_loader_constraints(sources,cls,target_cls,target_args,target_result)',
+         'loader_constraints=reference_loader_constraints(sources,cls,target_cls,'
+         '[a for a in target_args if reference(a)],target_result)'),
+    ], dict(RULE=rule, ordinary_constructor=ordinary_constructor, public_arguments=_public_arguments))
+
+
+_boolean_site, BOOLEAN_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_BOOLEAN_RULE)
+_ref_int_site, REF_INT_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_REF_INT_RULE)
 
 
 # Resolve access from the original declaration before selecting the reader.
@@ -157,6 +170,8 @@ def unbox_arguments(plan):
     """Return one-based SAM argument positions in evaluation order."""
     if plan['rule'] == PRIVATE_INT_RULE:
         return tuple(range(1, len(plan['sam_arguments']) + 1))
+    if plan['rule'] == PUBLIC_REF_INT_RULE:
+        return (2,)
     return (1,) if plan['rule'] == PUBLIC_BOOLEAN_RULE else ()
 
 
@@ -169,15 +184,17 @@ def conversion_shape(plan):
         unbox = adapter['member']
         origin = adapter['ordinary_target']
         args = plan['implementation_arguments']
-        if plan['rule'] == PUBLIC_BOOLEAN_RULE:
-            if not (_boolean_arguments(plan['sam_arguments'], plan['instantiated_arguments'], args)
+        if plan['rule'] in PUBLIC_UNBOX_RULES:
+            if not (_public_arguments(plan['rule'], plan['sam_arguments'], plan['instantiated_arguments'], args)
                     and plan['interface']['name'] == 'java/util/function/BiFunction'
                     and plan['sam_name'] == 'apply' and plan['sam_result'] == OBJECT
                     and plan['implementation_member']['access'] & 7 == 1):
                 return False
+        if plan['rule'] == PUBLIC_BOOLEAN_RULE:
             expected = ('java/lang/Boolean', 'booleanValue', '()Z')
         else:
-            if not (1 <= len(args) <= 15 and args == ['I'] * len(args)
+            if plan['rule'] == PRIVATE_INT_RULE and not (
+                    1 <= len(args) <= 15 and args == ['I'] * len(args)
                     and plan['sam_arguments'] == [OBJECT] * len(args)
                     and plan['instantiated_arguments'] == [INTEGER] * len(args)):
                 return False
@@ -219,6 +236,8 @@ def site(sources, host, constant, *, private=False, lookup=False):
         reader = _int_site
     elif not private and not lookup and descriptor.startswith('(Z'):
         reader = _boolean_site
+    elif not private and not lookup and descriptor.endswith('I)V'):
+        reader = _ref_int_site
     plan = reader(sources, host, constant)
     if plan['rule'] in UNBOX_RULES:
         method = (('java/lang/Boolean', 'booleanValue', '()Z') if plan['rule'] == PUBLIC_BOOLEAN_RULE

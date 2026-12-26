@@ -100,3 +100,20 @@ def apply(role, source, patch, *, reverse=False):
     output = ''.join(parts)
     _require(_digest(output) == patch[end], 'Different runtime assembly output')
     return output
+
+
+def advance(role, base, prior, installed, target):
+    """Retain one delta from the stable input after a second runtime update.
+
+    The producer edits the currently installed assembly. Verify that it came
+    from this exact base and prior patch before using it as the next input.
+    Keep the immediate transition for rollback and a bounded replay chain for
+    later builds. Returning to the base requires no retained patch.
+    """
+    _require(isinstance(base, str) and isinstance(installed, str) and isinstance(target, str)
+             and base and installed and target, 'Expected non-empty assembly texts')
+    _require(apply(role, base, prior) == installed, 'Runtime input differs from installed assembly')
+    _require(apply(role, installed, prior, reverse=True) == base, 'Prior assembly is not reversible')
+    step = encode(role, installed, target)
+    retained = None if target == base else encode(role, base, target)
+    return step, retained

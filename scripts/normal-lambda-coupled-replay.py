@@ -29,7 +29,7 @@ def history(current, namespace, read):
         namespace = read(namespace)['old_namespace']
 
 
-def replay(models, base, changes, read):
+def replay(models, base, changes, read, *, resolve_dispatch=None):
     """Append in source order and check every intermediate allocation directory."""
     inputs = []
     previous = base
@@ -57,13 +57,23 @@ def replay(models, base, changes, read):
         else:
             check(source.get('namespace') == view['namespace'], 'Unexpected callback member source')
         tail = source['MHVR_delta']
+        dispatch = view['dispatch']
+        if 'path' not in dispatch:
+            # Streamed builds retain the digest and materialize the source later.
+            # The caller supplies the verified file for this exact history step.
+            check(callable(resolve_dispatch) and set(dispatch) == {'size', 'sha256'},
+                  'Missing assembly for streamed callback dispatch')
+            materialized = resolve_dispatch(ref, dispatch.copy())
+            check(materialized and materialized.get('path') and materialized.get('digest') == dispatch,
+                  'Different assembly for streamed callback dispatch')
+            dispatch = materialized
         models = TABLES.project_callbacks(models, namespace, old['runtime_rows'], read(tail),
-                                          read(view['selection']), view['dispatch']['digest']['sha256'])
+                                          read(view['selection']), dispatch['digest']['sha256'])
         units = [u for u in view['units'] if u['role'] == 'unsafe-allocate-instance-readonly-pool-index']
         check(len(units) == 1 and units[0]['complete_COFF_equal']
               and sha256(TABLES.render('UAIP', models['UAIP']).encode()).hexdigest()
               == units[0]['projected_sha256'], 'Different callback allocation directory')
         inputs.extend([ref, view['source'], view['namespace'], view['selection'], tail,
-                       view['dispatch'], units[0]['object']])
+                       dispatch, units[0]['object']])
         previous, old = view, namespace
     return models, old, inputs
