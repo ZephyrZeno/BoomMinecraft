@@ -1058,7 +1058,10 @@ def _group_methods(sources, selection, result, read_class, limit):
         overrides = _load('original-empty-override-batch')
         batch = overrides.expand(sources, selection, stop, seed, limit)
         return result if batch is None else _expanded(result, batch, 'empty-overrides', limit)
-    if (not seed['calls'] and target['Code_length'] in (7, 9, 12) and target.get('Class')
+    setter = not seed['calls'] and target['Code_length'] in (7, 9, 12)
+    converted = (target['Code_length'] == 10 and len(seed['calls']) == 1
+                 and seed['calls'][0].get('kind') == 'selected' and seed['calls'][0].get('opcode') == 184)
+    if ((setter or converted) and target.get('Class')
             and target['descriptor'].endswith(')L' + target['Class'] + ';')):
         setters = _load('original-fluent-setter-batch')
         batch = setters.expand(sources, selection, stop, seed, limit)

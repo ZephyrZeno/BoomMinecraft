@@ -35,11 +35,33 @@ def _value(block, pc, symbols, source, value):
                 and _relative(block, len(block) - 15, pc, b'\x48\x8b\x05') == symbols[source['static_field']],
                 'Wrong class initialization or static reference load')
     else:
-        require(op in (3, 4, 35, 43) or (op == 27 and source['field']['descriptor'] == 'Z'),
+        require(op in (3, 4, 35, 43) or (op == 27 and source['field']['descriptor'] in ('Z', 'I')),
                 'Unsupported setter value')
         load = (b'\x48\xc7\xc0' + struct.pack('<I', op - 3)
                 if op in (3, 4) else _slot('488b8424', 200))
         require(block == load + save, 'Wrong setter argument or boolean constant')
+
+
+def _conversion(block, pc, target, value, throw):
+    """Check the one-reference call, both exception branches and the result slot."""
+    before = _slot('488b8424', value) + bytes.fromhex('4889442440 488b4c2430 488d542440')
+    require(block.startswith(before) and _relative(block, len(before), pc, b'\xe8') == target,
+            'Wrong setter conversion argument or target')
+    offset = len(before) + 5
+    for check in ('4c8b542430 41833a00', '49837a1000'):
+        status = bytes.fromhex(check)
+        require(block.startswith(status, offset), 'Wrong setter conversion status')
+        offset += len(status)
+        if block.startswith(b'\x75', offset):
+            require(len(block) >= offset + 2, 'Truncated setter conversion branch')
+            offset += 2
+            destination = pc + offset + struct.unpack_from('b', block, offset - 1)[0]
+        else:
+            destination = _relative(block, offset, pc, b'\x0f\x85')
+            offset += 6
+        require(destination == throw >= pc + len(block), 'Wrong setter conversion exception destination')
+    require(block[offset:] == _slot('48898424', value), 'Wrong setter conversion result')
+    return pc + len(before)
 
 
 def _store(block, method, field, receiver, value, throw_offset):
@@ -49,8 +71,8 @@ def _store(block, method, field, receiver, value, throw_offset):
     if desc == 'Z':
         require(width == 1 and not field['reference'], 'Invalid boolean field')
         store = bytes.fromhex('83e001418803')
-    elif desc == 'F':
-        require(width == 4 and not field['reference'], 'Invalid float field')
+    elif desc in ('F', 'I'):
+        require(width == 4 and not field['reference'], 'Invalid 32-bit field')
         store = bytes.fromhex('418903')
     else:
         require(desc.startswith(('L', '[')) and width == 8 and field['reference'], 'Invalid reference field')
@@ -81,7 +103,7 @@ def bind_receivers(method, site, rows, receivers, sources, layouts):
     require(site['caller'] == method['UID'] and site['opcode'] == 181 and required and rows
             and sources.classes[owner]['name'] == field['owner'], 'Different setter or field owner')
     width, reference = site['storage_bytes'], site['reference']
-    require((field['descriptor'], width, reference) in (('Z', 1, False), ('F', 4, False))
+    require((field['descriptor'], width, reference) in (('Z', 1, False), ('F', 4, False), ('I', 4, False))
             or (field['descriptor'].startswith(('L', '[')) and width == 8 and reference is True),
             'Invalid setter field storage')
     seen = set()
@@ -114,8 +136,10 @@ def verify(image, symbols, materialized, assembly, method, fields, writes):
     """Verify each putfield at its own traced PC, including repeated writes to one receiver."""
     uid = method['UID']
     pcs = method['emitted_PCs']
+    converted = [w for w in writes if 'conversion' in w]
     require(method['max_stack'] == 2 and method['max_locals'] in (1, 2) and not method['original_handlers']
-            and len(fields) == len(writes) in (1, 2) and len(pcs) == 3 * len(fields) + 2,
+            and len(fields) == len(writes) in (1, 2) and len(pcs) == 3 * len(fields) + 2 + len(converted)
+            and (not converted or (len(writes) == 1 and method['max_locals'] == 2)),
             'Different setter stack, handlers or field count')
     calls = STEPS.verify(image, symbols, materialized, method, assembly, GETTER.FIELDS.calls(fields))
     start = symbols[f'boom_m{uid}_body']
@@ -132,7 +156,8 @@ def verify(image, symbols, materialized, assembly, method, fields, writes):
     load_this = _slot('488b8424', 192) + _slot('48898424', receiver)
     results = []
     for i, (site, source, call) in enumerate(zip(fields, writes, calls, strict=True)):
-        pc, at, put = pcs[3*i:3*i + 3]
+        pc, at = pcs[3*i:3*i + 2]
+        put = pcs[3*i + 2 + len(converted)]
         require(site['caller'] == uid and put == site['PC'] == source['PC'] and site['opcode'] == 181
                 and site['field'] == source['field'] and at == source['value_PC']
                 and site['label'] == 'boom_field_map' + str(site['map_id'])
@@ -141,6 +166,17 @@ def verify(image, symbols, materialized, assembly, method, fields, writes):
         require(body[slice(*spans[pc][1:])] == load_this, 'Store must target this')
         _, lo, hi = spans[at]
         _value(body[lo:hi], start + lo, symbols, source, value)
+        if converted:
+            edge = source['conversion']
+            require(source['value_opcode'] == 43 and site['reference'] and edge['kind'] == 'selected'
+                    and edge['caller'] == uid and edge['opcode'] == 184 and edge['PC'] == pcs[2],
+                    'Wrong setter conversion site')
+            step = dict(edge, end_PC=put, label='boom_m' + str(edge['target']))
+            linked, = STEPS.verify(image, symbols, materialized, method, assembly, [step])
+            _, lo, hi = spans[edge['PC']]
+            address = _conversion(body[lo:hi], start + lo, symbols[step['label']], value, start + throw)
+            require(linked['call_RVA'] == address, 'Setter conversion moved')
+            call = dict(call, conversion=linked)
         _, lo, hi = spans[put]
         offset = _store(body[lo:hi], uid, site, receiver, value, throw - lo)
         require(start + lo + offset == call['call_RVA'], 'Field resolution call moved')

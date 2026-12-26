@@ -16,7 +16,7 @@ READERS = _load('int-getter-batch')
 require = CALLS.require
 
 
-def writes(raw, method):
+def writes(raw, method, *, conversion=None):
     """Recognize stores to this followed by return this. Keep getstatic as a live instruction."""
     if method['access'] & 7 != 1 or method['access'] & 0x528 or method['name'].startswith('<'):
         return None
@@ -24,9 +24,20 @@ def writes(raw, method):
     if not code or code['handlers'] or code['max_stack'] != 2:
         return None
     body = code['bytes']
-    if len(body) not in (7, 9, 12) or body[-2:] != b'\x2a\xb0':
+    if body[-2:] != b'\x2a\xb0' or len(body) not in ((10,) if conversion else (7, 9, 12)):
         return None
     ops = list(CALLS.IR.stream(body))
+    if conversion:
+        if [op['opcode'] for op in ops] != [42, 43, 184, 181, 42, 176]:
+            return None
+        # Keep the conversion as a real invokestatic between the argument and putfield.
+        invoke = ops.pop(2)
+        cp = invoke['operand']['Constant']
+        member = raw.member(cp)
+        if (conversion['kind'] != 'selected' or conversion['opcode'] != 184 or conversion['PC'] != invoke['pc']
+                or conversion['constant'] != cp or conversion['member'] != member or member['interface']
+                or member['name'].startswith('<')):
+            return None
     if len(ops) not in (5, 8):
         return None
     results = []
@@ -43,12 +54,18 @@ def writes(raw, method):
             return None
         opcode = value['opcode']
         reference = desc.startswith(('L', '[')) and READERS.GETTER.shape('()' + desc) is not None
-        if opcode in (3, 4):
+        if conversion:
+            argument = method['descriptor'].split(')', 1)[0][1:]
+            if (not reference or not argument.startswith(('L', '['))
+                    or READERS.GETTER.shape('()' + argument) is None
+                    or member['descriptor'] not in (f'({argument}){desc}', f'(Ljava/lang/Object;){desc}')):
+                return None
+        elif opcode in (3, 4):
             if desc != 'Z':
                 return None
         elif len(ops) != 5:
             return None
-        elif (opcode, desc) in ((27, 'Z'), (35, 'F')) or (opcode == 43 and reference):
+        elif (opcode, desc) in ((27, 'Z'), (27, 'I'), (35, 'F')) or (opcode == 43 and reference):
             argument = desc
         elif opcode == 178 and reference:
             source = raw.member(value['operand']['Constant'])
@@ -57,6 +74,8 @@ def writes(raw, method):
         else:
             return None
         results.append(dict(PC=store['pc'], field=field, value_PC=value['pc'], value_opcode=opcode))
+    if conversion:
+        results[0]['conversion'] = conversion.copy()
     if (method['descriptor'] != f'({argument})L{raw.name};'
             or code['max_locals'] != 1 + bool(argument)):
         return None
@@ -79,20 +98,33 @@ def _inherited_receivers(sources, cls, slot, symbolic, rows):
             or sources.lookup(loader, parent.name) != cls or method['access'] & 7 != 1):
         return False
     signature = method['name'], method['descriptor']
+    # Traverse the original superclass chain once per class. Nonpublic
+    # subclasses must stay in the declaring package and defining loader.
+    package = parent.name.rpartition('/')[0]
+    proven = {cid}
+    listed = set(receivers)
     for receiver in receivers:
-        if receiver == cid:
-            continue
-        child = sources.classes[receiver]
-        if (not child or child['id'] != receiver or child['origin']['loader'] != loader
-                or child['origin'].get('generated') or child['origin'].get('transformed')
-                or child['access'] & 0x201 != 1 or child['superclass'] != parent.name
-                or sources.lookup(loader, child['name']) != child):
-            return False
-        raw = sources.raw(child)
-        if (raw.parent != parent.name or raw.name != child['name'] or raw.access != child['access']
-                or len(raw.methods) != len(child['method_ids'])
-                or any((m['name'], m['descriptor']) == signature for m in raw.methods)):
-            return False
+        seen = set()
+        while receiver not in proven:
+            if receiver in seen or receiver not in listed:
+                return False
+            seen.add(receiver)
+            child = sources.classes[receiver]
+            if (not child or child['id'] != receiver or child['origin']['loader'] != loader
+                    or child['origin'].get('generated') or child['origin'].get('transformed')
+                    or child['access'] & 0x200 or sources.lookup(loader, child['name']) != child
+                    or (not child['access'] & 1 and child['name'].rpartition('/')[0] != package)):
+                return False
+            raw = sources.raw(child)
+            if (not raw.parent or raw.parent != child['superclass'] or raw.name != child['name']
+                    or raw.access != child['access'] or len(raw.methods) != len(child['method_ids'])
+                    or any((m['name'], m['descriptor']) == signature for m in raw.methods)):
+                return False
+            base = sources.lookup(loader, raw.parent)
+            if not base or base['id'] not in listed or sources.classes[base['id']] != base or base['access'] & 0x10:
+                return False
+            receiver = base['id']
+        proven.update(seen)
     return True
 
 
@@ -139,8 +171,19 @@ def expand(sources, selection, stop, request, limit):
     slot = cls['method_ids'].index(uid)
     first, raw, _ = CALLS._method(sources, cls, slot, selected)
     require(first == target, 'Setter stop differs from the original method')
-    if not writes(raw, raw.methods[slot]):
+    calls = request['calls']
+    if len(calls) > 1:
         return None
+    conversion = calls[0] if calls else None
+    observed = writes(raw, raw.methods[slot], conversion=conversion)
+    if not observed:
+        return None
+    if conversion:
+        code = raw.code(raw.methods[slot])['bytes']
+        invoke, = [op for op in CALLS.IR.stream(code) if op['opcode'] == 184]
+        edge, pending_target = CALLS._resolve(sources, selected, first, raw, invoke)
+        require(edge['kind'] == 'selected' and pending_target is None and dict(edge, caller=uid) == conversion,
+                'Setter conversion differs from selected static method')
     witness = READERS.invocation(stop)
     if witness is None:
         return None
@@ -166,7 +209,7 @@ def expand(sources, selection, stop, request, limit):
         if len(roots) == limit:
             break
         slot = cls['method_ids'].index(i)
-        stores = writes(raw, raw.methods[slot])
+        stores = observed if i == uid else writes(raw, raw.methods[slot])
         if not stores:
             continue
         item, _, _ = CALLS._method(sources, cls, slot, selected)
@@ -177,9 +220,9 @@ def expand(sources, selection, stop, request, limit):
         evidence.append(dict(UID=i, sites=labels, writes=stores))
     if len(roots) < 2:
         return None
-    require(roots[:1] == request['original_method_roots'] and not request['calls']
+    require(roots[:1] == request['original_method_roots']
             and not request['additional_virtual_ids'] and not request['deferred_UIDs'],
-            'Expected one original setter without invocation dependencies')
+            'Expected one fully resolved original setter')
     result = dict(request, original_method_roots=roots, direct_method_ids=[m['UID'] for m in roots],
                   setter_sources=evidence, observed_setter=uid)
     result['compiler_requests'] = READERS.REPLAY.requests(stop, result)

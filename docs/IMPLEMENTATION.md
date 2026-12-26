@@ -1,5 +1,18 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 批量翻译带静态调用的字段设置方法（v1459）
+
+原版 `MobEffects` 初始化在四处调用两个返回自身的方法。根据 `withSoundOnAdded` 的实际停点，[自动翻译器](../scripts/original-entry-auto-batch.py) 在同一批加入 `setBlendDuration`。前者先调用已选入的 `Optional.of`，后者直接写入整数。三个预编译回调单独保留，本轮只将这两个方法链接进原生程序。
+
+[方法筛选](../scripts/original-fluent-setter-batch.py)逐层核对原版父类，允许同一包中非公开的子类继承公开方法。每层必须属于同一定义类加载器，链中的类须在接收类表内。遇到同签名声明、继承环、错误行或不匹配的静态调用时，停止这项批量处理。
+
+| 方法 | 原版调用位置 | 接收类数 | 字段宽度 | 字段偏移 |
+| --- | --- | ---: | ---: | --- |
+| `withSoundOnAdded` | 831、911、942 | 15 | 8 字节 | 32 |
+| `setBlendDuration` | 880 | 15 | 4 字节 | 52 或 60 |
+
+[机器码验证](../scripts/original-fluent-setters-linked.py)检查参数、静态调用地址、返回值槽位和两条异常分支，确认失败时跳过写入。16 项新增测试覆盖多层继承、方法选择、整数写入和静态调用。专项测试 1,132 项、回归测试 6,921 项全部通过。
+
 ## 同批接入构造器与接口调用（v1458）
 
 `MobEffect.addAttributeModifier` 会创建 `MobEffect.AttributeTemplate` 并调用 `Map.put`。这需要同时替换普通方法和构造器的诊断入口，补入接口调用入口，并复用已有分派表。[选择工具](../scripts/original-direct-selection.py) 的 `create_with_constructor_interfaces` 将这些变更写进同一份可还原的补丁。

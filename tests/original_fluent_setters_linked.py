@@ -145,6 +145,44 @@ class LinkedSetters(unittest.TestCase):
             with self.assertRaises(ValueError):
                 V._value(bytes.fromhex('488b8424c0000000') + self.save, 0, {}, dict(value_opcode=op), 208)
 
+    def test_converted_int_store(self):
+        field = dict(descriptor='I')
+        V._value(bytes.fromhex('488b8424c8000000') + self.save, 0, {}, dict(value_opcode=27, field=field), 208)
+        site = dict(self.site, field=field, storage_bytes=4)
+        self.assertEqual(self.check(self.start + bytes.fromhex('418903'), site), 13)
+        with self.assertRaises(ValueError):
+            self.check(self.start + self.boolean, site)
+
+    def conversion(self, short=False):
+        pc, target, throw = 400, 890, 512
+        body = bytes.fromhex('488B8424D8000000 4889442440 488B4C2430 488D542440 E8') + rel32(target, pc + 28)
+        for status in ('4C8B54243041833A00', '49837A1000'):
+            body += bytes.fromhex(status)
+            if short:
+                body += bytes((0x75, throw - (pc + len(body) + 2)))
+            else:
+                body += bytes.fromhex('0F85') + rel32(throw, pc + len(body) + 6)
+        return body + bytes.fromhex('48898424D8000000')
+
+    def test_converted_result_survives_both_status_checks(self):
+        for short in (False, True):
+            self.assertEqual(V._conversion(self.conversion(short), 400, 890, 216, 512), 423)
+
+    def test_converted_target_or_stack_slot(self):
+        for target, slot in [(889, 216), (890, 208)]:
+            self.assertRaises(ValueError, V._conversion, self.conversion(), 400, target, slot, 512)
+
+    def test_converted_wrong_exception_branches(self):
+        for index in (37, 39, 48, 50):
+            bad = bytearray(self.conversion())
+            bad[index] ^= 1
+            with self.subTest(index=index):
+                self.assertRaises(ValueError, V._conversion, bytes(bad), 400, 890, 216, 512)
+
+    def test_converted_truncated_call(self):
+        for size in (24, 38, 40, 49, 51, 61):
+            self.assertRaises(ValueError, V._conversion, self.conversion()[:size], 400, 890, 216, 512)
+
     def test_static_reference_keeps_class_initialization(self):
         pc = 512
         symbols = dict(owner=1320, boom_class_ensure32=256, field=1512)

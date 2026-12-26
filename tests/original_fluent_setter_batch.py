@@ -267,6 +267,106 @@ class FluentSetters(unittest.TestCase):
         self.inherited()
         self.assertEqual(B._sites(self.selection, self.sources.classes[1], {9, 10}), {})
 
+    def nested(self):
+        child = self.inherited()
+        child['access'] = self.child.access = 32
+        grand = dict(id=3, name='p/Leaf', access=32, method_ids=[], superclass=child['name'],
+                     origin=dict(loader='vanilla-application', sha256='d' * 64))
+        self.leaf = SimpleNamespace(name=grand['name'], access=32, parent=child['name'], methods=[])
+        self.sources.classes.append(grand)
+        self.sources.raw = lambda cls: (self, self.child, self.leaf)[cls['id'] - 1]
+        for uid in (9, 10):
+            self.selection['selected_dispatch_tables'][str(uid)]['rows'].insert(0, dict(receiver=3, target=uid, error=0))
+        return child, grand
+
+    def test_nested_package_receivers(self):
+        self.nested()
+        self.assertEqual(self.group()['request']['direct_method_ids'], [9, 10])
+
+    def test_nested_receiver_cycle(self):
+        child, grand = self.nested()
+        child['superclass'] = self.child.parent = grand['name']
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_nested_receiver_missing_intermediate(self):
+        self.nested()
+        self.selection['selected_dispatch_tables']['10']['rows'].pop()
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_nested_nonpublic_receiver_outside_package(self):
+        _, grand = self.nested()
+        grand['name'] = self.leaf.name = 'other/Leaf'
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_nested_shadowed_declaration(self):
+        _, grand = self.nested()
+        grand['method_ids'].append(17)
+        self.leaf.methods.append(self.methods[1].copy())
+        self.assertIs(self.group()['request'], self.seed)
+
+    def converted(self):
+        self.fields[0].update(name='count', descriptor='I')
+        self.methods[1] = self.method('wrap', 'Lp/Value;', '2a2bb80005b500032ab0')
+        self.methods[2] = self.method('count', 'I', '2a1bb500012ab0')
+        self.forwarded = dict(owner='p/Id', name='of', descriptor='(Ljava/lang/Object;)Lp/Id;', interface=False)
+        helper = dict(self.forwarded, code=dict(bytes=bytes.fromhex('01b0')), access=9)
+        cls = dict(id=2, name='p/Id', access=1, method_ids=[31],
+                   origin=dict(loader='vanilla-application', sha256='c' * 64))
+        self.sources.classes.append(cls)
+        self.factory = SimpleNamespace(name='p/Id', access=1, methods=[helper], code=self.code)
+        self.sources.raw = lambda c: self.factory if c is cls else self
+        self.sources.lookup = lambda loader, name: cls if name == cls['name'] else None
+        info = B.CALLS._method(self.sources, cls, 0, {})[0]
+        self.selection['selected_methods']['31'] = dict(class_id=2, name='of', descriptor=helper['descriptor'],
+                                                        code_sha256=info['Code_SHA256'], source_sha256='c' * 64)
+        self.selection['unprovided_diagnostic_symbols'] = ['boom_m9', 'boom_m10']
+        for uid in (9, 10):
+            site = self.selection['selected_dispatch_sites'][f'boom_batch_call_7_{uid}_182']
+            site['descriptor'] = self.methods[uid-8]['descriptor']
+        target = B.CALLS._method(self.sources, self.sources.classes[1], 1, {})[0]
+        self.stop['target'] = target
+        self.stop['context_location']['member'].update(name='wrap', descriptor=target['descriptor'])
+        self.seed['original_method_roots'] = [dict(target, owner=self.name, loader='vanilla-application')]
+        self.seed['calls'] = [dict(caller=9, opcode=184, PC=2, constant=5, member=self.forwarded.copy(),
+                                  kind='selected', target=31, defining_class=2)]
+        self.seed['compiler_requests'] = B.READERS.REPLAY.requests(self.stop, self.seed)
+
+    def test_converted_reference_and_int(self):
+        self.converted()
+        before = deepcopy(self.seed)
+        plan = self.group()['request']
+        self.assertEqual(self.seed, before)
+        self.assertEqual(plan['direct_method_ids'], [9, 10])
+        self.assertEqual(plan['calls'], before['calls'])
+        first, second = plan['setter_sources']
+        self.assertEqual(first['writes'][0]['conversion'], before['calls'][0])
+        self.assertEqual(second['writes'][0]['field']['descriptor'], 'I')
+
+    def test_converted_missing_selected_helper(self):
+        self.converted()
+        self.selection['selected_methods'].clear()
+        self.assertRaises(ValueError, self.group)
+
+    def test_converted_changed_target(self):
+        self.converted()
+        self.seed['calls'][0]['target'] += 1
+        self.assertRaises(ValueError, self.group)
+
+    def test_converted_wrong_pc(self):
+        self.converted()
+        self.seed['calls'][0]['PC'] += 1
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_converted_wrong_result(self):
+        self.converted()
+        self.fields[2]['descriptor'] = 'Lp/Other;'
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_converted_reject_instance_helper(self):
+        self.converted()
+        self.factory.methods[0]['access'] = 1
+        self.assertRaises(ValueError, self.group)
+
     def test_bounded(self):
         self.assertIs(self.group(1)['request'], self.seed)
         self.assertEqual(self.group(2)['request']['direct_method_ids'], [9, 8])

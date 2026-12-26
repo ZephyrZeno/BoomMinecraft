@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now gets past status effect attribute modifier registration and stops at `MobEffect.withSoundOnAdded`.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server reaches particle type initialization and currently stops at `StreamCodec.dispatch`.
 
 ## Documentation (Chinese)
 
