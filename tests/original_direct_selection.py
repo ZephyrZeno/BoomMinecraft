@@ -287,6 +287,101 @@ class NewInterfaceEntries(unittest.TestCase):
         self.assertRaises(ValueError, self.create)
 
 
+class ConstructorInterfaces(unittest.TestCase):
+    """A fresh constructor, a retained super constructor and two calls through one adapter."""
+
+    def setUp(self):
+        NewInterfaceEntries.setUp(self)
+        direct = DirectSelection()
+        direct.setUp()
+        self.ctors = direct.ctors
+        self.blocks[2] = direct.blocks[2]
+        self.request['original_method_roots'].append(direct.roots[1])
+        self.methods.append(direct.methods[1])
+        bodies = [('2ab9000701002ab90007010060bb000959b7000857ac', [0, 1, 6, 7, 12, 13, 16, 17, 20, 21]),
+                  ('2ab70001b1', [0, 1, 4])]
+        for (code, pcs), method, root in zip(bodies, self.methods, self.request['original_method_roots'], strict=True):
+            digest = sha256(bytes.fromhex(code)).hexdigest()
+            method.update(Code_hex=code, emitted_PCs=pcs, Code_SHA256=digest)
+            root['Code_SHA256'] = digest
+        self.ctors['retired'][0]['original_Code_SHA256'] = self.methods[1]['Code_SHA256']
+        self.methods[1]['assembly_SHA256'] = 'd' * 64
+        self.units[0]['imports'].append('boom_m2')
+        self.units.append(dict(UID=2, complete_COFF_equal=True, imports=['boom_m4'],
+                               assembly=dict(digest=dict(sha256='d' * 64))))
+        self.parent['selected_methods']['4'] = dict(class_id=7, name='<init>', descriptor='()V',
+                                                   source_sha256='e' * 64, code_sha256='f' * 64)
+        for caller, pc, cp, target, owner, cid, kind in [(1, 17, 8, 2, 'Example', 4, 'original-code'),
+                                                        (2, 1, 1, 4, 'Object', 7, 'selected')]:
+            member = dict(owner=owner, name='<init>', descriptor='()V', interface=False)
+            self.request['calls'].append(dict(caller=caller, PC=pc, opcode=183, kind=kind, constant=cp,
+                                              target=target, defining_class=cid, member=member))
+        self.machine = dict(verified=True, complete_COFF_equal=True, units=self.units, original_methods=self.methods,
+                            absent_imports=[self.label], available_imports=['boom_m4'], diagnostic_imports=[],
+                            linked=False, executed=False, diagnostic_replacements_required=['boom_m1', 'boom_m2'])
+        self.plan = D._load('original-method-call-plan')
+
+    def create(self):
+        # Inject the two source discovery results. Replay the Code, object inputs,
+        # receiver tables, retirements and construction of the patch together.
+        modules = {'original-ready-batch': self.ready, 'original-method-call-plan': self.plan}
+        load_module = D._load
+        with (patch.object(D, '_load', side_effect=lambda name: modules.get(name) or load_module(name)),
+              patch.object(self.ready.ADAPTERS, 'select', return_value=self.proposal),
+              patch.object(self.plan, '_original_calls', return_value=self.request['calls'])):
+            return D.create_with_constructor_interfaces(
+                'base', self.request, self.methods, self.blocks, ordinary=self.ordinary, constructors=self.ctors,
+                read=lambda _: self.parent, sources=self.sources, machine=self.machine)
+
+    def test_mixed_calls_share_one_adapter_and_preserve_receivers(self):
+        before = deepcopy(self.parent)
+        delta, proof = self.create()
+        self.assertEqual(self.parent, before)
+        current = D.PATCH.restore(delta, read=lambda _: self.parent)
+        self.assertEqual(current['selected_dispatch_tables'], before['selected_dispatch_tables'])
+        self.assertEqual(set(current['selected_methods']), {'1', '2', '4'})
+        self.assertEqual(proof['adapters']['unit']['exports'], [self.label])
+        self.assertEqual([(c['caller'], c['PC'], c['label']) for c in proof['calls']],
+                         [(1, 1, self.label), (1, 7, self.label), (1, 17, 'boom_m2'), (2, 1, 'boom_m4')])
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_missing_constructor_retirement(self):
+        self.ctors['retired'].clear()
+        self.assertRaises(ValueError, self.create)
+
+    def test_unavailable_super_constructor(self):
+        self.machine['available_imports'].clear()
+        self.assertRaises(ValueError, self.create)
+
+    def test_missing_peer_import(self):
+        self.units[0]['imports'].remove('boom_m2')
+        self.assertRaises(ValueError, self.create)
+
+    def test_unknown_diagnostic_dependency(self):
+        self.machine['diagnostic_imports'].append('boom_m9')
+        self.assertRaises(ValueError, self.create)
+
+    def test_missing_repeated_interface_call(self):
+        self.request['verified_interface_calls'].pop()
+        self.assertRaises(ValueError, self.create)
+
+    def test_changed_error_receiver(self):
+        self.request['verified_interface_calls'][1]['error_rows'][0]['error'] = 1
+        self.assertRaises(ValueError, self.create)
+
+    def test_duplicate_instruction_across_call_kinds(self):
+        self.request['calls'][2]['PC'] = 7
+        self.assertRaises(ValueError, self.create)
+
+    def test_constructor_descriptor_mismatch(self):
+        self.parent['selected_methods']['4']['descriptor'] = '(I)V'
+        self.assertRaises(ValueError, self.create)
+
+    def test_wrong_constructor_assembly(self):
+        self.units[1]['assembly']['digest']['sha256'] = 'e' * 64
+        self.assertRaises(ValueError, self.create)
+
+
 class RetainedVirtualEntries(unittest.TestCase):
     """An inherited accessor followed by an invokevirtual on a final class."""
 

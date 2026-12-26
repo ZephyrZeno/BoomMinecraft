@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 原生服务端进入状态效果的音效设置（v1458）
+
+接入 `MobEffect.addAttributeModifier` 和 `MobEffect.AttributeTemplate` 构造器后，在三个独立目录以 `nogui` 启动原版服务端。三次都越过原先的调用位置，`MobEffects` 静态初始化从字节码偏移 28 推进到 831。在这里，`BadOmenMobEffect` 调用继承的 `MobEffect.withSoundOnAdded`，命中诊断行 58895，退出码为 86。三次就绪类数为 3,610、3,608 和 3,610。未超时，未读取账号文件。原版 `Main` 尚未正常返回，服务端未就绪，未创建世界。
+
+程序选入 118,734 个原版方法，复用 1,916 个目标文件，替换 4 个并新增 3 个。已核对 476 个组件、140,987 处栈保护和 3,024,263 处地址引用。[构造器与接口调用检查](IMPLEMENTATION.md)记录了这批代码的验证范围。
+
+自动翻译器根据三次停点生成了 `withSoundOnAdded` 和三个候选方法的汇编。四个目标文件均通过比对。当前所需方法引用的 `Optional.of` 和音效字段映射已具备，尚未链接或执行这批新代码。
+
 ## 原生服务端进入状态效果的属性修饰符注册（v1457）
 
 将 `Attribute.setSyncable` 和 `Attribute.setSentiment` 一起链接后，在三个隔离目录分别启动 Windows x64 原生服务端。三次均以 `nogui` 进入原版 `Main`，通过 `Attributes` 初始化，在 `MobEffect.addAttributeModifier` 的入口退出，退出码均为 86。三次就绪类数分别为 3,599、3,599 和 3,598。未超时，未读取账号文件。服务端尚未就绪，未创建世界。

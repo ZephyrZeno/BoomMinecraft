@@ -1,5 +1,13 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 同批接入构造器与接口调用（v1458）
+
+`MobEffect.addAttributeModifier` 会创建 `MobEffect.AttributeTemplate` 并调用 `Map.put`。这需要同时替换普通方法和构造器的诊断入口，补入接口调用入口，并复用已有分派表。[选择工具](../scripts/original-direct-selection.py) 的 `create_with_constructor_interfaces` 将这些变更写进同一份可还原的补丁。
+
+工具从原版字节码重新核对调用位置、构造器签名和目标，要求已提供的父构造器可以直接调用。相同的接口符号只生成一个入口，保留每个调用位置，逐项核对接收类和错误记录。本轮沿用 `Map.put` 的 1,812 行分派记录。
+
+链接后，逐一核对了 `MobEffects` 中 11 处调用、两个新方法的 9 处调用，以及一次字段读取和三次字段写入所用的地址映射。10 项[新增测试](../tests/original_direct_selection.py)覆盖共享入口、重复位置、缺失依赖、接收类错误行及构造器不匹配等情形。专项测试 1,116 项、回归测试 6,905 项均通过。
+
 ## 在最终程序中验证继承字段写入（v1457）
 
 `Attributes` 初始化期间，`RangedAttribute` 继承了 `Attribute.setSyncable(boolean)`。两个接收类共享同一段方法代码，字段在各自对象中的位置却可能不同。这一批的原版布局如下，偏移从对象数据区起点计算。
