@@ -81,22 +81,13 @@ def _indexed_reader(sources, selected, method, raw, body):
     return edge['kind'] == 'selected' and str(edge['target']) in selected
 
 
-def _indexed_readers(sources, selection, stop, seed, limit):
-    """Add small implementations on compatible receivers of a retained class table."""
-    if len(seed.get('virtual_sites', ())) != 1 or limit < 2:
-        return None
-    site, = seed['virtual_sites']
-    member = site['member']
-    if (not site['table_selected'] or not site.get('inherited') or member['interface']
-            or member['name'] != 'get' or member['descriptor'] != '(I)Ljava/lang/Object;'):
-        return None
-    constraint = site['inherited']['symbolic_owner']
+def _retained_declarations(sources, selection, groups, constraint):
+    """Find pending implementations declared by a compatible receiver with an installed layout."""
     pending = set(selection.get('unprovided_diagnostic_symbols', ()))
     states = {s['class_id']: s for s in selection.get('selected_classes', ()) if not s['diagnostic']}
     selected = selection['selected_methods']
-    batch = ENTRY.DIAG.BATCH
-    extra = {}
-    for group in seed['dispatch_sources']:
+    seen = set()
+    for group in groups:
         uid = group['UID']
         if group['status'] != 'retained' or f'boom_m{uid}' not in pending or str(uid) in selected:
             continue
@@ -111,11 +102,26 @@ def _indexed_readers(sources, selection, stop, seed, limit):
                     and typ['name'] == cls['name'] == state['name']
                     and typ['defining_loader'] == cls['origin']['loader']
                     and typ['source_sha256'] == state['source_sha256'] == cls['origin']['sha256']
-                    and uid not in extra and cls['method_ids'].count(uid) == 1,
-                    'Different indexed reader class or method')
-            item, raw, body = batch.Q.B._method(sources, cls, cls['method_ids'].index(uid), selected)
-            if _indexed_reader(sources, selected, item, raw, body):
-                extra[uid] = item
+                    and uid not in seen and cls['method_ids'].count(uid) == 1,
+                    'Different retained receiver class or method')
+            seen.add(uid)
+            yield ENTRY.DIAG.BATCH.Q.B._method(sources, cls, cls['method_ids'].index(uid), selected)
+
+
+def _indexed_readers(sources, selection, stop, seed, limit):
+    """Add small implementations on compatible receivers of a retained class table."""
+    if len(seed.get('virtual_sites', ())) != 1 or limit < 2:
+        return None
+    site, = seed['virtual_sites']
+    member = site['member']
+    if (not site['table_selected'] or not site.get('inherited') or member['interface']
+            or member['name'] != 'get' or member['descriptor'] != '(I)Ljava/lang/Object;'):
+        return None
+    batch = ENTRY.DIAG.BATCH
+    constraint = site['inherited']['symbolic_owner']
+    candidates = _retained_declarations(sources, selection, seed['dispatch_sources'], constraint)
+    extra = {item['UID']: item for item, raw, body in candidates
+             if _indexed_reader(sources, selection['selected_methods'], item, raw, body)}
     if not extra:
         return None
     readers = sorted(extra)[:limit - 1]
@@ -133,6 +139,72 @@ def _indexed_readers(sources, selection, stop, seed, limit):
             'Indexed reader expansion changed the receiver table or its targets')
     plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
                 indexed_readers=dict(site=site['site'], methods=readers, execution_inferred=False))
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
+def _int_forwarder(item, raw, body):
+    """Recognize a no-argument int query delegated through one instance field."""
+    if (item['descriptor'] != '()I' or not item['access'] & 1 or item['access'] & 0x52a
+            or not body or body['handlers']):
+        return None
+    code = body['bytes']
+    if len(code) != 8 or code[:2] != b'\x2a\xb4' or code[4] != 182 or code[7] != 172:
+        return None
+    field = raw.member(int.from_bytes(code[2:4], 'big'))
+    call = raw.member(int.from_bytes(code[5:7], 'big'))
+    if (field['owner'] == raw.name and field['descriptor'] == 'L' + call['owner'] + ';'
+            and call == dict(owner=call['owner'], name=item['name'], descriptor='()I', interface=False)):
+        return call
+    return None
+
+
+def _int_forwarders(sources, selection, stop, seed, limit):
+    """Compile compatible forwarding overrides while keeping every virtual call and error row."""
+    target = stop['target']
+    if (limit < 2 or target['descriptor'] != '()I' or target['Code_length'] != 8
+            or len(seed.get('virtual_sites', ())) != 1):
+        return None
+    site, = seed['virtual_sites']
+    if not site['table_selected'] or not site.get('inherited') or site['member']['interface']:
+        return None
+    batch = ENTRY.DIAG.BATCH
+    cls = sources.classes[target['ClassID']]
+    require(cls['method_ids'].count(target['UID']) == 1, 'Ambiguous forwarding method')
+    actual, raw, body = batch.Q.B._method(sources, cls, cls['method_ids'].index(target['UID']),
+                                         selection['selected_methods'])
+    require(actual == target, 'Changed forwarding method')
+    if _int_forwarder(actual, raw, body) != site['member']:
+        return None
+    constraint = site['inherited']['symbolic_owner']
+    calls = {target['UID']: site['member']}
+    extra = {}
+    for item, raw, body in _retained_declarations(sources, selection, seed['dispatch_sources'], constraint):
+        member = _int_forwarder(item, raw, body)
+        if member and item['name'] == target['name']:
+            extra[item['UID']] = item
+            calls[item['UID']] = member
+    if not extra:
+        return None
+    peers = sorted(extra)[:limit - 1]
+    try:
+        plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                               include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True,
+                               extra_roots=[extra[uid] for uid in peers])
+    except batch.Q.BatchLimitExceeded:
+        return None
+    ids = [target['UID'], *peers]
+    if (plan['direct_method_ids'] != ids or plan['additional_virtual_ids'] or plan['deferred_UIDs']
+            or any(not s['table_selected'] for s in plan['virtual_sites'])):
+        return None
+    expected = [dict(row, status='direct') if row['UID'] in peers else row
+                for row in seed['dispatch_sources']]
+    require(not plan['dispatch_rows_pruned'] and plan['virtual_sites'][:1] == [site]
+            and plan['dispatch_sources'][:len(expected)] == expected
+            and [(c['caller'], c['PC'], c['opcode'], c['member']) for c in plan['calls']]
+            == [(uid, 4, 182, calls[uid]) for uid in ids], 'Changed int forwarding dispatch')
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                int_forwarders=dict(site=site['site'], methods=peers, execution_inferred=False))
     plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
     return plan
 
@@ -1045,6 +1117,9 @@ def _group_methods(sources, selection, result, read_class, limit):
         batch = _indexed_readers(sources, selection, stop, seed, limit)
         if batch is not None:
             return _expanded(result, batch, 'indexed-readers', limit)
+        batch = _int_forwarders(sources, selection, stop, seed, limit)
+        if batch is not None:
+            return _expanded(result, batch, 'int-forwarders', limit)
     if (limit > 1 and not seed['calls'] and target.get('name') == 'hasNext'
             and target['descriptor'] == '()Z' and not target['access'] & 0x50a):
         batch = _iterator_companion(sources, selection, stop, limit)

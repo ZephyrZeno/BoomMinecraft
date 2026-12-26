@@ -47,9 +47,10 @@ class RuntimeBatch(unittest.TestCase):
                    complete_byte_stream_digest_equal=True)
         self.reports = [report(rom), report(row('fields', 'b', 'new-b'))]
 
-    def build(self):
+    def build(self, trace_symbols=()):
         return M.compose(self.bank, self.history, self.guard, self.early, self.slots, self.reports,
-                         parent='current', pe='image', namespace='next', selection='patch', runtime=obj('runtime'))
+                         parent='current', pe='image', namespace='next', selection='patch', runtime=obj('runtime'),
+                         trace_symbols=trace_symbols)
 
     def test_append_and_rebind_with_earlier_methods_still_present(self):
         snapshot = deepcopy(dict(early=self.early, bank=self.bank, reports=self.reports))
@@ -169,3 +170,28 @@ class RuntimeBatch(unittest.TestCase):
     def test_unrequested_body_cannot_add_a_method(self):
         self.early['owners']['boom_m9_body'] = [obj('m')]
         self.assertRaisesRegex(ValueError, 'method body owner', self.build)
+
+    def test_trace_rebinds_retained_initializer_and_table(self):
+        self.early['owners'].update(boom_m9_body=[obj('m')], boom_batch_vtable7=[obj('b')])
+        previous = list(self.early['imports'])
+        result = self.build(['boom_m9_body', 'boom_batch_vtable7'])
+        self.assertEqual(result['owners']['boom_m9_body'], obj('m'))
+        self.assertEqual(result['owners']['boom_batch_vtable7'], obj('new-b'))
+        self.assertEqual(self.early['imports'], previous)
+
+    def test_trace_requires_every_requested_symbol(self):
+        self.assertRaisesRegex(ValueError, 'ownership coverage', self.build, ['boom_class9'])
+
+    def test_trace_does_not_admit_unrelated_names(self):
+        self.early['owners'].update(boom_class9=[obj('m')], boom_class10=[obj('m')])
+        self.assertRaisesRegex(ValueError, 'method body owner', self.build, ['boom_class9'])
+
+    def test_trace_keeps_method_and_body_together(self):
+        self.early['owners'].update(boom_m9=[obj('m')], boom_m9_body=[obj('e')])
+        self.assertRaisesRegex(ValueError, 'method body owner', self.build, ['boom_m9', 'boom_m9_body'])
+        self.early['imports'].append('boom_m9')
+        self.assertRaisesRegex(ValueError, 'method body owner', self.build, ['boom_m9_body'])
+
+    def test_trace_still_requires_one_physical_owner(self):
+        self.early['owners']['boom_m9_body'] = [obj('m'), obj('e')]
+        self.assertRaisesRegex(ValueError, 'one symbol owner', self.build, ['boom_m9_body'])

@@ -926,6 +926,101 @@ class IteratorLoop(unittest.TestCase):
         self.assertRaises(ValueError, self.base.expand)
 
 
+class IntForwarders(unittest.TestCase):
+    def setUp(self):
+        self.batch = M.ENTRY.DIAG.BATCH
+        self.source = SimpleNamespace(classes={}, types={})
+        self.sel = dict(selected_methods={}, selected_classes=[], unprovided_diagnostic_symbols=[])
+        self.items, self.members = {}, {}
+        self.code = dict(bytes=bytes.fromhex('2ab40001b60002ac'), handlers=[])
+        for cid, uid in [(1, 11), (5, 17), (6, 18)]:
+            name, owner = f'Class{cid}', f'Delegate{cid}'
+            self.source.classes[cid] = dict(id=cid, name=name, method_ids=[uid],
+                                            origin=dict(loader='app', sha256=name))
+            self.source.types[cid] = dict(id=cid, name=name, ancestors=[2], defining_loader='app',
+                                          source_sha256=name, kind=1)
+            self.sel['selected_classes'].append(dict(class_id=cid, name=name, diagnostic=None, source_sha256=name))
+            self.sel['unprovided_diagnostic_symbols'].append(f'boom_m{uid}')
+            self.members[cid] = {1: dict(owner=name, descriptor=f'L{owner};'),
+                                 2: dict(owner=owner, name='count', descriptor='()I', interface=False)}
+            item = dict(UID=uid, ClassID=cid, Code_length=8, access=1, name='count', descriptor='()I')
+            raw = SimpleNamespace(name=name, member=self.members[cid].__getitem__)
+            self.items[cid] = item, raw, deepcopy(self.code)
+        self.site = dict(site='query', member=self.members[1][2], inherited=dict(symbolic_owner=2),
+                         table_selected=True, error_rows=[dict(receiver=9, error=14)])
+        self.seed = dict(virtual_sites=[self.site], dispatch_sources=[
+            dict(UID=18, status='retained', receivers=[6]), dict(UID=17, status='retained', receivers=[5])])
+        self.stop = dict(target=self.items[1][0], actual_build='program', actual_PE='image', actual_observation='run')
+
+    def expand(self, limit=3, *, modify=None):
+        def partition(*args, extra_roots, **kwargs):
+            roots = [self.stop['target'], *extra_roots]
+            ids = [r['UID'] for r in roots]
+            out = deepcopy(self.seed)
+            for group in out['dispatch_sources']:
+                if group['UID'] in ids:
+                    group['status'] = 'direct'
+            out.update(direct_method_ids=ids, additional_virtual_ids=[], deferred_UIDs=[], dispatch_rows_pruned=False,
+                       calls=[dict(caller=r['UID'], PC=4, opcode=182, member=self.members[r['ClassID']][2])
+                              for r in roots])
+            if modify:
+                modify(out)
+            return out
+
+        with patch.object(self.batch.Q.B, '_method', side_effect=lambda _, cls, *args: self.items[cls['id']]), \
+                patch.object(self.batch, 'partition', side_effect=partition), \
+                patch.object(M.ENTRY.DIAG.REPLAY, 'requests', side_effect=lambda _, p: p['direct_method_ids']):
+            return M._int_forwarders(self.source, self.sel, self.stop, self.seed, limit)
+
+    def test_retains_receivers_and_uses_stable_method_order(self):
+        before = deepcopy(self.seed)
+        plan = self.expand()
+        self.assertEqual(plan['compiler_requests'], [11, 17, 18])
+        self.assertEqual(plan['int_forwarders'], dict(site='query', methods=[17, 18], execution_inferred=False))
+        self.assertEqual(plan['virtual_sites'], [self.site])
+        self.assertEqual(before, self.seed)
+
+    def test_budget_preserves_remaining_diagnostics(self):
+        self.assertIsNone(self.expand(limit=1))
+        plan = self.expand(limit=2)
+        self.assertEqual(plan['compiler_requests'], [11, 17])
+        self.assertEqual(plan['dispatch_sources'][0], self.seed['dispatch_sources'][0])
+
+    def test_skips_complex_and_synchronized_implementations(self):
+        self.items[5][2]['bytes'] = bytes.fromhex('2ab40001b60002b60003ac')
+        self.items[6][0]['access'] |= 0x20
+        self.assertIsNone(self.expand())
+
+    def test_requires_exact_instance_field_and_query(self):
+        self.members[5][1]['owner'] = 'Other'
+        self.members[6][1]['descriptor'] = 'LWrong;'
+        self.assertIsNone(self.expand())
+        self.members[5][1]['owner'] = 'Class5'
+        self.members[5][2]['name'] = 'different'
+        self.assertIsNone(self.expand())
+
+    def test_anchor_requires_original_instructions_without_handlers(self):
+        self.items[1][2]['handlers'] = [{}]
+        self.assertIsNone(self.expand())
+        self.items[1][2].update(bytes=bytes.fromhex('2ab40001b80002ac'), handlers=[])
+        self.assertIsNone(self.expand())
+
+    def test_skips_unrelated_and_already_selected_methods(self):
+        self.source.types[5]['ancestors'] = [4]
+        self.sel['selected_methods']['18'] = {}
+        self.assertIsNone(self.expand())
+
+    def test_new_virtual_table_or_dependency_preserves_single_request(self):
+        self.assertIsNone(self.expand(modify=lambda p: p['virtual_sites'].append(dict(table_selected=False))))
+        self.assertIsNone(self.expand(modify=lambda p: p['additional_virtual_ids'].append(12)))
+
+    def test_rejects_changed_receivers_and_call_position(self):
+        with self.assertRaises(ValueError):
+            self.expand(modify=lambda p: p['dispatch_sources'][0]['receivers'].clear())
+        with self.assertRaises(ValueError):
+            self.expand(modify=lambda p: p['calls'][1].update(PC=5))
+
+
 class IndexedReads(unittest.TestCase):
     def setUp(self):
         self.batch = M.ENTRY.DIAG.BATCH

@@ -70,7 +70,8 @@ def _verify_report(report, parent, pe, namespace, selection):
             'Component proof belongs to a different Main batch')
 
 
-def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe, namespace, selection, runtime):
+def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe, namespace, selection, runtime,
+            trace_symbols=()):
     """Resolve all physical slots in one pass without hard-coded role counts or IDs."""
     objects, required = _current_roles(bank, updates)
     require(guard['objects'] == objects, 'Runtime history does not reach the guarded parent')
@@ -111,17 +112,23 @@ def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe,
     positions = _index(provisional['objects'])
     owners, imports = {}, {}
     requests = set(prepared['imports']).union(prepared['exported'])
-    # Retained Java calls can also pin the guarded method's implementation.
-    # That internal body has no separate import in the new caller.
-    for name in prepared['owners'].keys() - requests:
-        method = name.removesuffix('_body')
-        require(method != name and method.startswith('boom_m') and method[6:].isdecimal()
-                and method in requests and method not in prepared['runtime']
-                and prepared['owners'][method] == prepared['owners'][name],
-                'Invalid retained method body owner')
-    require(requests <= prepared['owners'].keys()
+    # The original caller plan can require symbols that the added objects never
+    # import, including an enclosing <clinit> body with no separate entry.
+    traced = set(trace_symbols)
+    required_symbols = requests | traced
+    require(required_symbols <= prepared['owners'].keys()
             and set(prepared['runtime']) <= set(prepared['imports']) - set(prepared['exported']),
             'Provisional ownership coverage changed')
+    for name in prepared['owners'].keys() - requests:
+        method = name.removesuffix('_body')
+        if name in traced and (method == name or method not in required_symbols):
+            continue
+        # A retained Java entry and its guarded implementation must still
+        # resolve to the same object, including when both are trace symbols.
+        require(method != name and method.startswith('boom_m') and method[6:].isdecimal()
+                and method in required_symbols and method not in prepared['runtime']
+                and prepared['owners'][method] == prepared['owners'][name],
+                'Invalid retained method body owner')
     for name, matches in prepared['owners'].items():
         require(isinstance(matches, list) and len(matches) == 1, 'Expected exactly one symbol owner')
         owner = matches[0]
