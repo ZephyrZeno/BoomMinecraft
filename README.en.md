@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server completes `MobEffects` initialization and stops while registering block states for the chiseled bookshelf.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now registers block states for the chiseled bookshelf and stops at the torch constructor callback.
 
 ## Documentation (Chinese)
 

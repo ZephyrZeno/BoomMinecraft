@@ -92,6 +92,127 @@ class InitializerBatch(unittest.TestCase):
         return M.initializer_batch(self.sources, self.selection, self.stop, self.text,
                                    self.namespace, max_methods=limit)
 
+    def binary_factories(self):
+        self.descriptor = '()Ljava/util/function/BiFunction;'
+        self.handle['descriptor'] = '(LP;LQ;)V'
+        for item in self.plans.values():
+            item.update(factory_descriptor=self.descriptor, interface={'name': 'java/util/function/BiFunction'},
+                        instantiated_arguments=['LP;', 'LQ;'], implementation_arguments=['LP;', 'LQ;'],
+                        sam_descriptor='(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;')
+            item['implementation']['descriptor'] = self.handle['descriptor']
+
+    def test_binary_initializers_preserve_order_and_budget(self):
+        self.binary_factories()
+        self.prefix(1, b'\xb8\x00\x02\x57')
+        self.prefix(2, b'\x03\x57')
+        result = self.batch(limit=8)
+        self.assertEqual(result['requests'], [[1, 7], [2, 7]])
+        self.assertEqual(result['generated_method_count'], 6)
+        self.assertEqual([(row['observed'], row['operation']['pc']) for row in result['factories']],
+                         [(True, 4), (False, 2)])
+        self.assertFalse(result['execution_inferred'])
+        self.assertFalse(result['compiler_requests'])
+
+    def test_binary_single_factory_uses_existing_constructor(self):
+        self.binary_factories()
+        self.assertIsNone(self.batch(limit=3))
+        result = M.initializer_batch(self.sources, self.selection, self.stop, self.text,
+                                     self.namespace, max_methods=3, include_single=True)
+        self.assertEqual(result['requests'], [[1, 7]])
+        self.assertEqual(result['factories'][0]['binding'], self.plans[1]['implementation_member'])
+        self.assertEqual(result['generated_method_count'], 3)
+
+    def test_binary_incompatible_argument_or_target_is_skipped(self):
+        self.binary_factories()
+        for change in (dict(instantiated_arguments=['LQ;', 'LP;']),
+                       dict(instantiated_arguments=['LP;']),
+                       dict(instantiated_result='LFirst;')):
+            with self.subTest(change=change), patch.dict(self.plans[2], change):
+                self.assertEqual(self.batch()['requests'], [[1, 7], [3, 7]])
+        del self.selected['22']
+        self.assertEqual(self.batch()['requests'], [[1, 7], [3, 7]])
+
+    def test_binary_initializer_excludes_non_reference_adaptations(self):
+        self.binary_factories()
+        for change in (dict(instantiated_arguments=['LP;']),
+                       dict(implementation_arguments=['LP;', 'I']),
+                       dict(constructor_unbox={'argument': 2}),
+                       dict(sam_descriptor='(Ljava/lang/Object;)Ljava/lang/Object;'),
+                       dict(captures=['LP;'])):
+            with self.subTest(change=change), patch.dict(self.plans[1], change):
+                self.assertIsNone(self.batch())
+
+    def nested_factories(self):
+        self.binary_factories()
+        methods = dict(name='factory', descriptor='()V', access=0x100a)
+        wrappers = {}
+        for i, plan in self.plans.items():
+            host = self.classes[i]
+            code = self.selected[str(10+i)]
+            code['name'] = methods['name']
+            plan['source_instruction'].update(methods)
+            outer = dict(name='<clinit>', method=100+i, descriptor='()V', code_sha256='e'*64)
+            self.selected[str(100+i)] = dict(outer, class_id=i, source_sha256=host['origin']['sha256'])
+            target = dict(methods, method=10+i, class_id=i, class_sha256=host['origin']['sha256'],
+                          code_sha256=code['code_sha256'])
+            contract = dict(rule=M.CAPTURED.CTOR.F.BASE.C.RULE, host=plan['host'], source_instruction=outer,
+                            implementation_member=target, implementation=dict(reference_kind=6),
+                            binding_label=f'boom_batch_call_{i}_8_186', captures=[], constant=8)
+            wrappers[i] = contract
+            self.namespace['all_normal_additions'].append(dict(type_id=50+i, contract=contract))
+
+        def raw(host):
+            result = self.raw(host)
+            if host['id']:
+                result.methods = [methods]
+            return result
+
+        self.sources.raw = raw
+        mock = patch.object(M.CAPTURED.CTOR.F.BASE.C, 'site', lambda src, host, cp: wrappers[host['id']])
+        mock.start()
+        self.addCleanup(mock.stop)
+        self.stop['caller'] = self.location(1, 0)
+        self.stop['initializer_callback'] = dict(type_id=51, label=wrappers[1]['binding_label'],
+            initializer=wrappers[1]['source_instruction'], implementation=11, execution_inferred=False)
+
+    def test_binary_nested_retains_each_wrapper_and_own_constructor_types(self):
+        self.nested_factories()
+        self.plans[2].update(instantiated_arguments=['LR;', 'LS;'], implementation_arguments=['LR;', 'LS;'])
+        self.plans[2]['implementation']['descriptor'] = '(LR;LS;)V'
+        handles = {p['host']['name']: p['implementation'] for p in self.plans.values()}
+        with patch.object(M.CAPTURED.M.C, 'handle', lambda raw, cp: handles[raw.name]):
+            group = self.batch()
+        self.assertEqual(group['requests'], [[1, 7], [2, 7], [3, 7]])
+        self.assertEqual([(f['initializer_callback']['type_id'], f['callback_method']['UID'], f['observed'])
+                          for f in group['factories']], [(51, 11, True), (52, 12, False), (53, 13, False)])
+        self.assertEqual(group['factories'][1]['contract']['instantiated_arguments'], ['LR;', 'LS;'])
+
+    def test_binary_nested_requires_matching_observed_wrapper(self):
+        self.nested_factories()
+        with patch.dict(self.stop['initializer_callback'], type_id=52), self.assertRaises(ValueError):
+            self.batch()
+        del self.stop['initializer_callback']
+        self.assertIsNone(self.batch())
+
+    def test_binary_nested_skips_missing_wrappers_and_bound_factories(self):
+        self.nested_factories()
+        rows = self.namespace['all_normal_additions']
+        del rows[1]
+        self.assertEqual(self.batch()['requests'], [[1, 7], [3, 7]])
+        rows.append(dict(contract=dict(binding_label=self.plans[3]['binding_label'])))
+        self.assertIsNone(self.batch())
+
+    def test_binary_nested_rejects_ambiguous_or_stale_enclosing_initializer(self):
+        self.nested_factories()
+        rows = self.namespace['all_normal_additions']
+        rows.append(deepcopy(rows[1]))
+        with self.assertRaises(ValueError):
+            self.batch()
+        rows.pop()
+        self.selected['102']['code_sha256'] = '0'*64
+        with self.assertRaises(ValueError):
+            self.batch()
+
     def prefix(self, cid, raw):
         self.bodies[cid] = raw + self.bodies[cid]
         digest = sha256(self.bodies[cid]).hexdigest()

@@ -113,6 +113,72 @@ class Batch(unittest.TestCase):
             self.assertEqual(trace['emitted_PCs'], [0, 3, 6, 11])
             self.assertEqual((trace['sites'][0]['PC'], trace['sites'][0]['end_PC']), (6, 11))
 
+    def nested_plan(self):
+        outer_body = b'\xba\x00\x08\x00\x00\xb1'
+        self.namespace['all_normal_additions'] = []
+        body = dict(name='factory', descriptor='()V', access=0x100a)
+        for i, record in enumerate(self.records):
+            contract = record['contract']
+            item = self.items[1-i]
+            origin = contract['source_instruction']
+            code = self.selection['selected_methods'][str(10+i)]
+            code.update(body)
+            origin.update(body, code_sha256=code['code_sha256'])
+            contract.update(factory_descriptor='()Ljava/util/function/BiFunction;',
+                            interface=dict(name='java/util/function/BiFunction'),
+                            instantiated_arguments=['LP;', 'LQ;'], implementation_arguments=['LP;', 'LQ;'],
+                            sam_descriptor='(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;')
+            contract['implementation']['descriptor'] = '(LP;LQ;)V'
+            self.bindings[str(20+i)]['Q'] = 9
+            self.classes[i]['method_ids'].append(100+i)
+            site = dict(method=100+i, name='<clinit>', descriptor='()V', pc=0,
+                        code_sha256=sha256(outer_body).hexdigest())
+            self.selection['selected_methods'][str(100+i)] = dict(site, class_id=i, source_sha256=code['source_sha256'])
+            label = f'boom_batch_call_{i}_8_186'
+            target = dict(body, class_id=i, method=10+i, code_sha256=code['code_sha256'])
+            wrapper = dict(host=contract['host'], binding_label=label, constant=8, source_instruction=site,
+                           implementation_member=target, implementation=dict(reference_kind=6), captures=[])
+            self.namespace['all_normal_additions'].append(dict(type_id=15+i, contract=wrapper,
+                methods=[dict(id=60+3*i+j) for j in range(3)], object_constructor=dict(method=5)))
+            item.update(callback_method=dict(body, ClassID=i, UID=10+i, Code_SHA256=code['code_sha256']),
+                        initializer_callback=dict(type_id=15+i, label=label, initializer=site,
+                                                  implementation=10+i, execution_inferred=False))
+
+        def source(data):
+            return SimpleNamespace(name=data.decode(), methods=[body, dict(name='<clinit>', descriptor='()V')],
+                                   code=lambda method: dict(bytes=self.body if method == body else outer_body))
+        mock = patch.object(K.ABI.SOURCE.C.I, 'Source', source)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def prepare_nested(self):
+        return K.prepare_initializers(self.batch, self.records, self.dispatch, self.classes,
+                                      lambda host: host['name'].encode(), self.selection, self.bindings,
+                                      namespace=self.namespace)
+
+    def test_binary_nested_paths_match_receivers_in_declaration_order(self):
+        self.nested_plan()
+        plan = self.prepare_nested()
+        self.assertEqual([(p['outer']['type_id'], p['enclosing']['UID']) for p in plan['enclosing']],
+                         [(15, 100), (16, 101)])
+        self.assertEqual([t['UID'] for t in plan['traces']], [10, 11])
+        self.assertTrue({'boom_batch_call_1_8_186', 'boom_t9', 'boom_m61_body', 'boom_m101_body',
+                         'boom_lambda_failure_root15'} <= set(plan['symbols']))
+        for parents in ([], plan['enclosing'][::-1]):
+            with self.subTest(parents=len(parents)), self.assertRaises(ValueError):
+                K.verify_initializers(SimpleNamespace(frames=[]), dict.fromkeys(plan['symbols']),
+                                      dict(plan, enclosing=parents), {}, None, self.records, None,
+                                      self.bindings, self.dispatch)
+
+    def test_binary_nested_paths_reject_wrong_wrappers_and_stale_code(self):
+        self.nested_plan()
+        for change in (dict(type_id=15), dict(implementation=10), dict(execution_inferred=True)):
+            with patch.dict(self.items[0]['initializer_callback'], change), self.assertRaises(ValueError):
+                self.prepare_nested()
+        self.selection['selected_methods']['101']['code_sha256'] = '0'*64
+        with self.assertRaises(ValueError):
+            self.prepare_nested()
+
     def test_nonzero_site_rejects_changed_opcode_constant_or_offset(self):
         self.set_prefix()
         for change in (dict(pc=0), dict(next=5), dict(opcode=184), dict(operand=dict(Constant=8))):

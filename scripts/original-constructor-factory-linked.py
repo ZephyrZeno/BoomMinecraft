@@ -71,6 +71,25 @@ def _initializer(stop, namespace):
     return outer
 
 
+def _enclosing_trace(outer, host, raw, selected, wanted):
+    plan = outer['contract']
+    origin = plan['source_instruction']
+    uid = origin['method']
+    row = dict(caller=uid, PC=origin['pc'], end_PC=origin['pc'] + 5, opcode=186,
+               label=plan['binding_label'], factory=outer['methods'][1]['id'])
+    trace = _trace(host, raw, uid, [row], plan['constant'], selected[str(uid)])
+    wanted.update(['boom_class' + str(host['id']), f'boom_m{uid}_body'])
+    _receiver_symbols(outer, wanted)
+    return trace
+
+
+def _receiver_symbols(record, wanted):
+    key = str(record['type_id'])
+    wanted.update([record['contract']['binding_label'], 'boom_class' + key, 'boom_lambda_failure_root' + key])
+    for uid, name in _targets(record):
+        wanted.update([f'boom_m{uid}', f'boom_m{uid}_body', name])
+
+
 def prepare(stop, namespace, record, dispatch, host, blob, selection, bindings):
     """Derive the map symbols and original call sites for a constructor factory."""
     plan, site = record['contract'], stop['site']
@@ -120,25 +139,13 @@ def prepare(stop, namespace, record, dispatch, host, blob, selection, bindings):
         name = desc[1:-1] if desc.startswith('L') else desc
         wanted.add('boom_t' + str(bindings[name]))
     outer = None if helper else _initializer(stop, namespace)
-    enclosing = None
-    if outer:
-        p = outer['contract']
-        op = p['source_instruction']
-        uid = op['method']
-        row = dict(caller=uid, PC=op['pc'], end_PC=op['pc'] + 5, opcode=186,
-                   label=p['binding_label'], factory=outer['methods'][1]['id'])
-        enclosing = _trace(host, raw, uid, [row], p['constant'], selected[str(uid)])
-        wanted.update(['boom_class' + str(host['id']), f'boom_m{uid}_body'])
-    for rec in [record] + ([outer] if outer else []):
-        key = str(rec['type_id'])
-        wanted.update([rec['contract']['binding_label'], 'boom_class' + key, 'boom_lambda_failure_root' + key])
-        for uid, name in _targets(rec):
-            wanted.update([f'boom_m{uid}', f'boom_m{uid}_body', name])
+    enclosing = _enclosing_trace(outer, host, raw, selected, wanted) if outer else None
+    _receiver_symbols(record, wanted)
     wanted.update(f"boom_m{r['UID']}_body" for r in traces)
     return dict(symbols=sorted(wanted), traces=traces, enclosing=enclosing, outer=outer, owner=host['id'])
 
 
-def prepare_initializers(batch, records, dispatch, classes, read_class, selection, bindings):
+def prepare_initializers(batch, records, dispatch, classes, read_class, selection, bindings, *, namespace=None):
     """Bind every original initializer site to one generated receiver, independent of discovery order."""
     items = batch['factories']
     by_label = {item['contract']['binding_label']: item for item in items}
@@ -169,7 +176,7 @@ def prepare_initializers(batch, records, dispatch, classes, read_class, selectio
                 and table['new_rows'] == table['old_rows'] + len(records), 'Incomplete receiver rows')
         wanted.add('boom_batch_vtable' + str(table['id']))
         wanted.update('boom_m' + str(row['target']) for row in table['appended'])
-    traces = []
+    traces, enclosing = [], []
     for record in records:
         plan, cid = record['contract'], record['type_id']
         label = plan['binding_label']
@@ -182,7 +189,7 @@ def prepare_initializers(batch, records, dispatch, classes, read_class, selectio
         require(plan == item['contract'] and plan['host']['origin'] == host['origin']
                 and target['class_id'] == host['id'] and target['name'] == '<init>'
                 and not plan['captures'] and plan['implementation']['reference_kind'] == 8
-                and origin['name'] == '<clinit>' and plan['source_instructions'] == [origin]
+                and plan['source_instructions'] == [origin]
                 and type(pc) is int and pc >= 0 and op['opcode'] == 186 and op['pc'] == pc
                 and op['next'] == pc + 5 and op['operand']['Constant'] == plan['constant']
                 and sites[label] == dict(caller=uid, PC=pc, end_PC=op['next'], label=label,
@@ -193,8 +200,25 @@ def prepare_initializers(batch, records, dispatch, classes, read_class, selectio
         raw = ABI.SOURCE.C.I.Source(blob)
         require(raw.name == host['name'] and len(raw.methods) == len(host['method_ids']),
                 'Wrong allocation class inventory')
-        trace = _trace(host, raw, uid, [dict(sites[label], opcode=186)], plan['constant'],
-                       selection['selected_methods'][str(uid)])
+        selected = selection['selected_methods']
+        trace = _trace(host, raw, uid, [dict(sites[label], opcode=186)], plan['constant'], selected[str(uid)])
+        require(selected[str(uid)]['name'] == origin['name'], 'Different initializer caller')
+        if origin['name'] == '<clinit>':
+            require(not item.get('initializer_callback') and not item.get('callback_method'),
+                    'Unexpected enclosing callback')
+        else:
+            caller = item.get('callback_method')
+            require(namespace and caller and item.get('initializer_callback')
+                    and caller['UID'] == uid and caller['ClassID'] == host['id']
+                    and caller['name'] == origin['name'] and caller['descriptor'] == origin['descriptor']
+                    and caller['access'] == raw.methods[host['method_ids'].index(uid)]['access']
+                    and caller['Code_SHA256'] == selected[str(uid)]['code_sha256'] == origin['code_sha256']
+                    and ROUTE._initializer_signature(plan), 'Different initializer implementation')
+            outer = _initializer(dict(caller=dict(original=caller),
+                                      initializer_callback=item['initializer_callback']), namespace)
+            require(outer['type_id'] not in receivers, 'Initializer aliases a new receiver')
+            path = _enclosing_trace(outer, host, raw, selected, wanted)
+            enclosing.append(dict(outer=outer, enclosing=path, owner=host['id']))
         traces.append(trace)
         wanted.update([label, f'boom_class{cid}', f'boom_lambda_failure_root{cid}', f'boom_m{uid}_body',
                        'boom_class' + str(host['id']), 'boom_layout' + str(host['id']),
@@ -202,7 +226,9 @@ def prepare_initializers(batch, records, dispatch, classes, read_class, selectio
         for desc in plan['instantiated_arguments']:
             name = desc[1:-1] if desc.startswith('L') else desc
             wanted.add('boom_t' + str(bindings[str(cid)][name]))
-    return dict(symbols=sorted(wanted), receivers=receivers, traces=traces,
+    require(not enclosing or len({row['outer']['type_id'] for row in enclosing}) == len(records),
+            'Missing or repeated enclosing initializer')
+    return dict(symbols=sorted(wanted), receivers=receivers, traces=traces, enclosing=enclosing,
                 observed_label=items[0]['contract']['binding_label'], execution_inferred=False)
 
 
@@ -212,6 +238,13 @@ def verify_initializers(image, symbols, plan, assembly, materialized, records, r
             and plan['receivers'] == dispatch['receivers'] == [r['type_id'] for r in records],
             'Incomplete constructor batch symbol map')
     frames = dict(runtime_functions=image.frames)
+    parents = plan.get('enclosing', [])
+    nested = [r for r in records if r['contract']['source_instruction']['name'] != '<clinit>']
+    require(len(nested) == len(parents) and all(
+        path['owner'] == r['contract']['host']['class_id']
+        and path['outer']['contract']['implementation_member']['method'] == r['contract']['source_instruction']['method']
+        for path, r in zip(parents, nested)), 'Missing or mismatched enclosing initializer')
+    enclosing = [_verify_outer(image, symbols, path, frames, assembly) for path in parents]
     calls = []
     for trace in plan['traces']:
         calls.extend(STEPS.verify(image, symbols, frames, trace, assembly[trace['UID']], trace['sites']))
@@ -234,7 +267,8 @@ def verify_initializers(image, symbols, plan, assembly, materialized, records, r
                 and edge['callee'] == 'boom_m' + str(abi['constructor']) and abi['constructor'] == target['method'],
                 'Initializer target and argument flow disagree')
         paths.append(dict(receiver=record['type_id'], constructor_abi=abi, retained_entry=entry))
-    return dict(verified=True, calls=calls, report=report, constructors=paths, execution_inferred=False)
+    return dict(verified=True, calls=calls, report=report, constructors=paths, enclosing=enclosing,
+                execution_inferred=False)
 
 
 def _verify_outer(image, symbols, plan, frames, assembly):

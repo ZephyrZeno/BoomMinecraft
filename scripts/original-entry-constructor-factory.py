@@ -3,6 +3,7 @@ from hashlib import sha256
 from itertools import chain
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import re
 
 
 def _load(name):
@@ -132,7 +133,7 @@ def _reports(sources, runs, argc, cid):
                 implementation_observed=False, full_game_ready=False)
 
 
-def _initializer_callback(sources, selection, namespace, host, caller, assembly):
+def _initializer_callback(sources, selection, namespace, host, caller, assembly, *, diagnostics=None):
     """Prove a selected synthetic body belongs to a factory in this class initializer."""
     require(namespace and caller['access'] & 0x100a == 0x100a
             and caller['name'] not in ('<init>', '<clinit>'), 'Expected private static synthetic callback')
@@ -163,11 +164,16 @@ def _initializer_callback(sources, selection, namespace, host, caller, assembly)
             and selected['code_sha256'] == origin['code_sha256'], 'Expected selected initializer')
     # The original selection predates generated factories. Check the current diagnostic object.
     label = plan['binding_label']
-    require(not any(match[1] == label for match in LAMBDA.D.STUBS.PUBLIC.finditer(assembly))
-            and not any(match[1] == label for match in LAMBDA.D.STUBS.STUB.finditer(assembly)),
-            'Initializer callback still bound to a diagnostic')
+    if diagnostics is None:
+        diagnostics = _diagnostic_labels(assembly)
+    require(label not in diagnostics, 'Initializer callback still bound to a diagnostic')
     return dict(type_id=record['type_id'], label=plan['binding_label'], initializer=origin,
                 implementation=caller['UID'], execution_inferred=False)
+
+
+def _diagnostic_labels(assembly):
+    return {match[1] for pattern in (LAMBDA.D.STUBS.PUBLIC, LAMBDA.D.STUBS.STUB)
+            for match in pattern.finditer(assembly)}
 
 
 def retained_methods(contract):
@@ -200,6 +206,52 @@ def _initializer_factory(sources, selection, host, seed, pending):
     return None
 
 
+def _callback_factory(sources, selection, host, stop, pending, namespace, assembly, wrappers, diagnostics):
+    """Follow a retained initializer lambda to a selected private static implementation."""
+    seed = stop['contract']
+    observed = host['id'] == seed['host']['class_id']
+    for uid in wrappers.get(host['id'], ()):
+        if observed and uid != stop['site']['UID']:
+            continue
+        require(host['method_ids'].count(uid) == 1, 'Missing initializer callback method')
+        caller, raw, body = ENTRY.DIAG.CODE._method(
+            sources, host, host['method_ids'].index(uid), selection['selected_methods'])
+        if not caller['already_selected_Code'] or not body:
+            continue
+        for op in ENTRY.DIAG.CODE.IR.stream(body['bytes']):
+            if op['opcode'] != 186 or (observed and op['pc'] != stop['site']['PC']):
+                continue
+            item = _initializer_instruction(sources, selection, host, seed, pending, raw, caller, op)
+            if item is None:
+                continue
+            proof = _initializer_callback(sources, selection, namespace, host, caller, assembly,
+                                          diagnostics=diagnostics)
+            if observed:
+                require(proof == stop['initializer_callback'] and caller == stop['caller']['original'],
+                        'Different observed initializer callback')
+            return dict(item, initializer_callback=proof, callback_method=caller)
+    return None
+
+
+def _initializer_signature(plan):
+    """Recognize the reference-only allocation paths supported by the batch emitter."""
+    descriptor = plan['factory_descriptor']
+    args = plan['instantiated_arguments']
+    if descriptor == '()Ljava/util/function/Function;':
+        return len(args) == 1
+    if descriptor != '()Ljava/util/function/BiFunction;':
+        return False
+    # Primitive adapters also erase to BiFunction. Their unboxing methods need
+    # separate bindings and must stay on the individual constructor path.
+    return (not plan['captures'] and 'constructor_unbox' not in plan
+            and plan['interface']['name'] == 'java/util/function/BiFunction'
+            and plan['sam_name'] == 'apply'
+            and plan['sam_descriptor'] == '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
+            and len(args) == 2 and all(re.fullmatch(r'L[^;]+;', arg) for arg in args)
+            and plan.get('implementation_arguments') == args
+            and plan['implementation']['descriptor'] == '(' + ''.join(args) + ')V')
+
+
 def _initializer_instruction(sources, selection, host, seed, pending, raw, caller, op):
     """Validate the actual instruction independently of its position in the initializer."""
     cp = op['operand']['Constant']
@@ -211,16 +263,26 @@ def _initializer_instruction(sources, selection, host, seed, pending, raw, calle
     if entry['descriptor'] != seed['factory_descriptor'] or not matches(sources, host, cp):
         return None
     handle = CAPTURED.M.C.handle(raw, entry['arguments'][1])
-    descriptor = seed['implementation']['descriptor']
-    if handle['owner'] != host['name'] or handle['descriptor'] != descriptor:
+    descriptor = handle['descriptor']
+    # BiFunction erases both arguments. Reconstruct each class's own casts and
+    # constructor from its handle, even when another class uses different types.
+    binary = seed['factory_descriptor'] == '()Ljava/util/function/BiFunction;'
+    if handle['owner'] != host['name']:
+        return None
+    if binary:
+        if not re.fullmatch(r'\((?:L[^;]+;){2}\)V', descriptor):
+            return None
+    elif descriptor != seed['implementation']['descriptor']:
         return None
     target = CAPTURED.M.C.source_member(sources, host, '<init>', descriptor)
     if str(target['method']) not in selected:
         return None
     plan = CAPTURED.site(sources, host, cp)
-    if (plan['interface'] != seed['interface'] or plan['sam_name'] != seed['sam_name']
+    if (not _initializer_signature(plan)
+            or plan['interface'] != seed['interface'] or plan['sam_name'] != seed['sam_name']
             or plan['sam_descriptor'] != seed['sam_descriptor']
-            or plan['instantiated_arguments'] != seed['instantiated_arguments']
+            or plan['implementation']['descriptor'] != descriptor
+            or (not binary and plan['instantiated_arguments'] != seed['instantiated_arguments'])
             or plan['instantiated_result'] != 'L' + host['name'] + ';'):
         return None
     require(CAPTURED.reference_constructor(plan) and not plan['captures'] and plan['binding_label'] == label
@@ -239,12 +301,14 @@ def initializer_batch(sources, selection, stop, assembly, namespace, *, max_meth
     """Use later NEW operands as compilation hints. Only the seed has an execution report."""
     require(type(max_methods) is int and 1 <= max_methods <= 4096, 'Invalid method budget')
     seed, site = stop['contract'], stop['site']
+    nested = stop['caller']['original']['name'] != '<clinit>'
     if (not namespace or max_methods < (3 if include_single else 6)
-            or stop['caller']['original']['name'] != '<clinit>'
+            or (nested and (not stop.get('initializer_callback')
+                            or seed['factory_descriptor'] != '()Ljava/util/function/BiFunction;'))
             or site['PC'] != seed['source_instruction']['pc'] or site['UID'] != seed['source_instruction']['method']
-            or seed['factory_descriptor'] != '()Ljava/util/function/Function;'
+            or not _initializer_signature(seed)
             or seed['implementation']['owner'] != seed['host']['name']
-            or len(seed['source_instructions']) != 1 or len(seed['instantiated_arguments']) != 1):
+            or len(seed['source_instructions']) != 1):
         return None
     parents = [row for row in stop['failures'] if row['depth'] == site['depth'] - 1]
     if len(parents) != 1:
@@ -275,9 +339,15 @@ def initializer_batch(sources, selection, stop, assembly, namespace, *, max_meth
     require(len(pending) == len(selection['unprovided_diagnostic_symbols']), 'Duplicate unresolved symbol')
     # The original method selection predates generated factories. A previously
     # installed callback can still be listed among its diagnostic symbols.
-    installed = {r['contract']['binding_label'] for r in namespace['all_normal_additions']
-                 if r.get('contract') and 'binding_label' in r['contract']}
-    pending.difference_update(installed)
+    wrappers = {}
+    for record in namespace['all_normal_additions']:
+        plan = record.get('contract') or {}
+        pending.discard(plan.get('binding_label'))
+        if (nested and plan.get('rule') == CAPTURED.CTOR.F.BASE.C.RULE
+                and plan['source_instruction']['name'] == '<clinit>' and not plan['captures']
+                and plan['implementation']['reference_kind'] == 6):
+            wrappers.setdefault(plan['host']['class_id'], []).append(plan['implementation_member']['method'])
+    diagnostics = _diagnostic_labels(assembly) if nested else None
     seen, labels, items = set(), {}, []
     for op in chain((first,), ops):
         if op['opcode'] != 187:
@@ -291,7 +361,11 @@ def initializer_batch(sources, selection, stop, assembly, namespace, *, max_meth
                 or host['origin']['source_id'] != seed['host']['origin']['source_id']):
             continue
         require(host['name'] == name and sources.classes[host['id']] == host, 'Inconsistent allocation owner')
-        item = _initializer_factory(sources, selection, host, seed, pending)
+        if nested:
+            item = _callback_factory(sources, selection, host, stop, pending, namespace, assembly,
+                                     wrappers, diagnostics)
+        else:
+            item = _initializer_factory(sources, selection, host, seed, pending)
         if item is None:
             continue
         plan = item['contract']
