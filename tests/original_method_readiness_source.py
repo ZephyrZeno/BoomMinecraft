@@ -172,5 +172,80 @@ class ReadinessTests(unittest.TestCase):
             R.restore(text, changed, proof)
 
 
+class RetainedConstructorBatch(unittest.TestCase):
+    def setUp(self):
+        self.model = dict(schema='mhn_raw_Java_call_target_source_v1', ABI=1,
+                          pool_bytes=128, row_bytes=32, source_epoch=19, namespace_token=29,
+                          original_method_capacity=40, original_Class_count=4,
+                          rows=[[23, 3, 1, 1, 'boom_m23', None]],
+                          row_counts=dict(ready=1, pending=0, gap=0))
+        self.before = R.M.render(self.model)[0]
+        self.selection = dict(selected_methods={}, selected_function_sha256={}, dispatch_rows_pruned=False)
+        ctor = self.binding(17, 2, '<init>', '(Lsample/Value;I)V')
+        wrapper = self.binding(23, 3, 'intValue', '()I')
+        wrapper['original_member'].update(owner='java/lang/Integer', loader='bootstrap', source_id='jdk:java.base')
+        ctor['constructor_unbox'] = wrapper
+        self.request = dict(verified=True, factory_only=True, dispatch_rows_pruned=False,
+                            original_method_roots=[], compiler_requests=[], factories_installed=False,
+                            linked=False, executed=False, binding=ctor,
+                            factory_labels=['factory_1'], retained_implementation_ids=[17, 23])
+
+    def binding(self, uid, cid, name, descriptor):
+        member = dict(method=uid, class_id=cid, name=name, descriptor=descriptor,
+                      access=1, class_sha256='a' * 64, code_sha256='b' * 64)
+        fact = dict(class_id=cid, name=name, descriptor=descriptor, source_sha256='a' * 64, code_sha256='b' * 64)
+        self.selection['selected_methods'][str(uid)] = fact
+        entry, body = R.sha(str(uid)), R.sha(str(uid) + '_body')
+        self.selection['selected_function_sha256'].update({f'boom_m{uid}': entry, f'boom_m{uid}_body': body})
+        return dict(original_member=member, selected=fact, entry_sha256=entry, body_sha256=body)
+
+    def check(self, *requests):
+        return R.retain_constructor_targets(self.before, self.model, self.selection, list(requests))
+
+    def test_multiple_factories_share_one_wrapper(self):
+        other = copy.deepcopy(self.request)
+        other.update(factory_labels=['factory_2'], retained_implementation_ids=[18, 23])
+        other['binding'].update(self.binding(18, 1, '<init>', '(II)V'))
+        frozen = copy.deepcopy((self.selection, self.model, other))
+        report = self.check(other, self.request)
+        self.assertEqual(report, self.check(self.request, other))
+        self.assertEqual((report['constructors'], report['wrappers'], report['promoted']), ([17, 18], [23], []))
+        self.assertEqual(frozen, (self.selection, self.model, other))
+
+    def test_constructor_without_unboxing_does_not_promote_a_row(self):
+        self.request['binding'] = self.binding(17, 2, '<init>', '()V')
+        self.request['retained_implementation_ids'] = [17]
+        self.assertEqual(self.check(self.request)['wrappers'], [])
+
+    def test_reject_new_code_and_duplicate_factory(self):
+        self.assertRaises(ValueError, self.check, self.request, self.request)
+        self.assertRaises(ValueError, self.check, dict(self.request, compiler_requests=[{}]))
+        self.assertRaises(ValueError, self.check, dict(self.request, factory_only=False))
+
+    def test_reject_changed_entry_or_body(self):
+        for name in list(self.selection['selected_function_sha256']):
+            old = self.selection['selected_function_sha256'].pop(name)
+            self.assertRaises(ValueError, self.check, self.request)
+            self.selection['selected_function_sha256'][name] = old
+
+    def test_wrapper_requires_ready_row(self):
+        self.model['rows'][0][3:] = [0, None, None]
+        self.model['row_counts'] = dict(ready=0, pending=0, gap=1)
+        self.before = R.M.render(self.model)[0]
+        self.assertRaises(ValueError, self.check, self.request)
+
+    def test_different_wrapper_owner_rejected(self):
+        self.request['binding']['constructor_unbox']['original_member']['loader'] = 'app'
+        self.assertRaises(ValueError, self.check, self.request)
+
+    def test_modified_call_directory_rejected(self):
+        self.before = self.before.replace('boom_m23', 'boom_m25')
+        self.assertRaises(ValueError, self.check, self.request)
+
+    def test_reject_unrelated_binding(self):
+        self.request['binding']['original_member']['descriptor'] = '(J)V'
+        self.assertRaises(ValueError, self.check, self.request)
+
+
 if __name__ == '__main__':
     unittest.main()

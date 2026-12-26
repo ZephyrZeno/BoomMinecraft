@@ -1,5 +1,19 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 构造器回调批量复用已编译方法（v1454）
+
+多个回调可以共享同一个拆箱方法。[调用表检查工具](../scripts/original-method-readiness-source.py) 把同批工厂依赖的原版方法按编号去重，核对类文件、字节码和已选汇编的入口与方法体摘要，再扫描一次普通调用表。构造器走专用入口，拆箱方法必须已经绑定到可调用的普通入口。整批满足条件时，沿用已有调用表，无需为这些方法再次请求编译。
+
+本轮的两个调用点共用一个工厂。原版构造器和 `Integer.intValue()` 都通过了复用检查。新增的三个方法来自回调类，原版方法数保持 118,729。新增 9 条虚方法分派记录，保留原有接收者分支。
+
+### 直接接收整数的构造器
+
+[启动报告分析](../scripts/original-entry-constructor-factory.py) 支持在一个类初始化失败时，定位到另一个类中创建 `IntFunction` 的静态辅助方法。检查器核对最深层失败记录、实际调用者的字节码、方法编号和常量池项。多个调用点共用一个工厂时，会核对每个调用点的来源。
+
+[翻译规则](../scripts/normal-lambda-reference-constructor-source.py) 要求无捕获的 `IntFunction.apply(int)` 引用公开的 `(I)V` 构造器，并核对分配对象的类型能否赋给回调返回类型。[汇编生成器](../scripts/normal-lambda-reference-constructor-assembly.py) 将 `iload 1` 翻译为有符号的 32 位读取，扩展到 64 位参数槽，调用原版构造器后返回新对象。两份独立的目标文件都通过了[机器码验证](../scripts/original-reference-constructor-linked.py)。
+
+[调用表测试](../tests/original_method_readiness_source.py) 和[整数构造器测试](../tests/original_integer_constructor.py) 各新增 8 项。1,004 项针对性测试和 6,862 项回归测试均通过。实际启动结果见[原生服务端记录](MBEAN_CONSTRUCTOR_LAUNCH.md)。
+
 ## 连续更新汇编运行时与回调分派表（v1453）
 
 连续接入两批回调时，后一次构建需要区分基准汇编、上次安装的版本和本次输出。[运行时增量工具](../scripts/runtime-assembly-delta.py) 先用旧补丁双向核对前两份内容，再生成本轮的可逆补丁，以及从基准直接恢复新输出的补丁。这样重建当前版本时无需逐轮应用历史补丁。回到基准时只保留本轮的回退信息。

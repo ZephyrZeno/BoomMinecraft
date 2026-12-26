@@ -292,9 +292,10 @@ def reference_constructor(plan):
                 and call['effective_arguments'] == [owner, *args]
                 and len(erased) == len(actual) == len(args) <= 15
                 and CTOR.F.conversion_shape(plan)
-                and (plan['rule'] in CTOR.F.UNBOX_RULES or all(M.C.reference(t) for t in args))
-                and all(M.C.reference(t) for t in erased + actual
-                        + [plan['instantiated_result'], plan['sam_result']])
+                and (plan['rule'] == CTOR.F.PUBLIC_INT_FUNCTION_RULE
+                     or ((plan['rule'] in CTOR.F.UNBOX_RULES or all(M.C.reference(t) for t in args))
+                         and all(M.C.reference(t) for t in erased + actual)))
+                and all(M.C.reference(t) for t in [plan['instantiated_result'], plan['sam_result']])
                 and plan['factory_descriptor'] == '()L' + plan['interface']['name'] + ';'
                 and plan['sam_descriptor'] == '(' + ''.join(erased) + ')' + plan['sam_result']
                 and plan['instantiated_descriptor'] == '(' + ''.join(actual) + ')' + plan['instantiated_result'])
@@ -484,6 +485,7 @@ def _counts(records):
                'unbox_integer_REF6' if runtime is INTEGER.F else
                'lookup_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_RULE else
                'private_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_INT_RULE else
+               'public_int_function_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_INT_FUNCTION_RULE else
                'public_reference_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_REF_INT_RULE else
                'public_boolean_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_BOOLEAN_RULE else
                'private_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_RULE else

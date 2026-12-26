@@ -104,6 +104,10 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             r.expect(_slot('48898424', 352) + bytes.fromhex('4c8bf0'))
         elif opcode == 89:
             r.expect(_slot('488b8424', 352) + _slot('48898424', 360))
+        elif opcode == 21:
+            require(descriptor == '(I)V' and argc == 0 and operand == 1, 'Wrong IntFunction argument')
+            argc = 1
+            r.expect(bytes.fromhex('4963442408') + _slot('48898424', 368))
         elif opcode == 25:
             argc += 1
             require(operand == argc <= 15, 'Wrong SAM argument order')
@@ -201,7 +205,7 @@ def _program(record, blob, bindings):
             name = raw.class_name(op['operand']['Constant'])
             operand = bindings.get(name)
             require(type(operand) is int and operand >= 0, 'Unresolved constructor cast type')
-        elif opcode == 25:
+        elif opcode in (21, 25):
             operand = op['operand']['Local']
         elif opcode == 182:
             operand = plan['constructor_unbox']['member']

@@ -61,9 +61,15 @@ def lower(g, sources, raw, code):
             check(len(stack) == 1, 'Actual constructor dup must retain the allocated object')
             text += f' mov rax,{cell(0)}\n mov {cell(1)},rax\n'
             stack.append(stack[0])
+        elif opcode == 21:
+            check(plan['rule'] == F.PUBLIC_INT_FUNCTION_RULE and len(stack) == 2
+                  and op['operand']['Local'] == 1, 'Expected the IntFunction int local after allocation')
+            text += f' movsxd rax,DWORD PTR [r12+8]\n mov {cell(2)},rax\n'
+            stack.append('I')
         elif opcode == 25:
             i = op['operand']['Local']
-            check(1 <= i <= len(plan['sam_arguments']), 'Actual reference SAM local required')
+            check(1 <= i <= len(plan['sam_arguments']) and F.C.reference(plan['sam_arguments'][i - 1]),
+                  'Actual reference SAM local required')
             text += f' mov rax,QWORD PTR [r12+{8*i}]\n mov {cell(len(stack))},rax\n'
             stack.append(plan['sam_arguments'][i - 1])
         elif opcode == 192:
@@ -109,7 +115,7 @@ def lower(g, sources, raw, code):
             argc = 1 + len(args)
             check(target == plan['implementation_member'] and member['name'] == '<init>' and result == 'V'
                   and argc <= 16 and len(stack) == argc + 1, 'Exact original constructor receiver/arguments required')
-            if conversions:
+            if conversions or plan['rule'] == F.PUBLIC_INT_FUNCTION_RULE:
                 check(stack[2:] == args and len(calls) == len(conversions), 'Missing constructor operand')
             for i in range(argc):
                 text += f' mov rax,{cell(i+1)}\n mov QWORD PTR [rsp+{64+8*i}],rax\n'

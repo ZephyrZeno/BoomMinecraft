@@ -21,6 +21,12 @@ C, B, V, MIRROR = F.C, OLD.B, OLD.V, OLD.MIRROR
 require, clone = F.require, F.clone
 
 
+_steps, INT_STEPS_INVERSE = F.BASE.project(V.steps, [
+    ("elif code==25:result.append(('load',op['operand']['Local']))",
+     "elif code in (21,25):result.append(('iload' if code==21 else 'load',op['operand']['Local']))"),
+], {})
+
+
 def semantics(blob, plan, record=None):
     require(plan['rule'] in F.RULES, 'Exact reference constructor rule required')
     require(F.conversion_shape(plan), 'Unexpected constructor conversion')
@@ -36,7 +42,7 @@ def semantics(blob, plan, record=None):
     impl = plan['implementation']
     sam = [(187, impl['owner']), (89,)]
     for i, (erased, actual) in enumerate(zip(plan['sam_arguments'], plan['instantiated_arguments'])):
-        sam.append(('load', i + 1))
+        sam.append(('iload' if plan['rule'] == F.PUBLIC_INT_FUNCTION_RULE else 'load', i + 1))
         if erased != actual:
             sam.append((192, actual if actual.startswith('[') else actual[1:-1]))
         if plan['rule'] == F.PUBLIC_BOOLEAN_RULE and i == 0:
@@ -44,7 +50,7 @@ def semantics(blob, plan, record=None):
         elif plan['rule'] == F.PRIVATE_INT_RULE or (plan['rule'] == F.PUBLIC_REF_INT_RULE and i == 1):
             sam.append((182, 'java/lang/Integer', 'intValue', '()I', False, None))
     sam += [(183, impl['owner'], '<init>', impl['descriptor'], False, None), (176,)]
-    require([V.steps(raw, m) for m in raw.methods] == [ctor, factory, sam],
+    require([_steps(raw, m) for m in raw.methods] == [ctor, factory, sam],
             'Actual allocation/cast/constructor/allocated-object-return program differs')
     if record is not None:
         require(len(record['methods']) == 3, 'Complete recorded constructor methods required')

@@ -1223,6 +1223,9 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         if factories.matches(sources, sources.classes[cid], cp):
             return factories.prepare(sources, selection, runs, owner, assembly, read_class,
                                      argc=argc, max_methods=max_methods)
+    # A static helper can create an IntFunction while a different class is initializing.
+    if not comparator and failures and (any(row['class_id'] == cid for row in failures)
+            or host.symbol(cp)['InvokeDynamic']['descriptor'] == '()Ljava/util/function/IntFunction;'):
         constructors = _load('original-entry-constructor-factory')
         if constructors.matches(sources, sources.classes[cid], cp):
             return constructors.prepare(sources, selection, runs, owner, assembly, read_class,

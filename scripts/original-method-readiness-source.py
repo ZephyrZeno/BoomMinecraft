@@ -74,6 +74,69 @@ def required_classes(requests, states):
     return sorted(owners.keys() - existing.keys())
 
 
+def retain_constructor_targets(previous, model, selection, requests):
+    """Check retained constructor and wrapper bindings for an entire factory batch.
+
+    Constructor entry points use their own protocol. Only the unboxing methods
+    belong in the ordinary call-target directory. Verify the directory once and
+    reuse it unchanged, even when several factories share the same wrapper.
+    """
+    need(requests and not selection['dispatch_rows_pruned'], 'Complete constructor batch required')
+    functions = selection['selected_function_sha256']
+    targets, labels = {}, set()
+    for request in requests:
+        need(request['verified'] and request['factory_only'] and not request['dispatch_rows_pruned']
+             and not request['original_method_roots'] and not request['compiler_requests']
+             and not request['factories_installed'] and not request['linked'] and not request['executed'],
+             'Expected an uninstalled factory without new original Code')
+        names = request['factory_labels']
+        need(len(names) == 1 and names[0] and names[0] not in labels, 'Repeated or missing factory')
+        labels.add(names[0])
+        binding = request['binding']
+        entries = [binding]
+        if 'constructor_unbox' in binding:
+            entries.append(binding['constructor_unbox'])
+        need([entry['original_member']['method'] for entry in entries] == request['retained_implementation_ids'],
+             'Different retained targets')
+        for index, entry in enumerate(entries):
+            member = entry['original_member']
+            uid, cid = member['method'], member['class_id']
+            need(type(uid) is int and 0 <= uid < model['original_method_capacity']
+                 and type(cid) is int and 0 <= cid < model['original_Class_count']
+                 and type(member['access']) is int and not member['access'] & 0x508,
+                 'Expected concrete original instance methods')
+            if index == 0:
+                need(member['name'] == '<init>' and member['descriptor'].endswith(')V'),
+                     'Expected a constructor entry')
+            else:
+                need((member['owner'], member['name'], member['descriptor']) in (
+                    ('java/lang/Integer', 'intValue', '()I'), ('java/lang/Boolean', 'booleanValue', '()Z'))
+                    and member['loader'] == 'bootstrap' and member['source_id'] == 'jdk:java.base',
+                    'Expected an original wrapper conversion')
+            fact = dict(class_id=cid, name=member['name'], descriptor=member['descriptor'],
+                        source_sha256=member['class_sha256'], code_sha256=member['code_sha256'])
+            need(selection['selected_methods'].get(str(uid)) == entry['selected'] == fact
+                 and targets.setdefault(uid, member) == member, 'Different retained member identity')
+            for suffix, key in (('', 'entry_sha256'), ('_body', 'body_sha256')):
+                name = f'boom_m{uid}{suffix}'
+                need(HEX.fullmatch(entry[key]) and functions.get(name) == entry[key],
+                     'Changed retained method procedure')
+    validated_prefix(previous, model)
+    ordinary = {uid for uid, member in targets.items() if member['name'] != '<init>'}
+    seen = set()
+    for row in model['rows']:
+        uid = row[0]
+        if uid in targets:
+            member = targets[uid]
+            need(uid in ordinary and uid not in seen and row == [
+                uid, member['class_id'], member['access'] & 0x1dff, 1, f'boom_m{uid}', None],
+                'Missing or different ready wrapper entry')
+            seen.add(uid)
+    need(seen == ordinary, 'Wrapper missing from call-target directory')
+    return dict(factory_labels=sorted(labels), constructors=sorted(targets.keys() - ordinary),
+                wrappers=sorted(ordinary), promoted=[], assembly_sha256=sha(previous))
+
+
 def project(previous, model, selection, originals, procedures):
     """Bind ordinary original method facts to exact selected entry/body hashes.
 

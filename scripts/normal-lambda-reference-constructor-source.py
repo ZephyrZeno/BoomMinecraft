@@ -33,9 +33,10 @@ LOOKUP_RULE = 'normal-lambda-own-package-or-protected-reference-constructor-v1'
 PRIVATE_INT_RULE = 'normal-lambda-own-private-integer-constructor-v1'
 PUBLIC_BOOLEAN_RULE = 'normal-lambda-public-boolean-reference-constructor-v1'
 PUBLIC_REF_INT_RULE = 'normal-lambda-public-reference-integer-constructor-v1'
+PUBLIC_INT_FUNCTION_RULE = 'normal-lambda-public-int-function-constructor-v1'
 PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE)
 UNBOX_RULES = (PRIVATE_INT_RULE, *PUBLIC_UNBOX_RULES)
-RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE, *UNBOX_RULES)
+RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE, PUBLIC_INT_FUNCTION_RULE, *UNBOX_RULES)
 PRIVATE_RULES = (PRIVATE_RULE, PRIVATE_INT_RULE)
 INTEGER = 'Ljava/lang/Integer;'
 BOOLEAN = 'Ljava/lang/Boolean;'
@@ -90,6 +91,19 @@ _edits += [
 ]
 _site, SOURCE_INVERSE = BASE.project(BASE.PUBLIC.instance_site, _edits,
                                     dict(RULE=RULE, ordinary_constructor=ordinary_constructor))
+
+
+# IntFunction.apply receives the primitive itself. Only its return type
+# participates in the constructor's reference loader constraints.
+_int_function_site, INT_FUNCTION_INVERSE = BASE.project(BASE.PUBLIC.instance_site, _edits + [
+    ("require(all(reference(v) for v in captures+sam_args+dynamic_args+target_args),'reference_parameters_only')",
+     "require(not captures and sam_args==dynamic_args==target_args==['I'] and sam_result=='Ljava/lang/Object;'"
+     " and name=='apply' and interface['name']=='java/util/function/IntFunction'"
+     " and interface['origin']['loader']=='bootstrap' and interface['origin']['source_id']=='jdk:java.base',"
+     " 'Expected the original IntFunction.apply(int) constructor')"),
+    ('loader_constraints=reference_loader_constraints(sources,cls,target_cls,target_args,target_result)',
+     'loader_constraints=reference_loader_constraints(sources,cls,target_cls,[],target_result)'),
+], dict(RULE=PUBLIC_INT_FUNCTION_RULE, ordinary_constructor=ordinary_constructor))
 
 
 def _public_arguments(rule, erased, actual, declared):
@@ -178,6 +192,15 @@ def unbox_arguments(plan):
 def conversion_shape(plan):
     """Recheck cached contracts without accepting a new wrapper or access mode."""
     try:
+        if plan['rule'] == PUBLIC_INT_FUNCTION_RULE:
+            return (not plan['captures'] and 'constructor_unbox' not in plan
+                    and plan['interface']['name'] == 'java/util/function/IntFunction'
+                    and plan['sam_name'] == 'apply' and plan['sam_result'] == OBJECT
+                    and plan['sam_descriptor'] == '(I)' + OBJECT
+                    and plan['sam_arguments'] == plan['instantiated_arguments'] == plan['implementation_arguments'] == ['I']
+                    and plan['implementation']['descriptor'] == '(I)V'
+                    and plan['implementation_member']['access'] & 7 == 1
+                    and C.reference(plan['instantiated_result']))
         if plan['rule'] not in UNBOX_RULES:
             return 'constructor_unbox' not in plan
         adapter = plan['constructor_unbox']
@@ -236,6 +259,8 @@ def site(sources, host, constant, *, private=False, lookup=False):
         reader = _int_site
     elif not private and not lookup and descriptor.startswith('(Z'):
         reader = _boolean_site
+    elif not private and not lookup and descriptor == '(I)V':
+        reader = _int_function_site
     elif not private and not lookup and descriptor.endswith('I)V'):
         reader = _ref_int_site
     plan = reader(sources, host, constant)
@@ -309,6 +334,11 @@ def clone(function, **bindings):
 
 
 _writers = {rule: clone(BASE.generated_class, CTOR_RULE=rule) for rule in RULES}
+_writers[PUBLIC_INT_FUNCTION_RULE], INT_WRITER_INVERSE = BASE.project(BASE.generated_class, [
+    ("all(C.reference(t)for t in plan['sam_arguments']+plan['instantiated_arguments'])",
+     "plan['sam_arguments']==plan['instantiated_arguments']==['I']"),
+    ("sam.extend([25,i+1])", "sam.extend([21,i+1])"),
+], dict(CTOR_RULE=PUBLIC_INT_FUNCTION_RULE))
 _UNBOX = load('reference_constructor_integer_writer', 'normal-lambda-unboxing-constructor-source.py')
 _unbox_writers = {rule: clone(_UNBOX.generated_class, RULE=rule) for rule in UNBOX_RULES}
 

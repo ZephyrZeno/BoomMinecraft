@@ -66,6 +66,18 @@ def initializer_chain(sources, failures, cid, context):
     return tied[cid], chain
 
 
+def _factory_location(sources, failures, cid, context):
+    if any(row['class_id'] == cid for row in failures):
+        return initializer_chain(sources, failures, cid, context)
+    # A class failure records the initializing class separately from the
+    # instruction that raised the diagnostic. Bind that instruction to its host.
+    site = LAMBDA.factory_site(context, failures)
+    require(failures and all(row['class_id'] < len(sources.classes) for row in failures)
+            and sources.classes[cid]['method_ids'].count(site['UID']) == 1,
+            'Expected an unambiguous helper method in the factory host')
+    return site, []
+
+
 def _reports(sources, runs, argc, cid):
     identity = None
     receipts = {}
@@ -82,7 +94,7 @@ def _reports(sources, runs, argc, cid):
         require(identity == current, 'Different constructor factory stops across executions')
         receipts[tag] = receipt
     build, image, fields, failures = identity
-    site, chain = initializer_chain(sources, failures, cid, fields['context'])
+    site, chain = _factory_location(sources, failures, cid, fields['context'])
     return dict(verified=True, actual_build=build, actual_PE=image, original_Context=fields['context'],
                 site=site, failures=failures, initializer_chain=chain, routing=fields, corroboration=receipts,
                 actual_observation=next(iter(receipts.values())), before_main=False,
@@ -283,20 +295,26 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, cid, cp, a
     stop = _reports(sources, runs, argc, cid)
     site = stop['site']
     locations = ENTRY._locations(sources.classes, selection, stop['failures'], read_class)
-    loc = locations[cid]
+    loc = locations[site['class_id']]
     op, caller = loc['operation'], loc['original']
     require(all(locations[key] == loc for key in stop['initializer_chain'])
             and caller['ClassID'] == cid and caller['UID'] == site['UID']
             and op['opcode'] == 186 and op['pc'] == site['PC'] and op['next'] == op['pc'] + 5
             and op['operand']['Constant'] == cp, 'Expected original initializer invokedynamic')
     host = sources.classes[cid]
-    if caller['name'] == '<clinit>':
+    if not stop['initializer_chain']:
+        require(caller['already_selected_Code'] and caller['access'] & 8 and caller['name'] != '<clinit>',
+                'Expected an installed static helper in another class')
+    elif caller['name'] == '<clinit>':
         require(caller['descriptor'] == '()V' and caller['access'] & 8, 'Invalid class initializer')
     else:
         stop['initializer_callback'] = _initializer_callback(sources, selection, namespace, host, caller, assembly)
     require(matches(sources, host, cp), 'Expected zero-capture constructor handle')
     contract = CAPTURED.site(sources, host, cp)
     rows = CAPTURED.CTOR.F.verify_contract(sources, contract)
+    if not stop['initializer_chain']:
+        require(contract['rule'] == CAPTURED.CTOR.F.PUBLIC_INT_FUNCTION_RULE,
+                'Only the exact primitive IntFunction constructor is supported in a foreign helper')
     require(CAPTURED.reference_constructor(contract) and any(
         (r['method'], r['pc'], r['code_sha256']) == (site['UID'], site['PC'], caller['Code_SHA256'])
         for r in rows), 'Missing constructor factory occurrence')

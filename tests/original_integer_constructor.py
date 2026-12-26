@@ -202,3 +202,86 @@ class ReferenceIntegerConstructor(unittest.TestCase):
         self.assertIn(' mov rax,QWORD PTR [rsp+368]\n mov QWORD PTR [rsp+72],rax', code)
         self.assertIn(' cmp QWORD PTR [rsp+376],0\n je lambda_m42_null', code)
         self.assertNotIn(' cmp QWORD PTR [rsp+368],0', code)
+
+
+def int_function_factory():
+    plan = fixture(1)
+    del plan['constructor_unbox'], plan['private_access']
+    interface = 'java/util/function/IntFunction'
+    plan.update(rule=F.PUBLIC_INT_FUNCTION_RULE, access_proof=F.PUBLIC_ACCESS,
+                interface=dict(name=interface, class_id=4), factory_descriptor='()L' + interface + ';',
+                sam_arguments=['I'], sam_descriptor='(I)' + OBJECT, instantiated_arguments=['I'],
+                instantiated_descriptor='(I)' + VALUE)
+    plan['implementation_member']['access'] = 1
+    return plan
+
+
+class PrimitiveConstructor(unittest.TestCase):
+    def test_direct_int_parameter_and_reference_result(self):
+        plan = int_function_factory()
+        self.assertTrue(CAP.reference_constructor(plan))
+        self.assertEqual(ENTRY.retained_methods(plan), [23])
+        self.assertEqual(F.unbox_arguments(plan), ())
+        blob = F.generated_class(plan)
+        self.assertTrue(R.semantics(blob, plan)['verified'])
+        raw = F.C.I.Source(blob)
+        ops = list(F.C.I.stream(raw.code(raw.methods[2])['bytes']))
+        self.assertEqual([op['opcode'] for op in ops], [187, 89, 21, 183, 176])
+        self.assertEqual(ops[2]['operand']['Local'], 1)
+
+    def test_reject_boxing_captures_or_another_interface(self):
+        for change in [dict(sam_arguments=[OBJECT]), dict(instantiated_arguments=[INTEGER]),
+                       dict(captures=[OBJECT]), dict(interface=dict(name='sample/Factory')),
+                       dict(constructor_unbox=fixture(1)['constructor_unbox'])]:
+            plan = dict(int_function_factory(), **change)
+            self.assertFalse(CAP.reference_constructor(plan))
+            self.assertRaises(F.C.Deferred, F.generated_class, plan)
+
+    def test_reject_nonpublic_or_wrong_primitive_constructor(self):
+        plan = int_function_factory()
+        plan['implementation_member']['access'] = 2
+        self.assertFalse(CAP.reference_constructor(plan))
+        plan = int_function_factory()
+        plan['implementation']['descriptor'] = '(J)V'
+        self.assertFalse(CAP.reference_constructor(plan))
+        self.assertRaises(F.C.Deferred, F.generated_class, plan)
+
+    def test_detect_replaced_local_or_aload(self):
+        plan = int_function_factory()
+        blob = F.generated_class(plan)
+        seq = bytes([89, 21, 1, 183])
+        self.assertEqual(blob.count(seq), 1)
+        for load in ([25, 1], [21, 0]):
+            self.assertRaises(F.C.Deferred, R.semantics, blob.replace(seq, bytes([89, *load, 183])), plan)
+
+    def test_sign_extend_without_cast_or_wrapper(self):
+        from unittest.mock import patch
+        plan = int_function_factory()
+        raw = F.C.I.Source(F.generated_class(plan))
+        target = plan['implementation_member']
+        sources = SimpleNamespace(lookup=lambda loader, name: dict(id=target['class_id'], name=name))
+        record = dict(contract=plan, methods=[{}, {}, dict(id=42)])
+        with patch.object(F.C, 'source_member', return_value=target):
+            code, proof = ASM.lower(record, sources, raw, raw.code(raw.methods[2])['bytes'])
+        self.assertIn(' movsxd rax,DWORD PTR [r12+8]\n mov QWORD PTR [rsp+368],rax', code)
+        self.assertIn(' mov rax,QWORD PTR [rsp+368]\n mov QWORD PTR [rsp+72],rax', code)
+        self.assertEqual([r['original_member'] for r in proof['original_calls']], [target])
+        self.assertNotIn('boom_runtime_cast', code)
+
+    def setUp(self):
+        self.sources = SimpleNamespace(classes=[dict(method_ids=[31]), dict(method_ids=[45]), dict(method_ids=[])])
+        self.site = dict(class_id=1, UID=31, PC=0, kind=0xb001, depth=3)
+        self.context = dict(depth=0)
+
+    def test_different_initializing_class_preserves_helper_identity(self):
+        outer = dict(self.site, class_id=2, UID=45, depth=2)
+        self.assertEqual(ENTRY._factory_location(self.sources, [outer, self.site], 0, self.context),
+                         (self.site, []))
+
+    def test_reject_unknown_helper_and_invalid_class(self):
+        for rows in ([], [dict(self.site, UID=45)], [dict(self.site, class_id=3)]):
+            self.assertRaises(ValueError, ENTRY._factory_location, self.sources, rows, 0, self.context)
+
+    def test_reject_ambiguous_helper_reports(self):
+        for other in (dict(self.site, class_id=2), dict(self.site, depth=2)):
+            self.assertRaises(ValueError, ENTRY._factory_location, self.sources, [self.site, other], 0, self.context)
