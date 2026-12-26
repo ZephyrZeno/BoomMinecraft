@@ -14,6 +14,7 @@ def _load(name):
 
 CALLBACK = _load('original-callback-linked')
 ABI = _load('original-reference-constructor-linked')
+ROUTE = _load('original-entry-constructor-factory')
 STEPS = _load('original-method-steps-linked')
 ENTRY = _load('original-dispatch-entries-linked')
 STATIC = _load('original-mixed-call-path')
@@ -76,7 +77,7 @@ def prepare(stop, namespace, record, dispatch, host, blob, selection, bindings):
     target = plan['implementation_member']
     cid, label = record['type_id'], plan['binding_label']
     factory = record['methods'][1]['id']
-    require(stop['verified'] and stop['contract'] == plan and site['class_id'] == host['id']
+    require(stop['verified'] and stop['contract'] == plan
             and host['origin'] == plan['host']['origin'] and host['id'] == plan['host']['class_id']
             and sha256(blob).hexdigest() == host['origin']['sha256']
             and target['name'] == '<init>' and plan['implementation']['reference_kind'] == 8
@@ -87,6 +88,12 @@ def prepare(stop, namespace, record, dispatch, host, blob, selection, bindings):
             and dispatch['receivers'] == [cid] and not dispatch['dispatch']
             and [list(t) for t in dispatch['targets']] == _targets(record),
             'Different generated constructor targets')
+    helper = ROUTE.helper_site(stop, host['id'])
+    if helper:
+        uid = site['UID']
+        require(host['method_ids'].count(uid) == 1
+                and raw.methods[host['method_ids'].index(uid)]['access'] == stop['caller']['original']['access'],
+                'Helper declaration differs from original Code')
     calls = {}
     for row in dispatch['sites']:
         require(row['label'] == label and row['factory'] == factory, 'Different constructor factory')
@@ -107,9 +114,12 @@ def prepare(stop, namespace, record, dispatch, host, blob, selection, bindings):
     wanted.update('boom_batch_vtable' + str(t['id']) for t in dispatch['tables'])
     wanted.update('boom_m' + str(row['target']) for t in dispatch['tables'] for row in t['appended'])
     for desc in plan['instantiated_arguments']:
+        if desc == 'I' and plan.get('rule') == ABI.SOURCE.F.PUBLIC_INT_FUNCTION_RULE:
+            require(ABI.SOURCE.F.conversion_shape(plan), 'Invalid IntFunction constructor')
+            continue
         name = desc[1:-1] if desc.startswith('L') else desc
         wanted.add('boom_t' + str(bindings[name]))
-    outer = _initializer(stop, namespace)
+    outer = None if helper else _initializer(stop, namespace)
     enclosing = None
     if outer:
         p = outer['contract']
@@ -276,5 +286,8 @@ def verify(image, symbols, plan, assembly, materialized, record, blob, bindings,
                 and all(r['method'] == uid and r['call_RVA'] < abi['constructor_call_RVA'] for r in unbox),
                 'Missing or incorrect unboxing calls before the constructor')
         abi['unbox_entry'] = ENTRY.instance_entry(image, symbols, uid, member['access'], image.frame_starts)
+    elif record['contract'].get('rule') == ABI.SOURCE.F.PUBLIC_INT_FUNCTION_RULE:
+        require(abi['arguments'] == 1 and not abi['unboxing'] and not abi['casts'],
+                'Expected direct primitive input to the constructor')
     return dict(verified=True, constructor_abi=abi, retained_entry=entry, initializer=outer,
                 calls=calls, report=report, execution_inferred=False)

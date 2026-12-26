@@ -124,7 +124,9 @@ def _replace(selection, assembly, stop, occurrences):
     host = plan['host']['class_id']
     site, diag = stop['site'], stop['diagnostic']
     owner = diag['actual_owner']
-    require(site['class_id'] == host and not selection['dispatch_rows_pruned']
+    if site['class_id'] != host:
+        require(ROUTE.helper_site(stop, host), 'Expected an original static constructor helper')
+    require(not selection['dispatch_rows_pruned']
             and sha256(assembly.encode('utf8')).hexdigest() == owner['assembly_sha256']
             and any((r['method'], r['pc']) == (site['UID'], site['PC']) for r in occurrences),
             'Diagnostic source or constructor occurrence changed')

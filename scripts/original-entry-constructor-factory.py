@@ -78,6 +78,37 @@ def _factory_location(sources, failures, cid, context):
     return site, []
 
 
+def helper_site(stop, host_id):
+    """Distinguish a static helper's Code owner from the class being initialized."""
+    site, plan = stop['site'], stop['contract']
+    if site['class_id'] == host_id:
+        return False
+    record = stop.get('caller')
+    failures = stop.get('failures')
+    locations = stop.get('class_failure_locations')
+    key = site['class_id']
+    require(isinstance(record, dict) and isinstance(record.get('original'), dict)
+            and isinstance(record.get('operation'), dict) and isinstance(locations, dict)
+            and isinstance(failures, list) and failures,
+            'Missing original caller or initializer failure evidence')
+    caller, op = record['original'], record['operation']
+    require(plan.get('rule') == CAPTURED.CTOR.F.PUBLIC_INT_FUNCTION_RULE
+            and CAPTURED.CTOR.F.conversion_shape(plan) and stop.get('initializer_chain') == []
+            and stop.get('initializer_callback') is None and stop.get('implementation_observed') is False
+            and site['kind'] == 0xb001 and site['depth'] > stop['original_Context']['depth']
+            and [r for r in failures if r['depth'] >= site['depth']] == [site]
+            and len({r['class_id'] for r in failures}) == len(failures)
+            and all(r['class_id'] != host_id for r in failures)
+            and locations.get(key, locations.get(str(key))) == record,
+            'Ambiguous initializer or missing IntFunction helper location')
+    require(caller['ClassID'] == host_id and caller['UID'] == site['UID']
+            and caller['already_selected_Code'] and caller['access'] & 8 and caller['name'] != '<clinit>'
+            and op['opcode'] == 186 and op['pc'] == site['PC'] and op['next'] == site['PC'] + 5
+            and op['operand']['Constant'] == plan['constant'],
+            'Different static helper or constructor instruction')
+    return True
+
+
 def _reports(sources, runs, argc, cid):
     identity = None
     receipts = {}

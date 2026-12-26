@@ -348,6 +348,43 @@ class ConstructorCallbacks(unittest.TestCase):
             bindings['p/Key'] = 6
         return record, bindings, normal
 
+    def int_function(self):
+        record, bindings, normal = self.make(False, ())
+        plan = record['contract']
+        name = 'java/util/function/IntFunction'
+        plan.update(rule=META.CAPTURED.CTOR.F.PUBLIC_INT_FUNCTION_RULE, factory_descriptor='()L' + name + ';',
+                    sam_arguments=['I'], sam_descriptor='(I)' + OBJECT, instantiated_arguments=['I'],
+                    instantiated_result=SET, instantiated_descriptor='(I)' + SET, implementation_arguments=['I'])
+        plan['interface']['name'] = name
+        plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = '(I)V'
+        plan['invocation'].update(declared_arguments=['I'], effective_arguments=['Lp/Host;', 'I'])
+        bindings[name] = bindings.pop('p/Action')
+        normal['per_record']['10']['type_ids']['I'] = 8
+        return record, bindings, normal
+
+    def test_int_constructor_widens_without_a_return_cast(self):
+        record, bindings, normal = self.int_function()
+        self.assertEqual(META.check_bindings(record, bindings, normal), bindings)
+        self.assertNotIn(SET[1:-1], bindings)
+        self.assertRaises(ValueError, META.check_bindings, record, {**bindings, SET[1:-1]: 5}, normal)
+
+    def test_int_constructor_requires_distinct_primitive_identity(self):
+        for wrong in (None, 1, 3, 5, 10, True):
+            record, bindings, normal = self.int_function()
+            normal['per_record']['10']['type_ids']['I'] = wrong
+            self.assertRaises(ValueError, META.check_bindings, record, bindings, normal)
+
+    def test_int_constructor_checks_the_exposed_result(self):
+        record, bindings, normal = self.int_function()
+        normal['per_record']['10']['type_ids'][SET] = 3
+        self.assertRaises(ValueError, META.check_bindings, record, bindings, normal)
+
+    def test_int_constructor_rejects_primitive_loader_constraint(self):
+        record, bindings, normal = self.int_function()
+        record['contract']['reference_loader_constraints'].insert(
+            0, dict(descriptor='I', host_type_id=8, declaring_loader_type_id=8))
+        self.assertRaises(ValueError, META.check_bindings, record, bindings, normal)
+
     def test_new_dup_cast_constructor_and_reference_return(self):
         for private in (False, True):
             for size in (0, 1, 15):

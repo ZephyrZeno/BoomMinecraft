@@ -257,7 +257,10 @@ def _bindings(record, bindings, normal):
     if member['owner'] == host['name']:
         require(member['class_id'] == host['class_id'], 'Original lookup host identity changed')
     casts = list(zip(plan['sam_arguments'], plan['instantiated_arguments'], strict=True))
-    casts.append((plan['implementation_result'], plan['instantiated_result']))
+    # REF_newInvokeSpecial returns the retained allocation. Widening that
+    # reference to the SAM result emits no checkcast or CONSTANT_Class.
+    if plan['implementation'].get('reference_kind') != 8:
+        casts.append((plan['implementation_result'], plan['instantiated_result']))
     for declared, actual in casts:
         if declared == actual or not M.C.reference(actual):
             continue

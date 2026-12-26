@@ -196,6 +196,13 @@ def check_bindings(record, bindings, normal):
     scalars = set()
     integer = CAPTURED.INTEGER.F.domain(plan)
     unboxing = plan.get('rule') in CAPTURED.CTOR.F.UNBOX_RULES
+    int_constructor = plan.get('rule') == CAPTURED.CTOR.F.PUBLIC_INT_FUNCTION_RULE
+    if int_constructor:
+        # The SAM can expose an interface while the constructor allocates a concrete class.
+        for descriptor in (plan['sam_result'], plan['instantiated_result']):
+            ident = types.get(descriptor)
+            require(type(ident) is int and ident in original.get(descriptor, ()),
+                    'Missing or different IntFunction result type')
     if integer or unboxing:
         wrapper = (plan['constructor_unbox'] if unboxing else plan['integer_adapter'])['member']
         boolean = plan.get('rule') == CAPTURED.CTOR.F.PUBLIC_BOOLEAN_RULE
@@ -220,7 +227,7 @@ def check_bindings(record, bindings, normal):
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ()),
                     'Missing original ToIntFunction argument type')
-    if (integer or unboxing or to_int or virtual or private_scalar or factory
+    if (integer or unboxing or int_constructor or to_int or virtual or private_scalar or factory
             or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'D', 'I', 'J', 'Z'}
         if integer or unboxing:
@@ -254,7 +261,7 @@ def check_bindings(record, bindings, normal):
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
-        if factory or private_scalar or integer or unboxing:
+        if factory or private_scalar or integer or unboxing or int_constructor:
             descriptors = [t for t in descriptors if M.C.reference(t)]
         if M.C.reference(plan['implementation_result']):
             descriptors.append(plan['implementation_result'])

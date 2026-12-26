@@ -45,6 +45,47 @@ class ConstructorSite(unittest.TestCase):
             self.selected[key] = original
 
 
+class StaticHelperSite(unittest.TestCase):
+    def setUp(self):
+        self.site = dict(class_id=8, UID=31, PC=0, depth=3, kind=0xb001)
+        self.original = dict(ClassID=4, UID=31, access=0x100a, name='b', already_selected_Code=True)
+        self.op = dict(pc=0, next=5, opcode=186, operand=dict(Constant=7))
+        caller = dict(original=self.original, operation=self.op)
+        f = L.ROUTE.CAPTURED.CTOR.F
+        plan = dict(rule=f.PUBLIC_INT_FUNCTION_RULE, captures=[], constant=7,
+                    interface=dict(name='java/util/function/IntFunction'), sam_name='apply',
+                    sam_result=f.OBJECT, sam_descriptor='(I)' + f.OBJECT, sam_arguments=['I'],
+                    instantiated_arguments=['I'], implementation_arguments=['I'], implementation_member=dict(access=1),
+                    implementation=dict(descriptor='(I)V'), instantiated_result='Ljava/util/List;')
+        self.stop = dict(site=self.site, original_Context=dict(depth=0), contract=plan, caller=caller,
+                         failures=[dict(self.site)], class_failure_locations={'8': caller},
+                         initializer_chain=[], implementation_observed=False)
+
+    def test_static_method_can_act_for_a_different_initializer(self):
+        self.assertTrue(L.ROUTE.helper_site(self.stop, 4))
+        self.stop['class_failure_locations'] = {8: self.stop['caller']}
+        self.assertTrue(L.ROUTE.helper_site(self.stop, 4))
+        self.assertFalse(L.ROUTE.helper_site(self.stop, 8))
+
+    def test_helper_requires_selected_static_caller(self):
+        for mutation in [dict(UID=99), dict(ClassID=99), dict(name='<clinit>'), dict(access=1),
+                         dict(already_selected_Code=False)]:
+            with patch.dict(self.original, mutation):
+                self.assertRaises(ValueError, L.ROUTE.helper_site, self.stop, 4)
+
+    def test_helper_requires_exact_original_instruction(self):
+        for mutation in [dict(pc=8), dict(next=1), dict(opcode=182), dict(operand=dict(Constant=10))]:
+            with patch.dict(self.op, mutation):
+                self.assertRaises(ValueError, L.ROUTE.helper_site, self.stop, 4)
+
+    def test_ambiguous_or_changed_failure_is_rejected(self):
+        for mutation in [dict(class_failure_locations={}), dict(initializer_chain=[8]),
+                         dict(initializer_callback={}), dict(implementation_observed=True),
+                         dict(failures=[self.site, dict(self.site, class_id=5)])]:
+            with patch.dict(self.stop, mutation):
+                self.assertRaises(ValueError, L.ROUTE.helper_site, self.stop, 4)
+
+
 class ConstructorInitializer(unittest.TestCase):
     def setUp(self):
         caller = dict(name='a', UID=12, ClassID=4, access=0x100a, Code_SHA256='original')
