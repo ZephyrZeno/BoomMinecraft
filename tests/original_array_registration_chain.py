@@ -34,6 +34,17 @@ class BuilderChain(unittest.TestCase):
         self.assertEqual([f['declaration'] for f in fields], [4, 4])
         self.assertTrue(all(f['ensure'] for f in fields))
 
+    def test_wide_literals_shift_every_following_invocation(self):
+        self.body = self.body[:1] + b'\x10\x01' + self.body[2:6] + b'\x11\x00\x00' + self.body[7:]
+        self.method['emitted_PCs'] = [pc + (pc > 1) + 2 * (pc > 6) for pc in self.method['emitted_PCs']]
+        for call in self.calls:
+            call['PC'] += 3
+            call['end_PC'] += 3
+        request = self.plan()
+        self.assertEqual([g['length_PC'] for g in request['groups']], [1, 17])
+        self.assertEqual([g['fields'][0]['PC'] for g in request['groups']], [10, 23])
+        self.assertEqual(request['pop_PC'], 30)
+
     def test_repeated_position_is_not_a_second_call(self):
         self.calls[1] = dict(self.calls[0])
         self.assertRaisesRegex(ValueError, 'call position', self.plan)

@@ -1,5 +1,15 @@
 # BoomMinecraft 自研汇编后端实现与验证记录
 
+## 合并虚调用依赖和方块属性注册（v1469）
+
+[启动翻译流程](../scripts/original-entry-auto-batch.py)现在会检查待编译方法里的虚调用。若已安装的分派表中所有成功的接收类型都指向同一个待补实现，且接收类型清单与原始调用完全一致，[依赖检查](../scripts/original-entry-virtual-lookahead.py)会尝试将它与调用者一起编译。方法必须有原版字节码，所需类已具备，整组能放入同一批。多目标、数组目标、缺类和超出批量上限的调用保留原请求。分派表和异常行保持原样。
+
+用 v1467 的三份启动记录回放，`DefaultedMappedRegistry.getKey()`、`MappedRegistry.getKey()` 和 `Holder.Reference.key()` 一次编译完成。三个方法的原始类、字节码、汇编摘要及指令位置与分两轮编译时分别一致。回放只验证编译结果，未测量启动耗时。
+
+[属性注册识别](../scripts/original-array-registration-batch.py)现在支持用 `iconst`、`bipush` 和 `sipush` 提供数组长度及下标。[单次调用](../scripts/original-array-registration-linked.py)和[连续调用](../scripts/original-array-registration-chain.py)从类文件独立还原指令位置，检查每次静态字段读取和数组写入的顺序。测试覆盖 5 到 6、127 到 128 的边界，以及负值、截断操作数、错误下标和位置不一致。
+
+当前 `Block` 构造函数的这张分派表中有 16 个待补实现。实际停点触发一次编译，生成了 `FireBlock`、`ChorusPlantBlock`、`HugeMushroomBlock`、`TripWireBlock`、`WallBlock` 的 5 个方法。已核对 31 次属性读取及 5 个调用入口。两份独立汇编的 COFF 内容一致。候选组合保留现有的 `StateDefinition.Builder.add` 分派表，外部引用均有对应定义，尚未链接执行。112 项针对性测试及包含这些用例的 7,036 项回归测试通过，新增 10 项。
+
 ## 在虚调用和接口调用中复用提前编译的结果（v1468）
 
 [启动翻译流程](../scripts/original-entry-auto-batch.py)会根据本次原生启动的失败位置重新生成请求。若传入了提前编译的结果，[调用位置检查](../scripts/original-entry-virtual-lookahead.py)会核对调用者、字节码偏移、常量池项、成员签名、分派表和实际需要的方法。只有整批请求都匹配时，才继续检查编译器输入、原始类、方法字节码和汇编文件。调用位置或请求不匹配时，流程会重新编译。已固定的文件内容发生变化时，校验会报错。

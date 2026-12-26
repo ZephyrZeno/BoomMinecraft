@@ -1,4 +1,4 @@
-"""Group original overrides that pass a short array of static references to a builder."""
+"""Group original overrides that pass an array of static references to a builder."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -7,6 +7,16 @@ _spec = spec_from_file_location('array_iterators', Path(__file__).with_name('ori
 ITERATORS = module_from_spec(_spec)
 _spec.loader.exec_module(ITERATORS)
 AUTO, B, D, require = ITERATORS.AUTO, ITERATORS.B, ITERATORS.D, ITERATORS.require
+
+
+def _integer(body, op):
+    """Read the literal from the decoded instruction, including signed immediates."""
+    opcode = op['opcode']
+    if 3 <= opcode <= 8:
+        return opcode - 3
+    if opcode in (16, 17):
+        return int.from_bytes(body[op['pc'] + 1:op['next']], 'big', signed=True)
+    return None
 
 
 def _registration(item, raw, code, member):
@@ -18,8 +28,8 @@ def _registration(item, raw, code, member):
         return None
     ops = list(B.Q.B.IR.stream(code['bytes']))
     count, remainder = divmod(len(ops) - 6, 4)
-    if (remainder or not 1 <= count <= 5
-            or [op['opcode'] for op in ops[:3]] != [43, count + 3, 189]
+    if (remainder or count < 1 or ops[0]['opcode'] != 43 or ops[2]['opcode'] != 189
+            or _integer(code['bytes'], ops[1]) != count
             or [op['opcode'] for op in ops[-3:]] != [182, 87, 177]):
         return None
     element = raw.class_name(ops[2]['operand']['Constant'])
@@ -30,7 +40,8 @@ def _registration(item, raw, code, member):
     fields = []
     for i in range(count):
         chunk = ops[3 + i * 4:7 + i * 4]
-        if [op['opcode'] for op in chunk] != [89, 3 + i, 178, 83]:
+        if ([chunk[k]['opcode'] for k in (0, 2, 3)] != [89, 178, 83]
+                or _integer(code['bytes'], chunk[1]) != i):
             return None
         load = chunk[2]
         field = raw.member(load['operand']['Constant'])

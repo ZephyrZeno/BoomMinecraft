@@ -45,6 +45,35 @@ class ArrayRegistrations(unittest.TestCase):
             self.assertEqual(result['PC'], 5 + 6 * size)
             self.assertEqual(result['fields'], [dict(index=i, PC=7 + 6 * i, field=self.field) for i in range(size)])
 
+    @staticmethod
+    def varargs(size):
+        def literal(value):
+            if value <= 5:
+                return bytes([3 + value])
+            if value <= 127:
+                return bytes([16, value])
+            return b'\x11' + value.to_bytes(2, 'big')
+
+        stores = b''.join(b'\x59' + literal(i) + b'\xb2\x00\x02\x53' for i in range(size))
+        return b'\x2b' + literal(size) + b'\xbd\x00\x01' + stores + b'\xb6\x00\x03\x57\xb1'
+
+    def test_wide_counts_and_indexes_keep_exact_offsets(self):
+        for size in (6, 7, 127, 128, 129):
+            with self.subTest(size=size):
+                body = self.varargs(size)
+                result = self.match(bytes=body)
+                self.assertEqual(result['PC'], len(body) - 5)
+                self.assertEqual([f['index'] for f in result['fields']], list(range(size)))
+                self.assertEqual([f['PC'] for f in result['fields']],
+                                 [pc for pc in range(len(body)) if body[pc:pc + 3] == b'\xb2\x00\x02'])
+
+    def test_wide_reject_signed_length_and_wrong_last_index(self):
+        for size in (7, 129):
+            for pc in (2, -10):
+                body = bytearray(self.varargs(size))
+                body[pc] = 255
+                self.assertIsNone(self.match(bytes=bytes(body)))
+
     def test_reject_malformed_sizes_indexes_and_invocations(self):
         for size in (0, 6):
             self.assertIsNone(self.match(**self.code(size)))

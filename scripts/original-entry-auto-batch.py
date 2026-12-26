@@ -1082,7 +1082,7 @@ def _callback_dependencies(sources, selection, stop, seed, limit):
 
 
 def _group_methods(sources, selection, result, read_class, limit):
-    """Expand a verified single method only when its original bytecode supports grouping."""
+    """Group verified dependencies and matching original method bodies."""
     if result['kind'] != 'bytecode':
         return result
     seed, stop = result['request'], result['stop']
@@ -1102,8 +1102,19 @@ def _group_methods(sources, selection, result, read_class, limit):
     if not seed['deferred_UIDs'] and seed.get('pending_interface_targets') and (interfaces or len(seed['original_method_roots']) > 1):
         batch = _new_interface(sources, selection, stop, seed, limit)
         return result if batch is None else _expanded(result, batch, 'new-interface', limit)
+    if any(row['status'] == 'retained' for row in seed.get('dispatch_sources', ())):
+        virtual = _load('original-entry-virtual-lookahead')
+        batch = virtual.complete_retained(ENTRY.DIAG, sources, selection, stop, seed, limit)
+        if batch is not None:
+            return _expanded(result, batch, 'retained-dependencies', limit)
     if len(seed['original_method_roots']) != 1 or seed['deferred_UIDs'] or seed['additional_virtual_ids']:
         return result
+    if (limit > 1 and len(seed['calls']) == 1 and seed['calls'][0].get('kind') == 'virtual-dispatch'
+            and selection.get('selected_classes') and selection.get('selected_dispatch_tables')):
+        registrations = _load('original-array-registration-batch')
+        batch = registrations.expand(sources, selection, stop, seed, max_methods=limit)
+        if batch is not None:
+            return _expanded(result, batch, 'array-registrations', limit)
     switch = _switch_map(sources, selection, stop, seed, limit)
     if switch is not None:
         return _expanded(result, switch, 'enum-switch-map', limit)

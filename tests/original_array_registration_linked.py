@@ -93,6 +93,26 @@ class StaticProperties(unittest.TestCase):
         call = dict(caller=7, constant=3, member=deepcopy(builder), PC=11, opcode=182, label='add')
         return method, record, call
 
+    def test_wide_seventh_property_preserves_declaration_and_trace(self):
+        method, record, call = self.fixture()
+        code = bytes.fromhex('2b1007bd0001') + b''.join(bytes([89, i + 3, 178, 0, 2, 83]) for i in range(6))
+        code += bytes.fromhex('591006b2000253 b6000357b1')
+        pcs = [0, 1, 3] + [i + offset for i in range(6, 42, 6) for offset in (0, 1, 2, 5)]
+        pcs.extend([42, 43, 45, 48, 49, 52, 53])
+        self.raw[1].code = lambda value: dict(bytes=code, handlers=[], max_stack=5, max_locals=2)
+        method.update(Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(), emitted_PCs=pcs)
+        fields = [dict(index=i, PC=pc, field=self.member) for i, pc in enumerate([8, 14, 20, 26, 32, 38, 45])]
+        record.update(PC=49, fields=fields)
+        call.update(PC=49)
+        proof = LINK.plan(self.sources, method, record, self.storage, call)
+        self.assertEqual(proof['fields'][-1], dict(self.resolve(), position=6, PC=45))
+        pcs[pcs.index(43)] = 44
+        self.assertRaisesRegex(ValueError, 'trace', LINK.plan, self.sources, method, record, self.storage, call)
+
+    def test_wide_reject_truncated_operands_and_signed_constants(self):
+        for body in ('10', '1100', '10ffbd0001', '118000bd0001', '04bd00015911', '04bd00015910ffb2000253'):
+            self.assertRaises(ValueError, LINK._array, bytes.fromhex(body), 0)
+
     def test_plan_reconstructs_static_storage_from_original_constant(self):
         method, record, call = self.fixture()
         proof = LINK.plan(self.sources, method, record, self.storage, call)

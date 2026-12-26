@@ -943,6 +943,72 @@ class SelectedCalleeLookahead(unittest.TestCase):
         self.assertEqual(self.fx.compile(self.fx.route())['prefetched_method_ids'], [])
 
 
+class RetainedDependencies(unittest.TestCase):
+    def setUp(self):
+        import original_direct_virtual_batch as virtual
+
+        nested = virtual.NestedCalls()
+        nested.setUp()
+        self.sources = f = nested.sources
+        f.files['Impl'].bodies[0] = b'\xb1'
+        f.table['rows'] = [dict(receiver=i, target=4, error=0) for i in (2, 3)]
+        f.table['rows'].append(dict(receiver=7, target=None, error=13))
+        self.selection = f.selection
+        self.selection.update(selected_classes=[dict(class_id=c['id']) for c in f.classes],
+                              unprovided_diagnostic_symbols=['boom_m4', 'boom_m5'])
+        self.stop = dict(nested.stop, actual_build='image', actual_PE='pe', actual_observation='run')
+        reader = patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value=f.reader)
+        reader.start()
+        self.addCleanup(reader.stop)
+        self.selection['selected_dispatch_tables']['8'] = deepcopy(f.table)
+        self.seed = M.ENTRY.DIAG.prepare(f, self.selection, self.stop)
+
+    def group(self, limit=4):
+        result = dict(kind='bytecode', request=self.seed, stop=self.stop)
+        return M._group_methods(self.sources, self.selection, result, None, limit)
+
+    def test_dependency_with_shared_implementation_and_error_row(self):
+        selection, seed = deepcopy(self.selection), deepcopy(self.seed)
+        route = self.group(3)
+        self.assertEqual(route['expansion'], 'retained-dependencies')
+        self.assertEqual(route['initial_request'], seed)
+        self.assertEqual(self.selection, selection)
+        batch = route['request']
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [8, 9, 4])
+        self.assertEqual(batch['retained_dependencies']['method_ids'], [4])
+        self.assertEqual(batch['retained_dependencies']['sites'][0]['occurrences'], [dict(caller=9, PC=1)])
+        self.assertFalse(batch['dispatch_rows_pruned'] or batch['execution_inferred'] or batch['executed'])
+        self.assertEqual(batch['virtual_sites'], seed['virtual_sites'])
+        self.assertEqual(batch['dispatch_sources'][0]['receivers'], [2, 3])
+
+    def test_keep_demand_when_batch_is_full_or_class_is_missing(self):
+        self.assertIs(self.group(2)['request'], self.seed)
+        self.selection['selected_classes'].remove(dict(class_id=2))
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_skip_changed_or_incomplete_receiver_set(self):
+        table = self.selection['selected_dispatch_tables']['8']
+        table['rows'][1]['target'] = 5
+        self.assertIs(self.group()['request'], self.seed)
+        table['rows'][1]['target'] = 4
+        self.seed['dispatch_sources'][0]['receivers'].pop()
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_skip_array_target_and_diagnostic_table(self):
+        table = self.selection['selected_dispatch_tables']['8']
+        table['array_target'] = 5
+        self.assertIs(self.group()['request'], self.seed)
+        table.update(array_target=None, diagnostic=8)
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_require_pending_symbol_and_unpruned_table(self):
+        self.selection['unprovided_diagnostic_symbols'].remove('boom_m4')
+        self.assertIs(self.group()['request'], self.seed)
+        self.selection['unprovided_diagnostic_symbols'].append('boom_m4')
+        self.selection['dispatch_rows_pruned'] = True
+        self.assertIs(self.group()['request'], self.seed)
+
+
 class VirtualReuse(unittest.TestCase):
     def setUp(self):
         fixture = VirtualLookahead()

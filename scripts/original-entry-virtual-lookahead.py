@@ -56,6 +56,50 @@ def matching_site(stop, selection, plan):
     return None
 
 
+def complete_retained(diag, sources, selection, stop, demand, limit):
+    """Include a verified virtual dependency when all successful rows agree.
+
+    A caller need not have an installed adapter yet. The original dispatch walk
+    must cover the full table and the candidate must pass the normal Code walk.
+    """
+    if (len(demand['compiler_requests']) >= limit or demand['deferred_UIDs']
+            or demand['pending_interface_targets'] or demand['additional_virtual_ids']
+            or demand.get('dispatch_rows_pruned') is not False
+            or selection.get('dispatch_rows_pruned') is not False
+            or not selection.get('selected_classes') or not selection.get('unprovided_diagnostic_symbols')):
+        return None
+    retained = RetainedCalls(diag, selection)
+    sites = {(s['caller'], s['PC']): s for s in demand['virtual_sites']}
+    for edge in demand['dispatch_sources']:
+        uid = edge['UID']
+        if edge['status'] != 'retained' or f'boom_m{uid}' not in retained.pending:
+            continue
+        site = sites.get((edge['caller'], edge['PC']))
+        if (not site or not site['table_selected'] or 'retained_object_table' in site
+                or site['member']['interface'] or site['site'] != edge['site'] or site['table'] != edge['table']):
+            continue
+        table = selection['selected_dispatch_tables'].get(str(site['table']))
+        if (not table or table['id'] != site['table'] or table['diagnostic'] is not None
+                or table['interface'] or table['array_target'] is not None):
+            continue
+        rows = [row for row in table['rows'] if not row['error']]
+        if (not rows or any(row['target'] != uid for row in rows)
+                or [r['receiver'] for r in rows] != edge['receivers']):
+            continue
+        label = site['site']
+        item = retained.sites.setdefault(label, dict(label=label, table=site['table'], target=uid,
+                                                    member=site['member'], observed=False, occurrences=[]))
+        item['occurrences'].append(dict(caller=edge['caller'], PC=edge['PC']))
+    if not retained.sites:
+        return None
+    batch = retained.expand(sources, stop, demand, limit)
+    if batch is demand:
+        return None
+    batch['retained_dependencies'] = dict(method_ids=batch.pop('prefetched_method_ids'),
+                                          sites=batch.pop('virtual_lookahead_sites'))
+    return batch
+
+
 class RetainedCalls:
     def __init__(self, diag, selection):
         self.diag = diag

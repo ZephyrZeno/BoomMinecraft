@@ -31,23 +31,15 @@ def plan(sources, method, classes, calls):
     groups, constants, pcs = [], {}, [0]
     pc = 1
     for call in calls:
-        require(pc + 4 <= len(body) and 4 <= body[pc] <= 8 and body[pc + 1] == 189,
-                'Expected a fresh reference array')
-        size = body[pc] - 3
-        const = int.from_bytes(body[pc+2:pc+4], 'big')
+        start = pc
+        const, loads, array_pcs, pc = REG._array(body, start)
         element = raw.class_name(const)
         constants[const] = element
-        pcs.extend([pc, pc + 1])
-        start = pc
-        pc += 4
+        pcs.extend(array_pcs)
         fields = []
-        for index in range(size):
-            require(pc + 6 <= len(body) and body[pc:pc+3] == bytes([89, 3 + index, 178]) and body[pc+5] == 83,
-                    'Different property order or array store')
-            member = raw.member(int.from_bytes(body[pc+3:pc+5], 'big'))
-            fields.append(dict(PC=pc + 2, position=index, **REG._storage(sources, cls, member, classes)))
-            pcs.extend([pc, pc + 1, pc + 2, pc + 5])
-            pc += 6
+        for index, (load, cp) in enumerate(loads):
+            member = raw.member(cp)
+            fields.append(dict(PC=load, position=index, **REG._storage(sources, cls, member, classes)))
         require(pc + 3 <= len(body) and body[pc] == 182, 'Expected a virtual builder invocation')
         cp = int.from_bytes(body[pc+1:pc+3], 'big')
         member = raw.member(cp)
@@ -95,8 +87,11 @@ def verify(image, symbols, material, method, assembly, request, array, element, 
     require(uid == method['UID'] and len(calls) == len(groups) >= 2, 'Missing builder calls')
     proof = REG.ARRAYS.verify(image, symbols, material, method, assembly, request['constants'], array, element)
     expected = []
+    pcs = method['emitted_PCs']
+    following = dict(zip(pcs, pcs[1:]))
+    previous = dict(zip(pcs[1:], pcs))
     for group in groups:
-        expected.append((group['length_PC'] + 1, 189, 1))
+        expected.append((following[group['length_PC']], 189, 1))
         expected.extend((field['PC'] + 3, 83, 2) for field in group['fields'])
     require([(r['PC'], r['opcode'], r['slot']) for r in proof['steps']] == expected,
             'Different array allocation or store')
@@ -121,8 +116,9 @@ def verify(image, symbols, material, method, assembly, request, array, element, 
         require(block(group['length_PC']) == constant(len(group['fields']), 216), 'Different array length')
         for index, field in enumerate(group['fields']):
             pc = field['PC']
-            require(index == field['position'] and block(pc - 2) == REG._load_slot(216) + REG._save_slot(224)
-                    and block(pc - 1) == constant(index, 232), 'Different array or property index')
+            index_pc = previous[pc]
+            require(index == field['position'] and block(previous[index_pc]) == REG._load_slot(216) + REG._save_slot(224)
+                    and block(index_pc) == constant(index, 232), 'Different array or property index')
             REG._field(block(pc), start + spans[pc][1], symbols, uid, field, failure)
         pc = group['PC']
         require(call['adapter_RVA'] == symbols[group['label']], 'Different builder adapter')

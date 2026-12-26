@@ -77,6 +77,37 @@ def _storage(sources, caller, member, classes):
     return dict(declaration=cid, index=index, path=path, ensure=cid != caller['id'], symbol=f'boom_s{cid}_{index}')
 
 
+def _integer(body, pc, error):
+    require(pc < len(body), error)
+    op = body[pc]
+    if 3 <= op <= 8:
+        return op - 3, pc + 1
+    require(op in (16, 17), error)
+    end = pc + (2 if op == 16 else 3)
+    require(end <= len(body), error)
+    return int.from_bytes(body[pc + 1:end], 'big', signed=True), end
+
+
+def _array(body, start):
+    """Reconstruct the exact offsets independently from the registration planner."""
+    error = 'Expected a fresh reference array'
+    count, allocation = _integer(body, start, error)
+    require(count > 0 and allocation + 3 <= len(body) and body[allocation] == 189, error)
+    constant = int.from_bytes(body[allocation + 1:allocation + 3], 'big')
+    pcs = [start, allocation]
+    fields = []
+    pc = allocation + 3
+    error = 'Different property order or array store'
+    for index in range(count):
+        require(pc < len(body) and body[pc] == 89, error)
+        value, load = _integer(body, pc + 1, error)
+        require(value == index and load + 4 <= len(body) and body[load] == 178 and body[load + 3] == 83, error)
+        fields.append((load, int.from_bytes(body[load + 1:load + 3], 'big')))
+        pcs.extend([pc, pc + 1, load, load + 3])
+        pc = load + 4
+    return constant, fields, pcs, pc
+
+
 def plan(sources, method, record, classes, call):
     """Re-read the class file independently of the compiler's bindings and the batch record."""
     uid = method['UID']
@@ -91,11 +122,11 @@ def plan(sources, method, record, classes, call):
             and code['max_stack'] == method['max_stack'] == 5 and method['access'] in (1, 4)
             and uid == record['UID'] == call['caller'], 'Different registration declaration')
     body = code['bytes']
-    count = len(record['fields'])
     require(body.hex() == method['Code_hex'] and sha256(body).hexdigest() == method['Code_SHA256']
-            and 1 <= count <= 5 and len(body) == 10 + 6 * count and body[:3] == bytes([43, 3 + count, 189])
-            and body[-5] == 182 and body[-2:] == b'\x57\xb1', 'Different original registration code')
-    const = int.from_bytes(body[3:5], 'big')
+            and body[:1] == b'\x2b', 'Different original registration code')
+    const, loads, pcs, invoke = _array(body, 1)
+    require(len(loads) == len(record['fields']) and invoke + 5 == len(body)
+            and body[invoke] == 182 and body[-2:] == b'\x57\xb1', 'Different original registration code')
     target = int.from_bytes(body[-4:-2], 'big')
     element = raw.class_name(const)
     member = raw.member(target)
@@ -104,18 +135,14 @@ def plan(sources, method, record, classes, call):
             and target == record['constant'] == call['constant'] and member == call['member']
             and call['opcode'] == 182 and not member['interface'] and member['descriptor'] == f'([L{element};){builder}'
             and method['descriptor'] == f'({builder})V', 'Different array, builder or invocation')
-    pcs = [0, 1, 2]
     fields = []
-    for index, item in enumerate(record['fields']):
-        pc = 7 + 6 * index
-        require((item['index'], item['PC']) == (index, pc)
-                and body[pc-2:pc+1] == bytes([89, 3 + index, 178]) and body[pc+3] == 83,
-                'Different property store or index')
-        field = raw.member(int.from_bytes(body[pc+1:pc+3], 'big'))
+    for index, (pc, cp) in enumerate(loads):
+        item = record['fields'][index]
+        require((item['index'], item['PC']) == (index, pc), 'Different property store or index')
+        field = raw.member(cp)
         require(field == item['field'], 'Different property constant')
         fields.append(dict(PC=pc, position=index, **_storage(sources, cls, field, classes)))
-        pcs.extend([pc - 2, pc - 1, pc, pc + 3])
-    require(method['emitted_PCs'] == pcs + [len(body) - 5, len(body) - 2, len(body) - 1],
+    require(method['emitted_PCs'] == [0, *pcs, invoke, invoke + 3, invoke + 4],
             'Incomplete registration trace')
     return dict(UID=uid, fields=fields, constants={const: element}, PC=record['PC'], label=call['label'])
 
@@ -178,8 +205,10 @@ def verify(image, symbols, material, method, assembly, request, array, element, 
             'Different builder target')
     proof = ARRAYS.verify(image, symbols, material, method, assembly, request['constants'], array, element)
     steps = proof['steps']
+    pcs = method['emitted_PCs']
+    previous = dict(zip(pcs[1:], pcs))
     require([(row['PC'], row['opcode'], row['slot']) for row in steps]
-            == [(2, 189, 1)] + [(field['PC'] + 3, 83, 2) for field in fields],
+            == [(pcs[2], 189, 1)] + [(field['PC'] + 3, 83, 2) for field in fields],
             'Different allocation or property stores')
     start = symbols[f'boom_m{uid}_body']
     end, = [hi for lo, hi, _ in material['runtime_functions'] if lo == start]
@@ -201,8 +230,9 @@ def verify(image, symbols, material, method, assembly, request, array, element, 
             and block(1) == constant(len(fields), 216), 'Different builder or array length')
     for index, field in enumerate(fields):
         pc = field['PC']
-        require(index == field['position'] and block(pc - 2) == _load_slot(216) + _save_slot(224)
-                and block(pc - 1) == constant(index, 232), 'Different duplicated array or property index')
+        index_pc = previous[pc]
+        require(index == field['position'] and block(previous[index_pc]) == _load_slot(216) + _save_slot(224)
+                and block(index_pc) == constant(index, 232), 'Different duplicated array or property index')
         _field(block(pc), start + spans[pc][1], symbols, uid, field, failure)
     pc = request['PC']
     _builder(block(pc), start + spans[pc][1], uid, request, call, failure)
