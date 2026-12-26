@@ -550,13 +550,71 @@ def _constructor_queries(sources, selection, stop, seed, limit):
     return plan
 
 
-def _covariant_bridges(sources, selection, stop, seed, limit):
-    """Group synthetic interface implementations forwarding to selected, non-overridable methods."""
+def _local_reference(raw, field):
+    matches = [f for f in raw.fields if (f['name'], f['descriptor']) == (field['name'], field['descriptor'])]
+    return len(matches) == 1 and not matches[0]['access'] & 0x48
+
+
+def _static_factory(item, raw, code, factory, sources, selected, states, getters):
+    """Check a no-argument implementation passing this or an instance field plus int flags."""
+    if (item['access'] not in (1, 17) or not code or code['handlers']
+            or not 6 <= item['Code_length'] <= 11):
+        return None
+    walker = ENTRY.DIAG.BATCH.Q.B
+    ops = list(walker.IR.stream(code['bytes']))
+    if (len(ops) not in (4, 5) or ops[0]['opcode'] != 42 or ops[-2]['opcode'] != 184
+            or ops[-1]['opcode'] != 176 or ops[-3]['opcode'] not in (2, 3, 4, 5, 6, 7, 8, 16, 17)):
+        return None
+    argument = 'L' + item['Class'] + ';'
+    if len(ops) == 5:
+        if ops[1]['opcode'] != 180:
+            return None
+        field = raw.member(ops[1]['operand']['Constant'])
+        argument = field['descriptor']
+        if (field['owner'] != item['Class'] or not argument.startswith(('L', '['))
+                or not _local_reference(raw, field)):
+            return None
+    invoke = ops[-2]
+    ref = raw.member(invoke['operand']['Constant'])
+    suffix = 'I)' + item['descriptor'][2:]
+    family = factory['member']
+    if (ref['interface'] or (ref['owner'], ref['name']) != (family['owner'], family['name'])
+            or not ref['descriptor'].startswith('(')
+            or not ref['descriptor'].endswith(suffix)):
+        return None
+    parameter = ref['descriptor'][1:-len(suffix)]
+    if not getters.GETTER.valid_return(argument, parameter, sources=sources, loader=item['origin']['loader']):
+        return None
+    cls = sources.classes[item['ClassID']]
+    edge, missing = walker._resolve(sources, selected, cls, raw, invoke)
+    if missing or edge['kind'] != 'selected' or edge['defining_class'] not in states:
+        return None
+    if edge['defining_class'] != factory['defining_class']:
+        return None
+    owner = sources.classes[edge['defining_class']]
+    if owner['origin'].get('transformed') or owner['origin'].get('generated'):
+        return None
+    require(owner['name'] == states[owner['id']]['name'] == family['owner']
+            and owner['origin']['sha256'] == states[owner['id']]['source_sha256']
+            and owner['method_ids'].count(edge['target']) == 1, 'Different static factory class')
+    method = sources.raw(owner).methods[owner['method_ids'].index(edge['target'])]
+    if method['access'] & 0x50f != 9:
+        return None
+    return dict(edge, caller=item['UID'])
+
+
+def _interface_forwarders(sources, selection, stop, seed, limit):
+    """Match sibling implementations whose callee is already installed."""
     target = stop['target']
-    if (limit < 2 or target.get('access') != 0x1041 or target.get('Code_length') != 5
-            or not target['descriptor'].startswith('()L') or len(seed['calls']) != 1
-            or seed['calls'][0].get('kind') != 'selected' or seed['calls'][0]['opcode'] != 182
+    if (limit < 2 or len(seed['calls']) != 1 or seed['calls'][0].get('kind') != 'selected'
+            or not target.get('descriptor', '').startswith('()L')
             or selection.get('dispatch_rows_pruned') is not False):
+        return None
+    first_call = seed['calls'][0]
+    bridge = first_call.get('opcode') == 182 and target.get('access') == 0x1041 and target.get('Code_length') == 5
+    factory = (first_call.get('opcode') == 184 and target.get('access') in (1, 17)
+               and 6 <= target.get('Code_length', 0) <= 11 and not first_call.get('member', {}).get('interface', True))
+    if not (bridge or factory) or (factory and not selection.get('selected_classes')):
         return None
     getters = _load('original-int-getter-batch')
     witness = getters.invocation(stop)
@@ -570,14 +628,14 @@ def _covariant_bridges(sources, selection, stop, seed, limit):
     walker, selected = batch.Q.B, selection['selected_methods']
     _, _, raw, _ = batch.Q.V.V._original(sources, host, selected)
     require(host['already_selected_Code'] and (position['UID'], position['PC']) == (host['UID'], op['pc']),
-            'Different interface bridge caller')
+            'Different interface forwarding caller')
     incoming = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, op)
     member = incoming['member']
     if (not incoming['site_selected'] or not incoming['table_selected']
             or (member['name'], member['descriptor']) != (target['name'], target['descriptor'])
             or target['ClassID'] not in incoming['groups'].get(target['UID'], ())):
         return None
-    require(member == location['member'], 'Different bridge interface member')
+    require(member == location['member'], 'Different forwarding interface member')
     pending = set(selection['unprovided_diagnostic_symbols'])
     states = {s['class_id']: s for s in selection['selected_classes'] if not s.get('diagnostic')}
     found = {}
@@ -592,10 +650,17 @@ def _covariant_bridges(sources, selection, stop, seed, limit):
                 continue
             require(cls['id'] == cid and states[cid]['source_sha256'] == cls['origin']['sha256']
                     and states[cid]['name'] == cls['name'] and cls['method_ids'].count(uid) == 1,
-                    'Different interface bridge class')
+                    'Different interface forwarding class')
             item, source, code = walker._method(sources, cls, cls['method_ids'].index(uid), selected)
+            if item['descriptor'] != member['descriptor'] or item['name'] != member['name']:
+                continue
+            if factory:
+                call = _static_factory(item, source, code, first_call, sources, selected, states, getters)
+                if call is not None:
+                    require(uid not in found, 'Duplicate factory forwarder')
+                    found[uid] = item, call
+                continue
             if (item['access'] != 0x1041 or item['Code_length'] != 5
-                    or item['descriptor'] != member['descriptor'] or item['name'] != member['name']
                     or code['handlers'] or code['bytes'][:2] != b'\x2a\xb6' or code['bytes'][4] != 0xb0):
                 continue
             invoke = list(walker.IR.stream(code['bytes']))[1]
@@ -615,7 +680,7 @@ def _covariant_bridges(sources, selection, stop, seed, limit):
     first = found.pop(target['UID'], None)
     if not first or not found:
         return None
-    require(first == (target, seed['calls'][0]), 'Observed bridge changed')
+    require(first == (target, seed['calls'][0]), 'Observed forwarder changed')
     peers = sorted(found)[:limit - 1]
     plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
                            include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True,
@@ -623,12 +688,13 @@ def _covariant_bridges(sources, selection, stop, seed, limit):
     require(plan['direct_method_ids'] == [target['UID'], *peers]
             and plan['calls'] == seed['calls'] + [found[uid][1] for uid in peers]
             and not plan['additional_virtual_ids'] and not plan['deferred_UIDs']
-            and not plan['dispatch_rows_pruned'], 'Unexpected bridge dependencies')
-    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
-                covariant_bridges=dict(site=incoming['site'], table=incoming['table'], methods=peers,
-                                       execution_inferred=False))
+            and not plan['dispatch_rows_pruned'], 'Unexpected forwarding dependencies')
+    mode = 'static-factory-forwarders' if factory else 'covariant-bridges'
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'])
+    group = dict(site=incoming['site'], table=incoming['table'], methods=peers, execution_inferred=False)
+    plan['static_factory_forwarders' if factory else 'covariant_bridges'] = group
     plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
-    return plan
+    return plan, mode
 
 
 def _pending_overrides(sources, selection, target, site, location, getters):
@@ -1125,9 +1191,10 @@ def _group_methods(sources, selection, result, read_class, limit):
     forwarders = _fluent_forwarders(sources, selection, stop, seed, limit)
     if forwarders is not None:
         return _expanded(result, forwarders, 'fluent-forwarders', limit)
-    bridges = _covariant_bridges(sources, selection, stop, seed, limit)
-    if bridges is not None:
-        return _expanded(result, bridges, 'covariant-bridges', limit)
+    forwarding = _interface_forwarders(sources, selection, stop, seed, limit)
+    if forwarding is not None:
+        batch, mode = forwarding
+        return _expanded(result, batch, mode, limit)
     if len(seed['calls']) == 1 and seed['calls'][0].get('kind') == 'inherited-or-special-resolution':
         batch = _indexed_readers(sources, selection, stop, seed, limit)
         if batch is not None:

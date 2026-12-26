@@ -163,6 +163,21 @@ def check_bindings(record, bindings, normal):
                     and ids['I'] != ids[result] and ids['I'] not in bindings.values()
                     and bindings.get(result[1:-1], ids[result]) == ids[result],
                     'Invalid original IntFunction argument or result type')
+            if plan['captures']:
+                # A field descriptor need not occur in a CONSTANT_Class entry.
+                # Keep repeated occurrences in the order used by the static call.
+                original = {(c['name'], c['type_id']) for c in normal['original_classes']}
+                descriptors = [*plan['captures'], result]
+                constraints = plan.get('reference_loader_constraints', [])
+                require(len(constraints) == len(descriptors), 'Missing IntFunction loader constraint')
+                for desc, constraint in zip(descriptors, constraints, strict=True):
+                    ident = ids.get(desc)
+                    require(type(ident) is int and ident >= 0 and ident != ids['I']
+                            and (desc[1:-1], ident) in original and bindings.get(desc[1:-1], ident) == ident
+                            and constraint['descriptor'] == desc
+                            and type(constraint['host_type_id']) is type(constraint['declaring_loader_type_id']) is int
+                            and constraint['host_type_id'] == constraint['declaring_loader_type_id'] == ident,
+                            'Different original IntFunction capture or result class')
             return _bindings(record, bindings, normal)
         if plan['captures']:
             element = plan['implementation_result']

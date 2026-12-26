@@ -334,11 +334,14 @@ def boolean_capture_function(plan):
 
 
 def reference_int_function(plan):
-    """Match a noncapturing static (int) -> T without a cast, boxing or array conversion."""
+    """Match a static implementation with object captures followed by an exact int."""
     result = plan.get('instantiated_result')
-    return (plan.get('captures') == [] and isinstance(result, str)
-            and bool(re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', result))
-            and _int_function(plan, [], result))
+    captures = plan.get('captures')
+    # The generated invocation has sixteen argument slots, including the SAM int.
+    return (isinstance(captures, list) and len(captures) <= 15
+            and all(isinstance(t, str) and re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', t)
+                    for t in [*captures, result])
+            and _int_function(plan, captures, result))
 
 
 def int_function(plan):

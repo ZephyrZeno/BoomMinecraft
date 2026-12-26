@@ -105,7 +105,7 @@ def _supported(plan):
         return True
     if kind == 6:
         static = M.STATIC.F.OLD.F
-        if (_host_to_int(plan) or static.boolean_result(plan) or static.array_int_function(plan)
+        if (_host_to_int(plan) or static.boolean_result(plan) or static.int_function(plan)
                 or static.boolean_capture_function(plan)
                 or M.STATIC.F.long_function(plan)
                 or M.STATIC.F.shared_int_callback(plan)
@@ -215,6 +215,8 @@ def check_bindings(record, bindings, normal):
     virtual = CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan) or CAPTURED.INTEGER.virtual(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
     array_lookup = M.STATIC.F.OLD.F.array_int_function(plan)
+    if M.STATIC.F.OLD.F.reference_int_function(plan) and plan['captures']:
+        return CONSUMERS.check_bindings(record, bindings, normal)
     factory = (array_lookup or M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
                or M.STATIC.F.OLD.F.boolean_capture_function(plan)
                or M.STATIC.F.long_function(plan)

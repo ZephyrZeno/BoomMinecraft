@@ -9,7 +9,8 @@ from original_array_int_function import array_factory, batch, object_mapper, ARR
 class Image:
     base = 0x140000000
 
-    def __init__(self, *, bounded=False, factory=False, fallback=False):
+    def __init__(self, *, bounded=False, factory=False, fallback=False, references=0):
+        self.references = references
         self.count = 0 if factory else 3 if fallback else 2 if bounded else 1
         self.record = (array_factory() if factory else batch(bounded=bounded, fallback=fallback))[0][0]
         self.factory = dict(edges=[])
@@ -35,6 +36,15 @@ class Image:
                 self.symbols[f'boom_batch_field_record{10 + i}'] = slot
                 self.blocks[slot] = bytearray(pack('<6IQ', 0x464d4150, 1, 1, width, ref, 0, self.base + row))
                 self.blocks[row] = bytearray(pack('<II', 20, offset))
+        if references:
+            self.count = references
+            self.record = object_mapper([ELEMENT] * references)[0][0]
+            self.blocks = {400: bytearray(pack('<IIQII', 0x4f424a43, 2, 8 * references, references, references))}
+            for i in range(references):
+                slot, row = 0x8000 + 32 * i, 0x8400 + 8 * i
+                self.symbols[f'boom_batch_field_record{10 + i}'] = slot
+                self.blocks[slot] = bytearray(pack('<6IQ', 0x464d4150, 1, 1, 8, 1, 0, self.base + row))
+                self.blocks[row] = bytearray(pack('<II', 20, 8 * i))
         for mid, target in [(40, 7), (41, 40), (42, 13)]:
             self.frame(mid, target)
 
@@ -59,7 +69,7 @@ class Image:
         def status():
             for check in ('833b00', '48837b1000', '833b00'):
                 # Three field stores put constructor cleanup beyond short JNE range.
-                wide = mid == 40 and self.count == 3
+                wide = mid == 40 and self.count >= 3
                 emit(check + ('0f85' if wide else '75'))
                 branches.append((len(code), 4 if wide else 1))
                 emit('00000000' if wide else '00')
@@ -69,15 +79,24 @@ class Image:
             emit('4c89742440')
         elif mid == 41:
             emit('4c8bf0 4889442440')
-            if self.count:
+            if self.references:
+                for i in range(self.count):
+                    load = '498b0424' if i == 0 else f'498b4424{i * 8:02x}'
+                    emit(load + f'48894424{72 + 8 * i:02x}', f'copy{i}')
+            elif self.count:
                 emit('498b0424 4889442448', 'capture')
-            if self.count >= 2:
+            if not self.references and self.count >= 2:
                 emit('498b442408 4889442450', 'bound')
-            if self.count == 3:
+            if not self.references and self.count == 3:
                 emit('498b442410 4889442458', 'fallback')
             pc(4 + 2 * self.count)
         else:
-            if self.count == 3:
+            if self.references:
+                for i in range(self.count):
+                    pc(1 + 4 * i)
+                    load = '498b06' if i == 0 else f'498b46{i * 8:02x}'
+                    emit(load + f'48894424{64 + 8 * i:02x}', f'load{i}')
+            elif self.count == 3:
                 pc(1)
                 emit('418b4610 4889442440', 'bound')
                 pc(5)
@@ -87,11 +106,11 @@ class Image:
             elif self.count:
                 pc(1)
                 emit('498b06 4889442440', 'load')
-            if self.count == 2:
+            if not self.references and self.count == 2:
                 pc(5)
                 emit('418b4608 4889442448', 'bound')
             pc(4 * self.count)
-            emit('418b442408 8bc0 48894424' + ('40', '48', '50', '58')[self.count], 'index')
+            emit(f'418b442408 8bc0 48894424{64 + 8 * self.count:02x}', 'index')
             pc(2 + 4 * self.count)
             ref('488d0d', 'boom_class4')
             emit('488bd3')
@@ -103,7 +122,12 @@ class Image:
         ref('e8', f'boom_m{target}')
         status()
         if mid == 40:
-            if self.count == 3:
+            if self.references:
+                for i in range(self.count):
+                    emit(f'498b4424{8 + 8 * i:02x}')
+                    pc(7 + 6 * i)
+                    emit('498906' if i == 0 else f'498946{i * 8:02x}', f'store{i}')
+            elif self.count == 3:
                 emit('498b442408')
                 pc(7)
                 emit('8bc0 41894610', 'bound')
@@ -117,7 +141,7 @@ class Image:
                 emit('498b442408')
                 pc(7)
                 emit('498906', 'store')
-            if self.count == 2:
+            if not self.references and self.count == 2:
                 emit('498b442410')
                 pc(13)
                 emit('8bc0 41894608', 'bound')
@@ -157,6 +181,23 @@ class LinkedReferenceMapper(unittest.TestCase):
         self.assertFalse(result['execution_inferred'])
         with self.assertRaises(ValueError):
             image.verify()
+
+    def test_five_reference_arguments_before_the_index(self):
+        image = Image(references=5)
+        result = self.verify(image)
+        self.assertEqual(result['capture_offsets'], [0, 8, 16, 24, 32])
+        self.assertEqual((result['argument_slot'], result['argument_bits'], result['call_PC']), (5, 32, 22))
+        self.assertFalse(result['execution_inferred'])
+        with self.assertRaises(ValueError):
+            image.verify()
+
+    def test_reject_reordered_captures_and_displaced_index(self):
+        for mid, label, pos in [(41, 'copy3', 4), (40, 'store4', 3), (42, 'load2', 3),
+                                (42, 'load4', 8), (42, 'index', 11)]:
+            image = Image(references=5)
+            image.blocks[image.symbols[f'boom_m{mid}_body']][image.offsets[mid, label] + pos] ^= 8
+            with self.subTest(mid=mid, label=label), self.assertRaises(ValueError):
+                self.verify(image)
 
     def test_array_and_capture_bridges_do_not_match_mapper(self):
         for image in (Image(factory=True), Image(), Image(bounded=True)):

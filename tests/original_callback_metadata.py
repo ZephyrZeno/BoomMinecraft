@@ -65,6 +65,34 @@ def repeated_interface():
     return record, bindings, normal
 
 
+class ObjectMapperMetadata(unittest.TestCase):
+    def setUp(self):
+        from original_array_int_function import BINDINGS, ELEMENT, object_mapper
+
+        self.bindings = BINDINGS
+        records, self.normal, *_ = object_mapper([ELEMENT] * 5)
+        self.normal['original_array_types'] = []
+        self.record, = records
+
+    def test_repeated_type_keeps_all_five_reference_slots(self):
+        old = dict(type_capacity=20, method_capacity=40, field_capacity=10)
+        new = dict(type_capacity=21, method_capacity=43, field_capacity=15,
+                   new_capture_fields=5, new_reference_fields=5, new_scalar_fields=0,
+                   **{'old_' + k: v for k, v in old.items()})
+        self.assertEqual(META.check_tail([self.record], old, new), [20])
+        self.assertEqual(META.check_bindings(self.record, self.bindings, self.normal), self.bindings)
+
+    def test_loader_constraint_per_capture_and_result(self):
+        for index in range(6):
+            record = deepcopy(self.record)
+            record['contract']['reference_loader_constraints'][index]['declaring_loader_type_id'] = 2
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                META.check_bindings(record, self.bindings, self.normal)
+        self.record['contract']['reference_loader_constraints'].pop()
+        with self.assertRaises(ValueError):
+            META.check_bindings(self.record, self.bindings, self.normal)
+
+
 class ArrayIndexMetadata(unittest.TestCase):
     def setUp(self):
         from original_array_int_function import ARRAY, ELEMENT, BINDINGS, batch

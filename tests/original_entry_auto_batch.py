@@ -2017,7 +2017,7 @@ class GroupSelection(unittest.TestCase):
                 self.assertFalse(group['request']['execution_inferred'])
 
 
-class CovariantBridges(unittest.TestCase):
+class InterfaceForwarderFixture(unittest.TestCase):
     def setUp(self):
         fx = self.fx = interfaces.InterfaceBatch()
         fx.setUp()
@@ -2031,18 +2031,7 @@ class CovariantBridges(unittest.TestCase):
         selected['1'] = host.selection(0)
         for cls in fx.classes:
             cls['origin']['source_id'] = 'jdk:java.base'
-        fx.assignable = lambda loader, src, dst: (loader, src, dst) == ('bootstrap', 'LExact;', 'LValue;')
-        for name, uid in [('First', 13), ('Observed', 14)]:
-            raw = fx.files[name]
-            raw.cls['access'] = raw.access = 17
-            raw.methods[0].update(descriptor='()LValue;', access=0x1041)
-            raw.bodies[0] = bytes.fromhex('2a b60002 b0')
-            raw.refs[2] = dict(owner=name, name='go', descriptor='()LExact;', interface=False)
-            raw.cls['method_ids'].append(uid)
-            raw.methods.append(dict(name='go', descriptor='()LExact;', access=1))
-            raw.bodies.append(bytes.fromhex('01 b0'))
-            raw.code = lambda m, old=raw.code: dict(old(m), handlers=[])
-            selected[str(uid)] = raw.selection(1)
+        self.declare(fx, selected)
         self.selection.update(selected_classes=[
             dict(class_id=c['id'], name=c['name'], source_sha256=c['origin']['sha256']) for c in fx.classes],
             unprovided_diagnostic_symbols=['boom_m3', 'boom_m4'])
@@ -2062,6 +2051,95 @@ class CovariantBridges(unittest.TestCase):
 
     def group(self, limit=8):
         return M._group_methods(self.fx, self.selection, self.result, None, limit)
+
+
+class FactoryForwarders(InterfaceForwarderFixture):
+    def declare(self, fx, selected):
+        owner = fx.files['Host']
+        fx.assignable = lambda loader, src, dst: (loader, src, dst) == ('bootstrap', 'LFirst;', 'LI;')
+        for name, uid, arg, code in [('First', 13, 'LI;', '2a 1011 b80002 b0'),
+                                     ('Observed', 14, '[LValue;', '2a b40003 110510 b80002 b0')]:
+            raw = fx.files[name]
+            raw.methods[0].update(descriptor='()LValue;')
+            raw.bodies[0] = bytes.fromhex(code)
+            raw.code = lambda m, old=raw.code: dict(old(m), handlers=[])
+            descriptor = '(' + arg + 'I)LValue;'
+            raw.refs[2] = dict(owner='Host', name='of', descriptor=descriptor, interface=False)
+            owner.cls['method_ids'].append(uid)
+            owner.methods.append(dict(name='of', descriptor=descriptor, access=9))
+            owner.bodies.append(bytes.fromhex('01 b0'))
+            selected[str(uid)] = owner.selection(len(owner.methods) - 1)
+        raw = fx.files['Observed']
+        raw.fields = [dict(name='data', descriptor='[LValue;', access=18)]
+        raw.refs[3] = dict(owner='Observed', name='data', descriptor='[LValue;')
+
+    def test_overloads_preserve_field_and_receiver_calls(self):
+        before = deepcopy(self.selection)
+        result = self.group()
+        self.assertEqual(result['expansion'], 'static-factory-forwarders')
+        batch = result['request']
+        self.assertEqual(batch['direct_method_ids'], [4, 3])
+        self.assertEqual([(e['caller'], e['PC'], e['target']) for e in batch['calls']], [(4, 7, 14), (3, 3, 13)])
+        self.assertFalse(batch['static_factory_forwarders']['execution_inferred'])
+        self.assertFalse(batch['dispatch_rows_pruned'])
+        self.assertEqual(self.selection, before)
+
+    def test_flags_must_be_int_literals(self):
+        peer = self.fx.files['First']
+        for code in ('2a 04 b80002 b0', '2a 02 b80002 b0'):
+            peer.bodies[0] = bytes.fromhex(code)
+            self.assertEqual(self.group()['request']['calls'][1]['PC'], 2)
+        for code in ('2a 01 b80002 b0', '2a 09 b80002 b0', '2a 04 05 b80002 b0'):
+            peer.bodies[0] = bytes.fromhex(code)
+            self.assertIs(self.group(), self.result)
+
+    def test_factory_field_needs_a_declared_nonvolatile_instance_reference(self):
+        raw = self.fx.files['Observed']
+        for key, bad in [('access', 8), ('access', 0x40), ('name', 'other'), ('descriptor', 'I')]:
+            with patch.dict(raw.fields[0], {key: bad}):
+                self.assertIs(self.group(), self.result)
+        with patch.dict(raw.refs[3], owner='First'):
+            self.assertIs(self.group(), self.result)
+
+    def test_budget_unavailable_overload_and_wrong_receiver(self):
+        self.assertIs(self.group(1), self.result)
+        with patch.object(self.fx, 'assignable', return_value=False):
+            self.assertIs(self.group(), self.result)
+        self.selection['selected_methods'].pop('13')
+        self.assertIs(self.group(), self.result)
+
+    def test_different_helper_or_source_is_not_a_peer(self):
+        owner = self.fx.files['Host']
+        with patch.dict(self.fx.files['First'].refs[2], name='another'):
+            self.assertIs(self.group(), self.result)
+        with patch.dict(self.fx.files['First'].cls['origin'], source_id='other'):
+            self.assertIs(self.group(), self.result)
+        with patch.dict(owner.methods[1], access=10):
+            self.assertIs(self.group(), self.result)
+        with patch.dict(self.selection['selected_classes'][0], diagnostic=True):
+            self.assertIs(self.group(), self.result)
+
+    def test_mismatched_factory_identity_and_changed_site_rejected(self):
+        with patch.dict(self.selection['selected_classes'][0], source_sha256='b' * 64):
+            self.assertRaises(ValueError, self.group)
+        with patch.dict(self.result['request']['calls'][0], PC=5):
+            self.assertRaises(ValueError, self.group)
+
+
+class CovariantBridges(InterfaceForwarderFixture):
+    def declare(self, fx, selected):
+        fx.assignable = lambda loader, src, dst: (loader, src, dst) == ('bootstrap', 'LExact;', 'LValue;')
+        for name, uid in [('First', 13), ('Observed', 14)]:
+            raw = fx.files[name]
+            raw.cls['access'] = raw.access = 17
+            raw.methods[0].update(descriptor='()LValue;', access=0x1041)
+            raw.bodies[0] = bytes.fromhex('2a b60002 b0')
+            raw.refs[2] = dict(owner=name, name='go', descriptor='()LExact;', interface=False)
+            raw.cls['method_ids'].append(uid)
+            raw.methods.append(dict(name='go', descriptor='()LExact;', access=1))
+            raw.bodies.append(bytes.fromhex('01 b0'))
+            raw.code = lambda m, old=raw.code: dict(old(m), handlers=[])
+            selected[str(uid)] = raw.selection(1)
 
     def test_only_direct_declarations_and_observed_first(self):
         before = deepcopy(self.selection)

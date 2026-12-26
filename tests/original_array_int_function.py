@@ -79,11 +79,29 @@ def array_factory():
     return data
 
 
-def object_mapper():
+def object_mapper(captures=()):
     data = array_factory()
-    plan = data[0][0]['contract']
-    target = '(I)' + ELEMENT
-    plan.update(instantiated_descriptor=target, instantiated_result=ELEMENT, implementation_result=ELEMENT)
+    record = data[0][0]
+    plan = record['contract']
+    prefix = '(' + ''.join(captures)
+    target = prefix + 'I)' + ELEMENT
+    if captures:
+        plan.update(captures=list(captures), capture_layout=F.E.capture_layout(list(captures)),
+                    factory_descriptor=prefix + ')Ljava/util/function/IntFunction;',
+                    implementation_arguments=[*captures, 'I'])
+        record['layout'] = F.capture_layout(plan)
+        for i, field in enumerate(record['layout']['fields']):
+            field['id'] = 10 + i
+        ctor, create, sam = record['methods']
+        ctor.update(descriptor=prefix + ')V', code_length=5 + 6 * len(captures))
+        create.update(descriptor=plan['factory_descriptor'], code_length=8 + 2 * len(captures))
+        sam.update(code_length=6 + 4 * len(captures))
+        ids = data[1]['per_record']['20']['type_ids']
+        data[1]['original_classes'] = [dict(name=t[1:-1], type_id=ids[t]) for t in set(captures) | {ELEMENT}]
+        plan['reference_loader_constraints'] = [
+            dict(descriptor=t, host_type_id=ids[t], declaring_loader_type_id=ids[t])
+            for t in [*captures, ELEMENT]]
+    plan.update(instantiated_descriptor='(I)' + ELEMENT, instantiated_result=ELEMENT, implementation_result=ELEMENT)
     plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = target
     data[4]['selected_methods']['13']['descriptor'] = target
     del data[1]['per_record']['20']['type_ids'][ARRAY]
@@ -92,6 +110,42 @@ def object_mapper():
 
 
 class ReferenceIntFunction(unittest.TestCase):
+    def test_object_captures_precede_the_dynamic_int(self):
+        for count in (1, 5, 15):
+            with self.subTest(count=count):
+                data = object_mapper([ELEMENT] * count)
+                record = data[0][0]
+                p = record['contract']
+                self.assertTrue(F.reference_int_function(p))
+                self.assertFalse(F.array_int_function(p))
+                self.assertEqual(record['layout']['reference_prefix'], count)
+                self.assertEqual(record['layout']['payload_bytes'], count * 8)
+                raw = F.C.I.Source(F.generated_class(p))
+                self.assertEqual([f['descriptor'] for f in raw.fields], [ELEMENT] * count)
+                body = raw.code(raw.methods[2])['bytes']
+                ops = list(F.C.I.stream(body))
+                self.assertEqual([r['opcode'] for r in ops], [42, 180] * count + [21, 184, 176])
+                self.assertEqual(body[4 * count + 1], 1)
+                self.assertEqual(raw.member(ops[-2]['operand']['Constant'])['descriptor'],
+                                 '(' + ELEMENT * count + 'I)' + ELEMENT)
+                self.assertEqual(fixture.S.check_bindings(record, BINDINGS, data[1]), BINDINGS)
+                self.assertEqual(fixture.L.project(*data)['edges'], [(40, 7), (41, 40), (42, 13)])
+
+    def test_mapper_rejects_wrong_layout_or_illegal_capture(self):
+        p = object_mapper([ELEMENT] * 5)[0][0]['contract']
+        p['capture_layout']['fields'][2]['offset'] = 8
+        self.assertFalse(F.reference_int_function(p))
+        for captures in (['I'], [ARRAY], ['L;'], ['Lexample//Item;'], ['Lexample.Item;'], [ELEMENT] * 16):
+            with self.subTest(captures=captures):
+                plan = contract()
+                prefix = '(' + ''.join(captures)
+                plan.update(captures=captures, capture_layout=F.E.capture_layout(captures),
+                            factory_descriptor=prefix + ')Ljava/util/function/IntFunction;',
+                            implementation_arguments=[*captures, 'I'])
+                target = prefix + 'I)' + ELEMENT
+                plan['implementation']['descriptor'] = plan['implementation_member']['descriptor'] = target
+                self.assertFalse(F.reference_int_function(plan))
+
     def test_noncapturing_object_mapper(self):
         data = object_mapper()
         record = data[0][0]

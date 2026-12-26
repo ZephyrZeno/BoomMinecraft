@@ -430,7 +430,9 @@ def _verify_int_function(image, symbols, record, bindings, factory, *, array):
     result, captures = p['implementation_result'], p['captures']
     count = len(captures)
     if not array:
-        _need(captures == [], 'Expected a noncapturing object mapper')
+        _need(isinstance(captures, list) and count <= 15
+              and all(isinstance(t, str) and re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', t)
+                      for t in captures), 'Expected only object captures in an object mapper')
         element = result
     elif captures:
         element = result
@@ -460,7 +462,7 @@ def _verify_int_function(image, symbols, record, bindings, factory, *, array):
           'Expected a static IntFunction with an exact int argument and reference result')
     proof = _captured_call(image, symbols, record, factory, integer=True)
     if not array:
-        return dict(proof, argument_slot=0, argument_bits=32, result=result, result_bits=64)
+        return dict(proof, argument_slot=count, argument_bits=32, result=result, result_bits=64)
     if not captures:
         return dict(proof, length_slot=0, length_bits=32, result=result, result_bits=64)
     return dict(proof, index_slot=count, index_bits=32, result=result, result_bits=64)
