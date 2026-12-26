@@ -3860,6 +3860,14 @@ fn emit_prepared_function(
     } else {
         format!("boom_m{index}")
     };
+    // A callee can set the pending Throwable without setting the error kind.
+    // R10 still points to the caller's Context after the kind check.
+    let check_pending = |emit: &mut dyn FnMut(String)| {
+        if context32 {
+            emit("cmp QWORD PTR [r10+16], 0".into());
+            emit(format!("jne {symbol}_throw"));
+        }
+    };
     let args_base = 64;
     // An invocation consumes at most max_stack JVM slots. Keep the existing
     // minimum for runtime adapters while allowing ordinary high-arity calls.
@@ -4744,6 +4752,7 @@ fn emit_prepared_function(
                 emit("mov r10,QWORD PTR [rsp+48]".into());
                 emit("cmp DWORD PTR [r10],0".into());
                 emit(format!("jne {symbol}_throw"));
+                check_pending(&mut emit);
                 if sig.result != Type::Void {
                     emit(format!("mov {},rax", stack(depth - sig.arguments.len())));
                 }
@@ -5538,6 +5547,7 @@ fn emit_prepared_function(
                 emit("mov r10, QWORD PTR [rsp+48]".into());
                 emit("cmp DWORD PTR [r10], 0".into());
                 emit(format!("jne {symbol}_throw"));
+                check_pending(&mut emit);
                 if sig.result != Type::Void {
                     emit(format!("mov {}, rax", stack(depth - sig.arguments.len())));
                 }
@@ -5562,6 +5572,7 @@ fn emit_prepared_function(
                 emit(format!("mov DWORD PTR [r10+8], {index}"));
                 emit(format!("jmp {symbol}_throw"));
                 emit(format!("{label}_dispatch_ok:"));
+                check_pending(&mut emit);
                 if sig.result != Type::Void {
                     emit(format!("mov {}, rax", stack(depth - sig.arguments.len())));
                 }
@@ -6668,6 +6679,66 @@ pub(super) fn linked_dependencies(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn call_results_check_pending_only_in_context32() {
+        use super::*;
+        struct Links(usize);
+        impl StaticLinker for Links {
+            fn resolve(&self, _: &ClassFile, _: u16) -> Result<(usize, Signature)> {
+                bail!("Calls are already resolved")
+            }
+            fn context_bytes(&self) -> usize {
+                self.0
+            }
+        }
+        let bytes = super::super::symbolic::fixture(&[(5, 6, &[1, 0xb9, 0, 12, 1, 0, 0xac])]);
+        let class = ClassFile::parse(&bytes).unwrap();
+        let code = class.methods[0].code.as_ref().unwrap();
+        let target = Signature::parse("(Ljava/lang/Object;)I").unwrap();
+        for op in [
+            Op::BridgeCall(7, target.clone()),
+            Op::ExternalCall("test_adapter".into(), target.clone(), true),
+            Op::InterfaceCall(3, target, vec![7], vec![2]),
+        ] {
+            let instructions = vec![
+                Instruction {
+                    pc: 0,
+                    next: 1,
+                    op: Op::Constant(Type::Null, 0),
+                },
+                Instruction { pc: 1, next: 6, op },
+                Instruction {
+                    pc: 6,
+                    next: 7,
+                    op: Op::Return(Type::I32),
+                },
+            ];
+            let signature = Signature::parse("(I)I").unwrap();
+            let frames = verify(&instructions, code, &signature).unwrap();
+            let prepared = PreparedMethod {
+                signature,
+                instructions,
+                frames,
+            };
+            for size in [16, 32] {
+                let (source, _) =
+                    emit_prepared_function(&class, 0, 4, Some(&Links(size)), &prepared).unwrap();
+                let call = source.split_once("boom_m4_body_L1:").unwrap().1;
+                let call = call.split_once("boom_m4_body_L6:").unwrap().0;
+                let after = call.rsplit_once("    call ").unwrap().1;
+                let guard = "cmp QWORD PTR [r10+16], 0\n    jne boom_m4_body_throw";
+                assert_eq!(after.matches(guard).count(), usize::from(size == 32));
+                if size == 32 {
+                    let (before, result) = after.split_once(guard).unwrap();
+                    assert!(before.contains("cmp DWORD PTR [r10]"));
+                    assert!(result.contains("mov QWORD PTR [rsp+"));
+                } else {
+                    assert!(!after.contains("[r10+16]"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn vm_string_construction_preserves_aliases_and_invalidates_failed_receiver_locals() {
         use super::*;

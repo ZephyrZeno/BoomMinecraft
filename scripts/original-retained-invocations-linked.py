@@ -68,7 +68,7 @@ def native_calls(methods, edges, declarations, provided):
 
 
 def selected_calls(sources, previous, methods, edges, provided):
-    """Check final calls, direct superclass calls, constructors and static helpers in the image."""
+    """Check original direct calls, including private calls within one interface."""
     by_uid = {m['UID']: m for m in methods}
     callers, positions = {}, {}
     selected = previous['selected_methods']
@@ -76,7 +76,7 @@ def selected_calls(sources, previous, methods, edges, provided):
         if edge['kind'] != 'selected':
             continue
         uid, pc = edge['caller'], edge['PC']
-        require(edge['opcode'] in (182, 183, 184) and uid in by_uid and (uid, pc) not in positions,
+        require(edge['opcode'] in (182, 183, 184, 185) and uid in by_uid and (uid, pc) not in positions,
                 'Expected a unique original direct call')
         if uid not in callers:
             method = by_uid[uid]
@@ -88,10 +88,21 @@ def selected_calls(sources, previous, methods, edges, provided):
                     and item['origin']['sha256'] == method['Class_SHA256'], 'Changed direct caller')
             ops = {op['pc']: op for op in BATCH.IR.stream(code['bytes'])}
             require(list(ops) == method['emitted_PCs'], 'Incomplete direct caller')
-            callers[uid] = cls, raw, ops
-        cls, raw, ops = callers[uid]
+            callers[uid] = cls, item, raw, ops
+        cls, item, raw, ops = callers[uid]
         op = ops.get(pc)
         require(op and op['opcode'] == edge['opcode'] and op['next'] in ops, 'Missing direct Java call')
+        if op['opcode'] == 185:
+            # Only the defining interface's own private declaration has a
+            # fixed entry here. Resolve the member and argument slots again.
+            actual, pending = BATCH._resolve(sources, selected, item, raw, op)
+            require(not pending and actual.get('private_interface') is True
+                    and actual['kind'] == 'selected' and actual['defining_class'] == cls['id']
+                    and edge == dict(actual, caller=uid), 'Expected a selected private interface call')
+            label = f"boom_m{actual['target']}"
+            require({label, label + '_body'} <= provided, 'Missing compiled private interface method')
+            positions[uid, pc] = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
+            continue
         static = op['opcode'] == 184
         # A direct superclass invocation uses the same opcode as a constructor.
         # Re-resolve it below so the edge alone cannot authorize a direct call.

@@ -75,6 +75,79 @@ class NativeCalls(unittest.TestCase):
         self.assertRaises(ValueError, self.check)
 
 
+class PrivateInterfaceCalls(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        self.cls = dict(id=2, name='j/Lookup', access=0x601, method_ids=[5, 23],
+                        origin=dict(loader='vanilla-application', sha256='source-2'))
+        self.member = dict(owner='j/Lookup', name='index', descriptor='(JD)I', interface=True)
+        self.edge = dict(kind='selected', caller=5, PC=3, opcode=185, constant=6, target=23,
+                         private_interface=True, defining_class=2, member=self.member.copy())
+        self.caller = dict(name='apply', access=1, descriptor='()I')
+        self.target = dict(name='index', access=2, descriptor='(JD)I')
+        self.code = bytes.fromhex('2a 09 0e b9 0006 05 00 ac')
+        self.body = bytes.fromhex('03 ac')
+        self.raw = SimpleNamespace(name='j/Lookup', access=self.cls['access'], methods=[self.caller, self.target],
+                                   code=lambda m: dict(bytes=self.code if m is self.caller else self.body),
+                                   member=lambda n: self.member if n == 6 else None)
+        self.sources = SimpleNamespace(classes={2: self.cls}, raw=lambda _: self.raw,
+                                       lookup=lambda loader, name: self.cls if name == self.cls['name'] else None)
+        self.selected = {'23': dict(class_id=2, name='index', descriptor='(JD)I', source_sha256='source-2',
+                                    code_sha256=sha256(self.body).hexdigest())}
+        self.provided = {'boom_m23', 'boom_m23_body'}
+
+    def check(self):
+        method = dict(UID=5, Class=2, Class_SHA256='source-2', Code_hex=self.code.hex(),
+                      Code_SHA256=sha256(self.code).hexdigest(), emitted_PCs=[0, 1, 2, 3, 8])
+        return L.selected_calls(self.sources, dict(selected_methods=self.selected),
+                                [method], [self.edge], self.provided)
+
+    def test_private_interface_entry_and_wide_arguments(self):
+        self.assertEqual(self.check(), [dict(caller=5, PC=3, end_PC=8, label='boom_m23')])
+
+    def test_private_interface_rejects_default_method(self):
+        self.target['access'] = 1
+        self.assertRaises(ValueError, self.check)
+
+    def test_private_interface_rejects_foreign_owner(self):
+        self.member['owner'] = self.edge['member']['owner'] = 'j/Other'
+        self.assertRaises(ValueError, self.check)
+
+    def test_private_interface_requires_exact_declaration(self):
+        for key, value in [('private_interface', False), ('constant', 42), ('defining_class', 3), ('target', 24)]:
+            with self.subTest(key=key), patch.dict(self.edge, {key: value}), self.assertRaises(ValueError):
+                self.check()
+
+    def test_private_interface_rejects_static_or_synchronized(self):
+        for access in (0xa, 0x22):
+            with self.subTest(access=access), patch.dict(self.target, access=access), self.assertRaises(ValueError):
+                self.check()
+
+    def test_private_interface_requires_original_code(self):
+        self.body = bytes.fromhex('04 ac')
+        self.assertRaises(ValueError, self.check)
+
+    def test_private_interface_requires_selected_target(self):
+        self.selected.clear()
+        self.assertRaises(ValueError, self.check)
+
+    def test_private_interface_requires_entry_and_body(self):
+        for symbol in ('boom_m23', 'boom_m23_body'):
+            self.provided = {symbol}
+            with self.subTest(symbol=symbol), self.assertRaises(ValueError):
+                self.check()
+
+    def test_private_interface_counts_slots(self):
+        self.code = bytes.fromhex('2a 09 0e b9 0006 03 00 ac')
+        self.assertRaises(ValueError, self.check)
+
+    def test_private_interface_requires_matching_loader(self):
+        other = deepcopy(self.cls)
+        other['origin']['loader'] = 'platform'
+        self.sources.lookup = lambda loader, name: other
+        self.assertRaises(ValueError, self.check)
+
+
 class SelectedCalls(unittest.TestCase):
     """A direct Java call alongside an existing interface dispatch."""
 
