@@ -872,61 +872,141 @@ def _switch_map(sources, selection, stop, seed, limit):
     return group
 
 
-def _void_consumers(sources, selection, stop, seed, limit):
-    """Follow captured static consumers in newly requested Code before the first link."""
-    edges = [e for e in seed['calls'] if e.get('kind') == 'invokedynamic']
-    if not edges or seed['deferred_UIDs']:
+def _callback_contract(sources, host, raw, cp):
+    """Only schedule implementation handles with a verified, fixed Java target."""
+    symbol = raw.symbol(cp)['InvokeDynamic']
+    bootstrap, args = symbol['bootstrap'], symbol['arguments']
+    if (bootstrap.get('owner') != LAMBDA.STATIC.C.BOOTSTRAP or bootstrap.get('name') != 'metafactory'
+            or len(args) != 3):
         return None
-    diag = ENTRY.DIAG
-    methods = {m['UID']: m for m in seed['original_method_roots']}
-    selected = selection['selected_methods']
-    nested, targets = [], {}
-    for edge in edges:
-        caller = methods[edge['caller']]
-        host = sources.classes[caller['ClassID']]
-        cp, pc = edge['operand']['Constant'], edge['PC']
-        raw = sources.raw(host)
-        symbol = raw.symbol(cp)['InvokeDynamic']
-        plan = LAMBDA.primitive_callback(sources, host, raw, cp, symbol, void_only=True)
-        if plan is None:
-            continue
-        slot = host['method_ids'].index(caller['UID'])
-        body = raw.code(raw.methods[slot])['bytes']
-        op = next((o for o in diag.CODE.IR.stream(body) if o['pc'] == pc), None)
-        origin = dict(method=caller['UID'], name=caller['name'], descriptor=caller['descriptor'],
-                      code_sha256=caller['Code_SHA256'], pc=pc)
-        require(op and op['opcode'] == edge['opcode'] == 186 and op['operand'] == edge['operand']
-                and body[pc:op['next']] == b'\xba' + cp.to_bytes(2, 'big') + b'\0\0'
-                and plan['constant'] == cp and plan['source_instruction'] == origin
-                and plan['binding_label'] == f"boom_batch_call_{host['id']}_{cp}_186",
-                'Different captured consumer caller or constant')
-        member = plan['implementation_member']
-        owner = sources.classes[member['class_id']]
-        uid = member['method']
-        require(owner['method_ids'].count(uid) == 1, 'Ambiguous consumer implementation')
-        item, _, code = diag.CODE._method(sources, owner, owner['method_ids'].index(uid), selected)
-        require(code and item['access'] == member['access'] and item['access'] & 8
-                and item['origin']['sha256'] == member['class_sha256'] and item['Code_SHA256'] == member['code_sha256']
-                and (item['Class'], item['name'], item['descriptor']) == (member['owner'], member['name'], member['descriptor']),
-                'Different captured consumer implementation')
-        if not item['already_selected_Code'] and uid not in methods:
-            require(targets.setdefault(uid, item) == item, 'Conflicting consumer target')
-        nested.append(dict(caller=caller['UID'], operation=op, contract=plan, observed=False))
-    if not nested or len(methods) + len(targets) > limit:
+    consumer = LAMBDA.primitive_callback(sources, host, raw, cp, symbol, void_only=True)
+    if consumer is not None:
+        return 'consumer', consumer
+    handle = LAMBDA.STATIC.C.handle(raw, args[1])
+    kind = handle['reference_kind']
+    if kind == 9 and host['access'] & 0x200 and handle['owner'] == host['name']:
+        declared = [m for m in raw.methods if (m['name'], m['descriptor']) ==
+                    (handle['name'], handle['descriptor'])]
+        if len(declared) != 1 or not declared[0]['access'] & 2:
+            return None
+        plan = LAMBDA._private_interface(sources, host, raw, cp)
+        require(plan is not None and plan['implementation'] == handle, 'Different private interface handle')
+        return 'private-interface', plan
+    if kind != 6:
         return None
-    # Preserve the entire first walk in order, including bodies reached via virtual calls.
-    # The walker revalidates these original roots and follows the added bodies' own calls.
-    roots = [{k: v for k, v in m.items() if k not in ('owner', 'loader')}
-             for m in seed['original_method_roots'][1:]]
     try:
-        batch = diag.BATCH.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
-                                     follow_final_calls=True, extra_roots=[*roots, *targets.values()])
-    except diag.BATCH.Q.BatchLimitExceeded:
+        plan = LAMBDA.STATIC.site(sources, host, cp)
+    except ValueError:
+        # Optional discovery can encounter a valid bootstrap outside the
+        # supported conversion profiles. Leave its original edge for linking.
         return None
-    batch.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
-                 nested_factories=nested, factories_installed=False, consumer_method_ids=list(targets))
+    LAMBDA.STATIC.verify_contract(sources, plan)
+    require(plan['implementation'] == handle, 'Different static implementation handle')
+    return 'static', plan
+
+
+def _callback_target(sources, selected, caller, op, kind, plan):
+    """Bind one occurrence, including a shared constant, to the original implementation."""
+    cp = op['operand']['Constant']
+    origin = dict(method=caller['UID'], name=caller['name'], descriptor=caller['descriptor'],
+                  code_sha256=caller['Code_SHA256'], pc=op['pc'])
+    occurrences = LAMBDA.STATIC.instructions(plan) if kind == 'static' else [plan['source_instruction']]
+    require(plan['constant'] == cp and occurrences.count(origin) == 1
+            and plan['host']['class_id'] == caller['ClassID']
+            and plan['binding_label'] == f"boom_batch_call_{caller['ClassID']}_{cp}_186",
+            'Different original factory caller or constant')
+    member = plan['implementation_member']
+    owner = sources.classes[member['class_id']]
+    uid = member['method']
+    require(owner['method_ids'].count(uid) == 1 and owner['id'] == member['class_id'],
+            'Ambiguous callback implementation')
+    item, _, code = ENTRY.DIAG.CODE._method(sources, owner, owner['method_ids'].index(uid), selected)
+    private = kind == 'private-interface'
+    require(code and item['access'] == member['access'] and
+            (item['access'] & 0x53f == 2 and owner['id'] == caller['ClassID'] if private else item['access'] & 8)
+            and item['origin']['sha256'] == member['class_sha256'] and item['Code_SHA256'] == member['code_sha256']
+            and (item['Class'], item['name'], item['descriptor']) ==
+            (member['owner'], member['name'], member['descriptor']),
+            'Different callback implementation')
+    return item
+
+
+def _callback_dependencies(sources, selection, stop, seed, limit):
+    """Walk nested factories and ordinary callees together before asking for machine code."""
+    if seed['deferred_UIDs'] or not any(e.get('kind') == 'invokedynamic' for e in seed['calls']):
+        return None
+    diag, batch = ENTRY.DIAG, seed
+    selected = selection['selected_methods']
+    contracts, callers, implementations = {}, {}, {}
+    nested, retained, queued, consumers = [], [], [], []
+    seen, kinds = set(), set()
+    while True:
+        methods = {m['UID']: m for m in batch['original_method_roots']}
+        extra = {}
+        for edge in batch['calls']:
+            if edge['kind'] != 'invokedynamic':
+                continue
+            uid, pc = edge['caller'], edge['PC']
+            if (uid, pc) in seen:
+                continue
+            seen.add((uid, pc))
+            caller = methods[uid]
+            host = sources.classes[caller['ClassID']]
+            if uid not in callers:
+                require(host['method_ids'].count(uid) == 1, 'Ambiguous original factory caller')
+                item, raw, code = diag.CODE._method(sources, host, host['method_ids'].index(uid), selected)
+                require(code and caller == dict(item, owner=item['Class'], loader=item['origin']['loader']),
+                        'Changed factory caller Code')
+                body = code['bytes']
+                callers[uid] = raw, body, {op['pc']: op for op in diag.CODE.IR.stream(body)}
+            raw, body, ops = callers[uid]
+            cp, op = edge['operand']['Constant'], ops.get(pc)
+            require(op and op['opcode'] == edge['opcode'] == 186 and op['operand'] == edge['operand']
+                    and body[pc:op['next']] == b'\xba' + cp.to_bytes(2, 'big') + b'\0\0',
+                    'Different original invokedynamic instruction')
+            key = host['id'], cp
+            if key not in contracts:
+                contracts[key] = _callback_contract(sources, host, raw, cp)
+            if contracts[key] is None:
+                continue
+            kind, plan = contracts[key]
+            target = _callback_target(sources, selected, caller, op, kind, plan)
+            dest = target['UID']
+            require(implementations.setdefault(dest, target) == target, 'Conflicting callback targets')
+            if target['already_selected_Code']:
+                if dest not in retained:
+                    retained.append(dest)
+            elif dest not in methods:
+                extra[dest] = target
+                if kind == 'consumer' and dest not in consumers:
+                    consumers.append(dest)
+            kinds.add(kind)
+            nested.append(dict(caller=uid, operation=op, contract=plan, observed=False))
+        if not extra:
+            break
+        if len(methods) + len(extra) > limit:
+            return None
+        roots = [{k: v for k, v in m.items() if k not in ('owner', 'loader')}
+                 for m in batch['original_method_roots'][1:]]
+        try:
+            expanded = diag.BATCH.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                                            follow_final_calls=True, extra_roots=[*roots, *extra.values()])
+        except diag.BATCH.Q.BatchLimitExceeded:
+            return None
+        require(expanded['original_method_roots'][:len(methods)] == batch['original_method_roots']
+                and expanded['calls'][:len(batch['calls'])] == batch['calls']
+                and set(extra) <= {m['UID'] for m in expanded['original_method_roots']},
+                'Callback expansion changed earlier methods or lost an implementation')
+        queued.extend(extra)
+        batch = expanded
+    if not nested:
+        return None
+    batch = dict(batch, actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
+                 entry=stop['actual_observation'], nested_factories=nested, factories_installed=False,
+                 consumer_method_ids=consumers, callback_method_ids=queued, retained_callback_method_ids=retained)
     batch['compiler_requests'] = diag.REPLAY.requests(stop, batch)
-    return batch
+    mode = 'captured-void-consumers' if kinds == {'consumer'} else 'callback-dependencies'
+    return batch, mode
 
 
 def _group_methods(sources, selection, result, read_class, limit):
@@ -935,9 +1015,10 @@ def _group_methods(sources, selection, result, read_class, limit):
         return result
     seed, stop = result['request'], result['stop']
     target = stop['target']
-    consumers = _void_consumers(sources, selection, stop, seed, limit)
-    if consumers is not None:
-        return _expanded(result, consumers, 'captured-void-consumers', limit)
+    callbacks = _callback_dependencies(sources, selection, stop, seed, limit)
+    if callbacks is not None:
+        batch, mode = callbacks
+        return _expanded(result, batch, mode, limit)
     queries = _constructor_queries(sources, selection, stop, seed, limit)
     if queries is not None:
         mode = 'constructor-predicates' if target['descriptor'] == '()Z' else 'constructor-selectors'
@@ -1191,3 +1272,24 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
     require(request['compiler_requests'] == LAMBDA.D.REPLAY._verified_rows(stop, request),
             'Lambda implementation requests differ from their original methods')
     return dict(kind=kind, stop=stop, routing=stop['routing'], request=request, native=None)
+
+
+def compile_entry(sources, selection, runs, owner, assembly, read_class, *, compiler, lock, jdk, ir, work,
+                  classes, workers=1, argc=1, max_methods=512, namespace=None):
+    """Prepare a Main stop and compile its original Java dependencies in one invocation.
+
+    Preserve the demand plan for installation. Speculative bodies must be
+    admitted separately. Other stop protocols retain their dedicated handlers.
+    """
+    diag = ENTRY.DIAG
+    require(type(max_methods) is int and 1 <= max_methods <= diag.REPLAY.MAX_REQUESTS, 'Invalid batch limit')
+    route = prepare(sources, selection, runs, owner, assembly, read_class, argc=argc,
+                    max_methods=max_methods, namespace=namespace)
+    if route['kind'] != 'bytecode':
+        return dict(route=route, batch=None, compilation=None)
+    lookahead = _load('original-entry-callback-lookahead')
+    batch = lookahead.expand(diag, LAMBDA.STATIC.C, sources, selection, route['stop'], route['request'], max_methods)
+    compiled = diag.REPLAY.compile_batch(route['stop'], batch, compiler=compiler, lock=lock, jdk=jdk, ir=ir,
+                                         work=work, classes=classes, read_class=read_class, workers=workers,
+                                         max_methods=max_methods)
+    return dict(route=route, batch=batch, compilation=compiled)

@@ -20,6 +20,10 @@ cargo test --locked --lib
 
 这些命令用于构建和检查开发工具。玩家启动器只提供启动操作，输入准备、翻译和编译由启动流程自动完成。
 
+`scripts/original-entry-auto-batch.py` 的 `compile_entry` 接收原版类索引、当前方法选择、启动报告和诊断表，调用已有的字节码编译器。开发时可用同一镜像的报告复跑，无需逐个填写方法编号。此入口已用原生服务端报告验证，尚未接入玩家启动器的完整启动流程。
+
+处理结果时，先读 `route.request` 中当前所需的方法及回调契约。`batch.prefetched_method_ids` 单独列出提前编译的候选方法。`compilation` 中的汇编按方法编号匹配，输出顺序可能与请求顺序不同。提前编译不能替代回调适配、链接和启动验证。遇到其他类型的停点时，保留原有处理路径，`compilation` 为空。
+
 配对汇编可使用 `scripts/paired-assembly-inputs.py` 创建共享存储的不可变输入；实际与规范路径仍分别执行汇编并保留独立对象。该工具只创建新路径，不覆盖或删除已有文件。
 
 运行时生成的 Classfile 可通过正式工具 `boom-derived-source` 进入同一自研后端：

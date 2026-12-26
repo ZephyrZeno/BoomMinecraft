@@ -266,6 +266,244 @@ class CapturedConsumers(unittest.TestCase):
         self.assertIs(self.expand(), self.result)
 
 
+class CallbackDependencies(unittest.TestCase):
+    """Real bytecode walks with independent fixtures for the verified bootstrap contracts."""
+
+    def setUp(self):
+        self.host = dict(id=0, name='p/Host', access=0x601, method_ids=[10, 11, 12, 13],
+                         origin=dict(loader='vanilla-application', sha256='a' * 64))
+        self.classes = [self.host]
+        self.selection = dict(dispatch_rows_pruned=False, selected_methods={})
+        self.methods = [dict(name=name, descriptor='()V', access=flags) for name, flags in
+                        [('entry', 1), ('staticBody', 10), ('boundBody', 2), ('inner', 10)]]
+        self.bodies = [bytes.fromhex('ba00090000 57 ba000a0000 57 b1'), b'\xb1', b'\xb1', b'\xb1']
+        self.sites = {}
+        self.add_site(9, 10, 0, 11, 6)
+        self.add_site(10, 10, 6, 12, 9)
+        for stub in (patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value={}),
+                     patch.object(M.LAMBDA.STATIC, 'site', side_effect=self.site),
+                     patch.object(M.LAMBDA.STATIC, 'verify_contract', return_value=True),
+                     patch.object(M.LAMBDA.PRIVATE, 'site', side_effect=self.site),
+                     patch.object(M.LAMBDA.PRIVATE, 'verify_contract', return_value=True)):
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def add_site(self, cp, caller, pc, dest, kind):
+        self.sites[cp] = (caller, pc, dest, kind)
+
+    def site(self, sources, host, cp):
+        caller, pc, dest, kind = self.sites[cp]
+        method = self.methods[dest - 10]
+        origin = dict(method=caller, pc=pc, name=self.methods[caller - 10]['name'],
+                      descriptor='()V', code_sha256=sha256(self.bodies[caller - 10]).hexdigest())
+        handle = dict(reference_kind=kind, owner=host['name'], interface=True,
+                      name=method['name'], descriptor=method['descriptor'])
+        member = dict(class_id=0, method=dest, class_sha256=host['origin']['sha256'], owner=host['name'],
+                      code_sha256=sha256(self.bodies[dest - 10]).hexdigest(), **method)
+        return dict(rule='test-reference', host=dict(class_id=host['id']), source_instruction=origin,
+                    implementation_member=member, implementation=handle, constant=cp,
+                    invocation=dict(receiver_source='capture0', virtual_override_selection_required=False),
+                    binding_label=f'boom_batch_call_0_{cp}_186')
+
+    def raw(self, cls):
+        cp = [None, (16, 0)] + [None] * 15
+        for index, (_, _, _, kind) in self.sites.items():
+            cp[index] = (15, (kind, index))
+
+        def member(index):
+            item = self.methods[self.sites[index][2] - 10]
+            return dict(owner=cls['name'], name=item['name'], descriptor=item['descriptor'], interface=True)
+
+        def symbol(index):
+            return dict(InvokeDynamic=dict(name='apply', descriptor='()Ljava/util/function/Function;',
+                        arguments=[1, index, 1], bootstrap=dict(owner=M.LAMBDA.STATIC.C.BOOTSTRAP,
+                                                              name='metafactory')))
+
+        return SimpleNamespace(name=cls['name'], access=cls['access'], methods=self.methods, cp=cp,
+                               member=member, symbol=symbol, text=lambda _: '()Ljava/lang/Object;',
+                               code=lambda m: dict(bytes=self.bodies[self.methods.index(m)]))
+
+    def lookup(self, loader, name):
+        return self.host if (loader, name) == ('vanilla-application', self.host['name']) else None
+
+    def run_batch(self, limit=8):
+        target = M.ENTRY.DIAG.CODE._method(self, self.host, 0, {})[0]
+        stop = dict(verified=True, next_is_original_Java_Code_gap=True, diagnostic=dict(canonical_symbol='boom_m10'),
+                    target=target, actual_build='build', actual_PE='pe', actual_observation='first')
+        seed = M.ENTRY.DIAG.prepare(self, self.selection, stop)
+        initial = dict(kind='bytecode', stop=stop, request=seed)
+        saved = deepcopy((initial, self.selection))
+        result = M._group_methods(self, self.selection, initial, None, limit)
+        self.assertEqual((initial, self.selection), saved)
+        return result
+
+    def test_static_and_bound_targets_share_one_compiler_batch(self):
+        result = self.run_batch()
+        self.assertEqual(result['expansion'], 'callback-dependencies')
+        request = result['request']
+        self.assertEqual([r['method_id'] for r in request['compiler_requests']], [10, 11, 12])
+        self.assertEqual(request['callback_method_ids'], [11, 12])
+        self.assertFalse(request['execution_inferred'] or request['factories_installed'])
+        self.assertEqual([r['operation']['pc'] for r in request['nested_factories']], [0, 6])
+        self.assertTrue(all(not r['observed'] for r in request['nested_factories']))
+
+    def test_nested_callbacks_are_discovered_without_another_stop(self):
+        self.bodies[1] = bytes.fromhex('ba000b0000 57 b1')
+        self.add_site(11, 11, 0, 13, 6)
+        request = self.run_batch()['request']
+        self.assertEqual([r['method_id'] for r in request['compiler_requests']], [10, 11, 12, 13])
+        self.assertEqual([r['caller'] for r in request['nested_factories']], [10, 10, 11])
+
+    def test_recursive_callback_is_visited_once(self):
+        self.bodies[1] = bytes.fromhex('ba000b0000 57 b1')
+        self.add_site(11, 11, 0, 11, 6)
+        request = self.run_batch()['request']
+        self.assertEqual(request['callback_method_ids'], [11, 12])
+        self.assertEqual(len(request['nested_factories']), 3)
+
+    def test_distinct_factories_deduplicate_body(self):
+        self.add_site(10, 10, 6, 11, 6)
+        request = self.run_batch()['request']
+        self.assertEqual(request['callback_method_ids'], [11])
+        self.assertEqual(len(request['nested_factories']), 2)
+
+    def test_already_selected_private_target_is_not_recompiled(self):
+        self.selection['selected_methods']['12'] = dict(class_id=0, name='boundBody', descriptor='()V',
+            code_sha256=sha256(self.bodies[2]).hexdigest(), source_sha256='a' * 64)
+        request = self.run_batch()['request']
+        self.assertEqual(request['retained_callback_method_ids'], [12])
+        self.assertEqual([r['method_id'] for r in request['compiler_requests']], [10, 11])
+
+    def test_public_interface_target_stays_dynamic(self):
+        self.methods[2]['access'] = 1
+        request = self.run_batch()['request']
+        self.assertEqual(request['callback_method_ids'], [11])
+        self.assertEqual(len(request['calls']), 2)
+        self.assertFalse(request['dispatch_rows_pruned'])
+
+    def test_nested_batch_limit_preserves_seed(self):
+        self.bodies[1] = bytes.fromhex('ba000b0000 57 b1')
+        self.add_site(11, 11, 0, 13, 6)
+        for limit in (1, 2, 3):
+            result = self.run_batch(limit)
+            self.assertNotIn('expansion', result)
+            self.assertEqual(len(result['request']['compiler_requests']), 1)
+
+    def test_mismatched_origin_fails(self):
+        self.add_site(9, 10, 6, 11, 6)
+        self.assertRaises(ValueError, self.run_batch)
+
+    def test_absent_static_profile_keeps_independent_edges(self):
+        with patch.object(M.LAMBDA.STATIC, 'site', side_effect=ValueError('unsupported adaptation')):
+            request = self.run_batch()['request']
+        self.assertEqual(request['callback_method_ids'], [12])
+        self.assertEqual([e['PC'] for e in request['calls']], [0, 6])
+
+    def test_rejected_contract_cannot_add_implementation(self):
+        with patch.object(M.LAMBDA.STATIC, 'verify_contract', side_effect=ValueError('stale Code')):
+            self.assertRaises(ValueError, self.run_batch)
+
+
+class CallbackLookahead(unittest.TestCase):
+    def setUp(self):
+        self.host = dict(id=0, name='p/Host', access=17, method_ids=[10, 11, 12],
+                         origin=dict(loader='vanilla-application', sha256='b' * 64))
+        self.classes = [self.host]
+        self.methods = [dict(name=name, descriptor='()V', access=access)
+                        for name, access in [('needed', 9), ('init', 9), ('later', 1)]]
+        self.code = bytes.fromhex('03 57 ba00090000 57 ba00090000 57 b1')
+        self.kind = 5
+        self.bootstrap = dict(owner=M.LAMBDA.STATIC.C.BOOTSTRAP, name='metafactory', reference_kind=6,
+                              descriptor=M.LAMBDA.STATIC.C.DESCRIPTOR, interface=False)
+        self.label = 'boom_batch_call_0_9_186'
+        self.selection = dict(dispatch_rows_pruned=False, unprovided_diagnostic_symbols=[self.label],
+                              selected_function_sha256={}, selected_methods={})
+        stub = patch.object(M.ENTRY.DIAG.BATCH.Q.V.I, '_cache', return_value={})
+        stub.start()
+        self.addCleanup(stub.stop)
+
+    def raw(self, cls):
+        ref = dict(owner='p/Host', name='later', descriptor='()V', interface=False)
+        shape = dict(bootstrap=self.bootstrap, arguments=[1, 2, 1])
+        return SimpleNamespace(name='p/Host', access=cls['access'], methods=self.methods,
+                               cp=[None, (16, 7), (15, (self.kind, 3))], member=lambda _: ref,
+                               symbol=lambda _: dict(InvokeDynamic=shape),
+                               code=lambda m: dict(bytes=self.code if m['name'] == 'init' else b'\xb1'))
+
+    def lookup(self, loader, name):
+        return self.host if (loader, name) == ('vanilla-application', self.host['name']) else None
+
+    def route(self, at=0):
+        diag = M.ENTRY.DIAG
+        selected = self.selection['selected_methods']
+        selected['11'] = dict(class_id=0, name='init', descriptor='()V',
+                              source_sha256='b' * 64, code_sha256=sha256(self.code).hexdigest())
+        target = diag.CODE._method(self, self.host, 0, selected)[0]
+        caller = diag.CODE._method(self, self.host, 1, selected)[0]
+        op = next(r for r in diag.CODE.IR.stream(self.code) if r['pc'] == at)
+        stop = dict(verified=True, next_is_original_Java_Code_gap=True, diagnostic=dict(canonical_symbol='boom_m10'),
+                    target=target, actual_build='build', actual_PE='pe', actual_observation='first',
+                    failures=[dict(class_id=0, UID=11, PC=at)],
+                    class_failure_locations={0: dict(original=caller, operation=op)})
+        return dict(kind='bytecode', stop=stop, request=diag.prepare(self, self.selection, stop))
+
+    def compile(self, route, limit=8):
+        before = deepcopy((route, self.selection))
+        with patch.object(M, 'prepare', return_value=route), patch.object(M.ENTRY.DIAG.REPLAY, 'compile_batch') as run:
+            result = M.compile_entry(self, self.selection, {}, None, None, None, compiler=None,
+                                     lock=None, jdk=None, ir=None, work=None, classes=self.classes,
+                                     max_methods=limit)
+            if route['kind'] == 'bytecode':
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args, (route['stop'], result['batch']))
+                self.assertEqual(run.call_args.kwargs['max_methods'], limit)
+            else:
+                run.assert_not_called()
+        self.assertEqual((route, self.selection), before)
+        return result['batch']
+
+    def test_repeated_future_site_precompiles_one_body(self):
+        result = self.compile(self.route())
+        self.assertEqual([r['method_id'] for r in result['compiler_requests']], [10, 12])
+        self.assertEqual(result['prefetched_method_ids'], [12])
+        self.assertEqual(result['demand_count'], 1)
+        site, = result['lookahead_sites']
+        self.assertEqual([r['PC'] for r in site['occurrences']], [2, 8])
+        self.assertFalse(site['observed'] or result['factories_installed'] or result['execution_inferred'])
+
+    def test_only_scans_after_the_verified_pc(self):
+        result = self.compile(self.route(at=7))
+        self.assertEqual([r['PC'] for r in result['lookahead_sites'][0]['occurrences']], [8])
+
+    def test_overridable_receiver_is_not_speculated(self):
+        self.host['access'] = 1
+        self.assertEqual(self.compile(self.route())['prefetched_method_ids'], [])
+
+    def test_nonstandard_bootstrap_is_not_speculated(self):
+        self.bootstrap['name'] = 'altMetafactory'
+        self.assertEqual(self.compile(self.route())['prefetched_method_ids'], [])
+
+    def test_no_duplicate_translation_of_installed_target(self):
+        self.selection['selected_methods']['12'] = dict(class_id=0, name='later', descriptor='()V',
+            source_sha256='b' * 64, code_sha256=sha256(b'\xb1').hexdigest())
+        self.assertEqual(self.compile(self.route())['prefetched_method_ids'], [])
+
+    def test_budget_is_reserved_for_demand(self):
+        self.assertEqual(self.compile(self.route(), limit=1)['prefetched_method_ids'], [])
+
+    def test_changed_program_counter_rejected(self):
+        route = self.route()
+        route['stop']['failures'][0]['PC'] = 1
+        self.assertRaises(ValueError, self.compile, route)
+
+    def test_conflicting_factory_owner_rejected(self):
+        self.selection['selected_function_sha256'][self.label] = 'a' * 64
+        self.assertRaises(ValueError, self.compile, self.route())
+
+    def test_native_stop_never_calls_the_java_compiler(self):
+        self.assertIsNone(self.compile(dict(kind='native', request=None)))
+
+
 class ForwardedInterface(unittest.TestCase):
     def setUp(self):
         fx = self.fx = interfaces.InterfaceBatch()
