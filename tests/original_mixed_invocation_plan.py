@@ -1,5 +1,8 @@
 """Mixed current/retained dispatch tables and final-receiver local calls."""
 import unittest
+from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from management_library import load
 
@@ -124,3 +127,84 @@ class MixedCalls(unittest.TestCase):
     def test_unrelated_table(self):
         self.current['selected_dispatch_tables']['3'] = {}
         self.assertRaisesRegex(ValueError, 'Unrelated', self.tables)
+
+
+class SharedInterface(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.virtual = M.LINK._load('original-direct-virtual-batch')
+
+    def setUp(self):
+        rows = [dict(receiver=7, target=14, error=0), dict(receiver=8, target=15, error=0),
+                dict(receiver=9, target=16, error=0), dict(receiver=11, target=14, error=0)]
+        original = dict(id=0, interface=False, resolved_method=10, array_target=None,
+                        rows=rows, diagnostic=None)
+        mirror = dict(original, id=1, interface=True)
+        self.cached = deepcopy([original, mirror])
+        self.previous = dict(selected_methods={'16': {}}, selected_dispatch_tables={'1': mirror},
+                             unprovided_diagnostic_symbols=['boom_m14', 'boom_m15'])
+        binding = dict(dispatch=dict(symbolic_owner=2, receiver_constraint=2))
+        self.current = dict(selected_methods={'14': {}, '16': {}}, unprovided_diagnostic_symbols=['boom_m15'],
+                            selected_dispatch_tables={'0': original, '1': mirror},
+                            selected_dispatch_sites={'site': binding})
+        self.site = dict(caller=12, PC=5, site='site', table=0, table_selected=False,
+                         inherited=dict(symbolic_owner=2, resolved_owner=4, resolved_method=10),
+                         abstract_interface_declaration=True, shared_interface=dict(
+                             table=1, receiver_constraint=2, compatible_receivers=[7, 9], retained_targets=[15]))
+        self.request = dict(virtual_sites=[self.site], dispatch_sources=[
+            dict(caller=12, PC=5, UID=uid, status=status)
+            for uid, status in [(14, 'request'), (15, 'retained'), (16, 'selected')]])
+        self.calls = [dict(caller=12, PC=5, inherited=dict(abstract=True))]
+        self.sources = SimpleNamespace(classes={}, types={})
+        for cid in (7, 8, 9, 11):
+            name = f'pkg/C{cid}'
+            self.sources.classes[cid] = dict(id=cid, name=name, origin=dict(loader=1, sha256=name))
+            self.sources.types[cid] = dict(id=cid, kind=1, name=name, source_sha256=name,
+                                          defining_loader=1, ancestors=[4, 2] if cid in (7, 9) else [4])
+
+    def check(self, provided=('boom_m16',)):
+        cache = SimpleNamespace(table=self.cached.__getitem__)
+        with patch.object(M.LINK, '_load', return_value=self.virtual), \
+                patch.object(self.virtual.V.I, '_cache', return_value=cache):
+            M._check_shared(self.sources, self.previous, self.current, self.request, self.calls, provided)
+
+    def test_preserves_all_rows_and_replays_the_original_table(self):
+        before = deepcopy((self.previous, self.current, self.request))
+        self.check()
+        self.assertEqual(before, (self.previous, self.current, self.request))
+
+    def test_one_compatible_receiver_requires_the_whole_implementation(self):
+        self.request['dispatch_sources'][0]['status'] = 'retained'
+        self.assertRaisesRegex(ValueError, 'Admitted receiver', self.check)
+
+    def test_omitted_proof(self):
+        self.site.pop('shared_interface')
+        self.assertRaisesRegex(ValueError, 'constrained virtual', self.check)
+
+    def test_receiver_set_cannot_shrink(self):
+        self.site['shared_interface']['compatible_receivers'].remove(7)
+        self.assertRaisesRegex(ValueError, 'Changed shared', self.check)
+
+    def test_changed_original_table(self):
+        self.cached[0]['rows'][0]['target'] = 15
+        self.assertRaisesRegex(ValueError, 'Virtual receiver table', self.check)
+
+    def test_changed_binding_constraint(self):
+        self.current['selected_dispatch_sites']['site']['dispatch']['receiver_constraint'] = 4
+        self.assertRaisesRegex(ValueError, 'constrained virtual', self.check)
+
+    def test_missing_existing_provider(self):
+        self.assertRaisesRegex(ValueError, 'Missing implementation', self.check, ())
+
+    def test_unimplemented_target_must_still_have_a_stop(self):
+        self.current['unprovided_diagnostic_symbols'].clear()
+        self.assertRaisesRegex(ValueError, 'lost its diagnostic', self.check)
+
+    def test_changed_source_loader(self):
+        self.sources.types[8]['defining_loader'] = 2
+        self.assertRaisesRegex(ValueError, 'original receiver type', self.check)
+
+    def test_rejects_ambiguous_interface_table(self):
+        tables = self.previous['selected_dispatch_tables']
+        tables['3'] = dict(tables['1'], id=3)
+        self.assertRaisesRegex(ValueError, 'Ambiguous retained', self.check)

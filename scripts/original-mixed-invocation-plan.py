@@ -95,6 +95,55 @@ def _tables(previous, current, request, calls):
     return sites, tables
 
 
+def _check_shared(sources, previous, current, request, calls, provided):
+    """Replay any new virtual table that borrows stops from an installed interface."""
+    if not request['virtual_sites']:
+        return
+    pending = set(previous.get('unprovided_diagnostic_symbols', ()))
+    remaining = set(current.get('unprovided_diagnostic_symbols', ()))
+    edges = {(c['caller'], c['PC']): c for c in calls}
+    groups = {}
+    for row in request['dispatch_sources']:
+        groups.setdefault((row['caller'], row['PC']), {})[row['UID']] = row
+    cache = None
+    for site in request['virtual_sites']:
+        pos = site['caller'], site['PC']
+        rows = groups[pos]
+        shared = site.get('shared_interface')
+        if not shared and (site['table_selected'] or not any(
+                r.get('status') == 'retained' or
+                (str(uid) not in current['selected_methods'] and f'boom_m{uid}' in pending)
+                for uid, r in rows.items())):
+            continue
+        binding = current['selected_dispatch_sites'][site['site']]
+        dispatch = binding['dispatch']
+        table = current['selected_dispatch_tables'][str(site['table'])]
+        require(shared and not site['table_selected'] and site.get('abstract_interface_declaration')
+                and edges[pos].get('inherited', {}).get('abstract') and not table['interface']
+                and dispatch['receiver_constraint'] == dispatch['symbolic_owner'],
+                'Expected a constrained virtual call to an inherited abstract interface method')
+        if cache is None:
+            virtual = LINK._load('original-direct-virtual-batch')
+            cache = virtual.V.I._cache(sources)
+        require(cache.table(site['table']) == table, 'Virtual receiver table differs from original dispatch')
+        replay = dict(inherited=site['inherited'], table=site['table'], groups=rows)
+        retained = virtual._shared_interface_targets(sources, previous, cache, replay, pending)
+        require(retained and shared == replay.get('shared_interface'),
+                'Changed shared interface receivers or retained targets')
+        for uid, row in rows.items():
+            symbol = f'boom_m{uid}'
+            if row.get('status') == 'retained':
+                require(uid in retained, 'Admitted receiver marked as a retained stop')
+            if uid in retained and str(uid) not in current['selected_methods']:
+                require(row.get('status') == 'retained' and symbol not in provided
+                        and symbol in remaining,
+                        'Shared interface stop lost its diagnostic')
+            else:
+                require(str(uid) in current['selected_methods']
+                        and (str(uid) not in previous['selected_methods'] or symbol in provided),
+                        'Missing implementation for a shared interface receiver')
+
+
 def plan(sources, previous, current, request, methods, units, provided):
     """Produce input for the existing linked-call verifier, without inferring execution."""
     by_uid = {m['UID']: m for m in methods}
@@ -139,6 +188,7 @@ def plan(sources, previous, current, request, methods, units, provided):
     direct = LINK.selected_calls(sources, previous, methods, request['calls'], provided)
     dispatched = LINK.CALLS.qualify(methods, current, request['calls'], sources=sources)
     sites, tables = _tables(previous, current, request, dispatched)
+    _check_shared(sources, previous, current, request, dispatched, provided)
     calls = sorted(direct + local + dispatched, key=lambda c: (c['caller'], c['PC']))
     require(len(calls) == len(request['calls']) == len({(c['caller'], c['PC']) for c in calls}),
             'Incomplete original call positions')
