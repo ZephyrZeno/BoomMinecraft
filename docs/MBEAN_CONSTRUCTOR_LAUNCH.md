@@ -1,5 +1,29 @@
 # 原生服务端启动记录
 
+## 方块状态注册与四参数构造引用（v1482）
+
+三次隔离运行原生服务端 `Main`（`nogui`）都通过了 `ChainBlock.createBlockStateDefinition`。随后，`Blocks.<clinit>` 在字节码偏移 13145 创建 `AttachedStemBlock` 时，初始化回调 `lambda$static$3` 在偏移 73 请求 `AttachedStemBlock::new`。该处的 `invokedynamic` 触发了诊断 133644，三次退出码均为 86。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 三次完成初始化的类数 | 3,792、3,793、3,791 |
+| 构建中选入的原版方法 | 119,114 → 119,126 |
+| 本批方法发出的调用 | 23 处，其中 15 处为虚调用 |
+| 链接后核对的分派数据 | 13 个调用入口、3 张表、272 行 |
+| 回归测试 | 7,160 项通过，含 865 项针对性测试 |
+
+### 从一个停点找到同类方法
+
+翻译器从已观察到的调用重新解析方块状态注册方法，批量接入 11 个重写方法和 1 个依赖。后者由新分派表中的 3 个具体接收类型共同引用，旧程序没有为它设置诊断入口，所以本次接入 12 个方法、移除 11 个方法诊断。子类通过 `invokespecial` 调用父类方法时，检查器会核对原版指令、直接父类、目标声明和可见性。
+
+### 下一处调用
+
+`AttachedStemBlock` 的构造方法已经存在于原生程序中。缺少的入口需要把 `Function4.apply` 的四个参数分别转换为三个 `ResourceKey` 和一个 `BlockBehaviour.Properties`，再调用该构造方法。
+
+沿同一个 `Blocks` 初始化方法继续检查后，翻译器还找到了 `StemBlock::new`。两个回调的汇编和目标文件均已生成，分别核对了四处类型转换和构造方法调用。它们尚未链接到本次运行的程序，只有第一处有实际停点记录。
+
+服务端仍在初始化，尚未创建世界。客户端启动、汇编 Vulkan 渲染和游戏内多核优化仍待整体验证。
+
 ## 连续读取字段与批量翻译（v1481）
 
 原生服务端已通过 `InfestedBlock` 构造方法对 `BlockBehaviour.defaultDestroyTime()` 的调用。三次隔离运行都继续到了 `Block` 构造方法的字节码偏移 29，下一处待接入的方法是 `ChainBlock.createBlockStateDefinition(StateDefinition.Builder)`。

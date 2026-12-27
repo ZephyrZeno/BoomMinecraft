@@ -275,6 +275,21 @@ class SelectedCalls(unittest.TestCase):
         self.as_superclass_call()
         self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
 
+    def test_protected_direct_superclass_with_selected_body(self):
+        self.as_superclass_call()
+        self.raw[4].methods[0]['access'] = 4
+        self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
+        self.assertRaises(ValueError, self.check, ())
+        self.raw[2].parent = 'j/Other'
+        self.assertRaises(ValueError, self.check)
+
+    def test_protected_direct_superclass_rejects_other_invocations(self):
+        self.raw[4].methods[0]['access'] = 4
+        self.assertRaises(ValueError, self.check)
+        self.as_superclass_call()
+        self.edge['direct_superclass'] = 3
+        self.assertRaises(ValueError, self.check)
+
     def as_inherited_superclass_call(self):
         from types import SimpleNamespace
         self.as_superclass_call()
@@ -333,7 +348,7 @@ class SelectedCalls(unittest.TestCase):
 
     def test_superclass_rejects_unqualified_target(self):
         self.as_superclass_call()
-        for flags in (2, 4, 9, 33):
+        for flags in (0, 2, 9, 33):
             with self.subTest(flags=flags), patch.dict(self.raw[4].methods[0], access=flags):
                 self.assertRaises(ValueError, self.check)
         for flags in (0, 513):

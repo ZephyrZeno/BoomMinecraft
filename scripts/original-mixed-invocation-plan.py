@@ -16,13 +16,17 @@ require = LINK.require
 
 
 def _local(edge, resolved, methods, imports):
-    """Only the original resolver can prove a final receiver has no overrides."""
+    """Accept only direct edges re-resolved from the original caller and its class hierarchy."""
     target = edge['target']
     owner, slot = resolved
-    require(edge['opcode'] == 182 and 'final_receiver' in edge and not edge['member']['interface']
+    final = edge['opcode'] == 182 and 'final_receiver' in edge and 'direct_superclass' not in edge
+    parent = (edge['opcode'] == 183 and edge.get('direct_superclass') == owner['id']
+              and edge['member']['owner'] == owner['name'] and 'superclass_chain' not in edge
+              and 'final_receiver' not in edge)
+    require((final or parent) and not edge['member']['interface']
             and not edge['member']['name'].startswith('<') and target in methods
             and edge['defining_class'] == owner['id'] and owner['method_ids'][slot] == target,
-            'Expected an original batch-local final receiver call')
+            'Expected an original batch-local final receiver or direct superclass call')
     item = methods[target]
     label = f'boom_m{target}'
     require(item['Class'] == owner['id'] and item['declared_slot'] == slot

@@ -233,21 +233,29 @@ def _callback_factory(sources, selection, host, stop, pending, namespace, assemb
     return None
 
 
+def _erased_arity(descriptor):
+    """The constructor emitter fits the receiver and up to fifteen reference arguments."""
+    if descriptor == '()Ljava/util/function/BiFunction;':
+        return 2
+    match = re.fullmatch(r'\(\)Lcom/mojang/datafixers/util/Function([3-9]|1[0-5]);', descriptor)
+    return int(match[1]) if match else None
+
+
 def _initializer_signature(plan):
     """Recognize the reference-only allocation paths supported by the batch emitter."""
     descriptor = plan['factory_descriptor']
     args = plan['instantiated_arguments']
     if descriptor == '()Ljava/util/function/Function;':
         return len(args) == 1
-    if descriptor != '()Ljava/util/function/BiFunction;':
+    arity = _erased_arity(descriptor)
+    if arity is None:
         return False
-    # Primitive adapters also erase to BiFunction. Their unboxing methods need
-    # separate bindings and must stay on the individual constructor path.
+    # Primitive adapters need separate unboxing bindings.
     return (not plan['captures'] and 'constructor_unbox' not in plan
-            and plan['interface']['name'] == 'java/util/function/BiFunction'
+            and descriptor == '()L' + plan['interface']['name'] + ';'
             and plan['sam_name'] == 'apply'
-            and plan['sam_descriptor'] == '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
-            and len(args) == 2 and all(re.fullmatch(r'L[^;]+;', arg) for arg in args)
+            and plan['sam_descriptor'] == '(' + 'Ljava/lang/Object;' * arity + ')Ljava/lang/Object;'
+            and len(args) == arity and all(re.fullmatch(r'L[^;]+;', arg) for arg in args)
             and plan.get('implementation_arguments') == args
             and plan['implementation']['descriptor'] == '(' + ''.join(args) + ')V')
 
@@ -264,13 +272,12 @@ def _initializer_instruction(sources, selection, host, seed, pending, raw, calle
         return None
     handle = CAPTURED.M.C.handle(raw, entry['arguments'][1])
     descriptor = handle['descriptor']
-    # BiFunction erases both arguments. Reconstruct each class's own casts and
-    # constructor from its handle, even when another class uses different types.
-    binary = seed['factory_descriptor'] == '()Ljava/util/function/BiFunction;'
+    # Each erased interface can have different concrete casts in each host.
+    arity = _erased_arity(seed['factory_descriptor'])
     if handle['owner'] != host['name']:
         return None
-    if binary:
-        if not re.fullmatch(r'\((?:L[^;]+;){2}\)V', descriptor):
+    if arity is not None:
+        if not re.fullmatch(rf'\((?:L[^;]+;){{{arity}}}\)V', descriptor):
             return None
     elif descriptor != seed['implementation']['descriptor']:
         return None
@@ -282,7 +289,7 @@ def _initializer_instruction(sources, selection, host, seed, pending, raw, calle
             or plan['interface'] != seed['interface'] or plan['sam_name'] != seed['sam_name']
             or plan['sam_descriptor'] != seed['sam_descriptor']
             or plan['implementation']['descriptor'] != descriptor
-            or (not binary and plan['instantiated_arguments'] != seed['instantiated_arguments'])
+            or (arity is None and plan['instantiated_arguments'] != seed['instantiated_arguments'])
             or plan['instantiated_result'] != 'L' + host['name'] + ';'):
         return None
     require(CAPTURED.reference_constructor(plan) and not plan['captures'] and plan['binding_label'] == label
@@ -304,7 +311,7 @@ def initializer_batch(sources, selection, stop, assembly, namespace, *, max_meth
     nested = stop['caller']['original']['name'] != '<clinit>'
     if (not namespace or max_methods < (3 if include_single else 6)
             or (nested and (not stop.get('initializer_callback')
-                            or seed['factory_descriptor'] != '()Ljava/util/function/BiFunction;'))
+                            or _erased_arity(seed['factory_descriptor']) is None))
             or site['PC'] != seed['source_instruction']['pc'] or site['UID'] != seed['source_instruction']['method']
             or not _initializer_signature(seed)
             or seed['implementation']['owner'] != seed['host']['name']

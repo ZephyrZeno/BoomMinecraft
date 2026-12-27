@@ -55,6 +55,25 @@ class MixedCalls(unittest.TestCase):
     def test_local_parent(self):
         self.assertEqual(self.local(), dict(caller=12, PC=2, end_PC=5, label='boom_m11'))
 
+    def test_super_call_to_a_local_parent_implementation(self):
+        self.owner['name'] = self.edge['member']['owner'] = 'p/Base'
+        self.edge.pop('final_receiver')
+        self.edge.update(opcode=183, direct_superclass=4)
+        self.assertEqual(self.local(), dict(caller=12, PC=2, end_PC=5, label='boom_m11'))
+        self.assertRaisesRegex(ValueError, 'missing direct import', self.local, ())
+
+    def test_super_call_rejects_unproven_owners(self):
+        self.owner['name'] = self.edge['member']['owner'] = 'p/Base'
+        self.edge.pop('final_receiver')
+        self.edge.update(opcode=183, direct_superclass=4)
+        edge = self.edge
+        for change in [dict(opcode=184), dict(final_receiver=4), dict(direct_superclass=5),
+                       dict(superclass_chain=[4]), dict(member=dict(edge['member'], owner='p/Other')),
+                       dict(member=dict(edge['member'], interface=True))]:
+            self.edge = dict(edge, **change)
+            with self.assertRaisesRegex(ValueError, 'direct superclass'):
+                self.local()
+
     def test_missing_final_resolution(self):
         self.edge.pop('final_receiver')
         self.assertRaisesRegex(ValueError, 'final receiver', self.local)

@@ -123,7 +123,7 @@ def selected_calls(sources, previous, methods, edges, provided):
         decl, _, body = BATCH._method(sources, owner, owner['method_ids'].index(target), selected)
         label = f'boom_m{target}'
         chain = actual.get('superclass_chain')
-        allowed = (9,) if static else (1, 4) if chain else (1,)
+        allowed = (9,) if static else (1, 4) if superclass else (1,)
         require(body and decl['already_selected_Code'] and decl['access'] & 0x50f in allowed
                 and not owner['access'] & 0x200 and label in provided, 'Missing compiled direct method')
         row = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)

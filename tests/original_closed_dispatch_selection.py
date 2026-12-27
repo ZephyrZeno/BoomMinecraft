@@ -96,3 +96,65 @@ class ClosedDispatch(unittest.TestCase):
         tables = {'8': dict(rows=[dict(target=2), dict(target=None)], array_target=3)}
         C._reachable(1, calls, tables, {1, 2, 3, 4})
         self.assertRaisesRegex(ValueError, 'Unreachable', C._reachable, 1, calls, tables, {1, 2, 3, 4, 5})
+
+    def test_registration_roots_can_reach_a_new_virtual_target(self):
+        calls = [dict(caller=3, table=8)]
+        tables = {'8': dict(rows=[dict(target=4)], array_target=None)}
+        C._reachable(1, calls, tables, {1, 3, 4}, peers=[3])
+        with self.assertRaisesRegex(ValueError, 'Unreachable'):
+            C._reachable(1, calls, tables, {1, 3, 4, 5}, peers=[3])
+        for peers in [[1], [3, 3], [9]]:
+            with self.assertRaisesRegex(ValueError, 'override roots'):
+                C._reachable(1, calls, tables, {1, 3, 4}, peers=peers)
+
+    def override_route(self):
+        group = dict(method_ids=[1, 9], dependency_ids=[22], execution_inferred=False)
+        request = dict(registration_overrides=group, additional_virtual_ids=[22],
+                       original_method_roots=[dict(UID=i) for i in (1, 9, 22)])
+        return dict(kind='bytecode', expansion='registration-overrides', stop=dict(target=dict(UID=1)),
+                    initial_request=dict(direct_method_ids=[1]), request=request)
+
+    def test_registration_replay_separates_new_and_pending_targets(self):
+        route = self.override_route()
+        with patch.object(C, '_load') as load_batch:
+            load_batch.return_value.expand_overrides.return_value = deepcopy(route['request'])
+            args = self.sources, self.parent, route['request'], 1, route
+            self.assertEqual(C._override_roots(*args), ([9], {22}))
+            self.parent['unprovided_diagnostic_symbols'].append('boom_m22')
+            self.assertEqual(C._override_roots(*args), ([9], set()))
+
+    def test_registration_cannot_invent_roots_or_dependencies(self):
+        route = self.override_route()
+        request = deepcopy(route['request'])
+        for key, value in [('method_ids', [1, 8]), ('dependency_ids', [22, 23])]:
+            mutated = deepcopy(request)
+            mutated['registration_overrides'][key] = value
+            with patch.object(C, '_load') as load_batch:
+                load_batch.return_value.expand_overrides.return_value = request
+                with self.assertRaisesRegex(ValueError, 'differ'):
+                    C._override_roots(self.sources, self.parent, mutated, 1, route)
+        for root, source in [(9, route), (1, None)]:
+            with self.assertRaisesRegex(ValueError, 'observed registration'):
+                C._override_roots(self.sources, self.parent, request, root, source)
+
+    def test_registration_new_target_cannot_replace_a_diagnostic(self):
+        empty = dict(verified=True, retired=[])
+        args = self.parent, 'base', self.request, self.methods, self.blocks, empty, empty, {1}, set()
+        with self.assertRaisesRegex(ValueError, 'Retired diagnostics'):
+            C.DIRECT._selection(*args, new_virtual_targets={1})
+        self.parent['unprovided_diagnostic_symbols'].remove('boom_m1')
+        current, _ = C.DIRECT._selection(*args, new_virtual_targets={1})
+        self.assertEqual(current['unprovided_diagnostic_symbols'], ['boom_m9'])
+        self.assertIn('1', current['selected_methods'])
+
+    def test_registration_dependency_needs_a_concrete_row(self):
+        self.diagnostics.remove('boom_m1')
+        unit = C.READY.adapter_assembly(self.proposal, self.methods, self.units)
+        adapters = dict(ready=self.proposal, unit=unit)
+        with self.assertRaisesRegex(ValueError, 'concrete receiver'):
+            C._check_providers(self.methods, self.units, self.parent['selected_methods'], adapters,
+                               self.provided, self.diagnostics, fresh={1})
+        self.table['array_target'] = 1
+        with self.assertRaisesRegex(ValueError, 'concrete receiver'):
+            C._check_providers(self.methods, self.units, self.parent['selected_methods'], adapters,
+                               self.provided, self.diagnostics, fresh={1})

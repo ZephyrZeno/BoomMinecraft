@@ -175,6 +175,60 @@ class InitializerBatch(unittest.TestCase):
         self.stop['initializer_callback'] = dict(type_id=51, label=wrappers[1]['binding_label'],
             initializer=wrappers[1]['source_instruction'], implementation=11, execution_inferred=False)
 
+    def datafixer_factories(self, arity=4):
+        self.nested_factories()
+        name = f'com/mojang/datafixers/util/Function{arity}'
+        self.descriptor = f'()L{name};'
+        args = ['LP;'] * (arity - 1) + ['LQ;']
+        self.handle['descriptor'] = '(' + ''.join(args) + ')V'
+        for plan in self.plans.values():
+            plan.update(factory_descriptor=self.descriptor, interface={'name': name},
+                        sam_descriptor='(' + 'Ljava/lang/Object;' * arity + ')Ljava/lang/Object;',
+                        instantiated_arguments=args, implementation_arguments=args)
+            plan['implementation']['descriptor'] = self.handle['descriptor']
+
+    def test_datafixer_multiple_hosts_keep_distinct_casts(self):
+        self.datafixer_factories()
+        args = ['LA;', 'LB;', 'LC;', 'LD;']
+        self.plans[2].update(instantiated_arguments=args, implementation_arguments=args)
+        self.plans[2]['implementation']['descriptor'] = '(LA;LB;LC;LD;)V'
+        handles = {p['host']['name']: p['implementation'] for p in self.plans.values()}
+        with patch.object(M.CAPTURED.M.C, 'handle', lambda raw, cp: handles[raw.name]):
+            group = self.batch(6)
+        self.assertEqual(group['requests'], [[1, 7], [2, 7]])
+        self.assertEqual([item['observed'] for item in group['factories']], [True, False])
+        self.assertEqual(group['factories'][1]['contract']['implementation_arguments'], args)
+        self.assertEqual(group['generated_method_count'], 6)
+        self.assertFalse(group['compiler_requests'])
+
+    def test_datafixer_invalid_erasure_or_unboxing_is_excluded(self):
+        self.datafixer_factories()
+        for change in (dict(sam_descriptor='(Ljava/lang/Object;)Ljava/lang/Object;'),
+                       dict(interface={'name': 'com/mojang/datafixers/util/Function3'}),
+                       dict(implementation_arguments=['LP;'] * 4), dict(captures=['LP;']),
+                       dict(constructor_unbox={'argument': 2})):
+            with self.subTest(change=change), patch.dict(self.plans[1], change):
+                self.assertIsNone(self.batch())
+
+    def test_datafixer_skips_wrong_handle_and_missing_wrapper(self):
+        self.datafixer_factories()
+        handles = {p['host']['name']: p['implementation'] for p in self.plans.values()}
+        with patch.object(M.CAPTURED.M.C, 'handle', lambda raw, cp: handles[raw.name]):
+            for descriptor in ('(LP;LP;LQ;)V', '(LP;LP;ILQ;)V', '(LP;LP;LP;LQ;)LP;'):
+                with self.subTest(descriptor=descriptor), patch.dict(handles['Second'], descriptor=descriptor):
+                    self.assertEqual(self.batch()['requests'], [[1, 7], [3, 7]])
+        del self.namespace['all_normal_additions'][1]
+        self.assertEqual(self.batch()['requests'], [[1, 7], [3, 7]])
+
+    def test_datafixer_rejects_unsupported_arity_and_lookalikes(self):
+        self.datafixer_factories(16)
+        self.assertIsNone(self.batch())
+        for arity in (3, 4, 9, 10, 15):
+            self.assertEqual(M._erased_arity(f'()Lcom/mojang/datafixers/util/Function{arity};'), arity)
+        for name in ('other/Function4', 'com/mojang/datafixers/util/Function04',
+                     'com/mojang/datafixers/util/Function2', 'com/mojang/datafixers/util/Function16'):
+            self.assertIsNone(M._erased_arity(f'()L{name};'))
+
     def test_binary_nested_retains_each_wrapper_and_own_constructor_types(self):
         self.nested_factories()
         self.plans[2].update(instantiated_arguments=['LR;', 'LS;'], implementation_arguments=['LR;', 'LS;'])

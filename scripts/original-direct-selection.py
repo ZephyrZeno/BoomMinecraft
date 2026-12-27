@@ -271,7 +271,8 @@ def _create(parent, request, methods, procedures, ordinary, constructors, read, 
     return PATCH.create(parent, selection, read=read)
 
 
-def _selection(previous, parent, request, methods, procedures, ordinary, constructors, bound_callers, sites):
+def _selection(previous, parent, request, methods, procedures, ordinary, constructors, bound_callers, sites,
+               *, new_virtual_targets=frozenset()):
     require(request['verified'] and request['selection'] == parent and not request['dispatch_rows_pruned']
             and not request['deferred_UIDs'] and set(request['required_interface_sites']) == sites
             and not request['required_interface_tables'], 'Unresolved dispatch or different parent')
@@ -284,8 +285,11 @@ def _selection(previous, parent, request, methods, procedures, ordinary, constru
     require(ordinary['verified'] and constructors['verified'], 'Unverified diagnostic retirement')
     stubs = _index(ordinary['retired'], 'symbol')
     pending = _index(constructors['retired'], 'UID')
-    require(set(pending) == {uid for uid, m in replay.items() if m['name'] == '<init>'}
-            and set(stubs) == {f'boom_m{uid}' for uid in roots.keys() - pending.keys()},
+    # A target first introduced by a new receiver table can have no old
+    # diagnostic. Its caller must verify the complete table and providers.
+    require(new_virtual_targets <= roots.keys() and new_virtual_targets.isdisjoint(pending)
+            and set(pending) == {uid for uid, m in replay.items() if m['name'] == '<init>'}
+            and set(stubs) == {f'boom_m{uid}' for uid in roots.keys() - pending.keys() - new_virtual_targets},
             'Wrong retirement bank or incomplete replacements')
     selection = dict(previous)
     selected = selection['selected_methods'] = previous['selected_methods'].copy()
@@ -293,7 +297,7 @@ def _selection(previous, parent, request, methods, procedures, ordinary, constru
     exports = selection['exports'] = previous['exports'].copy()
     entries = selection['requested_method_roots'] = previous['requested_method_roots'].copy()
     missing = set(previous[PATCH.DIAGNOSTICS])
-    require(set(stubs) <= missing and not any(f'boom_m{n}' in missing for n in pending),
+    require(set(stubs) <= missing and not any(f'boom_m{n}' in missing for n in pending.keys() | new_virtual_targets),
             'Retired diagnostics are inconsistent with the parent')
     selection[PATCH.DIAGNOSTICS] = sorted(missing - stubs.keys())
     combined = {}
@@ -320,7 +324,7 @@ def _selection(previous, parent, request, methods, procedures, ordinary, constru
                     and row['original_Code_SHA256'] == m['Code_SHA256']
                     and row['Java_implementation_supplied'] is False and not m['access'] & 8,
                     'Pending constructor differs from original Code')
-        else:
+        elif uid not in new_virtual_targets:
             require(not stubs[symbol]['ordinary_factory'], 'Expected an original method diagnostic')
         pair = procedures[uid]
         require(set(pair) == {symbol, symbol + '_body'} and hashes.keys().isdisjoint(pair),
