@@ -2527,6 +2527,85 @@ class CovariantBridges(InterfaceForwarderFixture):
             self.assertRaises(ValueError, self.group)
 
 
+class SuperBridges(InterfaceForwarderFixture):
+    def declare(self, fx, selected):
+        self.parent = fx.files['First']
+        self.child = fx.files['Observed']
+        self.child.cls['access'] = self.child.access = 0x21
+        self.child.parent = self.parent.name
+        fx.assignable = lambda loader, src, dst: (loader, src, dst) in {
+            ('bootstrap', 'LExact;', 'LValue;'), ('bootstrap', 'LKeys;', 'LSet;')}
+        for raw in (self.parent, self.child):
+            raw.cls['method_ids'].clear()
+            raw.methods.clear()
+            raw.bodies.clear()
+            raw.code = lambda m, old=raw.code: dict(old(m), handlers=[])
+        for cp, name, original, wider in [(1, 'go', 'Exact', 'Value'), (2, 'keys', 'Keys', 'Set'),
+                                           (3, 'items', 'Exact', 'Value')]:
+            member = dict(name=name, descriptor=f'()L{original};')
+            self.parent.cls['method_ids'].append(20 + cp)
+            self.parent.methods.append(dict(member, access=1))
+            self.parent.bodies.append(bytes.fromhex('01 b0'))
+            selected[str(20 + cp)] = self.parent.selection(cp - 1)
+            self.child.cls['method_ids'].append([4, 14, 13][cp - 1])
+            self.child.methods.append(dict(name=name, descriptor=f'()L{wider};', access=0x1041))
+            self.child.bodies.append(bytes([0x2a, 0xb7, 0, cp, 0xb0]))
+            self.child.refs[cp] = dict(member, owner=self.parent.name, interface=False)
+
+    def setUp(self):
+        super().setUp()
+        self.selection['unprovided_diagnostic_symbols'] = ['boom_m4', 'boom_m14', 'boom_m13']
+
+    def test_original_first_then_sorted_direct_super_calls(self):
+        before = deepcopy(self.selection)
+        result = self.group()
+        self.assertEqual(result['expansion'], 'super-bridges')
+        self.assertEqual(result['initial_request'], self.result['request'])
+        plan = result['request']
+        self.assertEqual(plan['direct_method_ids'], [4, 13, 14])
+        self.assertEqual([(e['caller'], e['target']) for e in plan['calls']], [(4, 21), (13, 23), (14, 22)])
+        self.assertEqual(plan['super_bridges'], dict(owner=2, methods=[13, 14], execution_inferred=False))
+        self.assertEqual(plan['virtual_sites'], [])
+        self.assertEqual(self.selection, before)
+
+    def test_respect_budget_and_pending_symbols(self):
+        self.assertIs(self.group(1), self.result)
+        self.assertEqual(self.group(2)['request']['direct_method_ids'], [4, 13])
+        self.selection['unprovided_diagnostic_symbols'].remove('boom_m13')
+        self.assertEqual(self.group()['request']['direct_method_ids'], [4, 14])
+
+    def test_uncompiled_or_diagnostic_parent_is_not_an_implementation(self):
+        self.selection['selected_methods'].pop('22')
+        self.selection['unprovided_diagnostic_symbols'].append('boom_m23')
+        self.assertIs(self.group(), self.result)
+
+    def test_check_return_type_and_member_name(self):
+        self.fx.assignable = lambda loader, src, dst: src == 'LExact;' and dst == 'LValue;'
+        self.child.refs[3]['name'] = 'go'
+        self.assertIs(self.group(), self.result)
+
+    def test_handlers_and_non_bridge_methods_stay_out(self):
+        self.child.methods[1]['access'] = 1
+        code = self.child.code
+        self.child.code = lambda m: dict(code(m), handlers=[{}] if m['name'] == 'items' else [])
+        self.assertIs(self.group(), self.result)
+
+    def test_special_opcode_and_direct_parent_required(self):
+        self.child.bodies[1] = bytes.fromhex('2a b60002 b0')
+        self.child.refs[3]['owner'] = 'Observed'
+        self.assertIs(self.group(), self.result)
+
+    def test_changed_parent_state_is_rejected(self):
+        self.selection['selected_classes'][2]['source_sha256'] = '0' * 64
+        with self.assertRaises(ValueError):
+            self.group()
+
+    def test_changed_observed_call_is_rejected(self):
+        self.result['request']['calls'][0]['target'] = 22
+        with self.assertRaises(ValueError):
+            self.group()
+
+
 class CheckedBridges(unittest.TestCase):
     def setUp(self):
         from original_entry_dispatch_batch import ClassFile

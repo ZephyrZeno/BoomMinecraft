@@ -603,6 +603,74 @@ def _static_factory(item, raw, code, factory, sources, selected, states, getters
     return dict(edge, caller=item['UID'])
 
 
+def _super_bridges(sources, selection, stop, seed, limit):
+    """Batch pending covariant bridges that delegate to the same direct superclass."""
+    target = stop['target']
+    if (limit < 2 or target.get('access') != 0x1041 or target.get('Code_length') != 5
+            or len(seed['calls']) != 1 or selection.get('dispatch_rows_pruned') is not False
+            or not selection.get('selected_classes')):
+        return None
+    first = seed['calls'][0]
+    parent_id = first.get('direct_superclass')
+    if (first.get('kind') != 'selected' or first.get('opcode') != 183 or parent_id is None
+            or first.get('defining_class') != parent_id):
+        return None
+
+    host = sources.classes[target['ClassID']]
+    parent = sources.classes[parent_id]
+    states = {s['class_id']: s for s in selection['selected_classes'] if not s.get('diagnostic')}
+    for cls in (host, parent):
+        state = states.get(cls['id'])
+        if not state:
+            return None
+        require(state['name'] == cls['name'] and state['source_sha256'] == cls['origin']['sha256'],
+                'Superclass bridge class changed')
+    batch = ENTRY.DIAG.BATCH
+    walker = batch.Q.B
+    getter = _load('original-field-getter-source')
+    selected = selection['selected_methods']
+    pending = set(selection['unprovided_diagnostic_symbols'])
+    found = {}
+    for index, uid in enumerate(host['method_ids']):
+        if str(uid) in selected or f'boom_m{uid}' not in pending:
+            continue
+        item, raw, code = walker._method(sources, host, index, selected)
+        if (item['access'] != 0x1041 or item['Code_length'] != 5 or code['handlers']
+                or not item['descriptor'].startswith('()L') or code['bytes'][:2] != b'\x2a\xb7'
+                or code['bytes'][4] != 0xb0):
+            continue
+        op = list(walker.IR.stream(code['bytes']))[1]
+        edge, missing = walker._resolve(sources, selected, host, raw, op)
+        ref = edge['member']
+        if (missing or edge['kind'] != 'selected' or edge.get('direct_superclass') != parent_id
+                or edge['defining_class'] != parent_id or ref['owner'] != parent['name']
+                or ref['interface'] or ref['name'] != item['name'] or not ref['descriptor'].startswith('()L')
+                or ref['descriptor'] == item['descriptor'] or f"boom_m{edge['target']}" in pending
+                or not getter.valid_return(ref['descriptor'][2:], item['descriptor'][2:],
+                                           sources=sources, loader=host['origin']['loader'])):
+            continue
+        require(uid not in found, 'Repeated superclass bridge')
+        found[uid] = item, dict(edge, caller=uid)
+
+    observed = found.pop(target['UID'], None)
+    if not observed or not found:
+        return None
+    require(observed == (target, first), 'Observed superclass bridge changed')
+    peers = sorted(found)[:limit - 1]
+    plan = batch.partition(sources, selection, stop, max_methods=limit, include_interfaces=True,
+                           reuse_virtual_tables=True, reuse_interface_tables=True, follow_final_calls=True,
+                           extra_roots=[found[uid][0] for uid in peers])
+    require(plan['direct_method_ids'] == [target['UID'], *peers]
+            and plan['calls'] == [first, *(found[uid][1] for uid in peers)]
+            and not plan['additional_virtual_ids'] and not plan['deferred_UIDs']
+            and not plan['virtual_sites'] and not plan['pending_interface_targets'],
+            'Unexpected superclass bridge dependencies')
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                super_bridges=dict(owner=parent_id, methods=peers, execution_inferred=False))
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    return plan
+
+
 def _interface_forwarders(sources, selection, stop, seed, limit):
     """Match sibling implementations whose callee is already installed."""
     target = stop['target']
@@ -1242,6 +1310,9 @@ def _group_methods(sources, selection, result, read_class, limit):
     forwarders = _fluent_forwarders(sources, selection, stop, seed, limit)
     if forwarders is not None:
         return _expanded(result, forwarders, 'fluent-forwarders', limit)
+    bridges = _super_bridges(sources, selection, stop, seed, limit)
+    if bridges is not None:
+        return _expanded(result, bridges, 'super-bridges', limit)
     forwarding = _interface_forwarders(sources, selection, stop, seed, limit)
     if forwarding is not None:
         batch, mode = forwarding
