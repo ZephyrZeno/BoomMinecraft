@@ -1,5 +1,22 @@
 # 原生服务端启动记录
 
+## 朝向属性查表与虚方法调用（v1486）
+
+三次独立的无账号 `nogui` 运行都已通过 `ImmutableEnumMap.get(Object)`。此前 `MultifaceBlock.getFaceProperty` 查询朝向时会触发诊断 61058。现在 `MultifaceBlock.hasFace` 已到达字节码偏移 7，调用 `StateHolder.hasProperty(Property)` 时触发诊断 66854。三次都以 86 退出，`Main` 尚未返回，服务端未就绪，未创建世界。
+
+自研后端从服务端附带的 Guava 中翻译了 `ImmutableEnumMap.get`。该方法读取委托字段，再调用已有的 `EnumMap.get`。新程序只替换了诊断 61058 对应的入口，并保留了原有分派表。[链接校验器](../scripts/original-retained-invocations-linked.py)现在还会逐个检查虚方法和接口调用的机器指令。多个调用点共用入口时，每处调用都必须抵达该入口，入口必须加载预期的分派表和接收类型约束，并跳转到运行时的分派函数。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 三次完成初始化的类数 | 3,812、3,812、3,811 |
+| 选入的原版方法 | 119,131 个，本次增加 1 个 |
+| 已链接的调用路径 | 核对 `Map.get` 的 1,812 行和 `EnumMap.get` 的 2 行，未删减接收类型 |
+| x64 链接 | 保留 1,991 个目标文件，替换 3 个，新增 3 个 |
+| 回归测试 | 7,201 项通过，其中 1,157 项为针对性测试 |
+| 构建清理 | 移除 48 份重复的旧构建缓存，保留恢复数据后净释放 5.61 GiB。清理前后均逐字节验证可恢复 |
+
+自动翻译器已生成 `StateHolder.hasProperty` 及其调用 fastutil `Reference2ObjectArrayMap.containsKey` 所需的适配入口和类型约束。重复汇编得到的目标文件一致。它们尚未链接进本轮运行的程序。
+
 ## 发光地衣的两层亮度回调（v1485）
 
 三次独立的无账号 `nogui` 运行都已通过 `GlowLichenBlock.emission(int)` 的亮度回调创建。三次都在 `MultifaceBlock.getFaceProperty(Direction)` 查询朝向属性时触发诊断 61058，以 86 退出。`Main` 尚未返回，服务端未就绪，未创建世界。

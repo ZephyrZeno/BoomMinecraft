@@ -542,6 +542,76 @@ class InheritedCalls(unittest.TestCase):
         self.assertRaises(ValueError, self.check)
 
 
+class LinkedAdapters(unittest.TestCase):
+    def setUp(self):
+        self.code = bytearray(512)
+        self.label = 'boom_batch_call_4_7_182'
+        self.symbols = {self.label: 96, 'boom_batch_virtual_invoke': 160,
+                        'boom_batch_vtable9': 256, 'boom_batch_vconstraints_' + self.label: 320}
+        self.site = dict(label=self.label, caller_methods=[5], caller_class=4, constant=7,
+                         opcode=182, dispatch=dict(interface=False), diagnostic=None, table=9)
+        self.calls = []
+        for pc, address in [(1, 48), (6, 64)]:
+            self.branch(address, b'\xe8', 96)
+            self.calls.append(dict(caller=5, PC=pc, end_PC=pc + 3, label=self.label,
+                                   table=9, call_RVA=address, adapter_RVA=96))
+        self.branch(96, b'\x4c\x8d\x05', 256)
+        self.branch(103, b'\x4c\x8d\x0d', 320)
+        self.branch(110, b'\xe9', 160)
+
+    def branch(self, at, prefix, target):
+        end = at + len(prefix) + 4
+        self.code[at:end] = prefix + struct.pack('<i', target - end)
+
+    def at(self, start, length):
+        return bytes(self.code[start:start + length])
+
+    def virtual_section(self, start, length):
+        return dict(flags=0x60000000 if 0 < start < start + length <= 192 else 0x40000000)
+
+    def check(self):
+        return L.verify_adapters(self, self.symbols, self.calls, {self.label: self.site})
+
+    def test_two_virtual_calls_share_one_adapter_alongside_direct_call(self):
+        self.calls.insert(1, dict(caller=5, PC=4, label='boom_m13', call_RVA=55, adapter_RVA=176))
+        result = self.check()
+        self.assertEqual(result['calls'], 2)
+        self.assertEqual(result['adapters'], {self.label: dict(adapter_RVA=96, table_RVA=256, constraint_RVA=320)})
+        self.assertEqual(result['helper_RVA'], 160)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_interface_uses_five_byte_instructions(self):
+        old = self.label
+        self.label = 'boom_batch_call_4_7_185'
+        self.symbols = {k.replace(old, self.label): v for k, v in self.symbols.items()}
+        self.site.update(label=self.label, opcode=185, dispatch=dict(interface=True))
+        for row in self.calls:
+            row.update(label=self.label, end_PC=row['PC'] + 5)
+        self.assertEqual(self.check()['calls'], 2)
+        self.calls[0]['end_PC'] -= 2
+        self.assertRaises(ValueError, self.check)
+
+    def test_reject_misdirected_table_constraints_or_runtime(self):
+        for offset in (99, 106, 111):
+            with self.subTest(offset=offset):
+                self.code[offset] ^= 1
+                self.assertRaises(ValueError, self.check)
+                self.code[offset] ^= 1
+
+    def test_reject_changed_second_call_to_shared_adapter(self):
+        self.branch(64, b'\xe8', 97)
+        self.assertRaises(ValueError, self.check)
+
+    def test_reject_wrong_table_even_when_machine_code_matches_site(self):
+        self.calls[1]['table'] = 10
+        self.assertRaises(ValueError, self.check)
+
+    def test_reject_missing_site_even_without_table_annotation(self):
+        self.calls[1]['label'] = 'boom_batch_call_4_8_182'
+        self.calls[1].pop('table')
+        self.assertRaises(ValueError, self.check)
+
+
 class RetainedTables(unittest.TestCase):
     def setUp(self):
         self.error = dict(receiver=8, target=None, error=2)

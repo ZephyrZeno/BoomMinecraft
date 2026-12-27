@@ -19,6 +19,7 @@ def _load(name):
 
 
 CALLS = _load('original-dispatch-callers-linked')
+ADAPTERS = _load('original-dispatch-adapters-linked')
 ENTRIES = _load('original-dispatch-entries-linked')
 BATCH = _load('original-entry-call-batch')
 STUBS = _load('original-diagnostic-retirement-source')
@@ -350,10 +351,26 @@ def _static_entries(image, symbols, calls, objects):
     return entries
 
 
+def verify_adapters(image, symbols, calls, sites):
+    """Bind each linked invokevirtual or invokeinterface to its table, constraints and runtime jump."""
+    dispatch = []
+    for call in calls:
+        label = call['label']
+        site = sites.get(label)
+        if site is None:
+            require('table' not in call and not label.startswith('boom_batch_call_'),
+                    'Missing dispatch metadata for a linked call')
+            continue
+        require(call.get('table') == site['table'], 'Linked call selects a different table')
+        dispatch.append(dict(call, opcode=site['opcode'], constant=site['constant']))
+    return ADAPTERS.verify(image, symbols, dispatch, sites)
+
+
 def verify(image, symbols, materialized, directory, previous_directory, selected, diagnostics, batch,
            *, static_objects=()):
     """Verify the exact caller intervals, entry points, receiver rows and remaining stop records."""
     calls = CALLS.verify(image, symbols, materialized, batch['calls'])
+    adapters = verify_adapters(image, symbols, calls, batch['sites'])
     helpers = _static_entries(image, symbols, calls, static_objects)
     entries = ENTRIES.DIRECTORY.verify(image, symbols, directory, batch['ordinary'], selected)
     frames = {a for a, b, _ in materialized['runtime_functions'] if a < b}
@@ -374,5 +391,5 @@ def verify(image, symbols, materialized, directory, previous_directory, selected
                 if r[3] == 2 and str(r[0]) in ready and r[0] not in batch['ordinary']]
     mixed = ENTRIES.verify_mixed(image, symbols, directory, batch, ready, {}, stubs,
                                  diagnostics, retained_diagnostics=retained)
-    return dict(verified=True, calls=calls, entries=entries, dispatch=mixed, static_helpers=helpers,
+    return dict(verified=True, calls=calls, entries=entries, dispatch=mixed, adapters=adapters, static_helpers=helpers,
                 new_ordinary_methods=batch['ordinary'], execution_inferred=False)
