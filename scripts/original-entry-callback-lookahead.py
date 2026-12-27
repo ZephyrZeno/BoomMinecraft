@@ -134,6 +134,105 @@ def expand(diag, constants, sources, selection, stop, request, limit):
     return virtual.expand(sources, stop, demand, limit)
 
 
+def _later_classes(diag, sources, selected, failure):
+    """Follow direct class references after a verified outer <clinit> instruction."""
+    cid, uid, at = failure['class_id'], failure['UID'], failure['PC']
+    if cid >= len(sources.classes) or cid < 0:
+        return
+    host = sources.classes[cid]
+    if not host or uid not in host['method_ids']:
+        # A class can fail inside another class's constructor.
+        return
+    origin = host['origin']
+    if (origin.get('generated') or origin.get('transformed') or not origin.get('source_id')
+            or origin['loader'] != 'vanilla-application'):
+        return
+    diag.require(host['id'] == cid and host['method_ids'].count(uid) == 1,
+                 'Ambiguous outer initializer')
+    caller, raw, body = diag.CODE._method(sources, host, host['method_ids'].index(uid), selected)
+    if not caller['already_selected_Code'] or caller['name'] != '<clinit>':
+        return
+    diag.require(body and caller['descriptor'] == '()V' and caller['access'] & 8,
+                 'Invalid outer initializer')
+    ops = iter(diag.CODE.IR.stream(body['bytes']))
+    diag.require(any(op['pc'] == at for op in ops), 'Invalid outer initializer PC')
+    for op in ops:
+        opcode = op['opcode']
+        if opcode not in (178, 179, 184, 187):
+            continue
+        cp = op['operand']['Constant']
+        name = raw.class_name(cp) if opcode == 187 else raw.member(cp)['owner']
+        if name == host['name'] or name.startswith('['):
+            continue
+        cls = sources.lookup(origin['loader'], name)
+        if not cls:
+            continue
+        other = cls['origin']
+        if (other.get('generated') or other.get('transformed') or other['loader'] != origin['loader']
+                or other.get('source_id') != origin['source_id']):
+            continue
+        diag.require(cls['name'] == name and sources.classes[cls['id']] == cls, 'Class lookup changed')
+        yield cls, op['pc']
+
+
+def initializer_batch(diag, constants, sources, selection, stop, request, assembly, limit):
+    """Append original callback bodies only. The observed factory plan stays separate."""
+    direct = diag.REPLAY._verified_rows(stop, request)
+    diag.require(direct == request['compiler_requests'] and len(direct) <= limit <= diag.REPLAY.MAX_REQUESTS,
+                 'Changed factory demand or invalid method budget')
+    if len(direct) == limit or len(stop['failures']) < 2:
+        return request
+    selected = selection['selected_methods']
+    pending = set(selection['unprovided_diagnostic_symbols'])
+    # Selection can still list symbols whose diagnostic stubs have already been retired.
+    active = {m[1] for m in diag.STUBS.STUB.finditer(assembly) if m[1].endswith('_186') and m[1] in pending}
+    visited, sites, extra = set(), {}, {}
+    scheduled = {r['method_id'] for r in direct}
+    for failure in stop['failures']:
+        if failure['depth'] >= stop['site']['depth']:
+            continue
+        for cls, outer_pc in _later_classes(diag, sources, selected, failure):
+            cid = cls['id']
+            if cid in visited:
+                continue
+            visited.add(cid)
+            for slot, uid in enumerate(cls['method_ids']):
+                if selected.get(str(uid), {}).get('name') != '<clinit>':
+                    continue
+                init, raw, body = diag.CODE._method(sources, cls, slot, selected)
+                diag.require(body and init['already_selected_Code'] and init['descriptor'] == '()V'
+                             and init['access'] & 8, 'Invalid selected initializer')
+                for op in diag.CODE.IR.stream(body['bytes']):
+                    if op['opcode'] != 186:
+                        continue
+                    cp, pc = op['operand']['Constant'], op['pc']
+                    label = f'boom_batch_call_{cid}_{cp}_186'
+                    if label not in active or label in sites:
+                        continue
+                    diag.require(label not in selection['selected_function_sha256']
+                                 and body['bytes'][pc:op['next']] == b'\xba' + cp.to_bytes(2, 'big') + bytes(2),
+                                 'Changed pending initializer callback')
+                    target = _target(diag, constants, sources, selected, cls, raw, cp)
+                    if not target or target['already_selected_Code'] or target['UID'] in scheduled:
+                        continue
+                    method = target['UID']
+                    if method not in extra and len(extra) == limit - len(direct):
+                        continue
+                    diag.require(extra.setdefault(method, target) == target, 'Conflicting initializer callbacks')
+                    sites[label] = dict(label=label, source=cid, method=uid, PC=pc, outer_PC=outer_pc,
+                                        outer_method=failure['UID'], selected=True, observed=False, target=target)
+    if not extra:
+        return request
+    roots = [dict(t, loader=t['origin']['loader'], owner=t['Class']) for t in extra.values()]
+    batch = dict(request, original_method_roots=request['original_method_roots'] + roots)
+    rows = diag.REPLAY._verified_rows(stop, batch)
+    diag.require(rows[:len(direct)] == direct, 'Speculation changed factory demand')
+    if len(diag.REPLAY._partitions(rows)) != 1:
+        return request
+    return dict(batch, compiler_requests=rows, lookahead_sites=list(sites.values()), demand_count=len(direct),
+                prefetched_method_ids=list(extra), speculative_methods_only=True)
+
+
 def _prefetched_rows(requests, plan):
     rows = plan['compiler_requests']
     count = plan['demand_count']

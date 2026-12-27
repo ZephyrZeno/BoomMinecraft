@@ -289,23 +289,45 @@ def array_mappers(sources, records):
     return _int_mappers(sources, records, META.M.STATIC.F.OLD.F.array_int_function)
 
 
+def _static_bindings(sources, plan):
+    interface = plan['interface']
+    member = plan['implementation_member']
+    loader = plan['host']['origin']['loader']
+    bindings = {}
+    for name, expected in ((interface['name'], interface['class_id']), (member['owner'], member['class_id'])):
+        resolved = sources.lookup(loader, name)
+        require(resolved and resolved['name'] == name and resolved['id'] == expected,
+                'Different callback interface or implementation class')
+        bindings[name] = resolved['id']
+    return bindings
+
+
 def _int_mappers(sources, records, matches):
-    mappers = []
+    return [dict(record=r, bindings=_static_bindings(sources, r['contract']))
+            for r in records if matches(r['contract'])]
+
+
+def _narrowing_consumer(plan):
+    return (META.M.STATIC.F.OLD.F.reference_consumer(plan)
+            and plan['instantiated_arguments'] != plan['sam_arguments'])
+
+
+def narrowing_consumers(sources, records, normal):
+    """Bind the erased accept(Object) cast in the host loader, including array descriptors."""
+    consumers = []
     for record in records:
         plan = record['contract']
-        if not matches(plan):
+        if not _narrowing_consumer(plan):
             continue
-        interface = plan['interface']
-        member = plan['implementation_member']
-        loader = plan['host']['origin']['loader']
-        bindings = {}
-        for name, expected in ((interface['name'], interface['class_id']), (member['owner'], member['class_id'])):
-            resolved = sources.lookup(loader, name)
-            require(resolved and resolved['name'] == name and resolved['id'] == expected,
-                    'Different IntFunction interface or implementation class')
-            bindings[name] = resolved['id']
-        mappers.append(dict(record=record, bindings=bindings))
-    return mappers
+        arg, = plan['instantiated_arguments']
+        resolved = sources.ty(plan['host']['origin']['loader'], arg)
+        types = normal['per_record'][str(record['type_id'])]['type_ids']
+        require(resolved and types.get(arg) == resolved['id'], 'Consumer argument type differs from metadata')
+        bindings = _static_bindings(sources, plan)
+        name = arg if arg.startswith('[') else arg[1:-1]
+        require(bindings.setdefault(name, resolved['id']) == resolved['id'], 'Inconsistent Consumer class binding')
+        consumers.append(dict(record=record, bindings=bindings, argument_type=resolved['id']))
+    return consumers
 
 
 def project(sources, records, normal, selection, changes, inherited, before, after):
@@ -364,6 +386,9 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
     arrays = array_mappers(sources, records)
     if arrays:
         result['array_mappers'] = arrays
+    consumers = narrowing_consumers(sources, records, normal)
+    if consumers:
+        result['narrowing_consumers'] = consumers
     return result
 
 
@@ -425,11 +450,11 @@ def verify_array_callback(image, symbols, record, bindings, linked):
     """Verify an array IntFunction against the three resolved calls in a mixed batch."""
     plan = record['contract']
     require(META.M.STATIC.F.OLD.F.array_int_function(plan), 'Expected an array IntFunction')
-    factory = _int_function_edges(symbols, record, linked)
+    factory = _static_edges(symbols, record, linked)
     return BRIDGE.verify_array_int_function(image, symbols, record, bindings, factory)
 
 
-def _int_function_edges(symbols, record, linked):
+def _static_edges(symbols, record, linked):
     plan = record['contract']
     ctor, create, apply = (m['id'] for m in record['methods'])
     expected = {ctor: record['object_constructor']['method'], create: ctor,
@@ -443,26 +468,31 @@ def _int_function_edges(symbols, record, linked):
         target = expected[caller]
         name = f'boom_m{target}'
         require(edge['callee'] == name and symbols.get(name) == edge['target_RVA'],
-                'IntFunction does not call the resolved original entry')
+                'Static callback does not call the resolved original entry')
         edges.append(dict(edge, callee=target))
     require(Counter(e['caller'] for e in edges) == Counter(expected.keys()),
-            'Missing or repeated IntFunction edge')
+            'Missing or repeated static callback edge')
     return dict(edges=edges)
 
 
-def _verify_mappers(image, symbols, plan, linked, key, seen):
+def _verify_bridges(image, symbols, plan, linked, key, seen):
     """Check the x64 bridge for each receiver once, even in a mixed batch."""
     reports = []
     for spec in plan[key]:
         record = spec['record']
         receiver = record['type_id']
-        require(receiver in plan['receivers'] and receiver not in seen, 'Unexpected or repeated IntFunction receiver')
+        require(receiver in plan['receivers'] and receiver not in seen, 'Unexpected or repeated static callback receiver')
         seen.add(receiver)
-        if key == 'array_mappers':
+        if key == 'narrowing_consumers':
+            require(_narrowing_consumer(record['contract']), 'Expected a narrowing static Consumer')
+            factory = _static_edges(symbols, record, linked)
+            proof = BRIDGE.verify(image, symbols, record, spec['bindings'], factory)
+            require(proof['type_id'] == spec['argument_type'], 'Linked Consumer cast type changed')
+        elif key == 'array_mappers':
             proof = verify_array_callback(image, symbols, record, spec['bindings'], linked)
         else:
             require(META.M.STATIC.F.OLD.F.reference_int_function(record['contract']), 'Expected an object IntFunction')
-            factory = _int_function_edges(symbols, record, linked)
+            factory = _static_edges(symbols, record, linked)
             proof = BRIDGE.verify_reference_int_function(image, symbols, record, spec['bindings'], factory)
         reports.append(proof)
     return reports
@@ -488,9 +518,9 @@ def verify(image, symbols, plan, calls, materialized):
         rows.extend(LINK.TABLES.verify(image, symbols, dict(tables=[table], receivers=ids)))
     result = LINK.verify_generated(image, symbols, plan['receivers'], required, plan['targets'], materialized)
     seen = set()
-    for key in ('reference_mappers', 'array_mappers'):
+    for key in ('reference_mappers', 'array_mappers', 'narrowing_consumers'):
         if plan.get(key):
-            result[key] = _verify_mappers(image, symbols, plan, result, key, seen)
+            result[key] = _verify_bridges(image, symbols, plan, result, key, seen)
     if plan.get('integer_conversions'):
         result['integer_conversions'] = [
             INTEGER.verify_linked(image, symbols, materialized['runtime_functions'], spec)

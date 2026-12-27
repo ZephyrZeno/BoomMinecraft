@@ -593,7 +593,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
 
 
 def compile_batch(stop, batch, *, report, observation, receipt, owner, assembly, sources, selection,
-                  max_methods=4096, **compiler_options):
+                  max_methods=4096, prefetch_initializers=False, **compiler_options):
     """Replay the observed factory and rebuild its implementation requests before compiling any Code."""
     actual = resolve(report, observation, receipt, owner, assembly, sources, selection)
     require(stop.get('implementation_observed') is False and stop.get('next_is_original_Java_Code_gap') is False
@@ -604,6 +604,12 @@ def compile_batch(stop, batch, *, report, observation, receipt, owner, assembly,
     require(all(batch.get(k) == v for k, v in plan.items()), 'Factory implementation dependency batch changed')
     rows = D.REPLAY._verified_rows(actual, batch)
     require(rows == plan['compiler_requests'], 'Implementation requests differ from original Code')
-    result = D.REPLAY._compile_rows(rows, **compiler_options)
+    replay = plan
+    if prefetch_initializers and len(actual['failures']) > 1:
+        lookahead = _load('original-entry-callback-lookahead')
+        replay = lookahead.initializer_batch(D, STATIC.C, sources, selection, actual, plan, assembly, max_methods)
+    result = D.REPLAY._compile_rows(replay['compiler_requests'], **compiler_options)
+    if replay is not plan:
+        result['replay_batch'] = replay
     return dict(result, implementation_ids=plan['implementation_ids'], implementation_observed=False,
                 factories_installed=False, dispatch_emitted=False)

@@ -1463,7 +1463,8 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
             route['stop'], batch, report=first['report'], observation=first['observation'],
             receipt=first['receipt'], owner=owner, assembly=assembly, sources=sources, selection=selection,
             max_methods=max_methods, compiler=compiler, lock=lock, jdk=jdk, ir=ir, work=work,
-            classes=classes, read_class=read_class, workers=workers)
+            classes=classes, read_class=read_class, workers=workers, prefetch_initializers=True)
+        batch = compiled.pop('replay_batch', batch)
         return dict(route=route, batch=batch, compilation=dict(compiled, compiler_invocations=1, reused_method_ids=[]))
     if route['kind'] != 'bytecode':
         return dict(route=route, batch=None, compilation=None)

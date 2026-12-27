@@ -1,6 +1,8 @@
 """Independent x64 bridge fixture and corruption tests for static narrowing callbacks."""
 from pathlib import Path
 from struct import pack, pack_into
+from types import SimpleNamespace
+from unittest.mock import patch
 import importlib.util
 import unittest
 
@@ -187,6 +189,101 @@ class LinkedConsumer(unittest.TestCase):
                 f.flags |= 0x80000000
             with self.subTest(variant=variant), self.assertRaises(ValueError):
                 f.verify()
+
+
+class ProjectedConsumers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from original_static_lambda import load
+        cls.link = load('original-callback-linked')
+
+    def setUp(self):
+        self.image = Frame()
+        self.record = self.image.record
+        self.record['object_constructor'] = dict(method=12)
+        self.record['methods'][:2] = [dict(id=40), dict(id=41)]
+        self.image.symbols.update(boom_m12=0x800, boom_m40=0x950)
+        self.edges = [dict(caller=40, callee='boom_m12', target_RVA=0x800),
+                      dict(caller=41, callee='boom_m40', target_RVA=0x950),
+                      dict(self.image.factory['edges'][0], callee='boom_m13')]
+        self.plan = p = self.record['contract']
+        p['interface']['class_id'] = 7
+        p.update(rule=self.link.META.M.STATIC.F.OLD.F.C.RULE, host=dict(origin=dict(loader='app')),
+                 factory_descriptor='()Ljava/util/function/Consumer;', sam_name='accept',
+                 sam_descriptor='(Ljava/lang/Object;)V', sam_arguments=['Ljava/lang/Object;'],
+                 sam_result='V', implementation_result='V', instantiated_result='V')
+        self.classes = {'test/Owner': 4, 'java/util/function/Consumer': 7}
+        self.sources = SimpleNamespace(
+            lookup=lambda loader, name: dict(name=name, id=self.classes[name]) if loader == 'app' else None,
+            ty=lambda loader, arg: dict(id=8) if loader == 'app' and arg == self.arg else None)
+        self.argument('[F')
+
+    def argument(self, arg):
+        self.arg = arg
+        descriptor = '(' + arg + ')V'
+        self.plan.update(instantiated_arguments=[arg], implementation_arguments=[arg],
+                         instantiated_descriptor=descriptor)
+        self.plan['implementation']['descriptor'] = self.plan['implementation_member']['descriptor'] = descriptor
+        self.normal = dict(per_record={'20': dict(type_ids={arg: 8})})
+
+    def project(self):
+        specs = self.link.narrowing_consumers(self.sources, [self.record], self.normal)
+        return dict(receivers=[20], sites=[], tables=[], targets=[], narrowing_consumers=specs)
+
+    def verify(self, plan):
+        with patch.object(self.link.LINK, 'verify_generated', return_value=dict(edges=self.edges)):
+            result = self.link.verify(self.image, self.image.symbols, plan, [], {})
+            return result['narrowing_consumers']
+
+    def test_host_loader_array_and_object_casts(self):
+        for arg, key in (('[F', '[F'), ('[Ltest/Vec;', '[Ltest/Vec;'), ('Ltest/Vec;', 'test/Vec')):
+            with self.subTest(arg=arg):
+                self.argument(arg)
+                plan = self.project()
+                self.assertEqual(plan['narrowing_consumers'][0]['bindings'][key], 8)
+                proof, = self.verify(plan)
+                self.assertEqual((proof['argument'], proof['type_id'], proof['failure_branches']), (arg, 8, 9))
+                self.assertFalse(proof['execution_inferred'])
+
+    def test_ignore_unchanged_argument_and_captured_callback(self):
+        self.argument('Ljava/lang/Object;')
+        self.assertEqual(self.project()['narrowing_consumers'], [])
+        self.argument('[F')
+        self.plan['captures'] = ['Ljava/lang/Object;']
+        self.assertEqual(self.project()['narrowing_consumers'], [])
+
+    def test_reject_other_loader_or_type(self):
+        self.plan['host']['origin']['loader'] = 'other'
+        with self.assertRaises(ValueError):
+            self.project()
+        self.plan['host']['origin']['loader'] = 'app'
+        self.normal['per_record']['20']['type_ids'][self.arg] = 9
+        with self.assertRaises(ValueError):
+            self.project()
+
+    def test_reject_alias_of_declaring_class(self):
+        self.argument('Ltest/Owner;')
+        with self.assertRaises(ValueError):
+            self.project()
+
+    def test_reject_wrong_linked_cast(self):
+        plan = self.project()
+        plan['narrowing_consumers'][0]['argument_type'] = 9
+        with self.assertRaises(ValueError):
+            self.verify(plan)
+        self.image.symbols['boom_t8'] += 1
+        with self.assertRaises(ValueError):
+            self.verify(self.project())
+
+    def test_reject_missing_constructor_or_duplicate_receiver(self):
+        plan = self.project()
+        ctor = self.edges.pop(0)
+        with self.assertRaises(ValueError):
+            self.verify(plan)
+        self.edges.insert(0, ctor)
+        plan['narrowing_consumers'] *= 2
+        with self.assertRaises(ValueError):
+            self.verify(plan)
 
 
 class LinkedToIntFunction(unittest.TestCase):

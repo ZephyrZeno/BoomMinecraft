@@ -510,7 +510,8 @@ class CachedCallback(unittest.TestCase):
                                                          factories_installed=False))
             emit.assert_called_once_with(route['stop'], batch, **run, sources=None, selection=None, owner=None,
                                         assembly=None, compiler=None, lock=None, jdk=None, ir=None, work=None,
-                                        classes=[], read_class=None, max_methods=12, workers=2)
+                                        classes=[], read_class=None, max_methods=12, workers=2,
+                                        prefetch_initializers=True)
 
     def test_invalid_prefetch_is_not_a_cache_miss(self):
         route = dict(kind='integer-function', request=dict(compiler_requests=[self.request]))
@@ -642,6 +643,113 @@ class ClassDependencies(unittest.TestCase):
         self.write_index()
         with self.assertRaisesRegex(ValueError, 'clinit'):
             self.compile()
+
+
+class InitializerLookahead(unittest.TestCase):
+    """An outer initializer refers twice to a later class with a pending factory."""
+
+    def setUp(self):
+        self.module = M._load('original-entry-callback-lookahead')
+        self.diag = M.LAMBDA.D
+        origin = dict(loader='vanilla-application', source_id='server.jar', sha256='a' * 64)
+        self.guest = dict(id=0, name='Guest', access=17, method_ids=[10, 11], origin=origin)
+        self.host = dict(id=1, name='Host', access=17, method_ids=[20, 21], origin=dict(origin, sha256='b' * 64))
+        self.classes = [self.guest, self.host]
+        self.outer = bytes.fromhex('bb0001 57 03 57 b20002 57 bb0001 57 b1')
+        self.inner = bytes.fromhex('ba00090000 57 ba00090000 57 b1')
+        self.label = 'boom_batch_call_0_9_186'
+        self.assembly = lambdas.stub(55, 9)
+        self.selection = dict(unprovided_diagnostic_symbols=[self.label], selected_function_sha256={},
+                              selected_methods={})
+        for cls, code in ((self.guest, self.inner), (self.host, self.outer)):
+            self.selection['selected_methods'][str(cls['method_ids'][0])] = dict(
+                class_id=cls['id'], name='<clinit>', descriptor='()V', source_sha256=cls['origin']['sha256'],
+                code_sha256=sha256(code).hexdigest())
+        self.outer_failure = dict(class_id=1, UID=20, PC=4, depth=3)
+        site = dict(class_id=0, UID=10, PC=0, depth=4)
+        self.stop = dict(verified=True, actual_build='image', actual_PE='pe', actual_observation='run',
+                         failures=[self.outer_failure, site], site=site)
+        target = self.diag.CODE._method(self, self.host, 1, {})[0]
+        self.request = dict(verified=True, source_only=True, actual_build='image', actual_PE='pe', entry='run',
+                            calls=[], deferred_UIDs=[], dispatch_rows_pruned=False, compiled=False, linked=False,
+                            executed=False, execution_inferred=False, actual_graph_installed=False,
+                            original_method_roots=[dict(target, loader=origin['loader'], owner='Host')])
+        self.request['compiler_requests'] = self.diag.REPLAY._verified_rows(self.stop, self.request)
+
+    def raw(self, cls):
+        constants = M.LAMBDA.STATIC.C
+        bootstrap = dict(reference_kind=6, owner=constants.BOOTSTRAP, name='metafactory',
+                         descriptor=constants.DESCRIPTOR, interface=False)
+        methods = [dict(name='<clinit>', descriptor='()V', access=8),
+                   dict(name='later', descriptor='()V', access=10)]
+        member = dict(owner='Guest', name='later', descriptor='()V', interface=False)
+        code = self.outer if cls['id'] else self.inner
+        symbol = dict(bootstrap=bootstrap, arguments=[1, 2, 1])
+        return SimpleNamespace(name=cls['name'], access=cls['access'], methods=methods,
+                               code=lambda m: dict(bytes=code if m is methods[0] else b'\xb1'),
+                               cp=[None, (16, 7), (15, (6, 3))], member=lambda cp: member,
+                               class_name=lambda cp: 'Guest', symbol=lambda cp: dict(InvokeDynamic=symbol))
+
+    def lookup(self, loader, name):
+        self.assertEqual((loader, name), ('vanilla-application', 'Guest'))
+        return self.guest
+
+    def expand(self, limit=8):
+        before = deepcopy((self.request, self.selection, self.stop))
+        result = self.module.initializer_batch(self.diag, M.LAMBDA.STATIC.C, self, self.selection,
+                                               self.stop, self.request, self.assembly, limit)
+        self.assertEqual((self.request, self.selection, self.stop), before)
+        return result
+
+    def test_appends_one_unobserved_method_after_demand(self):
+        batch = self.expand()
+        self.assertEqual(batch['demand_count'], 1)
+        self.assertEqual(batch['prefetched_method_ids'], [11])
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [21, 11])
+        site, = batch['lookahead_sites']
+        self.assertEqual((site['outer_method'], site['outer_PC'], site['method'], site['PC']), (20, 6, 10, 0))
+        self.assertTrue(batch['speculative_methods_only'])
+        self.assertFalse(site['observed'] or batch['execution_inferred'] or batch['linked'])
+
+    def test_demand_takes_priority_over_prefetch(self):
+        self.assertIs(self.expand(1), self.request)
+        with patch.object(self.diag.REPLAY, '_partitions', return_value=[[], []]):
+            self.assertIs(self.expand(), self.request)
+
+    def test_past_references_and_retired_stubs_do_not_create_work(self):
+        self.outer_failure['PC'] = 13
+        self.assertIs(self.expand(), self.request)
+        self.outer_failure['PC'] = 4
+        self.assembly = lambdas.stub(55, 8)
+        self.assertIs(self.expand(), self.request)
+
+    def test_only_selected_initializers_can_supply_work(self):
+        del self.selection['selected_methods']['10']
+        self.assertIs(self.expand(), self.request)
+
+    def test_already_translated_body_is_skipped(self):
+        self.selection['selected_methods']['11'] = dict(
+            class_id=0, name='later', descriptor='()V', source_sha256='a' * 64, code_sha256=sha256(b'\xb1').hexdigest())
+        self.assertIs(self.expand(), self.request)
+
+    def test_isolates_source_loader_and_transformations(self):
+        for change in (dict(loader='platform'), dict(source_id='other.jar'), dict(transformed=True),
+                       dict(generated=True)):
+            with self.subTest(change=change), patch.dict(self.guest['origin'], change):
+                self.assertIs(self.expand(), self.request)
+
+    def test_constructor_in_another_class_is_not_an_initializer(self):
+        self.outer_failure['UID'] = 10
+        self.assertIs(self.expand(), self.request)
+
+    def test_bad_pc_and_changed_initializer_bytes_stop_replay(self):
+        self.outer_failure['PC'] = 1
+        with self.assertRaisesRegex(ValueError, 'outer initializer PC'):
+            self.expand()
+        self.outer_failure['PC'] = 4
+        self.inner = b'\xb1'
+        with self.assertRaisesRegex(ValueError, 'Existing method selection'):
+            self.expand()
 
 
 class CallbackLookahead(unittest.TestCase):
