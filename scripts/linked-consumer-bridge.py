@@ -100,7 +100,7 @@ def verify(image, symbols, record, bindings, factory):
           and (bridge['name'], bridge['descriptor']) == ('accept', '(Ljava/lang/Object;)V')
           and member['descriptor'] == contract['instantiated_descriptor'] == '(' + args[0] + ')V',
           'Expected a narrowing static Consumer bridge')
-    return _narrowing_bridge(image, symbols, method, args[0], member, bindings, factory, integer=False)
+    return _narrowing_bridge(image, symbols, method, args[0], member, bindings, factory, result_type='V')
 
 
 def verify_to_int(image, symbols, record, bindings, factory):
@@ -121,7 +121,7 @@ def verify_to_int(image, symbols, record, bindings, factory):
           and member['owner'] == target['owner'] and member['name'] == target['name']
           and member['descriptor'] == target['descriptor'] == '(' + p['implementation_arguments'][0] + ')I',
           'Expected a narrowing static ToIntFunction bridge')
-    return _narrowing_bridge(image, symbols, bridge['id'], args[0], member, bindings, factory, integer=True)
+    return _narrowing_bridge(image, symbols, bridge['id'], args[0], member, bindings, factory, result_type='I')
 
 
 def verify_captured_to_int(image, symbols, record, bindings, factory):
@@ -149,28 +149,15 @@ def verify_captured_to_int(image, symbols, record, bindings, factory):
           'Expected a static ToIntFunction with one captured int')
     (_, load), = _capture_setup(image, symbols, record, factory)
     proof = _narrowing_bridge(image, symbols, sam['id'], args[0], member, bindings, factory,
-                              integer=True, int_load=load)
+                              result_type='I', capture_load=load)
     return dict(proof, capture_bits=32, capture_offset=record['layout']['fields'][0]['offset'],
                 argument_slot=1, call_PC=9)
 
 
-def _narrowing_bridge(image, symbols, method, arg, member, bindings, factory, *, integer, int_load=None):
-    _need(arg.startswith('[') or arg.startswith('L') and arg.endswith(';') and arg != 'Ljava/lang/Object;',
-          'Expected a narrower reference type')
-    name = arg if arg.startswith('[') else arg[1:-1]
-    _need(name in bindings and bindings.get(member['owner']) == member['class_id'],
-          'Missing cast or declaring class binding')
-    slot = int(int_load is not None)
-    cast_pc = 2 + 4 * slot
-    pcs = (cast_pc, cast_pc + 3, cast_pc + 6)
-    cursor = _frame(image, symbols, method, (1, *pcs) if slot else pcs)
+def _checked_reference(cursor, symbols, index, type_id):
+    """Check the nullable heap reference before the runtime cast."""
     start = cursor.base
-    if slot:
-        cursor.take(_pc(method, 1))
-        cursor.take(int_load + _write_arg(0))
-    cursor.take(_pc(method, cast_pc))
-    # Load argument one after the receiver. A null argument skips the ownership check.
-    cursor.take(bytes.fromhex('498b442408 4889842448010000 4885c0'))
+    cursor.take(_read_arg(index) + bytes.fromhex('4889842448010000 4885c0'))
     null = cursor.relative(b'\x74', 1)
     _need(cursor.relative(b'\x48\x8b\x0d') == symbols['boom_heap_ptr'], 'Wrong heap')
     cursor.take(b'\x48\x8b\xd0')
@@ -180,24 +167,79 @@ def _narrowing_bridge(image, symbols, method, arg, member, bindings, factory, *,
     _need(null == start + cursor.pos, 'Null argument bypasses the cast')
     cursor.take(bytes.fromhex('488b8c2448010000'))
     _need(cursor.relative(b'\x48\x8d\x15') == symbols['boom_runtime_type_map'] and
-          cursor.relative(b'\x4c\x8d\x05') == symbols[f'boom_t{bindings[name]}'], 'Wrong checkcast type')
+          cursor.relative(b'\x4c\x8d\x05') == symbols[f'boom_t{type_id}'], 'Wrong checkcast type')
     cursor.take(b'\x4c\x8b\xcb')
     cast = start + cursor.pos
     _need(cursor.relative(b'\xe8') == symbols['boom_runtime_cast'], 'Wrong cast helper')
     errors = list(cursor.status())
+    return cast, bad, errors
+
+
+def verify_captured_function(image, symbols, record, bindings, factory):
+    """Check a static Function with one captured reference and a narrowed argument."""
+    plan = record['contract']
+    ctor, create, sam = record['methods']
+    iface = 'java/util/function/Function'
+    member, target = plan['implementation_member'], plan['implementation']
+    capture, = plan['captures']
+    arg, = plan['instantiated_arguments']
+    result = plan['instantiated_result']
+    descriptor = '(' + capture + arg + ')' + result
+    _need(plan['interface']['name'] == iface and bindings.get(iface) == plan['interface']['class_id']
+          and all(re.fullmatch(r'\[*(?:L[^;\[()]+;|\[[ZBCSIJFD])', d) for d in (capture, arg, result))
+          and plan['sam_name'] == sam['name'] == 'apply'
+          and plan['sam_descriptor'] == sam['descriptor'] == '(Ljava/lang/Object;)Ljava/lang/Object;'
+          and plan['sam_arguments'] == ['Ljava/lang/Object;'] and plan['sam_result'] == 'Ljava/lang/Object;'
+          and plan['instantiated_descriptor'] == '(' + arg + ')' + result
+          and plan['implementation_arguments'] == [capture, arg] and plan['implementation_result'] == result
+          and ctor['descriptor'] == '(' + capture + ')V'
+          and create['descriptor'] == plan['factory_descriptor'] == '(' + capture + ')L' + iface + ';'
+          and member['descriptor'] == target['descriptor'] == descriptor
+          and member['access'] & 0x508 == 8 and target['reference_kind'] == 6
+          and member['owner'] == target['owner'] and member['name'] == target['name']
+          and all(m['class_id'] == record['type_id'] for m in record['methods'])
+          and [m['code_length'] for m in record['methods']] == [11, 10, 13],
+          'Expected a static Function with one captured reference')
+    name = capture if capture.startswith('[') else capture[1:-1]
+    _need(name in bindings, 'Missing capture class binding')
+    (_, load), = _capture_setup(image, symbols, record, factory, capture_type=bindings[name])
+    proof = _narrowing_bridge(image, symbols, sam['id'], arg, member, bindings, factory,
+                              result_type=result, capture_load=load)
+    return dict(proof, capture_type=bindings[name], capture_bits=64, argument_slot=1, call_PC=9,
+                capture_offset=record['layout']['fields'][0]['offset'])
+
+
+def _narrowing_bridge(image, symbols, method, arg, member, bindings, factory, *, result_type, capture_load=None):
+    _need(arg.startswith('[') or arg.startswith('L') and arg.endswith(';') and arg != 'Ljava/lang/Object;',
+          'Expected a narrower reference type')
+    name = arg if arg.startswith('[') else arg[1:-1]
+    _need(name in bindings and bindings.get(member['owner']) == member['class_id'],
+          'Missing cast or declaring class binding')
+    slot = int(capture_load is not None)
+    cast_pc = 2 + 4 * slot
+    pcs = (cast_pc, cast_pc + 3, cast_pc + 6)
+    cursor = _frame(image, symbols, method, (1, *pcs) if slot else pcs)
+    if slot:
+        cursor.take(_pc(method, 1))
+        cursor.take(capture_load + _write_arg(0))
+    cursor.take(_pc(method, cast_pc))
+    cast, bad, errors = _checked_reference(cursor, symbols, 1, bindings[name])
     cursor.take(_write_arg(slot))
     cursor.take(_pc(method, cast_pc + 3))
     ensure, call, dest = _static_call(cursor, symbols, method, member, factory, errors)
-    if integer:
+    if result_type == 'I':
         # mov eax,eax clears the upper 32 bits before saving the Java int in the return slot.
         cursor.take(bytes.fromhex('8bc0 4889842440010000'))
+    elif result_type != 'V':
+        cursor.take(bytes.fromhex('4889842440010000'))
     cursor.take(_pc(method, cast_pc + 6))
     _cleanup(cursor, errors, bad)
     result = dict(verified=True, method=method, argument=arg, type_id=bindings[name],
                   cast_RVA=cast, ensure_RVA=ensure, call_RVA=call, target_RVA=dest,
                   failure_branches=len(errors), execution_inferred=False)
-    if integer:
-        result.update(value_bits=32, result='I', leave_RVA=_callback_exit(cursor, symbols, method))
+    if result_type != 'V':
+        result.update(value_bits=32 if result_type == 'I' else 64, result=result_type,
+                      leave_RVA=_callback_exit(cursor, symbols, method))
     return result
 
 
@@ -386,9 +428,14 @@ def _capture_fields(image, symbols, record):
     widths = {'Z': 1, 'I': 4}
     refs = sum(t not in widths for t in descriptors)
     size = sum(widths.get(t, 8) for t in descriptors)
+    # The reference-only emitter uses declaration order and omits the permutation.
+    order = layout.get('physical_field_order')
+    if 'physical_field_order' not in layout and record['contract'].get('rule') == 'normal-lambda-static-reference-v1':
+        _need(refs == len(fields), 'Expected only reference captures')
+        order = list(range(len(fields)))
     _need(len(fields) == len(descriptors) <= 15
           and layout['abi'] == 2 and layout['reference_prefix'] == refs and layout['payload_bytes'] == size
-          and layout['physical_field_order'] == sorted(range(len(fields)), key=lambda i: descriptors[i] in widths),
+          and order == sorted(range(len(fields)), key=lambda i: descriptors[i] in widths),
           'Wrong reference prefix, field order or capture size')
     expected = pack('<IIQII', 0x4f424a43, 2, size, refs, len(fields))
     _need(image.at(symbols[f'boom_layout{cid}'], len(expected)) == expected, 'Wrong linked capture layout')
@@ -504,7 +551,7 @@ def _verify_int_function(image, symbols, record, bindings, factory, *, array):
     return dict(proof, index_slot=count, index_bits=32, result=result, result_bits=64)
 
 
-def _capture_setup(image, symbols, record, factory):
+def _capture_setup(image, symbols, record, factory, *, capture_type=None):
     """Verify the payload layout and the copy from factory arguments into the new object."""
     ctor_id, create_id, _ = (m['id'] for m in record['methods'])
     moves = _capture_fields(image, symbols, record)
@@ -517,12 +564,32 @@ def _capture_setup(image, symbols, record, factory):
         _read_arg(i) + _write_arg(i + 1) for i in range(count))
     _need(cursor.pos >= len(copy), 'Missing factory arguments')
     cursor.pos -= len(copy)
+    errors, bad = [], None
+    if capture_type is not None:
+        # The last pc 0 before the constructor arguments checks the captured value.
+        check = _pc(create_id, 0)
+        start = cursor.code.rfind(check, 0, cursor.pos)
+        _need(start >= 0, 'Missing capture check')
+        cursor.pos = start + len(check)
+        _, bad, errors = _checked_reference(cursor, symbols, 0, capture_type)
+        _need(cursor.relative(b'\x48\x8b\x0d') == symbols['boom_heap_ptr'], 'Wrong allocation heap')
+        _need(cursor.relative(b'\x48\x8d\x15') == symbols[f"boom_layout{record['type_id']}"],
+              'Wrong allocation layout')
+        cursor.take(b'\x4c\x8b\xc3')
+        _need(cursor.relative(b'\xe8') == symbols['boom_object_new'], 'Wrong allocator')
+        for test in ('833b00', '48837b1000', '4885c0'):
+            cursor.take(bytes.fromhex(test))
+            op = 0x74 if test == '4885c0' else 0x75
+            if cursor.code[cursor.pos:cursor.pos + 1] == bytes([op]):
+                errors.append(cursor.relative(bytes([op]), 1))
+            else:
+                errors.append(cursor.relative(bytes([0x0f, op + 0x10])))
     cursor.take(copy)
     cursor.take(_pc(create_id, call_pc))
-    errors = _factory_edge(cursor, symbols, factory['edges'], create_id, ctor_id)
+    errors.extend(_factory_edge(cursor, symbols, factory['edges'], create_id, ctor_id))
     cursor.take(bytes.fromhex('4c89b42440010000'))
     cursor.take(_pc(create_id, call_pc + 3))
-    _cleanup(cursor, errors)
+    _cleanup(cursor, errors, bad)
     _callback_exit(cursor, symbols, create_id)
 
     cursor = _frame(image, symbols, ctor_id, (1, 4 + 6 * count))

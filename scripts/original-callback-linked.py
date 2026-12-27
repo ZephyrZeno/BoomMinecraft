@@ -318,6 +318,17 @@ def _captured_to_int(plan):
             and plan['instantiated_arguments'] != plan['sam_arguments'])
 
 
+def _captured_function(plan):
+    captures = plan.get('captures', [])
+    args = plan.get('instantiated_arguments', [])
+    return (plan.get('rule') == 'normal-lambda-static-reference-v1'
+            and plan.get('interface', {}).get('name') == 'java/util/function/Function'
+            and plan['implementation']['reference_kind'] == 6
+            and len(captures) == len(args) == 1 and captures[0].startswith(('L', '['))
+            and args != plan['sam_arguments'] and plan['implementation_arguments'] == captures + args
+            and plan['instantiated_result'] == plan['implementation_result'])
+
+
 def narrowing_consumers(sources, records, normal):
     """Bind the erased accept(Object) cast in the host loader, including array descriptors."""
     return _narrowing_sites(sources, records, normal, _narrowing_consumer)
@@ -336,7 +347,15 @@ def _narrowing_sites(sources, records, normal, matches):
         bindings = _static_bindings(sources, plan)
         name = arg if arg.startswith('[') else arg[1:-1]
         require(bindings.setdefault(name, resolved['id']) == resolved['id'], 'Inconsistent callback class binding')
-        sites.append(dict(record=record, bindings=bindings, argument_type=resolved['id']))
+        site = dict(record=record, bindings=bindings, argument_type=resolved['id'])
+        if _captured_function(plan):
+            capture, = plan['captures']
+            captured = sources.ty(plan['host']['origin']['loader'], capture)
+            require(captured and types.get(capture) == captured['id'], 'Capture type differs from metadata')
+            key = capture if capture.startswith('[') else capture[1:-1]
+            require(bindings.setdefault(key, captured['id']) == captured['id'], 'Inconsistent capture binding')
+            site['capture_type'] = captured['id']
+        sites.append(site)
     return sites
 
 
@@ -402,6 +421,9 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
     functions = _narrowing_sites(sources, records, normal, _captured_to_int)
     if functions:
         result['captured_to_int'] = functions
+    captured = _narrowing_sites(sources, records, normal, _captured_function)
+    if captured:
+        result['captured_functions'] = captured
     return result
 
 
@@ -412,7 +434,9 @@ def expand_paths(original, plan):
     for spec in plan.get('integer_conversions', ()):
         symbols.update((spec['cast'], spec['initialize'], spec['first'], spec['second'], 'boom_heap_ptr',
                         'boom_heap_contains', 'boom_runtime_type_map', 'boom_runtime_cast', 'boom_class_ensure32'))
-    for spec in plan.get('captured_to_int', ()):
+    for spec in plan.get('captured_functions', ()):
+        symbols.update(('boom_object_new', 'boom_t' + str(spec['capture_type'])))
+    for spec in (*plan.get('captured_to_int', ()), *plan.get('captured_functions', ())):
         record = spec['record']
         symbols.update(('boom_heap_ptr', 'boom_heap_contains', 'boom_runtime_type_map', 'boom_runtime_cast',
                         'boom_class_ensure32', 'boom_trace_pool', 'boom_trace_leave',
@@ -504,8 +528,10 @@ def _verify_bridges(image, symbols, plan, linked, key, seen):
         receiver = record['type_id']
         require(receiver in plan['receivers'] and receiver not in seen, 'Unexpected or repeated static callback receiver')
         seen.add(receiver)
-        if key in ('narrowing_consumers', 'captured_to_int'):
-            if key == 'captured_to_int':
+        if key in ('narrowing_consumers', 'captured_to_int', 'captured_functions'):
+            if key == 'captured_functions':
+                matches, check = _captured_function, BRIDGE.verify_captured_function
+            elif key == 'captured_to_int':
                 matches, check = _captured_to_int, BRIDGE.verify_captured_to_int
             else:
                 matches, check = _narrowing_consumer, BRIDGE.verify
@@ -513,6 +539,8 @@ def _verify_bridges(image, symbols, plan, linked, key, seen):
             factory = _static_edges(symbols, record, linked)
             proof = check(image, symbols, record, spec['bindings'], factory)
             require(proof['type_id'] == spec['argument_type'], 'Linked callback cast type changed')
+            if key == 'captured_functions':
+                require(proof['capture_type'] == spec['capture_type'], 'Linked factory cast type changed')
         elif key == 'array_mappers':
             proof = verify_array_callback(image, symbols, record, spec['bindings'], linked)
         else:
@@ -543,7 +571,7 @@ def verify(image, symbols, plan, calls, materialized):
         rows.extend(LINK.TABLES.verify(image, symbols, dict(tables=[table], receivers=ids)))
     result = LINK.verify_generated(image, symbols, plan['receivers'], required, plan['targets'], materialized)
     seen = set()
-    for key in ('reference_mappers', 'array_mappers', 'narrowing_consumers', 'captured_to_int'):
+    for key in ('reference_mappers', 'array_mappers', 'narrowing_consumers', 'captured_to_int', 'captured_functions'):
         if plan.get(key):
             result[key] = _verify_bridges(image, symbols, plan, result, key, seen)
     if plan.get('integer_conversions'):
