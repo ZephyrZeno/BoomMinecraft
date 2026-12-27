@@ -1893,6 +1893,89 @@ class NewInterface(unittest.TestCase):
         stop['target'] = diag.CODE._method(fx, fx.classes[0], 0, self.selection['selected_methods'])[0]
         self.result['request'] = self.seed = diag.prepare(fx, self.selection, stop)
 
+    def callback_interface(self, *, nested=False):
+        fx = self.fx
+        host = fx.files['Host']
+        host.cls['method_ids'].append(17)
+        host.methods.append(dict(name='work', descriptor='(LI;)V', access=10))
+        host.bodies.append(host.bodies[0])
+        host.bodies[0] = bytes.fromhex('ba00090000 57 b1')
+        fx.reader.site(fx.site['label'])['caller_methods'] = [17]
+        if nested:
+            fx.files['First'].bodies[0] = bytes.fromhex('ba000a0000 57 b1')
+            host.cls['method_ids'].append(18)
+            host.methods.append(dict(name='inner', descriptor='()V', access=10))
+            host.bodies.append(b'\xb1')
+        diag = M.ENTRY.DIAG
+        stop = self.result['stop']
+        stop['target'] = diag.CODE._method(fx, host.cls, 0, self.selection['selected_methods'])[0]
+        self.result['request'] = self.seed = diag.prepare(fx, self.selection, stop)
+
+        def contract(sources, cls, raw, cp):
+            uid, slot = {9: (1, 1), 10: (3, 2)}[cp]
+            source = raw.methods[0]
+            origin = dict(method=uid, pc=0, name=source['name'], descriptor=source['descriptor'],
+                          code_sha256=sha256(raw.bodies[0]).hexdigest())
+            member = dict(class_id=0, method=host.cls['method_ids'][slot], owner=host.name,
+                          class_sha256=host.cls['origin']['sha256'],
+                          code_sha256=sha256(host.bodies[slot]).hexdigest(), **host.methods[slot])
+            return 'static', dict(rule='test-reference', host=dict(class_id=cls['id']), constant=cp,
+                                  source_instruction=origin,
+                                  binding_label=f"boom_batch_call_{cls['id']}_{cp}_186",
+                                  implementation_member=member)
+
+        stub = patch.object(M, '_callback_contract', side_effect=contract)
+        stub.start()
+        self.addCleanup(stub.stop)
+
+    def test_callback_interface_follows_targets_and_keeps_error_rows(self):
+        self.callback_interface()
+        saved = deepcopy((self.seed, self.selection))
+        result = self.expand(4)
+        plan = result['request']
+        self.assertEqual(result['expansion'], 'callback-dependencies')
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [1, 17, 3, 4])
+        self.assertEqual(plan['callback_method_ids'], [17])
+        self.assertEqual(plan['pending_interface_targets'], [5])
+        self.assertEqual(plan['required_interface_tables'], [7])
+        site, = plan['verified_interface_calls']
+        self.assertEqual(site['caller'], 17)
+        self.assertEqual(site['error_rows'], self.fx.table['rows'][-1:])
+        self.assertFalse(plan['dispatch_rows_pruned'] or plan['factories_installed'] or plan['execution_inferred'])
+        self.assertEqual((self.seed, self.selection), saved)
+
+    def test_callback_interface_over_budget_retains_entire_callback_prefix(self):
+        self.callback_interface()
+        large = self.expand(4)['request']
+        for limit in (2, 3):
+            plan = self.expand(limit)['request']
+            self.assertEqual(plan['compiler_requests'], large['compiler_requests'][:2])
+            self.assertEqual(plan['callback_method_ids'], [17])
+            self.assertEqual(plan['nested_factories'], large['nested_factories'])
+            self.assertEqual(plan['verified_interface_calls'], large['verified_interface_calls'])
+            self.assertEqual(plan['pending_interface_targets'], [3, 4, 5])
+
+    def test_callback_interface_walks_a_second_factory_in_an_implementation(self):
+        self.callback_interface(nested=True)
+        plan = self.expand(5)['request']
+        self.assertEqual([r['method_id'] for r in plan['compiler_requests']], [1, 17, 3, 4, 18])
+        self.assertEqual(plan['callback_method_ids'], [17, 18])
+        self.assertEqual([f['caller'] for f in plan['nested_factories']], [1, 3])
+        self.assertTrue(all(not f['observed'] for f in plan['nested_factories']))
+        self.assertEqual(plan['pending_interface_targets'], [5])
+
+    def test_callback_interface_rejects_changed_call_prefix(self):
+        self.callback_interface()
+        walk = M._new_interface
+
+        def changed(*args):
+            result = walk(*args)
+            result['calls'][0]['PC'] += 1
+            return result
+
+        with patch.object(M, '_new_interface', side_effect=changed):
+            self.assertRaisesRegex(ValueError, 'changed the callback prefix', self.expand)
+
     def test_nested_interface_in_direct_dependency_preserves_original_prefix(self):
         self.nested_interface()
         before, selection = deepcopy(self.seed), deepcopy(self.selection)

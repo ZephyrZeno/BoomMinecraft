@@ -1090,6 +1090,7 @@ def _callback_dependencies(sources, selection, stop, seed, limit, *, prefetch=Fa
     contracts, callers, implementations = {}, {}, {}
     nested, retained, queued, consumers = [], [], [], []
     seen, kinds = set(), set()
+    follow_interfaces = prefetch
     while True:
         methods = {m['UID']: m for m in batch['original_method_roots']}
         extra = {}
@@ -1133,7 +1134,18 @@ def _callback_dependencies(sources, selection, stop, seed, limit, *, prefetch=Fa
             kinds.add(kind)
             nested.append(dict(caller=uid, operation=op, contract=plan, observed=False))
         if not extra:
-            break
+            # Walk pending interface implementations only after the callback
+            # prefix fits. A large table must not displace that prefix.
+            if follow_interfaces or not nested or not batch.get('pending_interface_targets'):
+                break
+            expanded = _new_interface(sources, selection, stop, batch, limit)
+            if expanded is None:
+                break
+            require(expanded['original_method_roots'][:len(methods)] == batch['original_method_roots']
+                    and expanded['calls'][:len(batch['calls'])] == batch['calls'],
+                    'Interface expansion changed the callback prefix')
+            batch, follow_interfaces = expanded, True
+            continue
         if len(methods) + len(extra) > limit:
             return None
         roots = [{k: v for k, v in m.items() if k not in ('owner', 'loader')}
@@ -1141,7 +1153,8 @@ def _callback_dependencies(sources, selection, stop, seed, limit, *, prefetch=Fa
         try:
             expanded = diag.BATCH.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
                                             follow_final_calls=True, extra_roots=[*roots, *extra.values()],
-                                            include_interfaces=prefetch, reuse_interface_tables=prefetch)
+                                            include_interfaces=follow_interfaces,
+                                            reuse_interface_tables=follow_interfaces)
         except diag.BATCH.Q.BatchLimitExceeded:
             return None
         require(expanded['original_method_roots'][:len(methods)] == batch['original_method_roots']

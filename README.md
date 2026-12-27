@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 `makeShapes` 的两处调用，当前停在 `CrossCollisionBlock.getAABBIndex`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已越过 `CrossCollisionBlock.getAABBIndex`，当前停在 `BlockBehaviour.Properties.mapColor(DyeColor)`。
 
 ## 文档
 
