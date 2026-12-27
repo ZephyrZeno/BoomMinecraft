@@ -177,19 +177,33 @@ def _checked_reference(cursor, symbols, index, type_id):
 
 def verify_captured_function(image, symbols, record, bindings, factory):
     """Check a static Function with one captured reference and a narrowed argument."""
+    return _verify_reference_capture(image, symbols, record, bindings, factory, predicate=False)
+
+
+def verify_captured_predicate(image, symbols, record, bindings, factory):
+    """Check Predicate.test from its factory through the boolean return slot."""
+    return _verify_reference_capture(image, symbols, record, bindings, factory, predicate=True)
+
+
+def _verify_reference_capture(image, symbols, record, bindings, factory, *, predicate):
     plan = record['contract']
     ctor, create, sam = record['methods']
-    iface = 'java/util/function/Function'
+    iface = 'java/util/function/Predicate' if predicate else 'java/util/function/Function'
+    name = 'test' if predicate else 'apply'
+    erased = 'Z' if predicate else 'Ljava/lang/Object;'
     member, target = plan['implementation_member'], plan['implementation']
     capture, = plan['captures']
     arg, = plan['instantiated_arguments']
     result = plan['instantiated_result']
     descriptor = '(' + capture + arg + ')' + result
+    if predicate:
+        _need(result == 'Z' and target.get('interface') is False, 'Expected a static boolean predicate')
+    references = (capture, arg) if predicate else (capture, arg, result)
     _need(plan['interface']['name'] == iface and bindings.get(iface) == plan['interface']['class_id']
-          and all(re.fullmatch(r'\[*(?:L[^;\[()]+;|\[[ZBCSIJFD])', d) for d in (capture, arg, result))
-          and plan['sam_name'] == sam['name'] == 'apply'
-          and plan['sam_descriptor'] == sam['descriptor'] == '(Ljava/lang/Object;)Ljava/lang/Object;'
-          and plan['sam_arguments'] == ['Ljava/lang/Object;'] and plan['sam_result'] == 'Ljava/lang/Object;'
+          and all(re.fullmatch(r'\[*(?:L[^;\[()]+;|\[[ZBCSIJFD])', d) for d in references)
+          and plan['sam_name'] == sam['name'] == name
+          and plan['sam_descriptor'] == sam['descriptor'] == '(Ljava/lang/Object;)' + erased
+          and plan['sam_arguments'] == ['Ljava/lang/Object;'] and plan['sam_result'] == erased
           and plan['instantiated_descriptor'] == '(' + arg + ')' + result
           and plan['implementation_arguments'] == [capture, arg] and plan['implementation_result'] == result
           and ctor['descriptor'] == '(' + capture + ')V'
@@ -199,13 +213,13 @@ def verify_captured_function(image, symbols, record, bindings, factory):
           and member['owner'] == target['owner'] and member['name'] == target['name']
           and all(m['class_id'] == record['type_id'] for m in record['methods'])
           and [m['code_length'] for m in record['methods']] == [11, 10, 13],
-          'Expected a static Function with one captured reference')
-    name = capture if capture.startswith('[') else capture[1:-1]
-    _need(name in bindings, 'Missing capture class binding')
-    (_, load), = _capture_setup(image, symbols, record, factory, capture_type=bindings[name])
+          'Expected a static callback with one captured reference')
+    capture_name = capture if capture.startswith('[') else capture[1:-1]
+    _need(capture_name in bindings, 'Missing capture class binding')
+    (_, load), = _capture_setup(image, symbols, record, factory, capture_type=bindings[capture_name])
     proof = _narrowing_bridge(image, symbols, sam['id'], arg, member, bindings, factory,
                               result_type=result, capture_load=load)
-    return dict(proof, capture_type=bindings[name], capture_bits=64, argument_slot=1, call_PC=9,
+    return dict(proof, capture_type=bindings[capture_name], capture_bits=64, argument_slot=1, call_PC=9,
                 capture_offset=record['layout']['fields'][0]['offset'])
 
 
@@ -230,6 +244,9 @@ def _narrowing_bridge(image, symbols, method, arg, member, bindings, factory, *,
     if result_type == 'I':
         # mov eax,eax clears the upper 32 bits before saving the Java int in the return slot.
         cursor.take(bytes.fromhex('8bc0 4889842440010000'))
+    elif result_type == 'Z':
+        # The Java boolean occupies the low bit of the 64-bit return slot.
+        cursor.take(bytes.fromhex('83e001 4889842440010000'))
     elif result_type != 'V':
         cursor.take(bytes.fromhex('4889842440010000'))
     cursor.take(_pc(method, cast_pc + 6))
@@ -238,7 +255,7 @@ def _narrowing_bridge(image, symbols, method, arg, member, bindings, factory, *,
                   cast_RVA=cast, ensure_RVA=ensure, call_RVA=call, target_RVA=dest,
                   failure_branches=len(errors), execution_inferred=False)
     if result_type != 'V':
-        result.update(value_bits=32 if result_type == 'I' else 64, result=result_type,
+        result.update(value_bits={'Z': 1, 'I': 32}.get(result_type, 64), result=result_type,
                       leave_RVA=_callback_exit(cursor, symbols, method))
     return result
 

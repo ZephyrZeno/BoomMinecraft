@@ -119,7 +119,10 @@ class Frame:
         status(False)
         if integer:
             self.result = len(self.code)
-            put('4889842440010000' if reference else '8bc0 4889842440010000')
+            if contract['sam_result'] == 'Z':
+                put('83e001 4889842440010000')
+            else:
+                put('4889842440010000' if reference else '8bc0 4889842440010000')
         pc(12 if captured else 8)
         self.finish = len(self.code)
         put('eb1a')
@@ -289,6 +292,94 @@ class CapturedFrame(Frame):
     def verify(self):
         check = bridge.verify_captured_function if self.reference else bridge.verify_captured_to_int
         return check(self, self.symbols, self.record, self.bindings, self.factory)
+
+
+class PredicateFrame(CapturedFrame):
+    def __init__(self):
+        super().__init__(reference=True)
+
+    def prepare_function(self):
+        super().prepare_function()
+        p = self.record['contract']
+        iface = 'java/util/function/Predicate'
+        self.bindings[iface] = 7
+        p.update(rule='normal-lambda-static-exact-primitive-v1', interface=dict(name=iface, class_id=7),
+                 factory_descriptor='(Ltest/Color;)L' + iface + ';', sam_name='test', sam_result='Z',
+                 sam_descriptor='(Ljava/lang/Object;)Z', instantiated_descriptor='(Ltest/Kind;)Z',
+                 instantiated_result='Z', implementation_result='Z')
+        for key in ('implementation', 'implementation_member'):
+            p[key]['descriptor'] = '(Ltest/Color;Ltest/Kind;)Z'
+        for layout in (self.record['layout'], p['capture_layout']):
+            layout['physical_field_order'] = [0]
+        self.record['methods'][1]['descriptor'] = p['factory_descriptor']
+        self.record['methods'][2].update(name='test', descriptor=p['sam_descriptor'])
+
+    def verify(self):
+        return bridge.verify_captured_predicate(self, self.symbols, self.record, self.bindings, self.factory)
+
+
+class CapturedPredicate(unittest.TestCase):
+    def test_linked_boolean_result(self):
+        proof = PredicateFrame().verify()
+        self.assertEqual((proof['capture_type'], proof['type_id'], proof['call_PC']), (9, 8, 9))
+        self.assertEqual((proof['capture_bits'], proof['value_bits'], proof['result']), (64, 1, 'Z'))
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_wrong_boolean_mask_or_slot(self):
+        for offset in (0, 2, 7):
+            frame = PredicateFrame()
+            frame.code[frame.result + offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                frame.verify()
+
+    def test_wrong_capture_or_argument_cast(self):
+        for name in ('test/Color', 'test/Kind'):
+            frame = PredicateFrame()
+            frame.bindings[name] = 8 if name == 'test/Color' else 9
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                frame.verify()
+
+    def test_reject_wrong_result_or_interface(self):
+        for k, v in (('implementation_result', 'I'), ('sam_result', 'I'), ('instantiated_result', 'I'),
+                     ('sam_name', 'apply'), ('interface', dict(name='java/util/function/Function', class_id=7))):
+            frame = PredicateFrame()
+            frame.record['contract'][k] = v
+            with self.subTest(key=k), self.assertRaises(ValueError):
+                frame.verify()
+
+    def test_reject_wrong_reference_width_and_constructor(self):
+        for index, at in ((400, 8), (500, 12), (0x2000, 'save')):
+            frame = PredicateFrame()
+            frame.blocks[index][frame.save if at == 'save' else at] ^= 1
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                frame.verify()
+
+    def test_capture_and_argument_follow_host_loader(self):
+        from original_static_lambda import load
+        link = load('original-callback-linked')
+        frame = PredicateFrame()
+        types = {'Ltest/Kind;': 8, 'Ltest/Color;': 9}
+        sources = SimpleNamespace(lookup=lambda loader, name: dict(name=name, id=frame.bindings[name]),
+                                  ty=lambda loader, arg: dict(id=types[arg]) if loader == 'app' else None)
+        normal = dict(per_record={'20': dict(type_ids=types.copy())})
+        records = [CapturedFrame().record, CapturedFrame(reference=True).record, frame.record]
+        specs = link._narrowing_sites(sources, records, normal, link._captured_predicate)
+        spec, = specs
+        self.assertEqual((spec['capture_type'], spec['argument_type']), (9, 8))
+        plan = dict(receivers=[20], sites=[], tables=[], targets=[], dispatch={}, captured_predicates=specs)
+        paths = link.expand_paths(dict(tables={}, sites={}, symbols=[]), plan)
+        self.assertTrue({'boom_t8', 'boom_t9', 'boom_layout20', 'boom_batch_field_record10',
+                         'boom_object_new', 'boom_m42_body'} <= set(paths['symbols']))
+        edges = [dict(row, callee=f"boom_m{row['callee']}") for row in frame.factory['edges']]
+        with patch.object(link.LINK, 'verify_generated', return_value=dict(edges=edges)):
+            report = link.verify(frame, frame.symbols, plan, [], {})
+            self.assertEqual(report['captured_predicates'][0]['value_bits'], 1)
+            spec['capture_type'] = 8
+            with self.assertRaises(ValueError):
+                link.verify(frame, frame.symbols, plan, [], {})
+        types['Ltest/Color;'] = 8
+        with self.assertRaises(ValueError):
+            link._narrowing_sites(sources, records, normal, link._captured_predicate)
 
 
 class CapturedFunction(unittest.TestCase):
