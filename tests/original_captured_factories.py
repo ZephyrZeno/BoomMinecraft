@@ -444,6 +444,32 @@ class StaticPredicateAndSupplierTests(unittest.TestCase):
         _, ops = self.checked_class(static_callback('Predicate', 'test', [], 'Z', argument=OBJECT))
         self.assertEqual([op['opcode'] for op in ops], [25, 184, 172])
 
+    def test_int_capture_to_int_function_reads_capture_then_casts_argument(self):
+        p = static_callback('ToIntFunction', 'applyAsInt', ['I'], 'I', argument=SET)
+        raw, ops = self.checked_class(p)
+        self.assertEqual([op['opcode'] for op in ops], [42, 180, 25, 192, 184, 172])
+        self.assertEqual(raw.member(ops[1]['operand']['Constant'])['descriptor'], 'I')
+        self.assertEqual(raw.class_name(ops[3]['operand']['Constant']), 'java/util/Set')
+        self.assertEqual(ASSEMBLY.marshal_bounds(p)['SAM_target_cells'], 2)
+        self.assertEqual(p['capture_layout']['reference_prefix'], 0)
+
+    def test_int_capture_to_int_function_preserves_erased_object(self):
+        p = static_callback('ToIntFunction', 'applyAsInt', ['I'], 'I', argument=OBJECT)
+        _, ops = self.checked_class(p)
+        self.assertEqual([op['opcode'] for op in ops], [42, 180, 25, 184, 172])
+
+    def test_int_capture_to_int_function_requires_one_int_and_exact_signatures(self):
+        for captures in ([], ['Z'], ['J'], [SET], ['I', 'I']):
+            with self.subTest(captures=captures):
+                p = static_callback('ToIntFunction', 'applyAsInt', captures, 'I', argument=SET)
+                self.assertFalse(self.profile.exact_callback(p))
+        p = static_callback('ToIntFunction', 'applyAsInt', ['I'], 'I', argument=SET)
+        for change in (dict(sam_name='apply'), dict(sam_result='Z'), dict(instantiated_result=OBJECT),
+                       dict(implementation_arguments=[SET, 'I']), dict(capture_layout={}),
+                       dict(primitive_type_adaptation='box'), dict(sam_descriptor='(I)I')):
+            with self.subTest(change=change):
+                self.assertFalse(self.profile.exact_callback(dict(p, **change)))
+
     def test_no_argument_suppliers_return_the_exact_type(self):
         for interface, name, capture, result, opcode in (
                 ('IntSupplier', 'getAsInt', 'I', 'I', 172),

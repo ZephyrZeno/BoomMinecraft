@@ -2475,6 +2475,93 @@ class OverrideReaders(unittest.TestCase):
     def group(self, limit=16):
         return M._group_methods(self.sources, self.selection, self.result, None, limit)
 
+    def static_group(self):
+        base = self.files[1]
+        self.rows[-1].update(error=0, target=10)
+        self.rows[0]['target'] = 10  # An inherited method shares its base declaration.
+        self.sources.types[1] = dict(id=1, kind=1, defining_loader='bootstrap', name='Base', ancestors=[],
+                                     source_sha256=base.cls['origin']['sha256'])
+        self.selection['selected_classes'].append(dict(class_id=1, name='Base',
+                                                       source_sha256=base.cls['origin']['sha256']))
+        self.selection['unprovided_diagnostic_symbols'].append('boom_m10')
+        base.code = lambda m: dict(bytes=base.bodies[0], handlers=[], max_stack=1, max_locals=1)
+        for state in self.selection['selected_classes']:
+            cid = state['class_id']
+            f = self.files[cid]
+            f.methods[-1]['access'] = 4
+            f.bodies[-1] = bytes.fromhex('b20003 b0')
+            name = 'field' + str(cid)
+            f.refs[3] = dict(owner=f.name, name=name, descriptor='LSet;')
+            f.fields = [dict(name=name, descriptor='LSet;', access=25)]
+            state['fields'] = [dict(f.fields[0], index=0, declared_storage_bytes=8, reference=True)]
+        inner = self.stop['context_location']
+        walker = M.ENTRY.DIAG.BATCH.Q.B
+        target = walker._method(self.sources, base.cls, 0, self.selection['selected_methods'])[0]
+        self.stop.update(target=target, diagnostic=dict(canonical_symbol='boom_m10'),
+                         original_Context=dict(UID=8, PC=0), context_location=dict(operation=dict(opcode=178)),
+                         failures=[dict(kind=0xb001, UID=1, PC=1, depth=3, class_id=0)],
+                         class_failure_locations={'0': inner}, class_failure_location=inner)
+        self.seed = M.ENTRY.DIAG.prepare(self.sources, self.selection, self.stop)
+        self.result = dict(kind='bytecode', stop=self.stop, request=self.seed)
+
+    def test_static_fields_keep_their_declaring_class_and_dispatch(self):
+        self.static_group()
+        before = deepcopy((self.result, self.selection))
+        result = self.group()
+        self.assertEqual(result['expansion'], 'static-reference-readers')
+        self.assertIs(result['initial_request'], self.seed)
+        batch = result['request']
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [10, 30, 40])
+        readers = batch['override_readers']
+        self.assertEqual([(r['method'], r['class_id'], r['index'], r['name']) for r in readers['static_fields']],
+                         [(10, 1, 0, 'field1'), (30, 3, 0, 'field3'), (40, 4, 0, 'field4')])
+        self.assertFalse(readers['execution_inferred'] or batch['dispatch_rows_pruned'])
+        self.assertEqual((self.result, self.selection), before)
+
+    def test_static_fields_obey_limit_and_skip_selected_methods(self):
+        self.static_group()
+        self.assertIs(self.group(1), self.result)
+        self.assertEqual(self.group(2)['request']['direct_method_ids'], [10, 30])
+        self.selection['selected_methods']['30'] = self.files[3].selection(1)
+        self.assertEqual(self.group()['request']['direct_method_ids'], [10, 40])
+
+    def test_static_fields_require_own_exact_reference(self):
+        self.static_group()
+        self.files[3].refs[3]['owner'] = 'Base'
+        self.assertEqual(self.group()['request']['direct_method_ids'], [10, 40])
+        self.files[4].refs[3]['descriptor'] = 'LFixedSet;'
+        self.assertIs(self.group(), self.result)
+
+    def test_static_fields_skip_mutable_volatile_and_instance_fields(self):
+        self.static_group()
+        for flags in (9, 25 | 64, 17):
+            with self.subTest(flags=flags), patch.dict(self.files[3].fields[0], access=flags):
+                self.assertEqual(self.group()['request']['direct_method_ids'], [10, 40])
+
+    def test_static_fields_skip_unsupported_bodies(self):
+        self.static_group()
+        peer = self.files[3]
+        for body in ('b20003 ac', '2a b40003 b0', '01 b0'):
+            peer.bodies[1] = bytes.fromhex(body)
+            self.assertEqual(self.group()['request']['direct_method_ids'], [10, 40])
+        self.files[4].methods[1]['access'] |= 32
+        self.assertIs(self.group(), self.result)
+
+    def test_static_fields_reject_different_selected_storage(self):
+        self.static_group()
+        field, = self.selection['selected_classes'][1]['fields']
+        for change in (dict(index=1), dict(declared_storage_bytes=4), dict(reference=False), dict(name='other')):
+            with self.subTest(change=change), patch.dict(field, change):
+                self.assertRaisesRegex(ValueError, 'selected field layout', self.group)
+
+    def test_static_fields_require_the_observed_dispatch_and_source(self):
+        self.static_group()
+        self.files[3].cls['origin']['transformed'] = True
+        self.files[4].cls['origin']['source_id'] = 'other'
+        self.assertIs(self.group(), self.result)
+        self.site['class_sha256'] = 'a' * 64
+        self.assertRaisesRegex(ValueError, 'override site', self.group)
+
     def test_observed_override_first_and_receiver_errors_unchanged(self):
         before = deepcopy(self.selection)
         result = self.group()

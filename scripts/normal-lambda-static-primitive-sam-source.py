@@ -93,9 +93,16 @@ _CALLBACKS = {
 }
 
 
+def _callback_shape(interface, captures):
+    # Preserve the existing noncapturing ToIntFunction renderer.
+    if interface == 'java/util/function/ToIntFunction' and captures == ['I']:
+        return 'applyAsInt', [_OBJECT], 'I'
+    return _CALLBACKS.get(interface)
+
+
 def exact_callback(plan):
-    """Allow one erased reference predicate or an exact no-argument supplier."""
-    shape = _CALLBACKS.get(plan.get('interface', {}).get('name'))
+    """Match a typed erased reference callback or a no-argument supplier."""
+    shape = _callback_shape(plan.get('interface', {}).get('name'), plan.get('captures'))
     if (shape is None or plan.get('rule') != E.RULE or 'host_initializer' in plan
             or plan.get('primitive_type_adaptation') != 'exact_descriptor_identity_only'):
         return False
@@ -291,12 +298,12 @@ def site(sources, host, constant):
         plan = _shared_int_site(sources, host, constant)
         require(shared_int_callback(plan), 'Expected an exact shared int callback')
         return plan
-    shape = _CALLBACKS.get(interface[1:-1]) if interface.startswith('L') else None
+    shape = _callback_shape(interface[1:-1], captures) if interface.startswith('L') else None
     if (shape is not None and shape[1:] == (sam_args, result)
             and (result != _OBJECT or 'J' in captures)
             and all(C.reference(t) or t in ('I', 'J', 'Z') for t in captures)):
         plan = E.primitive_site(sources, host, constant, allow_scalar_result_only=True)
-        require(exact_callback(plan), 'Expected an exact static predicate or supplier')
+        require(exact_callback(plan), 'Expected an exact static callback')
         return plan
     if not any(not C.reference(t) for t in sam_args):
         return OLD.site(sources, host, constant)

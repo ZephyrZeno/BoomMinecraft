@@ -136,6 +136,9 @@ def primitive_callback(sources, host, raw, cp, symbol, *, void_only=False):
         check = PRIMITIVE.exact_void_consumer
     elif not void_only and result == 'Z' and all(t in ('I', 'Z') for t in parameters):
         check = PRIMITIVE.exact_predicate
+    elif (not void_only and parameters == ['Ljava/lang/Object;'] and result == 'I'
+          and symbol['name'] == 'applyAsInt' and symbol['descriptor'] == '(I)Ljava/util/function/ToIntFunction;'):
+        check = PRIMITIVE.exact_callback
     else:
         return None
     handle = STATIC.C.handle(raw, args[1])

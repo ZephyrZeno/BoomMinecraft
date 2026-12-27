@@ -740,7 +740,8 @@ def _pending_overrides(sources, selection, target, site, location, getters):
         if uid not in cls['method_ids'] or not getters.same_source(target['origin'], cls['origin']):
             continue
         typ, state = sources.types[cid], states[cid]
-        require(cls['id'] == typ['id'] == cid and typ['kind'] == 1 and base in typ['ancestors']
+        require(cls['id'] == typ['id'] == cid and typ['kind'] == 1
+                and (uid == site['resolved_method'] if cid == base else base in typ['ancestors'])
                 and cls['name'] == typ['name'] == state['name']
                 and typ['defining_loader'] == cls['origin']['loader']
                 and cls['origin']['sha256'] == state['source_sha256'] == typ['source_sha256']
@@ -753,8 +754,8 @@ def _pending_overrides(sources, selection, target, site, location, getters):
         yield item, source, index, code
 
 
-def _override_readers(sources, selection, stop, seed, site, location, limit):
-    """Group public reference readers on an installed invokevirtual table.
+def _override_readers(sources, selection, stop, seed, site, location, limit, *, static_fields=False):
+    """Group matching reference readers on an installed invokevirtual table.
 
     The symbolic declaration's slot belongs to the base class. Each concrete
     implementation has its own slot and can return a more specific field type.
@@ -762,7 +763,7 @@ def _override_readers(sources, selection, stop, seed, site, location, limit):
     target, op = stop['target'], location['operation']
     dispatch = site['dispatch']
     base = dispatch['symbolic_owner']
-    if (limit < 2 or op['opcode'] != 182 or base == target['ClassID']
+    if (limit < 2 or op['opcode'] != 182 or (base == target['ClassID'] and not static_fields)
             or not target['descriptor'].startswith('()L') or site.get('diagnostic') is not None
             or base != dispatch.get('resolved_owner') or base != dispatch.get('receiver_constraint')
             or selection.get('dispatch_rows_pruned') is not False or seed['calls']):
@@ -771,11 +772,18 @@ def _override_readers(sources, selection, stop, seed, site, location, limit):
     batch = ENTRY.DIAG.BATCH
     selected = _pending_overrides(sources, selection, target, site, location, getters)
     label = site['label']
-    found = {}
+    found, fields = {}, {}
+    states = {s['class_id']: s for s in selection['selected_classes']} if static_fields else {}
     for item, source, index, _ in selected:
-        if getters.GETTER.reader(source, source.methods[index], sources=sources,
-                                 public_loader=item['origin']['loader']):
-            found[item['UID']] = item
+        if static_fields:
+            slot = getters.GETTER.static_reference(source, source.methods[index], states[item['ClassID']])
+            if slot is None:
+                continue
+            fields[item['UID']] = slot
+        elif not getters.GETTER.reader(source, source.methods[index], sources=sources,
+                                       public_loader=item['origin']['loader']):
+            continue
+        found[item['UID']] = item
     if found.pop(target['UID'], None) != target or not found:
         return None
     peers = sorted(found)[:limit - 1]
@@ -787,6 +795,9 @@ def _override_readers(sources, selection, stop, seed, site, location, limit):
             and not plan['dispatch_rows_pruned'], 'Unexpected override reader dependencies')
     plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
                 override_readers=dict(site=label, table=site['table'], methods=peers, execution_inferred=False))
+    if static_fields:
+        plan['override_readers']['static_fields'] = [dict(method=uid, **fields[uid])
+                                                     for uid in plan['direct_method_ids']]
     plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
     return plan
 
@@ -1229,7 +1240,9 @@ def _group_methods(sources, selection, result, read_class, limit):
     if not (forward or conditional) and target['Code_length'] not in (3, 4, 5, 8):
         return result
     location = stop.get('context_location') or {}
-    if (conditional or target['Code_length'] == 5) and not seed['calls'] and stop.get('failures'):
+    static_reader = (limit > 1 and target['Code_length'] == 4 and target['descriptor'].startswith('()L')
+                     and target['access'] & 7 in (1, 4) and not seed['calls'] and selection.get('selected_classes'))
+    if (conditional or target['Code_length'] == 5 or static_reader) and not seed['calls'] and stop.get('failures'):
         witness = _load('original-int-getter-batch').invocation(stop)
         if witness is None:
             return result
@@ -1286,6 +1299,9 @@ def _group_methods(sources, selection, result, read_class, limit):
                      already_selected_targets=group['already_selected_targets'])
         batch['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, batch)
         mode = 'enum-string-choices'
+    elif static_reader and opcode == 182 and raw.code(method)['bytes'][:1] == b'\xb2':
+        batch = _override_readers(sources, selection, stop, seed, site, location, limit, static_fields=True)
+        return result if batch is None else _expanded(result, batch, 'static-reference-readers', limit)
     elif target['Code_length'] in (3, 4) and not seed['calls']:
         returns = _load('original-class-return-batch')
         descriptor = target['descriptor']
