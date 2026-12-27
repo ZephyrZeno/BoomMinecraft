@@ -47,10 +47,79 @@ class RuntimeBatch(unittest.TestCase):
                    complete_byte_stream_digest_equal=True)
         self.reports = [report(rom), report(row('fields', 'b', 'new-b'))]
 
-    def build(self, trace_symbols=()):
+    def build(self, trace_symbols=(), dispatch=None):
         return M.compose(self.bank, self.history, self.guard, self.early, self.slots, self.reports,
                          parent='current', pe='image', namespace='next', selection='patch', runtime=obj('runtime'),
-                         trace_symbols=trace_symbols)
+                         trace_symbols=trace_symbols, dispatch=dispatch)
+
+    def distributed(self):
+        owner = obj('codec')
+        self.bank['objects'].insert(3, owner)
+        self.history[0]['objects'].insert(3, owner)
+        self.guard['objects'].insert(3, owner)
+        unit = row('codecs', 'codec', 'new-codec')
+        self.early['units'].append(unit)
+        self.slots = G.compose(self.guard, self.early['units'],
+                               required_roles=['methods', 'dispatch', 'codecs'], additions=['methods'])
+        label = 'boom_batch_vtable17'
+        owners = dict(verified=True, actual_build='current', actual_PE='image',
+                      owners={label: owner}, tables={label: dict(resolved_method=10)})
+        entries = [dict(id=17, resolved_method=10, old_rows=2, new_rows=3, appended_receiver_types=[99])]
+        proof = dict(exact_complete_source_inverse=True, replaced_object=owner)
+        source = dict(report(), selected='patch', parts=[dict(machine=unit, changes=entries, proof=proof,
+                                                             unit=dict(object=owner, role='codecs'))])
+        machine = dict(report(), auxiliary=[unit], tables=[17], old_rows=2, added_rows=1,
+                       all_original_prefixes_equal=True, all_original_prefix_relocations_equal=True,
+                       all_new_receivers_matched=True, all_new_targets_matched=True)
+        return owners, source, machine
+
+    def test_auxiliary_dispatch_replaces_only_the_actual_owner(self):
+        dispatch = self.distributed()
+        result = self.build(dispatch=dispatch)
+        self.assertEqual(result['slots']['objects'][3], obj('new-codec'))
+        self.assertEqual(result['auxiliary_dispatch'], {'codecs': obj('new-codec')})
+        self.assertEqual(result['added'], ['methods'])
+        self.assertRaisesRegex(ValueError, 'Wrong runtime predecessor', self.build)
+
+    def test_auxiliary_dispatch_rejects_foreign_table_and_wrong_method(self):
+        dispatch = self.distributed()
+        owners, source, _ = dispatch
+        owners['owners']['boom_batch_vtable17'] = obj('a')
+        self.assertRaisesRegex(ValueError, 'Wrong auxiliary table owner', self.build, dispatch=dispatch)
+        owners['owners']['boom_batch_vtable17'] = obj('codec')
+        source['parts'][0]['changes'][0]['resolved_method'] = 11
+        self.assertRaisesRegex(ValueError, 'Wrong auxiliary table owner', self.build, dispatch=dispatch)
+
+    def test_auxiliary_dispatch_requires_unchanged_relocations(self):
+        dispatch = self.distributed()
+        dispatch[2]['all_original_prefix_relocations_equal'] = False
+        self.assertRaisesRegex(ValueError, 'Incomplete dispatch', self.build, dispatch=dispatch)
+
+    def test_auxiliary_dispatch_rejects_duplicate_receiver(self):
+        dispatch = self.distributed()
+        dispatch[1]['parts'][0]['changes'][0].update(new_rows=4, appended_receiver_types=[99, 99])
+        dispatch[2]['added_rows'] = 2
+        self.assertRaisesRegex(ValueError, 'Wrong auxiliary table owner', self.build, dispatch=dispatch)
+
+    def test_auxiliary_dispatch_rejects_stale_or_incomplete_source(self):
+        dispatch = self.distributed()
+        dispatch[1]['actual_parent'] = 'older'
+        self.assertRaisesRegex(ValueError, 'another build', self.build, dispatch=dispatch)
+        dispatch[1]['actual_parent'] = 'current'
+        dispatch[2]['tables'] = [17, 18]
+        self.assertRaisesRegex(ValueError, 'table coverage', self.build, dispatch=dispatch)
+
+    def test_auxiliary_dispatch_retains_untouched_slot_on_next_build(self):
+        self.bank['objects'].insert(3, obj('codec'))
+        self.history[0]['objects'].insert(3, obj('codec'))
+        self.guard['objects'].insert(3, obj('codec'))
+        self.bank['changed_units'].append(row('codecs', 'old-codec', 'codec'))
+        self.bank['auxiliary_dispatch'] = dict(codecs=obj('codec'))
+        self.slots = G.compose(self.guard, self.early['units'], required_roles=['methods', 'dispatch'],
+                               additions=['methods'])
+        self.assertEqual(self.build()['slots']['objects'][3], obj('codec'))
+        self.bank['auxiliary_dispatch']['codecs'] = obj('other')
+        self.assertRaisesRegex(ValueError, 'Installed auxiliary dispatch slot changed', self.build)
 
     def test_append_and_rebind_with_earlier_methods_still_present(self):
         snapshot = deepcopy(dict(early=self.early, bank=self.bank, reports=self.reports))

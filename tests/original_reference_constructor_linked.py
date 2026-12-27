@@ -19,7 +19,7 @@ class ConstructorCallback(unittest.TestCase):
         self.symbols = {name: 0x4000 + i * 32 for i, name in enumerate((
             'boom_class3', 'boom_class_ensure32', 'boom_heap_ptr', 'boom_layout3',
             'boom_object_new', 'boom_heap_contains', 'boom_runtime_type_map',
-            'boom_t4', 'boom_t5', 'boom_runtime_cast', 'boom_m8'))}
+            'boom_t4', 'boom_t5', 'boom_t6', 'boom_runtime_cast', 'boom_m8'))}
 
     def emit(self, code):
         self.body.extend(bytes.fromhex(code))
@@ -122,6 +122,36 @@ class ConstructorCallback(unittest.TestCase):
     def check(self, descriptor=''):
         return LINK._check_body(self.body, self.base, self.symbols, 17,
                                 dict(class_id=3, method=8, descriptor=descriptor), self.steps)
+
+    def test_three_arguments_unbox_only_the_middle_value(self):
+        self.build(count=3, second_only=True)
+        result = self.check('(Lsample/Type;ILsample/Properties;)V')
+        self.assertEqual(result['arguments'], 3)
+        self.assertEqual([(r['argument'], r['call_RVA']) for r in result['unboxing']],
+                         [(2, self.labels['unbox1'])])
+        self.assertEqual([r['argument'] for r in result['casts']], [1, 2, 3])
+        self.assertLess(self.labels['unbox1'], result['casts'][2]['call_RVA'])
+        self.assertLess(result['casts'][2]['call_RVA'], result['constructor_call_RVA'])
+
+    def test_three_arguments_require_the_trailing_reference(self):
+        self.build(second_only=True)
+        self.assertRaises(Rejected, self.check, '(Lsample/Type;ILsample/Properties;)V')
+
+    def test_three_arguments_reject_wrong_position_or_primitive(self):
+        self.build(count=3, second_only=True)
+        for desc in ('(Lx;Ly;I)V', '(Lx;IZ)V', '(ILx;Ly;)V', '(Lx;I)V'):
+            with self.subTest(desc=desc):
+                self.assertRaises(Rejected, self.check, desc)
+
+    def test_three_arguments_reject_missing_middle_unbox(self):
+        self.build(count=3)
+        self.assertRaises(Rejected, self.check, '(Lsample/Type;ILsample/Properties;)V')
+
+    def test_three_arguments_preserve_trailing_reference_slot(self):
+        self.build(count=3, second_only=True)
+        at = self.body.index(bytes.fromhex('488b8424 80010000 4889442458'))
+        struct.pack_into('<I', self.body, at + 4, 376)
+        self.assertRaises(Rejected, self.check, '(Lsample/Type;ILsample/Properties;)V')
 
     def test_reference_integer_second_argument(self):
         self.build(second_only=True)

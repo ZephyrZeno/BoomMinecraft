@@ -84,7 +84,8 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
     descriptor = target.get('descriptor', '')
     boolean = descriptor.startswith('(Z')
     declared = SOURCE.F.C.P.signature(descriptor)[0] if descriptor else []
-    ref_int = len(declared) == 2 and SOURCE.C.reference(declared[0]) and declared[1] == 'I'
+    ref_int = (len(declared) in (2, 3) and SOURCE.C.reference(declared[0]) and declared[1] == 'I'
+               and all(SOURCE.C.reference(arg) for arg in declared[2:]))
     for pc, opcode, operand in steps:
         r.expect(_marker(method, pc))
         if opcode == 187:
@@ -153,8 +154,11 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             r.expect(bytes.fromhex('83e001' if boolean else '4863c0') + _slot('48898424', cell))
             unboxed.append(dict(PC=pc, argument=argc, method=operand['method'], call_RVA=call))
         elif opcode == 183:
+            if descriptor:
+                require(argc == len(declared), 'Constructor argument count differs from descriptor')
             if boolean or ref_int:
-                require(argc == 2 and len(unboxed) == 1, 'Expected one reference and one primitive operand')
+                require(len(unboxed) == 1 and unboxed[0]['argument'] == (1 if boolean else 2),
+                        'Expected exactly one wrapper conversion at the declared primitive position')
             else:
                 require(not unboxed or len(unboxed) == argc, 'Missing unboxing before constructor')
             for i in range(argc + 1):

@@ -70,8 +70,52 @@ def _verify_report(report, parent, pe, namespace, selection):
             'Component proof belongs to a different Main batch')
 
 
+def _dispatch_slots(dispatch, objects, required, early, parent, pe, selection):
+    """Admit data tables outside the main runtime bank using their current physical owners."""
+    owners, source, machine = dispatch
+    require(owners['verified'] and owners['actual_build'] == parent and owners['actual_PE'] == pe
+            and source['selected'] == selection and machine['selection'] == selection
+            and all(r['verified'] and r['actual_parent'] == parent and r['actual_PE'] == pe
+                    and r['linked'] is False and r['executed'] is False for r in (source, machine)),
+            'Dispatch evidence belongs to another build')
+    require(all(machine[k] is True for k in ('all_original_prefixes_equal',
+                'all_original_prefix_relocations_equal', 'all_new_receivers_matched',
+                'all_new_targets_matched')), 'Incomplete dispatch row verification')
+    auxiliary = machine['auxiliary']
+    parts = [p for p in source['parts'] if 'machine' in p]
+    require(auxiliary and auxiliary == [p['machine'] for p in parts],
+            'Different auxiliary dispatch objects')
+    changed = [r for p in source['parts'] for r in p['changes']]
+    seen = {r['id'] for r in changed}
+    require(len(seen) == len(changed) and sorted(seen) == machine['tables']
+            and sum(r['old_rows'] for r in changed) == machine['old_rows']
+            and sum(r['new_rows'] - r['old_rows'] for r in changed) == machine['added_rows'],
+            'Inconsistent dispatch table coverage')
+    result = {}
+    for part in parts:
+        unit, previous = part['machine'], part['unit']
+        name, old = unit['role'], previous['object']
+        require(name == previous['role'] and name not in required and name not in result
+                and old not in required.values() and old in objects[:-1] and unit['previous'] == old
+                and unit in early and unit['object'] not in objects and unit['complete_COFF_equal'] is True
+                and part['proof']['exact_complete_source_inverse'] is True
+                and part['proof']['replaced_object'] == old and part['changes'],
+                'Wrong auxiliary dispatch predecessor')
+        for row in part['changes']:
+            label = 'boom_batch_vtable' + str(row['id'])
+            receivers = row['appended_receiver_types']
+            require(owners['owners'].get(label) == old
+                    and owners['tables'][label]['resolved_method'] == row['resolved_method']
+                    and receivers and receivers == sorted(set(receivers))
+                    and row['new_rows'] == row['old_rows'] + len(receivers),
+                    'Wrong auxiliary table owner or receiver range')
+        required[name] = old
+        result[name] = unit['object']
+    return result
+
+
 def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe, namespace, selection, runtime,
-            trace_symbols=()):
+            trace_symbols=(), dispatch=None):
     """Resolve all physical slots in one pass without hard-coded role counts or IDs."""
     objects, required = _current_roles(bank, updates)
     require(guard['objects'] == objects, 'Runtime history does not reach the guarded parent')
@@ -82,6 +126,12 @@ def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe,
     early = prepared['units']
     replay = GUARD.compose(guard, early, required_roles={r['role'] for r in early}, additions=additions)
     require(replay == provisional, 'Provisional link inputs changed')
+    # A table outside the runtime bank only needs rebuilding when it gains receivers.
+    for name, installed in bank.get('auxiliary_dispatch', {}).items():
+        require(required.pop(name, None) == installed and installed in objects[:-1],
+                'Installed auxiliary dispatch slot changed')
+    auxiliary = {} if dispatch is None else _dispatch_slots(
+        dispatch, objects, required, early, parent, pe, selection)
 
     units = {}
     for group in [prepared, *reports]:
@@ -146,4 +196,7 @@ def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe,
         if name in prepared['exported']:
             require(prepared['exported'][name] == owner, 'Changed provisional export owner')
         owners[name] = plan['objects'][slot]
-    return dict(slots=plan, owners=owners, runtime=imports, units=units, added=list(additions))
+    result = dict(slots=plan, owners=owners, runtime=imports, units=units, added=list(additions))
+    if auxiliary:
+        result['auxiliary_dispatch'] = auxiliary
+    return result
