@@ -1452,7 +1452,8 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
                                         cid=cid, cp=cp, argc=argc, max_methods=max_methods, namespace=namespace)
 
     nested = _load('original-nested-suppliers')
-    site = LAMBDA.factory_site(first['observation']['original_Context'], failures)
+    site = LAMBDA.factory_site(first['observation']['original_Context'], failures,
+                               sources=sources, selection=selection)
     if not comparator and nested.receiver_bound(sources, selection, site):
         return nested.prepare(sources, selection, runs, owner, assembly, argc=argc, max_methods=max_methods)
 
@@ -1462,7 +1463,7 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         fields = ENTRY.DIAG.ROUTE.rows(report)
         require(not fields['distinct'] and fields['main'] == observation['main_source_row']
                 == observation['first_diagnostic_row'], 'Different process and Main factory reports')
-        failures = LAMBDA.factory_failures(observation)
+        failures = LAMBDA.factory_failures(observation, sources=sources, selection=selection)
         identity = observation['actual_build'], observation['actual_PE'], fields, failures
         if baseline is None:
             baseline = identity
@@ -1476,6 +1477,8 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         # The failed class can differ from the owner of the executing constructor.
         locations = ENTRY._locations(sources.classes, selection, failures, read_class)
         location = locations[site['class_id']]
+        require(all(locations[row['class_id']] == location for row in failures
+                    if row['depth'] == site['depth']), 'Different bytecode in shared initializer failures')
         require(stop['site'] == site and location['original'] == stop['caller']['original']
                 and location['operation'] == stop['caller']['operation']
                 and location['original']['ClassID'] == cid

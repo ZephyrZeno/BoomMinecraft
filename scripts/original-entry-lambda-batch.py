@@ -251,7 +251,45 @@ def _calls(sources, selection, uid, pc):
     return caller, result
 
 
-def factory_site(context, failures):
+def initializer_chain(sources, failures, cid, context):
+    """A failed superclass initializer can report its PC on each waiting subclass."""
+    require(failures and len({r['class_id'] for r in failures}) == len(failures)
+            and all(r['kind'] == 0xb001 and type(r['class_id']) is int
+                    and 0 <= r['class_id'] < len(sources.classes) for r in failures),
+            'Invalid or duplicate class initialization failures')
+    depth = max(r['depth'] for r in failures)
+    tied = {r['class_id']: r for r in failures if r['depth'] == depth}
+    require(cid in tied and depth > context['depth']
+            and len({(r['UID'], r['PC']) for r in tied.values()}) == 1,
+            'Conflicting factory locations')
+
+    # Each edge must come from a direct superclass in the original loader.
+    # A common ancestor alone would also admit unrelated sibling failures.
+    children = {}
+    loader = sources.classes[cid]['origin']['loader']
+    for key in tied:
+        cls = sources.classes[key]
+        require(cls['id'] == key and cls['origin']['loader'] == loader
+                and not cls['origin'].get('generated') and sources.lookup(loader, cls['name']) == cls,
+                'Different original initializer source or loader')
+        raw = sources.raw(cls)
+        require(raw.name == cls['name'], 'Wrong initializer class')
+        parent = sources.lookup(loader, raw.parent) if raw.parent else None
+        if key == cid:
+            require(not parent or parent['id'] not in tied, 'Factory owner is not the root')
+            continue
+        require(parent and parent['id'] in tied and sources.classes[parent['id']] == parent
+                and parent['name'] == raw.parent and parent['id'] not in children,
+                'Disconnected or branching class failures')
+        children[parent['id']] = key
+    chain = [cid]
+    while chain[-1] in children:
+        chain.append(children.pop(chain[-1]))
+    require(len(chain) == len(tied) and not children, 'Cyclic class failures')
+    return tied[cid], chain
+
+
+def factory_site(context, failures, *, sources=None, selection=None):
     """Keep Main's context separate from the instruction inside a failed initializer."""
     if not failures:
         return context
@@ -261,17 +299,28 @@ def factory_site(context, failures):
     require(len({row['class_id'] for row in failures}) == len(failures),
             'Conflicting class initialization failures')
     deepest = max(failures, key=lambda row: row['depth'])
-    require(deepest['depth'] > context['depth']
-            and sum(row['depth'] == deepest['depth'] for row in failures) == 1,
-            'Ambiguous nested factory call')
-    return deepest
+    require(deepest['depth'] > context['depth'], 'Ambiguous nested factory call')
+    if sum(row['depth'] == deepest['depth'] for row in failures) == 1:
+        return deepest
+
+    # Only the selected static initializer can identify the root of a propagated failure.
+    # Keep every failure row so the original Code and the other runs can still be checked.
+    require(sources is not None and selection is not None, 'Ambiguous nested factory call')
+    method = selection['selected_methods'].get(str(deepest['UID']))
+    require(method and method['name'] == '<clinit>' and method['descriptor'] == '()V',
+            'Expected a shared static initializer')
+    cid = method['class_id']
+    site, _ = initializer_chain(sources, failures, cid, context)
+    require(sources.classes[cid]['method_ids'].count(site['UID']) == 1,
+            'Shared initializer belongs to another class')
+    return site
 
 
-def factory_failures(observation):
+def factory_failures(observation, *, sources=None, selection=None):
     report = observation.get('class_failures', {'failed': 0, 'rows': []})
     rows = report['rows']
     require(len(rows) == report['failed'], 'Incomplete factory failure report')
-    factory_site(observation['original_Context'], rows)
+    factory_site(observation['original_Context'], rows, sources=sources, selection=selection)
     return sorted(rows, key=lambda row: row['class_id'])
 
 
@@ -285,8 +334,8 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
             and observation['main_source_row'] == observation['first_diagnostic_row'] == fields['main']
             and all(context[k] == v for k, v in fields['context'].items()),
             'Conflicting or incomplete original run diagnostics')
-    failures = factory_failures(observation)
-    site = factory_site(context, failures)
+    failures = factory_failures(observation, sources=sources, selection=selection)
+    site = factory_site(context, failures, sources=sources, selection=selection)
     caller, calls = _calls(sources, selection, site['UID'], site['PC'])
     labels = {c['contract']['binding_label']: [caller['ClassID'], caller['UID'], c['contract']['constant']]
               for c in calls}
@@ -363,7 +412,7 @@ def _implementations(sources, selection, stop):
     require(stop['verified'] and stop['next_source_kind'] in (STATIC_KIND, PRIVATE_KIND, INTEGER_KIND)
             and stop['target'] is None and not stop['next_is_original_Java_Code_gap'],
             'A verified factory stop is required')
-    site = factory_site(stop['original_Context'], stop.get('failures', ()))
+    site = factory_site(stop['original_Context'], stop.get('failures', ()), sources=sources, selection=selection)
     require(stop.get('site', stop['original_Context']) == site and stop['routing']['context'] == stop['original_Context'],
             'Changed factory failure location or Main context')
     caller, calls = _calls(sources, selection, site['UID'], site['PC'])

@@ -29,42 +29,7 @@ def matches(sources, host, cp):
     return CAPTURED.M.C.handle(raw, args[1])['reference_kind'] == 8
 
 
-def initializer_chain(sources, failures, cid, context):
-    """A failed superclass initializer can report its PC on each waiting subclass."""
-    require(failures and len({r['class_id'] for r in failures}) == len(failures)
-            and all(r['kind'] == 0xb001 and type(r['class_id']) is int
-                    and 0 <= r['class_id'] < len(sources.classes) for r in failures),
-            'Invalid or duplicate class initialization failures')
-    depth = max(r['depth'] for r in failures)
-    tied = {r['class_id']: r for r in failures if r['depth'] == depth}
-    require(cid in tied and depth > context['depth']
-            and len({(r['UID'], r['PC']) for r in tied.values()}) == 1,
-            'Conflicting constructor factory locations')
-
-    # Each edge must come from a direct superclass in the original loader.
-    # A common ancestor alone would also admit unrelated sibling failures.
-    children = {}
-    loader = sources.classes[cid]['origin']['loader']
-    for key in tied:
-        cls = sources.classes[key]
-        require(cls['id'] == key and cls['origin']['loader'] == loader
-                and not cls['origin'].get('generated') and sources.lookup(loader, cls['name']) == cls,
-                'Different original initializer source or loader')
-        raw = sources.raw(cls)
-        require(raw.name == cls['name'], 'Wrong initializer class')
-        parent = sources.lookup(loader, raw.parent) if raw.parent else None
-        if key == cid:
-            require(not parent or parent['id'] not in tied, 'Factory owner is not the root')
-            continue
-        require(parent and parent['id'] in tied and sources.classes[parent['id']] == parent
-                and parent['name'] == raw.parent and parent['id'] not in children,
-                'Disconnected or branching class failures')
-        children[parent['id']] = key
-    chain = [cid]
-    while chain[-1] in children:
-        chain.append(children.pop(chain[-1]))
-    require(len(chain) == len(tied) and not children, 'Cyclic class failures')
-    return tied[cid], chain
+initializer_chain = LAMBDA.initializer_chain
 
 
 def _factory_location(sources, failures, cid, context):

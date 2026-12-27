@@ -4,6 +4,7 @@ from hashlib import sha256
 import unittest
 
 from management_library import load
+from original_source_delta import selection
 
 
 M = load('original-entry-runtime-batch')
@@ -47,10 +48,10 @@ class RuntimeBatch(unittest.TestCase):
                    complete_byte_stream_digest_equal=True)
         self.reports = [report(rom), report(row('fields', 'b', 'new-b'))]
 
-    def build(self, trace_symbols=(), dispatch=None):
+    def build(self, trace_symbols=(), dispatch=None, read=None):
         return M.compose(self.bank, self.history, self.guard, self.early, self.slots, self.reports,
                          parent='current', pe='image', namespace='next', selection='patch', runtime=obj('runtime'),
-                         trace_symbols=trace_symbols, dispatch=dispatch)
+                         trace_symbols=trace_symbols, dispatch=dispatch, read=read)
 
     def distributed(self):
         owner = obj('codec')
@@ -72,6 +73,97 @@ class RuntimeBatch(unittest.TestCase):
                        all_original_prefixes_equal=True, all_original_prefix_relocations_equal=True,
                        all_new_receivers_matched=True, all_new_targets_matched=True)
         return owners, source, machine
+
+    def initializer(self):
+        dispatch = self.distributed()
+        owners, source, machine = dispatch
+        owners.update(source='emission', normal='metadata')
+        label = 'boom_batch_call_1_17_186'
+        site = dict(label=label, caller=1, PC=8, end_PC=13, factory=22)
+        source.update(receiver_source='emission', selected='before', metadata='metadata',
+                      linked_plan=dict(sites=[site], receivers=[99]))
+        machine.update(source='source', selection='before')
+        contract = dict(binding_label=label, host=dict(class_id=1), constant=17,
+                        source_instruction=dict(method=1, pc=8))
+        diagnostic = dict(canonical_symbol=label, row=42, DWORDs=[42, 3, 1, 1, 17, 186])
+        entry = dict(contract=contract, callback_method=dict(UID=1), diagnostic=diagnostic)
+        batch = dict(verified=True, linked=False, executed=False, execution_inferred=False,
+                     actual_build='current', actual_PE='image', factories=[entry],
+                     original_method_roots=[], compiler_requests=[])
+        emission = dict(report(), selection='before', records=['record'], initializer_batch=batch)
+        record = dict(type_id=99, contract=deepcopy(contract), methods=[dict(id=n) for n in (21, 22, 23)])
+        before = dict(selection(), unprovided_diagnostic_symbols=[label, 'other'],
+                      requested_method_roots=[1], exports=['boom_m1'])
+        files = dict(before=before, source=deepcopy(source), emission=emission, record=record)
+        after = dict(before, unprovided_diagnostic_symbols=['other'])
+        files['patch'] = M.PATCH.create('before', after, read=files.__getitem__)
+        for symbol in (label, 'boom_m22'):
+            self.early['exported'][symbol] = obj('n')
+            self.early['owners'][symbol] = [obj('n')]
+        return dispatch, files
+
+    def test_initializer_reuses_dispatch_for_exact_retirements(self):
+        dispatch, files = self.initializer()
+        snapshot = deepcopy(files)
+        result = self.build(dispatch=dispatch, read=files.__getitem__)
+        self.assertEqual(result['auxiliary_dispatch'], dict(codecs=obj('new-codec')))
+        self.assertEqual(files, snapshot)
+        self.assertEqual(dispatch[1], files['source'])
+
+    def test_initializer_requires_verified_source(self):
+        dispatch, files = self.initializer()
+        self.assertRaisesRegex(ValueError, 'Unbound initializer dispatch', self.build, dispatch=dispatch)
+        dispatch[1]['linked_plan']['receivers'] = [100]
+        self.assertRaisesRegex(ValueError, 'Unbound initializer dispatch', self.build,
+                               dispatch=dispatch, read=files.__getitem__)
+
+    def test_initializer_rejects_different_generation(self):
+        dispatch, files = self.initializer()
+        files['emission']['namespace'] = 'old'
+        self.assertRaisesRegex(ValueError, 'Different initializer batch', self.build,
+                               dispatch=dispatch, read=files.__getitem__)
+
+    def test_initializer_rejects_changed_selection(self):
+        dispatch, files = self.initializer()
+        for change in (dict(pending=['other']), dict(retired=['other']), dict(classes=[{}]),
+                       dict(additions=dict(selected_methods={'2': {}})),
+                       dict(tails=dict(requested_method_roots=[2], exports=[]))):
+            with self.subTest(change=change):
+                altered = dict(files, patch=dict(files['patch'], **change))
+                self.assertRaisesRegex(ValueError, 'only initializer diagnostic', self.build,
+                                       dispatch=dispatch, read=altered.__getitem__)
+
+    def test_initializer_rejects_wrong_digest(self):
+        dispatch, files = self.initializer()
+        files['patch']['selection_sha256'] = '0' * 64
+        self.assertRaisesRegex(ValueError, 'selection digest', self.build,
+                               dispatch=dispatch, read=files.__getitem__)
+
+    def test_initializer_rejects_duplicate_site(self):
+        dispatch, files = self.initializer()
+        sites = dispatch[1]['linked_plan']['sites']
+        sites.append(deepcopy(sites[0]))
+        files['source'] = deepcopy(dispatch[1])
+        self.assertRaisesRegex(ValueError, 'Different initializer receivers', self.build,
+                               dispatch=dispatch, read=files.__getitem__)
+
+    def test_initializer_rejects_wrong_diagnostic_caller(self):
+        dispatch, files = self.initializer()
+        files['emission']['initializer_batch']['factories'][0]['diagnostic']['DWORDs'][3] += 1
+        self.assertRaisesRegex(ValueError, 'Different initializer callback', self.build,
+                               dispatch=dispatch, read=files.__getitem__)
+
+    def test_initializer_rejects_different_factory(self):
+        dispatch, files = self.initializer()
+        files['record']['methods'][1]['id'] += 1
+        self.assertRaisesRegex(ValueError, 'Unbound initializer site', self.build,
+                               dispatch=dispatch, read=files.__getitem__)
+
+    def test_initializer_rejects_wrong_export_owner(self):
+        dispatch, files = self.initializer()
+        self.early['exported']['boom_m22'] = obj('m')
+        self.assertRaisesRegex(ValueError, 'Unbound initializer site', self.build,
+                               dispatch=dispatch, read=files.__getitem__)
 
     def test_auxiliary_dispatch_replaces_only_the_actual_owner(self):
         dispatch = self.distributed()

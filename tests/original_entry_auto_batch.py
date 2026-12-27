@@ -162,6 +162,73 @@ class InitializerFactory(unittest.TestCase):
             return M.prepare(self.fx, self.fx.selection, self.runs, self.owner, self.fx.text,
                              lambda cls: self.blob)
 
+    def shared_initializer(self):
+        fx = self.fx
+        fx.symbol['bootstrap']['owner'] = lambdas.M.STATIC.C.BOOTSTRAP
+        fx.classes.append(dict(id=1, name='p/Child', method_ids=[], origin=dict(fx.classes[0]['origin'])))
+        fx.selection['selected_methods']['10']['name'] = '<clinit>'
+        fx.methods[0].update(name='<clinit>', access=8)
+        raw = fx.raw(fx.classes[0])
+        raw.parent = None
+        raw.text = lambda _: '(Ljava/lang/Object;)Ljava/lang/Object;'
+        raw.code = lambda method: dict(bytes=fx.code if method['name'] == '<clinit>' else fx.impl)
+        self.child = SimpleNamespace(name='p/Child', parent='p/Host')
+        fx.raw = lambda cls: [raw, self.child][cls['id']]
+        fx.lookup = lambda loader, name: next((cls for cls in fx.classes if cls['name'] == name
+                                               and cls['origin']['loader'] == loader), None)
+
+        def site(*args):
+            contract = fx.site(*args)
+            contract['source_instruction']['name'] = '<clinit>'
+            return contract
+
+        lambdas.M.STATIC.site = site
+        for tag, run in self.runs.items():
+            rows = run['observation']['class_failures']['rows']
+            rows[:] = [dict(rows[0], class_id=cid) for cid in ([0, 1] if tag == 'b' else [1, 0])]
+            run['observation']['class_failures']['failed'] = 2
+
+    def test_shared_initializer_keeps_each_failure_and_selects_owner(self):
+        self.shared_initializer()
+        before = deepcopy(self.runs)
+        result = self.prepare()
+        stop = result['stop']
+        self.assertEqual(stop['site']['class_id'], 0)
+        self.assertEqual(stop['site']['PC'], 6)
+        self.assertEqual([row['class_id'] for row in stop['failures']], [0, 1])
+        self.assertEqual(stop['class_failure_locations'][0], stop['class_failure_locations'][1])
+        self.assertEqual(stop['original_Context']['PC'], 0)
+        self.assertEqual(result['request']['implementation_ids'], [11])
+        self.assertFalse(stop['implementation_observed'])
+        self.assertEqual(self.runs, before)
+
+    def test_shared_initializer_requires_direct_ancestry(self):
+        self.shared_initializer()
+        self.child.parent = 'p/Other'
+        self.assertRaisesRegex(ValueError, 'Disconnected', self.prepare)
+
+    def test_shared_initializer_rejects_loader_change(self):
+        self.shared_initializer()
+        self.fx.classes[1]['origin']['loader'] = 'different'
+        self.assertRaisesRegex(ValueError, 'loader', self.prepare)
+
+    def test_shared_initializer_rejects_normal_method(self):
+        self.shared_initializer()
+        self.fx.selection['selected_methods']['10']['name'] = 'run'
+        self.assertRaisesRegex(ValueError, 'static initializer', self.prepare)
+
+    def test_shared_initializer_rechecks_instruction_in_every_run(self):
+        self.shared_initializer()
+        self.runs['c']['observation']['class_failures']['rows'][0]['PC'] += 1
+        self.assertRaisesRegex(ValueError, 'Conflicting factory locations', self.prepare)
+
+    def test_shared_initializer_requires_same_chain_across_runs(self):
+        self.shared_initializer()
+        failures = self.runs['b']['observation']['class_failures']
+        failures['rows'].pop()
+        failures['failed'] = 1
+        self.assertRaisesRegex(ValueError, 'evidence differs', self.prepare)
+
     def test_nested_instruction_selected_with_outer_report_intact(self):
         before = deepcopy(self.runs)
         result = self.prepare()

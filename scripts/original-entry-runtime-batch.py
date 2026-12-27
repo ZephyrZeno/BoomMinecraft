@@ -14,6 +14,9 @@ GUARD = module_from_spec(_spec)
 _spec.loader.exec_module(GUARD)
 require = GUARD.require
 key = GUARD.SELECT.key
+_patch = spec_from_file_location('entry_selection_patch', Path(__file__).with_name('original-selection-patch.py'))
+PATCH = module_from_spec(_patch)
+_patch.loader.exec_module(PATCH)
 
 
 def _index(objects):
@@ -70,6 +73,59 @@ def _verify_report(report, parent, pe, namespace, selection):
             'Component proof belongs to a different Main batch')
 
 
+def _initializer_selection(dispatch, prepared, selection, read):
+    """Reuse table projections across a patch retiring just the generated initializer sites."""
+    owners, source, machine = dispatch
+    previous = source['selected']
+    require(read is not None and machine['selection'] == previous and read(machine['source']) == source
+            and owners['source'] == source['receiver_source'] and owners['normal'] == source['metadata'],
+            'Unbound initializer dispatch evidence')
+    emission = read(source['receiver_source'])
+    batch = emission['initializer_batch']
+    parent, pe = prepared['actual_parent'], prepared['actual_PE']
+    require(emission['actual_parent'] == batch['actual_build'] == parent
+            and emission['actual_PE'] == batch['actual_PE'] == pe
+            and emission['namespace'] == prepared['namespace'] and emission['selection'] == previous
+            and all(r['verified'] is True and r['linked'] is False and r['executed'] is False
+                    for r in (emission, batch)) and not batch['original_method_roots']
+            and not batch['compiler_requests'] and batch['execution_inferred'] is False,
+            'Different initializer batch or original roots')
+
+    plan = source['linked_plan']
+    sites = {s['label']: s for s in plan['sites']}
+    records = [read(ref) for ref in emission['records']]
+    receivers = {r['contract']['binding_label']: r for r in records}
+    require(sites and sites.keys() == receivers.keys()
+            and len(sites) == len(plan['sites']) == len(records) == len(batch['factories'])
+            and sorted(r['type_id'] for r in records) == sorted(plan['receivers'])
+            and len(set(plan['receivers'])) == len(records), 'Different initializer receivers')
+    for entry in batch['factories']:
+        contract, diagnostic = entry['contract'], entry['diagnostic']
+        label = contract['binding_label']
+        record = receivers.pop(label, None)
+        caller = entry['callback_method']['UID']
+        instruction = contract['source_instruction']
+        pc = instruction['pc']
+        host, constant = contract['host']['class_id'], contract['constant']
+        require(record is not None and record['contract'] == contract
+                and instruction['method'] == caller and label == diagnostic['canonical_symbol']
+                and diagnostic['DWORDs'] == [diagnostic['row'], 3, host, caller, constant, 186],
+                'Different initializer callback')
+        factory = record['methods'][1]['id']
+        require(sites[label] == dict(label=label, caller=caller, PC=pc, end_PC=pc + 5, factory=factory)
+                and label in prepared['exported']
+                and prepared['exported'][label] == prepared['exported'].get('boom_m' + str(factory)),
+                'Unbound initializer site or factory')
+
+    patch = read(selection)
+    require(patch['previous_source'] == previous and not patch['additions'] and not patch['classes']
+            and not any(patch['tails'].values()) and not patch['pending']
+            and patch['retired'] == sorted(sites), 'Expected only initializer diagnostic retirements')
+    # Restore also checks that the labels existed, and verifies the full selection digest.
+    PATCH.restore(patch, read=read)
+    return previous
+
+
 def _dispatch_slots(dispatch, objects, required, early, parent, pe, selection):
     """Admit data tables outside the main runtime bank using their current physical owners."""
     owners, source, machine = dispatch
@@ -115,7 +171,7 @@ def _dispatch_slots(dispatch, objects, required, early, parent, pe, selection):
 
 
 def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe, namespace, selection, runtime,
-            trace_symbols=(), dispatch=None):
+            trace_symbols=(), dispatch=None, read=None):
     """Resolve all physical slots in one pass without hard-coded role counts or IDs."""
     objects, required = _current_roles(bank, updates)
     require(guard['objects'] == objects, 'Runtime history does not reach the guarded parent')
@@ -130,8 +186,11 @@ def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe,
     for name, installed in bank.get('auxiliary_dispatch', {}).items():
         require(required.pop(name, None) == installed and installed in objects[:-1],
                 'Installed auxiliary dispatch slot changed')
+    projected = selection
+    if dispatch is not None and dispatch[1]['selected'] != selection:
+        projected = _initializer_selection(dispatch, prepared, selection, read)
     auxiliary = {} if dispatch is None else _dispatch_slots(
-        dispatch, objects, required, early, parent, pe, selection)
+        dispatch, objects, required, early, parent, pe, projected)
 
     units = {}
     for group in [prepared, *reports]:

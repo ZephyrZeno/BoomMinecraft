@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `ChainBlock` 的状态注册，当前停在 `AttachedStemBlock` 的构造方法引用。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过两种茎方块的初始化，当前停在 `MultifaceBlock` 的 `Consumer` 回调创建处。
 
 ## 文档
 
