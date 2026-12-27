@@ -1,4 +1,4 @@
-"""Resolve package-access method references in original class initializers."""
+"""Resolve package-access method references in original initializers and helpers."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -17,7 +17,7 @@ PACKAGE, SHARED = RUNTIME.PACKAGE, RUNTIME.PUBLIC.F
 require = ENTRY.require
 
 
-def matches(sources, host, cp):
+def matches(sources, host, cp, *, bound=False):
     """Identify same-package REF_invokeVirtual candidates before checking module access."""
     raw = sources.raw(host)
     entry = raw.symbol(cp)['InvokeDynamic']
@@ -36,6 +36,8 @@ def matches(sources, host, cp):
                for m in sources.raw(cls).methods):
         return False
     member = PACKAGE.C.source_member(sources, cls, target['name'], target['descriptor'])
+    if bound:
+        return not member['access'] & 0x50b and entry['descriptor'].startswith('(L')
     return not member['access'] & 0x50b and any(
         row['name'] == '<clinit>' for row in SHARED.occurrences(sources, host, cp))
 
@@ -161,6 +163,103 @@ def _dependencies(sources, selection, targets, limit):
                 virtual_sites=sites, inherited_final_calls=bound, dispatch_rows_pruned=False,
                 implementation_observed=False, factories_installed=False, actual_graph_installed=False,
                 execution_inferred=False)
+
+
+def operator_batch(sources, selection, stop, read_class, *, max_methods=512):
+    """Expand a stopped, unbound package operator over the entire layout domain.
+
+    The declaration seen during lookahead can already have Code. A bridge on a
+    subclass may still need its own entry and a second virtual call. Always
+    reconstruct both the factory and the table before consulting the cache.
+    """
+    require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int
+            and 1 <= max_methods <= ENTRY.DIAG.REPLAY.MAX_REQUESTS, 'Full operator dispatch and budget required')
+    require(stop['next_source_kind'] == LAMBDA.OPERATOR_KIND and len(stop['factories']) == 1
+            and stop['factories'][0]['observed'] and stop['implementation_observed'] is False,
+            'Expected one observed operator factory')
+    targets = LAMBDA._implementations(sources, selection, stop)
+    observed = stop['factories'][0]['contract']
+    host = sources.classes[stop['caller']['original']['ClassID']]
+    plan = RUNTIME.site(sources, host, observed['constant'])
+    member = plan['implementation_member']
+    require(plan['host']['class_id'] == host['id'] and not plan['captures']
+            and plan['invocation']['receiver_source'] == 'SAM0'
+            and plan['interface']['name'] == observed['interface']['name']
+            and all(plan[k] == observed[k] for k in (
+                'constant', 'binding_label', 'bootstrap', 'factory_descriptor', 'sam_name', 'sam_descriptor',
+                'instantiated_arguments', 'instantiated_result', 'implementation'))
+            and all(member[k] == v for k, v in observed['implementation_member'].items())
+            and RUNTIME.F.instructions(plan) == observed['instructions'],
+            'Different package operator or original instruction')
+    return _virtual_batch(sources, selection, stop, plan, targets, read_class, max_methods)
+
+
+def _virtual_batch(sources, selection, stop, plan, targets, read_class, max_methods):
+    """Preserve every receiver even when the declaration was compiled earlier."""
+    uid = plan['implementation_member']['method']
+    RUNTIME.selected_callers(sources, plan, selection)
+    tables = RUNTIME.receiver_tables(sources, [plan], read_class)
+    _include_overrides(sources, selection, tables, targets)
+    require(len(targets) <= max_methods, 'Virtual receiver set exceeds compiler budget')
+    projection = tables[uid]['table']
+    result = dict(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                  factory_labels=[plan['binding_label']], factory_contracts=[plan],
+                  factory_dispatch_tables=[projection], virtual_factory_dispatch_required=True,
+                  retained_implementation_ids=[uid] if uid not in targets else [],
+                  implementation_ids=[uid] if uid in targets else [],
+                  override_ids=sorted(i for i in targets if i != uid), dispatch_emitted=False)
+    if not targets:
+        return dict(result, verified=True, factory_only=True, original_method_roots=[], compiler_requests=[],
+                    dispatch_rows_pruned=False, implementation_observed=False, factories_installed=False,
+                    actual_graph_installed=False, execution_inferred=False)
+    batch = _dependencies(sources, selection, [targets[i] for i in sorted(targets)], max_methods)
+    result.update(batch)
+    rows = ENTRY.DIAG.REPLAY._verified_rows(stop, result)
+    require(len(rows) <= max_methods and targets.keys() <= {r['method_id'] for r in rows},
+            'Incomplete virtual implementation batch')
+    return dict(result, compiler_requests=rows,
+                required_sites=sorted({s['site'] for s in batch['virtual_sites'] if not s['site_selected']}),
+                required_tables=sorted({s['table'] for s in batch['virtual_sites'] if not s['table_selected']}))
+
+
+def prepare_bound(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512):
+    """Resolve a captured virtual receiver inside a failing initializer's call tree."""
+    require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int
+            and 1 <= max_methods <= ENTRY.DIAG.REPLAY.MAX_REQUESTS, 'Full receiver dispatch and budget required')
+    stop = REPORT._reports(runs, argc)
+    require(stop['failures'], 'Expected a class initialization failure')
+    failure = stop['site']
+    # The class being initialized can differ from the owner of the constructor.
+    locations = ENTRY._locations(sources.classes, selection, stop['failures'], read_class)
+    loc = locations[failure['class_id']]
+    caller, op = loc['original'], loc['operation']
+    require(caller['UID'] == failure['UID'] and op['pc'] == failure['PC']
+            and op['opcode'] == 186 and op['next'] == op['pc'] + 5, 'Expected original bound factory instruction')
+    host = sources.classes[caller['ClassID']]
+    cp = op['operand']['Constant']
+    plan = RUNTIME.site(sources, host, cp)
+    label = plan['binding_label']
+    rows = RUNTIME.F.instructions(plan)
+    require(plan['captures'] and plan['invocation']['receiver_source'] == 'capture0'
+            and sum((r['method'], r['pc']) == (failure['UID'], failure['PC']) for r in rows) == 1
+            and label in selection['unprovided_diagnostic_symbols']
+            and label not in selection.get('selected_function_sha256', {}), 'Wrong bound factory or caller')
+    diagnostic = LAMBDA._diagnostics(assembly, owner, {label: (host['id'], caller['UID'], cp)},
+                                     origins={label: {r['method'] for r in rows}})[label]
+    require(diagnostic['row'] == stop['routing']['main'], 'Wrong bound factory diagnostic')
+    member = plan['implementation_member']
+    cls, uid = sources.classes[member['class_id']], member['method']
+    impl, _, code = ENTRY.DIAG.CODE._method(sources, cls, cls['method_ids'].index(uid), selection['selected_methods'])
+    require(code and impl['Code_SHA256'] == member['code_sha256']
+            and impl['origin']['sha256'] == member['class_sha256'], 'Changed bound implementation')
+    factory = dict(contract=plan, diagnostic=diagnostic, operation=op, observed=True)
+    stop.update(diagnostic=diagnostic, caller=loc, class_failure_locations=locations, contract=plan,
+                factories=[factory], actual_observation=next(iter(stop['corroboration'].values())), target=None,
+                next_source_kind='original-bound-package-factory', next_is_original_Java_Code_gap=False,
+                direct_caller_inferred=False)
+    targets = {} if impl['already_selected_Code'] else {uid: impl}
+    request = _virtual_batch(sources, selection, stop, plan, targets, read_class, max_methods)
+    return dict(kind='bound-package-factory', stop=stop, routing=stop['routing'], request=request, native=None)
 
 
 def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512):

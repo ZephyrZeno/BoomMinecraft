@@ -2,6 +2,7 @@
 from collections import Counter
 import hashlib
 import importlib.util
+import struct
 from pathlib import Path
 
 
@@ -367,15 +368,22 @@ def _narrowing_sites(sources, records, normal, matches):
     return sites
 
 
-def project(sources, records, normal, selection, changes, inherited, before, after):
+def project(sources, records, normal, selection, changes, inherited, before, after, *, read_class=None):
     """Bind direct callbacks to normal entries and overridable targets to dispatch adapters."""
     available = set(selection['selected_function_sha256'])
     declarations, targets, sites, dispatch, parents = {}, [], [], {}, {}
     conversions, predicates = [], []
+    package = _load('normal-lambda-package-runtime') if read_class is not None else None
+    virtual = {}
     for record in records:
         cid, p = record['type_id'], record['contract']
-        META.M.verify_contract(sources, p)
-        require(META._supported(p) and cid not in declarations, 'Invalid or repeated callback')
+        package_ref = package is not None and package.domain(p)
+        if package_ref:
+            package.F.verify_contract(sources, p)
+        else:
+            META.M.verify_contract(sources, p)
+            require(META._supported(p), 'Invalid callback')
+        require(cid not in declarations, 'Repeated callback')
         proof = sam_declarations(sources, p)
         supplied = normal['per_record'][str(cid)]
         require(all(supplied.get(k) == v for k, v in proof.items()), 'Callback declarations changed')
@@ -383,7 +391,12 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
         parents[cid] = {m['UID'] for m in proof['SAM_original_declarations']} - {declarations[cid]}
         ctor, factory, bridge = record['methods']
         member = p['implementation_member']
-        if META.CAPTURED.public_instance(p):
+        if package_ref:
+            binding = package.dispatch(sources, p, selection, available, read_class)
+            dest = binding['names']['label']
+            table = binding['table']
+            require(virtual.setdefault(dest, table) == table, 'Conflicting virtual factory tables')
+        elif META.CAPTURED.public_instance(p):
             binding = META.CAPTURED.route(sources, p, selection, available)
             dest = binding['label']
             if binding['kind'] == 'ordinary-original-dispatch':
@@ -401,8 +414,9 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
         META.M.selected_member(record['object_constructor'], selection, available)
         targets.extend([(ctor['id'], 'boom_m' + str(record['object_constructor']['method'])),
                         (factory['id'], 'boom_m' + str(ctor['id'])), (bridge['id'], dest)])
-        for row in META.M.selected_callers(sources, p, selection):
-            if row['selected_original']:
+        callers = package.selected_callers if package_ref else META.M.selected_callers
+        for row in callers(sources, p, selection):
+            if package_ref or row['selected_original']:
                 op = row['source_instruction']
                 sites.append(dict(caller=op['method'], PC=op['pc'], end_PC=op['pc'] + 5,
                                   label=p['binding_label'], factory=factory['id']))
@@ -413,6 +427,8 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
     tables = _tables(records, declarations, changes, inherited, selection['selected_dispatch_tables'],
                      before, after, parents=parents)
     result = dict(receivers=list(declarations), tables=tables, sites=sites, targets=targets, dispatch=dispatch)
+    if virtual:
+        result['package_dispatch'] = virtual
     if conversions:
         result['integer_conversions'] = conversions
     if predicates:
@@ -442,6 +458,12 @@ def expand_paths(original, plan):
     """Preserve every previously selected receiver and append each new bridge once."""
     tables, sites = original['tables'].copy(), original['sites'].copy()
     symbols = set(original['symbols'])
+    for label, table in plan.get('package_dispatch', {}).items():
+        names = _load('generated-virtual-dispatch-source').dispatch_symbols(table)
+        require(names['label'] == label and table['array_target'] is None, 'Changed package dispatch')
+        symbols.update((label, names['table'], 'boom_batch_virtual_invoke'))
+        symbols.update('boom_t' + str(table[k]) for k in ('symbolic_owner', 'receiver_constraint'))
+        symbols.update('boom_m' + str(row['target']) for row in table['rows'] if row['target'] is not None)
     for spec in plan.get('integer_conversions', ()):
         symbols.update((spec['cast'], spec['initialize'], spec['first'], spec['second'], 'boom_heap_ptr',
                         'boom_heap_contains', 'boom_runtime_type_map', 'boom_runtime_cast', 'boom_class_ensure32'))
@@ -565,6 +587,38 @@ def _verify_bridges(image, symbols, plan, linked, key, seen):
     return reports
 
 
+def _package_dispatch(image, symbols, label, table):
+    """Check both RIP-relative loads, the virtual tail jump and all DSPV1 data."""
+    names = _load('generated-virtual-dispatch-source').dispatch_symbols(table)
+    require(names['label'] == label and table['normal_layout_domain_unpruned_by_selection']
+            and table['array_target'] is None, 'Expected complete package dispatch')
+    start, data = symbols[label], symbols[names['table']]
+    rows = table['rows']
+    require(rows and [r['receiver'] for r in rows] == sorted({r['receiver'] for r in rows}),
+            'Incomplete or repeated package receiver')
+    size = 40 + 16 * len(rows)
+    constraints = data + size
+    require(start > 0 and data > 0 and not data % 8
+            and image.virtual_section(start, 19)['flags'] & 0xa0000000 == 0x20000000
+            and not image.virtual_section(data, size + 16)['flags'] & 0xa0000000,
+            'Invalid package dispatch sections')
+    code = (b'\x4c\x8d\x05' + struct.pack('<i', data - start - 7)
+            + b'\x4c\x8d\x0d' + struct.pack('<i', constraints - start - 14)
+            + b'\xe9' + struct.pack('<i', symbols['boom_batch_virtual_invoke'] - start - 19))
+    require(image.at(start, len(code)) == code, 'Different package dispatch thunk')
+    expected = bytearray(struct.pack('<4I2Q2I', 0x56445350, 1, len(rows), 0, image.base + data + 40, 0, 13, 0))
+    for row in rows:
+        target = row['target']
+        require(row['error'] in (0, 13, 14, 15) and (target is None) == bool(row['error']),
+                'Different receiver error or target')
+        address = 0 if target is None else image.base + symbols['boom_m' + str(target)]
+        expected.extend(struct.pack('<2IQ', row['receiver'], row['error'], address))
+    for key in ('symbolic_owner', 'receiver_constraint'):
+        expected.extend(struct.pack('<Q', image.base + symbols['boom_t' + str(table[key])]))
+    require(image.at(data, len(expected)) == expected, 'Different package receiver table or constraints')
+    return dict(label=label, entry_RVA=start, table_RVA=data, receiver_count=len(rows))
+
+
 def verify(image, symbols, plan, calls, materialized):
     """Match resolved callback sites to the already verified original instruction spans."""
     observed = {(r['caller'], r['PC']): r for r in calls}
@@ -584,6 +638,9 @@ def verify(image, symbols, plan, calls, materialized):
         ids = [r['receiver'] for r in table['appended']]
         rows.extend(LINK.TABLES.verify(image, symbols, dict(tables=[table], receivers=ids)))
     result = LINK.verify_generated(image, symbols, plan['receivers'], required, plan['targets'], materialized)
+    if plan.get('package_dispatch'):
+        result['package_dispatch'] = [_package_dispatch(image, symbols, label, table)
+                                      for label, table in plan['package_dispatch'].items()]
     seen = set()
     for key in ('reference_mappers', 'array_mappers', 'narrowing_consumers', 'captured_to_int', 'captured_functions', 'captured_predicates'):
         if plan.get(key):

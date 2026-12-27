@@ -973,6 +973,78 @@ class ObservedOperator(unittest.TestCase):
         self.runs['c'] = entries.run('c', 0xb001, 54, [])
         self.assertRaises(ValueError, self.prepare)
 
+    def compile_operator(self, *, retain=(), limit=2, change=None):
+        package = M._load('original-entry-package-lambda')
+        fx = self.fx
+        fx.classes.append(dict(fx.peer, id=2, name='p/Child', method_ids=[30],
+                               origin=dict(fx.peer['origin'], sha256='c' * 64)))
+        fx.lookup = lambda loader, name: next(
+            (row for row in fx.classes if row['name'] == name and row['origin']['loader'] == loader), None)
+        for uid in retain:
+            cls = fx.classes[uid // 10 - 1]
+            fx.selection['selected_methods'][str(uid)] = dict(
+                class_id=cls['id'], name='merge', descriptor=fx.decl['descriptor'],
+                source_sha256=cls['origin']['sha256'], code_sha256=sha256(b'\x2a\xb0').hexdigest())
+        route = self.prepare()
+        before = deepcopy((route, fx.selection))
+        declaration = route['stop']['factories'][0]['contract']
+        plan = dict(deepcopy(declaration), host=dict(class_id=0), invocation=dict(receiver_source='SAM0'),
+                    source_instruction=declaration['instructions'][0], rule=package.PACKAGE.RULE)
+        member = declaration['implementation_member']
+        child = dict(member, class_id=2, method=30, class_sha256='c' * 64)
+        table = dict(rows=[dict(receiver=1, target=20), dict(receiver=2, target=30)])
+        if change:
+            change(plan, child)
+        tables = {20: dict(table=table, targets=[member, child])}
+        # The Class parser and full layout projector have independent fixture
+        # tests. Use their output here to exercise selection and compilation.
+        with patch.object(M, 'prepare', return_value=route), \
+                patch.object(M, '_load', return_value=package), \
+                patch.object(package.RUNTIME, 'site', return_value=plan), \
+                patch.object(package.RUNTIME, 'selected_callers'), \
+                patch.object(package.RUNTIME, 'receiver_tables', return_value=tables), \
+                patch.object(package.LAMBDA.Q.V.I, '_cache', return_value={}), \
+                patch.object(M.ENTRY.DIAG.REPLAY, '_compile_rows', return_value={}) as compile_rows:
+            result = M.compile_entry(fx, fx.selection, self.runs, self.owner, fx.assembly, fx.raw,
+                                     compiler=None, lock=None, jdk=None, ir=None, work=None,
+                                     classes=fx.classes, max_methods=limit)
+        self.assertEqual((route, fx.selection), before)
+        batch = result['batch']
+        self.assertEqual(batch['factory_dispatch_tables'], [table])
+        self.assertFalse(batch['dispatch_emitted'] or batch['implementation_observed'] or batch['factories_installed'])
+        if batch.get('factory_only'):
+            compile_rows.assert_not_called()
+            self.assertIsNone(result['compilation'])
+        else:
+            compile_rows.assert_called_once()
+            self.assertEqual(compile_rows.call_args.args[0], batch['compiler_requests'])
+        return batch
+
+    def test_operator_queues_declaration_and_override_together(self):
+        batch = self.compile_operator()
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [20, 30])
+        self.assertEqual(batch['override_ids'], [30])
+
+    def test_retained_operator_can_still_need_an_override(self):
+        batch = self.compile_operator(retain=[20])
+        self.assertEqual(batch['retained_implementation_ids'], [20])
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [30])
+
+    def test_fully_retained_operator_still_needs_a_factory(self):
+        self.assertTrue(self.compile_operator(retain=[20, 30])['factory_only'])
+
+    def test_operator_budget_must_cover_all_receivers(self):
+        with self.assertRaisesRegex(ValueError, 'receiver set'):
+            self.compile_operator(limit=1)
+
+    def test_operator_rejects_changed_bridge_code(self):
+        with self.assertRaisesRegex(ValueError, 'receiver method'):
+            self.compile_operator(change=lambda plan, child: child.update(code_sha256='0' * 64))
+
+    def test_operator_rejects_changed_sam_receiver(self):
+        with self.assertRaisesRegex(ValueError, 'package operator'):
+            self.compile_operator(change=lambda plan, child: plan['invocation'].update(receiver_source='capture0'))
+
 
 class InitializerLookahead(unittest.TestCase):
     """An outer initializer refers twice to a later class with a pending factory."""

@@ -1546,13 +1546,18 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         module = _load('original-comparator-factory-source')
         if dynamic_site['bootstrap'] == module.ALT and dynamic_site['descriptor'] in module.OVERLOADS:
             comparator = module
-    if not comparator and any(failure['class_id'] == cid for failure in failures):
+    initializing = any(failure['class_id'] == cid for failure in failures)
+    bound = bool(failures) and host.symbol(cp)['InvokeDynamic']['descriptor'].startswith('(L')
+    if not comparator and (bound or initializing):
         factories = _load('original-entry-package-lambda')
-        if factories.matches(sources, sources.classes[cid], cp):
+        if bound and factories.matches(sources, sources.classes[cid], cp, bound=True):
+            return factories.prepare_bound(sources, selection, runs, owner, assembly, read_class,
+                                           argc=argc, max_methods=max_methods)
+        if initializing and factories.matches(sources, sources.classes[cid], cp):
             return factories.prepare(sources, selection, runs, owner, assembly, read_class,
                                      argc=argc, max_methods=max_methods)
     # A static helper can create an IntFunction while a different class is initializing.
-    if not comparator and failures and (any(row['class_id'] == cid for row in failures)
+    if not comparator and failures and (initializing
             or host.symbol(cp)['InvokeDynamic']['descriptor'] == '()Ljava/util/function/IntFunction;'):
         constructors = _load('original-entry-constructor-factory')
         if constructors.matches(sources, sources.classes[cid], cp):
@@ -1620,6 +1625,32 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
     require(type(max_methods) is int and 1 <= max_methods <= diag.REPLAY.MAX_REQUESTS, 'Invalid batch limit')
     route = prepare(sources, selection, runs, owner, assembly, read_class, argc=argc,
                     max_methods=max_methods, namespace=namespace)
+    package_batch = None
+    if route['kind'] == 'bound-package-factory':
+        package_batch = route['request']
+    elif route['kind'] in ('unbound-binary-operator', 'unbound-binary-operator-factory'):
+        declaration = route['stop']['factories'][0]['contract']['implementation_member']
+        if not declaration['access'] & 1:
+            # A cached declaration alone cannot satisfy a virtual call. The
+            # receiver table can also expand a previously factory-only route.
+            package = _load('original-entry-package-lambda')
+            package_batch = package.operator_batch(sources, selection, route['stop'], read_class, max_methods=max_methods)
+    if package_batch is not None:
+        batch = package_batch
+        if batch.get('factory_only'):
+            return dict(route=route, batch=batch, compilation=None)
+        if prefetch is not None:
+            lookahead = _load('original-entry-callback-lookahead')
+            hit = lookahead.reuse(diag, dict(route, request=batch), prefetch, compiler=compiler,
+                                  lock=lock, jdk=jdk, ir=ir, classes=classes, read_class=read_class)
+            if hit is not None:
+                return dict(route=route, batch=batch, compilation=hit)
+        result = diag.REPLAY._compile_rows(batch['compiler_requests'], compiler=compiler, lock=lock,
+                                           jdk=jdk, ir=ir, work=work, classes=classes,
+                                           read_class=read_class, workers=workers)
+        return dict(route=route, batch=batch, compilation=dict(result, compiler_invocations=1,
+                    reused_method_ids=[], implementation_ids=batch['implementation_ids'],
+                    implementation_observed=False, factories_installed=False, dispatch_emitted=False))
     if route['kind'] in ('integer-function', 'static-lambda', 'private-interface-lambda', 'unbound-binary-operator'):
         batch = route['request']
         if prefetch is not None:

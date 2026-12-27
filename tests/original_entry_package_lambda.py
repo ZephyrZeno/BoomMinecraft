@@ -21,7 +21,7 @@ class PackageEntry(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=ROOT / '.boom', prefix='package-entry-test-')
         self.addCleanup(tmp.cleanup)
         self.sources = src = FixtureSources(Path(tmp.name), **kwargs)
-        self.blobs, self.child, self.methods, _ = build_hierarchy(src, override=override)
+        self.blobs, self.child, self.methods, self.functions = build_hierarchy(src, override=override)
         host = src.host
         self.target = src.target['method_ids'][0]
         self.caller = host['method_ids'][-1]
@@ -198,6 +198,66 @@ class PackageEntry(unittest.TestCase):
         for run in self.runs.values():
             run['observation']['class_failures']['rows'][0]['UID'] = self.peer
         self.assertRaises(ValueError, self.prepare)
+
+    def bound_factory(self, **kwargs):
+        self.configure(bound=True, target_access=4, **kwargs)
+        # Failure belongs to a different class. The factory starts after aload_0.
+        for run in self.runs.values():
+            run['observation']['class_failures']['rows'][0].update(PC=1, class_id=self.sources.target['id'])
+        self.selection.update(selected_function_sha256=self.functions)
+        self.selection['selected_methods'][str(self.target)] = self.methods[str(self.target)]
+
+    def compile_bound(self, **kwargs):
+        load = AUTO._load
+        with patch.object(AUTO, '_load', lambda name: M if name == 'original-entry-package-lambda' else load(name)), \
+                patch.object(M.LAMBDA.Q.V.I, '_cache', return_value={}):
+            return AUTO.compile_entry(self.sources, self.selection, self.runs, self.bank, self.text, self.read,
+                                      compiler=None, lock=None, jdk=None, ir=None, work=None, classes=[], **kwargs)
+
+    def test_bound_retained_body_only_needs_factory(self):
+        self.bound_factory()
+        with patch.object(AUTO.ENTRY.DIAG.REPLAY, '_compile_rows') as compiler:
+            result = self.compile_bound()
+        compiler.assert_not_called()
+        self.assertIsNone(result['compilation'])
+        self.assertEqual(result['route']['kind'], 'bound-package-factory')
+        stop = result['route']['stop']
+        self.assertNotEqual(stop['site']['class_id'], stop['caller']['original']['ClassID'])
+        self.assertEqual(stop['contract']['invocation']['receiver_source'], 'capture0')
+        batch = result['batch']
+        self.assertTrue(batch['factory_only'] and batch['virtual_factory_dispatch_required'])
+        self.assertEqual(batch['retained_implementation_ids'], [self.target])
+        self.assertFalse(batch['compiler_requests'] or batch['implementation_observed'] or batch['dispatch_emitted'])
+
+    def test_bound_uncompiled_override_is_requested(self):
+        self.bound_factory(override=True)
+        override, = self.child['method_ids']
+        with patch.object(AUTO.ENTRY.DIAG.REPLAY, '_compile_rows', return_value={}) as compiler:
+            result = self.compile_bound()
+        self.assertEqual([r['method_id'] for r in compiler.call_args.args[0]], [override])
+        self.assertEqual(result['batch']['override_ids'], [override])
+        self.assertEqual(len(result['batch']['factory_dispatch_tables'][0]['rows']), 2)
+        self.assertEqual(result['compilation']['compiler_invocations'], 1)
+
+    def test_bound_wrong_instruction_rejected(self):
+        self.bound_factory()
+        for run in self.runs.values():
+            run['observation']['class_failures']['rows'][0]['PC'] = 0
+        self.assertRaises(ValueError, self.compile_bound)
+
+    def test_bound_missing_caller_body_rejected(self):
+        self.bound_factory()
+        self.functions.pop(f'boom_m{self.caller}_body')
+        self.assertRaises(ValueError, self.compile_bound)
+
+    def test_bound_wrong_module_rejected(self):
+        self.bound_factory(target_module=8)
+        self.assertRaises(ValueError, self.compile_bound)
+
+    def test_bound_changed_declaration_rejected(self):
+        self.bound_factory()
+        self.selection['selected_methods'][str(self.target)]['code_sha256'] = '7' * 64
+        self.assertRaises(ValueError, self.compile_bound)
 
     def test_unknown_stub(self):
         self.selection['unprovided_diagnostic_symbols'].clear()

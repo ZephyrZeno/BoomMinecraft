@@ -65,7 +65,7 @@ def required_tables(records, selection, resolver):
     return dict(sorted(expected.items()))
 
 
-def project(sources, records, selection, edits, resolver):
+def project(sources, records, selection, edits, resolver, *, read_class=None):
     """Append to the owning assemblies and bind each new row to its verified entry."""
     require(not resolver.cases and resolver.selection is selection, 'Expected a fresh resolver for this selection')
     expected = required_tables(records, selection, resolver)
@@ -76,7 +76,8 @@ def project(sources, records, selection, edits, resolver):
     actual = {row['id']: row['appended_receiver_types'] for row in changes}
     require(len(actual) == len(changes) and actual == expected, 'Incomplete callback receiver coverage')
     after = '\n'.join(edit.text for edit in edits.values())
-    review = LINK.project(sources, records, resolver.proof, selection, changes, resolver.cases, before, after)
+    review = LINK.project(sources, records, resolver.proof, selection, changes, resolver.cases, before, after,
+                          read_class=read_class)
     require({table['id'] for table in review['tables']} == expected.keys(),
             'Projected callback tables do not match selection')
     return groups, review

@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 方法引用与方向检查（v1493）
+
+三次无账号 `nogui` 启动均越过了 `CollectCollectors.toImmutableMap` 的偏移 22，从 `Block.getShapeForEachState` 返回，在 `MultifaceBlock` 构造函数的偏移 37 创建 `this::isFaceSupported` 时触发诊断 3424。三次分别完成了 3,817、3,816、3,817 个类的初始化，均以 86 退出。服务端尚未就绪，未创建世界。
+
+[自动翻译器](../scripts/original-entry-auto-batch.py)现在会先检查所有可能的接收类型，再决定能否复用已编译的方法。针对 `ImmutableMap.Builder::combine`，本轮一次编译了基类方法、两个子类的桥接方法及其实际实现，共 5 个原版方法。[链接检查](../scripts/original-callback-linked.py)确认了汇编回调通过虚调用表分派到三个目标。启动记录证明了方法引用创建成功，尚不能证明合并函数已执行。
+
+[绑定实例的方法引用](../scripts/original-entry-package-lambda.py)也已接入自动识别。构造函数的偏移 37、66、114 共用一个常量池项，只有偏移 37 有执行记录。三个接收类型都使用已编译的 `isFaceSupported(Direction)`，因此无需重新编译该方法。捕获当前对象的 `Predicate` 工厂、失败状态存储和虚调用表已生成汇编并分别通过两次汇编结果比对，尚未链接进启动程序。
+
+本轮 483 项针对性测试和 7,286 项回归测试通过，其中新增 15 项。当前程序包含 119,156 个原版方法，这个数字不代表启动完成率。
+
 ## 收集器回调与方法引用（v1492）
 
 三次无账号 `nogui` 启动都越过了 `CollectCollectors.toImmutableMap` 偏移 17 的回调工厂。随后在偏移 22 创建 `ImmutableMap.Builder::combine` 方法引用时，三次都触发诊断 2922，以 86 退出。各次完成初始化的类数为 3,817、3,816、3,816。服务端尚未就绪，未创建世界。

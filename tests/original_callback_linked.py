@@ -1,6 +1,7 @@
 """Check receiver subsets and preservation of the original table prefix."""
 from copy import deepcopy
 from types import SimpleNamespace
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -8,6 +9,43 @@ from management_library import load
 
 
 LINK = load('original-callback-linked')
+
+
+class PackageDispatch(unittest.TestCase):
+    def setUp(self):
+        self.label = 'boom_generated_virtual_dispatch_22'
+        self.table = dict(resolved_method=22, symbolic_owner=7, receiver_constraint=7,
+                          resolved_owner=7, array_target=None, normal_layout_domain_unpruned_by_selection=True,
+                          rows=[dict(receiver=7, target=22, error=0), dict(receiver=8, target=32, error=0)])
+        self.symbols = {self.label: 100, 'boom_generated_virtual_table_22': 200,
+                        'boom_batch_virtual_invoke': 450, 'boom_t7': 800, 'boom_m22': 510, 'boom_m32': 750}
+        base = 0x140000000
+        self.data = bytearray(400)
+        struct.pack_into('<3si3sici', self.data, 100, b'\x4c\x8d\x05', 200 - 107,
+                         b'\x4c\x8d\x0d', 272 - 114, b'\xe9', 450 - 119)
+        struct.pack_into('<4I2Q2I', self.data, 200, 0x56445350, 1, 2, 0, base + 240, 0, 13, 0)
+        struct.pack_into('<2IQ2IQ2Q', self.data, 240, 7, 0, base + 510, 8, 0, base + 750, base + 800, base + 800)
+        self.image = SimpleNamespace(base=base, at=lambda offset, n: self.data[offset:offset + n],
+                                     virtual_section=lambda rva, n: dict(flags=0x20000000 if rva == 100 else 0))
+
+    def verify(self):
+        return LINK._package_dispatch(self.image, self.symbols, self.label, self.table)
+
+    def test_virtual_invocation_uses_both_receivers(self):
+        self.assertEqual(self.verify()['receiver_count'], 2)
+
+    def test_reject_redirected_load_jump_or_receiver(self):
+        for at in (103, 110, 115, 208, 216, 232, 240, 248, 260, 264, 272, 280):
+            with self.subTest(offset=at):
+                self.data[at] ^= 1
+                self.assertRaises(ValueError, self.verify)
+                self.data[at] ^= 1
+
+    def test_reject_pruned_projection_and_writable_table(self):
+        with patch.dict(self.table, normal_layout_domain_unpruned_by_selection=False):
+            self.assertRaises(ValueError, self.verify)
+        self.image.virtual_section = lambda rva, n: dict(flags=0x20000000 if rva == 100 else 0x80000000)
+        self.assertRaises(ValueError, self.verify)
 
 
 class InheritedDeclaration(unittest.TestCase):
