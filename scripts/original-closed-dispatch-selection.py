@@ -1,4 +1,4 @@
-"""Select original instance methods and new dispatch tables in one reversible patch.
+"""Select original instance methods and optional dispatch tables in one reversible patch.
 
 Use the observed method and any replayed registration overrides as roots.
 Resolve ordinary calls against the
@@ -87,7 +87,20 @@ def _override_roots(sources, previous, request, root, route):
     """Rebuild sibling roots from the witnessed call before admitting any extra Code."""
     group = request.get('registration_overrides')
     if group is None:
-        return (), frozenset()
+        # A new virtual call can be the first reference to its implementation.
+        # Require a source receiver now. The emitted table, provider, original
+        # call resolution and reachability are independently checked in create.
+        pending = set(previous[DIRECT.PATCH.DIAGNOSTICS])
+        fresh = {uid for uid in request.get('additional_virtual_ids', ()) if f'boom_m{uid}' not in pending}
+        if fresh:
+            new_sites = {(s['caller'], s['PC'], s['site'], s['table']) for s in request['virtual_sites']
+                         if not s['table_selected'] and not s['site_selected']}
+            targets = {r['UID'] for r in request['dispatch_sources']
+                       if r['UID'] in fresh and r['status'] == 'request' and r['receivers']
+                       and (r['caller'], r['PC'], r['site'], r['table']) in new_sites}
+            require(root not in fresh and fresh.isdisjoint(request['direct_method_ids']) and fresh == targets,
+                    'Expected a new virtual dependency with source receivers')
+        return (), fresh
     require(route and route['kind'] == 'bytecode' and route.get('expansion') == 'registration-overrides'
             and route['stop']['target']['UID'] == root and group['method_ids'][:1] == [root]
             and not group['execution_inferred'], 'Expected the observed registration override')
@@ -102,6 +115,61 @@ def _override_roots(sources, previous, request, root, route):
     pending = set(previous[DIRECT.PATCH.DIAGNOSTICS])
     fresh = {uid for uid in targets if f'boom_m{uid}' not in pending}
     return group['method_ids'][1:], fresh
+
+
+def _direct_roots(sources, previous, request, stop, seed):
+    """Admit extra entry points only by replaying the witnessed receiver family."""
+    root = stop['target']['UID']
+    require(stop['verified'] and stop['next_is_original_Java_Code_gap']
+            and not stop['target']['already_selected_Code']
+            and request['actual_build'] == stop['actual_build'] and request['actual_PE'] == stop['actual_PE']
+            and request['entry'] == stop['actual_observation']
+            and request['original_method_roots']
+            and all(request['original_method_roots'][0].get(k) == v for k, v in stop['target'].items()),
+            'Different observed original entry')
+    if 'super_predicates' not in request:
+        return root, ()
+    auto = _load('original-entry-auto-batch')
+    replay = auto._super_predicates(sources, previous, stop, seed, len(request['original_method_roots']))
+    require(replay and all(request.get(k) == v for k, v in replay.items()),
+            'Direct siblings differ from the observed receiver table')
+    return root, replay['super_predicates']['methods']
+
+
+def _direct_providers(ids, entries, units, provided, diagnostics, pending):
+    """Distinguish existing ordinary stops from newly referenced dependencies."""
+    labels = {f'boom_m{uid}' for uid in ids}
+    pairs = labels | {name + '_body' for name in labels}
+    fresh = {uid for uid in ids if f'boom_m{uid}' not in pending}
+    require(entries <= ids - fresh and provided.isdisjoint(diagnostics)
+            and provided.isdisjoint(pairs) and diagnostics & pairs == pending & labels,
+            'Existing provider or missing direct entry diagnostic')
+    for unit in units:
+        name = f"boom_m{unit['UID']}"
+        require(sorted(unit['exports']) == [name, name + '_body'] and unit['complete_COFF_equal']
+                and all(label in provided or label in labels for label in unit['imports']),
+                'Missing original body or unresolved direct import')
+    return fresh
+
+
+def create_direct(parent, request, methods, procedures, *, stop, seed, ordinary, sources, units,
+                  provided, diagnostics, read):
+    """Select a closed batch of direct calls, including previously unreferenced bodies."""
+    previous = read(parent)
+    root, peers = _direct_roots(sources, previous, request, stop, seed)
+    ids = {m['UID'] for m in methods}
+    fresh = _direct_providers(ids, {root, *peers}, units, provided, diagnostics,
+                              set(previous[DIRECT.PATCH.DIAGNOSTICS]))
+    current, combined = DIRECT._selection(previous, parent, request, methods, procedures, ordinary,
+                                         dict(verified=True, retired=[]), set(), set(),
+                                         new_direct_targets=fresh)
+    proof = MIXED.plan(sources, previous, current, request, methods, units, provided, direct_only=True)
+    _reachable(root, proof['calls'], {}, ids, peers=peers)
+    delta = DIRECT.PATCH.SOURCE.source_difference(previous, current)
+    replay = DIRECT.REPLAY.verify(delta, methods, procedures, combined)
+    patch = DIRECT.PATCH.create(parent, current, read=lambda ref: previous if ref == parent else read(ref))
+    return dict(selection=patch, dispatch=proof, replay=replay, new_direct_targets=sorted(fresh),
+                linked=False, executed=False)
 
 
 def create(parent, request, methods, procedures, *, root, ordinary, sources, units,

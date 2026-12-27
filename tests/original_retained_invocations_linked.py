@@ -308,6 +308,50 @@ class SelectedCalls(unittest.TestCase):
             with self.assertRaises(ValueError):
                 L._static_entries(None, {}, [], objects)
 
+    def inherited_final(self):
+        self.classes[4]['access'] = self.raw[4].access = 0x421
+        self.raw[4].methods[0]['access'] = 0x14
+        self.raw[2].parent = 'j/Number'
+        self.classes[2]['name'] = self.raw[2].name = 'other/Caller'
+        self.member['owner'] = self.edge['member']['owner'] = self.raw[2].name
+        self.edge.update(protected_final_receiver=2)
+        self.sources.lookup = lambda loader, name: next(
+            (c for c in self.classes.values() if c['name'] == name and c['origin']['loader'] == loader), None)
+
+    def test_protected_final_inherits_selected_body_across_packages(self):
+        self.inherited_final()
+        self.assertEqual(self.check(('boom_m23', 'boom_m23_body')),
+                         [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
+
+    def test_protected_final_requires_entry_and_body(self):
+        self.inherited_final()
+        for label in ('boom_m23', 'boom_m23_body'):
+            with self.subTest(label=label):
+                self.assertRaises(ValueError, self.check, (label,))
+
+    def test_protected_final_rechecks_declaring_class(self):
+        self.inherited_final()
+        self.raw[2].parent = 'j/Other'
+        self.assertRaises(ValueError, self.check, ('boom_m23', 'boom_m23_body'))
+
+    def test_protected_final_rejects_different_receiver(self):
+        self.inherited_final()
+        self.edge['protected_final_receiver'] = 4
+        self.assertRaises(ValueError, self.check, ('boom_m23', 'boom_m23_body'))
+
+    def test_protected_final_rechecks_flags(self):
+        self.inherited_final()
+        for access in (4, 0x12, 0x1c, 0x34, 0x114, 0x414):
+            with self.subTest(access=access):
+                self.raw[4].methods[0]['access'] = access
+                self.assertRaises(ValueError, self.check, ('boom_m23', 'boom_m23_body'))
+
+    def test_protected_final_cannot_hide_override(self):
+        self.inherited_final()
+        self.raw[2].methods.append(dict(name='value', descriptor='()I', access=4))
+        self.classes[2]['method_ids'].append(9)
+        self.assertRaises(ValueError, self.check, ('boom_m23', 'boom_m23_body'))
+
     def as_superclass_call(self):
         code = bytes.fromhex('2ab70006ac')
         self.classes[2]['access'] = self.raw[2].access = 0x21

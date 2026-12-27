@@ -1,5 +1,6 @@
 """New receiver tables must be complete, reachable and backed by concrete code."""
 from copy import deepcopy
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -8,6 +9,107 @@ import original_direct_selection as direct
 
 
 C = load('original-closed-dispatch-selection')
+
+
+class DirectGroup(unittest.TestCase):
+    def setUp(self):
+        direct.DirectSelection.setUp(self)
+        self.parent.update(selected_dispatch_sites={}, selected_dispatch_tables={}, dispatch_rows_pruned=False)
+        self.methods[1].update(name='delegate', descriptor='()LExample;')
+        self.roots[1].update(name='delegate', descriptor='()LExample;')
+        self.methods[0].update(Code_hex='2ab60001b0', emitted_PCs=[0, 1, 4], assembly_SHA256='one')
+        self.methods[1].update(Code_hex='01b0', emitted_PCs=[0, 1], assembly_SHA256='two')
+        self.stop = dict(verified=True, next_is_original_Java_Code_gap=True, target=deepcopy(self.roots[0]),
+                         actual_build='build', actual_PE='PE', actual_observation='entry')
+        self.edge = dict(PC=1, opcode=182, constant=1, kind='original-code', final_receiver=4,
+                         defining_class=4, target=2, member=dict(name='delegate', descriptor='()LExample;',
+                                                                owner='Example', interface=False))
+        self.request.update(actual_build='build', actual_PE='PE', entry='entry', execution_inferred=False,
+                            calls=[dict(self.edge, caller=1)], pending_interface_targets=[],
+                            virtual_sites=[], verified_interface_calls=[], dispatch_sources=[], additional_virtual_ids=[])
+        self.units = [dict(UID=i, exports=list(self.blocks[i]), imports=['boom_m2'] if i == 1 else [],
+                           complete_COFF_equal=True, assembly=dict(digest=dict(sha256=m['assembly_SHA256'])))
+                      for i, m in enumerate(self.methods, 1)]
+        self.diagnostics = {'boom_m1', 'boom_m9'}
+        self.provided = set()
+
+    def create(self):
+        host = dict(id=4, name='Example', method_ids=[1, 2], origin=self.roots[0]['origin'])
+        sources = SimpleNamespace(classes={4: host})
+
+        def method(sources, cls, slot, selected):
+            return self.roots[slot], None, dict(bytes=bytes.fromhex(self.methods[slot]['Code_hex']))
+
+        with patch.object(C.MIXED.LINK.BATCH, '_method', method), \
+                patch.object(C.MIXED.LINK.BATCH, '_resolve', return_value=(self.edge, (host, 1))):
+            return C.create_direct('base', self.request, self.methods, self.blocks, stop=self.stop, seed={},
+                                   sources=sources, units=self.units, provided=self.provided,
+                                   diagnostics=self.diagnostics, ordinary=self.ordinary,
+                                   read=lambda ref: self.parent)
+
+    def test_local_body_without_a_prior_stop(self):
+        before = deepcopy(self.parent)
+        result = self.create()
+        self.assertEqual(result['new_direct_targets'], [2])
+        self.assertEqual(result['selection']['retired'], ['boom_m1'])
+        self.assertEqual(result['dispatch']['calls'], [dict(caller=1, PC=1, end_PC=4, label='boom_m2')])
+        self.assertFalse(result['linked'] or result['executed'] or result['dispatch']['execution_inferred'])
+        self.assertEqual(self.parent, before)
+
+    def test_previously_pending_dependency_also_requires_retirement(self):
+        self.parent['unprovided_diagnostic_symbols'].insert(1, 'boom_m2')
+        self.diagnostics.add('boom_m2')
+        self.assertRaisesRegex(ValueError, 'incomplete replacements', self.create)
+        self.ordinary['retired'].append(dict(symbol='boom_m2', ordinary_factory=False))
+        self.assertEqual(self.create()['new_direct_targets'], [])
+
+    def test_observation_identity(self):
+        for key in ('actual_build', 'actual_PE', 'entry'):
+            with self.subTest(key=key), patch.dict(self.request, {key: 'changed'}):
+                self.assertRaisesRegex(ValueError, 'observed original', self.create)
+
+    def test_changed_incoming_method(self):
+        self.stop['target']['UID'] = 2
+        self.assertRaisesRegex(ValueError, 'observed original', self.create)
+
+    def test_no_unrelated_helpers(self):
+        self.methods[0].update(Code_hex='01b0', emitted_PCs=[0, 1])
+        self.request['calls'].clear()
+        self.units[0]['imports'].clear()
+        self.assertRaisesRegex(ValueError, 'Unreachable', self.create)
+
+    def test_missing_local_import(self):
+        self.units[0]['imports'].clear()
+        self.assertRaisesRegex(ValueError, 'missing direct import', self.create)
+
+    def test_failed_assembly_comparison(self):
+        self.units[1]['complete_COFF_equal'] = False
+        self.assertRaisesRegex(ValueError, 'original body', self.create)
+
+    def test_original_target_cannot_be_redirected(self):
+        self.request['calls'][0]['target'] = 1
+        self.assertRaisesRegex(ValueError, 'original resolution', self.create)
+
+    def test_no_other_diagnostic_as_provider(self):
+        self.units[1]['imports'].append('boom_m9')
+        self.assertRaisesRegex(ValueError, 'unresolved direct import', self.create)
+
+    def test_existing_definition_cannot_be_replaced(self):
+        for name in ('boom_m2', 'boom_m2_body'):
+            self.provided = {name}
+            self.assertRaisesRegex(ValueError, 'Existing provider', self.create)
+
+    def test_missing_entry_diagnostic(self):
+        self.diagnostics.remove('boom_m1')
+        self.assertRaisesRegex(ValueError, 'entry diagnostic', self.create)
+
+    def test_sibling_replay_is_required(self):
+        self.request['super_predicates'] = dict(methods=[2])
+        with patch.object(C, '_load') as loader:
+            loader.return_value._super_predicates.return_value = None
+            self.assertRaisesRegex(ValueError, 'observed receiver', self.create)
+            loader.return_value._super_predicates.return_value = dict(super_predicates=dict(methods=[3]))
+            self.assertRaisesRegex(ValueError, 'observed receiver', self.create)
 
 
 class ClosedDispatch(unittest.TestCase):
@@ -34,6 +136,36 @@ class ClosedDispatch(unittest.TestCase):
             return C.create('base', self.request, self.methods, self.blocks, root=root,
                             ordinary=self.ordinary, sources=self.sources, units=self.units,
                             provided=self.provided, diagnostics=self.diagnostics, read=lambda _: self.parent)
+
+    def fresh_virtual(self):
+        self.request.update(direct_method_ids=[1], additional_virtual_ids=[2])
+        self.request['dispatch_sources'][0].update(UID=2, status='request', receivers=[7])
+        return C._override_roots(self.sources, self.parent, self.request, 1, None)
+
+    def test_fresh_virtual_dependency_uses_new_table(self):
+        self.assertEqual(self.fresh_virtual(), ((), {2}))
+
+    def test_fresh_virtual_cannot_use_retained_table(self):
+        self.request['virtual_sites'][0]['table_selected'] = True
+        self.assertRaisesRegex(ValueError, 'new virtual dependency', self.fresh_virtual)
+
+    def test_fresh_virtual_requires_the_same_call_position(self):
+        self.request['dispatch_sources'][0]['PC'] += 1
+        self.assertRaisesRegex(ValueError, 'new virtual dependency', self.fresh_virtual)
+
+    def test_fresh_virtual_cannot_replace_root(self):
+        self.fresh_virtual()
+        self.request['additional_virtual_ids'] = [1]
+        self.parent['unprovided_diagnostic_symbols'].remove('boom_m1')
+        self.request['dispatch_sources'][0]['UID'] = 1
+        self.assertRaisesRegex(ValueError, 'new virtual dependency',
+                               C._override_roots, self.sources, self.parent, self.request, 1, None)
+
+    def test_fresh_virtual_requires_a_concrete_receiver(self):
+        self.fresh_virtual()
+        self.request['dispatch_sources'][0]['receivers'] = []
+        self.assertRaisesRegex(ValueError, 'new virtual dependency',
+                               C._override_roots, self.sources, self.parent, self.request, 1, None)
 
     def test_complete_new_table(self):
         prior = deepcopy(self.parent)

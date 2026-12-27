@@ -115,7 +115,9 @@ def selected_calls(sources, previous, methods, edges, provided):
                     and member['interface'] is False, 'Expected a class constructor')
         else:
             require(not edge['member']['name'].startswith('<'), 'Invalid direct method name')
-        actual, pending = BATCH._resolve(sources, selected, cls, raw, op)
+        # Inherited invokevirtual resolution needs the declaring class of
+        # the original method, including its loader and symbolic owner.
+        actual, pending = BATCH._resolve(sources, selected, item, raw, op)
         interface = edge['member']['interface']
         require(not pending and dict(actual, caller=uid) == edge and (static or not interface),
                 'Original declaration or dispatch changed')
@@ -133,7 +135,8 @@ def selected_calls(sources, previous, methods, edges, provided):
                     'Invalid public static interface declaration')
         label = f'boom_m{target}'
         chain = actual.get('superclass_chain')
-        allowed = (9,) if static else (1, 4) if superclass else (1,)
+        protected_final = op['opcode'] == 182 and 'protected_final_receiver' in actual
+        allowed = (9,) if static else (1, 4) if superclass else (4,) if protected_final else (1,)
         require(body and decl['already_selected_Code'] and decl['access'] & 0x50f in allowed
                 and label in provided, 'Missing compiled direct method')
         row = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
@@ -147,6 +150,10 @@ def selected_calls(sources, previous, methods, edges, provided):
         elif constructor:
             require(owner['access'] & 1 and owner['name'] == member['owner'] and decl['name'] == '<init>'
                     and not decl['access'] & ~0x1881, 'Invalid public constructor declaration')
+        elif protected_final:
+            require(actual['protected_final_receiver'] == cls['id'] != owner['id']
+                    and raw.name == edge['member']['owner'] and decl['access'] & 0x30 == 0x10
+                    and label + '_body' in provided, 'Invalid inherited protected final method')
         elif superclass and chain:
             require(len(chain) >= 2 and chain[0] == edge['direct_superclass'] and chain[-1] == owner['id']
                     and raw.parent == edge['member']['owner'] and not decl['access'] & 0x20,

@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 方向轴筛选与附魔台初始化（v1495）
+
+三次无账号 `nogui` 启动均越过了上轮的方向轴筛选。原版在初始化 `EnchantingTableBlock` 时遍历方块坐标，Guava 的 `AbstractIterator.tryToComputeNext` 在字节码偏移 9 调用 `BlockPos$4.computeNext()`，命中诊断 138984。三次分别完成 3,846、3,845、3,846 个类的初始化，随后以 86 退出。服务端尚未就绪，未创建世界。
+
+[批量选择器](../scripts/original-closed-dispatch-selection.py)把三个方向轴的 `test(Object)` 与它们共用的 `test(Direction)` 一次接入原生程序。三个入口替换了旧诊断，共用方法没有旧诊断，必须从原始调用指令证明它可达。[调用校验](../scripts/original-mixed-invocation-plan.py)复核了四个方法的调用目标。链接后逐项核对了三处类型转换和接口表的全部 616 行，其中 184 行来自原始类型，432 行来自运行时生成的类型。当前程序纳入 119,160 个原版方法。
+
+新停点已自动选出返回 `Object` 的桥接方法和返回 `BlockPos` 的实现。两者共 96 字节、56 条字节码指令，已通过一次翻译和两次独立汇编比对。[继承调用校验](../scripts/original-retained-invocations-linked.py)从原始调用者重新解析了 `endOfData()`，确认可以直接调用父类的 `protected final` 实现。另两个虚调用所需的入口已生成，其中一个复用现有分派表。该批次尚未链接或实跑。
+
+本轮通过 744 项针对性测试和 7,348 项回归测试，后者含 27 项新增测试。
+
 ## 方向筛选与批量翻译（v1494）
 
 三次无账号 `nogui` 启动均越过 `MultifaceBlock` 构造函数偏移 37 的 `this::isFaceSupported`。原版在初始化 `Blocks` 时进入流筛选，`ReferencePipeline$2$1.accept` 在偏移 8 调用 `Predicate.test`，命中 `Direction$Axis$1.test(Object)` 的待实现入口。三次均报告诊断 128305，分别完成 3,819、3,821、3,820 个类的初始化，随后以 86 退出。服务端尚未就绪，未创建世界。

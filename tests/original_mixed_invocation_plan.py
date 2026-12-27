@@ -10,6 +10,39 @@ from management_library import load
 M = load('original-mixed-invocation-plan')
 
 
+class DirectOnly(unittest.TestCase):
+    def setUp(self):
+        self.previous = dict(selected_dispatch_tables={'8': 'table'}, selected_dispatch_sites={'entry': 8})
+        self.current = deepcopy(self.previous)
+        self.request = dict(virtual_sites=[], verified_interface_calls=[], dispatch_sources=[],
+                            required_interface_sites=[], required_interface_tables=[], additional_virtual_ids=[],
+                            calls=[dict(kind='original-code'), dict(kind='selected')])
+        self.methods = [dict(bindings=[])]
+
+    def check(self):
+        M._direct_only(self.previous, self.current, self.request, self.methods)
+
+    def test_retained_tables_are_unchanged(self):
+        self.check()
+        for key in self.current:
+            with self.subTest(key=key), patch.dict(self.current, {key: {}}):
+                self.assertRaisesRegex(ValueError, 'Unexpected dispatch', self.check)
+
+    def test_dispatch_work_cannot_be_hidden(self):
+        for key in self.request.keys() - {'calls'}:
+            with self.subTest(key=key), patch.dict(self.request, {key: ['site']}):
+                self.assertRaisesRegex(ValueError, 'Unexpected dispatch', self.check)
+
+    def test_native_and_adapter_calls_do_not_qualify(self):
+        for kind in ('native', 'interface-dispatch', 'virtual-dispatch'):
+            with self.subTest(kind=kind), patch.dict(self.request['calls'][0], kind=kind):
+                self.assertRaisesRegex(ValueError, 'Unexpected dispatch', self.check)
+
+    def test_hidden_binding(self):
+        self.methods[0]['bindings'].append(dict(kind='virtual_dispatch'))
+        self.assertRaisesRegex(ValueError, 'Unexpected dispatch', self.check)
+
+
 class MixedCalls(unittest.TestCase):
     def setUp(self):
         self.method = dict(Class=4, declared_slot=1, Class_SHA256='class', access=4,

@@ -1,4 +1,4 @@
-"""Check direct and dispatched calls in a group that introduces receiver tables.
+"""Check direct and dispatched calls in an original method group.
 
 Resolve from the original class files against the *parent* selection. An
 invocation can then address a new method in the same group, even when its
@@ -144,7 +144,18 @@ def _check_shared(sources, previous, current, request, calls, provided):
                         'Missing implementation for a shared interface receiver')
 
 
-def plan(sources, previous, current, request, methods, units, provided):
+def _direct_only(previous, current, request, methods):
+    """Exclude all pending and emitted dispatch work from a direct group."""
+    require(not any(request[k] for k in ('virtual_sites', 'verified_interface_calls', 'dispatch_sources',
+                                         'required_interface_sites', 'required_interface_tables',
+                                         'additional_virtual_ids'))
+            and all(not m['bindings'] for m in methods)
+            and all(e['kind'] in ('selected', 'original-code') for e in request['calls'])
+            and all(previous[k] == current[k] for k in ('selected_dispatch_sites', 'selected_dispatch_tables')),
+            'Unexpected dispatch or binding in direct group')
+
+
+def plan(sources, previous, current, request, methods, units, provided, *, direct_only=False):
     """Produce input for the existing linked-call verifier, without inferring execution."""
     by_uid = {m['UID']: m for m in methods}
     objects = {u['UID']: u for u in units}
@@ -186,9 +197,13 @@ def plan(sources, previous, current, request, methods, units, provided):
                 local.append(_local(edge, dependency, by_uid, unit['imports']))
     require(not edges, 'Extraneous call position')
     direct = LINK.selected_calls(sources, previous, methods, request['calls'], provided)
-    dispatched = LINK.CALLS.qualify(methods, current, request['calls'], sources=sources)
-    sites, tables = _tables(previous, current, request, dispatched)
-    _check_shared(sources, previous, current, request, dispatched, provided)
+    if direct_only:
+        _direct_only(previous, current, request, methods)
+        dispatched, sites, tables = [], {}, {}
+    else:
+        dispatched = LINK.CALLS.qualify(methods, current, request['calls'], sources=sources)
+        sites, tables = _tables(previous, current, request, dispatched)
+        _check_shared(sources, previous, current, request, dispatched, provided)
     calls = sorted(direct + local + dispatched, key=lambda c: (c['caller'], c['PC']))
     require(len(calls) == len(request['calls']) == len({(c['caller'], c['PC']) for c in calls}),
             'Incomplete original call positions')
