@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过方块朝向属性查表，当前停在 `StateHolder.hasProperty` 检查方块状态时。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过方块状态属性检查，当前停在构造默认方块状态时的 `Map.values()` 调用。
 
 ## 文档
 

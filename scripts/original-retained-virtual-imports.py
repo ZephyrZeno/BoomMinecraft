@@ -120,6 +120,91 @@ def plan(batch, methods, selection, machine):
                 other_missing=sorted(absent - adapters.keys()), linked=False, execution_inferred=False)
 
 
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _check_providers(request, machine, methods, provided):
+    """Check the complete batch before removing any diagnostic entry."""
+    entries = {f'boom_m{m["UID"]}' for m in methods}
+    exports = entries | {name + '_body' for name in entries}
+    labels = {a['label'] for a in request['adapters']}
+    available = set(machine['available_imports'])
+    imports = {name for unit in machine['units'] for name in unit['imports']}
+    targets = {f"boom_m{row['target']}" for table in request['tables'].values()
+               for row in table['rows'] if row['target'] is not None}
+    require(not request['other_missing'] and not machine['diagnostic_imports']
+            and not machine['actual_graph_installed'] and not machine['linked'] and not machine['executed']
+            and set(machine['absent_imports']) == labels and imports == available | labels,
+            'Unresolved imports outside the virtual adapters')
+    require(entries == set(machine['diagnostic_replacements_required'])
+            and len(entries) == len(machine['diagnostic_replacements_required'])
+            and provided.isdisjoint(exports | labels), 'Different diagnostic entries or existing provider')
+    require(available | targets <= provided, 'Missing compiled import or receiver target')
+    return sorted(entries)
+
+
+def _check_adapters(request, dispatch, provided):
+    """Only newly requested sites may introduce code and read-only constraints."""
+    expected = {a['label']: a['table'] for a in request['adapters']}
+    calls = sorted(request['calls'], key=lambda row: (row['caller'], row['PC']))
+    require(calls == [r for r in dispatch['calls'] if 'table' in r]
+            and request['tables'] == dispatch['tables'], 'Different planned calls or retained tables')
+    if not expected:
+        require(not dispatch.get('adapters'), 'Unexpected virtual adapter')
+        return
+    adapters = dispatch['adapters']
+    unit = adapters['unit']
+    data = adapters['ready']['dispatch_data']
+    constraints = {'boom_batch_vconstraints_' + name for name in expected}
+    tables = {'boom_batch_vtable' + str(table) for table in expected.values()}
+    require(set(unit['exports']) == expected.keys() and set(data['exports']) == constraints
+            and set(unit['imports']) == constraints | tables | {'boom_batch_virtual_invoke'}
+            and not data['writable_data'] and not data['receiver_pruning'],
+            'Unexpected adapter code or dispatch data')
+    require(provided.isdisjoint(constraints)
+            and tables | set(data['imports']) | {'boom_batch_virtual_invoke'} <= provided,
+            'Missing runtime dependency or conflicting constraint provider')
+
+
+def prepare_selection(parent, request, machine, *, sources, diagnostics, provided, read, read_assembly):
+    """Stage ordinary methods that delegate through already installed class tables.
+
+    Use the verified demand objects and providers from the current image. Replay
+    every original call against the parent selection before returning any new
+    assembly. Linking, stack guards and actual execution remain separate steps.
+    """
+    previous = read(parent)
+    methods = machine['original_methods']
+    units = machine['units']
+    imports = plan(request, methods, previous, machine)
+    retire = _check_providers(imports, machine, methods, provided)
+    direct = _load('original-direct-selection')
+    packing = _load('original-method-pack')
+    spans = _load('batch-source').procedure_spans
+    writer = _load('original-diagnostic-retirement-source')
+    packed = packing.pack(methods, units, read_assembly, spans)
+    code = packed['assembly']
+    bodies = {name: code[lo:hi] for name, (lo, hi) in spans(code).items()}
+    procedures = {}
+    for method in methods:
+        uid = method['UID']
+        name = f'boom_m{uid}'
+        procedures[uid] = {label: bodies[label] for label in (name, name + '_body')}
+    remaining, inverse = writer.retire(diagnostics, retire, factories=set(), allowed_missing=set())
+    patch, dispatch = direct.create_with_virtuals(
+        parent, request, methods, procedures, ordinary=inverse, sources=sources,
+        units=units, provided=provided, read=lambda ref: previous if ref == parent else read(ref))
+    require(patch['retired'] == retire and not patch['pending'] and not patch['classes']
+            and 'selected_dispatch_tables' not in patch['additions'], 'Unexpected selection changes')
+    _check_adapters(imports, dispatch, provided)
+    return dict(selection=patch, dispatch=dispatch, packed=packed, diagnostics=remaining,
+                retirement=inverse, imports=imports, linked=False, executed=False)
+
+
 def verify_group(request, path, methods, constraints):
     """Match the standalone method imports to a grouped COFF build before PE verification.
 

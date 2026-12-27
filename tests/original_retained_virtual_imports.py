@@ -16,7 +16,7 @@ L = importlib.util.module_from_spec(impl_spec)
 impl_spec.loader.exec_module(L)
 
 
-class VirtualImports(unittest.TestCase):
+class VirtualFixture:
     def setUp(self):
         self.label = 'boom_batch_call_12_7_182'
         self.dispatch = dict(symbolic_owner=12, resolved_owner=6, resolved_index=4,
@@ -53,6 +53,8 @@ class VirtualImports(unittest.TestCase):
     def plan(self):
         return V.plan(self.batch, [self.method], self.selection, self.machine)
 
+
+class VirtualImports(VirtualFixture, unittest.TestCase):
     def test_repeat_needs_one_adapter_and_preserves_errors(self):
         original = deepcopy(self.table)
         result = self.plan()
@@ -252,6 +254,84 @@ class VirtualImports(unittest.TestCase):
                 request['other_missing'].append('absent')
             with self.subTest(edit=edit), self.assertRaises(ValueError):
                 V.verify_group(request, path, methods, data)
+
+
+class StagedVirtuals(VirtualFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.machine.update(available_imports=['other'], absent_imports=[self.label],
+                            diagnostic_replacements_required=['boom_m80'], actual_graph_installed=False)
+        self.request = self.plan()
+        self.constraint = 'boom_batch_vconstraints_' + self.label
+        self.provided = {'other', 'boom_m85', 'boom_m87', 'boom_batch_vtable11',
+                         'boom_batch_virtual_invoke', 'boom_t12'}
+        unit = dict(exports=[self.label], imports=[self.constraint, 'boom_batch_vtable11',
+                                                  'boom_batch_virtual_invoke'])
+        data = dict(exports=[self.constraint], imports=['boom_t12'], writable_data=False, receiver_pruning=False)
+        self.generated = dict(calls=deepcopy(self.request['calls']), tables=deepcopy(self.request['tables']),
+                              adapters=dict(unit=unit, ready=dict(dispatch_data=data)))
+
+    def providers(self, names):
+        return V._check_providers(self.request, self.machine, [self.method], names)
+
+    def test_repeat_uses_one_new_adapter_with_all_overrides(self):
+        self.assertEqual(self.providers(self.provided), ['boom_m80'])
+        V._check_adapters(self.request, self.generated, self.provided)
+
+    def test_no_missing_target_or_import(self):
+        for name in ('other', 'boom_m85', 'boom_m87'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.providers(self.provided - {name})
+
+    def test_no_entry_body_or_adapter_collision(self):
+        for name in ('boom_m80', 'boom_m80_body', self.label):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.providers(self.provided | {name})
+
+    def test_only_requested_diagnostics_can_retire(self):
+        for replacements in ([], ['boom_m85'], ['boom_m80', 'boom_m80']):
+            self.machine['diagnostic_replacements_required'] = replacements
+            with self.subTest(replacements=replacements), self.assertRaises(ValueError):
+                self.providers(self.provided)
+
+    def test_require_runtime_symbols_and_fresh_constraints(self):
+        for name in ('boom_batch_vtable11', 'boom_batch_virtual_invoke', 'boom_t12', self.constraint):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                V._check_adapters(self.request, self.generated, self.provided ^ {name})
+
+    def test_all_pcs_and_error_rows_survive(self):
+        for key in ('calls', 'tables'):
+            generated = deepcopy(self.generated)
+            if key == 'calls':
+                generated['calls'].pop()
+            else:
+                generated['tables']['11']['rows'][-1]['error'] = 2
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                V._check_adapters(self.request, generated, self.provided)
+
+    def test_no_extra_code_or_mutable_constraints(self):
+        for key in ('exports', 'writable_data', 'receiver_pruning'):
+            generated = deepcopy(self.generated)
+            if key == 'exports':
+                generated['adapters']['unit']['exports'].append('extra')
+            else:
+                generated['adapters']['ready']['dispatch_data'][key] = True
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                V._check_adapters(self.request, generated, self.provided)
+
+    def test_installed_sites_require_no_new_dispatch(self):
+        self.selection['selected_dispatch_sites'][self.label] = dict(table=11, dispatch=self.dispatch,
+                                                                     caller_methods=[80])
+        for site in self.batch['virtual_sites']:
+            site['site_selected'] = True
+        self.machine.update(absent_imports=[], available_imports=['other', self.label])
+        self.request = self.plan()
+        provided = self.provided | {self.label}
+        self.assertEqual(self.providers(provided), ['boom_m80'])
+        with self.assertRaises(ValueError):
+            V._check_adapters(self.request, self.generated, provided)
+        del self.generated['adapters']
+        V._check_adapters(self.request, self.generated, provided)
 
 
 if __name__ == '__main__':
