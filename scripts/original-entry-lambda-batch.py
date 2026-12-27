@@ -728,7 +728,7 @@ def compile_batch(stop, batch, *, report, observation, receipt, owner, assembly,
     rows = D.REPLAY._verified_rows(actual, batch)
     require(rows == plan['compiler_requests'], 'Implementation requests differ from original Code')
     replay = plan
-    if prefetch_initializers and len(actual['failures']) > 1:
+    if prefetch_initializers:
         lookahead = _load('original-entry-callback-lookahead')
         replay = lookahead.initializer_batch(D, STATIC.C, sources, selection, actual, plan, assembly, max_methods)
     result = D.REPLAY._compile_rows(replay['compiler_requests'], **compiler_options)

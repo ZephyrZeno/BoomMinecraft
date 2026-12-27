@@ -1,7 +1,8 @@
 """Precompile Java bodies referenced beyond verified initialization stops.
 
 A future factory instruction is a source dependency, not an observed call.
-Factory implementations must be exact declarations in the caller's class.
+Factory implementations use exact declarations. An adjacent virtual operator
+may contribute an unbound declaration in the same package and source archive.
 Retained virtual calls have a separate receiver-table check.
 No class, bootstrap adapter, dispatch choice or diagnostic is installed here.
 """
@@ -175,19 +176,96 @@ def _later_classes(diag, sources, selected, failure):
         yield cls, op['pc']
 
 
+def _adjacent_operator(diag, constants, sources, selection, stop, pending):
+    """Find an unbound binary operator immediately following a verified factory.
+
+    The declaration is useful for compilation even when a subclass may override
+    it. Receiver selection remains the responsibility of the virtual call.
+    """
+    caller = stop.get('caller')
+    if not caller or not pending:
+        return None
+    root, op = caller['original'], caller['operation']
+    host = sources.classes[root['ClassID']]
+    origin = host['origin']
+    if (op['opcode'] != 186 or origin.get('generated') or origin.get('transformed')
+            or origin['loader'] != 'vanilla-application' or not origin.get('source_id')):
+        return None
+    selected = selection['selected_methods']
+    uid = root['UID']
+    diag.require(host['method_ids'].count(uid) == 1, 'Ambiguous factory caller')
+    actual, raw, body = diag.CODE._method(sources, host, host['method_ids'].index(uid), selected)
+    diag.require(root == actual and actual['already_selected_Code'] and body
+                 and (uid, op['pc']) == (stop['site']['UID'], stop['site']['PC']),
+                 'Changed factory caller or stop')
+    ops = iter(diag.CODE.IR.stream(body['bytes']))
+    diag.require(next((o for o in ops if o['pc'] == op['pc']), None) == op,
+                 'Changed factory instruction')
+    peer = next(ops, None)
+    if not peer or peer['opcode'] != 186:
+        return None
+    cp, pc = peer['operand']['Constant'], peer['pc']
+    label = f"boom_batch_call_{host['id']}_{cp}_186"
+    if label not in pending or cp == op['operand']['Constant']:
+        return None
+    diag.require(pc == op['next'] and body['bytes'][pc:peer['next']] == b'\xba' + cp.to_bytes(2, 'big') + bytes(2)
+                 and label not in selection['selected_function_sha256'], 'Invalid adjacent factory')
+    symbol = raw.symbol(cp)['InvokeDynamic']
+    if (symbol['name'] != 'apply' or symbol['descriptor'] != '()Ljava/util/function/BinaryOperator;'
+            or symbol['bootstrap'] != dict(reference_kind=6, owner=constants.BOOTSTRAP, name='metafactory',
+                                           descriptor=constants.DESCRIPTOR, interface=False)):
+        return None
+    args = symbol['arguments']
+    if (len(args) != 3 or not all(type(i) is int and 0 < i < len(raw.cp) and raw.cp[i] for i in args)
+            or tuple(raw.cp[i][0] for i in args) != (16, 15, 16)):
+        return None
+    member = constants.handle(raw, args[1])
+    name = member['owner']
+    ref = 'L' + name + ';'
+    if (member['reference_kind'] != 5 or member['interface'] or member['name'].startswith('<')
+            or name.startswith('[') or name.rpartition('/')[0] != host['name'].rpartition('/')[0]
+            or member['descriptor'] != f'({ref}){ref}'
+            or constants.method_type(raw, args[0]) != '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'
+            or constants.method_type(raw, args[2]) != f'({ref}{ref}){ref}'):
+        return None
+    cls = sources.lookup(origin['loader'], name)
+    if not cls or cls['access'] & 0x200:
+        return None
+    other = cls['origin']
+    if (other.get('generated') or other.get('transformed') or other['loader'] != origin['loader']
+            or other.get('source_id') != origin['source_id']):
+        return None
+    diag.require(cls['name'] == name and sources.classes[cls['id']] == cls, 'Operator class lookup changed')
+    slots = [i for i, m in enumerate(sources.raw(cls).methods)
+             if (m['name'], m['descriptor']) == (member['name'], member['descriptor'])]
+    if len(slots) != 1:
+        return None
+    target, _, code = diag.CODE._method(sources, cls, slots[0], selected)
+    if not code or target['access'] & 0x50a or target['already_selected_Code']:
+        return None
+    return dict(label=label, source=host['id'], method=uid, PC=pc, after_PC=op['pc'],
+                target=target, observed=False, virtual_declaration=True, dispatch_resolved=False)
+
+
 def initializer_batch(diag, constants, sources, selection, stop, request, assembly, limit):
     """Append original callback bodies only. The observed factory plan stays separate."""
     direct = diag.REPLAY._verified_rows(stop, request)
     diag.require(direct == request['compiler_requests'] and len(direct) <= limit <= diag.REPLAY.MAX_REQUESTS,
                  'Changed factory demand or invalid method budget')
-    if len(direct) == limit or len(stop['failures']) < 2:
+    if len(direct) == limit:
         return request
     selected = selection['selected_methods']
-    pending = set(selection['unprovided_diagnostic_symbols'])
+    pending = set(selection.get('unprovided_diagnostic_symbols', ()))
+    adjacent = _adjacent_operator(diag, constants, sources, selection, stop, pending)
+    if adjacent is None and len(stop['failures']) < 2:
+        return request
     # Selection can still list symbols whose diagnostic stubs have already been retired.
     active = {m[1] for m in diag.STUBS.STUB.finditer(assembly) if m[1].endswith('_186') and m[1] in pending}
     visited, sites, extra = set(), {}, {}
     scheduled = {r['method_id'] for r in direct}
+    if adjacent and adjacent['label'] in active and adjacent['target']['UID'] not in scheduled:
+        sites[adjacent['label']] = adjacent
+        extra[adjacent['target']['UID']] = adjacent['target']
     for failure in stop['failures']:
         if failure['depth'] >= stop['site']['depth']:
             continue

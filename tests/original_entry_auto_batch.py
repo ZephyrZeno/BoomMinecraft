@@ -786,6 +786,128 @@ class ClassDependencies(unittest.TestCase):
             self.compile()
 
 
+class AdjacentOperator(unittest.TestCase):
+    def setUp(self):
+        self.module = M._load('original-entry-callback-lookahead')
+        self.diag = M.LAMBDA.D
+        self.constants = M.LAMBDA.STATIC.C
+        origin = dict(loader='vanilla-application', source_id='app.jar', sha256='a' * 64)
+        self.host = dict(id=0, name='p/Host', access=1, method_ids=[10, 11], origin=origin)
+        self.peer = dict(id=1, name='p/Box', access=1, method_ids=[20], origin=dict(origin, sha256='b' * 64))
+        self.classes = [self.host, self.peer]
+        self.code = bytes.fromhex('ba00080000 ba00090000 57 57 b1')
+        bootstrap = dict(reference_kind=6, owner=self.constants.BOOTSTRAP, name='metafactory',
+                         descriptor=self.constants.DESCRIPTOR, interface=False)
+        self.symbol = dict(name='apply', descriptor='()Ljava/util/function/BinaryOperator;',
+                           bootstrap=bootstrap, arguments=[1, 2, 3])
+        self.member = dict(owner='p/Box', name='merge', descriptor='(Lp/Box;)Lp/Box;', interface=False)
+        self.decl = dict(name='merge', descriptor=self.member['descriptor'], access=0)
+        self.types = {6: '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', 7: '(Lp/Box;Lp/Box;)Lp/Box;'}
+        self.cp = [None, (16, 6), (15, (5, 4)), (16, 7), (10, (5, 6))]
+        self.label = 'boom_batch_call_0_9_186'
+        self.assembly = lambdas.stub(55, 9)
+        selected = {'10': dict(class_id=0, name='run', descriptor='()V', source_sha256='a' * 64,
+                               code_sha256=sha256(self.code).hexdigest())}
+        self.selection = dict(unprovided_diagnostic_symbols=[self.label], selected_function_sha256={},
+                              selected_methods=selected)
+        caller = self.diag.CODE._method(self, self.host, 0, selected)[0]
+        site = dict(class_id=0, UID=10, PC=0, depth=3)
+        instruction = next(iter(self.diag.CODE.IR.stream(self.code)))
+        self.stop = dict(verified=True, actual_build='image', actual_PE='pe', actual_observation='run',
+                         failures=[site], site=site, caller=dict(original=caller, operation=instruction))
+        target = self.diag.CODE._method(self, self.host, 1, selected)[0]
+        self.request = dict(verified=True, source_only=True, actual_build='image', actual_PE='pe', entry='run',
+                            calls=[], deferred_UIDs=[], dispatch_rows_pruned=False, compiled=False, linked=False,
+                            executed=False, execution_inferred=False, actual_graph_installed=False,
+                            original_method_roots=[dict(target, loader=origin['loader'], owner='p/Host')])
+        self.request['compiler_requests'] = self.diag.REPLAY._verified_rows(self.stop, self.request)
+
+    def raw(self, cls):
+        methods = ([dict(name='run', descriptor='()V', access=9), dict(name='body', descriptor='()V', access=10)]
+                   if cls is self.host else [self.decl])
+        return SimpleNamespace(name=cls['name'], access=cls['access'], methods=methods, cp=self.cp,
+                               code=lambda m: dict(bytes=self.code if m['name'] == 'run' else
+                                                   b'\xb1' if m['name'] == 'body' else b'\x2a\xb0'),
+                               member=lambda i: self.member, symbol=lambda i: dict(InvokeDynamic=self.symbol),
+                               text=self.types.__getitem__)
+
+    def lookup(self, loader, name):
+        return self.peer if name == self.peer['name'] else None
+
+    def expand(self, limit=2):
+        before = deepcopy((self.selection, self.request, self.stop))
+        result = self.module.initializer_batch(self.diag, self.constants, self, self.selection,
+                                               self.stop, self.request, self.assembly, limit)
+        self.assertEqual((self.selection, self.request, self.stop), before)
+        return result
+
+    def test_prefetches_declaration_without_choosing_receiver(self):
+        batch = self.expand()
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [11, 20])
+        self.assertEqual(batch['demand_count'], 1)
+        self.assertEqual(batch['prefetched_method_ids'], [20])
+        site, = batch['lookahead_sites']
+        self.assertEqual((site['PC'], site['after_PC'], site['label']), (5, 0, self.label))
+        self.assertTrue(site['virtual_declaration'] and batch['speculative_methods_only'])
+        self.assertFalse(site['dispatch_resolved'] or site['observed'] or batch['execution_inferred'])
+
+    def test_respects_method_and_byte_limits(self):
+        self.assertIs(self.expand(limit=1), self.request)
+        with patch.object(self.diag.REPLAY, 'MAX_REQUEST_BYTES', 450):
+            self.assertIs(self.expand(), self.request)
+
+    def test_requires_pending_canonical_stub(self):
+        self.assembly = lambdas.stub(56, 8)
+        self.assertIs(self.expand(), self.request)
+        self.assembly = lambdas.stub(55, 9)
+        self.selection['unprovided_diagnostic_symbols'].clear()
+        self.assertIs(self.expand(), self.request)
+
+    def test_checks_original_instruction(self):
+        self.stop['caller']['operation']['next'] += 1
+        self.assertRaises(ValueError, self.expand)
+
+    def test_skips_selected_method(self):
+        self.selection['selected_methods']['20'] = dict(class_id=1, name='merge', descriptor=self.decl['descriptor'],
+                                                       source_sha256='b' * 64, code_sha256=sha256(b'\x2a\xb0').hexdigest())
+        self.assertIs(self.expand(), self.request)
+
+    def test_unsupported_member_or_handle(self):
+        for flags in (2, 8):
+            self.decl['access'] = flags
+            self.assertIs(self.expand(), self.request)
+        self.decl['access'] = 0
+        self.cp[2] = (15, (6, 4))
+        self.assertIs(self.expand(), self.request)
+
+    def test_rejects_captures_and_other_bootstraps(self):
+        self.symbol['descriptor'] = '(Lp/Box;)Ljava/util/function/BinaryOperator;'
+        self.assertIs(self.expand(), self.request)
+        self.symbol['descriptor'] = '()Ljava/util/function/BinaryOperator;'
+        self.symbol['bootstrap']['name'] = 'altMetafactory'
+        self.assertIs(self.expand(), self.request)
+
+    def test_requires_matching_method_types(self):
+        self.types[7] = '(Lp/Box;)Lp/Box;'
+        self.assertIs(self.expand(), self.request)
+        self.types[7] = '(Lp/Box;Lp/Box;)Lp/Box;'
+        self.types[6] = '(Ljava/lang/Object;)Ljava/lang/Object;'
+        self.assertIs(self.expand(), self.request)
+
+    def test_requires_same_package_and_untransformed_source(self):
+        origin = self.peer['origin']
+        for change in (dict(transformed=True), dict(generated=True), dict(loader='other'), dict(source_id='mod.jar')):
+            with patch.dict(origin, change):
+                self.assertIs(self.expand(), self.request)
+        with patch.dict(self.peer, name='q/Box'), patch.dict(self.member, owner='q/Box', descriptor='(Lq/Box;)Lq/Box;'):
+            self.types[7] = '(Lq/Box;Lq/Box;)Lq/Box;'
+            self.assertIs(self.expand(), self.request)
+
+    def test_ambiguous_selected_label(self):
+        self.selection['selected_function_sha256'][self.label] = 'c' * 64
+        self.assertRaises(ValueError, self.expand)
+
+
 class InitializerLookahead(unittest.TestCase):
     """An outer initializer refers twice to a later class with a pending factory."""
 
