@@ -1,7 +1,7 @@
 """Original public and lookup-class REF8 constructors with complete shared-CP provenance.
 
-This build-time profile accepts zero captures and up to fifteen reference
-arguments, private int constructors or public (boolean, reference) constructors.
+This build-time profile accepts zero captures and up to fifteen arguments.
+Primitive parameters require an exact supported SAM and wrapper conversion.
 It preserves original access, module, loader, Class and Code checks.
 No identities are allocated and no game graph is admitted here.
 """
@@ -30,12 +30,15 @@ require = C.require
 RULE = 'normal-lambda-public-reference-constructor-cohort-v1'
 PRIVATE_RULE = 'normal-lambda-own-private-reference-constructor-v1'
 LOOKUP_RULE = 'normal-lambda-own-package-or-protected-reference-constructor-v1'
+LOOKUP_REF_INT_REF_RULE = 'normal-lambda-own-reference-integer-reference-constructor-v1'
+LOOKUP_RULES = (LOOKUP_RULE, LOOKUP_REF_INT_REF_RULE)
+FUNCTION3 = 'com/mojang/datafixers/util/Function3'
 PRIVATE_INT_RULE = 'normal-lambda-own-private-integer-constructor-v1'
 PUBLIC_BOOLEAN_RULE = 'normal-lambda-public-boolean-reference-constructor-v1'
 PUBLIC_REF_INT_RULE = 'normal-lambda-public-reference-integer-constructor-v1'
 PUBLIC_INT_FUNCTION_RULE = 'normal-lambda-public-int-function-constructor-v1'
 PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE)
-UNBOX_RULES = (PRIVATE_INT_RULE, *PUBLIC_UNBOX_RULES)
+UNBOX_RULES = (PRIVATE_INT_RULE, LOOKUP_REF_INT_REF_RULE, *PUBLIC_UNBOX_RULES)
 RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE, PUBLIC_INT_FUNCTION_RULE, *UNBOX_RULES)
 PRIVATE_RULES = (PRIVATE_RULE, PRIVATE_INT_RULE)
 INTEGER = 'Ljava/lang/Integer;'
@@ -106,7 +109,11 @@ _int_function_site, INT_FUNCTION_INVERSE = BASE.project(BASE.PUBLIC.instance_sit
 ], dict(RULE=PUBLIC_INT_FUNCTION_RULE, ordinary_constructor=ordinary_constructor))
 
 
-def _public_arguments(rule, erased, actual, declared):
+def _mixed_arguments(rule, erased, actual, declared):
+    if rule == LOOKUP_REF_INT_REF_RULE:
+        return (len(declared) == 3 and erased == [OBJECT] * 3
+                and C.reference(declared[0]) and declared[1] == 'I' and C.reference(declared[2])
+                and actual == [declared[0], INTEGER, declared[2]])
     if len(declared) != 2 or erased != [OBJECT, OBJECT]:
         return False
     first, second = declared
@@ -116,19 +123,24 @@ def _public_arguments(rule, erased, actual, declared):
             and actual == [first, INTEGER])
 
 
-def _public_unboxing_site(rule):
-    # Only the original reference operand participates in loader constraints.
-    return BASE.project(BASE.PUBLIC.instance_site, _edits + [
+def _mixed_unboxing_edits():
+    # Only references participate in loader constraints.
+    return [
         ("require(all(reference(v) for v in captures+sam_args+dynamic_args+target_args),'reference_parameters_only')",
-         "require(not captures and public_arguments(RULE,sam_args,dynamic_args,target_args),"
-         " 'Expected an exact wrapper and reference pair')"),
+         "require(not captures and mixed_arguments(RULE,sam_args,dynamic_args,target_args),"
+         " 'Expected exact wrapper and reference arguments')"),
         ("require(all(sources.assignable(loader,t,a) for t,a in zip(dynamic_args,target_args[len(captures):])),\n"
          "        'instantiated_argument_must_widen_to_implementation')",
          "require(all(t==a for t,a in zip(dynamic_args,target_args) if reference(a)), 'Reference argument mismatch')"),
         ('loader_constraints=reference_loader_constraints(sources,cls,target_cls,target_args,target_result)',
          'loader_constraints=reference_loader_constraints(sources,cls,target_cls,'
          '[a for a in target_args if reference(a)],target_result)'),
-    ], dict(RULE=rule, ordinary_constructor=ordinary_constructor, public_arguments=_public_arguments))
+    ]
+
+
+def _public_unboxing_site(rule):
+    return BASE.project(BASE.PUBLIC.instance_site, _edits + _mixed_unboxing_edits(),
+                        dict(RULE=rule, ordinary_constructor=ordinary_constructor, mixed_arguments=_mixed_arguments))
 
 
 _boolean_site, BOOLEAN_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_BOOLEAN_RULE)
@@ -137,7 +149,7 @@ _ref_int_site, REF_INT_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_REF_INT_RUL
 
 # Resolve access from the original declaration before selecting the reader.
 def _own_site(rule, check):
-    extra = []
+    extra = _mixed_unboxing_edits() if rule == LOOKUP_REF_INT_REF_RULE else []
     if rule == PRIVATE_INT_RULE:
         # Keep the constructor reader's access, occurrence and loader checks.
         # No reference widening rule may silently accept a primitive.
@@ -157,11 +169,12 @@ def _own_site(rule, check):
          "require(target_cls['id']==cls['id'], 'Constructor lookup class mismatch')"),
         ('ordinary_target=ordinary_constructor(sources,target_cls,target_member)',
          'ordinary_target=own_constructor(sources,cls,target_cls,target_member)'),
-    ], dict(RULE=rule, own_constructor=check, INTEGER=INTEGER, OBJECT=OBJECT))
+    ], dict(RULE=rule, own_constructor=check, INTEGER=INTEGER, OBJECT=OBJECT, mixed_arguments=_mixed_arguments))
 
 
 _private_site, PRIVATE_SOURCE_INVERSE = _own_site(PRIVATE_RULE, private_constructor)
 _lookup_site, LOOKUP_SOURCE_INVERSE = _own_site(LOOKUP_RULE, lookup_constructor)
+_lookup_mixed_site, LOOKUP_MIXED_SOURCE_INVERSE = _own_site(LOOKUP_REF_INT_REF_RULE, lookup_constructor)
 _int_site, INT_SOURCE_INVERSE = _own_site(PRIVATE_INT_RULE, private_constructor)
 
 
@@ -184,7 +197,7 @@ def unbox_arguments(plan):
     """Return one-based SAM argument positions in evaluation order."""
     if plan['rule'] == PRIVATE_INT_RULE:
         return tuple(range(1, len(plan['sam_arguments']) + 1))
-    if plan['rule'] == PUBLIC_REF_INT_RULE:
+    if plan['rule'] in (PUBLIC_REF_INT_RULE, LOOKUP_REF_INT_REF_RULE):
         return (2,)
     return (1,) if plan['rule'] == PUBLIC_BOOLEAN_RULE else ()
 
@@ -207,11 +220,13 @@ def conversion_shape(plan):
         unbox = adapter['member']
         origin = adapter['ordinary_target']
         args = plan['implementation_arguments']
-        if plan['rule'] in PUBLIC_UNBOX_RULES:
-            if not (_public_arguments(plan['rule'], plan['sam_arguments'], plan['instantiated_arguments'], args)
-                    and plan['interface']['name'] == 'java/util/function/BiFunction'
+        if plan['rule'] in PUBLIC_UNBOX_RULES or plan['rule'] == LOOKUP_REF_INT_REF_RULE:
+            lookup = plan['rule'] == LOOKUP_REF_INT_REF_RULE
+            interface = FUNCTION3 if lookup else 'java/util/function/BiFunction'
+            if not (_mixed_arguments(plan['rule'], plan['sam_arguments'], plan['instantiated_arguments'], args)
+                    and plan['interface']['name'] == interface and not plan['captures']
                     and plan['sam_name'] == 'apply' and plan['sam_result'] == OBJECT
-                    and plan['implementation_member']['access'] & 7 == 1):
+                    and plan['implementation_member']['access'] & 7 in ((0, 4) if lookup else (1,))):
                 return False
         if plan['rule'] == PUBLIC_BOOLEAN_RULE:
             expected = ('java/lang/Boolean', 'booleanValue', '()Z')
@@ -257,6 +272,10 @@ def site(sources, host, constant, *, private=False, lookup=False):
     descriptor = C.handle(raw, args[1])['descriptor']
     if private and re.fullmatch(r'\(I{1,15}\)V', descriptor):
         reader = _int_site
+    elif lookup:
+        declared, _ = C.P.signature(descriptor)
+        if len(declared) == 3 and declared[1] == 'I':
+            reader = _lookup_mixed_site
     elif not private and not lookup and descriptor.startswith('(Z'):
         reader = _boolean_site
     elif not private and not lookup and descriptor == '(I)V':
@@ -311,7 +330,7 @@ def verify_contract(sources, plan):
     rows = instructions(plan)
     host = sources.classes[plan['host']['class_id']]
     require(site(sources, host, plan['constant'], private=plan['rule'] in PRIVATE_RULES,
-                 lookup=plan['rule'] == LOOKUP_RULE) == plan,
+                 lookup=plan['rule'] in LOOKUP_RULES) == plan,
             'Original constructor Class/bootstrap/Code-PC contract differs')
     return rows
 

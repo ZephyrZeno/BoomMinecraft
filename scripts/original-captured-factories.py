@@ -242,11 +242,11 @@ def reference_constructor(plan):
         owner = 'L' + handle['owner'] + ';'
         args, result = M.C.P.signature(handle['descriptor'])
         erased, actual = plan['sam_arguments'], plan['instantiated_arguments']
-        if ('lookup_access' in plan) != (plan['rule'] == CTOR.F.LOOKUP_RULE):
+        if ('lookup_access' in plan) != (plan['rule'] in CTOR.F.LOOKUP_RULES):
             return False
         if ('private_access' in plan) != (plan['rule'] in CTOR.F.PRIVATE_RULES):
             return False
-        if plan['rule'] == CTOR.F.LOOKUP_RULE:
+        if plan['rule'] in CTOR.F.LOOKUP_RULES:
             origin = host['origin']
             if not (plan['access_proof'] == CTOR.F.LOOKUP_ACCESS and member['access'] & 7 in (0, 4)
                     and host['class_id'] == member['class_id'] and host['name'] == member['owner']
@@ -483,6 +483,7 @@ def _counts(records):
         runtime = _runtime(record['contract'])
         counts['box_integer_REF5' if INTEGER.virtual(record['contract']) else
                'unbox_integer_REF6' if runtime is INTEGER.F else
+               'lookup_mixed_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_REF_INT_REF_RULE else
                'lookup_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_RULE else
                'private_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_INT_RULE else
                'public_int_function_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_INT_FUNCTION_RULE else

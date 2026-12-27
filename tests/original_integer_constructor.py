@@ -204,6 +204,96 @@ class ReferenceIntegerConstructor(unittest.TestCase):
         self.assertNotIn(' cmp QWORD PTR [rsp+368],0', code)
 
 
+def lookup_integer_factory(access=4):
+    plan = fixture(3)
+    del plan['private_access']
+    first, last = 'Lsample/Options;', 'Lsample/Properties;'
+    args = [first, 'I', last]
+    descriptor = '(' + ''.join(args) + ')V'
+    host = plan['host']
+    plan.update(rule=F.LOOKUP_REF_INT_REF_RULE, access_proof=F.LOOKUP_ACCESS,
+                lookup_access=dict(host, method=23, access=access),
+                instantiated_arguments=[first, INTEGER, last], implementation_arguments=args,
+                instantiated_descriptor='(' + first + INTEGER + last + ')' + VALUE,
+                factory_descriptor='()L' + F.FUNCTION3 + ';')
+    plan['interface']['name'] = F.FUNCTION3
+    plan['implementation']['descriptor'] = descriptor
+    plan['implementation_member'].update(access=access, descriptor=descriptor)
+    plan['invocation'].update(declared_arguments=args, effective_arguments=[VALUE, *args])
+    return plan
+
+
+class LookupIntegerConstructor(unittest.TestCase):
+    def test_own_nonpublic_constructor_retains_both_methods(self):
+        for access in (0, 4):
+            with self.subTest(access=access):
+                plan = lookup_integer_factory(access)
+                self.assertTrue(CAP.reference_constructor(plan))
+                self.assertEqual(F.unbox_arguments(plan), (2,))
+                self.assertEqual(ENTRY.retained_methods(plan), [23, 11])
+
+    def test_generated_reference_casts_straddle_single_unbox(self):
+        plan = lookup_integer_factory()
+        blob = F.generated_class(plan)
+        self.assertTrue(R.semantics(blob, plan)['verified'])
+        raw = F.C.I.Source(blob)
+        ops = list(F.C.I.stream(raw.code(raw.methods[2])['bytes']))
+        self.assertEqual([op['opcode'] for op in ops], [187, 89, 25, 192, 25, 192, 182, 25, 192, 183, 176])
+        self.assertEqual([raw.class_name(op['operand']['Constant']) for op in ops if op['opcode'] == 192],
+                         ['sample/Options', 'java/lang/Integer', 'sample/Properties'])
+        self.assertEqual([raw.member(op['operand']['Constant'])['name'] for op in ops
+                          if op['opcode'] in (182, 183)], ['intValue', '<init>'])
+
+    def test_reject_different_lookup_or_access(self):
+        for access in (1, 2):
+            self.assertFalse(CAP.reference_constructor(lookup_integer_factory(access)))
+        for field, value in (('method', 12), ('class_id', 8), ('access', 0)):
+            plan = lookup_integer_factory()
+            plan['lookup_access'][field] = value
+            self.assertFalse(CAP.reference_constructor(plan))
+        plan = lookup_integer_factory()
+        plan['host']['class_id'] = 8
+        self.assertFalse(CAP.reference_constructor(plan))
+
+    def test_reject_different_wrapper_position_and_reference_order(self):
+        for args in ([INTEGER, 'Lsample/Options;', 'Lsample/Properties;'],
+                     ['Lsample/Properties;', INTEGER, 'Lsample/Options;'],
+                     ['Lsample/Options;', 'Ljava/lang/Long;', 'Lsample/Properties;']):
+            plan = lookup_integer_factory()
+            plan.update(instantiated_arguments=args, instantiated_descriptor='(' + ''.join(args) + ')' + VALUE)
+            self.assertFalse(CAP.reference_constructor(plan))
+
+    def test_reject_other_factory_or_wrapper_identity(self):
+        plan = lookup_integer_factory()
+        plan['interface']['name'] = 'sample/Factory'
+        plan['factory_descriptor'] = '()Lsample/Factory;'
+        self.assertFalse(CAP.reference_constructor(plan))
+        for key, value in (('loader', 'app'), ('method', 23), ('name', 'longValue')):
+            plan = lookup_integer_factory()
+            plan['constructor_unbox']['member'][key] = value
+            self.assertFalse(CAP.reference_constructor(plan))
+
+    def test_assembly_preserves_both_references_and_sign_extends_middle_argument(self):
+        from unittest.mock import patch
+        plan = lookup_integer_factory()
+        raw = F.C.I.Source(F.generated_class(plan))
+        wrapper = plan['constructor_unbox']['member']
+        target = plan['implementation_member']
+        classes = {m['owner']: dict(id=m['class_id'], name=m['owner'], access=17) for m in [wrapper, target]}
+        for cid, name in enumerate(('sample/Options', 'sample/Properties'), 8):
+            classes[name] = dict(id=cid, name=name, access=1)
+        sources = SimpleNamespace(lookup=lambda loader, name: classes[name], ty=lambda loader, desc: classes[desc[1:-1]])
+        record = dict(contract=plan, methods=[{}, {}, dict(id=42)])
+        with patch.object(F.C, 'source_member', side_effect=[wrapper, target]):
+            code, proof = ASM.lower(record, sources, raw, raw.code(raw.methods[2])['bytes'])
+        self.assertEqual([row['PC'] for row in proof['original_calls']], [14, 22])
+        self.assertEqual(code.count(' call boom_m11\n'), 1)
+        self.assertIn(' cmp QWORD PTR [rsp+376],0\n je lambda_m42_null', code)
+        self.assertIn(' movsxd rax,eax\n mov QWORD PTR [rsp+376],rax', code)
+        for src, dest in ((368, 72), (376, 80), (384, 88)):
+            self.assertIn(f' mov rax,QWORD PTR [rsp+{src}]\n mov QWORD PTR [rsp+{dest}],rax', code)
+
+
 def int_function_factory():
     plan = fixture(1)
     del plan['constructor_unbox'], plan['private_access']

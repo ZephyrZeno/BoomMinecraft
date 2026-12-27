@@ -312,22 +312,32 @@ def _narrowing_consumer(plan):
             and plan['instantiated_arguments'] != plan['sam_arguments'])
 
 
+def _captured_to_int(plan):
+    return (plan.get('interface', {}).get('name') == 'java/util/function/ToIntFunction'
+            and plan.get('captures') == ['I'] and META.M.STATIC.F.exact_callback(plan)
+            and plan['instantiated_arguments'] != plan['sam_arguments'])
+
+
 def narrowing_consumers(sources, records, normal):
     """Bind the erased accept(Object) cast in the host loader, including array descriptors."""
-    consumers = []
+    return _narrowing_sites(sources, records, normal, _narrowing_consumer)
+
+
+def _narrowing_sites(sources, records, normal, matches):
+    sites = []
     for record in records:
         plan = record['contract']
-        if not _narrowing_consumer(plan):
+        if not matches(plan):
             continue
         arg, = plan['instantiated_arguments']
         resolved = sources.ty(plan['host']['origin']['loader'], arg)
         types = normal['per_record'][str(record['type_id'])]['type_ids']
-        require(resolved and types.get(arg) == resolved['id'], 'Consumer argument type differs from metadata')
+        require(resolved and types.get(arg) == resolved['id'], 'Callback argument type differs from metadata')
         bindings = _static_bindings(sources, plan)
         name = arg if arg.startswith('[') else arg[1:-1]
-        require(bindings.setdefault(name, resolved['id']) == resolved['id'], 'Inconsistent Consumer class binding')
-        consumers.append(dict(record=record, bindings=bindings, argument_type=resolved['id']))
-    return consumers
+        require(bindings.setdefault(name, resolved['id']) == resolved['id'], 'Inconsistent callback class binding')
+        sites.append(dict(record=record, bindings=bindings, argument_type=resolved['id']))
+    return sites
 
 
 def project(sources, records, normal, selection, changes, inherited, before, after):
@@ -389,6 +399,9 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
     consumers = narrowing_consumers(sources, records, normal)
     if consumers:
         result['narrowing_consumers'] = consumers
+    functions = _narrowing_sites(sources, records, normal, _captured_to_int)
+    if functions:
+        result['captured_to_int'] = functions
     return result
 
 
@@ -399,6 +412,14 @@ def expand_paths(original, plan):
     for spec in plan.get('integer_conversions', ()):
         symbols.update((spec['cast'], spec['initialize'], spec['first'], spec['second'], 'boom_heap_ptr',
                         'boom_heap_contains', 'boom_runtime_type_map', 'boom_runtime_cast', 'boom_class_ensure32'))
+    for spec in plan.get('captured_to_int', ()):
+        record = spec['record']
+        symbols.update(('boom_heap_ptr', 'boom_heap_contains', 'boom_runtime_type_map', 'boom_runtime_cast',
+                        'boom_class_ensure32', 'boom_trace_pool', 'boom_trace_leave',
+                        'boom_t' + str(spec['argument_type']), 'boom_layout' + str(record['type_id']),
+                        'boom_class' + str(record['contract']['implementation_member']['class_id']),
+                        'boom_batch_field_record' + str(record['layout']['fields'][0]['id'])))
+        symbols.update('boom_m' + str(m['id']) + '_body' for m in record['methods'])
     for spec in plan.get('initializer_predicates', ()):
         symbols.update(('boom_m' + str(spec['method']) + '_body', 'boom_m' + str(spec['target']),
                         'boom_class' + str(spec['owner']), 'boom_class_ensure32',
@@ -483,11 +504,15 @@ def _verify_bridges(image, symbols, plan, linked, key, seen):
         receiver = record['type_id']
         require(receiver in plan['receivers'] and receiver not in seen, 'Unexpected or repeated static callback receiver')
         seen.add(receiver)
-        if key == 'narrowing_consumers':
-            require(_narrowing_consumer(record['contract']), 'Expected a narrowing static Consumer')
+        if key in ('narrowing_consumers', 'captured_to_int'):
+            if key == 'captured_to_int':
+                matches, check = _captured_to_int, BRIDGE.verify_captured_to_int
+            else:
+                matches, check = _narrowing_consumer, BRIDGE.verify
+            require(matches(record['contract']), 'Unexpected narrowing callback contract')
             factory = _static_edges(symbols, record, linked)
-            proof = BRIDGE.verify(image, symbols, record, spec['bindings'], factory)
-            require(proof['type_id'] == spec['argument_type'], 'Linked Consumer cast type changed')
+            proof = check(image, symbols, record, spec['bindings'], factory)
+            require(proof['type_id'] == spec['argument_type'], 'Linked callback cast type changed')
         elif key == 'array_mappers':
             proof = verify_array_callback(image, symbols, record, spec['bindings'], linked)
         else:
@@ -518,7 +543,7 @@ def verify(image, symbols, plan, calls, materialized):
         rows.extend(LINK.TABLES.verify(image, symbols, dict(tables=[table], receivers=ids)))
     result = LINK.verify_generated(image, symbols, plan['receivers'], required, plan['targets'], materialized)
     seen = set()
-    for key in ('reference_mappers', 'array_mappers', 'narrowing_consumers'):
+    for key in ('reference_mappers', 'array_mappers', 'narrowing_consumers', 'captured_to_int'):
         if plan.get(key):
             result[key] = _verify_bridges(image, symbols, plan, result, key, seen)
     if plan.get('integer_conversions'):

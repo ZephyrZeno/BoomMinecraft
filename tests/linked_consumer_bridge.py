@@ -30,7 +30,7 @@ def emit_callback_exit(emit, ref, method=42):
 
 
 class Frame:
-    def __init__(self, *, integer=False):
+    def __init__(self, *, integer=False, captured=False):
         self.flags = 0x60000020
         self.start = 0x1200
         self.symbols = dict(boom_m42_body=self.start, boom_heap_ptr=0x8000,
@@ -58,6 +58,8 @@ class Frame:
             contract['implementation'].update(owner='test/Owner', name='index', descriptor=signature)
             contract['implementation_member'].update(name='index', descriptor=signature, access=0x100a)
             self.record['methods'][2].update(name='applyAsInt', descriptor=signature)
+        if captured:
+            self.prepare_capture()
         self.code = bytearray(b'\x90')
         self.failures = []
 
@@ -84,7 +86,11 @@ class Frame:
                 self.failures.append((len(self.code), 4 if near else 1))
                 self.code.extend(bytes(4 if near else 1))
 
-        pc(2)
+        if captured:
+            pc(1)
+            self.load = len(self.code)
+            put('418b06 4889442440')
+        pc(6 if captured else 2)
         put('498b442408 4889842448010000 4885c0')
         self.null_jump = len(self.code)
         put('7417')
@@ -100,8 +106,8 @@ class Frame:
         ref('e8', 'boom_runtime_cast')
         status(True)
         self.store = len(self.code)
-        put('4889442440')
-        pc(5)
+        put('4889442448' if captured else '4889442440')
+        pc(9 if captured else 5)
         ref('488d0d', 'boom_class4')
         put('488bd3')
         ref('e8', 'boom_class_ensure32')
@@ -113,7 +119,7 @@ class Frame:
         if integer:
             self.result = len(self.code)
             put('8bc0 4889842440010000')
-        pc(8)
+        pc(12 if captured else 8)
         self.finish = len(self.code)
         put('eb1a')
         pack_into('<i', self.code, bad, len(self.code) - bad - 4)
@@ -127,6 +133,8 @@ class Frame:
         self.frames = [(self.start, self.start + len(self.code), 0x5000)]
 
     def at(self, rva, size):
+        if hasattr(self, 'blocks') and rva in self.blocks:
+            return bytes(self.blocks[rva][:size])
         return bytes(self.code[rva - self.start:rva - self.start + size])
 
     def virtual_section(self, start, size):
@@ -135,6 +143,159 @@ class Frame:
     def verify(self):
         check = bridge.verify_to_int if self.integer else bridge.verify
         return check(self, self.symbols, self.record, self.bindings, self.factory)
+
+
+class CapturedFrame(Frame):
+    """One captured int followed by a narrowed Object argument."""
+
+    base = 0x140000000
+
+    def __init__(self):
+        super().__init__(integer=True, captured=True)
+        self.symbols.update(boom_m40=0x950, boom_m7=0x810, boom_layout20=400, boom_batch_field_record10=500)
+        self.blocks = {400: bytearray(pack('<IIQII', 0x4f424a43, 2, 4, 0, 1)),
+                       500: bytearray(pack('<6IQ', 0x464d4150, 1, 1, 4, 0, 0, self.base + 800)),
+                       800: bytearray(pack('<II', 20, 0))}
+        self.add_constructor_frame(40, 7)
+        self.add_constructor_frame(41, 40)
+
+    def prepare_capture(self):
+        p = self.record['contract']
+        iface = p['interface']['name']
+        field = dict(index=0, name='c0', descriptor='I', offset=0, reference=False, storage_bytes=4)
+        layout = dict(abi=2, fields=[field], reference_prefix=0, payload_bytes=4, physical_field_order=[0])
+        p.update(captures=['I'], implementation_arguments=['I', 'Ltest/Kind;'],
+                 factory_descriptor='(I)L' + iface + ';', capture_layout=layout,
+                 host=dict(origin=dict(loader='app')), rule='normal-lambda-static-exact-primitive-v1',
+                 primitive_type_adaptation='exact_descriptor_identity_only',
+                 ordinary_target=dict(class_sha256='owner', CallerSensitive=False, signature_polymorphic=False))
+        p['interface']['class_id'] = self.bindings[iface] = 7
+        p['implementation'].update(interface=False, descriptor='(ILtest/Kind;)I')
+        p['implementation_member'].update(descriptor='(ILtest/Kind;)I', code_sha256='code', class_sha256='owner')
+        self.record.update(layout=dict(layout, fields=[dict(field, id=10)]), object_constructor=dict(method=7))
+        self.record['methods'][:2] = [dict(id=40, class_id=20, descriptor='(I)V', code_length=11),
+                                      dict(id=41, class_id=20, descriptor=p['factory_descriptor'], code_length=10)]
+        self.record['methods'][2]['code_length'] = 13
+
+    def add_constructor_frame(self, mid, target):
+        start = self.symbols[f'boom_m{mid}_body'] = 0x2000 + 0x400 * (mid - 40)
+        code = self.blocks[start] = bytearray()
+
+        def emit(text, label=None):
+            code.extend(bytes.fromhex(text))
+
+        def pc(n):
+            emit('c7842418010000' + pack('<I', n).hex())
+            emit('c74304' + pack('<I', n).hex() + 'c74308' + pack('<I', mid).hex())
+
+        def ref(op, name):
+            emit(op)
+            code.extend(pack('<i', self.symbols[name] - start - len(code) - 4))
+
+        if mid == 40:
+            pc(1)
+            emit('4c89742440')
+        else:
+            emit('4c8bf0 4889442440 498b0424 4889442448')
+            pc(6)
+        emit('488bcb 488d542440')
+        self.factory['edges'].append(dict(caller=mid, callee=target, call_RVA=start + len(code),
+                                          target_RVA=self.symbols[f'boom_m{target}']))
+        ref('e8', f'boom_m{target}')
+        errors = []
+        for check in ('833b00', '48837b1000', '833b00'):
+            emit(check + '7500')
+            errors.append(len(code) - 1)
+        if mid == 40:
+            emit('498b442408')
+            pc(7)
+            self.save = len(code)
+            emit('8bc0 418906')
+            pc(10)
+        else:
+            emit('4c89b42440010000')
+            pc(9)
+        emit('eb1a c70307000000 eb06 c70304000000')
+        for pos in errors:
+            code[pos] = len(code) - pos - 1
+        emit('48c784244001000000000000 c78424e000000000000000')
+        emit_callback_exit(emit, ref, mid)
+        self.frames.append((start, start + len(code), 0x5000))
+
+    def verify(self):
+        return bridge.verify_captured_to_int(self, self.symbols, self.record, self.bindings, self.factory)
+
+
+class CapturedToInt(unittest.TestCase):
+    def test_int_precedes_checked_reference(self):
+        proof = CapturedFrame().verify()
+        self.assertEqual((proof['capture_bits'], proof['capture_offset'], proof['argument_slot']), (32, 0, 1))
+        self.assertEqual((proof['call_PC'], proof['failure_branches'], proof['value_bits']), (9, 9, 32))
+        self.assertLess(proof['cast_RVA'], proof['ensure_RVA'])
+        self.assertLess(proof['ensure_RVA'], proof['call_RVA'])
+        self.assertLess(proof['call_RVA'], proof['leave_RVA'])
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_wrong_payload_owner_width_and_gc_kind(self):
+        for addr, pos in ((400, 8), (500, 12), (500, 16), (800, 0), (800, 4)):
+            with self.subTest(addr=addr, pos=pos), self.assertRaises(ValueError):
+                frame = CapturedFrame()
+                frame.blocks[addr][pos] ^= 1
+                frame.verify()
+
+    def test_corrupt_argument_copy_or_constructor_store(self):
+        for start, pos in ((0x2400, 15), (0x2000, CapturedFrame().save + 3)):
+            with self.subTest(start=start), self.assertRaises(ValueError):
+                frame = CapturedFrame()
+                frame.blocks[start][pos] ^= 1
+                frame.verify()
+
+    def test_wrong_capture_load_argument_slot_or_result_width(self):
+        for field, offset in (('load', 0), ('load', 7), ('store', 4), ('result', 0)):
+            with self.subTest(field=field, offset=offset), self.assertRaises(ValueError):
+                frame = CapturedFrame()
+                frame.code[getattr(frame, field) + offset] ^= 1
+                frame.verify()
+
+    def test_reject_wrong_instantiation_or_added_capture(self):
+        for key, value in (('captures', ['I', 'I']), ('implementation_arguments', ['Ltest/Kind;', 'I']),
+                           ('sam_result', 'J'), ('factory_descriptor', '(J)Ljava/util/function/ToIntFunction;')):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                frame = CapturedFrame()
+                frame.record['contract'][key] = value
+                frame.verify()
+
+    def test_mixed_batch_checks_argument_binding_and_edges(self):
+        from original_static_lambda import load
+        link = load('original-callback-linked')
+        frame = CapturedFrame()
+        sources = SimpleNamespace(lookup=lambda loader, name: dict(name=name, id=frame.bindings[name]),
+                                  ty=lambda loader, arg: dict(id=8) if loader == 'app' else None)
+        normal = dict(per_record={'20': dict(type_ids={'Ltest/Kind;': 8})})
+        specs = link._narrowing_sites(sources, [frame.record, Frame().record], normal, link._captured_to_int)
+        spec, = specs
+        self.assertEqual(spec['bindings']['test/Kind'], 8)
+        plan = dict(receivers=[20], sites=[], tables=[], targets=[], dispatch={}, captured_to_int=specs)
+        paths = link.expand_paths(dict(tables={}, sites={}, symbols=[]), plan)
+        self.assertTrue({'boom_t8', 'boom_layout20', 'boom_batch_field_record10', 'boom_m42_body'}
+                        <= set(paths['symbols']))
+        edges = [dict(row, callee=f"boom_m{row['callee']}") for row in frame.factory['edges']]
+        with patch.object(link.LINK, 'verify_generated', return_value=dict(edges=edges)):
+            report = link.verify(frame, frame.symbols, plan, [], {})
+            self.assertEqual(report['captured_to_int'][0]['type_id'], 8)
+            spec['argument_type'] = 9
+            with self.assertRaises(ValueError):
+                link.verify(frame, frame.symbols, plan, [], {})
+
+    def test_cross_loader_or_stale_argument_type(self):
+        from original_static_lambda import load
+        link = load('original-callback-linked')
+        frame = CapturedFrame()
+        normal = dict(per_record={'20': dict(type_ids={'Ltest/Kind;': 8})})
+        for answer in (None, dict(id=9)):
+            with self.subTest(answer=answer), self.assertRaises(ValueError):
+                link._narrowing_sites(SimpleNamespace(ty=lambda *_: answer), [frame.record],
+                                      normal, link._captured_to_int)
 
 
 class LinkedConsumer(unittest.TestCase):
