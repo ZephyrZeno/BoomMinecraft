@@ -239,6 +239,52 @@ class SelectedCalls(unittest.TestCase):
             with patch.dict(self.raw[4].__dict__, access=access), patch.dict(self.classes[4], access=access):
                 self.assertRaises(ValueError, self.check, symbols)
 
+    def as_static_interface(self):
+        symbols = self.as_static()
+        self.classes[4]['access'] = self.raw[4].access = 0x601
+        self.member['interface'] = self.edge['member']['interface'] = True
+        return symbols
+
+    def test_interface_static_uses_declaring_owner(self):
+        self.assertEqual(self.check(self.as_static_interface()), [
+            dict(caller=5, PC=1, end_PC=4, target=23, owner=4, label='boom_m23')])
+
+    def test_interface_static_requires_matching_constant_pool_tag(self):
+        symbols = self.as_static_interface()
+        self.member['interface'] = self.edge['member']['interface'] = False
+        self.assertRaises(ValueError, self.check, symbols)
+
+    def test_interface_static_does_not_resolve_to_a_class(self):
+        symbols = self.as_static()
+        self.member['interface'] = self.edge['member']['interface'] = True
+        self.assertRaises(ValueError, self.check, symbols)
+
+    def test_interface_static_cannot_use_an_inherited_method(self):
+        symbols = self.as_static_interface()
+        self.member['owner'] = self.edge['member']['owner'] = 'j/Child'
+        self.sources.lookup = lambda loader, name: self.classes[4]
+        self.assertRaises(ValueError, self.check, symbols)
+
+    def test_interface_static_requires_code_and_callable_entry(self):
+        symbols = self.as_static_interface()
+        for label in symbols:
+            with self.subTest(missing=label):
+                self.assertRaises(ValueError, self.check, symbols - {label})
+        self.raw[4].code = lambda _: None
+        self.assertRaises(ValueError, self.check, symbols)
+
+    def test_interface_static_requires_public_concrete_method(self):
+        symbols = self.as_static_interface()
+        for access in (1, 8, 10, 0x19, 0x29, 0x109, 0x409):
+            with self.subTest(access=access), patch.dict(self.raw[4].methods[0], access=access):
+                self.assertRaises(ValueError, self.check, symbols)
+
+    def test_interface_static_requires_matching_original_declaration(self):
+        symbols = self.as_static_interface()
+        for access in (1, 0x201, 0x600, 0x611):
+            with self.subTest(access=access), patch.dict(self.classes[4], access=access):
+                self.assertRaises(ValueError, self.check, symbols)
+
     def test_static_helper_cannot_be_special(self):
         symbols = self.as_static()
         self.member['name'] = self.edge['member']['name'] = '<clinit>'

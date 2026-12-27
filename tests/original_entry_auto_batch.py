@@ -1653,6 +1653,75 @@ class IteratorLoop(unittest.TestCase):
         self.assertRaises(ValueError, self.base.expand)
 
 
+class DelegatedIterator(unittest.TestCase):
+    def setUp(self):
+        fixture = IteratorLoop()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.loop, self.base = fixture.loop, fixture.base
+        self.loop.obs.refs[2] = dict(self.loop.host.refs[1])
+        self.loop.obs.bodies[0] = bytes.fromhex('2a b40003 b90002 0100 ac')
+        self.loop.refresh()
+
+    def extend(self, limit=2):
+        return M._iterator_extension(self.base.fx, self.base.selection, self.base.result, limit)
+
+    def test_keep_delegated_predicate_and_append_read(self):
+        before = deepcopy(self.base.result)
+        result = self.base.expand(2)
+        self.assertEqual(result['expansion'], 'iterator-loop')
+        self.assertEqual(self.base.result, before)
+        self.assertEqual(result['initial_request'], before['request'])
+        request = result['request']
+        self.assertEqual([r['method_id'] for r in request['compiler_requests']], [4, 11])
+        self.assertEqual(request['calls'], before['request']['calls'])
+        self.assertEqual(request['verified_interface_calls'], before['request']['verified_interface_calls'])
+        self.assertEqual(request['loop_companion']['receivers'], [3])
+        self.assertFalse(request['loop_companion']['execution_inferred'])
+        self.assertFalse(request['linked'] or request['executed'] or request['dispatch_rows_pruned'])
+
+    def test_no_room_keeps_the_original_walk(self):
+        self.assertIsNone(self.extend(1))
+
+    def test_branch_must_read_the_same_iterator(self):
+        code = self.loop.host.bodies[0]
+        self.loop.host.bodies[0] = code[:9] + b'\x2b' + code[10:]
+        self.loop.refresh()
+        self.assertIsNone(self.extend())
+
+    def test_pending_interface_cannot_be_bypassed(self):
+        self.base.result['request']['pending_interface_targets'] = [12]
+        self.assertIsNone(self.extend())
+
+    def test_unfinished_dependency_walk_cannot_expand(self):
+        self.base.result['request']['deferred_UIDs'] = [12]
+        self.assertIsNone(self.extend())
+
+    def test_changed_original_invocation_is_rejected(self):
+        self.base.result['request']['calls'][0]['PC'] += 1
+        self.assertIsNone(self.extend())
+
+    def test_changed_receiver_rows_are_rejected(self):
+        self.base.result['request']['verified_interface_calls'][0]['groups'][4] = [3, 4]
+        self.assertIsNone(self.extend())
+
+    def test_already_installed_read_is_not_scheduled_again(self):
+        self.loop.selected['11'] = self.loop.obs.selection(1)
+        self.assertIsNone(self.extend())
+
+    def test_read_may_not_introduce_unverified_virtual_tables(self):
+        plan = self.extend()['request']
+        plan['virtual_sites'].append(dict(caller=11, table_selected=False))
+        with patch.object(M, '_iterator_companion', return_value=plan):
+            self.assertIsNone(self.extend())
+
+    def test_lost_predicate_dependency_is_rejected(self):
+        plan = self.extend()['request']
+        plan['calls'] = []
+        with patch.object(M, '_iterator_companion', return_value=plan):
+            self.assertIsNone(self.extend())
+
+
 class IntForwarders(unittest.TestCase):
     def setUp(self):
         self.batch = M.ENTRY.DIAG.BATCH

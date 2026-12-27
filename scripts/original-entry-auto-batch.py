@@ -297,7 +297,7 @@ def _iterator_read(ops, test):
     return load, read
 
 
-def _iterator_companion(sources, selection, stop, limit):
+def _iterator_companion(sources, selection, stop, limit, *, include_interfaces=True):
     """Select next() from the same receiver set without inferring that the loop ran."""
     witness = _load('original-int-getter-batch').invocation(stop)
     if witness is None:
@@ -326,7 +326,8 @@ def _iterator_companion(sources, selection, stop, limit):
     if (incoming['member'] != member or not incoming['site_selected'] or not incoming['table_selected']
             or not incoming['groups'].get(stop['target']['UID'])):
         return None
-    plan = _schedule_loop_read(sources, selection, stop, incoming, host, raw, load, read, nxt, limit)
+    plan = _schedule_loop_read(sources, selection, stop, incoming, host, raw, load, read, nxt, limit,
+                               include_interfaces=include_interfaces)
     if plan is not None:
         plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
                     entry=stop['actual_observation'], incoming_interface=incoming)
@@ -334,7 +335,8 @@ def _iterator_companion(sources, selection, stop, limit):
     return plan
 
 
-def _schedule_loop_read(sources, selection, stop, incoming, host, raw, load, read, member, limit):
+def _schedule_loop_read(sources, selection, stop, incoming, host, raw, load, read, member, limit, *,
+                        include_interfaces=True):
     batch = ENTRY.DIAG.BATCH
     desc = member['descriptor']
     peer = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, read)
@@ -363,7 +365,7 @@ def _schedule_loop_read(sources, selection, stop, incoming, host, raw, load, rea
         return None
     try:
         plan = batch.partition(sources, selection, stop, max_methods=limit, extra_roots=[method],
-                               reuse_virtual_tables=True, include_interfaces=True,
+                               reuse_virtual_tables=True, include_interfaces=include_interfaces,
                                reuse_interface_tables=True, follow_final_calls=True)
     except batch.Q.BatchLimitExceeded:
         return None
@@ -1266,6 +1268,38 @@ def _extend_virtual_prefetch(sources, selection, stop, seed, expanded, nested, l
         r['method_id'] for r in updated[seed['demand_count']:]]), 'virtual-callback-prefetch'
 
 
+def _iterator_extension(sources, selection, result, limit):
+    """Carry an iterator read through an existing dependency walk, including delegated predicates."""
+    seed, stop = result['request'], result['stop']
+    target = stop['target']
+    if (target.get('name') != 'hasNext' or target.get('descriptor') != '()Z'
+            or target['access'] & 0x50a or not seed['calls'] or seed['deferred_UIDs']
+            or seed.get('pending_interface_targets') or len(seed['compiler_requests']) >= limit):
+        return None
+    batch = _iterator_companion(sources, selection, stop, limit, include_interfaces=False)
+    if batch is None or batch['pending_interface_targets'] or batch['deferred_UIDs']:
+        return None
+    uid = batch['loop_companion']['target']
+    if (len(batch['original_method_roots']) != len(seed['original_method_roots']) + 1
+            or any(m['UID'] == uid for m in seed['original_method_roots'])):
+        return None
+
+    # The walker visits explicit roots before their dependencies. Removing
+    # only next() must recover the original walk, including every receiver.
+    for field, key in (('original_method_roots', 'UID'), ('compiler_requests', 'method_id'),
+                       ('calls', 'caller'), ('virtual_sites', 'caller'),
+                       ('verified_interface_calls', 'caller'), ('dispatch_sources', 'caller')):
+        if [row for row in batch[field] if row[key] != uid] != seed[field]:
+            return None
+    if any(site['caller'] == uid and not site['table_selected']
+           for site in batch['virtual_sites'] + batch['verified_interface_calls']):
+        return None
+    require(batch['compiler_requests'] == ENTRY.DIAG.REPLAY.requests(stop, batch)
+            and len(batch['compiler_requests']) <= limit and not batch['dispatch_rows_pruned']
+            and not batch['loop_companion']['execution_inferred'], 'Invalid iterator extension')
+    return dict(result, request=batch, initial_request=seed, expansion='iterator-loop')
+
+
 def _group_methods(sources, selection, result, read_class, limit):
     """Group verified dependencies and matching original method bodies."""
     if result['kind'] != 'bytecode':
@@ -1283,6 +1317,9 @@ def _group_methods(sources, selection, result, read_class, limit):
     checked = _checked_bridges(sources, selection, stop, seed, limit)
     if checked is not None:
         return dict(result, request=checked, initial_request=seed, expansion='checked-bridges')
+    loop = _iterator_extension(sources, selection, result, limit)
+    if loop is not None:
+        return loop
     interfaces = bool(seed['calls']) and all(edge.get('kind') == 'interface-dispatch' for edge in seed['calls'])
     if not seed['deferred_UIDs'] and seed.get('pending_interface_targets') and (interfaces or len(seed['original_method_roots']) > 1):
         batch = _new_interface(sources, selection, stop, seed, limit)

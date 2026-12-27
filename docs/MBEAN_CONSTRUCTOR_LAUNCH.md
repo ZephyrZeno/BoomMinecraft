@@ -1,5 +1,20 @@
 # 原生服务端启动记录
 
+## 遍历属性与方块形状（v1490）
+
+三次无账号 `nogui` 实测都越过了 `ImmutableMapValues$1.next()`。最新停点在 `MultifaceBlock` 构造函数的字节码偏移 23。它调用 `Block.getShapeForEachState(Function)` 时遇到诊断号 66369。三次分别完成了 3,815、3,814、3,815 个类的初始化，均以 86 退出。服务端还没有就绪，未创建世界。
+
+[自动批量翻译](../scripts/original-entry-auto-batch.py)现在能在 `hasNext()` 内部还有其他调用时，沿原版循环找到同一迭代器的 `next()`。只有接收类型能确定唯一实现、原批次的方法和分派信息都保持一致，才会合并。用 v1488 的三份实际启动记录回放，一次调用编译器生成了 15 个方法。逐方法对照原先两批产物，汇编哈希与字节码位置全部相同。该回放只验证合并编译，当前运行的程序沿用了前一轮的 14 个方法，本轮新增 1 个。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 原版方法 | 已选入 119,149 个 |
+| 原生程序 | 2,007 个目标文件，沿用 2,001 个，替换 3 个，新增 3 个 |
+| 新接入的迭代器方法 | 两处调用复用两张分派表，保留全部 4,325 行 |
+| 回归测试 | 7,244 项通过，含 1,200 项针对性测试 |
+
+下一步是接入 `Block.getShapeForEachState`。已生成这个方法的汇编并核对五处调用，尚未链接和运行。[静态调用校验](../scripts/original-retained-invocations-linked.py)已支持接口直接声明的公共静态方法，并在当前原生程序中核对了 `Function.identity()` 和 `ImmutableMap.toImmutableMap()` 的初始化入口。
+
 ## 默认方块状态的迭代器检查（v1489）
 
 三次无账号 `nogui` 实测均越过 `Iterator.hasNext()`。原版 `MultifaceBlock.getDefaultMultifaceState` 已进入循环，在字节码偏移 32 调用 `Iterator.next()` 时遇到尚未接入的 `ImmutableMapValues$1.next()`，诊断号 61184。三次分别完成 3,814、3,814、3,815 个类的初始化，均以 86 退出。服务端尚未就绪，未创建世界。

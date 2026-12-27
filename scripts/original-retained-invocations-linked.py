@@ -69,7 +69,7 @@ def native_calls(methods, edges, declarations, provided):
 
 
 def selected_calls(sources, previous, methods, edges, provided):
-    """Check original direct calls, including private calls within one interface."""
+    """Check direct calls to class methods, static interface methods and private interface members."""
     by_uid = {m['UID']: m for m in methods}
     callers, positions = {}, {}
     selected = previous['selected_methods']
@@ -116,24 +116,33 @@ def selected_calls(sources, previous, methods, edges, provided):
         else:
             require(not edge['member']['name'].startswith('<'), 'Invalid direct method name')
         actual, pending = BATCH._resolve(sources, selected, cls, raw, op)
-        require(not pending and dict(actual, caller=uid) == edge and not edge['member']['interface'],
+        interface = edge['member']['interface']
+        require(not pending and dict(actual, caller=uid) == edge and (static or not interface),
                 'Original declaration or dispatch changed')
         target = edge['target']
         owner = sources.classes[edge['defining_class']]
         require(owner['method_ids'].count(target) == 1, 'Ambiguous direct target')
-        decl, _, body = BATCH._method(sources, owner, owner['method_ids'].index(target), selected)
+        decl, declaring, body = BATCH._method(sources, owner, owner['method_ids'].index(target), selected)
+        require(bool(owner['access'] & 0x200) is interface, 'Method reference and declaration kind differ')
+        if interface:
+            # invokestatic resolves the declaration on this exact interface.
+            # A same-signature method on a parent is not inherited.
+            require(owner['access'] & 0x611 == 0x601 and declaring.access == owner['access']
+                    and declaring.name == owner['name'] == edge['member']['owner']
+                    and owner['id'] == edge['defining_class'] and not decl['access'] & 0x10,
+                    'Invalid public static interface declaration')
         label = f'boom_m{target}'
         chain = actual.get('superclass_chain')
         allowed = (9,) if static else (1, 4) if superclass else (1,)
         require(body and decl['already_selected_Code'] and decl['access'] & 0x50f in allowed
-                and not owner['access'] & 0x200 and label in provided, 'Missing compiled direct method')
+                and label in provided, 'Missing compiled direct method')
         row = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
         if static:
             # A static entry must initialize the declaring class. Its callable
             # address is distinct from the method body verified at link time.
             require(owner['access'] & 1 and owner['name'] == edge['member']['owner']
                     and not decl['access'] & 0x20 and label + '_body' in provided,
-                    'Expected a compiled public static class method')
+                    'Expected a compiled public static method')
             row.update(target=target, owner=owner['id'])
         elif constructor:
             require(owner['access'] & 1 and owner['name'] == member['owner'] and decl['name'] == '<init>'
