@@ -673,6 +673,49 @@ def _super_bridges(sources, selection, stop, seed, limit):
     return plan
 
 
+def _forwarding_site(sources, selection, stop, getters):
+    """Reopen the observed interface call and its full installed receiver table."""
+    target = stop['target']
+    witness = getters.invocation(stop)
+    if witness is None:
+        return None
+    position, location = witness
+    host, op = location['original'], location['operation']
+    if not op or op['opcode'] != 185:
+        return None
+    batch = ENTRY.DIAG.BATCH
+    selected = selection['selected_methods']
+    _, _, raw, _ = batch.Q.V.V._original(sources, host, selected)
+    require(host['already_selected_Code'] and (position['UID'], position['PC']) == (host['UID'], op['pc']),
+            'Different interface forwarding caller')
+    incoming = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, op)
+    member = incoming['member']
+    if (not incoming['site_selected'] or not incoming['table_selected']
+            or (member['name'], member['descriptor']) != (target['name'], target['descriptor'])
+            or target['ClassID'] not in incoming['groups'].get(target['UID'], ())):
+        return None
+    require(member == location['member'], 'Different forwarding interface member')
+    return incoming
+
+
+def _pending_forwarders(sources, selection, target, incoming, states, getters):
+    selected = selection['selected_methods']
+    pending = set(selection['unprovided_diagnostic_symbols'])
+    for uid, receivers in incoming['groups'].items():
+        if str(uid) in selected or f'boom_m{uid}' not in pending:
+            continue
+        for cid in receivers:
+            if cid not in states:
+                continue
+            cls = sources.classes[cid]
+            if uid not in cls['method_ids'] or not getters.same_source(target['origin'], cls['origin']):
+                continue
+            require(cls['id'] == cid and states[cid]['source_sha256'] == cls['origin']['sha256']
+                    and states[cid]['name'] == cls['name'] and cls['method_ids'].count(uid) == 1,
+                    'Different interface forwarding class')
+            yield uid, cls
+
+
 def _interface_forwarders(sources, selection, stop, seed, limit):
     """Match sibling implementations whose callee is already installed."""
     target = stop['target']
@@ -687,66 +730,42 @@ def _interface_forwarders(sources, selection, stop, seed, limit):
     if not (bridge or factory) or (factory and not selection.get('selected_classes')):
         return None
     getters = _load('original-int-getter-batch')
-    witness = getters.invocation(stop)
-    if witness is None:
-        return None
-    position, location = witness
-    host, op = location['original'], location['operation']
-    if not op or op['opcode'] != 185:
+    incoming = _forwarding_site(sources, selection, stop, getters)
+    if incoming is None:
         return None
     batch = ENTRY.DIAG.BATCH
-    walker, selected = batch.Q.B, selection['selected_methods']
-    _, _, raw, _ = batch.Q.V.V._original(sources, host, selected)
-    require(host['already_selected_Code'] and (position['UID'], position['PC']) == (host['UID'], op['pc']),
-            'Different interface forwarding caller')
-    incoming = batch.Q.J._interface_site(sources, selection, batch.Q.V.I._cache(sources), host, raw, op)
-    member = incoming['member']
-    if (not incoming['site_selected'] or not incoming['table_selected']
-            or (member['name'], member['descriptor']) != (target['name'], target['descriptor'])
-            or target['ClassID'] not in incoming['groups'].get(target['UID'], ())):
-        return None
-    require(member == location['member'], 'Different forwarding interface member')
-    pending = set(selection['unprovided_diagnostic_symbols'])
-    states = {s['class_id']: s for s in selection['selected_classes'] if not s.get('diagnostic')}
+    selected = selection['selected_methods']
+    states = {s['class_id']: s for s in selection.get('selected_classes', ()) if not s.get('diagnostic')}
     found = {}
-    for uid, receivers in incoming['groups'].items():
-        if str(uid) in selected or f'boom_m{uid}' not in pending:
+    walker, member = batch.Q.B, incoming['member']
+    for uid, cls in _pending_forwarders(sources, selection, target, incoming, states, getters):
+        cid = cls['id']
+        item, source, code = walker._method(sources, cls, cls['method_ids'].index(uid), selected)
+        if item['descriptor'] != member['descriptor'] or item['name'] != member['name']:
             continue
-        for cid in receivers:
-            if cid not in states:
-                continue
-            cls = sources.classes[cid]
-            if uid not in cls['method_ids'] or not getters.same_source(target['origin'], cls['origin']):
-                continue
-            require(cls['id'] == cid and states[cid]['source_sha256'] == cls['origin']['sha256']
-                    and states[cid]['name'] == cls['name'] and cls['method_ids'].count(uid) == 1,
-                    'Different interface forwarding class')
-            item, source, code = walker._method(sources, cls, cls['method_ids'].index(uid), selected)
-            if item['descriptor'] != member['descriptor'] or item['name'] != member['name']:
-                continue
-            if factory:
-                call = _static_factory(item, source, code, first_call, sources, selected, states, getters)
-                if call is not None:
-                    require(uid not in found, 'Duplicate factory forwarder')
-                    found[uid] = item, call
-                continue
-            if (item['access'] != 0x1041 or item['Code_length'] != 5
-                    or code['handlers'] or code['bytes'][:2] != b'\x2a\xb6' or code['bytes'][4] != 0xb0):
-                continue
-            invoke = list(walker.IR.stream(code['bytes']))[1]
-            edge, missing = walker._resolve(sources, selected, cls, source, invoke)
-            ref = edge['member']
-            if (missing or edge['kind'] != 'selected' or edge['defining_class'] != cid
-                    or ref['owner'] != cls['name'] or ref['interface'] or ref['name'] != member['name']
-                    or not ref['descriptor'].startswith('()L') or ref['descriptor'] == member['descriptor']):
-                continue
-            callee, _, _ = walker._method(sources, cls, cls['method_ids'].index(edge['target']), selected)
-            if (callee['access'] & 0x50f != 1 or not (cls['access'] | callee['access']) & 16
-                    or not getters.GETTER.valid_return(ref['descriptor'][2:], member['descriptor'][2:],
-                                                       sources=sources, loader=cls['origin']['loader'])):
-                continue
-            require(uid not in found, 'Duplicate bridge declaration')
-            found[uid] = item, dict(edge, caller=uid)
+        if factory:
+            call = _static_factory(item, source, code, first_call, sources, selected, states, getters)
+            if call is not None:
+                require(uid not in found, 'Duplicate factory forwarder')
+                found[uid] = item, call
+            continue
+        if (item['access'] != 0x1041 or item['Code_length'] != 5
+                or code['handlers'] or code['bytes'][:2] != b'\x2a\xb6' or code['bytes'][4] != 0xb0):
+            continue
+        invoke = list(walker.IR.stream(code['bytes']))[1]
+        edge, missing = walker._resolve(sources, selected, cls, source, invoke)
+        ref = edge['member']
+        if (missing or edge['kind'] != 'selected' or edge['defining_class'] != cid
+                or ref['owner'] != cls['name'] or ref['interface'] or ref['name'] != member['name']
+                or not ref['descriptor'].startswith('()L') or ref['descriptor'] == member['descriptor']):
+            continue
+        callee, _, _ = walker._method(sources, cls, cls['method_ids'].index(edge['target']), selected)
+        if (callee['access'] & 0x50f != 1 or not (cls['access'] | callee['access']) & 16
+                or not getters.GETTER.valid_return(ref['descriptor'][2:], member['descriptor'][2:],
+                                                   sources=sources, loader=cls['origin']['loader'])):
+            continue
+        require(uid not in found, 'Duplicate bridge declaration')
+        found[uid] = item, dict(edge, caller=uid)
     first = found.pop(target['UID'], None)
     if not first or not found:
         return None
@@ -765,6 +784,74 @@ def _interface_forwarders(sources, selection, stop, seed, limit):
     plan['static_factory_forwarders' if factory else 'covariant_bridges'] = group
     plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
     return plan, mode
+
+
+def _super_predicate(sources, selected, cls, uid, parent, call, target):
+    """Match an erased predicate that checks its argument and calls a typed super method."""
+    walker = ENTRY.DIAG.BATCH.Q.B
+    item, raw, code = walker._method(sources, cls, cls['method_ids'].index(uid), selected)
+    if (item['access'] != target['access'] or item['name'] != target['name']
+            or item['descriptor'] != target['descriptor'] or not code or code.get('handlers')
+            or item['Code_length'] != 9 or code['bytes'][:3] != b'\x2a\x2b\xc0'
+            or code['bytes'][5] != 183 or code['bytes'][8] != 172 or raw.parent != parent['name']):
+        return None
+    _, _, cast, invoke, _ = walker.IR.stream(code['bytes'])
+    narrowed = 'L' + raw.class_name(cast['operand']['Constant']) + ';'
+    if call['member']['descriptor'] != f'({narrowed})Z':
+        return None
+    edge, _ = walker._resolve(sources, selected, cls, raw, invoke)
+    if any(edge.get(k) != call[k] for k in ('direct_superclass', 'defining_class', 'kind', 'target', 'member')):
+        return None
+    return item, dict(edge, caller=uid)
+
+
+def _super_predicates(sources, selection, stop, seed, limit):
+    """Collect sibling predicate implementations from the observed invokeinterface table."""
+    target = stop['target']
+    if (target.get('access') not in (0x1001, 0x1041) or target.get('Code_length') != 9
+            or target['descriptor'] != '(Ljava/lang/Object;)Z' or not seed['calls']
+            or len(seed['original_method_roots']) >= limit or seed['deferred_UIDs']
+            or seed['additional_virtual_ids'] or seed['pending_interface_targets']
+            or selection.get('dispatch_rows_pruned') is not False or not selection.get('selected_classes')):
+        return None
+    first = seed['calls'][0]
+    parent_id = first.get('direct_superclass')
+    if (first.get('opcode') != 183 or first.get('kind') not in ('selected', 'original-code')
+            or parent_id is None or first['defining_class'] != parent_id or first['member']['interface']):
+        return None
+    getters = _load('original-int-getter-batch')
+    incoming = _forwarding_site(sources, selection, stop, getters)
+    if incoming is None:
+        return None
+    batch = ENTRY.DIAG.BATCH
+    selected = selection['selected_methods']
+    states = {s['class_id']: s for s in selection['selected_classes'] if not s.get('diagnostic')}
+    found = {}
+    parent = sources.classes[parent_id]
+    for uid, cls in _pending_forwarders(sources, selection, target, incoming, states, getters):
+        pair = _super_predicate(sources, selected, cls, uid, parent, first, target)
+        if pair is not None:
+            require(uid not in found, 'Repeated predicate declaration')
+            found[uid] = pair
+    observed = found.pop(target['UID'], None)
+    if not observed or not found:
+        return None
+    require(observed == (target, first), 'Different observed predicate')
+    peers = sorted(found)[:limit - len(seed['original_method_roots'])]
+    plan = batch.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
+                           include_interfaces=True, reuse_interface_tables=True, follow_final_calls=True,
+                           extra_roots=[found[uid][0] for uid in peers])
+    plan.update(actual_build=stop['actual_build'], actual_PE=stop['actual_PE'], entry=stop['actual_observation'],
+                super_predicates=dict(site=incoming['site'], table=incoming['table'], owner=parent_id,
+                                      delegate=first['target'], methods=peers, execution_inferred=False))
+    plan['compiler_requests'] = ENTRY.DIAG.REPLAY.requests(stop, plan)
+    require(not plan['dispatch_rows_pruned'] and not plan['deferred_UIDs'] and not plan['pending_interface_targets']
+            and [r for r in plan['compiler_requests'] if r['method_id'] not in peers] == seed['compiler_requests']
+            and [e for e in plan['calls'] if e['caller'] not in peers] == seed['calls']
+            and [e for e in plan['calls'] if e['caller'] in peers] == [found[uid][1] for uid in peers]
+            and [r['UID'] for r in plan['original_method_roots'] if r['UID'] in peers] == peers,
+            'Unexpected predicate dependencies')
+    return plan
 
 
 def _pending_overrides(sources, selection, target, site, location, getters):
@@ -1314,6 +1401,9 @@ def _group_methods(sources, selection, result, read_class, limit):
     if queries is not None:
         mode = 'constructor-predicates' if target['descriptor'] == '()Z' else 'constructor-selectors'
         return _expanded(result, queries, mode, limit)
+    predicates = _super_predicates(sources, selection, stop, seed, limit)
+    if predicates is not None:
+        return dict(result, request=predicates, initial_request=seed, expansion='super-predicates')
     checked = _checked_bridges(sources, selection, stop, seed, limit)
     if checked is not None:
         return dict(result, request=checked, initial_request=seed, expansion='checked-bridges')

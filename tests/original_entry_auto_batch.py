@@ -2704,7 +2704,8 @@ class InterfaceForwarderFixture(unittest.TestCase):
         diag = M.ENTRY.DIAG
         walker = diag.BATCH.Q.B
         caller, raw, code = walker._method(fx, host.cls, 0, selected)
-        location = dict(original=caller, operation=list(walker.IR.stream(code['bytes']))[1], member=host.refs[1].copy())
+        invoke = next(op for op in walker.IR.stream(code['bytes']) if op['opcode'] == 185)
+        location = dict(original=caller, operation=invoke, member=host.refs[1].copy())
         self.stop = dict(fx.stop, actual_build='build', actual_PE='pe', actual_observation='run',
                          context_location=location, caller=None,
                          target=walker._method(fx, fx.files['Observed'].cls, 0, selected)[0])
@@ -2853,6 +2854,72 @@ class CovariantBridges(InterfaceForwarderFixture):
         with patch.dict(self.stop['original_Context'], PC=2):
             self.assertRaises(ValueError, self.group)
         with patch.dict(self.result['request']['calls'][0], target=13):
+            self.assertRaises(ValueError, self.group)
+
+
+class SuperPredicates(InterfaceForwarderFixture):
+    def declare(self, fx, selected):
+        host, parent = fx.files['Host'], fx.files['Old']
+        descriptor = '(Ljava/lang/Object;)Z'
+        host.bodies[0] = bytes.fromhex('2a 01 b90001 0200 57 b1')
+        fx.stop['original_Context']['PC'] = 2
+        host.refs[1]['descriptor'] = fx.site['descriptor'] = descriptor
+        selected['1'] = host.selection(0)
+        fx.files['I'].methods[0]['descriptor'] = descriptor
+        parent.cls['method_ids'].append(21)
+        parent.methods.append(dict(name='typed', descriptor='(LValue;)Z', access=1))
+        parent.bodies.append(bytes.fromhex('04 ac'))
+        for name in ('First', 'Observed'):
+            raw = fx.files[name]
+            raw.cls['access'] = raw.access = 0x21
+            raw.parent = parent.name
+            raw.methods[0].update(descriptor=descriptor, access=0x1001)
+            raw.bodies[0] = bytes.fromhex('2a 2b c00002 b70003 ac')
+            raw.refs[3] = dict(name='typed', descriptor='(LValue;)Z', owner=parent.name, interface=False)
+            raw.code = lambda m, old=raw.code: dict(old(m), handlers=[])
+            raw.class_name = {2: 'Value'}.__getitem__
+
+    def test_observed_first_and_one_shared_typed_method(self):
+        before = deepcopy(self.selection)
+        grouped = self.group()
+        self.assertEqual(grouped['expansion'], 'super-predicates')
+        self.assertEqual(grouped['initial_request'], self.result['request'])
+        plan = grouped['request']
+        self.assertEqual(plan['super_predicates']['methods'], [3])
+        self.assertEqual(plan['super_predicates']['delegate'], 21)
+        self.assertFalse(plan['super_predicates']['execution_inferred'])
+        self.assertEqual([e['target'] for e in plan['calls']], [21, 21])
+        self.assertEqual(sorted(row['method_id'] for row in plan['compiler_requests']), [3, 4, 21])
+        self.assertEqual(self.selection, before)
+
+    def test_budget_leaves_the_original_request(self):
+        self.assertIs(self.group(2), self.result)
+
+    def test_wrong_narrowing_type_or_parent(self):
+        peer = self.fx.files['First']
+        with patch.object(peer, 'class_name', return_value='Other'):
+            self.assertIs(self.group(), self.result)
+        with patch.object(peer, 'parent', 'Other'):
+            self.assertIs(self.group(), self.result)
+
+    def test_wrong_dispatch_or_return(self):
+        peer = self.fx.files['First']
+        for body in ('2a 2b c00002 b60003 ac', '2a 2b c00002 b70003 b0'):
+            peer.bodies[0] = bytes.fromhex(body)
+            self.assertIs(self.group(), self.result)
+
+    def test_unrelated_origin_or_missing_layout(self):
+        with patch.dict(self.fx.files['First'].cls['origin'], source_id='other'):
+            self.assertIs(self.group(), self.result)
+        with patch.dict(self.selection['selected_classes'][2], diagnostic=True):
+            self.assertIs(self.group(), self.result)
+
+    def test_changed_receiver_proof(self):
+        with patch.dict(self.selection['selected_classes'][2], source_sha256='0' * 64):
+            self.assertRaises(ValueError, self.group)
+
+    def test_seed_must_survive_expansion(self):
+        with patch.dict(self.result['request']['compiler_requests'][0], method_id=99):
             self.assertRaises(ValueError, self.group)
 
 

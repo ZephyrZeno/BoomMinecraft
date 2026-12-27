@@ -27,16 +27,17 @@ def project(previous, namespace, prior_runtime_rows, virtual_tail, fields, stora
     return _project(previous, namespace, prior_runtime_rows, virtual_tail, static)
 
 
-def _retained_constructors(namespace, patch):
-    """Match every fieldless constructor factory to exactly one retired diagnostic."""
+def _retained_factories(namespace, patch):
+    """Match each retained target to one retired factory and account for all instance fields."""
     records = namespace['new_normal_additions']
     if (patch['additions'] != {} or patch.get('pending') != []
             or patch.get('tails') != dict(requested_method_roots=[], exports=[])
-            or namespace['new_reference_fields'] or namespace['new_scalar_fields']
-            or not records):
+            or namespace['new_scalar_fields'] or not records):
         return False
     factories = _load('original-captured-factories')
+    package = _load('normal-lambda-package-runtime') if namespace['new_reference_fields'] else None
     labels = set()
+    next_field = namespace['old_field_capacity']
     for record in records:
         plan = record.get('contract', {})
         host, cp = plan.get('host', {}).get('class_id'), plan.get('constant')
@@ -46,23 +47,40 @@ def _retained_constructors(namespace, patch):
                 or type(method) is not int or not 0 <= method < namespace['old_method_capacity']):
             return False
         label = f'boom_batch_call_{host}_{cp}_186'
+        layout = record.get('layout', {})
+        fields = layout.get('fields')
+        if fields == [] and factories.reference_constructor(plan):
+            constructor = '()V'
+        elif (package and package.domain(plan) and plan['invocation']['receiver_source'] == 'capture0'
+              and len(plan['captures']) == 1 and isinstance(fields, list) and len(fields) == 1):
+            field, = fields
+            capture, = plan['captures']
+            constructor = '(' + capture + ')V'
+            if (not capture.startswith('L') or not capture.endswith(';')
+                    or not plan['factory_descriptor'].startswith('(' + capture + ')')
+                    or layout.get('payload_bytes') != 8 or layout.get('reference_prefix') != 1
+                    or field.get('id') != next_field or field.get('descriptor') != capture
+                    or field.get('offset') != 0 or field.get('storage_bytes') != 8
+                    or field.get('reference') is not True):
+                return False
+            next_field += 1
+        else:
+            return False
         if (label in labels or plan.get('binding_label') != label
-                or record.get('layout', {}).get('fields') != []
-                or not factories.reference_constructor(plan)
                 or [(m['name'], m.get('descriptor')) for m in record['methods']] != [
-                    ('<init>', '()V'), ('$capture', plan['factory_descriptor']),
+                    ('<init>', constructor), ('$capture', plan['factory_descriptor']),
                     (plan['sam_name'], plan['sam_descriptor'])]):
             return False
         labels.add(label)
-    return patch.get('retired') == sorted(labels)
+    return next_field == namespace['field_capacity'] and patch.get('retired') == sorted(labels)
 
 
 def project_callbacks(previous, namespace, prior_runtime_rows, virtual_tail, selection_patch, dispatch_sha256):
     """Extend callback instance layouts while retaining the original static root bank."""
     check(selection_patch['schema'] == 1 and selection_patch['classes'] == []
           and (selection_patch['additions'].get('selected_methods')
-               or _retained_constructors(namespace, selection_patch)),
-          'Expected method additions or retained constructor factories without new original storage')
+               or _retained_factories(namespace, selection_patch)),
+          'Expected method additions or retained factories without new original storage')
     uf = previous['UFST']
     static = STATIC.extend_bindings(uf, [], root_cells=uf['root_cells'], source_sha256=dispatch_sha256)
     check(static == dict(uf, source_sha256=dispatch_sha256),

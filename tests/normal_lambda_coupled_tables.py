@@ -87,6 +87,74 @@ class CoupledProjection(unittest.TestCase):
                                        tails=dict(requested_method_roots=[], exports=[]))
         return args
 
+    def retained_receiver(self):
+        from original_entry_package_lambda import PackageEntry
+        fx = PackageEntry()
+        self.addCleanup(fx.doCleanups)
+        fx.bound_factory()
+        plan = deepcopy(fx.compile_bound()['route']['stop']['contract'])
+        plan['host']['class_id'] = 1
+        plan['implementation_member'].update(method=1, class_id=1)
+        label = plan['binding_label'] = f"boom_batch_call_1_{plan['constant']}_186"
+        args = self.callbacks()
+        record, = args['namespace']['new_normal_additions']
+        desc, = plan['captures']
+        field = dict(id=2, offset=0, storage_bytes=8, reference=True, descriptor=desc)
+        record.update(contract=plan, layout=dict(fields=[field], reference_prefix=1, payload_bytes=8))
+        for method, name, descriptor in zip(record['methods'], ('<init>', '$capture', plan['sam_name']),
+                                            ('(' + desc + ')V', plan['factory_descriptor'], plan['sam_descriptor']),
+                                            strict=True):
+            method.update(name=name, descriptor=descriptor)
+        args['selection_patch'].update(additions={}, pending=[], retired=[label],
+                                       tails=dict(requested_method_roots=[], exports=[]))
+        return args
+
+    def test_retained_receiver_has_no_new_static_storage(self):
+        args = self.retained_receiver()
+        before = deepcopy(args)
+        result = M.project_callbacks(**args)
+        self.assertEqual(args, before)
+        self.assertEqual(result['UFST'], dict(args['previous']['UFST'], type_capacity=3, field_capacity=3,
+                                             source_sha256=args['dispatch_sha256']))
+        self.assertEqual(result['UAIP']['index'], [0, None, 40])
+        self.assertEqual(result['MHVR']['rows'][2:], args['virtual_tail']['rows'])
+
+    def test_retained_receiver_rejects_unaccounted_or_moved_fields(self):
+        original = self.retained_receiver()
+        for key, value in [('id', 1), ('id', 3), ('offset', 8), ('reference', False),
+                           ('storage_bytes', 4), ('descriptor', 'Ljava/lang/Object;')]:
+            with self.subTest(key=key, value=value):
+                args = deepcopy(original)
+                record, = args['namespace']['new_normal_additions']
+                record['layout']['fields'][0][key] = value
+                self.assertRaises(ValueError, M.project_callbacks, **args)
+
+    def test_retained_receiver_requires_bound_virtual_call(self):
+        original = self.retained_receiver()
+        for key, value in [('receiver_source', 'SAM0'), ('opcode', 183), ('direct_declared_Java_body_required', True)]:
+            with self.subTest(key=key):
+                args = deepcopy(original)
+                record, = args['namespace']['new_normal_additions']
+                record['contract']['invocation'][key] = value
+                self.assertRaises(ValueError, M.project_callbacks, **args)
+
+    def test_retained_receiver_requires_exact_retirement_and_field_count(self):
+        original = self.retained_receiver()
+        for change in ('retirement', 'extra', 'prefix', 'constructor'):
+            with self.subTest(change=change):
+                args = deepcopy(original)
+                ns = args['namespace']
+                record, = ns['new_normal_additions']
+                if change == 'retirement':
+                    args['selection_patch']['retired'] = []
+                elif change == 'extra':
+                    ns.update(field_capacity=4, new_reference_fields=2)
+                elif change == 'prefix':
+                    record['layout']['reference_prefix'] = 0
+                else:
+                    record['methods'][0]['descriptor'] = '()V'
+                self.assertRaises(ValueError, M.project_callbacks, **args)
+
     def constructor_batch(self):
         args = self.retained_constructor()
         ns = args['namespace']

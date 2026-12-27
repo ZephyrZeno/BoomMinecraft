@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 方向筛选与批量翻译（v1494）
+
+三次无账号 `nogui` 启动均越过 `MultifaceBlock` 构造函数偏移 37 的 `this::isFaceSupported`。原版在初始化 `Blocks` 时进入流筛选，`ReferencePipeline$2$1.accept` 在偏移 8 调用 `Predicate.test`，命中 `Direction$Axis$1.test(Object)` 的待实现入口。三次均报告诊断 128305，分别完成 3,819、3,821、3,820 个类的初始化，随后以 86 退出。服务端尚未就绪，未创建世界。
+
+[绑定回调安装器](../scripts/original-bound-factory-install.py)复用原版 `isFaceSupported(Direction)`，只为捕获当前对象的回调增加一个引用字段和三个生成方法。[链接检查](../scripts/original-bound-factory-linked.py)逐一验证了偏移 37、66、114 的三个调用、捕获字段的地址及三种接收类型的分派结果。三个位置共用一个常量池项，链接检查无法证明三处均已执行。
+
+[自动翻译器](../scripts/original-entry-auto-batch.py)现在会从原版调用实际使用的接口表中找到同类筛选方法。只有参数类型检查和父类调用目标都吻合的方法才会进入同一批。本次从一个停点选出三个方向轴的 `test(Object)` 和它们共用的 `test(Direction)`，一次生成四个方法的汇编，均通过两次独立汇编比对。只有第一个方向轴命中了运行诊断。这批方法尚未链接进启动程序。
+
+本轮 547 项针对性测试和 7,321 项回归测试通过，新增 35 项。已运行的程序包含 119,156 个原版方法。
+
 ## 方法引用与方向检查（v1493）
 
 三次无账号 `nogui` 启动均越过了 `CollectCollectors.toImmutableMap` 的偏移 22，从 `Block.getShapeForEachState` 返回，在 `MultifaceBlock` 构造函数的偏移 37 创建 `this::isFaceSupported` 时触发诊断 3424。三次分别完成了 3,817、3,816、3,817 个类的初始化，均以 86 退出。服务端尚未就绪，未创建世界。
