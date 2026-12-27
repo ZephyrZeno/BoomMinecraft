@@ -1,5 +1,19 @@
 # 原生服务端启动记录
 
+## 收集器回调与方法引用（v1492）
+
+三次无账号 `nogui` 启动都越过了 `CollectCollectors.toImmutableMap` 偏移 17 的回调工厂。随后在偏移 22 创建 `ImmutableMap.Builder::combine` 方法引用时，三次都触发诊断 2922，以 86 退出。各次完成初始化的类数为 3,817、3,816、3,816。服务端尚未就绪，未创建世界。
+
+[分派表回放](../scripts/original-expanded-call-path.py)会从原始调用位置找出复用的表，再补齐生成类的接收类型。本轮两个 `Function.apply` 调用共用一个入口，`Builder.put` 使用另一个入口。链接后逐行核对了两张表的 5,110 条记录，其中 2,834 条来自生成类。已验证工厂返回，尚无证据表明收集器调用过新建的回调。
+
+[自动翻译](../scripts/original-entry-auto-batch.py)已识别偏移 22 的无绑定实例方法引用，并从上轮缓存中取回 `combine` 方法体。缓存命中时编译器调用次数为零。另做一次独立编译，生成的 11,838 字节汇编与缓存逐字节一致。下一步要生成 `BinaryOperator` 工厂和调用入口，用第一个实参作为接收者，保留子类覆盖方法的分派。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 原生程序 | 选入 119,151 个原版方法，本轮新增 1 个原版方法和 3 个生成方法 |
+| 目标文件 | 沿用 1,934 个，替换 76 个，新增 5 个，共 2,015 个 |
+| 回归测试 | 7,271 项通过，含本轮新增的 17 项 |
+
 ## 方块形状与收集器回调（v1491）
 
 三次无账号 `nogui` 实测都从 `MultifaceBlock` 进入了 `Block.getShapeForEachState(Function)`。构造状态到形状的映射时，`ImmutableMap.toImmutableMap` 调用了 Guava 的 `CollectCollectors.toImmutableMap`。三次均在字节码偏移 17 创建 `BiConsumer` 时遇到诊断 2921，完成 3,816 个类的初始化后以 86 退出。服务端尚未就绪，未创建世界。

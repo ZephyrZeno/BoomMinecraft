@@ -908,6 +908,72 @@ class AdjacentOperator(unittest.TestCase):
         self.assertRaises(ValueError, self.expand)
 
 
+class ObservedOperator(unittest.TestCase):
+    def setUp(self):
+        self.fx = fx = AdjacentOperator()
+        fx.setUp()
+        fx.code = bytes.fromhex('ba00090000 57 b1')
+        fx.selection['selected_methods']['10']['code_sha256'] = sha256(fx.code).hexdigest()
+        fx.selection['dispatch_rows_pruned'] = False
+        self.runs = {tag: entries.run(tag, 0xb001, 55, []) for tag in 'abc'}
+        self.owner = dict(role='remaining-original-diagnostics')
+
+    def prepare(self):
+        fx = self.fx
+        with patch.object(M.LAMBDA.Q.V.I, '_cache', return_value={}):
+            return M.prepare(fx, fx.selection, self.runs, self.owner, fx.assembly, lambda cls: b'')
+
+    def test_queue_declaration_without_binding_receiver(self):
+        before = deepcopy(self.fx.selection)
+        route = self.prepare()
+        self.assertEqual(route['kind'], 'unbound-binary-operator')
+        stop, request = route['stop'], route['request']
+        self.assertEqual(stop['corroboration'], {tag: 'entry-' + tag for tag in 'abc'})
+        self.assertEqual(request['implementation_ids'], [20])
+        self.assertEqual(request['compiler_requests'], self.fx.diag.REPLAY._verified_rows(stop, request))
+        self.assertEqual(before, self.fx.selection)
+        factory, = stop['factories']
+        plan = factory['contract']
+        self.assertEqual(plan['implementation']['reference_kind'], 5)
+        self.assertEqual(plan['receiver_argument'], 0)
+        self.assertEqual(plan['instantiated_arguments'], ['Lp/Box;', 'Lp/Box;'])
+        self.assertTrue(factory['observed'] and plan['virtual_declaration'])
+        self.assertFalse(plan['dispatch_resolved'] or stop['implementation_observed']
+                         or request['dispatch_emitted'] or request['factories_installed'])
+
+    def test_selected_body_still_needs_virtual_factory(self):
+        self.fx.selection['selected_methods']['20'] = dict(
+            class_id=1, name='merge', descriptor=self.fx.decl['descriptor'],
+            source_sha256='b' * 64, code_sha256=sha256(b'\x2a\xb0').hexdigest())
+        route = self.prepare()
+        self.assertEqual(route['kind'], 'unbound-binary-operator-factory')
+        self.assertEqual(route['request']['retained_implementation_ids'], [20])
+        self.assertFalse(route['stop']['factories'][0]['contract']['dispatch_resolved'])
+
+    def test_replay_rejects_bound_receiver(self):
+        stop = self.prepare()['stop']
+        stop['factories'][0]['contract']['dispatch_resolved'] = True
+        self.assertRaises(ValueError, M.LAMBDA.prepare, self.fx, self.fx.selection, stop)
+
+    def test_pending_factory_must_not_have_implementation(self):
+        self.fx.selection['selected_function_sha256'][self.fx.label] = 'e' * 64
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_rejects_other_archive_and_private_member(self):
+        with patch.dict(self.fx.peer['origin'], source_id='other.jar'):
+            self.assertRaises(ValueError, self.prepare)
+        self.fx.decl['access'] = 2
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_erased_sam_must_match_binary_operator(self):
+        self.fx.types[6] = '(Ljava/lang/Object;)Ljava/lang/Object;'
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_disagreeing_entry_cannot_select_a_declaration(self):
+        self.runs['c'] = entries.run('c', 0xb001, 54, [])
+        self.assertRaises(ValueError, self.prepare)
+
+
 class InitializerLookahead(unittest.TestCase):
     """An outer initializer refers twice to a later class with a pending factory."""
 

@@ -1600,6 +1600,7 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
                     request=None)
     request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods)
     kind = {LAMBDA.PRIVATE_KIND: 'private-interface-lambda',
+            LAMBDA.OPERATOR_KIND: 'unbound-binary-operator',
             LAMBDA.INTEGER_KIND: 'integer-function'}.get(stop['next_source_kind'], 'static-lambda')
     if request.get('factory_only'):
         return dict(kind=kind + '-factory', stop=stop, routing=stop['routing'], request=request, native=None)
@@ -1619,7 +1620,7 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
     require(type(max_methods) is int and 1 <= max_methods <= diag.REPLAY.MAX_REQUESTS, 'Invalid batch limit')
     route = prepare(sources, selection, runs, owner, assembly, read_class, argc=argc,
                     max_methods=max_methods, namespace=namespace)
-    if route['kind'] in ('integer-function', 'static-lambda', 'private-interface-lambda'):
+    if route['kind'] in ('integer-function', 'static-lambda', 'private-interface-lambda', 'unbound-binary-operator'):
         batch = route['request']
         if prefetch is not None:
             lookahead = _load('original-entry-callback-lookahead')

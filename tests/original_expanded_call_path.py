@@ -1,5 +1,6 @@
 """Tests for emitted and previously linked call sites sharing a receiver inventory."""
 from copy import deepcopy
+from hashlib import sha256
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -100,6 +101,93 @@ class GeneratedCaller(unittest.TestCase):
             self.assertRaises(ValueError, self.attach)
         self.path['tables']['25']['rows'].pop()
         self.assertRaises(ValueError, self.attach)
+
+
+class RetainedAdapters(unittest.TestCase):
+    def setUp(self):
+        f = self.fixture = fixtures.CallPath()
+        f.setUp()
+        self.selection = f.selection
+        sites = self.selection['selected_dispatch_sites']
+        sites[f.iface]['dispatch']['resolved_owner'] = 4
+        self.extra = [dict(receiver=12, target=57, error=0)]
+        bodies = {name: name + ' PROC\n' for name in sites}
+        functions = {k: sha256(v.encode('ascii')).hexdigest() for k, v in bodies.items()}
+        constraints = {X.PATH.TABLES.CONSTRAINT + k: sha256(
+            X.EXPANDED.T.D.constraint_source(v).encode('ascii')).hexdigest() for k, v in sites.items()}
+        self.selection.update(selected_function_sha256=functions, selected_dispatch_data_sha256=constraints)
+        additions = dict(selected_dispatch_sites=deepcopy(sites), selected_function_sha256=functions.copy(),
+                         selected_dispatch_data_sha256=constraints.copy())
+        data = dict(complete_cached_data_replay=True, target_machine_qualification_required=True,
+                    receiver_pruning=False, writable_data=False, Code_emitted=False, Native_executed=False,
+                    sites=list(sites), tables=[], exports=list(constraints))
+        positions = [dict(caller=r['caller'], label=r['label'], PC=r['PC'], end_PC=r['end_PC'],
+                          opcode=sites[r['label']]['opcode']) for r in f.outgoing]
+        self.ready = dict(linked=False, executed=False, special={}, concat_data=None, dispatch_data=data,
+                          procedures=bodies, additions=additions, positions=positions, retained_tables=['24', '25'])
+
+    def replay(self):
+        f = self.fixture
+        sources = SimpleNamespace(lookup=lambda *_: dict(id=8))
+        with patch.object(X.PATH.INCOMING, 'qualify', return_value=f.incoming), \
+                patch.object(X.PATH.CALLS, 'qualify', return_value=f.outgoing), \
+                patch.object(X.EXPANDED, 'receivers', return_value=[12]), \
+                patch.object(X.EXPANDED, 'extension', return_value=[]), \
+                patch.object(X.EXPANDED, 'interface_extension', return_value=(self.extra, [])) as extend:
+            result = X.replay_retained(sources, self.selection, [dict(UID=30)], [dict(caller=30)],
+                                       self.ready, {}, {})
+        extend.assert_called_once()
+        return result
+
+    def test_repeated_calls_and_generated_receivers(self):
+        before = deepcopy((self.selection, self.ready))
+        path = self.replay()
+        self.assertEqual([0, 6, 15], [r['PC'] for r in path['calls']])
+        self.assertEqual(self.extra, path['generated_rows']['25'])
+        self.assertIn('boom_m57', path['symbols'])
+        self.assertEqual(before, (self.selection, self.ready))
+        self.assertFalse(path['linked'] or path['execution_inferred'])
+
+    def test_repeated_position_cannot_replace_another_call(self):
+        self.ready['positions'][2] = self.ready['positions'][1]
+        self.assertRaises(ValueError, self.replay)
+
+    def test_wrong_opcode(self):
+        self.ready['positions'][0]['opcode'] = 182
+        self.assertRaises(ValueError, self.replay)
+
+    def test_duplicate_or_missing_retained_table(self):
+        for keys in (['24'], ['25', '24', '25']):
+            self.ready['retained_tables'] = keys
+            self.assertRaises(ValueError, self.replay)
+
+    def test_new_table_cannot_replace_retained_table(self):
+        self.ready['dispatch_data']['tables'] = ['25']
+        self.assertRaises(ValueError, self.replay)
+
+    def test_incomplete_or_mutable_receiver_data(self):
+        data = self.ready['dispatch_data']
+        for field in ('complete_cached_data_replay', 'target_machine_qualification_required',
+                      'receiver_pruning', 'writable_data', 'Code_emitted', 'Native_executed'):
+            with self.subTest(field=field), patch.dict(data, {field: not data[field]}):
+                self.assertRaises(ValueError, self.replay)
+
+    def test_changed_site(self):
+        self.ready['additions']['selected_dispatch_sites'][self.fixture.label]['table'] = 25
+        self.assertRaises(ValueError, self.replay)
+
+    def test_missing_constraint(self):
+        self.ready['dispatch_data']['exports'].pop()
+        self.assertRaises(ValueError, self.replay)
+
+    def test_changed_adapter_assembly(self):
+        self.ready['procedures'][self.fixture.label] += ' ret\n'
+        self.assertRaises(ValueError, self.replay)
+
+    def test_stale_selected_constraint(self):
+        key = self.ready['dispatch_data']['exports'][0]
+        self.selection['selected_dispatch_data_sha256'][key] = '0' * 64
+        self.assertRaises(ValueError, self.replay)
 
 
 class ExpandedPath(unittest.TestCase):

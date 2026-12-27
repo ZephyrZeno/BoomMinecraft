@@ -5,6 +5,7 @@ adapters and tables, including ones extended by named Java proxy classes.
 Validate the complete path against one selection and one receiver inventory.
 """
 import importlib.util
+from hashlib import sha256
 from pathlib import Path
 
 
@@ -129,6 +130,50 @@ def replay_incoming(sources, selection, methods, calls, prefix, namespace):
     path = PATH.replay(sources, selection, methods, calls)
     require(path['calls'] and all(c['incoming'] and not c['outgoing'] for c in path['calls']),
             'Expected retained incoming dispatch only')
+    return _expand(sources, selection, path, prefix, namespace, {})
+
+
+def replay_retained(sources, selection, methods, calls, ready, prefix, namespace):
+    """Recover a batch of new call adapters that reuse existing dispatch tables.
+
+    The adapter emitter writes constraints only. Its empty table list does not
+    mean there are no receivers. Derive the table set from the original calls,
+    then reconstruct generated rows once per table, including shared callers.
+    """
+    path = PATH.replay(sources, selection, methods, calls)
+    additions = ready['additions']
+    sites = additions['selected_dispatch_sites']
+    data = ready['dispatch_data']
+    require(sites and not ready['linked'] and not ready['executed']
+            and not ready['special'] and not ready['concat_data']
+            and not additions.get('selected_dispatch_tables')
+            and data['complete_cached_data_replay'] and data['target_machine_qualification_required']
+            and not any(data[k] for k in ('tables', 'receiver_pruning', 'writable_data',
+                                          'Code_emitted', 'Native_executed')),
+            'Expected new adapters with retained receiver tables only')
+    outgoing = [r for r in path['calls'] if r['outgoing']]
+    labels = {r['label'] for r in outgoing}
+    require(labels == sites.keys() == ready['procedures'].keys() == additions['selected_function_sha256'].keys()
+            and sorted(labels) == sorted(data['sites'])
+            and all(path['sites'][label] == site for label, site in sites.items()),
+            'Retained adapter set differs from original calls')
+    positions = [dict(caller=r['caller'], PC=r['PC'], end_PC=r['end_PC'], label=r['label'],
+                      opcode=sites[r['label']]['opcode']) for r in outgoing]
+    require(sorted(ready['positions'], key=lambda r: (r['caller'], r['PC'])) == positions,
+            'Retained adapter positions differ')
+    keys = {str(site['table']) for site in sites.values()}
+    constraints = {PATH.TABLES.CONSTRAINT + name for name in labels}
+    require(sorted(keys) == sorted(ready['retained_tables']) and sorted(constraints) == sorted(data['exports'])
+            and constraints == additions['selected_dispatch_data_sha256'].keys(),
+            'Retained table or constraint coverage differs')
+    for label, body in ready['procedures'].items():
+        name = PATH.TABLES.CONSTRAINT + label
+        constraint = EXPANDED.T.D.constraint_source(sites[label])
+        require(sha256(body.encode('ascii')).hexdigest() == additions['selected_function_sha256'][label]
+                == selection['selected_function_sha256'][label]
+                and sha256(constraint.encode('ascii')).hexdigest() == additions['selected_dispatch_data_sha256'][name]
+                == selection['selected_dispatch_data_sha256'][name],
+                'Changed retained adapter or receiver constraint')
     return _expand(sources, selection, path, prefix, namespace, {})
 
 

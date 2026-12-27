@@ -22,6 +22,7 @@ PRIVATE = _load('normal-lambda-private-interface-source')
 CLOCK = _load('normal-lambda-system-clock')
 INTEGER = _load('original-integer-function')
 INTEGER_KIND = 'original-integer-function-factory'
+OPERATOR_KIND = 'original-unbound-binary-operator-factory'
 PRIVATE_KIND = 'original-private-interface-lambda-factory'
 STATIC_KIND = 'original-static-lambda-factory'
 Q = D.BATCH.Q
@@ -113,6 +114,8 @@ def _integer_function(raw, host, cp, symbol):
 
 
 def _kind(calls):
+    if calls[0]['contract'].get('rule') == OPERATOR_KIND:
+        return OPERATOR_KIND
     if calls[0]['contract'].get('rule') == INTEGER.RULE:
         return INTEGER_KIND
     return PRIVATE_KIND if calls[0]['contract'].get('rule') == PRIVATE.RULE else STATIC_KIND
@@ -151,6 +154,8 @@ def primitive_callback(sources, host, raw, cp, symbol, *, void_only=False):
 
 
 def _instructions(contract):
+    if contract.get('rule') == OPERATOR_KIND:
+        return contract['instructions']
     if contract.get('rule') == INTEGER.RULE:
         return INTEGER.instructions(contract)
     return STATIC.instructions(contract)
@@ -182,6 +187,32 @@ def _stream_array_companion(first, raw, code, pc, at, symbol):
             and target['descriptor'] == signature
             and STATIC.C.method_type(raw, args[0]) == first['sam_descriptor']
             and STATIC.C.method_type(raw, args[2]) == signature)
+
+
+def _operator(sources, selection, host, raw, cp, caller, ops):
+    """Bind the stopped factory to the declaration, leaving receiver dispatch open."""
+    lookahead = _load('original-entry-callback-lookahead')
+    target = lookahead.operator_declaration(D, STATIC.C, sources, selection, host, raw, cp)
+    require(target is not None, 'Unsupported unbound binary operator')
+    label = f"boom_batch_call_{host['id']}_{cp}_186"
+    require(caller['already_selected_Code'] and label in selection['unprovided_diagnostic_symbols']
+            and label not in selection['selected_function_sha256'], 'Expected a pending operator factory')
+    symbol = raw.symbol(cp)['InvokeDynamic']
+    handle = STATIC.C.handle(raw, symbol['arguments'][1])
+    ref = 'L' + handle['owner'] + ';'
+    member = dict(class_id=target['ClassID'], method=target['UID'], name=target['name'],
+                  descriptor=target['descriptor'], access=target['access'], code_sha256=target['Code_SHA256'],
+                  class_sha256=target['origin']['sha256'])
+    instructions = [dict(method=caller['UID'], name=caller['name'], descriptor=caller['descriptor'],
+                         pc=op['pc'], code_sha256=caller['Code_SHA256'])
+                    for op in ops if op['operand']['Constant'] == cp]
+    return dict(rule=OPERATOR_KIND, constant=cp, binding_label=label, instructions=instructions,
+                bootstrap=symbol['bootstrap'], factory_descriptor=symbol['descriptor'],
+                sam_name=symbol['name'], interface=dict(name='java/util/function/BinaryOperator'),
+                sam_descriptor=STATIC.C.method_type(raw, symbol['arguments'][0]), captures=[],
+                instantiated_arguments=[ref, ref], instantiated_result=ref,
+                implementation=handle, implementation_member=member, receiver_argument=0,
+                virtual_declaration=True, dispatch_resolved=False)
 
 
 def _calls(sources, selection, uid, pc):
@@ -225,7 +256,11 @@ def _calls(sources, selection, uid, pc):
                 seen.add(cp)
                 continue
         contract = None
-        if (not result or _kind(result) == INTEGER_KIND) and _integer_function(raw, host, cp, symbol):
+        if (not result and symbol['name'] == 'apply'
+                and symbol['descriptor'] == '()Ljava/util/function/BinaryOperator;'
+                and _virtual_companion(raw, symbol)):
+            contract = _operator(sources, selection, host, raw, cp, caller, ops)
+        elif (not result or _kind(result) == INTEGER_KIND) and _integer_function(raw, host, cp, symbol):
             contract = INTEGER.site(sources, host, cp)
             INTEGER.verify_contract(sources, contract)
         elif not result:
@@ -246,7 +281,7 @@ def _calls(sources, selection, uid, pc):
                 'Factory origin differs from the selected caller')
         seen.add(cp)
         result.append(dict(operation=op, contract=contract, observed=at == pc))
-        if _kind(result) == PRIVATE_KIND:
+        if _kind(result) in (PRIVATE_KIND, OPERATOR_KIND):
             break
     return caller, result
 
@@ -461,7 +496,7 @@ def _nested_predicates(sources, selection, seeds, targets, limit, seen):
 
 
 def _implementations(sources, selection, stop):
-    require(stop['verified'] and stop['next_source_kind'] in (STATIC_KIND, PRIVATE_KIND, INTEGER_KIND)
+    require(stop['verified'] and stop['next_source_kind'] in (STATIC_KIND, PRIVATE_KIND, INTEGER_KIND, OPERATOR_KIND)
             and stop['target'] is None and not stop['next_is_original_Java_Code_gap'],
             'A verified factory stop is required')
     site = factory_site(stop['original_Context'], stop.get('failures', ()), sources=sources, selection=selection)
@@ -512,6 +547,12 @@ def _implementations(sources, selection, stop):
             if not conversion['already_selected_Code']:
                 key = conversion['UID']
                 require(targets.setdefault(key, conversion) == conversion, 'Conflicting Integer conversion')
+        elif stop['next_source_kind'] == OPERATOR_KIND:
+            require(method['access'] == member['access'] and not method['access'] & 0x50a
+                    and (method['name'], method['descriptor']) == (member['name'], member['descriptor'])
+                    and plan['implementation']['reference_kind'] == 5 and plan['receiver_argument'] == 0
+                    and plan['virtual_declaration'] and not plan['dispatch_resolved'],
+                    'Different virtual operator declaration')
         elif private:
             require(method['access'] == member['access'] and method['access'] & 0x53f == 2
                     and method['ClassID'] == caller['ClassID']

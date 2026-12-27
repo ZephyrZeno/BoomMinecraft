@@ -210,6 +210,23 @@ def _adjacent_operator(diag, constants, sources, selection, stop, pending):
         return None
     diag.require(pc == op['next'] and body['bytes'][pc:peer['next']] == b'\xba' + cp.to_bytes(2, 'big') + bytes(2)
                  and label not in selection['selected_function_sha256'], 'Invalid adjacent factory')
+    target = operator_declaration(diag, constants, sources, selection, host, raw, cp)
+    if target is None or target['already_selected_Code']:
+        return None
+    return dict(label=label, source=host['id'], method=uid, PC=pc, after_PC=op['pc'],
+                target=target, observed=False, virtual_declaration=True, dispatch_resolved=False)
+
+
+def operator_declaration(diag, constants, sources, selection, host, raw, cp):
+    """Resolve the Java declaration for an uncaptured T::merge(T) method reference.
+
+    The receiver is the first SAM argument. The declaration can enter the
+    compiler queue while overrides still require full invokevirtual dispatch.
+    """
+    origin = host['origin']
+    if (origin.get('generated') or origin.get('transformed') or raw.name != host['name']
+            or origin['loader'] != 'vanilla-application' or not origin.get('source_id')):
+        return None
     symbol = raw.symbol(cp)['InvokeDynamic']
     if (symbol['name'] != 'apply' or symbol['descriptor'] != '()Ljava/util/function/BinaryOperator;'
             or symbol['bootstrap'] != dict(reference_kind=6, owner=constants.BOOTSTRAP, name='metafactory',
@@ -240,11 +257,10 @@ def _adjacent_operator(diag, constants, sources, selection, stop, pending):
              if (m['name'], m['descriptor']) == (member['name'], member['descriptor'])]
     if len(slots) != 1:
         return None
-    target, _, code = diag.CODE._method(sources, cls, slots[0], selected)
-    if not code or target['access'] & 0x50a or target['already_selected_Code']:
+    target, _, code = diag.CODE._method(sources, cls, slots[0], selection['selected_methods'])
+    if not code or target['access'] & 0x50a:
         return None
-    return dict(label=label, source=host['id'], method=uid, PC=pc, after_PC=op['pc'],
-                target=target, observed=False, virtual_declaration=True, dispatch_resolved=False)
+    return target
 
 
 def initializer_batch(diag, constants, sources, selection, stop, request, assembly, limit):
