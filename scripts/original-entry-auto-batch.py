@@ -1080,12 +1080,13 @@ def _callback_target(sources, selected, caller, op, kind, plan):
     return item
 
 
-def _callback_dependencies(sources, selection, stop, seed, limit):
+def _callback_dependencies(sources, selection, stop, seed, limit, *, prefetch=False):
     """Walk nested factories and ordinary callees together before asking for machine code."""
     if seed['deferred_UIDs'] or not any(e.get('kind') == 'invokedynamic' for e in seed['calls']):
         return None
     diag, batch = ENTRY.DIAG, seed
     selected = selection['selected_methods']
+    observed = {r['method_id'] for r in seed['compiler_requests'][:seed['demand_count']]} if prefetch else set()
     contracts, callers, implementations = {}, {}, {}
     nested, retained, queued, consumers = [], [], [], []
     seen, kinds = set(), set()
@@ -1096,7 +1097,7 @@ def _callback_dependencies(sources, selection, stop, seed, limit):
             if edge['kind'] != 'invokedynamic':
                 continue
             uid, pc = edge['caller'], edge['PC']
-            if (uid, pc) in seen:
+            if uid in observed or (uid, pc) in seen:
                 continue
             seen.add((uid, pc))
             caller = methods[uid]
@@ -1139,7 +1140,8 @@ def _callback_dependencies(sources, selection, stop, seed, limit):
                  for m in batch['original_method_roots'][1:]]
         try:
             expanded = diag.BATCH.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
-                                            follow_final_calls=True, extra_roots=[*roots, *extra.values()])
+                                            follow_final_calls=True, extra_roots=[*roots, *extra.values()],
+                                            include_interfaces=prefetch, reuse_interface_tables=prefetch)
         except diag.BATCH.Q.BatchLimitExceeded:
             return None
         require(expanded['original_method_roots'][:len(methods)] == batch['original_method_roots']
@@ -1150,12 +1152,37 @@ def _callback_dependencies(sources, selection, stop, seed, limit):
         batch = expanded
     if not nested:
         return None
+    if prefetch:
+        return _extend_virtual_prefetch(sources, selection, stop, seed, batch, nested, limit)
     batch = dict(batch, actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
                  entry=stop['actual_observation'], nested_factories=nested, factories_installed=False,
                  consumer_method_ids=consumers, callback_method_ids=queued, retained_callback_method_ids=retained)
     batch['compiler_requests'] = diag.REPLAY.requests(stop, batch)
     mode = 'captured-void-consumers' if kinds == {'consumer'} else 'callback-dependencies'
     return batch, mode
+
+
+def _extend_virtual_prefetch(sources, selection, stop, seed, expanded, nested, limit):
+    """Append verified bodies without promoting a future factory into the demand plan."""
+    diag = ENTRY.DIAG
+    rows = seed['compiler_requests']
+    added = expanded['original_method_roots'][len(rows):]
+    if not added or expanded['deferred_UIDs'] or expanded['pending_interface_targets']:
+        return None
+    known = {c['class_id'] for c in selection['selected_classes'] if not c.get('diagnostic')}
+    if any(root['ClassID'] not in known for root in added):
+        return None
+    active = _load('original-entry-class-batch')
+    if not active._active_uses(diag, sources, selection, added) <= known:
+        return None
+    batch = dict(seed, **expanded, prefetched_factories=nested)
+    updated = diag.REPLAY.requests(stop, batch)
+    require(updated[:len(rows)] == rows and [r['method_id'] for r in rows[seed['demand_count']:]]
+            == seed['prefetched_method_ids'], 'Callback prefetch changed the original batch')
+    if len(updated) > limit or len(diag.REPLAY._partitions(updated)) != 1:
+        return None
+    return dict(batch, compiler_requests=updated, prefetched_method_ids=[
+        r['method_id'] for r in updated[seed['demand_count']:]]), 'virtual-callback-prefetch'
 
 
 def _group_methods(sources, selection, result, read_class, limit):
@@ -1490,6 +1517,10 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
         request = classes_batch.expand(diag, sources, selection, route['stop'], request, max_methods)
     lookahead = _load('original-entry-callback-lookahead')
     batch = lookahead.expand(diag, LAMBDA.STATIC.C, sources, selection, route['stop'], request, max_methods)
+    if batch.get('virtual_lookahead_sites') and len(batch['compiler_requests']) < max_methods:
+        future = _callback_dependencies(sources, selection, route['stop'], batch, max_methods, prefetch=True)
+        if future is not None:
+            batch, _ = future
     if prefetch is not None:
         hit = lookahead.reuse(diag, dict(route, request=batch), prefetch, compiler=compiler, lock=lock,
                               jdk=jdk, ir=ir, classes=classes, read_class=read_class, selection=selection)

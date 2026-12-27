@@ -366,6 +366,80 @@ class CallbackDependencies(unittest.TestCase):
         self.assertEqual((initial, self.selection), saved)
         return result
 
+    def virtual_plan(self):
+        self.bodies[0] = b'\xb1'
+        self.bodies[1] = bytes.fromhex('ba000b0000 57 b1')
+        self.methods[1]['access'] = 1
+        self.add_site(11, 11, 0, 13, 6)
+        self.selection['selected_classes'] = [dict(class_id=0)]
+        diag = M.ENTRY.DIAG
+        route = self.run_batch()
+        stop = route['stop']
+        target = diag.CODE._method(self, self.host, 1, {})[0]
+        plan = diag.BATCH.partition(self, self.selection, stop, extra_roots=[target],
+                                    reuse_virtual_tables=True, follow_final_calls=True,
+                                    include_interfaces=True, reuse_interface_tables=True)
+        plan.update(actual_build='build', actual_PE='pe', entry='first', demand_count=1,
+                    prefetched_method_ids=[11], virtual_lookahead_sites=[dict(target=11, observed=False)],
+                    factories_installed=False)
+        plan['compiler_requests'] = diag.REPLAY.requests(stop, plan)
+        return stop, plan
+
+    def test_future_callback_expands_prefetch_only(self):
+        stop, plan = self.virtual_plan()
+        original = deepcopy(plan)
+        batch, mode = M._callback_dependencies(self, self.selection, stop, plan, 3, prefetch=True)
+        self.assertEqual(mode, 'virtual-callback-prefetch')
+        self.assertEqual(plan, original)
+        self.assertEqual(batch['compiler_requests'][:2], plan['compiler_requests'])
+        self.assertEqual(batch['demand_count'], 1)
+        self.assertEqual(batch['prefetched_method_ids'], [11, 13])
+        self.assertEqual(batch['virtual_lookahead_sites'], plan['virtual_lookahead_sites'])
+        factory, = batch['prefetched_factories']
+        self.assertEqual(factory['caller'], 11)
+        self.assertFalse(factory['observed'] or batch['factories_installed'] or batch['execution_inferred'])
+        self.assertNotIn('nested_factories', batch)
+        self.assertNotIn('callback_method_ids', batch)
+        reader = M._load('original-entry-callback-lookahead')
+        self.assertTrue(reader._prefetched_rows(batch['compiler_requests'][1:], batch))
+        self.assertFalse(reader._prefetched_rows(batch['compiler_requests'][1:], original))
+
+    def test_future_callback_budget_keeps_prior_virtual_batch(self):
+        stop, plan = self.virtual_plan()
+        saved = deepcopy(plan)
+        self.assertIsNone(M._callback_dependencies(self, self.selection, stop, plan, 2, prefetch=True))
+        with patch.object(M.ENTRY.DIAG.REPLAY, '_partitions', return_value=[[], []]):
+            self.assertIsNone(M._callback_dependencies(self, self.selection, stop, plan, 3, prefetch=True))
+        self.assertEqual(plan, saved)
+
+    def test_future_callback_requires_installed_class_and_active_uses(self):
+        stop, plan = self.virtual_plan()
+        self.selection['selected_classes'][0]['diagnostic'] = 8
+        self.assertIsNone(M._callback_dependencies(self, self.selection, stop, plan, 3, prefetch=True))
+        self.selection['selected_classes'][0]['diagnostic'] = None
+        with patch.object(M, '_load', return_value=SimpleNamespace(_active_uses=lambda *_: {9})):
+            self.assertIsNone(M._callback_dependencies(self, self.selection, stop, plan, 3, prefetch=True))
+
+    def test_future_callback_preserves_exact_request_identity(self):
+        stop, plan = self.virtual_plan()
+        plan['compiler_requests'][1]['code_sha256'] = 'b' * 64
+        with self.assertRaisesRegex(ValueError, 'Callback prefetch changed'):
+            M._callback_dependencies(self, self.selection, stop, plan, 3, prefetch=True)
+
+    def test_future_callback_cannot_reclassify_demand_factories(self):
+        stop, plan = self.virtual_plan()
+        plan['demand_count'] = 2
+        plan['prefetched_method_ids'] = []
+        self.assertIsNone(M._callback_dependencies(self, self.selection, stop, plan, 3, prefetch=True))
+
+    def test_future_callback_recursion_does_not_duplicate_the_method(self):
+        stop, plan = self.virtual_plan()
+        self.bodies[3] = bytes.fromhex('ba000c0000 57 b1')
+        self.add_site(12, 13, 0, 13, 6)
+        batch, _ = M._callback_dependencies(self, self.selection, stop, plan, 3, prefetch=True)
+        self.assertEqual(batch['prefetched_method_ids'], [11, 13])
+        self.assertEqual([r['caller'] for r in batch['prefetched_factories']], [11, 13])
+
     def test_static_and_bound_targets_share_one_compiler_batch(self):
         result = self.run_batch()
         self.assertEqual(result['expansion'], 'callback-dependencies')
