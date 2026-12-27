@@ -3,6 +3,7 @@ from copy import deepcopy
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
+from struct import pack
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -101,6 +102,122 @@ class GeneratedCaller(unittest.TestCase):
             self.assertRaises(ValueError, self.attach)
         self.path['tables']['25']['rows'].pop()
         self.assertRaises(ValueError, self.attach)
+
+
+class PendingGeneratedCaller(unittest.TestCase):
+    """Use a linked Win64 call, a shared adapter and a two-row receiver table."""
+
+    @classmethod
+    def setUpClass(cls):
+        GeneratedCaller.setUpClass.__func__(cls)
+
+    def setUp(self):
+        GeneratedCaller.setUp(self)
+        self.label = self.binding['site']['label']
+        self.binding['table'].update(array_target=None, array_error=13, diagnostic=None)
+        self.path['tables']['25'] = deepcopy(self.binding['table'])
+        self.previous = dict(self.selection, selected_methods={}, unprovided_diagnostic_symbols=['boom_m35'])
+        self.symbols = {
+            'boom_m91_body': 64, self.label: 160, 'boom_batch_virtual_invoke': 192,
+            'boom_m35': 224, 'boom_diagnostic_stop_context': 256,
+            'boom_batch_vtable25': 320, 'boom_batch_vconstraints_' + self.label: 400,
+            'boom_t7': 432, 'boom_diagnostic_pool': 480, 'boom_diagnostic_rows': 544,
+        }
+        self.data = bytearray(1024)
+        base = 0x140000000
+        self.image = SimpleNamespace(
+            base=base, frames=[(64, 128, 0)],
+            at=lambda rva, length: bytes(self.data[rva:rva + length]),
+            virtual_section=lambda rva, length: dict(flags=0x20000000 if rva < 320 else 0))
+
+        def emit(at, code):
+            self.data[at:at + len(code)] = code
+            return at + len(code)
+
+        def relative(at, opcode, dest):
+            return emit(at, bytes.fromhex(opcode) + pack('<i', dest - at - len(bytes.fromhex(opcode)) - 4))
+
+        marker = bytes.fromhex('c7 84 24') + pack('<I', 280)
+        at = emit(64, marker + pack('<I', 5))
+        at = emit(at, bytes.fromhex('c7 43 04') + pack('<I', 5) + bytes.fromhex('c7 43 08') + pack('<I', 91))
+        self.invoke = emit(at, bytes.fromhex('48 8b cb 48 8d 54 24 40'))
+        emit(relative(self.invoke, 'e8', 160), marker + pack('<I', 10))
+        relative(160, '4c 8d 05', 320)
+        relative(167, '4c 8d 0d', 400)
+        relative(174, 'e9', 192)
+        relative(224, '48 8d 15', 928)
+        relative(231, '4c 8d 05', 480)
+        relative(238, 'e9', 256)
+        emit(320, pack('<4I2Q2I', 0x56445350, 1, 2, 0, base + 360, 0, 13, 0))
+        emit(360, pack('<2IQ2IQ', 20, 0, base + 224, 24, 1, 0))
+        emit(400, pack('<2Q', base + 432, base + 432))
+        emit(480, pack('<4IQ2I', 0x44535450, 1, 0, 9, base + 544, 48, 32))
+        emit(928, pack('<6I3Q', 9, 1, 20, 35, 0, 0, base + 992, 0, 0))
+        emit(992, b'boom_m35\0')
+
+    def verify(self):
+        entry = self.modules['original-entry-next-batch']
+        with (patch.object(X.PATH, '_load', side_effect=self.modules.__getitem__),
+              patch.object(entry, '_lambda_location', return_value=self.location)):
+            return X.verify_generated_stop(None, self.previous, self.ns, self.stop, self.image, self.symbols)
+
+    def test_replay_pending_call_against_promoted_target(self):
+        before = deepcopy(self.previous)
+        self.binding = self.verify()
+        self.assertEqual(self.binding['invoke']['call_RVA'], self.invoke)
+        self.assertEqual(self.binding['invoke']['constant'], 21)
+        self.assertEqual(self.binding['site']['constant'], 4)
+        self.assertEqual(self.binding['possible_receivers'], [20])
+        self.assertEqual(self.binding['adapter']['constraint_RVA'], 400)
+        self.assertFalse(self.binding['execution_inferred'])
+        self.assertTrue(GeneratedCaller.attach(self)['calls'][-1]['generated'])
+        self.assertEqual(before, self.previous)
+
+    def test_wrong_call_or_generated_context(self):
+        for offset in (78, 85, self.invoke + 1):
+            with self.subTest(offset=offset):
+                self.data[offset] ^= 1
+                self.assertRaises(ValueError, self.verify)
+                self.data[offset] ^= 1
+
+    def test_redirected_table_constraint_or_runtime(self):
+        for offset in (163, 170, 175, 400):
+            with self.subTest(offset=offset):
+                self.data[offset] ^= 1
+                self.assertRaises(ValueError, self.verify)
+                self.data[offset] ^= 1
+
+    def test_changed_receiver_error_or_fallback(self):
+        for offset in (352, 360, 368, 380):
+            with self.subTest(offset=offset):
+                self.data[offset] ^= 1
+                self.assertRaises(ValueError, self.verify)
+                self.data[offset] ^= 1
+
+    def test_changed_diagnostic_record_or_helper(self):
+        for offset in (227, 239, 940, 992):
+            with self.subTest(offset=offset):
+                self.data[offset] ^= 1
+                self.assertRaises(ValueError, self.verify)
+                self.data[offset] ^= 1
+
+    def test_previous_selection_cannot_already_supply_target(self):
+        self.previous['selected_methods'] = self.selection['selected_methods']
+        self.assertRaises(ValueError, self.verify)
+
+    def test_old_caller_cannot_be_added_to_original_site(self):
+        self.binding['site']['caller_methods'].append(91)
+        self.assertRaises(ValueError, self.verify)
+
+    def test_mismatched_generated_source(self):
+        self.stop['class_failure_locations']['8']['generated']['id'] = 92
+        self.assertRaises(ValueError, self.verify)
+
+    def test_missing_or_duplicate_frame(self):
+        self.image.frames *= 2
+        self.assertRaises(ValueError, self.verify)
+        self.image.frames.clear()
+        self.assertRaises(ValueError, self.verify)
 
 
 class RetainedAdapters(unittest.TestCase):

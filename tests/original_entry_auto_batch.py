@@ -740,6 +740,51 @@ class ClassDependencies(unittest.TestCase):
         self.assertEqual(before, (route, self.selection))
         return result['batch']
 
+    def interface_batch(self, limit=8):
+        # Start after the bootstrap has identified the implementation method.
+        api = M.LAMBDA
+        method = api.D.CODE._method(self, self.classes[0], 0, {})[0]
+        contract = dict(host_initializer=dict(method=99), sam_result='LResult;',
+                        implementation_member=dict(method=10))
+        stop = dict(factories=[dict(contract=contract)], actual_build='build', actual_PE='pe',
+                    actual_observation='first', implementation_observed=False)
+        with patch.object(api, '_implementations', return_value={10: method}), \
+                patch.object(api.Q.V.I, '_cache', return_value={}):
+            return api.prepare(self, self.selection, stop, max_methods=limit)
+
+    def test_interface_dependencies_follow_fields_static_calls_and_allocations(self):
+        before = deepcopy(self.selection)
+        batch = self.interface_batch()
+        self.assertEqual(batch['implementation_ids'], [10])
+        self.assertEqual(batch['additional_virtual_ids'], [])
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [10, 20, 31, 40, 30])
+        self.assertEqual(batch['required_initializers'], [20, 31, 40])
+        self.assertEqual([r['class_id'] for r in batch['required_class_states']], [0, 2, 3, 4])
+        self.assertEqual(self.selection, before)
+        self.assertFalse(batch['factories_installed'] or batch['linked'] or batch['executed'])
+
+    def test_interface_dependencies_share_budget_with_implementation(self):
+        with self.assertRaisesRegex(ValueError, 'method budget'):
+            self.interface_batch(limit=1)
+
+    def test_interface_dependencies_preserve_installed_state_without_index(self):
+        self.selection['selected_classes'] = self.states
+        self.index.unlink()
+        batch = self.interface_batch()
+        self.assertNotIn('required_class_states', batch)
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [10])
+
+    def test_interface_dependencies_reject_changed_initializer(self):
+        self.states[2]['initializer']['code_sha256'] = 'e' * 64
+        self.write_index()
+        with self.assertRaisesRegex(ValueError, 'clinit'):
+            self.interface_batch()
+
+    def test_interface_dependencies_require_selection(self):
+        del self.selection['selected_classes']
+        with self.assertRaisesRegex(ValueError, 'installed class states'):
+            self.interface_batch()
+
     def test_static_declaration_then_initializer_calls_and_new(self):
         batch = self.compile()
         self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [10, 20, 30, 31, 40])

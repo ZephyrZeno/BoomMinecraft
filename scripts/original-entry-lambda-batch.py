@@ -639,6 +639,11 @@ def _switch_initializers(sources, selection, batch, limit):
                 implicit_initializer_ids=list(initializers), initializer_method_ids=list(initializers))
 
 
+def _requests(roots):
+    return [dict(class_id=m['ClassID'], method_id=m['UID'], name=m['name'], descriptor=m['descriptor'],
+                 class_sha256=m['origin']['sha256'], code_sha256=m['Code_SHA256']) for m in roots]
+
+
 def prepare(sources, selection, stop, *, max_methods=512):
     """Walk direct and retained virtual edges from distinct implementation IDs."""
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
@@ -669,6 +674,14 @@ def prepare(sources, selection, stop, *, max_methods=512):
                             for f in stop['factories'])
     scanned, reference_callers, nested, results = set(), set(), [], {}
     extra, visited, sites, evidence = {}, set(), [], []
+    # A reference callback may simply return a static field of a class that
+    # has no other method in the graph. Keep its initializer separate from
+    # the observed factory and from dispatch targets, and walk its Code too.
+    requirements, initializers = None, {}
+    if any('host_initializer' in f['contract'] and STATIC.C.reference(f['contract']['sam_result'])
+           for f in stop['factories']):
+        require('selected_classes' in selection, 'Interface callback requires the installed class states')
+        requirements = _load('original-entry-class-batch').ClassRequirements(D, sources, selection)
     final_calls = {}
     while True:
         for child in _nested_predicates(sources, selection, seeds, implementations, max_methods, scanned):
@@ -677,8 +690,8 @@ def prepare(sources, selection, stop, *, max_methods=512):
             results[key] = child['contract']
             nested.append(child)
         seeds = []
-        batch = D.CODE.discover_roots(sources, selection, [*implementations.values(), *extra.values()],
-                                      max_methods=max_methods)
+        roots = [*implementations.values(), *extra.values(), *initializers.values()]
+        batch = D.CODE.discover_roots(sources, selection, roots, max_methods=max_methods)
         require(not batch['deferred_UIDs'], 'Incomplete implementation dependency batch')
         if follow_references:
             before = len(implementations)
@@ -696,6 +709,13 @@ def prepare(sources, selection, stop, *, max_methods=512):
                 continue
         layer = [m for m in batch['original_method_roots'] if m['UID'] not in visited]
         visited.update(m['UID'] for m in layer)
+        previous_initializers = len(initializers)
+        if requirements is not None:
+            for method in requirements.collect(_requests(batch['original_method_roots']), layer):
+                uid = method['UID']
+                require(uid not in visited and uid not in initializers, 'Duplicate interface dependency initializer')
+                initializers[uid] = method
+            require(len(visited | initializers.keys()) <= max_methods, 'Interface dependencies exceed method budget')
         calls, methods = Q._dispatch_layer(sources, selection, cache, layer, True, True, final_calls=final_calls)
         previous = len(extra)
         for site in calls:
@@ -727,7 +747,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
                 evidence.append(dict(caller=site['caller'], PC=site['PC'], site=site['site'], table=site['table'],
                                      UID=uid, receivers=receivers, status=status))
             sites.append(site)
-        if len(extra) == previous and not seeds:
+        if len(extra) == previous and len(initializers) == previous_initializers and not seeds:
             break
     # Another site can require a body that an earlier table already referenced.
     for row in evidence:
@@ -736,9 +756,10 @@ def prepare(sources, selection, stop, *, max_methods=512):
     finals = Q.bind_inherited_finals(batch['calls'], final_calls)
     batch = _switch_initializers(sources, selection, batch, max_methods)
     visited.update(batch.get('implicit_initializer_ids', ()))
-    requests = [dict(class_id=m['ClassID'], method_id=m['UID'], name=m['name'], descriptor=m['descriptor'],
-                     class_sha256=m['origin']['sha256'], code_sha256=m['Code_SHA256'])
-                for m in batch['original_method_roots']]
+    if requirements is not None:
+        batch = requirements.attach(batch)
+        require(set(batch.get('required_initializers', ())) <= visited, 'Missing interface dependency initializer')
+    requests = _requests(batch['original_method_roots'])
     require(len(requests) == len(visited) and set(extra) <= visited, 'Missing or duplicate dependency')
     if nested:
         edges = {(r['caller'], r['PC']): r for r in batch['calls'] if r['kind'] == 'invokedynamic'}

@@ -57,6 +57,66 @@ def replay(sources, selection, methods, calls, emitted, prefix, namespace):
     return _complete(sources, selection, path, emitted, prefix, namespace)
 
 
+def _generated_origin(sources, selection, namespace, stop, entry, initializer):
+    require(stop['verified'] and not stop['before_main'] and stop['next_is_original_Java_Code_gap']
+            and not stop['direct_caller_inferred'] and not selection['dispatch_rows_pruned'],
+            'Expected an unambiguous pending dispatch in the previous image')
+    witness = initializer._location(stop)
+    require(witness is not None, 'Missing generated call position')
+    position, location, failures = witness
+    uid, pc = position['UID'], position['PC']
+    require(failures and position['kind'] == 0xb001 and str(uid) not in selection['selected_methods']
+            and location.get('generated', {}).get('id') == uid, 'Conflicting generated caller')
+    matches = [(record, m) for record in namespace['all_normal_additions']
+               for m in record['methods'] if m['id'] == uid]
+    require(len(matches) == 1, 'Expected a unique generated instance caller')
+    record, method = matches[0]
+    require(location == entry._lambda_location(sources, record, method, pc),
+            'Generated instance call differs from the original bootstrap')
+    return position, location, failures, record
+
+
+def verify_generated_stop(sources, selection, namespace, stop, image, symbols):
+    """Find a generated caller's retained adapter and verify the old pending target in the PE."""
+    entry = PATH._load('original-entry-next-batch')
+    initializer = PATH._load('original-initializer-dispatch')
+    instance = PATH._load('normal-lambda-instance-assembly')
+    position, location, failures, record = _generated_origin(
+        sources, selection, namespace, stop, entry, initializer)
+    original = instance.original_dispatch(record['contract'], selection, symbols)
+    site, table = original['site'], original['table']
+    op, member = location['operation'], location['member']
+    uid, pc, label = position['UID'], position['PC'], site['label']
+    target, diag = stop['target'], stop['diagnostic']
+    dest, owner = target['UID'], target['ClassID']
+    require(uid not in site['caller_methods'] and site['opcode'] == op['opcode'] in (182, 185)
+            and site['table'] == table['id'] and not table['diagnostic']
+            and table['interface'] is member['interface'] is (op['opcode'] == 185)
+            and (member['name'], member['descriptor']) == (target['name'], target['descriptor']),
+            'Incompatible generated invocation')
+    receivers = sorted(r['receiver'] for r in table['rows'] if r['target'] == dest and not r['error'])
+    symbol, row = diag['canonical_symbol'], diag['row']
+    require(receivers and len(set(receivers)) == len(receivers)
+            and not target['already_selected_Code'] and not target['access'] & 0x508
+            and str(dest) not in selection['selected_methods']
+            and symbol == f'boom_m{dest}' and symbol in selection['unprovided_diagnostic_symbols']
+            and diag['DWORDs'] == [row, 1, owner, dest, 0, 0], 'Expected a pending receiver method')
+    edge = dict(caller=uid, PC=pc, end_PC=op['next'], label=label, table=table['id'], generated=True,
+                constant=entry.DIAG.REPLAY.SOURCE.constant_index(op), opcode=op['opcode'],
+                member=member, incoming=True, outgoing=False)
+    frames = [f for f in image.frames if f[0] == symbols[f'boom_m{uid}_body']]
+    invoke, = PATH.CALLS.verify(image, symbols, dict(runtime_functions=frames), [edge])
+    adapter = initializer.ADAPTERS.verify_adapter(image, symbols, site)
+    dispatch = initializer.ENTRIES.TABLES.verify_linked(image, symbols, {str(table['id']): table}, {label: site})
+    helper = initializer.ENTRIES._pending(image, symbols, dest, owner, dict(row=row, symbol=symbol),
+                                         source_row=(owner, 1))
+    require(helper == symbols['boom_diagnostic_stop_context'], 'Different diagnostic helper')
+    return dict(verified=True, actual_build=stop['actual_build'], actual_PE=stop['actual_PE'],
+                position=position, matching_failures=failures, invoke=invoke, site=site, table=table,
+                possible_receivers=receivers, diagnostic_row=row, pending_diagnostic=symbol,
+                adapter=adapter, dispatch=dispatch, linked_new_body=False, execution_inferred=False)
+
+
 def with_generated_caller(sources, selection, namespace, path, stop, binding):
     """Recover an instance method reference that reused an original call adapter.
 
@@ -67,28 +127,17 @@ def with_generated_caller(sources, selection, namespace, path, stop, binding):
     entry = PATH._load('original-entry-next-batch')
     initializer = PATH._load('original-initializer-dispatch')
     instance = PATH._load('normal-lambda-instance-assembly')
-    require(stop['verified'] and not stop['before_main'] and stop['next_is_original_Java_Code_gap']
-            and not stop['direct_caller_inferred'] and binding['verified'] and not binding['linked_new_body']
-            and not binding['execution_inferred'] and not path['linked'] and not path['execution_inferred']
-            and not selection['dispatch_rows_pruned']
+    position, location, failures, record = _generated_origin(
+        sources, selection, namespace, stop, entry, initializer)
+    require(binding['verified'] and not binding['linked_new_body'] and not binding['execution_inferred']
+            and not path['linked'] and not path['execution_inferred']
             and all(binding[k] == stop[k] for k in ('actual_build', 'actual_PE')),
             'Expected an unambiguous pending dispatch in the previous image')
-    witness = initializer._location(stop)
-    require(witness is not None, 'Missing generated call position')
-    position, location, failures = witness
     invoke = binding['invoke']
     uid, pc = position['UID'], position['PC']
-    require(failures and position == binding['position'] and failures == binding['matching_failures']
-            and position['kind'] == 0xb001 and invoke.get('generated') is True
-            and (invoke['caller'], invoke['PC']) == (uid, pc)
-            and str(uid) not in selection['selected_methods']
+    require(position == binding['position'] and failures == binding['matching_failures']
+            and invoke.get('generated') is True and (invoke['caller'], invoke['PC']) == (uid, pc)
             and all(r['caller'] != uid for r in path['calls']), 'Conflicting generated caller')
-    matches = [(record, m) for record in namespace['all_normal_additions']
-               for m in record['methods'] if m['id'] == uid]
-    require(len(matches) == 1, 'Expected a unique generated instance caller')
-    record, method = matches[0]
-    require(location == entry._lambda_location(sources, record, method, pc),
-            'Generated instance call differs from the original bootstrap')
     op = location['operation']
     require(invoke['opcode'] == op['opcode'] and invoke['end_PC'] == op['next']
             and invoke['constant'] == entry.DIAG.REPLAY.SOURCE.constant_index(op)

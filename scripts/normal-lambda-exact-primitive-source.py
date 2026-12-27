@@ -95,7 +95,13 @@ def initializer_signature(arguments, result):
             and all(reference(t) or t in ('I', 'Z') for t in arguments))
 
 
-def _host_initializer(sources, host, interface, initializers, occurrence):
+def reference_initializer_signature(arguments, result):
+    """An exact reference SAM can also be made in a static helper of its interface."""
+    return (1 <= len(arguments) <= 15 and reference(result)
+            and all(reference(t) for t in arguments))
+
+
+def _host_initializer(sources, host, interface, initializers, occurrence, *, factory=None):
     """The active interface need not be initialized to construct an implementing class.
 
     Only superinterfaces declaring default methods are initialized with a class.
@@ -105,10 +111,12 @@ def _host_initializer(sources, host, interface, initializers, occurrence):
     require(host == interface and initializers == [host['id']] and host['access'] & 0x200,
             'SAM_interface_initializer_deferred')
     member = source_member(sources, host, '<clinit>', '()V')
+    caller = member if factory is None else factory
     require(member['access'] & 0x508 == 8 and member['code_sha256']
+            and caller['access'] & 0x508 == 8 and caller['code_sha256']
             and (occurrence['method'], occurrence['name'], occurrence['descriptor'], occurrence['code_sha256'])
-            == (member['method'], '<clinit>', '()V', member['code_sha256']),
-            'factory_must_be_in_host_interface_initializer')
+            == (caller['method'], caller['name'], caller['descriptor'], caller['code_sha256']),
+            'factory_must_be_in_host_interface_static_code')
     for ident in sorted({host['id'], *sources.types[host['id']]['ancestors']}):
         parent = sources.classes[ident]
         if parent['access'] & 0x200:
@@ -144,7 +152,11 @@ def primitive_site(sources,cls,constant,*,allow_host_initializer=False,allow_sca
     require(len(captures)<=15 and len(sam_args)<=15 and len(target_args)<=16,'normal_value_ABI_capacity')
     # A Predicate or a supplier may have its only primitive at the return
     # boundary. Preserve the existing parameter policy for other profiles.
-    if not (allow_scalar_result_only and sam_result==dynamic_result==target_result
+    reference_factory = (allow_host_initializer and cls == interface and not captures
+                         and implementation['interface'] and implementation['owner'] == cls['name']
+                         and sam == dynamic == implementation['descriptor']
+                         and reference_initializer_signature(sam_args, sam_result))
+    if not reference_factory and not (allow_scalar_result_only and sam_result==dynamic_result==target_result
             and sam_result in ('I','Z')
             and all(reference(t) for t in captures+sam_args+dynamic_args+target_args)):
         parameter_boundary(captures,sam_args,dynamic_args,target_args)
@@ -185,6 +197,8 @@ def primitive_site(sources,cls,constant,*,allow_host_initializer=False,allow_sca
             if method['access']&0x400 and not method['access']&8:
                 abstract.add((method['name'],method['descriptor']))
     require(abstract=={(name,sam)},'single_exact_erased_SAM_required')
+    if reference_factory:
+        require(initializers == [cls['id']], 'single_host_interface_initializer_required')
     if not allow_host_initializer:
         require(not initializers,'SAM_interface_initializer_deferred')
     occurrences=[]
@@ -199,9 +213,17 @@ def primitive_site(sources,cls,constant,*,allow_host_initializer=False,allow_sca
     extra = {}
     if allow_host_initializer and initializers:
         require(same_host and implementation['interface'] and not captures and sam == dynamic == implementation['descriptor']
-                and initializer_signature(sam_args, sam_result),
+                and (initializer_signature(sam_args, sam_result) or reference_factory),
                 'SAM_interface_initializer_deferred')
-        extra['host_initializer'] = _host_initializer(sources, cls, interface, initializers, occurrences[0])
+        occurrence = occurrences[0]
+        if reference_factory and occurrence['name'] != '<clinit>':
+            # Keep the actual factory's Code identity separate from the initializer.
+            factory = source_member(sources, cls, occurrence['name'], occurrence['descriptor'])
+            require(factory['name'] != '<init>' and factory['method'] != target_member['method'],
+                    'distinct_host_static_factory_required')
+            extra['host_factory'] = factory
+        extra['host_initializer'] = _host_initializer(
+            sources, cls, interface, initializers, occurrence, factory=extra.get('host_factory'))
     generated=cls['name']+MARKER+format(constant,'04x')
     require((loader,generated) not in sources.names,'generated_class_name_collision')
     require(all(ord(c)<128 for c in generated+descriptor+name+sam+dynamic+implementation['owner']+implementation['name']+implementation['descriptor']),

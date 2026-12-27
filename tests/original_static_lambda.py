@@ -258,6 +258,80 @@ class InterfaceInitializerActions(unittest.TestCase):
                 self.assertFalse(self.cohort.domain(p))
                 self.assertFalse(S._supported(p))
 
+    def _reference_factory(self):
+        self.signature([OBJ, 'Lexample/Scene;', 'Lexample/Pos;', OBJ, OBJ, OBJ], 'Lexample/Result;')
+        p = self.plan
+        p['implementation_member']['code_sha256'] = 'implementation'
+        p['host_factory'] = dict(p['host_initializer'], method=14, name='create', descriptor='(' + OBJ + ')' + OBJ,
+                                 access=9, code_sha256='static-helper')
+        p['source_instruction'].update({k: p['host_factory'][k] for k in ('method', 'name', 'descriptor', 'code_sha256')})
+        return p
+
+    def test_reference_factory_retains_interface_handle_and_object_return(self):
+        p = self._reference_factory()
+        self.assertTrue(self.cohort.domain(p))
+        self.assertTrue(self.api.primitive_sam_domain(p))
+        self.assertEqual(S.check_tail([self.rec], self.old, self.new), [20])
+        blob = self.api.generated_class(p)
+        proof = S.M.STATIC.ASM.B.VERIFY.semantics(blob, p)
+        self.assertEqual(proof['SAM_result'], 'Lexample/Result;')
+        self.assertEqual(proof['constructor_factory_SAM_max_locals'][-1], 7)
+        raw = self.api.C.I.Source(blob)
+        ops = list(self.api.C.I.stream(raw.code(raw.methods[2])['bytes']))
+        self.assertEqual([op['opcode'] for op in ops], [25] * 6 + [184, 176])
+        member = raw.member(ops[-2]['operand']['Constant'])
+        self.assertTrue(member['interface'])
+        self.assertEqual((member['owner'], member['name'], member['descriptor']),
+                         ('example/Effect', 'draw', p['sam_descriptor']))
+
+    def test_reference_factory_distinguishes_direct_initializer(self):
+        p = self._reference_factory()
+        del p['host_factory']
+        self.assertFalse(self.cohort.domain(p))
+        p['source_instruction'].update({k: p['host_initializer'][k]
+                                        for k in ('method', 'name', 'descriptor', 'code_sha256')})
+        self.assertTrue(self.cohort.domain(p))
+        self.assertNotEqual(p['host_initializer']['method'], p['implementation_member']['method'])
+
+    def test_reference_factory_requires_static_code_in_the_same_loader(self):
+        p = self._reference_factory()
+        for k, value in [('access', 1), ('access', 0x108), ('access', 0x408), ('owner', 'Elsewhere'),
+                         ('class_id', 2), ('loader', 'bootstrap'), ('source_id', 9), ('class_sha256', 'other'),
+                         ('method', 12), ('method', 13), ('name', '<init>'), ('name', '<clinit>'),
+                         ('descriptor', '()V'), ('code_sha256', 'other')]:
+            with self.subTest(k=k, value=value):
+                changed = dict(p, host_factory=dict(p['host_factory'], **{k: value}))
+                self.assertFalse(self.cohort.domain(changed))
+        for k in ('host_initializer', 'host_factory'):
+            changed = dict(p)
+            del changed[k]
+            self.assertFalse(self.cohort.domain(changed))
+
+    def test_reference_factory_disallows_captures_and_adaptations(self):
+        p = self._reference_factory()
+        for mutation in [dict(captures=[OBJ]), dict(instantiated_result=OBJ),
+                         dict(implementation_arguments=[OBJ] * 6), dict(sam_descriptor='()V'),
+                         dict(implementation=dict(p['implementation'], interface=False))]:
+            self.assertFalse(self.cohort.domain(dict(p, **mutation)))
+        for args, result in [([], OBJ), ([OBJ] * 16, OBJ), ([OBJ, 'I'], OBJ), (['I'], 'Z'), ([OBJ], 'V')]:
+            self.signature(args, result)
+            self.assertFalse(self.cohort.domain(p))
+
+    def test_reference_factory_checks_the_static_method_code(self):
+        p = self._reference_factory()
+        host = dict(id=4, access=0x601)
+        sources = SimpleNamespace(classes={4: host}, types={4: dict(ancestors=[])},
+                                  raw=lambda cls: SimpleNamespace(methods=[]))
+        site, factory = p['source_instruction'], p['host_factory']
+        check = self.source._host_initializer
+        with patch.object(self.source, 'source_member', return_value=p['host_initializer']):
+            self.assertEqual(check(sources, host, host, [4], site, factory=factory), p['host_initializer'])
+            for changed in (dict(factory, access=0), dict(factory, code_sha256='changed'), dict(factory, method=22)):
+                self.assertRaises(ValueError, check, sources, host, host, [4], site, factory=changed)
+            self.assertRaises(ValueError, check, sources, host, host, [4, 6], site, factory=factory)
+            sources.raw = lambda cls: SimpleNamespace(methods=[dict(name='default', access=1)])
+            self.assertRaises(ValueError, check, sources, host, host, [4], site, factory=factory)
+
     def test_default_methods_and_other_interface_initializers_are_deferred(self):
         host, parent = (dict(id=i, access=0x601) for i in (4, 3))
         raw = {4: SimpleNamespace(methods=[dict(name='emit', access=0x401), dict(name='draw', access=10)]),

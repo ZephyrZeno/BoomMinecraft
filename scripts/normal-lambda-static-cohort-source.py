@@ -453,7 +453,7 @@ def thread_factory(plan):
 
 
 def interface_initializer_callback(plan):
-    """A noncapturing static action or predicate declared in its own interface initializer."""
+    """A noncapturing callback with a source-checked initializing interface."""
     init = plan.get('host_initializer')
     if not init or plan.get('rule') != E.RULE or plan.get('captures') != []:
         return False
@@ -462,8 +462,18 @@ def interface_initializer_callback(plan):
     target, member = plan['implementation'], plan['implementation_member']
     params = plan['sam_arguments']
     result = plan['sam_result']
-    if not E.initializer_signature(params, result):
+    reference = E.reference_initializer_signature(params, result)
+    if not reference and not E.initializer_signature(params, result):
         return False
+    caller = init
+    if 'host_factory' in plan:
+        caller = plan['host_factory']
+        if not (reference and caller and caller.get('name') not in (None, '<init>', '<clinit>')
+                and caller.get('method') not in (None, init['method'], member['method'])
+                and caller.get('code_sha256') and caller.get('access', 0) & 0x508 == 8
+                and all(caller.get(k) == init[k] for k in
+                        ('class_id', 'owner', 'class_sha256', 'source_id', 'loader'))):
+            return False
     descriptor = '(' + ''.join(params) + ')' + result
     return (host['class_id'] == interface['class_id'] == init['class_id'] == member['class_id']
             and host['name'] == interface['name'] == init['owner'] == member['owner'] == target['owner']
@@ -471,8 +481,8 @@ def interface_initializer_callback(plan):
             and origin['loader'] == init['loader'] == member['loader']
             and origin['source_id'] == init['source_id'] == member['source_id']
             and plan['factory_descriptor'] == '()L' + host['name'] + ';'
-            and site['method'] == init['method'] and site['code_sha256'] == init['code_sha256']
-            and site['name'] == init['name'] == '<clinit>' and site['descriptor'] == init['descriptor'] == '()V'
+            and init['name'] == '<clinit>' and init['descriptor'] == '()V' and bool(init['code_sha256'])
+            and all(site[k] == caller[k] for k in ('method', 'code_sha256', 'name', 'descriptor'))
             and init['access'] & 0x508 == member['access'] & 0x508 == 8
             and member['method'] != init['method'] and member['name'] == target['name']
             and target['reference_kind'] == 6 and target['interface'] is True
@@ -545,7 +555,7 @@ def domain(plan):
     if (plan.get('interface', {}).get('name') == FUNCTION.FUNCTION or 'function_declarations' in plan):
         if not FUNCTION.matches(plan):
             return False
-    if 'host_initializer' in plan:
+    if 'host_initializer' in plan or 'host_factory' in plan:
         return interface_initializer_callback(plan)
     if boolean_capture_function(plan):
         return True
@@ -585,11 +595,13 @@ def site(sources,host,constant):
         plan = E.primitive_site(sources,host,constant)
         require(int_function(plan), 'Expected a supported static IntFunction with an exact reference result')
     elif (host['access'] & 0x200 and impl['interface'] and impl['owner'] == host['name']
-          and E.initializer_signature(*C.P.signature(C.method_type(raw, args[0])))
+          and (E.initializer_signature(*C.P.signature(C.method_type(raw, args[0])))
+               or (E.reference_initializer_signature(*C.P.signature(C.method_type(raw, args[0])))
+                   and any(m['name'] == '<clinit>' for m in raw.methods)))
           and (impl['descriptor'].endswith(')V')
                or raw.symbol(constant)['InvokeDynamic']['descriptor'] == '()L' + host['name'] + ';')):
         plan = E.primitive_site(sources, host, constant, allow_host_initializer=True)
-        require(interface_initializer_callback(plan), 'Expected a callback in its own interface initializer')
+        require(interface_initializer_callback(plan), 'Expected a callback in its initializing interface')
     elif C.method_type(raw,args[0])=='(J)J':
         plan=E.primitive_site(sources,host,constant)
         require(long_unary(plan),'Expected a noncapturing exact LongUnaryOperator')

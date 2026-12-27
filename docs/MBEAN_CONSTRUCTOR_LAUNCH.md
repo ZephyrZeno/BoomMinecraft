@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 附魔台坐标复制与炼药锅回调（v1498）
+
+原生服务端三次无账号 `nogui` 启动均越过附魔台初始化，在 `CauldronInteraction.newInteractionMap(String)` 偏移 9 创建 `interact` 回调时命中诊断 4663，以 86 退出。此处尚未调用回调实现。服务端未就绪，未创建世界。
+
+本轮接入 `MutableBlockPos.immutable()` 和 `BlockPos(Vec3i)`，原生程序共选入 119,171 个原版方法。对前后两版程序的检查确认，生成的 `apply` 使用自身常量池的第 21 项，经共享入口调用坐标复制方法。共享入口的第 290 项来自另一个类。[调用路径检查](../scripts/original-expanded-call-path.py)分别核对这两处来源、分派表、接收者和构造入口。选入数量只表示构建规模。
+
+[回调翻译器](../scripts/original-entry-lambda-batch.py)现在能区分接口初始化方法与创建回调的静态辅助方法。对于参数和返回值完全匹配的无捕获引用回调，翻译器保留两份方法来源，并检查加载器、接口默认方法及父接口初始化依赖。[类依赖收集](../scripts/original-entry-class-batch.py)会继续追踪静态字段的声明类和初始化代码。
+
+从三次记录重放时，翻译器一次编译了回调实现和 `ItemInteractionResult` 的三个依赖方法，共 73 条指令。四个原版方法、生成的回调类及其存储区均通过两次汇编比对。它们尚未链接到上述实跑版本。下一步需接入枚举类状态、七个静态字段及回调所需的运行时表，再验证启动。1,126 项专项测试和 7,405 项回归测试通过。
+
 ## 坐标写入与构造方法的自动翻译（v1497）
 
 三次无账号 `nogui` 实跑均越过 `MutableBlockPos.set(int, int, int)`。附魔台方块初始化时，生成的 `apply` 在字节码偏移 5 调用 `BlockPos.immutable()`，实际缺失的实现为 `MutableBlockPos.immutable()`。三次均命中诊断 127740，以 86 退出。服务端尚未就绪，未创建世界。
