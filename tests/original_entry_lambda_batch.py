@@ -656,6 +656,81 @@ class NestedPredicates(unittest.TestCase):
         self.assertFalse(batch['execution_inferred'] or batch['factories_installed'])
         self.assertEqual(self.selection, before)
 
+    def reference_batch(self, *, limit=3, selected=False, mutate=None):
+        # The integer callback calls a separate helper, which captures a reference
+        # in a Predicate. Both Code walkers use the fixture's real instructions.
+        state, arg = 'Lp/State;', 'Lp/Direction;'
+        self.bodies[1:3] = [bytes.fromhex('2bb80005ac'), bytes.fromhex('2aba000b00005703ac')]
+        self.methods[2].update(descriptor=f'({state})Z')
+        for cp, interface, sam, capture, param, result in (
+                (9, 'ToIntFunction', 'applyAsInt', 'I', state, 'I'),
+                (11, 'Predicate', 'test', state, arg, 'Z')):
+            plan = self.plans[cp]
+            index = cp - 8
+            name = 'java/util/function/' + interface
+            desc = f'({capture}{param}){result}'
+            self.methods[index].update(descriptor=desc)
+            self.symbols[cp].update(name=sam, descriptor=f'({capture})L{name};')
+            plan.update(interface=dict(name=name, class_id=cp), sam_name=sam, captures=[capture],
+                        capture_layout=M.PRIMITIVE.E.capture_layout([capture]),
+                        factory_descriptor=self.symbols[cp]['descriptor'],
+                        sam_descriptor=f'(Ljava/lang/Object;){result}', sam_arguments=['Ljava/lang/Object;'],
+                        instantiated_arguments=[param], instantiated_descriptor=f'({param}){result}',
+                        implementation_arguments=[capture, param], sam_result=result, instantiated_result=result,
+                        implementation_result=result)
+            plan['source_instruction'].update(descriptor=self.methods[index-1]['descriptor'],
+                                              code_sha256=sha256(self.bodies[index-1]).hexdigest())
+            plan['implementation'].update(descriptor=desc)
+            plan['implementation_member'].update(descriptor=desc, code_sha256=sha256(self.bodies[index]).hexdigest())
+        raw = self.raw(self.host)
+        helper = dict(owner=self.host['name'], name=self.methods[2]['name'], descriptor=f'({state})Z', interface=False)
+        target = {k: v for k, v in self.plans[11]['implementation'].items() if k != 'reference_kind'}
+        raw.member = {4: target, 5: helper}.__getitem__
+        if selected:
+            self.selection['selected_methods']['13'] = self.selected(3)
+        if mutate:
+            mutate(self.plans[11], self.symbols[11])
+        stop = dict(factories=[dict(contract=self.plans[9])], actual_build='image', actual_PE='linked',
+                    actual_observation='receipt')
+        with patch.object(self, 'raw', return_value=raw):
+            root, _, _ = M.D.CODE._method(self, self.host, 1, self.selection['selected_methods'])
+            with patch.object(M, '_implementations', return_value={11: root}):
+                return M.prepare(self, self.selection, stop, max_methods=limit)
+
+    def test_reference_predicate_in_transitive_helper(self):
+        batch = self.reference_batch()
+        self.assertEqual(batch['implementation_ids'], [11, 13])
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [11, 13, 12])
+        child, = batch['nested_factories']
+        self.assertEqual((child['caller'], child['operation']['pc'], child['observed']), (12, 1, False))
+        self.assertFalse(batch['execution_inferred'] or batch['factories_installed'])
+
+    def test_reference_predicate_keeps_selected_code(self):
+        batch = self.reference_batch(selected=True, limit=2)
+        self.assertEqual(batch['implementation_ids'], [11])
+        self.assertEqual(len(batch['nested_factories']), 1)
+
+    def test_reference_predicate_counts_transitive_method_budget(self):
+        self.assertRaises(ValueError, self.reference_batch, limit=2)
+
+    def test_reference_predicate_different_bootstrap_is_not_selected(self):
+        batch = self.reference_batch(mutate=lambda _, symbol: symbol['bootstrap'].update(name='altMetafactory'))
+        self.assertNotIn('nested_factories', batch)
+        self.assertEqual(batch['implementation_ids'], [11])
+
+    def test_reference_predicate_rechecks_source_position(self):
+        def change(plan, _):
+            plan['source_instruction'].update(pc=2)
+
+        self.assertRaisesRegex(ValueError, 'Different captured predicate', self.reference_batch, mutate=change)
+
+    def test_reference_predicate_rechecks_target_body(self):
+        def change(plan, _):
+            plan['implementation_member'].update(code_sha256='b' * 64)
+
+        self.assertRaisesRegex(ValueError, 'Different nested predicate implementation',
+                               self.reference_batch, mutate=change)
+
     def test_nested_body_counts_toward_limit(self):
         self.assertRaises(ValueError, self.prepare, 2)
 

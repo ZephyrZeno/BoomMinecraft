@@ -1,5 +1,21 @@
 # 原生服务端启动记录
 
+## 多面方块初始化与嵌套回调发现（v1484）
+
+三次独立的无账号 `nogui` 运行都通过了 `MultifaceBlock.<clinit>` 中创建 `Consumer` 的指令。新的停点在发光地衣的 `GlowLichenBlock.emission(int)`，字节码偏移 1 处创建捕获亮度值的 `ToIntFunction` 时触发诊断 3383。三个进程均以 86 退出，`Main` 尚未返回，服务端未就绪，未创建世界。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 三次完成初始化的类数 | 3,807、3,806、3,805 |
+| 本次运行程序选入的原版方法 | 119,127，较上次增加 1 个，另新增 3 个编译器生成的方法 |
+| x64 链接 | 保留 1,908 个目标文件，替换 76 个，新增 5 个 |
+| 回归测试 | 7,189 项通过，含 1,092 项针对性测试 |
+| 构建清理 | 核对可恢复性后移除 22 份旧的生成快照，释放 4.97 GiB |
+
+[调用位置校验](../scripts/original-method-steps-linked.py)利用字节码偏移对应的指令区间，区分同一回调内指向 `EnumMap.put` 的 6 次调用。已逐处核对目标文件和链接后程序的调用地址与目标。[分派校验](../scripts/original-dispatch-callers-linked.py)复用每个调用方的寻址索引，在此例中把扫描次数从 24 次降至 2 次。这项改进只涉及构建验证，尚未测得游戏性能变化。
+
+[批量翻译器](../scripts/original-entry-lambda-batch.py)从亮度回调追到 `MultifaceBlock.hasAnyFace`，进一步识别出其中创建的 `Predicate`。对同一批运行记录，一次编译可生成的原版方法从 2 个增至 3 个。三个方法均通过 x64 目标文件核对，仍缺嵌套回调工厂与 `Stream.anyMatch` 两处绑定，尚未链接或执行。运行时只观察到了外层回调的创建请求。
+
 ## 茎方块构造引用与父类初始化（v1483）
 
 三次独立的无账号 `nogui` 运行都通过了 `AttachedStemBlock` 和 `StemBlock` 的初始化。`Blocks.<clinit>` 从字节码偏移 13145 推进到 13414。创建 `GlowLichenBlock` 时，父类 `MultifaceBlock.<clinit>` 在偏移 119 创建 `Consumer`，触发诊断 3425。三个进程都以 86 退出，`Main` 尚未返回，服务端未就绪，未创建世界。

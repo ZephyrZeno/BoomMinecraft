@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -316,6 +317,26 @@ class DispatchCallers(unittest.TestCase):
         middle['raw'].methods.append(dict(name='value', descriptor='()V', access=1))
         middle['method_ids'].append(129)
         self.assertRaises(ValueError, self.inherited_plan)
+
+    def test_index_once_per_caller(self):
+        owner = dict(runtime_functions=[(4096, 4096 + len(self.body), 0)])
+        with patch.object(D, '_markers', wraps=D._markers) as scan:
+            calls = D.verify(self, self.symbols, owner, iter(self.plan))
+        self.assertEqual([row['PC'] for row in calls], [0, 5, 8])
+        scan.assert_called_once_with(bytes(self.body), {0, 5, 8, 13})
+
+    def test_shared_boundary_still_requires_one_marker(self):
+        self.body += b'\xc7\x44\x24\x38' + struct.pack('<I', 5)
+        self.assertRaisesRegex(ValueError, 'ambiguous', self.verify)
+
+    def test_marker_index_excludes_unrequested_and_truncated_stores(self):
+        short = b'\xc7\x44\x24\x38' + struct.pack('<I', 5)
+        prefix = self.marker(8) * 2
+        body = prefix + short + self.marker(5)[:-1]
+        self.assertEqual(D._markers(body, {5}), {5: (len(prefix), len(prefix) + len(short), 56)})
+        for bad in (8, 9, -1, 1 << 32):
+            with self.subTest(pc=bad):
+                self.assertRaises(ValueError, D._markers, body, {5, bad})
 
     def test_repeated_constant_distinct_calls(self):
         rows = self.verify()

@@ -158,20 +158,28 @@ def qualify(methods, selection, calls, *, sources=None, retained_dispatch=None):
     return [positions[key] for key in sorted(positions)]
 
 
-def _marker(body, pc):
-    # The x64 emitter records the PC in the current frame before each instruction.
-    value = struct.pack('<I', pc)
-    matches = []
+def _markers(body, pcs):
+    """Index all requested PC boundaries in one pass per x64 stack addressing mode."""
+    require(all(type(pc) is int and 0 <= pc <= 0xffffffff for pc in pcs), 'Invalid trace position')
+    matches = {}
     for prefix, size in ((b'\xc7\x84\x24', 4), (b'\xc7\x44\x24', 1)):
         offset = body.find(prefix)
         while offset >= 0:
             at = offset + len(prefix)
-            if body[at+size:at+size+4] == value:
-                slot = int.from_bytes(body[at:at+size], 'little', signed=True)
-                matches.append((offset, at+size+4, slot))
+            end = at + size + 4
+            if end <= len(body):
+                pc = struct.unpack_from('<I', body, at + size)[0]
+                if pc in pcs:
+                    require(pc not in matches, 'Missing or ambiguous trace position')
+                    slot = int.from_bytes(body[at:at+size], 'little', signed=True)
+                    matches[pc] = offset, end, slot
             offset = body.find(prefix, offset + 1)
-    require(len(matches) == 1, 'Missing or ambiguous trace position')
-    return matches[0]
+    require(matches.keys() == pcs, 'Missing or ambiguous trace position')
+    return matches
+
+
+def _marker(body, pc):
+    return _markers(body, {pc})[pc]
 
 
 def verify(image, symbols, materialized, plan):
@@ -180,7 +188,11 @@ def verify(image, symbols, materialized, plan):
     for start, end, _ in materialized['runtime_functions']:
         require(start not in ends and end > start, 'Invalid method unwind interval')
         ends[start] = end
-    bodies, result = {}, []
+    plan = list(plan)
+    requested = {}
+    for row in plan:
+        requested.setdefault(row['caller'], set()).update((row['PC'], row['end_PC']))
+    bodies, markers, result = {}, {}, []
     for row in plan:
         uid = row['caller']
         start = symbols[f'boom_m{uid}_body']
@@ -190,9 +202,10 @@ def verify(image, symbols, materialized, plan):
             require(image.virtual_section(start, length)['flags'] & 0xa0000000 == 0x20000000,
                     'Expected read-only executable caller')
             bodies[uid] = image.at(start, length)
+            markers[uid] = _markers(bodies[uid], requested[uid])
         body = bodies[uid]
-        _, lo, slot = _marker(body, row['PC'])
-        hi, _, end_slot = _marker(body, row['end_PC'])
+        _, lo, slot = markers[uid][row['PC']]
+        hi, _, end_slot = markers[uid][row['end_PC']]
         target = symbols[row['label']]
         require(0 <= slot == end_slot and lo < hi and target > 0
                 and image.virtual_section(target, 1)['flags'] & 0xa0000000 == 0x20000000,

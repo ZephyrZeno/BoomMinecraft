@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 import unittest
 
 
@@ -85,3 +86,64 @@ class MethodSteps(unittest.TestCase):
         self.flags = 0x60000020
         self.frames *= 2
         self.assertRaises(ValueError, self.check)
+
+    def object_fixture(self):
+        # Two neighboring callers share the same adapter. Only the middle body belongs to UID 12.
+        self.calls[-1]['label'] = 'ensure'
+        self.make_frame(48)
+        code = bytearray(b'\xe8\0\0\0\0' + self.body + b'\xe8\0\0\0\0')
+        labels = ['ensure', *(r['label'] for r in self.calls), 'ensure']
+        offsets = [1, *(addr - 256 + 6 for addr in self.call_sites), len(code) - 4]
+        relocs = []
+        for offset, label in zip(offsets, labels, strict=True):
+            code[offset:offset + 4] = bytes(4)
+            relocs.append((offset, 4, 4, (label, 0, 0, 32, 2)))
+        public = {'boom_m12_body': ('boom_m12_body', 5, 1, 32, 2),
+                  'boom_m13': ('boom_m13', len(code) - 5, 1, 32, 2)}
+        section = dict(size=len(code), flags=self.flags)
+        coff = SimpleNamespace(public=public, sections={1: section}, relocations=lambda _: reversed(relocs),
+                               bytes=lambda _, start, size: bytes(code[start:start+size]))
+        return coff, relocs, code
+
+    def qualify(self, coff):
+        return M.qualify_relocations(coff, dict(UID=12, emitted_PCs=self.pcs), self.asm, self.calls)
+
+    def test_object_calls_survive_linking(self):
+        coff, _, _ = self.object_fixture()
+        self.calls = self.qualify(coff)
+        self.assertEqual([r['body_offset'] + 256 for r in self.calls], self.call_sites)
+        self.assertEqual([r['call_RVA'] for r in self.check()], self.call_sites)
+        self.calls[-1]['body_offset'] += 1
+        self.assertRaises(ValueError, self.check)
+
+    def test_missing_repeated_call_and_duplicate_relocation(self):
+        coff, relocs, _ = self.object_fixture()
+        relocs.pop(-2)
+        self.assertRaises(ValueError, self.qualify, coff)
+        relocs.insert(-1, relocs[1])
+        self.assertRaises(ValueError, self.qualify, coff)
+
+    def test_call_must_match_pc_and_target(self):
+        coff, relocs, _ = self.object_fixture()
+        self.calls[-1].update(PC=3, end_PC=4)
+        self.assertRaises(ValueError, self.qualify, coff)
+        self.calls[-1].update(PC=4, end_PC=7)
+        relocs[2] = (*relocs[2][:3], relocs[1][-1])
+        self.assertRaises(ValueError, self.qualify, coff)
+
+    def test_reject_other_relocations_and_local_targets(self):
+        for fields in [(3, 4, ('ensure', 0, 0, 32, 2)), (4, 8, ('ensure', 0, 0, 32, 2)),
+                       (4, 4, ('ensure', 0, 1, 32, 2)), (4, 4, ('ensure', 1, 0, 32, 2))]:
+            with self.subTest(fields=fields):
+                coff, relocs, _ = self.object_fixture()
+                relocs[1] = (relocs[1][0], *fields)
+                self.assertRaises(ValueError, self.qualify, coff)
+
+    def test_reject_jump_addend_and_writable_code(self):
+        for relative, value in [(-1, 0xe9), (0, 1)]:
+            coff, relocs, code = self.object_fixture()
+            code[relocs[1][0] + relative] = value
+            self.assertRaises(ValueError, self.qualify, coff)
+        coff, _, _ = self.object_fixture()
+        coff.sections[1]['flags'] |= 0x80000000
+        self.assertRaises(ValueError, self.qualify, coff)

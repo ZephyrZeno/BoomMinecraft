@@ -358,6 +358,70 @@ def resolve(report, observation, receipt, owner, assembly, sources, selection):
                 selected_caller_not_misclassified_as_missing_Code=True, full_game_ready=False)
 
 
+def _predicate_target(sources, selection, plan, targets, limit):
+    target = plan['implementation_member']
+    owner = sources.classes[target['class_id']]
+    target_id = target['method']
+    require(owner['method_ids'].count(target_id) == 1, 'Ambiguous nested predicate target')
+    item, _, code = D.CODE._method(sources, owner, owner['method_ids'].index(target_id),
+                                   selection['selected_methods'])
+    require(code and item['access'] & 8 and item['access'] == target['access']
+            and item['origin']['sha256'] == target['class_sha256']
+            and item['Code_SHA256'] == target['code_sha256']
+            and (item['name'], item['descriptor']) == (target['name'], target['descriptor']),
+            'Different nested predicate implementation')
+    if not item['already_selected_Code']:
+        require(targets.setdefault(target_id, item) == item and len(targets) <= limit,
+                'Conflicting predicate method or exceeded method limit')
+    return item
+
+
+def _reference_predicates(sources, selection, batch, targets, limit, seen):
+    """Follow captured Predicate.test factories in reachable helper methods."""
+    nested = []
+    callers = {edge['caller'] for edge in batch['calls'] if edge['kind'] == 'invokedynamic'}
+    for caller in batch['original_method_roots']:
+        uid = caller['UID']
+        if uid not in callers or uid in seen:
+            continue
+        seen.add(uid)
+        host = sources.classes[caller['ClassID']]
+        current, raw, body = D.CODE._method(sources, host, host['method_ids'].index(uid),
+                                            selection['selected_methods'])
+        require(body and current == {k: v for k, v in caller.items() if k not in ('owner', 'loader')},
+                'Changed predicate factory caller')
+        for op in D.CODE.IR.stream(body['bytes']):
+            if op['opcode'] != 186:
+                continue
+            cp = op['operand']['Constant']
+            symbol = raw.symbol(cp)['InvokeDynamic']
+            if (symbol['name'] != 'test' or symbol['bootstrap'].get('owner') != STATIC.C.BOOTSTRAP
+                    or symbol['bootstrap'].get('name') != 'metafactory' or len(symbol['arguments']) != 3):
+                continue
+            captures, interface = STATIC.C.P.signature(symbol['descriptor'])
+            if (interface != 'Ljava/util/function/Predicate;' or len(captures) != 1
+                    or not STATIC.C.reference(captures[0])):
+                continue
+            handle = STATIC.C.handle(raw, symbol['arguments'][1])
+            if handle['reference_kind'] != 6 or handle['interface']:
+                continue
+            pc = op['pc']
+            require(op['next'] == pc + 5 and body['bytes'][pc:pc+5] == b'\xba' + cp.to_bytes(2, 'big') + b'\0\0',
+                    'Malformed nested predicate instruction')
+            plan = PRIMITIVE.site(sources, host, cp)
+            PRIMITIVE.verify_contract(sources, plan)
+            require(PRIMITIVE.exact_callback(plan) and plan['interface']['name'] == 'java/util/function/Predicate'
+                    and plan['constant'] == cp and plan['implementation'] == handle
+                    and plan['captures'] == captures and plan['bootstrap'] == symbol['bootstrap']
+                    and plan['binding_label'] == f"boom_batch_call_{host['id']}_{cp}_186"
+                    and plan['source_instruction'] == dict(method=uid, pc=pc, name=caller['name'],
+                        descriptor=caller['descriptor'], code_sha256=caller['Code_SHA256']),
+                    'Different captured predicate or caller')
+            _predicate_target(sources, selection, plan, targets, limit)
+            nested.append(dict(caller=uid, operation=op, contract=plan, observed=False))
+    return nested
+
+
 def _nested_predicates(sources, selection, seeds, targets, limit, seen):
     """Check same-interface factories in original implementations and their consumers."""
     queue, nested = list(seeds), []
@@ -389,20 +453,8 @@ def _nested_predicates(sources, selection, seeds, targets, limit, seen):
                     and plan['source_instruction'] == dict(method=uid, pc=at, name=caller['name'],
                         descriptor=caller['descriptor'], code_sha256=caller['Code_SHA256']),
                     'Different nested predicate or caller')
-            target = plan['implementation_member']
-            owner = sources.classes[target['class_id']]
-            target_id = target['method']
-            require(owner['method_ids'].count(target_id) == 1, 'Ambiguous nested predicate target')
-            item, _, code = D.CODE._method(sources, owner, owner['method_ids'].index(target_id),
-                                           selection['selected_methods'])
-            require(code and item['access'] & 8 and item['access'] == target['access']
-                    and item['origin']['sha256'] == target['class_sha256']
-                    and item['Code_SHA256'] == target['code_sha256']
-                    and (item['name'], item['descriptor']) == (target['name'], target['descriptor']),
-                    'Different nested predicate implementation')
+            item = _predicate_target(sources, selection, plan, targets, limit)
             if not item['already_selected_Code']:
-                require(targets.setdefault(target_id, item) == item and len(targets) <= limit,
-                        'Conflicting predicate method or exceeded method limit')
                 queue.append((item, plan))
             nested.append(dict(caller=uid, operation=op, contract=plan, observed=False))
     return nested
@@ -569,7 +621,12 @@ def prepare(sources, selection, stop, *, max_methods=512):
         uid = contract['implementation_member']['method']
         if uid in implementations and PRIMITIVE.exact_predicate(contract):
             seeds.append((implementations[uid], contract))
-    scanned, nested, results = set(), [], {}
+    # A captured ToIntFunction can delegate to a helper which builds a
+    # Predicate for a stream. The helper need not be a lambda implementation.
+    follow_references = any(PRIMITIVE.exact_callback(f['contract'])
+                            and f['contract']['interface']['name'] == 'java/util/function/ToIntFunction'
+                            for f in stop['factories'])
+    scanned, reference_callers, nested, results = set(), set(), [], {}
     extra, visited, sites, evidence = {}, set(), [], []
     final_calls = {}
     while True:
@@ -582,6 +639,20 @@ def prepare(sources, selection, stop, *, max_methods=512):
         batch = D.CODE.discover_roots(sources, selection, [*implementations.values(), *extra.values()],
                                       max_methods=max_methods)
         require(not batch['deferred_UIDs'], 'Incomplete implementation dependency batch')
+        if follow_references:
+            before = len(implementations)
+            for child in _reference_predicates(sources, selection, batch, implementations,
+                                               max_methods, reference_callers):
+                key = child['caller'], child['operation']['next']
+                require(key not in results, 'Duplicate predicate factory instruction')
+                results[key] = child['contract']
+                nested.append(child)
+            if len(implementations) != before:
+                # Rebuild before dispatch so direct dependencies of each
+                # newly admitted implementation count toward the same budget.
+                for uid in implementations.keys() & extra.keys():
+                    require(extra.pop(uid) == implementations[uid], 'Conflicting predicate target')
+                continue
         layer = [m for m in batch['original_method_roots'] if m['UID'] not in visited]
         visited.update(m['UID'] for m in layer)
         calls, methods = Q._dispatch_layer(sources, selection, cache, layer, True, True, final_calls=final_calls)
@@ -609,7 +680,7 @@ def prepare(sources, selection, stop, *, max_methods=512):
                     status = 'retained'
                 else:
                     require(extra.setdefault(uid, item) == item, 'Conflicting receiver method')
-                    if predicate:
+                    if predicate and PRIMITIVE.exact_predicate(predicate):
                         seeds.append((item, predicate))
                     status = 'request'
                 evidence.append(dict(caller=site['caller'], PC=site['PC'], site=site['site'], table=site['table'],
