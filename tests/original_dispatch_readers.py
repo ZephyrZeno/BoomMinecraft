@@ -170,3 +170,92 @@ class DispatchReaders(unittest.TestCase):
         self.raw[3].methods[0]['descriptor'] = '()Z'
         with self.assertRaisesRegex(ValueError, 'descriptor'):
             self.group()
+
+    def field_readers(self, descriptor='F', opcode=174, slots=1):
+        # Both instructions use the first class's constant pool. Only the
+        # declaration of the second field belongs to the intermediate class.
+        raw = self.raw[2]
+        first = dict(owner=raw.name, name='properties', descriptor='Lp/Base;')
+        last = dict(owner='p/Base', name='value', descriptor=descriptor)
+        raw.member = lambda cp: {2: first, 3: last}[cp]
+        raw.fields = [dict(first, access=2)]
+        self.raw[1].fields = [dict(last, access=0)]
+        self.sources.lookup = lambda loader, name: self.classes[1] if name == 'p/Base' else None
+        for cid, body in [(2, '2ab40002b40003'), (3, '2ab40002')]:
+            method = self.raw[cid].methods[0]
+            method.update(access=1, descriptor='()' + descriptor)
+            method['code'].update(bytes=bytes.fromhex(body) + bytes([opcode]), max_stack=slots)
+        self.raw[3].fields[0]['descriptor'] = self.raw[3].member(2)['descriptor'] = descriptor
+        self.site['descriptor'] = self.stop['context_location']['member']['descriptor'] = '()' + descriptor
+        self.target = self.stop['target'] = B.CALLS._method(self.sources, self.classes[2], 0, {})[0]
+        self.seed['original_method_roots'] = [dict(self.target, owner=raw.name, loader='vanilla-application')]
+        self.seed['compiler_requests'] = B.READERS.REPLAY.requests(self.stop, self.seed)
+
+    def test_field_path_observed_before_peers_with_original_pool(self):
+        self.field_readers()
+        before = deepcopy((self.seed, self.selection))
+        result = self.group()
+        self.assertEqual(result['expansion'], 'field-path-readers')
+        batch = result['request']
+        self.assertEqual(batch['direct_method_ids'], [20, 10])
+        self.assertEqual(batch['compiler_requests'][:1], self.seed['compiler_requests'])
+        self.assertEqual([f['name'] for f in batch['reader_dispatch'][0]['fields']], ['properties', 'value'])
+        self.assertEqual(batch['reader_dispatch'][0]['dispatch'][0]['receivers'], [2, 5])
+        self.assertEqual(batch['reader_dispatch'][1]['fields'], [self.raw[3].member(2)])
+        self.assertIs(self.group(1)['request'], self.seed)
+        self.assertFalse(batch['execution_inferred'])
+        self.assertEqual(before, (self.seed, self.selection))
+
+    def test_field_path_return_opcodes_and_widths(self):
+        for desc, op, slots in [('Z', 172, 1), ('I', 172, 1), ('J', 173, 2), ('D', 175, 2),
+                                ('[F', 176, 1), ('Lp/Base;', 176, 1)]:
+            with self.subTest(desc=desc):
+                self.field_readers(desc, op, slots)
+                self.assertEqual(self.group()['request']['additional_leaf_ids'], [10])
+                self.raw[3].methods[0]['code']['max_stack'] = 3 - slots
+                self.assertIs(self.group()['request'], self.seed)
+
+    def test_field_path_reject_non_readers_and_inexact_types(self):
+        self.field_readers()
+        for body in ('2ab40002ac', '2ab50002ae', '2ab40002b50002ae', '2ab40002b40002ae'):
+            self.raw[3].methods[0]['code']['bytes'] = bytes.fromhex(body)
+            self.assertIs(self.group()['request'], self.seed)
+        self.field_readers()
+        self.raw[3].member(2)['descriptor'] = self.raw[3].fields[0]['descriptor'] = 'I'
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_field_path_checks_both_declarations_and_visibility(self):
+        self.field_readers()
+        for cid, access in ((2, 8), (2, 64), (1, 8), (1, 64), (1, 2)):
+            field = self.raw[cid].fields[0]
+            original = field['access']
+            field['access'] = access
+            self.assertIs(self.group()['request'], self.seed)
+            field['access'] = original
+        self.raw[1].fields.clear()
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_field_path_requires_selected_original_intermediate_class(self):
+        self.field_readers()
+        origin = self.classes[1]['origin']
+        for update in [dict(source_id='other.jar'), dict(loader='mod'), dict(transformed=True)]:
+            self.classes[1]['origin'] = dict(origin, **update)
+            self.assertIs(self.group()['request'], self.seed)
+        self.classes[1]['origin'] = origin
+        self.selection['selected_classes'][1]['diagnostic'] = 42
+        self.assertIs(self.group()['request'], self.seed)
+        self.selection['selected_classes'][1].update(diagnostic=None, source_sha256='b' * 64)
+        with self.assertRaisesRegex(ValueError, 'field path class'):
+            self.group()
+
+    def test_field_path_excludes_unwitnessed_peers(self):
+        self.field_readers()
+        extra = 'boom_batch_call_6_15_182'
+        self.selection['selected_dispatch_sites'][extra] = dict(self.site, label=extra, constant=15,
+                                                               table=9, caller_methods=[42])
+        self.selection['selected_dispatch_tables']['9'] = dict(self.table, id=9, rows=[self.table['rows'].pop(2)])
+        self.assertIs(self.group()['request'], self.seed)
+        self.selection['selected_dispatch_sites'][extra]['caller_methods'].append(77)
+        self.assertEqual(self.group()['request']['additional_leaf_ids'], [10])
+        self.raw[3].methods[0]['access'] |= 32
+        self.assertIs(self.group()['request'], self.seed)

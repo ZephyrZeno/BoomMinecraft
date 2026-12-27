@@ -1258,10 +1258,14 @@ def _group_methods(sources, selection, result, read_class, limit):
         batch = _iterator_companion(sources, selection, stop, limit)
         if batch is not None:
             return _expanded(result, batch, 'iterator-loop', limit)
-    if not seed['calls'] and target['Code_length'] == 6 and target['descriptor'] == '()I':
+    array_length = target['Code_length'] == 6 and target['descriptor'] == '()I'
+    field_path = (target['Code_length'] == 8 and target['descriptor'].startswith('()')
+                  and target['descriptor'] != '()V' and selection.get('selected_classes'))
+    if not seed['calls'] and (array_length or field_path):
         readers = _load('original-dispatch-readers')
         batch = readers.expand(sources, selection, stop, seed, limit)
-        return result if batch is None else _expanded(result, batch, 'dispatch-readers', limit)
+        mode = 'field-path-readers' if field_path else 'dispatch-readers'
+        return result if batch is None else _expanded(result, batch, mode, limit)
     if not seed['calls'] and target['Code_length'] == 1 and target['descriptor'].endswith(')V'):
         overrides = _load('original-empty-override-batch')
         batch = overrides.expand(sources, selection, stop, seed, limit)
