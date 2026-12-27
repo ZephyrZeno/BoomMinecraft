@@ -382,6 +382,148 @@ class ConstructorInterfaces(unittest.TestCase):
         self.assertRaises(ValueError, self.create)
 
 
+class ConstructorVirtuals(unittest.TestCase):
+    """One constructor loads two arguments through a shared class adapter."""
+
+    def setUp(self):
+        ConstructorInterfaces.setUp(self)
+        self.label = 'boom_batch_call_4_7_182'
+        member = dict(owner='Base', name='size', descriptor='()I', interface=False)
+        self.site.update(label=self.label, opcode=182, caller_methods=[2])
+        self.site['dispatch']['interface'] = False
+        self.table['interface'] = False
+        self.parent['selected_methods']['21'] = dict(class_id=4, name='size', descriptor='()I',
+                                                      source_sha256='a' * 64, code_sha256='f' * 64)
+        self.parent['selected_methods']['4']['descriptor'] = '(I)V'
+        self.sources.raw = lambda _: SimpleNamespace(member=lambda i: member if i == 7 else None)
+        create, ctor = self.methods
+        bindings = create['bindings']
+        for binding in bindings:
+            binding.update(label=self.label, caller_method=2, opcode=182)
+        create['bindings'], ctor['bindings'] = [], bindings
+        bodies = [('bb0009592ab70008b0', [0, 3, 4, 5, 8], 'create', '()LExample;'),
+                  ('2a2bb600072bb6000760b70001b1', [0, 1, 2, 5, 6, 9, 10, 13], '<init>', '(LBase;)V')]
+        for method, root, (code, pcs, name, desc) in zip(
+                self.methods, self.request['original_method_roots'], bodies, strict=True):
+            digest = sha256(bytes.fromhex(code)).hexdigest()
+            method.update(Code_hex=code, emitted_PCs=pcs, Code_SHA256=digest, name=name, descriptor=desc)
+            root.update(Code_SHA256=digest, name=name, descriptor=desc)
+        self.ctors['retired'][0].update(original_Code_SHA256=ctor['Code_SHA256'], descriptor=ctor['descriptor'])
+        self.units[0]['imports'] = ['boom_m2']
+        self.units[1]['imports'].append(self.label)
+        self.machine['absent_imports'] = [self.label]
+        peer, previous = self.request['calls'][2:]
+        peer['member']['descriptor'] = ctor['descriptor']
+        previous['member']['descriptor'] = '(I)V'
+        peer['PC'], previous['PC'] = 5, 10
+        self.request.update(required_interface_sites=[], verified_interface_calls=[], calls=[peer])
+        for pc in (2, 6):
+            self.request['calls'].append(dict(caller=2, PC=pc, kind='virtual-dispatch', opcode=182,
+                                              constant=7, member=member.copy(), target=22, defining_class=5))
+            site = dict(caller=2, PC=pc, site=self.label, table=8)
+            self.request['virtual_sites'].append(dict(site, site_selected=False, table_selected=True,
+                                                       member=member.copy(), error_rows=[self.table['rows'][1].copy()]))
+            self.request['dispatch_sources'].append(dict(site, status='selected', UID=21, receivers=[4]))
+        self.request['calls'].append(previous)
+        self.constructor_model = None
+        adapter = self.ready.ADAPTERS
+        body = adapter._dispatch_body(self.label, '8')
+        data = 'boom_batch_vconstraints_' + self.label
+        self.additions.update(selected_dispatch_sites={self.label: self.site},
+                              selected_dispatch_data_sha256={data: 'c' * 64},
+                              selected_function_sha256={self.label: sha256(body.encode()).hexdigest()})
+        self.proposal.update(procedures={self.label: body}, positions=adapter.requests(self.methods, [self.label])[1])
+        self.proposal['dispatch_data'].update(sites=[self.label], exports=[data])
+
+    def create(self):
+        modules = {'original-ready-batch': self.ready, 'original-method-call-plan': self.plan}
+        load_module = D._load
+        with (patch.object(D, '_load', side_effect=lambda name: modules.get(name) or load_module(name)),
+              patch.object(self.ready.ADAPTERS, 'select', return_value=self.proposal),
+              patch.object(self.plan, '_original_calls', return_value=self.request['calls'])):
+            return D.create_with_constructor_virtuals(
+                'base', self.request, self.methods, self.blocks, ordinary=self.ordinary, constructors=self.ctors,
+                read=lambda _: self.parent, sources=self.sources, machine=self.machine,
+                constructor_model=self.constructor_model)
+
+    def test_shared_adapter_keeps_both_positions_and_super_call(self):
+        before = deepcopy(self.parent)
+        delta, proof = self.create()
+        current = D.PATCH.restore(delta, read=lambda _: self.parent)
+        self.assertEqual(self.parent, before)
+        self.assertEqual(current['selected_dispatch_tables'], before['selected_dispatch_tables'])
+        self.assertEqual(proof['adapters']['unit']['exports'], [self.label])
+        self.assertEqual([(r['caller'], r['PC'], r['label']) for r in proof['calls']],
+                         [(1, 5, 'boom_m2'), (2, 2, self.label), (2, 6, self.label), (2, 10, 'boom_m4')])
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_wrong_receiver_or_error(self):
+        self.request['dispatch_sources'][1]['receivers'] = [5]
+        self.assertRaises(ValueError, self.create)
+        self.request['dispatch_sources'][1]['receivers'] = [4]
+        self.request['virtual_sites'][1]['error_rows'] = []
+        self.assertRaises(ValueError, self.create)
+
+    def test_wrong_table_or_instruction(self):
+        row = self.request['dispatch_sources'][0]
+        row['table'] = 9
+        self.assertRaises(ValueError, self.create)
+        row.update(table=8, PC=6)
+        self.assertRaises(ValueError, self.create)
+
+    def test_missing_or_extra_groups(self):
+        row = self.request['dispatch_sources'].pop()
+        self.assertRaises(ValueError, self.create)
+        self.request['dispatch_sources'].extend([row, dict(row, PC=3)])
+        self.assertRaises(ValueError, self.create)
+
+    def test_missing_receiver_implementation(self):
+        del self.parent['selected_methods']['21']
+        self.assertRaises(ValueError, self.create)
+
+    def test_missing_constructor_or_incomplete_object(self):
+        self.units[1]['complete_COFF_equal'] = False
+        self.assertRaises(ValueError, self.create)
+        self.units[1]['complete_COFF_equal'] = True
+        self.ctors['retired'].clear()
+        self.assertRaises(ValueError, self.create)
+
+    def test_interface_or_unresolved_receiver_rejected(self):
+        self.request['dispatch_sources'][0]['status'] = 'pending'
+        self.assertRaises(ValueError, self.create)
+        self.request['dispatch_sources'][0]['status'] = 'selected'
+        self.table['interface'] = True
+        self.assertRaises(ValueError, self.create)
+
+    def test_redirected_declaration(self):
+        self.request['calls'][2]['target'] = 21
+        self.assertRaises(ValueError, self.create)
+
+    def use_ordinary_stop(self):
+        self.constructor_model = dict(verified=True, diagnostic_only=True, provided_Java_methods=0, rows=[])
+        self.parent['unprovided_diagnostic_symbols'].append('boom_m2')
+        self.ordinary['retired'].append(dict(symbol='boom_m2', ordinary_factory=False))
+        return self.ctors['retired'].pop()
+
+    def test_constructor_with_a_regular_diagnostic(self):
+        self.use_ordinary_stop()
+        delta, _ = self.create()
+        self.assertEqual(delta['retired'], ['boom_m1', 'boom_m2'])
+        self.assertEqual(delta['additions']['selected_methods']['2']['name'], '<init>')
+
+    def test_ordinary_stop_cannot_hide_pending_constructor(self):
+        row = self.use_ordinary_stop()
+        self.constructor_model['rows'].append(row)
+        self.assertRaises(ValueError, self.create)
+
+    def test_ordinary_stop_requires_both_verified_banks(self):
+        self.use_ordinary_stop()
+        self.constructor_model['verified'] = False
+        self.assertRaises(ValueError, self.create)
+        self.constructor_model = None
+        self.assertRaises(ValueError, self.create)
+
+
 class RetainedVirtualEntries(unittest.TestCase):
     """An inherited accessor followed by an invokevirtual on a final class."""
 

@@ -6,6 +6,7 @@ file cannot silently satisfy both builds. No link or execution occurs here.
 """
 from pathlib import Path
 import hashlib
+import json
 import os
 import subprocess
 
@@ -135,6 +136,12 @@ def demand_objects(demand, batch, replay, reports, machine, *, known, diagnostic
     method. Recompute imports with the current providers so a prefetched
     method cannot silently supply a dependency of the installed program.
     """
+    wanted = _demand_ids(demand, batch)
+    return _select_objects(batch, replay, reports, machine, wanted, known, diagnostics,
+                           artifact, checked, read_coff)
+
+
+def _demand_ids(demand, batch):
     requested = demand['compiler_requests']
     rows = batch['compiler_requests']
     count = batch['demand_count']
@@ -147,8 +154,7 @@ def demand_objects(demand, batch, replay, reports, machine, *, known, diagnostic
             and demand['calls'] == batch['calls'][:len(demand['calls'])]
             and [r['method_id'] for r in rows[count:]] == batch['prefetched_method_ids'],
             'Changed request order or lookahead boundary')
-    return _select_objects(batch, replay, reports, machine, [row['method_id'] for row in requested],
-                           known, diagnostics, artifact, checked, read_coff)
+    return [row['method_id'] for row in requested]
 
 
 def callback_objects(demand, hit, batch, replay, reports, machine, *, known, diagnostics,
@@ -216,6 +222,17 @@ def _reused_objects(demand, hit, batch, replay, reports, machine, count_needed,
                 factories_installed=False, implementation_observed=False)
 
 
+def _match_requests(rows, methods):
+    ids = [r['method_id'] for r in rows]
+    require(all(type(i) is int for i in ids) and len(ids) == len(set(ids))
+            and set(ids) == methods.keys(), 'Incomplete or repeated batch methods')
+    for row in rows:
+        method = methods[row['method_id']]
+        require(row == dict(method_id=method['UID'], class_id=method['Class'], name=method['name'],
+                            descriptor=method['descriptor'], class_sha256=method['Class_SHA256'],
+                            code_sha256=method['Code_SHA256']), 'Compiler request no longer matches original Code')
+
+
 def _select_objects(batch, replay, reports, machine, wanted, known, diagnostics, artifact, checked, read_coff):
     require(machine['verified'] and machine['complete_COFF_equal'] and not machine['actual_graph_installed']
             and not machine['linked'] and not machine['executed'] and not machine['full_game_ready'],
@@ -224,15 +241,10 @@ def _select_objects(batch, replay, reports, machine, wanted, known, diagnostics,
     sources = {uid: ref for uid, ref in _sources(replay, reports, checked).values()}
     methods = {m['UID']: m for m in replay['original_methods']}
     units = {u['UID']: u for u in machine['units']}
-    ids = [r['method_id'] for r in rows]
-    require(all(type(i) is int for i in ids) and all(type(u['UID']) is int for u in machine['units'])
-            and len(rows) == len(set(ids)) == len(machine['units']) == machine['assembly_emitted']
-            and set(ids) == units.keys() == methods.keys(), 'Incomplete or repeated batch methods')
-    for row in rows:
-        method = methods[row['method_id']]
-        require(row == dict(method_id=method['UID'], class_id=method['Class'], name=method['name'],
-                            descriptor=method['descriptor'], class_sha256=method['Class_SHA256'],
-                            code_sha256=method['Code_SHA256']), 'Compiler request no longer matches original Code')
+    _match_requests(rows, methods)
+    require(all(type(u['UID']) is int for u in machine['units'])
+            and len(rows) == len(machine['units']) == machine['assembly_emitted']
+            and units.keys() == methods.keys(), 'Incomplete or repeated batch methods')
     selected = []
     for uid in wanted:
         unit = units[uid]
@@ -282,3 +294,37 @@ def assemble(replay, reports, *, assembler, work, known, diagnostics, artifact, 
                 original_PCs=sum(len(m['emitted_PCs']) for m in replay['original_methods']),
                 Code_bytes=sum(len(m['Code_hex']) // 2 for m in replay['original_methods']),
                 actual_graph_installed=False, linked=False, executed=False, full_game_ready=False)
+
+
+def assemble_entry(result, *, assembler, work, known, diagnostics, artifact, checked, read_coff,
+                   progress=None):
+    """Pair a fresh compiler result, keeping lookahead providers out of the demand set."""
+    route, batch, compiled = result['route'], result['batch'], result['compilation']
+    require(compiled and not compiled.get('reused_method_ids') and compiled.get('compiler_invocations', 1) == 1,
+            'Expected one fresh compiler invocation')
+    requests, report = (artifact(Path(compiled[k])) for k in ('requests', 'report'))
+    rows = json.loads(Path(checked(requests)).read_bytes())
+    require(rows and rows == batch['compiler_requests'], 'Compiler request file differs from entry plan')
+    if route['kind'] == 'bytecode':
+        demand = result['demand']
+        original = route['request']
+        require(original['verified'] and original['compiler_requests'] and not original['dispatch_rows_pruned']
+                and not original['linked'] and not original['executed']
+                and (original['actual_build'], original['actual_PE'], original['entry']) ==
+                (demand['actual_build'], demand['actual_PE'], demand['entry']) ==
+                (route['stop']['actual_build'], route['stop']['actual_PE'], route['stop']['actual_observation'])
+                and demand['compiler_requests'][:len(original['compiler_requests'])] == original['compiler_requests']
+                and demand['calls'][:len(original['calls'])] == original['calls'],
+                'Class preparation changed the observed entry')
+        wanted = _demand_ids(demand, batch)
+    reports = [json.loads(Path(checked(report)).read_bytes())]
+    replay = compiled['candidate']
+    _match_requests(rows, {m['UID']: m for m in replay['original_methods']})
+    args = dict(known=known, diagnostics=diagnostics, artifact=artifact, checked=checked, read_coff=read_coff)
+    machine = assemble(replay, reports, assembler=assembler, work=work, progress=progress, **args)
+    selected = None
+    if route['kind'] == 'bytecode':
+        selected = _select_objects(batch, replay, reports, machine, wanted, **args)
+    checked(requests)
+    checked(report)
+    return dict(machine=machine, demand_objects=selected)

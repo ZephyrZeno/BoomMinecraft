@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest import TestCase, mock
 import hashlib
 import importlib.util
+import json
 import tempfile
 import unittest
 
@@ -73,13 +74,96 @@ class ReplayAssembly(TestCase):
         return dict(log=log, exit_code=0)
 
     def demand_inputs(self, order=(24, 37, 90), count=1):
+        demand, batch = self.entry_inputs(order, count)
+        return demand, batch, self.run_pair(self.emit)
+
+    def entry_inputs(self, order=(24, 37, 90), count=1):
         rows = [dict(method_id=uid, class_id=9, class_sha256='class', code_sha256=str(uid),
                      name='run', descriptor='()V') for uid in order]
         demand = dict(verified=True, entry='entry', actual_build='build', actual_PE='image',
                       dispatch_rows_pruned=False, linked=False, executed=False,
                       calls=[dict(PC=1)], compiler_requests=rows[:count])
         batch = dict(demand, compiler_requests=rows, demand_count=count, prefetched_method_ids=list(order[count:]))
-        return demand, batch, self.run_pair(self.emit)
+        return demand, batch
+
+    def fresh_entry(self, count=1):
+        demand, batch = self.entry_inputs(count=count)
+        stop = dict(actual_build='build', actual_PE='image', actual_observation='entry')
+        route = dict(kind='bytecode', stop=stop, request=self.entry_inputs()[0])
+        report = dict(self.reports[0], methods=[r['methods'][0] for r in self.reports],
+                      requests=3, assembly_emitted=3)
+        path = self.root / 'report.json'
+        path.write_text(json.dumps(report))
+        requests = self.root / 'requests.json'
+        requests.write_text(json.dumps(batch['compiler_requests']))
+        compiled = dict(candidate=self.replay, report=path, requests=requests)
+        return dict(route=route, batch=batch, demand=demand, compilation=compiled)
+
+    def pair_entry(self, entry, run=None):
+        with mock.patch.object(M, '_run', side_effect=run or self.emit):
+            return M.assemble_entry(entry, assembler=artifact(self.tool), work=self.root / 'objects',
+                                    known={'external'}, diagnostics={'pending', 'boom_m37'},
+                                    artifact=artifact, checked=checked, read_coff=self.coff)
+
+    def test_entry_pair_separates_prefetch_from_demand(self):
+        result = self.pair_entry(self.fresh_entry())
+        self.assertEqual(result['machine']['assembly_emitted'], 3)
+        self.assertEqual(result['demand_objects']['diagnostic_imports'], ['boom_m37'])
+        self.assertEqual(result['demand_objects']['prefetched_method_ids'], [37, 90])
+        self.assertFalse(result['demand_objects']['linked'] or result['machine']['executed'])
+
+    def test_entry_pair_keeps_initializers_in_demand(self):
+        result = self.pair_entry(self.fresh_entry(2))
+        self.assertEqual([u['UID'] for u in result['demand_objects']['units']], [24, 37])
+        self.assertEqual(result['demand_objects']['diagnostic_imports'], ['pending'])
+
+    def test_entry_pair_callback_has_separate_admission(self):
+        entry = self.fresh_entry(3)
+        entry['route']['kind'] = 'static-lambda'
+        del entry['demand']
+        result = self.pair_entry(entry)
+        self.assertIsNone(result['demand_objects'])
+        self.assertEqual(result['machine']['assembly_emitted'], 3)
+
+    def test_entry_pair_rejects_wrong_image_or_report_before_assembly(self):
+        for key in ['actual_build', 'actual_PE', 'actual_observation']:
+            entry = self.fresh_entry()
+            entry['route']['stop'][key] = 'different'
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'observed entry'):
+                self.pair_entry(entry)
+        self.assertFalse((self.root / 'objects').exists())
+
+    def test_entry_pair_rejects_changed_call_or_method_order(self):
+        for key in ['calls', 'compiler_requests']:
+            entry = self.fresh_entry(2)
+            entry['route']['request'][key] = [dict(PC=0)]
+            with self.assertRaisesRegex(ValueError, 'observed entry'):
+                self.pair_entry(entry)
+
+    def test_entry_pair_checks_request_file_and_original_code(self):
+        entry = self.fresh_entry()
+        entry['compilation']['requests'].write_text('[]')
+        with self.assertRaisesRegex(ValueError, 'request file'):
+            self.pair_entry(entry)
+        entry = self.fresh_entry()
+        self.replay['original_methods'][2]['Code_SHA256'] = 'changed'
+        with self.assertRaisesRegex(ValueError, 'original Code'):
+            self.pair_entry(entry)
+        self.assertFalse((self.root / 'objects').exists())
+
+    def test_entry_pair_rechecks_report_after_assembly(self):
+        entry = self.fresh_entry()
+        def changed(tool, paths, directory):
+            entry['compilation']['report'].write_text('{}')
+            return self.emit(tool, paths, directory)
+        with self.assertRaisesRegex(ValueError, 'Different bytes'):
+            self.pair_entry(entry, changed)
+
+    def test_entry_pair_rejects_partial_cache_hit(self):
+        entry = self.fresh_entry()
+        entry['compilation']['reused_method_ids'] = [24]
+        with self.assertRaisesRegex(ValueError, 'fresh compiler'):
+            self.pair_entry(entry)
 
     def select(self, demand, batch, machine):
         return M.demand_objects(demand, batch, self.replay, self.reports, machine,

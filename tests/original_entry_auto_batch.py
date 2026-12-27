@@ -1452,6 +1452,43 @@ class SelectedCalleeLookahead(unittest.TestCase):
         self.assertEqual(self.fx.compile(self.fx.route())['prefetched_method_ids'], [])
 
 
+class EntryObjects(unittest.TestCase):
+    def run_entry(self, compiled):
+        result = dict(route=dict(kind='bytecode'), batch=dict(compiler_requests=[dict(method_id=3)]),
+                      compilation=compiled)
+        with patch.object(M, 'compile_entry', return_value=result) as compile_entry, patch.object(M, '_load') as load:
+            self.assemble = load.return_value.assemble_entry
+            self.assemble.return_value = dict(machine='paired', demand_objects='current')
+            actual = M.compile_entry_objects(None, None, {}, None, None, None, compiler='tool', workers=1,
+                                             assembler='ml64', object_work='output', known={'provider'},
+                                             diagnostics={'stop'}, artifact=None, checked=None, read_coff=None)
+            compile_entry.assert_called_once()
+            self.assertEqual(compile_entry.call_args.kwargs, dict(compiler='tool', workers=1))
+        return actual
+
+    def test_one_compiler_and_pairing_step(self):
+        result = self.run_entry(dict(compiler_invocations=1, reused_method_ids=[]))
+        self.assemble.assert_called_once()
+        self.assertEqual(self.assemble.call_args.kwargs['work'], 'output')
+        self.assertEqual(self.assemble.call_args.kwargs['diagnostics'], {'stop'})
+        self.assertEqual((result['machine'], result['demand_objects']), ('paired', 'current'))
+
+    def test_no_java_code_does_not_launch_the_assembler(self):
+        self.assertIsNone(self.run_entry(None)['machine'])
+        self.assemble.assert_not_called()
+
+    def test_existing_cache_hit_keeps_its_reuse_route(self):
+        hit = dict(compiler_invocations=0, reused_method_ids=[3])
+        result = self.run_entry(hit)
+        self.assertIs(result['compilation'], hit)
+        self.assertIsNone(result['machine'])
+        self.assemble.assert_not_called()
+
+    def test_incomplete_cache_hit_cannot_skip_assembly(self):
+        with self.assertRaisesRegex(ValueError, 'Partial entry cache'):
+            self.run_entry(dict(compiler_invocations=0, reused_method_ids=[4]))
+
+
 class RetainedDependencies(unittest.TestCase):
     def setUp(self):
         import original_direct_virtual_batch as virtual

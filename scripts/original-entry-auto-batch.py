@@ -1779,4 +1779,27 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
     compiled = diag.REPLAY.compile_batch(route['stop'], batch, compiler=compiler, lock=lock, jdk=jdk, ir=ir,
                                          work=work, classes=classes, read_class=read_class, workers=workers,
                                          max_methods=max_methods)
-    return dict(route=route, batch=batch, compilation=compiled)
+    return dict(route=route, demand=request, batch=batch, compilation=compiled)
+
+
+def compile_entry_objects(sources, selection, runs, owner, assembly, read_class, *,
+                          assembler, object_work, known, diagnostics, artifact, checked, read_coff,
+                          progress=None, **options):
+    """Compile the observed entry and pair its fresh assembly in one launch step.
+
+    Reuse hits keep their existing proof and object selection path. A native
+    stop or factory without Java Code has no new assembler input.
+    """
+    result = compile_entry(sources, selection, runs, owner, assembly, read_class, **options)
+    compiled = result['compilation']
+    if compiled is None:
+        return dict(result, machine=None, demand_objects=None)
+    if compiled.get('reused_method_ids'):
+        require(compiled['compiler_invocations'] == 0 and compiled['reused_method_ids'] ==
+                [row['method_id'] for row in result['batch']['compiler_requests']], 'Partial entry cache hit')
+        return dict(result, machine=None, demand_objects=None)
+    pairing = _load('original-replay-assembly')
+    objects = pairing.assemble_entry(result, assembler=assembler, work=object_work,
+                                     known=known, diagnostics=diagnostics, artifact=artifact,
+                                     checked=checked, read_coff=read_coff, progress=progress)
+    return dict(result, **objects)
