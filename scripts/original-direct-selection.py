@@ -288,7 +288,7 @@ def _selection(previous, parent, request, methods, procedures, ordinary, constru
     # A new table or a call within this group can introduce a target with
     # no previous diagnostic. The caller verifies every edge and provider.
     fresh = new_virtual_targets | new_direct_targets
-    require(not (new_virtual_targets and new_direct_targets)
+    require(new_virtual_targets.isdisjoint(new_direct_targets)
             and fresh <= roots.keys() and fresh.isdisjoint(pending)
             and set(pending) == {uid for uid, m in replay.items() if m['name'] == '<init>'}
             and set(stubs) == {f'boom_m{uid}' for uid in roots.keys() - pending.keys() - fresh},

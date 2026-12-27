@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now passes the direction axis filter and stops at `BlockPos$4.computeNext()` while initializing the enchanting table block.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server has reached block position iteration and stops at `MutableBlockPos.set(int, int, int)`.
 
 ## Documentation (Chinese)
 

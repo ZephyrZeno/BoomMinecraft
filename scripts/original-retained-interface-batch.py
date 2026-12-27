@@ -60,7 +60,7 @@ def retained_calls(sources, selection, plan):
 
 def partition(sources, selection, stop, *, max_methods=512, follow_inherited=True,
               reuse_virtual_tables=False, include_interfaces=False, reuse_interface_tables=False,
-              extra_roots=(), follow_final_calls=False):
+              extra_roots=(), follow_final_calls=False, follow_retained=()):
     """Prepare Code first and record separate work for new interface tables.
 
     A table can have more implementations than a single compilation batch.
@@ -70,7 +70,8 @@ def partition(sources, selection, stop, *, max_methods=512, follow_inherited=Tru
     plan = Q.discover(sources, selection, stop, max_methods=max_methods, follow_new_tables=True,
                       follow_inherited=follow_inherited, reuse_virtual_tables=reuse_virtual_tables,
                       include_interfaces=include_interfaces, reuse_interface_tables=reuse_interface_tables,
-                      extra_roots=extra_roots, follow_final_calls=follow_final_calls)
+                      extra_roots=extra_roots, follow_final_calls=follow_final_calls,
+                      follow_retained=follow_retained)
     calls = interface_calls(sources, selection, plan)
     tables = {}
     scheduled = {m['UID'] for m in plan['original_method_roots']}

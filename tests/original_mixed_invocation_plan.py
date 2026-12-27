@@ -91,6 +91,39 @@ class MixedCalls(unittest.TestCase):
     def test_local_parent(self):
         self.assertEqual(self.local(), dict(caller=12, PC=2, end_PC=5, label='boom_m11'))
 
+    def ancestor(self, parent='p/Base', **changes):
+        self.owner['name'] = 'p/Ancestor'
+        edge = dict(self.edge, opcode=183, direct_superclass=5, superclass_chain=[5, 4],
+                    member=dict(self.edge['member'], owner='p/Base'))
+        del edge['final_receiver']
+        edge.update(changes)
+        return M._local(edge, (self.owner, 1), {11: self.method}, ['boom_m11'], symbolic_parent=parent)
+
+    def test_local_ancestor_binds_the_declaring_method(self):
+        for flags in (1, 4):
+            self.method['access'] = flags
+            self.assertEqual(self.ancestor(superclass_chain=[5, 6, 4]),
+                             dict(caller=12, PC=2, end_PC=5, label='boom_m11'))
+
+    def test_local_ancestor_requires_replayed_parent_and_path(self):
+        for path in ([], [4], [5], [6, 4], [5, 7], [5, 6, 5, 4]):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'direct superclass'):
+                self.ancestor(superclass_chain=path)
+        for parent in (None, 'p/Ancestor', 'q/Base'):
+            with self.assertRaisesRegex(ValueError, 'direct superclass'):
+                self.ancestor(parent)
+
+    def test_local_ancestor_rejects_other_invocation_modes(self):
+        for change in [dict(opcode=182), dict(opcode=184), dict(final_receiver=4), dict(direct_superclass=4)]:
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'direct superclass'):
+                self.ancestor(**change)
+
+    def test_local_ancestor_requires_accessible_instance_code(self):
+        for access in [0, 2, 9, 0x21, 0x101, 0x401]:
+            self.method['access'] = access
+            with self.subTest(access=access), self.assertRaisesRegex(ValueError, 'local implementation'):
+                self.ancestor()
+
     def test_super_call_to_a_local_parent_implementation(self):
         self.owner['name'] = self.edge['member']['owner'] = 'p/Base'
         self.edge.pop('final_receiver')

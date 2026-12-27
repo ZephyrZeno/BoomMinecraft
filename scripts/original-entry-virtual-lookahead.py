@@ -63,7 +63,7 @@ def complete_retained(diag, sources, selection, stop, demand, limit):
     must cover the full table and the candidate must pass the normal Code walk.
     """
     if (len(demand['compiler_requests']) >= limit or demand['deferred_UIDs']
-            or demand['pending_interface_targets'] or demand['additional_virtual_ids']
+            or demand['pending_interface_targets']
             or demand.get('dispatch_rows_pruned') is not False
             or selection.get('dispatch_rows_pruned') is not False
             or not selection.get('selected_classes') or not selection.get('unprovided_diagnostic_symbols')):
@@ -92,7 +92,7 @@ def complete_retained(diag, sources, selection, stop, demand, limit):
         item['occurrences'].append(dict(caller=edge['caller'], PC=edge['PC']))
     if not retained.sites:
         return None
-    batch = retained.expand(sources, stop, demand, limit)
+    batch = retained.expand(sources, stop, demand, limit, nested=bool(demand['additional_virtual_ids']))
     if batch is demand:
         return None
     batch['retained_dependencies'] = dict(method_ids=batch.pop('prefetched_method_ids'),
@@ -197,24 +197,57 @@ class RetainedCalls:
                 continue
             yield item
 
-    def expand(self, sources, stop, demand, limit):
+    def _nested(self, sources, stop, batch, limit, positions):
+        """Replay the observed root. Promoting its virtual callees to roots loses their source edges."""
+        plan = self.diag.BATCH.partition(
+            sources, self.selection, stop, max_methods=limit, follow_final_calls=True,
+            reuse_virtual_tables=True, follow_retained=positions)
+        # Adding a dependency in an earlier layer can reorder independent
+        # requests. Keep the existing batch intact in that case.
+        expected = batch['additional_virtual_ids'] + [positions[-1][-1]]
+        if (plan['direct_method_ids'] != batch['direct_method_ids']
+                or plan['additional_virtual_ids'][:len(expected)] != expected
+                or any(plan[k][:len(batch[k])] != batch[k]
+                       for k in ('original_method_roots', 'calls', 'virtual_sites'))):
+            return None
+        prior = batch['dispatch_sources']
+        if len(plan['dispatch_sources']) < len(prior):
+            return None
+        for old, new in zip(prior, plan['dispatch_sources']):
+            if old == new:
+                continue
+            if (old['status'] != 'retained' or old['UID'] != positions[-1][-1]
+                    or new != dict(old, status='request')):
+                return None
+        return plan
+
+    def expand(self, sources, stop, demand, limit, *, nested=False):
         """Try one distinct declaration at a time, then compile the accepted set once."""
         diag = self.diag
         batch = demand
         selected = []
+        positions = []
         for item in self._candidates(sources, demand):
             rows = batch['compiler_requests']
             if len(rows) >= limit:
                 break
             if item['UID'] in selected:
                 continue
-            extra = [{k: v for k, v in m.items() if k not in ('owner', 'loader')}
-                     for m in batch['original_method_roots'][1:]]
             try:
-                proposed = diag.BATCH.partition(
-                    sources, self.selection, stop, max_methods=limit, extra_roots=[*extra, item],
-                    follow_final_calls=True, reuse_virtual_tables=True,
-                    include_interfaces=True, reuse_interface_tables=True)
+                if nested:
+                    site = next(s for s in self.sites.values() if s['target'] == item['UID'])
+                    first = site['occurrences'][0]
+                    position = first['caller'], first['PC'], site['table'], item['UID']
+                    proposed = self._nested(sources, stop, batch, limit, [*positions, position])
+                    if proposed is None:
+                        continue
+                else:
+                    extra = [{k: v for k, v in m.items() if k not in ('owner', 'loader')}
+                             for m in batch['original_method_roots'][1:]]
+                    proposed = diag.BATCH.partition(
+                        sources, self.selection, stop, max_methods=limit, extra_roots=[*extra, item],
+                        follow_final_calls=True, reuse_virtual_tables=True,
+                        include_interfaces=True, reuse_interface_tables=True)
             except diag.BATCH.Q.BatchLimitExceeded:
                 continue
             if proposed['deferred_UIDs'] or proposed['pending_interface_targets']:
@@ -238,6 +271,8 @@ class RetainedCalls:
                          'Virtual lookahead changed the demand batch')
             if len(updated) > limit or len(diag.REPLAY._partitions(updated)) != 1:
                 continue
+            if nested:
+                positions.append(position)
             selected.extend(ids)
             batch = dict(demand, **proposed, compiler_requests=updated,
                          prefetched_method_ids=list(selected), factories_installed=False)

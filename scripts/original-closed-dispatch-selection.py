@@ -49,13 +49,14 @@ def _reachable(root, calls, tables, ids, *, peers=()):
     require(seen == ids, 'Unreachable method in dispatch group')
 
 
-def _check_providers(methods, units, selected, adapters, provided, diagnostics, *, fresh=frozenset()):
+def _check_providers(methods, units, selected, adapters, provided, diagnostics, *,
+                     fresh=frozenset(), direct=frozenset()):
     entries = {f"boom_m{m['UID']}" for m in methods}
     pairs = entries | {name + '_body' for name in entries}
     data = adapters['ready']['dispatch_data']
     code = adapters['unit']
     labels, records = set(code['exports']), set(data['exports'])
-    introduced = {f'boom_m{uid}' for uid in fresh}
+    introduced = {f'boom_m{uid}' for uid in fresh | direct}
     require(provided.isdisjoint(diagnostics) and entries & diagnostics == entries - introduced
             and provided.isdisjoint(pairs | labels | records)
             and diagnostics.isdisjoint((pairs - entries) | labels | records),
@@ -68,6 +69,8 @@ def _check_providers(methods, units, selected, adapters, provided, diagnostics, 
     concrete = {row['target'] for table in tables.values() for row in table['rows'] if not row['error']}
     require(fresh <= concrete and fresh <= {m['UID'] for m in methods},
             'New virtual target lacks a concrete receiver')
+    require(direct.isdisjoint(targets) and direct <= {m['UID'] for m in methods},
+            'Direct dependency cannot supply an unverified receiver')
     require(data['target_Code_selection'] == [dict(UID=uid, original_Code_selected=True)
                                                for uid in sorted(targets)]
             and all(str(uid) in selected for uid in targets),
@@ -115,6 +118,20 @@ def _override_roots(sources, previous, request, root, route):
     pending = set(previous[DIRECT.PATCH.DIAGNOSTICS])
     fresh = {uid for uid in targets if f'boom_m{uid}' not in pending}
     return group['method_ids'][1:], fresh
+
+
+def _new_direct_dependencies(previous, request, ids, entries, virtual):
+    """Identify previously unreferenced local callees for the original call replay."""
+    pending = set(previous[DIRECT.PATCH.DIAGNOSTICS])
+    direct = {i for i in ids - virtual if f'boom_m{i}' not in pending}
+    if not direct:
+        return direct
+    targets = {e['target'] for e in request['calls']
+               if e['kind'] == 'original-code' and e['opcode'] in (182, 183)
+               and e['caller'] in ids and e['caller'] != e['target']}
+    require(direct.isdisjoint(entries) and direct.isdisjoint(request.get('additional_virtual_ids', ()))
+            and direct <= targets, 'Missing original diagnostic or direct dependency')
+    return direct
 
 
 def _direct_roots(sources, previous, request, stop, seed):
@@ -188,9 +205,10 @@ def create(parent, request, methods, procedures, *, root, ordinary, sources, uni
             and tables.isdisjoint(previous['selected_dispatch_tables']),
             'Expected new dispatch entries and tables')
     peers, fresh = _override_roots(sources, previous, request, root, route)
+    direct = _new_direct_dependencies(previous, request, ids, {root, *peers}, fresh)
     current, combined = DIRECT._selection(previous, parent, request, methods, procedures, ordinary,
                                          dict(verified=True, retired=[]), ids, interfaces,
-                                         new_virtual_targets=fresh)
+                                         new_virtual_targets=fresh, new_direct_targets=direct)
     adapters = READY.prepare_adapters(sources, current, methods, units, sorted(missing))
     batch = adapters['ready']
     require(batch and adapters['unit'] and not adapters['deferred_whole_sites']
@@ -202,12 +220,15 @@ def create(parent, request, methods, procedures, *, root, ordinary, sources, uni
             and additions['selected_dispatch_sites'].keys() == batch['procedures'].keys() == missing
             and additions['selected_dispatch_tables'].keys() == tables,
             'Different dispatch additions')
-    _check_providers(methods, units, current['selected_methods'], adapters, provided, diagnostics, fresh=fresh)
+    _check_providers(methods, units, current['selected_methods'], adapters, provided, diagnostics,
+                     fresh=fresh, direct=direct)
     for key, rows in additions.items():
         require(current[key].keys().isdisjoint(rows), 'Existing dispatch binding changed')
         current[key] = {**current[key], **rows}
     combined.update(batch['procedures'])
     proof = MIXED.plan(sources, previous, current, request, methods, units, provided)
+    require({f'boom_m{i}' for i in direct} <= {call['label'] for call in proof['local_calls']},
+            'Direct dependency missing from original call replay')
     _reachable(root, proof['calls'], proof['tables'], ids, peers=peers)
     positions = [(p['caller'], p['PC'], p['end_PC'], p['label'])
                  for p in proof['calls'] if p['label'] in missing]

@@ -15,21 +15,31 @@ _spec.loader.exec_module(LINK)
 require = LINK.require
 
 
-def _local(edge, resolved, methods, imports):
+def _local(edge, resolved, methods, imports, *, symbolic_parent=None):
     """Accept only direct edges re-resolved from the original caller and its class hierarchy."""
     target = edge['target']
     owner, slot = resolved
-    final = edge['opcode'] == 182 and 'final_receiver' in edge and 'direct_superclass' not in edge
+    final = (edge['opcode'] == 182 and 'final_receiver' in edge
+             and 'direct_superclass' not in edge and 'superclass_chain' not in edge)
     parent = (edge['opcode'] == 183 and edge.get('direct_superclass') == owner['id']
               and edge['member']['owner'] == owner['name'] and 'superclass_chain' not in edge
               and 'final_receiver' not in edge)
-    require((final or parent) and not edge['member']['interface']
+    # _resolve walked the defining loaders and stopped at the first declaration.
+    # The constant names the direct parent, the import names the declaring ancestor.
+    chain = edge.get('superclass_chain')
+    inherited = (edge['opcode'] == 183 and 'final_receiver' not in edge
+                 and isinstance(chain, list) and len(chain) >= 2 and len(set(chain)) == len(chain)
+                 and chain[0] == edge.get('direct_superclass') and chain[-1] == owner['id']
+                 and symbolic_parent is not None and symbolic_parent == edge['member']['owner']
+                 and symbolic_parent != owner['name'])
+    require((final or parent or inherited) and not edge['member']['interface']
             and not edge['member']['name'].startswith('<') and target in methods
             and edge['defining_class'] == owner['id'] and owner['method_ids'][slot] == target,
             'Expected an original batch-local final receiver or direct superclass call')
     item = methods[target]
     label = f'boom_m{target}'
     require(item['Class'] == owner['id'] and item['declared_slot'] == slot
+            and (not inherited or item['access'] & 0x52f in (1, 4))
             and item['Class_SHA256'] == owner['origin']['sha256'] and not item['access'] & 0x50a
             and (item['name'], item['descriptor']) == (edge['member']['name'], edge['member']['descriptor'])
             and label in imports, 'Different local implementation or missing direct import')
@@ -194,7 +204,8 @@ def plan(sources, previous, current, request, methods, units, provided, *, direc
                     'Invocation differs from original resolution')
             if dependency is not None:
                 require(edge['kind'] == 'original-code', 'Unexpected new direct dependency')
-                local.append(_local(edge, dependency, by_uid, unit['imports']))
+                local.append(_local(edge, dependency, by_uid, unit['imports'],
+                                    symbolic_parent=getattr(raw, 'parent', None)))
     require(not edges, 'Extraneous call position')
     direct = LINK.selected_calls(sources, previous, methods, request['calls'], provided)
     if direct_only:

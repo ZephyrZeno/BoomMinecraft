@@ -290,3 +290,35 @@ class ClosedDispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'concrete receiver'):
             C._check_providers(self.methods, self.units, self.parent['selected_methods'], adapters,
                                self.provided, self.diagnostics, fresh={1})
+
+    def mixed_dependencies(self, **changes):
+        edge = dict(caller=2, PC=2, opcode=183, target=3, kind='original-code')
+        edge.update(changes)
+        request = dict(calls=[edge], additional_virtual_ids=[2])
+        return C._new_direct_dependencies(self.parent, request, {1, 2, 3}, {1}, {2})
+
+    def test_mixed_dependency_keeps_virtual_and_direct_targets_distinct(self):
+        self.assertEqual(self.mixed_dependencies(), {3})
+        self.parent['unprovided_diagnostic_symbols'].append('boom_m3')
+        self.assertEqual(self.mixed_dependencies(), set())
+
+    def test_mixed_dependency_needs_an_incoming_original_call(self):
+        for change in [dict(caller=3), dict(caller=4), dict(target=2), dict(opcode=185),
+                       dict(kind='selected'), dict(kind='virtual-dispatch')]:
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'direct dependency'):
+                self.mixed_dependencies(**change)
+
+    def test_mixed_dependency_cannot_replace_an_entry_or_virtual_target(self):
+        edge = dict(caller=2, PC=2, opcode=183, target=3, kind='original-code')
+        for entries, virtual in [({1, 3}, [2]), ({1}, [2, 3])]:
+            request = dict(calls=[edge], additional_virtual_ids=virtual)
+            with self.assertRaisesRegex(ValueError, 'direct dependency'):
+                C._new_direct_dependencies(self.parent, request, {1, 2, 3}, entries, {2})
+
+    def test_mixed_dependency_cannot_use_a_table_row_as_a_direct_provider(self):
+        self.diagnostics.remove('boom_m1')
+        self.table['rows'].append(dict(receiver=4, target=1, error=0))
+        adapters = dict(ready=self.proposal, unit=C.READY.adapter_assembly(self.proposal, self.methods, self.units))
+        with self.assertRaisesRegex(ValueError, 'unverified receiver'):
+            C._check_providers(self.methods, self.units, self.parent['selected_methods'], adapters,
+                               self.provided, self.diagnostics, direct={1})

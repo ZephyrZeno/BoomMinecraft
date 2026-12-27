@@ -129,7 +129,8 @@ def bind_inherited_finals(calls, final_calls):
 
 def discover(sources, selection, stop, *, max_methods=512, include_interfaces=False,
              follow_new_tables=False, follow_inherited=False, reuse_virtual_tables=False,
-             reuse_interface_tables=False, extra_roots=(), follow_final_calls=False):
+             reuse_interface_tables=False, extra_roots=(), follow_final_calls=False,
+             follow_retained=()):
     """Expand original dispatch targets without substituting direct calls.
 
     Optionally follow calls inside newly discovered bodies until every new
@@ -138,6 +139,8 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
     evidence, including overrides that still lead to diagnostics. Interface
     reuse is separate so forwarding calls may still expand installed tables.
     Carry any additional original roots through every dependency walk.
+    A retained dependency can be requested at its original caller and PC.
+    This preserves the virtual path to that caller, even across new tables.
     """
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and max_methods > 0,
             'Unpruned dispatch and a positive batch limit required')
@@ -148,6 +151,9 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
             'New final methods require inherited call resolution')
     require(type(reuse_virtual_tables) is bool, 'Boolean virtual table reuse setting required')
     require(type(reuse_interface_tables) is bool, 'Boolean interface table reuse setting required')
+    remaining = set(follow_retained)
+    require(not remaining or (reuse_virtual_tables and follow_new_tables and not extra_roots),
+            'Retained calls require the original nested dispatch walk')
     roots = [stop['target'], *extra_roots]
     direct = B.discover(sources, selection, stop, max_methods=max_methods)
     if extra_roots:
@@ -181,12 +187,23 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
                 if diagnostics is None:
                     diagnostics = set(selection.get('unprovided_diagnostic_symbols', ()))
                 shared = _shared_interface_targets(sources, selection, cache, site, diagnostics)
-            for uid, receivers in site.pop('groups').items():
+            groups = site.pop('groups')
+            for uid, receivers in groups.items():
                 item, code = methods[uid]
                 require((item['name'], item['descriptor']) == (signature['name'], signature['descriptor'])
                         and not item['access'] & 0x40a and (not signature['interface'] or item['access'] & 1),
                         'Incompatible virtual or interface implementation')
-                if item['already_selected_Code']:
+                position = site['caller'], site['PC'], site['table'], uid
+                if position in remaining:
+                    require(site['table_selected'] and not signature['interface'] and len(groups) == 1
+                            and receivers and code and not item['already_selected_Code'] and uid not in known
+                            and f'boom_m{uid}' in selection['unprovided_diagnostic_symbols']
+                            and selection['selected_dispatch_tables'][str(site['table'])]['array_target'] is None,
+                            'Expected one pending implementation at the retained virtual call')
+                    remaining.remove(position)
+                    status = 'request'
+                    requested[uid] = item
+                elif item['already_selected_Code']:
                     status = 'selected'
                 elif code is None:
                     status = 'native'
@@ -215,6 +232,7 @@ def discover(sources, selection, stop, *, max_methods=512, include_interfaces=Fa
             break
         callers = [m for m in result['original_method_roots'] if m['UID'] not in known]
         known = final_ids
+    require(not remaining, 'Retained dependency missing from the original dispatch walk')
     if final_calls:
         result['inherited_final_calls'] = bind_inherited_finals(result['calls'], final_calls)
     return dict(result, direct_method_ids=direct_ids, additional_virtual_ids=list(requested),

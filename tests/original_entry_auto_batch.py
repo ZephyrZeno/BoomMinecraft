@@ -1518,6 +1518,98 @@ class RetainedDependencies(unittest.TestCase):
         self.assertIs(self.group()['request'], self.seed)
 
 
+    def nested(self, body='2a b60002 b1'):
+        """Root.enter -> a new Base.step table -> an installed Base.read table."""
+        f = self.sources
+        base, impl = f.files['Base'], f.files['Impl']
+        for owner, uid, access, code in ((base, 10, 0x401, None), (impl, 11, 1, bytes.fromhex(body))):
+            owner.cls['method_ids'].append(uid)
+            owner.methods.append(dict(name='step', descriptor='()V', access=access))
+            owner.bodies.append(code)
+        root = f.files['Root']
+        root.bodies[0] = bytes.fromhex('2a b60001 b1')
+        root.refs[1] = dict(impl.refs[2], name='step')
+        f.sites[f.inner]['caller_methods'] = [11]
+        label = 'boom_batch_call_6_1_182'
+        f.sites[label] = dict(f.sites[f.inner], label=label, caller_class=6, constant=1, table=9,
+                              class_sha256=root.cls['origin']['sha256'], caller_methods=[8],
+                              dispatch=dict(f.sites[f.inner]['dispatch'], resolved_index=1),
+                              resolved_method=10)
+        table = dict(f.table, id=9, resolved_method=10, rows=[dict(receiver=2, target=11, error=0)])
+        f.reader.table = {8: f.table, 9: table}.__getitem__
+        self.stop['target'] = M.ENTRY.DIAG.CODE._method(f, root.cls, 0, self.selection['selected_methods'])[0]
+        self.seed = M.ENTRY.DIAG.prepare(f, self.selection, self.stop)
+        self.assertEqual(self.seed['direct_method_ids'], [8])
+        self.assertEqual(self.seed['additional_virtual_ids'], [11])
+
+    def test_nested_retained_chain_preserves_virtual_origin(self):
+        self.nested()
+        seed, selection = deepcopy(self.seed), deepcopy(self.selection)
+        route = self.group(3)
+        self.assertEqual(route['expansion'], 'retained-dependencies')
+        batch = route['request']
+        self.assertEqual(batch['compiler_requests'][:2], seed['compiler_requests'])
+        self.assertEqual(batch['direct_method_ids'], [8])
+        self.assertEqual(batch['additional_virtual_ids'], [11, 4])
+        self.assertEqual(batch['retained_dependencies']['method_ids'], [4])
+        self.assertEqual(batch['virtual_sites'], seed['virtual_sites'])
+        self.assertEqual(batch['dispatch_sources'], [dict(row, status='request') for row in seed['dispatch_sources']])
+        self.assertEqual(batch['virtual_sites'][1]['error_rows'], [dict(receiver=7, target=None, error=13)])
+        self.assertEqual(batch['dispatch_sources'][1]['receivers'], [2, 3])
+        self.assertFalse(batch['dispatch_rows_pruned'] or batch['execution_inferred'] or batch['executed'])
+        self.assertEqual((self.seed, self.selection), (seed, selection))
+
+    def test_nested_retained_repeated_caller_compiles_once(self):
+        self.nested('2a b60002 2a b60002 b1')
+        batch = self.group(3)['request']
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [8, 11, 4])
+        site, = batch['retained_dependencies']['sites']
+        self.assertEqual(site['occurrences'], [dict(caller=11, PC=1), dict(caller=11, PC=5)])
+        self.assertFalse(site['observed'])
+
+    def test_nested_retained_limit_and_missing_owner(self):
+        self.nested()
+        self.assertIs(self.group(2)['request'], self.seed)
+        self.selection['selected_classes'].remove(dict(class_id=2))
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_nested_retained_missing_symbol_and_changed_table(self):
+        self.nested()
+        self.selection['unprovided_diagnostic_symbols'].remove('boom_m4')
+        self.assertIs(self.group()['request'], self.seed)
+        self.selection['unprovided_diagnostic_symbols'].append('boom_m4')
+        self.selection['selected_dispatch_tables']['8']['rows'][1]['target'] = 5
+        self.assertIs(self.group()['request'], self.seed)
+
+    def test_nested_retained_direct_dependency_is_atomic(self):
+        f = self.sources
+        impl = f.files['Impl']
+        impl.bodies[0] = bytes.fromhex('2a b70004 b1')
+        impl.refs[4] = dict(owner='Impl', name='detail', descriptor='()V', interface=False)
+        impl.cls['method_ids'].append(12)
+        impl.methods.append(dict(name='detail', descriptor='()V', access=2))
+        impl.bodies.append(b'\xb1')
+        self.nested()
+        self.assertIs(self.group(3)['request'], self.seed)
+        batch = self.group(4)['request']
+        self.assertEqual(batch['retained_dependencies']['method_ids'], [4, 12])
+        self.assertEqual([m['method_id'] for m in batch['compiler_requests']], [8, 11, 4, 12])
+        self.assertEqual(batch['calls'][-1]['target'], 12)
+
+    def test_nested_retained_wrong_location_or_target_fails_closed(self):
+        self.nested()
+        for pos in ((11, 0, 8, 4), (11, 1, 9, 4), (11, 1, 8, 5), (8, 1, 9, 11)):
+            with self.subTest(position=pos), self.assertRaises(ValueError):
+                M.ENTRY.DIAG.BATCH.partition(self.sources, self.selection, self.stop,
+                                             reuse_virtual_tables=True, follow_retained=[pos])
+
+    def test_nested_retained_replay_rechecks_original_error_rows(self):
+        self.nested()
+        self.sources.table['rows'][-1]['error'] += 1
+        with self.assertRaisesRegex(ValueError, 'Retained dispatch differs'):
+            self.group()
+
+
 class VirtualReuse(unittest.TestCase):
     def setUp(self):
         fixture = VirtualLookahead()
