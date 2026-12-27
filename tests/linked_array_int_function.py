@@ -275,6 +275,57 @@ class MixedReferenceMappers(unittest.TestCase):
             self.verify(self.plan())
 
 
+class ProjectedArrayMappers(unittest.TestCase):
+    def setUp(self):
+        from original_static_lambda import load
+
+        self.link = load('original-callback-linked')
+        self.sources = SimpleNamespace(lookup=lambda loader, name: dict(name=name, id=BINDINGS[name])
+                                       if loader == 'app' else None)
+
+    def project(self, image):
+        record = image.record
+        record['contract']['host'] = dict(origin=dict(loader='app'))
+        specs = self.link.array_mappers(self.sources, [Image(references=1).record, record])
+        self.assertEqual([spec['record'] for spec in specs], [record])
+        return dict(receivers=[20], sites=[], tables=[], targets=[], array_mappers=specs)
+
+    def verify(self, image, plan):
+        edges = [dict(edge, callee=f"boom_m{edge['callee']}") for edge in image.factory['edges']]
+        with patch.object(self.link.LINK, 'verify_generated', return_value=dict(edges=edges)):
+            return self.link.verify(image, image.symbols, plan, [], {})['array_mappers']
+
+    def test_mixed_projection_checks_factory_and_indexed_reads(self):
+        for image in (Image(factory=True), Image(), Image(bounded=True), Image(fallback=True)):
+            with self.subTest(captures=image.count):
+                self.assertEqual(self.verify(image, self.project(image)), [image.verify()])
+
+    def test_reject_repeated_receiver_across_mapper_kinds(self):
+        image = Image(factory=True)
+        plan = self.project(image)
+        obj = Image(references=1).record
+        plan['reference_mappers'] = [dict(record=obj, bindings=BINDINGS)]
+        with patch.object(self.link.BRIDGE, 'verify_reference_int_function', return_value={}), \
+                self.assertRaisesRegex(ValueError, 'receiver'):
+            self.verify(image, plan)
+
+    def test_reject_missing_array_receiver_or_binding(self):
+        image = Image(factory=True)
+        plan = self.project(image)
+        with self.assertRaisesRegex(ValueError, 'receiver'):
+            self.verify(image, dict(plan, receivers=[]))
+        plan['array_mappers'][0]['bindings'].pop('java/util/function/IntFunction')
+        with self.assertRaises(ValueError):
+            self.verify(image, plan)
+
+    def test_reject_wrong_factory_length_slot(self):
+        image = Image(factory=True)
+        plan = self.project(image)
+        image.blocks[image.symbols['boom_m42_body']][image.offsets[42, 'index'] + 11] ^= 8
+        with self.assertRaises(ValueError):
+            self.verify(image, plan)
+
+
 class MixedArrayCallback(unittest.TestCase):
     def setUp(self):
         from original_static_lambda import load

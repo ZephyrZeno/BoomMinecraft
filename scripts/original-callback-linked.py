@@ -280,11 +280,20 @@ def _initializer_predicate(record):
 
 
 def reference_mappers(sources, records):
-    """Resolve the two classes used by each object-returning IntFunction in its host loader."""
+    """Project object-returning IntFunctions for the linked code check."""
+    return _int_mappers(sources, records, META.M.STATIC.F.OLD.F.reference_int_function)
+
+
+def array_mappers(sources, records):
+    """Project array factories and indexed reads, including bounded reads."""
+    return _int_mappers(sources, records, META.M.STATIC.F.OLD.F.array_int_function)
+
+
+def _int_mappers(sources, records, matches):
     mappers = []
     for record in records:
         plan = record['contract']
-        if not META.M.STATIC.F.OLD.F.reference_int_function(plan):
+        if not matches(plan):
             continue
         interface = plan['interface']
         member = plan['implementation_member']
@@ -352,6 +361,9 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
     mappers = reference_mappers(sources, records)
     if mappers:
         result['reference_mappers'] = mappers
+    arrays = array_mappers(sources, records)
+    if arrays:
+        result['array_mappers'] = arrays
     return result
 
 
@@ -438,18 +450,21 @@ def _int_function_edges(symbols, record, linked):
     return dict(edges=edges)
 
 
-def verify_reference_mappers(image, symbols, plan, linked):
-    """Check capture layout and x64 argument moves for every projected mapper."""
+def _verify_mappers(image, symbols, plan, linked, key, seen):
+    """Check the x64 bridge for each receiver once, even in a mixed batch."""
     reports = []
-    seen = set()
-    for spec in plan['reference_mappers']:
+    for spec in plan[key]:
         record = spec['record']
         receiver = record['type_id']
         require(receiver in plan['receivers'] and receiver not in seen, 'Unexpected or repeated IntFunction receiver')
         seen.add(receiver)
-        require(META.M.STATIC.F.OLD.F.reference_int_function(record['contract']), 'Expected an object IntFunction')
-        factory = _int_function_edges(symbols, record, linked)
-        reports.append(BRIDGE.verify_reference_int_function(image, symbols, record, spec['bindings'], factory))
+        if key == 'array_mappers':
+            proof = verify_array_callback(image, symbols, record, spec['bindings'], linked)
+        else:
+            require(META.M.STATIC.F.OLD.F.reference_int_function(record['contract']), 'Expected an object IntFunction')
+            factory = _int_function_edges(symbols, record, linked)
+            proof = BRIDGE.verify_reference_int_function(image, symbols, record, spec['bindings'], factory)
+        reports.append(proof)
     return reports
 
 
@@ -472,8 +487,10 @@ def verify(image, symbols, plan, calls, materialized):
         ids = [r['receiver'] for r in table['appended']]
         rows.extend(LINK.TABLES.verify(image, symbols, dict(tables=[table], receivers=ids)))
     result = LINK.verify_generated(image, symbols, plan['receivers'], required, plan['targets'], materialized)
-    if plan.get('reference_mappers'):
-        result['reference_mappers'] = verify_reference_mappers(image, symbols, plan, result)
+    seen = set()
+    for key in ('reference_mappers', 'array_mappers'):
+        if plan.get(key):
+            result[key] = _verify_mappers(image, symbols, plan, result, key, seen)
     if plan.get('integer_conversions'):
         result['integer_conversions'] = [
             INTEGER.verify_linked(image, symbols, materialized['runtime_functions'], spec)

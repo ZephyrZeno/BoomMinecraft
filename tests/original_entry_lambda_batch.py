@@ -503,6 +503,77 @@ class LambdaEntry(unittest.TestCase):
         self.assertRaises(ValueError, self.inherited_plan, corrupt_table=True)
 
 
+class StreamArrayCompanion(unittest.TestCase):
+    def setUp(self):
+        from original_array_int_function import ARRAY, ELEMENT, array_factory, object_mapper
+
+        self.host = dict(id=0, name='example/Host', access=1, method_ids=[10], origin={})
+        self.sources = SimpleNamespace(classes=[self.host])
+        self.mapper = object_mapper([ELEMENT])[0][0]['contract']
+        self.factory = array_factory()[0][0]['contract']
+        self.code = (b'\xba\x00\x08\0\0\xb9\x00\x0a\x02\0'
+                     b'\xba\x00\x09\0\0\xb9\x00\x0b\x02\0\xb0')
+        self.selection = dict(selected_methods={'10': dict(class_id=0)},
+                              unprovided_diagnostic_symbols=['boom_batch_call_0_9_186'])
+        self.members = {
+            10: dict(interface=True, owner='java/util/stream/IntStream', name='mapToObj',
+                     descriptor='(Ljava/util/function/IntFunction;)Ljava/util/stream/Stream;'),
+            11: dict(interface=True, owner='java/util/stream/Stream', name='toArray',
+                     descriptor='(Ljava/util/function/IntFunction;)[Ljava/lang/Object;')}
+        self.contracts = {8: self.mapper, 9: self.factory}
+        self.symbols = {}
+        for cp, plan in self.contracts.items():
+            plan.update(constant=cp, bootstrap=dict(name='metafactory'), binding_label=f'boom_batch_call_0_{cp}_186')
+            self.symbols[cp] = dict(InvokeDynamic=dict(name='apply', descriptor=plan['factory_descriptor'],
+                                                      bootstrap=plan['bootstrap'], arguments=[1, 2, 3]))
+        self.types = {1: '(I)Ljava/lang/Object;', 3: '(I)' + ARRAY}
+        self.handle = dict(self.factory['implementation'], interface=False)
+
+    def calls(self, pc=0):
+        raw = SimpleNamespace(symbol=self.symbols.__getitem__, member=self.members.__getitem__,
+                              cp=[None, (16, 0), (15, (6, 4)), (16, 0)])
+        caller = dict(name='array', descriptor='()V', Code_SHA256=sha256(self.code).hexdigest())
+        for cp, plan in self.contracts.items():
+            plan['source_instruction'] = dict(method=10, pc=(cp - 8) * 10, name='array',
+                                              descriptor='()V', code_sha256=caller['Code_SHA256'])
+        with patch.object(M.D.CODE, '_method', return_value=(caller, raw, dict(bytes=self.code))), \
+                patch.object(M.STATIC.C, 'handle', return_value=self.handle), \
+                patch.object(M.STATIC.C, 'method_type', side_effect=lambda _, i: self.types[i]), \
+                patch.object(M.STATIC, 'site', side_effect=lambda _, host, cp: self.contracts[cp]), \
+                patch.object(M.STATIC, 'verify_contract', return_value=True), \
+                patch.object(M.STATIC, 'instructions', side_effect=lambda p: [p['source_instruction']]):
+            _, calls = M._calls(self.sources, self.selection, 10, pc)
+        return [(c['contract']['constant'], c['observed']) for c in calls]
+
+    def test_pair_captured_mapper_with_unobserved_array_factory(self):
+        self.assertEqual(self.calls(), [(8, True), (9, False)])
+        self.assertEqual(self.calls(pc=10), [(9, True)])
+
+    def test_already_installed_factory_is_not_requested(self):
+        self.selection['unprovided_diagnostic_symbols'] = []
+        self.assertEqual(self.calls(), [(8, True)])
+
+    def test_require_both_stream_calls_and_their_signatures(self):
+        for index in (10, 11):
+            for key, value in [('name', 'other'), ('descriptor', '()V'), ('owner', 'example/Stream'),
+                               ('interface', False)]:
+                with self.subTest(index=index, key=key), patch.dict(self.members[index], {key: value}):
+                    self.assertEqual(self.calls(), [(8, True)])
+
+    def test_skip_incompatible_metafactory_types_and_handles(self):
+        for data in ({'reference_kind': 5}, {'interface': True}, {'descriptor': '(I)[Ljava/lang/String;'}):
+            with self.subTest(data=data), patch.dict(self.handle, data):
+                self.assertEqual(self.calls(), [(8, True)])
+        for key in (1, 3):
+            with patch.dict(self.types, {key: '(I)I'}):
+                self.assertEqual(self.calls(), [(8, True)])
+
+    def test_reject_different_verified_factory_contract(self):
+        self.factory['implementation_result'] = '[Ljava/lang/String;'
+        with self.assertRaisesRegex(ValueError, 'Array factory'):
+            self.calls()
+
+
 class NestedPredicates(unittest.TestCase):
     """Keep the original instruction, Code and entry walkers active across three lambdas."""
 

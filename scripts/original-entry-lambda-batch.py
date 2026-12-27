@@ -153,6 +153,34 @@ def _instructions(contract):
     return STATIC.instructions(contract)
 
 
+def _stream_array_companion(first, raw, code, pc, at, symbol):
+    """Recognize a captured mapToObj mapper followed by its typed array factory."""
+    if (at != pc + 10 or not first.get('captures')
+            or symbol['descriptor'] != '()Ljava/util/function/IntFunction;'
+            or not STATIC.F.reference_int_function(first)):
+        return False
+    # Both invokeinterface instructions take the stream and one IntFunction.
+    for offset, owner, name, result in (
+            (pc + 5, 'IntStream', 'mapToObj', 'Ljava/util/stream/Stream;'),
+            (at + 5, 'Stream', 'toArray', '[Ljava/lang/Object;')):
+        call = code[offset:offset + 5]
+        if len(call) != 5 or call[0] != 185 or call[3:] != b'\x02\x00':
+            return False
+        member = raw.member(int.from_bytes(call[1:3], 'big'))
+        if (not member['interface'] or member['owner'] != 'java/util/stream/' + owner
+                or member['name'] != name or member['descriptor'] != '(Ljava/util/function/IntFunction;)' + result):
+            return False
+    args = symbol['arguments']
+    if len(args) != 3:
+        return False
+    target = STATIC.C.handle(raw, args[1])
+    signature = '(I)[' + first['implementation_result']
+    return (target['reference_kind'] == 6 and not target['interface']
+            and target['descriptor'] == signature
+            and STATIC.C.method_type(raw, args[0]) == first['sam_descriptor']
+            and STATIC.C.method_type(raw, args[2]) == signature)
+
+
 def _calls(sources, selection, uid, pc):
     selected = selection['selected_methods']
     require(str(uid) in selected, 'Original caller must already be selected')
@@ -173,11 +201,18 @@ def _calls(sources, selection, uid, pc):
         if cp in seen:
             continue
         symbol = raw.symbol(cp)['InvokeDynamic']
+        companion = False
         if result:
             first = result[0]['contract']
-            if (symbol['name'], symbol['descriptor'], symbol['bootstrap']) != (
-                    first['sam_name'], first['factory_descriptor'], first['bootstrap']):
+            if (symbol['name'], symbol['bootstrap']) != (first['sam_name'], first['bootstrap']):
                 continue
+            if symbol['descriptor'] != first['factory_descriptor']:
+                if not _stream_array_companion(first, raw, code, pc, at, symbol):
+                    continue
+                label = f"boom_batch_call_{host['id']}_{cp}_186"
+                if label not in selection['unprovided_diagnostic_symbols']:
+                    continue
+                companion = True
             # A method reference and a static lambda can use the same SAM.
             # Only filter optional peers. The observed PC always needs a full contract.
             if first.get('rule') == INTEGER.RULE:
@@ -197,6 +232,10 @@ def _calls(sources, selection, uid, pc):
         if contract is None:
             contract = STATIC.site(sources, host, cp)
             STATIC.verify_contract(sources, contract)
+        if companion:
+            require(STATIC.F.array_int_function(contract) and not contract['captures']
+                    and contract['implementation_result'] == '[' + first['implementation_result'],
+                    'Array factory differs from the stream mapper result')
         occurrence = dict(method=uid, name=caller['name'], descriptor=caller['descriptor'],
                           pc=at, code_sha256=caller['Code_SHA256'])
         require(_instructions(contract).count(occurrence) == 1 and contract['constant'] == cp
