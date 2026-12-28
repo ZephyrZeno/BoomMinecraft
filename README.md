@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 无账号服务端已通过堆肥桶初始化，当前在初始化重生锚时停在 Guava 的 `RegularImmutableList.copyIntoArray`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 无账号服务端已越过 Guava 的数组复制调用，当前在重生锚初始化期间停在 Java Stream 的缓冲区回调。
 
 ## 文档
 

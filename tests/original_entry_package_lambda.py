@@ -199,8 +199,8 @@ class PackageEntry(unittest.TestCase):
             run['observation']['class_failures']['rows'][0]['UID'] = self.peer
         self.assertRaises(ValueError, self.prepare)
 
-    def bound_factory(self, **kwargs):
-        self.configure(bound=True, target_access=4, **kwargs)
+    def bound_factory(self, *, target_access=4, **kwargs):
+        self.configure(bound=True, target_access=target_access, **kwargs)
         # Failure belongs to a different class. The factory starts after aload_0.
         for run in self.runs.values():
             run['observation']['class_failures']['rows'][0].update(PC=1, class_id=self.sources.target['id'])
@@ -213,6 +213,43 @@ class PackageEntry(unittest.TestCase):
                 patch.object(M.LAMBDA.Q.V.I, '_cache', return_value={}):
             return AUTO.compile_entry(self.sources, self.selection, self.runs, self.bank, self.text, self.read,
                                       compiler=None, lock=None, jdk=None, ir=None, work=None, classes=[], **kwargs)
+
+    def test_package_owner_public_method_retains_virtual_dispatch(self):
+        self.bound_factory(target_access=1, target_class_access=0x20, interface_access=0x600)
+        with patch.object(AUTO.ENTRY.DIAG.REPLAY, '_compile_rows') as compiler:
+            result = self.compile_bound()
+        compiler.assert_not_called()
+        contract = result['route']['stop']['contract']
+        self.assertEqual(contract['rule'], M.PACKAGE.BOUND_OWNER_RULE)
+        self.assertEqual(contract['invocation']['receiver_source'], 'capture0')
+        self.assertEqual(contract['interface_package_access']['original_module_id'], 7)
+        self.assertTrue(M.RUNTIME.domain(contract))
+        table, = result['batch']['factory_dispatch_tables']
+        self.assertEqual(table['resolved_method'], self.target)
+        self.assertEqual(result['batch']['retained_implementation_ids'], [self.target])
+        self.assertTrue(result['batch']['factory_only'])
+        self.assertFalse(result['batch']['dispatch_rows_pruned'])
+
+    def test_package_owner_rechecks_module_of_both_classes(self):
+        for mismatch in (dict(target_module=8), dict(interface_module=8)):
+            with self.subTest(mismatch=mismatch):
+                self.bound_factory(target_access=1, target_class_access=0x20, interface_access=0x600, **mismatch)
+                self.assertRaises(ValueError, self.compile_bound)
+
+    def test_package_owner_rejects_wrong_method_kind_and_public_owner(self):
+        for flags in (1, 2, 9, 0x101, 0x401):
+            self.bound_factory(target_access=flags, target_class_access=0x21 if flags == 1 else 0x20)
+            with self.subTest(flags=flags):
+                self.assertFalse(M.matches(self.sources, self.sources.host, self.sources.constant, bound=True))
+
+    def test_package_owner_requires_unchanged_declaration(self):
+        self.bound_factory(target_access=1, target_class_access=0x20)
+        contract = self.compile_bound()['route']['stop']['contract']
+        altered = deepcopy(contract)
+        altered['module_access']['declaring_Class_module_record']['raw_access'] |= 1
+        self.assertFalse(M.RUNTIME.domain(altered))
+        self.assertFalse(M.RUNTIME.domain(dict(contract, captures=[])))
+        self.assertFalse(M.RUNTIME.domain(dict(contract, rule=M.PACKAGE.RULE)))
 
     def test_bound_retained_body_only_needs_factory(self):
         self.bound_factory()

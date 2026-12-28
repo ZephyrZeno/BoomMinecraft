@@ -70,6 +70,47 @@ class InheritedDeclaration(unittest.TestCase):
         self.assertEqual(LINK._declaration(self.plan, proof, sources=self.sources), 41)
         self.assertRaises(ValueError, LINK._declaration, self.plan, proof)
 
+    def package_child(self):
+        package = load('normal-lambda-package-instance-source')
+        host = dict(id=5, name='p/Host', access=0x20, origin=dict(loader='app', java_class_major=65))
+        child = self.sources.classes[1]
+        self.sources.classes[5] = host
+        self.child.access = child['access'] = 0x600
+        child['origin']['java_class_major'] = 65
+        self.sources.summary = dict(class_literals=dict(loader_keys=['app'], index='original'))
+        self.sources._original_package_mirror_rows = {
+            c['id']: dict(type_id=c['id'], module=7, loader=0, major=65, raw_access=c['access'])
+            for c in (host, child)}
+        self.plan.update(rule=package.BOUND_OWNER_RULE,
+                         host=dict(class_id=5, name=host['name'], origin=deepcopy(host['origin'])),
+                         interface_package_access=deepcopy(package.runtime_package_access(self.sources, host, child)))
+
+    def test_package_child_inherits_public_method(self):
+        self.package_child()
+        proof = LINK.sam_declarations(self.sources, self.plan)
+        self.assertEqual(proof['interface_type_id'], 1)
+        self.assertEqual(proof['SAM_original_UID'], 41)
+        self.assertEqual(proof['SAM_original_declarations'][0]['holder'], 2)
+
+    def test_package_child_requires_current_access_proof(self):
+        self.package_child()
+        for changes in (dict(interface_package_access=None), dict(rule='other')):
+            with patch.dict(self.plan, changes), self.assertRaises(ValueError):
+                LINK.sam_declarations(self.sources, self.plan)
+        for changes in (dict(module=8), dict(loader=1), dict(raw_access=0x601)):
+            with patch.dict(self.sources._original_package_mirror_rows[1], changes), self.assertRaises(ValueError):
+                LINK.sam_declarations(self.sources, self.plan)
+
+    def test_package_child_cannot_shadow_or_replace_public_parent(self):
+        self.package_child()
+        with patch.object(self.child, 'interfaces', ['other/Callable']), self.assertRaises(ValueError):
+            LINK.sam_declarations(self.sources, self.plan)
+        with patch.object(self.parent, 'access', 0x600), patch.dict(self.sources.classes[2], access=0x600):
+            self.assertRaises(ValueError, LINK.sam_declarations, self.sources, self.plan)
+        with patch.object(self.child, 'methods', [dict(self.parent.methods[0], access=1)]), \
+                patch.dict(self.sources.classes[1], method_ids=[43]), self.assertRaises(ValueError):
+            LINK.sam_declarations(self.sources, self.plan)
+
     def test_rejects_changed_parent_or_shared_name_in_another_loader(self):
         proof = LINK.sam_declarations(self.sources, self.plan)
         for origin, change in [(1, dict(loader='other')), (1, dict(sha256='3' * 64)),

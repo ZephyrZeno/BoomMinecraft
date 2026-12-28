@@ -37,7 +37,8 @@ def matches(sources, host, cp, *, bound=False):
         return False
     member = PACKAGE.C.source_member(sources, cls, target['name'], target['descriptor'])
     if bound:
-        return not member['access'] & 0x50b and entry['descriptor'].startswith('(L')
+        eligible = not member['access'] & 0x50b or PACKAGE.bound_public_member(cls['access'], member['access'])
+        return eligible and entry['descriptor'].startswith('(L')
     return not member['access'] & 0x50b and any(
         row['name'] == '<clinit>' for row in SHARED.occurrences(sources, host, cp))
 

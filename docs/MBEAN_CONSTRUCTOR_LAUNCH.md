@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 数组复制调用已通过，重生锚初始化进入 Java Stream 回调（v1516）
+
+**三次无账号原生运行都越过了 `RegularImmutableList.copyIntoArray`。** 重生锚初始化尚未完成，外层 `Blocks.<clinit>` 仍在偏移 34,175。新的停点是 `WrappingSpliterator.initPartialTraversalState` 偏移 24 的 `invokedynamic`。三次运行分别有 4,089、4,089、4,090 个类就绪，均以诊断 6194 和退出码 86 结束。服务端尚未就绪，未创建世界。
+
+新程序复用 2,070 个目标文件，替换 3 个，新增 1 个，已链接 119,211 个原始 Java 方法。两个原始调用点共用的 63 条分派记录均已核对。[系统调用验证器](../scripts/linked-system-native.py)从数组复制方法偏移 12 的调用指令，依次核对类初始化入口、参数检查、注册表和运行时 DLL 的 `boom_system_arraycopy` 导入。
+
+[自动翻译器](../scripts/original-entry-package-lambda.py)识别了绑定到 `SpinedBuffer` 实例的 `accept` 方法引用。为验证包内接口 `Sink` 从 `Consumer` 继承的方法，翻译器分别核对接口与接收类的加载器、包和模块。生成的回调保留了 `SpinedBuffer` 和 `Nodes$SpinedNodeBuilder` 两条分派路径。回调的 3 个方法已生成汇编并核对目标文件，尚待链接和实跑。新增 11 项测试，共 7,664 项回归测试通过。
+
 ## 堆肥桶初始化通过，重生锚初始化需要 Guava 的数组复制方法（v1515）
 
 **三次无账号原生运行都通过了堆肥桶初始化。** `Blocks.<clinit>` 的失败位置从偏移 33,780 推进到 34,175。三次运行分别有 4,085、4,086、4,085 个类就绪，均在重生锚（`RespawnAnchorBlock`）初始化期间触发诊断 62041，退出码 86。服务端尚未就绪，未创建世界。

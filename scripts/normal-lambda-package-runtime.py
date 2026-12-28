@@ -36,6 +36,13 @@ def site(sources, host, constant):
             and tuple(raw.cp[i][0] for i in args) == (16, 15, 16), 'Expected standard metafactory arguments')
     rows = PUBLIC.F.occurrences(sources, host, constant)
     resolve = PACKAGE.site if len(rows) == 1 else PACKAGE.shared_site
+    target = PACKAGE.C.handle(raw, args[1])
+    if len(rows) == 1 and target['reference_kind'] == 5 and not target['interface']:
+        cls = sources.lookup(host['origin']['loader'], target['owner'])
+        if cls and not cls['access'] & 1:
+            member = PACKAGE.C.source_member(sources, cls, target['name'], target['descriptor'])
+            if PACKAGE.bound_public_member(cls['access'], member['access']):
+                resolve = PACKAGE.bound_site
     plan = resolve(sources, host, constant)
     require(domain(plan) and F.instructions(plan) == rows, 'Unsupported package method reference')
     return plan
@@ -45,7 +52,8 @@ def domain(plan):
     try:
         impl, target, host = plan['implementation'], plan['implementation_member'], plan['host']
         invocation, access = plan['invocation'], plan['module_access']
-        if plan['rule'] == PACKAGE.RULE:
+        bound_owner = plan['rule'] == PACKAGE.BOUND_OWNER_RULE
+        if plan['rule'] == PACKAGE.RULE or bound_owner:
             if 'source_instructions' in plan or not plan.get('source_instruction'):
                 return False
         elif plan['rule'] == PACKAGE.SHARED_RULE:
@@ -54,12 +62,20 @@ def domain(plan):
                 return False
         else:
             return False
+        if bound_owner:
+            declaration = access['declaring_Class_module_record']
+            if (not plan['captures'] or declaration['type_id'] != target['class_id']
+                    or not PACKAGE.bound_public_member(declaration['raw_access'], target['access'])
+                    or plan['access_proof'] != 'bound_public_instance_with_package_owner_loader_and_module'):
+                return False
+        elif target['access'] & 0x50b:
+            return False
         return (impl['reference_kind'] == 5 and not impl['interface']
                 and invocation['opcode'] == 182 and invocation['reference_kind'] == 5
                 and invocation['receiver_source'] == ('capture0' if plan['captures'] else 'SAM0')
                 and not invocation['direct_declared_Java_body_required']
                 and not invocation['declaring_owner_initialization_requested']
-                and not target['access'] & 0x50b and bool(target['code_sha256'])
+                and bool(target['code_sha256'])
                 and all(target[k] == impl[k] for k in ('name', 'descriptor', 'owner'))
                 and host['origin']['loader'] == target['loader'] == access['original_loader']
                 and access['mode'] == 'same_original_runtime_package'

@@ -1,9 +1,9 @@
-"""Same-runtime-package nonpublic REF5 Lambda source and bounded discovery.
+"""Same-runtime-package REF5 Lambda source and bounded discovery.
 
 Old public/private APIs stay unchanged. A private new function version retains
 the existing instance adaptation/SAM/annotation/loader checks and class writer,
-but accepts concrete nonpublic nonprivate virtual members from the exact same
-original runtime package (loader, package name AND module identity).
+but accepts concrete package-access members and bound public methods on
+package-private classes from the same original loader, package and module.
 No direct-body substitution, source selection, assembly or VM execution.
 """
 import argparse
@@ -38,6 +38,7 @@ C, S, I, P = BASE.C, BASE.S, BASE.I, BASE.P
 require = BASE.require
 Sources = C.Sources
 RULE = 'normal-lambda-same-runtime-package-instance-reference-v1'
+BOUND_OWNER_RULE = 'normal-lambda-bound-package-owner-v1'
 POLICY = dict(BASE.POLICY, public_own_declared_targets_only=False,
     implementation_handle_kinds=[5], nonpublic_nonprivate_concrete_Java_targets=True,
     exact_runtime_package_loader_module_required=True,
@@ -89,17 +90,32 @@ def runtime_package_access(sources, host, target):
         custom_dynamic_loader_or_module_redefinition_proved=False)
 
 
-def _compile_rule(*, shared=False):
+def bound_public_member(owner_access, member_access):
+    """The method is public but its declaring class requires package access."""
+    return not owner_access & 0x201 and member_access & 0x50f == 1
+
+
+def _compile_rule(*, shared=False, bound_owner=False):
     original = inspect.getsource(BASE.instance_site)
+    rule = SHARED_RULE if shared else RULE
+    target = ("require(not target_member['access']&(1|2|8|0x500) and target_member.get('code_sha256'),\n"
+              "        'nonpublic_nonprivate_concrete_Java_instance_target_required')")
+    proof = 'nonpublic_nonprivate_instance_with_equal_runtime_package_loader_and_module'
+    if bound_owner:
+        require(not shared, 'Expected a single bound factory instruction')
+        rule = BOUND_OWNER_RULE
+        target = ("require(captures and bound_public_member(target_cls['access'],target_member['access'])\n"
+                  "        and target_member.get('code_sha256'),'bound_public_method_on_package_class_required')")
+        proof = 'bound_public_instance_with_package_owner_loader_and_module'
     edits = [
         ("require(implementation['reference_kind'] in (5,9),'public_virtual_or_interface_implementation_required')",
          "require(implementation['reference_kind']==5,'same_runtime_package_REF5_required')"),
         ("require(not target_member['access']&8 and target_member['access']&1 and target_cls['access']&1,\n        'public_original_declared_instance_target_required')",
-         "require(not target_member['access']&(1|2|8|0x500) and target_member.get('code_sha256'),\n        'nonpublic_nonprivate_concrete_Java_instance_target_required')"),
+         target),
         ('module_access=public_module_access(sources,cls,target_cls)',
          'module_access=runtime_package_access(sources,cls,target_cls)'),
         ("access_proof='public_declared_instance_member_with_original_module_and_loader_identity'",
-         "access_proof='nonpublic_nonprivate_instance_with_equal_runtime_package_loader_and_module'"),
+         f"access_proof='{proof}'"),
     ]
     if shared:
         edits.extend([
@@ -118,7 +134,8 @@ def _compile_rule(*, shared=False):
         inverse = inverse.replace(after, before, 1)
     require(inverse == original and ast.dump(ast.parse(inverse), include_attributes=False) ==
         ast.dump(ast.parse(original), include_attributes=False), 'whole_original_instance_function_inverse_differs')
-    namespace = dict(BASE.__dict__, RULE=SHARED_RULE if shared else RULE, POLICY=POLICY, runtime_package_access=runtime_package_access)
+    namespace = dict(BASE.__dict__, RULE=rule, POLICY=POLICY, runtime_package_access=runtime_package_access,
+                     bound_public_member=bound_public_member)
     exec(compile(changed, str(Path(__file__).resolve()), 'exec'), namespace)
     proof = dict(original_public_API=artifact(BASE.__file__), new_API=artifact(__file__),
         original_function_SHA256=hashlib.sha256(original.encode()).hexdigest(),
@@ -135,6 +152,7 @@ def _compile_rule(*, shared=False):
 SHARED_RULE = 'normal-lambda-shared-cp-package-instance-reference-v1'
 _SITE, SOURCE_INVERSE = _compile_rule()
 _SHARED_SITE, SHARED_SOURCE_INVERSE = _compile_rule(shared=True)
+_BOUND_SITE, BOUND_SOURCE_INVERSE = _compile_rule(bound_owner=True)
 
 
 def shared_site(sources, host, constant):
@@ -146,8 +164,17 @@ def site(sources, host, constant):
     return _SITE(sources, host, constant)
 
 
+def bound_site(sources, host, constant):
+    plan = _BOUND_SITE(sources, host, constant)
+    interface = sources.classes[plan['interface']['class_id']]
+    if not interface['access'] & 1:
+        # Nonpublic SAM types also have to be accessible to the generated class.
+        plan['interface_package_access'] = runtime_package_access(sources, host, interface)
+    return plan
+
+
 def generated_class(plan):
-    require(plan['rule'] in (RULE, SHARED_RULE) and plan['implementation']['reference_kind'] == 5,
+    require(plan['rule'] in (RULE, SHARED_RULE, BOUND_OWNER_RULE) and plan['implementation']['reference_kind'] == 5,
         'exact_runtime_package_instance_plan_required')
     return BASE.generated_class(plan)
 

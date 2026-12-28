@@ -54,10 +54,20 @@ def _inherited_sam(sources, plan, declaration):
             and holder in sources.types[direct]['ancestors'], 'Unverified parent interface')
     child, parent = sources.classes[direct], sources.classes[holder]
     sub, base = sources.raw(child), sources.raw(parent)
+    if not sub.access & 1:
+        # The generated class inherits its host's package. A nonpublic child
+        # still needs its own access proof, separate from the receiver class.
+        package = _load('normal-lambda-package-instance-source')
+        require(plan.get('rule') == package.BOUND_OWNER_RULE and plan.get('interface_package_access'),
+                'Missing package access for the inherited callback')
+        host = sources.classes[plan['host']['class_id']]
+        require(host['origin'] == plan['host']['origin'] and host['name'] == plan['host']['name']
+                and plan['interface_package_access'] == package.runtime_package_access(sources, host, child),
+                'Changed host or callback interface package')
     require(child['id'] == direct and parent['id'] == holder
             and sub.name == child['name'] == iface['name'] and base.name == parent['name']
             and sub.access == child['access'] and base.access == parent['access']
-            and sub.access & 0x601 == base.access & 0x601 == 0x601
+            and sub.access & 0x600 == 0x600 and base.access & 0x601 == 0x601
             and child['origin']['sha256'] == iface['source_sha256']
             and parent['origin']['sha256'] == declaration['original_Class_SHA256']
             and list(sub.interfaces) == [base.name] and not base.interfaces

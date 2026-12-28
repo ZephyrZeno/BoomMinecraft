@@ -76,6 +76,7 @@ def classfile(name, access, methods, *, target=None, target_name='clear',
 class FixtureSources:
     def __init__(self, directory, *, host_name='fixture/Host', target_name='fixture/Base',
                  target_access=0, target_loader='bootstrap', target_module=7, host_module=7,
+                 target_class_access=0x21, interface_access=0x601, interface_module=None,
                  handle_kind=5, bound=False, annotation=None, shared=False, initializer_only=False, extra_reference=False):
         self.root = directory
         self.classes, self.parsed, blobs = [], {}, {}
@@ -102,10 +103,10 @@ class FixtureSources:
             self.host, self.constant = add(host_name, 0x21, clear, target=target_name)
             self.target = self.host
         else:
-            self.target, _ = add(target_name, 0x21, clear, loader=target_loader)
+            self.target, _ = add(target_name, target_class_access, clear, loader=target_loader)
             self.host, self.constant = add(host_name, 0x21, [], target=target_name)
         sam = '()V' if bound else '(L' + target_name + ';)V'
-        add('fixture/Sink', 0x601, [('accept', sam, 0x401, None)])
+        add('fixture/Sink', interface_access, [('accept', sam, 0x401, None)])
         add(API.C.BOOTSTRAP, 0x21, [('metafactory', API.C.DESCRIPTOR, 9, b'\x01\xb0')], source_id='jdk:java.base')
         archive = directory / 'original-classes.zip'
         with zipfile.ZipFile(archive, 'w') as out:
@@ -116,6 +117,8 @@ class FixtureSources:
         rows = []
         for cls in self.classes:
             module = target_module if cls['id'] == self.target['id'] else host_module
+            if cls['name'] == 'fixture/Sink' and interface_module is not None:
+                module = interface_module
             rows.append(dict(type_id=cls['id'], loader=self.summary['class_literals']['loader_keys'].index(cls['origin']['loader']),
                 module=module, major=65, raw_access=cls['access']))
         with zipfile.ZipFile(index, 'w') as out:

@@ -1,4 +1,4 @@
-"""System clocks use a native registration and an inherited LongSupplier declaration."""
+"""Registration checks for System clocks and direct System.arraycopy callers."""
 from copy import deepcopy
 from struct import pack
 from types import SimpleNamespace
@@ -152,20 +152,73 @@ class RegistrationTests(unittest.TestCase):
         symbols = dict(boom_m13=0x100, boom_m13_native=native, boom_class6=0x600, boom_class_ensure32=0x200,
                        boom_batch_system_native_pool=0x700, boom_batch_system_native_table=0x800,
                        boom_runtime_type_map=0x900, boom_system_dispatch=0x300, boom_vm_current_time_millis=0x400,
-                       boom_vm_nano_time=0x500)
+                       boom_vm_nano_time=0x500, boom_system_arraycopy=0x580, boom_m42_body=0x40)
         image = SimpleNamespace(base=0x140000000, at=lambda start, n: bytes(code[start:start+n]), iats={})
         put(0x100, bytes.fromhex('4883ec4848894c243048895424384885c9742e8339007529488d0d')
             + relative(0x11b, 0x600) + bytes.fromhex('488b542430e8') + relative(0x125, 0x200)
             + bytes.fromhex('85c07514488b4c2430488b542438e80c0000004883c448c333c04883c448c3'))
-        put(native, bytes.fromhex('4885c9741783390075124c8d05') + relative(native+13, 0x700)
-            + b'\x41\xb9' + pack('<I', operation) + b'\xe9' + relative(native+24, 0x300) + b'\x33\xc0\xc3')
+        prefix = bytes.fromhex('4885c974178339007512')
+        if operation == 2:
+            prefix = bytes.fromhex('4885c97424833900751f4885d27508c70107000000eb12')
+        base = native + len(prefix)
+        put(native, prefix + bytes.fromhex('4c8d05') + relative(base+3, 0x700)
+            + b'\x41\xb9' + pack('<I', operation) + b'\xe9' + relative(base+14, 0x300) + b'\x33\xc0\xc3')
         put(0x700, pack('<IIQQQ', 0x53595350, 1, 0, image.base+0x800, image.base+0x900))
         put(0x800, pack('<4I3Q', 0x5359534d, 1, 3, 0, image.base+0x400, image.base+0x500, image.base+0x580))
-        for name in ('boom_system_dispatch', 'boom_vm_current_time_millis', 'boom_vm_nano_time'):
+        for name in ('boom_system_dispatch', 'boom_vm_current_time_millis', 'boom_vm_nano_time', 'boom_system_arraycopy'):
             pos = symbols[name]
             image.iats[name] = pos + 0x700
             put(pos, b'\xff\x25' + relative(pos+2, image.iats[name]))
         return image, symbols, code
+
+    def arraycopy(self):
+        image, symbols, code = self.image(2)
+        code[0x60:0x65] = b'\xe8' + pack('<i', symbols['boom_m13'] - 0x65)
+        desc = '(Ljava/lang/Object;ILjava/lang/Object;II)V'
+        native = dict(method=13, class_id=6, class_sha256='a' * 64, operation=2, assembly_unit=0,
+                      name='arraycopy', descriptor=desc, access=0x109)
+        owner = dict(class_id=6, name='java/lang/System', diagnostic=None, source_sha256='a' * 64)
+        selection = dict(selected_native_methods={'13': native}, selected_methods={'42': {}},
+                         unprovided_diagnostic_symbols=[], selected_classes=[owner])
+        call = dict(kind='native', opcode=184, caller=42, PC=7, end_PC=10, label='boom_m13', target=13,
+                    defining_class=6, call_RVA=0x60, adapter_RVA=0x100, body_offset=32,
+                    member=dict(owner=owner['name'], name=native['name'], descriptor=desc, interface=False))
+        return (image, symbols, selection, call), code
+
+    def test_arraycopy_requires_argument_vector_and_third_slot(self):
+        args, code = self.arraycopy()
+        proof = LINK.NATIVE.verify_call(*args)
+        self.assertEqual(proof['registration']['runtime_symbol'], 'boom_system_arraycopy')
+        self.assertEqual(proof['registration']['operation'], 2)
+        self.assertFalse(proof['execution_inferred'])
+        for pos in (0x148+4, 0x148+13, 0x148+17, 0x148+22, 0x148+26, 0x148+32, 0x148+37, 0x820, 0x582):
+            with self.subTest(rva=pos):
+                code[pos] ^= 1
+                with self.assertRaises(ValueError):
+                    LINK.NATIVE.verify_call(*args)
+                code[pos] ^= 1
+
+    def test_direct_call_cannot_skip_initialization(self):
+        args, code = self.arraycopy()
+        code[0x61:0x65] = pack('<i', args[1]['boom_m13_native'] - 0x65)
+        self.assertRaises(ValueError, LINK.NATIVE.verify_call, *args)
+
+    def test_arraycopy_rejects_unrelated_or_moved_call(self):
+        args, _ = self.arraycopy()
+        for key, value in [('opcode', 182), ('end_PC', 12), ('body_offset', 31), ('adapter_RVA', 0x148),
+                           ('defining_class', 7), ('label', 'boom_m42'), ('caller', 13)]:
+            with self.subTest(key=key):
+                self.assertRaises(ValueError, LINK.NATIVE.verify_call, *args[:-1], dict(args[-1], **{key: value}))
+
+    def test_arraycopy_rejects_ambiguous_registration(self):
+        for field, value in [('operation', 0), ('access', 9), ('assembly_unit', 1), ('class_sha256', 'c' * 64)]:
+            args, _ = self.arraycopy()
+            args[2]['selected_native_methods']['13'][field] = value
+            with self.subTest(field=field):
+                self.assertRaises(ValueError, LINK.NATIVE.verify_call, *args)
+        args, _ = self.arraycopy()
+        args[2]['unprovided_diagnostic_symbols'].append('boom_m13')
+        self.assertRaises(ValueError, LINK.NATIVE.verify_call, *args)
 
     def test_clocks_use_distinct_slots(self):
         for slot, name in enumerate(('currentTimeMillis', 'nanoTime')):
