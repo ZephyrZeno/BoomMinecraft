@@ -19,6 +19,7 @@ def _load(name):
 CP = _load('normal-constant-pool-source')
 BIND = _load('normal-lambda-constant-pool-bindings-source')
 META = _load('original-callback-metadata')
+PACKAGE = _load('normal-lambda-package-constants')
 require = META.require
 MISSING = 0xffffffff
 
@@ -69,14 +70,31 @@ def project(sources, prefix, prior, namespace, normal, meta, *, checked):
     """Read every generated Class and resolve references in its original loader."""
     require(meta['type_capacity'] == prior['type_capacity'] and normal['verified'],
             'Constant pool base or callback authority differs')
-    ids = META.check_archive_tail(sources, prefix, prior, namespace)
+    records = namespace['new_normal_additions']
+    # A package-visible receiver needs its loader and module proof replayed.
+    # Select the validator before checking the tail, never retry a failed proof.
+    rules = PACKAGE.RUNTIME.PACKAGE
+    package = any(r['contract'].get('rule') in (rules.RULE, rules.SHARED_RULE, rules.BOUND_OWNER_RULE)
+                  for r in records)
+    if package:
+        require(all(PACKAGE.RUNTIME.domain(r['contract']) for r in records),
+                'Mixed or invalid package callback tail')
+    validator = PACKAGE if package else META
+    ids = validator.check_archive_tail(sources, prefix, prior, namespace)
     facts, bindings = [], {}
 
     def pools():
-        for cid, record in zip(ids, namespace['new_normal_additions'], strict=True):
+        for cid, record in zip(ids, records, strict=True):
             parsed = CP.parse_class_pool(checked(record['class_file']).read_bytes())
             require(parsed['name'] == record['contract']['generated_name'] and cid == record['type_id'],
                     'Unexpected Class in generated pool')
+            if package:
+                pool, symbols, resolved = PACKAGE.bindings(sources, record, normal)
+                require(parsed == pool, 'Package pool differs from the validated generated Class')
+                bindings[str(cid)] = symbols
+                facts.extend(resolved)
+                yield cid, parsed, symbols
+                continue
             symbols = {}
             for tag, _, one, _ in parsed['entries']:
                 if tag != 7:

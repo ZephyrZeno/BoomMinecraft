@@ -1255,6 +1255,102 @@ class ObservedOperator(unittest.TestCase):
             self.compile_operator(change=lambda plan, child: plan['invocation'].update(receiver_source='capture0'))
 
 
+class EnumForwarders(unittest.TestCase):
+    def setUp(self):
+        self.reader = M._load('original-entry-callback-lookahead')
+        self.diag = M.ENTRY.DIAG
+        origin = dict(loader='vanilla-application', source_id='game.jar', sha256='a' * 64)
+        self.host = dict(name='Point', id=0, method_ids=[10, 11, 12], origin=origin, access=1)
+        self.enum = dict(name='Axis', id=1, access=0x4031, origin=dict(origin, sha256='b' * 64))
+        self.classes = [self.host, self.enum]
+        self.fields = [dict(name=n, descriptor='LAxis;', access=0x4019) for n in 'XYZ']
+        self.methods = [dict(name=n, descriptor='(I)LPoint;', access=1) for n in 'xyz']
+        self.code = {m['name']: dict(bytes=bytes((42, 178, 0, i, 27, 182, 0, 7, 176)),
+                                     handlers=[], max_stack=3, max_locals=2)
+                     for i, m in enumerate(self.methods, 1)}
+        self.delegate = dict(owner='Point', name='move', descriptor='(LAxis;I)LPoint;', interface=False)
+        self.selection = dict(selected_methods={}, selected_classes=[dict(class_id=1, source_sha256='b' * 64)],
+                              dispatch_rows_pruned=False)
+        target = self.diag.CODE._method(self, self.host, 1, {})[0]
+        self.stop = dict(target=target, diagnostic=dict(canonical_symbol='boom_m11'), verified=True,
+                         actual_build='build', actual_PE='pe', actual_observation='run',
+                         next_is_original_Java_Code_gap=True)
+        self.demand = self.plan()
+        self.demand['compiler_requests'] = self.diag.REPLAY.requests(self.stop, self.demand)
+
+    def lookup(self, loader, name):
+        return self.enum if (loader, name) == ('vanilla-application', 'Axis') else None
+
+    def raw(self, cls):
+        if cls is self.enum:
+            return SimpleNamespace(name='Axis', access=cls['access'], fields=self.fields)
+        return SimpleNamespace(name='Point', access=1, methods=self.methods, code=lambda m: self.code[m['name']],
+                               member=lambda i: self.delegate if i == 7 else
+                               dict(owner='Axis', name='XYZ'[i - 1], descriptor='LAxis;'))
+
+    def plan(self, *args, extra_roots=(), **kwargs):
+        roots = [dict(m, owner='Point', loader='vanilla-application') for m in (self.stop['target'], *extra_roots)]
+        calls = [dict(caller=m['UID'], kind='virtual-dispatch', PC=5, member=self.delegate) for m in roots]
+        sites = [dict(caller=m['UID'], PC=5, member=self.delegate, table=4,
+                      site='boom_batch_call_0_7_182') for m in roots]
+        return dict(verified=True, source_only=True, actual_build='build', actual_PE='pe', entry='run',
+                    compiled=False, executed=False, execution_inferred=False, linked=False, dispatch_rows_pruned=False,
+                    actual_graph_installed=False, calls=calls, virtual_sites=sites, original_method_roots=roots,
+                    deferred_UIDs=[])
+
+    def expand(self, limit=8, partition=None):
+        with patch.object(self.diag.BATCH, 'partition', side_effect=partition or self.plan):
+            return self.reader.expand(self.diag, None, self, self.selection, self.stop, self.demand, limit)
+
+    def test_keeps_observed_method_first_and_distinct_code(self):
+        batch = self.expand()
+        self.assertEqual(batch['compiler_requests'][:1], self.demand['compiler_requests'])
+        self.assertEqual(batch['prefetched_method_ids'], [10, 12])
+        self.assertEqual(len({r['code_sha256'] for r in batch['compiler_requests']}), 3)
+        self.assertEqual(batch['enum_forwarders']['methods'], [10, 12])
+        self.assertFalse(batch['enum_forwarders']['execution_inferred'] or batch['linked'] or batch['executed'])
+
+    def test_respects_budget_and_selected_methods(self):
+        self.assertEqual(self.expand(1)['prefetched_method_ids'], [])
+        self.assertEqual(self.expand(2)['prefetched_method_ids'], [10])
+        self.selection['selected_methods']['10'] = dict(class_id=0, name='x', descriptor='(I)LPoint;',
+            source_sha256='a' * 64, code_sha256=sha256(self.code['x']['bytes']).hexdigest())
+        self.assertEqual(self.expand(2)['prefetched_method_ids'], [12])
+
+    def test_only_declared_enum_constants(self):
+        self.fields[0]['access'] = 0x19
+        self.fields[2]['descriptor'] = 'LOther;'
+        self.assertEqual(self.expand()['prefetched_method_ids'], [])
+        self.fields[0]['access'] = 0x4019
+        self.selection['selected_classes'].clear()
+        self.assertEqual(self.expand()['prefetched_method_ids'], [])
+
+    def test_isolates_loader_archive_and_transformations(self):
+        for change in (dict(loader='platform'), dict(source_id='other.jar'), dict(generated=True),
+                       dict(transformed=True)):
+            with self.subTest(change=change), patch.dict(self.enum['origin'], change):
+                self.assertEqual(self.expand()['prefetched_method_ids'], [])
+
+    def test_rejects_changed_instruction_handlers_and_repeated_field(self):
+        for change in (dict(bytes=bytes.fromhex('2a b20001 1b b60008 b0')), dict(handlers=[1]),
+                       dict(bytes=self.code['y']['bytes']), dict(bytes=bytes.fromhex('2a b20001 1c b60007 b0'))):
+            with self.subTest(change=change), patch.dict(self.code['x'], change):
+                self.assertEqual(self.expand()['prefetched_method_ids'], [12])
+
+    def test_changed_source_fails_before_compilation(self):
+        self.code['y']['bytes'] = self.code['x']['bytes']
+        with self.assertRaisesRegex(ValueError, 'Changed enum forwarder source'):
+            self.expand()
+
+    def test_rechecks_each_dispatch_table(self):
+        def changed(*args, **kwargs):
+            plan = self.plan(*args, **kwargs)
+            plan['virtual_sites'][-1]['table'] = 9
+            return plan
+        with self.assertRaisesRegex(ValueError, 'changed virtual dispatch'):
+            self.expand(partition=changed)
+
+
 class InitializerLookahead(unittest.TestCase):
     """An outer initializer refers twice to a later class with a pending factory."""
 

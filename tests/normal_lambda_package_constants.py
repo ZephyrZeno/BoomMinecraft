@@ -3,11 +3,13 @@ from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from normal_lambda_package_instance_source import API, FixtureSources, ROOT, load
 
 
 C = load('test_package_constants', ROOT / 'scripts/normal-lambda-package-constants.py')
+TAIL = load('test_package_pool_tail', ROOT / 'scripts/normal-lambda-constant-pool-tail.py')
 
 
 class PackageConstants(unittest.TestCase):
@@ -30,6 +32,52 @@ class PackageConstants(unittest.TestCase):
 
     def resolve(self):
         return C.bindings(self.sources, self.record, self.normal)
+
+    def append_pool(self, *records, checked=API.S.checked):
+        # The miniature fixture starts at class 17 without a full archive prefix.
+        meta = TAIL._layout(17, 0, 0)
+        with patch.object(TAIL.PACKAGE, 'check_archive_tail', return_value=[17]) as replay:
+            result = TAIL.project(self.sources, {}, dict(type_capacity=17),
+                                  dict(new_normal_additions=list(records)), self.normal,
+                                  meta, checked=checked)
+            replay.assert_called_once()
+            return result
+
+    def test_append_pool_for_bound_public_method_on_package_class(self):
+        self.configure(target_class_access=0x20, target_access=1, bound=True)
+        self.assertEqual(self.record['contract']['rule'], API.BOUND_OWNER_RULE)
+        pool, symbols, facts = self.resolve()
+        tail, recipe = self.append_pool(self.record)
+        self.assertEqual(tail, TAIL._encode(TAIL._layout(17, 0, 0), [(17, pool, symbols)])[0])
+        self.assertEqual(recipe['Class_bindings'], {'17': symbols})
+        self.assertEqual(recipe['binding_facts'], facts)
+
+    def test_append_pool_for_shared_and_single_package_factory(self):
+        for shared in (True, False):
+            with self.subTest(shared=shared):
+                self.configure(shared=shared)
+                _, recipe = self.append_pool(self.record)
+                self.assertEqual(recipe['Class_bindings']['17'], self.resolve()[1])
+
+    def test_append_pool_rejects_mixed_tail_before_validation(self):
+        other = deepcopy(self.record)
+        other['contract']['rule'] = 'unknown'
+        with self.assertRaisesRegex(ValueError, 'Mixed or invalid'):
+            self.append_pool(self.record, other)
+
+    def test_append_pool_rejects_inconsistent_checked_class(self):
+        changed = self.file.with_name('changed.class')
+        data = self.file.read_bytes()
+        changed.write_bytes(data.replace(b'fixture/Base', b'fixture/Fake'))
+        with self.assertRaisesRegex(ValueError, 'pool differs'):
+            self.append_pool(self.record, checked=lambda ref: changed)
+
+    def test_append_pool_rejects_invalid_package_proof_without_retry(self):
+        self.record['contract']['module_access']['original_loader'] = 'platform'
+        with patch.object(TAIL.META, 'check_archive_tail') as ordinary:
+            with self.assertRaisesRegex(ValueError, 'Mixed or invalid'):
+                self.append_pool(self.record)
+            ordinary.assert_not_called()
 
     def test_single_factory_class_constants(self):
         self.configure(initializer_only=True)

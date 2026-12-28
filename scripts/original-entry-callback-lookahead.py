@@ -86,6 +86,76 @@ def _sites(diag, constants, sources, selection, stop, *, virtual=None):
     return list(sites.values())
 
 
+def _enum_forwarders(diag, sources, selection, stop, request, scheduled, room):
+    """Find siblings that vary only the enum constant passed to one virtual call."""
+    root = stop['target']
+    host, uid = root['Class'], root['UID']
+    origin = root['origin']
+    if (not room or root['access'] != 1 or root['descriptor'] != f'(I)L{host};'
+            or root['Code_length'] != 9 or origin['loader'] != 'vanilla-application'
+            or not origin.get('source_id') or origin.get('transformed') or origin.get('generated')
+            or not selection.get('selected_classes') or selection.get('dispatch_rows_pruned') is not False
+            or request.get('pending_interface_targets')):
+        return []
+    sites = [s for s in request.get('virtual_sites', ()) if s['caller'] == uid]
+    if len(sites) != 1 or sites[0]['PC'] != 5:
+        return []
+    cls = sources.classes[root['ClassID']]
+    ids, selected = cls['method_ids'], selection['selected_methods']
+    diag.require(cls['id'] == root['ClassID'] and cls['name'] == host and cls['origin'] == origin
+                 and len(ids) == len(set(ids)) and uid in ids, 'Different enum forwarder owner')
+    first, raw, body = diag.CODE._method(sources, cls, ids.index(uid), selected)
+    diag.require(first == root, 'Changed enum forwarder source')
+
+    # aload_0, getstatic, iload_1, invokevirtual, areturn
+    def operands(code):
+        if not code or code['handlers'] or (code['max_stack'], code['max_locals']) != (3, 2):
+            return None
+        data = code['bytes']
+        if len(data) == 9 and data[:2] == bytes((42, 178)) and data[4:6] == bytes((27, 182)) and data[8] == 176:
+            return int.from_bytes(data[2:4], 'big'), int.from_bytes(data[6:8], 'big')
+
+    pair = operands(body)
+    if not pair:
+        return []
+    field, call = map(raw.member, pair)
+    name = field['owner']
+    descriptor = f'L{name};'
+    if ('interface' in field or field['descriptor'] != descriptor or call['owner'] != host
+            or call.get('interface') is not False or call['descriptor'] != f'({descriptor}I)L{host};'):
+        return []
+    diag.require(sites[0]['member'] == call and sites[0]['site'] == f"boom_batch_call_{cls['id']}_{pair[1]}_182",
+                 'Changed enum forwarder dispatch')
+    enum = sources.lookup(origin['loader'], name)
+    if (not enum or enum['origin']['loader'] != origin['loader'] or enum['origin'].get('source_id') != origin['source_id']
+            or enum['origin'].get('generated') or enum['origin'].get('transformed') or not enum['access'] & 0x4000
+            or not any(row['class_id'] == enum['id'] for row in selection['selected_classes'])):
+        return []
+    declared = sources.raw(enum)
+    diag.require(enum == sources.classes[enum['id']] and declared.name == enum['name'] == name
+                 and declared.access == enum['access'], 'Changed enum class')
+    constants = {f['name'] for f in declared.fields if f['access'] == 0x4019 and f['descriptor'] == descriptor}
+    if field['name'] not in constants:
+        return []
+    constants.remove(field['name'])
+    peers = []
+    for slot, method in enumerate(raw.methods):
+        if (ids[slot] in scheduled or str(ids[slot]) in selected or method['access'] != root['access']
+                or method['descriptor'] != root['descriptor']):
+            continue
+        candidate = operands(raw.code(method))
+        if not candidate or candidate[1] != pair[1]:
+            continue
+        other = raw.member(candidate[0])
+        if other['name'] not in constants or other != dict(field, name=other['name']):
+            continue
+        constants.remove(other['name'])
+        peers.append(diag.CODE._method(sources, cls, slot, selected)[0])
+        if len(peers) == room:
+            break
+    return peers
+
+
 def expand(diag, constants, sources, selection, stop, request, limit):
     """Keep the demand batch unchanged and bound the extra work by the same limit."""
     direct = diag.REPLAY.requests(stop, request)
@@ -105,11 +175,15 @@ def expand(diag, constants, sources, selection, stop, request, limit):
         diag.require(extra.setdefault(target['UID'], target) == target, 'Conflicting callback declarations')
 
     # Prefer the observed request when a speculative dependency tree cannot fit.
-    candidates = list(extra.values())[:limit - len(direct)]
+    room = limit - len(direct)
+    candidates = list(extra.values())[:room]
+    peers = not candidates and room > 0
+    if peers:
+        candidates = _enum_forwarders(diag, sources, selection, stop, request, scheduled, room)
     roots = [{k: v for k, v in item.items() if k not in ('owner', 'loader')}
              for item in request['original_method_roots'][1:]]
     states = {k: request[k] for k in ('required_class_states', 'required_initializers') if k in request}
-    dispatch = dict(include_interfaces=True, reuse_interface_tables=True) if states else {}
+    dispatch = dict(include_interfaces=True, reuse_interface_tables=True) if states or peers else {}
     while candidates:
         try:
             combined = diag.BATCH.partition(sources, selection, stop, max_methods=limit, reuse_virtual_tables=True,
@@ -125,6 +199,16 @@ def expand(diag, constants, sources, selection, stop, request, limit):
         if len(diag.REPLAY._partitions(rows)) != 1:
             candidates = candidates[:len(candidates) // 2]
             continue
+        if peers:
+            ids = [m['UID'] for m in candidates]
+            uid = stop['target']['UID']
+            site, = [s for s in request['virtual_sites'] if s['caller'] == uid]
+            call, = [c for c in request['calls'] if c['caller'] == uid]
+            diag.require([r['method_id'] for r in rows[len(direct):]] == ids
+                         and combined['calls'][len(request['calls']):] == [dict(call, caller=i) for i in ids]
+                         and [s for s in combined['virtual_sites'] if s['caller'] in ids]
+                         == [dict(site, caller=i) for i in ids], 'Enum forwarder changed virtual dispatch')
+            combined['enum_forwarders'] = dict(caller=uid, site=site['site'], methods=ids, execution_inferred=False)
         return dict(combined, **states, compiler_requests=rows, lookahead_sites=sites, demand_count=len(direct),
                     prefetched_method_ids=[r['method_id'] for r in rows[len(direct):]],
                     factories_installed=False)
