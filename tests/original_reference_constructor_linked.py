@@ -1,6 +1,8 @@
 """Exercise argument and exceptional control flow in linked reference constructor callbacks."""
 import struct
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from management_library import load
 
@@ -41,8 +43,8 @@ class ConstructorCallback(unittest.TestCase):
         self.ref('833b00 0f85', 'fail')
         self.ref('48837b1000 0f85', 'fail')
 
-    def build(self, count=2, cast=True, unbox=False, *, second_only=False):
-        if unbox or second_only:
+    def build(self, count=2, cast=True, unbox=False, *, second_only=False, boolean=False, first_int=False):
+        if unbox or second_only or boolean or first_int:
             self.symbols['boom_m9'] = 0x8200
         self.pc(0, 187)
         self.ref('488d0d', 'boom_class3')
@@ -80,16 +82,19 @@ class ConstructorCallback(unittest.TestCase):
             self.guards()
             self.emit(f'48898424 {cell}')
             pc += 3
-            if unbox or (second_only and i == 1):
-                self.pc(pc, 182, dict(class_id=owner, method=9, owner='java/lang/Integer',
-                                      name='intValue', descriptor='()I'))
+            if unbox or (second_only and i == 1) or ((boolean or first_int) and i == 0):
+                self.pc(pc, 182, dict(class_id=owner, method=9,
+                                      owner='java/lang/Boolean' if boolean else 'java/lang/Integer',
+                                      name='booleanValue' if boolean else 'intValue',
+                                      descriptor='()Z' if boolean else '()I'))
                 self.ref(f'4883bc24 {cell} 00 0f84', 'null')
                 self.emit(f'488b8424 {cell} 4889442440 488bcb 488d542440')
                 self.mark(f'unbox{i}')
                 self.ref('e8', 'boom_m9')
                 self.guards()
                 self.guards()
-                self.emit(f'4863c0 48898424 {cell}')
+                self.emit('83e001' if boolean else '4863c0')
+                self.emit(f'48898424 {cell}')
                 pc += 3
         self.pc(pc, 183)
         for i in range(count + 1):
@@ -122,6 +127,86 @@ class ConstructorCallback(unittest.TestCase):
     def check(self, descriptor=''):
         return LINK._check_body(self.body, self.base, self.symbols, 17,
                                 dict(class_id=3, method=8, descriptor=descriptor), self.steps)
+
+    def object_file(self, start, prefix=b'', rename=None):
+        data = bytearray(prefix) + self.body
+        refs = []
+        for at, name in self.fixups:
+            if name in self.labels:
+                continue
+            offset = at + len(prefix)
+            data[offset:offset + 4] = bytes(4)
+            refs.append((start + offset, 4, 4, ((rename or {}).get(name, name),)))
+        return SimpleNamespace(public={'boom_m17_body': (None, start, 1, None, None)},
+                               sections={1: dict(size=start + len(data))},
+                               bytes=lambda section, pos, size: data[pos - start:pos - start + size],
+                               relocations=lambda section: refs)
+
+    def paired(self, objects, descriptor='(ZLsample/Properties;)V'):
+        image = SimpleNamespace(frames=[(self.base, self.base + len(self.body), 0)],
+                                virtual_section=lambda start, size: dict(flags=0x60000000),
+                                at=lambda start, size: self.body)
+        target = dict(class_id=3, method=8, descriptor=descriptor)
+        with patch.object(LINK, '_program', return_value=(17, target, self.steps)):
+            return LINK.verify(image, dict(self.symbols, boom_m17_body=self.base), {}, b'', {},
+                               coff_pair=objects)
+
+    def test_pair_boolean_call_order_across_sections(self):
+        self.build(boolean=True)
+        path = self.paired([self.object_file(32), self.object_file(128)])
+        offsets = path['coff_offsets']
+        self.assertEqual(offsets['unbox_offsets'], [self.labels['unbox0'] - self.base])
+        self.assertEqual(offsets['constructor_offset'], self.labels['call'] - self.base)
+        first, second = offsets['cast_offsets']
+        self.assertLess(first, offsets['unbox_offsets'][0])
+        self.assertLess(offsets['unbox_offsets'][0], second)
+        self.assertLess(second, offsets['constructor_offset'])
+        self.assertFalse(path['execution_inferred'])
+
+    def test_first_integer_paired_calls(self):
+        self.build(count=3, first_int=True)
+        objects = [self.object_file(16), self.object_file(48)]
+        path = self.paired(objects, '(ILa;Lb;)V')
+        self.assertEqual([(item['argument'], item['method']) for item in path['unboxing']], [(1, 9)])
+        self.assertEqual([item['argument'] for item in path['casts']], [1, 2, 3])
+        self.assertLess(path['unboxing'][0]['call_RVA'], path['casts'][1]['call_RVA'])
+
+    def test_first_integer_rejects_wrong_position_and_wrong_wrapper(self):
+        self.build(count=3, first_int=True)
+        self.assertRaises(Rejected, self.check, '(La;ILb;)V')
+        wrapper, = [value for _, opcode, value in self.steps if opcode == 182]
+        wrapper['owner'] = 'java/lang/Boolean'
+        self.assertRaises(Rejected, self.check, '(ILa;Lb;)V')
+
+    def test_pair_reference_only_has_no_unboxing(self):
+        self.build()
+        path = self.paired([self.object_file(0), self.object_file(32)], '(La;Lb;)V')
+        self.assertEqual(path['coff_offsets']['unbox_offsets'], [])
+
+    def test_pair_requires_two_distinct_objects(self):
+        self.build(boolean=True)
+        obj = self.object_file(16)
+        for pair in ([], [obj], [obj, obj], [obj, obj, obj]):
+            self.assertRaisesRegex(Rejected, 'two constructor objects', self.paired, pair)
+
+    def test_pair_rejects_shifted_guard_even_when_both_objects_agree(self):
+        self.build(boolean=True)
+        objects = [self.object_file(start, b'\x90') for start in (0, 64)]
+        self.assertRaisesRegex(Rejected, 'calls differ', self.paired, objects)
+
+    def test_pair_checks_each_wrapper_relocation(self):
+        self.build(boolean=True)
+        good = self.object_file(16)
+        bad = self.object_file(32, rename={'boom_m9': 'boom_m8'})
+        for pair in ([good, bad], [bad, good]):
+            self.assertRaisesRegex(Rejected, 'REL32', self.paired, pair)
+
+    def test_pair_boolean_requires_normalized_result(self):
+        self.build(boolean=True)
+        objects = [self.object_file(16), self.object_file(48)]
+        start = self.body.index(bytes.fromhex('83e001'))
+        self.body[start:start + 3] = bytes.fromhex('4863c0')
+        self.assertRaises(Rejected, self.paired, objects)
 
     def test_three_arguments_unbox_only_the_middle_value(self):
         self.build(count=3, second_only=True)

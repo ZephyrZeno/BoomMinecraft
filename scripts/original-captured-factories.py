@@ -483,7 +483,7 @@ def _counts(records):
         runtime = _runtime(record['contract'])
         counts['box_integer_REF5' if INTEGER.virtual(record['contract']) else
                'unbox_integer_REF6' if runtime is INTEGER.F else
-               'lookup_mixed_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_REF_INT_REF_RULE else
+               'lookup_mixed_constructor_REF8' if record['contract']['rule'] in CTOR.F.LOOKUP_UNBOX_RULES else
                'lookup_constructor_REF8' if record['contract']['rule'] == CTOR.F.LOOKUP_RULE else
                'private_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_INT_RULE else
                'public_int_function_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_INT_FUNCTION_RULE else

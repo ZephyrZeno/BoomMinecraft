@@ -84,6 +84,8 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
     descriptor = target.get('descriptor', '')
     boolean = descriptor.startswith('(Z')
     declared = SOURCE.F.C.P.signature(descriptor)[0] if descriptor else []
+    int_first = (len(declared) == 3 and declared[0] == 'I'
+                 and all(SOURCE.C.reference(arg) for arg in declared[1:]))
     ref_int = (len(declared) in (2, 3) and SOURCE.C.reference(declared[0]) and declared[1] == 'I'
                and all(SOURCE.C.reference(arg) for arg in declared[2:]))
     for pc, opcode, operand in steps:
@@ -133,10 +135,11 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             r.expect(_slot('48898424', cell))
             casts.append(dict(PC=pc, argument=argc, type_id=operand, call_RVA=call))
         elif opcode == 182:
-            if ref_int:
-                require(argc == 2 and not unboxed and operand.get('owner') == 'java/lang/Integer'
+            if int_first or ref_int:
+                require(argc == (1 if int_first else 2) and not unboxed
+                        and operand.get('owner') == 'java/lang/Integer'
                         and operand.get('name') == 'intValue' and operand.get('descriptor') == '()I',
-                        'Expected Integer.intValue on the second argument')
+                        'Expected Integer.intValue at the declared primitive position')
             else:
                 require(len(unboxed) == argc - 1 and len(casts) == argc, 'Wrong unboxing order')
             require(casts and casts[-1]['argument'] == argc and casts[-1]['type_id'] == operand['class_id'],
@@ -156,8 +159,8 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
         elif opcode == 183:
             if descriptor:
                 require(argc == len(declared), 'Constructor argument count differs from descriptor')
-            if boolean or ref_int:
-                require(len(unboxed) == 1 and unboxed[0]['argument'] == (1 if boolean else 2),
+            if boolean or int_first or ref_int:
+                require(len(unboxed) == 1 and unboxed[0]['argument'] == (2 if ref_int else 1),
                         'Expected exactly one wrapper conversion at the declared primitive position')
             else:
                 require(not unboxed or len(unboxed) == argc, 'Missing unboxing before constructor')
@@ -220,7 +223,10 @@ def _program(record, blob, bindings):
 
 def verify_coff(obj, record, blob, bindings):
     """Check the actual object, including the symbol and addend of each external call."""
-    method, target, steps = _program(record, blob, bindings)
+    return _check_coff(obj, *_program(record, blob, bindings))
+
+
+def _check_coff(obj, method, target, steps):
     _, start, index, _, _ = obj.public[f'boom_m{method}_body']
     section = obj.sections[index]
     end = min([s[1] for s in obj.public.values() if s[2] == index and s[1] > start] + [section['size']])
@@ -231,18 +237,32 @@ def verify_coff(obj, record, blob, bindings):
             require(at - start not in refs, 'Duplicate constructor relocation')
             refs[at - start] = kind, width, dest[0]
     path = _check_body(body, 0, {}, method, target, steps, relocations=refs)
-    return dict(verified=True, method=method, constructor=path['constructor'],
-                arguments=path['arguments'], constructor_offset=path['constructor_call_RVA'],
-                cast_offsets=[item['call_RVA'] for item in path['casts']],
-                unbox_offsets=[item['call_RVA'] for item in path['unboxing']],
+    return _call_offsets(path, 0)
+
+
+def _call_offsets(path, start):
+    """Compare call sites relative to the method body, independent of section placement."""
+    return dict(verified=True, method=path['method'], constructor=path['constructor'],
+                arguments=path['arguments'], constructor_offset=path['constructor_call_RVA'] - start,
+                cast_offsets=[item['call_RVA'] - start for item in path['casts']],
+                unbox_offsets=[item['call_RVA'] - start for item in path['unboxing']],
                 linked=False, execution_inferred=False)
 
 
-def verify(image, symbols, record, blob, bindings):
-    """Use the actual generated Class and its source-resolved type bindings."""
+def verify(image, symbols, record, blob, bindings, *, coff_pair=None):
+    """Check linked calls and optionally match both input objects to the same generated class."""
     method, target, steps = _program(record, blob, bindings)
     start = symbols[f'boom_m{method}_body']
     frames = [end for begin, end, _ in image.frames if begin == start and end > begin]
     require(len(frames) == 1 and image.virtual_section(start, frames[0] - start)['flags'] & 0xa0000000 == 0x20000000,
             'Expected one read-only executable constructor callback frame')
-    return _check_body(image.at(start, frames[0] - start), start, symbols, method, target, steps)
+    path = _check_body(image.at(start, frames[0] - start), start, symbols, method, target, steps)
+    if coff_pair is not None:
+        require(len(coff_pair) == 2 and coff_pair[0] is not coff_pair[1],
+                'Expected two constructor objects')
+        expected = _call_offsets(path, start)
+        for obj in coff_pair:
+            require(_check_coff(obj, method, target, steps) == expected,
+                    'Constructor calls differ between object and linked method')
+        path['coff_offsets'] = expected
+    return path

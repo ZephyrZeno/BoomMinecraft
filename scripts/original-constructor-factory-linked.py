@@ -292,7 +292,7 @@ def _verify_outer(image, symbols, plan, frames, assembly):
     return dict(report, static_entry=static)
 
 
-def verify(image, symbols, plan, assembly, materialized, record, blob, bindings, dispatch):
+def verify(image, symbols, plan, assembly, materialized, record, blob, bindings, dispatch, *, coff_pair=None):
     """Follow the actual calls through the Java entry, including any retained outer lambda."""
     require(all(name in symbols for name in plan['symbols']), 'Incomplete constructor symbol map')
     require(sha256(blob).hexdigest() == record['class_file']['digest']['sha256'],
@@ -305,7 +305,7 @@ def verify(image, symbols, plan, assembly, materialized, record, blob, bindings,
     target = record['contract']['implementation_member']
     entry = ENTRY.instance_entry(image, symbols, target['method'], target['access'], image.frame_starts)
     report = CALLBACK.verify(image, symbols, dispatch, calls, materialized)
-    abi = ABI.verify(image, symbols, record, blob, bindings)
+    abi = ABI.verify(image, symbols, record, blob, bindings, coff_pair=coff_pair)
     edges = [edge for edge in report['edges'] if edge['caller'] == abi['method']]
     require(len(edges) == 1 and edges[0]['call_RVA'] == abi['constructor_call_RVA']
             and edges[0]['callee'] == 'boom_m' + str(abi['constructor'])

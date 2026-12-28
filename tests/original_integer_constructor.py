@@ -204,17 +204,19 @@ class ReferenceIntegerConstructor(unittest.TestCase):
         self.assertNotIn(' cmp QWORD PTR [rsp+368],0', code)
 
 
-def lookup_integer_factory(access=4):
+def lookup_integer_factory(access=4, *, first_int=False):
     plan = fixture(3)
     del plan['private_access']
     first, last = 'Lsample/Options;', 'Lsample/Properties;'
-    args = [first, 'I', last]
+    args = ['I', first, last] if first_int else [first, 'I', last]
+    actual = [INTEGER, first, last] if first_int else [first, INTEGER, last]
     descriptor = '(' + ''.join(args) + ')V'
     host = plan['host']
-    plan.update(rule=F.LOOKUP_REF_INT_REF_RULE, access_proof=F.LOOKUP_ACCESS,
+    plan.update(rule=F.LOOKUP_INT_REF_REF_RULE if first_int else F.LOOKUP_REF_INT_REF_RULE,
+                access_proof=F.LOOKUP_ACCESS,
                 lookup_access=dict(host, method=23, access=access),
-                instantiated_arguments=[first, INTEGER, last], implementation_arguments=args,
-                instantiated_descriptor='(' + first + INTEGER + last + ')' + VALUE,
+                instantiated_arguments=actual, implementation_arguments=args,
+                instantiated_descriptor='(' + ''.join(actual) + ')' + VALUE,
                 factory_descriptor='()L' + F.FUNCTION3 + ';')
     plan['interface']['name'] = F.FUNCTION3
     plan['implementation']['descriptor'] = descriptor
@@ -273,9 +275,35 @@ class LookupIntegerConstructor(unittest.TestCase):
             plan['constructor_unbox']['member'][key] = value
             self.assertFalse(CAP.reference_constructor(plan))
 
-    def test_assembly_preserves_both_references_and_sign_extends_middle_argument(self):
+    def test_first_integer_exact_lookup_and_argument_order(self):
+        for access in (0, 4):
+            plan = lookup_integer_factory(access, first_int=True)
+            self.assertTrue(CAP.reference_constructor(plan))
+            self.assertEqual(F.unbox_arguments(plan), (1,))
+            self.assertEqual(ENTRY.retained_methods(plan), [23, 11])
+            blob = F.generated_class(plan)
+            self.assertTrue(R.semantics(blob, plan)['verified'])
+            raw = F.C.I.Source(blob)
+            ops = list(F.C.I.stream(raw.code(raw.methods[2])['bytes']))
+            self.assertEqual([op['opcode'] for op in ops], [187, 89, 25, 192, 182, 25, 192, 25, 192, 183, 176])
+            self.assertEqual([raw.class_name(op['operand']['Constant']) for op in ops if op['opcode'] == 192],
+                             ['java/lang/Integer', 'sample/Options', 'sample/Properties'])
+
+    def test_first_integer_rejects_changed_lookup_or_primitive(self):
+        for access in (1, 2):
+            self.assertFalse(CAP.reference_constructor(lookup_integer_factory(access, first_int=True)))
+        for args in ([INTEGER, 'Lsample/Properties;', 'Lsample/Options;'],
+                     ['Lsample/Options;', INTEGER, 'Lsample/Properties;'],
+                     ['Ljava/lang/Long;', 'Lsample/Options;', 'Lsample/Properties;']):
+            plan = lookup_integer_factory(first_int=True)
+            plan.update(instantiated_arguments=args, instantiated_descriptor='(' + ''.join(args) + ')' + VALUE)
+            self.assertFalse(CAP.reference_constructor(plan))
+        plan = lookup_integer_factory(first_int=True)
+        plan['rule'] = F.LOOKUP_REF_INT_REF_RULE
+        self.assertFalse(CAP.reference_constructor(plan))
+
+    def lower_lookup(self, plan):
         from unittest.mock import patch
-        plan = lookup_integer_factory()
         raw = F.C.I.Source(F.generated_class(plan))
         wrapper = plan['constructor_unbox']['member']
         target = plan['implementation_member']
@@ -286,6 +314,19 @@ class LookupIntegerConstructor(unittest.TestCase):
         record = dict(contract=plan, methods=[{}, {}, dict(id=42)])
         with patch.object(F.C, 'source_member', side_effect=[wrapper, target]):
             code, proof = ASM.lower(record, sources, raw, raw.code(raw.methods[2])['bytes'])
+        return code, proof
+
+    def test_first_integer_assembly_converts_before_both_references(self):
+        code, proof = self.lower_lookup(lookup_integer_factory(first_int=True))
+        self.assertEqual([row['PC'] for row in proof['original_calls']], [9, 22])
+        self.assertEqual(code.count(' call boom_m11\n'), 1)
+        self.assertIn(' cmp QWORD PTR [rsp+368],0\n je lambda_m42_null', code)
+        self.assertIn(' movsxd rax,eax\n mov QWORD PTR [rsp+368],rax', code)
+        for src, dest in ((368, 72), (376, 80), (384, 88)):
+            self.assertIn(f' mov rax,QWORD PTR [rsp+{src}]\n mov QWORD PTR [rsp+{dest}],rax', code)
+
+    def test_assembly_preserves_both_references_and_sign_extends_middle_argument(self):
+        code, proof = self.lower_lookup(lookup_integer_factory())
         self.assertEqual([row['PC'] for row in proof['original_calls']], [14, 22])
         self.assertEqual(code.count(' call boom_m11\n'), 1)
         self.assertIn(' cmp QWORD PTR [rsp+376],0\n je lambda_m42_null', code)

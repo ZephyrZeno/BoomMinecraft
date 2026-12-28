@@ -43,6 +43,33 @@ class HeapProfile(unittest.TestCase):
             with self.subTest(text=len(text)), self.assertRaises(ValueError):
                 M.project(text, BUDGET)
 
+    def test_resize_preserves_later_assembly_additions(self):
+        source = M.project(self.source, BUDGET)
+        source = source.replace(M.DIRECTORY, 'vpe_report:\n call extra_cleanup\n' + M.DIRECTORY.split('\n', 1)[1])
+        source += 'other_value DWORD 536870912\n'
+        resized = M.resize(source, BUDGET, 1 << 30)
+        self.assertIn(' mov ecx,1073741824\n call boom_heap_create\n', resized)
+        self.assertIn('112,1073741824\n', resized)
+        self.assertIn('other_value DWORD 536870912\n', resized)
+        self.assertEqual(M.resize(resized, 1 << 30, BUDGET), source)
+
+    def test_resize_rejects_stale_creation_or_report(self):
+        source = M.project(self.source, BUDGET)
+        for stale in (source.replace('112,536870912', '112,4096'),
+                      source.replace('ecx,536870912', 'ecx,4096'),
+                      source + M.HEAP_CALL, source.replace(M.SNAPSHOT, ''),
+                      source.replace(M.WRITE, ''), source + 'boom_entry_heap_status DWORD 0\n'):
+            with self.assertRaises(ValueError):
+                M.resize(stale, BUDGET, 1 << 30)
+
+    def test_resize_requires_valid_budgets_and_original_main(self):
+        source = M.project(self.source, BUDGET)
+        for invalid in (True, -4096, 4097, (1 << 30) + 4096):
+            self.assertRaises(ValueError, M.resize, source, BUDGET, invalid)
+            self.assertRaises(ValueError, M.resize, source, invalid, BUDGET)
+        self.assertRaises(ValueError, M.resize, source.replace(' call boom_vm_call_game_main\n', ''),
+                          BUDGET, 1 << 30)
+
     def test_independent_exit_status(self):
         result = M.decode(struct.pack('<4I6Q12I', *self.counters), BUDGET)
         self.assertEqual(result['directory_report_status'], 170)

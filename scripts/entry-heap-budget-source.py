@@ -71,17 +71,25 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def project(source, budget):
+def _check_budget(budget):
     require(type(budget) is int and 4096 <= budget <= 1 << 30 and budget % 4096 == 0,
             'An aligned heap budget within boom_heap_create limits is required')
+
+
+def _creation(budget):
+    return ('PUBLIC boom_entry_heap_budget\nboom_entry_heap_budget LABEL BYTE\n'
+            + HEAP_CALL.replace(str(DEFAULT_BYTES), str(budget)))
+
+
+def project(source, budget):
+    _check_budget(budget)
     anchors = ('boom_process_entry PROC FRAME\n', HEAP_CALL, ' call boom_vm_call_game_main\n', HEAP_STATS,
                DIRECTORY + FAILURE_CHECK, END)
     require(all(source.count(item) == 1 for item in anchors) and 'boom_entry_heap_' not in source
             and source.count(' call boom_heap_create\n') == 1, 'Expected a single original assembly process entry')
     offsets = [source.index(item) for item in anchors]
     require(offsets == sorted(offsets), 'Heap creation, original Main and teardown order changed')
-    create = ('PUBLIC boom_entry_heap_budget\nboom_entry_heap_budget LABEL BYTE\n'
-              + HEAP_CALL.replace(str(DEFAULT_BYTES), str(budget)))
+    create = _creation(budget)
     changes = [(HEAP_CALL, create), (HEAP_STATS, HEAP_STATS + SNAPSHOT),
                (DIRECTORY, DIRECTORY + WRITE), (END, END + WRITER.replace('@BUDGET@', str(budget)))]
     output = source
@@ -92,6 +100,24 @@ def project(source, budget):
         original = original.replace(after, before, 1)
     require(original == source and DIRECTORY + WRITE + FAILURE_CHECK in output, 'Irreversible entry specialization')
     return output
+
+
+def resize(source, previous, budget):
+    """Change the heap and its receipt together on an already specialized assembly entry."""
+    _check_budget(previous)
+    _check_budget(budget)
+    create = _creation(previous)
+    writer = END + WRITER.replace('@BUDGET@', str(previous))
+    anchors = ('boom_process_entry PROC FRAME\n', create, ' call boom_vm_call_game_main\n',
+               HEAP_STATS + SNAPSHOT, 'vpe_report:\n', DIRECTORY.split('\n', 1)[1] + WRITE + FAILURE_CHECK, writer)
+    require(all(source.count(item) == 1 for item in anchors)
+            and source.count(' call boom_heap_create\n') == 1
+            and source.count('boom_entry_heap_status DWORD ') == 1,
+            'Expected one specialized entry with matching heap and receipt')
+    offsets = [source.index(item) for item in anchors]
+    require(offsets == sorted(offsets), 'Heap creation, original Main and teardown order changed')
+    return source.replace(create, _creation(budget), 1).replace(
+        writer, END + WRITER.replace('@BUDGET@', str(budget)), 1)
 
 
 def verify_linked(image, symbols, budget):

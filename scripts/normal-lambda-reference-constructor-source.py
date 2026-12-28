@@ -31,14 +31,16 @@ RULE = 'normal-lambda-public-reference-constructor-cohort-v1'
 PRIVATE_RULE = 'normal-lambda-own-private-reference-constructor-v1'
 LOOKUP_RULE = 'normal-lambda-own-package-or-protected-reference-constructor-v1'
 LOOKUP_REF_INT_REF_RULE = 'normal-lambda-own-reference-integer-reference-constructor-v1'
-LOOKUP_RULES = (LOOKUP_RULE, LOOKUP_REF_INT_REF_RULE)
+LOOKUP_INT_REF_REF_RULE = 'normal-lambda-own-integer-reference-reference-constructor-v1'
+LOOKUP_UNBOX_RULES = (LOOKUP_REF_INT_REF_RULE, LOOKUP_INT_REF_REF_RULE)
+LOOKUP_RULES = (LOOKUP_RULE, *LOOKUP_UNBOX_RULES)
 FUNCTION3 = 'com/mojang/datafixers/util/Function3'
 PRIVATE_INT_RULE = 'normal-lambda-own-private-integer-constructor-v1'
 PUBLIC_BOOLEAN_RULE = 'normal-lambda-public-boolean-reference-constructor-v1'
 PUBLIC_REF_INT_RULE = 'normal-lambda-public-reference-integer-constructor-v1'
 PUBLIC_INT_FUNCTION_RULE = 'normal-lambda-public-int-function-constructor-v1'
 PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE)
-UNBOX_RULES = (PRIVATE_INT_RULE, LOOKUP_REF_INT_REF_RULE, *PUBLIC_UNBOX_RULES)
+UNBOX_RULES = (PRIVATE_INT_RULE, *LOOKUP_UNBOX_RULES, *PUBLIC_UNBOX_RULES)
 RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE, PUBLIC_INT_FUNCTION_RULE, *UNBOX_RULES)
 PRIVATE_RULES = (PRIVATE_RULE, PRIVATE_INT_RULE)
 INTEGER = 'Ljava/lang/Integer;'
@@ -110,10 +112,11 @@ _int_function_site, INT_FUNCTION_INVERSE = BASE.project(BASE.PUBLIC.instance_sit
 
 
 def _mixed_arguments(rule, erased, actual, declared):
-    if rule == LOOKUP_REF_INT_REF_RULE:
-        return (len(declared) == 3 and erased == [OBJECT] * 3
-                and C.reference(declared[0]) and declared[1] == 'I' and C.reference(declared[2])
-                and actual == [declared[0], INTEGER, declared[2]])
+    if rule in LOOKUP_UNBOX_RULES:
+        index = 0 if rule == LOOKUP_INT_REF_REF_RULE else 1
+        return (len(declared) == 3 and erased == [OBJECT] * 3 and declared[index] == 'I'
+                and all(C.reference(arg) for i, arg in enumerate(declared) if i != index)
+                and actual == [INTEGER if i == index else arg for i, arg in enumerate(declared)])
     if len(declared) != 2 or erased != [OBJECT, OBJECT]:
         return False
     first, second = declared
@@ -149,7 +152,7 @@ _ref_int_site, REF_INT_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_REF_INT_RUL
 
 # Resolve access from the original declaration before selecting the reader.
 def _own_site(rule, check):
-    extra = _mixed_unboxing_edits() if rule == LOOKUP_REF_INT_REF_RULE else []
+    extra = _mixed_unboxing_edits() if rule in LOOKUP_UNBOX_RULES else []
     if rule == PRIVATE_INT_RULE:
         # Keep the constructor reader's access, occurrence and loader checks.
         # No reference widening rule may silently accept a primitive.
@@ -175,6 +178,7 @@ def _own_site(rule, check):
 _private_site, PRIVATE_SOURCE_INVERSE = _own_site(PRIVATE_RULE, private_constructor)
 _lookup_site, LOOKUP_SOURCE_INVERSE = _own_site(LOOKUP_RULE, lookup_constructor)
 _lookup_mixed_site, LOOKUP_MIXED_SOURCE_INVERSE = _own_site(LOOKUP_REF_INT_REF_RULE, lookup_constructor)
+_lookup_first_int_site, LOOKUP_FIRST_INT_INVERSE = _own_site(LOOKUP_INT_REF_REF_RULE, lookup_constructor)
 _int_site, INT_SOURCE_INVERSE = _own_site(PRIVATE_INT_RULE, private_constructor)
 
 
@@ -199,7 +203,7 @@ def unbox_arguments(plan):
         return tuple(range(1, len(plan['sam_arguments']) + 1))
     if plan['rule'] in (PUBLIC_REF_INT_RULE, LOOKUP_REF_INT_REF_RULE):
         return (2,)
-    return (1,) if plan['rule'] == PUBLIC_BOOLEAN_RULE else ()
+    return (1,) if plan['rule'] in (PUBLIC_BOOLEAN_RULE, LOOKUP_INT_REF_REF_RULE) else ()
 
 
 def conversion_shape(plan):
@@ -220,8 +224,8 @@ def conversion_shape(plan):
         unbox = adapter['member']
         origin = adapter['ordinary_target']
         args = plan['implementation_arguments']
-        if plan['rule'] in PUBLIC_UNBOX_RULES or plan['rule'] == LOOKUP_REF_INT_REF_RULE:
-            lookup = plan['rule'] == LOOKUP_REF_INT_REF_RULE
+        if plan['rule'] in PUBLIC_UNBOX_RULES or plan['rule'] in LOOKUP_UNBOX_RULES:
+            lookup = plan['rule'] in LOOKUP_UNBOX_RULES
             interface = FUNCTION3 if lookup else 'java/util/function/BiFunction'
             if not (_mixed_arguments(plan['rule'], plan['sam_arguments'], plan['instantiated_arguments'], args)
                     and plan['interface']['name'] == interface and not plan['captures']
@@ -274,8 +278,11 @@ def site(sources, host, constant, *, private=False, lookup=False):
         reader = _int_site
     elif lookup:
         declared, _ = C.P.signature(descriptor)
-        if len(declared) == 3 and declared[1] == 'I':
-            reader = _lookup_mixed_site
+        if len(declared) == 3:
+            if declared[0] == 'I':
+                reader = _lookup_first_int_site
+            elif declared[1] == 'I':
+                reader = _lookup_mixed_site
     elif not private and not lookup and descriptor.startswith('(Z'):
         reader = _boolean_site
     elif not private and not lookup and descriptor == '(I)V':
