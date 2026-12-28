@@ -1,4 +1,4 @@
-"""Verify generated callback receivers before linking the shared dispatch owner.
+"""Verify generated callback receivers across their assembled dispatch owners.
 
 The callback plan records a source digest for each complete pre-existing
 table, and the exact rows to append. Reconstruct the prefix from AMD64 data
@@ -22,15 +22,27 @@ ROW = struct.Struct('<IIQ')
 
 def _regions(coff, tables):
     ranges, ids = [], set()
+    # Separately emitted interface tables may keep their row label file-local.
+    # Only accept a named, defined COFF static in the same object as the header.
+    private = {f"boom_batch_vrows{t['id']}" for t in tables} - coff.public.keys()
+    local = {}
+    if private:
+        for symbol in getattr(coff, 'symbols', {}).values():
+            name = symbol[0]
+            if name in private:
+                require(name not in local and symbol[2] > 0 and symbol[3:] == (0, 3),
+                        'Ambiguous or invalid local row label')
+                local[name] = symbol
     section = None
     for table in tables:
         tid = table['id']
         require(type(tid) is int and tid >= 0 and tid not in ids, 'Duplicate or invalid dispatch table')
         ids.add(tid)
         name, body = f'boom_batch_vtable{tid}', f'boom_batch_vrows{tid}'
-        head, rows = coff.public.get(name), coff.public.get(body)
+        head, rows = coff.public.get(name), coff.public.get(body, local.get(body))
         require(head and rows and head[0] == name and rows[0] == body
-                and head[2:] == rows[2:] and head[3:] == (0, 2)
+                and head[2] == rows[2] and head[3:] == (0, 2)
+                and (body in local or rows[3:] == (0, 2))
                 and head[1] >= 0 and head[1] % 8 == 0 and rows[1] == head[1] + HEADER.size,
                 'Missing, misaligned or detached receiver data')
         if section is None:
@@ -74,12 +86,21 @@ def _pointer(ref):
     return 'OFFSET ' + ref[0]
 
 
-def verify(coff, plan):
-    """Check the source prefix and all appended receiver/entry pairs in a COFF object."""
-    section, regions = _regions(coff, plan['tables'])
-    pointers = _relocations(coff, section, regions)
+def _receivers(plan):
     receivers = set(plan['receivers'])
     require(receivers and len(receivers) == len(plan['receivers']), 'Repeated or missing generated class')
+    return receivers
+
+
+def verify(coff, plan):
+    """Check the source prefix and all appended receiver/entry pairs in a COFF object."""
+    receivers = _receivers(plan)
+    return _verify(coff, plan['tables'], receivers, receivers)
+
+
+def _verify(coff, tables, receivers, expected_receivers):
+    section, regions = _regions(coff, tables)
+    pointers = _relocations(coff, section, regions)
     retained = appended = 0
     targets, seen = set(), set()
     for start, end, table, rows in regions:
@@ -113,6 +134,35 @@ def verify(coff, plan):
                 seen.add(receiver)
                 appended += 1
         require(digest.hexdigest() == table['prefix_sha256'], 'Changed original receiver prefix')
-    require(not pointers and seen == receivers, 'Incomplete receiver or relocation coverage')
+    require(not pointers and seen == expected_receivers, 'Incomplete receiver or relocation coverage')
     return dict(tables=len(regions), retained_rows=retained, added_rows=appended,
-                receivers=sorted(receivers), targets=sorted(targets))
+                receivers=sorted(seen), targets=sorted(targets))
+
+
+def verify_owners(objects, plan):
+    """Find the defining object of every requested table and verify each owner once."""
+    receivers = _receivers(plan)
+    grouped = {}
+    ids = set()
+    for table in plan['tables']:
+        tid = table['id']
+        require(type(tid) is int and tid >= 0 and tid not in ids, 'Duplicate or invalid dispatch table')
+        ids.add(tid)
+        label = f'boom_batch_vtable{tid}'
+        owners = [role for role, obj in objects.items() if label in obj.public]
+        require(len(owners) == 1, f'Expected exactly one owner of {label}')
+        grouped.setdefault(owners[0], []).append(table)
+
+    reports, seen, targets = {}, set(), set()
+    for role, tables in grouped.items():
+        selected = {r['receiver'] for table in tables for r in table['appended']}
+        # A receiver generated for a different interface must also be absent
+        # from this owner's retained rows.
+        result = _verify(objects[role], tables, receivers, selected)
+        seen.update(result['receivers'])
+        targets.update(result['targets'])
+        reports[role] = dict(result, table_ids=sorted(t['id'] for t in tables))
+    require(seen == receivers, 'Incomplete generated receiver coverage across objects')
+    return dict(owners=reports, tables=len(ids), receivers=sorted(seen), targets=sorted(targets),
+                retained_rows=sum(r['retained_rows'] for r in reports.values()),
+                added_rows=sum(r['added_rows'] for r in reports.values()))

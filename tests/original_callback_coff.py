@@ -101,3 +101,72 @@ class DispatchObject(unittest.TestCase):
         for name, symbol_at in list(self.public.items()):
             self.public[name[:-1] + '4'] = (name[:-1] + '4', *symbol_at[1:])
         self.assertRaises(ValueError, self.check)
+
+    def second_owner(self, *, private=True):
+        other = DispatchObject()
+        other.setUp()
+        rows = ('boom_batch_vrows4', 40, 1, 0, 3 if private else 2)
+        other.public = {'boom_batch_vtable4': ('boom_batch_vtable4', 0, 1, 0, 2)}
+        if not private:
+            other.public[rows[0]] = rows
+        other.symbols = {0: rows}
+        other.refs[0] = (16, 1, 8, rows)
+        other.data[72] = 10
+        other.data[88] = 11
+        prefix = (' QWORD OFFSET boom_batch_vrows4,0\n DWORD 13,0\nboom_batch_vrows4 LABEL BYTE\n'
+                  ' DWORD 1,0\n QWORD OFFSET boom_m12\n DWORD 2,13\n QWORD 0\n')
+        table = dict(self.table, id=4, prefix_sha256=sha256(prefix.encode()).hexdigest(),
+                     appended=[dict(receiver=10, target=14), dict(receiver=11, target=15)])
+        return other, dict(tables=[self.table, table], receivers=[8, 9, 10, 11])
+
+    def test_owners_split_private_rows_and_disjoint_classes(self):
+        other, plan = self.second_owner()
+        report = D.verify_owners({'main': self, 'aux': other}, plan)
+        self.assertEqual((report['tables'], report['retained_rows'], report['added_rows']), (2, 4, 4))
+        self.assertEqual(report['owners']['aux']['table_ids'], [4])
+        self.assertEqual(report['owners']['main']['receivers'], [8, 9])
+        self.assertEqual(report['owners']['aux']['receivers'], [10, 11])
+        self.assertEqual(report['targets'], ['boom_m14', 'boom_m15'])
+
+    def test_owners_reject_missing_duplicate_and_repeated_table(self):
+        other, plan = self.second_owner(private=False)
+        self.assertRaises(ValueError, D.verify_owners, {'primary': self}, plan)
+        self.assertRaises(ValueError, D.verify_owners, {'a': self, 'b': other, 'c': other}, plan)
+        plan['tables'].append(self.table)
+        self.assertRaises(ValueError, D.verify_owners, {'a': self, 'b': other}, plan)
+
+    def test_owners_private_label_must_be_unique_and_defined(self):
+        other, plan = self.second_owner()
+        objects = {'main': self, 'aux': other}
+        label = other.symbols[0]
+        for changed in [(40, 1, 0, 2), (40, 0, 0, 3), (48, 1, 0, 3), (40, 2, 0, 3), (40, 1, 1, 3)]:
+            other.symbols[0] = (label[0], *changed)
+            other.refs[0] = (16, 1, 8, other.symbols[0])
+            with self.subTest(symbol=changed):
+                self.assertRaises(ValueError, D.verify_owners, objects, plan)
+        other.symbols = {0: label, 1: label}
+        other.refs[0] = (16, 1, 8, label)
+        self.assertRaises(ValueError, D.verify_owners, objects, plan)
+        other.symbols.clear()
+        self.assertRaises(ValueError, D.verify_owners, objects, plan)
+
+    def test_owners_require_exact_local_relocation(self):
+        other, plan = self.second_owner()
+        other.refs[0] = (16, 1, 8, ('boom_batch_vrows4', 40, 1, 0, 2))
+        self.assertRaises(ValueError, D.verify_owners, {'primary': self, 'aux': other}, plan)
+
+    def test_owners_require_complete_receiver_set(self):
+        other, plan = self.second_owner()
+        for receivers in ([8, 9, 10], [8, 9, 10, 11, 12], [8, 9, 10, 10, 11]):
+            with self.subTest(receivers=receivers):
+                self.assertRaises(ValueError, D.verify_owners, {'main': self, 'aux': other},
+                                  dict(plan, receivers=receivers))
+
+    def test_owners_reject_another_interfaces_receiver_in_prefix(self):
+        other, plan = self.second_owner()
+        other.data[56] = 8
+        prefix = (' QWORD OFFSET boom_batch_vrows4,0\n DWORD 13,0\nboom_batch_vrows4 LABEL BYTE\n'
+                  ' DWORD 1,0\n QWORD OFFSET boom_m12\n DWORD 8,13\n QWORD 0\n')
+        plan['tables'][1]['prefix_sha256'] = sha256(prefix.encode()).hexdigest()
+        self.assertRaisesRegex(ValueError, 'already in original prefix', D.verify_owners,
+                               {'primary': self, 'aux': other}, plan)

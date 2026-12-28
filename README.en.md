@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now creates the callback that unboxes a Boolean and stops at a three-argument constructor reference during block registration.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The native server now creates the weighted pressure plate callback and stops while creating the brightness callback for LightBlock.
 
 ## Documentation (Chinese)
 
