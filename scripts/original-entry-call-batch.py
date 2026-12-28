@@ -344,6 +344,45 @@ def _direct_superinterface(sources, caller, raw, owner, ref, method):
     return True
 
 
+def inherited_static(sources, caller, symbolic, member):
+    """Find the first accessible static declaration, using the defining loader at every step."""
+    if (member.get('interface') is not False or member['name'].startswith('<')
+            or caller['origin'].get('generated') or caller['origin'].get('transformed')):
+        return None
+    package = caller['origin']['loader'], caller['name'].rpartition('/')[0]
+    local, visited = True, set()
+    owner, expected = symbolic, member['owner']
+    while owner is not None:
+        origin = owner['origin']
+        if (owner['id'] in visited or origin.get('generated') or origin.get('transformed')
+                or owner['name'] != expected or owner['access'] & 0x200):
+            return None
+        local &= package == (origin['loader'], expected.rpartition('/')[0])
+        if not local and not owner['access'] & 1:
+            return None
+        raw = sources.raw(owner)
+        require(raw.name == expected and raw.access == owner['access']
+                and len(raw.methods) == len(owner['method_ids']), 'Different static owner inventory')
+        slots = [i for i, m in enumerate(raw.methods) if (m['name'], m['descriptor']) ==
+                 (member['name'], member['descriptor'])]
+        if slots:
+            require(len(slots) == 1, 'Repeated static declaration')
+            flags = raw.methods[slots[0]]['access']
+            # Crossing a package boundary is safe for protected statics only
+            # when the symbolic type is the caller itself, a proven subclass.
+            access = flags & 0xf
+            if (visited and not flags & 0x500 and (access == 9 or (access == 8 and local)
+                    or (access == 12 and (local or symbolic['id'] == caller['id'])))):
+                return owner, slots
+            return None
+        visited.add(owner['id'])
+        expected = getattr(raw, 'parent', None)
+        if not expected:
+            break
+        owner = sources.lookup(origin['loader'], expected)
+    return None
+
+
 def _polymorphic_native(sources, selected, cls, edge):
     """A signature-polymorphic call uses the call site's descriptor, not a virtual slot."""
     ref, origin = edge['member'], cls['origin']
@@ -404,6 +443,11 @@ def _resolve(sources, selected, caller, raw, op):
             if parent['access'] & 0x200:
                 edge['default_interface'] = parent['id']
             cls = parent
+    if not slots and opcode == 184:
+        owner = dict(id=caller['ClassID'], name=caller['Class'], origin=caller['origin'])
+        inherited = inherited_static(sources, owner, cls, ref)
+        if inherited:
+            cls, slots = inherited
     if not slots and opcode == 183:
         inherited = _inherited_special(sources, caller, raw, cls, ref)
         if inherited:

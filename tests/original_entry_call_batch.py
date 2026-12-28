@@ -258,6 +258,50 @@ class EntryCalls(unittest.TestCase):
         self.src.raw = lambda cls: next(r for r in self.hierarchy if r.cls is cls)
         return middle, base
 
+    def static_chain(self, flags=12):
+        middle, base = self.inherited_special(flags)
+        self.src.methods[0]['access'] = 9
+        self.root(bytes.fromhex('b80001 b80001 b1'))
+        return middle, base
+
+    def test_callback_imports_static_method_resolves_the_declaring_class(self):
+        for flags in (8, 9, 12, 28):
+            with self.subTest(flags=flags):
+                self.static_chain(flags)
+                batch = self.discover()
+                self.assertEqual([m['UID'] for m in batch['original_method_roots']], [10, 30])
+                for call in batch['calls']:
+                    self.assertEqual((call['target'], call['defining_class'], call['member']['owner']),
+                                     (30, 3, 'app/Middle'))
+                self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [30])
+
+    def test_callback_imports_protected_static_can_use_own_symbolic_type(self):
+        middle, base = self.static_chain()
+        base.name = base.cls['name'] = middle.parent = 'other/Base'
+        self.assertNotIn('target', self.discover()['calls'][0])
+        self.src.member = lambda cp: dict(owner=self.src.name, name='parent', descriptor='()V', interface=False)
+        self.assertEqual(self.discover()['calls'][0]['target'], 30)
+        base.methods[0]['access'] = 8
+        self.assertNotIn('target', self.discover()['calls'][0])
+
+    def test_callback_imports_static_stops_on_shadow_or_invalid_parent(self):
+        for flags in (1, 10, 0x109):
+            self.static_chain(flags)
+            self.assertNotIn('target', self.discover()['calls'][0])
+        middle, base = self.static_chain()
+        middle.methods[0].update(descriptor='()V', access=1)
+        blocked = self.discover()['calls'][0]
+        self.assertEqual((blocked['kind'], blocked['target']), ('incompatible-invocation', 20))
+        middle, base = self.static_chain()
+        base.origin['loader'] = 'platform'
+        self.assertNotIn('target', self.discover()['calls'][0])
+        middle, base = self.static_chain()
+        middle.parent = middle.name
+        self.assertNotIn('target', self.discover()['calls'][0])
+        middle, base = self.static_chain()
+        middle.origin['transformed'] = True
+        self.assertNotIn('target', self.discover()['calls'][0])
+
     def test_inherited_special_keeps_symbolic_owner_and_first_definition(self):
         self.inherited_special()
         result = self.discover()

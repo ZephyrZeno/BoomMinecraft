@@ -37,6 +37,34 @@ class Routing(unittest.TestCase):
             return M.prepare(self.fx, self.fx.selection, self.runs, self.owner,
                              self.fx.text, self.fx.raw, **options)
 
+    def callback_objects(self, text=None):
+        owner = dict(self.owner, assembly_sha256=sha256(self.fx.text.encode('ascii')).hexdigest())
+        with patch.object(M, 'LAMBDA', lambdas.M):
+            return M.callback_objects(self.fx, self.fx.selection, self.runs, owner,
+                                      self.fx.text if text is None else text, self.fx.raw, batches=(),
+                                      known=set(), diagnostic_symbols=set(), read_assembly=None, save_data=None)
+
+    def test_callback_imports_replays_original_evidence_before_loading_code(self):
+        self.owner['assembly_sha256'] = sha256(self.fx.text.encode('ascii')).hexdigest()
+        stop = self.prepare()['stop']
+        with patch.object(M, '_load') as load:
+            out = self.callback_objects()
+        load.assert_called_once_with('original-callback-imports')
+        project = load.return_value.project
+        self.assertIs(out, project.return_value)
+        self.assertEqual(project.call_args.args, (lambdas.M, self.fx, self.fx.selection, stop, ()))
+        self.assertEqual(project.call_args.kwargs['diagnostics'], self.fx.text)
+        self.assertEqual(set(stop['corroboration']), set(self.runs))
+
+    def test_callback_imports_rejects_stale_bank_or_different_image_before_projection(self):
+        with patch.object(M, '_load') as load:
+            with self.assertRaises(ValueError):
+                self.callback_objects(self.fx.text + '\n')
+            self.runs['c']['observation']['actual_PE'] = 'changed'
+            with self.assertRaises(ValueError):
+                self.callback_objects()
+        load.assert_not_called()
+
     def test_cold_start_replays_all_reports_then_compiles_original_dependencies(self):
         with patch.object(M, 'LAMBDA', lambdas.M), \
                 patch.object(lambdas.M.D.REPLAY, '_compile_rows', return_value=dict(candidate={})) as compile_rows:

@@ -1,4 +1,5 @@
 """Choose a compiler batch from an original Main report and its linked diagnostic bank."""
+from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
@@ -1661,6 +1662,26 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
     if not comparator and nested.receiver_bound(sources, selection, site):
         return nested.prepare(sources, selection, runs, owner, assembly, argc=argc, max_methods=max_methods)
 
+    stop = _lambda_stop(sources, selection, runs, owner, assembly, read_class, argc, site, cid, cp, comparator)
+    if comparator:
+        # The bodies already exist. Only the shared serializable factory is missing.
+        return dict(kind='serializable-comparator', stop=stop, routing=stop['routing'], native=None,
+                    request=None)
+    options = {} if on_lambda_methods is None else dict(on_methods=on_lambda_methods)
+    if resolution_replay is not None:
+        options['replay'] = resolution_replay
+    request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods, **options)
+    kind = {LAMBDA.PRIVATE_KIND: 'private-interface-lambda',
+            LAMBDA.OPERATOR_KIND: 'unbound-binary-operator',
+            LAMBDA.INTEGER_KIND: 'integer-function'}.get(stop['next_source_kind'], 'static-lambda')
+    if request.get('factory_only'):
+        return dict(kind=kind + '-factory', stop=stop, routing=stop['routing'], request=request, native=None)
+    verified = LAMBDA.D.REPLAY._verified_rows(stop, request, prefetch=on_lambda_methods is not None)
+    require(request['compiler_requests'] == verified, 'Lambda implementation requests differ from their original methods')
+    return dict(kind=kind, stop=stop, routing=stop['routing'], request=request, native=None)
+
+
+def _lambda_stop(sources, selection, runs, owner, assembly, read_class, argc, site, cid, cp, comparator=None):
     baseline = None
     receipts = {}
     for tag, receipt, observation, report in ENTRY._entries(runs, 86, argc):
@@ -1689,23 +1710,27 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
                 and location['operation']['operand']['Constant'] == cp,
                 'Nested factory differs from the original class or linked diagnostic')
         stop['class_failure_locations'] = locations
-    stop = dict(stop, corroboration=receipts)
-    if comparator:
-        # The bodies already exist. Only the shared serializable factory is missing.
-        return dict(kind='serializable-comparator', stop=stop, routing=stop['routing'], native=None,
-                    request=None)
-    options = {} if on_lambda_methods is None else dict(on_methods=on_lambda_methods)
-    if resolution_replay is not None:
-        options['replay'] = resolution_replay
-    request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods, **options)
-    kind = {LAMBDA.PRIVATE_KIND: 'private-interface-lambda',
-            LAMBDA.OPERATOR_KIND: 'unbound-binary-operator',
-            LAMBDA.INTEGER_KIND: 'integer-function'}.get(stop['next_source_kind'], 'static-lambda')
-    if request.get('factory_only'):
-        return dict(kind=kind + '-factory', stop=stop, routing=stop['routing'], request=request, native=None)
-    verified = LAMBDA.D.REPLAY._verified_rows(stop, request, prefetch=on_lambda_methods is not None)
-    require(request['compiler_requests'] == verified, 'Lambda implementation requests differ from their original methods')
-    return dict(kind=kind, stop=stop, routing=stop['routing'], request=request, native=None)
+    return dict(stop, corroboration=receipts)
+
+
+def callback_objects(sources, selection, runs, owner, assembly, read_class, *, batches, known,
+                     diagnostic_symbols, read_assembly, save_data, argc=1):
+    """Replay the same launch evidence when joining earlier precompilations before linking."""
+    require(runs and sha256(assembly.encode('ascii')).hexdigest() == owner['assembly_sha256'],
+            'Expected original callback reports and diagnostic assembly')
+    first = next(iter(runs.values()))
+    observation = first['observation']
+    failures = observation.get('class_failures', {}).get('rows', ())
+    site = LAMBDA.factory_site(observation['original_Context'], failures,
+                               sources=sources, selection=selection)
+    words = _invocation_site(ENTRY.DIAG.ROUTE.rows(first['report'])['main'], assembly)
+    require(words and words[-1] == 186, 'Expected a stopped invokedynamic instruction')
+    stop = _lambda_stop(sources, selection, runs, owner, assembly, read_class, argc, site,
+                        words[2], words[4])
+    require(stop['next_source_kind'] == LAMBDA.STATIC_KIND, 'Expected a static callback factory')
+    return _load('original-callback-imports').project(
+        LAMBDA, sources, selection, stop, batches, known=known, diagnostic_symbols=diagnostic_symbols,
+        read_assembly=read_assembly, diagnostics=assembly, save_data=save_data)
 
 
 def lambda_schedule(sources, selection, runs, owner, assembly, read_class, *, previously_requested=(),
