@@ -44,10 +44,10 @@ class ConstructorCallback(unittest.TestCase):
         self.ref('48837b1000 0f85', 'fail')
 
     def build(self, count=2, cast=True, unbox=False, *, second_only=False, boolean=False, first_int=False,
-              mixed=False):
+              mixed=False, float_pair=False):
         if mixed:
             self.symbols['boom_m10'] = 0x8300
-        if unbox or second_only or boolean or first_int or mixed:
+        if unbox or second_only or boolean or first_int or mixed or float_pair:
             self.symbols['boom_m9'] = 0x8200
         self.pc(0, 187)
         self.ref('488d0d', 'boom_class3')
@@ -71,7 +71,7 @@ class ConstructorCallback(unittest.TestCase):
             pc += 2
             if not cast:
                 continue
-            owner = 4 if unbox else i + 4
+            owner = 4 if unbox or (float_pair and i < 2) else i + 4
             self.pc(pc, 192, owner)
             self.ref(f'488b8424 {cell} 4885c0 0f84', f'cast{i}')
             self.ref('488b0d', 'boom_heap_ptr')
@@ -85,20 +85,21 @@ class ConstructorCallback(unittest.TestCase):
             self.guards()
             self.emit(f'48898424 {cell}')
             pc += 3
-            if unbox or (second_only and i == 1) or ((boolean or first_int) and i == 0) or (mixed and i < 2):
+            if (unbox or (second_only and i == 1) or ((boolean or first_int) and i == 0)
+                    or ((mixed or float_pair) and i < 2)):
                 is_boolean = boolean or (mixed and i == 0)
                 uid = 10 if mixed and i == 1 else 9
-                self.pc(pc, 182, dict(class_id=owner, method=uid,
-                                      owner='java/lang/Boolean' if is_boolean else 'java/lang/Integer',
-                                      name='booleanValue' if is_boolean else 'intValue',
-                                      descriptor='()Z' if is_boolean else '()I'))
+                wrapper = ('Float', 'floatValue', '()F') if float_pair else (
+                    ('Boolean', 'booleanValue', '()Z') if is_boolean else ('Integer', 'intValue', '()I'))
+                self.pc(pc, 182, dict(class_id=owner, method=uid, owner='java/lang/' + wrapper[0],
+                                      name=wrapper[1], descriptor=wrapper[2]))
                 self.ref(f'4883bc24 {cell} 00 0f84', 'null')
                 self.emit(f'488b8424 {cell} 4889442440 488bcb 488d542440')
                 self.mark(f'unbox{i}')
                 self.ref('e8', f'boom_m{uid}')
                 self.guards()
                 self.guards()
-                self.emit('83e001' if is_boolean else '4863c0')
+                self.emit('8bc0' if float_pair else ('83e001' if is_boolean else '4863c0'))
                 self.emit(f'48898424 {cell}')
                 pc += 3
         self.pc(pc, 183)
@@ -155,6 +156,27 @@ class ConstructorCallback(unittest.TestCase):
         with patch.object(LINK, '_program', return_value=(17, target, self.steps)):
             return LINK.verify(image, dict(self.symbols, boom_m17_body=self.base), {}, b'', {},
                                coff_pair=objects)
+
+    def test_float_pair_repeated_unboxing_relocations(self):
+        self.build(count=3, float_pair=True)
+        descriptor = '(FFLsample/Properties;)V'
+        path = self.paired([self.object_file(32), self.object_file(128)], descriptor)
+        self.assertEqual([(r['argument'], r['method']) for r in path['unboxing']], [(1, 9), (2, 9)])
+        self.assertEqual(path['coff_offsets']['unbox_offsets'],
+                         [self.labels[f'unbox{i}'] - self.base for i in range(2)])
+        self.assertRaises(Rejected, self.check, '(ZILsample/Properties;)V')
+
+    def test_float_pair_rejects_lost_bits(self):
+        self.build(count=3, float_pair=True)
+        pos = self.body.index(bytes.fromhex('8bc0'), self.labels['unbox1'] - self.base)
+        self.body[pos:pos + 2] = bytes.fromhex('33c0')
+        self.assertRaises(Rejected, self.check, '(FFLsample/Properties;)V')
+
+    def test_float_pair_rejects_overwriting_first_argument(self):
+        self.build(count=3, float_pair=True)
+        pos = self.body.index(bytes.fromhex('8bc0 48898424 78010000'))
+        self.body[pos + 6] = 0x70
+        self.assertRaises(Rejected, self.check, '(FFLsample/Properties;)V')
 
     def test_mixed_constructor_paired_calls_and_relocations(self):
         self.build(count=3, mixed=True)

@@ -495,6 +495,7 @@ def _counts(records):
                'public_reference_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_REF_INT_RULE else
                'public_boolean_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_BOOLEAN_RULE else
                'public_boolean_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_BOOLEAN_INT_RULE else
+               'public_float_pair_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_FLOAT_PAIR_RULE else
                'private_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_RULE else
                'public_constructor_REF8' if runtime is CTOR.R else
                'own_private_scalar_REF5' if runtime is SCALAR else

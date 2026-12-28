@@ -1,4 +1,4 @@
-"""Batch fluent field setters behind selected invokevirtual sites, without invoking them."""
+"""Recognize original field setters and batch fluent calls at selected invokevirtual sites."""
 import importlib.util
 from pathlib import Path
 
@@ -18,13 +18,26 @@ require = CALLS.require
 
 def writes(raw, method, *, conversion=None):
     """Recognize stores to this followed by return this. Keep getstatic as a live instruction."""
+    return _writes(raw, method, conversion=conversion, returns_void=False)
+
+
+def void_write(raw, method):
+    """Recognize exactly this.field = argument followed by a void return."""
+    return _writes(raw, method, conversion=None, returns_void=True)
+
+
+def _writes(raw, method, *, conversion, returns_void):
     if method['access'] & 7 != 1 or method['access'] & 0x528 or method['name'].startswith('<'):
         return None
     code = raw.code(method)
     if not code or code['handlers'] or code['max_stack'] != 2:
         return None
     body = code['bytes']
-    if body[-2:] != b'\x2a\xb0' or len(body) not in ((10,) if conversion else (7, 9, 12)):
+    if returns_void:
+        if (len(body) != 6 or body[0] != 42 or body[1] not in (27, 35, 43)
+                or body[2] != 181 or body[-1] != 177):
+            return None
+    elif body[-2:] != b'\x2a\xb0' or len(body) not in ((10,) if conversion else (7, 9, 12)):
         return None
     ops = list(CALLS.IR.stream(body))
     if conversion:
@@ -38,12 +51,13 @@ def writes(raw, method, *, conversion=None):
                 or conversion['constant'] != cp or conversion['member'] != member or member['interface']
                 or member['name'].startswith('<')):
             return None
-    if len(ops) not in (5, 8):
+    stores = ops[:-1] if returns_void else ops[:-2]
+    if len(stores) not in (3, 6):
         return None
     results = []
     argument = ''
-    for offset in range(0, len(ops) - 2, 3):
-        receiver, value, store = ops[offset:offset + 3]
+    for offset in range(0, len(stores), 3):
+        receiver, value, store = stores[offset:offset + 3]
         if receiver['opcode'] != 42 or store['opcode'] != 181:
             return None
         field = raw.member(store['operand']['Constant'])
@@ -63,7 +77,7 @@ def writes(raw, method, *, conversion=None):
         elif opcode in (3, 4):
             if desc != 'Z':
                 return None
-        elif len(ops) != 5:
+        elif len(stores) != 3:
             return None
         elif (opcode, desc) in ((27, 'Z'), (27, 'I'), (35, 'F')) or (opcode == 43 and reference):
             argument = desc
@@ -76,7 +90,8 @@ def writes(raw, method, *, conversion=None):
         results.append(dict(PC=store['pc'], field=field, value_PC=value['pc'], value_opcode=opcode))
     if conversion:
         results[0]['conversion'] = conversion.copy()
-    if (method['descriptor'] != f'({argument})L{raw.name};'
+    result = 'V' if returns_void else f'L{raw.name};'
+    if (method['descriptor'] != f'({argument}){result}'
             or code['max_locals'] != 1 + bool(argument)):
         return None
     return results

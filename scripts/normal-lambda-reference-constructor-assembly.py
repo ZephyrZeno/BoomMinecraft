@@ -103,7 +103,9 @@ def lower(g, sources, raw, code):
                      f' mov rax,{cell(index)}\n mov QWORD PTR [rsp+64],rax\n'
                      f' mov rcx,rbx\n lea rdx,[rsp+64]\n call boom_m{target["method"]}\n') + guards()
             primitive = plan['implementation_arguments'][index - 2]
-            text += ' and eax,1\n' if primitive == 'Z' else ' movsxd rax,eax\n'
+            # Java floats travel in the low 32 bits of a normal Java result slot.
+            # Zero the upper half without rounding or changing signed zero and NaN payloads.
+            text += {'Z': ' and eax,1\n', 'I': ' movsxd rax,eax\n', 'F': ' mov eax,eax\n'}[primitive]
             text += f' mov {cell(index)},rax\n'
             stack[index] = primitive
             calls.append(dict(PC=pc, opcode=182, original_member=target, normal_Java_envelope=True,

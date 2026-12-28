@@ -1,4 +1,4 @@
-"""Check x64 field writes, their receiver maps and the return value of fluent Java setters."""
+"""Check x64 field writes, receiver maps and return paths of original Java setters."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import struct
@@ -134,11 +134,56 @@ def bind_receivers(method, site, rows, receivers, sources, layouts):
 
 def verify(image, symbols, materialized, assembly, method, fields, writes):
     """Verify each putfield at its own traced PC, including repeated writes to one receiver."""
+    return _verify(image, symbols, materialized, assembly, method, fields, writes, returns_void=False)
+
+
+def project_void(sources, method, layouts, maps, receivers):
+    """Rebuild a void setter from its original class and packed receiver layouts."""
+    cid, slot = method['Class'], method['declared_slot']
+    require(type(cid) is int and 0 <= cid < len(sources.classes) and type(slot) is int,
+            'Invalid setter class or method slot')
+    owner = sources.classes[cid]
+    require(owner and not owner['origin'].get('transformed') and not owner['origin'].get('generated'),
+            'Expected an original setter class')
+    raw = sources.raw(owner)
+    require(0 <= slot < len(raw.methods), 'Missing setter declaration')
+    decl = raw.methods[slot]
+    writes = GETTER._load('original-fluent-setter-batch').void_write(raw, decl)
+    require(writes and all(raw.code(decl)[k] == method[k] for k in ('max_stack', 'max_locals'))
+            and not method['original_handlers'], 'Expected a void argument setter')
+    sites = GETTER.FIELDS.plan_resolved(method, sources, layouts, maps)
+    require(len(sites) == 1 and sites[0]['field'] == writes[0]['field'], 'Different setter field')
+    site = sites[0]
+    rows = next(m['rows'] for m in maps if m['id'] == site['map_id'])
+    field = bind_receivers(method, site, rows, receivers, sources, layouts)
+    return dict(fields=[field], writes=writes)
+
+
+def verify_void(image, symbols, materialized, assembly, method, *, sources, layouts, maps, receivers):
+    """Verify the source, every receiver and the complete linked write and return sequence."""
+    plan = project_void(sources, method, layouts, maps, receivers)
+    return _verify(image, symbols, materialized, assembly, method, **plan, returns_void=True)
+
+
+def _void_return(body, marker, throw):
+    # The two-local Win64 frame returns zero and jumps over exception materialization.
+    trace = _slot('c78424', 248) + struct.pack('<I', 5)
+    require(body[marker:throw] in (trace + bytes.fromhex('33c0 eb0c'),
+                                   trace + bytes.fromhex('33c0 e90c000000'))
+            and body.startswith(_slot('48898424', 272), throw + 12),
+            'Void setter must skip the handler and save zero in the return slot')
+
+
+def _verify(image, symbols, materialized, assembly, method, fields, writes, *, returns_void):
     uid = method['UID']
     pcs = method['emitted_PCs']
     converted = [w for w in writes if 'conversion' in w]
+    if returns_void:
+        require(pcs == [0, 1, 2, 5] and method['max_locals'] == 2 and not converted,
+                'Different void setter frame')
     require(method['max_stack'] == 2 and method['max_locals'] in (1, 2) and not method['original_handlers']
-            and len(fields) == len(writes) in (1, 2) and len(pcs) == 3 * len(fields) + 2 + len(converted)
+            and len(fields) == len(writes) in (1, 2)
+            and len(pcs) == 3 * len(fields) + (1 if returns_void else 2) + len(converted)
             and (not converted or (len(writes) == 1 and method['max_locals'] == 2)),
             'Different setter stack, handlers or field count')
     calls = STEPS.verify(image, symbols, materialized, method, assembly, GETTER.FIELDS.calls(fields))
@@ -183,7 +228,10 @@ def verify(image, symbols, materialized, assembly, method, fields, writes):
         mapping = GETTER._field_map(image, symbols, site, site['rows'])
         results.append(dict(call, field_map=mapping, width=site['storage_bytes']))
     _, lo, hi = spans[pcs[-2]]
-    # Win64 trace stores use an 11-byte [rsp+disp32] encoding for this frame.
-    require(body[lo:hi] == load_this and body.startswith(_slot('488b8424', receiver), hi + 11),
-            'Setter must return this')
+    if returns_void:
+        _void_return(body, hi, throw)
+    else:
+        # Win64 trace stores use an 11-byte [rsp+disp32] encoding for this frame.
+        require(body[lo:hi] == load_this and body.startswith(_slot('488b8424', receiver), hi + 11),
+                'Setter must return this')
     return results

@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · Account-free server runs now create the candle’s light emission callback and stop while setting a map’s default return value.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · Account-free server runs now finish candle block initialization and stop while creating the amethyst cluster constructor callback.
 
 ## Documentation (Chinese)
 

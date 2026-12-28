@@ -39,15 +39,18 @@ PRIVATE_INT_RULE = 'normal-lambda-own-private-integer-constructor-v1'
 PUBLIC_BOOLEAN_RULE = 'normal-lambda-public-boolean-reference-constructor-v1'
 PUBLIC_REF_INT_RULE = 'normal-lambda-public-reference-integer-constructor-v1'
 PUBLIC_BOOLEAN_INT_RULE = 'normal-lambda-public-boolean-integer-reference-constructor-v1'
+PUBLIC_FLOAT_PAIR_RULE = 'normal-lambda-public-float-float-reference-constructor-v1'
 PUBLIC_INT_FUNCTION_RULE = 'normal-lambda-public-int-function-constructor-v1'
-PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE, PUBLIC_BOOLEAN_INT_RULE)
+PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE, PUBLIC_BOOLEAN_INT_RULE, PUBLIC_FLOAT_PAIR_RULE)
 UNBOX_RULES = (PRIVATE_INT_RULE, *LOOKUP_UNBOX_RULES, *PUBLIC_UNBOX_RULES)
 RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE, PUBLIC_INT_FUNCTION_RULE, *UNBOX_RULES)
 PRIVATE_RULES = (PRIVATE_RULE, PRIVATE_INT_RULE)
 INTEGER = 'Ljava/lang/Integer;'
 BOOLEAN = 'Ljava/lang/Boolean;'
+FLOAT = 'Ljava/lang/Float;'
 OBJECT = 'Ljava/lang/Object;'
 WRAPPERS = {'Z': ('java/lang/Boolean', 'booleanValue', '()Z'),
+            'F': ('java/lang/Float', 'floatValue', '()F'),
             'I': ('java/lang/Integer', 'intValue', '()I')}
 LOOKUP_ACCESS = 'same_original_lookup_class_package_or_protected_constructor'
 PUBLIC_ACCESS = 'public_original_constructor_with_original_module_and_loader_identity'
@@ -116,10 +119,17 @@ _int_function_site, INT_FUNCTION_INVERSE = BASE.project(BASE.PUBLIC.instance_sit
 
 def _boolean_integer_reference(args):
     return (len(args) == 3 and args.count('I') == args.count('Z') == 1
-            and all(t in WRAPPERS or C.reference(t) for t in args))
+            and all(t in ('Z', 'I') or C.reference(t) for t in args))
+
+
+def float_pair_reference(args):
+    return len(args) == 3 and args[:2] == ['F', 'F'] and C.reference(args[2])
 
 
 def _mixed_arguments(rule, erased, actual, declared):
+    if rule == PUBLIC_FLOAT_PAIR_RULE:
+        return (float_pair_reference(declared) and erased == [OBJECT] * 3
+                and actual == [FLOAT, FLOAT, declared[2]])
     if rule == PUBLIC_BOOLEAN_INT_RULE:
         return (_boolean_integer_reference(declared) and erased == [OBJECT] * 3
                 and actual == [{'Z': BOOLEAN, 'I': INTEGER}.get(t, t) for t in declared])
@@ -160,6 +170,7 @@ def _public_unboxing_site(rule):
 _boolean_site, BOOLEAN_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_BOOLEAN_RULE)
 _ref_int_site, REF_INT_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_REF_INT_RULE)
 _boolean_int_site, BOOLEAN_INT_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_BOOLEAN_INT_RULE)
+_float_pair_site, FLOAT_PAIR_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_FLOAT_PAIR_RULE)
 
 
 # Resolve access from the original declaration before selecting the reader.
@@ -211,6 +222,8 @@ def _unbox(sources, host, owner, name, descriptor):
 
 def unbox_arguments(plan):
     """Return one-based SAM argument positions in evaluation order."""
+    if plan['rule'] == PUBLIC_FLOAT_PAIR_RULE:
+        return (1, 2)
     if plan['rule'] == PUBLIC_BOOLEAN_INT_RULE:
         return tuple(i for i, t in enumerate(plan['implementation_arguments'], 1) if t in WRAPPERS)
     if plan['rule'] == PRIVATE_INT_RULE:
@@ -269,7 +282,7 @@ def conversion_shape(plan):
         args = plan['implementation_arguments']
         if plan['rule'] in PUBLIC_UNBOX_RULES or plan['rule'] in LOOKUP_UNBOX_RULES:
             lookup = plan['rule'] in LOOKUP_UNBOX_RULES
-            interface = FUNCTION3 if lookup or dual else 'java/util/function/BiFunction'
+            interface = FUNCTION3 if lookup or dual or plan['rule'] == PUBLIC_FLOAT_PAIR_RULE else 'java/util/function/BiFunction'
             if not (_mixed_arguments(plan['rule'], plan['sam_arguments'], plan['instantiated_arguments'], args)
                     and plan['interface']['name'] == interface and not plan['captures']
                     and plan['sam_name'] == 'apply' and plan['sam_result'] == OBJECT
@@ -284,8 +297,8 @@ def conversion_shape(plan):
                 and plan['instantiated_result'] == plan['implementation_result']):
             return False
         adapters = unbox_adapters(plan)
-        primitives = [t for t in args if t in WRAPPERS] if dual else [
-            'Z' if plan['rule'] == PUBLIC_BOOLEAN_RULE else 'I']
+        # Two Float operands make separate calls to the same original method.
+        primitives = list(dict.fromkeys(args[i - 1] for i in unbox_arguments(plan)))
         return (len(adapters) == len(primitives)
                 and all(_valid_wrapper(plan, adapter, WRAPPERS[t])
                         for adapter, t in zip(adapters, primitives, strict=True))
@@ -323,6 +336,8 @@ def site(sources, host, constant, *, private=False, lookup=False):
                 reader = _lookup_first_int_site
             elif declared[1] == 'I':
                 reader = _lookup_mixed_site
+    elif not private and float_pair_reference(C.P.signature(descriptor)[0]):
+        reader = _float_pair_site
     elif not private and _boolean_integer_reference(C.P.signature(descriptor)[0]):
         reader = _boolean_int_site
     elif not private and not lookup and descriptor.startswith('(Z'):
@@ -337,7 +352,7 @@ def site(sources, host, constant, *, private=False, lookup=False):
             plan['constructor_unboxes'] = [_unbox(sources, host, *WRAPPERS[t])
                                            for t in plan['implementation_arguments'] if t in WRAPPERS]
         else:
-            primitive = 'Z' if plan['rule'] == PUBLIC_BOOLEAN_RULE else 'I'
+            primitive = plan['implementation_arguments'][unbox_arguments(plan)[0] - 1]
             plan['constructor_unbox'] = _unbox(sources, host, *WRAPPERS[primitive])
         require(conversion_shape(plan), 'Expected exact constructor adaptation')
     require(C.reference(plan['sam_result']) and C.reference(plan['instantiated_result'])

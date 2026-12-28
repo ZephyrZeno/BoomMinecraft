@@ -80,6 +80,38 @@ class FluentSetters(unittest.TestCase):
     def code(self, method):
         return method['code']
 
+    def void_method(self, arg='Lp/Id;', code='2a2bb50003b1'):
+        return dict(self.method('store', arg, code), descriptor=f'({arg})V')
+
+    def test_void_supported_arguments(self):
+        for arg, op in [('Lp/Id;', 43), ('[I', 43), ('Z', 27), ('I', 27), ('F', 35)]:
+            with self.subTest(arg=arg):
+                self.fields[0] = dict(name='value', descriptor=arg, access=2)
+                method = self.void_method(arg, f'2a{op:02x}b50001b1')
+                self.assertEqual(B.void_write(self, method), [
+                    dict(PC=2, field=self.member(1), value_PC=1, value_opcode=op)])
+                self.assertIsNone(B.writes(self, method))
+
+    def test_void_requires_exact_store_and_return(self):
+        for code in ('2a2bb500032ab0', '2a2bb50003b0', '2a2bb5000300b1', '2b2ab50003b1',
+                     '2a2bb30003b1', '2a1bb50003b1', '2a04b50001b1', '2a2bb500012a2bb50003b1'):
+            with self.subTest(code=code):
+                self.assertIsNone(B.void_write(self, self.void_method(code=code)))
+        self.assertIsNone(B.void_write(self, self.void_method('Ljava/lang/Object;')))
+        self.assertIsNone(B.void_write(self, self.methods[2]))
+
+    def test_void_rejects_unsafe_field_flags(self):
+        for access in (8, 16, 64):
+            self.fields[2]['access'] = access
+            self.assertIsNone(B.void_write(self, self.void_method()))
+
+    def test_void_rejects_special_methods_and_frames(self):
+        method = self.void_method()
+        for change in [dict(access=flag) for flag in (0, 9, 33, 257, 1025)] + [dict(name='<init>')]:
+            self.assertIsNone(B.void_write(self, dict(method, **change)))
+        for change in [dict(handlers=[{}]), dict(max_stack=3), dict(max_locals=1)]:
+            self.assertIsNone(B.void_write(self, dict(method, code=dict(method['code'], **change))))
+
     def group(self, limit=512):
         seed = dict(kind='bytecode', stop=self.stop, request=self.seed)
         return AUTO._group_methods(self.sources, self.selection, seed, None, limit)

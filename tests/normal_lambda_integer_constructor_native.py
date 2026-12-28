@@ -23,6 +23,7 @@ class Context(C.Structure):
 def _exercise(dll, record):
     contract = record['contract']
     boolean = contract['implementation_arguments'][0] == 'Z'
+    floating = contract['implementation_arguments'][:2] == ['F', 'F']
     constructor = contract['implementation_member']['method']
     unbox = contract['constructor_unbox']['member']['method']
     fields = {n: Q.in_dll(dll, 'test_' + n) for n in
@@ -49,7 +50,7 @@ def _exercise(dll, record):
         for key, value in [('count', 0), ('fail_event', fault), ('fail_kind', kind),
                            ('fail_pending', pending), ('alloc_index', 8)]:
             fields[key].value = value
-        result = invoke(2, ctx, (Q * 3)(closure, *cells))
+        result = invoke(2, ctx, (Q * (1 + len(cells)))(closure, *cells))
         assert ctx.depth == 3 and fields['count'].value < 64
         rows = [tuple(events[i * 4:i * 4 + 4]) for i in range(fields['count'].value)]
         return result, ctx, rows, cells
@@ -57,23 +58,30 @@ def _exercise(dll, record):
     vectors = [(-2147483648, 2147483647), (2147483647, -2147483648), (-1, 0), (0, -1), (73, 73)]
     if boolean:
         vectors = [(0, 17), (1, 17), (0xfffffffe, 19), (0xffffffff, 19)]
+    elif floating:
+        # Compare bit patterns directly, including signed zero, subnormals and NaN payloads.
+        vectors = [(0x00000000, 0x80000000, 1), (0xbf800000, 0x3fc00000, 2),
+                   (0x00000001, 0x807fffff, 3), (0x7f800000, 0xff800000, 4),
+                   (0x7fc12345, 0xffa00007, 5)]
     for values in vectors:
         result, ctx, rows, cells = call(values)
         assert ctx.kind == ctx.pending == 0
-        receivers = cells[:1] if boolean else cells
+        receivers = cells[:1] if boolean else cells[:2]
         assert [r[0] for r in rows if r[0] in (unbox, constructor)] == [unbox] * len(receivers) + [constructor]
         assert [r[1] for r in rows if r[0] == unbox] == receivers
         allocation, = [r[3] for r in rows if r[0] == peers.HELPERS['object_new']]
         assert result == allocation == observed[0] and result != fields['ctor_rax'].value
         expected = [values[0] & 1, cells[1]] if boolean else [Q(n).value for n in values]
-        assert observed[1:3] == expected
+        if floating:
+            expected = [values[0], values[1], cells[2]]
+        assert observed[1:1 + len(expected)] == expected
     reference = rows
-    for index in (0, 1):
-        result, ctx, rows, _ = call((1, 2), null=index)
-        if boolean and index == 1:
+    for index in range(len(vectors[0])):
+        result, ctx, rows, _ = call((1, 2, 3) if floating else (1, 2), null=index)
+        if (boolean and index == 1) or (floating and index == 2):
             assert result == observed[0] != 0 and ctx.kind == ctx.pending == 0
-            assert observed[1:3] == [1, 0]
-            assert [r[0] for r in rows if r[0] in (unbox, constructor)] == [unbox, constructor]
+            assert observed[1:index + 2] == ([1, 2, 0] if floating else [1, 0])
+            assert [r[0] for r in rows if r[0] in (unbox, constructor)] == [unbox] * index + [constructor]
             continue
         assert result == 0 and ctx.kind == 4 and ctx.pending == 0
         assert [r[0] for r in rows if r[0] in (unbox, constructor)] == [unbox] * index
@@ -84,13 +92,17 @@ def _exercise(dll, record):
         if row[0] in (peers.HELPERS['heap_contains'], peers.HELPERS['trace_leave']):
             continue
         for kind, pending in [(13, 0), (0, 0xabcdef)]:
-            result, ctx, rows, _ = call((9, -11), fault=step, kind=kind, pending=pending)
+            result, ctx, rows, _ = call(vectors[-1], fault=step, kind=kind, pending=pending)
             assert result == 0 and (ctx.kind, ctx.pending) == (kind, pending)
             assert (ctx.pc, ctx.method) == (0xabcdef, 0x12345678)
             assert [r[0] for r in rows[:step]] == [r[0] for r in reference[:step]]
             assert all(r[0] == peers.HELPERS['trace_leave'] for r in rows[step:])
             faults += 1
     assert faults >= 10
+    if floating:
+        return dict(float_bit_pairs=len(vectors), null_wrappers_rejected=2, null_reference_forwarded=True,
+                    exceptional_exits=faults, generated_code_executed=True,
+                    original_callees_executed=False, full_game_ready=False)
     if boolean:
         return dict(boolean_reference_pairs=len(vectors), null_wrapper_rejected=True, null_reference_forwarded=True,
                     exceptional_exits=faults, generated_code_executed=True,
@@ -106,7 +118,7 @@ def run(record, code, bank, directory, tools):
     from _ctypes import FreeLibrary
     assert Path(directory).resolve().is_relative_to(peers.ROOT / '.boom')
     args = record['contract']['implementation_arguments']
-    assert args == ['I', 'I'] or (len(args) == 2 and args[0] == 'Z' and args[1].startswith(('L', '[')))
+    assert (args == ['I', 'I'] or (args[:-1] in (['Z'], ['F', 'F']) and args[-1].startswith(('L', '['))))
     assert record['contract']['sam_name'] == 'apply' and not record['contract']['captures']
     for unit in (code, bank):
         assert unit['complete_COFF_equal']

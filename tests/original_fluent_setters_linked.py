@@ -1,5 +1,6 @@
 """Negative and positive checks for linked Win64 setter instructions."""
 from importlib.util import module_from_spec, spec_from_file_location
+from hashlib import sha256
 from pathlib import Path
 import struct
 from types import SimpleNamespace
@@ -37,6 +38,50 @@ class SetterReceivers(unittest.TestCase):
 
     def bind(self):
         return V.bind_receivers(self.method, self.site, self.rows, self.receivers, self.sources, self.layouts)
+
+    def void_case(self):
+        owner = self.sources.classes[0]
+        owner['method_ids'] = [5]
+        self.sources.lookup = lambda loader, name: owner
+        raw = owner['raw']
+        raw.methods = [dict(name='set', descriptor='(Z)V', access=1)]
+        body = bytes.fromhex('2a1bb50001b1')
+        raw.code = lambda decl: dict(bytes=body, handlers=[], max_stack=2, max_locals=2)
+        raw.member = lambda index: self.site['field']
+        self.method.update(raw.methods[0], Class_SHA256=owner['origin']['sha256'], declared_slot=0,
+                           max_stack=2, max_locals=2, original_handlers=[], emitted_PCs=[0, 1, 2, 5],
+                           Code_hex=body.hex(), Code_SHA256=sha256(body).hexdigest())
+        record = dict(id=6, declaring_class=0, declaring_field=0, storage_bytes=1,
+                      reference=False, rows=self.rows)
+        return lambda: V.project_void(self.sources, self.method, self.layouts, [record], [1])
+
+    def test_void_project_inherited_offset(self):
+        plan = self.void_case()()
+        self.assertEqual(plan['fields'][0]['rows'], self.rows)
+        self.assertEqual(plan['fields'][0]['label'], 'boom_field_map6')
+        self.assertEqual(plan['writes'][0]['value_opcode'], 27)
+
+    def test_void_replay_validates_original_code(self):
+        project = self.void_case()
+        for change in (dict(UID=9), dict(Code_SHA256='1' * 64), dict(descriptor='(I)V'),
+                       dict(max_locals=3), dict(emitted_PCs=[0, 1, 2, 4])):
+            original = self.method.copy()
+            self.method.update(change)
+            with self.assertRaises(ValueError):
+                project()
+            self.method = original
+
+    def test_void_rejects_missing_dispatch_receiver(self):
+        project = self.void_case()
+        self.rows.pop()
+        with self.assertRaises(ValueError):
+            project()
+
+    def test_void_rejects_transformed_receiver(self):
+        project = self.void_case()
+        self.sources.classes[1]['origin']['transformed'] = True
+        with self.assertRaises(ValueError):
+            project()
 
     def test_distinct_offsets(self):
         self.assertEqual(self.bind(), dict(self.site, rows=self.rows))
@@ -80,6 +125,24 @@ class SetterReceivers(unittest.TestCase):
 
 
 class LinkedSetters(unittest.TestCase):
+    def test_void_return_jumps_over_exception(self):
+        trace = bytes.fromhex('c78424 f8000000 05000000')
+        save = bytes.fromhex('48898424 10010000')
+        for branch in ('33c0 eb0c', '33c0 e90c000000'):
+            start = trace + bytes.fromhex(branch)
+            V._void_return(start + bytes(12) + save, 0, len(start))
+
+    def test_void_rejects_wrong_exit(self):
+        trace = bytes.fromhex('c78424 f8000000 05000000')
+        save = bytes.fromhex('48898424 10010000')
+        for branch in ('33c0 eb0b', '33c0 e90d000000', '33c9 eb0c', 'eb0c', '33c0 90 eb0c'):
+            start = trace + bytes.fromhex(branch)
+            with self.assertRaises(ValueError):
+                V._void_return(start + bytes(12) + save, 0, len(start))
+        start = trace + bytes.fromhex('33c0 eb0c')
+        with self.assertRaises(ValueError):
+            V._void_return(start + bytes(12) + save[:4], 0, len(start))
+
     def setUp(self):
         self.site = dict(field=dict(descriptor='Z'), storage_bytes=1, reference=False, PC=2)
         self.start = bytes.fromhex('488b8c24c8000000 488b542430 e801000000 4c8b542430 41833a00 7412'

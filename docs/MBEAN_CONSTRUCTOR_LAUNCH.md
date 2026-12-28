@@ -1,5 +1,21 @@
 # 原生服务端启动记录
 
+## 蜡烛方块已完成初始化，当前停在紫水晶簇（v1522）
+
+三次无账号 `nogui` 运行都越过了 fastutil 的诊断 134861，继续执行到 `Blocks.<clinit>` 字节码偏移 35,675。随后，`AmethystClusterBlock.<clinit>` 在偏移 45 创建构造器回调时触发诊断 133640。三次分别有 4,111、4,112、4,112 个类就绪，退出码均为 86。`Main` 已进入，尚未正常返回。服务端未就绪，未创建世界。
+
+### 已链接到服务端的改动
+
+[字段写入识别](../scripts/original-fluent-setter-batch.py)和[链接后校验](../scripts/original-fluent-setters-linked.py)现在可以核对单参数、无返回值的实例字段写入。`AbstractInt2ObjectFunction.defaultReturnValue(Object)` 已使用原始字节码生成的汇编。校验覆盖接口分派表的 18 条记录、其中指向该方法的 12 种接收类型，以及字段映射中的全部 20 个布局。正常路径写入引用并返回，解析失败时保留原方法和字节码位置。
+
+重新按原始方法哈希、可执行代码和栈展开记录统计，已链接 119,221 个原始 Java 方法，其中原版服务端 11,335 个，依赖库 37,758 个，JDK 70,128 个。原版服务端 55,392 个带字节码的方法中，覆盖率约为 **20.5%**。该比例仅衡量服务端方法覆盖。
+
+### 尚未链接到服务端的改动
+
+自动翻译器从三份运行记录中识别出 `Function3` 构造器引用。[新规则](../scripts/normal-lambda-reference-constructor-source.py)将两个 `Float` 分别拆箱，保留第三个引用参数，再调用公开的 `(float, float, 引用)` 构造器。两份独立汇编的目标文件中，[两次拆箱和构造器调用](../scripts/original-reference-constructor-linked.py)的机器码偏移均为 684、977、1,294。
+
+[隔离测试](../tests/normal_lambda_integer_constructor_native.py)执行了生成的汇编回调，使用测试替身模拟运行时和 Java 被调方法。5 组浮点位模式、两个拆箱位置的空值、第三个参数为空以及 20 条异常路径均通过。另有 7,721 项回归测试通过。下一步将该回调接入服务端的类、分派表和运行时元数据，再复跑原版入口。
+
 ## 蜡烛亮度回调已创建，下一处停点在 fastutil（v1521）
 
 三次无账号 `nogui` 运行都通过了 `CandleBlock.<clinit>` 偏移 29 的回调创建。随后，`CandleBlock.lambda$static$1` 在偏移 12 调用 `Int2ObjectMap.defaultReturnValue(Object)`，触发诊断 134861。三次分别有 4,095、4,095、4,097 个类就绪，退出码均为 86。原版 `Main` 尚未正常返回，服务端未就绪，未创建世界。

@@ -1,4 +1,4 @@
-"""Check public constructor references with a boolean, a reference and an optional int."""
+"""Check public constructor references with mixed primitive and reference parameters."""
 from itertools import permutations
 from types import SimpleNamespace
 import unittest
@@ -44,6 +44,74 @@ def mixed_factory(args=('Z', 'I', REFERENCE)):
     plan['implementation_member'].update(access=1, descriptor=descriptor)
     plan['invocation'].update(declared_arguments=list(args), effective_arguments=[VALUE, *args])
     return plan
+
+
+def float_pair_factory():
+    plan = fixture(3)
+    del plan['private_access']
+    args = ['F', 'F', REFERENCE]
+    descriptor = '(' + ''.join(args) + ')V'
+    plan.update(rule=F.PUBLIC_FLOAT_PAIR_RULE, access_proof=F.PUBLIC_ACCESS,
+                factory_descriptor='()L' + F.FUNCTION3 + ';',
+                instantiated_arguments=[F.FLOAT, F.FLOAT, REFERENCE], implementation_arguments=args,
+                instantiated_descriptor='(' + F.FLOAT * 2 + REFERENCE + ')' + VALUE)
+    plan['interface']['name'] = F.FUNCTION3
+    plan['implementation']['descriptor'] = descriptor
+    plan['implementation_member'].update(access=1, descriptor=descriptor)
+    plan['invocation'].update(declared_arguments=args, effective_arguments=[VALUE, *args])
+    plan['constructor_unbox']['member'].update(owner='java/lang/Float', name='floatValue', descriptor='()F')
+    return plan
+
+
+class FloatPairConstructor(unittest.TestCase):
+    def test_one_wrapper_dependency_two_calls(self):
+        plan = float_pair_factory()
+        self.assertTrue(CAP.reference_constructor(plan))
+        self.assertEqual(ENTRY.retained_methods(plan), [23, 11])
+        self.assertEqual(list(F.unbox_calls(plan)), [1, 2])
+        blob = F.generated_class(plan)
+        self.assertTrue(R.semantics(blob, plan)['verified'])
+        raw = F.C.I.Source(blob)
+        code = raw.code(raw.methods[2])['bytes']
+        calls = [raw.member(op['operand']['Constant']) for op in F.C.I.stream(code) if op['opcode'] == 182]
+        self.assertEqual([(m['owner'], m['name'], m['descriptor']) for m in calls],
+                         [('java/lang/Float', 'floatValue', '()F')] * 2)
+
+    def test_reject_other_shapes_and_loaders(self):
+        for key, value in [('captures', [VALUE]), ('interface', dict(name='other/Function3')),
+                           ('instantiated_arguments', [F.INTEGER, F.FLOAT, REFERENCE]),
+                           ('implementation_arguments', ['F', REFERENCE, 'F']),
+                           ('implementation_arguments', ['Z', 'I', 'F']),
+                           ('sam_arguments', [F.OBJECT, F.FLOAT, F.OBJECT])]:
+            plan = float_pair_factory()
+            plan[key] = value
+            self.assertFalse(CAP.reference_constructor(plan), key)
+        for change in (dict(loader='app'), dict(name='intValue'), dict(descriptor='()D')):
+            plan = float_pair_factory()
+            plan['constructor_unbox']['member'].update(change)
+            self.assertRaises(F.C.Deferred, F.generated_class, plan)
+        self.assertFalse(F._boolean_integer_reference(['Z', 'I', 'F']))
+
+    def test_preserve_raw_float_bits_and_distinct_slots(self):
+        plan = float_pair_factory()
+        raw = F.C.I.Source(F.generated_class(plan))
+        wrapper = plan['constructor_unbox']['member']
+        calls = [wrapper, wrapper, plan['implementation_member']]
+        classes = {m['owner']: dict(id=m['class_id'], name=m['owner'], access=17) for m in calls}
+        classes['sample/Options'] = dict(id=8, name='sample/Options', access=1)
+        sources = SimpleNamespace(lookup=lambda loader, name: classes[name],
+                                  ty=lambda loader, desc: classes[desc[1:-1]])
+        with patch.object(F.C, 'source_member', side_effect=calls):
+            code, proof = ASM.lower(dict(contract=plan, methods=[{}, {}, dict(id=42)]),
+                                    sources, raw, raw.code(raw.methods[2])['bytes'])
+        self.assertEqual([r['original_member'] for r in proof['original_calls']], calls)
+        self.assertEqual(code.count(' call boom_m11\n'), 2)
+        self.assertEqual(code.count(' mov eax,eax\n'), 2)
+        for i in range(2):
+            slot = f'QWORD PTR [rsp+{368 + 8 * i}]'
+            self.assertIn(f' cmp {slot},0\n je lambda_m42_null', code)
+            self.assertIn(f' mov eax,eax\n mov {slot},rax', code)
+            self.assertIn(f' mov rax,{slot}\n mov QWORD PTR [rsp+{72 + 8 * i}],rax', code)
 
 
 class MixedConstructor(unittest.TestCase):

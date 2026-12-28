@@ -84,9 +84,9 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
     descriptor = target.get('descriptor', '')
     boolean = descriptor.startswith('(Z')
     declared = SOURCE.F.C.P.signature(descriptor)[0] if descriptor else []
-    mixed = (len(declared) == 3 and declared.count('Z') == declared.count('I') == 1
-             and any(SOURCE.C.reference(arg) for arg in declared))
-    positions = [i for i, arg in enumerate(declared, 1) if arg in ('Z', 'I')]
+    float_pair = SOURCE.F.float_pair_reference(declared)
+    mixed = float_pair or SOURCE.F._boolean_integer_reference(declared)
+    positions = [i for i, arg in enumerate(declared, 1) if arg in SOURCE.F.WRAPPERS]
     int_first = (len(declared) == 3 and declared[0] == 'I'
                  and all(SOURCE.C.reference(arg) for arg in declared[1:]))
     ref_int = (len(declared) in (2, 3) and SOURCE.C.reference(declared[0]) and declared[1] == 'I'
@@ -141,10 +141,12 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             if mixed:
                 require(len(unboxed) < len(positions) and argc == positions[len(unboxed)],
                         'Unexpected mixed constructor conversion position')
-                expected = (('java/lang/Boolean', 'booleanValue', '()Z') if declared[argc - 1] == 'Z'
-                            else ('java/lang/Integer', 'intValue', '()I'))
+                expected = SOURCE.F.WRAPPERS[declared[argc - 1]]
                 require((operand['owner'], operand['name'], operand['descriptor']) == expected,
                         'Wrong mixed constructor conversion')
+                if float_pair and unboxed:
+                    require(operand['method'] == unboxed[0]['method'] and casts[0]['type_id'] == operand['class_id'],
+                            'Both float operands must use the same original wrapper')
             elif int_first or ref_int:
                 require(argc == (1 if int_first else 2) and not unboxed
                         and operand.get('owner') == 'java/lang/Integer'
@@ -164,8 +166,9 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             call = r.relative('e8', 'boom_m' + str(operand['method']))
             r.guards(failures)
             r.guards(failures)
-            is_boolean = declared[argc - 1] == 'Z' if mixed else boolean
-            r.expect(bytes.fromhex('83e001' if is_boolean else '4863c0') + _slot('48898424', cell))
+            primitive = declared[argc - 1] if mixed else ('Z' if boolean else 'I')
+            conversion = {'Z': '83e001', 'I': '4863c0', 'F': '8bc0'}[primitive]
+            r.expect(bytes.fromhex(conversion) + _slot('48898424', cell))
             unboxed.append(dict(PC=pc, argument=argc, method=operand['method'], call_RVA=call))
         elif opcode == 183:
             if descriptor:
