@@ -5,6 +5,8 @@
 ; Header128 includes an in-budget GC worklist. Blocks: span0, flags8, refs12,
 ; payloadBytes16, type24; data32. References occupy the first refs*8 payload bytes.
 ; Reserved header96/104/112/120 hold the monitor registry/lock/outstanding/free list.
+; Header32/40 describe worklist storage in QWORDs. Each QWORD holds two
+; DWORD block offsets from the heap base. Java references stay pointer-sized.
 option casemap:none
 EXTERN VirtualAlloc:PROC
 EXTERN VirtualFree:PROC
@@ -115,9 +117,11 @@ boom_heap_create PROC FRAME
     mov rax, rcx
     sub rax, 128
     xor edx, edx
-    mov ecx, 5
+    ; At most one mark per 32-byte minimum block. Reserve four bytes per
+    ; block, so the object arena can use 8/9 of the space after the header.
+    mov ecx, 9
     div rcx
-    shl rax, 2
+    shl rax, 3
     and rax, -16
     mov rsi, rax
     xor ecx, ecx
@@ -295,10 +299,15 @@ heap_mark PROC
     test DWORD PTR [rdx+8], 2
     jnz heap_mark_ok
     mov r10, QWORD PTR [r8]
-    cmp r10, QWORD PTR [rcx+40]
+    mov rax, r10
+    shr rax, 1
+    cmp rax, QWORD PTR [rcx+40]
     jae heap_mark_invalid
     mov r11, QWORD PTR [rcx+32]
-    mov QWORD PTR [r11+r10*8], rdx
+    ; The validated block lies within the 1 GiB allocation.
+    mov rax, rdx
+    sub rax, rcx
+    mov DWORD PTR [r11+r10*4], eax
     inc QWORD PTR [r8]
     or DWORD PTR [rdx+8], 2
 heap_mark_ok:
@@ -379,7 +388,8 @@ heap_next_object:
     cmp r14, QWORD PTR [rsp+32]
     jae heap_sweep_start
     mov rax, QWORD PTR [rbx+32]
-    mov r13, QWORD PTR [rax+r14*8]
+    mov r13d, DWORD PTR [rax+r14*4]
+    add r13, rbx
     xor r15d, r15d
 heap_next_reference:
     cmp r15d, DWORD PTR [r13+12]

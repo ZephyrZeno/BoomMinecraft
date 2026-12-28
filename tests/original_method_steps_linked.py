@@ -108,6 +108,51 @@ class MethodSteps(unittest.TestCase):
     def qualify(self, coff):
         return M.qualify_relocations(coff, dict(UID=12, emitted_PCs=self.pcs), self.asm, self.calls)
 
+    def local_fixture(self, forward=False):
+        self.calls[1]['label'] = 'allocate'
+        coff, relocs, code = self.object_fixture()
+        dest = len(code) - 5 if forward else 0
+        label = 'boom_m13' if forward else 'boom_m11'
+        coff.public[label] = (label, dest, 1, 32, 2)
+        self.calls[1]['label'] = label
+        at = relocs.pop(2)[0]
+        struct.pack_into('<i', code, at, dest - at - 4)
+        return coff, relocs, code, at
+
+    def qualify_local(self, coff):
+        return M.qualify_relocations(coff, dict(UID=12, emitted_PCs=self.pcs), self.asm, self.calls,
+                                      local_targets={self.calls[1]['label']})
+
+    def test_grouped_forward_and_backward_calls_among_imports(self):
+        for forward in (False, True):
+            coff, _, _, _ = self.local_fixture(forward)
+            self.assertEqual([r['body_offset'] + 256 for r in self.qualify_local(coff)], self.call_sites)
+            self.assertRaises(ValueError, self.qualify, coff)
+
+    def test_grouped_call_must_reach_exact_entry(self):
+        coff, _, code, at = self.local_fixture()
+        code[at] ^= 1
+        self.assertRaises(ValueError, self.qualify_local, coff)
+
+    def test_grouped_call_rejects_jump_and_overlapping_relocation(self):
+        coff, relocs, code, at = self.local_fixture()
+        code[at - 1] = 0xe9
+        self.assertRaises(ValueError, self.qualify_local, coff)
+        code[at - 1] = 0xe8
+        relocs.append((at + 3, 4, 4, ('unrelated', 0, 0, 32, 2)))
+        self.assertRaises(ValueError, self.qualify_local, coff)
+
+    def test_grouped_entry_must_be_public_code_in_same_section(self):
+        coff, _, _, _ = self.local_fixture()
+        for fields in [(2, 32, 2), (1, 0, 2), (1, 32, 3)]:
+            coff.public['boom_m11'] = ('boom_m11', 0, *fields)
+            self.assertRaises(ValueError, self.qualify_local, coff)
+
+    def test_grouped_call_cannot_use_an_import_instead(self):
+        coff, _, _ = self.object_fixture()
+        coff.public['allocate'] = ('allocate', 0, 1, 32, 2)
+        self.assertRaises(ValueError, self.qualify_local, coff)
+
     def test_object_calls_survive_linking(self):
         coff, _, _ = self.object_fixture()
         self.calls = self.qualify(coff)

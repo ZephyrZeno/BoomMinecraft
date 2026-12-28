@@ -30,7 +30,9 @@ def project_replayed(sources, previous, methods, selection, request, factory):
 
     A single implementation can invoke an inherited virtual method and then
     call a final class directly. Only a fresh member lookup can distinguish
-    these two uses of invokevirtual. The request alone cannot authorize either.
+    these two uses of invokevirtual. A static call may also introduce a new
+    method in the same batch. Verify its Code and its path from a factory
+    before using its local symbol.
     """
     old = previous['selected_methods']
     require(previous['dispatch_rows_pruned'] is False and methods
@@ -43,6 +45,23 @@ def project_replayed(sources, previous, methods, selection, request, factory):
             require(key in old and selection['selected_methods'].get(key) == old[key],
                     'Replayed callback target changed')
     return _project(methods, selection, request, factory, {}, sources=sources, resolved=calls)
+
+
+def _static_closure(implementations, calls):
+    """Follow replayed invokestatic edges, including shared and recursive helpers."""
+    children = {}
+    for call in calls:
+        if call['kind'] == 'original-code':
+            require(call['opcode'] == 184, 'Expected a static callback dependency')
+            children.setdefault(call['caller'], set()).add(call['target'])
+    reached = set(implementations)
+    pending = list(reached)
+    while pending:
+        for target in children.get(pending.pop(), ()):
+            if target not in reached:
+                reached.add(target)
+                pending.append(target)
+    return reached
 
 
 def project_retained(methods, previous, selection, request, factory, machine, *, code, constraints):
@@ -125,10 +144,16 @@ def project_concat(sources, methods, previous, selection, request, factory, delt
 def _project(methods, selection, request, factory, concat, *, sources=None, resolved=None):
     ids = [method['UID'] for method in methods]
     edges = factory['edges']
-    require(ids and len(ids) == len(set(ids)) and ids == request['implementation_ids']
+    roots = request['implementation_ids']
+    require(roots and len(set(roots)) == len(roots) and len(ids) == len(set(ids))
             and len(edges) == 3 * len(factory['receivers'])
-            and {target for _, target in edges[2::3]} == set(ids),
+            and {target for _, target in edges[2::3]} == set(roots),
             'Factory implementations differ from the original batch')
+    if resolved is None:
+        require(ids == roots, 'Additional callback bodies require source replay')
+    else:
+        require(_static_closure(roots, resolved) == set(ids),
+                'Missing or unreachable static callback dependency')
     require(not request['deferred_UIDs'] and request['dispatch_rows_pruned'] is False
             and selection['dispatch_rows_pruned'] is False, 'Incomplete invocation inventory')
     selected = selection['selected_methods']
@@ -191,7 +216,9 @@ def _project(methods, selection, request, factory, concat, *, sources=None, reso
             label = f'boom_m{target}'
             callee = selected[str(target)]
             member = op['member']
-            require(op['kind'] == 'selected' and callee['class_id'] == op['defining_class']
+            local = resolved is not None and opcode == 184 and target in ids
+            require(op['kind'] == ('original-code' if local else 'selected')
+                    and callee['class_id'] == op['defining_class']
                     and (callee['name'], callee['descriptor']) == (member['name'], member['descriptor']),
                     'Direct target differs from the selected declaration')
             if op.get('inherited_final'):
@@ -235,10 +262,11 @@ def qualify_call_offsets(plan, methods, *, originals, packed, guarded):
     require([(r['caller'], r['PC']) for r in plan['steps']] == expected,
             'Missing or reordered callback invocation')
 
-    def offsets(pair, method, rows):
+    def offsets(pair, method, rows, group):
         assembly, actual, canonical = pair
-        left = STEPS.qualify_relocations(actual, method, assembly, rows)
-        right = STEPS.qualify_relocations(canonical, method, assembly, rows)
+        local = {r['label'] for r in rows if r.get('target') in group and r['label'] == f"boom_m{r['target']}"}
+        left = STEPS.qualify_relocations(actual, method, assembly, rows, local_targets=local)
+        right = STEPS.qualify_relocations(canonical, method, assembly, rows, local_targets=local)
         require(left == right, 'Callback call offsets differ between paired objects')
         return left
 
@@ -247,10 +275,10 @@ def qualify_call_offsets(plan, methods, *, originals, packed, guarded):
         rows = [r for r in plan['steps'] if r['caller'] == uid]
         if not rows:
             continue
-        before = offsets(originals[uid], method, rows)
-        require(before == offsets(packed, method, rows), 'Packing moved a callback call')
+        before = offsets(originals[uid], method, rows, {uid})
+        require(before == offsets(packed, method, rows, by_uid), 'Packing moved a callback call')
         raw.extend(before)
-        final.extend(offsets(guarded, method, rows))
+        final.extend(offsets(guarded, method, rows, by_uid))
     return dict(plan, steps=final, original_steps=raw)
 
 

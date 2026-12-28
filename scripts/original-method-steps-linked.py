@@ -34,8 +34,8 @@ def _trace(body, uid, pcs, assembly):
     return {a[0]: (b[0], a[2], b[1]) for a, b in zip(found, found[1:])}
 
 
-def qualify_relocations(coff, method, assembly, plan):
-    """Bind every use of the requested external callees to an x64 call in the caller's COFF body."""
+def qualify_relocations(coff, method, assembly, plan, *, local_targets=()):
+    """Bind external REL32 calls and explicitly grouped same-section calls to their PCs."""
     uid = method['UID']
     name = f'boom_m{uid}_body'
     symbol = coff.public.get(name)
@@ -51,24 +51,46 @@ def qualify_relocations(coff, method, assembly, plan):
     require(len(body) == end - start, 'Truncated caller code')
     spans = _trace(body, uid, method['emitted_PCs'], assembly)
     wanted = {row['label'] for row in plan}
+    # ML64 resolves calls within one section while assembling a batch. Only
+    # accept these for named entries of methods proven to belong to the group.
+    local = {}
+    for label in wanted.intersection(local_targets):
+        entry = coff.public.get(label)
+        require(entry and entry[0] == label and entry[2:5] == (symbol[2], 32, 2)
+                and 0 <= entry[1] < section['size'] and not start <= entry[1] < end
+                and entry[1] not in local, 'Invalid local callee entry')
+        local[entry[1]] = label
     calls = []
+    relocated = []
     for at, kind, width, target in coff.relocations(section):
+        if local and at < end and at + width > start:
+            relocated.append((at - start, at - start + width))
         if not start <= at < end or target[0] not in wanted:
             continue
         offset = at - start - 1
-        require(kind == 4 and width == 4 and target[1:3] == (0, 0) and target[4] == 2
+        require(target[0] not in local_targets and kind == 4 and width == 4
+                and target[1:3] == (0, 0) and target[4] == 2
                 and 0 <= offset <= len(body) - 5 and body[offset:offset + 5] == b'\xe8\0\0\0\0',
                 'Expected an external AMD64 REL32 call without an addend')
         calls.append((offset, target[0]))
-    require(len(calls) == len(plan), 'Wrong number of external calls in the caller')
+    if local:
+        for offset in range(len(body) - 4):
+            if body[offset] != 0xe8:
+                continue
+            dest = start + offset + 5 + struct.unpack_from('<i', body, offset + 1)[0]
+            if dest in local:
+                require(all(hi <= offset or lo >= offset + 5 for lo, hi in relocated),
+                        'Relocation overlaps a local call')
+                calls.append((offset, local[dest]))
+    require(len(calls) == len(plan), 'Wrong number of calls in the caller')
     result = []
     for row, (offset, label) in zip(plan, sorted(calls), strict=True):
         require(row['caller'] == uid and row['PC'] in spans and row['label'] == label,
-                'Unexpected caller or external target')
+                'Unexpected caller or call target')
         successor, lo, hi = spans[row['PC']]
         require(row['end_PC'] == successor and lo <= offset and offset + 5 <= hi
                 and (not result or result[-1]['body_offset'] + 5 <= offset),
-                'External call outside its bytecode interval')
+                'Call outside its bytecode interval')
         result.append(dict(row, body_offset=offset))
     return result
 

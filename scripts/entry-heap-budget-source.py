@@ -130,12 +130,17 @@ def verify_linked(image, symbols, budget):
 
 
 def decode(raw, budget):
+    _check_budget(budget)
     require(len(raw) == 112, 'Incomplete entry heap receipt')
     magic, version, length, requested, *values = struct.unpack('<4I6Q12I', raw)
     require((magic, version, length, requested) == (0x50454842, 1, 112, budget),
             'Unrecognized entry heap receipt or different requested capacity')
     capacity, allocated, live, peak, collections, freed = values[:6]
-    require(capacity == ((budget - 128) // 5 * 4 & ~15) and live * 32 <= allocated <= peak <= capacity
+    # The receipt records the actual arena size. Keep the previous pointer
+    # worklist readable alongside the packed offset layout.
+    payload = budget - 128
+    capacities = (payload // 5 * 4 & ~15, payload // 9 * 8 & ~15)
+    require(capacity in capacities and live * 32 <= allocated <= peak <= capacity
             and values[-1] == 0, 'Invalid heap counters or reserved field')
     return dict(budget=budget, capacity=capacity, allocated=allocated, remaining=capacity - allocated, live=live,
                 peak=peak, collections=collections, freed=freed, kind=values[6], PC=values[7], UID=values[8],

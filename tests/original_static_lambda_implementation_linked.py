@@ -302,6 +302,82 @@ class ReplayedCallback(unittest.TestCase):
         self.assertRaises(ValueError, self.project)
 
 
+class StaticDependencies(unittest.TestCase):
+    def setUp(self):
+        self.classes, self.files, self.methods = [], {}, []
+        selected = {}
+        # The helper is shared by two call sites. Its UID precedes the factory target.
+        for name, uid, targets in [('Host', 30, ['Helper', 'Helper']), ('Helper', 10, ['Bridge']),
+                                   ('Bridge', 20, ['Ready']), ('Ready', 40, []), ('Other', 50, ['Other'])]:
+            cid = len(self.classes)
+            code = bytes.fromhex('b80001' * len(targets) + 'b1')
+            origin = dict(loader='vanilla-application', sha256=sha256(name.encode()).hexdigest())
+            member = dict(name='run', descriptor='()V')
+            refs = {1: dict(member, owner=targets[0], interface=False)} if targets else {}
+            self.classes.append(dict(id=cid, name=name, origin=origin, access=1, method_ids=[uid]))
+            self.files[name] = SimpleNamespace(name=name, access=1, parent=None, methods=[dict(member, access=9)],
+                                               member=refs.__getitem__, code=lambda _, b=code: dict(bytes=b))
+            digest = sha256(code).hexdigest()
+            selected[str(uid)] = dict(member, class_id=cid, source_sha256=origin['sha256'], code_sha256=digest)
+            self.methods.append(dict(member, UID=uid, Class=cid, access=9, Class_SHA256=origin['sha256'],
+                                     Code_hex=code.hex(), Code_SHA256=digest, bindings=[],
+                                     emitted_PCs=list(range(0, len(code), 3))))
+        self.previous = dict(selected_methods={'40': selected['40']}, dispatch_rows_pruned=False)
+        self.current = dict(selected_methods=deepcopy(selected), dispatch_rows_pruned=False)
+        self.factory = dict(receivers=[5], edges=[[60, 9], [61, 60], [62, 30]])
+        self.orphan = self.methods.pop()
+        self.methods.pop()  # Already installed.
+        self.methods.sort(key=lambda m: m['UID'])
+        self.request = self.walk([0])
+
+    def raw(self, cls):
+        return self.files[cls['name']]
+
+    def lookup(self, loader, name):
+        return next((c for c in self.classes if c['name'] == name and c['origin']['loader'] == loader), None)
+
+    def walk(self, classes):
+        source = M.CALLS.SOURCE
+        roots = [source._method(self, self.classes[i], 0, self.previous['selected_methods'])[0] for i in classes]
+        return dict(source.discover_roots(self, self.previous, roots), implementation_ids=[30],
+                    inherited_final_calls=[], dispatch_rows_pruned=False)
+
+    def project(self):
+        return M.project_replayed(self, self.previous, self.methods, self.current, self.request, self.factory)
+
+    def test_nested_calls_keep_original_positions_and_one_factory_target(self):
+        plan = self.project()
+        self.assertIsNone(plan['dispatch'])
+        self.assertEqual([(s['caller'], s['PC'], s['label']) for s in plan['steps']],
+                         [(10, 0, 'boom_m20'), (20, 0, 'boom_m40'), (30, 0, 'boom_m10'), (30, 3, 'boom_m10')])
+        self.assertEqual([b['UID'] for b in plan['bodies']], [10, 20, 30])
+
+    def test_plain_request_cannot_add_helpers(self):
+        self.assertRaises(ValueError, M.project, self.methods, self.current, self.request, self.factory)
+
+    def test_unreachable_cycle_fails_even_with_replayed_code(self):
+        self.methods.append(self.orphan)
+        self.request = self.walk([0, 4])
+        with self.assertRaisesRegex(ValueError, 'unreachable'):
+            self.project()
+
+    def test_missing_helper_is_not_an_external_import(self):
+        self.methods.pop(0)
+        self.assertRaises(ValueError, self.project)
+
+    def test_forged_local_target_fails(self):
+        self.request['calls'][0]['target'] = 20
+        self.assertRaises(ValueError, self.project)
+
+    def test_changed_helper_selection_fails(self):
+        self.current['selected_methods']['10']['code_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.project)
+
+    def test_changed_external_target_fails(self):
+        self.current['selected_methods']['40']['source_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.project)
+
+
 class StaticLeaf(unittest.TestCase):
     def setUp(self):
         from original_mixed_call_path import StaticEntry

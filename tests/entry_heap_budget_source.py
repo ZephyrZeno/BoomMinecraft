@@ -78,6 +78,26 @@ class HeapProfile(unittest.TestCase):
         self.assertEqual(result['Main'], [1, 1, 0])
         self.assertEqual(result['remaining'], self.capacity - 2048)
 
+    def test_offset_worklist_fits_every_minimum_block(self):
+        for budget in [4096 * n for n in range(1, 19)] + [1 << 30]:
+            with self.subTest(budget=budget):
+                capacity = ((budget - 128) // 9 * 8) & ~15
+                slots = (budget - 128 - capacity) // 8 * 2
+                self.assertGreaterEqual(slots, capacity // 32)
+                row = self.counters.copy()
+                row[3:8] = [budget, capacity, capacity, capacity // 32, capacity]
+                result = M.decode(struct.pack('<4I6Q12I', *row), budget)
+                self.assertEqual(result['remaining'], 0)
+                self.assertGreater(result['capacity'], (budget - 128) // 5 * 4)
+
+    def test_offset_worklist_rejects_shifted_boundary_and_overflow(self):
+        capacity = ((BUDGET - 128) // 9 * 8) & ~15
+        for boundary, used in [(capacity - 16, 0), (capacity + 16, 0), (capacity, capacity + 16)]:
+            row = self.counters.copy()
+            row[4:8] = [boundary, used, 0, used]
+            with self.subTest(boundary=boundary, used=used), self.assertRaises(ValueError):
+                M.decode(struct.pack('<4I6Q12I', *row), BUDGET)
+
     def test_invalid_receipts(self):
         for index, value in [(0, 0), (1, 2), (2, 108), (3, BUDGET // 2), (4, self.capacity - 1),
                              (5, 4200), (6, 65), (7, self.capacity + 1), (-1, 1)]:
