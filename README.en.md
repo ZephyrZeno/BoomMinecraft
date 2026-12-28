@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · The server now creates the light block callback and stops at the slab light occlusion check in account-free runs.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · Account-free server runs now pass the slab light occlusion check and stop while creating a shulker box callback.
 
 ## Documentation (Chinese)
 

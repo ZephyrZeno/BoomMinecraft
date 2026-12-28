@@ -147,6 +147,30 @@ def _check_providers(request, machine, methods, provided):
     return sorted(entries)
 
 
+def _replayed_imports(batch, methods, previous, machine):
+    """Match the richer declaration evidence returned by the original caller replay."""
+    imports = plan(batch, methods, previous, machine)
+    declarations = {(s['caller'], s['PC']): s['inherited']
+                    for s in batch['virtual_sites'] if 'inherited' in s}
+    for call in imports['calls']:
+        inherited = declarations.pop((call['caller'], call['PC']), None)
+        if inherited is None:
+            continue
+        uid, owner = inherited['resolved_method'], inherited['resolved_owner']
+        method = previous['selected_methods'].get(str(uid))
+        # The separate class hierarchy replay must independently prove either
+        # the selected Java body or an abstract declaration with no body.
+        if method is None:
+            call['inherited'] = dict(owner=owner, method=uid, Code_SHA256=None,
+                                     selected=False, abstract=True)
+        else:
+            require(method['class_id'] == owner, 'Different inherited declaration owner')
+            call['inherited'] = dict(owner=owner, method=uid, Code_SHA256=method['code_sha256'],
+                                     selected=True)
+    require(not declarations, 'Unmatched inherited virtual call')
+    return imports
+
+
 def _check_adapters(request, dispatch, provided):
     """Only newly requested sites may introduce code and read-only constraints."""
     expected = {a['label']: a['table'] for a in request['adapters']}
@@ -165,9 +189,71 @@ def _check_adapters(request, dispatch, provided):
             and set(unit['imports']) == constraints | tables | {'boom_batch_virtual_invoke'}
             and not data['writable_data'] and not data['receiver_pruning'],
             'Unexpected adapter code or dispatch data')
-    require(provided.isdisjoint(constraints)
-            and tables | set(data['imports']) | {'boom_batch_virtual_invoke'} <= provided,
+    types = {'boom_t' + str(a['dispatch'][key]) for a in request['adapters']
+             for key in ('symbolic_owner', 'receiver_constraint')}
+    require(provided.isdisjoint(constraints) and set(data['imports']) == types
+            and tables | types | {'boom_batch_virtual_invoke'} <= provided,
             'Missing runtime dependency or conflicting constraint provider')
+
+
+def prepare_adapters(batch, methods, previous, machine, *, sources, provided):
+    """Stage shared adapters for new callers before factory or method admission.
+
+    A fresh callback may have no diagnostic entry of its own. Rebuild the
+    dispatch sites without modifying the old selection or retiring a stop.
+    Keep every call position even when one import serves multiple callers.
+    """
+    imports = _replayed_imports(batch, methods, previous, machine)
+    names = {row['label'] for row in imports['adapters']}
+    require(names and not imports['other_missing'] and names.isdisjoint(provided)
+            and not machine['actual_graph_installed'] and set(machine['available_imports']) <= provided,
+            'Expected only unresolved dispatch adapters')
+    targets = {f"boom_m{row['target']}" for table in imports['tables'].values()
+               for row in table['rows'] if row['target'] is not None}
+    require(targets <= provided, 'Missing retained receiver implementation')
+    selected, callers = dict(previous['selected_methods']), {}
+    for method in methods:
+        uid, slot = method['UID'], method['declared_slot']
+        cls = sources.classes[method['Class']]
+        require(str(uid) not in selected and cls['id'] == method['Class']
+                and not cls['origin'].get('generated') and cls['origin']['sha256'] == method['Class_SHA256']
+                and 0 <= slot < len(cls['method_ids']) and cls['method_ids'][slot] == uid,
+                'Expected a fresh original dispatch caller')
+        raw = sources.raw(cls)
+        require(raw.name == cls['name'] and len(raw.methods) == len(cls['method_ids']),
+                'Changed original caller class')
+        original = raw.methods[slot]
+        code = raw.code(original)
+        require(code and (original['name'], original['descriptor'], original['access']) ==
+                (method['name'], method['descriptor'], method['access'])
+                and code['bytes'] == bytes.fromhex(method['Code_hex']),
+                'Changed original dispatch caller')
+        callers[uid] = raw
+        selected[str(uid)] = dict(class_id=cls['id'], name=original['name'], descriptor=original['descriptor'],
+                                  source_sha256=method['Class_SHA256'], code_sha256=method['Code_SHA256'])
+    sites = {(s['caller'], s['PC']): s for s in batch['virtual_sites']}
+    for edge in batch['calls']:
+        site = sites.get((edge['caller'], edge['PC']))
+        if site is None:
+            continue
+        require(callers[edge['caller']].member(edge['constant']) == edge['member'] == site['member'],
+                'Dispatch member differs from original constant pool')
+        if 'inherited' not in site:
+            table = imports['tables'][str(site['table'])]
+            require(edge.get('target') == table['resolved_method'], 'Different declared virtual target')
+    current = dict(previous, selected_methods=selected)
+    direct = _load('original-direct-selection')
+    adapters = direct._add_dispatch(sources, current, methods, machine['units'], names, 182)
+    caller = _load('original-dispatch-callers-linked')
+    calls = caller.qualify(methods, current, batch['calls'], sources=sources)
+    expected = [dict(caller=r['caller'], PC=r['PC'], end_PC=r['end_PC'], label=r['label'], opcode=182)
+                for r in calls if r['label'] in names]
+    require(sorted(adapters['unit']['positions'], key=lambda r: (r['caller'], r['PC'])) == expected,
+            'Different adapter call positions')
+    tables = {str(r['table']): current['selected_dispatch_tables'][str(r['table'])] for r in calls}
+    dispatch = dict(adapters=adapters, calls=calls, tables=tables)
+    _check_adapters(imports, dispatch, provided)
+    return dict(dispatch, linked=False, executed=False, execution_inferred=False)
 
 
 def prepare_selection(parent, request, machine, *, sources, diagnostics, provided, read, read_assembly):
@@ -180,7 +266,7 @@ def prepare_selection(parent, request, machine, *, sources, diagnostics, provide
     previous = read(parent)
     methods = machine['original_methods']
     units = machine['units']
-    imports = plan(request, methods, previous, machine)
+    imports = _replayed_imports(request, methods, previous, machine)
     retire = _check_providers(imports, machine, methods, provided)
     direct = _load('original-direct-selection')
     packing = _load('original-method-pack')

@@ -3,7 +3,9 @@ from copy import deepcopy
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -332,6 +334,105 @@ class StagedVirtuals(VirtualFixture, unittest.TestCase):
             V._check_adapters(self.request, self.generated, provided)
         del self.generated['adapters']
         V._check_adapters(self.request, self.generated, provided)
+
+
+class ReplayedAdapters(VirtualFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.machine.update(available_imports=['other'], absent_imports=[self.label],
+                            diagnostic_replacements_required=[], actual_graph_installed=False)
+        self.selection['selected_methods']['85'] = dict(class_id=6, code_sha256='c' * 64)
+        self.method.update(name='callback', descriptor='(LChild;)V', access=0x100a, declared_slot=0)
+        self.member = deepcopy(self.batch['virtual_sites'][0]['member'])
+        self.batch['calls'] = [dict(caller=80, PC=pc, opcode=182, constant=7, target=85,
+                                    kind='virtual-dispatch', member=deepcopy(self.member)) for pc in (1, 5)]
+        self.constraint = 'boom_batch_vconstraints_' + self.label
+        self.provided = {'other', 'boom_m85', 'boom_m87', 'boom_batch_vtable11',
+                         'boom_batch_virtual_invoke', 'boom_t12'}
+        self.data = dict(exports=[self.constraint], imports=['boom_t12'], writable_data=False,
+                         receiver_pruning=False)
+        self.positions = [dict(caller=80, PC=pc, end_PC=pc+3, opcode=182, label=self.label) for pc in (1, 5)]
+
+    def stage(self):
+        # Substitute only the assembly emitter. The caller and binding checks
+        # read the original instructions and both occurrences of the Methodref.
+        for site in self.batch['virtual_sites']:
+            site.pop('inherited', None)
+        self.dispatch.update(resolved_owner=12)
+        for binding in self.method['bindings']:
+            binding['dispatch'] = self.dispatch
+        cls = dict(id=12, name='Child', origin=dict(sha256='a' * 64), method_ids=[80])
+        raw = SimpleNamespace(name='Child', methods=[dict(name='callback', descriptor='(LChild;)V',
+                              access=0x100a)], code=lambda _: dict(bytes=bytes.fromhex('2ab600072ab60007b1')),
+                              member=lambda cp: self.member if cp == 7 else None)
+        sources = SimpleNamespace(classes={12: cls}, raw=lambda _: raw)
+
+        def emit(_, current, methods, units, names, opcode):
+            self.assertEqual((names, opcode), ({self.label}, 182))
+            self.assertIn('80', current['selected_methods'])
+            site = dict(self.method['bindings'][0], caller_methods=[80], table=11,
+                        diagnostic=None, class_sha256='a' * 64)
+            current['selected_dispatch_sites'] = {self.label: site}
+            unit = dict(exports=[self.label], positions=self.positions, imports=[
+                self.constraint, 'boom_batch_vtable11', 'boom_batch_virtual_invoke'])
+            return dict(unit=unit, ready=dict(dispatch_data=self.data))
+
+        load = V._load
+        direct = SimpleNamespace(_add_dispatch=emit)
+        with patch.object(V, '_load', lambda name: direct if name == 'original-direct-selection' else load(name)):
+            return V.prepare_adapters(self.batch, [self.method], self.selection, self.machine,
+                                      sources=sources, provided=self.provided)
+
+    def test_fresh_callback_with_repeated_calls_keeps_parent(self):
+        before = deepcopy(self.selection)
+        result = self.stage()
+        self.assertEqual(self.selection, before)
+        self.assertEqual([c['PC'] for c in result['calls']], [1, 5])
+        self.assertEqual(result['adapters']['unit']['exports'], [self.label])
+        self.assertEqual(result['tables'], {'11': self.table})
+        self.assertFalse(result['linked'] or result['executed'] or result['execution_inferred'])
+
+    def test_replay_binds_inherited_declaration_to_both_pcs(self):
+        proposal = V._replayed_imports(self.batch, [self.method], self.selection, self.machine)
+        expected = dict(owner=6, method=85, Code_SHA256='c' * 64, selected=True)
+        self.assertEqual([row['inherited'] for row in proposal['calls']], [expected, expected])
+        plain = self.plan()
+        self.assertTrue(all('inherited' not in row for row in plain['calls']))
+        changed = deepcopy(proposal)
+        changed['calls'][1]['inherited']['Code_SHA256'] = 'd' * 64
+        with self.assertRaisesRegex(ValueError, 'Different planned calls'):
+            V._check_adapters(proposal, changed, self.provided)
+
+    def test_mismatched_inherited_owner(self):
+        self.selection['selected_methods']['85']['class_id'] = 12
+        with self.assertRaisesRegex(ValueError, 'declaration owner'):
+            V._replayed_imports(self.batch, [self.method], self.selection, self.machine)
+
+    def test_missing_instruction_in_shared_adapter(self):
+        self.positions.pop()
+        with self.assertRaisesRegex(ValueError, 'adapter call positions'):
+            self.stage()
+
+    def test_selected_but_unprovided_receiver(self):
+        self.provided.remove('boom_m87')
+        with self.assertRaisesRegex(ValueError, 'receiver implementation'):
+            self.stage()
+
+    def test_other_type_cannot_replace_receiver_constraint(self):
+        self.provided.add('boom_t6')
+        self.data['imports'] = ['boom_t6']
+        with self.assertRaisesRegex(ValueError, 'runtime dependency'):
+            self.stage()
+
+    def test_changed_original_member(self):
+        self.batch['calls'][1]['member']['name'] = 'different'
+        with self.assertRaisesRegex(ValueError, 'original constant pool'):
+            self.stage()
+
+    def test_receiver_override_cannot_replace_declared_target(self):
+        self.batch['calls'][0]['target'] = 87
+        with self.assertRaisesRegex(ValueError, 'declared virtual target'):
+            self.stage()
 
 
 if __name__ == '__main__':
