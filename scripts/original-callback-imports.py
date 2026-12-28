@@ -26,7 +26,7 @@ def _targets(table, require):
     return targets
 
 
-def _walk(require, roots, units, known, diagnostics, previous, cache):
+def _walk(require, roots, units, known, diagnostics, previous, cache, *, special=None):
     """Expand each new table once, preserving its entire receiver and array inventory."""
     require(roots and len(roots) == len(set(roots)) and set(roots) <= units.keys()
             and not previous['dispatch_rows_pruned'] and not known.intersection(diagnostics),
@@ -62,7 +62,11 @@ def _walk(require, roots, units, known, diagnostics, previous, cache):
             if not re.fullmatch(r'boom_batch_call_[0-9]+_[0-9]+_(182|185)', label):
                 external[label].add(uid)
                 continue
-            site = cache.site(label)
+            if special is not None and special(uid, label):
+                external[label].add(uid)
+                continue
+            lookup = getattr(cache, 'site_for', None)
+            site = lookup(label, uid) if lookup is not None else cache.site(label)
             require(site['label'] == label and site['diagnostic'] is None and uid in site['caller_methods']
                     and label not in previous['selected_dispatch_sites'], 'Unverified original callback site')
             calls[label].add(uid)

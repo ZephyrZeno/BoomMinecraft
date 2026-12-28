@@ -1713,9 +1713,7 @@ def _lambda_stop(sources, selection, runs, owner, assembly, read_class, argc, si
     return dict(stop, corroboration=receipts)
 
 
-def callback_objects(sources, selection, runs, owner, assembly, read_class, *, batches, known,
-                     diagnostic_symbols, read_assembly, save_data, argc=1):
-    """Replay the same launch evidence when joining earlier precompilations before linking."""
+def _callback_stop(sources, selection, runs, owner, assembly, read_class, argc):
     require(runs and sha256(assembly.encode('ascii')).hexdigest() == owner['assembly_sha256'],
             'Expected original callback reports and diagnostic assembly')
     first = next(iter(runs.values()))
@@ -1728,6 +1726,27 @@ def callback_objects(sources, selection, runs, owner, assembly, read_class, *, b
     stop = _lambda_stop(sources, selection, runs, owner, assembly, read_class, argc, site,
                         words[2], words[4])
     require(stop['next_source_kind'] == LAMBDA.STATIC_KIND, 'Expected a static callback factory')
+    return stop
+
+
+def compile_callbacks(sources, selection, runs, owner, assembly, read_class, *, batches, known,
+                      diagnostic_symbols, read_assembly, open_coff, work, compiler_options,
+                      assembly_options, max_batches, max_methods, argc=1, on_batch=None, before_batch=None):
+    """Continue the observed static factory through verified dependency and compilation rounds."""
+    stop = _callback_stop(sources, selection, runs, owner, assembly, read_class, argc)
+    loop = _load('original-callback-loop')
+    queue = loop.Queue(LAMBDA, sources, selection, stop, batches, known=known,
+                       diagnostic_symbols=diagnostic_symbols, read_assembly=read_assembly, open_coff=open_coff)
+    result = loop.compile_queue(queue, work=work, compiler_options=compiler_options,
+                                assembly_options=assembly_options, max_batches=max_batches,
+                                max_methods=max_methods, on_batch=on_batch, before_batch=before_batch)
+    return dict(result, stop=stop, actual_build=stop['actual_build'], actual_PE=stop['actual_PE'])
+
+
+def callback_objects(sources, selection, runs, owner, assembly, read_class, *, batches, known,
+                     diagnostic_symbols, read_assembly, save_data, argc=1):
+    """Replay the same launch evidence when joining earlier precompilations before linking."""
+    stop = _callback_stop(sources, selection, runs, owner, assembly, read_class, argc)
     return _load('original-callback-imports').project(
         LAMBDA, sources, selection, stop, batches, known=known, diagnostic_symbols=diagnostic_symbols,
         read_assembly=read_assembly, diagnostics=assembly, save_data=save_data)

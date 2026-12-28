@@ -241,8 +241,7 @@ impl Store {
             shards,
         })
     }
-    pub fn read_shard<T: serde::de::DeserializeOwned>(&self, index: usize) -> Result<Vec<T>> {
-        let shard = self.shards.get(index).context("Invalid IR shard ID")?;
+    fn verified_zip(&self, shard: &Shard) -> Result<PathBuf> {
         let filename = Path::new(&shard.zip.path)
             .file_name()
             .context("Missing IR ZIP name")?;
@@ -251,6 +250,29 @@ impl Store {
             files::digest(&path)? == shard.zip.digest,
             "IR ZIP digest changed"
         );
+        Ok(path)
+    }
+
+    pub(super) fn verify_shards(&self) -> Result<()> {
+        for shard in &self.shards {
+            self.verified_zip(shard)?;
+        }
+        Ok(())
+    }
+
+    pub fn read_shard<T: serde::de::DeserializeOwned>(&self, index: usize) -> Result<Vec<T>> {
+        self.read_matching(index, |_| true)
+    }
+
+    // Replay has already read and validated every header. Decode full method
+    // bodies only for the requested classes of a verified archive.
+    pub(super) fn read_matching<T: serde::de::DeserializeOwned>(
+        &self,
+        index: usize,
+        include: impl Fn(usize) -> bool,
+    ) -> Result<Vec<T>> {
+        let shard = self.shards.get(index).context("Invalid IR shard ID")?;
+        let path = self.verified_zip(shard)?;
         let mut zip = zip::ZipArchive::new(File::open(path)?)?;
         ensure!(
             zip.len() == shard.entries.len(),
@@ -258,6 +280,9 @@ impl Store {
         );
         let mut rows = vec![];
         for entry in &shard.entries {
+            if !include(entry.class_id) {
+                continue;
+            }
             ensure!(
                 entry.digest.size <= 512 * 1024 * 1024,
                 "IR class payload budget exceeded"

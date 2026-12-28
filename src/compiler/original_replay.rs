@@ -1,7 +1,7 @@
 //! Recompile finite original methods against the complete locked nominal world.
 //! This build tool emits unlinked assembly and unresolved contracts, never a VM.
 use super::{
-    batch_catalog::{Catalog, Header},
+    batch_catalog::{Catalog, Header, Layout},
     batch_compile::{MethodResult, Symbols, context32_initialization_calls},
     batch_types::{Environment, Universe},
     classfile::ClassFile,
@@ -160,167 +160,286 @@ pub fn replay(
     workers: usize,
 ) -> Result<Report> {
     validate_requests(requests)?;
-    ensure!(
-        (1..=64).contains(&workers),
-        "Replay worker budget is 1..=64"
-    );
     ensure!(!output.exists(), "Replay output must be fresh");
-    inputs.verify()?;
-    let base = jdk_classes::ClassInputs::read(jdk_path, inputs)?;
-    let store = Store::open(ir_path, &inputs.fingerprint)?;
-    ensure!(
-        store.jdk_fingerprint == base.fingerprint(),
-        "Locked IR JDK identity differs"
-    );
-    let headers = parallel::ordered_map(&store.shards, workers, |index, _| {
-        store.read_shard::<Header>(index)
-    })?
-    .results
-    .into_iter()
-    .collect::<Result<Vec<_>>>()?
-    .into_iter()
-    .flatten()
-    .collect();
-    let catalog = Catalog::with_packages(headers, base.packages()?)?;
-    ensure!(
-        catalog.nodes.len() == store.classes && catalog.methods == store.methods,
-        "Whole nominal identity coverage differs"
-    );
-    let universe = Universe::new(&catalog)?;
-    let layouts = catalog.layouts();
-    let archives = ClassArchives::default();
-    let symbols = Symbols::new()?;
-    let wanted: BTreeSet<_> = requests.iter().map(|r| r.class_id).collect();
-    ensure!(
-        wanted.iter().all(|id| *id < catalog.nodes.len()),
-        "Requested class is outside the nominal world"
-    );
-    fs::create_dir_all(output)?;
-    let output = files::absolute(output)?;
-    let mut results = vec![];
-    for shard in &store.shards {
-        if !shard
-            .entries
-            .iter()
-            .any(|entry| wanted.contains(&entry.class_id))
-        {
-            continue;
+    ReplaySession::open(inputs, jdk_path, ir_path, workers)?.compile(requests, output)
+}
+
+// Keep the nominal world only for one launch. The directory layout, JDK
+// manifest and IR index must remain identical across all dependency rounds.
+#[derive(PartialEq, Eq)]
+struct ReplayPins {
+    jdk: files::FileDigest,
+    summary: files::FileDigest,
+    index: files::FileDigest,
+}
+
+impl ReplayPins {
+    fn read(jdk_path: &Path, ir_path: &Path) -> Result<Self> {
+        Ok(Self {
+            jdk: files::digest(jdk_path)?,
+            summary: files::digest(&ir_path.join("summary.json"))?,
+            index: files::digest(&ir_path.join("shards.jsonl"))?,
+        })
+    }
+
+    fn verify(&self, jdk_path: &Path, ir_path: &Path) -> Result<()> {
+        ensure!(
+            *self == Self::read(jdk_path, ir_path)?,
+            "JDK manifest or IR catalog changed during original replay"
+        );
+        Ok(())
+    }
+}
+
+pub struct ReplaySession<'a> {
+    inputs: &'a InputLock,
+    jdk_path: &'a Path,
+    pins: ReplayPins,
+    store: Store,
+    catalog: Catalog,
+    universe: Universe,
+    layouts: Vec<Layout>,
+    symbols: Symbols,
+    base: jdk_classes::ClassInputs,
+    started: bool,
+}
+
+impl<'a> ReplaySession<'a> {
+    pub fn open(
+        inputs: &'a InputLock,
+        jdk_path: &'a Path,
+        ir_path: &Path,
+        workers: usize,
+    ) -> Result<Self> {
+        ensure!(
+            (1..=64).contains(&workers),
+            "Replay worker budget is 1..=64"
+        );
+        inputs.verify()?;
+        let pins = ReplayPins::read(jdk_path, ir_path)?;
+        let base = jdk_classes::ClassInputs::read(jdk_path, inputs)?;
+        let store = Store::open(ir_path, &inputs.fingerprint)?;
+        ensure!(
+            store.jdk_fingerprint == base.fingerprint(),
+            "Locked IR JDK identity differs"
+        );
+        let headers = parallel::ordered_map(&store.shards, workers, |index, _| {
+            store.read_shard::<Header>(index)
+        })?
+        .results
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+        let catalog = Catalog::with_packages(headers, base.packages()?)?;
+        ensure!(
+            catalog.nodes.len() == store.classes && catalog.methods == store.methods,
+            "Whole nominal identity coverage differs"
+        );
+        let universe = Universe::new(&catalog)?;
+        let layouts = catalog.layouts();
+        let symbols = Symbols::new()?;
+        pins.verify(jdk_path, &store.root)?;
+        Ok(Self {
+            inputs,
+            jdk_path,
+            pins,
+            store,
+            catalog,
+            universe,
+            layouts,
+            symbols,
+            base,
+            started: false,
+        })
+    }
+
+    pub fn compile(&mut self, requests: &[Request], output: &Path) -> Result<Report> {
+        validate_requests(requests)?;
+        ensure!(!output.exists(), "Replay output must be fresh");
+        let inputs = self.inputs;
+        let jdk_path = self.jdk_path;
+        let store = &self.store;
+        self.pins.verify(jdk_path, &store.root)?;
+        if self.started {
+            inputs.verify()?;
+            self.base = jdk_classes::ClassInputs::read(jdk_path, inputs)?;
+            ensure!(
+                store.jdk_fingerprint == self.base.fingerprint(),
+                "Changed replay JDK identity"
+            );
+            store.verify_shards()?;
         }
-        for class in store.read_shard::<Class>(shard.id)? {
-            if !wanted.contains(&class.class_id) {
+        self.started = true;
+        let base = &self.base;
+        let catalog = &self.catalog;
+        let archives = ClassArchives::default();
+        let wanted: BTreeSet<_> = requests.iter().map(|r| r.class_id).collect();
+        ensure!(
+            wanted.iter().all(|id| *id < catalog.nodes.len()),
+            "Requested class is outside the nominal world"
+        );
+        fs::create_dir_all(output)?;
+        let output = files::absolute(output)?;
+        let mut results = vec![];
+        for shard in &store.shards {
+            if !shard
+                .entries
+                .iter()
+                .any(|entry| wanted.contains(&entry.class_id))
+            {
                 continue;
             }
-            let node = &catalog.nodes[class.class_id];
-            let bytes = if jdk_classes::is_system(&class.origin) {
-                let (bytes, origin) = base.read_class(jdk_path, &class.origin.binary_name)?;
-                ensure!(origin == class.origin, "Original JDK source changed");
-                bytes
-            } else {
-                archives.read(&inputs.file(&class.origin.source_id)?.path, &class.origin)?
-            };
-            let source = check_original(&class, &bytes)?;
-            for request in requests.iter().filter(|r| r.class_id == class.class_id) {
-                let index = request_index(request, &class, node)?;
-                let code_bytes = source.methods[index]
-                    .code
-                    .as_ref()
-                    .context("Original Java Code required")?
-                    .bytes
-                    .len();
-                let env = Environment::new(&catalog, &universe, &layouts, class.class_id, index)
-                    .with_hierarchy_replay();
-                let mut method = MethodResult {
-                    id: request.method_id,
-                    name: request.name.clone(),
-                    descriptor: request.descriptor.clone(),
-                    code_sha256: Some(request.code_sha256.clone()),
-                    stage: "operand_verification".into(),
-                    operand_verified: false,
-                    assembly_emitted: false,
-                    assembly_unit: None,
-                    diagnostic: None,
-                    references: vec![],
-                    bindings: vec![],
-                    deferred_types: vec![],
+            for class in store.read_matching::<Class>(shard.id, |id| wanted.contains(&id))? {
+                ensure!(
+                    wanted.contains(&class.class_id),
+                    "Unexpected original IR class"
+                );
+                let node = &catalog.nodes[class.class_id];
+                let bytes = if jdk_classes::is_system(&class.origin) {
+                    let (bytes, origin) = base.read_class(jdk_path, &class.origin.binary_name)?;
+                    ensure!(origin == class.origin, "Original JDK source changed");
+                    bytes
+                } else {
+                    archives.read(&inputs.file(&class.origin.source_id)?.path, &class.origin)?
                 };
-                let attempt = (|| -> Result<Artifact> {
-                    let prepared = numeric::prepare_symbolic_method(&source, index, &class, &env)?;
-                    method.operand_verified = true;
-                    method.references = prepared.reference_maps();
-                    method.stage = "assembly_generation".into();
-                    let (body, _) = numeric::emit_prepared_linked_function(
-                        &source,
+                let source = check_original(&class, &bytes)?;
+                for request in requests.iter().filter(|r| r.class_id == class.class_id) {
+                    let index = request_index(request, &class, node)?;
+                    let code_bytes = source.methods[index]
+                        .code
+                        .as_ref()
+                        .context("Original Java Code required")?
+                        .bytes
+                        .len();
+                    let env = Environment::new(
+                        catalog,
+                        &self.universe,
+                        &self.layouts,
+                        class.class_id,
                         index,
-                        request.method_id,
-                        &env,
-                        &prepared,
-                    )?;
-                    let body = context32_initialization_calls(&body);
-                    let (text, _, _) = symbols.module(&body);
-                    let path = output.join(format!("method-{}.asm", request.method_id));
-                    files::write_atomic(&path, text.as_bytes())?;
-                    method.assembly_emitted = true;
-                    method.stage = "assembly_emitted_unlinked".into();
-                    Ok(Artifact {
-                        path: path.display().to_string(),
-                        digest: files::digest(&path)?,
-                    })
-                })();
-                let assembly = match attempt {
-                    Ok(artifact) => Some(artifact),
-                    Err(error) => {
-                        method.diagnostic = Some(format!("{error:#}"));
-                        None
-                    }
-                };
-                method.bindings = env.bindings.into_inner();
-                method.deferred_types = env.deferred_types.into_inner();
-                results.push(ReplayedMethod {
-                    class_id: class.class_id,
-                    class_sha256: class.origin.sha256.clone(),
-                    original_method_index: index,
-                    original_code_bytes: code_bytes,
-                    method,
-                    assembly,
-                });
+                    )
+                    .with_hierarchy_replay();
+                    let mut method = MethodResult {
+                        id: request.method_id,
+                        name: request.name.clone(),
+                        descriptor: request.descriptor.clone(),
+                        code_sha256: Some(request.code_sha256.clone()),
+                        stage: "operand_verification".into(),
+                        operand_verified: false,
+                        assembly_emitted: false,
+                        assembly_unit: None,
+                        diagnostic: None,
+                        references: vec![],
+                        bindings: vec![],
+                        deferred_types: vec![],
+                    };
+                    let attempt = (|| -> Result<Artifact> {
+                        let prepared =
+                            numeric::prepare_symbolic_method(&source, index, &class, &env)?;
+                        method.operand_verified = true;
+                        method.references = prepared.reference_maps();
+                        method.stage = "assembly_generation".into();
+                        let (body, _) = numeric::emit_prepared_linked_function(
+                            &source,
+                            index,
+                            request.method_id,
+                            &env,
+                            &prepared,
+                        )?;
+                        let body = context32_initialization_calls(&body);
+                        let (text, _, _) = self.symbols.module(&body);
+                        let path = output.join(format!("method-{}.asm", request.method_id));
+                        files::write_atomic(&path, text.as_bytes())?;
+                        method.assembly_emitted = true;
+                        method.stage = "assembly_emitted_unlinked".into();
+                        Ok(Artifact {
+                            path: path.display().to_string(),
+                            digest: files::digest(&path)?,
+                        })
+                    })();
+                    let assembly = match attempt {
+                        Ok(artifact) => Some(artifact),
+                        Err(error) => {
+                            method.diagnostic = Some(format!("{error:#}"));
+                            None
+                        }
+                    };
+                    method.bindings = env.bindings.into_inner();
+                    method.deferred_types = env.deferred_types.into_inner();
+                    results.push(ReplayedMethod {
+                        class_id: class.class_id,
+                        class_sha256: class.origin.sha256.clone(),
+                        original_method_index: index,
+                        original_code_bytes: code_bytes,
+                        method,
+                        assembly,
+                    });
+                }
             }
         }
+        ensure!(
+            results.len() == requests.len(),
+            "Missing original method replay result"
+        );
+        results.sort_by_key(|r| r.method.id);
+        inputs.verify()?;
+        self.pins.verify(jdk_path, &store.root)?;
+        let report = Report {
+            schema: 1,
+            mode: "original_method_replay_unlinked",
+            input_fingerprint: inputs.fingerprint.clone(),
+            ir_identity: store.identity.clone(),
+            nominal_classes: store.classes,
+            nominal_methods: store.methods,
+            requests: requests.len(),
+            assembly_emitted: results.iter().filter(|r| r.method.assembly_emitted).count(),
+            failed_methods: results
+                .iter()
+                .filter(|r| !r.method.assembly_emitted)
+                .count(),
+            methods: results,
+            locked_original_inputs_rechecked: true,
+            nominal_ids_preserved: true,
+            runtime_admission_complete: false,
+            full_game_ready: false,
+        };
+        files::write_atomic(
+            &output.join("report.json"),
+            &serde_json::to_vec_pretty(&report)?,
+        )?;
+        Ok(report)
     }
-    ensure!(
-        results.len() == requests.len(),
-        "Missing original method replay result"
-    );
-    results.sort_by_key(|r| r.method.id);
-    inputs.verify()?;
-    let report = Report {
-        schema: 1,
-        mode: "original_method_replay_unlinked",
-        input_fingerprint: inputs.fingerprint.clone(),
-        ir_identity: store.identity,
-        nominal_classes: store.classes,
-        nominal_methods: store.methods,
-        requests: requests.len(),
-        assembly_emitted: results.iter().filter(|r| r.method.assembly_emitted).count(),
-        failed_methods: results
-            .iter()
-            .filter(|r| !r.method.assembly_emitted)
-            .count(),
-        methods: results,
-        locked_original_inputs_rechecked: true,
-        nominal_ids_preserved: true,
-        runtime_admission_complete: false,
-        full_game_ready: false,
-    };
-    files::write_atomic(
-        &output.join("report.json"),
-        &serde_json::to_vec_pretty(&report)?,
-    )?;
-    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replay_pins_reject_each_changed_input_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let jdk = root.join("jdk");
+        let files = [
+            jdk.clone(),
+            root.join("summary.json"),
+            root.join("shards.jsonl"),
+        ];
+        for f in &files {
+            fs::write(f, b"old").unwrap();
+        }
+        let pins = ReplayPins::read(&jdk, root).unwrap();
+        for f in &files {
+            fs::write(f, b"new").unwrap();
+            assert!(pins.verify(&jdk, root).is_err());
+            fs::remove_file(f).unwrap();
+            assert!(pins.verify(&jdk, root).is_err());
+            fs::write(f, b"old").unwrap();
+            pins.verify(&jdk, root).unwrap();
+        }
+    }
+
     fn original_fixture() -> (Vec<u8>, Class, Catalog) {
         // Complete Class bytes go through the ordinary parser/decoder. The
         // nominal ID stays 0 rather than being renumbered by the request list.

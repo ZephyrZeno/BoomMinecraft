@@ -222,6 +222,85 @@ def _compile_rows(rows, *, compiler, lock, jdk, ir, work, classes, read_class, w
                 json.dump(dict(PID=process.pid, argv=argv, CreateNoWindow=True), log)
             status = process.wait()
     require(status == 0, f'Original compiler exited with {status}. See {stderr}')
+    return _qualify(rows, encoded, request, stdout, stderr, child, emitted, classes, read_class)
+
+
+class ReplayStream:
+    """Run dependent batches in a single build-only compiler process until the launch walk ends."""
+
+    def __init__(self, *, compiler, lock, jdk, ir, work, classes, read_class, workers=4):
+        require(type(workers) is int and 1 <= workers <= 64, 'Invalid replay worker budget')
+        self.root = Path(work).absolute()
+        self.output = self.root / 'emitted'
+        self.argv = [str(Path(compiler).resolve()), '--lock', str(lock), '--jdk-base', str(jdk),
+                     '--ir', str(ir), '--stream', '--output', str(self.output), '--workers', str(workers)]
+        self.classes, self.read_class = classes, read_class
+        self.child, self.stderr = self.root / 'compiler.json', self.root / 'compiler.stderr.log'
+        self.process = None
+        self.count = 0
+        self.failed = False
+
+    def __enter__(self):
+        self.root.mkdir()
+        with self.stderr.open('xb') as err:
+            self.process = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=err, creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            with self.child.open('x', encoding='utf8') as log:
+                json.dump(dict(PID=self.process.pid, argv=self.argv, CreateNoWindow=True), log)
+        except BaseException:
+            self._close(abort=True)
+            raise
+        return self
+
+    def _close(self, *, abort):
+        proc, self.process = self.process, None
+        if abort and proc.poll() is None:
+            proc.kill()
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            proc.stdout.close()
+        finally:
+            status = proc.wait()
+        if not abort:
+            require(status == 0, f'Replay compiler exited with {status}. See {self.stderr}')
+
+    def __exit__(self, kind, value, traceback):
+        self._close(abort=kind is not None or self.failed)
+        if kind is None:
+            require(not self.failed, 'Failed compiler session cannot be reused')
+
+    def compile(self, rows):
+        require(self.process is not None and not self.failed, 'Replay compiler is closed or failed')
+        require(1 <= len(rows) <= MAX_REQUESTS and len({r['method_id'] for r in rows}) == len(rows),
+                'Distinct bounded replay requests required')
+        encoded = _encoded(rows)
+        require(len(encoded) <= MAX_REQUEST_BYTES and b'\n' not in encoded, 'Invalid replay request size or format')
+        name = f'batch-{self.count:04d}'
+        folder = self.root / name
+        request, stdout = folder / 'requests.json', folder / 'compiler.log'
+        emitted = self.output / name
+        self.failed = True
+        folder.mkdir()
+        with request.open('xb') as stream:
+            stream.write(encoded)
+        self.process.stdin.write(encoded + b'\n')
+        self.process.stdin.flush()
+        line = self.process.stdout.readline(65537)
+        with stdout.open('xb') as stream:
+            stream.write(line)
+        require(line.endswith(b'\n') and len(line) <= 65536, f'Missing or invalid receipt. See {self.stderr}')
+        result = _qualify(rows, encoded, request, stdout, self.stderr, self.child, emitted,
+                          self.classes, self.read_class)
+        self.count += 1
+        self.failed = False
+        return result
+
+
+def _qualify(rows, encoded, request, stdout, stderr, child, emitted, classes, read_class):
     require(request.read_bytes() == encoded, 'Requests changed during compilation')
     receipt = json.loads(stdout.read_bytes())
     report_path = emitted / 'report.json'

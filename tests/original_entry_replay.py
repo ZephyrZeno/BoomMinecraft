@@ -66,6 +66,103 @@ class EntryReplay(unittest.TestCase):
                                    work=work, classes=self.fixture.classes,
                                    read_class=lambda row: self.fixture.blob, workers=workers)
 
+    def stream_session(self, root, workers=1):
+        return M.ReplayStream(compiler='compiler', lock='lock', ir='ir', jdk='jdk', work=root,
+                              classes=self.fixture.classes, read_class=lambda row: self.fixture.blob, workers=workers)
+
+    def stream_process(self, argv, **options):
+        self.assertEqual(options['creationflags'], M.subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(options['stdin'], M.subprocess.PIPE)
+        self.assertEqual(options['stdout'], M.subprocess.PIPE)
+        self.assertIn('--stream', argv)
+        self.assertNotIn('--requests', argv)
+        output = Path(argv[argv.index('--output') + 1])
+        output.mkdir()
+        process = MagicMock(pid=707)
+        process.poll.return_value = None
+        process.wait.return_value = 0
+        self.child = process
+        receipts = []
+
+        def write(data):
+            self.assertTrue(data.endswith(b'\n') and data.count(b'\n') == 1)
+            self.assertEqual(json.loads(data), self.fixture.requests)
+            directory = output / f'batch-{len(receipts):04d}'
+            directory.mkdir()
+            asm = directory / 'method-0.asm'
+            raw = self.fixture.asm.encode()
+            asm.write_bytes(raw)
+            report = deepcopy(self.fixture.report)
+            report['methods'][0]['assembly'] = dict(path=str(asm), digest=dict(
+                sha1=sha1(raw).hexdigest(), sha256=sha256(raw).hexdigest(), size=len(raw)))
+            self.report_change(report)
+            path = directory / 'report.json'
+            path.write_text(json.dumps(report), encoding='utf8')
+            row = dict(report=str(path), requests=1, assembly_emitted=1, failed_methods=0,
+                       runtime_admission_complete=False)
+            receipts.append(json.dumps(row).encode() + b'\n')
+            return len(data)
+
+        process.stdin.write.side_effect = write
+        process.stdout.readline.side_effect = lambda n: receipts[-1]
+        return process
+
+    def test_callback_loop_one_hidden_process_checks_every_receipt(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(M.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
+                patch.object(M.subprocess, 'Popen', side_effect=self.stream_process) as popen:
+            session = self.stream_session(Path(directory) / 'stream')
+            with session as compiler:
+                a = compiler.compile(self.fixture.requests)
+                b = compiler.compile(self.fixture.requests)
+                self.assertEqual(a['candidate'], b['candidate'])
+                self.assertNotEqual(a['report'], b['report'])
+                self.assertEqual(compiler.count, 2)
+            popen.assert_called_once()
+            self.assertEqual(self.child.stdin.flush.call_count, 2)
+            self.child.kill.assert_not_called()
+            self.child.wait.assert_called_once()
+            self.assertRaises(ValueError, session.compile, self.fixture.requests)
+
+    def test_callback_loop_rejects_stale_second_result_and_closes_compiler(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(M.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
+                patch.object(M.subprocess, 'Popen', side_effect=self.stream_process):
+            with self.assertRaises(ValueError), self.stream_session(Path(directory) / 'stream') as compiler:
+                compiler.compile(self.fixture.requests)
+                self.report_change = lambda r: r.update(requests=2)
+                compiler.compile(self.fixture.requests)
+            self.assertEqual(compiler.count, 1)
+            self.child.kill.assert_called_once()
+            self.child.wait.assert_called_once()
+
+    def test_callback_loop_stream_bounds_apply_before_writing(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(M.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
+                patch.object(M.subprocess, 'Popen', side_effect=self.stream_process):
+            root = Path(directory) / 'stream'
+            for count in (0, True, 65):
+                self.assertRaises(ValueError, self.stream_session, root, count)
+            with self.stream_session(root) as compiler:
+                self.assertRaises(ValueError, compiler.compile, [])
+                self.assertRaises(ValueError, compiler.compile, self.fixture.requests * 2)
+                with patch.object(M, 'MAX_REQUEST_BYTES', 1):
+                    self.assertRaises(ValueError, compiler.compile, self.fixture.requests)
+                self.child.stdin.write.assert_not_called()
+                compiler.compile(self.fixture.requests)
+                self.child.wait.return_value = 0
+
+    def test_callback_loop_truncated_reply_cannot_be_reused(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(M.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
+                patch.object(M.subprocess, 'Popen', side_effect=self.stream_process):
+            with self.assertRaises(ValueError), self.stream_session(Path(directory) / 'stream') as compiler:
+                self.child.stdout.readline.side_effect = lambda n: b'{}'
+                self.assertRaises(ValueError, compiler.compile, self.fixture.requests)
+                self.assertRaises(ValueError, compiler.compile, self.fixture.requests)
+                self.child.stdin.write.assert_called_once()
+            self.child.kill.assert_called_once()
+
     def test_qualified_original_code_remains_unlinked(self):
         original = deepcopy((self.stop, self.batch))
         with tempfile.TemporaryDirectory() as directory:

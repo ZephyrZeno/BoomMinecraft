@@ -124,7 +124,10 @@ def _bootstrap(entry, sources, selected, host, raw, cp):
     impl = constants.handle(raw, args[1])
     result['implementation'] = impl
     kind = impl['reference_kind']
-    if kind not in (5, 6, 9) or impl['name'].startswith('<'):
+    if kind == 8:
+        _need(impl['name'] == '<init>' and impl['descriptor'].endswith(')V') and not impl['interface'],
+              'Invalid constructor method handle')
+    elif kind not in (5, 6, 9) or impl['name'].startswith('<'):
         return dict(result, deferred='unsupported-implementation-handle')
     cls = sources.lookup(host['origin']['loader'], impl['owner'])
     if cls is None or cls['origin'].get('transformed') or cls['origin'].get('generated'):
@@ -134,10 +137,14 @@ def _bootstrap(entry, sources, selected, host, raw, cp):
     matches = [i for i, method in enumerate(sources.raw(cls).methods)
                if (method['name'], method['descriptor']) == (impl['name'], impl['descriptor'])]
     if not matches:
-        return dict(result, deferred='requires-inherited-resolution')
+        return dict(result, deferred='missing-constructor' if kind == 8 else 'requires-inherited-resolution')
     _need(len(matches) == 1, 'Ambiguous method handle target')
     target, _, body = entry.D.CODE._method(sources, cls, matches[0], selected)
     _need(bool(target['access'] & 8) == (kind == 6), 'Incompatible method handle invocation')
+    if kind == 8:
+        _need(target['name'] == '<init>' and target['descriptor'] == impl['descriptor']
+              and not target['access'] & 0x500, 'Expected a declared Java constructor')
+        result['constructor'] = True
     result['target'] = target['UID']
     if not body:
         return dict(result, deferred='no-original-code')
@@ -153,15 +160,48 @@ def dynamic_requests(entry, sources, previous, projection, objects, *, available
     _need(projection['verified'] and not projection['linked'] and not projection['executed']
           and not projection['missing_initializers'] and not projection['walk']['missing_ids']
           and len(objects) == 2 and objects[0] is not objects[1], 'Expected two complete callback objects')
-    graph, selected = projection['walk'], previous['selected_methods']
-    labels = {n for n in projection['unresolved_imports'] if re.fullmatch(r'boom_batch_call_\d+_\d+_186', n)}
-    _need(labels and labels <= graph['other'].keys(), 'Missing dynamic import origins')
+    origins = projection['walk']['other']
+    labels = _dynamic_labels(projection['unresolved_imports'])
+    _need(labels and labels <= origins.keys(), 'Missing dynamic import origins')
+    result, sequence = _requests(entry, sources, previous, projection['methods'], origins, labels, available)
+    _need(all(_calls(obj, labels) == sequence for obj in objects), 'Different invokedynamic calls in original objects')
+    return result
+
+
+def _dynamic_labels(names):
+    return {n for n in names if re.fullmatch(r'boom_batch_call_\d+_\d+_186', n)}
+
+
+def dynamic_units(entry, sources, previous, facts, units, *, available, open_coff, known):
+    """Follow newly reached lambda targets without waiting for the enclosing bundle to link."""
+    origins = defaultdict(set)
+    for uid, unit in units.items():
+        _need(uid == unit['UID'] and unit['complete_COFF_equal'] is True, 'Unpaired dynamic source')
+        for label in _dynamic_labels(unit['imports']) - known:
+            origins[label].add(uid)
+    labels = set(origins)
+    result, sequence = _requests(entry, sources, previous, facts, origins, labels, available)
+    for uid, expected in sequence.items():
+        unit = units[uid]
+        _need(unit['object']['path'] != unit['canonical_object']['path'], 'Expected independent dynamic objects')
+        for ref in (unit['object'], unit['canonical_object']):
+            obj = open_coff(ref)
+            try:
+                _need(sorted(obj.public) == [f'boom_m{uid}', f'boom_m{uid}_body']
+                      and _calls(obj, labels) == {uid: expected}, 'Different original dynamic object calls')
+            finally:
+                obj.close()
+    return result
+
+
+def _requests(entry, sources, previous, facts, origins, labels, available):
+    selected = previous['selected_methods']
     sites, callers, sequence, requests = {}, defaultdict(set), defaultdict(list), {}
     for label in labels:
-        for uid in graph['other'][label]:
+        for uid in origins[label]:
             callers[uid].add(label)
     for uid in sorted(callers):
-        fact = projection['methods'][str(uid)]
+        fact = facts[str(uid)]
         host = sources.classes[fact['class_id']]
         _need(host['method_ids'].count(uid) == 1 and not host['origin'].get('generated')
               and not host['origin'].get('transformed'), 'Ambiguous or changed dynamic caller')
@@ -192,7 +232,6 @@ def dynamic_requests(entry, sources, previous, projection, objects, *, available
                         _need(requests.setdefault(target, request) == request, 'Conflicting dynamic requests')
             sites[label]['positions'].append(dict(caller=uid, PC=pc))
         _need(set(sequence[uid]) == callers[uid], 'Different dynamic caller imports')
-    _need(sites.keys() == labels and all(_calls(obj, labels) == sequence for obj in objects),
-          'Different invokedynamic calls in original objects')
+    _need(sites.keys() == labels, 'Missing original dynamic method')
     return dict(sites=sites, compiler_requests=[requests[i] for i in sorted(requests)],
-                runtime_admission_complete=False, linked=False, executed=False, full_game_ready=False)
+                runtime_admission_complete=False, linked=False, executed=False, full_game_ready=False), sequence
