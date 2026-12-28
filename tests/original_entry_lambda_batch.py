@@ -309,7 +309,7 @@ class LambdaEntry(unittest.TestCase):
 
     def inherited_plan(self, *, access=17, stale=False, missing=False, parent='p/Base', retained=False,
                        corrupt_table=False, pending=False, compiled=True, parent_targets=(), repeat=False,
-                       max_methods=512, parameter=None, on_methods=None):
+                       max_methods=512, parameter=None, on_methods=None, base_loader=None):
         from original_entry_dispatch_batch import ClassFile
 
         self.impl = bytes.fromhex('2ab6000159b6000257b60002b0' if repeat else '2ab60001b60002b0')
@@ -321,6 +321,8 @@ class LambdaEntry(unittest.TestCase):
         child.parent = parent
         base = ClassFile('p/Base', 3, [(13, 'read', '()Ljava/lang/Object;', access, '01b0')])
         base.parent = None
+        if base_loader:
+            base.cls['origin']['loader'] = base_loader
         override = ClassFile('p/Other', 4, [(14, 'read', '()Ljava/lang/Object;', 1, '01b0')])
         override.parent = child.name
         other = {f.name: f for f in [first, child, base, override]}
@@ -527,8 +529,18 @@ class LambdaEntry(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.inherited_plan(missing=True, max_methods=1)
 
-    def test_no_static_private_or_protected_final_substitution(self):
-        for access in (25, 18, 20):
+    def test_resolution_walk_inherited_final_compares_defining_loader_and_package(self):
+        # ClassFile uses the bootstrap loader. Match it for the positive case.
+        self.classes[0]['origin']['loader'] = 'bootstrap'
+        for access in (0x10, 0x14):
+            with self.subTest(access=access):
+                plan = self.inherited_plan(access=access, repeat=True)
+                self.assertEqual([f['resolved_access'] for f in plan['inherited_final_calls']], [access] * 2)
+                self.assertEqual([f['package_path'] for f in plan['inherited_final_calls']], [[2, 3]] * 2)
+                self.assertRaises(ValueError, self.inherited_plan, access=access, base_loader='platform')
+
+    def test_no_static_private_or_synchronized_final_substitution(self):
+        for access in (25, 18, 0x34):
             with self.subTest(access=access), self.assertRaises(ValueError):
                 self.inherited_plan(access=access)
 

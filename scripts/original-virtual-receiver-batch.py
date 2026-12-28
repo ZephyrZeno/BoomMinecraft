@@ -153,7 +153,8 @@ def selected_inherited_final(sources, selected, caller, edge, *, pending=None):
             and not ref['interface'], 'Expected an inherited class Methodref')
     symbolic = sources.lookup(caller['origin']['loader'], ref['owner'])
     require(symbolic and symbolic['name'] == ref['owner'], 'Missing symbolic receiver')
-    owner = _inherited_owner(sources, symbolic, ref, caller, allow_final=True)
+    hierarchy = []
+    owner = _inherited_owner(sources, symbolic, ref, caller, allow_final=True, hierarchy=hierarchy)
     if owner is None:
         return None
     raw = sources.raw(owner)
@@ -162,10 +163,16 @@ def selected_inherited_final(sources, selected, caller, edge, *, pending=None):
     flags = raw.methods[slot]['access']
     if not flags & 0x10:
         return None
-    same_package = (symbolic['origin']['loader'] == caller['origin']['loader']
-                    and symbolic['name'].rpartition('/')[0] == caller['Class'].rpartition('/')[0])
-    require((symbolic['access'] & 1 or same_package) and flags & 0x50f == 1
-            and not ref['name'].startswith('<'), 'Expected an accessible public final Java method')
+    package = caller['origin']['loader'], caller['Class'].rpartition('/')[0]
+
+    def local(cls):
+        return (cls['origin']['loader'], cls['name'].rpartition('/')[0]) == package
+
+    # An unrelated caller can also use a protected final through another
+    # receiver when the complete class path is in the same runtime package.
+    package_access = flags & 0x53f in (0x10, 0x14) and all(local(cls) for cls in hierarchy)
+    require((symbolic['access'] & 1 or local(symbolic)) and (flags & 0x50f == 1 or package_access)
+            and not ref['name'].startswith('<'), 'Expected an accessible final Java method')
     target, _, code = V.CALLS._method(sources, owner, slot, selected)
     uid = target['UID']
     require(code and owner['method_ids'].count(uid) == 1, 'Expected one original final implementation')
@@ -173,6 +180,8 @@ def selected_inherited_final(sources, selected, caller, edge, *, pending=None):
                   symbolic_owner=symbolic['id'], resolved_owner=owner['id'], resolved_index=slot,
                   resolved_method=uid, label=f'boom_m{uid}',
                   class_sha256=owner['origin']['sha256'], code_sha256=target['Code_SHA256'])
+    if package_access:
+        record.update(resolved_access=flags, package_path=[cls['id'] for cls in hierarchy])
     if not target['already_selected_Code']:
         require(pending is not None and pending.setdefault(uid, target) == target,
                 'Final implementation needs an original Code request')

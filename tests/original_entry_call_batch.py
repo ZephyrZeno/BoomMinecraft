@@ -56,6 +56,36 @@ class EntryCalls(unittest.TestCase):
     def discover(self, **kwargs):
         return M.discover(self.src, self.selection, self.stop, **kwargs)
 
+    def test_resolution_walk_polymorphic_native_keeps_call_site_descriptor(self):
+        declaration = '([Ljava/lang/Object;)Ljava/lang/Object;'
+        op = dict(opcode=182, pc=3, operand=dict(Constant=2))
+        for owner, name in [('MethodHandle', 'invoke'), ('MethodHandle', 'invokeExact'), ('VarHandle', 'get')]:
+            with self.subTest(owner=owner, name=name):
+                self.src.name = self.src.cls['name'] = 'java/lang/invoke/' + owner
+                self.src.origin.update(loader='bootstrap', source_id='jdk:java.base')
+                self.src.methods[1] = dict(name=name, descriptor=declaration, access=0x191)
+                self.src.bodies[1] = None
+                ref = dict(owner=self.src.name, name=name, descriptor='(I)Ljava/lang/Object;', interface=False)
+                self.src.member = lambda index: ref
+                caller = dict(self.stop['target'], origin=self.src.origin, Class=self.src.name)
+                edge, body = M._resolve(self.src, {}, caller, self.src, op)
+                self.assertIsNone(body)
+                self.assertEqual(edge, dict(PC=3, opcode=182, constant=2, member=ref,
+                    kind='signature-polymorphic-native', target=11, defining_class=1,
+                    declaration_descriptor=declaration))
+                for change in (dict(loader='platform'), dict(source_id='library'), dict(transformed=True)):
+                    original = self.src.origin.copy()
+                    self.src.origin.update(change)
+                    edge, _ = M._resolve(self.src, {}, caller, self.src, op)
+                    self.assertEqual(edge['kind'], 'inherited-or-special-resolution')
+                    self.src.origin.clear()
+                    self.src.origin.update(original)
+                self.src.methods[1]['access'] = 0x199
+                self.assertRaises(ValueError, M._resolve, self.src, {}, caller, self.src, op)
+                self.src.methods[1]['access'] = 0x111
+                self.assertEqual(M._resolve(self.src, {}, caller, self.src, op)[0]['kind'],
+                                 'inherited-or-special-resolution')
+
     def test_multiple_roots_precede_shared_direct_calls(self):
         first = self.stop['target']
         last, _, _ = M._method(self.src, self.src.cls, 2, {})
@@ -496,6 +526,24 @@ class EntryCalls(unittest.TestCase):
         self.assertEqual((edge['final_receiver'], edge['defining_class'], edge['target']), (1, 2, 20))
         self.assertEqual(edge['member']['owner'], self.src.name)
         self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+
+    def test_resolution_walk_protected_final_through_public_cross_package_bases(self):
+        middle, base = self.ancestor_call(access=0x14)
+        self.src.access = self.src.cls['access'] = 0x21
+        middle.access = middle.cls['access'] = 0x421
+        base.access = base.cls['access'] = 0x421
+        edge, = self.discover()['calls']
+        self.assertEqual((edge['protected_final_receiver'], edge['defining_class'], edge['target']), (1, 2, 20))
+        self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+        for flags in (4, 0x10, 0x12, 0x1c, 0x114):
+            base.methods[0]['access'] = flags
+            self.assertNotIn('target', self.discover()['calls'][0])
+        base.methods[0]['access'] = 0x14
+        middle.methods[0].update(name='parent', access=4)
+        self.assertNotIn('target', self.discover()['calls'][0])
+        middle.methods[0]['name'] = 'other'
+        middle.access = middle.cls['access'] = 0x420
+        self.assertNotIn('target', self.discover()['calls'][0])
 
     def test_discovery_package_final_through_same_loader_ancestors(self):
         middle, base = self.ancestor_call(access=0x10, middle_name='app/Middle', owner='app/Base')

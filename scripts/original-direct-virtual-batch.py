@@ -15,14 +15,14 @@ class BatchLimitExceeded(ValueError):
 
 
 def _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited, *,
-                    final_calls=None, pending_finals=None, defer_interface=None):
+                    final_calls=None, pending_finals=None, defer_interface=None, replay=None):
     selected = selection['selected_methods']
     sites = []
     for caller in callers:
         cls = sources.lookup(caller['loader'], caller['owner'])
         raw = sources.raw(cls)
         body = raw.code(raw.methods[cls['method_ids'].index(caller['UID'])])
-        for op in B.IR.stream(body['bytes']):
+        for op in B.dependency_instructions(caller, body, replay):
             if include_interfaces and op['opcode'] == 185:
                 edge, _ = B._resolve(sources, selected, caller, raw, op)
                 if edge['kind'] == 'object-get-class' or edge.get('private_interface'):

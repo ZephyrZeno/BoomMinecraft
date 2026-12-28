@@ -411,7 +411,7 @@ def _predicate_target(sources, selection, plan, targets, limit):
     return item
 
 
-def _reference_predicates(sources, selection, batch, targets, limit, seen):
+def _reference_predicates(sources, selection, batch, targets, limit, seen, replay=None):
     """Follow captured Predicate.test factories in reachable helper methods."""
     nested = []
     callers = {edge['caller'] for edge in batch['calls'] if edge['kind'] == 'invokedynamic'}
@@ -425,7 +425,7 @@ def _reference_predicates(sources, selection, batch, targets, limit, seen):
                                             selection['selected_methods'])
         require(body and current == {k: v for k, v in caller.items() if k not in ('owner', 'loader')},
                 'Changed predicate factory caller')
-        for op in D.CODE.IR.stream(body['bytes']):
+        for op in D.CODE.dependency_instructions(caller, body, replay):
             if op['opcode'] != 186:
                 continue
             cp = op['operand']['Constant']
@@ -457,7 +457,7 @@ def _reference_predicates(sources, selection, batch, targets, limit, seen):
     return nested
 
 
-def _nested_predicates(sources, selection, seeds, targets, limit, seen):
+def _nested_predicates(sources, selection, seeds, targets, limit, seen, replay=None):
     """Check same-interface factories in original implementations and their consumers."""
     queue, nested = list(seeds), []
     for caller, parent in queue:
@@ -470,7 +470,7 @@ def _nested_predicates(sources, selection, seeds, targets, limit, seen):
         current, raw, body = D.CODE._method(sources, host, host['method_ids'].index(uid),
                                              selection['selected_methods'])
         require(current == caller and body is not None, 'Changed predicate implementation')
-        for op in D.CODE.IR.stream(body['bytes']):
+        for op in D.CODE.dependency_instructions(caller, body, replay):
             if op['opcode'] != 186:
                 continue
             cp = op['operand']['Constant']
@@ -652,13 +652,15 @@ class DependencyLimit(ValueError):
         self.deferred = list(deferred)
 
 
-def prepare(sources, selection, stop, *, max_methods=512, on_methods=None):
+def prepare(sources, selection, stop, *, max_methods=512, on_methods=None, replay=None):
     """Walk direct and retained virtual edges from distinct implementation IDs.
 
     A launch compiler may stage new Code as each layer becomes available.
     Staged rows cannot authorize linking. Only the completed plan below can.
     """
-    require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
+    require(replay is None or on_methods is not None, 'Resolution-aware walks are for precompilation only')
+    limit = D.REPLAY.MAX_REQUESTS if on_methods is None else D.REPLAY.MAX_WALK_METHODS
+    require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= limit,
             'Full dispatch and a positive compiler budget required')
     implementations = _implementations(sources, selection, stop)
     if not implementations:
@@ -671,8 +673,8 @@ def prepare(sources, selection, stop, *, max_methods=512, on_methods=None):
                     factory_labels=[p['binding_label'] for p in plans], original_method_roots=[],
                     compiler_requests=[], dispatch_rows_pruned=False, execution_inferred=False,
                     actual_graph_installed=False, factories_installed=False)
-    replay = _load('original-replayed-dispatch')
-    cache = replay.Discovery(sources, selection, Q.V.I._cache(sources))
+    dispatch = _load('original-replayed-dispatch')
+    cache = dispatch.Discovery(sources, selection, Q.V.I._cache(sources))
     pending = set(selection.get('unprovided_diagnostic_symbols', ()))
     seeds = []
     for factory in stop['factories']:
@@ -719,14 +721,14 @@ def prepare(sources, selection, stop, *, max_methods=512, on_methods=None):
 
     final_calls = {}
     while True:
-        for child in _nested_predicates(sources, selection, seeds, implementations, max_methods, scanned):
+        for child in _nested_predicates(sources, selection, seeds, implementations, max_methods, scanned, replay):
             key = child['caller'], child['operation']['next']
             require(key not in results, 'Duplicate predicate factory instruction')
             results[key] = child['contract']
             nested.append(child)
         seeds = []
         roots = [*implementations.values(), *extra.values(), *initializers.values()]
-        batch = D.CODE.discover_roots(sources, selection, roots, max_methods=max_methods)
+        batch = D.CODE.discover_roots(sources, selection, roots, max_methods=max_methods, replay=replay)
         waiting = batch['deferred_UIDs']
         overflow = stage(batch['original_method_roots'], partial=bool(waiting))
         if waiting:
@@ -734,7 +736,7 @@ def prepare(sources, selection, stop, *, max_methods=512, on_methods=None):
         if follow_references:
             before = len(implementations)
             for child in _reference_predicates(sources, selection, batch, implementations,
-                                               max_methods, reference_callers):
+                                               max_methods, reference_callers, replay):
                 key = child['caller'], child['operation']['next']
                 require(key not in results, 'Duplicate predicate factory instruction')
                 results[key] = child['contract']
@@ -749,7 +751,7 @@ def prepare(sources, selection, stop, *, max_methods=512, on_methods=None):
         visited.update(m['UID'] for m in layer)
         previous_initializers = len(initializers)
         if requirements is not None:
-            for method in requirements.collect(_requests(batch['original_method_roots']), layer):
+            for method in requirements.collect(_requests(batch['original_method_roots']), layer, replay=replay):
                 uid = method['UID']
                 require(uid not in visited and uid not in initializers, 'Duplicate interface dependency initializer')
                 initializers[uid] = method
@@ -757,7 +759,7 @@ def prepare(sources, selection, stop, *, max_methods=512, on_methods=None):
         pending_finals = {}
         calls, methods = Q._dispatch_layer(sources, selection, cache, layer, True, True,
                                            final_calls=final_calls, pending_finals=pending_finals,
-                                           defer_interface=cache.defer_interface)
+                                           defer_interface=cache.defer_interface, replay=replay)
         previous = len(extra)
         # As in the direct batch, visit inherited final bodies before closing
         # the queue. They can introduce further calls and class initializers.
@@ -817,6 +819,8 @@ def prepare(sources, selection, stop, *, max_methods=512, on_methods=None):
             edge = edges.get((child['caller'], op['pc']))
             require(edge and edge['operand'] == op['operand'], 'Missing nested predicate edge')
         batch['nested_factories'] = nested
+    if replay is not None:
+        batch['prefetch_only'] = True
     if cache.unresolved:
         batch['deferred_interfaces'] = list(cache.unresolved.values())
     if cache.sites:

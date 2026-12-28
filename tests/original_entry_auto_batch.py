@@ -80,6 +80,102 @@ class Routing(unittest.TestCase):
                     M.precompile_lambda(*args, previously_requested=wrong)
             run.assert_called_once()
 
+    def test_resolution_walk_large_prefix_preserves_order_and_partition_failures(self):
+        compiler = M.LAMBDA.D.REPLAY
+        rows = [dict(method_id=i) for i in range(4100)]
+
+        def limited(*args, on_lambda_methods, **options):
+            on_lambda_methods(rows[:6])
+            on_lambda_methods(rows[6:])
+            raise M.LAMBDA.DependencyLimit([4200])
+
+        def compile_rows(requests, **options):
+            emitted = [dict(UID=r['method_id']) for r in requests if r['method_id'] != 4098]
+            failures = [dict(UID=4098, diagnostic='absent')] if len(emitted) < len(requests) else []
+            return dict(candidate=dict(verified=True, Source_only=True, nominal_ids_unchanged=True,
+                        method_machine_admitted=False, actual_graph_installed=False, full_game_ready=False,
+                        original_methods=emitted, failed_methods=failures, missing_class_call_sites=[]))
+
+        with TemporaryDirectory() as directory, patch.object(M, 'prepare', side_effect=limited), \
+                patch.object(compiler, '_compile_rows', side_effect=compile_rows) as run:
+            result = M.precompile_lambda(self.fx, self.fx.selection, self.runs, self.owner,
+                                         self.fx.text, self.fx.raw, max_methods=4100, work=Path(directory) / 'parts')
+        self.assertEqual([call.args[0] for call in run.call_args_list], [rows[:4096], rows[4096:]])
+        self.assertEqual(result['compiler_invocations'], 2)
+        self.assertEqual(result['scheduled_method_ids'], list(range(4100)))
+        self.assertEqual(result['deferred_UIDs'], [4200])
+        self.assertEqual(result['compilation']['candidate']['failed_methods'], [dict(UID=4098, diagnostic='absent')])
+        self.assertFalse(result['actual_graph_installed'] or result['runtime_admission_complete'])
+
+    def test_resolution_walk_source_limit_is_independent_of_the_executable_limit(self):
+        args = self.fx, self.fx.selection, self.runs, self.owner, self.fx.text, self.fx.raw
+        with patch.object(M, 'LAMBDA', lambdas.M):
+            plan = M.lambda_schedule(*args, max_methods=8192)
+            self.assertEqual(plan['scheduled_method_ids'], [11])
+            self.assertEqual(plan['deferred_UIDs'], [])
+            self.assertRaises(ValueError, M.prepare, *args, max_methods=8192)
+            self.assertRaises(ValueError, M.lambda_schedule, *args, max_methods=1_000_001)
+            self.assertRaises(ValueError, M.lambda_schedule, *args, paired_batches=[({}, {})])
+            self.assertRaisesRegex(ValueError, 'another entry image', M.lambda_schedule, *args,
+                                   paired_batches=[(dict(actual_build='wrong', actual_PE='wrong'), {})],
+                                   read_assembly=lambda ref: b'')
+
+    def test_resolution_walk_validates_each_pair_before_reusing_a_generator(self):
+        args = self.fx, self.fx.selection, self.runs, self.owner, self.fx.text, self.fx.raw
+        observed = next(iter(self.runs.values()))['observation']
+        paired = [(dict(actual_build=observed['actual_build'], actual_PE=observed['actual_PE']), {})]
+        # Missing compilation evidence must still fail when the first pass
+        # through the pairs has already checked the entry image.
+        with patch.object(M, 'LAMBDA', lambdas.M):
+            with self.assertRaises((KeyError, ValueError)):
+                M.lambda_schedule(*args, paired_batches=iter(paired), read_assembly=lambda ref: b'')
+            empty = self.fx, self.fx.selection, {}, self.owner, self.fx.text, self.fx.raw
+            self.assertRaises(ValueError, M.lambda_schedule, *empty, paired_batches=paired,
+                              read_assembly=lambda ref: b'')
+        route = self.prepare()
+        batch = dict(route['request'], prefetch_only=True)
+        verified = lambdas.M.D.REPLAY._verified_rows
+        self.assertRaisesRegex(ValueError, 'cannot admit', verified, route['stop'], batch)
+        self.assertEqual(verified(route['stop'], batch, prefetch=True), batch['compiler_requests'])
+
+    def test_resolution_walk_class_stop_retains_only_staged_requests(self):
+        rows = self.prepare()['request']['compiler_requests']
+        args = self.fx, self.fx.selection, self.runs, self.owner, self.fx.text, self.fx.raw
+        obs = next(iter(self.runs.values()))['observation']
+        pairs = [(dict(actual_build=obs['actual_build'], actual_PE=obs['actual_PE']), {})]
+        reach = M._load('original-replay-reachability')
+        state = dict(class_id=4, name='demo/Child', source_sha256='b' * 64,
+                     diagnostic='Definition required: demo/Parent')
+
+        def pending(*args, on_lambda_methods, **options):
+            on_lambda_methods(rows)
+            raise reach.PendingDefinition(state, 'demo/Parent')
+
+        replay = SimpleNamespace(failed=[14], scheduled=lambda requests: [])
+        with patch.object(M, '_load', return_value=reach), patch.object(reach, 'Replay', return_value=replay), \
+                patch.object(M, 'prepare', side_effect=pending) as prepare, \
+                patch.object(M.LAMBDA.D.REPLAY, '_compile_rows') as run:
+            result = M.precompile_lambda(*args, paired_batches=pairs, read_assembly=lambda ref: b'')
+            self.assertEqual(result['unresolved_class']['missing'], 'demo/Parent')
+            self.assertEqual(result['prior_failures'], [14])
+            self.assertFalse(result['dependency_walk_complete'] or result['runtime_admission_complete'])
+            self.assertEqual(result['deferred_UIDs'], [])
+            self.assertRaises(ValueError, M.precompile_lambda, *args)
+            prepare.side_effect = ValueError('identity failure')
+            self.assertRaisesRegex(ValueError, 'identity failure', M.precompile_lambda, *args,
+                                   paired_batches=pairs, read_assembly=lambda ref: b'')
+            run.assert_called_once_with(rows, read_class=self.fx.raw)
+
+    def test_resolution_walk_partition_limit_checks_encoded_bytes(self):
+        compiler = M.LAMBDA.D.REPLAY
+        rows = [dict(method_id=i, name='名称') for i in (7, 8)]
+        with patch.object(compiler, 'MAX_REQUEST_BYTES', len(compiler._encoded(rows)) - 1), \
+                patch.object(compiler, '_compile_rows') as run:
+            self.assertEqual(compiler._partitions(rows), [[rows[0]], [rows[1]]])
+            self.assertRaises(ValueError, compiler.compile_partitions, [rows], work=None, plan={})
+            self.assertRaises(ValueError, compiler.compile_partitions, [[rows[0]], [rows[0]]], work=None, plan={})
+            run.assert_not_called()
+
     def test_discovery_prefix_keeps_budget_and_propagates_other_failures(self):
         rows = self.prepare()['request']['compiler_requests']
         next_row = dict(rows[0], method_id=12)

@@ -69,8 +69,16 @@ def _resolve(sources, symbolic, signature):
             method = _declared(sources, cls, signature)
             if method:
                 return method
+    candidates, maximal = _maximal(sources, ancestors - {symbolic['id']}, signature)
+    require(maximal, 'Missing inherited virtual declaration')
+    concrete = [cid for cid in maximal if not candidates[cid][2]['access'] & 0x400]
+    # Match hierarchy::resolve_method. Conflicts are handled by receiver selection.
+    return candidates[concrete[0] if len(concrete) == 1 else maximal[0]]
+
+
+def _maximal(sources, ancestors, signature):
     candidates = {}
-    for cid in ancestors - {symbolic['id']}:
+    for cid in ancestors:
         cls = sources.classes[cid]
         if cls['access'] & 0x200:
             method = _declared(sources, cls, signature)
@@ -78,10 +86,7 @@ def _resolve(sources, symbolic, signature):
                 candidates[cid] = method
     maximal = [cid for cid in sorted(candidates) if not any(
         cid != other and cid in sources.types[other]['ancestors'] for other in candidates)]
-    require(maximal, 'Missing inherited virtual declaration')
-    concrete = [cid for cid in maximal if not candidates[cid][2]['access'] & 0x400]
-    # Match hierarchy::resolve_method. Conflicts are handled by receiver selection.
-    return candidates[concrete[0] if len(concrete) == 1 else maximal[0]]
+    return candidates, maximal
 
 
 def _declaration(sources, row):
@@ -158,12 +163,44 @@ def _receivers(sources, owners):
     return result
 
 
-def _implementation(sources, receiver, method, owner):
-    """Check concrete class implementations, including inherited ones.
+def _interface_fallback(sources, receiver, chain, method, owner):
+    """Verify the actual superinterfaces before emitting a default target or a JVM error row."""
+    parents = set()
+    todo = list(chain)
+    while todo:
+        cls = sources.classes[todo.pop()]
+        raw = sources.raw(cls)
+        require(raw.name == cls['name'] and raw.access == cls['access']
+                and isinstance(cls.get('interfaces'), list) and raw.interfaces == cls['interfaces'],
+                'Original interfaces required for full method selection')
+        for name in raw.interfaces:
+            base = sources.lookup(cls['origin']['loader'], name)
+            require(base and base['name'] == name and base['access'] & 0x200
+                    and base['id'] not in chain and not base['origin'].get('generated')
+                    and base['id'] in sources.types[cls['id']]['ancestors']
+                    and cls['id'] not in sources.types[base['id']]['ancestors'],
+                    'Missing or cyclic receiver interface')
+            if base['id'] not in parents:
+                parents.add(base['id'])
+                todo.append(base['id'])
+    ancestors = set(sources.types[receiver]['ancestors']) - {receiver}
+    require(owner in parents and parents == {i for i in ancestors if sources.classes[i]['access'] & 0x200},
+            'Receiver interfaces and original ancestry differ')
+    candidates, maximal = _maximal(sources, parents, (method['name'], method['descriptor']))
+    require(maximal, 'Missing maximally specific receiver declaration')
+    concrete = [candidates[i] for i in maximal if not candidates[i][2]['access'] & 0x400]
+    # Keep exactly the outcomes of hierarchy::select_method and selection_row.
+    if not concrete:
+        return None, 14
+    if len(concrete) > 1:
+        return None, 13
+    cid, slot, target = concrete[0]
+    require(target['access'] & 1, 'Non-public default interface method')
+    return sources.classes[cid]['method_ids'][slot], 0
 
-    A default-method search or an indirect cross-package override needs the
-    general hierarchy resolver. Never guess a target or discard the receiver.
-    """
+
+def _implementation(sources, receiver, method, owner, *, interface=False):
+    """Select a class implementation first, then the most specific interface default."""
     visited = set()
     cls = sources.classes[receiver]
     while cls is not None:
@@ -171,21 +208,28 @@ def _implementation(sources, receiver, method, owner):
         require(cid not in visited and not cls['access'] & 0x200, 'Invalid receiver class chain')
         visited.add(cid)
         raw = sources.raw(cls)
-        require(raw.name == cls['name'] and raw.parent == cls['superclass']
-                and len(raw.methods) == len(cls['method_ids']), 'Different receiver superclass or inventory')
-        matches = [(i, m) for i, m in enumerate(raw.methods)
-                   if m['name'] == method['name'] and m['descriptor'] == method['descriptor']]
-        if matches:
-            flags = matches[0][1]['access']
+        match = _declared(sources, cls, (method['name'], method['descriptor']))
+        if match:
+            _, slot, declaration = match
+            flags = declaration['access']
             access = method['access']
-            require(len(matches) == 1 and not flags & 0x40a
-                    and (not access & 1 or flags & 1)
+            if flags & 0x400 and cls['access'] & 0x400:
+                require(not flags & 10 and raw.code(declaration) is None, 'Invalid abstract override')
+                return None, 14
+            if interface and not flags & 0x40b:
+                return None, 15
+            require(not flags & 0x40a and (not access & 1 or flags & 1)
                     and (not access & 4 or flags & 5)
                     and (access & 5 or _same_package(cls, sources.classes[owner])),
                     'Concrete implementation with compatible access required')
-            return cls['method_ids'][matches[0][0]]
-        cls = sources.lookup(cls['origin']['loader'], raw.parent) if raw.parent else None
-    raise ValueError('Interface default or absent implementation needs full method selection')
+            return cls['method_ids'][slot], 0
+        if not raw.parent:
+            break
+        cls = sources.lookup(cls['origin']['loader'], raw.parent)
+        require(cls and cls['name'] == raw.parent and cls['id'] in sources.types[receiver]['ancestors'],
+                'Incomplete receiver superclass chain')
+    require(sources.classes[owner]['access'] & 0x200, 'Missing original class implementation')
+    return _interface_fallback(sources, receiver, visited, method, owner)
 
 
 def _table(sources, identity, method, receivers, count):
@@ -199,9 +243,12 @@ def _table(sources, identity, method, receivers, count):
     # Append a stable range after the complete, dense original table index.
     number = count + 2 * uid + int(interface)
     require(number <= 0xffffffff, 'Dispatch table index overflow')
+    rows = []
+    for receiver in receivers:
+        target, error = _implementation(sources, receiver, method, owner, interface=interface)
+        rows.append(dict(receiver=receiver, target=target, error=error))
     return dict(id=number, resolved_method=uid, interface=interface, diagnostic=None, assembly_unit=None,
-                rows=[dict(receiver=i, target=_implementation(sources, i, method, owner), error=0) for i in receivers],
-                array_target=None, array_error=13)
+                rows=rows, array_target=None, array_error=13)
 
 
 def _indexed_callers(archive, labels):

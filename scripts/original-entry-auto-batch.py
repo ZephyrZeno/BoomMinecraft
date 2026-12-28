@@ -1596,7 +1596,7 @@ def _group_methods(sources, selection, result, read_class, limit):
 
 
 def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512, namespace=None,
-            on_lambda_methods=None):
+            on_lambda_methods=None, resolution_replay=None):
     """Route a dynamic call to its original bootstrap protocol before resolving method bodies."""
     require(runs, 'Expected a Main report')
     first = next(iter(runs.values()))
@@ -1695,25 +1695,38 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         return dict(kind='serializable-comparator', stop=stop, routing=stop['routing'], native=None,
                     request=None)
     options = {} if on_lambda_methods is None else dict(on_methods=on_lambda_methods)
+    if resolution_replay is not None:
+        options['replay'] = resolution_replay
     request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods, **options)
     kind = {LAMBDA.PRIVATE_KIND: 'private-interface-lambda',
             LAMBDA.OPERATOR_KIND: 'unbound-binary-operator',
             LAMBDA.INTEGER_KIND: 'integer-function'}.get(stop['next_source_kind'], 'static-lambda')
     if request.get('factory_only'):
         return dict(kind=kind + '-factory', stop=stop, routing=stop['routing'], request=request, native=None)
-    require(request['compiler_requests'] == LAMBDA.D.REPLAY._verified_rows(stop, request),
-            'Lambda implementation requests differ from their original methods')
+    verified = LAMBDA.D.REPLAY._verified_rows(stop, request, prefetch=on_lambda_methods is not None)
+    require(request['compiler_requests'] == verified, 'Lambda implementation requests differ from their original methods')
     return dict(kind=kind, stop=stop, routing=stop['routing'], request=request, native=None)
 
 
-def precompile_lambda(sources, selection, runs, owner, assembly, read_class, *, previously_requested=(),
-                      argc=1, max_methods=512, namespace=None, **compiler_options):
-    """Compile fresh original methods even when a callback graph exceeds one launch batch.
+def lambda_schedule(sources, selection, runs, owner, assembly, read_class, *, previously_requested=(),
+                    argc=1, max_methods=512, namespace=None, paired_batches=(), read_assembly=None):
+    """Plan the current callback graph independently of the compiler's per-process budget.
 
-    Previous requests only suppress duplicate work. They grant no code, object
-    or runtime admission. Unexpected source or dispatch errors propagate.
+    Prior requests can suppress duplicate work within one walk. When a walk
+    changes its dependencies, only paired methods can suppress compilation.
+    Neither path grants code, object or runtime admission.
     """
     rows, layers, deferred = [], [], []
+    reachability = _load('original-replay-reachability')
+    replay, unresolved = None, None
+    paired_batches = tuple(paired_batches)
+    if paired_batches:
+        require(runs and callable(read_assembly) and not previously_requested, 'Expected paired callback evidence only')
+        first = next(iter(runs.values()))['observation']
+        for source, _ in paired_batches:
+            require(all(source[k] == first[k] for k in ('actual_build', 'actual_PE')),
+                    'Cached methods belong to another entry image')
+        replay = reachability.Replay(sources, paired_batches, read_assembly)
 
     def collect(fresh):
         layers.append(len(fresh))
@@ -1721,10 +1734,15 @@ def precompile_lambda(sources, selection, runs, owner, assembly, read_class, *, 
 
     try:
         route = prepare(sources, selection, runs, owner, assembly, read_class, argc=argc,
-                        max_methods=max_methods, namespace=namespace, on_lambda_methods=collect)
+                        max_methods=max_methods, namespace=namespace, on_lambda_methods=collect, resolution_replay=replay)
     except LAMBDA.DependencyLimit as limit:
         require(limit.deferred and len(rows) == max_methods, 'Incomplete callback prefix')
         deferred = limit.deferred
+    except reachability.PendingDefinition as pending:
+        # Compile the original Code staged so far. Its resolution bindings
+        # may stop execution before the class would have been initialized.
+        require(replay is not None and rows and len(rows) <= max_methods, 'Expected a staged class dependency')
+        unresolved = pending.detail
     else:
         demand = (route.get('request') or {}).get('compiler_requests', ())
         require(rows and len(rows) == len(demand) and
@@ -1736,12 +1754,35 @@ def precompile_lambda(sources, selection, runs, owner, assembly, read_class, *, 
     previous = {r['method_id']: r for r in previously_requested}
     require(len(previous) == len(previously_requested) and all(index.get(k) == v for k, v in previous.items()),
             'Earlier requests differ from current original Code')
+    proofs, failures = {}, []
+    if replay is not None:
+        previous = {uid: index[uid] for uid in replay.scheduled(rows)}
+        proofs = {uid: replay.proofs[uid] for uid in previous if uid in replay.proofs}
+        failures = replay.failed
     fresh = [r for r in rows if r['method_id'] not in previous]
-    compilation = (LAMBDA.D.REPLAY._compile_rows(fresh, read_class=read_class, **compiler_options)
-                   if fresh else None)
     return dict(compiler_requests=fresh, layers=layers, previous_method_ids=list(previous),
-                deferred_UIDs=deferred, compilation=compilation, linked=False, executed=False,
-                actual_graph_installed=False, runtime_admission_complete=False)
+                scheduled_method_ids=list(index), deferred_UIDs=deferred, resolution_flows=proofs,
+                prior_failures=failures, unresolved_class=unresolved,
+                dependency_walk_complete=not deferred and unresolved is None,
+                linked=False, executed=False, actual_graph_installed=False,
+                runtime_admission_complete=False)
+
+
+def precompile_lambda(sources, selection, runs, owner, assembly, read_class, *, previously_requested=(),
+                      argc=1, max_methods=512, namespace=None, paired_batches=(), read_assembly=None,
+                      **compiler_options):
+    """Compile only new methods, keeping every part and diagnostic outside runtime admission."""
+    plan = lambda_schedule(sources, selection, runs, owner, assembly, read_class,
+                           previously_requested=previously_requested, argc=argc, max_methods=max_methods,
+                           namespace=namespace, paired_batches=paired_batches, read_assembly=read_assembly)
+    compiler = LAMBDA.D.REPLAY
+    groups = compiler._partitions(plan['compiler_requests'])
+    compilation = None
+    if len(groups) == 1:
+        compilation = compiler._compile_rows(groups[0], read_class=read_class, **compiler_options)
+    elif groups:
+        compilation = compiler.compile_partitions(groups, read_class=read_class, plan=plan, **compiler_options)
+    return dict(plan, compilation=compilation, compiler_invocations=len(groups))
 
 
 def compile_entry(sources, selection, runs, owner, assembly, read_class, *, compiler, lock, jdk, ir, work,

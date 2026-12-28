@@ -401,6 +401,59 @@ class Replay(unittest.TestCase):
         self.assertEqual([r['method_id'] for r in plan['requests']], [12])
         self.assertFalse(plan['parts'])
 
+    def receiver_interfaces(self):
+        self.classes[2]['method_ids'] = []
+        self.raw[2].methods = []
+        for cid, names in ((2, ['demo/Task']), (1, []), (3, [])):
+            self.classes[cid]['interfaces'] = names
+            self.raw[cid].interfaces = list(names)
+
+    def test_resolution_walk_retains_abstract_receiver_error_rows(self):
+        self.receiver_interfaces()
+        self.classes[2]['access'] = self.raw[2].access = 0x401
+        table = self.prepare()['tables'][23]
+        self.assertEqual(table['rows'], [dict(receiver=i, target=None, error=14) for i in (2, 3)])
+        self.classes[3]['method_ids'].append(13)
+        self.raw[3].methods = [dict(name='run', descriptor='()V', access=1, code=dict(bytes=b'\xb1'))]
+        self.assertEqual(self.prepare()['tables'][23]['rows'], [
+            dict(receiver=2, target=None, error=14), dict(receiver=3, target=13, error=0)])
+
+    def test_resolution_walk_more_specific_abstract_redeclaration_hides_a_default(self):
+        self.receiver_interfaces()
+        default = self.raw[1].methods[0]
+        default.update(access=1, code=dict(bytes=b'\xb1'))
+        self.assertEqual(self.prepare()['tables'][23]['rows'], [
+            dict(receiver=i, target=11, error=0) for i in (2, 3)])
+        self.classes.append(dict(self.classes[1], id=4, name='demo/Sub', method_ids=[14], interfaces=['demo/Task']))
+        self.raw.append(deepcopy(self.raw[1]))
+        self.raw[4].name, self.raw[4].interfaces = 'demo/Sub', ['demo/Task']
+        self.types[4] = dict(self.types[1], id=4, name='demo/Sub', ancestors=[1])
+        self.raw[3].interfaces = self.classes[3]['interfaces'] = ['demo/Sub']
+        self.types[3]['ancestors'].append(4)
+        args = self.sources, 3, default, 1
+        self.assertEqual(R._implementation(*args, interface=True), (14, 0))
+        self.raw[4].methods[0].update(access=0x401, code=None)
+        self.assertEqual(R._implementation(*args, interface=True), (None, 14))
+        self.raw[4].methods[0].update(access=1, code=dict(bytes=b'\xb1'))
+        self.raw[4].interfaces = self.classes[4]['interfaces'] = []
+        self.types[4]['ancestors'] = []
+        self.assertEqual(R._implementation(*args, interface=True), (None, 13))
+
+    def test_resolution_walk_missing_interface_or_hierarchy_cycle_is_not_an_abstract_method(self):
+        self.receiver_interfaces()
+        self.raw[1].interfaces = self.classes[1]['interfaces'] = ['demo/Task']
+        self.assertRaises(ValueError, self.prepare)
+        self.raw[1].interfaces = self.classes[1]['interfaces'] = []
+        self.raw[2].interfaces = []
+        self.assertRaises(ValueError, self.prepare)
+        self.classes[2]['interfaces'] = []
+        self.assertRaisesRegex(ValueError, 'ancestry', self.prepare)
+
+    def test_resolution_walk_interface_inaccessible_target_preserves_error(self):
+        self.raw[2].methods[0]['access'] = 4
+        self.assertEqual(self.prepare()['tables'][23]['rows'], [
+            dict(receiver=i, target=None, error=15) for i in (2, 3)])
+
     def test_incomplete_or_ambiguous_class_hierarchy_is_rejected(self):
         for flags in (0x401, 2, 9):
             self.raw[2].methods[0]['access'] = flags

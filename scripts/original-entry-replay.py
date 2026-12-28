@@ -17,6 +17,7 @@ SOURCE = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(SOURCE)
 require = SOURCE.require
 MAX_REQUESTS = 4096
+MAX_WALK_METHODS = 1_000_000  # Nominal catalog ceiling. Each compiler invocation retains its own limits.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 
 
@@ -32,7 +33,7 @@ def requests(stop, batch):
     return rows
 
 
-def _verified_rows(stop, batch):
+def _verified_rows(stop, batch, *, prefetch=False):
     """Check the common original Code protocol independently of the root selection policy."""
     require(stop['verified'] is True and batch['verified'] is True and batch['source_only'] is True,
             'Verified Java stop and source batch required')
@@ -42,7 +43,9 @@ def _verified_rows(stop, batch):
         'dispatch_rows_pruned', 'compiled', 'linked', 'executed', 'execution_inferred', 'actual_graph_installed')),
         'Expected a complete uncompiled batch with full dispatch')
     methods = batch['original_method_roots']
-    require(1 <= len(methods) <= MAX_REQUESTS, 'Original replay batch size outside compiler limits')
+    require(prefetch or not batch.get('prefetch_only'), 'Resolution prefetch cannot admit a method batch')
+    require(1 <= len(methods) <= (MAX_WALK_METHODS if prefetch else MAX_REQUESTS),
+            'Original replay batch size outside compiler limits')
     result, seen, owners = [], set(), {}
     for m in methods:
         uid, cid, origin = m['UID'], m['ClassID'], m['origin']
@@ -166,6 +169,14 @@ def replay_partitions(stop, batch, closure):
 def compile_expansion(stop, batch, closure, *, work, **options):
     """Compile one fixed point in bounded invocations. Failed methods remain explicit."""
     groups = replay_partitions(stop, batch, closure)
+    return compile_partitions(groups, work=work, plan=closure, **options)
+
+
+def compile_partitions(groups, *, work, plan, **options):
+    """Share the launch compiler's count and encoded-byte limits across walks."""
+    rows = [row for group in groups for row in group]
+    require(rows and len(rows) == len({row['method_id'] for row in rows}) and groups == _partitions(rows),
+            'Changed or overlapping compiler partitions')
     work = Path(work).absolute()
     work.mkdir()
     parts, methods, failed, missing = [], [], [], []
@@ -186,7 +197,7 @@ def compile_expansion(stop, batch, closure, *, work, **options):
                      missing_class_call_sites=missing, nominal_ids_unchanged=True,
                      complete_classpath_negative_proven=False, unresolved_bridges_implemented=False,
                      method_machine_admitted=False, actual_graph_installed=False, full_game_ready=False)
-    return dict(candidate=candidate, parts=parts, selection_plan=closure)
+    return dict(candidate=candidate, parts=parts, selection_plan=plan)
 
 
 def _compile_rows(rows, *, compiler, lock, jdk, ir, work, classes, read_class, workers=4):

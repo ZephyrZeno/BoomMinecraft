@@ -46,7 +46,7 @@ def _field_owner(sources, loader, member):
     return find(loader, member['owner'])
 
 
-def _active_uses(diag, sources, selection, roots):
+def _active_uses(diag, sources, selection, roots, replay=None):
     """A getstatic, putstatic or new can need a class that owns no queued method."""
     result = set()
     for root in roots:
@@ -57,7 +57,8 @@ def _active_uses(diag, sources, selection, roots):
         item, raw, code = diag.CODE._method(sources, cls, slot, selection['selected_methods'])
         diag.require(code and dict(item, loader=root['loader'], owner=root['owner']) == root,
                      'Different original method in class discovery')
-        for op in diag.CODE.IR.stream(code['bytes']):
+        ops = diag.CODE.IR.stream(code['bytes'])
+        for op in (ops if replay is None else replay.instructions(item, ops)):
             if op['opcode'] == 187:
                 target = sources.lookup(root['loader'], raw.class_name(op['operand']['Constant']))
                 if target is not None:
@@ -80,11 +81,11 @@ class ClassRequirements:
         self.added, self.initializers = {}, []
         self.states = None
 
-    def collect(self, rows, roots):
+    def collect(self, rows, roots, *, replay=None):
         """Scan only newly reached Code. Return unscheduled class initializers in class ID order."""
         diag, sources = self.diag, self.sources
         missing = set(self.ready.required_classes(rows, [*self.installed, *self.added.values()]))
-        missing.update(_active_uses(diag, sources, self.selection, roots) - self.known - self.added.keys())
+        missing.update(_active_uses(diag, sources, self.selection, roots, replay) - self.known - self.added.keys())
         if not missing:
             return []
         if self.states is None:
@@ -101,6 +102,8 @@ class ClassRequirements:
             diag.require(type(cid) is int and 0 <= cid < len(self.states) and cid in self.owners,
                          'Missing original class state')
             cls, state = self.owners[cid], self.states[cid]
+            if replay is not None and state['diagnostic'] is not None:
+                replay.check_definition(sources, cls, state)
             self.verify.original_state(sources, cls, state)
             self.added[cid] = state
             todo.extend(state['dependencies'])

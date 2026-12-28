@@ -173,8 +173,9 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
     if (receiver.access != cls['access'] or receiver.name != cls['name']
             or not getattr(receiver, 'parent', None) or receiver.parent == receiver.name):
         return None
-    # Resolve each parent with its child's defining loader. A non-final
-    # receiver can still inherit a final method through package-local bases.
+    # Resolve each parent with its child's defining loader. Protected final
+    # methods remain accessible through public ancestors across packages.
+    # Package-private methods require the same runtime package all the way.
     loader, name = cls['origin']['loader'], receiver.parent
     seen = {cls['id']}
     classes = [(cls, receiver)]
@@ -208,8 +209,6 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
                 return parent, hits, 'protected_final_receiver'
             if own and same_package and flags & 0x51f == 0x10:
                 return parent, hits, 'package_final_receiver'
-            return None
-        if not receiver.access & 0x10 and not (own and same_package):
             return None
         classes.append((parent, ancestor))
         if name == 'java/lang/Object':
@@ -345,6 +344,30 @@ def _direct_superinterface(sources, caller, raw, owner, ref, method):
     return True
 
 
+def _polymorphic_native(sources, selected, cls, edge):
+    """A signature-polymorphic call uses the call site's descriptor, not a virtual slot."""
+    ref, origin = edge['member'], cls['origin']
+    if (edge['opcode'] != 182 or ref.get('interface') is not False
+            or ref['owner'] not in ('java/lang/invoke/MethodHandle', 'java/lang/invoke/VarHandle')
+            or cls['name'] != ref['owner'] or origin['loader'] != 'bootstrap'
+            or origin.get('source_id') != 'jdk:java.base' or origin.get('transformed')):
+        return None
+    slots = [i for i, m in enumerate(sources.raw(cls).methods)
+             if m['name'] == ref['name'] and m['access'] & 0x180 == 0x180]
+    if not slots:
+        return None
+    require(len(slots) == 1 and cls['access'] & 0x201 == 1, 'Ambiguous polymorphic declaration')
+    item, _, body = _method(sources, cls, slots[0], selected)
+    require(body is None and item['access'] & 0x5bf == 0x191 and not item['already_selected_Code']
+            and item['descriptor'].startswith('([Ljava/lang/Object;)')
+            and ref['name'] not in ('<init>', '<clinit>'),
+            'Expected a public final native varargs declaration')
+    # Keep the compiler's external symbol. No implementation or adapter is
+    # implied by discovering the declaration.
+    return dict(edge, kind='signature-polymorphic-native', target=item['UID'], defining_class=cls['id'],
+                declaration_descriptor=item['descriptor'])
+
+
 def _resolve(sources, selected, caller, raw, op):
     opcode = op['opcode']
     edge = dict(PC=op['pc'], opcode=opcode)
@@ -366,6 +389,9 @@ def _resolve(sources, selected, caller, raw, op):
     cls = sources.lookup(caller['origin']['loader'], ref['owner'])
     if cls is None or cls['origin'].get('generated'):
         return dict(edge, kind='unresolved-owner'), None
+    native = _polymorphic_native(sources, selected, cls, edge)
+    if native is not None:
+        return native, None
     methods = sources.raw(cls).methods
     slots = [i for i, m in enumerate(methods)
              if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
@@ -473,7 +499,13 @@ def enum_switch_initializer(sources, selection, target, ordinals):
                       reader=target['UID'], read_PC=ops[0]['pc'], write_PC=start[3]['pc'])
 
 
-def discover_roots(sources, selection, targets, *, max_methods=None):
+def dependency_instructions(caller, code, replay=None):
+    """Keep the ordinary walk complete unless a prefetch has checked the emitted control flow."""
+    ops = IR.stream(code['bytes'])
+    return ops if replay is None else replay.instructions(caller, ops)
+
+
+def discover_roots(sources, selection, targets, *, max_methods=None, replay=None):
     """Validate all original roots before walking shared dependencies in breadth-first order."""
     require(max_methods is None or type(max_methods) is int and max_methods > 0,
             'Positive batch size required')
@@ -498,7 +530,7 @@ def discover_roots(sources, selection, targets, *, max_methods=None):
         owner, slot = queue.popleft()
         item, raw, code = _method(sources, owner, slot, selected)
         roots.append(dict(item, loader=item['origin']['loader'], owner=item['Class']))
-        for op in IR.stream(code['bytes']):
+        for op in dependency_instructions(item, code, replay):
             if op['opcode'] not in (182, 183, 184, 185, 186):
                 continue
             edge, next_method = _resolve(sources, selected, item, raw, op)
