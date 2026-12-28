@@ -3,6 +3,7 @@ from copy import deepcopy
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -88,6 +89,87 @@ class FunctionImplementation(unittest.TestCase):
                       dict(emitted_PCs=[0, 1, 4, 7, 7, 10])):
             self.assertRaises(ValueError, M.project, [dict(self.method, **edits)], self.selection,
                               self.request, self.factory)
+
+
+class ReplayedCallback(unittest.TestCase):
+    def setUp(self):
+        self.classes, self.files = [], {}
+        members = {1: dict(owner='Child', name='get', descriptor='()LValue;', interface=False),
+                   2: dict(owner='Value', name='number', descriptor='()I', interface=False)}
+        code = bytes.fromhex('2ab60001b60002ac')
+
+        def add(name, uid, method, descriptor, body, *, access=1, flags=1, parent=None):
+            cid = len(self.classes)
+            origin = dict(loader='vanilla-application', sha256=sha256(name.encode()).hexdigest())
+            self.classes.append(dict(id=cid, origin=origin, name=name, access=access,
+                                     method_ids=[] if uid is None else [uid]))
+            methods = [] if uid is None else [dict(name=method, descriptor=descriptor, access=flags)]
+            self.files[name] = SimpleNamespace(name=name, access=access, methods=methods, parent=parent,
+                                               member=members.__getitem__, code=lambda _: dict(bytes=body))
+            if uid is None:
+                return
+            return dict(class_id=cid, name=method, descriptor=descriptor,
+                        code_sha256=sha256(body).hexdigest(), source_sha256=origin['sha256'])
+
+        caller = add('Host', 10, 'read', '(LChild;)I', code, flags=9)
+        value = add('Value', 12, 'number', '()I', bytes.fromhex('03ac'), access=17)
+        base = add('Base', 11, 'get', '()LValue;', bytes.fromhex('01b0'))
+        add('Child', None, None, None, None, parent='Base')
+        old = {'11': base, '12': value}
+        self.previous = dict(selected_methods=old, dispatch_rows_pruned=False)
+        dispatch = dict(interface=False, symbolic_owner=3, receiver_constraint=3,
+                        resolved_owner=2, resolved_index=0)
+        label = 'boom_batch_call_0_1_182'
+        binding = dict(caller_class=0, constant=1, opcode=182, descriptor='()LValue;',
+                       resolved_method=11, label=label, dispatch=dispatch)
+        self.method = dict(UID=10, Class=0, access=9, Class_SHA256=caller['source_sha256'],
+                           name='read', descriptor='(LChild;)I', emitted_PCs=[0, 1, 4, 7],
+                           bindings=[dict(binding, caller_method=10, kind='virtual_dispatch')],
+                           Code_hex=code.hex(), Code_SHA256=caller['code_sha256'])
+        site = dict(binding, caller_methods=[10], diagnostic=None, table=50, class_sha256=caller['source_sha256'])
+        table = dict(id=50, diagnostic=None, resolved_method=11, interface=False, array_target=None,
+                     rows=[dict(receiver=2, target=11), dict(receiver=3, target=11)])
+        self.current = dict(selected_methods=deepcopy({**old, '10': caller}), dispatch_rows_pruned=False,
+                            selected_dispatch_sites={label: site}, selected_dispatch_tables={'50': table})
+        source = M.CALLS.SOURCE
+        root, _, _ = source._method(self, self.classes[0], 0, old)
+        walk = source.discover_roots(self, self.previous, [root])
+        self.request = dict(walk, implementation_ids=[10], inherited_final_calls=[], dispatch_rows_pruned=False)
+        self.factory = dict(receivers=[4], edges=[[20, 9], [21, 20], [22, 10]])
+
+    def raw(self, cls):
+        return self.files[cls['name']]
+
+    def lookup(self, loader, name):
+        return next((c for c in self.classes if c['name'] == name and c['origin']['loader'] == loader), None)
+
+    def project(self):
+        return M.project_replayed(self, self.previous, [self.method], self.current, self.request, self.factory)
+
+    def test_inherited_and_final_calls_keep_separate_positions(self):
+        before = deepcopy(self.request)
+        plan = self.project()
+        self.assertEqual([(r['PC'], r['end_PC'], r['label'], r['target']) for r in plan['steps']],
+                         [(1, 4, 'boom_batch_call_0_1_182', 11), (4, 7, 'boom_m12', 12)])
+        self.assertEqual(plan['dispatch']['tables'], self.current['selected_dispatch_tables'])
+        self.assertEqual(self.request, before)
+        self.assertRaises(ValueError, M.project, [self.method], self.current, self.request, self.factory)
+
+    def test_removing_final_invalidates_direct_call(self):
+        self.classes[1]['access'] = self.files['Value'].access = 1
+        self.assertRaises(ValueError, self.project)
+
+    def test_changed_declaration_or_dispatch_fails(self):
+        self.method['bindings'][0]['dispatch']['resolved_owner'] = 3
+        self.assertRaises(ValueError, self.project)
+
+    def test_changed_selected_direct_method_fails(self):
+        self.current['selected_methods']['12']['code_sha256'] = '0' * 64
+        self.assertRaises(ValueError, self.project)
+
+    def test_replayed_call_cannot_forge_an_inherited_target(self):
+        self.request['calls'][0]['target'] = 12
+        self.assertRaises(ValueError, self.project)
 
 
 class StaticLeaf(unittest.TestCase):

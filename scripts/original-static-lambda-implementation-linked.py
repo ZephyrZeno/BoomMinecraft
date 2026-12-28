@@ -25,6 +25,26 @@ def project(methods, selection, request, factory):
     return _project(methods, selection, request, factory, {})
 
 
+def project_replayed(sources, previous, methods, selection, request, factory):
+    """Resolve static callback calls against the original classes before linking.
+
+    A single implementation can invoke an inherited virtual method and then
+    call a final class directly. Only a fresh member lookup can distinguish
+    these two uses of invokevirtual. The request alone cannot authorize either.
+    """
+    old = previous['selected_methods']
+    require(previous['dispatch_rows_pruned'] is False and methods
+            and all(str(m['UID']) not in old for m in methods), 'Expected fresh callback methods')
+    calls = CALLS._original_calls(sources, request, methods, old)
+    require(calls == request['calls'], 'Replayed callback calls differ')
+    for call in calls:
+        if call['kind'] == 'selected':
+            key = str(call['target'])
+            require(key in old and selection['selected_methods'].get(key) == old[key],
+                    'Replayed callback target changed')
+    return _project(methods, selection, request, factory, {}, sources=sources, resolved=calls)
+
+
 def project_retained(methods, previous, selection, request, factory, machine, *, code, constraints):
     """Bind a static callback batch to existing invokevirtual tables before linking.
 
@@ -102,7 +122,7 @@ def project_concat(sources, methods, previous, selection, request, factory, delt
     return plan
 
 
-def _project(methods, selection, request, factory, concat):
+def _project(methods, selection, request, factory, concat, *, sources=None, resolved=None):
     ids = [method['UID'] for method in methods]
     edges = factory['edges']
     require(ids and len(ids) == len(set(ids)) and ids == request['implementation_ids']
@@ -138,8 +158,10 @@ def _project(methods, selection, request, factory, concat):
     finals = [f for f in request['inherited_final_calls'] if f['caller'] in ids]
     proofs = {(f['caller'], f['PC']): f for f in finals}
     require(len(proofs) == len(finals), 'Duplicate inherited target')
-    virtual = PATH.CALLS.qualify(methods, selection, calls) if any(
-        op['kind'] in PATH.CALLS.KINDS for op in calls) else []
+    direct = CALLS._direct(resolved) if resolved is not None else set()
+    has_dispatch = any(op['kind'] in PATH.CALLS.KINDS or (
+        op['kind'] == 'inherited-or-special-resolution' and op['opcode'] == 182) for op in calls)
+    virtual = PATH.CALLS.qualify(methods, selection, calls, sources=sources) if has_dispatch else []
     labels = {(row['caller'], row['PC']): row for row in virtual}
     steps = []
     for op in calls:
@@ -152,13 +174,20 @@ def _project(methods, selection, request, factory, concat):
                     'Different concat operand')
             steps.append(dict(caller=uid, PC=pc, end_PC=end, label=concat.pop(key)))
             continue
-        target = op['target']
         require((opcode, cp) == (op['opcode'], op['constant']), 'Different invocation operand')
         if key in labels:
-            label = labels.pop(key)['label']
+            site = labels.pop(key)
+            label = site['label']
+            if 'inherited' in site:
+                target = site['inherited']['method']
+                require(resolved is not None and op.get('target', target) == target,
+                        'Inherited callback target differs')
+            else:
+                target = op['target']
             require(selection['selected_dispatch_sites'][label]['resolved_method'] == target,
                     'Selected virtual target differs')
         else:
+            target = op['target']
             label = f'boom_m{target}'
             callee = selected[str(target)]
             member = op['member']
@@ -172,7 +201,8 @@ def _project(methods, selection, request, factory, concat):
                         and final['label'] == label and final['class_sha256'] == callee['source_sha256']
                         and final['code_sha256'] == callee['code_sha256'], 'Unproven inherited final target')
             else:
-                require(opcode in (183, 184), 'Direct virtual call needs a final target proof')
+                require(opcode in (183, 184) or (opcode == 182 and key in direct),
+                        'Direct virtual call needs a final target proof')
         steps.append(dict(caller=uid, PC=pc, end_PC=end, label=label, target=target))
     require(not expected and not proofs and not labels and not concat, 'Incomplete implementation coverage')
     incoming = dict(sites={}, tables={}, selected_calls=[], unselected_calls=[], execution_inferred=False)
