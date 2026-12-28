@@ -1743,6 +1743,18 @@ def compile_callbacks(sources, selection, runs, owner, assembly, read_class, *, 
     return dict(result, stop=stop, actual_build=stop['actual_build'], actual_PE=stop['actual_PE'])
 
 
+def admit_callbacks(sources, selection, runs, owner, assembly, read_class, *, projection, methods, units,
+                    known, diagnostic_symbols, namespace, records, factory_units, failure_symbol,
+                    checked, symbols, save_data, argc=1):
+    """Select the executable callback paths and preserve deferred receiver diagnostics."""
+    stop = _callback_stop(sources, selection, runs, owner, assembly, read_class, argc)
+    return _load('original-callback-admission').project(
+        LAMBDA, sources, selection, stop, assembly, projection, methods, units, known=known,
+        diagnostic_symbols=diagnostic_symbols, namespace=namespace, records=records,
+        factory_units=factory_units, failure_symbol=failure_symbol, checked=checked, symbols=symbols,
+        save_data=save_data)
+
+
 def callback_objects(sources, selection, runs, owner, assembly, read_class, *, batches, known,
                      diagnostic_symbols, read_assembly, save_data, argc=1):
     """Replay the same launch evidence when joining earlier precompilations before linking."""

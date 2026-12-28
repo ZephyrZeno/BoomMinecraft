@@ -195,6 +195,31 @@ def jcls_body(summary, manifest, verifier):
     return text, len(canonical)
 
 
+def append_frames(unit, appended):
+    """Append the trace rows reserved for each generated callback class."""
+    require(unit['role'] == 'contiguous-frames', 'Expected the contiguous trace directory')
+    edit = Edit(unit)
+    # The physical directory can omit methods without Code. Its row count is not a method ID.
+    old_rows = re.findall(r'(?m)^boom_trace_method(\d+) DWORD', edit.text)
+    old_frame_count = len(old_rows)
+    new_methods = [method for g in appended for method in g['methods']]
+    ids = [m['id'] for m in new_methods]
+    owners = [g['type_id'] for g in appended]
+    require(ids and len(owners) == len(set(owners))
+            and all(g['methods'] and all(m['class_id'] == g['type_id'] for m in g['methods']) for g in appended)
+            and ids[0] > max(map(int, old_rows), default=-1)
+            and ids == list(range(ids[0], ids[0] + len(ids))),
+            'Expected contiguous trace IDs belonging to the generated classes')
+    anchor = '.data\nALIGN 8\nPUBLIC boom_trace_pool\n'
+    rows = ''.join(f'PUBLIC boom_trace_method{m["id"]}\nboom_trace_method{m["id"]} DWORD {m["id"]},{m["frame_flags"]}\n'
+                   f' QWORD OFFSET boom_t{m["class_id"]}\n DWORD {m["code_length"]},{m["class_id"]}\n QWORD 0\n' for m in new_methods)
+    edit.replace(anchor, rows+anchor, 'Frames:generated-Code-row-tail')
+    edit.replace(f' DWORD {old_frame_count},0\n QWORD OFFSET boom_trace_methods,0,0',
+                 f' DWORD {old_frame_count+len(new_methods)},0\n QWORD OFFSET boom_trace_methods,0,0', 'Frames:count')
+    edit.externs({f'boom_t{g["type_id"]}' for g in appended})
+    return edit.plan(original_rows=old_frame_count, appended_rows=new_methods, original_rows_byte_preserved=True)
+
+
 def project_units(sources, prefix, aggregate, current_units, dispatch_selection, diagnostic_catalogue):
     """Read explicit original source/units and return (plans, model), without writes.
 
@@ -308,17 +333,7 @@ def project_units(sources, prefix, aggregate, current_units, dispatch_selection,
                  f'boom_java_class_lookup_pool DWORD 04A43464Eh,1,{newcap},', 'ClassLookup:capacity')
     plans.append(edit.plan(type_capacity=newcap, hidden_generated_names_not_discoverable_by_forName=True))
 
-    edit = Edit(units['contiguous-frames'])
-    old_frame_count = len(re.findall(r'(?m)^boom_trace_method\d+ DWORD', edit.text))
-    new_methods = [method for g in appended for method in g['methods']]
-    anchor = '.data\nALIGN 8\nPUBLIC boom_trace_pool\n'
-    rows = ''.join(f'PUBLIC boom_trace_method{m["id"]}\nboom_trace_method{m["id"]} DWORD {m["id"]},{m["frame_flags"]}\n'
-                   f' QWORD OFFSET boom_t{m["class_id"]}\n DWORD {m["code_length"]},{m["class_id"]}\n QWORD 0\n' for m in new_methods)
-    edit.replace(anchor, rows+anchor, 'Frames:generated-Code-row-tail')
-    edit.replace(f' DWORD {old_frame_count},0\n QWORD OFFSET boom_trace_methods,0,0',
-                 f' DWORD {old_frame_count+len(new_methods)},0\n QWORD OFFSET boom_trace_methods,0,0', 'Frames:count')
-    edit.externs({f'boom_t{g["type_id"]}' for g in appended})
-    plans.append(edit.plan(original_rows=old_frame_count, appended_rows=new_methods, original_rows_byte_preserved=True))
+    plans.append(append_frames(units['contiguous-frames'], appended))
 
     # Reconstruct the original dispatch recipes in memory, then alter only the
     # new receiver rows within the actual current source (which also contains

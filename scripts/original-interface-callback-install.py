@@ -92,23 +92,36 @@ def _retire(text, diagnostic, thunks, pending):
 
 def _factory(sources, selection, stop, namespace, record, factory_units, failure_symbol, checked, symbols):
     require(len(stop['factories']) == 1, 'Expected a single observed callback')
-    factory = stop['factories'][0]
-    plan = factory['contract']
-    require(factory['observed'] and record['contract'] == plan and plan.get('host_initializer')
-            and STATIC.M.C.reference(plan['sam_result']) and not plan['captures']
-            and STATIC.M.verify_contract(sources, plan), 'Expected an exact reference callback in its own interface')
-    ids = [m['id'] for m in record['methods']]
-    start = namespace['method_capacity']
-    require(record['type_id'] == namespace['type_capacity'] and ids == list(range(start, start + 3))
-            and not record['layout']['fields'] and checked(record['class_file']).read_bytes() == STATIC.M.generated_class(plan),
-            'Callback class or namespace tail differs')
-    STATIC.M.selected_callers(sources, plan, selection)
-    STATIC.M.selected_initializer(plan['host_initializer'], selection)
-    for key in ('implementation_member', 'host_factory'):
-        if key in plan:
-            STATIC.M.selected_member(plan[key], selection)
-    STATIC.M.selected_member(record['object_constructor'], selection)
-    emitted = STATIC.M.STATIC.render([record], sources, failure_symbol)
+    return factory_group(sources, selection, stop, namespace, [record], factory_units,
+                         failure_symbol, checked, symbols)
+
+
+def factory_group(sources, selection, stop, namespace, records, factory_units, failure_symbol, checked, symbols):
+    """Bind a whole class-initializer sequence, with exactly one observed instruction."""
+    require(records and len(records) == len(stop['factories']), 'Incomplete callback family')
+    failures, labels, implementations = set(), set(), set()
+    for offset, (factory, record) in enumerate(zip(stop['factories'], records, strict=True)):
+        plan = factory['contract']
+        require(factory['observed'] is (offset == 0) and record['contract'] == plan and plan.get('host_initializer')
+                and STATIC.M.C.reference(plan['sam_result']) and not plan['captures']
+                and STATIC.M.verify_contract(sources, plan), 'Expected an exact reference callback in its own interface')
+        ids = [m['id'] for m in record['methods']]
+        start = namespace['method_capacity'] + 3 * offset
+        require(record['type_id'] == namespace['type_capacity'] + offset and ids == list(range(start, start + 3))
+                and not record['layout']['fields']
+                and checked(record['class_file']).read_bytes() == STATIC.M.generated_class(plan),
+                'Callback class or namespace tail differs')
+        STATIC.M.selected_callers(sources, plan, selection)
+        STATIC.M.selected_initializer(plan['host_initializer'], selection)
+        for key in ('implementation_member', 'host_factory'):
+            if key in plan:
+                STATIC.M.selected_member(plan[key], selection)
+        STATIC.M.selected_member(record['object_constructor'], selection)
+        failures.add('boom_lambda_failure_root' + str(record['type_id']))
+        labels.add(plan['binding_label'])
+        implementations.add('boom_m' + str(plan['implementation_member']['method']))
+    require(len(labels) == len(records), 'Duplicate factory binding')
+    emitted = STATIC.M.STATIC.render(records, sources, failure_symbol)
     code, storage = factory_units
     for unit, key in zip(factory_units, ('code', 'failure_storage'), strict=True):
         raw = emitted[key].encode('ascii')
@@ -121,11 +134,9 @@ def _factory(sources, selection, stop, namespace, record, factory_units, failure
                 and checked(unit['assembly']).read_bytes() == raw
                 and symbols(unit['object']) == symbols(unit['canonical_object'])
                 == (set(unit['exports']), set(unit['imports'])), 'Changed interface callback object')
-    failure = 'boom_lambda_failure_root' + str(record['type_id'])
-    require(plan['binding_label'] in code['exports'] and failure in code['imports']
-            and 'boom_m' + str(plan['implementation_member']['method']) in code['imports']
-            and set(storage['exports']) == {failure_symbol, failure} and not storage['imports']
-            and emitted['new_persistent_root_cells'] == 1 and emitted['new_persistent_root_spans'] == 1,
+    require(labels <= set(code['exports']) and failures | implementations <= set(code['imports'])
+            and set(storage['exports']) == {failure_symbol, *failures} and not storage['imports']
+            and emitted['new_persistent_root_cells'] == len(records) and emitted['new_persistent_root_spans'] == 1,
             'Missing callback provider, failure cell or original implementation')
     return emitted['failure_root_span']
 

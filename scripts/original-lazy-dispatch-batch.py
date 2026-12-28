@@ -151,7 +151,7 @@ def _check_payload(text, row, index):
     require(header in text and (label + payload) in text, 'Diagnostic Class, method or Code identity differs')
 
 
-def project(sources, previous, current, delta, nominal, dispatch, labels, original, exports):
+def project(sources, previous, current, delta, nominal, dispatch, labels, original, exports, *, factories=()):
     """Verify the original nominal tables before merging old and new stops."""
     require(delta['verified_unchanged_prefix_and_explicit_additions'], 'Verified additive selection required')
     qualification = P.qualify(sources, current, delta, nominal)
@@ -160,7 +160,8 @@ def project(sources, previous, current, delta, nominal, dispatch, labels, origin
     require(not set(labels).intersection(exports), 'A provided Java entry cannot be deferred')
     retire = delta['removed_diagnostic_symbols']
     require(set(retire) <= set(exports), 'Each retired stop must have an executable replacement')
-    trimmed, retirement = Z.retire(original, retire, factories=set(), allowed_missing=set())
+    require(set(factories) <= set(retire), 'Factory outside the retired diagnostic inventory')
+    trimmed, retirement = Z.retire(original, retire, factories=set(factories), allowed_missing=set())
     names = Counter(m[1] for m in Z.PUBLIC.finditer(trimmed) if m[1] in retained or m[1] in fresh)
     require(names == Counter(retained), 'Diagnostic bank differs from the selected prior inventory')
     kept = {}
