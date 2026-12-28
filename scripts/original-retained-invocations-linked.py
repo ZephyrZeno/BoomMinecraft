@@ -69,7 +69,7 @@ def native_calls(methods, edges, declarations, provided):
 
 
 def selected_calls(sources, previous, methods, edges, provided):
-    """Check direct calls to class methods, static interface methods and private interface members."""
+    """Check direct calls to selected class methods and resolved interface members."""
     by_uid = {m['UID']: m for m in methods}
     callers, positions = {}, {}
     selected = previous['selected_methods']
@@ -125,7 +125,15 @@ def selected_calls(sources, previous, methods, edges, provided):
         owner = sources.classes[edge['defining_class']]
         require(owner['method_ids'].count(target) == 1, 'Ambiguous direct target')
         decl, declaring, body = BATCH._method(sources, owner, owner['method_ids'].index(target), selected)
-        require(bool(owner['access'] & 0x200) is interface, 'Method reference and declaration kind differ')
+        # A class Methodref can resolve to a default on an interface. _resolve
+        # has rechecked the final receiver, Object and the sole interface.
+        default = op['opcode'] == 182 and 'default_interface' in actual
+        if default:
+            require(not interface and actual['default_interface'] == owner['id'] != actual['final_receiver']
+                    and owner['access'] & 0x611 == 0x601 and decl['access'] & 0x53f == 1,
+                    'Invalid default for a final receiver')
+        else:
+            require(bool(owner['access'] & 0x200) is interface, 'Method reference and declaration kind differ')
         if interface:
             # invokestatic resolves the declaration on this exact interface.
             # A same-signature method on a parent is not inherited.
@@ -162,7 +170,7 @@ def selected_calls(sources, previous, methods, edges, provided):
             require(owner['id'] == edge['direct_superclass'] and owner['access'] & 1
                     and raw.parent == owner['name'] == edge['member']['owner']
                     and not decl['access'] & 0x20, 'Invalid direct superclass method')
-        else:
+        elif not default:
             require((owner['access'] | decl['access']) & 0x10, 'Overridable virtual target')
         positions[uid, pc] = row
     return list(positions.values())

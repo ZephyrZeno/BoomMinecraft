@@ -220,6 +220,27 @@ def selected_member(member, selection, available_symbols=None):
                 actual_graph_admitted=False)
 
 
+def selected_initializer(member, selection):
+    """A selected <clinit> has a class thunk and Code body, even without a public Java entry."""
+    cid, uid = member['class_id'], member['method']
+    owners = [s for s in selection['selected_classes'] if s['class_id'] == cid]
+    expected = dict(class_id=cid, name='<clinit>', descriptor='()V', code_sha256=member['code_sha256'],
+                    source_sha256=member['class_sha256'])
+    require(len(owners) == 1 and not owners[0]['diagnostic'] and owners[0]['name'] == member['owner']
+            and owners[0]['source_sha256'] == member['class_sha256']
+            and owners[0]['initializer'] == dict(method=uid, code_sha256=member['code_sha256'], assembly_emitted=True)
+            and member['name'] == '<clinit>' and member['descriptor'] == '()V' and member['access'] & 0x508 == 8
+            and member['code_sha256'] and selection['selected_methods'].get(str(uid)) == expected,
+            'Different or unavailable interface initializer')
+    thunk, body = f'boom_batch_initialize_{cid}', f'boom_m{uid}_body'
+    functions = selection['selected_function_sha256']
+    require(all(re.fullmatch('[0-9a-f]{64}', functions.get(key, ''))
+                and key not in selection['unprovided_diagnostic_symbols'] for key in (thunk, body)),
+            'Missing selected interface initializer thunk or body')
+    return dict(original_member=copy.deepcopy(member), selected=expected, initializer_thunk=thunk,
+                thunk_sha256=functions[thunk], body_sha256=functions[body], actual_graph_admitted=False)
+
+
 def selected_callers(sources, plan, selection):
     verify_contract(sources, plan)
     host = sources.classes[plan['host']['class_id']]
@@ -228,7 +249,11 @@ def selected_callers(sources, plan, selection):
         member = C.source_member(sources, host, row['name'], row['descriptor'])
         require(member['method'] == row['method'] and member['code_sha256'] == row['code_sha256'],
                 'Every original factory occurrence must retain its exact method/Code')
-        result.append(dict(source_instruction=row, selected_original=selected_member(member, selection)))
+        if member['name'] == '<clinit>' and plan.get('host_initializer') == member and C.reference(plan['sam_result']):
+            selected = selected_initializer(member, selection)
+        else:
+            selected = selected_member(member, selection)
+        result.append(dict(source_instruction=row, selected_original=selected))
     return result
 
 

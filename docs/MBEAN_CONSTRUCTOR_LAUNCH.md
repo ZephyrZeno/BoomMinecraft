@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 炼药锅交互表与批量回调翻译（v1499）
+
+原生服务端三次无账号 `nogui` 启动都越过了 `CauldronInteraction.newInteractionMap(String)` 的诊断 4663。三次都在 `CauldronInteraction.<clinit>` 偏移 70 创建第一个交互回调时命中诊断 4664，退出码为 86。服务端尚未就绪，未创建世界。
+
+[回调安装工具](../scripts/original-interface-callback-install.py)把上一轮生成的回调类、回调实现和 `ItemInteractionResult` 的三个方法接入原生程序，并为枚举类保留七个静态字段和初始化失败记录。原生程序现在选入 119,175 个原版方法。链接检查核对了工厂、构造方法、转发方法和九条接收者分派记录。实跑证实工厂调用已通过，尚未验证玩家交互。
+
+翻译器从这次停点识别出偏移 70 至 110 的六个相邻工厂，只有第一个在运行中触发。一次编译生成了六个原版实现的汇编，覆盖 150 条字节码指令。两次汇编的目标文件比对一致，仍有 11 个导入待接入。这六个方法尚未链接或执行。
+
+[依赖分析](../scripts/original-entry-call-batch.py)和[调用检查](../scripts/original-retained-invocations-linked.py)现在能核对终类从唯一直接接口继承的默认方法。[接口解析](../scripts/original-invocation-batch.py)也能为多个同签名抽象声明复现编译器的选择，保留原有接收者分派。扩大批次后已扫描到 665 个方法，当前缺少 `UnboundedMapCodec.xmap` 的虚调用记录。这是构建阶段的问题。1,260 项专项测试和 7,450 项回归测试通过。
+
 ## 附魔台坐标复制与炼药锅回调（v1498）
 
 原生服务端三次无账号 `nogui` 启动均越过附魔台初始化，在 `CauldronInteraction.newInteractionMap(String)` 偏移 9 创建 `interact` 回调时命中诊断 4663，以 86 退出。此处尚未调用回调实现。服务端未就绪，未创建世界。

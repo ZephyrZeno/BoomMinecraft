@@ -367,6 +367,49 @@ class InvocationBatch(unittest.TestCase):
         self.tables[3]['resolved_method'] = 8
         self.assertRaisesRegex(ValueError, 'Inherited interface declaration differs', self.scan)
 
+    def abstract_peers(self):
+        dispatch = self.overriding_site()
+        peer = ClassFile('Peer', 12, [(9, 'invoke', '()V', 0x401, None)])
+        peer.cls['access'] = peer.access = 0x601
+        peer.interfaces = ['Parent']
+        self.files[peer.name] = peer
+        self.classes.append(peer.cls)
+        self.files['Child'].interfaces.insert(0, peer.name)
+        for raw in self.files.values():
+            if raw.access & 0x200:
+                raw.cls['interfaces'] = raw.interfaces.copy()
+        return dispatch, peer
+
+    def test_abstract_peers_keep_receiver_dispatch_and_source_order_independence(self):
+        self.abstract_peers()
+        original = deepcopy(self.tables[3])
+        batch = self.scan()
+        self.assertEqual(batch['sites'][1]['member']['owner'], 'Child')
+        self.assertEqual(batch['sites'][1]['table'], 3)
+        self.assertEqual(self.tables[3], original)
+        self.assertEqual([m['UID'] for m in batch['original_method_roots']], [2, 4, 5])
+        child = self.files['Child']
+        child.interfaces.reverse()
+        child.cls['interfaces'] = child.interfaces.copy()
+        self.assertEqual(self.scan(), batch)
+
+    def test_abstract_peers_require_the_compilers_declaration(self):
+        dispatch, _ = self.abstract_peers()
+        dispatch['resolved_owner'] = 12
+        self.sites[self.inner]['resolved_method'] = 9
+        self.tables[3]['resolved_method'] = 9
+        self.assertRaisesRegex(ValueError, 'Inherited interface declaration differs', self.scan)
+
+    def test_abstract_peers_reject_defaults_generated_sources_and_changed_code(self):
+        _, peer = self.abstract_peers()
+        with patch.dict(peer.methods[0], access=1):
+            self.assertRaises(ValueError, self.scan)
+        for key in ('generated', 'transformed'):
+            with patch.dict(peer.cls['origin'], {key: True}):
+                self.assertRaises(ValueError, self.scan)
+        peer.bodies[0] = b'\xb1'
+        self.assertRaises(ValueError, self.scan)
+
     def test_unrelated_override_remains_ambiguous(self):
         self.overriding_site()
         other = ClassFile('Peer', 12, [(9, 'invoke', '()V', 1025, None)])

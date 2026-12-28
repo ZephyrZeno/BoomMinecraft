@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过附魔台方块初始化，当前停在炼药锅的 `CauldronInteraction.newInteractionMap()`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 原生服务端已通过 `newInteractionMap()`，当前停在 `CauldronInteraction` 静态初始化中创建交互回调的位置。
 
 ## 文档
 

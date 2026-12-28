@@ -59,6 +59,23 @@ def _declaring_interface(sources, symbolic, member):
         return parents
 
     candidates = visit(symbolic) - shadowed
+    if len(candidates) > 1:
+        # hierarchy.rs enumerates owners in a BTreeSet. If every maximal
+        # declaration is abstract the first ID identifies the declaration,
+        # never an implementation. _interface_site still verifies the pinned
+        # slot and every receiver comes from the original dispatch table.
+        for cid in candidates:
+            cls = declarations[cid]
+            raw = sources.raw(cls)
+            require(not cls['origin'].get('generated') and not cls['origin'].get('transformed')
+                    and raw.name == cls['name'] and raw.access == cls['access']
+                    and raw.access & 0x611 == 0x601 and raw.interfaces == cls.get('interfaces')
+                    and len(raw.methods) == len(cls['method_ids']),
+                    'Incomplete inventory for maximally specific interfaces')
+            method, = [m for m in raw.methods if (m['name'], m['descriptor']) == signature]
+            require(method['access'] & 0x53f == 0x401 and raw.code(method) is None,
+                    'Conflicting maximally specific interface declarations')
+        return declarations[min(candidates)]
     require(len(candidates) == 1, 'One maximally specific interface declaration required')
     return declarations[next(iter(candidates))]
 

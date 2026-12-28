@@ -177,6 +177,35 @@ class SelectedCalls(unittest.TestCase):
         return L.selected_calls(self.sources, dict(selected_methods=self.selected),
                                 [self.method], [self.edge], set(provided))
 
+    def inherited_default(self):
+        from types import SimpleNamespace
+        root = 'java/lang/Object'
+        self.raw[4].name = self.classes[4]['name'] = 'j/Value'
+        self.raw[4].access = self.classes[4]['access'] = 0x601
+        self.raw[4].parent, self.raw[4].interfaces = root, []
+        self.classes[4].update(superclass=root, interfaces=[])
+        for cid, name, flags, parent, bases in ((6, root, 1, '', []), (7, 'j/Number', 17, root, ['j/Value'])):
+            self.classes[cid] = dict(id=cid, name=name, access=flags, method_ids=[], superclass=parent,
+                                     interfaces=bases, origin=dict(loader='bootstrap', sha256=str(cid)))
+            self.raw[cid] = SimpleNamespace(name=name, access=flags, methods=[], parent=parent, interfaces=bases)
+        self.sources.lookup = lambda loader, name: next(c for c in self.classes.values() if c['name'] == name)
+        self.edge.update(final_receiver=7, default_interface=4)
+
+    def test_default_on_final_class_rechecks_selected_body_and_provider(self):
+        self.inherited_default()
+        self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
+        self.assertRaises(ValueError, self.check, ())
+        self.selected['23']['class_id'] = 7
+        self.assertRaises(ValueError, self.check)
+
+    def test_default_on_final_class_rejects_forged_owners_or_overrides(self):
+        self.inherited_default()
+        for key, value in [('final_receiver', 2), ('default_interface', 7), ('defining_class', 6)]:
+            with patch.dict(self.edge, {key: value}), self.assertRaises(ValueError):
+                self.check()
+        self.raw[7].access = self.classes[7]['access'] = 1
+        self.assertRaises(ValueError, self.check)
+
     def test_final_class(self):
         self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
 

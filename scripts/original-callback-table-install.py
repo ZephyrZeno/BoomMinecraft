@@ -4,6 +4,7 @@ The original source selection remains intact. Only the object that defines the
 table changes, so the usual receiver projector can extend it and check its inverse.
 """
 import hashlib
+import json
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
@@ -94,6 +95,78 @@ def _fragment(move):
 def _absent(text, tid):
     require(not re.search(rf'\bboom_batch_v(?:table|rows){tid}\b', text),
             'Receiver table already defined or referenced in the wrong unit')
+
+
+def _unused_site(sources, selection, table, decl, site):
+    """Prove the original interface use exists but its Java callers are still outside this batch."""
+    holder, cid, cp = decl['holder'], site['caller_class'], site['constant']
+    label, dispatch = site['label'], site['dispatch']
+    host = sources.classes[cid]
+    require(site['table'] == table['id'] and site['resolved_method'] == decl['UID']
+            and site['opcode'] == 185 and label == f'boom_batch_call_{cid}_{cp}_185'
+            and site['diagnostic'] is None and site['assembly_unit'] is not None
+            and dispatch['interface'] and dispatch['symbolic_owner'] == dispatch['receiver_constraint']
+            == dispatch['resolved_owner'] == holder and site['descriptor'] == decl['descriptor']
+            and host['id'] == cid and host['origin']['sha256'] == site['class_sha256']
+            and label not in selection['selected_dispatch_sites']
+            and label not in selection['selected_function_sha256']
+            and label not in selection['unprovided_diagnostic_symbols']
+            and 'boom_batch_vconstraints_' + label not in selection['selected_dispatch_data_sha256'],
+            'Expected an unselected direct interface use')
+    raw = sources.raw(host)
+    member = raw.member(cp)
+    owner = sources.lookup(host['origin']['loader'], member['owner'])
+    require(owner and owner['id'] == holder and owner['origin']['sha256'] == decl['original_Class_SHA256']
+            and (member['name'], member['descriptor']) == (decl['name'], decl['descriptor']),
+            'Different original interface constant')
+    key = (185, cp)
+    uses = DATA._callers(host, raw, {key})[key]
+    require(uses and [uid for uid, _, _, _ in uses] == site['caller_methods']
+            and all(str(uid) not in selection['selected_methods'] for uid, _, _, _ in uses),
+            'Expected every interface caller to remain unselected')
+    return [dict(label=label, UID=uid, PCs=pcs, Code_SHA256=digest) for uid, _, pcs, digest in uses]
+
+
+def select_declaration(sources, selection, records, normal, owned_symbols, *, checked):
+    """Prepare the original empty table when a factory precedes its first invokeinterface.
+
+    Only the table and its original digest enter the selection. The caller,
+    invocation constraints and dispatch thunk remain with their own Java batch.
+    """
+    bridges = _bridges(sources, records, normal)
+    require(len(bridges) == 1, 'Expected a single callback declaration')
+    uid, (decl, receivers) = next(iter(bridges.items()))
+    contract = sources.summary['dispatch']
+    index = checked(contract['index'])
+    cache = DATA.B.Sources()
+    reader = DATA.D.Dispatch(dict(contract, index=dict(path=index)), cache)
+    reader.load()
+    tables = [row for raw in reader.tables.values() if (row := json.loads(raw))['resolved_method'] == uid]
+    require(len(tables) == 1, 'Missing or ambiguous original interface table')
+    table = tables[0]
+    tid = table['id']
+    symbol = f'boom_batch_vtable{tid}'
+    require(reader.table(tid) == table and str(tid) not in selection['selected_dispatch_tables']
+            and symbol not in owned_symbols and symbol not in selection['selected_dispatch_data_sha256']
+            and all(t['resolved_method'] != uid for t in selection['selected_dispatch_tables'].values())
+            and all(s['resolved_method'] != uid and s['table'] != tid
+                    for s in selection['selected_dispatch_sites'].values()), 'Interface table already in use')
+    text = DATA.D.table_source(table)
+    move = dict(table=table, sha256=_sha(text), receivers=receivers, sites=[], unselected_callers=[])
+    require(_fragment(move) == text, 'Expected the complete empty table')
+    for raw in reader.sites.values():
+        site = json.loads(raw)
+        if site['resolved_method'] == uid or site['table'] == tid:
+            move['unselected_callers'].extend(_unused_site(sources, selection, table, decl, site))
+    require(move['unselected_callers'], 'No original interface caller in the dispatch index')
+    unit = contract['units'][table['assembly_unit']]['assembly']
+    path = checked(unit)
+    require(cache.fragment(path, symbol, text) == text and checked(unit) == path
+            and checked(contract['index']) == index, 'Different cached interface table or index')
+    current = dict(selection,
+                   selected_dispatch_tables={**selection['selected_dispatch_tables'], str(tid): table},
+                   selected_dispatch_data_sha256={**selection['selected_dispatch_data_sha256'], symbol: move['sha256']})
+    return current, move
 
 
 def project(sources, previous, current, adapters, records, normal, owned_symbols):

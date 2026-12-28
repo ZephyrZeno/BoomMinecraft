@@ -497,6 +497,70 @@ class EntryCalls(unittest.TestCase):
                                              descriptor='()V', interface=False)
         return receiver, base
 
+    def final_default_call(self, access=1):
+        receiver, interface = self.external_receiver(access)
+        root = Fixture()
+        root.name = 'java/lang/Object'
+        root.parent, root.interfaces, root.methods = '', [], []
+        root.origin['loader'] = 'bootstrap'
+        root.cls.update(id=4, name=root.name, method_ids=[])
+        receiver.parent = interface.parent = root.name
+        receiver.interfaces, interface.interfaces = [interface.name], []
+        interface.access = interface.cls['access'] = 0x601
+        for raw in (receiver, interface):
+            raw.cls.update(interfaces=raw.interfaces.copy(), superclass=raw.parent)
+        classes = (self.src, receiver, interface, root)
+        self.src.lookup = lambda loader, name: next((r.cls for r in classes if r.name == name), None)
+        self.src.raw = lambda cls: next(r for r in classes if r.cls is cls)
+        return receiver, interface, root
+
+    def test_default_on_final_class_retains_symbolic_and_declaring_owners(self):
+        receiver, interface, _ = self.final_default_call()
+        batch = self.discover()
+        edge, = batch['calls']
+        self.assertEqual((edge['member']['owner'], edge['member']['interface']), (receiver.name, False))
+        self.assertEqual((edge['final_receiver'], edge['default_interface']), (3, 2))
+        self.assertEqual((edge['defining_class'], edge['target'], edge['kind']), (2, 20, 'original-code'))
+        self.assertEqual([m['UID'] for m in batch['original_method_roots']], [10, 20])
+        self.selection['selected_methods']['20'] = dict(class_id=2, name='parent', descriptor='()V',
+            source_sha256=interface.origin['sha256'], code_sha256=hashlib.sha256(b'\xb1').hexdigest())
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'selected')
+
+    def test_default_on_final_class_requires_public_instance_code(self):
+        for access in (0, 2, 4, 9, 17, 0x21, 0x101, 0x401):
+            with self.subTest(access=access):
+                self.final_default_call(access)
+                self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
+    def test_default_on_final_class_leaves_complex_graphs_unresolved(self):
+        for index in (0, 1):
+            classes = self.final_default_call()
+            raw = classes[index]
+            raw.interfaces.append('app/Other')
+            raw.cls['interfaces'] = raw.interfaces.copy()
+            self.assertNotIn('target', self.discover()['calls'][0])
+        receiver, _, _ = self.final_default_call()
+        receiver.access = receiver.cls['access'] = 0x21
+        self.assertNotIn('target', self.discover()['calls'][0])
+
+    def test_default_on_final_class_checks_origin_and_inventory(self):
+        for origin in (dict(generated=True), dict(loader='platform')):
+            _, interface, _ = self.final_default_call()
+            interface.origin.update(origin)
+            self.assertNotIn('target', self.discover()['calls'][0])
+        _, interface, _ = self.final_default_call()
+        interface.cls['method_ids'].clear()
+        self.assertRaises(ValueError, self.discover)
+
+    def test_default_on_final_class_never_bypasses_class_declaration(self):
+        _, interface, root = self.final_default_call()
+        root.methods = interface.methods
+        root.bodies = interface.bodies
+        root.cls['method_ids'] = [40]
+        edge, = self.discover()['calls']
+        self.assertEqual(edge['target'], 40)
+        self.assertNotIn('default_interface', edge)
+
     def test_external_final_receiver_uses_its_parent_and_not_the_callers(self):
         receiver, base = self.external_receiver()
         base.access = base.cls['access'] = 0x421
