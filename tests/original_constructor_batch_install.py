@@ -247,6 +247,52 @@ class Batch(unittest.TestCase):
         self.assertTrue({'boom_m31_body', 'boom_m10_body', 'boom_m43', 'boom_t8'} <= set(plan['symbols']))
         self.assertFalse(plan['execution_inferred'])
 
+    def verify_shared(self, pair, *, swapped=False):
+        plan = self.prepare()
+        image = SimpleNamespace(frames=[], frame_starts=set())
+        edges = [dict(caller=uid, callee=callee, call_RVA=uid*8) for uid, callee in self.dispatch['targets']]
+        report = dict(edges=edges, calls=self.dispatch['sites'], receiver_rows=self.dispatch['tables'][0]['appended'])
+        seen = []
+
+        def check(exe, symbols, record, blob, types, *, coff_pair):
+            self.assertIs(coff_pair, pair)
+            self.assertIs(types, self.bindings[str(record['type_id'])])
+            seen.append(record['type_id'])
+            uid = record['methods'][2]['id']
+            if swapped:
+                uid = 45 if uid == 42 else 42
+            return dict(method=uid, constructor=record['contract']['implementation_member']['method'],
+                        constructor_call_RVA=uid*8)
+
+        if swapped:
+            # Both factories can legitimately use the same constructor. Their SAMs must stay distinct.
+            self.records[1]['contract']['implementation_member']['method'] = 30
+            edges[-1]['callee'] = 'boom_m30'
+        with patch.object(K.STEPS, 'verify', side_effect=lambda *args: args[-1]), \
+                patch.object(K.CALLBACK, 'verify', return_value=report), \
+                patch.object(K.ENTRY, 'instance_entry', return_value={}), \
+                patch.object(K.ABI, 'verify', side_effect=check):
+            result = K.verify_initializers(image, dict.fromkeys(plan['symbols']), plan, {10: '', 11: ''},
+                None, self.records, lambda r: r['contract']['host']['name'].encode(),
+                self.bindings, self.dispatch, coff_pair=pair)
+        return seen, result
+
+    def test_shared_objects_checked_for_each_receiver(self):
+        seen, result = self.verify_shared((object(), object()))
+        self.assertEqual(seen, [20, 21])
+        self.assertEqual([c['constructor_abi']['method'] for c in result['constructors']], [42, 45])
+        self.assertFalse(result['execution_inferred'])
+
+    def test_shared_objects_require_two_independent_inputs(self):
+        first = object()
+        for pair in ((), (first,), (first, first)):
+            with self.subTest(count=len(pair)), self.assertRaisesRegex(ValueError, 'two independent'):
+                self.verify_shared(pair)
+
+    def test_shared_objects_reject_swapped_sams_even_for_one_target(self):
+        with self.assertRaisesRegex(ValueError, 'Initializer target'):
+            self.verify_shared((object(), object()), swapped=True)
+
     def test_swapped_entries_and_missing_receiver(self):
         self.dispatch['targets'][2][1] = 'boom_m31'
         self.assertRaises(ValueError, self.prepare)

@@ -234,11 +234,15 @@ def prepare_initializers(batch, records, dispatch, classes, read_class, selectio
                 observed_label=items[0]['contract']['binding_label'], execution_inferred=False)
 
 
-def verify_initializers(image, symbols, plan, assembly, materialized, records, read_class, bindings, dispatch):
+def verify_initializers(image, symbols, plan, assembly, materialized, records, read_class, bindings, dispatch,
+                        *, coff_pair=None):
     """Verify one shared machine object and each constructor's argument path in the linked image."""
-    require(all(name in symbols for name in plan['symbols'])
+    require(records and all(name in symbols for name in plan['symbols'])
             and plan['receivers'] == dispatch['receivers'] == [r['type_id'] for r in records],
             'Incomplete constructor batch symbol map')
+    if coff_pair is not None:
+        require(len(coff_pair) == 2 and coff_pair[0] is not coff_pair[1],
+                'Expected two independent shared constructor objects')
     frames = dict(runtime_functions=image.frames)
     parents = plan.get('enclosing', [])
     nested = [r for r in records if r['contract']['source_instruction']['name'] != '<clinit>']
@@ -263,9 +267,10 @@ def verify_initializers(image, symbols, plan, assembly, materialized, records, r
                 'Changed generated initializer class')
         target = record['contract']['implementation_member']
         entry = ENTRY.instance_entry(image, symbols, target['method'], target['access'], image.frame_starts)
-        abi = ABI.verify(image, symbols, record, blob, bindings[str(record['type_id'])])
+        abi = ABI.verify(image, symbols, record, blob, bindings[str(record['type_id'])], coff_pair=coff_pair)
         edge = edges.get(abi['method'])
-        require(edge and edge['call_RVA'] == abi['constructor_call_RVA']
+        require(abi['method'] == record['methods'][2]['id']
+                and edge and edge['call_RVA'] == abi['constructor_call_RVA']
                 and edge['callee'] == 'boom_m' + str(abi['constructor']) and abi['constructor'] == target['method'],
                 'Initializer target and argument flow disagree')
         paths.append(dict(receiver=record['type_id'], constructor_abi=abi, retained_entry=entry))
