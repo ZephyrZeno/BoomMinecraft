@@ -48,10 +48,94 @@ class RuntimeBatch(unittest.TestCase):
                    complete_byte_stream_digest_equal=True)
         self.reports = [report(rom), report(row('fields', 'b', 'new-b'))]
 
-    def build(self, trace_symbols=(), dispatch=None, read=None):
+    def build(self, trace_symbols=(), dispatch=None, read=None, constructors=None):
         return M.compose(self.bank, self.history, self.guard, self.early, self.slots, self.reports,
                          parent='current', pe='image', namespace='next', selection='patch', runtime=obj('runtime'),
-                         trace_symbols=trace_symbols, dispatch=dispatch, read=read)
+                         trace_symbols=trace_symbols, dispatch=dispatch, read=read, constructors=constructors)
+
+    def constructor_batch(self):
+        old = row(M.CONSTRUCTOR_STOPS, 'previous', 'stops')
+        for group in self.bank, self.history[0], self.guard:
+            group['objects'].insert(3, old['object'])
+        self.bank['changed_units'][0]['role'] = self.history[0]['changed_units'][0]['role'] = 'selected-dispatch'
+        self.early['units'][1]['role'] = 'selected-dispatch'
+        unit = dict(row(M.CONSTRUCTOR_STOPS, 'stops', 'remaining'), original_assembly=obj('old-source'),
+                    assembly=obj('source'), projected_sha256=obj('source')['digest']['sha256'])
+        self.early['units'].append(unit)
+        self.early['entry'] = 'entry'
+        for symbol in ('boom_m7', 'boom_m7_body'):
+            self.early['exported'][symbol] = obj('n')
+            self.early['owners'][symbol] = [obj('n')]
+        self.slots = G.compose(self.guard, self.early['units'], additions=['methods'],
+                               required_roles=['methods', 'selected-dispatch', M.CONSTRUCTOR_STOPS])
+        method = dict(class_id=5, name='<init>', descriptor='()V', source_sha256='cls', code_sha256='code')
+        retired = dict(UID=7, Class=5, slot=2, symbol='boom_m7', descriptor='()V',
+                       original_Class_SHA256='cls', original_Code_SHA256='code')
+        candidate = dict(method=7, slot=2, owner=5, descriptor='()V', available=True, target_emitted=True,
+                         source_sha256='cls', code_sha256='code')
+        data = dict(update=dict(verified=True, all_old_Java_and_initialization_PROCs_preserved=True,
+                                old_Source_sha256='original', new_Source_sha256=obj('directory')['digest']['sha256'],
+                                added_ready_indices=[9], changed_indices=[9]),
+                    retirement=dict(verified=True, retired=[retired], shared_helper_and_all_other_PROCs_exact=True,
+                                    whole_Source_inverse=True, previous_Source_SHA256=obj('old-source')['digest']['sha256'],
+                                    new_Source_SHA256=unit['projected_sha256']),
+                    linked=dict(sites=[dict(index=9, row=candidate)]))
+        bank = dict(verified=True, objects=[old['object'], obj('helper')], changed_units=[old])
+        proof = dict(verified=True, actual_build='current', actual_PE='image', selection='patch', entry='entry',
+                     previous=dict(object=obj('d'), projected_sha256='original'), units=[unit],
+                     directory_update='change', directory_assembly=obj('directory'), linked=False, executed=False)
+        files = dict(entry=dict(verified=True, selection='patch', constructors=['boom_m7']),
+                     patch=dict(additions=dict(selected_methods={'7': method})), change=data)
+        return dict(constructors=(bank, proof), read=files.__getitem__), files
+
+    def test_constructor_batch_replaces_proven_slot_and_rebinds_entry(self):
+        args, _ = self.constructor_batch()
+        result = self.build(**args)
+        self.assertEqual(result['slots']['objects'][3], obj('remaining'))
+        self.assertEqual(result['owners']['boom_m7'], result['owners']['boom_m7_body'])
+        self.assertRaisesRegex(ValueError, 'predecessor', self.build)
+
+    def test_constructor_batch_checks_owner_even_after_an_earlier_retirement(self):
+        args, _ = self.constructor_batch()
+        bank, proof = args['constructors']
+        self.bank['changed_units'].append(deepcopy(bank['changed_units'][0]))
+        self.build(**args)
+        proof['previous']['object'] = obj('a')
+        self.assertRaisesRegex(ValueError, 'physical owner', self.build, **args)
+
+    def test_constructor_batch_rejects_changed_selection_or_assembly(self):
+        args, data = self.constructor_batch()
+        method = data['patch']['additions']['selected_methods']['7']
+        method['code_sha256'] = 'other'
+        self.assertRaisesRegex(ValueError, 'declaration', self.build, **args)
+        method['code_sha256'] = 'code'
+        data['change']['retirement']['new_Source_SHA256'] = 'wrong'
+        self.assertRaisesRegex(ValueError, 'source or directory', self.build, **args)
+
+    def test_constructor_batch_rejects_extra_or_disabled_rows(self):
+        args, data = self.constructor_batch()
+        sites = data['change']['linked']['sites']
+        sites.append(deepcopy(sites[0]))
+        self.assertRaisesRegex(ValueError, 'coverage', self.build, **args)
+        sites.pop()
+        sites[0]['row']['available'] = False
+        self.assertRaisesRegex(ValueError, 'declaration', self.build, **args)
+
+    def test_constructor_batch_rejects_split_body_and_stale_image(self):
+        args, _ = self.constructor_batch()
+        self.early['owners']['boom_m7_body'] = [obj('stops')]
+        self.assertRaisesRegex(ValueError, 'guarded body', self.build, **args)
+        args['constructors'][1]['actual_PE'] = 'other'
+        self.assertRaisesRegex(ValueError, 'another batch', self.build, **args)
+
+    def test_unchanged_constructor_stops_need_no_replacement(self):
+        old = row(M.CONSTRUCTOR_STOPS, 'previous', 'stops')
+        for group in self.bank, self.history[0], self.guard:
+            group['objects'].insert(3, old['object'])
+        self.bank['changed_units'].append(old)
+        self.slots = G.compose(self.guard, self.early['units'], required_roles=['methods', 'dispatch'],
+                               additions=['methods'])
+        self.assertEqual(self.build()['slots']['objects'][3], obj('stops'))
 
     def distributed(self):
         owner = obj('codec')

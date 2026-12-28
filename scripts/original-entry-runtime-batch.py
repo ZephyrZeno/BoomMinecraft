@@ -170,8 +170,70 @@ def _dispatch_slots(dispatch, objects, required, early, parent, pe, selection):
     return result
 
 
+CONSTRUCTOR_STOPS = 'original-constructor-pending-stops'
+
+
+def _constructor_slot(proof, prepared, objects, required, parent, pe, selection, read):
+    """Bind constructor retirements to their original declarations and new guarded bodies."""
+    bank, report = proof
+    require(callable(read) and bank['verified'] is True and report['verified'] is True
+            and report['actual_build'] == parent and report['actual_PE'] == pe
+            and report['entry'] == prepared['entry'] and report['selection'] == selection
+            and report['linked'] is False and report['executed'] is False,
+            'Constructor proof belongs to another batch')
+    old = [r for r in bank['changed_units'] if r['role'] == CONSTRUCTOR_STOPS]
+    units = report['units']
+    require(len(old) == len(units) == 1 and units[0]['role'] == CONSTRUCTOR_STOPS
+            and units[0] in prepared['units'] and units[0]['complete_COFF_equal'] is True
+            and units[0]['previous'] == old[0]['object'] in objects[:-1]
+            and old[0]['object'] in bank['objects'][:-1] and old[0]['object'] not in required.values()
+            and report['previous']['object'] == required['selected-dispatch'],
+            'Constructor replacement changed physical owner')
+    evidence = read(report['directory_update'])
+    patch, retirement = evidence['update'], evidence['retirement']
+    unit = units[0]
+    require(patch['verified'] is True and retirement['verified'] is True
+            and patch['all_old_Java_and_initialization_PROCs_preserved'] is True
+            and retirement['shared_helper_and_all_other_PROCs_exact'] is True
+            and retirement['whole_Source_inverse'] is True
+            and patch['old_Source_sha256'] == report['previous']['projected_sha256']
+            and patch['new_Source_sha256'] == report['directory_assembly']['digest']['sha256']
+            and retirement['previous_Source_SHA256'] == unit['original_assembly']['digest']['sha256']
+            and retirement['new_Source_SHA256'] == unit['assembly']['digest']['sha256'] == unit['projected_sha256'],
+            'Constructor source or directory changed')
+    entry = read(report['entry'])
+    methods = read(selection)['additions']['selected_methods']
+    constructors = {int(k): v for k, v in methods.items() if v['name'] == '<init>'}
+    sites = evidence['linked']['sites']
+    retired = {r['UID']: r for r in retirement['retired']}
+    indices = sorted(site['index'] for site in sites)
+    require(constructors and entry['selection'] == selection and entry['verified'] is True
+            and sorted(entry['constructors']) == sorted('boom_m' + str(uid) for uid in constructors)
+            and constructors.keys() == retired.keys() == {s['row']['method'] for s in sites}
+            and len(constructors) == len(retirement['retired']) == len(sites) == len(set(indices))
+            and indices == sorted(patch['added_ready_indices']) == sorted(patch['changed_indices']),
+            'Incomplete or duplicate constructor coverage')
+    for site in sites:
+        row = site['row']
+        uid = row['method']
+        method, stop = constructors[uid], retired[uid]
+        name = 'boom_m' + str(uid)
+        body = name + '_body'
+        owner = prepared['exported'].get(name)
+        require(stop['symbol'] == name and row['available'] is True and row['target_emitted'] is True
+                and row['slot'] == stop['slot'] and row['owner'] == method['class_id'] == stop['Class']
+                and row['descriptor'] == method['descriptor'] == stop['descriptor']
+                and row['source_sha256'] == method['source_sha256'] == stop['original_Class_SHA256']
+                and row['code_sha256'] == method['code_sha256'] == stop['original_Code_SHA256']
+                and owner and prepared['exported'].get(body) == owner
+                and prepared['owners'].get(name) == prepared['owners'].get(body) == [owner]
+                and any(r['object'] == owner and r.get('previous') is None for r in prepared['units']),
+                'Constructor declaration or guarded body mismatch')
+    required[CONSTRUCTOR_STOPS] = unit['previous']
+
+
 def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe, namespace, selection, runtime,
-            trace_symbols=(), dispatch=None, read=None):
+            trace_symbols=(), dispatch=None, read=None, constructors=None):
     """Resolve all physical slots in one pass without hard-coded role counts or IDs."""
     objects, required = _current_roles(bank, updates)
     require(guard['objects'] == objects, 'Runtime history does not reach the guarded parent')
@@ -186,6 +248,11 @@ def compose(bank, updates, guard, prepared, provisional, reports, *, parent, pe,
     for name, installed in bank.get('auxiliary_dispatch', {}).items():
         require(required.pop(name, None) == installed and installed in objects[:-1],
                 'Installed auxiliary dispatch slot changed')
+    # A previous batch may have retired constructors. Their remaining stops stay
+    # installed until a new, independently verified retirement replaces this slot.
+    required.pop(CONSTRUCTOR_STOPS, None)
+    if constructors is not None:
+        _constructor_slot(constructors, prepared, objects, required, parent, pe, selection, read)
     projected = selection
     if dispatch is not None and dispatch[1]['selected'] != selection:
         projected = _initializer_selection(dispatch, prepared, selection, read)
