@@ -38,14 +38,17 @@ FUNCTION3 = 'com/mojang/datafixers/util/Function3'
 PRIVATE_INT_RULE = 'normal-lambda-own-private-integer-constructor-v1'
 PUBLIC_BOOLEAN_RULE = 'normal-lambda-public-boolean-reference-constructor-v1'
 PUBLIC_REF_INT_RULE = 'normal-lambda-public-reference-integer-constructor-v1'
+PUBLIC_BOOLEAN_INT_RULE = 'normal-lambda-public-boolean-integer-reference-constructor-v1'
 PUBLIC_INT_FUNCTION_RULE = 'normal-lambda-public-int-function-constructor-v1'
-PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE)
+PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE, PUBLIC_BOOLEAN_INT_RULE)
 UNBOX_RULES = (PRIVATE_INT_RULE, *LOOKUP_UNBOX_RULES, *PUBLIC_UNBOX_RULES)
 RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE, PUBLIC_INT_FUNCTION_RULE, *UNBOX_RULES)
 PRIVATE_RULES = (PRIVATE_RULE, PRIVATE_INT_RULE)
 INTEGER = 'Ljava/lang/Integer;'
 BOOLEAN = 'Ljava/lang/Boolean;'
 OBJECT = 'Ljava/lang/Object;'
+WRAPPERS = {'Z': ('java/lang/Boolean', 'booleanValue', '()Z'),
+            'I': ('java/lang/Integer', 'intValue', '()I')}
 LOOKUP_ACCESS = 'same_original_lookup_class_package_or_protected_constructor'
 PUBLIC_ACCESS = 'public_original_constructor_with_original_module_and_loader_identity'
 PRIVATE_ACCESS = 'same_original_lookup_class_hidden_nestmate_private_constructor'
@@ -111,7 +114,15 @@ _int_function_site, INT_FUNCTION_INVERSE = BASE.project(BASE.PUBLIC.instance_sit
 ], dict(RULE=PUBLIC_INT_FUNCTION_RULE, ordinary_constructor=ordinary_constructor))
 
 
+def _boolean_integer_reference(args):
+    return (len(args) == 3 and args.count('I') == args.count('Z') == 1
+            and all(t in WRAPPERS or C.reference(t) for t in args))
+
+
 def _mixed_arguments(rule, erased, actual, declared):
+    if rule == PUBLIC_BOOLEAN_INT_RULE:
+        return (_boolean_integer_reference(declared) and erased == [OBJECT] * 3
+                and actual == [{'Z': BOOLEAN, 'I': INTEGER}.get(t, t) for t in declared])
     if rule in LOOKUP_UNBOX_RULES:
         index = 0 if rule == LOOKUP_INT_REF_REF_RULE else 1
         return (len(declared) == 3 and erased == [OBJECT] * 3 and declared[index] == 'I'
@@ -148,6 +159,7 @@ def _public_unboxing_site(rule):
 
 _boolean_site, BOOLEAN_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_BOOLEAN_RULE)
 _ref_int_site, REF_INT_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_REF_INT_RULE)
+_boolean_int_site, BOOLEAN_INT_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_BOOLEAN_INT_RULE)
 
 
 # Resolve access from the original declaration before selecting the reader.
@@ -199,6 +211,8 @@ def _unbox(sources, host, owner, name, descriptor):
 
 def unbox_arguments(plan):
     """Return one-based SAM argument positions in evaluation order."""
+    if plan['rule'] == PUBLIC_BOOLEAN_INT_RULE:
+        return tuple(i for i, t in enumerate(plan['implementation_arguments'], 1) if t in WRAPPERS)
     if plan['rule'] == PRIVATE_INT_RULE:
         return tuple(range(1, len(plan['sam_arguments']) + 1))
     if plan['rule'] in (PUBLIC_REF_INT_RULE, LOOKUP_REF_INT_REF_RULE):
@@ -206,9 +220,41 @@ def unbox_arguments(plan):
     return (1,) if plan['rule'] in (PUBLIC_BOOLEAN_RULE, LOOKUP_INT_REF_REF_RULE) else ()
 
 
+def unbox_adapters(plan):
+    """Return distinct wrapper dependencies, preserving the existing single-wrapper format."""
+    if plan.get('rule') == PUBLIC_BOOLEAN_INT_RULE:
+        return tuple(plan['constructor_unboxes'])
+    return (plan['constructor_unbox'],) if 'constructor_unbox' in plan else ()
+
+
+def unbox_calls(plan):
+    """Map each one-based SAM position to its exact original conversion method."""
+    positions = unbox_arguments(plan)
+    adapters = unbox_adapters(plan)
+    if len(adapters) == 1:
+        adapters *= len(positions)
+    return {position: adapter['member'] for position, adapter in zip(positions, adapters, strict=True)}
+
+
+def _valid_wrapper(plan, adapter, expected):
+    unbox = adapter['member']
+    origin = adapter['ordinary_target']
+    return ((unbox['owner'], unbox['name'], unbox['descriptor']) == expected
+            and unbox['loader'] == 'bootstrap' and unbox['source_id'] == 'jdk:java.base'
+            and unbox['access'] & 0x50f == 1
+            and unbox['class_id'] != plan['implementation_member']['class_id']
+            and unbox['method'] != plan['implementation_member']['method']
+            and unbox['class_sha256'] == origin['class_sha256'] and bool(unbox['code_sha256'])
+            and adapter['final_wrapper'] is True and adapter['primitive_widening'] is False
+            and origin['CallerSensitive'] is origin['signature_polymorphic'] is False)
+
+
 def conversion_shape(plan):
     """Recheck cached contracts without accepting a new wrapper or access mode."""
     try:
+        dual = plan['rule'] == PUBLIC_BOOLEAN_INT_RULE
+        if dual != ('constructor_unboxes' in plan) or (dual and 'constructor_unbox' in plan):
+            return False
         if plan['rule'] == PUBLIC_INT_FUNCTION_RULE:
             return (not plan['captures'] and 'constructor_unbox' not in plan
                     and plan['interface']['name'] == 'java/util/function/IntFunction'
@@ -220,37 +266,31 @@ def conversion_shape(plan):
                     and C.reference(plan['instantiated_result']))
         if plan['rule'] not in UNBOX_RULES:
             return 'constructor_unbox' not in plan
-        adapter = plan['constructor_unbox']
-        unbox = adapter['member']
-        origin = adapter['ordinary_target']
         args = plan['implementation_arguments']
         if plan['rule'] in PUBLIC_UNBOX_RULES or plan['rule'] in LOOKUP_UNBOX_RULES:
             lookup = plan['rule'] in LOOKUP_UNBOX_RULES
-            interface = FUNCTION3 if lookup else 'java/util/function/BiFunction'
+            interface = FUNCTION3 if lookup or dual else 'java/util/function/BiFunction'
             if not (_mixed_arguments(plan['rule'], plan['sam_arguments'], plan['instantiated_arguments'], args)
                     and plan['interface']['name'] == interface and not plan['captures']
                     and plan['sam_name'] == 'apply' and plan['sam_result'] == OBJECT
                     and plan['implementation_member']['access'] & 7 in ((0, 4) if lookup else (1,))):
                 return False
-        if plan['rule'] == PUBLIC_BOOLEAN_RULE:
-            expected = ('java/lang/Boolean', 'booleanValue', '()Z')
-        else:
-            if plan['rule'] == PRIVATE_INT_RULE and not (
-                    1 <= len(args) <= 15 and args == ['I'] * len(args)
-                    and plan['sam_arguments'] == [OBJECT] * len(args)
-                    and plan['instantiated_arguments'] == [INTEGER] * len(args)):
-                return False
-            expected = ('java/lang/Integer', 'intValue', '()I')
-        return (plan['implementation']['descriptor'] == '(' + ''.join(args) + ')V'
-                and plan['instantiated_result'] == plan['implementation_result']
-                and (unbox['owner'], unbox['name'], unbox['descriptor']) == expected
-                and unbox['loader'] == 'bootstrap' and unbox['source_id'] == 'jdk:java.base'
-                and unbox['access'] & 0x50f == 1
-                and unbox['class_id'] != plan['implementation_member']['class_id']
-                and unbox['method'] != plan['implementation_member']['method']
-                and unbox['class_sha256'] == origin['class_sha256'] and bool(unbox['code_sha256'])
-                and adapter['final_wrapper'] is True and adapter['primitive_widening'] is False
-                and origin['CallerSensitive'] is origin['signature_polymorphic'] is False)
+        if plan['rule'] == PRIVATE_INT_RULE and not (
+                1 <= len(args) <= 15 and args == ['I'] * len(args)
+                and plan['sam_arguments'] == [OBJECT] * len(args)
+                and plan['instantiated_arguments'] == [INTEGER] * len(args)):
+            return False
+        if not (plan['implementation']['descriptor'] == '(' + ''.join(args) + ')V'
+                and plan['instantiated_result'] == plan['implementation_result']):
+            return False
+        adapters = unbox_adapters(plan)
+        primitives = [t for t in args if t in WRAPPERS] if dual else [
+            'Z' if plan['rule'] == PUBLIC_BOOLEAN_RULE else 'I']
+        return (len(adapters) == len(primitives)
+                and all(_valid_wrapper(plan, adapter, WRAPPERS[t])
+                        for adapter, t in zip(adapters, primitives, strict=True))
+                and all(len({a['member'][key] for a in adapters}) == len(adapters)
+                        for key in ('class_id', 'method')))
     except (AttributeError, KeyError, TypeError, ValueError):
         return False
 
@@ -283,6 +323,8 @@ def site(sources, host, constant, *, private=False, lookup=False):
                 reader = _lookup_first_int_site
             elif declared[1] == 'I':
                 reader = _lookup_mixed_site
+    elif not private and _boolean_integer_reference(C.P.signature(descriptor)[0]):
+        reader = _boolean_int_site
     elif not private and not lookup and descriptor.startswith('(Z'):
         reader = _boolean_site
     elif not private and not lookup and descriptor == '(I)V':
@@ -291,9 +333,12 @@ def site(sources, host, constant, *, private=False, lookup=False):
         reader = _ref_int_site
     plan = reader(sources, host, constant)
     if plan['rule'] in UNBOX_RULES:
-        method = (('java/lang/Boolean', 'booleanValue', '()Z') if plan['rule'] == PUBLIC_BOOLEAN_RULE
-                  else ('java/lang/Integer', 'intValue', '()I'))
-        plan['constructor_unbox'] = _unbox(sources, host, *method)
+        if plan['rule'] == PUBLIC_BOOLEAN_INT_RULE:
+            plan['constructor_unboxes'] = [_unbox(sources, host, *WRAPPERS[t])
+                                           for t in plan['implementation_arguments'] if t in WRAPPERS]
+        else:
+            primitive = 'Z' if plan['rule'] == PUBLIC_BOOLEAN_RULE else 'I'
+            plan['constructor_unbox'] = _unbox(sources, host, *WRAPPERS[primitive])
         require(conversion_shape(plan), 'Expected exact constructor adaptation')
     require(C.reference(plan['sam_result']) and C.reference(plan['instantiated_result'])
             and sources.assignable(host['origin']['loader'], plan['implementation_result'], plan['instantiated_result']),
@@ -373,8 +418,8 @@ def generated_class(plan):
     require(plan['rule'] in _writers, 'Expected a reference constructor')
     require(conversion_shape(plan), 'Unexpected constructor conversion')
     if plan['rule'] in UNBOX_RULES:
-        positions = unbox_arguments(plan)
-        adapters = [dict(unbox=plan['constructor_unbox']['member'] if i in positions else None)
+        calls = unbox_calls(plan)
+        adapters = [dict(unbox=calls.get(i))
                     for i in range(1, len(plan['sam_arguments']) + 1)]
         return _unbox_writers[plan['rule']](dict(plan, constructor_adapters=adapters))
     return _writers[plan['rule']](plan)

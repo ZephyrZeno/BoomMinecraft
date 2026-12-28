@@ -84,6 +84,9 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
     descriptor = target.get('descriptor', '')
     boolean = descriptor.startswith('(Z')
     declared = SOURCE.F.C.P.signature(descriptor)[0] if descriptor else []
+    mixed = (len(declared) == 3 and declared.count('Z') == declared.count('I') == 1
+             and any(SOURCE.C.reference(arg) for arg in declared))
+    positions = [i for i, arg in enumerate(declared, 1) if arg in ('Z', 'I')]
     int_first = (len(declared) == 3 and declared[0] == 'I'
                  and all(SOURCE.C.reference(arg) for arg in declared[1:]))
     ref_int = (len(declared) in (2, 3) and SOURCE.C.reference(declared[0]) and declared[1] == 'I'
@@ -135,7 +138,14 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             r.expect(_slot('48898424', cell))
             casts.append(dict(PC=pc, argument=argc, type_id=operand, call_RVA=call))
         elif opcode == 182:
-            if int_first or ref_int:
+            if mixed:
+                require(len(unboxed) < len(positions) and argc == positions[len(unboxed)],
+                        'Unexpected mixed constructor conversion position')
+                expected = (('java/lang/Boolean', 'booleanValue', '()Z') if declared[argc - 1] == 'Z'
+                            else ('java/lang/Integer', 'intValue', '()I'))
+                require((operand['owner'], operand['name'], operand['descriptor']) == expected,
+                        'Wrong mixed constructor conversion')
+            elif int_first or ref_int:
                 require(argc == (1 if int_first else 2) and not unboxed
                         and operand.get('owner') == 'java/lang/Integer'
                         and operand.get('name') == 'intValue' and operand.get('descriptor') == '()I',
@@ -144,7 +154,7 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
                 require(len(unboxed) == argc - 1 and len(casts) == argc, 'Wrong unboxing order')
             require(casts and casts[-1]['argument'] == argc and casts[-1]['type_id'] == operand['class_id'],
                     'Wrong wrapper receiver')
-            if boolean:
+            if boolean and not mixed:
                 require(argc == 1 and operand['descriptor'] == '()Z' and operand['owner'] == 'java/lang/Boolean'
                         and operand['name'] == 'booleanValue', 'Expected booleanValue on the first argument')
             cell = 360 + 8 * argc
@@ -154,12 +164,16 @@ def _check_body(body, start, symbols, method, target, steps, *, relocations=None
             call = r.relative('e8', 'boom_m' + str(operand['method']))
             r.guards(failures)
             r.guards(failures)
-            r.expect(bytes.fromhex('83e001' if boolean else '4863c0') + _slot('48898424', cell))
+            is_boolean = declared[argc - 1] == 'Z' if mixed else boolean
+            r.expect(bytes.fromhex('83e001' if is_boolean else '4863c0') + _slot('48898424', cell))
             unboxed.append(dict(PC=pc, argument=argc, method=operand['method'], call_RVA=call))
         elif opcode == 183:
             if descriptor:
                 require(argc == len(declared), 'Constructor argument count differs from descriptor')
-            if boolean or int_first or ref_int:
+            if mixed:
+                require([item['argument'] for item in unboxed] == positions,
+                        'Missing mixed constructor conversion')
+            elif boolean or int_first or ref_int:
                 require(len(unboxed) == 1 and unboxed[0]['argument'] == (2 if ref_int else 1),
                         'Expected exactly one wrapper conversion at the declared primitive position')
             else:
@@ -205,6 +219,8 @@ def _program(record, blob, bindings):
     target = plan['implementation_member']
     require(bindings.get(target['owner']) == target['class_id'], 'Different constructor class')
     steps = []
+    conversions = SOURCE.F.unbox_calls(plan)
+    argument = 0
     for op in SOURCE.C.I.stream(raw.code(raw.methods[2])['bytes']):
         opcode = op['opcode']
         operand = None
@@ -214,8 +230,13 @@ def _program(record, blob, bindings):
             require(type(operand) is int and operand >= 0, 'Unresolved constructor cast type')
         elif opcode in (21, 25):
             operand = op['operand']['Local']
+            argument = operand
         elif opcode == 182:
-            operand = plan['constructor_unbox']['member']
+            require(argument in conversions, 'Unexpected constructor conversion')
+            operand = conversions[argument]
+            callee = raw.member(op['operand']['Constant'])
+            require(all(callee[key] == operand[key] for key in ('owner', 'name', 'descriptor')),
+                    'Different wrapper method in generated class')
             require(bindings.get(operand['owner']) == operand['class_id'], 'Different wrapper receiver class')
         steps.append((op['pc'], opcode, operand))
     return method, target, steps

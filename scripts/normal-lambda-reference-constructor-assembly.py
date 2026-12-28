@@ -30,7 +30,8 @@ STACK_CELLS = 17
 def lower(g, sources, raw, code):
     plan = g['contract']
     check(F.conversion_shape(plan), 'Unexpected constructor conversion')
-    conversions = F.unbox_arguments(plan)
+    unbox = F.unbox_calls(plan)
+    conversions = tuple(unbox)
     mid = g['methods'][2]['id']
     stack, program, parts, calls = [], [], [], []
     maximum = 0
@@ -97,7 +98,7 @@ def lower(g, sources, raw, code):
                   and not member['interface'] and cls and cls['access'] & 0x10,
                   'Expected a final wrapper receiver in argument order')
             target = F.C.source_member(sources, cls, member['name'], member['descriptor'])
-            check(target == plan['constructor_unbox']['member'], 'Different wrapper method')
+            check(target == unbox[index - 1], 'Different wrapper method')
             text += (f' cmp {cell(index)},0\n je lambda_m{mid}_null\n'
                      f' mov rax,{cell(index)}\n mov QWORD PTR [rsp+64],rax\n'
                      f' mov rcx,rbx\n lea rdx,[rsp+64]\n call boom_m{target["method"]}\n') + guards()

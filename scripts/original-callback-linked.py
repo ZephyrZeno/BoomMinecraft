@@ -409,8 +409,8 @@ def project(sources, records, normal, selection, changes, inherited, before, aft
             conversions.append(INTEGER.specification(p, bridge, dest))
         if 'host_initializer' in p and p['sam_result'] == 'Z':
             predicates.append(_initializer_predicate(record))
-        if 'constructor_unbox' in p:
-            META.M.selected_member(p['constructor_unbox']['member'], selection, available)
+        for adapter in META.CAPTURED.CTOR.F.unbox_adapters(p):
+            META.M.selected_member(adapter['member'], selection, available)
         META.M.selected_member(record['object_constructor'], selection, available)
         targets.extend([(ctor['id'], 'boom_m' + str(record['object_constructor']['method'])),
                         (factory['id'], 'boom_m' + str(ctor['id'])), (bridge['id'], dest)])

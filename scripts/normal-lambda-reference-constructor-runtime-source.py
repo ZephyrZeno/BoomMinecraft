@@ -45,10 +45,9 @@ def semantics(blob, plan, record=None):
         sam.append(('iload' if plan['rule'] == F.PUBLIC_INT_FUNCTION_RULE else 'load', i + 1))
         if erased != actual:
             sam.append((192, actual if actual.startswith('[') else actual[1:-1]))
-        if plan['rule'] == F.PUBLIC_BOOLEAN_RULE and i == 0:
-            sam.append((182, 'java/lang/Boolean', 'booleanValue', '()Z', False, None))
-        elif i + 1 in F.unbox_arguments(plan):
-            sam.append((182, 'java/lang/Integer', 'intValue', '()I', False, None))
+        if i + 1 in F.unbox_arguments(plan):
+            primitive = plan['implementation_arguments'][i]
+            sam.append((182, *F.WRAPPERS[primitive], False, None))
     sam += [(183, impl['owner'], '<init>', impl['descriptor'], False, None), (176,)]
     require([_steps(raw, m) for m in raw.methods] == [ctor, factory, sam],
             'Actual allocation/cast/constructor/allocated-object-return program differs')

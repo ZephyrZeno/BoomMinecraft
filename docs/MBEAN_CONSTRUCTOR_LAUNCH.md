@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 营火方块的构造回调需要按参数类型拆箱（v1512）
+
+**3 次无账号原生运行都越过了脚手架方块初始化。** Windows x64 服务端以 `nogui` 进入 `Main`，每次都有 4,050 个类就绪。三次都停在 `CampfireBlock.lambda$static$2` 偏移 50 的 `invokedynamic`，诊断编号 133659，退出码 86。服务端未就绪，未创建世界。
+
+本轮链接了 `OffsetDoubleList.size()`。已在 EXE 中核对 `ArrayVoxelShape` 构造方法的三处调用，以及 `size()` 向底层列表转发的接口调用。当前选入 119,209 个原始方法。分派表中另外 124 个待实现目标仍保留诊断入口。
+
+[构造回调翻译器](../scripts/normal-lambda-reference-constructor-source.py)现在能处理一个 `Boolean`、一个 `Integer` 和一个引用参数的六种排列。营火回调生成的两份目标文件均按顺序调用 `booleanValue()`、`intValue()` 和原版构造方法。7,640 项回归测试通过。这段回调汇编尚未链接到实跑版本。
+
 ## 移动碰撞形状时需要读取坐标列表长度（v1511）
 
 **3 次无账号实跑都越过了 `VoxelShape.move` 的旧停点。** 在 Windows x64 上，1.21.1 原生服务端以 `nogui` 进入 `Main`，分别完成 4,031、4,030、4,029 个类的初始化。脚手架方块初始化仍未完成。三次记录都指向 `ArrayVoxelShape` 构造方法中偏移 32 的 `DoubleList.size()` 调用，缺少的实现是 `OffsetDoubleList.size()`。诊断编号 68074，退出码 86。服务端尚未就绪，未创建世界。

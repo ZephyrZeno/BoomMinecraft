@@ -144,7 +144,7 @@ def _diagnostic_labels(assembly):
 def retained_methods(contract):
     methods = [contract['implementation_member']['method']]
     if contract.get('rule') in CAPTURED.CTOR.F.UNBOX_RULES:
-        methods.append(contract['constructor_unbox']['member']['method'])
+        methods.extend(a['member']['method'] for a in CAPTURED.CTOR.F.unbox_adapters(contract))
     return methods
 
 
@@ -216,7 +216,7 @@ def _initializer_signature(plan):
     if arity is None:
         return False
     # Primitive adapters need separate unboxing bindings.
-    return (not plan['captures'] and 'constructor_unbox' not in plan
+    return (not plan['captures'] and not CAPTURED.CTOR.F.unbox_adapters(plan)
             and descriptor == '()L' + plan['interface']['name'] + ';'
             and plan['sam_name'] == 'apply'
             and plan['sam_descriptor'] == '(' + 'Ljava/lang/Object;' * arity + ')Ljava/lang/Object;'

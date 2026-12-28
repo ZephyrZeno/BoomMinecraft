@@ -96,6 +96,17 @@ def retain_constructor_targets(previous, model, selection, requests):
         entries = [binding]
         if 'constructor_unbox' in binding:
             entries.append(binding['constructor_unbox'])
+        if 'constructor_unboxes' in binding:
+            wrappers = binding['constructor_unboxes']
+            descriptor = binding['original_member']['descriptor']
+            args = re.findall(r'\[+(?:L[^;]+;|[ZBCSIJFD])|L[^;]+;|[ZI]', descriptor)
+            need(len(entries) == 1 and isinstance(wrappers, list) and len(wrappers) == 2
+                 and len(args) == 3 and args.count('Z') == args.count('I') == 1
+                 and descriptor == '(' + ''.join(args) + ')V'
+                 and [r['original_member']['descriptor'] for r in wrappers] ==
+                     ['()' + t for t in args if t in ('Z', 'I')],
+                 'Wrong constructor wrapper order or argument types')
+            entries.extend(wrappers)
         need([entry['original_member']['method'] for entry in entries] == request['retained_implementation_ids'],
              'Different retained targets')
         for index, entry in enumerate(entries):

@@ -127,9 +127,11 @@ def prepare(stop, namespace, record, dispatch, host, blob, selection, bindings):
               'boom_layout' + str(target['class_id']), 'boom_m' + str(target['method']) + '_body'}
     if plan.get('rule') in ABI.SOURCE.F.UNBOX_RULES:
         require(ABI.SOURCE.F.conversion_shape(plan), 'Invalid constructor adapter')
-        member = plan['constructor_unbox']['member']
-        CALLBACK.META.M.selected_member(member, selection, set(selection['selected_function_sha256']))
-        wanted.update([f"boom_m{member['method']}", f"boom_m{member['method']}_body"])
+        functions = set(selection['selected_function_sha256'])
+        for adapter in ABI.SOURCE.F.unbox_adapters(plan):
+            member = adapter['member']
+            CALLBACK.META.M.selected_member(member, selection, functions)
+            wanted.update([f"boom_m{member['method']}", f"boom_m{member['method']}_body"])
     wanted.update('boom_batch_vtable' + str(t['id']) for t in dispatch['tables'])
     wanted.update('boom_m' + str(row['target']) for t in dispatch['tables'] for row in t['appended'])
     for desc in plan['instantiated_arguments']:
@@ -312,14 +314,20 @@ def verify(image, symbols, plan, assembly, materialized, record, blob, bindings,
             and abi['constructor'] == target['method'] and len(calls) == len(report['calls']),
             'Constructor dispatch and argument flow disagree')
     if record['contract'].get('rule') in ABI.SOURCE.F.UNBOX_RULES:
-        member = record['contract']['constructor_unbox']['member']
-        uid = member['method']
+        conversions = ABI.SOURCE.F.unbox_calls(record['contract'])
         unbox = abi['unboxing']
         require(abi['arguments'] == len(record['contract']['sam_arguments'])
-                and tuple(r['argument'] for r in unbox) == ABI.SOURCE.F.unbox_arguments(record['contract'])
-                and all(r['method'] == uid and r['call_RVA'] < abi['constructor_call_RVA'] for r in unbox),
+                and [(r['argument'], r['method']) for r in unbox] ==
+                    [(i, m['method']) for i, m in conversions.items()]
+                and all(r['call_RVA'] < abi['constructor_call_RVA'] for r in unbox),
                 'Missing or incorrect unboxing calls before the constructor')
-        abi['unbox_entry'] = ENTRY.instance_entry(image, symbols, uid, member['access'], image.frame_starts)
+        entries = [ENTRY.instance_entry(image, symbols, row['member']['method'], row['member']['access'],
+                                        image.frame_starts)
+                   for row in ABI.SOURCE.F.unbox_adapters(record['contract'])]
+        if len(entries) == 1:
+            abi['unbox_entry'] = entries[0]
+        else:
+            abi['unbox_entries'] = entries
     elif record['contract'].get('rule') == ABI.SOURCE.F.PUBLIC_INT_FUNCTION_RULE:
         require(abi['arguments'] == 1 and not abi['unboxing'] and not abi['casts'],
                 'Expected direct primitive input to the constructor')

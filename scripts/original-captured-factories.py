@@ -448,7 +448,12 @@ def _target(sources, plan, selection, available=None):
         target = M.selected_member(plan['implementation_member'], selection, available)
         if plan['rule'] in CTOR.F.UNBOX_RULES:
             require(reference_constructor(plan), 'Invalid unboxing constructor')
-            target['constructor_unbox'] = M.selected_member(plan['constructor_unbox']['member'], selection, available)
+            wrappers = [M.selected_member(a['member'], selection, available)
+                        for a in CTOR.F.unbox_adapters(plan)]
+            if plan['rule'] == CTOR.F.PUBLIC_BOOLEAN_INT_RULE:
+                target['constructor_unboxes'] = wrappers
+            else:
+                target['constructor_unbox'], = wrappers
         if M.STATIC.F.OLD.F.boolean_result(plan):
             target['result_unbox'] = M.selected_member(plan['result_unbox'], selection, available)
         return target
@@ -489,6 +494,7 @@ def _counts(records):
                'public_int_function_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_INT_FUNCTION_RULE else
                'public_reference_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_REF_INT_RULE else
                'public_boolean_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_BOOLEAN_RULE else
+               'public_boolean_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_BOOLEAN_INT_RULE else
                'private_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_RULE else
                'public_constructor_REF8' if runtime is CTOR.R else
                'own_private_scalar_REF5' if runtime is SCALAR else
@@ -572,9 +578,10 @@ def replay_factory(sources, selection, record, blob, unit):
         else:
             body, _ = M.STATIC.ASM.body(record, sources)
     if plan['rule'] in CTOR.F.UNBOX_RULES:
-        conversion = 'boom_m' + str(plan['constructor_unbox']['member']['method'])
-        require(conversion in unit['imports'] and body.splitlines().count(' call ' + conversion) == len(CTOR.F.unbox_arguments(plan)),
-                'Missing original constructor unboxing call')
+        expected = ['boom_m' + str(m['method']) for m in CTOR.F.unbox_calls(plan).values()]
+        actual = [line[6:] for line in body.splitlines() if line.startswith(' call ') and line[6:] in expected]
+        require(expected and actual == expected and set(expected) <= set(unit['imports']),
+                'Missing or reordered original constructor unboxing call')
     # The batch writer moves just the failure cell into the shared root bank.
     cell = 'boom_lambda_failure_root' + str(record['type_id'])
     declaration = f'PUBLIC {cell}\n{cell} QWORD ?\n'

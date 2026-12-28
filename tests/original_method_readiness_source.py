@@ -212,6 +212,22 @@ class RetainedConstructorBatch(unittest.TestCase):
         self.assertEqual((report['constructors'], report['wrappers'], report['promoted']), ([17, 18], [23], []))
         self.assertEqual(frozen, (self.selection, self.model, other))
 
+    def test_mixed_constructor_retains_both_wrappers_in_descriptor_order(self):
+        boolean = self.binding(24, 1, 'booleanValue', '()Z')
+        boolean['original_member'].update(owner='java/lang/Boolean', loader='bootstrap', source_id='jdk:java.base')
+        integer = self.request['binding']['constructor_unbox']
+        ctor = self.binding(17, 2, '<init>', '(ZLsample/Value;I)V')
+        ctor['constructor_unboxes'] = [boolean, integer]
+        self.request.update(binding=ctor, retained_implementation_ids=[17, 24, 23])
+        self.model['rows'].append([24, 1, 1, 1, 'boom_m24', None])
+        self.model['row_counts']['ready'] = 2
+        self.before = R.M.render(self.model)[0]
+        result = self.check(self.request)
+        self.assertEqual((result['wrappers'], result['promoted']), ([23, 24], []))
+        ctor['constructor_unboxes'].reverse()
+        self.request['retained_implementation_ids'] = [17, 23, 24]
+        self.assertRaises(ValueError, self.check, self.request)
+
     def test_constructor_without_unboxing_does_not_promote_a_row(self):
         self.request['binding'] = self.binding(17, 2, '<init>', '()V')
         self.request['retained_implementation_ids'] = [17]

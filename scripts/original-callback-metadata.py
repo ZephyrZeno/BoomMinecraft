@@ -203,10 +203,12 @@ def check_bindings(record, bindings, normal):
             ident = types.get(descriptor)
             require(type(ident) is int and ident in original.get(descriptor, ()),
                     'Missing or different IntFunction result type')
-    if integer or unboxing:
-        wrapper = (plan['constructor_unbox'] if unboxing else plan['integer_adapter'])['member']
-        boolean = plan.get('rule') == CAPTURED.CTOR.F.PUBLIC_BOOLEAN_RULE
-        wrapper_type = CAPTURED.CTOR.F.BOOLEAN if boolean else CAPTURED.INTEGER.F.INTEGER
+    adapters = CAPTURED.CTOR.F.unbox_adapters(plan) if unboxing else ()
+    if integer:
+        adapters = (plan['integer_adapter'],)
+    for adapter in adapters:
+        wrapper = adapter['member']
+        wrapper_type = CAPTURED.INTEGER.F.INTEGER if integer else 'L' + wrapper['owner'] + ';'
         for descriptor, owner in ((wrapper_type, wrapper['class_id']),
                                   ('L' + plan['host']['name'] + ';', plan['host']['class_id'])):
             ident = types.get(descriptor)
@@ -232,8 +234,10 @@ def check_bindings(record, bindings, normal):
     if (integer or unboxing or int_constructor or to_int or virtual or private_scalar or factory
             or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'D', 'I', 'J', 'Z'}
-        if integer or unboxing:
-            scalars.add('Z' if boolean else 'I')
+        if integer:
+            scalars.add('I')
+        if unboxing:
+            scalars.update(t for t in plan['implementation_arguments'] if t in CAPTURED.CTOR.F.WRAPPERS)
         for descriptor in scalars:
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident not in bindings.values()

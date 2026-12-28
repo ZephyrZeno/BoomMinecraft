@@ -43,8 +43,11 @@ class ConstructorCallback(unittest.TestCase):
         self.ref('833b00 0f85', 'fail')
         self.ref('48837b1000 0f85', 'fail')
 
-    def build(self, count=2, cast=True, unbox=False, *, second_only=False, boolean=False, first_int=False):
-        if unbox or second_only or boolean or first_int:
+    def build(self, count=2, cast=True, unbox=False, *, second_only=False, boolean=False, first_int=False,
+              mixed=False):
+        if mixed:
+            self.symbols['boom_m10'] = 0x8300
+        if unbox or second_only or boolean or first_int or mixed:
             self.symbols['boom_m9'] = 0x8200
         self.pc(0, 187)
         self.ref('488d0d', 'boom_class3')
@@ -82,18 +85,20 @@ class ConstructorCallback(unittest.TestCase):
             self.guards()
             self.emit(f'48898424 {cell}')
             pc += 3
-            if unbox or (second_only and i == 1) or ((boolean or first_int) and i == 0):
-                self.pc(pc, 182, dict(class_id=owner, method=9,
-                                      owner='java/lang/Boolean' if boolean else 'java/lang/Integer',
-                                      name='booleanValue' if boolean else 'intValue',
-                                      descriptor='()Z' if boolean else '()I'))
+            if unbox or (second_only and i == 1) or ((boolean or first_int) and i == 0) or (mixed and i < 2):
+                is_boolean = boolean or (mixed and i == 0)
+                uid = 10 if mixed and i == 1 else 9
+                self.pc(pc, 182, dict(class_id=owner, method=uid,
+                                      owner='java/lang/Boolean' if is_boolean else 'java/lang/Integer',
+                                      name='booleanValue' if is_boolean else 'intValue',
+                                      descriptor='()Z' if is_boolean else '()I'))
                 self.ref(f'4883bc24 {cell} 00 0f84', 'null')
                 self.emit(f'488b8424 {cell} 4889442440 488bcb 488d542440')
                 self.mark(f'unbox{i}')
-                self.ref('e8', 'boom_m9')
+                self.ref('e8', f'boom_m{uid}')
                 self.guards()
                 self.guards()
-                self.emit('83e001' if boolean else '4863c0')
+                self.emit('83e001' if is_boolean else '4863c0')
                 self.emit(f'48898424 {cell}')
                 pc += 3
         self.pc(pc, 183)
@@ -150,6 +155,25 @@ class ConstructorCallback(unittest.TestCase):
         with patch.object(LINK, '_program', return_value=(17, target, self.steps)):
             return LINK.verify(image, dict(self.symbols, boom_m17_body=self.base), {}, b'', {},
                                coff_pair=objects)
+
+    def test_mixed_constructor_paired_calls_and_relocations(self):
+        self.build(count=3, mixed=True)
+        descriptor = '(ZILsample/Properties;)V'
+        first = self.object_file(32)
+        path = self.paired([first, self.object_file(128)], descriptor)
+        self.assertEqual([(r['argument'], r['method']) for r in path['unboxing']], [(1, 9), (2, 10)])
+        self.assertEqual(path['coff_offsets']['unbox_offsets'],
+                         [self.labels[f'unbox{i}'] - self.base for i in range(2)])
+        wrong = self.object_file(128, rename={'boom_m10': 'boom_m9'})
+        self.assertRaises(Rejected, self.paired, [first, wrong], descriptor)
+        self.assertRaises(Rejected, self.check, '(IZLsample/Properties;)V')
+        self.assertRaises(Rejected, self.check, '(ZLsample/Properties;I)V')
+
+    def test_mixed_constructor_integer_cannot_be_masked_as_boolean(self):
+        self.build(count=3, mixed=True)
+        position = self.body.index(bytes.fromhex('4863c0'), self.labels['unbox1'] - self.base)
+        self.body[position:position + 3] = bytes.fromhex('83e001')
+        self.assertRaises(Rejected, self.check, '(ZILsample/Properties;)V')
 
     def test_pair_boolean_call_order_across_sections(self):
         self.build(boolean=True)
