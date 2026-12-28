@@ -34,8 +34,14 @@ class Dispatch:
                     index[key]=line
 
     def site(self,label):
+        site = self.find_site(label)
+        if site is None:raise ValueError('Source virtual site is absent: '+label)
+        return site
+
+    def find_site(self,label):
+        """Return None for absent callers only. Indexed diagnostics are still errors."""
         self.load()
-        if label not in self.sites:raise ValueError('Source virtual site is absent: '+label)
+        if label not in self.sites:return None
         site=json.loads(self.sites[label])
         if site['diagnostic'] is not None or site['table'] is None or site['assembly_unit'] is None:
             raise ValueError('Source virtual site is unavailable: '+str(site['diagnostic']))

@@ -107,7 +107,7 @@ def _interface_site(sources, selection, cache, caller, raw, op):
     cp = op['operand']['Interface']['constant']
     member = raw.member(cp)
     label = f"boom_batch_call_{caller['ClassID']}_{cp}_185"
-    site = cache.site(label)
+    site = cache.site_for(label, caller['UID']) if hasattr(cache, 'site_for') else cache.site(label)
     require(member['interface'] and site['label'] == label and site['opcode'] == 185
             and site['caller_class'] == caller['ClassID'] and site['constant'] == cp
             and site['class_sha256'] == caller['origin']['sha256']

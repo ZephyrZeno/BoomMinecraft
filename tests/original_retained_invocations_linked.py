@@ -358,6 +358,28 @@ class SelectedCalls(unittest.TestCase):
         self.sources.lookup = lambda loader, name: next(
             (c for c in self.classes.values() if c['name'] == name and c['origin']['loader'] == loader), None)
 
+    def test_discovery_selected_protected_method_needs_own_final_receiver_and_body(self):
+        self.inherited_final()
+        self.classes[2]['access'] = self.raw[2].access = 0x31
+        self.classes[2]['superclass'] = self.raw[2].parent
+        self.raw[4].methods[0]['access'] = 4
+        self.edge['final_receiver'] = self.edge.pop('protected_final_receiver')
+        self.assertEqual(self.check(('boom_m23', 'boom_m23_body'))[0]['label'], 'boom_m23')
+        self.assertRaises(ValueError, self.check)
+        self.classes[2]['access'] = self.raw[2].access = 0x21
+        self.assertRaises(ValueError, self.check, ('boom_m23', 'boom_m23_body'))
+
+    def test_discovery_selected_package_final_rechecks_loader_and_body(self):
+        self.inherited_final()
+        self.raw[2].name = self.classes[2]['name'] = 'j/Caller'
+        self.member['owner'] = self.edge['member']['owner'] = 'j/Caller'
+        self.raw[4].methods[0]['access'] = 0x10
+        self.edge['package_final_receiver'] = self.edge.pop('protected_final_receiver')
+        self.assertEqual(self.check(('boom_m23', 'boom_m23_body'))[0]['label'], 'boom_m23')
+        self.assertRaises(ValueError, self.check)
+        self.classes[4]['origin']['loader'] = 'platform'
+        self.assertRaises(ValueError, self.check, ('boom_m23', 'boom_m23_body'))
+
     def test_protected_final_inherits_selected_body_across_packages(self):
         self.inherited_final()
         self.assertEqual(self.check(('boom_m23', 'boom_m23_body')),

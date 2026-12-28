@@ -8,6 +8,7 @@ from collections import defaultdict
 from hashlib import sha256
 import importlib.util
 import json
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -190,7 +191,10 @@ def _implementation(sources, receiver, method, owner):
 def _table(sources, identity, method, receivers, count):
     uid, interface = _key(identity)
     owner = identity['dispatch']['resolved_owner']
-    require(receivers and sources.classes[owner]['name'] != 'java/lang/Object'
+    # _receivers verified every layout and runtime type. As in the original
+    # compiler, a declaration can have zero concrete layouts. Keep its typed
+    # table and constraints so the runtime still rejects incompatible calls.
+    require(sources.classes[owner]['name'] != 'java/lang/Object'
             and receivers == sorted(set(receivers)), 'Expected all non-Object class receivers')
     # Append a stable range after the complete, dense original table index.
     number = count + 2 * uid + int(interface)
@@ -244,6 +248,289 @@ def _targets(table, key, receivers):
         if target is not None:
             targets.add(target)
     return targets
+
+
+def _fingerprint(table):
+    return sha256(json.dumps(table, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+class Discovery:
+    """Expand missing source callers before the replay compiler has emitted their bindings.
+
+    Keep the original index immutable. Recovered sites are scheduling data only.
+    confirm_discovery must match them to the emitted Code, COFF and receiver source.
+    """
+
+    def __init__(self, sources, selection, index):
+        self.sources = sources
+        self.selection = selection
+        self.index = index
+        self.sites = {}
+        self.indexed_callers = {}
+        self.rebuilt = {}
+        self.unresolved = {}
+        self.fingerprints = {}
+        self.by_key = None
+        self.receivers = None
+
+    def table(self, number):
+        if number in self.rebuilt:
+            return self.rebuilt[number]
+        return self.index.table(number)
+
+    def defer_interface(self, caller, raw, op):
+        """Keep an unresolved symbolic owner out of virtual method selection.
+
+        This is a request to check class resolution after compilation. Absence
+        from the translation catalog does not prove runtime classpath absence.
+        """
+        cp = op['operand']['Interface']['constant']
+        member = raw.member(cp)
+        loader = caller['origin']['loader']
+        if self.sources.lookup(loader, member['owner']) is not None:
+            return False
+        cid, uid = caller['ClassID'], caller['UID']
+        host = self.sources.classes[cid]
+        label = f'boom_batch_call_{cid}_{cp}_185'
+        require(op['opcode'] == 185 and member['interface'] is True and not member['name'].startswith('<')
+                and host['name'] == raw.name == caller['Class'] and host['origin'] == caller['origin']
+                and not host['origin'].get('generated') and 0 < cp < len(raw.cp) and raw.cp[cp][0] == 11
+                and self.index.find_site(label) is None and label not in self.selection['selected_dispatch_sites']
+                and label not in self.selection['selected_function_sha256']
+                and not any(cls['name'] == member['owner'] for cls in self.sources.classes),
+                'Unresolved interface has a conflicting class or indexed site')
+        key = uid, op['pc']
+        require(key not in self.unresolved, 'Duplicate unresolved interface call')
+        self.unresolved[key] = dict(UID=uid, PC=op['pc'], Class=cid, constant=cp,
+                                    label=f'boom_batch_missing_class_{cid}_{cp}_185',
+                                    member=member, Class_SHA256=host['origin']['sha256'],
+                                    Code_SHA256=caller['Code_SHA256'])
+        return True
+
+    def _table_index(self):
+        if self.by_key is not None:
+            return self.by_key
+        # A class and interface invocation may resolve to the same declaration.
+        # Preserve the compiler's two-part key and the dense table ID space.
+        result = {}
+        for number, line in enumerate(self.index.tables.values()):
+            table = json.loads(line)
+            key = table['resolved_method'], table['interface']
+            require(type(table['id']) is int and table['id'] == number and type(key[0]) is int
+                    and key[0] >= 0 and type(key[1]) is bool and key not in result,
+                    'Duplicate or reordered original dispatch table')
+            result[key] = number
+        self.by_key = result
+        return result
+
+    def site(self, label):
+        return self.site_for(label, None)
+
+    def site_for(self, label, caller):
+        if label in self.sites:
+            return self.sites[label]
+        # An indexed constant may describe only some methods of its class.
+        # Diagnostics and malformed records must still raise.
+        lookup = getattr(self.index, 'find_site', None)
+        if lookup is None:
+            return self.index.site(label)
+        indexed = lookup(label)
+        if indexed is not None and (caller is None or caller in indexed['caller_methods']):
+            return indexed
+        source = self._source(label)
+        require(caller is None or caller in source['caller_methods'], 'Caller lacks the original virtual call')
+        declaration = _declaration(self.sources, source)
+        owner = source['dispatch']['resolved_owner']
+        key = _key(source)
+        index = self._table_index()
+        if self.receivers is None:
+            # One original metadata/layout pass for all subsequent missing sites.
+            self.receivers = _receivers(self.sources, set(range(len(self.sources.classes))))
+        receivers = self.receivers[owner]
+        if key in index:
+            table = self.index.table(index[key])
+            require(table['id'] == index[key], 'Different indexed receiver table')
+        else:
+            table = _table(self.sources, source, declaration, receivers, len(index))
+            require(self.rebuilt.setdefault(table['id'], table) == table, 'Conflicting rebuilt table')
+        number = table['id']
+        _targets(table, key, receivers)
+        if indexed is not None:
+            prior = indexed['caller_methods']
+            require(key in index and type(indexed['table']) is int and indexed['table'] == number
+                    and type(indexed['assembly_unit']) is int and indexed['assembly_unit'] >= 0
+                    and all(indexed.get(k) == v for k, v in source.items() if k != 'caller_methods')
+                    and prior and all(type(uid) is int for uid in prior) and sorted(set(prior)) == prior
+                    and set(prior) < set(source['caller_methods']),
+                    'Only missing callers may extend an indexed original site')
+            self.indexed_callers[label] = list(prior)
+        installed = self.selection['selected_dispatch_tables'].get(str(number))
+        require(installed is None or (key in index and installed == table), 'Different installed receiver table')
+        digest = _fingerprint(table)
+        require(self.fingerprints.setdefault(str(number), digest) == digest, 'Receiver table changed')
+        row = dict(source, table=number, diagnostic=None, assembly_unit=None)
+        self.sites[label] = row
+        return row
+
+    def _source(self, label):
+        match = re.fullmatch(r'boom_batch_call_([0-9]+)_([0-9]+)_(182|185)', label)
+        require(match and self.selection['dispatch_rows_pruned'] is False
+                and label not in self.selection['selected_dispatch_sites']
+                and label not in self.selection['selected_function_sha256'],
+                'Expected an uninstalled original virtual call')
+        cid, cp, opcode = map(int, match.groups())
+        require(cid < len(self.sources.classes) and label == f'boom_batch_call_{cid}_{cp}_{opcode}',
+                'Invalid original caller class or label')
+        host = self.sources.classes[cid]
+        raw = self.sources.raw(host)
+        require(host['id'] == cid and not host['origin'].get('generated')
+                and raw.name == host['name'] and raw.access == host['access']
+                and 0 < cp < len(raw.cp) and raw.cp[cp] and raw.cp[cp][0] == (11 if opcode == 185 else 10),
+                'Invalid original virtual caller or constant')
+        member = raw.member(cp)
+        symbolic = self.sources.lookup(host['origin']['loader'], member['owner'])
+        require(symbolic and symbolic['name'] == member['owner'] and member['interface'] is (opcode == 185),
+                'Original virtual owner or invocation kind differs')
+        owner, slot, method = _resolve(self.sources, symbolic, (member['name'], member['descriptor']))
+        declaring = self.sources.classes[owner]
+        constraint = symbolic['id']
+        if method['access'] & 4 and not _same_package(host, declaring):
+            constraint = cid
+        dispatch = dict(symbolic_owner=symbolic['id'], receiver_constraint=constraint,
+                        resolved_owner=owner, resolved_index=slot, interface=member['interface'])
+        calls = T._callers(host, raw, {(opcode, cp)})[opcode, cp]
+        callers = [uid for uid, _, _, _ in calls]
+        require(callers and len(callers) == len(set(callers))
+                and all(str(uid) not in self.selection['selected_methods'] for uid in callers),
+                'Missing, repeated or already installed unindexed caller')
+        return dict(label=label, caller_class=cid, class_sha256=host['origin']['sha256'],
+                    caller_methods=callers, constant=cp, opcode=opcode, descriptor=member['descriptor'],
+                    resolved_method=declaring['method_ids'][slot], dispatch=dispatch)
+
+    def pending(self):
+        return dict(sites=self.sites, tables=self.fingerprints, rebuilt=sorted(self.rebuilt),
+                    indexed_callers=self.indexed_callers)
+
+
+def confirm_resolutions(sources, qualified, machine, expected, read_assembly):
+    """Reconcile every deferred invocation with the compiler's actual missing-class bindings."""
+    resolution = _load('class-resolution-replay-bindings-source')
+    plan, code = resolution.project_batches([(qualified, machine)], sources.classes, read_assembly)
+    records = {(row['UID'], row['PC']): row for row in qualified['missing_class_call_sites']}
+    wanted = {(row['UID'], row['PC']) for row in (expected or ())}
+    require((expected is None or wanted and len(wanted) == len(expected))
+            and records and len(records) == len(qualified['missing_class_call_sites']),
+            'Missing or duplicate deferred resolution site')
+    methods = {m['UID']: m for m in qualified['original_methods']}
+    for row in expected or ():
+        key = row['UID'], row['PC']
+        require(key in records, 'No emitted missing-class call for the deferred interface')
+        call = records[key]
+        binding = call['binding']
+        method = methods[row['UID']]
+        host = sources.classes[row['Class']]
+        raw = sources.raw(host)
+        member = raw.member(row['constant'])
+        require(method['Class_SHA256'] == row['Class_SHA256'] == host['origin']['sha256']
+                and method['Code_SHA256'] == row['Code_SHA256'] and call['Class'] == row['Class']
+                and member == row['member'] and member['interface'] is True
+                and sources.lookup(host['origin']['loader'], member['owner']) is None
+                and call['label'] == row['label'] and binding['opcode'] == 185
+                and binding['constant'] == row['constant'] and binding['protocol'] == member['owner']
+                and binding['descriptor'] == member['descriptor'] and binding in method['bindings']
+                and 'resolution_path' not in binding, 'Deferred interface resolution changed')
+    return dict(plan=plan, assembly=code, deferred_interfaces=expected or [], calls=list(records.values()), linked=False,
+                executed=False, negative_proof_qualified=False)
+
+
+def _active_sites(sources, methods, pairs, pending, resolution_calls):
+    """Classify unimported sites using original handlers and actual resolution calls.
+
+    A missing-class exception can terminate a basic block, but its catch
+    handler can still invoke the same constant. Only remove whole sites that
+    have no live dispatch instruction in any paired caller.
+    """
+    imported = {label for unit in pairs.values() for label in unit['imports']}
+    absent = pending['sites'].keys() - imported
+    if not absent:
+        return pending, {}
+    by_id = {method['UID']: method for method in methods}
+    recorded = {(row['UID'], row['PC']): row for row in resolution_calls}
+    require(len(recorded) == len(resolution_calls), 'Duplicate resolution positions')
+    inactive = {}
+    for label in sorted(absent):
+        site = pending['sites'][label]
+        cid, cp, opcode = site['caller_class'], site['constant'], site['opcode']
+        host = sources.classes[cid]
+        raw = sources.raw(host)
+        original = T._callers(host, raw, {(opcode, cp)})[opcode, cp]
+        require(label == site['label'] == f'boom_batch_call_{cid}_{cp}_{opcode}'
+                and host['origin']['sha256'] == site['class_sha256']
+                and [uid for uid, *_ in original] == site['caller_methods'],
+                'Different original caller for unimported site')
+        points = []
+        for uid, declaration, pcs, digest in original:
+            if uid not in by_id:
+                continue
+            method = by_id[uid]
+            body = raw.code(declaration)
+            require(method['Class'] == cid and method['Class_SHA256'] == site['class_sha256']
+                    and method['Code_SHA256'] == digest and body['bytes'].hex() == method['Code_hex']
+                    and body.get('handlers', []) == method.get('original_handlers'),
+                    'Unimported caller Code or exception table changed')
+            active, stops = A.FLOW.reachable(method)
+            live = {op['pc'] for op in active}
+            require(all((uid, pc) in recorded and recorded[uid, pc]['binding'] == binding
+                        and binding['label'] in pairs[uid]['imports'] for pc, binding in stops.items()),
+                    'Unpaired resolution in original control flow')
+            for pc in pcs:
+                if pc in live:
+                    binding = stops.get(pc)
+                    require(binding and binding.get('resolution_path')
+                            and binding['resolution_owner'] == raw.member(cp)['owner']
+                            and binding['label'] == f'boom_batch_missing_class_{cid}_{cp}_{opcode}',
+                            'Live virtual call has no machine import')
+                    reason = 'class-resolution'
+                else:
+                    require(any(b['label'] == label for b in method['bindings']),
+                            'Unreachable call has no original binding')
+                    reason = 'not-emitted'
+                points.append(dict(UID=uid, PC=pc, reason=reason))
+        require(points, 'Unimported site has no paired caller')
+        inactive[label] = points
+    sites = {k: v for k, v in pending['sites'].items() if k in imported}
+    tables = {row['table'] for row in sites.values()}
+    return dict(sites=sites, tables={str(t): pending['tables'][str(t)] for t in tables},
+                rebuilt=[t for t in pending['rebuilt'] if t in tables],
+                indexed_callers={k: v for k, v in pending.get('indexed_callers', {}).items() if k in sites}), inactive
+
+
+def confirm_discovery(sources, selection, methods, units, pending, *, resolution_calls=()):
+    """Require independent compiler binding and complete machine evidence for each recovered site."""
+    pairs = {unit['UID']: unit for unit in units}
+    current = dict(selection, selected_methods=dict(selection['selected_methods']))
+    for method in methods:
+        uid = method['UID']
+        require(uid in pairs and str(uid) not in current['selected_methods'], 'Expected fresh paired caller Code')
+        current['selected_methods'][str(uid)] = X._paired_method(method, pairs[uid])
+    require(pending['sites'] and len(pairs) == len(units) == len(methods), 'Expected paired dispatch callers')
+    pending, inactive = _active_sites(sources, methods, pairs, pending, resolution_calls)
+    if not pending['sites']:
+        return dict(inactive=inactive, ready=[], records={}, parts={}, missing={}, requests=[], native={},
+                    receiver_pruning=False, linked=False, executed=False, actual_graph_installed=False)
+    result = prepare(sources, current, methods, units, sorted(pending['sites']))
+    if inactive:
+        result['inactive'] = inactive
+    require(pending['sites'] and result['rebuilt'] == pending['rebuilt']
+            and {str(k): _fingerprint(t) for k, t in result['tables'].items()} == pending['tables'],
+            'Replayed receiver tables differ from discovery')
+    indexed = {k: r['indexed_callers'] for k, r in result['records'].items() if r['indexed_callers'] is not None}
+    require(indexed == pending.get('indexed_callers', {}), 'Original indexed callers changed')
+    for label, record in result['records'].items():
+        expected = {k: v for k, v in record.items() if k not in ('indexed_callers', 'selected_callers')}
+        require(pending['sites'][label] == dict(expected, diagnostic=None, assembly_unit=None),
+                'Replayed call differs from the unindexed source site')
+    return result
 
 
 def _check_callers(sources, selected, methods, units, labels):

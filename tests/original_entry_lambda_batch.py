@@ -309,7 +309,7 @@ class LambdaEntry(unittest.TestCase):
 
     def inherited_plan(self, *, access=17, stale=False, missing=False, parent='p/Base', retained=False,
                        corrupt_table=False, pending=False, compiled=True, parent_targets=(), repeat=False,
-                       max_methods=512, parameter=None):
+                       max_methods=512, parameter=None, on_methods=None):
         from original_entry_dispatch_batch import ClassFile
 
         self.impl = bytes.fromhex('2ab6000159b6000257b60002b0' if repeat else '2ab60001b60002b0')
@@ -370,7 +370,7 @@ class LambdaEntry(unittest.TestCase):
         with patch.object(self, 'lookup', lookup), \
                 patch.object(self, 'raw', lambda c: host if c['id'] == 0 else other[c['name']]), \
                 patch.object(M.Q.V.I, '_cache', return_value=cache):
-            return M.prepare(self, self.selection, self.resolve(), max_methods=max_methods)
+            return M.prepare(self, self.selection, self.resolve(), max_methods=max_methods, on_methods=on_methods)
 
     def test_repeated_inherited_calls_schedule_one_body_and_keep_the_table(self):
         batch = self.inherited_plan(access=1, missing=True, repeat=True, parent_targets=[(2, 13), (3, 13)])
@@ -488,10 +488,44 @@ class LambdaEntry(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.inherited_plan(retained=True, pending=True, compiled=False, corrupt_table=True)
 
-    def test_missing_or_changed_inherited_final(self):
-        for change in (dict(stale=True), dict(missing=True)):
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                self.inherited_plan(**change)
+    def test_changed_inherited_final_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.inherited_plan(stale=True)
+
+    def test_discovery_requests_missing_final_once_for_two_calls(self):
+        batch = self.inherited_plan(missing=True, repeat=True)
+        self.assertEqual([r['method_id'] for r in batch['compiler_requests']], [11, 13])
+        self.assertEqual(batch['additional_virtual_ids'], [13])
+        self.assertEqual([(r['PC'], r['resolved_method'], r['requires_code'])
+                          for r in batch['inherited_final_calls']], [(5, 13, True), (9, 13, True)])
+        self.assertEqual([r['kind'] for r in batch['calls']],
+                         ['virtual-dispatch', 'original-code', 'original-code'])
+        self.assertEqual(batch['required_tables'], [8])
+        self.assertFalse(batch['dispatch_rows_pruned'] or batch['factories_installed'])
+
+    def test_discovery_stages_each_method_once_without_exposing_the_plan(self):
+        layers = []
+
+        def stage(rows):
+            layers.append([dict(row) for row in rows])
+            rows[0]['code_sha256'] = '0' * 64
+            rows.clear()
+
+        batch = self.inherited_plan(missing=True, repeat=True, on_methods=stage)
+        self.assertEqual([[r['method_id'] for r in layer] for layer in layers], [[11], [13]])
+        self.assertEqual(layers[0] + layers[1], batch['compiler_requests'])
+
+    def test_discovery_staged_code_survives_incomplete_plan_without_admission(self):
+        staged = []
+        with self.assertRaises(ValueError):
+            self.inherited_plan(missing=True, repeat=True, max_methods=1, on_methods=staged.extend)
+        self.assertEqual([r['method_id'] for r in staged], [11])
+        self.assertEqual(set(staged[0]), {'class_id', 'method_id', 'name', 'descriptor',
+                                        'class_sha256', 'code_sha256'})
+
+    def test_discovery_charges_missing_final_to_the_common_limit(self):
+        with self.assertRaises(ValueError):
+            self.inherited_plan(missing=True, max_methods=1)
 
     def test_no_static_private_or_protected_final_substitution(self):
         for access in (25, 18, 20):

@@ -184,7 +184,7 @@ def _site(sources, selection, cache, caller, raw, op, *, reuse_object_table=Fals
     cp = op['operand']['Constant']
     label = f"boom_batch_call_{caller['ClassID']}_{cp}_182"
     member = raw.member(cp)
-    site = cache.site(label)
+    site = cache.site_for(label, caller['UID']) if hasattr(cache, 'site_for') else cache.site(label)
     require(site['label'] == label and site['caller_class'] == caller['ClassID']
             and site['opcode'] == 182 and site['constant'] == cp
             and site['caller_methods'].count(caller['UID']) == 1

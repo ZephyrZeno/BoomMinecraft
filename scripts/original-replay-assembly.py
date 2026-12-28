@@ -41,25 +41,36 @@ def _groups(assembler, sources):
         yield group
 
 
-def _sources(replay, reports, checked):
+def _sources(replay, reports, checked, *, prefetch=False):
     """Bind every assembler input to a qualified method and its compiler report."""
     require(replay['verified'] is True and replay['Source_only'] is True
-            and replay['nominal_ids_unchanged'] is True and not replay['failed_methods']
+            and replay['nominal_ids_unchanged'] is True and (prefetch or not replay['failed_methods'])
             and replay['method_machine_admitted'] is False and replay['actual_graph_installed'] is False
             and replay['full_game_ready'] is False, 'Complete unlinked original replay required')
     methods = replay['original_methods']
     by_id = {m['UID']: m for m in methods}
     require(by_id and len(methods) == len(by_id) and all(type(i) is int and 0 <= i <= 0xffffffff for i in by_id),
             'Expected distinct original method IDs')
+    failed = {m['UID']: m['diagnostic'] for m in replay['failed_methods']}
+    require(len(failed) == len(replay['failed_methods']) and not failed.keys() & by_id.keys()
+            and all(type(k) is int and 0 <= k <= 0xffffffff and isinstance(v, str) and v for k, v in failed.items()),
+            'Invalid or duplicate failed method')
     sources = {}
     seen = set()
     for report in reports:
         rows = report['methods']
-        require(rows and len(rows) == report['requests'] == report['assembly_emitted']
-                and report['failed_methods'] == 0 and report['runtime_admission_complete'] is False,
+        failures = sum(row['method']['id'] in failed for row in rows)
+        require(rows and len(rows) == report['requests'] == report['assembly_emitted'] + failures
+                and report['failed_methods'] == failures and report['runtime_admission_complete'] is False,
                 'Incomplete original compiler report')
         for row in rows:
             uid = row['method']['id']
+            if uid in failed:
+                require(type(uid) is int and uid not in seen and row['assembly'] is None
+                        and row['method']['assembly_emitted'] is False
+                        and row['method']['diagnostic'] == failed[uid], 'Changed failed method result')
+                seen.add(uid)
+                continue
             require(type(uid) is int and uid in by_id and uid not in seen, 'Unexpected or repeated compiler result')
             method = by_id[uid]
             require(row['class_id'] == method['Class'] and row['class_sha256'] == method['Class_SHA256']
@@ -76,7 +87,7 @@ def _sources(replay, reports, checked):
                     'Qualified method assembly changed')
             sources[path] = (uid, ref)
             seen.add(uid)
-    require(seen == by_id.keys(), 'Missing original compiler result')
+    require(seen == by_id.keys() | failed.keys(), 'Missing original compiler result')
     return sources
 
 
@@ -266,9 +277,22 @@ def _select_objects(batch, replay, reports, machine, wanted, known, diagnostics,
 def assemble(replay, reports, *, assembler, work, known, diagnostics, artifact, checked, read_coff,
              progress=None):
     """Use the launch compiler's pinned assembler, artifact reader and complete COFF normalizer."""
+    return _assemble(replay, _sources(replay, reports, checked), assembler=assembler, work=work, known=known,
+                     diagnostics=diagnostics, artifact=artifact, checked=checked, read_coff=read_coff, progress=progress)
+
+
+def assemble_prefetch(replay, reports, *, checked, **options):
+    """Pair emitted candidates and keep every original failure outside the admission path."""
+    sources = _sources(replay, reports, checked, prefetch=True)
+    pairs = _assemble(replay, sources, checked=checked, **options)
+    return dict(paired_candidates=pairs, failed_methods=replay['failed_methods'],
+                runtime_admission_complete=False, actual_graph_installed=False, linked=False, executed=False)
+
+
+def _assemble(replay, sources, *, assembler, work, known, diagnostics, artifact, checked, read_coff,
+              progress=None):
     tool = Path(checked(assembler))
     require(tool.is_absolute() and tool.name.lower() == 'ml64.exe', 'Pinned ML64 required')
-    sources = _sources(replay, reports, checked)
     groups = list(_groups(tool, sources))
     work = Path(work).absolute()
     work.mkdir()

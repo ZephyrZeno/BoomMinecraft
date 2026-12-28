@@ -173,8 +173,8 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
     if (receiver.access != cls['access'] or receiver.name != cls['name']
             or not getattr(receiver, 'parent', None) or receiver.parent == receiver.name):
         return None
-    # Resolve each parent with its child's defining loader. Only a final
-    # receiver rules out overrides along a previously unseen ancestor chain.
+    # Resolve each parent with its child's defining loader. A non-final
+    # receiver can still inherit a final method through package-local bases.
     loader, name = cls['origin']['loader'], receiver.parent
     seen = {cls['id']}
     classes = [(cls, receiver)]
@@ -199,12 +199,17 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
             flags = ancestor.methods[hits[0]]['access']
             if receiver.access & 0x10 and (flags & 0x50f == 1 or same_package and flags & 0x50f in (0, 4)):
                 return parent, hits, 'final_receiver'
+            # A protected call on the caller's own final class cannot select
+            # a subclass override, even if the declaration is in another package.
+            if (own and receiver.access & 0x10 and flags & 0x53f == 4
+                    and cls.get('superclass') == receiver.parent):
+                return parent, hits, 'final_receiver'
             if own and flags & 0x51f == 0x14:
                 return parent, hits, 'protected_final_receiver'
             if own and same_package and flags & 0x51f == 0x10:
                 return parent, hits, 'package_final_receiver'
             return None
-        if not receiver.access & 0x10:
+        if not receiver.access & 0x10 and not (own and same_package):
             return None
         classes.append((parent, ancestor))
         if name == 'java/lang/Object':

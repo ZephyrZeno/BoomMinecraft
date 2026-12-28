@@ -92,6 +92,224 @@ class Replay(unittest.TestCase):
         self.selected['selected_methods']['12'] = self.target
         return self.binding['dispatch']
 
+    def discovery(self):
+        selection = deepcopy(self.selected)
+        selection['selected_methods'].pop('10')
+        dispatch = R.T.D.Dispatch(self.sources.summary['dispatch'], None)
+        return R.Discovery(self.sources, selection, dispatch)
+
+    def test_discovery_rebuilds_absent_call_and_rechecks_objects(self):
+        view = self.discovery()
+        site = view.site(self.label)
+        self.assertEqual(site['caller_methods'], [10])
+        self.assertEqual(site['dispatch'], self.binding['dispatch'])
+        self.assertEqual(site['table'], 23)
+        self.assertEqual(view.pending()['rebuilt'], [23])
+        self.assertEqual(view.table(23)['rows'], [dict(receiver=i, target=12, error=0) for i in (2, 3)])
+        self.assertNotIn(self.label, view.index.sites)
+        pending = view.pending()
+        self.assertEqual(R.confirm_discovery(self.sources, view.selection, [self.method], [self.unit], pending),
+                         self.prepare())
+        self.assertNotIn('10', view.selection['selected_methods'])
+        self.assertRaises(ValueError, R.confirm_discovery, self.sources, view.selection, [self.method],
+                          [dict(self.unit, imports=[])], pending)
+        self.assertRaises(ValueError, R.confirm_discovery, self.sources, view.selection, [self.method],
+                          [dict(self.unit, complete_COFF_equal=False)], pending)
+
+    def test_discovery_requires_the_original_resolution_for_a_live_unimported_call(self):
+        binding = dict(self.binding, kind='missing_class_resolution', protocol='demo/Missing', implemented=False,
+                       resolution_path=[1], resolution_owner='demo/Task', label='boom_batch_missing_class_0_1_185')
+        self.method.update(original_handlers=[], emitted_PCs=[0], reference_maps=[dict(pc=0)], bindings=[binding])
+        self.unit['imports'] = [binding['label']]
+        view = self.discovery()
+        view.site(self.label)
+        args = self.sources, view.selection, [self.method], [self.unit], view.pending()
+        calls = [dict(UID=10, PC=0, binding=binding)]
+        result = R.confirm_discovery(*args, resolution_calls=calls)
+        self.assertEqual(result['inactive'][self.label], [dict(UID=10, PC=0, reason='class-resolution')])
+        self.assertFalse(result['parts'] or result['ready'] or result['linked'])
+        self.assertRaises(ValueError, R.confirm_discovery, *args)
+        self.unit['imports'] = []
+        self.assertRaises(ValueError, R.confirm_discovery, *args, resolution_calls=calls)
+
+    def test_discovery_unreachable_call_cannot_hide_a_live_catch(self):
+        body = bytes.fromhex('b20002b900010100b1')
+        self.raw[0].cp.append((9, 0))
+        self.raw[0].methods[0]['code']['bytes'] = body
+        missing = dict(kind='missing_class_resolution', protocol='demo/Missing', implemented=False,
+                       label='boom_batch_missing_class_0_2_178', opcode=178, constant=2, descriptor='I',
+                       caller_class=0, caller_method=10)
+        self.method.update(Code_SHA256=sha256(body).hexdigest(), Code_hex=body.hex(), original_handlers=[],
+                           emitted_PCs=[0], reference_maps=[dict(pc=0)], bindings=[missing, self.binding])
+        self.unit['imports'] = [missing['label']]
+        view = self.discovery()
+        view.site(self.label)
+        args = self.sources, view.selection, [self.method], [self.unit], view.pending()
+        calls = [dict(UID=10, PC=0, binding=missing)]
+        result = R.confirm_discovery(*args, resolution_calls=calls)
+        self.assertEqual(result['inactive'][self.label], [dict(UID=10, PC=3, reason='not-emitted')])
+        handlers = [dict(start=0, end=3, target=3, catch_type=0)]
+        self.raw[0].methods[0]['code']['handlers'] = handlers
+        self.assertRaises(ValueError, R.confirm_discovery, *args, resolution_calls=calls)
+        self.method.update(original_handlers=handlers, emitted_PCs=[0, 3, 8],
+                           reference_maps=[dict(pc=i) for i in (0, 3, 8)])
+        with self.assertRaisesRegex(ValueError, 'Live virtual call'):
+            R.confirm_discovery(*args, resolution_calls=calls)
+
+    def test_discovery_rechecks_table_digest_and_caller_list(self):
+        view = self.discovery()
+        view.site(self.label)
+        pending = deepcopy(view.pending())
+        pending['tables']['23'] = 'a' * 64
+        with self.assertRaisesRegex(ValueError, 'receiver tables'):
+            R.confirm_discovery(self.sources, view.selection, [self.method], [self.unit], pending)
+        pending = deepcopy(view.pending())
+        pending['sites'][self.label]['caller_methods'].append(20)
+        with self.assertRaisesRegex(ValueError, 'unindexed source'):
+            R.confirm_discovery(self.sources, view.selection, [self.method], [self.unit], pending)
+
+    def test_discovery_preserves_distinct_class_and_interface_tables(self):
+        table = dict(self.prepare()['tables'][23], id=0, assembly_unit=0)
+        self.index([], [dict(table, interface=False), dict(table, id=1)])
+        view = self.discovery()
+        site = view.site(self.label)
+        self.assertEqual(site['table'], 1)
+        self.assertEqual(view.table(1), dict(table, id=1))
+        self.assertEqual(view.pending()['rebuilt'], [])
+        self.assertEqual(view.site(self.label), site)
+        self.assertEqual(view.pending()['sites'], {self.label: site})
+
+    def test_discovery_preserves_empty_tables_only_for_verified_empty_receiver_sets(self):
+        self.types[2]['ancestors'] = []
+        self.types[3]['ancestors'] = [2]
+        with ZipFile(self.root / 'types.zip', 'w') as z:
+            z.writestr('types.jsonl', '\n'.join(map(json.dumps, self.types.values())))
+        self.sources.summary['runtime_metadata']['index'] = R.T.A.artifact(self.root / 'types.zip')
+        view = self.discovery()
+        site = view.site_for(self.label, 10)
+        self.assertEqual(view.table(site['table'])['rows'], [])
+        result = R.confirm_discovery(self.sources, view.selection, [self.method], [self.unit], view.pending())
+        self.assertEqual(result['ready'], [self.label])
+        self.assertEqual(result['tables'][23]['array_error'], 13)
+        self.assertFalse(result['requests'] or result['receiver_pruning'])
+        self.assertIn('boom_batch_vtable23 DWORD 056445350h,1,0,0', result['parts']['dispatch']['assembly'])
+        self.sources.summary['candidate_layouts'] += 1
+        self.assertRaisesRegex(ValueError, 'layout candidates', self.discovery().site_for, self.label, 10)
+
+    def test_discovery_preserves_repeated_targets_and_error_rows(self):
+        table = dict(self.prepare()['tables'][23], id=0, assembly_unit=0)
+        table['rows'][1].update(target=None, error=14)
+        self.index([], [table])
+        view = self.discovery()
+        site = view.site(self.label)
+        self.assertEqual(view.table(site['table']), table)
+        self.assertEqual(view.pending()['tables'], {'0': R._fingerprint(table)})
+
+    def test_discovery_does_not_replace_indexed_calls_or_diagnostics(self):
+        original = self._indexed()
+        self.index([original], [])
+        view = self.discovery()
+        self.assertEqual(view.site(self.label), original)
+        self.assertFalse(view.sites)
+        for change in (dict(diagnostic='unavailable'), dict(table=None), dict(assembly_unit=None)):
+            self.index([dict(original, **change)], [])
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'unavailable'):
+                self.discovery().site(self.label)
+
+    def test_discovery_extends_partial_index_only_with_verified_class_callers(self):
+        prior = self._indexed()
+        prior['caller_methods'] = [17]
+        table = dict(self.prepare()['tables'][23], id=0, assembly_unit=0)
+        self.index([prior], [table])
+        self.classes[0]['method_ids'].append(17)
+        self.raw[0].methods.append(dict(self.raw[0].methods[0], name='another'))
+        path = self.root / 'cached.asm'
+        path.write_bytes((R.T.D.table_source(table) + R.T.D.constraint_source(prior)
+                          + R.A._dispatch_body(self.label, 0)).encode())
+        self.sources.summary['dispatch']['units'] = [dict(assembly=R.T.A.artifact(path))]
+        view = self.discovery()
+        self.assertEqual(view.site_for(self.label, 17), prior)
+        site = view.site_for(self.label, 10)
+        self.assertEqual(site['caller_methods'], [10, 17])
+        self.assertEqual(view.index.site(self.label), prior)
+        pending = view.pending()
+        self.assertEqual(pending['indexed_callers'], {self.label: [17]})
+        confirmed = R.confirm_discovery(self.sources, view.selection, [self.method], [self.unit], pending)
+        self.assertEqual(confirmed['records'][self.label]['indexed_callers'], [17])
+        self.assertEqual(confirmed['records'][self.label]['selected_callers'], [10])
+        pending['indexed_callers'].clear()
+        self.assertRaisesRegex(ValueError, 'indexed callers changed', R.confirm_discovery,
+                               self.sources, view.selection, [self.method], [self.unit], pending)
+
+    def test_discovery_partial_index_rejects_unrelated_or_changed_calls(self):
+        prior = dict(self._indexed(), caller_methods=[17])
+        table = dict(self.prepare()['tables'][23], id=0, assembly_unit=0)
+        self.classes[0]['method_ids'].append(17)
+        self.raw[0].methods.append(dict(self.raw[0].methods[0], name='another'))
+        for change in (dict(table=1), dict(resolved_method=12), dict(descriptor='()I'),
+                       dict(caller_methods=[18]), dict(caller_methods=[17, 17]), dict(caller_methods=[])):
+            self.index([dict(prior, **change)], [table])
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.discovery().site_for(self.label, 10)
+        self.index([prior], [table])
+        self.assertRaises(ValueError, self.discovery().site_for, self.label, 99)
+
+    def test_discovery_rejects_invalid_or_incomplete_original_tables(self):
+        table = dict(self.prepare()['tables'][23], id=0, assembly_unit=0)
+        for tables in ([table, dict(table, id=1)], [dict(table, id=1)], [dict(table, assembly_unit=None)],
+                       [dict(table, rows=table['rows'][:1])], [dict(table, rows=table['rows'][::-1])]):
+            self.index([], tables)
+            self.assertRaises(ValueError, self.discovery().site, self.label)
+
+    def test_discovery_refuses_stale_installed_data(self):
+        view = self.discovery()
+        view.selection['selected_dispatch_tables']['23'] = self.prepare()['tables'][23]
+        self.assertRaises(ValueError, view.site, self.label)
+        for name in ('selected_dispatch_sites', 'selected_function_sha256'):
+            view = self.discovery()
+            view.selection[name][self.label] = {}
+            self.assertRaises(ValueError, view.site, self.label)
+        view = self.discovery()
+        view.selection['dispatch_rows_pruned'] = True
+        self.assertRaises(ValueError, view.site, self.label)
+
+    def test_discovery_requires_the_original_constant_and_all_callers(self):
+        for invalid in ('boom_batch_call_0_2_185', 'boom_batch_call_0_1_182',
+                        'boom_batch_call_00_1_185', 'boom_batch_call_4_1_185', 'boom_m11'):
+            self.assertRaises(ValueError, self.discovery().site, invalid)
+        self.classes[0]['method_ids'].append(17)
+        self.raw[0].methods.append(dict(self.raw[0].methods[0], name='another'))
+        view = self.discovery()
+        self.assertEqual(view.site(self.label)['caller_methods'], [10, 17])
+        view = self.discovery()
+        view.selection['selected_methods']['17'] = {}
+        self.assertRaises(ValueError, view.site, self.label)
+
+    def test_discovery_inherited_class_receiver_preserves_declaring_owner(self):
+        self.class_call(flags=4)
+        view = self.discovery()
+        site = view.site(self.label)
+        self.assertEqual(site['dispatch']['symbolic_owner'], 3)
+        self.assertEqual(site['dispatch']['resolved_owner'], 2)
+        self.assertEqual(site['table'], 24)
+        self.assertEqual(R.confirm_discovery(self.sources, view.selection, [self.method],
+                                              [self.unit], view.pending()), self.prepare())
+
+    def test_discovery_distinguishes_unresolved_interface_from_unindexed_site(self):
+        caller = dict(UID=10, ClassID=0, Class=self.raw[0].name, origin=self.classes[0]['origin'],
+                      Code_SHA256=self.method['Code_SHA256'])
+        op = next(iter(R.T.C.I.stream(bytes.fromhex(self.method['Code_hex']))))
+        view = self.discovery()
+        self.assertFalse(view.defer_interface(caller, self.raw[0], op))
+        self.member['owner'] = 'absent/Callback'
+        self.assertTrue(view.defer_interface(caller, self.raw[0], op))
+        self.assertEqual(view.unresolved[10, 0]['label'], 'boom_batch_missing_class_0_1_185')
+        self.assertEqual(view.sites, {})
+        self.assertRaises(ValueError, view.defer_interface, caller, self.raw[0], op)
+        self.member['owner'] = 'demo/Task'
+        self.sources.lookup = lambda loader, name: None
+        self.assertRaises(ValueError, self.discovery().defer_interface, caller, self.raw[0], op)
+
     def test_inherited_class_call_uses_symbolic_constraint_and_full_declaration_table(self):
         self.class_call(flags=4)
         result = self.prepare()

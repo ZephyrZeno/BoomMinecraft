@@ -52,6 +52,30 @@ class ReplayAssembly(TestCase):
     def sources(self):
         return M._sources(self.replay, self.reports, checked)
 
+    def test_discovery_prefetch_pairs_only_emitted_methods_and_retains_diagnostics(self):
+        failure = dict(UID=47, diagnostic='Missing definition')
+        self.replay['failed_methods'] = [failure]
+        report = self.reports[1]
+        report.update(requests=2, failed_methods=1)
+        report['methods'].append(dict(assembly=None, method=dict(id=47, assembly_emitted=False,
+                                                              diagnostic=failure['diagnostic'])))
+        self.assertRaises(ValueError, self.sources)
+        with mock.patch.object(M, '_run', side_effect=self.emit):
+            result = M.assemble_prefetch(self.replay, self.reports, assembler=artifact(self.tool),
+                                         work=self.root / 'objects', known={'external'}, diagnostics={'pending'},
+                                         checked=checked, artifact=artifact, read_coff=self.coff)
+        self.assertEqual(result['failed_methods'], [failure])
+        self.assertEqual([u['UID'] for u in result['paired_candidates']['units']], [24, 37, 90])
+        self.assertNotIn('units', result)
+        self.assertFalse(result['runtime_admission_complete'] or result['linked'] or result['executed'])
+        self.assertRaises(ValueError, self.sources)
+        for change in (dict(diagnostic='changed'), dict(id=37), dict(assembly_emitted=True)):
+            row = report['methods'][-1]
+            with self.subTest(change=change), mock.patch.dict(row['method'], change), self.assertRaises(ValueError):
+                M._sources(self.replay, self.reports, checked, prefetch=True)
+        report['methods'][-1]['assembly'] = report['methods'][0]['assembly']
+        self.assertRaises(ValueError, M._sources, self.replay, self.reports, checked, prefetch=True)
+
     @staticmethod
     def coff(path):
         name = 'boom_m' + path.stem.split('-')[1]

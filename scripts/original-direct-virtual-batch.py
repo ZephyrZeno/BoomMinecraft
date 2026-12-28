@@ -15,7 +15,7 @@ class BatchLimitExceeded(ValueError):
 
 
 def _dispatch_layer(sources, selection, cache, callers, include_interfaces, follow_inherited, *,
-                    final_calls=None, pending_finals=None):
+                    final_calls=None, pending_finals=None, defer_interface=None):
     selected = selection['selected_methods']
     sites = []
     for caller in callers:
@@ -26,6 +26,9 @@ def _dispatch_layer(sources, selection, cache, callers, include_interfaces, foll
             if include_interfaces and op['opcode'] == 185:
                 edge, _ = B._resolve(sources, selected, caller, raw, op)
                 if edge['kind'] == 'object-get-class' or edge.get('private_interface'):
+                    continue
+                if defer_interface is not None and defer_interface(caller, raw, op):
+                    J._interface_operand(op, body['bytes'], edge['member']['descriptor'])
                     continue
                 sites.append(J._interface_site(sources, selection, cache, caller, raw, op))
                 continue

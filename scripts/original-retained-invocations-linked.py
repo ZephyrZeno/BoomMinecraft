@@ -144,7 +144,14 @@ def selected_calls(sources, previous, methods, edges, provided):
         label = f'boom_m{target}'
         chain = actual.get('superclass_chain')
         protected_final = op['opcode'] == 182 and 'protected_final_receiver' in actual
-        allowed = (9,) if static else (1, 4) if superclass else (4,) if protected_final else (1,)
+        own_final = (op['opcode'] == 182 and actual.get('final_receiver') == cls['id']
+                     and cls['access'] & 0x10 and decl['access'] & 4)
+        package_final = op['opcode'] == 182 and 'package_final_receiver' in actual
+        allowed = (9,) if static else (1, 4) if superclass else (1,)
+        if protected_final or own_final:
+            allowed = (4,)
+        if package_final:
+            allowed = (0,)
         require(body and decl['already_selected_Code'] and decl['access'] & 0x50f in allowed
                 and label in provided, 'Missing compiled direct method')
         row = dict(caller=uid, PC=pc, end_PC=op['next'], label=label)
@@ -158,6 +165,14 @@ def selected_calls(sources, previous, methods, edges, provided):
         elif constructor:
             require(owner['access'] & 1 and owner['name'] == member['owner'] and decl['name'] == '<init>'
                     and not decl['access'] & ~0x1881, 'Invalid public constructor declaration')
+        elif package_final:
+            require(actual['package_final_receiver'] == cls['id'] != owner['id']
+                    and raw.name == edge['member']['owner'] and decl['access'] & 0x30 == 0x10
+                    and label + '_body' in provided, 'Invalid inherited package-private final method')
+        elif own_final:
+            require(cls['id'] != owner['id'] and raw.name == edge['member']['owner']
+                    and not decl['access'] & 0x20 and label + '_body' in provided,
+                    'Invalid protected method on a final receiver')
         elif protected_final:
             require(actual['protected_final_receiver'] == cls['id'] != owner['id']
                     and raw.name == edge['member']['owner'] and decl['access'] & 0x30 == 0x10

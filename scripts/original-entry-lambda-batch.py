@@ -644,8 +644,20 @@ def _requests(roots):
                  class_sha256=m['origin']['sha256'], code_sha256=m['Code_SHA256']) for m in roots]
 
 
-def prepare(sources, selection, stop, *, max_methods=512):
-    """Walk direct and retained virtual edges from distinct implementation IDs."""
+class DependencyLimit(ValueError):
+    """The bounded dependency walk exhausted its capacity before closure."""
+
+    def __init__(self, deferred):
+        super().__init__('Incomplete implementation dependency batch')
+        self.deferred = list(deferred)
+
+
+def prepare(sources, selection, stop, *, max_methods=512, on_methods=None):
+    """Walk direct and retained virtual edges from distinct implementation IDs.
+
+    A launch compiler may stage new Code as each layer becomes available.
+    Staged rows cannot authorize linking. Only the completed plan below can.
+    """
     require(selection['dispatch_rows_pruned'] is False and type(max_methods) is int and 1 <= max_methods <= 4096,
             'Full dispatch and a positive compiler budget required')
     implementations = _implementations(sources, selection, stop)
@@ -659,7 +671,8 @@ def prepare(sources, selection, stop, *, max_methods=512):
                     factory_labels=[p['binding_label'] for p in plans], original_method_roots=[],
                     compiler_requests=[], dispatch_rows_pruned=False, execution_inferred=False,
                     actual_graph_installed=False, factories_installed=False)
-    cache = Q.V.I._cache(sources)
+    replay = _load('original-replayed-dispatch')
+    cache = replay.Discovery(sources, selection, Q.V.I._cache(sources))
     pending = set(selection.get('unprovided_diagnostic_symbols', ()))
     seeds = []
     for factory in stop['factories']:
@@ -682,6 +695,28 @@ def prepare(sources, selection, stop, *, max_methods=512):
            for f in stop['factories']):
         require('selected_classes' in selection, 'Interface callback requires the installed class states')
         requirements = _load('original-entry-class-batch').ClassRequirements(D, sources, selection)
+    staged = {}
+
+    def stage(methods, *, partial=False):
+        if on_methods is None:
+            return []
+        fresh, overflow = [], []
+        for row in _requests(methods):
+            uid = row['method_id']
+            if uid in staged:
+                require(staged[uid] == row, 'Original method changed between dependency layers')
+            elif partial and len(staged) == max_methods:
+                # New roots can move old transitive dependencies past the BFS
+                # cutoff. Preserve earliest discovery order across all layers.
+                overflow.append(uid)
+            else:
+                staged[uid] = row
+                fresh.append(dict(row))
+        require(len(staged) <= max_methods, 'Staged methods exceed the common budget')
+        if fresh:
+            on_methods(fresh)
+        return overflow
+
     final_calls = {}
     while True:
         for child in _nested_predicates(sources, selection, seeds, implementations, max_methods, scanned):
@@ -692,7 +727,10 @@ def prepare(sources, selection, stop, *, max_methods=512):
         seeds = []
         roots = [*implementations.values(), *extra.values(), *initializers.values()]
         batch = D.CODE.discover_roots(sources, selection, roots, max_methods=max_methods)
-        require(not batch['deferred_UIDs'], 'Incomplete implementation dependency batch')
+        waiting = batch['deferred_UIDs']
+        overflow = stage(batch['original_method_roots'], partial=bool(waiting))
+        if waiting:
+            raise DependencyLimit(overflow + [uid for uid in waiting if uid not in staged])
         if follow_references:
             before = len(implementations)
             for child in _reference_predicates(sources, selection, batch, implementations,
@@ -716,8 +754,16 @@ def prepare(sources, selection, stop, *, max_methods=512):
                 require(uid not in visited and uid not in initializers, 'Duplicate interface dependency initializer')
                 initializers[uid] = method
             require(len(visited | initializers.keys()) <= max_methods, 'Interface dependencies exceed method budget')
-        calls, methods = Q._dispatch_layer(sources, selection, cache, layer, True, True, final_calls=final_calls)
+        pending_finals = {}
+        calls, methods = Q._dispatch_layer(sources, selection, cache, layer, True, True,
+                                           final_calls=final_calls, pending_finals=pending_finals,
+                                           defer_interface=cache.defer_interface)
         previous = len(extra)
+        # As in the direct batch, visit inherited final bodies before closing
+        # the queue. They can introduce further calls and class initializers.
+        for uid, item in pending_finals.items():
+            if uid not in visited:
+                require(extra.setdefault(uid, item) == item, 'Conflicting inherited final target')
         for site in calls:
             require(not site['site_selected'] or site['table_selected'], 'Installed site has no table')
             groups = site.pop('groups')
@@ -761,6 +807,9 @@ def prepare(sources, selection, stop, *, max_methods=512):
         require(set(batch.get('required_initializers', ())) <= visited, 'Missing interface dependency initializer')
     requests = _requests(batch['original_method_roots'])
     require(len(requests) == len(visited) and set(extra) <= visited, 'Missing or duplicate dependency')
+    if on_methods is not None:
+        stage(batch['original_method_roots'])  # Includes implicit switch initializers.
+        require(staged.keys() == visited, 'Staged methods differ from the final plan')
     if nested:
         edges = {(r['caller'], r['PC']): r for r in batch['calls'] if r['kind'] == 'invokedynamic'}
         for child in nested:
@@ -768,6 +817,10 @@ def prepare(sources, selection, stop, *, max_methods=512):
             edge = edges.get((child['caller'], op['pc']))
             require(edge and edge['operand'] == op['operand'], 'Missing nested predicate edge')
         batch['nested_factories'] = nested
+    if cache.unresolved:
+        batch['deferred_interfaces'] = list(cache.unresolved.values())
+    if cache.sites:
+        batch['unindexed_dispatch'] = cache.pending()
     return dict(batch, implementation_ids=list(implementations), additional_virtual_ids=list(extra),
                 virtual_sites=sites, dispatch_sources=evidence, dispatch_rows_pruned=False, compiler_requests=requests,
                 inherited_final_calls=finals, dispatch_emitted=False,

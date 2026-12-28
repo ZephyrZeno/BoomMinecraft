@@ -63,6 +63,46 @@ class Routing(unittest.TestCase):
                                 compiler=None, lock=None, jdk=None, ir=None, work=None, classes=self.fx.classes)
         compile_rows.assert_not_called()
 
+    def test_discovery_prefix_compiles_only_new_code_and_cannot_admit_objects(self):
+        rows = self.prepare()['request']['compiler_requests']
+        args = self.fx, self.fx.selection, self.runs, self.owner, self.fx.text, self.fx.raw
+        with patch.object(M, 'LAMBDA', lambdas.M), patch.object(lambdas.M.D.REPLAY, '_compile_rows') as run:
+            single = M.precompile_lambda(*args, workers=1)
+            run.assert_called_once_with(rows, read_class=self.fx.raw, workers=1)
+            self.assertEqual(single['compiler_requests'], rows)
+            self.assertEqual(single['layers'], [1])
+            self.assertFalse(single['linked'] or single['executed'] or single['runtime_admission_complete'])
+            hit = M.precompile_lambda(*args, previously_requested=rows)
+            self.assertIsNone(hit['compilation'])
+            self.assertEqual(hit['previous_method_ids'], [11])
+            for wrong in (rows * 2, [dict(rows[0], code_sha256='0' * 64)], [dict(rows[0], method_id=12)]):
+                with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                    M.precompile_lambda(*args, previously_requested=wrong)
+            run.assert_called_once()
+
+    def test_discovery_prefix_keeps_budget_and_propagates_other_failures(self):
+        rows = self.prepare()['request']['compiler_requests']
+        next_row = dict(rows[0], method_id=12)
+
+        def limited(*args, on_lambda_methods, **options):
+            on_lambda_methods(rows)
+            on_lambda_methods([next_row])
+            raise M.LAMBDA.DependencyLimit([13, 14])
+
+        args = self.fx, self.fx.selection, self.runs, self.owner, self.fx.text, self.fx.raw
+        with patch.object(M, 'prepare', side_effect=limited) as prepare, \
+                patch.object(M.LAMBDA.D.REPLAY, '_compile_rows') as run:
+            result = M.precompile_lambda(*args, previously_requested=rows, max_methods=2)
+            self.assertEqual(result['deferred_UIDs'], [13, 14])
+            self.assertEqual(result['layers'], [1, 1])
+            self.assertEqual(result['previous_method_ids'], [11])
+            run.assert_called_once_with([next_row], read_class=self.fx.raw)
+            self.assertRaises(ValueError, M.precompile_lambda, *args, max_methods=1)
+            prepare.side_effect = ValueError('changed input')
+            with self.assertRaisesRegex(ValueError, 'changed input'):
+                M.precompile_lambda(*args)
+            run.assert_called_once()
+
     def test_static_lambda_uses_one_original_body_and_three_reports(self):
         with patch.object(M.ENTRY, 'prepare', side_effect=AssertionError('method route')):
             result = self.prepare()

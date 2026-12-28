@@ -389,6 +389,15 @@ class EntryCalls(unittest.TestCase):
         self.assertEqual((edge['target'], edge['defining_class']), (11, 1))
         self.assertNotIn('final_receiver', edge)
 
+    def test_discovery_own_final_class_inherits_overridable_protected_method(self):
+        self.inherited_call(access=4)
+        self.src.cls['superclass'] = self.src.parent
+        edge, = self.discover()['calls']
+        self.assertEqual((edge['final_receiver'], edge['defining_class'], edge['target']), (1, 2, 20))
+        self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+        self.src.access = self.src.cls['access'] = 0x21
+        self.assertEqual(self.discover()['calls'][0]['kind'], 'inherited-or-special-resolution')
+
     def test_protected_final_on_own_receiver_enqueues_the_parent_body(self):
         self.inherited_call(access=0x14)
         self.src.access = self.src.cls['access'] = 0x20
@@ -487,6 +496,18 @@ class EntryCalls(unittest.TestCase):
         self.assertEqual((edge['final_receiver'], edge['defining_class'], edge['target']), (1, 2, 20))
         self.assertEqual(edge['member']['owner'], self.src.name)
         self.assertEqual(self.discover(max_methods=1)['deferred_UIDs'], [20])
+
+    def test_discovery_package_final_through_same_loader_ancestors(self):
+        middle, base = self.ancestor_call(access=0x10, middle_name='app/Middle', owner='app/Base')
+        for node in (self.src, middle, base):
+            node.access = node.cls['access'] = 0x420
+        edge, = self.discover()['calls']
+        self.assertEqual((edge['package_final_receiver'], edge['defining_class'], edge['target']), (1, 2, 20))
+        base.methods[0]['access'] = 0
+        self.assertNotIn('target', self.discover()['calls'][0])
+        base.methods[0]['access'] = 0x10
+        middle.origin['loader'] = 'platform'
+        self.assertNotIn('target', self.discover()['calls'][0])
 
     def external_receiver(self, access=1):
         receiver, base = self.ancestor_call(access=access)

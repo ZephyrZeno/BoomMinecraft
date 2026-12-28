@@ -1595,7 +1595,8 @@ def _group_methods(sources, selection, result, read_class, limit):
     return _expanded(result, batch, mode, limit)
 
 
-def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512, namespace=None):
+def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, max_methods=512, namespace=None,
+            on_lambda_methods=None):
     """Route a dynamic call to its original bootstrap protocol before resolving method bodies."""
     require(runs, 'Expected a Main report')
     first = next(iter(runs.values()))
@@ -1693,7 +1694,8 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
         # The bodies already exist. Only the shared serializable factory is missing.
         return dict(kind='serializable-comparator', stop=stop, routing=stop['routing'], native=None,
                     request=None)
-    request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods)
+    options = {} if on_lambda_methods is None else dict(on_methods=on_lambda_methods)
+    request = LAMBDA.prepare(sources, selection, stop, max_methods=max_methods, **options)
     kind = {LAMBDA.PRIVATE_KIND: 'private-interface-lambda',
             LAMBDA.OPERATOR_KIND: 'unbound-binary-operator',
             LAMBDA.INTEGER_KIND: 'integer-function'}.get(stop['next_source_kind'], 'static-lambda')
@@ -1702,6 +1704,44 @@ def prepare(sources, selection, runs, owner, assembly, read_class, *, argc=1, ma
     require(request['compiler_requests'] == LAMBDA.D.REPLAY._verified_rows(stop, request),
             'Lambda implementation requests differ from their original methods')
     return dict(kind=kind, stop=stop, routing=stop['routing'], request=request, native=None)
+
+
+def precompile_lambda(sources, selection, runs, owner, assembly, read_class, *, previously_requested=(),
+                      argc=1, max_methods=512, namespace=None, **compiler_options):
+    """Compile fresh original methods even when a callback graph exceeds one launch batch.
+
+    Previous requests only suppress duplicate work. They grant no code, object
+    or runtime admission. Unexpected source or dispatch errors propagate.
+    """
+    rows, layers, deferred = [], [], []
+
+    def collect(fresh):
+        layers.append(len(fresh))
+        rows.extend(fresh)
+
+    try:
+        route = prepare(sources, selection, runs, owner, assembly, read_class, argc=argc,
+                        max_methods=max_methods, namespace=namespace, on_lambda_methods=collect)
+    except LAMBDA.DependencyLimit as limit:
+        require(limit.deferred and len(rows) == max_methods, 'Incomplete callback prefix')
+        deferred = limit.deferred
+    else:
+        demand = (route.get('request') or {}).get('compiler_requests', ())
+        require(rows and len(rows) == len(demand) and
+                {r['method_id']: r for r in rows} == {r['method_id']: r for r in demand},
+                'Expected a validated callback request')
+    index = {r['method_id']: r for r in rows}
+    require(len(rows) == len(index) and not index.keys() & set(deferred)
+            and len(deferred) == len(set(deferred)), 'Duplicate staged or deferred method')
+    previous = {r['method_id']: r for r in previously_requested}
+    require(len(previous) == len(previously_requested) and all(index.get(k) == v for k, v in previous.items()),
+            'Earlier requests differ from current original Code')
+    fresh = [r for r in rows if r['method_id'] not in previous]
+    compilation = (LAMBDA.D.REPLAY._compile_rows(fresh, read_class=read_class, **compiler_options)
+                   if fresh else None)
+    return dict(compiler_requests=fresh, layers=layers, previous_method_ids=list(previous),
+                deferred_UIDs=deferred, compilation=compilation, linked=False, executed=False,
+                actual_graph_installed=False, runtime_admission_complete=False)
 
 
 def compile_entry(sources, selection, runs, owner, assembly, read_class, *, compiler, lock, jdk, ir, work,
@@ -1802,4 +1842,17 @@ def compile_entry_objects(sources, selection, runs, owner, assembly, read_class,
     objects = pairing.assemble_entry(result, assembler=assembler, work=object_work,
                                      known=known, diagnostics=diagnostics, artifact=artifact,
                                      checked=checked, read_coff=read_coff, progress=progress)
+    pending = result['batch'].get('unindexed_dispatch')
+    deferred = result['batch'].get('deferred_interfaces')
+    if pending is not None or deferred is not None:
+        replay = _load('original-replayed-dispatch')
+    resolutions = ()
+    if deferred is not None or (pending is not None and compiled['candidate']['missing_class_call_sites']):
+        objects['interface_resolutions'] = replay.confirm_resolutions(
+            sources, compiled['candidate'], objects['machine'], deferred, lambda ref: checked(ref).read_bytes())
+        resolutions = objects['interface_resolutions']['calls']
+    if pending is not None:
+        objects['replayed_dispatch'] = replay.confirm_discovery(
+            sources, selection, compiled['candidate']['original_methods'], objects['machine']['units'], pending,
+            resolution_calls=resolutions)
     return dict(result, **objects)
