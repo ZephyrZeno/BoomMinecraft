@@ -217,6 +217,43 @@ def _body(method):
                 pcs=list(method['emitted_PCs']))
 
 
+def qualify_call_offsets(plan, methods, *, originals, packed, guarded):
+    """Bind callback invokes to the final object before checking their linked addresses.
+
+    Each input is (assembly text, object, canonical object). Packing must
+    preserve body offsets. Stack guards may move them, so qualify both guarded
+    objects independently. Repeated calls to one adapter keep distinct PCs.
+    """
+    bodies = [_body(m) for m in methods]
+    by_uid = {m['UID']: m for m in methods}
+    require(bodies and bodies == plan['bodies'] and len(by_uid) == len(methods)
+            and set(originals) == set(by_uid), 'Callback object inventory differs')
+    expected = []
+    for uid, method in sorted(by_uid.items()):
+        code = bytes.fromhex(method['Code_hex'])
+        expected.extend((uid, pc) for pc in method['emitted_PCs'] if 182 <= code[pc] <= 186)
+    require([(r['caller'], r['PC']) for r in plan['steps']] == expected,
+            'Missing or reordered callback invocation')
+
+    def offsets(pair, method, rows):
+        assembly, actual, canonical = pair
+        left = STEPS.qualify_relocations(actual, method, assembly, rows)
+        right = STEPS.qualify_relocations(canonical, method, assembly, rows)
+        require(left == right, 'Callback call offsets differ between paired objects')
+        return left
+
+    raw, final = [], []
+    for uid, method in sorted(by_uid.items()):
+        rows = [r for r in plan['steps'] if r['caller'] == uid]
+        if not rows:
+            continue
+        before = offsets(originals[uid], method, rows)
+        require(before == offsets(packed, method, rows), 'Packing moved a callback call')
+        raw.extend(before)
+        final.extend(offsets(guarded, method, rows))
+    return dict(plan, steps=final, original_steps=raw)
+
+
 def _verify_bodies(image, symbols, plan, methods, assembly, materialized):
     """Check the class initialization wrapper and the trace even if Code has no invokes."""
     require(plan['bodies'] and [_body(m) for m in methods] == plan['bodies'],

@@ -18,7 +18,7 @@ def _index(rows, key):
     return result
 
 
-def _table(site, selection, groups):
+def _table(site, selection, groups, retained):
     table = selection['selected_dispatch_tables'].get(str(site['table']))
     require(site['table_selected'] and table and table['id'] == site['table']
             and not table['interface'] and not table['diagnostic'] and table['array_target'] is None,
@@ -32,13 +32,18 @@ def _table(site, selection, groups):
     require(expected and len(groups) == len(expected), 'Wrong number of receiver groups')
     for group in groups:
         uid = group['UID']
+        selected = str(uid) in selection['selected_methods']
+        # A previously installed adapter may still lead to a diagnostic on
+        # one receiver. Never introduce such an edge through a new adapter.
+        pending = (site['site_selected'] and not selected and group['status'] == 'retained'
+                   and f'boom_m{uid}' in retained)
         require(group['table'] == site['table'] and group['site'] == site['site']
-                and group['status'] == 'selected' and str(uid) in selection['selected_methods']
+                and (pending or (selected and group['status'] == 'selected'))
                 and expected.pop(uid, None) == group['receivers'], 'Different or unresolved receiver group')
     return table
 
 
-def plan(batch, methods, selection, machine):
+def plan(batch, methods, selection, machine, *, retained_diagnostics=frozenset()):
     """Compare a complete source batch, compiler bindings and COFF imports before linking.
 
     Each PC needs its own binding. Repeated calls sharing one label need only one
@@ -56,8 +61,14 @@ def plan(batch, methods, selection, machine):
         key = site['caller'], site['PC']
         require(key not in sites, 'Repeated virtual PC')
         sites[key] = site
+    retained = set()
     for group in batch['dispatch_sources']:
         groups[group['caller'], group['PC']].append(group)
+        if group['status'] == 'retained':
+            retained.add(f"boom_m{group['UID']}")
+    if retained:
+        require(retained <= retained_diagnostics and retained <= set(selection['unprovided_diagnostic_symbols']),
+                'Missing diagnostic evidence for retained receivers')
     require(sites and groups.keys() == sites.keys(), 'Missing or unrelated receiver evidence')
     calls, adapters, tables = [], {}, {}
     available = set(machine['available_imports'])
@@ -92,7 +103,7 @@ def plan(batch, methods, selection, machine):
                     'Missing virtual source, binding or import')
             bindings[label] -= 1
             b = details[label]
-            table = _table(site, selection, groups[uid, pc])
+            table = _table(site, selection, groups[uid, pc], retained)
             dispatch = b['dispatch']
             require(b['caller_class'] == method['Class'] and b['caller_method'] == uid and b['constant'] == cp
                     and b['descriptor'] == site['member']['descriptor'] and not site['member']['interface']
@@ -116,8 +127,11 @@ def plan(batch, methods, selection, machine):
             calls.append(dict(caller=uid, PC=pc, end_PC=end, label=label, table=table['id']))
         require(not +bindings, 'Extra invokevirtual binding')
     require(not sites, 'Virtual source outside original code')
-    return dict(calls=calls, adapters=[adapters[k] for k in sorted(adapters)], tables=tables,
-                other_missing=sorted(absent - adapters.keys()), linked=False, execution_inferred=False)
+    result = dict(calls=calls, adapters=[adapters[k] for k in sorted(adapters)], tables=tables,
+                  other_missing=sorted(absent - adapters.keys()), linked=False, execution_inferred=False)
+    if retained:
+        result.update(retained_diagnostics=sorted(retained), link_ready=False)
+    return result
 
 
 def _load(name):
@@ -147,9 +161,9 @@ def _check_providers(request, machine, methods, provided):
     return sorted(entries)
 
 
-def _replayed_imports(batch, methods, previous, machine):
+def _replayed_imports(batch, methods, previous, machine, *, retained_diagnostics=frozenset()):
     """Match the richer declaration evidence returned by the original caller replay."""
-    imports = plan(batch, methods, previous, machine)
+    imports = plan(batch, methods, previous, machine, retained_diagnostics=retained_diagnostics)
     declarations = {(s['caller'], s['PC']): s['inherited']
                     for s in batch['virtual_sites'] if 'inherited' in s}
     for call in imports['calls']:
@@ -196,21 +210,27 @@ def _check_adapters(request, dispatch, provided):
             'Missing runtime dependency or conflicting constraint provider')
 
 
-def prepare_adapters(batch, methods, previous, machine, *, sources, provided):
+def prepare_adapters(batch, methods, previous, machine, *, sources, provided, retained_diagnostics=frozenset()):
     """Stage shared adapters for new callers before factory or method admission.
 
     A fresh callback may have no diagnostic entry of its own. Rebuild the
     dispatch sites without modifying the old selection or retiring a stop.
     Keep every call position even when one import serves multiple callers.
+    For mixed batches, pass the diagnostic symbols from the linked parent
+    separately. Only existing sites can retain them. Selection stays strict.
     """
-    imports = _replayed_imports(batch, methods, previous, machine)
+    imports = _replayed_imports(batch, methods, previous, machine, retained_diagnostics=retained_diagnostics)
     names = {row['label'] for row in imports['adapters']}
     require(names and not imports['other_missing'] and names.isdisjoint(provided)
             and not machine['actual_graph_installed'] and set(machine['available_imports']) <= provided,
             'Expected only unresolved dispatch adapters')
     targets = {f"boom_m{row['target']}" for table in imports['tables'].values()
                for row in table['rows'] if row['target'] is not None}
-    require(targets <= provided, 'Missing retained receiver implementation')
+    pending = set(imports.get('retained_diagnostics', ()))
+    require(targets - provided == pending, 'Missing retained receiver implementation')
+    if pending:
+        require(all(f'boom_batch_vtable{key}' in provided for key in imports['tables']),
+                'Missing installed dispatch table')
     selected, callers = dict(previous['selected_methods']), {}
     for method in methods:
         uid, slot = method['UID'], method['declared_slot']
@@ -253,6 +273,8 @@ def prepare_adapters(batch, methods, previous, machine, *, sources, provided):
     tables = {str(r['table']): current['selected_dispatch_tables'][str(r['table'])] for r in calls}
     dispatch = dict(adapters=adapters, calls=calls, tables=tables)
     _check_adapters(imports, dispatch, provided)
+    if pending:
+        dispatch.update(retained_diagnostics=sorted(pending), link_ready=False)
     return dict(dispatch, linked=False, executed=False, execution_inferred=False)
 
 

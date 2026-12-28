@@ -344,6 +344,7 @@ class ReplayedAdapters(VirtualFixture, unittest.TestCase):
         self.selection['selected_methods']['85'] = dict(class_id=6, code_sha256='c' * 64)
         self.method.update(name='callback', descriptor='(LChild;)V', access=0x100a, declared_slot=0)
         self.member = deepcopy(self.batch['virtual_sites'][0]['member'])
+        self.original = bytes.fromhex('2ab600072ab60007b1')
         self.batch['calls'] = [dict(caller=80, PC=pc, opcode=182, constant=7, target=85,
                                     kind='virtual-dispatch', member=deepcopy(self.member)) for pc in (1, 5)]
         self.constraint = 'boom_batch_vconstraints_' + self.label
@@ -353,7 +354,7 @@ class ReplayedAdapters(VirtualFixture, unittest.TestCase):
                          receiver_pruning=False)
         self.positions = [dict(caller=80, PC=pc, end_PC=pc+3, opcode=182, label=self.label) for pc in (1, 5)]
 
-    def stage(self):
+    def stage(self, diagnostics=frozenset()):
         # Substitute only the assembly emitter. The caller and binding checks
         # read the original instructions and both occurrences of the Methodref.
         for site in self.batch['virtual_sites']:
@@ -363,8 +364,8 @@ class ReplayedAdapters(VirtualFixture, unittest.TestCase):
             binding['dispatch'] = self.dispatch
         cls = dict(id=12, name='Child', origin=dict(sha256='a' * 64), method_ids=[80])
         raw = SimpleNamespace(name='Child', methods=[dict(name='callback', descriptor='(LChild;)V',
-                              access=0x100a)], code=lambda _: dict(bytes=bytes.fromhex('2ab600072ab60007b1')),
-                              member=lambda cp: self.member if cp == 7 else None)
+                              access=0x100a)], code=lambda _: dict(bytes=self.original),
+                              member=lambda cp: self.member if cp in (7, 8) else None)
         sources = SimpleNamespace(classes={12: cls}, raw=lambda _: raw)
 
         def emit(_, current, methods, units, names, opcode):
@@ -372,7 +373,7 @@ class ReplayedAdapters(VirtualFixture, unittest.TestCase):
             self.assertIn('80', current['selected_methods'])
             site = dict(self.method['bindings'][0], caller_methods=[80], table=11,
                         diagnostic=None, class_sha256='a' * 64)
-            current['selected_dispatch_sites'] = {self.label: site}
+            current['selected_dispatch_sites'] = {**current['selected_dispatch_sites'], self.label: site}
             unit = dict(exports=[self.label], positions=self.positions, imports=[
                 self.constraint, 'boom_batch_vtable11', 'boom_batch_virtual_invoke'])
             return dict(unit=unit, ready=dict(dispatch_data=self.data))
@@ -381,7 +382,78 @@ class ReplayedAdapters(VirtualFixture, unittest.TestCase):
         direct = SimpleNamespace(_add_dispatch=emit)
         with patch.object(V, '_load', lambda name: direct if name == 'original-direct-selection' else load(name)):
             return V.prepare_adapters(self.batch, [self.method], self.selection, self.machine,
-                                      sources=sources, provided=self.provided)
+                                      sources=sources, provided=self.provided, retained_diagnostics=diagnostics)
+
+    def mixed_sites(self):
+        # PC 1 needs a new adapter. PC 5 uses an existing adapter with one
+        # diagnostic receiver, one compiled receiver and an error row.
+        label = 'boom_batch_call_12_8_182'
+        self.dispatch.update(resolved_owner=12)
+        self.original = bytes.fromhex('2ab600072ab60008b1')
+        self.method['Code_hex'] = self.original.hex()
+        digest = sha256(self.original).hexdigest()
+        self.method['Code_SHA256'] = self.batch['original_method_roots'][0]['Code_SHA256'] = digest
+        binding = self.method['bindings'][1]
+        binding.update(label=label, constant=8, dispatch=self.dispatch)
+        self.batch['calls'][1]['constant'] = 8
+        self.batch['virtual_sites'][1].update(site=label, table=12, site_selected=True)
+        for group in self.batch['dispatch_sources'][2:]:
+            group.update(site=label, table=12)
+        self.batch['dispatch_sources'][-1].update(UID=90, status='retained')
+        table = deepcopy(self.table)
+        table['id'] = 12
+        table['rows'][1]['target'] = 90
+        self.selection['selected_dispatch_tables']['12'] = table
+        self.selection['unprovided_diagnostic_symbols'] = ['boom_m90']
+        self.selection['selected_dispatch_sites'][label] = dict(
+            binding, caller_methods=[80], table=12, diagnostic=None, class_sha256='a' * 64)
+        self.provided.update({label, 'boom_batch_vtable12'})
+        self.machine['available_imports'].append(label)
+        self.machine['units'][0]['imports'].append(label)
+        self.positions.pop()
+        return {'boom_m90'}
+
+    def test_mixed_preserves_pending_and_error_rows(self):
+        diagnostics = self.mixed_sites()
+        before = deepcopy(self.selection)
+        result = self.stage(diagnostics)
+        self.assertEqual(self.selection, before)
+        self.assertEqual(result['retained_diagnostics'], ['boom_m90'])
+        self.assertEqual(result['tables'], before['selected_dispatch_tables'])
+        self.assertEqual([r['PC'] for r in result['calls']], [1, 5])
+        self.assertEqual(result['adapters']['unit']['exports'], [self.label])
+        self.assertFalse(result['link_ready'] or result['linked'] or result['executed'])
+
+    def test_mixed_requires_both_diagnostic_sources(self):
+        diagnostics = self.mixed_sites()
+        with self.assertRaisesRegex(ValueError, 'diagnostic evidence'):
+            self.stage()
+        self.selection['unprovided_diagnostic_symbols'].clear()
+        with self.assertRaisesRegex(ValueError, 'diagnostic evidence'):
+            self.stage(diagnostics)
+
+    def test_mixed_rejects_pending_target_as_provider(self):
+        diagnostics = self.mixed_sites()
+        self.provided.update(diagnostics)
+        with self.assertRaisesRegex(ValueError, 'receiver implementation'):
+            self.stage(diagnostics)
+
+    def test_mixed_rejects_diagnostic_on_new_adapter(self):
+        diagnostics = self.mixed_sites()
+        self.table['rows'][1]['target'] = 90
+        self.batch['dispatch_sources'][1].update(UID=90, status='retained')
+        with self.assertRaisesRegex(ValueError, 'receiver group'):
+            self.stage(diagnostics)
+
+    def test_mixed_rejects_missing_table_or_changed_receiver(self):
+        diagnostics = self.mixed_sites()
+        self.provided.remove('boom_batch_vtable12')
+        with self.assertRaisesRegex(ValueError, 'installed dispatch table'):
+            self.stage(diagnostics)
+        self.provided.add('boom_batch_vtable12')
+        self.batch['dispatch_sources'][-1]['receivers'] = [14]
+        with self.assertRaisesRegex(ValueError, 'receiver group'):
+            self.stage(diagnostics)
 
     def test_fresh_callback_with_repeated_calls_keeps_parent(self):
         before = deepcopy(self.selection)

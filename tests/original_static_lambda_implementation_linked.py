@@ -91,6 +91,81 @@ class FunctionImplementation(unittest.TestCase):
                               self.request, self.factory)
 
 
+class CallbackOffsets(unittest.TestCase):
+    def setUp(self):
+        code = '2ab60004572ab6000457b1'
+        self.method = dict(UID=12, Class=2, Class_SHA256='1' * 64, name='f',
+                           descriptor='(LO;)V', access=8, Code_hex=code,
+                           emitted_PCs=[0, 1, 4, 5, 6, 9, 10])
+        self.label = 'boom_batch_call_2_4_182'
+        self.plan = dict(bodies=[M._body(self.method)],
+                         steps=[dict(caller=12, PC=p, end_PC=p + 3, label=self.label, target=31)
+                                for p in (1, 6)])
+        self.objects = dict(originals={12: self.pair()}, packed=self.pair(), guarded=self.pair(20))
+
+    def pair(self, padding=0, canonical_padding=None):
+        pcs = self.method['emitted_PCs']
+        assembly = ''.join(f'boom_m12_body_L{p}:\n mov DWORD PTR [rsp+48], {p}\n' for p in pcs)
+
+        def obj(prefix):
+            body = bytearray(b'\x90' * prefix)
+            relocs = []
+            for pc in pcs:
+                body.extend(b'\xc7\x44\x24\x30' + pc.to_bytes(4, 'little'))
+                if pc in (1, 6):
+                    relocs.append((len(body) + 1, 4, 4, (self.label, 0, 0, 32, 2)))
+                    body.extend(b'\xe8\0\0\0\0')
+            name = 'boom_m12_body'
+            return SimpleNamespace(public={name: (name, 0, 1, 32, 2)},
+                                   sections={1: dict(flags=0x60000000, size=len(body))},
+                                   relocations=lambda _: relocs,
+                                   bytes=lambda _, start, size: body[start:start+size])
+
+        return assembly, obj(padding), obj(padding if canonical_padding is None else canonical_padding)
+
+    def qualify(self):
+        return M.qualify_call_offsets(self.plan, [self.method], **self.objects)
+
+    def test_repeated_adapter_keeps_both_guarded_offsets(self):
+        result = self.qualify()
+        self.assertEqual([r['body_offset'] for r in result['original_steps']], [16, 45])
+        self.assertEqual([r['body_offset'] for r in result['steps']], [36, 65])
+        self.assertEqual([r['PC'] for r in result['steps']], [1, 6])
+        self.assertNotIn('body_offset', self.plan['steps'][0])
+
+    def test_reject_loss_or_reordering_of_repeated_invocations(self):
+        rows = self.plan['steps']
+        for altered in ([], rows[:1], rows[::-1], [rows[0], rows[0]]):
+            self.plan['steps'] = altered
+            with self.assertRaisesRegex(ValueError, 'invocation'):
+                self.qualify()
+
+    def test_reject_different_canonical_offsets_at_each_stage(self):
+        for key in self.objects:
+            original = self.objects[key]
+            different = self.pair(0, 1)
+            self.objects[key] = {12: different} if key == 'originals' else different
+            with self.assertRaisesRegex(ValueError, 'paired objects'):
+                self.qualify()
+            self.objects[key] = original
+
+    def test_reject_packing_that_moves_body_calls(self):
+        self.objects['packed'] = self.pair(1)
+        with self.assertRaisesRegex(ValueError, 'Packing'):
+            self.qualify()
+
+    def test_reject_changed_original_method(self):
+        self.method['Code_hex'] = self.method['Code_hex'].replace('0004', '0005')
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            self.qualify()
+
+    def test_reject_unknown_or_missing_object(self):
+        for originals in ({}, {12: self.pair(), 13: self.pair()}):
+            self.objects['originals'] = originals
+            with self.assertRaisesRegex(ValueError, 'inventory'):
+                self.qualify()
+
+
 class ReplayedCallback(unittest.TestCase):
     def setUp(self):
         self.classes, self.files = [], {}
