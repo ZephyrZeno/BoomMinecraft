@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 无账号服务端已通过脚手架方块初始化，当前停在营火方块的构造回调。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 无账号服务端已通过营火方块初始化，当前停在菌类方块（`FungusBlock`）的构造回调。
 
 ## 文档
 

@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from management_library import load
+from original_boolean_constructor import REFERENCE, VALUE, mixed_factory
 from original_captured_factories import OBJECT, SET, consumer, interface_plan, private_supplier
 
 
@@ -332,6 +333,49 @@ class UnboundPrivateAction(unittest.TestCase):
             bindings = self.bindings.copy()
             del bindings[name]
             self.assertRaises(ValueError, META.check_bindings, self.record, bindings, self.proof)
+
+
+class MixedConstructorBindings(unittest.TestCase):
+    def make(self):
+        plan = mixed_factory()
+        ids = {OBJECT: 1, 'Ljava/lang/Integer;': 2, VALUE: 3, 'Ljava/lang/Boolean;': 5,
+               REFERENCE: 6, 'I': 7, 'Z': 8}
+        plan['reference_loader_constraints'] = [
+            dict(descriptor=t, host_type_id=ids[t], declaring_loader_type_id=ids[t])
+            for t in (REFERENCE, VALUE)]
+        record = dict(type_id=10, class_id=10, contract=plan, layout=META.M.capture_layout(plan),
+                      object_constructor=dict(class_id=1))
+        classes = [dict(name=t[1:-1], type_id=i) for t, i in ids.items() if t.startswith('L')]
+        normal = dict(per_record={'10': dict(host_type_id=3, interface_type_id=4, type_ids=ids)},
+                      original_classes=classes, original_array_types=[])
+        bindings = {c['name']: c['type_id'] for c in classes}
+        bindings.update({plan['interface']['name']: 4, plan['generated_name']: 10})
+        return record, bindings, normal
+
+    def test_primitive_ids_are_separate_from_each_other_and_from_wrappers(self):
+        record, bindings, normal = self.make()
+        self.assertEqual(META.check_bindings(record, bindings, normal), bindings)
+        for primitive, other in [('I', 'Z'), ('Z', 'I')]:
+            for wrong in (None, True, 2, 5, 10, normal['per_record']['10']['type_ids'][other]):
+                changed = deepcopy(normal)
+                changed['per_record']['10']['type_ids'][primitive] = wrong
+                self.assertRaises(ValueError, META.check_bindings, record, bindings, changed)
+
+    def test_each_conversion_requires_its_original_wrapper_class(self):
+        for name, wrong in [('java/lang/Boolean', 2), ('java/lang/Integer', 5)]:
+            record, bindings, normal = self.make()
+            self.assertRaises(ValueError, META.check_bindings, record, {**bindings, name: wrong}, normal)
+            normal['original_classes'] = [c for c in normal['original_classes'] if c['name'] != name]
+            self.assertRaises(ValueError, META.check_bindings, record, bindings, normal)
+
+    def test_loader_constraints_only_apply_to_reference_and_allocated_class(self):
+        record, bindings, normal = self.make()
+        constraints = record['contract']['reference_loader_constraints']
+        constraints.reverse()
+        self.assertRaises(ValueError, META.check_bindings, record, bindings, normal)
+        constraints.reverse()
+        constraints.insert(0, dict(descriptor='Z', host_type_id=8, declaring_loader_type_id=8))
+        self.assertRaises(ValueError, META.check_bindings, record, bindings, normal)
 
 
 class ConstructorCallbacks(unittest.TestCase):
