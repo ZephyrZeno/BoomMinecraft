@@ -52,6 +52,10 @@ def matching_site(stop, selection, plan):
             if (not old['observed'] and old['target'] == target and old['label'] == label
                     and old['table'] == site['table'] and old['member'] == location['member']
                     and any(row['caller'] == uid and row['PC'] == pc for row in old['occurrences'])):
+                if 'declared_receivers' in old:
+                    active = [r['receiver'] for r in table['rows'] if not r['error'] and r['target'] == target]
+                    if not active or active != old['declared_receivers'] or site['resolved_method'] != target:
+                        continue
                 return dict(caller=uid, PC=pc, label=label, table=site['table'], target=target)
     return None
 
@@ -109,7 +113,7 @@ class RetainedCalls:
         self.tables = {}
         self.sites = {}
 
-    def record(self, host, raw, caller, after, op, *, via=None):
+    def record(self, host, raw, caller, after, op, *, via=None, declaration=None):
         opcode = op['opcode']
         cp = op['operand']['Interface']['constant'] if opcode == 185 else op['operand']['Constant']
         label = f"boom_batch_call_{host['id']}_{cp}_{opcode}"
@@ -127,18 +131,60 @@ class RetainedCalls:
                           and table['id'] == tid and table['resolved_method'] == site['resolved_method']
                           and table['interface'] == (opcode == 185) and table['diagnostic'] is None,
                           'Retained call differs from the original caller or receiver table')
-        if tid not in self.tables:
-            self.tables[tid] = _pending_target(table, self.pending)
-        uid = self.tables[tid]
+        if declaration is None:
+            if tid not in self.tables:
+                self.tables[tid] = _pending_target(table, self.pending)
+            uid = self.tables[tid]
+        else:
+            # This declaration is already in the prefetch batch. Keep its
+            # caller even when overrides are pending. Only a later observed
+            # target can qualify the corresponding object for reuse.
+            if declaration != site['resolved_method'] or f'boom_m{declaration}' not in self.pending:
+                return
+            uid = _pending_target(table, {f'boom_m{declaration}'})
         if uid is None:
             return
         item = self.sites.setdefault(label, dict(label=label, table=tid, target=uid, member=member,
                                                  observed=False, occurrences=[]))
-        self.diag.require(item['member'] == member, 'Changed virtual member at repeated call')
+        self.diag.require(item['member'] == member and item['target'] == uid,
+                          'Changed virtual member at repeated call')
+        if declaration is not None:
+            item['declared_receivers'] = [r['receiver'] for r in table['rows']
+                                          if not r['error'] and r['target'] == uid]
         occurrence = dict(caller=caller, PC=op['pc'], after_PC=after)
         if via is not None:
             occurrence['via'] = via
         item['occurrences'].append(occurrence)
+
+    def forwarder_sites(self, sources, host, peers):
+        """Bind precompiled enum forwarders to already installed no-argument callers."""
+        targets = {m['UID']: m for m in peers}
+        selected = self.selection['selected_methods']
+        # The earlier request proves the shared virtual call inside each peer.
+        # Reuse also needs the incoming instruction that can actually reach it.
+        for slot, uid in enumerate(host['method_ids']):
+            row = selected.get(str(uid))
+            if not row or row['descriptor'] != f"()L{host['name']};":
+                continue
+            caller, raw, code = self.diag.CODE._method(sources, host, slot, selected)
+            if caller['access'] & 8 or not code or code['handlers']:
+                continue
+            data = code['bytes']
+            if (len(data) != 6 or data[0] != 42 or data[1] not in range(2, 9)
+                    or data[2] != 182 or data[5] != 176):
+                continue
+            cp = int.from_bytes(data[3:5], 'big')
+            label = f"boom_batch_call_{host['id']}_{cp}_182"
+            site = self.selection['selected_dispatch_sites'].get(label)
+            if site is None or site['resolved_method'] not in targets:
+                continue
+            peer = targets[site['resolved_method']]
+            member = dict(owner=host['name'], name=peer['name'], descriptor=peer['descriptor'], interface=False)
+            self.diag.require(raw.member(cp) == member and peer['ClassID'] == host['id']
+                              and peer['origin'] == host['origin'], 'Different enum forwarder declaration')
+            op = next(op for op in self.diag.CODE.IR.stream(data) if op['pc'] == 2)
+            self.record(host, raw, uid, None, op, via=dict(enum_forwarder=peer['UID']), declaration=peer['UID'])
+        return [site for site in self.sites.values() if site['target'] in targets]
 
     def follow_selected(self, sources, stop, demand):
         """Scan one layer of already compiled callees reached by the demand batch."""

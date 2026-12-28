@@ -209,6 +209,11 @@ def expand(diag, constants, sources, selection, stop, request, limit):
                          and [s for s in combined['virtual_sites'] if s['caller'] in ids]
                          == [dict(site, caller=i) for i in ids], 'Enum forwarder changed virtual dispatch')
             combined['enum_forwarders'] = dict(caller=uid, site=site['site'], methods=ids, execution_inferred=False)
+            if virtual is not None:
+                host = sources.classes[stop['target']['ClassID']]
+                callers = virtual.forwarder_sites(sources, host, candidates)
+                if callers:
+                    combined['virtual_lookahead_sites'] = callers
         return dict(combined, **states, compiler_requests=rows, lookahead_sites=sites, demand_count=len(direct),
                     prefetched_method_ids=[r['method_id'] for r in rows[len(direct):]],
                     factories_installed=False)

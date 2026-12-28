@@ -1286,6 +1286,7 @@ class EnumForwarders(unittest.TestCase):
             return SimpleNamespace(name='Axis', access=cls['access'], fields=self.fields)
         return SimpleNamespace(name='Point', access=1, methods=self.methods, code=lambda m: self.code[m['name']],
                                member=lambda i: self.delegate if i == 7 else
+                               dict(owner='Point', name='x', descriptor='(I)LPoint;', interface=False) if i == 8 else
                                dict(owner='Axis', name='XYZ'[i - 1], descriptor='LAxis;'))
 
     def plan(self, *args, extra_roots=(), **kwargs):
@@ -1340,6 +1341,85 @@ class EnumForwarders(unittest.TestCase):
     def test_changed_source_fails_before_compilation(self):
         self.code['y']['bytes'] = self.code['x']['bytes']
         with self.assertRaisesRegex(ValueError, 'Changed enum forwarder source'):
+            self.expand()
+
+    def install_caller(self):
+        self.host['method_ids'].append(13)
+        method = dict(name='step', descriptor='()LPoint;', access=1)
+        self.methods.append(method)
+        code = bytes.fromhex('2a 04 b60008 b0')
+        self.code['step'] = dict(bytes=code, handlers=[], max_stack=2, max_locals=1)
+        self.selection['selected_methods']['13'] = dict(
+            class_id=0, name='step', descriptor='()LPoint;', source_sha256='a' * 64,
+            code_sha256=sha256(code).hexdigest())
+        self.label = 'boom_batch_call_0_8_182'
+        self.site = dict(label=self.label, caller_class=0, caller_methods=[13], opcode=182, constant=8,
+                         class_sha256='a' * 64, descriptor='(I)LPoint;', table=5, resolved_method=10, diagnostic=None)
+        self.table = dict(id=5, resolved_method=10, interface=False, diagnostic=None, array_error=13, array_target=None,
+                          rows=[dict(receiver=0, target=10, error=0), dict(receiver=1, target=None, error=14)])
+        self.selection.update(selected_dispatch_sites={self.label: self.site}, selected_dispatch_tables={'5': self.table},
+                              unprovided_diagnostic_symbols=['boom_m10'])
+        self.virtual = M._load('original-entry-virtual-lookahead')
+        target, raw, _ = self.diag.CODE._method(self, self.host, 0, {})
+        caller = self.diag.CODE._method(self, self.host, 3, self.selection['selected_methods'])[0]
+        op = list(self.diag.CODE.IR.stream(code))[2]
+        location = dict(original=caller, operation=op, member=raw.member(8))
+        self.later = dict(target=target, failures=[dict(UID=13, class_id=0, PC=2)],
+                          class_failure_locations={0: location})
+
+    def test_reuse_only_after_observing_incoming_instruction(self):
+        self.install_caller()
+        before = deepcopy(self.selection)
+        batch = self.expand()
+        site, = batch['virtual_lookahead_sites']
+        self.assertEqual(site['occurrences'], [dict(caller=13, PC=2, after_PC=None, via=dict(enum_forwarder=10))])
+        self.assertFalse(site['observed'] or batch['execution_inferred'])
+        self.assertEqual(self.virtual.matching_site(self.later, self.selection, batch),
+                         dict(caller=13, PC=2, label=self.label, table=5, target=10))
+        self.assertIsNone(self.virtual.matching_site(self.stop, self.selection, batch))
+        self.assertEqual(self.selection, before)
+        self.later['failures'][0]['PC'] = 1
+        self.assertIsNone(self.virtual.matching_site(self.later, self.selection, batch))
+
+    def test_reuse_requires_still_pending_receiver(self):
+        self.install_caller()
+        batch = self.expand()
+        self.table['rows'][0]['target'] = 12
+        self.assertIsNone(self.virtual.matching_site(self.later, self.selection, batch))
+        self.table['rows'][0]['target'] = 10
+        self.selection['unprovided_diagnostic_symbols'] = []
+        self.assertIsNone(self.virtual.matching_site(self.later, self.selection, batch))
+        self.assertNotIn('virtual_lookahead_sites', self.expand())
+
+    def test_pending_override_cannot_reuse_the_declared_body(self):
+        self.install_caller()
+        self.selection['unprovided_diagnostic_symbols'].append('boom_m12')
+        self.table['rows'].append(dict(receiver=2, target=12, error=0))
+        batch = self.expand()
+        self.assertEqual(batch['prefetched_method_ids'], [10, 12])
+        site, = batch['virtual_lookahead_sites']
+        self.assertEqual(site['declared_receivers'], [0])
+        self.assertFalse(site['observed'] or batch['execution_inferred'])
+        self.assertEqual(self.virtual.matching_site(self.later, self.selection, batch)['target'], 10)
+        self.later['target']['UID'] = 12
+        self.assertIsNone(self.virtual.matching_site(self.later, self.selection, batch))
+
+    def test_changed_receiver_set_misses(self):
+        self.install_caller()
+        batch = self.expand()
+        self.table['rows'][0]['receiver'] = 2
+        self.assertIsNone(self.virtual.matching_site(self.later, self.selection, batch))
+
+    def test_rechecks_caller_code_before_recording_site(self):
+        self.install_caller()
+        self.code['step']['bytes'] = bytes.fromhex('2a 05 b60008 b0')
+        with self.assertRaisesRegex(ValueError, 'Existing method selection'):
+            self.expand()
+
+    def test_changed_incoming_declaration_rejected(self):
+        self.install_caller()
+        self.site['resolved_method'] = self.table['resolved_method'] = 12
+        with self.assertRaisesRegex(ValueError, 'Different enum forwarder declaration'):
             self.expand()
 
     def test_rechecks_each_dispatch_table(self):
