@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 蜡烛亮度回调已创建，下一处停点在 fastutil（v1521）
+
+三次无账号 `nogui` 运行都通过了 `CandleBlock.<clinit>` 偏移 29 的回调创建。随后，`CandleBlock.lambda$static$1` 在偏移 12 调用 `Int2ObjectMap.defaultReturnValue(Object)`，触发诊断 134861。三次分别有 4,095、4,095、4,097 个类就绪，退出码均为 86。原版 `Main` 尚未正常返回，服务端未就绪，未创建世界。
+
+[静态回调校验](../scripts/original-static-lambda-implementation-linked.py)现在会把原版调用位置与独立汇编、合并、插入栈保护后的目标文件逐一核对，再检查可执行文件中的调用地址。亮度回调在偏移 4 和 21 共用同一个属性读取入口，两处机器码调用地址各自独立。已验证回调创建，尚无证据表明亮度计算本身执行过。[新增 7 项测试](../tests/original_static_lambda_implementation_linked.py)，7,705 项回归测试全部通过。
+
+本次按原始类和方法的哈希、链接映射及 Windows x64 可执行代码的展开记录重新统计。119,220 个已链接的原始 Java 方法中，原版服务端占 11,335 个，依赖库占 37,757 个，JDK 占 70,128 个。原版服务端 JAR 中有 55,392 个方法包含字节码，方法体覆盖率约为 **20.5%**。这个比例只衡量服务端代码覆盖，无法据此推算启动进度、客户端进度或剩余工期。
+
+自动翻译器已定位到 fastutil 的 `AbstractInt2ObjectFunction.defaultReturnValue(Object)`。接口分派表 78901 的 18 条记录已逐条核对。该方法的 4 条字节码已译成汇编，两次汇编结果一致，尚未替换程序中的诊断入口。
+
 ## 原生服务端已通过重生锚初始化，推进到蜡烛方块（v1520）
 
 三次无账号 `nogui` 运行都通过了 `Vec3i.above(int)`。新停点在 `CandleBlock.<clinit>` 字节码偏移 29，创建亮度回调 `ToIntFunction<BlockState>` 时触发诊断 3302。三次分别有 4,095、4,094、4,094 个类就绪，均以退出码 86 结束。原版 `Main` 尚未正常返回，服务端未就绪，未创建世界。

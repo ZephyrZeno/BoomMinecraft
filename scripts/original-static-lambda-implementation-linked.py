@@ -254,6 +254,27 @@ def qualify_call_offsets(plan, methods, *, originals, packed, guarded):
     return dict(plan, steps=final, original_steps=raw)
 
 
+def qualify_replayed_batch(sources, previous, methods, selection, request, factory, *,
+                           originals, packed, guarded, positions):
+    """Carry previously assembled callback calls through grouping and guard insertion.
+
+    The standalone pass records a table number for dispatched calls and a
+    symbol for every call. Resolve the original methods again, then compare
+    each instruction against that inventory before using the guarded offsets.
+    """
+    plan = project_replayed(sources, previous, methods, selection, request, factory)
+    result = qualify_call_offsets(plan, methods, originals=originals, packed=packed, guarded=guarded)
+    sites = plan['dispatch']['sites'] if plan['dispatch'] else {}
+    expected = []
+    for step in result['original_steps']:
+        row = {key: step[key] for key in ('caller', 'PC', 'end_PC', 'label', 'body_offset')}
+        if step['label'] in sites:
+            row['table'] = sites[step['label']]['table']
+        expected.append(row)
+    require(positions == expected, 'Standalone callback call positions changed')
+    return result
+
+
 def _verify_bodies(image, symbols, plan, methods, assembly, materialized):
     """Check the class initialization wrapper and the trace even if Code has no invokes."""
     require(plan['bodies'] and [_body(m) for m in methods] == plan['bodies'],
@@ -278,6 +299,15 @@ def _verify_bodies(image, symbols, plan, methods, assembly, materialized):
     return linked
 
 
+def _verify_dispatch_calls(linked, dispatch):
+    """Match both PE views by instruction, including repeated calls to a shared adapter."""
+    fields = ('caller', 'PC', 'end_PC', 'label', 'call_RVA', 'adapter_RVA')
+    expected = [tuple(row[k] for k in fields) for row in linked
+                if 'target' in row and row['label'] != f"boom_m{row['target']}"]
+    actual = [tuple(row[k] for k in fields) for row in dispatch['calls']] if dispatch else []
+    require(sorted(expected) == sorted(actual), 'Virtual calls differ between dispatch and trace')
+
+
 def verify(image, symbols, plan, methods, assembly, *, factory_object, implementation_object):
     """Check both PE unwind views and every implementation call at its original PC."""
     factory = FACTORY.verify(image, symbols, plan['factory'], factory_object)
@@ -289,10 +319,7 @@ def verify(image, symbols, plan, methods, assembly, *, factory_object, implement
         if rows:
             linked.extend(STEPS.verify(image, symbols, implementation_object, method, assembly, rows))
     require(len(linked) == len(plan['steps']), 'Missing linked method')
-    if dispatch:
-        by_site = {(r['caller'], r['PC']): r['call_RVA'] for r in linked}
-        require(all(by_site.get((r['caller'], r['PC'])) == r['call_RVA'] for r in dispatch['calls']),
-                'Virtual call and trace locations differ')
+    _verify_dispatch_calls(linked, dispatch)
     result = dict(verified=True, factory=factory, dispatch=dispatch, bodies=bodies,
                   implementations=linked, execution_inferred=False)
     if 'concat' in plan:

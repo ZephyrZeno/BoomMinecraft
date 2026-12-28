@@ -133,6 +133,34 @@ class CallbackOffsets(unittest.TestCase):
         self.assertEqual([r['PC'] for r in result['steps']], [1, 6])
         self.assertNotIn('body_offset', self.plan['steps'][0])
 
+    def replay(self, positions):
+        plan = dict(self.plan, dispatch=dict(sites={self.label: dict(table=50)}))
+        with patch.object(M, 'project_replayed', return_value=plan):
+            return M.qualify_replayed_batch(None, {}, [self.method], {}, {}, {},
+                                            positions=positions, **self.objects)
+
+    def positions(self):
+        return [dict(caller=12, PC=pc, end_PC=pc + 3, label=self.label, table=50, body_offset=offset)
+                for pc, offset in ((1, 16), (6, 45))]
+
+    def test_replay_checks_standalone_offsets_before_applying_guards(self):
+        rows = self.positions()
+        plan = self.replay(rows)
+        self.assertEqual([r['body_offset'] for r in plan['steps']], [36, 65])
+        self.assertEqual(rows, self.positions())
+
+    def test_replay_rejects_missing_or_duplicated_call_to_same_adapter(self):
+        a, b = self.positions()
+        for rows in ([a], [a, a], [b, a], [a, b, b]):
+            with self.assertRaisesRegex(ValueError, 'Standalone callback'):
+                self.replay(rows)
+
+    def test_replay_rejects_wrong_table_or_stale_offset(self):
+        a, b = self.positions()
+        for key, value in dict(table=51, label='other', end_PC=10, caller=13, body_offset=65).items():
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'Standalone callback'):
+                self.replay([a, dict(b, **{key: value})])
+
     def test_reject_loss_or_reordering_of_repeated_invocations(self):
         rows = self.plan['steps']
         for altered in ([], rows[:1], rows[::-1], [rows[0], rows[0]]):
@@ -164,6 +192,33 @@ class CallbackOffsets(unittest.TestCase):
             self.objects['originals'] = originals
             with self.assertRaisesRegex(ValueError, 'inventory'):
                 self.qualify()
+
+
+class CallbackDispatchViews(unittest.TestCase):
+    def setUp(self):
+        self.calls = [dict(caller=12, PC=pc, end_PC=pc + 3, label='boom_batch_call_2_4_182',
+                           call_RVA=addr, adapter_RVA=900) for pc, addr in ((1, 120), (9, 210))]
+        direct = dict(caller=12, PC=4, end_PC=7, label='boom_m40', target=40, call_RVA=145, adapter_RVA=850)
+        self.steps = [dict(self.calls[0], target=31), direct, dict(self.calls[1], target=31)]
+
+    def test_accepts_shared_adapter_with_interleaved_direct_call(self):
+        M._verify_dispatch_calls(self.steps, dict(calls=self.calls))
+        M._verify_dispatch_calls([self.steps[1]], None)
+
+    def test_rejects_omitted_dispatch_or_collapsed_calls(self):
+        a, b = self.calls
+        for view in (None, dict(calls=[a]), dict(calls=[a, a]), dict(calls=[a, b, b])):
+            self.assertRaises(ValueError, M._verify_dispatch_calls, self.steps, view)
+
+    def test_rejects_different_adapter_at_same_call_address(self):
+        a, b = self.calls
+        for key, value in dict(label='other', adapter_RVA=901, call_RVA=120, end_PC=13).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                M._verify_dispatch_calls(self.steps, dict(calls=[a, dict(b, **{key: value})]))
+
+    def test_rejects_direct_call_in_virtual_path(self):
+        self.assertRaises(ValueError, M._verify_dispatch_calls, self.steps,
+                          dict(calls=[*self.calls, self.steps[1]]))
 
 
 class ReplayedCallback(unittest.TestCase):
