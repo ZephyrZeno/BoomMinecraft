@@ -152,3 +152,104 @@ class Bridges(unittest.TestCase):
         for change in ('receiver', 'null', 'call', 'exception', 'result', 'throw', 'spill'):
             with self.subTest(change=change):
                 self.assertRaises(ValueError, self.linked, change)
+
+    def with_reference(self, param='Ljava/lang/Object;'):
+        raw = bytes.fromhex('2a2bb60007b0')
+        self.code.update(max_stack=2, max_locals=2, bytes=raw)
+        self.method.update(max_stack=2, max_locals=2, emitted_PCs=[0, 1, 2, 5],
+                           Code_hex=raw.hex(), Code_SHA256=sha256(raw).hexdigest())
+        self.call.update(PC=2, end_PC=5)
+        for decl in (self.raw.methods[1], self.method, self.target, self.member, self.call['member'], self.selected):
+            decl.update(descriptor=decl['descriptor'].replace('()', '(' + param + ')'))
+
+    def test_forward_reference_argument(self):
+        self.with_reference()
+        self.assertEqual(self.project()['call']['PC'], 2)
+        self.assertEqual(self.project()['return_type'], 'LWide;')
+
+    def test_forward_array_reference(self):
+        self.with_reference('[[I')
+        self.assertEqual(self.project()['declared_return'], 'LNarrow;')
+
+    def test_different_callee_parameter(self):
+        self.with_reference()
+        for decl in (self.target, self.member, self.call['member'], self.selected):
+            decl.update(descriptor='(LOther;)LNarrow;')
+        self.assertRaises(ValueError, self.project)
+
+    def test_non_reference_parameter(self):
+        for param in ('I', 'J', 'V', 'LOne;LTwo;', 'L;'):
+            with self.subTest(param=param):
+                self.setUp()
+                self.with_reference(param)
+                self.assertRaises(ValueError, self.project)
+
+    def test_duplicated_receiver_instead_of_argument(self):
+        self.with_reference()
+        raw = bytes.fromhex('2a2ab60007b0')
+        self.code.update(bytes=raw)
+        self.method.update(Code_hex=raw.hex(), Code_SHA256=sha256(raw).hexdigest())
+        self.assertRaises(ValueError, self.project)
+
+    def test_stale_reference_invoke_pc(self):
+        self.with_reference()
+        self.call.update(PC=1, end_PC=4)
+        self.assertRaises(ValueError, self.project)
+
+    def linked_reference(self, change=None):
+        data, source, offsets = bytearray(), [], {}
+
+        def pc(i):
+            source.append(f'boom_m12_body_L{i}:\n    mov DWORD PTR [rsp+248], {i}\n')
+            data.extend(bytes.fromhex('c78424 f8000000') + struct.pack('<I', i))
+
+        def part(name, hex_bytes):
+            offsets[name] = len(data)
+            data.extend(bytes.fromhex(hex_bytes))
+
+        def rel(name, target):
+            offsets[name] = len(data)
+            data.extend(b'\xe8' + struct.pack('<i', target - 105 - len(data)))
+
+        pc(0)
+        part('receiver', '488b8424 c0000000 48898424 d0000000')
+        pc(1)
+        part('argument', '488b8424 c8000000 48898424 d8000000')
+        pc(2)
+        part('null', '4883bc24 d0000000 00 751e 4c8b542430 41c702 04000000')
+        part('origin', '41c74204 02000000 41c74208 0c000000 eb58')
+        part('this_slot', '488b8424 d0000000 4889442440')
+        part('arg_slot', '488b8424 d8000000 4889442448 488b4c2430 488d542440')
+        rel('call', 500)
+        part('fault', '4c8b542430 41833a00 7524')
+        part('pending', '49837a1000 751d')
+        part('result', '48898424 d0000000')
+        pc(5)
+        part('return', '488b8424 d0000000 eb0c')
+        part('throw', '488b4c2430')
+        rel('exception', 700)
+        part('spill', '33c0 48898424 10010000')
+        if change:
+            name, index = change
+            data[offsets[name] + index] ^= 1
+        image = SimpleNamespace(at=lambda rva, size: bytes(data[rva - 100:rva - 100 + size]),
+                                virtual_section=lambda rva, size: dict(flags=0x20000000))
+        symbols = dict(boom_m12_body=100, boom_m11=500, boom_exception_materialize=700)
+        material = dict(runtime_functions=[(100, 100 + len(data), 0)])
+        return M.verify(image, symbols, material, self.method, ''.join(source), self.project())
+
+    def test_linked_forwarded_reference(self):
+        self.with_reference()
+        result = self.linked_reference()
+        self.assertEqual(result['edge']['adapter_RVA'], 500)
+        self.assertEqual(result['edge']['PC'], 2)
+        self.assertFalse(result['execution_inferred'])
+
+    def test_reject_mutated_forwarding_path(self):
+        self.with_reference()
+        for name, index in (('receiver', 4), ('argument', 4), ('argument', 12), ('null', 4), ('origin', 3),
+                            ('origin', 17), ('this_slot', 12), ('arg_slot', 4), ('arg_slot', 12), ('call', 1),
+                            ('fault', 10), ('pending', 3), ('pending', 6), ('result', 4), ('return', 4),
+                            ('throw', 4), ('exception', 1), ('spill', 6)):
+            with self.subTest(part=name, offset=index):
+                self.assertRaises(ValueError, self.linked_reference, (name, index))
