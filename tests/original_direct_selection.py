@@ -103,6 +103,80 @@ class DirectSelection(unittest.TestCase):
         self.assertRaises(ValueError, self.create)
 
 
+class RegisteredSystemCalls(unittest.TestCase):
+    def setUp(self):
+        desc = '(Ljava/lang/Object;ILjava/lang/Object;II)V'
+        caller = dict(name='copy', descriptor='([Ljava/lang/Object;[Ljava/lang/Object;)V', access=9)
+        native = dict(name='arraycopy', descriptor=desc, access=0x109)
+        code = bytes.fromhex('2a032b0304b80003b1')
+        self.classes, self.files = [], {}
+        member = dict(owner='java/lang/System', name='arraycopy', descriptor=desc, interface=False)
+        for index, (name, method) in enumerate([('Demo', caller), ('java/lang/System', native)]):
+            origin = dict(loader='bootstrap', sha256=sha256(name.encode()).hexdigest(), source_id='jdk:java.base')
+            self.classes.append(dict(id=index, name=name, origin=origin, method_ids=[index + 1], access=0x31))
+            self.files[name] = SimpleNamespace(name=name, access=0x31, parent=None, methods=[method],
+                                               code=lambda m: dict(bytes=code) if m is caller else None,
+                                               member={3: member}.__getitem__)
+        self.native = dict(native, method=2, class_id=1, class_sha256=self.classes[1]['origin']['sha256'],
+                           operation=2, assembly_unit=0)
+        self.parent = dict.fromkeys(D.PATCH.SOURCE.IDENTITIES, 'locked')
+        self.parent.update(selected_methods={}, selected_native_methods={'2': self.native}, dispatch_rows_pruned=False,
+                           selected_function_sha256={}, requested_method_roots=[], exports=[],
+                           unprovided_diagnostic_symbols=['boom_m1'],
+                           selected_classes=[dict(class_id=c['id'], name=c['name'], fields=[],
+                                                  source_sha256=c['origin']['sha256']) for c in self.classes])
+        source = D._load('original-method-call-plan').SOURCE
+        root, _, _ = source._method(self, self.classes[0], 0, {})
+        self.request = dict(source.discover_roots(self, self.parent, [root]), selection='base',
+                            dispatch_rows_pruned=False, required_interface_sites=[], required_interface_tables=[])
+        self.method = dict(caller, UID=1, Class=0, declared_slot=0, Class_SHA256=self.classes[0]['origin']['sha256'],
+                           Code_hex=code.hex(), Code_SHA256=sha256(code).hexdigest(), emitted_PCs=[0, 1, 2, 3, 4, 5, 8],
+                           deferred_types=[], original_handlers=[], bindings=[
+                               dict(label='boom_m2', kind='native_declaration', caller_class=0, caller_method=1,
+                                    constant=3, opcode=184, resolved_method=2, descriptor=desc, implemented=False)])
+        self.machine = dict(verified=True, all_imports_resolved=True, complete_COFF_equal=True,
+                            available_imports=['boom_m2'], diagnostic_imports=[], absent_imports=[],
+                            units=[dict(UID=1, imports=['boom_m2'], complete_COFF_equal=True)])
+
+    def raw(self, cls):
+        return self.files[cls['name']]
+
+    def lookup(self, loader, name):
+        return next((c for c in self.classes if c['name'] == name and c['origin']['loader'] == loader), None)
+
+    def select(self):
+        procedures = {1: {n: f'{n} PROC\n ret\n{n} ENDP\n' for n in ('boom_m1', 'boom_m1_body')}}
+        ordinary = dict(verified=True, retired=[dict(symbol='boom_m1', ordinary_factory=False)])
+        return D.create_with_system_calls('base', self.request, [self.method], procedures, ordinary=ordinary,
+                                          constructors=dict(verified=True, retired=[]), read=lambda _: self.parent,
+                                          sources=self, machine=self.machine)
+
+    def test_registered_native_keeps_original_position(self):
+        before = deepcopy(self.parent)
+        delta, positions = self.select()
+        self.assertEqual(before, self.parent)
+        self.assertEqual(delta['retired'], ['boom_m1'])
+        self.assertEqual([(r['PC'], r['end_PC'], r['label']) for r in positions[1]], [(5, 8, 'boom_m2')])
+
+    def test_wrong_registration_or_declaration(self):
+        for field, value in [('class_sha256', 'f' * 64), ('operation', 1), ('method', 3), ('access', 9)]:
+            with self.subTest(field=field), patch.dict(self.native, {field: value}):
+                self.assertRaises(ValueError, self.select)
+
+    def test_diagnostic_or_missing_caller_import(self):
+        self.parent['unprovided_diagnostic_symbols'].append('boom_m2')
+        self.assertRaises(ValueError, self.select)
+        self.parent['unprovided_diagnostic_symbols'].pop()
+        self.machine['units'][0]['imports'].clear()
+        self.assertRaises(ValueError, self.select)
+
+    def test_replay_rejects_wrong_binding_or_missing_call(self):
+        with patch.dict(self.method['bindings'][0], constant=7):
+            self.assertRaises(ValueError, self.select)
+        self.method['bindings'].clear()
+        self.assertRaises(ValueError, self.select)
+
+
 class RetainedInterfaces(unittest.TestCase):
     def setUp(self):
         # Two calls on the same receiver share a constant and a single imported adapter.

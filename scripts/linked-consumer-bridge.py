@@ -251,12 +251,14 @@ def _narrowing_bridge(image, symbols, method, arg, member, bindings, factory, *,
         cursor.take(bytes.fromhex('4889842440010000'))
     cursor.take(_pc(method, cast_pc + 6))
     _cleanup(cursor, errors, bad)
+    # A Consumer has no Java result, but still leaves the trace frame and
+    # restores the first pending exception before returning to its caller.
+    leave = _callback_exit(cursor, symbols, method)
     result = dict(verified=True, method=method, argument=arg, type_id=bindings[name],
                   cast_RVA=cast, ensure_RVA=ensure, call_RVA=call, target_RVA=dest,
-                  failure_branches=len(errors), execution_inferred=False)
+                  leave_RVA=leave, failure_branches=len(errors), execution_inferred=False)
     if result_type != 'V':
-        result.update(value_bits={'Z': 1, 'I': 32}.get(result_type, 64), result=result_type,
-                      leave_RVA=_callback_exit(cursor, symbols, method))
+        result.update(value_bits={'Z': 1, 'I': 32}.get(result_type, 64), result=result_type)
     return result
 
 

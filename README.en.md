@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · Account-free server runs now pass fungus block initialization and stop at the shape array callback in `ComposterBlock`.
+[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · Account-free server runs now pass composter initialization and stop at Guava’s `RegularImmutableList.copyIntoArray` during respawn anchor initialization.
 
 ## Documentation (Chinese)
 

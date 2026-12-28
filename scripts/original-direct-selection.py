@@ -38,6 +38,58 @@ def create(parent, request, methods, procedures, *, ordinary, constructors, read
     return _create(parent, request, methods, procedures, ordinary, constructors, read, set())
 
 
+def create_with_system_calls(parent, request, methods, procedures, *, ordinary, constructors,
+                             read, sources, machine):
+    """Select direct callers of registered System natives and plan their linked checks.
+
+    The bytecode compiler labels a native declaration even when its implementation
+    is already in the parent image. Require both the original registration and a
+    resolved import on the particular caller before admitting that binding.
+    """
+    system = _load('verify-batch-system')
+    calls = _load('original-method-call-plan')
+    previous = read(parent)
+    classes = _index(previous['selected_classes'], 'class_id')
+    units = _index(machine['units'], 'UID')
+    require(units.keys() == _index(methods, 'UID').keys() and machine['all_imports_resolved']
+            and not machine['absent_imports'] and not machine['diagnostic_imports'],
+            'Incomplete System caller objects')
+    registered = {(name, desc, access, op) for name, desc, access, op in system.SPECS
+                  if op is not None and access == 0x109}
+    bound = set()
+    for method in methods:
+        uid = method['UID']
+        unit = units[uid]
+        require(unit['complete_COFF_equal'], 'Unpaired System caller')
+        for site in method['bindings']:
+            require(site['kind'] == 'native_declaration' and site['opcode'] == 184,
+                    'Expected a direct static native binding')
+            target = site['resolved_method']
+            native = previous['selected_native_methods'].get(str(target))
+            require(native and native['method'] == target and native['descriptor'] == site['descriptor']
+                    and (native['name'], native['descriptor'], native['access'], native['operation']) in registered,
+                    'Unknown System registration')
+            owner = classes.get(native['class_id'])
+            require(owner and owner['name'] == 'java/lang/System' and not owner.get('diagnostic')
+                    and owner['source_sha256'] == native['class_sha256'], 'Different System declaration')
+            label = f'boom_m{target}'
+            require(site['label'] == label and label in unit['imports']
+                    and label not in previous[PATCH.DIAGNOSTICS], 'Missing System caller import')
+            bound.add(uid)
+    require(bound, 'No System calls to replay')
+    patch = _create(parent, request, methods, procedures, ordinary, constructors, read, bound)
+    current = PATCH.restore(patch, read=read)
+    delta = PATCH.SOURCE.source_difference(previous, current)
+    positions = calls.replay(sources, request, methods, previous, current, delta, machine, {})
+    for rows in positions.values():
+        for row in rows:
+            if row['kind'] == 'native':
+                native = previous['selected_native_methods'][str(row['target'])]
+                require(row['defining_class'] == native['class_id'] and row['member']['name'] == native['name'],
+                        'Native target differs from original declaration')
+    return patch, positions
+
+
 def create_with_strings(parent, request, methods, procedures, *, ordinary, constructors, read,
                         originals, metadata, index, units):
     """Select direct methods using existing String aliases and return the required PE checks.

@@ -36,7 +36,7 @@ class Frame:
         self.symbols = dict(boom_m42_body=self.start, boom_heap_ptr=0x8000,
                             boom_heap_contains=0x1100, boom_runtime_type_map=0x4000, boom_t8=0x4200,
                             boom_runtime_cast=0x2100, boom_class4=0x6000, boom_class_ensure32=0x2200,
-                            boom_m13=0x900)
+                            boom_m13=0x900, boom_trace_pool=0x7300, boom_trace_leave=0x1900)
         self.bindings = {'test/Owner': 4, '[F': 8}
         contract = dict(instantiated_arguments=['[F'], implementation_arguments=['[F'], captures=[],
                         instantiated_descriptor='([F)V', implementation=dict(reference_kind=6),
@@ -47,7 +47,6 @@ class Frame:
         self.integer = integer
         self.reference = reference
         if integer:
-            self.symbols.update(boom_trace_pool=0x7300, boom_trace_leave=0x1900)
             self.bindings['test/Kind'] = 8
             signature = '(Ljava/lang/Object;)I'
             contract.update(sam_name='applyAsInt', sam_descriptor=signature,
@@ -131,9 +130,15 @@ class Frame:
         for site, size in self.failures:
             pack_into('<b' if size == 1 else '<i', self.code, site, len(self.code) - site - size)
         put('48c784244001000000000000 c78424e000000000000000')
-        if integer:
-            self.exit = len(self.code)
-            emit_callback_exit(lambda data, label=None: put(data), ref)
+        self.exit = len(self.code)
+        self.exit_offsets = {}
+
+        def exit_code(data, label=None):
+            if label:
+                self.exit_offsets[label] = len(self.code)
+            put(data)
+
+        emit_callback_exit(exit_code, ref)
         self.frames = [(self.start, self.start + len(self.code), 0x5000)]
 
     def at(self, rva, size):
@@ -520,6 +525,40 @@ class CapturedToInt(unittest.TestCase):
 
 
 class LinkedConsumer(unittest.TestCase):
+    def test_void_reference_array_returns_through_trace_leave(self):
+        f = Frame()
+        arg = '[Ltest/Shape;'
+        descriptor = '(' + arg + ')V'
+        f.bindings[arg] = f.bindings.pop('[F')
+        contract = f.record['contract']
+        contract.update(instantiated_arguments=[arg], implementation_arguments=[arg],
+                        instantiated_descriptor=descriptor)
+        contract['implementation_member']['descriptor'] = descriptor
+        proof = f.verify()
+        self.assertEqual((proof['argument'], proof['type_id']), (arg, 8))
+        self.assertLess(proof['call_RVA'], proof['leave_RVA'])
+        self.assertNotIn('value_bits', proof)
+
+    def test_void_consumer_requires_complete_exit(self):
+        for change in ('missing', 'truncated', 'extra'):
+            f = Frame()
+            if change == 'missing':
+                del f.code[f.exit:]
+            elif change == 'truncated':
+                f.code.pop()
+            else:
+                f.code.append(0x90)
+            f.frames = [(f.start, f.start + len(f.code), 0x5000)]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                f.verify()
+
+    def test_void_consumer_restores_context_and_depth(self):
+        for label in ('status', 'context_save', 'skip', 'context_restore', 'depth', 'clear', 'restore'):
+            f = Frame()
+            f.code[f.exit_offsets[label]] ^= 1
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                f.verify()
+
     def test_cast_precedes_initialization_and_call(self):
         proof = Frame().verify()
         self.assertEqual(proof['failure_branches'], 9)

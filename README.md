@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 无账号服务端已通过菌类方块初始化，当前停在堆肥桶（`ComposterBlock`）的形状数组回调。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 无账号服务端已通过堆肥桶初始化，当前在初始化重生锚时停在 Guava 的 `RegularImmutableList.copyIntoArray`。
 
 ## 文档
 
