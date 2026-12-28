@@ -435,7 +435,7 @@ class ConstructorVirtuals(unittest.TestCase):
         self.proposal.update(procedures={self.label: body}, positions=adapter.requests(self.methods, [self.label])[1])
         self.proposal['dispatch_data'].update(sites=[self.label], exports=[data])
 
-    def create(self):
+    def create(self, retained_diagnostics=frozenset()):
         modules = {'original-ready-batch': self.ready, 'original-method-call-plan': self.plan}
         load_module = D._load
         with (patch.object(D, '_load', side_effect=lambda name: modules.get(name) or load_module(name)),
@@ -444,7 +444,87 @@ class ConstructorVirtuals(unittest.TestCase):
             return D.create_with_constructor_virtuals(
                 'base', self.request, self.methods, self.blocks, ordinary=self.ordinary, constructors=self.ctors,
                 read=lambda _: self.parent, sources=self.sources, machine=self.machine,
-                constructor_model=self.constructor_model)
+                constructor_model=self.constructor_model, retained_diagnostics=retained_diagnostics)
+
+    def mixed_sites(self):
+        label = 'boom_batch_call_4_9_182'
+        ctor = self.methods[1]
+        ctor['Code_hex'] = '2a2bb600072bb6000960b70001b1'
+        digest = sha256(bytes.fromhex(ctor['Code_hex'])).hexdigest()
+        ctor['Code_SHA256'] = self.request['original_method_roots'][1]['Code_SHA256'] = digest
+        self.ctors['retired'][0]['original_Code_SHA256'] = digest
+        ctor['bindings'][1].update(label=label, constant=9)
+        member = self.request['calls'][2]['member']
+        self.sources.raw = lambda _: SimpleNamespace(member=lambda i: member if i in (7, 9) else None)
+        self.request['calls'][2]['constant'] = 9
+        self.request['virtual_sites'][1].update(site=label, table=9, site_selected=True)
+        self.request['dispatch_sources'][1].update(site=label, table=9, UID=23, status='retained')
+        table = deepcopy(self.table)
+        table['id'] = 9
+        table['rows'][0]['target'] = 23
+        self.parent['selected_dispatch_tables']['9'] = table
+        self.parent['selected_dispatch_sites'][label] = dict(self.site, label=label, constant=9, table=9)
+        self.parent[D.PATCH.DIAGNOSTICS].insert(1, 'boom_m23')
+        self.units[1]['imports'].append(label)
+        self.machine['available_imports'].append(label)
+        self.proposal['positions'] = self.ready.ADAPTERS.requests(self.methods, [self.label])[1]
+        return label
+
+    def test_mixed_sites_preserve_installed_receivers_and_errors(self):
+        label = self.mixed_sites()
+        before = deepcopy(self.parent)
+        delta, proof = self.create({'boom_m23'})
+        current = D.PATCH.restore(delta, read=lambda _: self.parent)
+        self.assertEqual(self.parent, before)
+        self.assertEqual(current['selected_dispatch_tables'], before['selected_dispatch_tables'])
+        self.assertEqual(current['selected_dispatch_sites'][label], before['selected_dispatch_sites'][label])
+        self.assertEqual(proof['adapters']['unit']['exports'], [self.label])
+        self.assertEqual([r['label'] for r in proof['calls']], ['boom_m2', self.label, label, 'boom_m4'])
+        self.assertEqual(proof['retained_diagnostics'], ['boom_m23'])
+        self.assertIn('boom_m23', current[D.PATCH.DIAGNOSTICS])
+        self.assertFalse(proof['link_ready'])
+        self.assertFalse(proof['execution_inferred'])
+
+    def test_mixed_requires_evidence_for_retained_diagnostic(self):
+        self.mixed_sites()
+        self.assertRaises(ValueError, self.create)
+        self.parent[D.PATCH.DIAGNOSTICS].remove('boom_m23')
+        self.assertRaises(ValueError, self.create, {'boom_m23'})
+
+    def test_mixed_rejects_retained_on_new_or_missing_entry(self):
+        label = self.mixed_sites()
+        self.request['virtual_sites'][1]['site_selected'] = False
+        self.assertRaises(ValueError, self.create, {'boom_m23'})
+        self.request['virtual_sites'][1]['site_selected'] = True
+        del self.parent['selected_dispatch_sites'][label]
+        self.assertRaises(ValueError, self.create, {'boom_m23'})
+
+    def test_mixed_rejects_provided_or_selected_diagnostic(self):
+        self.mixed_sites()
+        self.machine['available_imports'].append('boom_m23')
+        self.assertRaises(ValueError, self.create, {'boom_m23'})
+        self.machine['available_imports'].remove('boom_m23')
+        self.parent['selected_methods']['23'] = self.parent['selected_methods']['21'].copy()
+        self.assertRaises(ValueError, self.create, {'boom_m23'})
+
+    def test_mixed_static_requires_available_import(self):
+        method = self.methods[0]
+        method.update(Code_hex='b8000abb0009592ab70008b0', emitted_PCs=[0, 3, 6, 7, 8, 11])
+        digest = sha256(bytes.fromhex(method['Code_hex'])).hexdigest()
+        method['Code_SHA256'] = self.request['original_method_roots'][0]['Code_SHA256'] = digest
+        self.request['calls'][0]['PC'] = 8
+        member = dict(owner='Example', name='prepare', descriptor='()V', interface=False)
+        self.request['calls'].insert(0, dict(caller=1, PC=0, opcode=184, kind='selected', constant=10,
+                                             target=25, defining_class=4, member=member))
+        self.parent['selected_methods']['25'] = dict(class_id=4, name='prepare', descriptor='()V', access=9,
+                                                      source_sha256='a' * 64, code_sha256='e' * 64)
+        self.units[0]['imports'].append('boom_m25')
+        self.assertRaises(ValueError, self.create)
+        self.machine['available_imports'].append('boom_m25')
+        _, proof = self.create()
+        self.assertEqual(proof['calls'][0]['label'], 'boom_m25')
+        self.units[0]['imports'].remove('boom_m25')
+        self.assertRaises(ValueError, self.create)
 
     def test_shared_adapter_keeps_both_positions_and_super_call(self):
         before = deepcopy(self.parent)

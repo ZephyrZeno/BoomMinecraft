@@ -83,28 +83,39 @@ def create_with_constructor_interfaces(parent, request, methods, procedures, *, 
 
 
 def create_with_constructor_virtuals(parent, request, methods, procedures, *, ordinary, constructors,
-                                     read, sources, machine, constructor_model=None):
-    """Bind new constructors and their callers to existing class dispatch tables."""
+                                     read, sources, machine, constructor_model=None,
+                                     retained_diagnostics=frozenset()):
+    """Bind constructors to new and installed entries on existing class tables.
+
+    An installed entry may still refer to an original diagnostic in the parent
+    image. Preserve that row and report it separately from the new methods.
+    """
     require(request['virtual_sites'] and not request['verified_interface_calls']
             and not request['required_interface_sites'], 'Expected class dispatch only')
     # A shared constant-pool entry can be used at several instructions. Verify
     # the full receiver set at each instruction before sharing the adapter.
     grouped = {}
+    retained = {}
     for row in request['dispatch_sources']:
         key = row['caller'], row['PC'], row['site'], row['table']
         group = grouped.setdefault(key, {})
-        require(row['status'] == 'selected' and row['UID'] not in group,
+        require(row['status'] in ('selected', 'retained') and row['UID'] not in group,
                 'Unresolved or duplicate class receiver group')
+        if row['status'] == 'retained':
+            retained.setdefault(key, set()).add(row['UID'])
         group[row['UID']] = row['receivers']
     sites = []
     for site in request['virtual_sites']:
         key = site['caller'], site['PC'], site['site'], site['table']
         groups = grouped.pop(key, None)
-        require(groups and not site.get('inherited') and not site['site_selected']
-                and site['table_selected'], 'Expected a new entry for a retained class table')
-        sites.append(dict(site, groups=groups))
+        pending = retained.get(key, set())
+        require(groups and not site.get('inherited') and site['table_selected']
+                and (not pending or (site['site_selected']
+                     and all(f'boom_m{uid}' in retained_diagnostics for uid in pending))),
+                'Unverified receiver on a retained class table')
+        sites.append(dict(site, groups=groups, retained=pending))
     require(not grouped, 'Unmatched class receiver groups')
-    entries = sorted({site['site'] for site in sites})
+    entries = sorted({site['site'] for site in sites if not site['site_selected']})
     # A constructor already referenced by Java bytecode can have a regular
     # method diagnostic instead of a pending reflection entry. Check both
     # sources before retiring any such symbol.
@@ -156,6 +167,14 @@ def _with_constructor_dispatch(parent, request, methods, procedures, ordinary, c
                     'Wrong invocation kind')
             dispatch[key] = edge
             continue
+        if not interface and edge['opcode'] == 184:
+            name = f"boom_m{edge['target']}"
+            require(edge['kind'] == 'selected' and not edge['member']['interface']
+                    and edge['member']['name'] not in ('<init>', '<clinit>')
+                    and name in units[uid]['imports'] and name in machine['available_imports'],
+                    'Missing selected static call')
+            direct[key] = name
+            continue
         require(edge['opcode'] == 183 and edge['member']['name'] == '<init>' and not edge['member']['interface']
                 and edge['kind'] in ('original-code', 'selected'), 'Expected an original constructor call')
         target = edge['target']
@@ -175,6 +194,16 @@ def _with_constructor_dispatch(parent, request, methods, procedures, ordinary, c
                 'Different dispatch binding or caller object')
 
     previous = read(parent)
+    for site in sites:
+        label = site['site']
+        require(site['site_selected'] == (label in previous['selected_dispatch_sites']),
+                f'Unexpected or missing dispatch entry {label}')
+    retained_symbols = {f'boom_m{uid}' for site in sites for uid in site.get('retained', ())}
+    if retained_symbols:
+        require(retained_symbols <= set(previous[PATCH.DIAGNOSTICS])
+                and retained_symbols.isdisjoint(machine['diagnostic_replacements_required'])
+                and retained_symbols.isdisjoint(machine['available_imports']),
+                'Retained diagnostic is missing, provided or replaced')
     current, combined = _selection(previous, parent, request, methods, procedures, ordinary, constructors,
                                    {uid for uid, _ in dispatch}, required if interface else set(),
                                    ordinary_ctors=ordinary_ctors)
@@ -195,7 +224,7 @@ def _with_constructor_dispatch(parent, request, methods, procedures, ordinary, c
         row = current['selected_dispatch_sites'].get(name)
         target = previous['selected_dispatch_tables'].get(table)
         require(edge and positions[key]['label'] == name and site['member'] == edge['member']
-                and site['table_selected'] and site['site_selected'] == (name in previous['selected_dispatch_sites'])
+                and site['table_selected']
                 and row and row['table'] == site['table'] and not row['diagnostic']
                 and target and target['interface'] is interface and not target['diagnostic']
                 and target['resolved_method'] == row['resolved_method'],
@@ -203,8 +232,9 @@ def _with_constructor_dispatch(parent, request, methods, procedures, ordinary, c
         if not interface:
             require(edge['target'] == target['resolved_method']
                     and edge['defining_class'] == row['dispatch']['resolved_owner']
-                    and all(str(uid) in previous['selected_methods'] for uid in site['groups']),
-                    'Different class declaration or unselected receiver target')
+                    and all((str(uid) in previous['selected_methods']) == (uid not in site['retained'])
+                            for uid in site['groups']),
+                    'Different class declaration or receiver selection')
         retained.check_receivers(target, site['groups'], site['error_rows'])
 
     def position(row):
@@ -214,7 +244,10 @@ def _with_constructor_dispatch(parent, request, methods, procedures, ordinary, c
             == sorted(position(r) for r in adapters['unit']['positions']), 'Incomplete adapter coverage')
     REPLAY.verify(delta, methods, procedures, combined)
     patch = PATCH.create(parent, current, read=lambda ref: previous if ref == parent else read(ref))
-    return patch, dict(adapters=adapters, calls=[positions[k] for k in sorted(positions)], execution_inferred=False)
+    proof = dict(adapters=adapters, calls=[positions[k] for k in sorted(positions)], execution_inferred=False)
+    if retained_symbols:
+        proof.update(retained_diagnostics=sorted(retained_symbols), link_ready=False)
+    return patch, proof
 
 
 def _class_call(edge):
