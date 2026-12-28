@@ -25,6 +25,8 @@ M = load('method-handle-call-target-source')
 A = load('assembly-symbol-inventory-source')
 need = M.require
 HEX = re.compile(r'[0-9a-f]{64}')
+FLOAT_PAIR_CTOR = re.compile(r'\(FF(?:\[+(?:[ZBCSIJFD])|\[*L[^;.\[()]+;)\)V')
+FLOAT_CONVERSION = ('java/lang/Float', 'floatValue', '()F')
 KEYS = ('schema', 'ABI', 'pool_bytes', 'row_bytes', 'source_epoch',
         'namespace_token', 'original_method_capacity', 'original_Class_count')
 
@@ -93,12 +95,18 @@ def retain_constructor_targets(previous, model, selection, requests):
         need(len(names) == 1 and names[0] and names[0] not in labels, 'Repeated or missing factory')
         labels.add(names[0])
         binding = request['binding']
+        descriptor = binding['original_member']['descriptor']
+        float_pair = FLOAT_PAIR_CTOR.fullmatch(descriptor) is not None
+        if float_pair:
+            # Both arguments call the same original method. The directory
+            # retains one target even though the adapter emits two calls.
+            need('constructor_unbox' in binding and 'constructor_unboxes' not in binding,
+                 'Expected exactly one shared Float conversion')
         entries = [binding]
         if 'constructor_unbox' in binding:
             entries.append(binding['constructor_unbox'])
         if 'constructor_unboxes' in binding:
             wrappers = binding['constructor_unboxes']
-            descriptor = binding['original_member']['descriptor']
             args = re.findall(r'\[+(?:L[^;]+;|[ZBCSIJFD])|L[^;]+;|[ZI]', descriptor)
             need(len(entries) == 1 and isinstance(wrappers, list) and len(wrappers) == 2
                  and len(args) == 3 and args.count('Z') == args.count('I') == 1
@@ -116,12 +124,15 @@ def retain_constructor_targets(previous, model, selection, requests):
                  and type(cid) is int and 0 <= cid < model['original_Class_count']
                  and type(member['access']) is int and not member['access'] & 0x508,
                  'Expected concrete original instance methods')
+            if float_pair:
+                need(member['access'] & 7 == 1, 'Expected public Float pair targets')
             if index == 0:
                 need(member['name'] == '<init>' and member['descriptor'].endswith(')V'),
                      'Expected a constructor entry')
             else:
-                need((member['owner'], member['name'], member['descriptor']) in (
+                allowed = (FLOAT_CONVERSION,) if float_pair else (
                     ('java/lang/Integer', 'intValue', '()I'), ('java/lang/Boolean', 'booleanValue', '()Z'))
+                need((member['owner'], member['name'], member['descriptor']) in allowed
                     and member['loader'] == 'bootstrap' and member['source_id'] == 'jdk:java.base',
                     'Expected an original wrapper conversion')
             fact = dict(class_id=cid, name=member['name'], descriptor=member['descriptor'],

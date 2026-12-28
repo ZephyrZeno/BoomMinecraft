@@ -202,6 +202,61 @@ class RetainedConstructorBatch(unittest.TestCase):
     def check(self, *requests):
         return R.retain_constructor_targets(self.before, self.model, self.selection, list(requests))
 
+    def float_pair(self, descriptor='(FFLsample/Value;)V'):
+        ctor = self.binding(17, 2, '<init>', descriptor)
+        wrapper = self.binding(23, 3, 'floatValue', '()F')
+        wrapper['original_member'].update(owner='java/lang/Float', loader='bootstrap', source_id='jdk:java.base')
+        ctor['constructor_unbox'] = wrapper
+        return dict(self.request, binding=ctor)
+
+    def test_float_pair_retains_one_shared_conversion(self):
+        first = self.float_pair()
+        second = dict(copy.deepcopy(first), factory_labels=['factory_2'])
+        before = copy.deepcopy((self.selection, self.model, first, second))
+        result = self.check(first, second)
+        self.assertEqual(result, self.check(second, first))
+        self.assertEqual((result['constructors'], result['wrappers'], result['promoted']), ([17], [23], []))
+        self.assertEqual(before, (self.selection, self.model, first, second))
+
+    def test_float_pair_allows_reference_arrays(self):
+        for descriptor in ('(FF[[I)V', '(FF[Ljava/lang/String;)V'):
+            with self.subTest(descriptor=descriptor):
+                self.assertEqual(self.check(self.float_pair(descriptor))['wrappers'], [23])
+
+    def test_float_pair_requires_exact_descriptor(self):
+        for descriptor in ('(FIF)V', '(FFI)V', '(FLsample/Value;F)V', '(FFL;)V', '(FFLsample/Value;I)V'):
+            with self.subTest(descriptor=descriptor):
+                self.assertRaises(ValueError, self.check, self.float_pair(descriptor))
+
+    def test_float_pair_rejects_missing_or_duplicate_target(self):
+        request = self.float_pair()
+        wrapper = request['binding'].pop('constructor_unbox')
+        request['retained_implementation_ids'] = [17]
+        self.assertRaises(ValueError, self.check, request)
+        request['binding']['constructor_unboxes'] = [wrapper, wrapper]
+        request['retained_implementation_ids'] = [17, 23, 23]
+        self.assertRaises(ValueError, self.check, request)
+
+    def test_float_pair_rejects_integer_adapter(self):
+        ctor = self.binding(17, 2, '<init>', '(FFLsample/Value;)V')
+        ctor['constructor_unbox'] = self.request['binding']['constructor_unbox']
+        self.assertRaises(ValueError, self.check, dict(self.request, binding=ctor))
+
+    def test_float_pair_rejects_substituted_or_nonpublic_targets(self):
+        for field, value in (('owner', 'sample/Float'), ('loader', 'app'), ('source_id', 'other'), ('access', 2)):
+            request = self.float_pair()
+            request['binding']['constructor_unbox']['original_member'][field] = value
+            with self.subTest(field=field):
+                self.assertRaises(ValueError, self.check, request)
+        request = self.float_pair()
+        request['binding']['original_member']['access'] = 2
+        self.assertRaises(ValueError, self.check, request)
+
+    def test_float_pair_requires_selected_conversion_body(self):
+        request = self.float_pair()
+        self.selection['selected_function_sha256'].pop('boom_m23_body')
+        self.assertRaises(ValueError, self.check, request)
+
     def test_multiple_factories_share_one_wrapper(self):
         other = copy.deepcopy(self.request)
         other.update(factory_labels=['factory_2'], retained_implementation_ids=[18, 23])
