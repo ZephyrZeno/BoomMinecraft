@@ -8,7 +8,9 @@
 
 翻译器从这次停点识别出偏移 70 至 110 的六个相邻工厂，只有第一个在运行中触发。一次编译生成了六个原版实现的汇编，覆盖 150 条字节码指令。两次汇编的目标文件比对一致，仍有 11 个导入待接入。这六个方法尚未链接或执行。
 
-[依赖分析](../scripts/original-entry-call-batch.py)和[调用检查](../scripts/original-retained-invocations-linked.py)现在能核对终类从唯一直接接口继承的默认方法。[接口解析](../scripts/original-invocation-batch.py)也能为多个同签名抽象声明复现编译器的选择，保留原有接收者分派。扩大批次后已扫描到 665 个方法，当前缺少 `UnboundedMapCodec.xmap` 的虚调用记录。这是构建阶段的问题。1,260 项专项测试和 7,450 项回归测试通过。
+[依赖分析](../scripts/original-entry-call-batch.py)和[调用检查](../scripts/original-retained-invocations-linked.py)现在会沿终类的父类和接口查找唯一的默认方法。不同路径到达同一声明时只计一次，多个接口各有声明时保留分派检查。[接口解析](../scripts/original-invocation-batch.py)也能为多个同签名抽象声明复现编译器的选择，保留原有接收者分派。
+
+重放三次启动记录时，翻译器确认 `UnboundedMapCodec.xmap` 继承了已选入的 `Codec.xmap`。自动分析范围从 665 个方法扩大到 968 个，涉及 2,411 处调用。当前缺少 Netty `Future.cause()` 的接口调用记录。该进展只涉及构建阶段，原生程序和实跑停点未变。1,266 项专项测试和 7,456 项回归测试通过。
 
 ## 附魔台坐标复制与炼药锅回调（v1498）
 

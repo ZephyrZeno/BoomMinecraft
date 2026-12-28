@@ -95,35 +95,63 @@ def _array_clone(sources, caller, edge):
                 label=f"boom_batch_call_{caller['ClassID']}_{edge['constant']}_182")
 
 
-def _final_receiver_default(sources, caller, cls, receiver, parent, ancestor, ref):
-    """Resolve one public default after exhausting the class and Object declarations."""
+def _final_receiver_default(sources, caller, classes, ref):
+    """Prove a single public default after the entire class chain missed."""
+    cls, receiver = classes[0]
+    root, obj = classes[-1]
     loader = cls['origin']['loader']
-    interfaces = getattr(receiver, 'interfaces', ())
-    # Avoid guessing a maximally specific method in a larger interface graph.
-    if (receiver.parent != 'java/lang/Object' or parent['name'] != receiver.parent
-            or parent['origin']['loader'] != 'bootstrap' or getattr(ancestor, 'interfaces', ())
-            or getattr(ancestor, 'parent', None) or receiver.access & 0x611 != 0x11
-            or loader != caller['origin']['loader'] or len(interfaces) != 1
-            or cls.get('interfaces') != interfaces or cls.get('superclass') != receiver.parent):
+    if (root['name'] != 'java/lang/Object' or root['origin']['loader'] != 'bootstrap'
+            or getattr(obj, 'interfaces', ()) or getattr(obj, 'parent', None)
+            or receiver.access & 0x611 != 0x11 or loader != caller['origin']['loader']):
         return None
-    name, = interfaces
-    owner = sources.lookup(loader, name)
-    if (not owner or owner['name'] != name or owner['id'] in (cls['id'], parent['id'])
-            or owner['origin'].get('generated') or owner['origin']['loader'] != loader
-            or owner['access'] & 0x611 != 0x601):
+    pending = []
+    for owner, raw in classes[:-1]:
+        bases = getattr(raw, 'interfaces', ())
+        if (owner.get('interfaces') != bases or owner.get('superclass') != raw.parent
+                or owner['origin'].get('transformed') or len(set(bases)) != len(bases)
+                or (bases and owner['origin']['loader'] != loader)):
+            return None
+        pending.extend((name, False) for name in bases)
+
+    # Diamond paths share a declaration. A second declaring interface, even
+    # an abstract override, needs full method selection before direct binding.
+    seen, active = {}, set()
+    class_ids = {owner['id'] for owner, _ in classes}
+    target = None
+    while pending:
+        name, leaving = pending.pop()
+        if leaving:
+            active.remove(name)
+            continue
+        if name in active:
+            return None
+        if name in seen:
+            continue
+        owner = sources.lookup(loader, name)
+        if (not owner or owner['name'] != name or owner['id'] in class_ids
+                or owner['origin'].get('generated') or owner['origin'].get('transformed')
+                or owner['origin']['loader'] != loader or owner['access'] & 0x611 != 0x601):
+            return None
+        raw = sources.raw(owner)
+        require(raw.name == name and raw.access == owner['access'] and len(raw.methods) == len(owner['method_ids'])
+                and raw.interfaces == owner['interfaces'] and raw.parent == owner['superclass'],
+                'Default interface inventory mismatch')
+        if raw.parent != root['name'] or len(set(raw.interfaces)) != len(raw.interfaces):
+            return None
+        hits = [i for i, m in enumerate(raw.methods)
+                if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
+        require(len(hits) <= 1, 'Multiple matching interface declarations')
+        if hits:
+            if target is not None or raw.methods[hits[0]]['access'] & 0x53f != 1:
+                return None
+            target = owner, hits, 'final_receiver'
+        seen[name] = owner['id']
+        active.add(name)
+        pending.append((name, True))
+        pending.extend((base, False) for base in raw.interfaces)
+    if len(set(seen.values())) != len(seen):
         return None
-    raw = sources.raw(owner)
-    require(raw.name == name and raw.access == owner['access'] and len(raw.methods) == len(owner['method_ids'])
-            and raw.interfaces == owner['interfaces'] and raw.parent == owner['superclass'],
-            'Default interface inventory mismatch')
-    if raw.interfaces or raw.parent != receiver.parent:
-        return None
-    hits = [i for i, m in enumerate(raw.methods)
-            if (m['name'], m['descriptor']) == (ref['name'], ref['descriptor'])]
-    require(len(hits) <= 1, 'Multiple matching interface declarations')
-    if hits and raw.methods[hits[0]]['access'] & 0x53f == 1:
-        return owner, hits, 'final_receiver'
-    return None
+    return target
 
 
 def _final_receiver_parent(sources, caller, raw, cls, ref):
@@ -149,6 +177,7 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
     # receiver rules out overrides along a previously unseen ancestor chain.
     loader, name = cls['origin']['loader'], receiver.parent
     seen = {cls['id']}
+    classes = [(cls, receiver)]
     while name:
         parent = sources.lookup(loader, name)
         if (not parent or parent['name'] != name or parent['id'] in seen
@@ -177,8 +206,9 @@ def _final_receiver_parent(sources, caller, raw, cls, ref):
             return None
         if not receiver.access & 0x10:
             return None
+        classes.append((parent, ancestor))
         if name == 'java/lang/Object':
-            return _final_receiver_default(sources, caller, cls, receiver, parent, ancestor, ref)
+            return _final_receiver_default(sources, caller, classes, ref)
         name = getattr(ancestor, 'parent', None)
     return None
 

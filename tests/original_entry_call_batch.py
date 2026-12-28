@@ -561,6 +561,66 @@ class EntryCalls(unittest.TestCase):
         self.assertEqual(edge['target'], 40)
         self.assertNotIn('default_interface', edge)
 
+    def multiple_interfaces(self):
+        receiver, interface, root = self.final_default_call()
+        record = Fixture()
+        record.name, record.access = 'java/lang/Record', 0x421
+        record.origin['loader'] = 'bootstrap'
+        record.interfaces, record.parent, record.methods = [], root.name, []
+        record.cls.update(id=5, name=record.name, access=record.access, method_ids=[],
+                          interfaces=[], superclass=root.name)
+        peer = copy.deepcopy(interface)
+        peer.name, peer.methods = 'lib/Peer', []
+        peer.cls.update(id=6, name=peer.name, method_ids=[])
+        receiver.parent = receiver.cls['superclass'] = record.name
+        receiver.interfaces = [peer.name, interface.name]
+        receiver.cls['interfaces'] = receiver.interfaces.copy()
+        classes = (self.src, receiver, record, root, interface, peer)
+        self.src.lookup = lambda loader, name: next((r.cls for r in classes if r.name == name), None)
+        self.src.raw = lambda cls: next(r for r in classes if r.cls is cls)
+        return receiver, record, interface, peer
+
+    def test_default_graph_resolves_one_declaration_across_record_and_interfaces(self):
+        receiver, _, interface, peer = self.multiple_interfaces()
+        for parents in ([peer.name, interface.name], [interface.name, peer.name]):
+            receiver.interfaces = receiver.cls['interfaces'] = parents
+            edge, = self.discover()['calls']
+            self.assertEqual((edge['final_receiver'], edge['default_interface'], edge['target']), (3, 2, 20))
+
+    def test_default_graph_keeps_shared_and_indirect_declarations(self):
+        receiver, _, interface, peer = self.multiple_interfaces()
+        peer.interfaces = peer.cls['interfaces'] = [interface.name]
+        self.assertEqual(self.discover()['calls'][0]['target'], 20)
+        receiver.interfaces = receiver.cls['interfaces'] = [peer.name]
+        self.assertEqual(self.discover()['calls'][0]['target'], 20)
+
+    def test_default_graph_rejects_conflicting_or_abstract_peer(self):
+        _, _, interface, peer = self.multiple_interfaces()
+        peer.cls['method_ids'] = [60]
+        for access in (1, 0x401):
+            peer.methods = [dict(interface.methods[0], access=access)]
+            self.assertNotIn('target', self.discover()['calls'][0])
+
+    def test_default_graph_cannot_hide_a_class_override(self):
+        _, record, interface, _ = self.multiple_interfaces()
+        record.methods, record.bodies = interface.methods, interface.bodies
+        record.cls['method_ids'] = [50]
+        edge, = self.discover()['calls']
+        self.assertEqual((edge['defining_class'], edge['target']), (5, 50))
+        self.assertNotIn('default_interface', edge)
+
+    def test_default_graph_rejects_cycle_and_incomplete_ancestry(self):
+        receiver, record, interface, peer = self.multiple_interfaces()
+        peer.interfaces = peer.cls['interfaces'] = [interface.name]
+        interface.interfaces = interface.cls['interfaces'] = [peer.name]
+        self.assertNotIn('target', self.discover()['calls'][0])
+        interface.interfaces = interface.cls['interfaces'] = []
+        record.cls['interfaces'] = [peer.name]
+        self.assertNotIn('target', self.discover()['calls'][0])
+        record.cls['interfaces'] = []
+        receiver.interfaces = receiver.cls['interfaces'] = [interface.name, interface.name]
+        self.assertNotIn('target', self.discover()['calls'][0])
+
     def test_external_final_receiver_uses_its_parent_and_not_the_callers(self):
         receiver, base = self.external_receiver()
         base.access = base.cls['access'] = 0x421

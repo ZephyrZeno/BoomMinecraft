@@ -126,7 +126,7 @@ def selected_calls(sources, previous, methods, edges, provided):
         require(owner['method_ids'].count(target) == 1, 'Ambiguous direct target')
         decl, declaring, body = BATCH._method(sources, owner, owner['method_ids'].index(target), selected)
         # A class Methodref can resolve to a default on an interface. _resolve
-        # has rechecked the final receiver, Object and the sole interface.
+        # has rechecked the final receiver, its ancestors and the unique declaration.
         default = op['opcode'] == 182 and 'default_interface' in actual
         if default:
             require(not interface and actual['default_interface'] == owner['id'] != actual['final_receiver']

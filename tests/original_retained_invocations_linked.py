@@ -191,6 +191,17 @@ class SelectedCalls(unittest.TestCase):
         self.sources.lookup = lambda loader, name: next(c for c in self.classes.values() if c['name'] == name)
         self.edge.update(final_receiver=7, default_interface=4)
 
+    def test_default_graph_rechecks_inherited_default_through_another_interface(self):
+        self.inherited_default()
+        self.classes[8] = dict(self.classes[4], id=8, name='j/Child', method_ids=[], interfaces=['j/Value'])
+        self.raw[8] = deepcopy(self.raw[4])
+        self.raw[8].name, self.raw[8].methods, self.raw[8].interfaces = 'j/Child', [], ['j/Value']
+        self.classes[7]['interfaces'] = self.raw[7].interfaces = ['j/Child']
+        self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
+        self.raw[8].methods = self.raw[4].methods
+        self.classes[8]['method_ids'] = [40]
+        self.assertRaises(ValueError, self.check)
+
     def test_default_on_final_class_rechecks_selected_body_and_provider(self):
         self.inherited_default()
         self.assertEqual(self.check(), [dict(caller=5, PC=1, end_PC=4, label='boom_m23')])
