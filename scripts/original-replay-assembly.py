@@ -320,6 +320,40 @@ def _assemble(replay, sources, *, assembler, work, known, diagnostics, artifact,
                 actual_graph_installed=False, linked=False, executed=False, full_game_ready=False)
 
 
+def _entry_demand(result):
+    route, demand = result['route'], result['demand']
+    original = route['request']
+    require(original['verified'] and original['compiler_requests'] and not original['dispatch_rows_pruned']
+            and not original['linked'] and not original['executed']
+            and (original['actual_build'], original['actual_PE'], original['entry']) ==
+            (demand['actual_build'], demand['actual_PE'], demand['entry']) ==
+            (route['stop']['actual_build'], route['stop']['actual_PE'], route['stop']['actual_observation'])
+            and demand['compiler_requests'][:len(original['compiler_requests'])] == original['compiler_requests']
+            and demand['calls'][:len(original['calls'])] == original['calls'],
+            'Class preparation changed the observed entry')
+    return _demand_ids(demand, result['batch'])
+
+
+def reuse_entry(result, machine_ref, *, known, diagnostics, artifact, checked, read_coff):
+    """Recheck a virtual hit against its pinned archive and the current image's providers."""
+    hit = result['compilation']
+    require(result['route']['kind'] == 'bytecode' and hit and hit.get('virtual_site')
+            and hit['compiler_invocations'] == 0, 'Expected a virtual entry cache hit')
+    wanted = _entry_demand(result)
+    machine = json.loads(checked(machine_ref).read_bytes())
+    require(machine['qualified_source'] == hit['source'], 'Objects belong to a different replay')
+    replay = json.loads(checked(hit['source']).read_bytes())
+    plan = json.loads(checked(replay['plan']).read_bytes())
+    require(machine['plan'] == plan and replay['prefetched_method_ids'] == plan['prefetched_method_ids']
+            and not replay['linked'] and not replay['executed'], 'Changed prefetch plan')
+    report = json.loads(checked(replay['report']).read_bytes())
+    selected = virtual_objects(result['batch'], hit, plan, replay, [report], machine,
+                               known=known, diagnostics=diagnostics, artifact=artifact,
+                               checked=checked, read_coff=read_coff)
+    require(selected['reused_method_ids'] == wanted, 'Different entry demand')
+    return selected
+
+
 def assemble_entry(result, *, assembler, work, known, diagnostics, artifact, checked, read_coff,
                    progress=None):
     """Pair a fresh compiler result, keeping lookahead providers out of the demand set."""
@@ -330,17 +364,7 @@ def assemble_entry(result, *, assembler, work, known, diagnostics, artifact, che
     rows = json.loads(Path(checked(requests)).read_bytes())
     require(rows and rows == batch['compiler_requests'], 'Compiler request file differs from entry plan')
     if route['kind'] == 'bytecode':
-        demand = result['demand']
-        original = route['request']
-        require(original['verified'] and original['compiler_requests'] and not original['dispatch_rows_pruned']
-                and not original['linked'] and not original['executed']
-                and (original['actual_build'], original['actual_PE'], original['entry']) ==
-                (demand['actual_build'], demand['actual_PE'], demand['entry']) ==
-                (route['stop']['actual_build'], route['stop']['actual_PE'], route['stop']['actual_observation'])
-                and demand['compiler_requests'][:len(original['compiler_requests'])] == original['compiler_requests']
-                and demand['calls'][:len(original['calls'])] == original['calls'],
-                'Class preparation changed the observed entry')
-        wanted = _demand_ids(demand, batch)
+        wanted = _entry_demand(result)
     reports = [json.loads(Path(checked(report)).read_bytes())]
     replay = compiled['candidate']
     _match_requests(rows, {m['UID']: m for m in replay['original_methods']})

@@ -279,6 +279,67 @@ class ReplayAssembly(TestCase):
                                  known={'missing'}, diagnostics={'boom_m37', 'pending'},
                                  artifact=artifact, checked=checked, read_coff=self.coff)
 
+    def pin(self, name, value):
+        path = self.root / (name + '.json')
+        path.write_text(json.dumps(value))
+        return artifact(path)
+
+    def cached_entry(self, count=1):
+        request, hit, plan, machine = self.virtual_inputs(count)
+        report = dict(self.reports[0], methods=[r['methods'][0] for r in self.reports],
+                      requests=3, assembly_emitted=3)
+        replay = dict(self.replay, plan=self.pin('plan', plan), report=self.pin('report', report),
+                      prefetched_method_ids=plan['prefetched_method_ids'], linked=False, executed=False)
+        hit['source'] = self.pin('source', replay)
+        machine.update(qualified_source=hit['source'], plan=plan)
+        demand = dict(request, compiler_requests=request['compiler_requests'][:count])
+        stop = dict(actual_build='next', actual_PE='next image', actual_observation='later')
+        route = dict(kind='bytecode', request=dict(demand, compiler_requests=demand['compiler_requests'][:1]),
+                     stop=stop)
+        return dict(route=route, demand=demand, batch=request, compilation=hit), self.pin('machine', machine)
+
+    def reuse_entry(self, result, machine):
+        return M.reuse_entry(result, machine, known={'missing'}, diagnostics={'boom_m37', 'pending'},
+                             artifact=artifact, checked=checked, read_coff=self.coff)
+
+    def test_pinned_entry_rechecks_only_current_objects(self):
+        entry, machine = self.cached_entry()
+        with mock.patch.object(M, '_run') as assembler:
+            selected = self.reuse_entry(entry, machine)
+            assembler.assert_not_called()
+        self.assertEqual(selected['reused_method_ids'], [90])
+        self.assertEqual(selected['prefetched_method_ids'], [37])
+        self.assertEqual(selected['available_imports'], ['missing'])
+        self.assertEqual(selected['assembler_invocations'], 0)
+
+    def test_pinned_entry_keeps_class_dependencies_in_demand(self):
+        selected = self.reuse_entry(*self.cached_entry(2))
+        self.assertEqual(selected['reused_method_ids'], [90, 37])
+        self.assertEqual(selected['diagnostic_imports'], ['pending'])
+
+    def test_pinned_entry_rejects_a_different_replay_or_plan(self):
+        entry, ref = self.cached_entry()
+        machine = json.loads(checked(ref).read_bytes())
+        for edit in (dict(qualified_source='different'), dict(plan={})):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                self.reuse_entry(entry, self.pin('other', dict(machine, **edit)))
+
+    def test_pinned_entry_rejects_a_changed_observation(self):
+        entry, ref = self.cached_entry()
+        entry['route']['stop']['actual_observation'] = 'other'
+        with self.assertRaisesRegex(ValueError, 'observed entry'):
+            self.reuse_entry(entry, ref)
+
+    def test_pinned_entry_rechecks_archive_bytes(self):
+        entry, ref = self.cached_entry()
+        for name in ('machine', 'source', 'plan', 'report'):
+            path = self.root / (name + '.json')
+            data = path.read_bytes()
+            path.write_bytes(b'{}')
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Different bytes'):
+                self.reuse_entry(entry, ref)
+            path.write_bytes(data)
+
     def test_virtual_only_admits_the_current_demand(self):
         result = self.virtual(*self.virtual_inputs())
         self.assertEqual(result['reused_method_ids'], [90])

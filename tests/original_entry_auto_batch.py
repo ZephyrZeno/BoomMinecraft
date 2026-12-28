@@ -1838,15 +1838,18 @@ class SelectedCalleeLookahead(unittest.TestCase):
 
 
 class EntryObjects(unittest.TestCase):
-    def run_entry(self, compiled):
-        result = dict(route=dict(kind='bytecode'), batch=dict(compiler_requests=[dict(method_id=3)]),
+    def run_entry(self, compiled, *, machine=None, kind='bytecode'):
+        result = dict(route=dict(kind=kind), batch=dict(compiler_requests=[dict(method_id=3)]),
                       compilation=compiled)
         with patch.object(M, 'compile_entry', return_value=result) as compile_entry, patch.object(M, '_load') as load:
             self.assemble = load.return_value.assemble_entry
             self.assemble.return_value = dict(machine='paired', demand_objects='current')
+            self.reuse = load.return_value.reuse_entry
+            self.reuse.return_value = 'rechecked'
             actual = M.compile_entry_objects(None, None, {}, None, None, None, compiler='tool', workers=1,
                                              assembler='ml64', object_work='output', known={'provider'},
-                                             diagnostics={'stop'}, artifact=None, checked=None, read_coff=None)
+                                             diagnostics={'stop'}, artifact=None, checked=None, read_coff=None,
+                                             prefetched_machine=machine)
             compile_entry.assert_called_once()
             self.assertEqual(compile_entry.call_args.kwargs, dict(compiler='tool', workers=1))
         return actual
@@ -1872,6 +1875,29 @@ class EntryObjects(unittest.TestCase):
     def test_incomplete_cache_hit_cannot_skip_assembly(self):
         with self.assertRaisesRegex(ValueError, 'Partial entry cache'):
             self.run_entry(dict(compiler_invocations=0, reused_method_ids=[4]))
+
+    def test_virtual_hit_uses_pinned_objects_without_assembly(self):
+        hit = dict(compiler_invocations=0, reused_method_ids=[3], virtual_site=dict(target=3))
+        result = self.run_entry(hit, machine='archive')
+        self.assemble.assert_not_called()
+        self.reuse.assert_called_once()
+        self.assertEqual(self.reuse.call_args.args[1], 'archive')
+        self.assertEqual(self.reuse.call_args.kwargs['known'], {'provider'})
+        self.assertIsNone(result['machine'])
+        self.assertEqual((result['demand_objects'], result['reused_machine']), ('rechecked', 'archive'))
+
+    def test_machine_does_not_override_a_cache_miss(self):
+        result = self.run_entry(dict(compiler_invocations=1, reused_method_ids=[]), machine='archive')
+        self.reuse.assert_not_called()
+        self.assemble.assert_called_once()
+        self.assertEqual(result['machine'], 'paired')
+
+    def test_callback_does_not_consume_virtual_archive(self):
+        hit = dict(compiler_invocations=0, reused_method_ids=[3])
+        result = self.run_entry(hit, machine='archive', kind='static-lambda')
+        self.reuse.assert_not_called()
+        self.assemble.assert_not_called()
+        self.assertIsNone(result['demand_objects'])
 
 
 class RetainedDependencies(unittest.TestCase):
@@ -2121,6 +2147,7 @@ class VirtualReuse(unittest.TestCase):
             else:
                 fresh.assert_not_called()
                 self.assertIs(result['compilation'], hit)
+                self.assertEqual(result['demand']['compiler_requests'], route['request']['compiler_requests'])
 
     def test_hit_keeps_current_request_and_skips_compiler(self):
         self.compile(dict(compiler_invocations=0, reused_method_ids=[12]))

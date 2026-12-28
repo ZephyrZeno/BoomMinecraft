@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 无账号服务端已通过 Guava 的 `ImmutableList.Builder.add`，重生锚初始化时停在 `Vec3i.above(int)`。
+[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 无账号服务端已通过重生锚初始化，当前停在蜡烛方块的亮度回调创建阶段。
 
 ## 文档
 

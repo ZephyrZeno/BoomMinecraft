@@ -1912,7 +1912,7 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
         hit = lookahead.reuse(diag, dict(route, request=batch), prefetch, compiler=compiler, lock=lock,
                               jdk=jdk, ir=ir, classes=classes, read_class=read_class, selection=selection)
         if hit is not None:
-            return dict(route=route, batch=batch, compilation=hit)
+            return dict(route=route, demand=request, batch=batch, compilation=hit)
     compiled = diag.REPLAY.compile_batch(route['stop'], batch, compiler=compiler, lock=lock, jdk=jdk, ir=ir,
                                          work=work, classes=classes, read_class=read_class, workers=workers,
                                          max_methods=max_methods)
@@ -1921,11 +1921,12 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
 
 def compile_entry_objects(sources, selection, runs, owner, assembly, read_class, *,
                           assembler, object_work, known, diagnostics, artifact, checked, read_coff,
-                          progress=None, **options):
-    """Compile the observed entry and pair its fresh assembly in one launch step.
+                          progress=None, prefetched_machine=None, **options):
+    """Compile or reuse the observed entry and qualify objects in one launch step.
 
-    Reuse hits keep their existing proof and object selection path. A native
-    stop or factory without Java Code has no new assembler input.
+    On a virtual hit, an optional pinned machine receipt supplies paired
+    objects for the current demand only. Source-only hits and callbacks
+    retain their separate admission paths.
     """
     result = compile_entry(sources, selection, runs, owner, assembly, read_class, **options)
     compiled = result['compilation']
@@ -1934,6 +1935,11 @@ def compile_entry_objects(sources, selection, runs, owner, assembly, read_class,
     if compiled.get('reused_method_ids'):
         require(compiled['compiler_invocations'] == 0 and compiled['reused_method_ids'] ==
                 [row['method_id'] for row in result['batch']['compiler_requests']], 'Partial entry cache hit')
+        if prefetched_machine is not None and result['route']['kind'] == 'bytecode':
+            pairing = _load('original-replay-assembly')
+            selected = pairing.reuse_entry(result, prefetched_machine, known=known, diagnostics=diagnostics,
+                                            artifact=artifact, checked=checked, read_coff=read_coff)
+            return dict(result, machine=None, demand_objects=selected, reused_machine=prefetched_machine)
         return dict(result, machine=None, demand_objects=None)
     pairing = _load('original-replay-assembly')
     objects = pairing.assemble_entry(result, assembler=assembler, work=object_work,
