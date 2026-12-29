@@ -65,12 +65,15 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 | [对象复核](../scripts/boom-aot-metadata.py) | 对更新的组件分别汇编两次。[读取 COFF 数据和重定位](../scripts/boom-aot-tables.py)，核实类型布局、旧接收者、新回调目标和根目录，再核对完整的拟链接对象清单。 |
 | [重新链接](../scripts/boom-aot-relink.py) | 复核每个替换对象和新增对象，保留原入口及最后一个栈保护对象。若有配套的运行时构建记录，按需[刷新汇编堆](../scripts/boom-aot-heap.py)。 |
 | [方法依赖](../scripts/boom-aot-method-demand.py) | 用本次执行的诊断定位原始方法。在同一个无窗口编译进程中逐批补齐原版服务端及其随附库的方法。每批独立汇编两次，核对原始 Code、机器码与符号归属。 |
+| [方法缓存](../scripts/boom-aot-demand-cache.py) | 按映像、运行时、诊断表、停点、编译工具和输入区分批次。复用前重新核对原始类、编译报告、汇编和两份 COFF 对象。实际链接依赖由当前映像重新计算。 |
 | [调用入口](../scripts/boom-aot-demand-adapters.py) | 从调用者的字节码位置和对象导入重建虚调用、接口调用及数组克隆。保留完整接收者表，复用已安装的表，分别生成调用代码、约束和新增表。 |
 | [隐式依赖](../scripts/boom-aot-demand-implicit.py) | 核对声明类、静态字段访问、对象分配和初始化顺序。由两份对象的实际调用指令和原始常量池定位动态调用目标。目标方法可预编译，工厂及捕获参数仍须另行适配。 |
 | [类存储](../scripts/boom-aot-demand-storage.py) | 从已链接对象的源文件和原始类声明恢复静态字段，核对类描述符、初始化表、垃圾回收根与保留的代码。生成对象时预留 2 GiB。 |
 | [初始化入口](../scripts/boom-aot-demand-initializers.py) | 核对依赖顺序和常量赋值，补上异常检查。将初始化入口与对应的原始方法体配对，统计候选对象合并后的缺失符号。 |
 
-普通方法停点的 `feedback.json` 在 `expansion` 中记录每轮回执。每轮重新核对所有候选方法，用最新一轮的调用入口和所有已生成方法统计依赖。各轮调用入口会覆盖相同符号，不能叠加链接。默认最多扩展 8 批、请求 512 个额外方法。达到上限或可用空间低于 1.25 GiB 时，`boundary` 保留尚未请求的方法。未解决的导入和仍指向诊断入口的调用分开记录。
+同一开发启动再次到达相同的普通方法停点时，BoomAOT 自动从 `.boom/boom-aot/method-replay` 选择可验证的方法数最多的记录。缓存只保存原始编译结果和对象引用。若原有文件缺失或变动，工具会尝试其他批次或重新编译。系统类按需从锁定的 JDK 目录提取到本次编译输入，核对模块、类名、原始字节摘要和方法体，不启动 JVM。原生声明仍需接入汇编运行时。
+
+`feedback.json` 的 `previous_cache` 和 `reused_methods` 记录复用来源和数量，`checkpoint` 指向下次可用的记录。普通方法停点的 `feedback.json` 在 `expansion` 中记录每轮回执。每轮重新核对所有候选方法，用最新一轮的调用入口和所有已生成方法统计依赖。各轮调用入口会覆盖相同符号，不能叠加链接。默认最多扩展 8 批、请求 512 个额外方法。达到上限或可用空间低于 1.25 GiB 时，`boundary` 保留尚未请求的方法。未解决的导入和仍指向诊断入口的调用分开记录。
 
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 

@@ -35,8 +35,31 @@ def closure(blocked, uid, limit):
     return selected, boundary
 
 
-def request_rows(sources, wanted, *, include_libraries=False):
-    """Only read pinned server inputs. Keep native, abstract and out-of-scope targets pending."""
+def stage_system_class(output, cls, catalog, blob):
+    """Give Rust the exact system class at its catalog-relative path, independent of any JVM."""
+    origin = cls['origin']
+    module = origin['source_id'].removeprefix('jdk:')
+    binary = cls['name'].replace('/', '.')
+    parts = [module, *cls['name'].split('/')]
+    require(origin['source_id'] == 'jdk:' + module and origin['binary_name'] == binary
+            and catalog['classes'].get(binary) == origin and catalog['mode'] == 'resolved_system_classes'
+            and origin['jar_entry'] == '/'.join(parts) + '.class'
+            and all(part and part not in ('.', '..') and not part.endswith((' ', '.'))
+                    and not any(c in part for c in '\\<>:"|?*/') for part in parts)
+            and sha256(blob).hexdigest() == origin['sha256'], 'Different JDK class, module or file layout')
+    path = output / 'image' / origin['jar_entry']
+    require(path.is_absolute() and path.resolve() == path, 'Unexpected staged JDK class path')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        with path.open('xb') as stream:
+            stream.write(blob)
+    ref = artifact(path)
+    require(ref['digest']['sha256'] == origin['sha256'], 'Changed staged JDK class')
+    return ref
+
+
+def request_rows(sources, wanted, *, include_libraries=False, jdk_root=None):
+    """Read pinned class inputs and keep native, abstract and out-of-scope targets pending."""
     found, skipped, paths = {}, {}, {}
     required = set(wanted)
     require(len(required) == len(wanted) and all(type(n) is int and n >= 0 for n in required),
@@ -49,12 +72,17 @@ def request_rows(sources, wanted, *, include_libraries=False):
         source = origin['source_id']
         library = source.startswith('server/libraries/') and source.endswith('.jar')
         require(keys.isdisjoint(found) and keys.isdisjoint(skipped), 'Duplicated method ownership')
-        if origin.get('generated') or origin.get('transformed') or (source != B.SERVER and not (include_libraries and library)):
+        system = source.startswith('jdk:') and jdk_root is not None
+        allowed = source == B.SERVER or (include_libraries and (library or system))
+        if origin.get('generated') or origin.get('transformed') or not allowed:
             skipped.update({n: 'outside_server_inputs' for n in keys})
             continue
-        require(source in sources.archive_records, 'Missing pinned server input')
-        paths[source] = sources.archive_records[source]
         blob = sources.files.read(cls)
+        if system:
+            paths[origin['jar_entry']] = stage_system_class(jdk_root, cls, sources.catalog, blob)
+        else:
+            require(source in sources.archive_records, 'Missing pinned server input')
+            paths[source] = sources.archive_records[source]
         require(sha256(blob).hexdigest() == origin['sha256'], 'Different class in dependency walk')
         raw = B.REPLAY.RAW.Source(blob)
         require(raw.name == cls['name'] and raw.access == cls['access'], 'Different original method owner')
@@ -118,7 +146,7 @@ def finalize(output, build, banks, sources, storage, dispatch_ref, session, ml, 
     if extra:
         folder = output / 'initializer-bodies'
         folder.mkdir()
-        rows, skipped, archives = request_rows(sources, [r['method_id'] for r in extra], include_libraries=True)
+        rows, skipped, archives = request_rows(sources, [r['method_id'] for r in extra], include_libraries=True, jdk_root=output)
         require(rows == [r for r in extra if r['method_id'] not in skipped]
                 and all(r['name'] == '<clinit>' and r['descriptor'] == '()V' for r in rows),
                 'Different final initializer requests')
@@ -137,14 +165,16 @@ def finalize(output, build, banks, sources, storage, dispatch_ref, session, ml, 
     return dict(storage=storage, prefetch=prefetch, initializers=result, methods=len(methods), **B.FLAGS)
 
 
-def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *, max_batches=8, budget=512):
+def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *, max_batches=8, budget=512,
+           restored=()):
     """Recheck all accumulated callers against the installed image after each independent batch."""
     require(type(max_batches) is int and max_batches > 0 and type(budget) is int and budget > 0,
             'Invalid dispatch expansion limits')
     adapters = B._load('boom-aot-demand-adapters')
     implicit = B._load('boom-aot-demand-implicit')
-    groups = [(root, pairs)]
-    methods, units = root['original_methods'].copy(), pairs['units'].copy()
+    groups = [(root, pairs), *restored]
+    methods = [m for source, _ in groups for m in source['original_methods']]
+    units = [u for _, machine in groups for u in machine['units']]
     attempted = {m['UID'] for m in methods}
     batches, steps = [], []
     context = adapters.context(build, inventory, sources, ml)
@@ -152,7 +182,7 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
         index = len(batches)
         folder = output / f'dispatch-{index:03d}'
         folder.mkdir()
-        if index:
+        if index or restored:
             known, stubs = providers(build, banks, units)
             pairs = dict(B.ASM.classify(units, known, stubs), units=units)
         dispatch = adapters.prepare(folder, build, sources, context, methods, pairs, banks, ml)
@@ -179,7 +209,7 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
             break
         path = output / f'targets-{index:03d}'
         path.mkdir()
-        rows, skipped, archives = request_rows(sources, wanted, include_libraries=True)
+        rows, skipped, archives = request_rows(sources, wanted, include_libraries=True, jdk_root=output)
         require(all(pinned.get(r['method_id'], r) == r for r in rows), 'Different implicit method source')
         record = dict(requested=wanted, requests=rows, archives=archives, adapters=ref,
                       skipped={str(k): reason for k, reason in skipped.items()}, **B.FLAGS)
@@ -241,20 +271,32 @@ def compile_methods(output, build, fields, change, sources_type, diagnostics):
     output.mkdir()
     local_lock, local_jdk = B.replay_manifests(lock, jdk, B.PAIR.ROOT, output)
     sources = sources_type(inventory)
-    pairs = expansion = None
+    cache = B._load('boom-aot-demand-cache')
+    key = cache.identity(build, fields, change, inputs, translation['inventory'])
+    pairs = expansion = previous_cache = checkpoint = None
+    records, previous_groups = [], []
     try:
         rows, skipped, archives = request_rows(sources, wanted)
         require(not skipped and rows[0]['class_id'] == cid, 'Wrong registered server method stop')
+        hit = cache.resume(key, sources, inputs, inventory, rows)
+        if hit:
+            previous_cache, records, previous_groups = hit
+            print('validated cached methods', cache.inventory_of(records), flush=True)
         with REPLAY.ReplayStream(work=output / 'compiler', compiler=checked(tool), lock=checked(local_lock),
                                  jdk=checked(local_jdk), ir=checked(ir).parent, classes=sources.classes,
                                  read_class=sources.files.read, workers=1) as session:
-            replay, paired, artifacts = emit(output, session, ml, inventory, rows)
+            if previous_groups:
+                replay, paired = previous_groups[0]
+                artifacts = records[0]['artifacts']
+            else:
+                replay, paired, artifacts = emit(output, session, ml, inventory, rows)
             if paired:
                 units = paired['units']
                 known, stubs = providers(build, banks, units)
                 pairs = dict(paired, **B.ASM.classify(units, known, stubs), bytes=paired['Code_bytes'])
                 if not replay['failed_methods']:
-                    expansion = extend(output, build, banks, sources, inventory, session, ml, replay, pairs)
+                    expansion = extend(output, build, banks, sources, inventory, session, ml, replay, pairs,
+                                       restored=previous_groups[1:])
     finally:
         sources.close()
     if expansion:
@@ -266,7 +308,13 @@ def compile_methods(output, build, fields, change, sources_type, diagnostics):
                 checked(ref)
     for ref in [*inputs, local_lock, local_jdk, inventory['blocked'], *archives.values(), *artifacts]:
         checked(ref)
+    if expansion:
+        first = dict(artifacts=artifacts, paired=pairs)
+        fresh = list(cache.groups(first, expansion, expansion['classes']))
+        checkpoint = cache.store(key, [fresh[0], *records[1:], *fresh[1:]])
     return dict(status='method_dependencies_paired' if pairs else 'method_replay_blocked', method=uid, requests=rows,
                 installed=installed, boundary=boundary, dependencies=[blocked[key] for key in wanted],
                 inputs=inputs, manifests=[local_lock, local_jdk], inventory=translation['inventory'],
-                artifacts=artifacts, replay=replay, paired=pairs, expansion=expansion, **B.FLAGS)
+                artifacts=artifacts, replay=replay, paired=pairs, expansion=expansion,
+                previous_cache=previous_cache, reused_methods=cache.inventory_of(records) if records else 0,
+                checkpoint=checkpoint, **B.FLAGS)

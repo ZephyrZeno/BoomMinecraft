@@ -18,6 +18,7 @@ I = P.B._load('boom-aot-increment')
 DEMAND = P.B._load('boom-aot-method-demand')
 ADAPTERS = P.B._load('boom-aot-demand-adapters')
 IMPLICIT = P.B._load('boom-aot-demand-implicit')
+CACHE = P.B._load('boom-aot-demand-cache')
 
 
 class FollowUp(unittest.TestCase):
@@ -230,6 +231,91 @@ class ImplicitTargets(unittest.TestCase):
                 DEMAND.extend(Path(scratch), None, None, None, None, None, None,
                               dict(original_methods=[dict(UID=5)]), dict(units=[], available_imports=[]))
             compiler.assert_not_called()
+
+
+class MethodCheckpoint(unittest.TestCase):
+    def setUp(self):
+        root = CACHE.B.PAIR.ROOT
+        if root.is_dir():
+            folder = tempfile.TemporaryDirectory(dir=root)
+            self.path = Path(folder.name)
+            directory = CACHE.directory
+            redirect = patch.object(CACHE, 'directory', side_effect=lambda key: self.path / directory(key).name)
+        else:
+            folder = tempfile.TemporaryDirectory()
+            self.path = Path(folder.name).resolve() / '.boom'
+            self.path.mkdir()
+            redirect = patch.object(CACHE.B.PAIR, 'ROOT', self.path)
+        self.addCleanup(folder.cleanup)
+        redirect.start()
+        self.addCleanup(redirect.stop)
+        self.rows = [{'method_id': 1}]
+        request = CACHE.B.write(self.path / 'requests.json', self.rows)
+        self.key = dict(program='test')
+        self.first = dict(units=[dict(UID=1)], artifacts=[request])
+        self.second = dict(units=[dict(UID=2)], artifacts=[])
+        self.results = (dict(failed_methods=[]), {})
+
+    def test_identity_binds_stop_runtime_and_compiler(self):
+        inputs = [dict(digest={'sha256': n}) for n in 'abcdefgh']
+        build = dict(zip(('EXE', 'runtime', 'current_link_map', 'callback_audit'), inputs))
+        change = dict(object=inputs[4])
+
+        def key(stop=4, tools=inputs):
+            return CACHE.directory(CACHE.identity(build, [stop], change, tools, inputs[5]))
+
+        expected = key()
+        self.assertNotEqual(expected, key(stop=5))
+        self.assertNotEqual(expected, key(tools=inputs[:-1]))
+        build['runtime'] = inputs[6]
+        self.assertNotEqual(expected, key())
+
+    def test_growth_reuses_groups_and_keeps_the_largest_valid_checkpoint(self):
+        a = CACHE.store(self.key, [self.first])
+        b = CACHE.store(self.key, [self.first, self.second])
+        self.assertEqual(CACHE.read(a)['groups'][0], CACHE.read(b)['groups'][0])
+        self.assertEqual(len(list(CACHE.directory(self.key).glob('group-*.json'))), 2)
+        with patch.object(CACHE, 'restore', return_value=self.results):
+            self.assertEqual(CACHE.resume(self.key, None, [], {}, self.rows)[0], b)
+            self.assertIsNone(CACHE.resume(self.key, None, [], {}, [{'method_id': 5}]))
+            self.assertIsNone(CACHE.resume(dict(program='other'), None, [], {}, self.rows))
+
+    def test_changed_group_falls_back_to_the_previous_checkpoint(self):
+        a = CACHE.store(self.key, [self.first])
+        b = CACHE.store(self.key, [self.first, self.second])
+        Path(CACHE.read(b)['groups'][1]['path']).write_bytes(b'{}')
+        with patch.object(CACHE, 'restore', return_value=self.results):
+            self.assertEqual(CACHE.resume(self.key, None, [], {}, self.rows)[0], a)
+        with patch.object(CACHE, 'restore', side_effect=ValueError('changed COFF')):
+            self.assertIsNone(CACHE.resume(self.key, None, [], {}, self.rows))
+
+    def test_repeated_method_cannot_supply_an_object_twice(self):
+        with self.assertRaises(ValueError):
+            CACHE.store(self.key, [self.first, self.first])
+
+    def test_staged_system_class_must_match_catalog_and_bytes(self):
+        blob = b'example'
+        origin = dict(source_id='jdk:java.base', binary_name='java.lang.Example',
+                      jar_entry='java.base/java/lang/Example.class', sha256=DEMAND.sha256(blob).hexdigest())
+        catalog = dict(mode='resolved_system_classes', classes={origin['binary_name']: origin.copy()})
+        cls = dict(name='java/lang/Example', origin=origin)
+        ref = DEMAND.stage_system_class(self.path, cls, catalog, blob)
+        self.assertEqual(Path(ref['path']).read_bytes(), blob)
+        self.assertEqual(DEMAND.stage_system_class(self.path, cls, catalog, blob), ref)
+        with self.assertRaises(ValueError):
+            DEMAND.stage_system_class(self.path, cls, catalog, blob + b'x')
+        Path(ref['path']).write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            DEMAND.stage_system_class(self.path, cls, catalog, blob)
+
+    def test_malformed_catalog_path_rejected_before_staging(self):
+        for name in ('../escape', 'java/./Example', 'java//Example', 'a:b', r'x\y'):
+            unit = dict(source_id='jdk:java.base', binary_name=name.replace('/', '.'),
+                        jar_entry='java.base/' + name + '.class', sha256=DEMAND.sha256(b'x').hexdigest())
+            catalog = dict(mode='resolved_system_classes', classes={unit['binary_name']: unit})
+            with self.assertRaises(ValueError):
+                DEMAND.stage_system_class(self.path, dict(name=name, origin=unit), catalog, b'x')
+        self.assertFalse((self.path / 'image').exists())
 
 
 class ResourceBinding(unittest.TestCase):
