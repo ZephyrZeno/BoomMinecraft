@@ -295,6 +295,8 @@ def class_directory(image, symbols, count):
 
 def guard_inputs(result, parent, guards, closure):
     """An incremental image retains the original entry contract and has a newer physical parent."""
+    if 'ordinary_audit' in result:
+        return B._load('boom-aot-ordinary-image').guard_inputs(result, parent, guards, closure, guard_inputs)
     if 'demand_audit' in result:
         return B._load('boom-aot-demand-image').guard_inputs(result, parent, guards, closure, guard_inputs)
     if 'callback_audit' not in result:
@@ -328,8 +330,9 @@ def verify(candidate, folder):
     origin, heap_inputs = result, []
     if 'heap_transition' in result:
         origin, heap_inputs = B._load('boom-aot-heap').validate(result)
-    if 'demand_audit' in result:
-        require('heap_transition' not in result and 'callback_audit' not in result,
+    if 'demand_audit' in result or 'ordinary_audit' in result:
+        require('heap_transition' not in result and 'callback_audit' not in result
+                and ('demand_audit' in result) != ('ordinary_audit' in result),
                 'Ambiguous development image generation')
         # The demand audit validates the full heap transition against the original runtime below.
         expected_runtime = read(result['previous_build'])['runtime']

@@ -112,6 +112,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 [栈帧和分派目录](../scripts/boom-aot-ordinary-directories.py)根据上一次实际安装的对象恢复方法与接收者，按原始方法编号合并栈帧，保留既有行和名称数据。每张新增分派表都要核对声明类、目标方法和符号归属。`ordinary_directories` 记录本次替换的目录和栈保护方案。
 
+目录验证成功后，[普通批次链接](../scripts/boom-aot-ordinary-image.py)重放诊断替换和栈保护变化，核对全部链接输入。空间不足会保留回执并推迟链接。开发启动流程在新目录生成程序，重新核验 PE 后运行。再次停下时，工具从本次实际保留的诊断表恢复原始调用位置。
+
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
 开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。不同阶段的缺口应分开看。

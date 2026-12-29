@@ -450,6 +450,8 @@ def analyze_methods(receipt, output):
     failures, = [ref for ref in execution['reports'] if Path(ref['path']).name == classes.FILE]
     require(classes.decode(checked(failures).read_bytes(), read(pe['classes'])) == observation['class_failures'],
             'Observed class failures differ from the original report')
+    if 'ordinary_audit' in build:
+        return B._load('boom-aot-ordinary-image').observation(build, fields)
     if 'demand_audit' in build:
         return B._load('boom-aot-demand-image').observation(build, fields, output)
     if 'callback_audit' in build:

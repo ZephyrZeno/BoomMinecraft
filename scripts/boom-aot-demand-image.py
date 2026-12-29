@@ -189,6 +189,12 @@ def prepare(candidate, feedback, folder, *, reserve_bytes=1 << 30):
 
 def link(candidate, feedback, folder, *, reserve_bytes=1 << 30):
     selected = prepare(candidate, feedback, folder, reserve_bytes=reserve_bytes)
+    return emit(candidate, feedback, folder, selected, reserve_bytes, 'demand_audit')
+
+
+def emit(candidate, feedback, folder, selected, reserve_bytes, generation):
+    """Use the same checked linker, heap and PE contract for both incremental image kinds."""
+    require(generation in ('demand_audit', 'ordinary_audit'), 'Unknown incremental image kind')
     if 'deferred' in selected:
         return selected
     audit, build, guards = selected['audit'], selected['build'], selected['guards']
@@ -200,7 +206,8 @@ def link(candidate, feedback, folder, *, reserve_bytes=1 << 30):
     free = shutil.disk_usage(folder).free
     if free < needed:
         return dict(deferred='disk_space', required_bytes=needed, free_bytes=free, audit=audit)
-    refs = [candidate, feedback, audit, proof['constants'], proof['guards'], tool, build['link_response'],
+    metadata = proof['constants'] if generation == 'demand_audit' else proof['ordinary_directories']
+    refs = [candidate, feedback, audit, metadata, proof['guards'], tool, build['link_response'],
             build['closure'], build['main_owner'], build['runtime'], build['EXE'], build['current_link_map'],
             *build['libraries'], artifact(RL.L.LINK.LINK.ENTRY_MANIFEST), *guards['objects']]
     for ref in refs:
@@ -219,11 +226,12 @@ def link(candidate, feedback, folder, *, reserve_bytes=1 << 30):
     image = {k: build[k] for k in ('tool', 'main_owner', 'server_argument', 'heap_budget', 'parent_PE',
                                    'translation', 'linker', 'runtime', 'parent', 'libraries')}
     image.update(verified=True, linked=True, executed=False, full_game_ready=False, development_only=True,
-                 actual_graph_installed=False, inputs_before_after_equal=True, demand_audit=audit,
+                 actual_graph_installed=False, inputs_before_after_equal=True,
                  previous_build=candidate, objects=guards['objects'], guard_plan=proof['guards'],
                  guard_sites=guards['sites'], closure=write(folder / 'coff.json', proof['coff']), runtime_copy=copy,
                  EXE=artifact(exe), current_link_map=artifact(index), map_projection=projection,
                  link_response=recipe, link_log=artifact(folder / 'link.log'), manifest=manifest)
+    image[generation] = audit
     return dict(candidate=write(folder / 'verification.json', image), audit=audit)
 
 
@@ -279,11 +287,9 @@ def current_banks(build, owners, changes):
     return result
 
 
-def observation(build, fields, output):
-    """Reconstruct both installed banks before compiling the next original method."""
-    audit, case, proposal, parent = installed_inputs(build)
-    earlier, before, _, _ = P.F.ordinary_source(parent)
-    changes = [u for u in proposal['retirements'] if u['role'] == P.ORDINARY]
+def surviving(build, earlier, before, retirements):
+    """Replay the exact removals while preserving all unrelated stop identities."""
+    changes = [u for u in retirements if u['role'] == P.ORDINARY]
     if changes:
         change, = changes
         text, replay = B.BANKS.ORDINARY.retire(before, change['removed_exports'], factories=set(), allowed_missing=set())
@@ -294,6 +300,14 @@ def observation(build, fields, output):
     else:
         change, text = earlier, before
     require(build['objects'].count(change['object']) == 1, 'Missing installed diagnostic owner')
+    return change, text
+
+
+def observation(build, fields, output):
+    """Reconstruct both installed banks before compiling the next original method."""
+    audit, _, proposal, parent = installed_inputs(build)
+    earlier, before, _, _ = P.F.ordinary_source(parent)
+    change, text = surviving(build, earlier, before, proposal['retirements'])
     words = P.F.ordinary_stop(fields, text)
     status = dict(status='demand_observed')
     if words and words[1] == 1 and words[4:] == [0, 0] and not fields['distinct']:

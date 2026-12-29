@@ -32,6 +32,7 @@ RL = load('boom-aot-relink')
 DI = load('boom-aot-demand-image')
 OR = load('boom-aot-ordinary-runtime')
 OD = load('boom-aot-ordinary-directories')
+OI = load('boom-aot-ordinary-image')
 HP = load('boom-aot-heap')
 Z = load('boom-aot-metadata')
 CS = load('boom-aot-demand-storage')
@@ -894,6 +895,42 @@ class SignatureExtension(unittest.TestCase):
         for mode in ('wrong', 'input', 'overflow', 'tail', 'failed'):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 self.native(mode)
+
+
+class OrdinaryImage(unittest.TestCase):
+    def setUp(self):
+        self.frames = dict(role=OI.N.P.ROM)
+        self.virtual = dict(role=OI.N.D.ROLES['virtual'])
+        self.dirs = dict(dispatch=dict(virtual=dict(added=[7]), interface=dict(added=[])),
+                         units=[self.frames, self.virtual])
+
+    def test_directory_roles_match_the_dispatch_growth(self):
+        self.assertEqual(OI.roles(self.dirs), [self.frames['role'], self.virtual['role']])
+        self.dirs['dispatch']['virtual']['added'] = []
+        self.dirs['units'].pop()
+        self.assertEqual(OI.roles(self.dirs), [self.frames['role']])
+
+    def test_reject_any_missing_duplicate_or_foreign_unit(self):
+        for units in ([self.frames], [self.frames, self.virtual, self.virtual], [self.virtual],
+                      [self.frames, dict(role='other')]):
+            with self.assertRaisesRegex(ValueError, 'Incomplete ordinary directory'):
+                OI.roles(dict(self.dirs, units=units))
+
+    def test_does_not_write_outputs_with_insufficient_disk_space(self):
+        with patch.object(OI, 'read', return_value={}), \
+                patch.object(OI, 'records', return_value=({}, {}, {}, dict(guards='guards'))), \
+                patch.object(OI.RL, 'required_space', return_value=800), \
+                patch.object(OI.shutil, 'disk_usage', return_value=SimpleNamespace(free=799)), \
+                patch.object(OI, 'compose') as compose:
+            result = OI.prepare('candidate', 'feedback', Path('entry/image'), 400)
+            self.assertEqual(result, dict(deferred='disk_space', required_bytes=800, free_bytes=799))
+            compose.assert_not_called()
+
+    def test_retained_diagnostic_requires_the_original_physical_owner(self):
+        owner = dict(object='bank')
+        self.assertEqual(DI.surviving(dict(objects=['bank']), owner, 'text', []), (owner, 'text'))
+        with self.assertRaisesRegex(ValueError, 'Missing installed diagnostic'):
+            DI.surviving(dict(objects=['other']), owner, 'text', [])
 
 
 class OrdinaryDirectories(unittest.TestCase):

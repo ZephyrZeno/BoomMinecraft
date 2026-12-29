@@ -40,6 +40,25 @@ class FollowUp(unittest.TestCase):
             load.assert_called_once_with('boom-aot-demand-image')
             load.return_value.link.assert_called_once_with('prior', 'feedback', Path('entry/demand-image'))
 
+    def test_paired_ordinary_batch_launches_only_with_directory_proof(self):
+        case = dict(status='method_dependencies_paired', ordinary_directories=dict(path='registered'))
+        with patch.object(A.R, 'load', return_value=case), patch.object(A.PE.B, '_load') as load:
+            load.return_value.link.return_value = dict(candidate='new')
+            self.assertEqual(A.follow_up('prior', Path('entry'), 'feedback'), dict(candidate='new'))
+            load.assert_called_once_with('boom-aot-ordinary-image')
+            load.return_value.link.assert_called_once_with('prior', 'feedback', Path('entry/ordinary-image'))
+            case['ordinary_directories'] = dict(deferred='disk_space')
+            self.assertIsNone(A.follow_up('prior', Path('entry'), 'feedback'))
+            load.assert_called_once()
+
+    def test_ambiguous_increment_never_relinks(self):
+        case = dict(status='method_dependencies_paired', ordinary_directories=dict(path='registered'),
+                    demand_constants=dict(path='pool'))
+        with patch.object(A.R, 'load', return_value=case), patch.object(A.PE.B, '_load') as load:
+            with self.assertRaisesRegex(ValueError, 'Ambiguous launch metadata'):
+                A.follow_up('prior', Path('entry'), 'feedback')
+            load.assert_not_called()
+
     def test_deferred_pool_never_relinks(self):
         result = dict(status='method_dependencies_paired', demand_constants=dict(deferred='disk_space'))
         with patch.object(A.R, 'load', return_value=result), patch.object(A.PE.B, '_load') as load:
