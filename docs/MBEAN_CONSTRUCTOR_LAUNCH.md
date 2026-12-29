@@ -1,5 +1,20 @@
 # 原生服务端启动记录
 
+## 原生服务端进入物品组件构建
+
+BoomAOT 根据上一次运行的诊断，分两批接入方法。两次都在隔离目录运行原生 `nogui` 服务端，使用 1.5 GiB 堆，未读取账号文件。系统初始化完成，`Main` 已调用但未返回，两次均以诊断退出码 86 结束，尚未创建世界。
+
+| 接入内容 | 就绪类 | 首次诊断 | 最深处的调用 |
+| --- | ---: | ---: | --- |
+| 10 个 Guava 方法，包括 `InternerBuilder.strong()` 和 `build()` | 4,296 | 65848 | `Item` 构造方法在字节码偏移 19 调用 `Item.Properties.buildAndValidateComponents()` |
+| 保留上述 10 个方法，再接入原版 `buildAndValidateComponents()` 和 `buildComponents()` | 4,299 | 60217 | Guava 的 `CacheBuilder.getValueEquivalence()` 在偏移 8 调用 `LocalCache$Strength$2.defaultEquivalence()` |
+
+已在新 EXE 中核对物品构造方法到对应分派入口的调用，以及两个组件方法之间的直接调用。类初始化记录显示已执行到 `buildComponents()` 的偏移 7。此时还有 498,528,672 字节堆空间，未发生垃圾回收。
+
+按 EXE 中具有独立可执行方法体及 x64 栈展开记录的原版服务端方法统计，覆盖从 22,126 增至 22,128 / 55,392（39.95%）。对应原始字节码从 678,029 增至 678,111 / 2,373,202 字节（28.57%）。这两项只衡量已接入的代码量，不能推算游戏启动完成度。
+
+本地核验记录见 `.boom/cave-vines-v1527-a/` 下的 `consumer-624-verify-b-result.json`、`consumer-625-request-a-result.json`、`consumer-626-run-a-result.json`、`consumer-626-calls-c-result.json` 和 `consumer-626-deep-a-result.json`。
+
 ## 恢复常规报告，进入 Guava 的 Interners
 
 1 GiB 进程只剩 32 字节对象空间。第一次扩容时，启动程序内的 6 个模块仍按旧上限检查对象，进程在进入 `Main` 前退出。将它们纳入后共重建了 21 个汇编单元，其中 8 个在 EXE、13 个在运行时 DLL。保留 2,135 个链接输入槽位和 153,889 处栈保护。两次独立核验并启动新 EXE，结果如下。
