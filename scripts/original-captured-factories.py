@@ -336,6 +336,34 @@ def reference_constructor(plan):
         return False
 
 
+def boolean_function(plan):
+    """A Function that boxes a getter result or unboxes one Boolean constructor argument."""
+    if plan.get('rule') == GETTER.RULE:
+        return (GETTER.domain(plan) and 'boxing' in plan and plan['implementation_result'] == 'Z')
+    return plan.get('rule') == CTOR.F.PUBLIC_BOOLEAN_FUNCTION_RULE and reference_constructor(plan)
+
+
+def conversion_pair(getter, constructor):
+    """Recognize complementary factories from the same original methods, even if their order varies."""
+    if not (getter.get('rule') == GETTER.RULE and constructor.get('rule') == CTOR.F.PUBLIC_BOOLEAN_FUNCTION_RULE
+            and boolean_function(getter) and boolean_function(constructor)
+            and getter['host'] == constructor['host'] and getter['constant'] != constructor['constant']):
+        return False
+    read, create = getter['implementation_member'], constructor['implementation_member']
+    box, unbox = getter['boxing']['member'], constructor['constructor_unbox']['member']
+    identity = ('owner', 'class_id', 'loader', 'source_id', 'class_sha256')
+    if not all(read[k] == create[k] and box[k] == unbox[k] for k in identity):
+        return False
+
+    def positions(rows):
+        return {(r['method'], r['code_sha256']): r['pc'] for r in rows}
+
+    first, second = PROFILE.instructions(getter), PROFILE.instructions(constructor)
+    a, b = positions(first), positions(second)
+    return (len(first) == len(second) == len(a) == len(b) and a.keys() == b.keys()
+            and all(a[key] != b[key] for key in a) and any(a[key] < b[key] for key in a))
+
+
 def domain(plan):
     return (GETTER.domain(plan) or INTEGER.F.domain(plan) or reference_constructor(plan) or SCALAR.F.domain(plan)
             or public_instance(plan) or private_interface(plan)
@@ -535,7 +563,9 @@ def _counts(records):
     counts = Counter()
     for record in records:
         runtime = _runtime(record['contract'])
-        counts['box_long_REF5' if runtime is GETTER and 'boxing' in record['contract'] else
+        counts['box_boolean_REF5' if runtime is GETTER and 'boxing' in record['contract']
+               and record['contract']['implementation_result'] == 'Z' else
+               'box_long_REF5' if runtime is GETTER and 'boxing' in record['contract'] else
                'class_interface_query_REF5' if runtime is GETTER else
                'box_integer_REF5' if INTEGER.virtual(record['contract']) else
                'unbox_integer_REF6' if runtime is INTEGER.F else
@@ -544,6 +574,7 @@ def _counts(records):
                'private_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PRIVATE_INT_RULE else
                'public_int_function_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_INT_FUNCTION_RULE else
                'public_reference_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_REF_INT_RULE else
+               'public_boolean_function_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_BOOLEAN_FUNCTION_RULE else
                'public_boolean_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_BOOLEAN_RULE else
                'public_boolean_integer_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_BOOLEAN_INT_RULE else
                'public_float_pair_constructor_REF8' if record['contract']['rule'] == CTOR.F.PUBLIC_FLOAT_PAIR_RULE else
@@ -618,7 +649,7 @@ def replay_factory(sources, selection, record, blob, unit):
     if _runtime(plan) is GETTER:
         label = target['label']
         if 'boxing' in plan:
-            require('boom_m' + str(plan['boxing']['member']['method']) in unit['imports'], 'Missing Long conversion')
+            require('boom_m' + str(plan['boxing']['member']['method']) in unit['imports'], 'Missing wrapper conversion')
         body, _ = _body(record, sources, selection, available)
     elif _runtime(plan) is INTEGER.F:
         label = target['dispatch']['label'] if INTEGER.virtual(plan) else 'boom_m' + str(plan['implementation_member']['method'])

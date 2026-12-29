@@ -179,6 +179,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 在同一方法内，如果这条指令只有一个原始位置，工具还会向后检查最多 8 个合格的静态工厂。仅处理没有捕获参数、使用 `LambdaMetafactory.metafactory`、来源位置唯一且原始入口和方法体都已安装的目标。按原始指令逐项核对方法和代码摘要，整批读取当前诊断表。回放时将实际命中的 `observed_factories` 与提前选择的 `prefetched_factories` 分开保存，并重新核对两组诊断的归属和唯一性。
 
+遇到返回 `boolean` 的无捕获实例方法引用，BoomAOT 会核对 `Function` 的实际返回类型，生成调用原版读取方法和 `Boolean.valueOf` 的汇编。多个方法共享同一常量池项时，每个调用位置都要通过核对。若这些方法还引用同一类的 `boolean` 构造器，且构造器与 `Boolean.booleanValue` 已经接入，就能把唯一匹配的构造器一起编译。两个引用在不同方法中的先后顺序可以不同。执行顺序仍由各自的原始字节码决定。
+
 私有静态 `Function` 只能在验证访问关系后调用另一个类的实现。工具核对原始 `NestHost`、`NestMembers`、包、类加载器和模块，以及源文件、方法签名和访问标志。类名里有 `$` 不能证明两者有嵌套访问权限。
 
 [工厂依赖分析](../scripts/boom-aot-factory-demand.py)逐项核对刚译出的实现仍缺少哪些符号。内层 Lambda 要能追溯到同一批次的原始 `invokedynamic`、调用位置和方法句柄。类描述符和静态字段要能逐项匹配待补齐的原始类。两种依赖可以一起接入。

@@ -1,4 +1,4 @@
-"""Resolve observed noncapturing static factories on an installed demand image.
+"""Resolve observed noncapturing factories on an installed demand image.
 
 The implementation may have no symbol at all. Derive the method request from
 the original handle and keep the actual invokedynamic diagnostic intact until
@@ -26,7 +26,7 @@ def bind(files, words, diagnostic):
         if type(error).__name__ != 'Deferred':
             raise
         return dict(deferred=str(error))
-    if plan['implementation']['reference_kind'] != 6 or plan['captures']:
+    if plan['captures'] or not (plan['implementation']['reference_kind'] == 6 or G.CAP.boolean_function(plan)):
         return dict(deferred='requires_additional_factory_bindings')
     D.requested_method(words, plan)
     require(G.CAP.domain(plan), 'Unsupported factory contract')
@@ -131,8 +131,58 @@ def extend(files, inventory, build, selected, batch):
     return G.candidates(selected, files, methods, units, states, None, dispatch.get('plan', dict(additions={})))
 
 
+def paired_constructor(files, plan, words, selected, owner, text, excluded):
+    """Prefetch only a matching Boolean constructor whose complete provider set is installed."""
+    _, _, cid, uid, _, _ = words
+    cls = files.classes[cid]
+    raw = files.raw(cls)
+    code = raw.code(raw.methods[cls['method_ids'].index(uid)])
+    pairs = {}
+    for op in B.REPLAY.RAW.stream(code['bytes']):
+        if op['opcode'] != 186:
+            continue
+        cp = B.REPLAY.constant_index(op)
+        symbol = f'boom_batch_call_{cid}_{cp}_186'
+        if symbol in excluded or symbol in pairs or f'PUBLIC {symbol}\n' not in text:
+            continue
+        indy = raw.symbol(cp)['InvokeDynamic']
+        if (indy['bootstrap']['owner'] != 'java/lang/invoke/LambdaMetafactory'
+                or indy['bootstrap']['name'] != 'metafactory' or len(indy['arguments']) != 3
+                or indy['descriptor'] != G.CAP.GETTER.I.FACTORY):
+            continue
+        handle = F.LAMBDA.STATIC.C.handle(raw, indy['arguments'][1])
+        if (handle['reference_kind'], handle['owner'], handle['descriptor']) != (
+                8, plan['implementation']['owner'], '(Z)V'):
+            continue
+        try:
+            candidate = G.CAP.site(files, cls, cp)
+        except ValueError as error:
+            if type(error).__name__ != 'Deferred':
+                raise
+            continue
+        if not G.CAP.conversion_pair(plan, candidate):
+            continue
+        methods = [candidate['implementation_member'], candidate['constructor_unbox']['member']]
+        required = {f"boom_m{m['method']}{suffix}" for m in methods for suffix in ('', '_body')}
+        if required <= selected['selected_function_sha256'].keys():
+            pairs[symbol] = candidate
+    if len(pairs) != 1:
+        return {}
+    symbol, candidate = next(iter(pairs.items()))
+    callers = {row['method'] for row in G.CAP.PROFILE.instructions(candidate)}
+    diagnostic = F.LAMBDA._diagnostics(text, owner, {symbol: [cid, uid, candidate['constant']]},
+                                       origins={symbol: callers})[symbol]
+    source = Q.source(files, selected, diagnostic['DWORDs'], diagnostic)
+    if 'deferred' in source:
+        return {}
+    require(source['plan'] == candidate, 'Changed complementary constructor source')
+    return {symbol: dict(source=source, diagnostic=diagnostic)}
+
+
 def following_factories(files, plan, words, selected, owner, text, excluded):
-    """Prefetch later, unambiguous static factories with already installed implementations."""
+    """Prefetch verified complementary conversions or later independent static factories."""
+    if 'boxing' in plan and G.CAP.boolean_function(plan):
+        return paired_constructor(files, plan, words, selected, owner, text, excluded)
     _, _, cid, uid, _, _ = words
     positions = G.CAP.PROFILE.instructions(plan)
     if len(positions) != 1 or positions[0]['method'] != uid:
@@ -211,18 +261,19 @@ def prepare(folder, receipt, build, owners, runtime, words, text):
             records = B._load('boom-aot-record-image')
             return dict(record=records.prepare(folder, receipt, build, build, case['inventory'], files,
                                                owners, words, text, ml))
+        # Resolve the original JDK catalog under the current project root before reading wrapper classes.
+        context = G.A.context(build, inventory, files, ml)
         with files.archive_scope():
             plan = bind(files, words, diagnostic)
         if 'deferred' in plan:
             return plan
-        context = G.A.context(build, inventory, files, ml)
         selected = context[2]
         with files.archive_scope():
             G.CAP.PROFILE.selected_callers(files, plan, selected)
         uid = plan['implementation_member']['method']
         symbols = {f'boom_m{uid}', f'boom_m{uid}_body'}
         installed = symbols.intersection(selected['selected_function_sha256'])
-        require(not installed or installed == symbols, 'Partially installed static method')
+        require(not installed or installed == symbols, 'Partially installed factory implementation')
         folder.mkdir()
         batch = None
         if not installed:

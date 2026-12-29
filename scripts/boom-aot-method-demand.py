@@ -631,13 +631,16 @@ def requested_method(fields, factory=None):
         return cid, uid
     member = factory['implementation_member']
     handle = factory['implementation']
+    static = (handle['reference_kind'] == 6 and member['access'] & 0x508 == 8
+              and not member['name'].startswith('<'))
+    converted = (handle['reference_kind'] in (5, 8)
+                 and B._load('original-captured-factories').boolean_function(factory))
     require((kind, opcode) == (3, 186) and factory['host']['class_id'] == cid and factory['constant'] == operand
             and factory['binding_label'] == f'boom_batch_call_{cid}_{operand}_186'
             and any(row['method'] == uid for row in factory.get('source_instructions', [factory['source_instruction']]))
-            and handle['reference_kind'] == 6 and not factory['captures']
-            and all(handle[k] == member[k] for k in ('owner', 'name', 'descriptor'))
-            and member['access'] & 0x508 == 8 and not member['name'].startswith('<') and member['code_sha256'],
-            'Unrelated static implementation request')
+            and (static or converted) and not factory['captures'] and member['code_sha256']
+            and all(handle[k] == member[k] for k in ('owner', 'name', 'descriptor')),
+            'Unrelated static or converted implementation request')
     return member['class_id'], member['method']
 
 

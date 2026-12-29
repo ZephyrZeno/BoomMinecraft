@@ -206,8 +206,11 @@ def check_bindings(record, bindings, normal):
             require(type(ident) is int and ident in original.get(descriptor, ()),
                     'Missing or different IntFunction result type')
     adapters = CAPTURED.CTOR.F.unbox_adapters(plan) if unboxing else ()
+    getter = CAPTURED.GETTER.domain(plan)
     if integer:
         adapters = (plan['integer_adapter'],)
+    elif getter and 'boxing' in plan:
+        adapters = (plan['boxing'],)
     for adapter in adapters:
         wrapper = adapter['member']
         wrapper_type = CAPTURED.INTEGER.F.INTEGER if integer else 'L' + wrapper['owner'] + ';'
@@ -216,11 +219,6 @@ def check_bindings(record, bindings, normal):
             ident = types.get(descriptor)
             require(type(ident) is int and ident == owner and ident in original.get(descriptor, ()),
                     'Wrapper conversion resolves to a different class')
-    getter = CAPTURED.GETTER.domain(plan)
-    if getter and 'boxing' in plan:
-        wrapper = plan['boxing']['member']
-        require(types.get(CAPTURED.GETTER.LONG) == wrapper['class_id']
-                and wrapper['class_id'] in original.get(CAPTURED.GETTER.LONG, ()), 'Different Long class binding')
     virtual = getter or CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan) or CAPTURED.INTEGER.virtual(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
     interface_int = CAPTURED.BOUND_INT.domain(plan)
@@ -249,7 +247,7 @@ def check_bindings(record, bindings, normal):
         if integer:
             scalars.add('I')
         if getter and 'boxing' in plan:
-            scalars.add('J')
+            scalars.add(plan['implementation_result'])
         if unboxing:
             scalars.update(t for t in plan['implementation_arguments'] if t in CAPTURED.CTOR.F.WRAPPERS)
         for descriptor in scalars:

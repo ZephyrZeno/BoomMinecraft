@@ -36,12 +36,13 @@ LOOKUP_UNBOX_RULES = (LOOKUP_REF_INT_REF_RULE, LOOKUP_INT_REF_REF_RULE)
 LOOKUP_RULES = (LOOKUP_RULE, *LOOKUP_UNBOX_RULES)
 FUNCTION3 = 'com/mojang/datafixers/util/Function3'
 PRIVATE_INT_RULE = 'normal-lambda-own-private-integer-constructor-v1'
+PUBLIC_BOOLEAN_FUNCTION_RULE = 'normal-lambda-public-boolean-function-constructor-v1'
 PUBLIC_BOOLEAN_RULE = 'normal-lambda-public-boolean-reference-constructor-v1'
 PUBLIC_REF_INT_RULE = 'normal-lambda-public-reference-integer-constructor-v1'
 PUBLIC_BOOLEAN_INT_RULE = 'normal-lambda-public-boolean-integer-reference-constructor-v1'
 PUBLIC_FLOAT_PAIR_RULE = 'normal-lambda-public-float-float-reference-constructor-v1'
 PUBLIC_INT_FUNCTION_RULE = 'normal-lambda-public-int-function-constructor-v1'
-PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE, PUBLIC_BOOLEAN_INT_RULE, PUBLIC_FLOAT_PAIR_RULE)
+PUBLIC_UNBOX_RULES = (PUBLIC_BOOLEAN_FUNCTION_RULE, PUBLIC_BOOLEAN_RULE, PUBLIC_REF_INT_RULE, PUBLIC_BOOLEAN_INT_RULE, PUBLIC_FLOAT_PAIR_RULE)
 UNBOX_RULES = (PRIVATE_INT_RULE, *LOOKUP_UNBOX_RULES, *PUBLIC_UNBOX_RULES)
 RULES = (RULE, PRIVATE_RULE, LOOKUP_RULE, PUBLIC_INT_FUNCTION_RULE, *UNBOX_RULES)
 PRIVATE_RULES = (PRIVATE_RULE, PRIVATE_INT_RULE)
@@ -138,6 +139,8 @@ def _mixed_arguments(rule, erased, actual, declared):
         return (len(declared) == 3 and erased == [OBJECT] * 3 and declared[index] == 'I'
                 and all(C.reference(arg) for i, arg in enumerate(declared) if i != index)
                 and actual == [INTEGER if i == index else arg for i, arg in enumerate(declared)])
+    if rule == PUBLIC_BOOLEAN_FUNCTION_RULE:
+        return declared == ['Z'] and erased == [OBJECT] and actual == [BOOLEAN]
     if len(declared) != 2 or erased != [OBJECT, OBJECT]:
         return False
     first, second = declared
@@ -167,6 +170,7 @@ def _public_unboxing_site(rule):
                         dict(RULE=rule, ordinary_constructor=ordinary_constructor, mixed_arguments=_mixed_arguments))
 
 
+_boolean_function_site, BOOLEAN_FUNCTION_INVERSE = _public_unboxing_site(PUBLIC_BOOLEAN_FUNCTION_RULE)
 _boolean_site, BOOLEAN_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_BOOLEAN_RULE)
 _ref_int_site, REF_INT_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_REF_INT_RULE)
 _boolean_int_site, BOOLEAN_INT_SOURCE_INVERSE = _public_unboxing_site(PUBLIC_BOOLEAN_INT_RULE)
@@ -230,7 +234,7 @@ def unbox_arguments(plan):
         return tuple(range(1, len(plan['sam_arguments']) + 1))
     if plan['rule'] in (PUBLIC_REF_INT_RULE, LOOKUP_REF_INT_REF_RULE):
         return (2,)
-    return (1,) if plan['rule'] in (PUBLIC_BOOLEAN_RULE, LOOKUP_INT_REF_REF_RULE) else ()
+    return (1,) if plan['rule'] in (PUBLIC_BOOLEAN_FUNCTION_RULE, PUBLIC_BOOLEAN_RULE, LOOKUP_INT_REF_REF_RULE) else ()
 
 
 def unbox_adapters(plan):
@@ -283,6 +287,8 @@ def conversion_shape(plan):
         if plan['rule'] in PUBLIC_UNBOX_RULES or plan['rule'] in LOOKUP_UNBOX_RULES:
             lookup = plan['rule'] in LOOKUP_UNBOX_RULES
             interface = FUNCTION3 if lookup or dual or plan['rule'] == PUBLIC_FLOAT_PAIR_RULE else 'java/util/function/BiFunction'
+            if plan['rule'] == PUBLIC_BOOLEAN_FUNCTION_RULE:
+                interface = 'java/util/function/Function'
             if not (_mixed_arguments(plan['rule'], plan['sam_arguments'], plan['instantiated_arguments'], args)
                     and plan['interface']['name'] == interface and not plan['captures']
                     and plan['sam_name'] == 'apply' and plan['sam_result'] == OBJECT
@@ -340,6 +346,8 @@ def site(sources, host, constant, *, private=False, lookup=False):
         reader = _float_pair_site
     elif not private and _boolean_integer_reference(C.P.signature(descriptor)[0]):
         reader = _boolean_int_site
+    elif not private and not lookup and descriptor == '(Z)V':
+        reader = _boolean_function_site
     elif not private and not lookup and descriptor.startswith('(Z'):
         reader = _boolean_site
     elif not private and not lookup and descriptor == '(I)V':

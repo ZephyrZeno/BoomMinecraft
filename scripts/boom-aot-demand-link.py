@@ -78,6 +78,11 @@ def factory_diagnostics(factory):
         first, second = source['source_instruction'], target['source_instruction']
         actual = observed[anchor]
         words = entry['words']
+        if target['implementation']['reference_kind'] == 8:
+            require(B._load('original-captured-factories').conversion_pair(source, target),
+                    'Unrelated prefetched constructor')
+            rows[label] = words
+            continue
         require(not target['captures'] and target['implementation']['reference_kind'] == 6
                 and source.get('source_instructions', [first]) == [first]
                 and target.get('source_instructions', [second]) == [second]

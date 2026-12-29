@@ -1858,6 +1858,153 @@ class InstalledFactory(unittest.TestCase):
                     sam_name='apply', sam_descriptor='(Ljava/lang/Object;)Ljava/lang/Object;',
                     sam_arguments=[ctor.OBJECT], sam_result=ctor.OBJECT)
 
+    def boolean_pair(self):
+        cap = self.producer.CAP
+        g, f = cap.GETTER, cap.CTOR.F
+        wrapper = dict(class_id=4, owner='java/lang/Boolean', loader='bootstrap', source_id='jdk:java.base',
+                       class_sha256='d' * 64, code_sha256='e' * 64)
+        box = dict(wrapper, method=40, name='valueOf', descriptor='(Z)' + g.BOOLEAN, access=9)
+        unbox = dict(wrapper, method=41, name='booleanValue', descriptor='()Z', access=1)
+        ordinary = dict(class_sha256='d' * 64, CallerSensitive=False, signature_polymorphic=False)
+        site = dict(method=36, name='register', descriptor='()V', code_sha256='1' * 64, pc=15)
+        init = dict(method=39, name='<clinit>', descriptor='()V', code_sha256='2' * 64, pc=19)
+        ctor = self.private_constructor()
+        del ctor['private_access']
+        ctor.update(rule=f.PUBLIC_BOOLEAN_FUNCTION_RULE, access_proof=f.PUBLIC_ACCESS, generated_name='p/Make',
+                    constant=11, binding_label='boom_batch_call_7_11_186', source_instruction=dict(site, pc=27),
+                    source_instructions=[dict(site, pc=27), dict(init, pc=14)], implementation_arguments=['Z'],
+                    instantiated_arguments=[g.BOOLEAN], instantiated_descriptor='(' + g.BOOLEAN + ')Lp/Box;',
+                    constructor_unbox=dict(member=unbox, ordinary_target=ordinary, final_wrapper=True,
+                                           primitive_widening=False))
+        ctor['implementation'].update(descriptor='(Z)V')
+        ctor['implementation_member'].update(access=1, descriptor='(Z)V')
+        ctor['invocation'].update(declared_arguments=['Z'], effective_arguments=['Lp/Box;', 'Z'])
+        method = dict(ctor['implementation_member'], method=13, name='get', descriptor='()Z')
+        read = dict(ctor, rule=g.RULE, constant=9, binding_label='boom_batch_call_7_9_186', generated_name='p/Read',
+                    source_instruction=site, source_instructions=[site, init], implementation_member=method,
+                    implementation=dict(reference_kind=5, owner='p/Box', name='get', descriptor='()Z', interface=False),
+                    non_sam_methods=[], implementation_arguments=['Lp/Box;'], implementation_result='Z',
+                    instantiated_arguments=['Lp/Box;'], instantiated_result=g.BOOLEAN,
+                    instantiated_descriptor='(Lp/Box;)' + g.BOOLEAN,
+                    receiver=dict(id=7, name='p/Box', origin=ctor['host']['origin'], access=17),
+                    receiver_inventory=dict(digest=dict(sha256='a' * 64)),
+                    invocation=dict(reference_kind=5, opcode=182, receiver_source='SAM0', declared_arguments=[],
+                                    effective_arguments=['Lp/Box;'], declaring_owner_initialization_requested=False,
+                                    direct_declared_Java_body_required=False),
+                    boxing=dict(member=box, constraints=[dict(descriptor=g.BOOLEAN, host_type_id=4,
+                                                            declaring_loader_type_id=4)]))
+        del read['constructor_unbox']
+        return read, ctor
+
+    def test_boxed_boolean_classes_and_original_targets(self):
+        read, make = self.boolean_pair()
+        cap = self.producer.CAP
+        self.assertTrue(cap.conversion_pair(read, make))
+        for plan, method in ((read, 13), (make, 12)):
+            self.assertTrue(self.producer.direct(plan))
+            self.assertEqual(DEMAND.requested_method([3, 3, 7, 39, plan['constant'], 186], plan), (7, method))
+            with self.assertRaises(ValueError):
+                DEMAND.requested_method([3, 3, 7, 38, plan['constant'], 186], plan)
+        getter = cap.GETTER.generated_class(read)
+        ctor = cap.CTOR.F.generated_class(make)
+        self.assertTrue(cap.GETTER.semantics(getter, read)['verified'])
+        self.assertTrue(cap.CTOR.R.semantics(ctor, make)['verified'])
+        self.assertRaises(ValueError, cap.GETTER.semantics, getter.replace(b'valueOf', b'valueOx'), read)
+        self.assertRaises(ValueError, cap.CTOR.R.semantics, ctor.replace(b'booleanValue', b'booleanValux'), make)
+
+    def test_boolean_pair_resolves_the_wrapper_and_a_distinct_primitive(self):
+        meta = P.B._load('original-callback-metadata')
+        for plan in self.boolean_pair():
+            plan['interface']['class_id'] = 3
+            plan['reference_loader_constraints'] = [
+                dict(descriptor='Lp/Box;', host_type_id=7, declaring_loader_type_id=7)]
+            record = dict(contract=plan, type_id=10, class_id=10, layout=meta.M.capture_layout(plan),
+                          object_constructor=dict(class_id=1))
+            ids = {'Ljava/lang/Object;': 1, 'Lp/Box;': 7, 'Ljava/lang/Boolean;': 4, 'Z': 8}
+            classes = [dict(name=t[1:-1], type_id=i) for t, i in ids.items() if t.startswith('L')]
+            proof = dict(per_record={'10': dict(type_ids=ids, host_type_id=7, interface_type_id=3)},
+                         original_classes=classes, original_array_types=[])
+            bindings = {c['name']: c['type_id'] for c in classes}
+            bindings.update({plan['interface']['name']: 3, plan['generated_name']: 10})
+            self.assertEqual(meta.check_bindings(record, bindings, proof), bindings)
+            for desc, wrong in [('Z', 4), ('Ljava/lang/Boolean;', 7), ('Lp/Box;', 4)]:
+                with self.subTest(rule=plan['rule'], descriptor=desc), patch.dict(ids, {desc: wrong}):
+                    self.assertRaises(ValueError, meta.check_bindings, record, bindings, proof)
+
+    def test_boolean_conversions_reject_a_changed_call_or_primitive_width(self):
+        read, make = self.boolean_pair()
+        for plan in (read, make):
+            member = plan['implementation_member']
+            record = dict(contract=plan, class_file='generated', methods=[{}, {}, dict(code_sha256='sam')])
+            proof = dict(verified=True, rule=plan['rule'], generated_Class='generated', actual_SAM_Code_SHA256='sam',
+                         owner_initialization_at_SAM=True)
+            if plan is read:
+                ops = [(0, 25), (2, 192), (5, 182), (8, 184), (11, 176)]
+                conversion = dict(PC=8, opcode=184, original_member=plan['boxing']['member'], label='boom_m40')
+                first = dict(PC=5, opcode=182, original_member=member, label='boom_m13')
+                proof.update(original_calls=[first, conversion], full_width_long=False, checked_original_receiver=True)
+                wrong = dict(full_width_long=True)
+            else:
+                ops = [(0, 187), (3, 89), (4, 25), (6, 192), (9, 182), (12, 183), (15, 176)]
+                conversion = dict(PC=9, opcode=182, original_member=plan['constructor_unbox']['member'],
+                                  normal_Java_envelope=True, argument=1, unboxing=True, primitive_widening=False)
+                ctor = dict(PC=12, opcode=183, original_member=member, normal_Java_envelope=True,
+                            constructor_RAX_discarded=True)
+                proof.update(original_calls=[conversion, ctor], constructor_REF8_preserved=True,
+                             allocation_precedes_parameter_casts=True, allocated_object_return_preserved=True,
+                             virtual_override_selection_required=False)
+                wrong = dict(allocated_object_return_preserved=False)
+            program = proof['actual_program'] = [dict(PC=pc, opcode=op) for pc, op in ops]
+            if plan is make:
+                program[-2]['stack_after'] = 1
+                program[-1].update(stack_before=1, stack_after=0)
+            check = self.producer.implementation
+            self.assertTrue(check(record, proof, member))
+            for row, change in ((conversion, dict(PC=0)), (conversion, dict(original_member=member)),
+                                (proof, wrong), (proof, dict(original_calls=proof['original_calls'][::-1]))):
+                with self.subTest(rule=plan['rule'], change=change), patch.dict(row, change):
+                    self.assertFalse(check(record, proof, member))
+
+    def test_conversion_pair_requires_the_same_wrapper_and_implementation_class(self):
+        read, make = self.boolean_pair()
+        pair = self.producer.CAP.conversion_pair
+        for obj, update in ((read['boxing']['member'], dict(loader='app')),
+                            (read['boxing']['member'], dict(descriptor='(I)Ljava/lang/Integer;')),
+                            (make['constructor_unbox']['member'], dict(method=12)),
+                            (make['constructor_unbox'], dict(primitive_widening=True)),
+                            (make['implementation_member'], dict(source_id='another')),
+                            (make, dict(instantiated_arguments=['Ljava/lang/Integer;'])),
+                            (make['interface'], dict(name='java/util/function/BiFunction')),
+                            (make['constructor_unbox']['member'], dict(class_id=5))):
+            with self.subTest(update=update), patch.dict(obj, update):
+                self.assertFalse(pair(read, make))
+
+    def test_shared_boolean_calls_allow_opposite_order_only_with_exact_sources(self):
+        read, make = self.boolean_pair()
+        a, b = read['binding_label'], make['binding_label']
+        observed, ahead = [8, 3, 7, 39, 9, 186], [10, 3, 7, 39, 11, 186]
+        case = dict(group=dict(records=[dict(contract=p) for p in (read, make)]),
+                    observed_factories={a: observed}, prefetched_factories={b: dict(after=a, words=ahead)})
+        link = self.producer.P
+        self.assertEqual(link.factory_diagnostics(case), {a: observed, b: ahead})
+        self.assertEqual(link.observed_factories(case), {a: observed})
+        for row, change in ((make['source_instructions'][1], dict(code_sha256='9' * 64)),
+                            (make['source_instructions'][1], dict(pc=19)),
+                            (make, dict(source_instructions=make['source_instructions'][:1])),
+                            (make, dict(host=dict(read['host'], class_id=8))),
+                            (make, dict(source_instruction=dict(make['source_instruction'], pc=5),
+                                        source_instructions=[dict(make['source_instruction'], pc=5),
+                                                             make['source_instructions'][1]]))):
+            with self.subTest(change=change), patch.dict(row, change), self.assertRaises(ValueError):
+                link.factory_diagnostics(case)
+
+    def test_shared_getter_duplicate_and_primary_change_are_rejected(self):
+        read, _ = self.boolean_pair()
+        getter = self.producer.CAP.GETTER
+        self.assertEqual(getter.instruction_origin(read)['host_instructions'], read['source_instructions'])
+        self.assertRaises(ValueError, getter.instructions, dict(read, source_instructions=[read['source_instruction']] * 2))
+        self.assertRaises(ValueError, getter.instructions, dict(read, source_instruction=read['source_instructions'][1]))
+
     def test_only_verified_noncapturing_private_lookup_constructors(self):
         plan = self.private_constructor()
         self.assertTrue(self.producer.direct(plan))
@@ -2137,6 +2284,14 @@ class UnboundGetters(unittest.TestCase):
                 pos = text.index(part, pos) + len(part)
             with self.assertRaises(ValueError):
                 g.lower(record, sources, raw, b'\x19\x00' + code[2:])
+            # A Boolean value uses the low bit, and must survive the class initialization call.
+            getter['descriptor'] = '()Z'
+            value.update(owner='java/lang/Boolean', descriptor='(Z)' + g.BOOLEAN)
+            sources.classes[2]['name'] = value['owner']
+            text, report = g.lower(record, sources, raw, code)
+            self.assertFalse(report['full_width_long'])
+            self.assertIn('call boom_m9\n and eax,1\n mov QWORD PTR', text)
+            self.assertLess(text.index('call boom_class_ensure32'), text.index('call boom_m10'))
             del plan['boxing']
             getter.update(name='get', descriptor='()Z')
             text, report = g.lower(record, sources, raw, code[:8] + b'\xac')

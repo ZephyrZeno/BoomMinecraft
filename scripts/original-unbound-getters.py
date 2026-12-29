@@ -15,6 +15,8 @@ C, R, H, require = I.C, I.R, I.H, I.require
 BOUND = I._load('normal-lambda-bound-private-source')
 RULE = 'original-unbound-getter-v1'
 LONG = 'Ljava/lang/Long;'
+BOOLEAN = 'Ljava/lang/Boolean;'
+BOXES = {'J': LONG, 'Z': BOOLEAN}
 QUERY = ('java/lang/Class', 'isInterface', '()Z')
 PREDICATE = 'com/google/common/base/Predicate'
 EQUALS = ['equals', '(Ljava/lang/Object;)Z']
@@ -25,9 +27,9 @@ def candidate(raw, constant, handle):
         return False
     _, nt = raw.cp[constant][1]
     descriptor = raw.text(raw.cp[nt][1][1])
-    return ((descriptor == I.FACTORY and handle['descriptor'] == '()J')
-            or (descriptor == '()L' + PREDICATE + ';'
-                and tuple(handle[k] for k in ('owner', 'name', 'descriptor')) == QUERY))
+    if tuple(handle[k] for k in ('owner', 'name', 'descriptor')) == QUERY:
+        return descriptor == '()L' + PREDICATE + ';'
+    return descriptor == I.FACTORY and handle['descriptor'] in ('()J', '()Z')
 
 
 def accessible(host, target):
@@ -71,14 +73,18 @@ def ignored_methods(sources, interface, abstract):
 
 _read, SITE_INVERSE = H.project(H.PUBLIC.instance_site, [
     ("require(reference(target_result),'boxing_result_deferred')",
-     "require(target_result=='J' and dynamic_result==LONG, 'Exact long result boxing required')"),
+     "require(target_result in BOXES and dynamic_result==BOXES[target_result], 'Exact getter result boxing required')"),
+    ("require(len(occurrences)==1,'shared_constant_pool_entry_multiple_instructions_deferred')",
+     "require(occurrences, 'Missing original getter invocation')"),
+    ('source_instruction=occurrences[0],binding_label=',
+     "source_instruction=occurrences[0],**({'source_instructions':occurrences} if len(occurrences)>1 else {}),binding_label="),
     ("and target_member['access']&1 and target_cls['access']&1,",
      "and target_member['access']&1 and accessible(cls,target_cls),"),
     ("require(abstract=={(name,sam)},'single_exact_erased_SAM_required')",
      "ignored=ignored_methods(sources,interface,abstract)\n"
      "    require(abstract-set(ignored)=={(name,sam)},'single_exact_erased_SAM_required')"),
     ("return dict(schema=1,rule=RULE,host=", "return dict(schema=1,rule=RULE,non_sam_methods=[list(x) for x in ignored],host=")
-], dict(LONG=LONG, RULE=RULE, accessible=accessible, ignored_methods=ignored_methods))
+], dict(BOXES=BOXES, RULE=RULE, accessible=accessible, ignored_methods=ignored_methods))
 
 
 def query_entry(sources, member):
@@ -105,19 +111,21 @@ def site(sources, host, constant):
             'Getter requires original concrete declarations')
     plan['access_proof'] = 'original_public_member_with_checked_package_and_loader'
     plan['receiver'] = dict(id=target['id'], name=target['name'], access=target['access'], origin=target['origin'])
-    if impl['descriptor'] == '()J':
+    if plan['factory_descriptor'] == I.FACTORY:
         # Any new receiver invalidates the proposal. The emitted code also checks the exact heap layout.
         require(not any(target['id'] in row['ancestors'] for row in sources.types.values()),
                 'Getter requires virtual override selection')
-        wrapper = sources.lookup(host['origin']['loader'], 'java/lang/Long')
+        primitive = plan['implementation_result']
+        result = BOXES[primitive]
+        wrapper = sources.lookup(host['origin']['loader'], result[1:-1])
         require(wrapper and wrapper['origin']['source_id'] == 'jdk:java.base'
                 and wrapper['origin']['loader'] == 'bootstrap' and not wrapper['origin'].get('generated')
                 and wrapper['access'] == sources.raw(wrapper).access and wrapper['access'] & 17 == 17,
-                'Expected original final Long')
-        box = C.source_member(sources, wrapper, 'valueOf', '(J)' + LONG)
+                'Expected original final primitive wrapper')
+        box = C.source_member(sources, wrapper, 'valueOf', '(' + primitive + ')' + result)
         plan['boxing'] = dict(member=box, ordinary=I._ordinary(sources, wrapper, box, True),
                               module=H.PUBLIC.public_module_access(sources, host, wrapper),
-                              constraints=H.PUBLIC.reference_loader_constraints(sources, host, wrapper, [LONG], 'V'))
+                              constraints=H.PUBLIC.reference_loader_constraints(sources, host, wrapper, [result], 'V'))
         plan['receiver_inventory'] = sources.summary['runtime_metadata']['index']
     else:
         plan['predicate_default'] = predicate_default(sources, sources.classes[plan['interface']['class_id']])
@@ -134,7 +142,8 @@ def domain(plan):
         method, call = plan['implementation_member'], plan['invocation']
         desc = 'L' + owner['name'] + ';'
         query = tuple(impl[k] for k in ('owner', 'name', 'descriptor')) == QUERY
-        result, sam = ('Z', 'Z') if query else (LONG, I.OBJECT)
+        primitive = plan['implementation_result']
+        result, sam = ('Z', 'Z') if query else (BOXES[primitive], I.OBJECT)
         ordinary = plan['ordinary_target']
         if not (plan['captures'] == [] and impl['reference_kind'] == call['reference_kind'] == 5
                 and not impl['interface'] and call['receiver_source'] == 'SAM0' and call['opcode'] == 182
@@ -160,14 +169,14 @@ def domain(plan):
                     and plan['query_native']['method'] == method['method'] and plan['query_native']['operation'] == 1
                     and 'boxing' not in plan)
         box = plan['boxing']['member']
-        return (impl['descriptor'] == '()J' and method['access'] & 0x50f == 1 and bool(method['code_sha256'])
+        return (impl['descriptor'] == '()' + primitive and method['access'] & 0x50f == 1 and bool(method['code_sha256'])
                 and plan['interface']['name'] == I.FUNCTION and plan['sam_name'] == 'apply'
-                and plan['implementation_result'] == 'J' and not plan['non_sam_methods']
+                and not plan['non_sam_methods'] and 'query_native' not in plan
                 and plan['receiver_inventory']['digest']['sha256']
-                and (box['owner'], box['name'], box['descriptor']) == ('java/lang/Long', 'valueOf', '(J)' + LONG)
+                and (box['owner'], box['name'], box['descriptor']) == (result[1:-1], 'valueOf', '(' + primitive + ')' + result)
                 and box['source_id'] == 'jdk:java.base' and box['loader'] == 'bootstrap'
                 and box['access'] & 0x50f == 9 and bool(box['code_sha256'])
-                and plan['boxing']['constraints'] == [dict(descriptor=LONG, host_type_id=box['class_id'],
+                and plan['boxing']['constraints'] == [dict(descriptor=result, host_type_id=box['class_id'],
                                                            declaring_loader_type_id=box['class_id'])])
     except (KeyError, TypeError, AttributeError):
         return False
@@ -175,6 +184,8 @@ def domain(plan):
 
 def instructions(plan):
     require(domain(plan), 'Invalid unbound getter')
+    if 'source_instructions' in plan:
+        return I.clone(R.F.SHARED.instructions, RULE=RULE)(plan)
     return [plan['source_instruction']]
 
 
@@ -189,9 +200,9 @@ def verify_contract(sources, plan):
 
 _write, WRITER_INVERSE = H.project(H.PUBLIC.generated_class, [
     ("elif reference(desired) and result!=desired:",
-     "elif result=='J' and desired==LONG:ref(sam,0xb8,p.member(10,'java/lang/Long','valueOf','(J)'+LONG))\n"
+     "elif result in BOXES and desired==BOXES[result]:ref(sam,0xb8,p.member(10,desired[1:-1],'valueOf','('+result+')'+desired))\n"
      "    elif reference(desired) and result!=desired:")
-], dict(LONG=LONG))
+], dict(BOXES=BOXES))
 
 
 def generated_class(plan):
@@ -213,7 +224,9 @@ def semantics(blob, plan, record=None):
     factory = [(187, name), (89,), (183, name, '<init>', '()V', False, None), (176,)]
     sam = [('load', 1), (192, impl['owner']), (182, impl['owner'], impl['name'], impl['descriptor'], False, None)]
     if 'boxing' in plan:
-        sam.extend([(184, 'java/lang/Long', 'valueOf', '(J)' + LONG, False, None), (176,)])
+        primitive = plan['implementation_result']
+        result = BOXES[primitive]
+        sam.extend([(184, result[1:-1], 'valueOf', '(' + primitive + ')' + result, False, None), (176,)])
     else:
         sam.append((172,))
     require([R.V.steps(raw, m) for m in raw.methods] == [ctor, factory, sam], 'Different getter bytecode')
@@ -327,7 +340,9 @@ lambda_m{mid}_cast:
  call {calls[0]['label']}
 '''
     if box:
-        # Keep both halves of the Java long across Long.<clinit>.
+        # Preserve the typed result across wrapper initialization.
+        if member['descriptor'] == '()Z':
+            text += ' and eax,1\n'
         text += f''' mov {cell},rax
 {pc(3)} lea rcx,boom_class{box['member']['class_id']}
  mov rdx,rbx
@@ -345,7 +360,7 @@ lambda_m{mid}_cast:
  mov QWORD PTR [rsp+320],rax
 '''
     return text, dict(original_calls=calls, actual_program=[dict(PC=op['pc'], opcode=op['opcode']) for op in ops],
-                      full_width_long=bool(box), checked_original_receiver=True)
+                      full_width_long=member['descriptor'] == '()J', checked_original_receiver=True)
 
 
 def body(record, sources, selection, available):

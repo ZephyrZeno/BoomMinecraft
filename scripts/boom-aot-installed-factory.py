@@ -44,9 +44,9 @@ def origins(plan, words, diagnostic):
 
 
 def direct(plan):
-    """Accept only static handles or proven private constructors of the original lookup class."""
+    """Require a statically known entry and every conversion used by the generated SAM."""
     kind = plan['implementation']['reference_kind']
-    return not plan['captures'] and (kind == 6 or (
+    return not plan['captures'] and (kind == 6 or CAP.boolean_function(plan) or (
         kind == 8 and plan['rule'] == CAP.CTOR.F.PRIVATE_RULE and CAP.reference_constructor(plan)))
 
 
@@ -62,8 +62,9 @@ def source(files, selected, words, diagnostic):
         return dict(deferred=str(error))
     if not direct(plan) or 'dispatch' in target:
         return dict(deferred='requires_additional_factory_bindings')
+    original = target['owner'] if 'boxing' in plan else target
     require(CAP.domain(plan) and [c['source_instruction'] for c in callers] == positions
-            and target['original_member'] == plan['implementation_member'], 'Incomplete selected factory callers')
+            and original['original_member'] == plan['implementation_member'], 'Incomplete selected factory callers')
     return dict(plan=plan, callers=callers, target=target)
 
 
@@ -92,7 +93,7 @@ def trace(folder, build, demand, directories, group, ml):
 
 
 def implementation(record, proof, member):
-    """A constructor returns void. Verify the generated SAM returns the retained allocation."""
+    """Check the actual generated SAM against its original source handle and any wrapper call."""
     plan = record['contract']
     if not direct(plan):
         return False
@@ -101,9 +102,26 @@ def implementation(record, proof, member):
         return proof['invocation_opcode'] == 184 and proof['actual_SAM_Code_sha256'] == sam['code_sha256']
     program = proof['actual_program']
     calls = proof['original_calls']
-    if len(calls) != 1 or len(program) < 4:
+    if 'boxing' in plan:
+        conversion = plan['boxing']['member']
+        return (proof['verified'] and proof['rule'] == plan['rule'] and member == plan['implementation_member']
+                and proof['generated_Class'] == record['class_file']
+                and proof['actual_SAM_Code_SHA256'] == sam['code_sha256']
+                and proof['checked_original_receiver'] and proof['owner_initialization_at_SAM']
+                and not proof['full_width_long'] and [op['opcode'] for op in program] == [25, 192, 182, 184, 176]
+                and calls == [dict(PC=op['PC'], opcode=op['opcode'], original_member=m,
+                                   label=f"boom_m{m['method']}") for op, m in zip(program[2:4], (member, conversion))])
+    if 'constructor_unbox' in plan:
+        if len(calls) != 2 or [op['opcode'] for op in program] != [187, 89, 25, 192, 182, 183, 176]:
+            return False
+        unbox, call = calls
+        if unbox != dict(PC=program[4]['PC'], opcode=182, original_member=plan['constructor_unbox']['member'],
+                         normal_Java_envelope=True, argument=1, unboxing=True, primitive_widening=False):
+            return False
+    elif len(calls) == 1 and len(program) >= 4:
+        call, = calls
+    else:
         return False
-    call, = calls
     return (proof['verified'] and proof['rule'] == plan['rule'] and member == plan['implementation_member']
             and proof['generated_Class'] == record['class_file'] and proof['actual_SAM_Code_SHA256'] == sam['code_sha256']
             and proof['constructor_REF8_preserved'] and proof['owner_initialization_at_SAM']
@@ -128,10 +146,11 @@ def confirm(group, expected, *, nested=()):
     record, caller = group['records'][index], group['selected_callers'][index]
     binding, proof = group['targets'][index], proofs[index]
     constructor, target = binding['original_targets']
-    member = target['original_member']
+    plan = expected['plan']
+    member = (target['owner'] if 'boxing' in plan else target)['original_member']
     require(record['contract'] == expected['plan'] and caller['binding'] == label == binding['binding']
             and caller['instructions'] == expected['callers'] and constructor['original_member'] == record['object_constructor']
-            and all(target[k] == expected['target'][k] for k in ('original_member', 'entry_sha256', 'body_sha256'))
+            and target == expected['target'] and ('boxing' not in plan or proof['binding'] == target)
             and proof['target_original_normal_entry'] == f"boom_m{member['method']}"
             and len(record['methods']) == 3 and group['guards']['sites'] == 3 * len(labels)
             and implementation(record, proof, member),
