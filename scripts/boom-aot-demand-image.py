@@ -339,7 +339,7 @@ def observation(build, fields, output, receipt=None):
                     status['status'] = 'factory_dependencies_paired'
         else:
             demand = B._load('boom-aot-method-demand')
-            status = demand.compile_methods(output, build, words, P.F.Sources, owners, runtime, ordinary=text,
-                                            receipt=receipt)
+            status = demand.compile_observed(output, build, words, P.F.Sources, owners, runtime, ordinary=text,
+                                             receipt=receipt)
     return dict(status, diagnostic=fields, words=words, bank=change['object'],
                 previous_feedback=audit['feedback'], **B.FLAGS)

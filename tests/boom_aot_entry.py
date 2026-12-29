@@ -227,6 +227,39 @@ class DispatchPrefetch(unittest.TestCase):
                 DEMAND.observed_frame('event', build, [12])
 
 
+    def test_class_order_does_not_override_the_deepest_source_location(self):
+        build = dict(EXE='ordinary')
+        inner = dict(depth=12, kind=7, UID=14, PC=22, class_id=9)
+        outer = dict(depth=3, kind=7, UID=61, PC=0, class_id=1)
+        observed = dict(verified=True, natural_termination=True, timed_out=False, process_exit=86,
+                        actual_build='image', main_source_row=77, first_diagnostic_row=77,
+                        class_failures=dict(rows=[outer, inner]))
+        with patch.object(DEMAND, 'read', side_effect={'event': observed, 'image': build}.__getitem__):
+            for rows in ([outer, inner], [inner, outer], [outer, inner, dict(inner, class_id=14)]):
+                observed['class_failures']['rows'] = rows
+                self.assertEqual(DEMAND.observed_frame('event', build, [77]), inner)
+            for update in (dict(PC=12), dict(UID=30), dict(kind=8)):
+                observed['class_failures']['rows'] = [inner, dict(inner, **update)]
+                self.assertIsNone(DEMAND.observed_frame('event', build, [77]))
+
+    def test_only_verified_following_virtual_calls_in_the_same_original_method(self):
+        cls = self.classes[0]
+        raw = SimpleNamespace(symbol=lambda index: dict(Method=dict(name='get', descriptor='()I')))
+        code = dict(bytes=bytes.fromhex('2ab600072ab600082ab900090100ac'))
+        later = DEMAND.following_sites
+        for opcode, cp, pc in [(182, 8, 5), (185, 9, 9)]:
+            label = f'boom_batch_call_0_{cp}_{opcode}'
+            site = dict(self.site, label=label, constant=cp, opcode=opcode)
+            selected = dict(self.selection, selected_dispatch_sites={label: site})
+            self.assertEqual(later(selected, cls, raw, code, 11, 1), {label: dict(PC=pc, name='get')})
+            self.assertFalse(later(selected, cls, raw, code, 11, pc))
+            self.assertFalse(later(selected, cls, raw, code, 12, 1))
+            with patch.dict(site, diagnostic=8):
+                self.assertFalse(later(selected, cls, raw, code, 11, 1))
+            with patch.dict(site, constant=77), self.assertRaisesRegex(ValueError, 'subsequent dispatch'):
+                later(selected, cls, raw, code, 11, 1)
+
+
 class ReceiverRequests(unittest.TestCase):
     def setUp(self):
         self.classes = []
@@ -261,6 +294,18 @@ class ReceiverRequests(unittest.TestCase):
         return DEMAND.receiver_requests(self.sources, self.selected, self.roots, self.rows, self.classes_by_id,
                                         lambda symbols: (symbols - self.stops, symbols & self.stops),
                                         attempted, limit, set(carried))
+
+    def test_first_request_does_not_walk_unrelated_tables_or_allocations(self):
+        def selected(sites):
+            return DEMAND.receiver_requests(self.sources, self.selected, self.roots, self.rows, self.classes_by_id,
+                                            lambda names: (set(), names & self.stops), [10], 16, set(), later=sites)
+
+        self.assertEqual(selected({'other': dict(PC=11, name='operation')}), ([], []))
+        rows, proof = selected({'invoke': dict(PC=24, name='operation')})
+        self.assertEqual([r['method_id'] for r in rows], [11])
+        self.assertEqual(proof[0]['caller_PC'], 24)
+        with self.assertRaisesRegex(ValueError, 'receiver target descriptor'):
+            selected({'invoke': dict(PC=24, name='wrong')})
 
     def test_receiver_and_inherited_target_from_real_allocation(self):
         requested, evidence = self.request()
@@ -328,14 +373,12 @@ class ReceiverRequests(unittest.TestCase):
 
 
 class ReceiverContinuation(unittest.TestCase):
-    module = P.B._load('boom-aot-ordinary-replay')
-
     def run_batch(self, first, second=None):
         path = Path('out')
-        method = self.module
-        with patch.object(method.D, 'compile_methods', side_effect=[first, second]) as compiler, \
-                patch.object(method, 'write', return_value='trial') as saved:
-            actual = method.compile_continuation(path, 'parent', ['stop'], {}, {}, 'asm', 'prior', 'event')
+        with patch.object(DEMAND, 'compile_methods', side_effect=[first, second]) as compiler, \
+                patch.object(DEMAND.B, 'write', return_value='trial') as saved:
+            actual = DEMAND.compile_observed(path, 'parent', ['stop'], F.Sources, {}, {}, ordinary='asm',
+                                             retained='prior', receipt='event')
         for call in compiler.call_args_list:
             self.assertEqual(call.args[1:3], ('parent', ['stop']))
             self.assertEqual(call.kwargs['receipt'], 'event')
@@ -359,6 +402,18 @@ class ReceiverContinuation(unittest.TestCase):
             self.assertIs(actual, first)
             self.assertEqual(len(calls), 1)
             saved.assert_not_called()
+
+    def test_first_batch_may_install_verified_original_class_storage(self):
+        first = dict(dispatch_prefetch=dict(receivers=[{}]), expansion=dict(classes={'storage': 'pending'}))
+        for supported in (False, True):
+            cumulative = SimpleNamespace(class_batch=lambda exp: supported)
+            with patch.object(DEMAND.B, '_load', return_value=cumulative), \
+                    patch.object(DEMAND.B, 'write', return_value='trial'), \
+                    patch.object(DEMAND, 'compile_methods', side_effect=[first, {}]) as replay:
+                result = DEMAND.compile_observed(Path('out'), 'parent', ['stop'], F.Sources, {}, {},
+                                                 ordinary='asm', receipt='event')
+                self.assertEqual(result, first if supported else dict(deferred_receivers='trial'))
+                self.assertEqual(replay.call_count, 1 if supported else 2)
 
     def test_invalid_input_is_never_silently_retried(self):
         with self.assertRaisesRegex(ValueError, 'wrong proof'):

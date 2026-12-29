@@ -83,30 +83,13 @@ def merge(prior, delta, methods, added, expansion, uid):
     return dict(key=prior['key'], methods=expansion['methods'], groups=[*prior['groups'], *delta['groups']], **B.FLAGS)
 
 
-def compile_continuation(folder, parent, words, owners, runtime, text, retained, receipt):
-    """Speculative receiver coverage cannot hold an otherwise linkable method batch open."""
-    def compile_batch(path, receivers):
-        return D.compile_methods(path, parent, words, F.Sources, owners, runtime, ordinary=text,
-                                 retained=retained, receipt=receipt, receivers=receivers)
-
-    result = compile_batch(folder, True)
-    prefetch = result.get('dispatch_prefetch') or {}
-    expansion = result.get('expansion') or {}
-    if not prefetch.get('receivers') or 'path' in (expansion.get('ordinary_symbols') or {}):
-        return result
-    if expansion.get('reason') == 'disk_space':
-        return result
-    trial = write(folder / 'receiver-attempt.json', result)
-    observed = compile_batch(folder / 'observed', False)
-    return dict(observed, deferred_receivers=trial)
-
-
 def prepare(folder, build, receipt, fields, words):
     case, prior, retained, parent, root, owners, text = source(build, receipt, fields, words)
     _, _, _, base = I.installed_inputs(root)
     earlier, _, _, _ = F.ordinary_source(base)
     _, runtime = F.callback_owners(base, earlier)
-    result = compile_continuation(folder, parent, words, owners, runtime, text, retained, receipt)
+    result = D.compile_observed(folder, parent, words, F.Sources, owners, runtime, ordinary=text, retained=retained,
+                                receipt=receipt)
     current = dict(result, diagnostic=fields, words=words, bank=retained['bank']['object'],
                    previous_feedback=read(build['ordinary_audit'])['feedback'])
     expansion = result.get('expansion')

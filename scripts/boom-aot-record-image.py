@@ -256,8 +256,8 @@ def observation(build, fields, output, receipt):
         _, runtime = F.callback_owners(parent, earlier)
         require(runtime['assembler'] == ml and I.C.method_origin(build) == root, 'Different method generation')
         demand = B._load('boom-aot-method-demand')
-        result.update(demand.compile_methods(output, build, words, F.Sources, owners, runtime, ordinary=text,
-                                             receipt=receipt))
+        result.update(demand.compile_observed(output, build, words, F.Sources, owners, runtime, ordinary=text,
+                                              receipt=receipt))
     elif words and words[1] == 3 and words[5] == 186 and not fields['distinct']:
         files = F.Sources(read(inventory))
         try:

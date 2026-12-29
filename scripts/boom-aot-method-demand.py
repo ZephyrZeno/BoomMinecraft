@@ -132,7 +132,13 @@ def observed_frame(receipt, physical, fields):
             and observed['main_source_row'] == observed['first_diagnostic_row'] == fields[0],
             'Different native dispatch observation')
     rows = observed['class_failures']['rows']
-    return rows[0] if rows else None
+    if len(rows) < 2:
+        return rows[0] if rows else None
+    # The report is ordered by class ID. A tie at different call sites gives no unique caller.
+    depth = max(row['depth'] for row in rows)
+    deepest = [row for row in rows if row['depth'] == depth]
+    sites = {(row['kind'], row['UID'], row['PC']) for row in deepest}
+    return deepest[0] if len(sites) == 1 else None
 
 
 def leaf_return(code):
@@ -149,7 +155,27 @@ def leaf_return(code):
             or len(data) == 4 and data[0] == 17 and data[3] == 172)
 
 
-def receiver_requests(sources, selection, roots, origin_rows, classes, lookup, attempted, limit, carried):
+def following_sites(selection, cls, raw, code, caller, pc):
+    """Identify later virtual calls in the same original Code, using installed site identities."""
+    later = {}
+    for op in B.REPLAY.RAW.stream(code['bytes']):
+        if op['pc'] <= pc or op['opcode'] not in (182, 185):
+            continue
+        cp, opcode = B.REPLAY.constant_index(op), op['opcode']
+        label = f"boom_batch_call_{cls['id']}_{cp}_{opcode}"
+        site = selection['selected_dispatch_sites'].get(label)
+        if not site or site.get('diagnostic') is not None or caller not in site['caller_methods']:
+            continue
+        member = raw.symbol(cp)['Method']
+        require(site['label'] == label and site['class_sha256'] == cls['origin']['sha256']
+                and (site['caller_class'], site['constant'], site['opcode']) == (cls['id'], cp, opcode)
+                and site['descriptor'] == member['descriptor'], 'Different subsequent dispatch site')
+        later.setdefault(label, dict(PC=op['pc'], name=member['name']))
+    return later
+
+
+def receiver_requests(sources, selection, roots, origin_rows, classes, lookup, attempted, limit, carried, *,
+                      later=None):
     """Collect bounded siblings on verified receiver rows, including one hop through a new object."""
     if limit <= 0 or selection.get('dispatch_rows_pruned'):
         return [], []
@@ -184,6 +210,8 @@ def receiver_requests(sources, selection, roots, origin_rows, classes, lookup, a
             earlier[cid] = min(prior)
     sites = {}
     for label, site in selection['selected_dispatch_sites'].items():
+        if later is not None and label not in later:
+            continue
         if site.get('diagnostic') is None and site.get('caller_methods') and site['opcode'] in (182, 185):
             sites.setdefault(site['table'], (label, site))
     requests, evidence = [], []
@@ -224,7 +252,9 @@ def receiver_requests(sources, selection, roots, origin_rows, classes, lookup, a
             method = raw.methods[owner['method_ids'].index(uid)]
             if method['access'] & 0x52a or method['name'].startswith('<'):
                 continue
-            require(method['descriptor'] == site['descriptor'], 'Different receiver target descriptor')
+            require(method['descriptor'] == site['descriptor']
+                    and (later is None or method['name'] == later[label]['name']),
+                    'Different receiver target descriptor')
             code = raw.code(method)
             if not code or not 0 < len(code['bytes']) <= 64:
                 continue
@@ -233,9 +263,11 @@ def receiver_requests(sources, selection, roots, origin_rows, classes, lookup, a
                                  class_sha256=classes[owner['id']], code_sha256=sha256(code['bytes']).hexdigest()))
             evidence.append(dict(method=uid, receiver=cid, site=label, table=table['id'],
                                  retained=earlier.get(cid), allocation=batch[cid]))
+            if later is not None:
+                evidence[-1]['caller_PC'] = later[label]['PC']
 
     collect(dict.fromkeys(receivers | earlier.keys()))
-    if len(requests) < limit:
+    if later is None and len(requests) < limit:
         for request in [*roots, *requests]:
             owner = sources.classes[request['class_id']]
             if family.get(owner['name']) != owner:
@@ -323,8 +355,11 @@ def dispatch_peers(sources, selection, root, frame, lookup, attempted, limit, *,
     leaves = [peers[uid] for uid in sorted(peers)[:min(8, limit)]]
     extras, evidence = [], []
     if carried is not None:
-        extras, evidence = receiver_requests(sources, selection, [root, *leaves], rows, classes, lookup,
-                                             set(attempted) | set(peers), limit - len(leaves), carried)
+        # Before there is a retained batch, restrict extra operations to this caller's following sites.
+        later = None if carried else following_sites(selection, cls, raw, code, caller, pc)
+        if later is None or later:
+            extras, evidence = receiver_requests(sources, selection, [root, *leaves], rows, classes, lookup,
+                                                 set(attempted) | set(peers), limit - len(leaves), carried, later=later)
     if not leaves and not extras:
         return None
     result = dict(caller=caller, PC=pc, site=label, table=table['id'], observed=root['method_id'],
@@ -533,6 +568,26 @@ def requested_method(fields, factory=None):
             and member['access'] & 0x508 == 8 and not member['name'].startswith('<') and member['code_sha256'],
             'Unrelated static implementation request')
     return member['class_id'], member['method']
+
+
+def compile_observed(output, build, fields, sources_type, owners, runtime, *, ordinary, receipt, retained=None):
+    """Preserve the independently observed request if prefetch cannot produce a complete batch."""
+    def compile_batch(path, receivers):
+        return compile_methods(path, build, fields, sources_type, owners, runtime, ordinary=ordinary,
+                               retained=retained, receipt=receipt, receivers=receivers)
+
+    result = compile_batch(output, True)
+    prefetch = result.get('dispatch_prefetch') or {}
+    expansion = result.get('expansion') or {}
+    if not prefetch.get('receivers') or 'path' in (expansion.get('ordinary_symbols') or {}):
+        return result
+    if expansion.get('reason') == 'disk_space':
+        return result
+    if retained is None and expansion.get('classes') and B._load('boom-aot-cumulative').class_batch(expansion):
+        return result
+    trial = B.write(output / 'receiver-attempt.json', result)
+    observed = compile_batch(output / 'observed', False)
+    return dict(observed, deferred_receivers=trial)
 
 
 def compile_methods(output, build, fields, sources_type, owners, runtime, *, ordinary=None, factory=None,
