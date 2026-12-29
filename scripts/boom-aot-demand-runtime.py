@@ -11,7 +11,7 @@ B, R, T = E.B, E.R, E.T
 D, C = B._load('boom-aot-demand-roots'), B._load('boom-aot-demand-cache')
 Z = D.Z
 read, write, checked, require = B.read, B.write, B.checked, B.require
-GROUPS = ('frames', 'queries', 'dispatch', 'signatures', 'loading')
+GROUPS = ('frames', 'queries', 'dispatch', 'directories', 'fields', 'signatures', 'loading')
 
 
 class Context:

@@ -100,6 +100,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 [方法句柄分派](../scripts/boom-aot-demand-dispatch.py)先重建已安装的虚方法和接口目录，再从调用计划加入新增的分派表。每张表都要能对应原始声明、方法编号和实际汇编对象。没有方法句柄入口的普通调用表另行记录，保留其接收者。
 
+[基础目录生成器](../scripts/boom-aot-demand-directories.py)从每个生成类读取访问标记、宿主和方法信息。类查找表只调整上限，隐藏类不加入按名查找。数组表为本批没有数组类型的类追加空行。[字段生成器](../scripts/boom-aot-demand-fields.py)从捕获字段声明建立 Field64 记录，检查 UTF-16 名称、字段地址、分页和类型宽度。三个登记函数的机器码只允许改变相应比较指令的立即数。
+
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
 开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。不同阶段的缺口应分开看。

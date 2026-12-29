@@ -166,7 +166,12 @@ def pages_body(count):
 
 def field_page(rows, page):
     text = f'.const\nALIGN 8\nPUBLIC boom_java_unsafe_field_page{page}\nboom_java_unsafe_field_page{page} LABEL BYTE\n'
-    for row in rows[page*1024:(page+1)*1024]:
+    return text + field_rows(rows[page*1024:(page+1)*1024])
+
+
+def field_rows(rows):
+    text = ''
+    for row in rows:
         target = '0' if row['address_map'] is None else 'OFFSET boom_field_map' + str(row['address_map'])
         flags = int(row['reference']) | (2 if row['access'] & 8 else 0)
         text += (f" DWORD {row['class_id']},{row['field_index']},{row['access']},{row['kind']}\n"

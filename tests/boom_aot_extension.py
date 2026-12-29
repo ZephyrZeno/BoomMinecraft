@@ -16,6 +16,8 @@ K = load('boom-aot-constant-pool')
 BK = load('boom-aot-demand-constants')
 BF = load('boom-aot-demand-frames')
 BR = load('boom-aot-demand-runtime')
+CT = load('boom-aot-demand-directories')
+UF = load('boom-aot-demand-fields')
 W = load('boom-aot-stackwalk')
 BW = load('boom-aot-demand-stackwalk')
 Q = load('boom-aot-class-queries')
@@ -495,6 +497,92 @@ class ClassQueries(unittest.TestCase):
             before = bytes(header) + b'X' * 32 + b'payload'
             actual = Q.append(role, before, 2, 1)
             self.assertEqual(actual[header:], b'X' * 32 + pack('<IIQ', 1, 0, 0) + b'payload')
+
+
+class ClassCapacity(unittest.TestCase):
+    @staticmethod
+    def editor(data):
+        raw = data.encode()
+        digest = dict(size=len(raw), sha256=sha256(raw).hexdigest())
+        return CT.ASM.Edit(dict(role='demo', object='previous', assembly=dict(digest=digest)), original=raw)
+
+    def test_only_loader_capacity_changes(self):
+        header = 'boom_class_lookup_loader_config DWORD 0474C434Ah,1\n'
+        row = ' DWORD 8,8,8,8,8,8,8,8,8,8\n'
+        edit = self.editor(header + row + 'ALIGN 8\n')
+        CT.builtin(edit, 8, 12)
+        self.assertEqual(edit.plan()['text'], header + ' DWORD 8,8,8,8,8,12,8,8,8,8\nALIGN 8\n')
+        with self.assertRaises(ValueError):
+            CT.builtin(edit, 8, 9)
+
+    def test_flags_preserve_individual_class_attributes(self):
+        text = ('boom_provider_class_flags_pool DWORD 04A434647h,1,1,16\n'
+                'provider_class_flags_rows LABEL BYTE\n DWORD 1,1,1,0\n.code\n')
+        records = [dict(class_file='test', class_mirror=dict(raw_access=n)) for n in (48, 49)]
+        edit = self.editor(text)
+        with patch.object(CT, 'checked'), patch.object(CT.CF, 'original', side_effect=[
+                dict(raw_flags=48, modifiers=16), dict(raw_flags=49, modifiers=17)]):
+            rows = CT.flags(edit, 1, records)
+        self.assertEqual(rows, [(48, 16, 1, 0), (49, 17, 1, 0)])
+        self.assertTrue(edit.plan()['text'].endswith(' DWORD 48,16,1,0\n DWORD 49,17,1,0\n.code\n'))
+
+    def test_access_frames_reject_wrong_lookup_owner_or_gap(self):
+        r = dict(type_id=2, methods=[dict(id=4, class_id=2)], contract=dict(host=dict(class_id=2)))
+        before = dict(type_capacity=2, method_capacity=4)
+        after = dict(type_capacity=3, method_capacity=5)
+        with self.assertRaisesRegex(ValueError, 'domain'):
+            CT.access(None, before, after, [r])
+        r['contract']['host']['class_id'] = 1
+        r['methods'][0]['id'] += 1
+        with self.assertRaisesRegex(ValueError, 'domain'):
+            CT.access(None, before, after, [r])
+
+
+class FieldDirectories(unittest.TestCase):
+    def test_reference_and_scalar_field_names(self):
+        for desc, width, kind in [('I', 4, 5), ('D', 8, 8), ('[I', 8, 9)]:
+            raw = dict(name='a\U00010000', descriptor=desc, access=0x1012)
+            field = dict(raw, index=0, storage_bytes=width, reference=kind == 9, id=9)
+            row, name = UF.field_record(field, raw, 14, 0, 37)
+            self.assertEqual((row['kind'], row['name_offset'], row['name_units']), (kind, 37, 3))
+            self.assertEqual(name, [97, 0xd800, 0xdc00])
+            with self.assertRaises(ValueError):
+                UF.field_record(dict(field, reference=kind != 9), raw, 14, 0, 37)
+
+    def test_page_count_at_boundary(self):
+        for fields, pages in ((1023, 1), (1024, 1), (1025, 2)):
+            ns = dict(field_capacity=fields, pages=pages, type_capacity=20, name_units=100)
+            self.assertEqual(UF.dimensions(ns)['PAGES'], pages)
+            with self.assertRaises(ValueError):
+                UF.dimensions(dict(ns, pages=pages+1))
+
+    def test_captured_fields_can_cross_page_boundary(self):
+        name = UF.PAGE + '0 LABEL BYTE\n'
+        marker = '\n.const\nALIGN 8\nPUBLIC ' + UF.HEADER + '\n'
+        old = dict(TYPES=5, FIELDS=1023, NAME_UNITS=62, PAGES=1)
+        new = dict(TYPES=7, FIELDS=1025, NAME_UNITS=64, PAGES=2)
+        header = UF.HEADER + ' DWORD 055464D50h,2,5,1023\n DWORD 62,1,0,12,8,64\n'
+        edit = ClassCapacity.editor(name + (' QWORD 0\n' * (5 * 1023)) + marker + header)
+        rows = [dict(id=i, address_map=i, class_id=5, field_index=i-1023, access=0x1012, kind=9,
+                     reference=True, name_offset=i-961, name_units=1, storage_bytes=8) for i in (1023, 1024)]
+        UF.extend_pool(edit, old, new, rows)
+        text = edit.plan()['text']
+        page = text.index(UF.PAGE + '1 LABEL BYTE')
+        self.assertLess(text.index('OFFSET boom_field_map1023'), page)
+        self.assertGreater(text.index('OFFSET boom_field_map1024'), page)
+        self.assertIn(' DWORD 64,2,0,12,8,64', text)
+
+    def test_field_consumers_patch_only_compares(self):
+        old = dict(TYPES=4, FIELDS=8, NAME_UNITS=16, PAGES=1)
+        new = dict(TYPES=5, FIELDS=9, NAME_UNITS=18, PAGES=1)
+        def code(d):
+            return b''.join(bytes.fromhex(op) + pack('<I', d[key]) for op, key in (
+                ('81f9', 'FIELDS'), ('81fa', 'NAME_UNITS'), ('41817a08', 'TYPES'),
+                ('41817a0c', 'FIELDS'), ('41817a58', 'NAME_UNITS'), ('41817a5c', 'PAGES')))
+        self.assertEqual(UF.compare_code(code(old) + pack('<I', 8), old, new), code(new) + pack('<I', 8))
+        for data in (code(old)[:-1], code(old) * 2):
+            with self.assertRaises(ValueError):
+                UF.compare_code(data, old, new)
 
 
 class BatchDispatch(unittest.TestCase):
