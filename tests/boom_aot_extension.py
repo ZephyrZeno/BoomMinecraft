@@ -894,6 +894,51 @@ class SignatureExtension(unittest.TestCase):
                 self.native(mode)
 
 
+class OrdinarySymbols(unittest.TestCase):
+    def setUp(self):
+        self.methods = [dict(UID=34), dict(UID=49)]
+        self.units = [dict(UID=m['UID'], complete_COFF_equal=True) for m in self.methods]
+        self.closure = dict(retire=['boom_m34'], absent_imports=[], diagnostic_imports=[], all_imports_resolved=True)
+        self.dispatch = dict(status='dispatch_paired', closure=self.closure, deferred_calls=[], receiver_pruning=False,
+                             selection='audit', units=[dict(role='calls')], **DI.B.FLAGS)
+        self.extra = dict(required_initializers=[], required_class_states=[], **DI.B.FLAGS)
+
+    def check(self):
+        return DI.P.ordinary_batch(self.dispatch, self.extra, self.methods, self.units)
+
+    def test_dispatch_can_be_absent_if_not_needed(self):
+        self.assertEqual(set(self.check()), {34, 49})
+        self.dispatch = dict(self.dispatch, status='no_dispatch', units=[])
+        self.assertEqual(set(self.check()), {34, 49})
+
+    def test_method_pack_requires_exact_pairs(self):
+        for key, value in [('complete_COFF_equal', False), ('UID', 34), ('UID', 51)]:
+            self.units[1] = dict(UID=49, complete_COFF_equal=True)
+            self.units[1][key] = value
+            with self.assertRaisesRegex(ValueError, 'Incomplete ordinary method batch'):
+                self.check()
+
+    def test_no_missing_imports_or_unrelated_retirements(self):
+        for field, value in [('retire', ['boom_m10']), ('retire', ['boom_m34'] * 2),
+                             ('absent_imports', ['absent']), ('diagnostic_imports', ['stub'])]:
+            self.dispatch['closure'] = dict(self.closure, **{field: value})
+            with self.assertRaisesRegex(ValueError, 'Unresolved ordinary dependencies'):
+                self.check()
+
+    def test_rejects_pruning_and_unpaired_dispatch(self):
+        for change in [dict(receiver_pruning=True), dict(status='no_dispatch'), dict(units=[]), dict(selection=None)]:
+            with self.assertRaises(ValueError):
+                DI.P.ordinary_batch(dict(self.dispatch, **change), self.extra, self.methods, self.units)
+
+    def test_no_callback_or_class_work_in_ordinary_plan(self):
+        for source, field in [(self.extra, 'required_initializers'), (self.extra, 'required_class_states'),
+                              (self.dispatch, 'deferred_calls')]:
+            source[field] = ['missing']
+            with self.assertRaisesRegex(ValueError, 'Unresolved ordinary dependencies'):
+                self.check()
+            source[field] = []
+
+
 class InstalledBanks(unittest.TestCase):
     def setUp(self):
         self.prior = {'ordinary': dict(object='old'), 'constructor': dict(object='other')}

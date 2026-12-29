@@ -304,6 +304,6 @@ def observation(build, fields, output):
         for unit in proposal['retirements']:
             verify_pair(unit, proposal['assembler'])
         demand = B._load('boom-aot-method-demand')
-        status = demand.compile_methods(output, build, words, P.F.Sources, owners, runtime)
+        status = demand.compile_methods(output, build, words, P.F.Sources, owners, runtime, ordinary=text)
     return dict(status, diagnostic=fields, words=words, bank=change['object'],
                 previous_feedback=audit['feedback'], **B.FLAGS)

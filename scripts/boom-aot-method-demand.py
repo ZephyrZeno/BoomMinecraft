@@ -182,7 +182,7 @@ def finalize(output, build, banks, sources, storage, dispatch_ref, session, ml, 
 
 
 def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *, max_batches=8, budget=512,
-           restored=(), lookup=None):
+           restored=(), lookup=None, installed_banks=None):
     """Recheck all accumulated callers against the installed image after each independent batch."""
     require(type(max_batches) is int and max_batches > 0 and type(budget) is int and budget > 0,
             'Invalid dispatch expansion limits')
@@ -268,11 +268,17 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
     if factories and 'path' in factories and read(factories)['closure']['all_imports_resolved']:
         linker = B._load('boom-aot-demand-link')
         proposal = linker.prepare(output / 'proposal', build, banks, sources, methods, units, factories, ml)
-    return dict(steps=steps, batches=batches, adapters=ref, boundary=boundary, reason=reason, classes=classes,
-                methods=len(units), closure=closure, factories=factories, proposal=proposal, **B.FLAGS)
+    result = dict(steps=steps, batches=batches, adapters=ref, boundary=boundary, reason=reason, classes=classes,
+                  methods=len(units), closure=closure, factories=factories, proposal=proposal, **B.FLAGS)
+    if (installed_banks and reason == 'no_new_methods' and not classes and not factories
+            and not dispatch['deferred_calls'] and closure['all_imports_resolved']):
+        linker = B._load('boom-aot-demand-link')
+        result['ordinary_symbols'] = linker.prepare_ordinary(output / 'ordinary', build, sources, methods, units,
+                                                              ref, ml, *installed_banks)
+    return result
 
 
-def compile_methods(output, build, fields, sources_type, owners, runtime):
+def compile_methods(output, build, fields, sources_type, owners, runtime, *, ordinary=None):
     _, kind, cid, uid, pc, opcode = fields
     require((kind, pc, opcode) == (1, 0, 0), 'Expected an ordinary method diagnostic')
     translation = read(build['translation'])
@@ -329,7 +335,8 @@ def compile_methods(output, build, fields, sources_type, owners, runtime):
                 pairs = dict(paired, **B.ASM.classify(units, known, stubs), bytes=paired['Code_bytes'])
                 if not replay['failed_methods']:
                     expansion = extend(output, build, banks, sources, inventory, session, ml, replay, pairs,
-                                       restored=previous_groups[1:], lookup=lookup)
+                                       restored=previous_groups[1:], lookup=lookup,
+                                       installed_banks=(ordinary, owners) if ordinary is not None else None)
     finally:
         sources.close()
     lookup.verify()

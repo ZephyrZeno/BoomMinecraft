@@ -221,6 +221,65 @@ def verify_inventory(build, replaced, additions, labels, count):
     return dict(guards, verified=True), result, required
 
 
+def ordinary_batch(dispatch, implicit, methods, units):
+    """Admit only original methods with no class, constructor or callback installation pending."""
+    closure = dispatch['closure']
+    labels = closure['retire']
+    methods_by_id = {m['UID']: m for m in methods}
+    require(methods and len(methods) == len(methods_by_id) == len(units)
+            and methods_by_id.keys() == {u['UID'] for u in units}
+            and all(u['complete_COFF_equal'] for u in units), 'Incomplete ordinary method batch')
+    require(not any(r[k] for r in (dispatch, implicit) for k in B.FLAGS)
+            and not dispatch['deferred_calls'] and closure['all_imports_resolved']
+            and not closure['absent_imports'] and not closure['diagnostic_imports']
+            and labels == sorted(set(labels)) and set(labels) <= {f'boom_m{uid}' for uid in methods_by_id}
+            and not implicit['required_class_states'] and not implicit['required_initializers'],
+            'Unresolved ordinary dependencies')
+    if dispatch['status'] == 'dispatch_paired':
+        require(dispatch['units'] and dispatch.get('selection') and not dispatch['receiver_pruning'],
+                'Incomplete ordinary adapters')
+    else:
+        require(dispatch['status'] == 'no_dispatch' and not dispatch.get('units'), 'Unexpected ordinary dispatch')
+    return methods_by_id
+
+
+def prepare_ordinary(folder, build, sources, methods, units, dispatch_ref, ml, ordinary, owners):
+    """Check the whole COFF inventory before the method and stack frame directories are updated."""
+    dispatch = read(dispatch_ref)
+    implicit = read(dispatch['implicit'])
+    by_id = ordinary_batch(dispatch, implicit, methods, units)
+    if any(m['name'] in ('<init>', '<clinit>') for m in methods):
+        return dict(deferred='special_method_registration', **B.FLAGS)
+    labels = dispatch['closure']['retire']
+    source = owners[ORDINARY]
+    require(build['verified'] and build['linked'] and build['development_only']
+            and not build['actual_graph_installed'] and not build['full_game_ready']
+            and build.get('demand_audit') and (dispatch['status'] == 'no_dispatch'
+                                                or build['demand_audit'] == dispatch['selection'])
+            and all(build['objects'].count(u['object']) == 1 for u in owners.values())
+            and sha256(ordinary.encode('ascii')).hexdigest() == source['projected_sha256'],
+            'Different installed ordinary generation')
+    names, _ = B.COFF.link_symbols(checked(source['object']))
+    require(labels and set(labels) <= names, 'Missing ordinary diagnostic owner')
+    folder.mkdir()
+    pack = pack_methods(folder, sources, methods, units, ml)
+    if 'deferred' in pack:
+        return pack
+    additions = [pack, *dispatch.get('units', [])]
+    for unit in additions:
+        INC.check_pair(unit, ml)
+    retired = replace_banks(folder, ordinary, owners, None, ml, labels, by_id, {})
+    if isinstance(retired, dict):
+        return retired
+    guards, result, required = verify_inventory(build, retired, additions, labels, len(methods))
+    print('ordinary COFF inputs', result['objects'], 'changed', result['changed_units'],
+          'retired', len(labels), 'guards', guards['sites'], 'registration pending', flush=True)
+    return B.write(folder / 'verification.json', dict(verified=True, dispatch=dispatch_ref, assembler=ml,
+                   previous_image=build['EXE'], previous_guards=build['guard_plan'], original_methods=sorted(by_id),
+                   pack=pack, retirements=retired, symbol_owners=required, coff=result,
+                   guards=B.write(folder / 'guards.json', guards), runtime_metadata_installed=False, **B.FLAGS))
+
+
 def prepare(folder, build, banks, sources, methods, units, factory_ref, ml):
     factory = read(factory_ref)
     init = read(factory['initializers'])
