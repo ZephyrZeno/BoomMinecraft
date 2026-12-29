@@ -43,6 +43,13 @@ def origins(plan, words, diagnostic):
     return positions
 
 
+def direct(plan):
+    """Accept only static handles or proven private constructors of the original lookup class."""
+    kind = plan['implementation']['reference_kind']
+    return not plan['captures'] and (kind == 6 or (
+        kind == 8 and plan['rule'] == CAP.CTOR.F.PRIVATE_RULE and CAP.reference_constructor(plan)))
+
+
 def source(files, selected, words, diagnostic):
     try:
         plan = CAP.site(files, files.classes[words[2]], words[4])
@@ -53,7 +60,7 @@ def source(files, selected, words, diagnostic):
         if type(error).__name__ != 'Deferred':
             raise
         return dict(deferred=str(error))
-    if plan['implementation']['reference_kind'] != 6 or plan['captures'] or 'dispatch' in target:
+    if not direct(plan) or 'dispatch' in target:
         return dict(deferred='requires_additional_factory_bindings')
     require(CAP.domain(plan) and [c['source_instruction'] for c in callers] == positions
             and target['original_member'] == plan['implementation_member'], 'Incomplete selected factory callers')
@@ -84,6 +91,30 @@ def trace(folder, build, demand, directories, group, ml):
     return dict(previous_trace=assembly, delta=delta, unit=unit, symbols=D.trace_symbols(unit, records))
 
 
+def implementation(record, proof, member):
+    """A constructor returns void. Verify the generated SAM returns the retained allocation."""
+    plan = record['contract']
+    if not direct(plan):
+        return False
+    sam = record['methods'][-1]
+    if plan['implementation']['reference_kind'] == 6:
+        return proof['invocation_opcode'] == 184 and proof['actual_SAM_Code_sha256'] == sam['code_sha256']
+    program = proof['actual_program']
+    calls = proof['original_calls']
+    if len(calls) != 1 or len(program) < 4:
+        return False
+    call, = calls
+    return (proof['verified'] and proof['rule'] == plan['rule'] and member == plan['implementation_member']
+            and proof['generated_Class'] == record['class_file'] and proof['actual_SAM_Code_SHA256'] == sam['code_sha256']
+            and proof['constructor_REF8_preserved'] and proof['owner_initialization_at_SAM']
+            and proof['allocation_precedes_parameter_casts'] and proof['allocated_object_return_preserved']
+            and not proof['virtual_override_selection_required']
+            and [op['opcode'] for op in (program[0], program[1], program[-2], program[-1])] == [187, 89, 183, 176]
+            and program[-2]['PC'] == call['PC'] and call['opcode'] == 183 and call['original_member'] == member
+            and call['normal_Java_envelope'] and call['constructor_RAX_discarded']
+            and program[-2]['stack_after'] == program[-1]['stack_before'] == 1 and program[-1]['stack_after'] == 0)
+
+
 def confirm(group, expected, *, nested=()):
     label = expected['plan']['binding_label']
     labels = [r['contract']['binding_label'] for r in group['records']]
@@ -102,8 +133,8 @@ def confirm(group, expected, *, nested=()):
             and caller['instructions'] == expected['callers'] and constructor['original_member'] == record['object_constructor']
             and all(target[k] == expected['target'][k] for k in ('original_member', 'entry_sha256', 'body_sha256'))
             and proof['target_original_normal_entry'] == f"boom_m{member['method']}"
-            and proof['invocation_opcode'] == 184 and proof['actual_SAM_Code_sha256'] == record['methods'][-1]['code_sha256']
-            and len(record['methods']) == 3 and group['guards']['sites'] == 3 * len(labels),
+            and len(record['methods']) == 3 and group['guards']['sites'] == 3 * len(labels)
+            and implementation(record, proof, member),
             'Different generated factory or implementation')
     return label
 

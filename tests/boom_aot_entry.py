@@ -1833,6 +1833,62 @@ class StaticFactoryDemand(unittest.TestCase):
 class InstalledFactory(unittest.TestCase):
     producer = P.B._load('boom-aot-installed-factory')
 
+    def private_constructor(self):
+        ctor = self.producer.CAP.CTOR.F
+        origin = dict(loader='app', source_id='archive', sha256='b' * 64)
+        host = dict(class_id=7, name='p/Box', origin=origin)
+        handle = dict(name='<init>', owner='p/Box', descriptor='(Lp/Tag;)V')
+        member = dict(handle, class_id=7, method=12, access=2, loader='app', source_id='archive',
+                      class_sha256=origin['sha256'], code_sha256='c' * 64)
+        access = dict(lookup_host=dict(id=7, name='p/Box', origin=origin), declaring_Class=origin,
+                      target_method=12, STRONG=True, hidden_nestmate=True,
+                      original_handle_preserved=True, raw_NestHost_invented=False)
+        call = dict(reference_kind=8, opcode=183, allocation_opcode=187, receiver_source='new_original_target_object',
+                    declared_arguments=['Lp/Tag;'], effective_arguments=['Lp/Box;', 'Lp/Tag;'],
+                    result_source='allocated_object_not_void_constructor_result',
+                    declaring_owner_initialization_requested=True, target_initialization_at_factory=False,
+                    exact_original_normal_member_entry_required=True, virtual_override_selection_required=False)
+        return dict(rule=ctor.PRIVATE_RULE, host=host, implementation=dict(handle, reference_kind=8, interface=False),
+                    implementation_member=member, access_proof=ctor.PRIVATE_ACCESS, private_access=access,
+                    invocation=call, captures=[], interface=dict(name='java/util/function/Function'),
+                    ordinary_target=dict(CallerSensitive=False, signature_polymorphic=False, class_sha256=origin['sha256']),
+                    implementation_arguments=['Lp/Tag;'], implementation_result='Lp/Box;',
+                    instantiated_arguments=['Lp/Tag;'], instantiated_result='Lp/Box;',
+                    instantiated_descriptor='(Lp/Tag;)Lp/Box;', factory_descriptor='()Ljava/util/function/Function;',
+                    sam_name='apply', sam_descriptor='(Ljava/lang/Object;)Ljava/lang/Object;',
+                    sam_arguments=[ctor.OBJECT], sam_result=ctor.OBJECT)
+
+    def test_only_verified_noncapturing_private_lookup_constructors(self):
+        plan = self.private_constructor()
+        self.assertTrue(self.producer.direct(plan))
+        for key, update in (('private_access', dict(hidden_nestmate=False)), ('host', dict(class_id=9)),
+                            ('implementation', dict(reference_kind=7)), ('implementation_member', dict(access=1)),
+                            ('invocation', dict(target_initialization_at_factory=True)), ('invocation', dict(opcode=184))):
+            with self.subTest(key=key), patch.dict(plan[key], update):
+                self.assertFalse(self.producer.direct(plan))
+        self.assertFalse(self.producer.direct(dict(plan, captures=['Lp/Tag;'])))
+
+    def test_constructor_sam_must_invoke_original_and_return_allocated_reference(self):
+        plan = self.private_constructor()
+        member = plan['implementation_member']
+        sam = dict(code_sha256='sam')
+        record = dict(contract=plan, class_file='generated', methods=[{}, {}, sam])
+        call = dict(PC=9, opcode=183, original_member=member, normal_Java_envelope=True, constructor_RAX_discarded=True)
+        program = [dict(opcode=187), dict(opcode=89), dict(opcode=25), dict(opcode=192),
+                   dict(PC=9, opcode=183, stack_after=1), dict(opcode=176, stack_before=1, stack_after=0)]
+        proof = dict(verified=True, rule=plan['rule'], generated_Class='generated', actual_SAM_Code_SHA256='sam',
+                     actual_program=program, original_calls=[call], constructor_REF8_preserved=True,
+                     owner_initialization_at_SAM=True, allocation_precedes_parameter_casts=True,
+                     allocated_object_return_preserved=True, virtual_override_selection_required=False)
+        self.assertTrue(self.producer.implementation(record, proof, member))
+        for row, key, value in ((call, 'PC', 8), (call, 'original_member', dict(member, method=13)),
+                                (call, 'constructor_RAX_discarded', False), (proof, 'original_calls', [call, call]),
+                                (proof, 'owner_initialization_at_SAM', False), (proof, 'generated_Class', 'other'),
+                                (proof, 'allocated_object_return_preserved', False), (sam, 'code_sha256', 'other'),
+                                (program[0], 'opcode', 1), (program[-1], 'opcode', 177), (program[-2], 'stack_after', 0)):
+            with self.subTest(key=key), patch.dict(row, {key: value}):
+                self.assertFalse(self.producer.implementation(record, proof, member))
+
     def test_selection_retains_predecessor_and_rejects_duplicate_dispatch(self):
         installed = dict(selected_dispatch_tables={'1': 'old'})
         extra = dict(selected_dispatch_tables={'2': 'new'})
@@ -1864,7 +1920,8 @@ class InstalledFactory(unittest.TestCase):
         outer, inner = 'outer', 'inner'
         ctor = dict(original_member=dict(method=9))
         target = dict(original_member=dict(method=43), entry_sha256='entry', body_sha256='body')
-        expected = dict(plan=dict(binding_label=outer), callers=[dict(method=12)], target=target)
+        expected = dict(plan=dict(binding_label=outer, implementation=dict(reference_kind=6), captures=[]),
+                        callers=[dict(method=12)], target=target)
         observed = dict(contract=expected['plan'], methods=[{}, {}, dict(code_sha256='sam')],
                         object_constructor=ctor['original_member'])
         proof = dict(target_original_normal_entry='boom_m43', invocation_opcode=184, actual_SAM_Code_sha256='sam')
@@ -1883,7 +1940,8 @@ class InstalledFactory(unittest.TestCase):
 
     def test_generated_target_and_object_constructor_are_distinct_proofs(self):
         label = 'boom_batch_call_12_7_186'
-        expected = dict(plan=dict(binding_label=label), callers=[dict(method=42)],
+        expected = dict(plan=dict(binding_label=label, implementation=dict(reference_kind=6), captures=[]),
+                        callers=[dict(method=42)],
                         target=dict(original_member=dict(method=53), entry_sha256='entry', body_sha256='body'))
         ctor = dict(original_member=dict(method=9))
         methods = [dict(code_sha256=k) for k in ('ctor', 'create', 'sam')]
