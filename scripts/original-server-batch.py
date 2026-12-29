@@ -1,8 +1,4 @@
-"""Plan server-wide original Java batches and optionally replay them before linking.
-
-All roots are compiler inputs. This module does not install providers, retire
-diagnostics, start a VM or execute guest code.
-"""
+"""BoomAOT server preparation. Optionally link an isolated development candidate."""
 import argparse
 from collections import Counter, defaultdict, deque
 import hashlib
@@ -119,6 +115,7 @@ def scan(summary, cache, classes, selected, jar):
                                                 name=req['name'], descriptor=req['descriptor'],
                                                 code_sha256=req['code_sha256']), 'Selection identity differs')
                     row = rows[uid] = dict(request=req, selected=current is not None, size=size, access=access,
+                                           calls=method['bindings'],
                                            bindings={b['label']: b['kind'] for b in method['bindings']},
                                            emitted=method['assembly_emitted'])
                     if row['emitted']:
@@ -175,6 +172,60 @@ def blocked_kind(symbol):
     return 'provider'
 
 
+def dispatch_adapter(call, request, selection):
+    """Only the exact existing same-class CP site can implement a fresh call."""
+    label, uid = call['label'], request['method_id']
+    site = selection['selected_dispatch_sites'].get(label)
+    if not site or call['kind'] != 'virtual_dispatch' or call['opcode'] not in (182, 185):
+        return None
+    fields = ('label', 'caller_class', 'constant', 'opcode', 'descriptor', 'resolved_method', 'dispatch')
+    if (any(site[k] != call[k] for k in fields) or site['diagnostic'] is not None
+            or site['class_sha256'] != request['class_sha256'] or call['caller_class'] != request['class_id']
+            or site['caller_methods'].count(uid) != 1 or call['caller_method'] != uid
+            or call['implemented'] is not False or call['dispatch'].get('receiver_constraint') is None
+            or label != f"boom_batch_call_{call['caller_class']}_{call['constant']}_{call['opcode']}"):
+        return None
+    index = site['table']
+    table = selection['selected_dispatch_tables'].get(str(index))
+    if (not table or table['id'] != index or table['diagnostic'] is not None
+            or table['resolved_method'] != call['resolved_method']
+            or table['interface'] != site['dispatch']['interface'] or not table['rows']):
+        return None
+    names = (f'boom_batch_vtable{index}', 'boom_batch_vconstraints_' + label)
+    data = selection['selected_dispatch_data_sha256']
+    if label not in selection['selected_function_sha256'] or not all(n in data for n in names):
+        return None
+    targets = {row['target'] for row in table['rows']}
+    targets.add(table['array_target'])
+    targets.discard(None)
+    if (not targets or any(type(uid) is not int or uid < 0 for uid in targets)
+            or any(row['target'] is None and not row['error'] for row in table['rows'])):
+        return None
+    return dict(call=call, table=index, symbols=[label, *names, *(f'boom_m{i}' for i in sorted(targets))])
+
+
+def find_adapters(rows, selection):
+    """Compute required owners before the single link-map pass. Never invent a target."""
+    proposed = {}
+    for uid, row in rows.items():
+        if row['selected'] or not row['bindings'] or set(row['bindings'].values()) != {'virtual_dispatch'}:
+            continue
+        calls = row['calls']
+        if len(calls) != len(row['bindings']) or not row['bindings'].keys() <= row['imports']:
+            continue
+        adapters = [dispatch_adapter(call, row['request'], selection) for call in calls]
+        if all(adapters):
+            proposed[uid] = adapters
+    return proposed
+
+
+def bindings_ready(method, adapters):
+    calls = method['bindings']
+    return (len(calls) == len(adapters)
+            and sorted(calls, key=lambda x: x['label']) == [a['call'] for a in sorted(
+                adapters, key=lambda a: a['call']['label'])])
+
+
 def dependencies(rows, states, known, stubs):
     """Classify external contracts separately from original method dependencies."""
     deps, causes, traces = {}, {}, {}
@@ -198,8 +249,9 @@ def dependencies(rows, states, known, stubs):
         if item['access'] & 0x20:
             causes[uid]['monitor'] = label
         # Dispatch selection needs independent receiver and call-site evidence.
-        for symbol, kind in sorted(item['bindings'].items()):
-            causes[uid].setdefault(kind, symbol)
+        if not item.get('adapters'):
+            for symbol, kind in sorted(item['bindings'].items()):
+                causes[uid].setdefault(kind, symbol)
         for symbol in sorted(item['imports'] - known):
             if symbol in item['bindings']:
                 continue
@@ -272,7 +324,7 @@ def chunks(groups, limit):
         yield current
 
 
-def inventory(coverage_path, pe_path):
+def inventory(coverage_path, pe_path, *, adapt=False):
     coverage_ref, pe_ref = artifact(coverage_path), artifact(pe_path)
     coverage, pe = read(coverage_ref), read(pe_ref)
     image_ref = coverage['actual_build']
@@ -305,7 +357,12 @@ def inventory(coverage_path, pe_path):
             and sum(r['size'] for r in rows.values()) == stats['code_bytes'], 'Incomplete coverage')
     wanted = {f'boom_m{uid}{suffix}' for uid in rows for suffix in ('', '_body')}
     wanted.update(sym for row in rows.values() for sym in row.get('imports', ()))
+    proposed = find_adapters(rows, selection) if adapt else {}
+    wanted.update(s for adapters in proposed.values() for a in adapters for s in a['symbols'])
     known, stubs = providers(image_ref, image, pe, wanted)
+    for uid, adapters in proposed.items():
+        if all(known.issuperset(a['symbols']) for a in adapters):
+            rows[uid]['adapters'] = adapters
     require(all(f'boom_m{uid}_body' in known for uid in installed), 'Missing linked method body')
     deps, causes, traces = dependencies(rows, {c['class_id'] for c in selection['selected_classes']}, known, stubs)
     roots = {uid for uid in deps if rows[uid].get('retire')}
@@ -325,6 +382,8 @@ def inventory(coverage_path, pe_path):
                   input_fingerprint=summary['input_fingerprint'], ir_identity=summary['ir_identity'],
                   counts=counts, direct_reasons=dict(reasons), single_reason_without_blocked_callees=dict(single),
                   **FLAGS)
+    if adapt:
+        record['retained_dispatch_candidates'] = sum(bool(rows[uid].get('adapters')) for uid in ready)
     return record, classes, rows, deps, causes, traces, groups, blocked, known, stubs
 
 
@@ -335,6 +394,8 @@ def save_plan(folder, record, rows, deps, causes, traces, groups, blocked):
             for uid in group:
                 row = dict(request=rows[uid]['request'], group=group[0], requires=sorted(deps[uid]),
                            diagnostic=rows[uid]['retire'], trace=traces.get(uid))
+                if rows[uid].get('adapters'):
+                    row['adapters'] = rows[uid]['adapters']
                 f.write(json.dumps(row, separators=(',', ':')) + '\n')
     blocked_path = folder / 'blocked.jsonl'
     with blocked_path.open('x', encoding='utf8', newline='\n') as f:
@@ -435,7 +496,7 @@ def check_replay(report, record, requests, classes, jar, folder):
                           lambda cls: jar.read(cls['origin']['jar_entry']), read_asm)
 
 
-def filter_units(replay, units, known, earlier):
+def filter_units(replay, units, known, earlier, rows=None):
     """Recompute the dependency closure from COFF. Never trust a plan as machine evidence."""
     exports = {}
     for unit in units:
@@ -450,7 +511,8 @@ def filter_units(replay, units, known, earlier):
         missing = set(unit['imports']) - known - earlier
         deps[uid] = {exports[s] for s in missing if s in exports}
         reasons[uid] = sorted(missing - exports.keys())
-        if method['bindings'] or method['deferred_types'] or method['original_handlers']:
+        adapters = rows[uid].get('adapters', []) if rows else []
+        if not bindings_ready(method, adapters) or method['deferred_types'] or method['original_handlers']:
             reasons[uid].append('requires binding, type or exception qualification')
     groups, blocked = schedule(deps, reasons, set())
     kept = {uid for group in groups for uid in group}
@@ -483,7 +545,7 @@ def prepare_batch(work, requests, context, report, folder, scratch, prior, assem
                                        work=scratch / 'single', known=known, diagnostics=stubs,
                                        artifact=artifact, read_coff=OWNER.normalized_coff)
         units = result['paired_candidates']['units']
-    kept, blocked = filter_units(replay, units, known, prior)
+    kept, blocked = filter_units(replay, units, known, prior, context[2])
     pack = pack_verified(work, replay, units, kept, assembler, reserve) if kept else None
     if pack:
         require(set(pack['imports']) <= known | prior, 'Packed unit has unresolved imports')
@@ -567,6 +629,51 @@ def replay_manifests(lock, jdk, cache, temp):
     return write(temp / 'server.json', inputs), write(temp / 'jdk-classes.json', catalog)
 
 
+def reuse_packs(ref, context, inputs):
+    """Revalidate immutable inputs and the complete current dependency cut of the cache."""
+    cache = read(ref)
+    if cache.get('linked'):
+        require(cache['verified'] and cache.get('tool') == 'BoomAOT' and cache['development_only'],
+                'Expected a BoomAOT candidate receipt')
+        cache = read(cache['translation'])
+    current, _, _, deps, _, _, groups, _, known, stubs = context
+    keys = ('coverage', 'pe', 'image', 'selection', 'batch', 'catalog', 'jar', 'source_units',
+            'input_fingerprint', 'ir_identity')
+    verified = []
+
+    def check_inventory(source):
+        if source not in verified:
+            inventory = read(source)
+            require(all(inventory[k] == current[k] for k in keys), 'Incompatible BoomAOT cache')
+            verified.append(source)
+
+    require(cache['verified'] and all(not cache[k] for k in FLAGS), 'Expected unlinked packs')
+    check_inventory(cache['inventory'])
+    eligible = {uid for group in groups for uid in group}
+    cached, receipts, previous = set(), [], set()
+    for item in cache['batches']:
+        meta = read(item)
+        if not meta['packed']:
+            continue
+        ids = set(meta['packed'])
+        check_inventory(meta['inventory'])
+        require(meta['inputs'] == inputs
+                and not meta['failed'] and not meta['blocked'] and ids <= eligible
+                and len(ids) == len(meta['packed']) == len(meta['requested']) and ids == set(meta['requested'])
+                and not ids & cached and all(deps[u] - ids <= cached for u in ids),
+                'Cache does not cover a complete current dependency group')
+        expected = {f'boom_m{u}{suffix}' for u in ids for suffix in ('', '_body')}
+        pack = meta['pack']
+        require(set(pack['exports']) == expected and set(pack['imports']) <= known | previous
+                and set(meta['retire']) == stubs & expected, 'Stale cache ownership')
+        previous.update(expected)
+        receipts.append(item)
+        cached.update(ids)
+    require(cached, 'Cache contains no eligible machine packs')
+    remaining = [[i for i in group if i not in cached] for group in groups]
+    return [group for group in remaining if group], receipts, previous
+
+
 def compile_batches(context, inventory_ref, args):
     record, _, rows, _, _, _, groups, blocked, _, _ = context
     compiler = read(read(record['image'])['current_compiler'])
@@ -577,6 +684,13 @@ def compile_batches(context, inventory_ref, args):
     require(read(inputs[-1])['identity'] == record['ir_identity'], 'IR identity differs')
     out = args.output
     previous, receipts = set(), []
+    if args.reuse:
+        groups, receipts, previous = reuse_packs(args.reuse, context, inputs)
+        print('reusing', len(receipts), 'packs', len(previous) // 2, 'methods', flush=True)
+        if not groups and (args.scope == 'candidates' or not blocked):
+            for ref in inputs:
+                checked(ref)
+            return receipts
     reserve = args.reserve_mib << 20
     limit = args.limit
     with tempfile.TemporaryDirectory(dir=out, prefix='replay-') as name:
@@ -652,6 +766,8 @@ def main():
     p.add_argument('--workers', type=int, default=2)
     p.add_argument('--limit', type=int, help='Maximum number of whole batches to replay')
     p.add_argument('--reserve-mib', type=int, default=4096)
+    p.add_argument('--linker', type=Path, help='Adapt and link an isolated x64 candidate with this link.exe')
+    p.add_argument('--reuse', type=Path, help='Reuse matching unlinked packs from a prior verification.json')
     args = p.parse_args()
     args.output = args.output.absolute()
     require(args.output.parent.resolve(strict=True).is_relative_to(PAIR.ROOT.resolve(strict=True))
@@ -659,10 +775,15 @@ def main():
             'Expected a fresh output directory below .boom')
     tools = [args.compiler, args.ml64, args.lock, args.jdk_base, args.ir]
     require(all(tools) or not any(tools), 'Replay needs compiler, ML64, lock, JDK catalog and IR together')
+    require(not args.linker or (all(tools) and args.scope != 'deferred' and args.linker.name.lower() == 'link.exe'),
+            'BoomAOT linking requires the complete toolchain and candidate replay')
+    require(not args.reuse or args.linker, 'Reused packs need runtime and machine verification')
+    if args.reuse:
+        args.reuse = artifact(args.reuse)
     require(1 <= args.batch_size <= 4096 and 1 <= args.workers <= 32 and args.reserve_mib >= 0
             and (args.limit is None or args.limit > 0), 'Invalid replay limits')
     args.output.mkdir()
-    context = inventory(args.coverage, args.pe)
+    context = inventory(args.coverage, args.pe, adapt=bool(args.linker))
     record, _, rows, deps, causes, traces, groups, blocked, _, _ = context
     plan = save_plan(args.output, record, rows, deps, causes, traces, groups, blocked)
     print('inventory', record['counts'], flush=True)
@@ -674,11 +795,16 @@ def main():
                   replayed=sum(len(b['requested']) for b in batches), emitted=sum(b['emitted'] for b in batches),
                   packed=sum(len(b['packed']) for b in batches), retirement_candidates=sum(len(b['retire']) for b in batches),
                   compiler_failures=sum(len(b['failed']) for b in batches),
-                  deferred=sum(b['emitted'] for b in batches if b['kind'] == 'deferred'),
+                  deferred=sum(b['emitted'] for b in batches if b.get('kind') == 'deferred'),
                   machine_blocked=sum(len(b['blocked']) for b in batches), **FLAGS)
     require(result['replayed'] == result['packed'] + result['deferred'] + result['compiler_failures'] + result['machine_blocked'],
             'Batch accounting mismatch')
     require(sum(audit['counts'].values()) == result['emitted'], 'Missing assembly comparison')
+    if args.linker:
+        require(result['packed'] and not audit['review'], 'No packs or unexplained assembly changes')
+        result['reuse'] = args.reuse
+        source = write(args.output / 'translation.json', result)
+        result = _load('boom-aot-runtime').build(context, source, args)
     print(write(args.output / 'verification.json', result), flush=True)
 
 

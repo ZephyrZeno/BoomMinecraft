@@ -2,9 +2,9 @@
 
 [简体中文（默认）](README.md) | **English**
 
-An experimental Java bytecode-to-assembly compiler, assembly runtime, and launcher for **Minecraft: Java Edition 1.21.1 on Windows x64**.
+An experimental project for **Minecraft: Java Edition 1.21.1 on Windows x64** with the [BoomAOT compiler](docs/AUTOMATIC_TRANSLATION.md), an assembly runtime, and a launcher.
 
-The goal is to run complete vanilla Minecraft through an in-house x86-64 assembly backend and a Vulkan renderer written in assembly, with all game logic, runtime services, and in-game optimizations also written in assembly. The launcher prepares, translates, and compiles automatically during launch. Mod compatibility follows completion of vanilla support.
+BoomAOT compiles Java bytecode ahead of time into x86-64 assembly. The goal is to automate translation, runtime adaptation, and linking at launch, with game logic, runtime services, Vulkan rendering, and in-game optimizations written entirely in assembly.
 
 > **In development. The project cannot yet fully launch vanilla Minecraft or enter a world.**
 
@@ -15,7 +15,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Compiler and assembly runtime | Parts of the original game code have executed; startup dependencies are still being implemented |
 | Complete vanilla startup and world creation | Incomplete |
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
-| Mod compatibility | A later phase; boundaries are being designed |
+| Mod compatibility | Fabric, NeoForge, and other loaders are planned after full vanilla support |
 
 [Batch translation](docs/AUTOMATIC_TRANSLATION.md) covers every vanilla server method with bytecode. The [latest account-free run](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) stopped while creating the cave vines light emission callback.
 
