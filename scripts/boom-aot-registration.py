@@ -70,18 +70,27 @@ def original_domain(sources, ns, inventory):
 
 
 def reserve(folder, build, actual, old, factory, sources, prefix, scope):
+    return reserve_records(folder, build, actual, old, factory, sources, prefix, scope,
+                           factory['namespace'], [factory['record']])
+
+
+def reserve_records(folder, build, actual, old, factory, sources, prefix, scope, previous, records):
     _, bank = factory['units']
-    record = factory['record']
-    previous = factory['namespace']
+    first = old['type_capacity']
+    require(records and [r['type_id'] for r in records] == list(range(first, first + len(records))),
+            'Noncontiguous callback identities')
     parent = dict(verified=True, linked=build['linked'], inputs_before_after_equal=build['inputs_before_after_equal'],
                   root_spans=scope['total_spans'], actual_build=actual['actual_build'], actual_PE=actual['actual_PE'],
                   candidate_proof=actual['actual_PE'], full_game_ready=False)
-    inputs = [dict(record_ref=write(folder / 'record.json', record), record=record,
-                   class_bytes=checked(record['class_file']).read_bytes())]
+    inputs = []
+    for record in records:
+        name = 'record.json' if len(records) == 1 else f"record-{record['type_id']}.json"
+        inputs.append(dict(record_ref=write(folder / name, record), record=record,
+                           class_bytes=checked(record['class_file']).read_bytes()))
     span = dict(factory['renderer']['failure_root_span'], assembly=bank['assembly'])
     namespace = CAP.namespace(write(folder / 'parent.json', parent), parent, previous, old, old['base_prefix'],
                               prefix, inputs, dict(mode='contiguous', spans=[span]), sources=sources)
-    require(namespace['new_normal_additions'] == [record] and namespace['old_type_capacity'] == record['type_id']
+    require(namespace['new_normal_additions'] == records and namespace['old_type_capacity'] == records[0]['type_id']
             and namespace['planned_root_spans'] == scope['total_spans'] + 1,
             'Unexpected callback or root allocation')
     return namespace
@@ -122,7 +131,9 @@ def register_roots(folder, entry, namespace, factory, scope, ml):
     for unit in (code, bank):
         INC.check_pair(unit, ml)
     require(entry['role'] == ENTRY and entry['projected_sha256'] == entry['assembly']['digest']['sha256']
-            and entry['complete_COFF_equal'] and [code['role'], bank['role']] == ['factory', 'failure-roots'],
+            and entry['complete_COFF_equal'] and bank['role'] == 'failure-roots'
+            and code['role'] in ('factory', 'factories')
+            and (code['role'] == 'factories' or len(namespace['new_normal_additions']) == 1),
             'Unexpected root registration inputs')
     plan, proofs, inverse = ROOTS.project(entry, namespace, code, dict(bank, canonical_assembly=bank['assembly']), scope)
     text, detail = plan.pop('text'), plan['detail']

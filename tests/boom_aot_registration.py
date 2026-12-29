@@ -47,6 +47,68 @@ def coff(*parts):
         '<I', 4 + len(words)) + words
 
 
+class DemandRegistration(unittest.TestCase):
+    D = Z.B._load('boom-aot-demand-roots')
+
+    def test_namespace_delta_preserves_prefix_and_omits_removed_keys(self):
+        before = dict(keep=[1], all=[dict(id=4)], changed=4, gone=1, replaced=[1, 2])
+        after = dict(keep=[1], all=[dict(id=4), dict(id=5)], changed=5, extra=True, replaced=[2])
+        delta = self.D.namespace_delta(before, after)
+        self.assertEqual(delta['tails'], dict(all=[dict(id=5)]))
+        self.assertEqual(delta['values'], dict(changed=5, extra=True, replaced=[2]))
+        self.assertEqual(self.D.restore(before, delta), after)
+        self.assertEqual(before['all'], [dict(id=4)])
+
+    def test_namespace_delta_refuses_retargeted_or_conflicting_fields(self):
+        before = dict(rows=[1], extra=True)
+        delta = self.D.namespace_delta(before, dict(rows=[1, 2], extra=True))
+        for changed in (dict(values=dict(rows=[1])), dict(tails=dict(missing=[3])),
+                        dict(omitted=['rows']), dict(tails=dict(rows=[3]))):
+            with self.assertRaises(ValueError):
+                self.D.restore(before, dict(delta, **changed))
+        with self.assertRaises(ValueError):
+            self.D.restore(dict(before, rows=[9]), delta)
+
+    def test_every_factory_and_failure_cell_needs_the_expected_owner(self):
+        records = [dict(type_id=i) for i in (8, 9)]
+        code = dict(role='factories', exports=['factory'], object='code')
+        bank = dict(role='failure-roots', exports=['cells', 'a', 'b'], object='data')
+        capacities = dict(type_capacity=10, method_capacity=16, field_capacity=11)
+        group = dict(records=records, units=[code, bank], capacities=capacities)
+        owners = dict(factory='code', cells='data', a='data', b='data')
+        span = dict(symbol='cells', count=2, type_ids=[8, 9])
+        ns = dict(capacities, old_type_capacity=8, old_method_capacity=10, old_field_capacity=9,
+                  new_normal_additions=records, new_failure_root_spans=[span], new_reference_fields=1,
+                  new_scalar_fields=1, root_physical_registration_pending=True)
+        self.assertEqual(self.D.exact_group(group, dict(symbol_owners=owners), ns), span)
+        for change in (dict(old_method_capacity=11), dict(new_scalar_fields=2),
+                       dict(new_failure_root_spans=[dict(span, type_ids=[9, 8])])):
+            with self.assertRaises(ValueError):
+                self.D.exact_group(group, dict(symbol_owners=owners), dict(ns, **change))
+        with self.assertRaises(ValueError):
+            self.D.exact_group(group, dict(symbol_owners=dict(owners, b='code')), ns)
+
+    def test_noncontiguous_type_ids_rejected_before_writing_records(self):
+        group = dict(units=[{}, {}])
+        for records in ([], [dict(type_id=4)], [dict(type_id=5), dict(type_id=7)]):
+            with self.assertRaisesRegex(ValueError, 'Noncontiguous'):
+                R.reserve_records(None, {}, {}, dict(type_capacity=5), group, None, {}, {}, {}, records)
+
+    def test_only_completed_symbol_proposal_enters_registration(self):
+        result = dict(status='method_dependencies_paired', expansion={})
+        with patch.object(F, 'analyze_methods', return_value=result), patch.object(F.B, '_load') as loader:
+            for proposal in (None, dict(deferred='disk_space')):
+                result['expansion']['proposal'] = proposal
+                self.assertEqual(F.analyze('observation', Path('next')), result)
+            loader.assert_not_called()
+            proposal = dict(path='checked-proposal.json')
+            result['expansion']['proposal'] = proposal
+            loader.return_value.prepare.return_value = 'roots'
+            actual = F.analyze('observation', Path('next'))
+            loader.return_value.prepare.assert_called_once_with(Path('next/roots'), 'observation', proposal)
+            self.assertEqual(actual, dict(result, demand_roots='roots'))
+
+
 class Registration(unittest.TestCase):
     host = ' DWORD 1,2,3,4,5,6,7,8\n QWORD 0\n DWORD 9,1,11,12\n QWORD 0\n'
     proc = 'boom_test PROC FRAME\n ret\nboom_test ENDP\n'

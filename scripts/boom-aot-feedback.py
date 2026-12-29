@@ -329,6 +329,12 @@ def consumer_factory(output, build, inventory, runtime, sources, selection, stop
 def analyze(receipt, output):
     """Release the replay catalog before deriving the physical runtime from the verified increment."""
     result = analyze_methods(receipt, output)
+    if result['status'] == 'method_dependencies_paired':
+        proposal = (result.get('expansion') or {}).get('proposal')
+        if proposal and 'path' in proposal:
+            roots = B._load('boom-aot-demand-roots')
+            return dict(result, demand_roots=roots.prepare(output / 'roots', receipt, proposal))
+        return result
     if result['status'] != 'symbols_verified':
         return result
     # Leave the same reserve as streamed assembly, plus space for the restored runtime sources.
