@@ -150,6 +150,9 @@ def observation(build, fields, output, receipt):
         active, text = I.surviving(previous, earlier, text, prior['retirements'])
     change, text = I.surviving(build, active, text, added['retirements'])
     words = P.F.ordinary_stop(fields, text)
+    if words and words[1] == 1 and words[4:] == [0, 0] and not fields['distinct']:
+        replay = B._load('boom-aot-ordinary-replay')
+        return replay.prepare(output, build, receipt, fields, words)
     result = dict(status='ordinary_observed')
     if words and words[1] == 3 and words[-1] == 186 and not fields['distinct']:
         if 'record_audit' not in previous:

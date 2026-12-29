@@ -383,6 +383,115 @@ class ImplicitTargets(unittest.TestCase):
             compiler.assert_not_called()
 
 
+class OrdinaryMethodReplay(unittest.TestCase):
+    module = P.B._load('boom-aot-ordinary-replay')
+
+    def setUp(self):
+        self.old = dict(groups=['first'], key='old', methods=2, **P.B.FLAGS)
+        self.delta = dict(groups=['second'], key='current', methods=1, **P.B.FLAGS)
+        self.closure = dict(retire=['boom_m5', 'boom_m8'], absent_imports=[], diagnostic_imports=[])
+        self.expansion = dict(adapters='dispatch', methods=3, closure=self.closure)
+        self.dispatch = dict(closure=self.closure, receiver_pruning=False)
+        self.words = [77, 1, 3, 8, 0, 0]
+        self.fields = dict(main=77, first_process=77, distinct=False, context={'PC': 0})
+        self.evidence = dict(verified=True, natural_termination=True, timed_out=False, process_exit=86,
+                             Main_stages=[1, 1, 0], original_Context={'PC': 0}, main_source_row=77,
+                             first_diagnostic_row=77, actual_build='latest')
+        self.refs = dict(dispatch=self.dispatch, physical=self.evidence, latest=dict(verified=True),
+                         first=dict(units=[dict(UID=5), dict(UID=7)]), second=dict(units=[dict(UID=8)]),
+                         state=self.delta)
+        reader = patch.object(self.module, 'read', side_effect=self.refs.__getitem__)
+        reader.start()
+        self.addCleanup(reader.stop)
+
+    def test_merge_preserves_prior_groups_without_changing_cache(self):
+        result = self.module.merge(self.old, self.delta, {5, 7}, {8}, self.expansion, 8)
+        self.assertEqual(result, dict(key='old', groups=['first', 'second'], methods=3, **P.B.FLAGS))
+        self.assertEqual((self.old['groups'], self.delta['groups']), (['first'], ['second']))
+
+    def test_overlapping_unrelated_or_unverified_methods_cannot_merge(self):
+        for prior, added, uid in (({5, 8}, {8}, 8), ({5}, {8}, 8), ({5, 7}, {9}, 8)):
+            with self.assertRaises(ValueError):
+                self.module.merge(self.old, self.delta, prior, added, self.expansion, uid)
+        for entry, changes in ((self.expansion, dict(methods=2)), (self.closure, dict(retire=['boom_m5'])),
+                               (self.closure, dict(retire=['boom_m8', 'boom_m9'])),
+                               (self.closure, dict(retire=['boom_m8', 'boom_m8'])),
+                               (self.dispatch, dict(receiver_pruning=True)), (self.dispatch, dict(closure={}))):
+            with patch.dict(entry, changes), self.assertRaises(ValueError):
+                self.module.merge(self.old, self.delta, {5, 7}, {8}, self.expansion, 8)
+
+    def test_match_both_observations_and_actual_program(self):
+        check = self.module.isolated_stop
+        check('physical', self.refs['latest'], self.fields, self.words)
+        for entry, edits in ((self.fields, dict(distinct=True)), (self.fields, dict(main=78)),
+                             (self.evidence, dict(first_diagnostic_row=78)), (self.evidence, dict(process_exit=0)),
+                             (self.evidence, dict(timed_out=True)), (self.evidence, dict(Main_stages=[1, 1, 1])),
+                             (self.evidence, dict(actual_build='first'))):
+            with patch.dict(entry, edits), self.assertRaises(ValueError):
+                check('physical', self.refs['latest'], self.fields, self.words)
+        for words in ([], [77, True, 3, 8, 0, 0], [77, 3, 3, 8, 0, 186], [77, 1, 3, 8, 2, 0]):
+            self.assertRaises(ValueError, check, 'physical', self.refs['latest'], self.fields, words)
+
+    def test_delta_starts_at_observed_method_in_correct_generation(self):
+        args = ({}, {}, self.words, dict(inputs=[], inventory={}), 'state')
+        with patch.object(self.module.C, 'identity', return_value='current'):
+            self.assertEqual(self.module.checkpoint(*args), (self.delta, {8}))
+            for changes in (dict(key='other'), dict(methods=2), dict(groups=['first']), dict(linked=True)):
+                with patch.dict(self.delta, changes), self.assertRaises(ValueError):
+                    self.module.checkpoint(*args)
+            with patch.dict(self.delta, groups=['first', 'second'], methods=3), self.assertRaises(ValueError):
+                self.module.checkpoint(*args)
+
+    def test_separate_cache_identity_for_ordinary_program(self):
+        ref = dict(digest={'sha256': 'x'})
+        build = dict(EXE=ref, runtime=ref, current_link_map=ref)
+        args = (self.words, dict(object=ref), [ref], ref)
+        a = CACHE.identity(dict(build, ordinary_audit=ref), *args)
+        b = CACHE.identity(dict(build, demand_audit=ref), *args)
+        self.assertNotEqual(a, b)
+        self.assertRaises(ValueError, CACHE.identity, dict(build, ordinary_audit=ref, demand_audit=ref), *args)
+
+    def test_registered_directories_cannot_use_another_stop_or_another_group(self):
+        self.refs['latest'].update(ordinary_audit='audit', previous_build='common')
+        self.refs['audit'] = dict(feedback='prior')
+        case = dict(status='method_dependencies_paired', inputs=[], inventory='inventory',
+                    observation='original', diagnostic={}, words=[42, 1, 1, 5, 0, 0], method=5,
+                    bank='first-bank', previous_feedback='first-feedback', checkpoint='first-state', **P.B.FLAGS)
+        history = dict(observation='physical', previous='prior', delta='state', prior='first-state', words=self.words)
+        batch = dict(case, checkpoint='combined-state', expansion=self.expansion, continuation=history)
+        state = dict(key='old', methods=3, groups=['first', 'second'], **P.B.FLAGS)
+        stage = dict(batch, ordinary_directories='directories')
+        self.refs.update({'prior': case, 'combined-state': state, 'batch': batch, 'stage': stage})
+        payload = dict(status='ordinary_methods_paired', registered='stage', combined='batch', diagnostic=self.fields,
+                       observation='physical', words=self.words, method=8, bank='bank', inputs=[], inventory='inventory',
+                       checkpoint='state', previous_feedback='prior', expansion=self.expansion, **P.B.FLAGS)
+        retained = dict(bank=dict(object='bank'), methods={5, 7})
+        with patch.object(self.module, 'source', return_value=(case, self.old, retained, {}, {}, {}, '')), \
+                patch.object(self.module.C, 'identity', return_value='current'):
+            self.assertEqual(self.module.confirm('latest', payload), 'common')
+            for record, edits in ((payload, dict(method=5)), (payload, dict(bank='first-bank')),
+                                  (payload, dict(previous_feedback='other')), (history, dict(observation='original')),
+                                  (history, dict(delta='first-state')), (history, dict(prior='other')),
+                                  (stage, dict(observation='physical')), (stage, dict(linked=True)),
+                                  (state, dict(groups=['second', 'first'])), (state, dict(methods=1))):
+                with patch.dict(record, edits), self.assertRaises(ValueError):
+                    self.module.confirm('latest', payload)
+
+    def test_relaunch_uses_common_parent_only_after_verifying_current_receipt(self):
+        wrapper = dict(status='ordinary_methods_paired', registered='registered')
+        paired = dict(status='method_dependencies_paired', ordinary_directories=dict(path='directories'))
+        records = dict(outer=wrapper, registered=paired)
+        with patch.object(A.R, 'load', side_effect=records.__getitem__), patch.object(A.PE.B, '_load') as modules:
+            modules.return_value.confirm.return_value = 'previous'
+            self.assertEqual(A.follow_up('actual', Path('run'), 'outer'), modules.return_value.link.return_value)
+            modules.return_value.confirm.assert_called_once_with('actual', wrapper)
+            modules.return_value.link.assert_called_once_with('previous', 'registered', Path('run/ordinary-image'))
+            modules.return_value.link.reset_mock()
+            modules.return_value.confirm.side_effect = ValueError('unrelated')
+            self.assertRaises(ValueError, A.follow_up, 'actual', Path('run'), 'outer')
+            modules.return_value.link.assert_not_called()
+
+
 class MethodCheckpoint(unittest.TestCase):
     def setUp(self):
         root = CACHE.B.PAIR.ROOT

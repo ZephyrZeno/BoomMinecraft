@@ -46,7 +46,7 @@ def previous_feedback(build):
 
 
 def identity(build, fields, change, inputs, inventory):
-    kinds = [key for key in ('demand', 'callback', 'record') if key + '_audit' in build]
+    kinds = [key for key in ('demand', 'callback', 'record', 'ordinary') if key + '_audit' in build]
     require(len(kinds) == 1, 'Ambiguous replay generation')
     kind, = kinds
     return dict(schema=1, diagnostic=list(fields), bank=change['object']['digest'],

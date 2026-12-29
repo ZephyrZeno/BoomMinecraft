@@ -364,6 +364,14 @@ def register_cumulative(output, receipt, result):
 def analyze(receipt, output):
     """Release the replay catalog before deriving the physical runtime from the verified increment."""
     result = analyze_methods(receipt, output)
+    if result['status'] == 'ordinary_methods_paired':
+        batch = read(result['combined'])
+        registered = register(output, batch['observation'], batch)
+        return dict(result, registered=write(output / 'registered.json', registered))
+    return register(output, receipt, result)
+
+
+def register(output, receipt, result):
     if result['status'] == 'method_dependencies_paired':
         expansion = result.get('expansion') or {}
         proposal = expansion.get('proposal')

@@ -1,5 +1,23 @@
 # 原生服务端启动记录
 
+## 连续补齐普通方法，原生入口到达 Future.get
+
+一次隔离的 `nogui` 开发启动自动重启 6 次，实际运行了 7 个原生程序。最后一次和独立复跑都在 Guava 的 `Uninterruptibles.getUninterruptibly`（216608）偏移 3 调用 `Future.get()` 时停下。主线程和进程首条诊断均为 63223，退出码 86，4,265 个类就绪。**服务端尚未就绪，未创建世界。**
+
+| 实际诊断 | 需要的原始方法 | 后续运行结果 |
+| --- | --- | --- |
+| 60561 | `CollectSpliterators$1WithCharacteristics.estimateSize()` | 保留上轮的 `size()`，重建普通方法批次并重启 |
+| 60559 | `CollectSpliterators$1WithCharacteristics.forEachRemaining(Consumer)` | 合并方法和新增回调工厂后重启 |
+| 62052 | `RegularImmutableMap$Values.get(int)` | 已执行到生成的 `IntFunction.apply` 偏移 6 的接口调用，补入具体实现后重启 |
+| 60197 | `LocalCache$AccessQueue.peek()` | 连同依赖一起接入，保留上轮的 `get(int)` |
+| 63228 | `AbstractFuture$UnsafeAtomicHelper$1.run()` | 补入原始方法和依赖后重启 |
+| 60135 | `Ticker$1.read()` | 重新链接后进入下一个接口调用 |
+| 63223 | `AbstractFuture$TrustedFuture.get()` | 累计 25 个方法通过汇编对象比对，其中 `AbstractFuture$Waiter.<init>()V`（215126）需要单独注册。本批次尚未链接 |
+
+- 最后运行的程序包含 2,139 个链接对象、153,357 处栈保护和 109,029 个可用方法入口。入口数包含依赖库和运行时。两次运行的 1 GiB 堆分别剩余 97,086,448 和 104,813,472 字节，均未触发回收。
+- 单独按原版 1.21.1 服务端 JAR 统计，55,392 个带字节码的方法中有 22,120 个（39.93%）在最后运行的程序中有可核验的方法体。统计核对了原始类摘要、可执行段内互不重复的 `_body` 地址、对应展开记录及映像重定位。此次新增的是依赖库方法，未计入该比例。覆盖率不能直接换算为启动进度或已执行的方法数。
+- 8,207 项回归测试通过。本地连续启动和独立复跑记录位于 `.boom/cave-vines-v1527-a/consumer/` 下的 `consumer-594-live-a/` 和 `consumer-598-repeat-a/`。另见上级目录的 `consumer-598-verify-a-result.json`。
+
 ## 自动链接 Guava 接口工厂和列表大小方法，越过 61087 和 62053
 
 从 61087 开始的一次开发启动自动完成两轮翻译、链接和重启。最后一次运行及独立复跑均到达 `Spliterator.getExactSizeIfKnown`（66375）偏移 19，缺失的实际方法是 Guava 的 `CollectSpliterators$1WithCharacteristics.estimateSize()J`（203105）。主线程和进程首条诊断均为 60561，退出码 86。**服务端仍未就绪，未创建世界。**

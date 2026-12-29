@@ -322,7 +322,8 @@ def requested_method(fields, factory=None):
     return member['class_id'], member['method']
 
 
-def compile_methods(output, build, fields, sources_type, owners, runtime, *, ordinary=None, factory=None):
+def compile_methods(output, build, fields, sources_type, owners, runtime, *, ordinary=None, factory=None,
+                    retained=None):
     cid, uid = requested_method(fields, factory)
     translation = read(build['translation'])
     inventory = read(translation['inventory'])
@@ -342,7 +343,14 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
     existing, stops = lookup(candidates)
     require(f'boom_m{uid}' not in existing and (factory is not None or f'boom_m{uid}' in stops),
             'Expected an unlinked implementation or an installed method stop')
-    installed = [key for key in wanted if f'boom_m{key}' in existing]
+    carried = set()
+    if retained is not None:
+        require(factory is None and ordinary is not None and retained['build']['translation'] == build['translation']
+                and retained['build']['objects'].count(retained['bank']['object']) == 1,
+                'Detached installed methods')
+        carried = set(retained['methods'])
+        require(uid not in carried, 'Observed method already present in the retained batch')
+    installed = [key for key in wanted if f'boom_m{key}' in existing or key in carried]
     wanted = [key for key in wanted if key not in installed]
     inputs = read(translation['batches'][0])['inputs']
     tool, ml, lock, jdk, ir = inputs
@@ -354,7 +362,10 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
     local_lock, local_jdk = B.replay_manifests(lock, jdk, B.PAIR.ROOT, output)
     sources = sources_type(inventory)
     cache = B._load('boom-aot-demand-cache')
-    key = cache.identity(build, fields, change, inputs, translation['inventory'])
+    # A combined link uses the common predecessor. The new request and its cache
+    # remain bound to the program that actually produced the diagnostic.
+    physical, bank = (retained['build'], retained['bank']) if retained is not None else (build, change)
+    key = cache.identity(physical, fields, bank, inputs, translation['inventory'])
     pairs = expansion = previous_cache = checkpoint = None
     records, previous_groups = [], []
     try:
@@ -369,6 +380,12 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
             for ref in archives.values():
                 checked(ref)
             return dict(status='outside_server_inventory', method=uid, reason=skipped[uid])
+        kept = []
+        if retained is not None:
+            kept = [cache.restore(read(g), sources, inputs, inventory) for g in retained['groups']]
+            ids = [u['UID'] for _, group in kept for u in group['units']]
+            require(len(ids) == len(carried) and set(ids) == carried
+                    and not any(r['failed_methods'] for r, _ in kept), 'Incomplete retained method batch')
         hit = cache.resume(key, sources, inputs, inventory, rows)
         if hit:
             previous_cache, records, previous_groups = hit
@@ -387,7 +404,7 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
                 pairs = dict(paired, **B.ASM.classify(units, known, stubs), bytes=paired['Code_bytes'])
                 if not replay['failed_methods']:
                     expansion = extend(output, build, banks, sources, inventory, session, ml, replay, pairs,
-                                       restored=previous_groups[1:], lookup=lookup,
+                                       restored=[*previous_groups[1:], *kept], lookup=lookup,
                                        installed_banks=(ordinary, owners) if ordinary is not None else None)
     finally:
         sources.close()
