@@ -194,6 +194,59 @@ class MemberImports(unittest.TestCase):
     def check(self):
         return X.member_requirements(self.record, self.factory, self.namespace, self.members)
 
+    def demand_imports(self, **owners):
+        module = X.B._load('boom-aot-demand-members')
+        previous = dict(boom_m1='java', boom_m2='java', boom_m11='lambda', boom_m12='lambda')
+        proposal = dict(symbol_owners={**previous, **owners}, pack=dict(object='java'))
+        group = dict(records=[self.factory['record']], units=[dict(object='lambda')])
+        return module.target_imports(self.proof, proposal, dict(group=group))
+
+    def test_demand_only_adds_gap_and_new_bridge_and_factory(self):
+        self.assertEqual(self.demand_imports(), ['boom_m1', 'boom_m11', 'boom_m12'])
+        with self.assertRaises(ValueError):
+            self.demand_imports(boom_m2='old-pending')
+        with self.assertRaises(ValueError):
+            self.demand_imports(boom_m12='java')
+
+    def test_demand_rejects_a_retargeted_pending_row(self):
+        self.promoted[1]['old_row'][-1] = 'boom_m1'
+        with self.assertRaises(ValueError):
+            self.demand_imports()
+
+    def test_demand_rejects_mutated_virtual_identity_and_extra_constructor(self):
+        self.proof['new_virtual_rows'][0][4] = 9
+        with self.assertRaises(ValueError):
+            self.demand_imports()
+        self.proof['new_virtual_rows'][0][4] = 0
+        self.proof['new_target_rows'].insert(0, [10, 4, 2, 1, 'boom_m10', None])
+        with self.assertRaises(ValueError):
+            self.demand_imports()
+
+    def test_demand_keeps_initialization_outside_ordinary_methods(self):
+        import tempfile
+        module = X.B._load('boom-aot-demand-members')
+        with tempfile.TemporaryDirectory() as tmp:
+            units, methods, hashes = [], [], {}
+            for uid, name in enumerate(('work', '<init>', '<clinit>'), 1):
+                data = ''
+                for label in (f'boom_m{uid}', f'boom_m{uid}_body'):
+                    part = f'{label} PROC FRAME\n ret\n{label} ENDP\n'
+                    data += part
+                    hashes[label] = sha256(part.encode('ascii')).hexdigest()
+                asm = X.R.save_bytes(Path(tmp) / f'{uid}.asm', data.encode('ascii'))
+                units.append(dict(UID=uid, assembly=asm, complete_COFF_equal=True))
+                methods.append(dict(UID=uid, name=name, assembly_SHA256=asm['digest']['sha256']))
+            pack = dict(procedures=hashes.copy())
+            selection = dict(selected_function_sha256=hashes)
+            ordinary, code, special = module.original_procedures(methods, units[::-1], selection, pack)
+            self.assertEqual([m['UID'] for m in ordinary], [1])
+            self.assertEqual(set(code), {'boom_m1', 'boom_m1_body'})
+            self.assertEqual(special, {'<init>': [2], '<clinit>': [3]})
+            with patch.dict(hashes, boom_m2_body='changed'), self.assertRaises(ValueError):
+                module.original_procedures(methods, units, selection, pack)
+            with self.assertRaises(ValueError):
+                module.original_procedures(methods, units[:-1], selection, pack)
+
     def test_pending_target_reuses_existing_import(self):
         changes = self.check()
         self.assertEqual(changes[X.P.DIRECTORY], {'boom_m1', 'boom_m11', 'boom_m12'})

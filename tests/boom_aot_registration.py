@@ -113,11 +113,18 @@ class DemandRegistration(unittest.TestCase):
             actual = F.analyze('observation', Path('next'))
             self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=deferred))
             loader.return_value.prepare.assert_called_with(Path('next/types'), roots)
-            for receivers in (dict(path='receivers.json'), deferred):
-                loader.return_value.prepare.side_effect = [roots, types, receivers]
+            loader.return_value.prepare.side_effect = [roots, types, deferred]
+            actual = F.analyze('observation', Path('next'))
+            self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=types, demand_receivers=deferred))
+            loader.return_value.prepare.assert_called_with(Path('next/receivers'), types)
+            receivers = dict(path='receivers.json')
+            for members in (dict(path='members.json'), deferred):
+                loader.return_value.prepare.side_effect = [roots, types, receivers, members]
                 actual = F.analyze('observation', Path('next'))
-                self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=types, demand_receivers=receivers))
-                loader.return_value.prepare.assert_called_with(Path('next/receivers'), types)
+                self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=types,
+                                              demand_receivers=receivers, demand_members=members))
+                loader.return_value.prepare.assert_called_with(Path('next/members'), dict(
+                    result, demand_roots=roots, demand_types=types, demand_receivers=receivers, observation='observation'))
 
 
 class Registration(unittest.TestCase):

@@ -84,6 +84,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 `demand_roots` 保存[类编号和根表](../scripts/boom-aot-demand-roots.py)的验证结果。复用原有编号时仅保存目录变更和完整结果摘要。`demand_types` 记录[类型与类镜像](../scripts/boom-aot-demand-types.py)的汇编对象、指针和计数器。[接收者分派](../scripts/boom-aot-demand-receivers.py)从原始类层次确定哪些接口、父接口和 `Object` 表需要更新。`demand_receivers` 记录每个新接收者的目标、原有行的摘要和更新后的汇编对象。若分派和静态字段共用一个对象，先重放字段变更，再追加接收者，最后复核根表。这些步骤在独立候选目录中执行，未完成的运行时表不会触发重新启动。
 
+`demand_members` 记录[反射和方法句柄目录](../scripts/boom-aot-demand-members.py)。从当前映像恢复已安装的目录，在本次启动记录、方法缓存及汇编包之间核对原始方法和入口。普通方法可以更新已有目标，构造方法和类初始化方法由各自的入口处理。新增回调沿用宿主加载器解析描述符，生成的构造方法只进入成员和虚方法标识目录。最后按实际对象核对导入、目标行和栈保护。
+
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
 开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。不同阶段的缺口应分开看。
