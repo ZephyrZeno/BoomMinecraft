@@ -320,6 +320,21 @@ class Dynamic(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plan({7: dict(method_id=8)})
 
+    def test_callback_imports_dynamic_prefetch_private_lookup_target_only(self):
+        self.impl['reference_kind'] = 7
+        self.target_flags = 0x1002
+        self.assertEqual(self.plan()['compiler_requests'], [dict(method_id=7)])
+        for flags in (1, 0x102, 0x402, 4):
+            self.target_flags = flags
+            self.assertFalse(self.plan()['compiler_requests'])
+        self.target_flags = 0x1002
+        self.impl.update(owner='app/Base')
+        self.assertEqual(self.plan()['sites'][self.label]['deferred'], 'requires-special-resolution')
+        self.impl.update(owner='app/F', interface=True)
+        self.assertFalse(self.plan()['compiler_requests'])
+        self.impl.update(interface=False, name='<init>')
+        self.assertFalse(self.plan()['compiler_requests'])
+
     def test_callback_imports_dynamic_refuse_wrong_pc_handle_or_secondary_object(self):
         self.impl['reference_kind'] = 5
         with self.assertRaises(ValueError):

@@ -241,6 +241,21 @@ class ImplicitTargets(unittest.TestCase):
         self.assertEqual(DEMAND.frontier(closure, {3}, 2, [3, 6, 7, 10]), ([6, 7], [9, 10]))
         self.assertEqual(closure['diagnostic_imports'], ['boom_m9'])
 
+    def test_shared_factory_only_requests_missing_callers_of_same_constant(self):
+        cls = dict(method_ids=[1, 2, 3, 4])
+        raw = SimpleNamespace(code=lambda value: dict(bytes=value), methods=[7, 7, 7, 8])
+        sources = SimpleNamespace(classes=[cls], raw=lambda host: raw)
+        method = lambda source, host, slot, old: (dict(UID=slot + 1, already_selected_Code=False), None,
+                                                 raw.code(raw.methods[slot]))
+        ir = SimpleNamespace(stream=lambda value: [dict(opcode=186, operand=dict(Constant=value))] * 2)
+        entry = SimpleNamespace(D=SimpleNamespace(CODE=SimpleNamespace(IR=ir, _method=method)),
+                                _requests=lambda records: [row['UID'] for row in records])
+        sites = {'boom_batch_call_0_7_186': dict(class_id=0, constant=7, target=15)}
+        self.assertEqual(IMPLICIT.shared_callers(entry, sources, {'1': {}}, {2}, sites), [3])
+        sites['boom_batch_call_0_7_186']['constant'] = 8
+        with self.assertRaisesRegex(ValueError, 'coordinate'):
+            IMPLICIT.shared_callers(entry, sources, {}, {}, sites)
+
     def test_implicit_targets_need_no_method_import(self):
         closure = dict(absent_imports=['boom_class8'], diagnostic_imports=[])
         row = dict(method_id=4, class_id=8, name='<clinit>', code_sha256='code')

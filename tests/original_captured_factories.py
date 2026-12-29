@@ -1324,6 +1324,30 @@ class ReceiverReferences(unittest.TestCase):
             p.update(change)
             self.assertFalse(FACTORIES.public_getter(p))
 
+    def test_private_bound_action_and_single_argument_function(self):
+        for runnable in (False, True):
+            p = bound_transformer()
+            args, result = ([], 'V') if runnable else ([OBJECT], OBJECT)
+            descriptor = '(' + ''.join(args) + ')' + result
+            interface = 'java/lang/Runnable' if runnable else 'p/Function'
+            p.update(interface=dict(name=interface), sam_name='run' if runnable else 'apply',
+                     object_overrides=[] if runnable else [list(STATIC._EQUALS)],
+                     factory_descriptor='(Lp/Host;)L' + interface + ';', sam_descriptor=descriptor,
+                     sam_arguments=args, sam_result=result, instantiated_arguments=args,
+                     instantiated_descriptor=descriptor, implementation_arguments=p['captures'] + args,
+                     instantiated_result=result, implementation_result=result)
+            p['invocation'].update(declared_arguments=args, effective_arguments=p['implementation_arguments'])
+            for key in ('implementation', 'implementation_member'):
+                p[key]['descriptor'] = descriptor
+            self.assertTrue(FACTORIES.bound_function_or_action(p) and METADATA._supported(p))
+            blob = FACTORIES.PROFILE.generated_class(p)
+            self.assertEqual(operations(blob)[-1]['opcode'], 177 if runnable else 176)
+            proof = FACTORIES.PROFILE.semantics(blob, p)
+            self.assertEqual((proof['implementation_kind'], proof['invocation_opcode']), (7, 182))
+            for change in (dict(sam_name='other'), dict(object_overrides=[['different', '()V']]),
+                           dict(sam_result='J'), dict(instantiated_descriptor='()I')):
+                self.assertFalse(FACTORIES.bound_function_or_action(dict(p, **change)))
+
     def test_private_two_argument_reference_preserves_cast_and_result(self):
         p = bound_transformer()
         self.assertTrue(FACTORIES.bound_reference(p) and METADATA._supported(p))

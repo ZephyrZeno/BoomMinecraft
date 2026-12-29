@@ -228,8 +228,37 @@ def bound_reference(plan):
         return False
 
 
+def bound_function_or_action(plan):
+    """A private implementation with a captured receiver and no argument or result conversions."""
+    if not BASE.F.F.domain(plan):
+        return False
+    try:
+        host = plan['host']
+        target = plan['implementation']
+        args, result = plan['instantiated_arguments'], plan['instantiated_result']
+        captures = plan['captures']
+        obj = 'Ljava/lang/Object;'
+        action = (plan['interface']['name'] == 'java/lang/Runnable' and plan['sam_name'] == 'run'
+                  and not plan['object_overrides'] and args == [] and result == 'V')
+        function = (plan['sam_name'] == 'apply' and args == [obj] and result == obj
+                    and plan['object_overrides'] in ([], [['equals', '(' + obj + ')Z']]))
+        return ((action or function) and not host['origin'].get('transformed')
+                and not plan['private_access']['lookup_host']['access'] & 0x200
+                and plan['ordinary_target']['CallerSensitive'] is False
+                and plan['ordinary_target']['signature_polymorphic'] is False
+                and captures[0] == 'L' + host['name'] + ';'
+                and plan['factory_descriptor'] == '(' + ''.join(captures) + ')L' + plan['interface']['name'] + ';'
+                and plan['sam_arguments'] == args
+                and plan['sam_result'] == plan['implementation_result'] == result
+                and plan['instantiated_descriptor'] == plan['sam_descriptor'] == '(' + ''.join(args) + ')' + result
+                and plan['invocation']['declared_arguments'] == captures[1:] + args
+                and target['descriptor'] == '(' + ''.join(captures[1:] + args) + ')' + result)
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return False
+
+
 def bound_private(plan):
-    return bound_comparator(plan) or bound_reference(plan)
+    return bound_comparator(plan) or bound_reference(plan) or bound_function_or_action(plan)
 
 
 def reference_constructor(plan):
@@ -500,6 +529,7 @@ def _counts(records):
                'public_constructor_REF8' if runtime is CTOR.R else
                'own_private_scalar_REF5' if runtime is SCALAR else
                'bound_reference_REF7' if bound_reference(record['contract']) else
+               'bound_function_or_action_REF7' if bound_function_or_action(record['contract']) else
                'bound_comparator_REF7' if runtime is BOUND_PRIVATE else
                'own_private_REF9' if runtime is PRIVATE_INTERFACE else
                'unbound_comparator_REF5' if public_comparator(record['contract']) else

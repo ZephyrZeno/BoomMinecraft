@@ -127,6 +127,11 @@ def _bootstrap(entry, sources, selected, host, raw, cp):
     if kind == 8:
         _need(impl['name'] == '<init>' and impl['descriptor'].endswith(')V') and not impl['interface'],
               'Invalid constructor method handle')
+    elif kind == 7:
+        # A super call may select a different implementation. Only prefetch a private
+        # method declared by the lookup class itself, never an inherited member.
+        if impl['interface'] or impl['owner'] != host['name'] or impl['name'].startswith('<'):
+            return dict(result, deferred='requires-special-resolution')
     elif kind not in (5, 6, 9) or impl['name'].startswith('<'):
         return dict(result, deferred='unsupported-implementation-handle')
     cls = sources.lookup(host['origin']['loader'], impl['owner'])
@@ -141,6 +146,10 @@ def _bootstrap(entry, sources, selected, host, raw, cp):
     _need(len(matches) == 1, 'Ambiguous method handle target')
     target, _, body = entry.D.CODE._method(sources, cls, matches[0], selected)
     _need(bool(target['access'] & 8) == (kind == 6), 'Incompatible method handle invocation')
+    if kind == 7:
+        _need(cls == host, 'Different lookup class for private method handle')
+        if target['access'] & 7 != 2 or target['access'] & 0x500:
+            return dict(result, deferred='requires-special-resolution')
     if kind == 8:
         _need(target['name'] == '<init>' and target['descriptor'] == impl['descriptor']
               and not target['access'] & 0x500, 'Expected a declared Java constructor')

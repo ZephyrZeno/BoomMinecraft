@@ -32,6 +32,33 @@ def combined(initializers, handles, compiled):
     return [requests[uid] for uid in sorted(requests)]
 
 
+def shared_callers(entry, sources, selected, compiled, sites):
+    """A factory belongs to the constant-pool entry shared by all its original callers."""
+    hosts = {}
+    for label, site in sites.items():
+        if 'target' not in site or site.get('deferred'):
+            continue
+        cid, cp = site['class_id'], site['constant']
+        require(label == f'boom_batch_call_{cid}_{cp}_186', 'Mismatched shared factory coordinate')
+        hosts.setdefault(cid, set()).add(cp)
+    callers = []
+    for cid, constants in sorted(hosts.items()):
+        cls = sources.classes[cid]
+        raw = sources.raw(cls)
+        for slot, (uid, declaration) in enumerate(zip(cls['method_ids'], raw.methods, strict=True)):
+            if uid in compiled or str(uid) in selected:
+                continue
+            code = raw.code(declaration)
+            if not code or not any(op['opcode'] == 186 and op['operand']['Constant'] in constants
+                                   for op in entry.D.CODE.IR.stream(code['bytes'])):
+                continue
+            method, _, body = entry.D.CODE._method(sources, cls, slot, selected)
+            require(body and body['bytes'] == code['bytes'] and method['UID'] == uid
+                    and not method['already_selected_Code'], 'Changed shared factory caller')
+            callers.append(method)
+    return entry._requests(callers)
+
+
 def discover(entry, sources, previous, groups, available):
     """Join the original Class and Code, both machine callers and the physical import classification."""
     methods = {m['UID']: m for source, _ in groups for m in source['original_methods']}
@@ -44,6 +71,8 @@ def discover(entry, sources, previous, groups, available):
                                         open_coff=Caller, known=set(available))
         classes = CLASSES.ClassRequirements(entry.D, sources, previous)
         found = classes.collect(entry._requests(roots), roots, replay=replay)
-        requests = combined(entry._requests(found), dynamic['compiler_requests'], replay.requests)
+        shared = shared_callers(entry, sources, previous['selected_methods'], replay.requests, dynamic['sites'])
+        dynamic['shared_callers'] = shared
+        requests = combined(entry._requests(found), dynamic['compiler_requests'] + shared, replay.requests)
     return classes.attach(dict(dynamic=dynamic, requests=requests, class_index=sources.summary['class_state']['index'],
                                required_class_states=[], required_initializers=[], **B.FLAGS))
