@@ -75,6 +75,8 @@ def target_increment(latest, base, build, surviving, states, additions):
         demand.confirm_nested(latest['group'], observed, batch, ids)
         states.append(state)
         labels.extend(dispatch['closure']['retire'])
+        classes, _ = demand.requirements(expansion)
+        labels.extend(f"boom_batch_initialize_{s['class_id']}" for s in classes)
         additions = dispatch_union(additions, dispatch.get('plan', {}).get('additions', {}))
     return dict(removed_exports=labels), additions
 
@@ -129,8 +131,7 @@ def class_batch(expansion):
     states = work['required_class_states']
     if not states or expansion['boundary'] or dispatch['deferred_calls'] or dispatch.get('receiver_pruning'):
         return False
-    storage_names = {f"boom_class{s['class_id']}" for s in states}
-    storage_names.update(f"boom_s{s['class_id']}_{field['index']}" for s in states for field in s['fields'])
+    storage_names = G.storage_symbols(states)
     closure = dispatch['closure']
     return (not closure['diagnostic_imports'] and set(closure['absent_imports']) <= storage_names
             and dispatch['status'] in ('dispatch_paired', 'no_dispatch') and closure == expansion['closure'])

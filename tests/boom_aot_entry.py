@@ -1123,6 +1123,58 @@ class NestedMethodFactories(unittest.TestCase):
             with patch.dict(self.expansion, closure=dict(self.closure, retire=['other'])):
                 self.assertFalse(factory.ready(batch))
 
+    def class_dependencies(self):
+        state = dict(class_id=9, initializer=dict(method=41), fields=[dict(index=3)], diagnostic=None)
+        self.work.update(required_class_states=[state], required_initializers=[41], **P.B.FLAGS)
+        self.expansion.update(classes=dict(storage=dict(deferred='demand_class_storage')), factories=None, proposal=None)
+        self.closure.update(absent_imports=[self.label, 'boom_class9', 'boom_s9_3'])
+        return state, dict(status='method_dependencies_paired', checkpoint='checkpoint', expansion=self.expansion)
+
+    def test_combined_class_and_factory_imports_require_both_owners(self):
+        factory = P.B._load('boom-aot-factory-demand')
+        state, batch = self.class_dependencies()
+        with patch.object(factory, 'read', side_effect=self.refs.__getitem__):
+            self.assertFalse(FACTORIES.nested_calls(self.dispatch, self.work))
+            self.assertTrue(factory.ready(batch))
+            self.assertEqual(factory.requirements(self.expansion), ([state], {self.label: self.site}))
+            for name in ('boom_class8', 'boom_s9_4', 'boom_m41', self.label):
+                with patch.dict(self.closure, absent_imports=self.closure['absent_imports'] + [name]):
+                    self.assertFalse(factory.ready(batch))
+            for record, change in ((self.expansion, dict(classes=None)),
+                                   (self.expansion['classes']['storage'], dict(linked=True)),
+                                   (self.expansion['classes']['storage'], dict(path='other')),
+                                   (self.work, dict(required_class_states=[state, state])),
+                                   (self.work, dict(required_initializers=[42])),
+                                   (state, dict(diagnostic=8)), (state, dict(vm_post_initializer=True)),
+                                   (self.closure, dict(absent_imports=['boom_s9_3'])),
+                                   (self.dispatch, dict(receiver_pruning=True))):
+                with patch.dict(record, change):
+                    self.assertFalse(factory.ready(batch))
+
+    def test_class_only_implementation_still_requires_exact_storage_imports(self):
+        factory = P.B._load('boom-aot-factory-demand')
+        state, batch = self.class_dependencies()
+        self.dispatch.update(deferred_calls=[])
+        with patch.object(factory, 'read', side_effect=self.refs.__getitem__):
+            self.assertFalse(factory.ready(batch))
+            self.closure.update(absent_imports=['boom_s9_3'])
+            self.assertTrue(factory.ready(batch))
+            self.assertEqual(factory.requirements(self.expansion), ([state], {}))
+            self.closure.update(diagnostic_imports=['boom_m1'])
+            self.assertFalse(factory.ready(batch))
+
+    def test_factory_replay_requires_the_initializers_in_its_own_checkpoint(self):
+        factory = P.B._load('boom-aot-factory-demand')
+        _, batch = self.class_dependencies()
+        outer = 'boom_batch_call_2_5_186'
+        group = dict(records=[self.record, dict(contract=dict(binding_label=outer))])
+        with patch.object(factory, 'read', side_effect=self.refs.__getitem__), \
+                patch.object(factory.G.CAP.PROFILE, 'instructions', return_value=[dict(method=10, pc=8)]), \
+                patch.object(factory.G.CAP, 'domain', return_value=True):
+            self.assertEqual(factory.confirm_nested(group, outer, batch, {10, 41}), {self.label})
+            with self.assertRaisesRegex(ValueError, 'Missing factory class initializer'):
+                factory.confirm_nested(group, outer, batch, {10})
+
     def test_observed_and_nested_bindings_are_unique_and_callers_are_in_the_batch(self):
         factory = P.B._load('boom-aot-factory-demand')
         self.work.update(P.B.FLAGS)

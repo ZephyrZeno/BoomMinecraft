@@ -33,22 +33,52 @@ def bind(files, words, diagnostic):
     return plan
 
 
-def nested_sites(expansion):
-    """Only the exact nested metafactory imports may be resolved by the same group."""
-    if expansion['closure']['all_imports_resolved'] or not expansion.get('adapters'):
-        return {}
+def requirements(expansion):
+    """Keep proposed class storage and dynamic calls together until cumulative replay."""
+    if expansion['closure']['all_imports_resolved'] and not expansion.get('classes'):
+        return [], {}
+    if not expansion.get('adapters'):
+        return None
     dispatch = read(expansion['adapters'])
     implicit = read(dispatch['implicit'])
-    labels = G.nested_calls(dispatch, implicit)
-    if (dispatch['closure'] != expansion['closure'] or not labels
+    if (dispatch['closure'] != expansion['closure'] or dispatch.get('receiver_pruning')
+            or dispatch['status'] not in ('dispatch_paired', 'no_dispatch')
             or any(r[key] for r in (dispatch, implicit) for key in B.FLAGS)):
-        return {}
-    return {label: implicit['dynamic']['sites'][label] for label in sorted(labels)}
+        return None
+    states = implicit['required_class_states']
+    if states or implicit['required_initializers'] or expansion.get('classes'):
+        storage = (expansion.get('classes') or {}).get('storage') or {}
+        if (not states or storage.get('deferred') != 'demand_class_storage' or 'path' in storage
+                or any(r.get(k) for r in (expansion['classes'], storage) for k in B.FLAGS)):
+            return None
+        initializers = [s['initializer']['method'] for s in states if s['initializer']]
+        if (len({s['class_id'] for s in states}) != len(states)
+                or len(set(initializers)) != len(initializers) or sorted(initializers) != implicit['required_initializers']
+                or any(s.get('vm_post_initializer') or s['diagnostic'] is not None for s in states)):
+            return None
+        if not dispatch['deferred_calls']:
+            closure = dispatch['closure']
+            if closure['diagnostic_imports'] or set(closure['absent_imports']) - G.storage_symbols(states):
+                return None
+            return states, {}
+    labels = G.nested_calls(dispatch, implicit, with_storage=bool(states))
+    if not labels:
+        return None
+    return states, {label: implicit['dynamic']['sites'][label] for label in sorted(labels)}
+
+
+def nested_sites(expansion):
+    result = requirements(expansion)
+    return result[1] if result else {}
 
 
 def confirm_nested(group, observed, batch, ids):
     """Keep the process diagnostic distinct from the implementation's internal calls."""
-    sites = nested_sites(batch['expansion'])
+    result = requirements(batch['expansion'])
+    require(result is not None, 'Incomplete factory dependency set')
+    states, sites = result
+    require({s['initializer']['method'] for s in states if s['initializer']} <= ids,
+            'Missing factory class initializer')
     plans = {r['contract']['binding_label']: r['contract'] for r in group['records']}
     require(len(plans) == len(group['records']) == 1 + len(sites)
             and observed not in sites and set(plans) == {observed, *sites}, 'Different factory dependency set')
@@ -64,8 +94,7 @@ def ready(result):
     expansion = result.get('expansion') or {}
     return (result['status'] == 'method_dependencies_paired' and result.get('checkpoint') is not None
             and expansion.get('reason') == 'no_new_methods' and not expansion['boundary']
-            and not expansion['classes'] and not expansion['factories'] and not expansion['proposal']
-            and (expansion['closure']['all_imports_resolved'] or bool(nested_sites(expansion))))
+            and not expansion['factories'] and not expansion['proposal'] and requirements(expansion) is not None)
 
 
 def extend(files, inventory, build, selected, batch):
@@ -81,8 +110,12 @@ def extend(files, inventory, build, selected, batch):
     methods = [m for result, _ in groups for m in result['original_methods']]
     units = [u for _, machine in groups for u in machine['units']]
     dispatch = read(batch['expansion']['adapters'])
-    nested = nested_sites(batch['expansion'])
-    if nested:
+    states, nested = requirements(batch['expansion'])
+    if states:
+        paired, pending = B._load('boom-aot-demand-initializers').bodies(states, methods, units)
+        require(not pending and paired == read(dispatch['implicit'])['required_initializers'],
+                'Incomplete factory class initializers')
+    if nested or states:
         targets = {m['UID'] for m in methods}
         require(len(targets) == len(methods) == len(units)
                 and targets == {u['UID'] for u in units} and all(u['complete_COFF_equal'] for u in units)
@@ -95,7 +128,7 @@ def extend(files, inventory, build, selected, batch):
             and dispatch['closure'] == batch['expansion']['closure']
             and (dispatch['status'] == 'no_dispatch' or dispatch['selection'] == build['demand_audit']),
             'Incomplete factory target selection')
-    return G.candidates(selected, files, methods, units, [], None, dispatch.get('plan', dict(additions={})))
+    return G.candidates(selected, files, methods, units, states, None, dispatch.get('plan', dict(additions={})))
 
 
 def prepare(folder, receipt, build, owners, runtime, words, text):

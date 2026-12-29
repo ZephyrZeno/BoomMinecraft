@@ -156,16 +156,24 @@ def assemble(output, sources, context, selection, ml, records, capacities, calle
                 mirror_index=index, guards=guards, renderer=rendered, units=units)
 
 
-def nested_calls(dispatch, evidence):
-    """All missing symbols must be original factories in this method batch."""
+def storage_symbols(states):
+    cells = {f"boom_class{s['class_id']}" for s in states}
+    cells.update(f"boom_s{s['class_id']}_{field['index']}" for s in states for field in s['fields'])
+    return cells
+
+
+def nested_calls(dispatch, evidence, *, with_storage=False):
+    """Account for each factory import separately from any requested original class cells."""
     closure = dispatch['closure']
     calls = dispatch['deferred_calls']
     labels = {row['label'] for row in calls}
+    absent = closure['absent_imports']
+    cells = storage_symbols(evidence['required_class_states']) if with_storage else set()
     if (not labels or len(labels) != len(calls) or dispatch.get('receiver_pruning')
             or dispatch['status'] not in ('dispatch_paired', 'no_dispatch')
-            or evidence['required_class_states'] or evidence['required_initializers']
+            or (not with_storage and (evidence['required_class_states'] or evidence['required_initializers']))
             or closure['diagnostic_imports'] or closure['all_imports_resolved']
-            or sorted(labels) != sorted(closure['absent_imports'])
+            or len(set(absent)) != len(absent) or set(absent) - cells != labels
             or not labels <= evidence['dynamic']['sites'].keys()):
         return set()
     for call in calls:
