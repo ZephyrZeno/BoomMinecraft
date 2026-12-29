@@ -894,6 +894,29 @@ class SignatureExtension(unittest.TestCase):
                 self.native(mode)
 
 
+class InstalledBanks(unittest.TestCase):
+    def setUp(self):
+        self.prior = {'ordinary': dict(object='old'), 'constructor': dict(object='other')}
+        self.change = dict(role='ordinary', previous='old', object='new', complete_COFF_equal=True)
+        self.build = dict(objects=['new', 'other'])
+
+    def test_retained_constructor_and_replaced_method_bank(self):
+        owners = DI.current_banks(self.build, self.prior, [self.change])
+        self.assertEqual(owners, dict(ordinary=self.change, constructor=self.prior['constructor']))
+        self.assertEqual(self.prior['ordinary']['object'], 'old')
+
+    def test_repeated_foreign_or_detached_bank(self):
+        for changes in ([self.change] * 2, [dict(self.change, role='unknown')],
+                        [dict(self.change, previous='foreign')], [dict(self.change, complete_COFF_equal=False)]):
+            with self.assertRaises(ValueError):
+                DI.current_banks(self.build, self.prior, changes)
+
+    def test_require_one_physical_owner_and_no_predecessor(self):
+        for objects in (['other'], ['old', 'new', 'other'], ['new', 'other', 'other']):
+            with self.assertRaises(ValueError):
+                DI.current_banks(dict(objects=objects), self.prior, [self.change])
+
+
 class DemandImage(unittest.TestCase):
     def test_continuous_chain_retains_original_slot_and_forwards_symbols(self):
         old = dict(path='old')

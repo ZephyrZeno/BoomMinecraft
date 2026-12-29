@@ -247,7 +247,10 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
             reason = 'no_emission'
             break
     classes = None
-    if extra.get('required_class_states'):
+    if extra.get('required_class_states') and 'demand_audit' in build:
+        # The callback-only storage builder cannot consume a replaced class directory.
+        classes = dict(storage=dict(deferred='demand_class_storage', **B.FLAGS), **B.FLAGS)
+    elif extra.get('required_class_states'):
         storage = B._load('boom-aot-demand-storage')
         proposal = storage.prepare(output / 'storage', build, banks, sources, context, ref, ml, lookup=lookup)
         classes = finalize(output, build, banks, sources, proposal, ref, session, ml, inventory, methods, units,
@@ -269,7 +272,7 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
                 methods=len(units), closure=closure, factories=factories, proposal=proposal, **B.FLAGS)
 
 
-def compile_methods(output, build, fields, change, sources_type, diagnostics):
+def compile_methods(output, build, fields, sources_type, owners, runtime):
     _, kind, cid, uid, pc, opcode = fields
     require((kind, pc, opcode) == (1, 0, 0), 'Expected an ordinary method diagnostic')
     translation = read(build['translation'])
@@ -282,10 +285,9 @@ def compile_methods(output, build, fields, change, sources_type, diagnostics):
     if uid not in blocked:
         return dict(status='outside_server_inventory', method=uid)
     wanted, boundary = closure(blocked, uid, min(512, REPLAY.MAX_REQUESTS))
-    previous = read(build['previous_build'])
-    owners = diagnostics(previous)
-    require(owners[B.BANKS.ORDINARY_BANK]['object'] == change['previous'], 'Wrong linked method bank')
-    owners[B.BANKS.ORDINARY_BANK] = change
+    change = owners[B.BANKS.ORDINARY_BANK]
+    require(all(build['objects'].count(u['object']) == 1 for u in owners.values()),
+            'Wrong linked method bank')
     banks = {u['object']['path']: role for role, u in owners.items()}
     candidates = {f'boom_m{key}' for key in [*wanted, *boundary]}
     lookup = ProviderIndex(build, banks)
@@ -297,7 +299,7 @@ def compile_methods(output, build, fields, change, sources_type, diagnostics):
     tool, ml, lock, jdk, ir = inputs
     compiler = read(read(build['parent'])['current_compiler'])
     require(compiler['verified'] and compiler['original_replay_tool'] == tool
-            and read(previous['runtime_adaptation'])['assembler'] == ml
+            and runtime['verified'] and runtime['assembler'] == ml
             and read(ir)['identity'] == inventory['ir_identity'], 'Different replay compiler or IR')
     output.mkdir()
     local_lock, local_jdk = B.replay_manifests(lock, jdk, B.PAIR.ROOT, output)

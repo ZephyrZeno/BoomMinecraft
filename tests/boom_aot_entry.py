@@ -80,6 +80,31 @@ class FollowUp(unittest.TestCase):
             self.assertEqual(result['candidate'], ('refreshed', ('linked', 'audit', Path('entry/callback-image'))))
 
 
+class OriginalStop(unittest.TestCase):
+    def setUp(self):
+        self.row = "boom_diagnostic_row8 DWORD 8,1,10,20,0,0\n QWORD 0\n"
+        self.entry = ("PUBLIC boom_m20\nboom_m20 PROC\n lea rdx,boom_diagnostic_row8\n"
+                      " lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\nboom_m20 ENDP\n")
+
+    def test_only_matching_diagnostic_and_entry(self):
+        self.assertEqual(F.ordinary_stop(dict(main=8), self.row + self.entry), [8, 1, 10, 20, 0, 0])
+        self.assertIsNone(F.ordinary_stop(dict(main=9), self.row + self.entry))
+
+    def test_duplicate_row_or_misdirected_entry(self):
+        for text in (self.row + self.row + self.entry, self.row + self.entry * 2,
+                     self.row + self.entry.replace('row8', 'row9'), self.row.replace('8,1', '9,1') + self.entry):
+            with self.assertRaises(ValueError):
+                F.ordinary_stop(dict(main=8), text)
+
+    def test_distinct_diagnostics_do_not_request_methods(self):
+        change = dict(object='current')
+        with patch.object(F, 'ordinary_source', return_value=(change, self.row + self.entry, [], 'ns')), \
+                patch.object(F.B, '_load') as compiler:
+            status = F.callback_observation({}, dict(main=8, distinct=True), Path('next'))
+            self.assertEqual(status['status'], 'callback_observed')
+            compiler.assert_not_called()
+
+
 class MethodDemand(unittest.TestCase):
     def setUp(self):
         self.graph = {k: dict(method_id=k, requires=v) for k, v in [(3, [4, 5]), (4, [6, 3]), (5, [4, 6])]}
@@ -323,6 +348,18 @@ class MethodCheckpoint(unittest.TestCase):
         self.assertNotEqual(expected, key(tools=inputs[:-1]))
         build['runtime'] = inputs[6]
         self.assertNotEqual(expected, key())
+
+    def test_callback_and_installed_batches_have_distinct_identities(self):
+        ref = dict(digest=dict(sha256='same'))
+        base = dict(EXE=ref, runtime=ref, current_link_map=ref)
+        args = ([8], dict(object=ref), [ref], ref)
+        first = CACHE.identity(dict(base, callback_audit=ref), *args)
+        second = CACHE.identity(dict(base, demand_audit=ref), *args)
+        self.assertNotEqual(CACHE.directory(first), CACHE.directory(second))
+        self.assertEqual(second['demand'], ref['digest'])
+        for build in (base, dict(base, callback_audit=ref, demand_audit=ref)):
+            with self.assertRaisesRegex(ValueError, 'Ambiguous replay generation'):
+                CACHE.identity(build, *args)
 
     def test_growth_reuses_groups_and_keeps_the_largest_valid_checkpoint(self):
         a = CACHE.store(self.key, [self.first])

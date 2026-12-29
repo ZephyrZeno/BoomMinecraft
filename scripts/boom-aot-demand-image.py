@@ -251,12 +251,37 @@ def guard_inputs(result, parent, guards, closure, previous_inputs):
             previous['guard_plan'], previous['closure'], *base, *heap]
 
 
-def observation(build, fields):
-    """Resolve the next stop against the surviving declarations of this exact batch."""
+def installed_inputs(build):
     audit = read(build['demand_audit'])
     case = read(audit['feedback'])
     proposal = read(case['expansion']['proposal'])
     parent = read(build['previous_build'])
+    require(audit['verified'] and proposal['verified'] and not any(audit[k] for k in B.FLAGS)
+            and audit['parent'] == build['previous_build'] == read(case['observation'])['actual_build']
+            and audit['guards'] == build['guard_plan'] and proposal['previous_image'] == parent['EXE']
+            and case['inputs'][1] == proposal['assembler'] and build['translation'] == parent['translation']
+            and build['verified'] and build['linked'] and build['inputs_before_after_equal']
+            and build['development_only'] and not build['full_game_ready'], 'Different installed demand batch')
+    return audit, case, proposal, parent
+
+
+def current_banks(build, owners, changes):
+    result = owners.copy()
+    roles = [change['role'] for change in changes]
+    require(len(set(roles)) == len(roles) and set(roles) <= owners.keys(), 'Invalid diagnostic retirements')
+    for change in changes:
+        role = change['role']
+        require(owners[role]['object'] == change['previous'] and change['previous'] not in build['objects']
+                and change['complete_COFF_equal'], 'Detached diagnostic retirement')
+        result[role] = change
+    require(all(build['objects'].count(unit['object']) == 1 for unit in result.values()),
+            'Missing installed diagnostic owner')
+    return result
+
+
+def observation(build, fields, output):
+    """Reconstruct both installed banks before compiling the next original method."""
+    audit, case, proposal, parent = installed_inputs(build)
     earlier, before, _, _ = P.F.ordinary_source(parent)
     changes = [u for u in proposal['retirements'] if u['role'] == P.ORDINARY]
     if changes:
@@ -269,11 +294,16 @@ def observation(build, fields):
     else:
         change, text = earlier, before
     require(build['objects'].count(change['object']) == 1, 'Missing installed diagnostic owner')
-    marker = f"boom_diagnostic_row{fields['main']} DWORD "
-    words = None
-    if marker in text:
-        entry = P.F.AUTO.ENTRY.DIAG.ROW.match(text, text.index(marker))
-        require(entry, 'Invalid native diagnostic row')
-        words = [int(k) for k in entry[2].split(',')]
-    return dict(status='demand_observed', diagnostic=fields, words=words, bank=change['object'],
+    words = P.F.ordinary_stop(fields, text)
+    status = dict(status='demand_observed')
+    if words and words[1] == 1 and words[4:] == [0, 0] and not fields['distinct']:
+        previous, runtime = P.F.callback_owners(parent, earlier)
+        owners = current_banks(build, previous, proposal['retirements'])
+        require(owners[P.ORDINARY] == change and runtime['assembler'] == proposal['assembler'],
+                'Different installed assembler or diagnostic owner')
+        for unit in proposal['retirements']:
+            verify_pair(unit, proposal['assembler'])
+        demand = B._load('boom-aot-method-demand')
+        status = demand.compile_methods(output, build, words, P.F.Sources, owners, runtime)
+    return dict(status, diagnostic=fields, words=words, bank=change['object'],
                 previous_feedback=audit['feedback'], **B.FLAGS)

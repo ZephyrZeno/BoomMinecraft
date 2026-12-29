@@ -380,20 +380,38 @@ def ordinary_source(build):
     return change, after, symbols, audit['namespace']
 
 
+def ordinary_stop(fields, text):
+    """Read the unique six-word diagnostic and check its exact public assembly entry."""
+    marker = f"boom_diagnostic_row{fields['main']} DWORD "
+    if marker not in text:
+        return None
+    AUTO._invocation_site(fields['main'], text)
+    entry = AUTO.ENTRY.DIAG.ROW.match(text, text.index(marker))
+    words = [int(k) for k in entry[2].split(',')]
+    if words[1] == 1 and words[4:] == [0, 0]:
+        expected = (f"PUBLIC boom_m{words[3]}\nboom_m{words[3]} PROC\n lea rdx,boom_diagnostic_row{words[0]}\n"
+                    f" lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\nboom_m{words[3]} ENDP\n")
+        require(text.count(expected) == 1, 'Different original method stop')
+    return words
+
+
+def callback_owners(build, change):
+    previous = read(build['previous_build'])
+    owners = diagnostic_owners(previous)
+    role = B.BANKS.ORDINARY_BANK
+    require(change['role'] == role and change['previous'] == owners[role]['object'],
+            'Wrong linked method bank')
+    owners[role] = change
+    return owners, read(previous['runtime_adaptation'])
+
+
 def callback_observation(build, fields, output):
     change, after, symbols, namespace = ordinary_source(build)
-    marker = f"boom_diagnostic_row{fields['main']} DWORD "
-    words, status = None, dict(status='callback_observed')
-    if marker in after:
-        AUTO._invocation_site(fields['main'], after)
-        entry = AUTO.ENTRY.DIAG.ROW.match(after, after.index(marker))
-        words = [int(k) for k in entry[2].split(',')]
-        if words[1] == 1 and words[4:] == [0, 0]:
-            expected = (f"PUBLIC boom_m{words[3]}\nboom_m{words[3]} PROC\n lea rdx,boom_diagnostic_row{words[0]}\n"
-                        f" lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\nboom_m{words[3]} ENDP\n")
-            require(after.count(expected) == 1, 'Different original method stop')
-            demand = B._load('boom-aot-method-demand')
-            status = demand.compile_methods(output, build, words, change, Sources, diagnostic_owners)
+    words = ordinary_stop(fields, after)
+    status = dict(status='callback_observed')
+    if words and words[1] == 1 and words[4:] == [0, 0] and not fields['distinct']:
+        demand = B._load('boom-aot-method-demand')
+        status = demand.compile_methods(output, build, words, Sources, *callback_owners(build, change))
     return dict(status, diagnostic=fields, words=words, bank=change['object'],
                 retired=symbols, namespace=namespace, **B.FLAGS)
 
@@ -422,7 +440,7 @@ def analyze_methods(receipt, output):
     require(classes.decode(checked(failures).read_bytes(), read(pe['classes'])) == observation['class_failures'],
             'Observed class failures differ from the original report')
     if 'demand_audit' in build:
-        return B._load('boom-aot-demand-image').observation(build, fields)
+        return B._load('boom-aot-demand-image').observation(build, fields, output)
     if 'callback_audit' in build:
         return callback_observation(build, fields, output)
     owners = diagnostic_owners(build)

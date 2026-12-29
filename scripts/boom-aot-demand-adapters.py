@@ -125,7 +125,7 @@ def project(sources, selection, methods, units, names, prefix, namespace):
     return dict(plan=plan, tables=tables, sources=sources_by_role)
 
 
-def context(build, inventory, sources, ml):
+def callback_context(build, inventory, sources, ml):
     audit = read(build['callback_audit'])
     record = read(read(audit['metadata'])['source'])
     require(audit['verified'] and record['namespace'] == audit['namespace'] and record['assembler'] == ml,
@@ -133,11 +133,44 @@ def context(build, inventory, sources, ml):
     previous = F.PATCH.restore(read(record['selection']), read=lambda ref: F.PATCH.restore(read(ref), read=read))
     namespace = read(audit['namespace'])
     prefix = R.original_domain(sources, namespace, inventory)
+    return audit['namespace'], record['selection'], previous, namespace, prefix
+
+
+def installed_context(build, inventory, sources, ml):
+    """Replay the installed changes together. The old callback alone omits new methods and tables."""
+    image = B._load('boom-aot-demand-image')
+    members = B._load('boom-aot-demand-members')
+    _, case, proposal, parent = image.installed_inputs(build)
+    roots = read(case['demand_roots'])
+    audit = read(parent['callback_audit'])
+    record = read(read(audit['metadata'])['source'])
+    factory = read(proposal['factory'])
+    dispatch = read(factory['dispatch'])
+    require(all(r['verified'] for r in (roots, audit, record, factory))
+            and roots['proposal'] == case['expansion']['proposal'] and roots['observation'] == case['observation']
+            and roots['previous_namespace'] == audit['namespace'] == record['namespace'] == dispatch['namespace']
+            and proposal['assembler'] == record['assembler'] == ml and not dispatch['receiver_pruning']
+            and case['inventory'] == read(build['translation'])['inventory']
+            and read(case['inventory']) == inventory, 'Different installed dispatch generation')
+    namespace = members.D.restore(read(roots['previous_namespace']), read(roots['namespace_delta']))
+    members.D.exact_group(factory['group'], proposal, namespace)
+    for unit in [proposal['pack'], *dispatch['units'], *factory['group']['units']]:
+        require(build['objects'].count(unit['object']) == 1, 'Detached method or dispatch provider')
+        image.verify_pair(unit, ml)
+    prefix = R.original_domain(sources, namespace, inventory)
+    selection, *_ = members.selected_methods(sources, inventory, case, parent, record, proposal, factory)
+    # These references describe how to restore the current namespace and selection, including the delta.
+    return case['demand_roots'], build['demand_audit'], selection, namespace, prefix
+
+
+def context(build, inventory, sources, ml):
+    loader = installed_context if 'demand_audit' in build else callback_context
+    result = loader(build, inventory, sources, ml)
     summary = sources.summary['dispatch']
     checked(summary['index'])
     sources.summary['dispatch'] = A.T.D.IndexedSummary(summary)
     checked(summary['index'])
-    return audit['namespace'], record['selection'], previous, namespace, prefix
+    return result
 
 
 def prepare(output, build, sources, context, methods, pairs, banks, ml, lookup=None, dynamic=None):

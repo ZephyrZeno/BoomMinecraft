@@ -14,10 +14,12 @@ require, read, checked = B.require, B.read, B.checked
 
 
 def identity(build, fields, change, inputs, inventory):
+    require(('callback_audit' in build) != ('demand_audit' in build), 'Ambiguous replay generation')
+    kind = 'demand' if 'demand_audit' in build else 'callback'
     return dict(schema=1, diagnostic=list(fields), bank=change['object']['digest'],
                 executable=build['EXE']['digest'], runtime=build['runtime']['digest'],
-                link_map=build['current_link_map']['digest'], callback=build['callback_audit']['digest'],
-                inputs=[ref['digest'] for ref in inputs], inventory=inventory['digest'])
+                link_map=build['current_link_map']['digest'], inputs=[ref['digest'] for ref in inputs],
+                inventory=inventory['digest'], **{kind: build[kind + '_audit']['digest']})
 
 
 def directory(key):
