@@ -13,6 +13,7 @@ B, W, R, COFF = S.B, S.W, S.R, S.COFF
 E, Z = B._load('boom-aot-extension'), B._load('boom-aot-metadata')
 D, C = B._load('boom-aot-demand-roots'), B._load('boom-aot-demand-cache')
 EDIT = B._load('normal-lambda-runtime-append-source')
+CALLERS = B._load('boom-aot-caller-frames')
 read, write, checked, require = B.read, B.write, B.checked, B.require
 
 
@@ -142,15 +143,17 @@ def prepare(folder, allocation_ref):
         checked_refs[role] = COFF.verify(ctx.object(role), obj, role, old, model)
         units.append(unit)
         print('verified StackWalker component', role, checked_refs[role], flush=True)
-    plan = E.GUARDS.compose(previous, units, required_roles=set(S.SYMBOLS), additions=[])
-    plan.pop('selection')
-    require(plan['sites'] == previous['sites'] and len(plan['objects']) == len(objects),
-            'Changed StackWalker guard coverage')
+    caller, proof = CALLERS.prepare(folder, build, ns, ctx.assembler, reserve)
+    if 'deferred' in caller:
+        return caller
+    units.append(caller)
+    plan = E.guard_plan(previous, units, S.SYMBOLS.keys() | CALLERS.SYMBOLS.keys())
     return write(folder / 'verification.json', dict(verified=True, allocation=allocation_ref, units=units,
+                 caller_frames=proof,
                  previous=extension['details']['stackwalk'], trace_sha256=digest, relocations=checked_refs,
                  method_text_stream_SHA256=names, epoch=model['epoch'], rows=model['methods'], types=model['types'],
                  sparse=count, added=len(methods), strings=len(model['text']),
                  row_tail=R.save_bytes(folder / 'rows.bin', model['rows'][len(old['rows']):]),
                  text_tail=R.save_bytes(folder / 'strings.bin', model['text'][len(old['text']):]),
-                 guards=write(folder / 'guards.json', dict(plan, verified=True)), runtime_metadata_installed=False,
+                 guards=write(folder / 'guards.json', plan), runtime_metadata_installed=False,
                  **B.FLAGS))

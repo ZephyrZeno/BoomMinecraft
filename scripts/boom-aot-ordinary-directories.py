@@ -160,8 +160,14 @@ def prepare(folder, feedback):
         frame, proof = frames(ctx, build, runtime, feedback, proposal)
         print('ordinary frames', proof['coff'], flush=True)
         units, bindings = dispatch(ctx, build, runtime, proposal)
-        caller, caller_frames = CALLERS.prepare(ctx, build, pair)
-        units.append(caller)
+        extra = {}
+        if CALLERS.provider(ctx.stack, dict(units=[])) is None:
+            # Older demand images still carry the original fixed-size service.
+            caller, proof_for_callers = CALLERS.prepare(folder, build, ctx.new, ctx.assembler, ctx.reserve)
+            if 'deferred' in caller:
+                return caller
+            units.append(caller)
+            extra['caller_frames'] = proof_for_callers
     except X.Deferred as exc:
         return exc.args[0]
     units.insert(0, frame)
@@ -169,4 +175,4 @@ def prepare(folder, feedback):
     print('ordinary dispatch', bindings['virtual'], bindings['interface'], flush=True)
     return write(folder / 'verification.json', dict(verified=True, targets=feedback['ordinary_targets'],
                  guards=write(folder / 'guards.json', plan), units=units, frames=proof, dispatch=bindings,
-                 caller_frames=caller_frames, runtime_metadata_installed=False, **B.FLAGS))
+                 runtime_metadata_installed=False, **extra, **B.FLAGS))

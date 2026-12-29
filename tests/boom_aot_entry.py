@@ -2519,6 +2519,27 @@ class CallerFrames(unittest.TestCase):
     def check(self):
         self.walk.check_table(self.image, self.symbols, self.table, 1, self.frames)
 
+    def test_caller_tables_belong_to_exactly_one_generation(self):
+        empty = dict(units=[dict(role='some-other-table')])
+        caller = dict(role=self.walk.H.ROLE)
+        populated = dict(units=[caller], caller_frames=dict(added=3))
+        self.assertIsNone(self.walk.provider(empty, empty))
+        self.assertIs(self.walk.provider(populated, empty), populated)
+        self.assertIs(self.walk.provider(empty, populated), populated)
+        self.assertRaises(ValueError, self.walk.provider, populated, populated)
+        for invalid in (dict(units=[caller]), dict(populated, units=[]), dict(populated, units=[caller, caller])):
+            with self.subTest(invalid=invalid):
+                self.assertRaises(ValueError, self.walk.provider, invalid, empty)
+                self.assertRaises(ValueError, self.walk.provider, empty, invalid)
+
+    def test_caller_table_header_missing_or_duplicated_is_rejected(self):
+        h, w = self.walk.H, self.walk.W
+        source = h.assembly(w.runtime_assembly(h.BASE.read_text('utf8')), 1, [self.first], w)
+        label = h.TABLE + ' LABEL BYTE\n'
+        for replacement in ('', label + label):
+            with self.assertRaisesRegex(ValueError, 'Invalid caller lookup header'):
+                self.walk.original(source.replace(label, replacement))
+
     def test_sparse_table_preserves_unavailable_rows(self):
         self.assertEqual(len(self.table), 32)
         self.assertEqual(self.table[8:24], bytes(16))

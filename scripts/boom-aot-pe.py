@@ -385,7 +385,7 @@ def verify(candidate, folder):
         heap = HEAP.verify_linked(image, symbols, result['heap_budget'])
         classes = class_directory(image, symbols, earlier['class_failures']['count'])
         caller_frames = None
-        if 'ordinary_audit' in result:
+        if generations:
             caller_frames = B._load('boom-aot-caller-frames').verify_linked(result, image, symbols)
         module_key = read(home['model'])['exact_modules_key']
         path = (module_key + '\0').encode('utf-16-le', 'surrogatepass')

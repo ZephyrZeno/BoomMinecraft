@@ -195,6 +195,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 合并时保留生成类和方法的原有编号。新工厂追加到旧批次末尾，即使按宿主类排序会把它放到前面。重新生成失败根存储和跟踪表后，工具检查完整的诊断替换集合，依次构建根目录、类型、接收者、方法、分配、栈遍历和其他运行时表，最后核对常量池。
 
+`StackWalker` 查找调用类时需要跳过已验证的隐藏 Lambda 帧。[调用栈帧表生成器](../scripts/boom-aot-caller-frames.py)随合并批次更新这张表，保留旧编号并将未验证的位置留空。后续只追加普通方法时复用该表。对于较早的镜像，首次追加时补建一次。链接后逐行核对只读表与 EXE 中的实际帧位置、类和方法长度。若两批同时替换了同一服务，或对象缺少对应记录，启动前检查会拒绝该镜像。
+
 启动回执的 `observation` 保留触发本次合并的真实进程。其 `cumulative` 引用下的 `observation` 记录了物理链接所用的前置镜像，`cumulative.observation` 指回最新停点。链接前会再次检查两者的关系。空间不足或登记未完成时，启动流程保留回执并推迟链接。
 
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。

@@ -20,6 +20,7 @@ def original(text):
     """Reconstruct the entire existing kernel, including its contiguous prefix."""
     header, = re.findall(r'SW_LAMBDA_FIRST EQU (\d+)\nSW_LAMBDA_ROW EQU (\d+)\nSW_LAMBDA_COUNT EQU (\d+)\n', text)
     first, ordinal, count = map(int, header)
+    require(count > 0 and text.count(H.TABLE + ' LABEL BYTE\n') == 1, 'Invalid caller lookup header')
     section = text.split(H.TABLE + ' LABEL BYTE\n', 1)[1].split('.data\n', 1)[0]
     rows = [(first + i, int(cid), int(size), int(flags)) for i, (cid, size, flags) in enumerate(
         re.findall(r' DWORD (\d+)\n WORD (\d+),(\d+)\n', section))]
@@ -86,11 +87,15 @@ def baseline(build):
     return unit, receipt
 
 
-def prepare(ctx, build, pair):
+def prepare(folder, build, namespace, assembler, reserve):
+    runtime = B._load('boom-aot-demand-runtime')
     previous, receipt = baseline(build)
-    source, summary, _, _ = project(checked(previous['assembly']).read_text('ascii'), ctx.new,
+    source, summary, _, _ = project(checked(previous['assembly']).read_text('ascii'), namespace,
                                     lambda ref: checked(ref).read_bytes())
-    unit = pair(ctx, previous, source)
+    unit = runtime.C.streamed(runtime.Z, folder, assembler, H.ROLE, source, previous['object'], reserve_bytes=reserve)
+    if 'deferred' in unit:
+        return unit, None
+    runtime.E.physical_symbols(unit, assembler, SYMBOLS[H.ROLE])
     require(summary['projected_sha256'] == unit['projected_sha256'], 'Different projected caller frames')
     print('class-only caller frames', summary['retained'], '+', summary['added'], 'slots', summary['slots'], flush=True)
     return unit, dict(summary, baseline=receipt)
@@ -108,28 +113,46 @@ def check_table(image, symbols, table, ordinal, frames):
                 f'Different physical trace for generated method {uid}')
 
 
+def provider(stack, ordinary):
+    """The directory belongs to the generation that added the hidden classes."""
+    selected = None
+    for stage in (stack, ordinary):
+        rows = [u for u in stage['units'] if u['role'] == H.ROLE]
+        require(len(rows) == int('caller_frames' in stage), 'Missing or repeated caller frame proof')
+        if rows:
+            require(selected is None, 'Caller service replaced twice')
+            selected = stage
+    return selected
+
+
 def verify_linked(result, image, symbols):
     """Replay the namespace and verify each accepted method against the actual PE."""
-    audit = read(result['ordinary_audit'])
-    directories = read(audit['ordinary_directories'])
-    rows = [u for u in directories['units'] if u['role'] == H.ROLE]
-    if 'caller_frames' not in directories:
-        require(not rows, 'Missing caller frame proof')
-        return None
     I = B._load('boom-aot-demand-image')
-    owner = read(result['previous_build'])
-    _, case, proposal, callback = I.installed_inputs(I.C.method_origin(owner))
+    ordinary = dict(units=[])
+    installed = result
+    if 'ordinary_audit' in result:
+        ordinary = read(read(result['ordinary_audit'])['ordinary_directories'])
+        installed = read(result['previous_build'])
+    demand = I.C.method_origin(installed)
+    _, case, proposal, callback = I.installed_inputs(demand)
+    stack = read(case['demand_stackwalk'])
+    stage = provider(stack, ordinary)
+    previous, receipt = baseline(callback)
+    index = callback['objects'].index(previous['object'])
+    if stage is None:
+        require(result['objects'][index] == previous['object'], 'Unverified caller service')
+        return None
     roots = read(case['demand_roots'])
     require(read(callback['callback_audit'])['namespace'] == roots['previous_namespace']
-            and read(roots['proposal']) == proposal, 'Different caller namespace origin')
+            and read(roots['proposal']) == proposal and stack['verified'], 'Different caller namespace origin')
     namespace = I.X.D.restore(read(roots['previous_namespace']), read(roots['namespace_delta']))
-    previous, receipt = baseline(owner)
     _, summary, table, frames = project(checked(previous['assembly']).read_text('ascii'), namespace,
                                         lambda ref: checked(ref).read_bytes())
-    unit, = rows
+    unit, = [u for u in stage['units'] if u['role'] == H.ROLE]
     I.verify_pair(unit, proposal['assembler'])
-    index = owner['objects'].index(previous['object'])
-    require(directories['caller_frames'] == dict(summary, baseline=receipt)
+    inherited = unit['object'] if stage is stack else previous['object']
+    require(stage['caller_frames'] == dict(summary, baseline=receipt)
+            and demand['objects'][index] == installed['objects'][index] == inherited
             and result['objects'][index] == unit['object'] and previous['object'] == unit['previous']
             and previous['object'] not in result['objects'] and unit['projected_sha256'] == summary['projected_sha256'],
             'Detached caller lookup service')

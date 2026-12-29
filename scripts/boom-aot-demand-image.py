@@ -33,6 +33,10 @@ def named_inputs(ctx):
         current = step.bind(ctx) if hasattr(step, 'bind') else step
         labels.update(current.SYMBOLS)
     require(labels.keys() == ctx.installed.keys(), 'Missing installed directory coverage')
+    if 'caller_frames' in ctx.stack:
+        callers = B._load('boom-aot-caller-frames')
+        require(labels.keys().isdisjoint(callers.SYMBOLS), 'Duplicate caller service role')
+        labels.update(callers.SYMBOLS)
     for change in ctx.receivers['sources']:
         role = change['role']
         unit, = [u for u in ctx.receivers['units'] if u['role'] == role]
