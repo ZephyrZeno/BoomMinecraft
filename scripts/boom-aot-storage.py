@@ -3,7 +3,6 @@ from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from struct import pack
-import tempfile
 
 
 spec = spec_from_file_location('storage_batch', Path(__file__).with_name('original-server-batch.py'))
@@ -92,32 +91,33 @@ def lexical_predecessor(role, owner, view, prior, last):
     return before
 
 
-def lexical_source(folder, role, owner, view, prior, namespace, last):
+def append_lexical(role, owner, before, namespace):
+    """Append one absent lexical relation for each consecutive generated class."""
     pool, magic, label, empty = LEXICAL[role]
-    before = lexical_predecessor(role, owner, view, prior, last)
     start, end = namespace['old_type_capacity'], namespace['type_capacity']
-    require(start == prior['type_capacity'] and end == start + 1, 'Expected one new callback Class')
-    with tempfile.TemporaryDirectory(dir=folder, prefix='lexical-') as path:
-        ref = R.save_bytes(Path(path) / 'before.asm', before)
-        edit = EDIT.Edit(dict(owner, assembly=ref))
-        edit.replace(f'{pool} DWORD {magic},1,{start},32', f'{pool} DWORD {magic},1,{end},32', 'New Class capacity')
-        index = edit.text.index(label + ' LABEL BYTE\n') + len(label + ' LABEL BYTE\n')
-        for _ in range(start * empty.count(b'\n')):
-            index = edit.text.index('\n', index) + 1
-        after = edit.text[index:index + 80]
-        edit.replace(after, empty.decode('ascii') + after, 'No lexical Class attributes')
-        plan = edit.plan()
-        text = plan.pop('text')
-        require(plan.pop('original_assembly') == ref and plan['replaced_object'] == owner['object']
-                and plan['exact_complete_source_inverse'], 'Unverified lexical table change')
+    count = end - start
+    require(0 < start < end <= 0x100000 and count == len(namespace['new_normal_additions']),
+            'Invalid lexical class range')
+    ref = dict(digest=dict(size=len(before), sha256=sha256(before).hexdigest()))
+    edit = EDIT.Edit(dict(owner, assembly=ref), original=before)
+    edit.replace(f'{pool} DWORD {magic},1,{start},32', f'{pool} DWORD {magic},1,{end},32', 'New Class capacity')
+    index = edit.text.index(label + ' LABEL BYTE\n') + len(label + ' LABEL BYTE\n')
+    for _ in range(start * empty.count(b'\n')):
+        index = edit.text.index('\n', index) + 1
+    after = edit.text[index:index + 80]
+    edit.replace(after, empty.decode('ascii') * count + after, 'No lexical Class attributes')
+    plan = edit.plan()
+    text = plan.pop('text')
+    require(plan.pop('original_assembly') == ref and plan['replaced_object'] == owner['object']
+            and plan['exact_complete_source_inverse'], 'Unverified lexical table change')
     R.verify_unchanged_procedures(before.decode('ascii'), text)
     data = text.encode('ascii')
-    receipt = dict(plan=plan, sha256=sha256(data).hexdigest(), length=len(data), append_offset=index, rows=1)
+    receipt = dict(plan=plan, sha256=sha256(data).hexdigest(), length=len(data), append_offset=index, rows=count)
     require(R.MEMBERS.lexical(role, before, namespace, receipt) == data, 'Wrong lexical directory insertion')
     return data, receipt
 
 
-def check_lexical(role, old, current, capacity):
+def check_lexical(role, old, current, capacity, *, added=1):
     """Read the directory bytes and compare every existing row and its relocation."""
     pool, magic, label, _ = LEXICAL[role]
 
@@ -139,9 +139,10 @@ def check_lexical(role, old, current, capacity):
                 and not any(obj.bytes(part, pointers[0][0], 8)), 'Detached lexical rows')
         return obj.bytes(part, start, size * 32), refs
 
-    old_rows, old_refs = directory(old, capacity - 1)
+    require(type(added) is int and 0 < added < capacity, 'Invalid lexical row count')
+    old_rows, old_refs = directory(old, capacity - added)
     rows, refs = directory(current, capacity)
-    require(rows == old_rows + pack('<II3Q', 0, 0xffffffff, 0, 0, 0) and refs == old_refs,
+    require(rows == old_rows + pack('<II3Q', 0, 0xffffffff, 0, 0, 0) * added and refs == old_refs,
             'Changed lexical relationships or unexpected new owner')
     return dict(rows=capacity, retained_relocations=len(refs))
 
@@ -180,8 +181,10 @@ def assemble(folder, member_ref, *, materialize, streamed, reserve_bytes):
     folder.mkdir()
     inputs = {STATIC: C.render('UFST', static).encode('ascii'), ALLOCATE: C.render('UAIP', allocation).encode('ascii')}
     lexical, results, units = {}, {}, []
+    require(namespace['old_type_capacity'] == prior['type_capacity'], 'Different lexical predecessor')
     for role in LEXICAL:
-        inputs[role], lexical[role] = lexical_source(folder, role, owners[role], view, prior, namespace, last[role])
+        before = lexical_predecessor(role, owners[role], view, prior, last[role])
+        inputs[role], lexical[role] = append_lexical(role, owners[role], before, namespace)
     for role, data in inputs.items():
         previous = owners[role]['object']
         unit = streamed(folder, machine['assembler'], role, data, previous, reserve_bytes=reserve_bytes)

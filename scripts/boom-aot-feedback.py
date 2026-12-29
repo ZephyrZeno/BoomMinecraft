@@ -331,21 +331,16 @@ def analyze(receipt, output):
     result = analyze_methods(receipt, output)
     if result['status'] == 'method_dependencies_paired':
         proposal = (result.get('expansion') or {}).get('proposal')
-        if proposal and 'path' in proposal:
-            roots = B._load('boom-aot-demand-roots')
-            registration = roots.prepare(output / 'roots', receipt, proposal)
-            result = dict(result, demand_roots=registration)
-            if registration and 'path' in registration:
-                types = B._load('boom-aot-demand-types')
-                directories = types.prepare(output / 'types', registration)
-                result['demand_types'] = directories
-                if directories and 'path' in directories:
-                    receivers = B._load('boom-aot-demand-receivers')
-                    tables = receivers.prepare(output / 'receivers', directories)
-                    result['demand_receivers'] = tables
-                    if tables and 'path' in tables:
-                        members = B._load('boom-aot-demand-members')
-                        result['demand_members'] = members.prepare(output / 'members', dict(result, observation=receipt))
+        if not proposal or 'path' not in proposal:
+            return result
+        stage = B._load('boom-aot-demand-roots').prepare(output / 'roots', receipt, proposal)
+        result = dict(result, demand_roots=stage)
+        for name in ('types', 'receivers', 'members', 'allocation'):
+            if not stage or 'path' not in stage:
+                break
+            argument = dict(result, observation=receipt) if name == 'members' else stage
+            stage = B._load('boom-aot-demand-' + name).prepare(output / name, argument)
+            result['demand_' + name] = stage
         return result
     if result['status'] != 'symbols_verified':
         return result

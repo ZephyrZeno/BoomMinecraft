@@ -1,13 +1,16 @@
 """Callback allocation and lexical table checks with independent runtime slot and COFF fixtures."""
+from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from struct import pack
+from unittest.mock import patch
 import unittest
 
 
 spec = spec_from_file_location('storage_test', Path(__file__).resolve().parents[1] / 'scripts/boom-aot-storage.py')
 S = module_from_spec(spec)
 spec.loader.exec_module(S)
+D = S.B._load('boom-aot-demand-allocation')
 
 
 class AllocationSlots(unittest.TestCase):
@@ -27,6 +30,44 @@ class AllocationSlots(unittest.TestCase):
         self.assertEqual(result['pointer_fields'], self.base['pointer_fields'])
         self.assertEqual(result['normal_runtime_rows'], 4)
         self.assertEqual(self.base['index'], [0, None, 80, 40])
+
+    def batch_model(self, ids=(0, 3, 2, 4, 5), first_size=8):
+        ns = dict(old_type_capacity=4, type_capacity=6, old_runtime_rows=3, runtime_rows=5,
+                  new_normal_additions=[dict(type_id=4), dict(type_id=5)])
+        asm = 'boom_batch_runtime_rows LABEL BYTE\n'
+        for i in ids:
+            asm += (f' QWORD OFFSET boom_layout{i},OFFSET boom_t{i}\n DWORD {i},0\n'
+                    f' QWORD {first_size if i == 0 else 8}\n DWORD 0,0\n')
+        data = (asm + 'END\n').encode('ascii')
+        digest = dict(sha256=sha256(data).hexdigest())
+        types = dict(sources=[dict(role=D.Z.ROWS, projected_digest=digest)],
+                     units=[dict(role=D.Z.ROWS, complete_COFF_equal=True, projected_sha256=digest['sha256'])])
+        with patch.object(D.Z, 'materialize', return_value=data):
+            return D.allocation_source(dict(self.base, rows_symbol='boom_batch_runtime_rows'), self.rows[:3], types, ns)
+
+    def test_batch_layout_offset_uses_physical_slot(self):
+        model, rows, _ = self.batch_model()
+        self.assertEqual(model['index'], [0, None, 80, 40, 120, 160])
+        self.assertEqual(rows[:3], self.rows[:3])
+
+    def test_batch_layout_rejects_changed_prefix_and_reordered_classes(self):
+        with self.assertRaisesRegex(ValueError, 'preserve'):
+            self.batch_model(first_size=16)
+        with self.assertRaisesRegex(ValueError, 'preserve'):
+            self.batch_model(ids=(0, 3, 2, 5, 4))
+
+    def test_static_directory_requires_current_dispatch_owner(self):
+        dispatch = dict(object='before', projected_sha256='prior')
+        owner = dict(role=D.R.DISPATCH, object='after', previous='before', projected_sha256='updated',
+                     complete_COFF_equal=True)
+        receivers = dict(units=[owner], counters=dict(boom_probe_static_root_count=5))
+        previous = dict(root_cells=4, field_capacity=3, type_capacity=4)
+        ns = dict(old_field_capacity=3, old_type_capacity=4)
+        proposal = dict(static=dict(roots_before=4, roots_after=5, dispatch_sha256='prior',
+                                    fields=dict(root_cells=5, additions=[], records=[])))
+        for objects in (['before'], [], ['after', 'after']):
+            with self.assertRaisesRegex(ValueError, 'Different class storage'):
+                D.static_source(previous, dict(unit=dispatch), proposal, receivers, ns, objects)
 
     def test_no_promoting_empty_slot(self):
         self.rows.append(dict(self.rows[-1], type_id=1, tag_symbol='boom_layout1'))
@@ -87,6 +128,38 @@ class LexicalRows(unittest.TestCase):
         for role in S.LEXICAL:
             result = S.check_lexical(role, Directory(role, 1), Directory(role, 2), 2)
             self.assertEqual(result, dict(rows=2, retained_relocations=1))
+
+    def test_batched_absent_rows_and_reversible_source(self):
+        ns = dict(old_type_capacity=2, type_capacity=5, new_normal_additions=[dict(type_id=i) for i in (2, 3, 4)])
+        for role, (pool, magic, label, empty) in S.LEXICAL.items():
+            header = f'{pool} DWORD {magic},1,2,32\n{label} LABEL BYTE\n'.encode('ascii')
+            tail = b'boom_test PROC FRAME\n ret\nboom_test ENDP\nEND\n'
+            before = header + 2 * empty + tail
+            data, proof = S.append_lexical(role, dict(role=role, object='previous'), before, ns)
+            self.assertEqual(data, header.replace(b',1,2,32', b',1,5,32') + 5 * empty + tail)
+            self.assertEqual(proof['rows'], 3)
+            self.assertTrue(proof['plan']['exact_complete_source_inverse'])
+            result = S.check_lexical(role, Directory(role, 2), Directory(role, 5), 5, added=3)
+            self.assertEqual(result, dict(rows=5, retained_relocations=1))
+
+    def test_no_skipped_or_repeated_types(self):
+        pool, magic, label, empty = S.LEXICAL[self.role]
+        header = f'{pool} DWORD {magic},1,1,32\n{label} LABEL BYTE\n'.encode('ascii')
+        owner = dict(role=self.role, object='previous')
+        before = header + empty + b'boom_test PROC FRAME\n ret\nboom_test ENDP\nEND\n'
+        for ids in ((1, 3), (1, 1), (1,), (2, 1)):
+            ns = dict(old_type_capacity=1, type_capacity=3, new_normal_additions=[dict(type_id=i) for i in ids])
+            with self.assertRaises(ValueError):
+                S.append_lexical(self.role, owner, before, ns)
+
+    def test_invalid_batch_count_and_mutated_middle(self):
+        current = Directory(self.role, 4)
+        for count in (0, -1, True, 1, 2, 4, 5):
+            with self.assertRaises(ValueError):
+                S.check_lexical(self.role, self.old, current, 4, added=count)
+        current.rows[32 + 2 * 32] = 1
+        with self.assertRaises(ValueError):
+            S.check_lexical(self.role, self.old, current, 4, added=3)
 
     def test_stale_header(self):
         self.current.rows[8] = 1

@@ -118,13 +118,17 @@ class DemandRegistration(unittest.TestCase):
             self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=types, demand_receivers=deferred))
             loader.return_value.prepare.assert_called_with(Path('next/receivers'), types)
             receivers = dict(path='receivers.json')
-            for members in (dict(path='members.json'), deferred):
-                loader.return_value.prepare.side_effect = [roots, types, receivers, members]
+            stage = dict(result, demand_roots=roots, demand_types=types, demand_receivers=receivers)
+            loader.return_value.prepare.side_effect = [roots, types, receivers, deferred]
+            self.assertEqual(F.analyze('observation', Path('next')), dict(stage, demand_members=deferred))
+            loader.return_value.prepare.assert_called_with(Path('next/members'), dict(stage, observation='observation'))
+            members = dict(path='members.json')
+            for allocation in (dict(path='allocation.json'), deferred):
+                loader.return_value.prepare.side_effect = [roots, types, receivers, members, allocation]
                 actual = F.analyze('observation', Path('next'))
-                self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=types,
-                                              demand_receivers=receivers, demand_members=members))
-                loader.return_value.prepare.assert_called_with(Path('next/members'), dict(
-                    result, demand_roots=roots, demand_types=types, demand_receivers=receivers, observation='observation'))
+                self.assertEqual(actual, dict(stage, demand_members=members, demand_allocation=allocation))
+                loader.assert_called_with('boom-aot-demand-allocation')
+                loader.return_value.prepare.assert_called_with(Path('next/allocation'), members)
 
 
 class Registration(unittest.TestCase):
