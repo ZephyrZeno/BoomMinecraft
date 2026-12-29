@@ -2,6 +2,7 @@
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import shutil
 import struct
 
 
@@ -36,6 +37,29 @@ def next_batch(output, run, status, stop):
     return PE.write(output / 'feedback.json', dict(result, observation=ref))
 
 
+def follow_up(candidate, output, feedback):
+    """Only a complete, independently verified runtime extension can trigger one relaunch."""
+    if not feedback:
+        return None
+    result = R.load(feedback)
+    if result['status'] != 'metadata_verified':
+        return None
+    audit = result['metadata_checks']
+    proof = R.load(audit)
+    build = R.load(candidate)
+    R.require(proof['verified'] and proof['parent'] == candidate and not build.get('callback_audit')
+              and all(result[k] == proof[k] for k in ('metadata', 'members', 'storage', 'extension')),
+              'Unrelated or repeated callback relaunch')
+    relink = PE.B._load('boom-aot-relink')
+    needed = relink.required_space(build, R.load(proof['guards']))
+    free = shutil.disk_usage(output).free
+    if free < needed:
+        return dict(deferred='disk_space', required_bytes=needed, free_bytes=free, audit=audit)
+    current = relink.link(audit, output / 'callback-image')
+    heap = PE.B._load('boom-aot-heap')
+    return dict(candidate=heap.refresh(current, output), audit=audit)
+
+
 def start(candidate, output, *, development_prefix=False, timeout=120):
     R.require(development_prefix and type(timeout) is int and 1 <= timeout <= 3600,
               'Explicit development entry and bounded timeout required')
@@ -65,7 +89,12 @@ def start(candidate, output, *, development_prefix=False, timeout=120):
     print('native process', receipt['process_exit'], receipt['entry_progress'], stop, flush=True)
     R.write_json(output / 'process.json', receipt)
     receipt['feedback'] = next_batch(output, run, status, stop)
+    follow = follow_up(candidate, output, receipt['feedback'])
+    if follow:
+        receipt['follow_up'] = follow
     R.write_json(output / 'verification.json', receipt)
+    if follow and 'candidate' in follow:
+        return start(follow['candidate'], output / 'relaunch', development_prefix=development_prefix, timeout=timeout)
     return receipt
 
 

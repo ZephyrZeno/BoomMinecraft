@@ -345,6 +345,37 @@ def analyze(receipt, output):
                 storage=storage, extension=extension, metadata_checks=write(output / 'metadata-checks.json', checks))
 
 
+def callback_observation(build, fields, output):
+    """Recover the current physical diagnostic bank instead of reading the old factory stop."""
+    audit = read(build['callback_audit'])
+    record = read(read(audit['metadata'])['source'])
+    change = read(record['increment'])['retirement']
+    require(build['objects'].count(change['object']) == 1 and change['previous'] not in build['objects']
+            and record['namespace'] == audit['namespace'] and change['complete_COFF_equal'],
+            'Wrong linked callback diagnostic bank')
+    before = checked(change['original_assembly']).read_bytes().decode('ascii')
+    edits = change['changes']
+    symbols = [r['symbol'] for r in edits['retired']]
+    factories = {r['symbol'] for r in edits['retired'] if r['ordinary_factory']}
+    after, replay = B.BANKS.ORDINARY.retire(before, sorted(symbols), factories=factories, allowed_missing=set())
+    require(replay == edits and sha256(after.encode('ascii')).hexdigest() == change['projected_sha256']
+            and B.BANKS.ORDINARY.restore(after, edits) == before, 'Different callback diagnostic replay')
+    marker = f"boom_diagnostic_row{fields['main']} DWORD "
+    words, status = None, dict(status='callback_observed')
+    if marker in after:
+        AUTO._invocation_site(fields['main'], after)
+        entry = AUTO.ENTRY.DIAG.ROW.match(after, after.index(marker))
+        words = [int(k) for k in entry[2].split(',')]
+        if words[1] == 1 and words[4:] == [0, 0]:
+            expected = (f"PUBLIC boom_m{words[3]}\nboom_m{words[3]} PROC\n lea rdx,boom_diagnostic_row{words[0]}\n"
+                        f" lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\nboom_m{words[3]} ENDP\n")
+            require(after.count(expected) == 1, 'Different original method stop')
+            demand = B._load('boom-aot-method-demand')
+            status = demand.compile_methods(output, build, words, change, Sources, diagnostic_owners)
+    return dict(status, diagnostic=fields, words=words, bank=change['object'],
+                retired=symbols, namespace=audit['namespace'], **B.FLAGS)
+
+
 def analyze_methods(receipt, output):
     observation = read(receipt)
     build = read(observation['actual_build'])
@@ -368,6 +399,8 @@ def analyze_methods(receipt, output):
     failures, = [ref for ref in execution['reports'] if Path(ref['path']).name == classes.FILE]
     require(classes.decode(checked(failures).read_bytes(), read(pe['classes'])) == observation['class_failures'],
             'Observed class failures differ from the original report')
+    if 'callback_audit' in build:
+        return callback_observation(build, fields, output)
     owners = diagnostic_owners(build)
     unit = owners[B.BANKS.ORDINARY_BANK]
     if 'assembly' not in unit:

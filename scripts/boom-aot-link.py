@@ -239,6 +239,26 @@ def verify_image(exe, index, projection, runtime, retained):
                             relocations=sum(p['relocations'] for p in packs)))
 
 
+def emit_image(exe, response, tool, env):
+    out = exe.parent
+    index = exe.with_suffix('.map')
+    with LINK.buffered_addresses(index, max_bytes=512 << 20) as (scratch, projection):
+        head, sep, tail = response.rpartition('/MAP:')
+        require(sep and tail == f'"{index}"\n' and not exe.exists(), 'Unexpected LINK response')
+        rsp = out / 'link.rsp'
+        with rsp.open('xb') as stream:
+            stream.write((head + f'/MAP:"{scratch}"\n').encode('utf8'))
+        recipe = artifact(rsp)
+        with (out / 'link.log').open('xb') as log:
+            result = subprocess.run([str(checked(tool)), '@' + str(checked(recipe))], cwd=B.PAIR.ROOT.parent,
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
+                                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=1800)
+        require(result.returncode == 0, 'LINK failed, see ' + str(out / 'link.log'))
+    require(projection['verified'], 'Incomplete public symbol index')
+    manifest = ENTRY.verify_resource_tail(exe, index)
+    return index, projection, recipe, manifest
+
+
 def link(receipt, args, retained):
     runtime = read(receipt)
     parent, plan, patch = (read(runtime[k]) for k in ('parent', 'guard_plan', 'selection'))
@@ -274,21 +294,7 @@ def link(receipt, args, retained):
     require(report['verified'] and len(report['required_owners']) == len(owners), 'Incomplete COFF ownership')
     closure = write(out / 'coff.json', report)
     print('validated LINK inputs', report['objects'], report['definitions'], flush=True)
-    index = exe.with_suffix('.map')
-    with LINK.buffered_addresses(index, max_bytes=512 << 20) as (scratch, projection):
-        head, sep, tail = response.rpartition('/MAP:')
-        require(sep and tail == f'"{index}"\n' and not exe.exists(), 'Unexpected LINK response')
-        rsp = out / 'link.rsp'
-        with rsp.open('xb') as stream:
-            stream.write((head + f'/MAP:"{scratch}"\n').encode('utf8'))
-        recipe = artifact(rsp)
-        with (out / 'link.log').open('xb') as log:
-            result = subprocess.run([str(checked(tool)), '@' + str(checked(recipe))], cwd=B.PAIR.ROOT.parent,
-                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
-                                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=1800)
-        require(result.returncode == 0, 'LINK failed, see ' + str(out / 'link.log'))
-    require(projection['verified'], 'Incomplete public symbol index')
-    manifest = ENTRY.verify_resource_tail(exe, index)
+    index, projection, recipe, manifest = emit_image(exe, response, tool, env)
     checks = verify_image(exe, index, projection, runtime, retained)
     evidence = write(out / 'frames.json', checks)
     print('PE', checks['counts'], flush=True)

@@ -227,7 +227,7 @@ def bind_extension(folder, storage, *, reserve_bytes=2 << 30, resume=None):
                               reserve_bytes=reserve_bytes, resume=resume)
 
 
-def verify(machine_ref, *, members=None, storage=None, extension=None):
+def verify(machine_ref, *, members=None, storage=None, extension=None, for_link=False):
     """Verify all inputs together. This is still a proposal, never a linked program."""
     require(storage is None or members is not None, 'Storage requires a physical method directory')
     require(extension is None or storage is not None, 'Runtime extension requires verified storage')
@@ -310,6 +310,10 @@ def verify(machine_ref, *, members=None, storage=None, extension=None):
             'Unexpected whole-program metadata changes')
     print('verified callback metadata', result['objects'], 'objects', result['changed_units'], 'changed',
           evidence['old_receivers'], 'old receivers', plan['sites'], 'guards', flush=True)
-    return dict(verified=True, metadata=machine_ref, parent=record['parent'], guards=guards,
-                namespace=record['namespace'], symbol_owners=required, coff=result, guard_sites=plan['sites'],
-                runtime_metadata_installed=False, **evidence, **B.FLAGS)
+    receipt = dict(verified=True, metadata=machine_ref, parent=record['parent'], guards=guards,
+                   namespace=record['namespace'], symbol_owners=required, coff=result, guard_sites=plan['sites'],
+                   runtime_metadata_installed=False, **evidence, **B.FLAGS)
+    if for_link:
+        require(extension is not None, 'Incomplete runtime directories for callback link')
+        return receipt, changed
+    return receipt

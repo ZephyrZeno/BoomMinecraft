@@ -11,7 +11,7 @@ R = B._load('boom-aot-registration')
 T = B._load('boom-aot-tables')
 GUARDS = R.INC.GUARDS
 read, write, checked, artifact, require = B.read, B.write, B.checked, B.artifact, B.require
-GROUPS = ('constant-pool', 'stackwalk', 'class-queries', 'method-dispatch')
+GROUPS = ('constant-pool', 'stackwalk', 'class-queries', 'method-dispatch', 'class-loading', 'signatures')
 
 
 class Context:
@@ -76,8 +76,12 @@ class Context:
         return dict(result, verified=True)
 
 
-def groups():
-    return {key: B._load('boom-aot-' + key) for key in GROUPS}
+def groups(ctx):
+    steps = {}
+    for key in GROUPS:
+        step = B._load('boom-aot-' + key)
+        steps[key] = step.bind(ctx) if hasattr(step, 'bind') else step
+    return steps
 
 
 def roles_for(steps):
@@ -96,7 +100,7 @@ def prefix(steps, details):
 def assemble(folder, storage, *, materialize, streamed, reserve_bytes, resume=None):
     ctx = Context(storage)
     ctx.materialize, ctx.streamed, ctx.reserve, ctx.folder = materialize, streamed, reserve_bytes, folder
-    steps = groups()
+    steps = groups(ctx)
     roles = roles_for(steps)
     details = {}
     if resume is not None:
@@ -151,7 +155,7 @@ def audit(extension, storage, machine_ref):
     receipt = read(extension)
     ctx = Context(storage)
     require(ctx.machine_ref == machine_ref, 'Wrong runtime table parent')
-    return validate(ctx, receipt, groups())
+    return validate(ctx, receipt, groups(ctx))
 
 
 def validate(ctx, receipt, steps):

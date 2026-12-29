@@ -35,7 +35,7 @@ BoomAOT 是 BoomMinecraft 的提前编译工具链。它读取本机原始 Java 
 | 候选映像中有方法体及栈展开记录的服务端方法 | 21,793 / 55,392（39.34%） |
 | 尚待接入 | 33,599 |
 
-上述百分比仅衡量服务端 JAR 中带 Code 的方法。实际执行数量和游戏完成度无法由它推算。构建回执只描述链接阶段，执行结果单独记录在启动目录。已完成[四次无账号原生运行](MBEAN_CONSTRUCTOR_LAUNCH.md)，均进入服务端 `Main`，尚未完成世界创建。
+表中数据来自首次批量链接，只衡量服务端 JAR 中带 Code 的方法。实际执行数量和游戏完成度无法由它推算。[后续无账号运行](MBEAN_CONSTRUCTOR_LAUNCH.md)已进入服务端 `Main`，尚未完成世界创建。
 
 ### 隔离启动与停点分析
 
@@ -60,9 +60,15 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 | [栈遍历](../scripts/boom-aot-stackwalk.py) | 从类文件和跟踪记录重建全部方法记录。核对旧记录、字符串、服务指令及展开数据，验证新增方法的身份和可见性。 |
 | [类查询](../scripts/boom-aot-class-queries.py) | 从回调类文件取得直接接口和缺失属性。复核外层类与声明类，扩展其余五张表，逐字节核对旧数据、查询代码和展开记录。 |
 | [方法句柄分派](../scripts/boom-aot-method-dispatch.py) | 用原始分派表、方法声明和虚方法目录重建入口。验证每个方法编号、接收者约束、分派表引用和汇编尾跳转。 |
+| [类加载](../scripts/boom-aot-class-loading.py) | 从新旧类镜像核对加载器和类型信息。隐藏类只追加匿名记录。扫描链接输入，检查所有组使用同一代数据。 |
+| [调用签名](../scripts/boom-aot-signatures.py) | 用[两个汇编入口](../scripts/boom-aot-signature-native.py)核对新旧类型表下的签名。完整比对代码、展开信息、重定位和参数类型。 |
 | [对象复核](../scripts/boom-aot-metadata.py) | 对更新的组件分别汇编两次。[读取 COFF 数据和重定位](../scripts/boom-aot-tables.py)，核实类型布局、旧接收者、新回调目标和根目录，再核对完整的拟链接对象清单。 |
+| [重新链接](../scripts/boom-aot-relink.py) | 复核每个替换对象和新增对象，保留原入口及最后一个栈保护对象。若有配套的运行时构建记录，按需[刷新汇编堆](../scripts/boom-aot-heap.py)。 |
+| [方法依赖](../scripts/boom-aot-method-demand.py) | 用本次执行的诊断定位原始方法。按依赖顺序收集待编译方法，过滤已安装的实现，复译原始 Code 并列出缺失符号。 |
 
-`feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。还需同步类加载、方法签名等数据，才能重新链接和执行。
+`feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
+
+开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。待接入的外部引用见 `paired.absent_imports` 与 `paired.diagnostic_imports`。
 
 ## 服务端方法批量翻译
 

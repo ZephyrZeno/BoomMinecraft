@@ -136,10 +136,9 @@ def decode(raw, budget):
     require((magic, version, length, requested) == (0x50454842, 1, 112, budget),
             'Unrecognized entry heap receipt or different requested capacity')
     capacity, allocated, live, peak, collections, freed = values[:6]
-    # The receipt records the actual arena size. Keep the previous pointer
-    # worklist readable alongside the packed offset layout.
+    # Read the prior pointer and packed worklists as well as the in-block mark stack.
     payload = budget - 128
-    capacities = (payload // 5 * 4 & ~15, payload // 9 * 8 & ~15)
+    capacities = (payload // 5 * 4 & ~15, payload // 9 * 8 & ~15, payload)
     require(capacity in capacities and live * 32 <= allocated <= peak <= capacity
             and values[-1] == 0, 'Invalid heap counters or reserved field')
     return dict(budget=budget, capacity=capacity, allocated=allocated, remaining=capacity - allocated, live=live,

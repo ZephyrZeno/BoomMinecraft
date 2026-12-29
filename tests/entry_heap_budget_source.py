@@ -98,6 +98,14 @@ class HeapProfile(unittest.TestCase):
             with self.subTest(boundary=boundary, used=used), self.assertRaises(ValueError):
                 M.decode(struct.pack('<4I6Q12I', *row), BUDGET)
 
+    def test_in_block_mark_stack_uses_full_payload(self):
+        row = self.counters.copy()
+        capacity = BUDGET - 128
+        row[4:8] = [capacity, capacity, capacity // 32, capacity]
+        receipt = M.decode(struct.pack('<4I6Q12I', *row), BUDGET)
+        self.assertEqual(receipt['capacity'], capacity)
+        self.assertEqual(receipt['remaining'], 0)
+
     def test_invalid_receipts(self):
         for index, value in [(0, 0), (1, 2), (2, 108), (3, BUDGET // 2), (4, self.capacity - 1),
                              (5, 4200), (6, 65), (7, self.capacity + 1), (-1, 1)]:

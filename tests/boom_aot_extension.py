@@ -1,5 +1,6 @@
 """Test BoomAOT runtime directory binding, exact x64 service deltas and failed compositions."""
 from hashlib import sha256
+from pathlib import Path
 from struct import pack, pack_into
 from types import SimpleNamespace
 import unittest
@@ -15,6 +16,10 @@ K = load('boom-aot-constant-pool')
 W = load('boom-aot-stackwalk')
 Q = load('boom-aot-class-queries')
 D = load('boom-aot-method-dispatch')
+L = load('boom-aot-class-loading')
+S = load('boom-aot-signatures')
+RL = load('boom-aot-relink')
+HP = load('boom-aot-heap')
 Z = load('boom-aot-metadata')
 
 
@@ -278,3 +283,149 @@ class DispatchBinding(unittest.TestCase):
         for allowed in ({}, dict(exports=['entry']), dict(imports=['ref'])):
             with self.assertRaises(ValueError):
                 ctx.pair('role', b'code', **allowed)
+
+
+class LoadingEpoch(unittest.TestCase):
+    def test_hex_and_decimal_capacity_are_position_bound(self):
+        raw = (b'pool DWORD 99,1,3,3\n QWORD OFFSET data,00000000000000011h\n'
+               b' DWORD 3,20\npayload DWORD 3,17\n')
+        actual = L.replace_fields(raw, 'pool', {12: (4, 3, 4), 24: (8, 17, 26), 32: (4, 3, 4)})
+        self.assertEqual(actual, b'pool DWORD 99,1,3,4\n QWORD OFFSET data,0000000000000001Ah\n'
+                         b' DWORD 4,20\npayload DWORD 3,17\n')
+
+    def test_misaligned_missing_or_wrong_generation_rejected(self):
+        raw = b'pool DWORD 99,1,3,3\n QWORD 7\n'
+        for fields in ({12: (4, 4, 5)}, {16: (4, 7, 8)}, {18: (8, 7, 8)}):
+            with self.assertRaises(ValueError):
+                L.replace_fields(raw, 'pool', fields)
+
+    def test_ambiguous_or_missing_header_rejected(self):
+        raw = b'pool DWORD 99,1,3,3\n'
+        for source in (raw * 2, b''):
+            with self.assertRaises(ValueError):
+                L.replace_fields(source, 'pool', {12: (4, 3, 4)})
+
+    def test_exact_hidden_class_mirror(self):
+        actual = L.mirror(pack('<Q8IQ', 0, 0xffffffff, 1, 2, 3, 2, 48, 65, 0, 0))
+        self.assertEqual(actual, dict(present=True, component=None, superclass=1, loader=2, module=3,
+                                      flags=2, raw_access=48, major=65))
+
+    def test_relocated_or_nonempty_reserved_mirror_rejected(self):
+        for offset in (0, 36, 40):
+            data = bytearray(48)
+            data[offset] = 1
+            with self.assertRaises(ValueError):
+                L.mirror(data)
+
+    def test_loading_generation_must_cover_every_input(self):
+        ctx = SimpleNamespace(build=dict(EXE='old.exe'), previous=dict(objects=[dict(path='p'), dict(path='q')]),
+                              units={'r': dict(previous=dict(path='p'), object=dict(path='x'))})
+        args, result = dict(old_epoch=1, epoch=2), dict(r=dict(guards=2))
+        with patch.object(L, 'occurrences', side_effect=[(2, 0), (0, 2), (0, 0)]):
+            L.scope(ctx, args, result)
+        for bad in ((1, 0), (0, 1)):
+            with patch.object(L, 'occurrences', side_effect=[(2, 0), (0, 2), bad]), self.assertRaises(ValueError):
+                L.scope(ctx, args, result)
+
+
+class SignatureExtension(unittest.TestCase):
+    def test_pool_sort_only_appends_a_reference(self):
+        raw = (b'boom_mhn_basic_signature_pool DWORD 043505342h,1,128,2\n QWORD 11,22,OFFSET sorts\n'
+               b' DWORD 2,255\nboom_mhn_basic_signature_type_sorts LABEL BYTE\n BYTE 1,1\nEND\n')
+        actual = S.pool_source('BSPC', raw, b'\1\1', b'\1\1\1')
+        self.assertEqual(actual, raw.replace(b'128,2', b'128,3').replace(b'2,255', b'3,255')
+                         .replace(b'END\n', b' BYTE 1\nEND\n'))
+        with self.assertRaises(ValueError):
+            S.pool_source('BSPC', raw, b'\1\1', b'\1\1\2')
+
+    def test_template_requires_same_hidden_class_file(self):
+        row = dict(template_index=0, class_id=4, type_id=4, class_file='f')
+        ns = dict(templates=[dict(index=0, class_file='f')], all_slots=[row])
+        self.assertEqual(S.template_symbols(ns, S.TEMPLATE + '0'), ['boom_class4'])
+        for bad in (dict(type_id=7), dict(class_file='g'), dict(template_index=1)):
+            with self.assertRaises(ValueError):
+                S.template_symbols(dict(ns, all_slots=[dict(row, **bad)]), S.TEMPLATE + '0')
+
+    def test_native_inputs_rejected_before_call(self):
+        def unreachable(*args):
+            self.fail('invalid request reached signature generator')
+        for request in [(1, 6, [], 1), (2, 1, [], 1), (1, 2, [2], 1), (2, 6, [], 0), (2, 6, [], -1)]:
+            with self.assertRaises(ValueError):
+                S.NATIVE.packet(unreachable, dict(type_capacity=2), b'\0\1', *request)
+
+    @staticmethod
+    def native(mode):
+        C = S.NATIVE.C
+        def call(pool, query, output, size):
+            data = bytearray(64)
+            pack_into('<4I', data, 0, 0x4e475342, 2, 64, 64)
+            pack_into('<I', data, 48, 2 if mode == 'wrong' else 1)
+            C.memmove(output, bytes(data), 64)
+            if mode == 'input':
+                C.memset(query, 0, 1)
+            if mode == 'overflow':
+                C.memset(output + size, 0, 1)
+            if mode == 'tail':
+                C.memset(output + 64, 0, 1)
+            return int(mode == 'failed')
+        model = dict(type_capacity=1, source_epoch=7, namespace_token=8,
+                     canonical_type_ids=dict.fromkeys(('Object', 'MemberName', 'NativeEntryPoint', *'ZBCSIJFDV'), 0))
+        return S.NATIVE.packet(call, model, b'\1', 2, 6, [], 0)
+
+    def test_native_return_buffer(self):
+        self.assertEqual(len(self.native('ok')), 64)
+
+    def test_wrong_capacity_status_and_overwritten_input_rejected(self):
+        for mode in ('wrong', 'input', 'overflow', 'tail', 'failed'):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                self.native(mode)
+
+
+class CallbackLink(unittest.TestCase):
+    def setUp(self):
+        self.a, self.b, self.c, self.end = [dict(path=k) for k in ('old', 'new', 'extra', 'stack-helper')]
+        self.build = dict(objects=[self.a, self.end], guard_plan='first')
+        self.plan = dict(verified=True, objects=[self.b, self.c, self.end])
+        self.units = [dict(object=o, complete_COFF_equal=True) for o in (self.b, self.c)]
+
+    def test_new_input_precedes_final_helper(self):
+        plan = RL.physical_plan(self.build, self.plan, list(reversed(self.units)))
+        self.assertEqual(plan['previous_plan'], 'first')
+        self.assertEqual([r['previous'] for r in plan['protected_units']], [self.a, None])
+
+    def test_incomplete_link_or_duplicate_rejected(self):
+        for changed in (self.units[:1], self.units * 2, self.units + [dict(object=self.a)],
+                        [dict(self.units[0], complete_COFF_equal=False), self.units[1]]):
+            with self.assertRaises(ValueError):
+                RL.physical_plan(self.build, self.plan, changed)
+
+    def test_replaced_helper_and_wrong_predecessor_rejected(self):
+        with self.assertRaises(ValueError):
+            RL.physical_plan(self.build, dict(self.plan, objects=[self.b, self.end, self.c]), self.units)
+        with self.assertRaises(ValueError):
+            RL.physical_plan(self.build, self.plan, [dict(self.units[0], previous=self.c), self.units[1]])
+
+
+class HeapLinkInputs(unittest.TestCase):
+    old = dict(path='old.obj')
+    lib = dict(path='test.lib')
+    lines = ['/DLL', '/OUT:"orig.dll"', '/MAP:"orig.map"', '/EXPORT:boom_heap_create', '"old.obj"', '"test.lib"']
+
+    def render(self, lines):
+        return HP.response(lines, Path('isolated'), dict(path='next.obj'), [self.old], self.old, [self.lib])
+
+    def test_only_the_heap_is_rebound(self):
+        result = self.render(self.lines)
+        self.assertIn('/EXPORT:boom_heap_create\n"next.obj"\n"test.lib"\n', result)
+        self.assertNotIn('orig.', result)
+        self.assertIn(str(Path('isolated') / 'boom-runtime.dll'), result)
+
+    def test_unexpected_link_arguments_rejected(self):
+        for line in ('"extra.lib"', '/OUT:"other"', '/ENTRY:new', '/EXPORT:valid,@12', '@another.rsp'):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                self.render([*self.lines, line])
+
+    def test_missing_or_reordered_heap_inputs_rejected(self):
+        for lines in (self.lines[:-1], self.lines[:-2] + self.lines[-2:][::-1], self.lines[2:]):
+            with self.assertRaises(ValueError):
+                self.render(lines)

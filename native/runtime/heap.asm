@@ -2,11 +2,12 @@
 ; create(total budget)->heap/NULL; alloc(heap,bytes,reference-prefix-slots,type)->object/NULL.
 ; collect(heap,root-pointer-array,count)->freed-object-count, -1 on invalid input.
 ; Java thread safepoints/stack maps and automatic allocation retry are not yet integrated.
-; Header128 includes an in-budget GC worklist. Blocks: span0, flags8, refs12,
+; Header128 precedes the object arena. Blocks: span0, flags8, refs12,
 ; payloadBytes16, type24; data32. References occupy the first refs*8 payload bytes.
 ; Reserved header96/104/112/120 hold the monitor registry/lock/outstanding/free list.
-; Header32/40 describe worklist storage in QWORDs. Each QWORD holds two
-; DWORD block offsets from the heap base. Java references stay pointer-sized.
+; Quiescent GC temporarily links pending blocks through the high DWORD of
+; payloadBytes. The 1 GiB budget guarantees zero there outside collection.
+; Header32/40 describe an empty external worklist. Java references remain pointers.
 option casemap:none
 EXTERN VirtualAlloc:PROC
 EXTERN VirtualFree:PROC
@@ -114,16 +115,7 @@ boom_heap_create PROC FRAME
     ja heap_create_fail
     and rcx, -4096
     mov rbx, rcx
-    mov rax, rcx
-    sub rax, 128
-    xor edx, edx
-    ; At most one mark per 32-byte minimum block. Reserve four bytes per
-    ; block, so the object arena can use 8/9 of the space after the header.
-    mov ecx, 9
-    div rcx
-    shl rax, 3
-    and rax, -16
-    mov rsi, rax
+    lea rsi, [rcx-128]
     xor ecx, ecx
     mov rdx, rbx
     mov r8d, 03000h
@@ -138,10 +130,7 @@ boom_heap_create PROC FRAME
     lea r10, [rax+rsi+128]
     mov QWORD PTR [rax+24], r10
     mov QWORD PTR [rax+32], r10
-    sub rbx, 128
-    sub rbx, rsi
-    shr rbx, 3
-    mov QWORD PTR [rax+40], rbx
+    mov QWORD PTR [rax+40], 0
     mov QWORD PTR [rax+128], rsi
     lea r10, [rax+128]
     mov QWORD PTR [rax+88], r10
@@ -271,7 +260,7 @@ boom_heap_alloc ENDP
 
 ; Mark a trusted typed heap reference. Header/range checks catch stale or
 ; out-of-heap references; this native ABI is not an arbitrary-pointer sandbox.
-; rcx heap, rdx reference, r8 pointer to worklist-used counter. eax=0/invalid1.
+; rcx heap, rdx reference, r8 pointer to the pending block offset. Zero ends the list.
 heap_mark PROC
     test rdx, rdx
     jz heap_mark_ok
@@ -298,17 +287,13 @@ heap_mark PROC
     ja heap_mark_invalid
     test DWORD PTR [rdx+8], 2
     jnz heap_mark_ok
-    mov r10, QWORD PTR [r8]
-    mov rax, r10
-    shr rax, 1
-    cmp rax, QWORD PTR [rcx+40]
-    jae heap_mark_invalid
-    mov r11, QWORD PTR [rcx+32]
-    ; The validated block lies within the 1 GiB allocation.
+    cmp DWORD PTR [rdx+20], 0
+    jne heap_mark_invalid
+    mov eax, DWORD PTR [r8]
+    mov DWORD PTR [rdx+20], eax
     mov rax, rdx
     sub rax, rcx
-    mov DWORD PTR [r11+r10*4], eax
-    inc QWORD PTR [r8]
+    mov DWORD PTR [r8], eax
     or DWORD PTR [rdx+8], 2
 heap_mark_ok:
     xor eax, eax
@@ -373,7 +358,7 @@ heap_mark_roots:
     xor edi, edi
 heap_next_root:
     cmp edi, r13d
-    jae heap_walk_start
+    jae heap_next_object
     mov rcx, rbx
     mov rdx, QWORD PTR [r12+rdi*8]
     lea r8, [rsp+32]
@@ -382,18 +367,18 @@ heap_next_root:
     jnz heap_collect_unlock_invalid
     inc edi
     jmp heap_next_root
-heap_walk_start:
-    xor r14d, r14d
 heap_next_object:
-    cmp r14, QWORD PTR [rsp+32]
-    jae heap_sweep_start
-    mov rax, QWORD PTR [rbx+32]
-    mov r13d, DWORD PTR [rax+r14*4]
+    mov r13d, DWORD PTR [rsp+32]
+    test r13d, r13d
+    jz heap_sweep_start
     add r13, rbx
+    mov eax, DWORD PTR [r13+20]
+    mov DWORD PTR [rsp+32], eax
+    mov DWORD PTR [r13+20], 0
     xor r15d, r15d
 heap_next_reference:
     cmp r15d, DWORD PTR [r13+12]
-    jae heap_object_scanned
+    jae heap_next_object
     mov rcx, rbx
     mov rdx, QWORD PTR [r13+r15*8+32]
     lea r8, [rsp+32]
@@ -402,9 +387,6 @@ heap_next_reference:
     jnz heap_collect_unlock_invalid
     inc r15d
     jmp heap_next_reference
-heap_object_scanned:
-    inc r14
-    jmp heap_next_object
 heap_sweep_start:
     xor r12d, r12d
     xor r13d, r13d
@@ -467,6 +449,20 @@ heap_collect_stats:
     mov DWORD PTR [rbx+104], 0
     jmp heap_collect_done
 heap_collect_unlock_invalid:
+    ; Failed tracing must leave no links in payload lengths, including roots
+    ; waiting behind the object whose child failed validation.
+    lea rsi, [rbx+128]
+heap_abort_trace:
+    cmp rsi, QWORD PTR [rbx+24]
+    jae heap_abort_done
+    test DWORD PTR [rsi+8], 2
+    jz heap_abort_next
+    mov DWORD PTR [rsi+20], 0
+    and DWORD PTR [rsi+8], 0FFFFFFFDh
+heap_abort_next:
+    add rsi, QWORD PTR [rsi]
+    jmp heap_abort_trace
+heap_abort_done:
     mov DWORD PTR [rbx+8], 0
 heap_collect_busy:
     mov DWORD PTR [rbx+104], 0

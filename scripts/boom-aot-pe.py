@@ -293,6 +293,27 @@ def class_directory(image, symbols, count):
     return candidates
 
 
+def guard_inputs(result, parent, guards, closure):
+    """An incremental image retains the original entry contract and has a newer physical parent."""
+    if 'callback_audit' not in result:
+        require(guards['previous_plan'] == parent['guard_plan'], 'Different native guard parent')
+        return []
+    audit = read(result['callback_audit'])
+    previous = read(result['previous_build'])
+    require(audit['verified'] and not audit['runtime_metadata_installed'] and not any(audit[k] for k in B.FLAGS)
+            and audit['parent'] == result['previous_build'] and audit['guards'] == result['guard_plan']
+            and audit['coff'] == closure and audit['guard_sites'] == guards['sites']
+            and previous['linked'] and previous['verified'] and previous['inputs_before_after_equal']
+            and previous['development_only'] and not previous.get('callback_audit')
+            and read(previous['guard_plan'])['previous_plan'] == parent['guard_plan']
+            and all(previous[k] == result[k] for k in ('parent', 'parent_PE', 'runtime', 'main_owner',
+                                                        'server_argument', 'heap_budget', 'translation', 'linker'))
+            and result['objects'][-1] == previous['objects'][-1],
+            'Different callback image or physical predecessor')
+    return [result['callback_audit'], result['previous_build'], previous['guard_plan'], audit['namespace'],
+            audit['metadata'], audit['members'], audit['storage'], audit['extension']]
+
+
 def verify(candidate, folder):
     """Independently replay the candidate's closure and stack budget before admitting a run."""
     result = read(candidate)
@@ -302,17 +323,21 @@ def verify(candidate, folder):
             'Expected a linked development candidate with its VM home')
     parent = read(result['parent'])
     earlier = read(result['parent_PE'])
+    origin, heap_inputs = result, []
+    if 'heap_transition' in result:
+        origin, heap_inputs = B._load('boom-aot-heap').validate(result)
     require(earlier['verified'] and earlier['actual_build'] == result['parent']
             and earlier['complete_named_relocation_closure'] and earlier['EXE'] == parent['EXE']
             and result['server_argument'] == parent['server_argument'] == 'nogui'
-            and parent['Original_Game_Main_call_preserved'] and result['runtime'] == parent['runtime']
-            and result['runtime_copy']['digest'] == parent['runtime']['digest'], 'Wrong original entry parent')
+            and parent['Original_Game_Main_call_preserved'] and origin['runtime'] == parent['runtime']
+            and result['runtime_copy']['digest'] == result['runtime']['digest'], 'Wrong original entry parent')
     home = read(result['main_owner'])
     guards = read(result['guard_plan'])
     objects = result['objects']
     closure = read(result['closure'])
+    extra = guard_inputs(origin, parent, guards, closure) + heap_inputs
     require(guards['verified'] and guards['objects'] == objects and closure['verified']
-            and guards['previous_plan'] == parent['guard_plan'] and guards['sites'] == result['guard_sites']
+            and guards['sites'] == result['guard_sites']
             and len(objects) == len({r['path'].casefold() for r in objects}) == closure['objects']
             and objects.count(home['object']) == objects.count(home['properties']) == 1,
             'Incomplete launch object list')
@@ -323,7 +348,7 @@ def verify(candidate, folder):
               result['main_owner'], result['guard_plan'], result['closure'], result['EXE'],
               result['current_link_map'], parent['entry_projection'], contract_ref,
               home['runtime_modules'], home['model'], home['source_record'], *home['class_path'],
-              artifact(Path(__file__))]
+              artifact(Path(__file__)), *extra]
     for ref in inputs:
         checked(ref)
     records = []

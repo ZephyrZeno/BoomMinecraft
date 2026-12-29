@@ -15,6 +15,68 @@ spec.loader.exec_module(A)
 P, F = A.PE, A.FEEDBACK
 H = P.B._load('boom-aot-home')
 I = P.B._load('boom-aot-increment')
+DEMAND = P.B._load('boom-aot-method-demand')
+
+
+class FollowUp(unittest.TestCase):
+    @staticmethod
+    def restore():
+        return {'feedback': dict(status='metadata_verified', metadata_checks='audit', metadata=1,
+                                 members=2, storage=3, extension=4),
+                'audit': dict(verified=True, parent='candidate', guards='guards',
+                              metadata=1, members=2, storage=3, extension=4),
+                'candidate': dict(verified=True), 'guards': dict(verified=True)}
+
+    def test_unverified_or_observed_inputs_do_not_trigger_relink(self):
+        self.assertIsNone(A.follow_up(None, None, None))
+        for name in ('symbols_verified', 'method_dependencies_paired', 'callback_observed'):
+            with patch.object(A.R, 'load', return_value=dict(status=name)):
+                self.assertIsNone(A.follow_up(None, None, 'feedback'))
+
+    def test_relaunch_cannot_use_another_build_or_repeat(self):
+        for target, key in [('audit', 'parent'), ('audit', 'extension'), ('candidate', 'callback_audit')]:
+            table = self.restore()
+            table[target][key] = 'different'
+            with patch.object(A.R, 'load', side_effect=table.__getitem__), self.assertRaises(ValueError):
+                A.follow_up('candidate', None, 'feedback')
+
+    def test_preserves_audit_on_low_space(self):
+        table = self.restore()
+        linker = SimpleNamespace(required_space=lambda *args: 99999)
+        with patch.object(A.R, 'load', side_effect=table.__getitem__), \
+                patch.object(A.PE.B, '_load', return_value=linker), \
+                patch.object(A.shutil, 'disk_usage', return_value=SimpleNamespace(free=1)):
+            result = A.follow_up('candidate', Path('entry'), 'feedback')
+            self.assertEqual(result, dict(deferred='disk_space', required_bytes=99999, free_bytes=1, audit='audit'))
+
+    def test_verified_link_and_heap_refresh_in_launch_flow(self):
+        table = self.restore()
+        linker = SimpleNamespace(required_space=lambda *args: 1,
+                                 link=lambda audit, path: ('linked', audit, path))
+        heap = SimpleNamespace(refresh=lambda ref, output: ('refreshed', ref))
+        with patch.object(A.R, 'load', side_effect=table.__getitem__), \
+                patch.object(A.PE.B, '_load', side_effect=[linker, heap]), \
+                patch.object(A.shutil, 'disk_usage', return_value=SimpleNamespace(free=100)):
+            result = A.follow_up('candidate', Path('entry'), 'feedback')
+            self.assertEqual(result['candidate'], ('refreshed', ('linked', 'audit', Path('entry/callback-image'))))
+
+
+class MethodDemand(unittest.TestCase):
+    def setUp(self):
+        self.graph = {k: dict(method_id=k, requires=v) for k, v in [(3, [4, 5]), (4, [6, 3]), (5, [4, 6])]}
+
+    def test_cycle_and_duplicate_requirements(self):
+        self.assertEqual(DEMAND.closure(self.graph, 3, 10), ([3, 4, 5], [6]))
+
+    def test_expansion_cap_preserves_boundary(self):
+        self.assertEqual(DEMAND.closure(self.graph, 3, 2), ([3, 4], [5, 6]))
+
+    def test_unrelated_and_malformed_graphs_rejected(self):
+        with self.assertRaises(ValueError):
+            DEMAND.closure(self.graph, 6, 2)
+        self.graph[4]['requires'] = [False]
+        with self.assertRaises(ValueError):
+            DEMAND.closure(self.graph, 3, 10)
 
 
 class ResourceBinding(unittest.TestCase):
