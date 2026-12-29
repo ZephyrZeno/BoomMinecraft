@@ -423,7 +423,7 @@ def site(sources, host, constant):
                 require(type(nt) is int and 0 < nt < len(raw.cp) and raw.cp[nt]
                         and raw.cp[nt][0] == 12, 'Expected factory NameAndType')
                 captures, _ = M.C.P.signature(raw.text(raw.cp[nt][1][1]))
-                if any(t in ('I', 'J') for t in captures):
+                if any(t in ('I', 'J', 'D') for t in captures):
                     plan = SCALAR.F.site(sources, host, constant)
                     require(SCALAR.F.domain(plan), 'Invalid private scalar callback')
                     return plan

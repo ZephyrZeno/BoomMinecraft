@@ -72,7 +72,7 @@ def _interface_int_target(plan):
             and all(origin.get(k) and origin[k] == member.get(k) for k in ('loader', 'source_id')))
 
 
-def _exact_static(plan, captures, erased, instantiated, result, *, erased_result=None):
+def _exact_static(plan, captures, erased, instantiated, result, *, erased_result=None, declared=None):
     """Check the complete signature again at the metadata and assembly boundaries."""
     target, member = plan.get('implementation', {}), plan.get('implementation_member', {})
     ordinary = plan.get('ordinary_target', {})
@@ -81,13 +81,14 @@ def _exact_static(plan, captures, erased, instantiated, result, *, erased_result
         erased_result = result
     sam = '(' + ''.join(erased) + ')' + erased_result
     dynamic = '(' + ''.join(instantiated) + ')' + result
-    full = '(' + ''.join(captures + instantiated) + ')' + result
+    parameters = captures + (instantiated if declared is None else declared)
+    full = '(' + ''.join(parameters) + ')' + result
     return (isinstance(interface, str) and bool(interface)
             and plan.get('factory_descriptor') == '(' + ''.join(captures) + ')L' + interface + ';'
             and plan.get('capture_layout') == E.capture_layout(captures)
             and plan.get('sam_arguments') == erased and plan.get('sam_descriptor') == sam
             and plan.get('instantiated_arguments') == instantiated and plan.get('instantiated_descriptor') == dynamic
-            and plan.get('implementation_arguments') == captures + instantiated
+            and plan.get('implementation_arguments') == parameters
             and plan.get('sam_result') == erased_result
             and plan.get('instantiated_result') == plan.get('implementation_result') == result
             and target.get('reference_kind') == 6
@@ -116,6 +117,44 @@ def _callback_shape(interface, captures):
     return _CALLBACKS.get(interface)
 
 
+def public_predicate(plan):
+    """Check a cross-source public predicate with an erased argument and a possible widening conversion."""
+    try:
+        args, declared = plan['instantiated_arguments'], plan['implementation_arguments']
+        member = plan['implementation_member']
+        row, = plan['reference_loader_constraints']
+        access = plan['module_access']
+        return (plan['original_static_site_boundary'] == 'cross_source_public_static_only'
+                and plan['access_proof'] == 'public_static_readable_exported_original_module_and_loader_identity'
+                and plan['host']['origin']['source_id'] != member['source_id']
+                and member['access'] & 0x50f == 9
+                and plan['interface']['name'] == 'java/util/function/Predicate'
+                and not plan['captures'] and plan['sam_name'] == 'test'
+                and len(args) == len(declared) == 1 and C.reference(args[0]) and C.reference(declared[0])
+                and plan['predicate_widening'] == dict(instantiated=args[0], declared=declared[0])
+                and row['descriptor'] == declared[0] and row['host_type_id'] == row['declaring_loader_type_id']
+                and all(p['fixed_original_source_loader_domain'] and not p['custom_dynamic_loader_access_proved']
+                        and p['mode'] in ('same_original_module_or_classpath_unnamed',
+                                          'original_readable_exported_package')
+                        for p in (access, plan['functional_interface_module_access']))
+                and _exact_static(plan, [], [_OBJECT], args, 'Z', declared=declared))
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
+def predicate_site(sources, host, constant):
+    # The public module reader checks original access, annotations, loader constraints and assignability.
+    original = OLD.M.site(sources, host, constant)
+    require(original['rule'] == OLD.M.RULE and not original['captures'], 'Expected a public static Predicate')
+    actual, = original['instantiated_arguments']
+    declared, = original['implementation_arguments']
+    plan = dict(original, rule=E.RULE, capture_layout=E.capture_layout([]),
+                primitive_type_adaptation='exact_descriptor_identity_only',
+                predicate_widening=dict(instantiated=actual, declared=declared))
+    require(public_predicate(plan), 'Invalid original predicate argument conversion')
+    return plan
+
+
 def exact_callback(plan):
     """Match a typed erased reference callback or a no-argument supplier."""
     shape = _callback_shape(plan.get('interface', {}).get('name'), plan.get('captures'))
@@ -129,6 +168,8 @@ def exact_callback(plan):
             or not all(isinstance(t, str) and C.reference(t) for t in actual)
             or not all(isinstance(t, str) and (C.reference(t) or t in ('I', 'J', 'Z')) for t in captures)):
         return False
+    if 'predicate_widening' in plan or 'original_static_site_boundary' in plan:
+        return public_predicate(plan)
     # Existing reference-only and int/float Supplier records keep their rule.
     if result == _OBJECT and 'J' not in captures:
         return False
@@ -318,6 +359,11 @@ def site(sources, host, constant):
     if (shape is not None and shape[1:] == (sam_args, result)
             and (result != _OBJECT or 'J' in captures)
             and all(C.reference(t) or t in ('I', 'J', 'Z') for t in captures)):
+        if interface == 'Ljava/util/function/Predicate;' and not captures:
+            impl = C.handle(raw, args[1])
+            target = sources.lookup(host['origin']['loader'], impl['owner'])
+            if target and target['origin']['source_id'] != host['origin']['source_id']:
+                return predicate_site(sources, host, constant)
         plan = E.primitive_site(sources, host, constant, allow_scalar_result_only=True)
         require(exact_callback(plan), 'Expected an exact static callback')
         return plan

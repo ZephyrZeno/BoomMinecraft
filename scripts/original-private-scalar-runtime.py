@@ -27,8 +27,9 @@ def _field_read(field):
         require(field['reference'] == F.reference(descriptor), 'Capture reference bit changed')
         return B._field_read(field)
     require(not field['reference'] and type(offset) is int and offset >= 0, 'Scalar capture required')
-    if descriptor == 'J':
-        require(field['storage_bytes'] == 8 and offset % 8 == 0, 'Aligned long capture required')
+    if descriptor in ('J', 'D'):
+        # Preserve the complete Java value, including NaN payloads and negative zero.
+        require(field['storage_bytes'] == 8 and offset % 8 == 0, 'Aligned 64-bit capture required')
         return f' mov rax,QWORD PTR [rax+{offset}]\n'
     require(descriptor == 'Z' and field['storage_bytes'] == 1, 'Boolean byte capture required')
     return f' movzx eax,BYTE PTR [rax+{offset}]\n'

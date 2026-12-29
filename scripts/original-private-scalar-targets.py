@@ -24,9 +24,9 @@ RULE = 'normal-lambda-own-private-scalar-REF5-source-v1'
 
 
 def _parameters(captures, sam, dynamic, target):
-    require(captures and reference(captures[0]) and any(t in ('I', 'J') for t in captures)
-            and all(reference(t) or t in ('I', 'J', 'Z') for t in captures),
-            'Expected a captured receiver and exact int or long captures')
+    require(captures and reference(captures[0]) and any(t in ('I', 'J', 'D') for t in captures)
+            and all(reference(t) or t in ('I', 'J', 'D', 'Z') for t in captures),
+            'Expected a captured receiver and exact int, long or double captures')
     require(captures + dynamic == target and len(sam) == len(dynamic)
             and all((reference(t) and reference(v)) or t == v == 'I'
                     for t, v in zip(sam, dynamic)),
@@ -68,7 +68,7 @@ def site(sources, host, constant):
     return plan
 
 
-# Long captures use two local slots in <init> and $capture. The original
+# Long and double captures use two local slots in <init> and $capture. The original
 # primitive serializer and independent decoder already handle both layouts.
 _write, WRITER_INVERSE = project(F.EXACT.generated_class, [
     ('ref(sam,0xb8,p.member(', 'ref(sam,0xb6,p.member('),

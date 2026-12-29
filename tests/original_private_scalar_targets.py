@@ -42,6 +42,22 @@ class PrivateScalarTargets(unittest.TestCase):
         self.assertEqual(p, before)
         self.assertFalse(M.F.domain(p))
 
+    def test_double_capture_keeps_two_locals_and_one_64_bit_cell(self):
+        p = contract('D', 'Ljava/lang/String;')
+        p['private_access']['lookup_host'].setdefault('access', 1)
+        self.assertTrue(M.domain(p))
+        proof = M.semantics(M.generated_class(p), p)
+        self.assertEqual(proof['constructor_factory_SAM_max_locals'], [5, 4, 1])
+        self.assertEqual(proof['primitive_captures'], ['D'])
+        field = p['capture_layout']['fields'][1]
+        self.assertEqual((field['offset'], field['storage_bytes'], field['reference']), (16, 8, False))
+        self.assertEqual(ASM._field_read(field).strip(), 'mov rax,QWORD PTR [rax+16]')
+        for change in (dict(offset=10), dict(storage_bytes=4), dict(reference=True)):
+            with self.assertRaises(ValueError):
+                ASM._field_read(dict(field, **change))
+        p['implementation']['descriptor'] = '(JLjava/lang/String;)' + p['implementation_result']
+        self.assertFalse(M.domain(p))
+
     def test_exact_int_sam_argument_after_bound_long(self):
         p = contract('J')
         p.update(sam_name='accept', sam_descriptor='(I)V', sam_arguments=['I'], sam_result='V',
@@ -78,7 +94,7 @@ class PrivateScalarTargets(unittest.TestCase):
                 self.assertRaises(ValueError, M.generated_class, plan)
 
     def test_unsupported_capture_and_descriptor_changes_fail(self):
-        for types in [('Z',), ('D',), ('F', 'I'), ()]:
+        for types in [('Z',), ('F',), ('F', 'I'), ()]:
             self.assertRaises(ValueError, M.generated_class, contract(*types))
         p = contract('I')
         p['factory_descriptor'] = '(Lp/Host;J)Ljava/util/function/Supplier;'

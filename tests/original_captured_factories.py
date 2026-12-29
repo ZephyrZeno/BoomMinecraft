@@ -163,6 +163,38 @@ def void_consumer(captures, args):
     return p
 
 
+class PublicPredicates(unittest.TestCase):
+    def test_cross_source_requires_public_target_and_preserves_instantiated_cast(self):
+        profile = FACTORIES.M.STATIC.F
+        p = predicate([], [OBJECT])
+        arg, declared = 'Ljava/lang/String;', 'Ljava/lang/CharSequence;'
+        interface = 'java/util/function/Predicate'
+        access = dict(mode='same_original_module_or_classpath_unnamed',
+                      fixed_original_source_loader_domain=True, custom_dynamic_loader_access_proved=False)
+        p.update(sam_name='test', factory_descriptor='()L' + interface + ';',
+                 instantiated_descriptor='(' + arg + ')Z', instantiated_arguments=[arg],
+                 implementation_arguments=[declared], interface=dict(name=interface, class_id=11),
+                 original_static_site_boundary='cross_source_public_static_only',
+                 access_proof='public_static_readable_exported_original_module_and_loader_identity',
+                 predicate_widening=dict(instantiated=arg, declared=declared),
+                 module_access=access, functional_interface_module_access=access,
+                 reference_loader_constraints=[dict(descriptor=declared, host_type_id=7, declaring_loader_type_id=7)])
+        p['host']['origin'] = dict(source_id='caller')
+        for key in ('implementation', 'implementation_member'):
+            p[key].update(descriptor='(' + declared + ')Z', owner='p/Other')
+        p['implementation_member'].update(access=9, source_id='library', class_id=12)
+        self.assertTrue(profile.exact_callback(p))
+        blob = FACTORIES.PROFILE.generated_class(p)
+        self.assertTrue(FACTORIES.PROFILE.semantics(blob, p)['verified'])
+        self.assertEqual([op['opcode'] for op in operations(blob)], [25, 192, 184, 172])
+        for key, change in [('implementation_member', dict(access=10)), ('module_access', dict(mode='unknown')),
+                            ('predicate_widening', dict(instantiated=declared))]:
+            with patch.dict(p[key], change):
+                self.assertFalse(profile.exact_callback(p))
+        p['reference_loader_constraints'][0]['host_type_id'] = 8
+        self.assertFalse(profile.exact_callback(p))
+
+
 class CapturedVoidConsumers(unittest.TestCase):
     profile = FACTORIES.M.STATIC.F
 
