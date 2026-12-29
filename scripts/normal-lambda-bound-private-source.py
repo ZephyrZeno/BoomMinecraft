@@ -23,6 +23,7 @@ SHARED = _load('normal-lambda-shared-cp-source')
 CHECK = _load('verify-normal-lambda-private-source')
 H = _load('normal-lambda-initializer-source')
 STATIC = _load('normal-lambda-static-cohort-source')
+FUNCTION = _load('normal-lambda-function-declarations')
 C, require = OWN.C, OWN.require
 RULE = 'normal-lambda-bound-private-reference-int-v1'
 
@@ -85,11 +86,14 @@ def site(sources, host, constant):
     require(implementation_kind(sources.raw(host), constant) == 7,
             'Original private REF_invokeSpecial method handle required')
     plan = _read_site(sources, host, constant)
-    if plan['interface']['name'] == 'java/util/Comparator':
+    if plan['interface']['name'] in ('java/util/Comparator', FUNCTION.FUNCTION):
         interface = sources.classes[plan['interface']['class_id']]
         sam = (plan['sam_name'], plan['sam_descriptor'])
         abstract = {sam, *map(tuple, plan['object_overrides'])}
-        plan['comparator_declarations'] = STATIC._comparator_declarations(sources, interface, abstract, *sam)
+        if plan['interface']['name'] == FUNCTION.FUNCTION:
+            plan['function_declarations'] = FUNCTION.declarations(C, sources, interface, abstract, *sam)
+        else:
+            plan['comparator_declarations'] = STATIC._comparator_declarations(sources, interface, abstract, *sam)
     require(domain(plan), 'Receiver-bound private lambda required')
     require(instructions(plan) == SHARED.occurrences(sources, host, constant),
             'Original invokedynamic instruction differs')
@@ -110,6 +114,11 @@ def _bound_domain(plan):
     args, result = C.P.signature(impl['descriptor'])
     owner = 'L' + host['name'] + ';'
     _parameters(captures, plan['sam_arguments'], plan['instantiated_arguments'], [owner, *args])
+    if plan['interface']['name'] == FUNCTION.FUNCTION or 'function_declarations' in plan:
+        if (not FUNCTION.matches(plan) or plan['object_overrides'] != [list(FUNCTION.EQUALS)]
+                or plan['sam_arguments'] != ['Ljava/lang/Object;'] or plan['sam_result'] != 'Ljava/lang/Object;'
+                or 'comparator_declarations' in plan):
+            return False
     if plan['interface']['name'] == 'java/util/Comparator':
         if (plan['object_overrides'] != [list(STATIC._EQUALS)]
                 or (plan['sam_name'], plan['sam_descriptor']) != STATIC._COMPARE

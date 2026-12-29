@@ -1380,6 +1380,39 @@ class ReceiverReferences(unittest.TestCase):
                            dict(sam_result='J'), dict(instantiated_descriptor='()I')):
                 self.assertFalse(FACTORIES.bound_function_or_action(dict(p, **change)))
 
+    def test_bound_guava_function_records_both_apply_methods_and_object_equals(self):
+        from normal_lambda_function_dispatch import Sources
+
+        bound = FACTORIES.BASE.F.F
+        f, sources = bound.FUNCTION, Sources()
+        p = bound_transformer()
+        args, descriptor = [OBJECT], f.APPLY[1]
+        p.update(interface=dict(name=f.FUNCTION, class_id=3, source_sha256='3' * 64),
+                 sam_name='apply', sam_descriptor=descriptor, sam_arguments=args, sam_result=OBJECT,
+                 object_overrides=[list(f.EQUALS)], factory_descriptor='(Lp/Host;)L' + f.FUNCTION + ';',
+                 instantiated_arguments=args, instantiated_descriptor=descriptor, instantiated_result=OBJECT,
+                 implementation_arguments=p['captures'] + args, implementation_result=OBJECT)
+        p['invocation'].update(declared_arguments=args, effective_arguments=p['implementation_arguments'])
+        for key in ('implementation', 'implementation_member'):
+            p[key]['descriptor'] = descriptor
+        self.assertFalse(bound.domain(p))
+        with patch.object(bound, 'implementation_kind', return_value=7), \
+                patch.object(bound, '_read_site', return_value=p), \
+                patch.object(bound.SHARED, 'occurrences', return_value=[p['source_instruction']]):
+            plan = bound.site(sources, sources.classes[1], 42)
+        self.assertTrue(FACTORIES.bound_function_or_action(plan))
+        self.assertEqual({k: v['method'] for k, v in plan['function_declarations'].items()},
+                         dict(apply=30, parent=20, equals=31, inherited=10))
+        self.assertEqual(operations(bound.generated_class(plan))[-1]['opcode'], 176)
+        self.assertFalse(bound.domain(dict(plan, object_overrides=[])))
+        self.assertFalse(bound.domain(dict(plan, comparator_declarations={})))
+        with patch.dict(plan['function_declarations']['parent'], method=30):
+            self.assertFalse(bound.domain(plan))
+        with patch.dict(plan['function_declarations']['inherited'], loader='app'):
+            self.assertFalse(bound.domain(plan))
+        with patch.dict(plan['interface'], name=f.PARENT):
+            self.assertFalse(bound.domain(plan))
+
     def test_private_two_argument_reference_preserves_cast_and_result(self):
         p = bound_transformer()
         self.assertTrue(FACTORIES.bound_reference(p) and METADATA._supported(p))
