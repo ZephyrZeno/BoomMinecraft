@@ -330,7 +330,13 @@ def analyze(receipt, output):
     """Release the replay catalog before deriving the physical runtime from the verified increment."""
     result = analyze_methods(receipt, output)
     if result['status'] == 'method_dependencies_paired':
-        proposal = (result.get('expansion') or {}).get('proposal')
+        expansion = result.get('expansion') or {}
+        proposal = expansion.get('proposal')
+        if 'path' in (expansion.get('ordinary_symbols') or {}):
+            require(not proposal, 'Ambiguous ordinary and callback registrations')
+            targets = B._load('boom-aot-ordinary-runtime')
+            stage = targets.prepare(output / 'targets', dict(result, observation=receipt))
+            return dict(result, ordinary_targets=stage)
         if not proposal or 'path' not in proposal:
             return result
         stage = B._load('boom-aot-demand-roots').prepare(output / 'roots', receipt, proposal)

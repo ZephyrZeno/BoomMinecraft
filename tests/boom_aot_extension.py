@@ -30,6 +30,7 @@ BS = load('boom-aot-demand-signatures')
 S = load('boom-aot-signatures')
 RL = load('boom-aot-relink')
 DI = load('boom-aot-demand-image')
+OR = load('boom-aot-ordinary-runtime')
 HP = load('boom-aot-heap')
 Z = load('boom-aot-metadata')
 CS = load('boom-aot-demand-storage')
@@ -892,6 +893,45 @@ class SignatureExtension(unittest.TestCase):
         for mode in ('wrong', 'input', 'overflow', 'tail', 'failed'):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 self.native(mode)
+
+
+class OrdinaryTargets(unittest.TestCase):
+    def setUp(self):
+        self.pending = dict(UID=1, old_row=[1, 10, 1, 2, None, 'boom_m1'], new_row=[1, 10, 1, 1, 'boom_m1', None])
+        self.gap = dict(UID=2, old_row=[2, 10, 1, 0, None, None], new_row=[2, 10, 1, 1, 'boom_m2', None])
+        self.step = dict(promoted=[self.pending, self.gap])
+        self.plan = dict(original_methods=[1, 2], pack=dict(object='pack'),
+                         symbol_owners={'boom_m1': 'pack', 'boom_m2': 'pack'})
+
+    def test_only_gaps_add_an_import(self):
+        self.assertEqual(OR.imports(self.step, self.plan), ['boom_m2'])
+
+    def test_rejects_another_owner_or_different_target(self):
+        self.plan['symbol_owners']['boom_m1'] = 'foreign'
+        with self.assertRaisesRegex(ValueError, 'Wrong ordinary call target'):
+            OR.imports(self.step, self.plan)
+        self.plan['symbol_owners']['boom_m1'] = 'pack'
+        self.gap['new_row'][4] = 'boom_m1'
+        with self.assertRaisesRegex(ValueError, 'Wrong ordinary call target'):
+            OR.imports(self.step, self.plan)
+
+    def test_missing_repeated_or_reordered_promotion(self):
+        for rows in ([], [self.pending], [self.gap, self.pending], [self.pending] * 2):
+            with self.assertRaisesRegex(ValueError, 'Incomplete ordinary promotions'):
+                OR.imports(dict(promoted=rows), self.plan)
+
+    def test_installed_target_table_keeps_its_slot(self):
+        role = OR.P.DIRECTORY
+        old = dict(object='old', complete_COFF_equal=True)
+        current = dict(role=role, previous='old', object='current')
+        ctx = SimpleNamespace(installed={role: old}, build=dict(objects=['old', 'next']), assembler='asm',
+                              previous=dict(objects=['current', 'next']), members=dict(units=[current]))
+        with patch.object(OR.I, 'verify_pair') as verify:
+            self.assertEqual(OR.owner(dict(objects=['current', 'next']), ctx), (old, current))
+            self.assertEqual(verify.call_count, 2)
+            for objects in (['next', 'current'], ['old', 'current'], ['current', 'current']):
+                with self.assertRaisesRegex(ValueError, 'Wrong installed target slot'):
+                    OR.owner(dict(objects=objects), ctx)
 
 
 class OrdinarySymbols(unittest.TestCase):

@@ -108,7 +108,7 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 遇到新的普通方法停点时，BoomAOT 先从当前映像恢复普通方法和构造器的诊断表，再根据上一批的原始方法、生成类、分派表和命名空间变更重建选择结果。已安装的方法直接复用。旧回调映像和按需链接映像使用不同的缓存标识。若新批次需要扩展已经替换的类存储，会保留待办的类和初始化方法。
 
-只涉及普通方法的批次在 `expansion.ordinary_symbols` 中单独记录全程序 COFF 校验结果。工具要求依赖完整、分派表未裁剪，并按原始诊断行核对每个待替换入口。方法包保留异常处理数据，每个方法体增加一处栈保护。运行时目录仍需单独更新，这项校验不会触发未完成的链接。
+只涉及普通方法的批次在 `expansion.ordinary_symbols` 中单独记录全程序 COFF 校验结果。工具要求依赖完整、分派表未裁剪，并按原始诊断行核对每个待替换入口。方法包保留异常处理数据，每个方法体增加一处栈保护。[普通方法登记](../scripts/boom-aot-ordinary-runtime.py)从安装时的回调和批次变更恢复调用目录，核对原始 Code、入口和方法体。只有原先空缺的行才新增导入。待处理行沿用原符号并改变重定位位置。`ordinary_targets` 记录新对象、栈保护和逐行核验结果。
 
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
