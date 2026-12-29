@@ -244,6 +244,9 @@ def emit(candidate, feedback, folder, selected, reserve_bytes, generation):
 def guard_inputs(result, parent, guards, closure, previous_inputs):
     """Validate the actual callback predecessor, including the separately verified assembly heap."""
     audit = read(result['demand_audit'])
+    if 'heap_retry' in audit:
+        source, extra = B._load('boom-aot-heap-retry').validate(result, audit, guards, closure)
+        return extra + previous_inputs(source, parent, read(source['guard_plan']), read(source['closure']))
     previous = read(result['previous_build'])
     require(audit['verified'] and not audit['runtime_metadata_installed'] and not any(audit[k] for k in B.FLAGS)
             and audit['parent'] == result['previous_build'] and audit['guards'] == result['guard_plan']

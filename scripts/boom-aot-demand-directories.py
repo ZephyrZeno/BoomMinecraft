@@ -188,6 +188,12 @@ def header_check(previous, current, role, old, new, flags_rows):
             and list(previous.relocations(left)) == list(current.relocations(right)), 'Different Class data')
 
 
+def array_capacity(edit, old, new, records):
+    edit.replace(f' DWORD {old},0\n', f' DWORD {new},0\n', 'Array capacity')
+    kernel = (ASM.installed_root() / 'native/providers/reflection_array_normal.asm.inc').read_text('utf8')
+    edit.replace(kernel, ' QWORD 0\n DWORD 0,0\n' * len(records) + kernel, 'Unavailable array components')
+
+
 def assemble(ctx):
     prior, namespace = ctx.old, ctx.new
     old, new = prior['type_capacity'], namespace['type_capacity']
@@ -214,9 +220,7 @@ def assemble(ctx):
         elif role == BUILTIN:
             builtin(edit, old, new)
         elif role == ARRAY:
-            edit.replace(f' DWORD {old},0\n', f' DWORD {new},0\n', 'Array capacity')
-            kernel = (ASM.installed_root() / 'native/providers/reflection_array_normal.asm.inc').read_text('utf8')
-            edit.replace(kernel, ' QWORD 0\n DWORD 0,0\n' * len(records) + kernel, 'Unavailable array components')
+            array_capacity(edit, old, new, records)
         elif role == ACCESS:
             methods, aliases = access(edit, prior, namespace, records)
             imports = {f'boom_trace_method{uid}' for uid, _, _ in methods}

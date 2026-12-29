@@ -338,7 +338,13 @@ def verify(candidate, folder):
                 'Ambiguous development image generation')
         # The demand audit validates the full heap transition against the original runtime below.
         expected_runtime = read(result['previous_build'])['runtime']
+        if 'demand_audit' in generations:
+            retry = read(result['demand_audit']).get('heap_retry')
+            if retry:
+                # guard_inputs validates the assembly pairs and exact predecessor.
+                expected_runtime = read(retry)['runtime']
     else:
+        require(result['heap_budget'] == parent['heap_budget'], 'Unexpected initial heap size')
         expected_runtime = parent['runtime']
     require(earlier['verified'] and earlier['actual_build'] == result['parent']
             and earlier['complete_named_relocation_closure'] and earlier['EXE'] == parent['EXE']
@@ -376,7 +382,7 @@ def verify(candidate, folder):
         resource, size = image.directories[2]
         LINK.LINK.verify_native_manifest(image.at(resource, size), resource)
         server = ARGV.verify_linked(image, symbols, contract['model'])
-        heap = HEAP.verify_linked(image, symbols, parent['heap_budget'])
+        heap = HEAP.verify_linked(image, symbols, result['heap_budget'])
         classes = class_directory(image, symbols, earlier['class_failures']['count'])
         module_key = read(home['model'])['exact_modules_key']
         path = (module_key + '\0').encode('utf-16-le', 'surrogatepass')

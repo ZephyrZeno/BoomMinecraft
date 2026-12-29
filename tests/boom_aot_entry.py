@@ -99,6 +99,126 @@ class FollowUp(unittest.TestCase):
             self.assertEqual(result['candidate'], ('refreshed', ('linked', 'audit', Path('entry/callback-image'))))
 
 
+class HeapRetry(unittest.TestCase):
+    module = P.B._load('boom-aot-heap-retry')
+
+    def setUp(self):
+        self.heap = dict(budget=1 << 30, capacity=(1 << 30) - 128, remaining=32,
+                         peak=(1 << 30) - 160, allocated=(1 << 30) - 160, collections=0, freed=0,
+                         Main=[1, 1, 0], kind=3, native_error=20, exit_before_reports=70,
+                         directory_report_status=170)
+
+    def test_only_exhausted_original_profile_can_retry(self):
+        self.assertTrue(self.module.exhausted(self.heap))
+        for key, value in [('budget', 1536 << 20), ('capacity', 1 << 30), ('remaining', 48), ('collections', 1),
+                           ('freed', 32), ('kind', 7), ('Main', [0, 0, 0]), ('peak', self.heap['peak'] + 16),
+                           ('native_error', 0), ('exit_before_reports', 86), ('directory_report_status', 0)]:
+            with self.subTest(key=key):
+                self.assertFalse(self.module.exhausted(dict(self.heap, **{key: value})))
+
+    def test_retry_requires_verified_process_and_heap_from_same_candidate(self):
+        report = dict(path='entry-heap.bin')
+        run = dict(actual_build='build', actual_PE='pe', verified=True, process_exit=74, natural_termination=True,
+                   input_artifacts_verified_before_and_after=True, Native_executed=True, account_or_token_files_read=False,
+                   EXE='exe', timed_out=False, full_game_ready=False, reports=[report])
+        build = dict(heap_budget=1 << 30, demand_audit='audit', EXE='exe', verified=True, linked=True,
+                     development_only=True, server_argument='nogui', inputs_before_after_equal=True, full_game_ready=False)
+        pe = dict(verified=True, complete_named_relocation_closure=True, actual_build='build', EXE='exe',
+                  heap=dict(budget=1 << 30))
+        inputs = dict(build=build, run=run, pe=pe, audit={})
+        with patch.object(self.module, 'read', side_effect=inputs.__getitem__), patch.object(self.module, 'checked'), \
+                patch.object(self.module.PROFILE, 'decode', return_value=self.heap):
+            check = self.module.evidence
+            self.assertEqual(check('build', 'run')['report'], report)
+            for change in [dict(process_exit=86), dict(timed_out=True), dict(natural_termination=False), dict(reports=[]),
+                           dict(reports=[report, report]), dict(reports=[report, dict(path='vm-entry-status.bin')])]:
+                with patch.dict(run, change):
+                    self.assertIsNone(check('build', 'run'))
+            for change in [dict(actual_build='wrong'), dict(EXE='other'), dict(verified=False),
+                           dict(Native_executed=False), dict(account_or_token_files_read=True)]:
+                with patch.dict(run, change), self.assertRaises(ValueError):
+                    check('build', 'run')
+            with patch.dict(build, heap_budget=self.module.EXPANDED):
+                self.assertIsNone(check('build', 'run'))
+
+    def test_budget_is_explicit_and_reversible(self):
+        profile = self.module.PROFILE
+        root = Path(__file__).resolve().parents[1]
+        text = (root / 'native/entry/vm_process.asm.inc').read_text('utf8')
+        original = profile.project(text.replace('vpe_report:\n', profile.DIRECTORY + profile.FAILURE_CHECK), 1 << 30)
+        with self.assertRaises(ValueError):
+            profile.resize(original, 1 << 30, self.module.EXPANDED)
+        updated = self.module.project('process_entry', original)
+        self.assertIn('mov ecx,1610612736\n call boom_heap_create', updated)
+        self.assertIn('112,1610612736\n', updated)
+        self.assertEqual(profile.resize(updated, self.module.EXPANDED, 1 << 30, expanded=True), original)
+        budget = self.module.EXPANDED
+        raw = struct.pack('<4I6Q12I', 0x50454842, 1, 112, budget, budget - 128, *([0] * 17))
+        self.assertEqual(profile.decode(raw, budget)['remaining'], budget - 128)
+        with self.assertRaises(ValueError):
+            profile.decode(raw, 1 << 30)
+
+    def test_check_each_runtime_assembly_source_and_reject_ambiguous_limits(self):
+        for role in (*self.module.DLL_ROLES, 'monitor_error_abort'):
+            source = (self.module.RUNTIME / (role + '.asm')).read_text('utf8')
+            with self.subTest(role=role):
+                expanded = self.module.project(role, source)
+                self.assertIn('060000000h', expanded)
+                self.assertNotIn('040000000h', expanded)
+                if role == 'heap':
+                    self.assertIn('cmp rcx, 1610612736', expanded)
+                for stale in (source + source, expanded):
+                    self.assertRaises(ValueError, self.module.project, role, stale)
+
+    def test_only_expected_immediates_may_change(self):
+        check = self.module.verify_limits
+        for role, prefix in [('monitor_error_abort', '4981fa'), ('class_loaders', '4881f9'),
+                             ('array_table', '483d'), ('access_table', '483d'), ('process_entry', 'b9')]:
+            before = bytes.fromhex(prefix + '00000040e8')
+            after = bytes.fromhex(prefix + '00000060e8')
+            with self.subTest(role=role):
+                check(role, '.text$mn', before, after)
+                for wrong in (before, after + b'0', after[:-1] + b'0'):
+                    self.assertRaises(ValueError, check, role, '.text$mn', before, wrong)
+                self.assertRaises(ValueError, check, role, '.text$mn', before * 2, after * 2)
+        before = struct.pack('<4I', 0x50454842, 1, 112, 1 << 30)
+        after = struct.pack('<4I', 0x50454842, 1, 112, 1536 << 20)
+        check('process_entry', '.data', before, after)
+        self.assertRaises(ValueError, check, 'heap', '.data', before, after)
+
+    def test_start_retries_original_exit_once_and_preserves_the_first_execution(self):
+        builds = dict(old=dict(main_owner='owner', demand_audit='first', heap_budget=1 << 30),
+                      new=dict(main_owner='owner', demand_audit='second', heap_budget=1536 << 20))
+        outcome = dict(natural_termination=True, process_exit=74, verified=True, Native_executed=True,
+                       reports=[], timed_out=False, entry_progress=None, entry_progress_error=None)
+        with tempfile.TemporaryDirectory() as base, patch.object(A.R, 'load', side_effect=builds.__getitem__), \
+                patch.object(A.R, 'destination', side_effect=lambda p: p), patch.object(A.R, 'inspect'), \
+                patch.object(A.R, 'artifact', side_effect=str), patch.object(A.R, 'write_json') as save, \
+                patch.object(A.PE, 'verify', return_value='pe'), patch.object(A.PE.B, '_load') as load, \
+                patch.object(A.LAUNCH, 'launch', return_value=outcome) as launch:
+            output = Path(base) / 'run'
+            load.return_value.retry.return_value = dict(candidate='new')
+            result = A.start('old', output, development_prefix=True)
+            self.assertEqual(result['process_exit'], 74)
+            self.assertEqual(result['candidate'], 'new')
+            self.assertFalse(result['full_game_ready'])
+            self.assertEqual([call.args[0] for call in launch.call_args_list], ['old', 'new'])
+            load.assert_called_once_with('boom-aot-heap-retry')
+            load.return_value.retry.assert_called_once_with(
+                'old', str(output / 'entry/execution.json'), output / 'heap-retry')
+            self.assertEqual(save.call_args_list[1].args[1]['follow_up'], dict(candidate='new'))
+            self.assertNotIn('follow_up', result)
+
+    def test_no_link_attempt_if_space_is_insufficient(self):
+        image = SimpleNamespace(RL=SimpleNamespace(required_space=lambda *args: 50))
+        with patch.object(self.module, 'evidence', return_value=self.heap), \
+                patch.object(self.module, 'read', return_value={'guard_plan': 'guards'}), \
+                patch.object(self.module.B, '_load', return_value=image), \
+                patch.object(self.module.shutil, 'disk_usage', return_value=SimpleNamespace(free=1024)):
+            result = self.module.retry('candidate', 'execution', Path('entry/heap-retry'))
+            self.assertEqual(result, dict(deferred='disk_space', required_bytes=50 + (128 << 20)))
+
+
 class OriginalStop(unittest.TestCase):
     def setUp(self):
         self.row = "boom_diagnostic_row8 DWORD 8,1,10,20,0,0\n QWORD 0\n"

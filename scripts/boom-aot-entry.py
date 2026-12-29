@@ -114,6 +114,9 @@ def start(candidate, output, *, development_prefix=False, timeout=120):
     R.write_json(output / 'process.json', receipt)
     receipt['feedback'] = next_batch(output, run, status, stop)
     follow = follow_up(candidate, output, receipt['feedback'])
+    if not follow and run['process_exit'] == 74 and 'demand_audit' in build and build['heap_budget'] == 1 << 30:
+        retry = PE.B._load('boom-aot-heap-retry')
+        follow = retry.retry(candidate, receipt['execution'], output / 'heap-retry')
     if follow:
         receipt['follow_up'] = follow
     R.write_json(output / 'verification.json', receipt)

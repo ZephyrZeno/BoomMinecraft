@@ -8,6 +8,8 @@ import struct
 
 
 DEFAULT_BYTES = 128 << 20
+# Only an explicitly specialized runtime may create a heap above the original limit.
+RETRY_BYTES = 1536 << 20
 HEAP_CALL = ' mov ecx,134217728\n call boom_heap_create\n test rax,rax\n jz vpe_capture\n'
 HEAP_STATS = 'vpe_heap_stats:\n test rbx,rbx\n jz vpe_report\n'
 DIRECTORY = 'vpe_report:\n call boom_windows_directory_write_report\n'
@@ -71,8 +73,9 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def _check_budget(budget):
-    require(type(budget) is int and 4096 <= budget <= 1 << 30 and budget % 4096 == 0,
+def _check_budget(budget, *, expanded=False):
+    require(type(budget) is int and budget % 4096 == 0
+            and (4096 <= budget <= 1 << 30 or expanded and budget == RETRY_BYTES),
             'An aligned heap budget within boom_heap_create limits is required')
 
 
@@ -102,10 +105,10 @@ def project(source, budget):
     return output
 
 
-def resize(source, previous, budget):
+def resize(source, previous, budget, *, expanded=False):
     """Change the heap and its receipt together on an already specialized assembly entry."""
-    _check_budget(previous)
-    _check_budget(budget)
+    _check_budget(previous, expanded=expanded)
+    _check_budget(budget, expanded=expanded)
     create = _creation(previous)
     writer = END + WRITER.replace('@BUDGET@', str(previous))
     anchors = ('boom_process_entry PROC FRAME\n', create, ' call boom_vm_call_game_main\n',
@@ -130,7 +133,7 @@ def verify_linked(image, symbols, budget):
 
 
 def decode(raw, budget):
-    _check_budget(budget)
+    _check_budget(budget, expanded=True)
     require(len(raw) == 112, 'Incomplete entry heap receipt')
     magic, version, length, requested, *values = struct.unpack('<4I6Q12I', raw)
     require((magic, version, length, requested) == (0x50454842, 1, 112, budget),
@@ -139,6 +142,8 @@ def decode(raw, budget):
     # Read the prior pointer and packed worklists as well as the in-block mark stack.
     payload = budget - 128
     capacities = (payload // 5 * 4 & ~15, payload // 9 * 8 & ~15, payload)
+    if budget == RETRY_BYTES:
+        capacities = (payload,)
     require(capacity in capacities and live * 32 <= allocated <= peak <= capacity
             and values[-1] == 0, 'Invalid heap counters or reserved field')
     return dict(budget=budget, capacity=capacity, allocated=allocated, remaining=capacity - allocated, live=live,
