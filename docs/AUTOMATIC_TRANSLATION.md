@@ -58,6 +58,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 | [对象与类查询](../scripts/boom-aot-storage.py) | 按实际对象布局生成分配索引，核对静态字段与根槽位。仅对已确认没有外层类属性或字段的回调追加空的类关系记录。 |
 | [常量池](../scripts/boom-aot-constant-pool.py) | 在原始类加载器中解析回调类的符号，复用旧目录、条目和原始字节，追加只读数据。检查汇编服务的容量、地址引用和栈保护。 |
 | [栈遍历](../scripts/boom-aot-stackwalk.py) | 从类文件和跟踪记录重建全部方法记录。核对旧记录、字符串、服务指令及展开数据，验证新增方法的身份和可见性。 |
+| [类查询](../scripts/boom-aot-class-queries.py) | 从回调类文件取得直接接口和缺失属性。复核外层类与声明类，扩展其余五张表，逐字节核对旧数据、查询代码和展开记录。 |
+| [方法句柄分派](../scripts/boom-aot-method-dispatch.py) | 用原始分派表、方法声明和虚方法目录重建入口。验证每个方法编号、接收者约束、分派表引用和汇编尾跳转。 |
 | [对象复核](../scripts/boom-aot-metadata.py) | 对更新的组件分别汇编两次。[读取 COFF 数据和重定位](../scripts/boom-aot-tables.py)，核实类型布局、旧接收者、新回调目标和根目录，再核对完整的拟链接对象清单。 |
 
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。还需同步类加载、方法签名等数据，才能重新链接和执行。

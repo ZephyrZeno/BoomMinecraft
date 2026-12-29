@@ -221,10 +221,10 @@ def bind_storage(folder, members, *, reserve_bytes=2 << 30):
                             reserve_bytes=reserve_bytes)
 
 
-def bind_extension(folder, storage, *, reserve_bytes=2 << 30):
+def bind_extension(folder, storage, *, reserve_bytes=2 << 30, resume=None):
     extension = B._load('boom-aot-extension')
     return extension.assemble(folder, storage, materialize=materialize, streamed=streamed,
-                              reserve_bytes=reserve_bytes)
+                              reserve_bytes=reserve_bytes, resume=resume)
 
 
 def verify(machine_ref, *, members=None, storage=None, extension=None):
@@ -299,9 +299,12 @@ def verify(machine_ref, *, members=None, storage=None, extension=None):
     exports = [line[8:] for line in lines if line.startswith('/EXPORT:')]
     result = LINK.verify(plan['objects'], build['libraries'], changed, exports, checked=checked, required_owners=required)
     added = sum(len(u.get('add_imports', [])) for u in units.values()) + 1
+    definitions = sum(len(row['exports']) for group in evidence.get('runtime_tables', {}).values()
+                      for row in group.get('added_symbols', {}).values())
     require(result['verified'] and result['changed_units'] == old['changed_units'] + len(units)
             and result['references'] == old['references'] + added
-            and all(result[k] == old[k] for k in ('imports', 'libraries', 'definitions', 'objects', 'entry_object',
+            and result['definitions'] == old['definitions'] + definitions
+            and all(result[k] == old[k] for k in ('imports', 'libraries', 'objects', 'entry_object',
                                                  'export_count', 'executed', 'linked'))
             and all(result['required_owners'][k] == i for k, i in old['required_owners'].items()),
             'Unexpected whole-program metadata changes')

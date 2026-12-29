@@ -11,7 +11,7 @@ R = B._load('boom-aot-registration')
 T = B._load('boom-aot-tables')
 GUARDS = R.INC.GUARDS
 read, write, checked, artifact, require = B.read, B.write, B.checked, B.artifact, B.require
-GROUPS = ('constant-pool', 'stackwalk')
+GROUPS = ('constant-pool', 'stackwalk', 'class-queries', 'method-dispatch')
 
 
 class Context:
@@ -55,10 +55,11 @@ class Context:
                 and unit['previous'] == self.owner(role)['object'], 'Duplicate or wrong table predecessor')
         self.units[role] = unit
 
-    def pair(self, role, source, *, policy=None):
+    def pair(self, role, source, *, policy=None, exports=(), imports=()):
         unit = self.streamed(self.folder, self.assembler, role, source, self.owner(role)['object'],
                              reserve_bytes=self.reserve, policy=policy)
-        require(not unit['add_exports'] and not unit['add_imports'] and not unit['removed_imports'],
+        require(unit['add_exports'] == sorted(exports) and unit['add_imports'] == sorted(imports)
+                and not unit['removed_imports'],
                 'Unexpected symbol changes in ' + role)
         self.capture(unit)
         return unit
@@ -85,16 +86,30 @@ def roles_for(steps):
     return roles
 
 
-def assemble(folder, storage, *, materialize, streamed, reserve_bytes):
+def prefix(steps, details):
+    keys = list(steps)[:len(details)]
+    require(keys and set(keys) == details.keys() and len(keys) < len(steps),
+            'Expected a proper prefix of runtime table groups')
+    return {key: steps[key] for key in keys}
+
+
+def assemble(folder, storage, *, materialize, streamed, reserve_bytes, resume=None):
     ctx = Context(storage)
     ctx.materialize, ctx.streamed, ctx.reserve, ctx.folder = materialize, streamed, reserve_bytes, folder
     steps = groups()
     roles = roles_for(steps)
-    needed = sum(ctx.owner(role)['object']['digest']['size'] + (4 << 20) for role in roles)
+    details = {}
+    if resume is not None:
+        receipt = read(resume)
+        saved = prefix(steps, receipt['details'])
+        validate(ctx, receipt, saved)
+        details.update(receipt['details'])
+    needed = sum(ctx.owner(role)['object']['digest']['size'] + (4 << 20) for role in roles if role not in ctx.units)
     require(shutil.disk_usage(folder.parent).free >= reserve_bytes + needed, 'Insufficient space for runtime tables')
     folder.mkdir()
-    details = {}
     for key, step in steps.items():
+        if key in details:
+            continue
         directory = folder / key
         directory.mkdir()
         before = set(ctx.units)
@@ -108,21 +123,24 @@ def assemble(folder, storage, *, materialize, streamed, reserve_bytes):
                  runtime_metadata_installed=False, **B.FLAGS))
 
 
-def unchanged_symbols(unit, assembler, labels):
+def physical_symbols(unit, assembler, labels, *, exports=(), imports=()):
     """Prove physical imports and exports, including any existing stack helper."""
     names, refs = B.COFF.link_symbols(checked(unit['previous']))
-    require(set(labels) <= names, 'Unbound directory export')
+    require(set(labels) <= names and names.isdisjoint(exports) and refs.isdisjoint(imports),
+            'Unbound or previously defined directory symbol')
     if 'streamed_pair' in unit:
         pair = unit['streamed_pair']
         require(pair['assembler_sha256'] == assembler['digest']['sha256']
                 and unit['projected_sha256'] == pair['projected_sha256']
                 and unit['object']['digest']['sha256'] == pair['object_sha256'][0]
                 and pair['normalized_sha256'] == pair['paired_sha256'] == B.PAIR._normalized(checked(unit['object']))
-                and not unit['add_exports'] and not unit['add_imports'] and not unit['removed_imports'],
+                and unit['add_exports'] == sorted(exports) and unit['add_imports'] == sorted(imports)
+                and not unit['removed_imports'],
                 'Different assembly pair ' + unit['role'])
+        names, refs = names.union(exports), refs.union(imports)
     else:
         require(unit['complete_byte_stream_digest_equal'] and unit['object']['digest'] == unit['object_digest']
-                and 'policy' not in unit, 'Missing direct readonly COFF proof')
+                and 'policy' not in unit and not exports and not imports, 'Missing direct readonly COFF proof')
     if 'policy' in unit:
         require(unit['policy']['projected_sha256'] == unit['projected_sha256']
                 and GUARDS.STACK.HELPER.decode('ascii') in refs, 'Missing runtime guard')
@@ -132,9 +150,13 @@ def unchanged_symbols(unit, assembler, labels):
 def audit(extension, storage, machine_ref):
     receipt = read(extension)
     ctx = Context(storage)
-    steps = groups()
+    require(ctx.machine_ref == machine_ref, 'Wrong runtime table parent')
+    return validate(ctx, receipt, groups())
+
+
+def validate(ctx, receipt, steps):
     roles = roles_for(steps)
-    require(receipt['verified'] and receipt['source'] == storage and ctx.machine_ref == machine_ref
+    require(receipt['verified'] and receipt['source'] == ctx.source
             and receipt['namespace'] == ctx.record['namespace'] and not receipt['runtime_metadata_installed']
             and not any(receipt[k] for k in B.FLAGS) and receipt['details'].keys() == steps.keys(),
             'Unexpected runtime table generation')
@@ -146,7 +168,9 @@ def audit(extension, storage, machine_ref):
         checks[key] = step.verify(ctx, read(receipt['details'][key]))
         for role, symbols in step.SYMBOLS.items():
             unit = ctx.units[role]
-            require(required.keys().isdisjoint(symbols), 'Ambiguous runtime export')
-            changes.append(unchanged_symbols(unit, ctx.assembler, symbols))
-            required.update(dict.fromkeys(symbols, unit['object']))
+            extra = checks[key].get('added_symbols', {}).get(role, {})
+            claimed = [*symbols, *extra.get('exports', [])]
+            require(required.keys().isdisjoint(claimed), 'Ambiguous runtime export')
+            changes.append(physical_symbols(unit, ctx.assembler, symbols, **extra))
+            required.update(dict.fromkeys(claimed, unit['object']))
     return receipt, changes, required, checks

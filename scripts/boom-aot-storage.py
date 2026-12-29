@@ -78,8 +78,7 @@ def storage_models(record, members, namespace, owners, materialize):
     return models['UAIP'], models['UFST'], runtime, span
 
 
-def lexical_source(folder, role, owner, view, prior, namespace, last):
-    pool, magic, label, empty = LEXICAL[role]
+def lexical_predecessor(role, owner, view, prior, last):
     anchor = view['lexical_units'][role]
     prior_step = read(view['lexical'])[role]
     require(view['verified'] and anchor['assembly']['digest']['sha256'] == anchor['projected_sha256']
@@ -90,6 +89,12 @@ def lexical_source(folder, role, owner, view, prior, namespace, last):
     before = R.MEMBERS.lexical(role, source, prior, last)
     require(sha256(before).hexdigest() == owner['projected_sha256'],
             'Mismatched lexical table predecessor')
+    return before
+
+
+def lexical_source(folder, role, owner, view, prior, namespace, last):
+    pool, magic, label, empty = LEXICAL[role]
+    before = lexical_predecessor(role, owner, view, prior, last)
     start, end = namespace['old_type_capacity'], namespace['type_capacity']
     require(start == prior['type_capacity'] and end == start + 1, 'Expected one new callback Class')
     with tempfile.TemporaryDirectory(dir=folder, prefix='lexical-') as path:
