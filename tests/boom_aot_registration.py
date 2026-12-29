@@ -136,12 +136,18 @@ class DemandRegistration(unittest.TestCase):
             loader.assert_called_with('boom-aot-demand-stackwalk')
             loader.return_value.prepare.assert_called_with(Path('next/stackwalk'), allocation)
             stackwalk = dict(path='stackwalk.json')
+            expected['demand_stackwalk'] = stackwalk
+            loader.return_value.prepare.side_effect = [*stages, stackwalk, deferred]
+            self.assertEqual(F.analyze('observation', Path('next')), dict(expected, demand_runtime=deferred))
+            loader.assert_called_with('boom-aot-demand-runtime')
+            loader.return_value.prepare.assert_called_with(Path('next/runtime'), dict(expected, observation='observation'))
+            runtime = dict(path='runtime.json')
             for constants in (dict(path='constants.json'), deferred):
-                loader.return_value.prepare.side_effect = [*stages, stackwalk, constants]
+                loader.return_value.prepare.side_effect = [*stages, stackwalk, runtime, constants]
                 actual = F.analyze('observation', Path('next'))
-                self.assertEqual(actual, dict(expected, demand_stackwalk=stackwalk, demand_constants=constants))
+                self.assertEqual(actual, dict(expected, demand_runtime=runtime, demand_constants=constants))
                 loader.assert_called_with('boom-aot-demand-constants')
-                loader.return_value.prepare.assert_called_with(Path('next/constants'), stackwalk)
+                loader.return_value.prepare.assert_called_with(Path('next/constants'), stackwalk, runtime_ref=runtime)
 
 
 class Registration(unittest.TestCase):

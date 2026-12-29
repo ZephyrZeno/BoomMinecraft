@@ -69,11 +69,15 @@ class Context:
         return T.Object(checked(unit['object']).read_bytes())
 
     def plan(self, roles):
-        result = GUARDS.compose(self.previous, list(self.units.values()), required_roles=set(roles), additions=[])
-        result.pop('selection')
-        require(result['sites'] == self.previous['sites'] and len(result['objects']) == len(self.previous['objects']),
-                'Unexpected object or stack guard change')
-        return dict(result, verified=True)
+        return guard_plan(self.previous, list(self.units.values()), roles)
+
+
+def guard_plan(previous, units, roles):
+    result = GUARDS.compose(previous, units, required_roles=set(roles), additions=[])
+    result.pop('selection')
+    require(result['sites'] == previous['sites'] and len(result['objects']) == len(previous['objects']),
+            'Unexpected object or stack guard change')
+    return dict(result, verified=True)
 
 
 def groups(ctx):

@@ -54,7 +54,7 @@ def extend(old, prior, methods, types, epoch):
     return model, names.hexdigest()
 
 
-def trace(ctx, factory, objects, ns, previous):
+def trace_source(ctx, factory, objects, ns, previous):
     frames = factory['frames']
     unit = frames['unit']
     source, = [u for u in ctx.record['units'] if u['role'] == R.TRACE]
@@ -71,13 +71,18 @@ def trace(ctx, factory, objects, ns, previous):
             and step['detail']['original_rows'] == previous['actual_sparse_Trace_rows']
             and sha256(text.encode('ascii')).hexdigest() == unit['projected_sha256'],
             'Trace source differs from the assembled batch')
+    return text
+
+
+def trace(ctx, factory, objects, ns, previous):
+    text = trace_source(ctx, factory, objects, ns, previous)
     rows, count = W.trace_rows(text, ns['method_capacity'])
     methods = S.declarations(ns)
     require([m['id'] for m in methods] == list(range(ctx.new['method_capacity'], ns['method_capacity']))
             and rows[ctx.new['method_capacity']:] == [
                 (m['class_id'], m['frame_flags'], m['code_length'], True) for m in methods]
             and count == previous['actual_sparse_Trace_rows'] + len(methods), 'Unmatched generated trace rows')
-    return methods, count, unit['projected_sha256']
+    return methods, count, factory['frames']['unit']['projected_sha256']
 
 
 def prepare(folder, allocation_ref):

@@ -14,6 +14,8 @@ from normal_lambda_constant_pool_tail import base, pool
 E = load('boom-aot-extension')
 K = load('boom-aot-constant-pool')
 BK = load('boom-aot-demand-constants')
+BF = load('boom-aot-demand-frames')
+BR = load('boom-aot-demand-runtime')
 W = load('boom-aot-stackwalk')
 BW = load('boom-aot-demand-stackwalk')
 Q = load('boom-aot-class-queries')
@@ -210,6 +212,65 @@ class PoolBytes(unittest.TestCase):
         tail, recipe = K.CP._encode(meta, [pool(1)])
         with self.assertRaises(ValueError):
             K.rom_parts(previous, meta, tail + b'x', recipe)
+
+
+class DemandRuntime(unittest.TestCase):
+    def setUp(self):
+        self.proof = dict(promoted=dict(promoted=[dict(UID=9)]), separate={'<init>': [2], '<clinit>': [7]})
+        self.originals = {i: dict(Class=i + 1, Code_SHA256=str(i)) for i in (9, 2, 7)}
+        self.generated = [dict(methods=[dict(id=10, class_id=11, code_sha256='10')])]
+        self.rows = [dict(uid=i, class_id=i + 1, code_sha256=str(i)) for i in (2, 7, 9, 10)]
+
+    def match(self):
+        return BF.cohorts(self.proof, self.originals, self.generated, self.rows)
+
+    def test_visible_and_hidden_frames_use_distinct_sorted_ids(self):
+        self.assertEqual(self.match(), ['boom_trace_method10', 'boom_trace_method2', 'boom_trace_method7',
+                                        'boom_trace_method9'])
+
+    def test_bad_source_and_frame_order(self):
+        for change in (dict(class_id=9), dict(code_sha256='other'), dict(uid=1)):
+            saved = self.rows[0]
+            with self.assertRaises(ValueError):
+                self.rows[0] = dict(saved, **change)
+                self.match()
+            self.rows[0] = saved
+        self.rows.reverse()
+        with self.assertRaises(ValueError):
+            self.match()
+
+    def test_duplicate_special_method(self):
+        self.proof['separate']['<init>'].append(7)
+        with self.assertRaises(ValueError):
+            self.match()
+
+    def test_owner_cannot_move_or_be_replaced_twice(self):
+        obj = 'rom'
+        unit = dict(complete_COFF_equal=True, object=obj)
+        ctx = SimpleNamespace(installed={'frames': unit}, build=dict(objects=['first', obj]), previous={})
+        ctx.previous['objects'] = ['replacement', obj]
+        self.assertEqual(BR.Context.owner(ctx, 'frames'), unit)
+        for slots in ([obj, 'other'], ['first', 'replacement'], [obj, obj]):
+            ctx.previous['objects'] = slots
+            with self.assertRaises(ValueError):
+                BR.Context.owner(ctx, 'frames')
+
+    def test_constant_service_cannot_skip_runtime_replacements(self):
+        stack = dict(guards='stack-plan')
+        units = [dict(role='frames')]
+        prior, expected = dict(verified=True), dict(verified=True, objects=['new'])
+        runtime = dict(verified=True, stackwalk='stack', units=units, runtime_metadata_installed=False,
+                       guards='next', **BR.B.FLAGS)
+        data = {'stack-plan': prior, 'runtime': runtime, 'next': expected}
+        with patch.object(BK, 'read', side_effect=data.__getitem__), patch.object(
+                BK.E, 'guard_plan', return_value=expected) as compose:
+            self.assertEqual(BK.predecessor('stack', stack, 'runtime'), expected)
+            compose.assert_called_once_with(prior, units, ['frames'])
+            with self.assertRaises(ValueError):
+                BK.predecessor('different', stack, 'runtime')
+            data['next'] = prior
+            with self.assertRaises(ValueError):
+                BK.predecessor('stack', stack, 'runtime')
 
 
 class BatchFrames(unittest.TestCase):

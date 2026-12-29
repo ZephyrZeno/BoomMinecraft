@@ -335,12 +335,15 @@ def analyze(receipt, output):
             return result
         stage = B._load('boom-aot-demand-roots').prepare(output / 'roots', receipt, proposal)
         result = dict(result, demand_roots=stage)
-        for name in ('types', 'receivers', 'members', 'allocation', 'stackwalk', 'constants'):
+        for name in ('types', 'receivers', 'members', 'allocation', 'stackwalk', 'runtime'):
             if not stage or 'path' not in stage:
-                break
-            argument = dict(result, observation=receipt) if name == 'members' else stage
+                return result
+            argument = dict(result, observation=receipt) if name in ('members', 'runtime') else stage
             stage = B._load('boom-aot-demand-' + name).prepare(output / name, argument)
             result['demand_' + name] = stage
+        if stage and 'path' in stage:
+            pools = B._load('boom-aot-demand-constants')
+            result['demand_constants'] = pools.prepare(output / 'constants', result['demand_stackwalk'], runtime_ref=stage)
         return result
     if result['status'] != 'symbols_verified':
         return result

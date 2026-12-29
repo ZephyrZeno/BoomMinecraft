@@ -99,11 +99,25 @@ def check_service(unit, assembler, before, after):
                     E.T.Object(checked(unit['object']).read_bytes()), before, after)
 
 
+def predecessor(stack_ref, stack, runtime_ref):
+    previous = read(stack['guards'])
+    if runtime_ref is None:
+        return previous
+    runtime = read(runtime_ref)
+    units = runtime['units']
+    require(runtime['verified'] and runtime['stackwalk'] == stack_ref and units
+            and not runtime['runtime_metadata_installed'] and not any(runtime[k] for k in B.FLAGS),
+            'Different runtime batch before constant pools')
+    plan = E.guard_plan(previous, units, [unit['role'] for unit in units])
+    require(plan == read(runtime['guards']), 'Reordered or changed runtime batch')
+    return plan
+
+
 def materialize(folder, constants_ref, *, reserve_bytes=1 << 30):
     """Create the combined object and guard plan together in the link workspace."""
     proof = read(constants_ref)
     stack = read(proof['stackwalk'])
-    previous = read(stack['guards'])
+    previous = predecessor(proof['stackwalk'], stack, proof.get('runtime'))
     service, parent = proof['service'], proof['parent_object']
     require(proof['verified'] and stack['verified'] and previous['verified']
             and not proof['runtime_metadata_installed'] and not any(proof[k] for k in B.FLAGS)
@@ -136,7 +150,7 @@ def materialize(folder, constants_ref, *, reserve_bytes=1 << 30):
                  **B.FLAGS))
 
 
-def prepare(folder, stack_ref):
+def prepare(folder, stack_ref, *, runtime_ref=None):
     stack = read(stack_ref)
     allocation = read(stack['allocation'])
     members = read(allocation['members'])
@@ -148,7 +162,7 @@ def prepare(folder, stack_ref):
     latest = read(extension['details']['constant-pool'])
     proposal = read(roots['proposal'])
     factory = read(proposal['factory'])
-    previous = read(stack['guards'])
+    previous = predecessor(stack_ref, stack, runtime_ref)
     require(all(item['verified'] for item in (stack, allocation, members, receivers, roots, build, audit, extension,
                                               latest, proposal, factory, previous))
             and not any(item[k] for item in (stack, allocation, members, roots, proposal) for k in B.FLAGS)
@@ -191,7 +205,7 @@ def prepare(folder, stack_ref):
     service = dict(service, policy=policy, raw_assembly=R.save_bytes(folder / 'pool.asm', raw),
                    assembly=R.save_bytes(folder / 'guarded.asm', data))
     check_service(service, ctx.assembler, before, meta)
-    proof = dict(verified=True, stackwalk=stack_ref, previous=extension['details']['constant-pool'],
+    proof = dict(verified=True, stackwalk=stack_ref, runtime=runtime_ref, previous=extension['details']['constant-pool'],
                  source_ROM=before, derived_ROM=meta, assembler=ctx.assembler, service=service, change=change,
                  recipe=write(folder / 'append.json', recipe), tail=R.save_bytes(folder / 'constants.bin', tail),
                  parent_object=parent, rom_digest=K.parts_digest(parts), runtime_metadata_installed=False, **B.FLAGS)

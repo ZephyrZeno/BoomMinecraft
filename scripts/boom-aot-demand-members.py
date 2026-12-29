@@ -45,7 +45,7 @@ def original_procedures(methods, units, selection, pack):
     return ordinary, procedures, special
 
 
-def selected_methods(files, inventory, feedback, build, record, proposal, factory):
+def checkpoint_methods(files, inventory, feedback, build, proposal):
     inputs = feedback['inputs']
     checkpoint = read(feedback['checkpoint'])
     state = checkpoint['key']
@@ -64,6 +64,11 @@ def selected_methods(files, inventory, feedback, build, record, proposal, factor
         require(not replay['failed_methods'], 'Incomplete original Code replay')
         methods.extend(replay['original_methods'])
         units.extend(paired['units'])
+    return methods, units
+
+
+def selected_methods(files, inventory, feedback, build, record, proposal, factory):
+    methods, units = checkpoint_methods(files, inventory, feedback, build, proposal)
     before = R.Q.PATCH.restore(read(record['selection']), read=lambda ref: R.Q.PATCH.restore(read(ref), read=read))
     dispatch = read(factory['dispatch'])
     init = read(factory['initializers'])
