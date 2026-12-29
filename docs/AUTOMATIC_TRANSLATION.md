@@ -90,6 +90,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 `demand_stackwalk` 保存[栈帧与追踪记录](../scripts/boom-aot-demand-stackwalk.py)。方法编号表和稀疏追踪表分别计数。通过原有记录恢复字符串偏移，按生成类中的方法顺序追加帧，核对名称、描述符、可见性和代码长度。栈遍历服务与只读池须使用同一份追踪记录，汇编对象中只允许相应容量和版本字段改变。
 
+`demand_constants` 保存[常量池增量](../scripts/boom-aot-demand-constants.py)和配对后的汇编服务。各类在自己的宿主加载器中解析描述符和 `CONSTANT_Class`。绑定私有方法时，捕获的 `int` 需要独立的基本类型编号，只有引用参数参与加载器核对。生成时用原对象和新增数据在内存中还原完整对象。`materialize` 可在链接工作目录中写出只读对象，检查摘要和符号后同时替换常量池及其读取服务。单独的增量回执不能用作完整链接方案。
+
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
 开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。不同阶段的缺口应分开看。

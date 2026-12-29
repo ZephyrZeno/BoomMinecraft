@@ -13,6 +13,7 @@ from normal_lambda_constant_pool_tail import base, pool
 
 E = load('boom-aot-extension')
 K = load('boom-aot-constant-pool')
+BK = load('boom-aot-demand-constants')
 W = load('boom-aot-stackwalk')
 BW = load('boom-aot-demand-stackwalk')
 Q = load('boom-aot-class-queries')
@@ -116,6 +117,43 @@ class ClassStorage(unittest.TestCase):
         self.states[0]['fields'][0]['access'] = 1
         with self.assertRaises(ValueError):
             CS.layout(self.states)
+
+
+class DemandConstants(unittest.TestCase):
+    def test_descriptor_only_types_and_self_reference(self):
+        plan = dict(host=dict(name='pkg/Host'), generated_name='pkg/Host$$Lambda',
+                    captures=['Lpkg/Host;', 'I', '[Lpkg/Value;'], sam_arguments=[], sam_result='V',
+                    instantiated_arguments=[], instantiated_result='V',
+                    implementation_arguments=['Lpkg/Host;', 'I', '[Lpkg/Value;'], implementation_result='V')
+        names = {'pkg/Host', plan['generated_name'], 'java/lang/Runnable', '[I'}
+        self.assertEqual(BK.descriptors(plan, names),
+                         ['I', 'Ljava/lang/Object;', 'Ljava/lang/Runnable;', 'Lpkg/Host;', 'V', '[I', '[Lpkg/Value;'])
+
+    def test_restore_requires_both_digest_and_dimensions(self):
+        previous, meta = base()
+        tail, recipe = K.CP._encode(meta, [pool(1), pool(2)])
+        parts, new = K.rom_parts(previous, meta, tail, recipe)
+        proof = dict(source_ROM=meta, parent_object='parent', derived_ROM=new,
+                     tail='tail', recipe='recipe', rom_digest=K.parts_digest(parts))
+        fixtures = {'parent': previous, 'tail': tail}
+        with patch.object(BK, 'checked', side_effect=lambda name: SimpleNamespace(read_bytes=lambda: fixtures[name])), \
+                patch.object(BK, 'read', return_value=recipe):
+            self.assertEqual(list(BK.restore(proof, 'parent')), list(parts))
+            for change in (dict(derived_ROM=meta), dict(rom_digest={}), dict(parent_object='other')):
+                with self.assertRaises(ValueError):
+                    BK.restore(dict(proof, **change), 'parent')
+            fixtures['tail'] = tail[:-1] + bytes([tail[-1] ^ 1])
+            with self.assertRaises(ValueError):
+                BK.restore(proof, 'parent')
+
+    def test_wrong_service_capacity_rejected_before_file_creation(self):
+        proof = dict(verified=True, runtime_metadata_installed=False, stackwalk='stack',
+                     service=dict(role=K.SERVICE, previous='before'), parent_object='rom',
+                     derived_ROM=dict(type_capacity=3), **E.B.FLAGS)
+        items = dict(proof=proof, stack=dict(verified=True, types=4, guards='guards'),
+                     guards=dict(verified=True, objects=['before', 'rom']))
+        with patch.object(BK, 'read', side_effect=items.__getitem__), self.assertRaisesRegex(ValueError, 'Detached'):
+            BK.materialize(None, 'proof')
 
 
 class PoolBytes(unittest.TestCase):

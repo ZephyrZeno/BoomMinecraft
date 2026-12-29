@@ -129,13 +129,19 @@ class DemandRegistration(unittest.TestCase):
             loader.assert_called_with('boom-aot-demand-allocation')
             loader.return_value.prepare.assert_called_with(Path('next/allocation'), members)
             allocation = dict(path='allocation.json')
-            for stackwalk in (dict(path='stackwalk.json'), deferred):
-                loader.return_value.prepare.side_effect = [roots, types, receivers, members, allocation, stackwalk]
+            stages = [roots, types, receivers, members, allocation]
+            expected = dict(stage, demand_members=members, demand_allocation=allocation)
+            loader.return_value.prepare.side_effect = [*stages, deferred]
+            self.assertEqual(F.analyze('observation', Path('next')), dict(expected, demand_stackwalk=deferred))
+            loader.assert_called_with('boom-aot-demand-stackwalk')
+            loader.return_value.prepare.assert_called_with(Path('next/stackwalk'), allocation)
+            stackwalk = dict(path='stackwalk.json')
+            for constants in (dict(path='constants.json'), deferred):
+                loader.return_value.prepare.side_effect = [*stages, stackwalk, constants]
                 actual = F.analyze('observation', Path('next'))
-                self.assertEqual(actual, dict(stage, demand_members=members, demand_allocation=allocation,
-                                              demand_stackwalk=stackwalk))
-                loader.assert_called_with('boom-aot-demand-stackwalk')
-                loader.return_value.prepare.assert_called_with(Path('next/stackwalk'), allocation)
+                self.assertEqual(actual, dict(expected, demand_stackwalk=stackwalk, demand_constants=constants))
+                loader.assert_called_with('boom-aot-demand-constants')
+                loader.return_value.prepare.assert_called_with(Path('next/constants'), stackwalk)
 
 
 class Registration(unittest.TestCase):

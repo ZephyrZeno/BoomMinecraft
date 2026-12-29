@@ -66,6 +66,61 @@ def repeated_interface():
     return record, bindings, normal
 
 
+class PrivateIntCapture(unittest.TestCase):
+    def setUp(self):
+        from original_captured_factories import bound_transformer
+
+        p = bound_transformer()
+        host = 'Lp/Host;'
+        captures = [host, OBJECT, 'I', OBJECT]
+        p.update(captures=captures, capture_layout=META.CAPTURED.BASE.F.F.EXACT.capture_layout(captures),
+                 interface=dict(name='java/lang/Runnable', class_id=4), sam_name='run', sam_descriptor='()V',
+                 object_overrides=[], factory_descriptor='(' + ''.join(captures) + ')Ljava/lang/Runnable;',
+                 sam_arguments=[], instantiated_arguments=[], sam_result='V', instantiated_result='V',
+                 instantiated_descriptor='()V', implementation_arguments=captures, implementation_result='V',
+                 generated_name='p/Host$$Callback')
+        p['invocation'].update(declared_arguments=captures[1:], effective_arguments=captures)
+        for key in ('implementation', 'implementation_member'):
+            p[key]['descriptor'] = '(' + ''.join(captures[1:]) + ')V'
+        ids = {host: 2, OBJECT: 1, 'I': 7}
+        p['reference_loader_constraints'] = [dict(descriptor=d, host_type_id=ids[d], declaring_loader_type_id=ids[d])
+                                             for d in captures if d != 'I']
+        layout = META.M.capture_layout(p)
+        layout['fields'] = [dict(field, id=20 + i) for i, field in enumerate(layout['fields'])]
+        signatures = [('<init>', '(' + ''.join(captures) + ')V'), ('$capture', p['factory_descriptor']), ('run', '()V')]
+        methods = [dict(class_id=10, id=i, name=name, descriptor=desc)
+                   for i, (name, desc) in enumerate(signatures, 30)]
+        self.record = dict(type_id=10, class_id=10, contract=p, methods=methods, layout=layout,
+                           object_constructor=dict(class_id=1))
+        self.bindings = {p['generated_name']: 10, 'java/lang/Object': 1, 'java/lang/Runnable': 4, 'p/Host': 2}
+        self.normal = dict(per_record={'10': dict(host_type_id=2, interface_type_id=4, type_ids=ids)},
+                           original_classes=[dict(name='java/lang/Object', type_id=1), dict(name='p/Host', type_id=2)],
+                           original_array_types=[])
+
+    def test_integer_has_no_loader_constraint(self):
+        self.assertEqual(META.check_bindings(self.record, self.bindings, self.normal), self.bindings)
+
+    def test_missing_or_aliased_integer_rejected(self):
+        for value in (None, 1, 2, 4, 10, True, -1):
+            normal = deepcopy(self.normal)
+            normal['per_record']['10']['type_ids']['I'] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'scalar'):
+                META.check_bindings(self.record, self.bindings, normal)
+
+    def test_repeated_references_keep_all_loader_checks(self):
+        for change in ('extra', 'missing', 'different_loader'):
+            record = deepcopy(self.record)
+            constraints = record['contract']['reference_loader_constraints']
+            if change == 'extra':
+                constraints.insert(2, dict(descriptor='I', host_type_id=7, declaring_loader_type_id=7))
+            elif change == 'missing':
+                constraints.pop()
+            else:
+                constraints[-1]['declaring_loader_type_id'] = 8
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'loader'):
+                META.check_bindings(record, self.bindings, self.normal)
+
+
 class ObjectMapperMetadata(unittest.TestCase):
     def setUp(self):
         from original_array_int_function import BINDINGS, ELEMENT, object_mapper

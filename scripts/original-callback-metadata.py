@@ -238,7 +238,10 @@ def check_bindings(record, bindings, normal):
             ident = types.get(descriptor)
             require(type(ident) is int and ident >= 0 and ident in original.get(descriptor, ()),
                     'Missing original ToIntFunction argument type')
-    if (integer or unboxing or int_constructor or to_int or virtual or private_scalar or factory
+    # A private receiver can capture an int between two references. Only the
+    # reference positions contribute constraints in the declaring loader.
+    bound_int = 'I' in plan['captures'] and CAPTURED.bound_function_or_action(plan)
+    if (integer or unboxing or int_constructor or to_int or virtual or private_scalar or factory or bound_int
             or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'D', 'I', 'J', 'Z'}
         if integer:
@@ -276,7 +279,7 @@ def check_bindings(record, bindings, normal):
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
-        if factory or private_scalar or integer or unboxing or int_constructor:
+        if factory or private_scalar or integer or unboxing or int_constructor or bound_int:
             descriptors = [t for t in descriptors if M.C.reference(t)]
         if M.C.reference(plan['implementation_result']):
             descriptors.append(plan['implementation_result'])

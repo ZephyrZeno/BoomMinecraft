@@ -335,7 +335,7 @@ def analyze(receipt, output):
             return result
         stage = B._load('boom-aot-demand-roots').prepare(output / 'roots', receipt, proposal)
         result = dict(result, demand_roots=stage)
-        for name in ('types', 'receivers', 'members', 'allocation', 'stackwalk'):
+        for name in ('types', 'receivers', 'members', 'allocation', 'stackwalk', 'constants'):
             if not stage or 'path' not in stage:
                 break
             argument = dict(result, observation=receipt) if name == 'members' else stage
