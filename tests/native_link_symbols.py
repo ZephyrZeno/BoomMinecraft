@@ -1,6 +1,7 @@
 """Whole-link symbol checks against small AMD64 objects and import archives."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import json
 import struct
 import tempfile
 import unittest
@@ -258,7 +259,8 @@ class NativeLink(unittest.TestCase):
         Path(self.code['path']).write_bytes(b'changed')
         self.assertRaisesRegex(ValueError, 'Artifact changed', self.verify)
 
-    def prepare(self, *, extra=(), old_object=None, output='new.exe', previous=None, export='boom_m4'):
+    def prepare(self, *, extra=(), old_object=None, output='new.exe', previous=None, export='boom_m4',
+                transition=None):
         def quote(path):
             return '"' + str(path) + '"'
 
@@ -276,11 +278,72 @@ class NativeLink(unittest.TestCase):
         parent = dict(verified=True, objects=prior, current_link_map=dict(path=str(self.root / 'old.map')),
                       EXE=dict(path=str(self.root / 'old.exe')), link_response=response,
                       guard_plan='guard', export_count=1)
+        if transition is not None:
+            parent = transition(parent)
         guards = dict(verified=True, previous_plan='guard', objects=self.objects, protected_units=[self.unit])
         if old_object:
             prior[0] = old_object
         return LINK.prepare(parent, guards, self.libs, self.root / output,
                             checked=lambda r: LINK.COFF.artifact(self.root, r), required_owners=self.owners)
+
+    def runtime_update(self, original, **changes):
+        original.update(EXE=self.write('old.exe', b'program'), runtime=self.write('old.dll', b'original'))
+        origin = self.write('original.json', json.dumps(original).encode())
+        live = self.write('live.exe', b'program')
+        copy = self.write('live.dll', b'updated')
+        proof = dict(verified=True, original_build=origin, previous_runtime=original['runtime'],
+                     identical_game_image=live, runtime=copy, bindings_replayed=True)
+        proof.update(changes)
+        return dict(original, original_link=origin, EXE=live, runtime=self.write('new.dll', b'updated'),
+                    runtime_copy=copy, runtime_transition=self.write('transition.json', json.dumps(proof).encode()))
+
+    def test_runtime_update_preserves_original_response(self):
+        self.assertEqual(self.prepare(), self.prepare(transition=self.runtime_update))
+
+    def test_runtime_update_requires_both_receipts(self):
+        for key in ('original_link', 'runtime_transition'):
+            def incomplete(parent):
+                current = self.runtime_update(parent)
+                del current[key]
+                return current
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'Incomplete runtime transition'):
+                self.prepare(transition=incomplete)
+
+    def test_runtime_update_rejects_different_dll_copy(self):
+        def changed(parent):
+            return dict(self.runtime_update(parent), runtime=self.write('other.dll', b'different'))
+        self.assertRaisesRegex(ValueError, 'runtime transition', self.prepare, transition=changed)
+
+    def test_runtime_update_protects_both_executables(self):
+        for name in ('old.exe', 'live.exe'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Separate executable'):
+                self.prepare(transition=self.runtime_update, output=name)
+
+    def test_runtime_update_requires_original_and_replayed_bindings(self):
+        for change in (dict(bindings_replayed=False), dict(verified=False), dict(original_build=self.entry),
+                       dict(identical_game_image=self.entry), dict(previous_runtime=self.api), dict(runtime=self.api)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'runtime transition'):
+                self.prepare(transition=lambda p: self.runtime_update(p, **change))
+
+    def test_runtime_update_rejects_different_link_inputs(self):
+        for key in ('objects', 'link_response', 'current_link_map', 'export_count', 'map_projection'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'changed the original link'):
+                self.prepare(transition=lambda p: dict(self.runtime_update(p), **{key: [] if key == 'objects' else 2}))
+
+    def test_runtime_update_rechecks_live_files(self):
+        for key in ('EXE', 'runtime', 'runtime_copy', 'runtime_transition', 'original_link'):
+            def changed(parent):
+                current = self.runtime_update(parent)
+                Path(current[key]['path']).write_bytes(b'changed')
+                return current
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'Artifact changed'):
+                self.prepare(transition=changed)
+
+    def test_runtime_update_rejects_rebound_executable(self):
+        def changed(original):
+            live = self.write('other.exe', b'different')
+            return dict(self.runtime_update(original, identical_game_image=live), EXE=live)
+        self.assertRaisesRegex(ValueError, 'Different executable', self.prepare, transition=changed)
 
     def test_response_adds_method_before_last_helper_and_preserves_the_library(self):
         text, report = self.prepare()

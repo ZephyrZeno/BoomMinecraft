@@ -1853,7 +1853,7 @@ def compile_entry(sources, selection, runs, owner, assembly, read_class, *, comp
     route = prepare(sources, selection, runs, owner, assembly, read_class, argc=argc,
                     max_methods=max_methods, namespace=namespace)
     package_batch = None
-    if route['kind'] == 'bound-package-factory':
+    if route['kind'] in ('bound-package-factory', 'package-instance-factory'):
         package_batch = route['request']
     elif route['kind'] in ('unbound-binary-operator', 'unbound-binary-operator-factory'):
         declaration = route['stop']['factories'][0]['contract']['implementation_member']

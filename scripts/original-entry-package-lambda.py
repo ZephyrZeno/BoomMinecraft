@@ -17,6 +17,16 @@ PACKAGE, SHARED = RUNTIME.PACKAGE, RUNTIME.PUBLIC.F
 require = ENTRY.require
 
 
+def _initializer_caller(raw, host, row):
+    if row['name'] == '<clinit>':
+        return row['descriptor'] == '()V'
+    # javac can move a reference into a private static synthetic lambda
+    # body. Its name need not survive obfuscation. The exact failure UID,
+    # PC and caller bytes are checked separately before admitting a site.
+    method = raw.methods[host['method_ids'].index(row['method'])]
+    return not row['name'].startswith('<') and method['access'] & 0x150f == 0x100a
+
+
 def matches(sources, host, cp, *, bound=False):
     """Identify same-package REF_invokeVirtual candidates before checking module access."""
     raw = sources.raw(host)
@@ -40,7 +50,7 @@ def matches(sources, host, cp, *, bound=False):
         eligible = not member['access'] & 0x50b or PACKAGE.bound_public_member(cls['access'], member['access'])
         return eligible and entry['descriptor'].startswith('(L')
     return not member['access'] & 0x50b and any(
-        row['name'] == '<clinit>' for row in SHARED.occurrences(sources, host, cp))
+        _initializer_caller(raw, host, row) for row in SHARED.occurrences(sources, host, cp))
 
 
 def _callers(sources, selection, host, contract, uid, pc):
@@ -56,7 +66,7 @@ def _callers(sources, selection, host, contract, uid, pc):
                 'Missing or changed original factory caller')
         if (row['method'], row['pc']) == (uid, pc):
             hits.append(row)
-    require(len(hits) == 1 and hits[0]['name'] == '<clinit>' and hits[0]['descriptor'] == '()V',
+    require(len(hits) == 1 and _initializer_caller(sources.raw(host), host, hits[0]),
             'Expected the stopped initializer instruction')
     return rows
 

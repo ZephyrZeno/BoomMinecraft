@@ -199,6 +199,41 @@ class PackageEntry(unittest.TestCase):
             run['observation']['class_failures']['rows'][0]['UID'] = self.peer
         self.assertRaises(ValueError, self.prepare)
 
+    def test_helper_routes_protected_reference_and_overrides_together(self):
+        self.configure(factory_access=0x100a, target_access=4, override=True)
+        with patch.object(AUTO.ENTRY.DIAG.REPLAY, '_compile_rows', return_value={}) as compiler:
+            compiled = self.compile_bound()
+        compiler.assert_called_once()
+        self.assertEqual(compiled['route']['kind'], 'package-instance-factory')
+        self.assertEqual(compiled['route']['stop']['site']['UID'], self.caller)
+        self.assertEqual(compiled['batch']['implementation_ids'], [self.target])
+        self.assertEqual(compiled['batch']['override_ids'], [self.child['method_ids'][0]])
+        self.assertEqual(compiler.call_args.args[0], compiled['batch']['compiler_requests'])
+        self.assertEqual(compiled['compilation']['compiler_invocations'], 1)
+        self.assertFalse(compiled['compilation']['implementation_observed'])
+        self.assertFalse(compiled['compilation']['factories_installed'])
+
+    def test_helper_requires_private_static_synthetic_method(self):
+        for flags in (9, 10, 0x1002, 0x1008, 0x1009, 0x100c):
+            with self.subTest(flags=flags):
+                self.configure(factory_access=flags)
+                self.assertFalse(M.matches(self.sources, self.sources.host, self.sources.constant))
+                self.assertRaises(ValueError, self.prepare)
+
+    def test_helper_requires_exact_instruction(self):
+        self.configure(factory_access=0x100a)
+        for run in self.runs.values():
+            run['observation']['class_failures']['rows'][0]['PC'] = 1
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_helper_rechecks_runtime_module(self):
+        self.configure(factory_access=0x100a, target_access=4, target_module=9)
+        self.assertRaises(ValueError, self.prepare)
+
+    def test_helper_preserves_public_method_route(self):
+        self.configure(factory_access=0x100a, target_access=1)
+        self.assertFalse(M.matches(self.sources, self.sources.host, self.sources.constant))
+
     def bound_factory(self, *, target_access=4, **kwargs):
         self.configure(bound=True, target_access=target_access, **kwargs)
         # Failure belongs to a different class. The factory starts after aload_0.

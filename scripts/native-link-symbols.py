@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from hashlib import file_digest, sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
+import json
 from pathlib import Path
 import re
 import struct
@@ -153,6 +154,34 @@ def _map_output(parent):
     return str(retained.parent / projection['scratch'] / retained.name)
 
 
+def _response_parent(parent, checked):
+    """Recover the original /OUT and /MAP pair after a verified runtime-only update."""
+    if 'original_link' not in parent and 'runtime_transition' not in parent:
+        return parent
+    require(parent.get('original_link') and parent.get('runtime_transition'),
+            'Incomplete runtime transition')
+    original = json.loads(checked(parent['original_link']).read_bytes())
+    transition = json.loads(checked(parent['runtime_transition']).read_bytes())
+    require(original['verified'] and 'original_link' not in original and 'runtime_transition' not in original
+            and transition['verified'] and transition['bindings_replayed'] is True
+            and transition['original_build'] == parent['original_link']
+            and transition['previous_runtime'] == original['runtime']
+            and transition['identical_game_image'] == parent['EXE']
+            and transition['runtime'] == parent['runtime_copy']
+            and original['EXE']['digest'] == parent['EXE']['digest']
+            and parent['runtime']['digest'] == parent['runtime_copy']['digest'],
+            'Different executable or runtime transition')
+    # Only the executable location, DLL and their evidence may change. In
+    # particular, never substitute a different MAP, response or object order.
+    mutable = {'EXE', 'runtime', 'runtime_copy', 'inputs', 'original_link', 'runtime_transition'}
+    require({k: v for k, v in original.items() if k not in mutable}
+            == {k: v for k, v in parent.items() if k not in mutable},
+            'Runtime update changed the original link')
+    for key in ('EXE', 'runtime', 'runtime_copy'):
+        checked(parent[key])
+    return original
+
+
 def prepare(parent, guarded, libraries, output, *, checked, required_owners):
     """Rebuild a verified native response without moving libraries or the last stack helper.
 
@@ -162,6 +191,7 @@ def prepare(parent, guarded, libraries, output, *, checked, required_owners):
     """
     require(parent['verified'] and guarded['verified'] and guarded['previous_plan'] == parent['guard_plan'],
             'Different native stack guard parent')
+    linked = _response_parent(parent, checked)
     prior, objects = parent['objects'], guarded['objects']
     units = guarded['protected_units']
     require(prior and objects and prior[-1] == objects[-1], 'Different final stack helper')
@@ -178,8 +208,9 @@ def prepare(parent, guarded, libraries, output, *, checked, required_owners):
     updated = [replaced.get(ref['path'], ref) for ref in prior[:-1]] + added + prior[-1:]
     require(objects == updated, 'Unexpected protected object sequence')
     output = Path(output)
-    old_output, old_map = parent['EXE']['path'], parent['current_link_map']['path']
-    require(output.suffix == '.exe' and output.resolve() != Path(old_output).resolve()
+    old_output, old_map = linked['EXE']['path'], linked['current_link_map']['path']
+    require(output.suffix == '.exe' and output.resolve() not in
+            {Path(old_output).resolve(), Path(parent['EXE']['path']).resolve()}
             and output.with_suffix('.map').resolve() != Path(old_map).resolve(),
             'Separate executable and map paths required')
 
@@ -191,7 +222,7 @@ def prepare(parent, guarded, libraries, output, *, checked, required_owners):
     lines = raw[:-1].split('\n')
     prefix = [*LINK.PREFIXES['native'], *LINK.native_manifest_options()]
     require(lines[:len(prefix)+1] == prefix + ['/OUT:' + quote(old_output)]
-            and lines[-1] == '/MAP:' + quote(_map_output(parent)), 'Different native response boundaries')
+            and lines[-1] == '/MAP:' + quote(_map_output(linked)), 'Different native response boundaries')
     result = prefix + ['/OUT:' + quote(output)]
     exports, flags = [], []
     index = lib = 0

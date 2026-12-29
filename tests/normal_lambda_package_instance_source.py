@@ -28,7 +28,8 @@ PRIVATE = load('package_lambda_unchanged_private_API', ROOT / 'scripts/normal-la
 
 
 def classfile(name, access, methods, *, target=None, target_name='clear',
-              handle_kind=5, bound=False, annotation=None, shared=False, initializer_only=False, extra_reference=False):
+              handle_kind=5, bound=False, annotation=None, shared=False, initializer_only=False, extra_reference=False,
+              factory_access=9):
     """Encode small input Classes, including a real metafactory CP/attribute."""
     pool = API.C.Pool()
     this, parent = pool.cls(name), pool.cls('java/lang/Object')
@@ -50,7 +51,7 @@ def classfile(name, access, methods, *, target=None, target_name='clear',
         body = (b'\x2a' if bound else b'') + b'\xba' + struct.pack('>H', constant) + b'\0\0\xb0'
         methods = list(methods)
         if not initializer_only:
-            methods.append(('factory', factory, 9, body))
+            methods.append(('factory', factory, factory_access, body))
         if shared or initializer_only:
             init = body[:-1] + b'\x57'
             if extra_reference:
@@ -77,7 +78,8 @@ class FixtureSources:
     def __init__(self, directory, *, host_name='fixture/Host', target_name='fixture/Base',
                  target_access=0, target_loader='bootstrap', target_module=7, host_module=7,
                  target_class_access=0x21, interface_access=0x601, interface_module=None,
-                 handle_kind=5, bound=False, annotation=None, shared=False, initializer_only=False, extra_reference=False):
+                 handle_kind=5, bound=False, annotation=None, shared=False, initializer_only=False, extra_reference=False,
+                 factory_access=9):
         self.root = directory
         self.classes, self.parsed, blobs = [], {}, {}
         self.names, self.types = {}, {}
@@ -86,7 +88,8 @@ class FixtureSources:
         def add(name, access, methods, *, loader='bootstrap', source_id='fixture', target=None):
             blob, constant = classfile(name, access, methods, target=target,
                 handle_kind=handle_kind, bound=bound, shared=shared, initializer_only=initializer_only,
-                extra_reference=extra_reference, annotation=annotation if name == target_name else None)
+                extra_reference=extra_reference, factory_access=factory_access,
+                annotation=annotation if name == target_name else None)
             ident = len(self.classes)
             raw = API.I.Source(blob)
             row = dict(id=ident, name=name, access=access, method_ids=list(range(100 + 10 * ident, 100 + 10 * ident + len(raw.methods))),
