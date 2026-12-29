@@ -94,8 +94,9 @@ def confirm_retirement(role, names, methods, model):
             require(role == ORDINARY and not model, 'Unexpected diagnostic model')
 
 
-def selection_patch(record, methods, procedures, retired, classes):
-    previous = read(record['selection'])
+def selection_patch(record, methods, procedures, retired, classes, *, previous=None):
+    if previous is None:
+        previous = read(record['selection'])
     updates = {}
     roots = []
     for uid, method in sorted(methods.items()):

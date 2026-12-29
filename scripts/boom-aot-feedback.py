@@ -4,6 +4,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import zipfile
 
@@ -325,6 +326,23 @@ def consumer_factory(output, build, inventory, runtime, sources, selection, stop
 
 
 def analyze(receipt, output):
+    """Release the replay catalog before deriving the physical runtime from the verified increment."""
+    result = analyze_methods(receipt, output)
+    if result['status'] != 'symbols_verified':
+        return result
+    # Leave the same reserve as streamed assembly, plus space for the restored runtime sources.
+    if shutil.disk_usage(output).free < 3 << 30:
+        return dict(result, metadata_deferred='disk_space')
+    metadata = B._load('boom-aot-metadata')
+    registration = metadata.R.prepare(output / 'registration', receipt, result['increment'],
+                                      result['factory'], result['methods'], result['dispatch'])
+    machine = metadata.assemble(output / 'metadata', registration)
+    checks = metadata.verify(machine)
+    return dict(result, status='metadata_verified', registration=registration, metadata=machine,
+                metadata_checks=write(output / 'metadata-checks.json', checks))
+
+
+def analyze_methods(receipt, output):
     observation = read(receipt)
     build = read(observation['actual_build'])
     execution = read(observation['execution'])

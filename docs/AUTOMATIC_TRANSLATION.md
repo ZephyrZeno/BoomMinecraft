@@ -53,8 +53,10 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 | [启动](../scripts/boom-aot-entry.py) | `entry/execution.json` 记录真实进程。`process.json` 在后续分析前写入，保留超时、退出码和原始诊断。 |
 | [停点分析](../scripts/boom-aot-feedback.py) | 对可核验的退出码 86，结合首条诊断、主线程状态和类初始化失败链定位原始字节码。对支持的 Lambda 工厂重新提交实现及依赖，校验原始 Code、完整接收者集合和独立汇编的对象。 |
 | [增量校验](../scripts/boom-aot-increment.py) | 对本次支持的无捕获静态 `Consumer`，构造独立的类型和方法记录、栈保护及跟踪表。核对每个替换入口及所有保留对象，在 `next/increment.json` 中记录结果。 |
+| [运行时登记](../scripts/boom-aot-registration.py) | 从已核验的父映像恢复类型、成员、分派和垃圾回收根。为回调分配新编号，生成可还原的汇编修改，保留已有过程。 |
+| [对象复核](../scripts/boom-aot-metadata.py) | 对更新的组件分别汇编两次。[读取 COFF 数据和重定位](../scripts/boom-aot-tables.py)，核实类型布局、旧接收者、新回调目标和根目录，再核对完整的拟链接对象清单。 |
 
-`feedback.json` 中的 `symbols_verified` 只表示下一批对象通过了全量符号校验。新类型、分派表及持久根还需接入运行时，随后才能重新链接和执行。当前没有自动反复启动或跳过未实现代码的路径。
+`feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护和根目录的验证结果。候选仍与已执行的映像分开保存，后续需同步其余运行时表、链接并再次执行。
 
 ## 服务端方法批量翻译
 
