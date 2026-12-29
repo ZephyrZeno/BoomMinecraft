@@ -12,12 +12,12 @@ BoomAOT 将 Java 字节码提前编译为 x86-64 汇编。目标是在启动时�
 
 | 部分 | 状态 |
 | --- | --- |
-| 自研编译链与汇编运行时 | 已执行部分真实原版代码，持续补齐启动依赖 |
+| 自研编译链与汇编运行时 | BoomAOT 已在无账号测试中进入原版服务端 `Main`，仍有启动依赖待接入 |
 | 完整原版启动与世界创建 | 尚未完成 |
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 完整原版完成后，计划适配 Fabric、NeoForge 等加载器 |
 
-[批量翻译](docs/AUTOMATIC_TRANSLATION.md)已覆盖原版服务端全部带字节码的方法。[最近一次无账号启动](docs/MBEAN_CONSTRUCTOR_LAUNCH.md)停在洞穴藤蔓亮度回调的创建处。
+[批量翻译与自动适配](docs/AUTOMATIC_TRANSLATION.md) · [原生启动验证记录](docs/MBEAN_CONSTRUCTOR_LAUNCH.md)
 
 ## 文档
 

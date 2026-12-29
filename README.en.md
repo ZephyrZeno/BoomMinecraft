@@ -12,12 +12,12 @@ BoomAOT compiles Java bytecode ahead of time into x86-64 assembly. The goal is t
 
 | Area | Status |
 | --- | --- |
-| Compiler and assembly runtime | Parts of the original game code have executed; startup dependencies are still being implemented |
+| Compiler and assembly runtime | BoomAOT reached vanilla server `Main` in an account-free run. Some startup dependencies are still missing |
 | Complete vanilla startup and world creation | Incomplete |
-| Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
+| Assembly Vulkan rendering and in-game performance optimizations | In development, with full validation pending |
 | Mod compatibility | Fabric, NeoForge, and other loaders are planned after full vanilla support |
 
-[Batch translation](docs/AUTOMATIC_TRANSLATION.md) covers every vanilla server method with bytecode. The [latest account-free run](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) stopped while creating the cave vines light emission callback.
+[Batch translation and runtime adaptation](docs/AUTOMATIC_TRANSLATION.md) · [Native startup results](docs/MBEAN_CONSTRUCTOR_LAUNCH.md)
 
 ## Documentation (Chinese)
 

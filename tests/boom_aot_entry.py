@@ -1,0 +1,420 @@
+"""Check BoomAOT launch proofs on small, local, independent x64 fixtures."""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import struct
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+
+spec = spec_from_file_location('entry_test', Path(__file__).resolve().parents[1] / 'scripts/boom-aot-entry.py')
+A = module_from_spec(spec)
+spec.loader.exec_module(A)
+P, F = A.PE, A.FEEDBACK
+H = P.B._load('boom-aot-home')
+I = P.B._load('boom-aot-increment')
+
+
+class ResourceBinding(unittest.TestCase):
+    def setUp(self):
+        home = Path('previous') / 'jdk'
+        key = str(home / 'lib/modules')
+        words = H.R.utf16(key)
+        self.model = dict(java_home=str(home), exact_modules_key=key, exact_modules_UTF16=words)
+        self.source = ('boom_main_jimage_modules_key LABEL WORD\n' + H.words(words) +
+                       ' WORD 0\n mov QWORD PTR [mj_bootstrap_job+16],' + str(len(words)) + '\n ret\n')
+
+    def test_new_path_and_exact_inverse(self):
+        path = Path('移动的目录\U0001f600') / '运行时'
+        text, model = H.rebind_owner(self.source, self.model, path)
+        units = len(str(path / 'lib/modules').encode('utf-16-le')) // 2
+        self.assertEqual(len(model['exact_modules_UTF16']), units)
+        self.assertIn(f'[mj_bootstrap_job+16],{units}\n', text)
+        self.assertEqual(H.rebind_owner(text, model, self.model['java_home']), (self.source, self.model))
+
+    def test_ambiguous_or_missing_native_key(self):
+        for source in (self.source * 2, self.source.replace('modules_key', 'other_key'),
+                       self.source.replace('job+16', 'job+8')):
+            with self.assertRaises(ValueError):
+                H.rebind_owner(source, self.model, 'new')
+
+    def test_stale_utf16_model(self):
+        with self.assertRaises(ValueError):
+            H.rebind_owner(self.source, dict(self.model, exact_modules_UTF16=[]), 'new')
+
+    def test_invalid_runtime_paths(self):
+        for home in ('wrong\0home', 'x' * 32768):
+            with self.assertRaises(ValueError):
+                H.rebind_owner(self.source, self.model, home)
+
+    def test_classpath_order_and_repeats(self):
+        server, lib = 'server.jar', 'lib.jar'
+        files = {H.B.SERVER: dict(path=server), 'library': dict(path=lib)}
+        profile = dict(class_path=';'.join((server, lib, lib)), java_home='jdk', library_path='jdk')
+        with patch.object(H.B.PROVIDER, 'cache_path', return_value=Path(__file__).parent), \
+                patch.object(H.R, 'destination', side_effect=lambda path: path), \
+                patch.object(H, 'local', side_effect=lambda ref: dict(path='new/' + ref['path'])):
+            current, refs = H.paths(profile, files)
+            self.assertEqual(current['class_path'], 'new/server.jar;new/lib.jar;new/lib.jar')
+            self.assertEqual(refs[1], refs[2])
+            for invalid in ('lib.jar;server.jar', 'server.jar;untracked.jar', 'server.jar;'):
+                with self.assertRaises(ValueError):
+                    H.paths(dict(profile, class_path=invalid), files)
+
+
+def image():
+    obj = P.Image.__new__(P.Image)
+    obj.base = 0x140000000
+    obj.data = bytearray(1536)
+    obj.sections = [dict(rva=rva, virtual_size=512, size=512, offset=rva - 512, flags=flags)
+                    for rva, flags in [(512, 0x60000000), (1024, 0x40000000), (1536, 0xc0000000)]]
+    return obj
+
+
+class Imports(unittest.TestCase):
+    def setUp(self):
+        obj = self.obj = image()
+        obj.directories = [(0, 0), (1024, 40)]
+        struct.pack_into('<5I', obj.data, 512, 1088, 0, 0, 1140, 1120)
+        for rva in (1088, 1120):
+            struct.pack_into('<Q', obj.data, obj.offset(rva), 1160)
+        obj.data[628:641] = b'kernel32.dll\0'
+        obj.data[650:656] = b'Sleep\0'
+        struct.pack_into('<2si', obj.data, 0, b'\xff\x25', 1120 - 518)
+        self.source = dict(dll='KERNEL32.dll', symbol='Sleep', ordinal=None, iat=False)
+
+    def test_iat_and_thunk_share_one_slot(self):
+        symbols = {'Sleep': 512}
+        imports = {'Sleep': self.source, '__imp_Sleep': dict(self.source, iat=True)}
+        self.assertEqual(P.check_imports(self.obj, symbols, imports, set()), 1)
+        self.assertEqual(symbols['__imp_Sleep'], 1120)
+
+    def test_wrong_thunk(self):
+        self.obj.data[2] ^= 1
+        with self.assertRaises(ValueError):
+            P.check_imports(self.obj, {'Sleep': 512}, {'Sleep': self.source}, set())
+
+    def test_mismatched_named_slot(self):
+        self.obj.data[self.obj.offset(1120)] ^= 1
+        with self.assertRaises(ValueError):
+            self.obj.imports()
+
+    def test_ordinal_and_reserved_bits(self):
+        for rva in (1088, 1120):
+            struct.pack_into('<Q', self.obj.data, self.obj.offset(rva), 0x8000000000000025)
+        self.assertEqual(self.obj.imports(), {('kernel32.dll', 37): 1120})
+        for rva in (1088, 1120):
+            self.obj.data[self.obj.offset(rva) + 3] ^= 1
+        with self.assertRaises(ValueError):
+            self.obj.imports()
+
+    def test_unaccounted_import(self):
+        with self.assertRaises(ValueError):
+            P.check_imports(self.obj, {}, {}, set())
+
+    def test_short_section(self):
+        self.obj.sections[1]['size'] = 101
+        with self.assertRaises(ValueError):
+            self.obj.imports()
+
+
+class MachineBytes(unittest.TestCase):
+    def setUp(self):
+        obj = self.obj = image()
+        # An exported x64 call site with REL32, ADDR32NB and ADDR64 references.
+        data = b'\xe8' + bytes(4) + b'\xc3' + struct.pack('<IQ', 4, 8)
+        relocs = b''.join(struct.pack('<IIH', off, 1, kind) for off, kind in [(1, 4), (6, 3), (10, 1)])
+        symbols = b''.join(struct.pack('<8sIhHBB', name, 0, section, 0, 2, 0)
+                           for name, section in [(b'entry', 1), (b'target', 0)])
+        header = struct.pack('<HHIIIHH', 0x8664, 1, 0, 60 + len(data) + len(relocs), 2, 0, 0)
+        section = struct.pack('<8s6I2HI', b'.text', 0, 0, len(data), 60, 60 + len(data), 0, 3, 0, 0x60000020)
+        self.raw = header + section + data + relocs + symbols + struct.pack('<I', 4)
+        self.names = dict(entry=512, target=664)
+        struct.pack_into('<BiBIQ', obj.data, 0, 0xe8, 664 - 517, 0xc3, 668, obj.base + 672)
+
+    def test_all_relocations(self):
+        self.assertEqual(P.materialize(self.obj, self.raw, self.names),
+                         dict(sections=1, frames=0, relocations=3, external=3))
+
+    def test_modified_instruction_or_address(self):
+        for offset in (1, 5, 7, 12):
+            self.obj.data[offset] ^= 1
+            with self.assertRaisesRegex(ValueError, 'Different linked bytes'):
+                P.materialize(self.obj, self.raw, self.names)
+            self.obj.data[offset] ^= 1
+
+    def test_missing_symbol(self):
+        with self.assertRaisesRegex(ValueError, 'Missing named'):
+            P.materialize(self.obj, self.raw, dict(entry=512))
+
+    def test_section_permissions(self):
+        self.obj.sections[0]['flags'] |= 0x80000000
+        with self.assertRaisesRegex(ValueError, 'section access'):
+            P.materialize(self.obj, self.raw, self.names)
+
+    def test_unknown_relocation(self):
+        data = bytearray(self.raw)
+        struct.pack_into('<H', data, 78 + 8, 10)
+        with self.assertRaisesRegex(ValueError, 'Unsupported reference'):
+            P.materialize(self.obj, data, self.names)
+
+    def test_noncanonical_overlapping_relocations(self):
+        data = bytearray(self.raw)
+        struct.pack_into('<I', data, 78 + 10, 4)
+        with self.assertRaisesRegex(ValueError, 'Overlapping'):
+            P.materialize(self.obj, data, self.names)
+
+    def test_repeated_pdata_owner(self):
+        raw = bytes(12) + b''.join(struct.pack('<IIH', 4 * n, n, 3) for n in range(3))
+        self.obj.unwind = {512: (538, 1024)}
+        sections = {1: dict(name='.text', size=1, start=0, flags=0x60000000, rel=0, count=0),
+                    2: dict(name='.xdata', size=1, start=0, flags=0x40000000, rel=0, count=0),
+                    3: dict(name='.pdata', size=12, start=0, rel=12, count=3)}
+        self.obj.data[0] = 0
+        owners = set()
+        with patch.object(P, 'parse_object', return_value=(sections, [(1, 0), (1, 26), (2, 0)], {1: 512})):
+            self.assertEqual(P.materialize(self.obj, raw, {}, owners)['frames'], 1)
+            with self.assertRaisesRegex(ValueError, 'Duplicate runtime function'):
+                P.materialize(self.obj, raw, {}, owners)
+
+
+class ClassTable(unittest.TestCase):
+    def setUp(self):
+        self.obj = image()
+        self.symbols = {P.CLASSES.SLOTS: 1024, P.CLASSES.REPORT: 1536, P.CLASSES.COLLECT: 520,
+                        'boom_class1': 1664, 'boom_class8': 1728}
+        for i, cid in enumerate((1, 8)):
+            pos = self.symbols['boom_class' + str(cid)]
+            struct.pack_into('<Q', self.obj.data, 512 + i * 8, self.obj.base + pos)
+            struct.pack_into('<4IQ2I', self.obj.data, pos - 512, 0x434c4153, 2, 0, 0, self.obj.base + 512, cid, 0)
+
+    def test_actual_addresses(self):
+        self.assertEqual(P.class_directory(self.obj, self.symbols, 2), {'1': 1664, '8': 1728})
+
+    def test_repeated_class(self):
+        self.obj.data[520:528] = self.obj.data[512:520]
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            P.class_directory(self.obj, self.symbols, 2)
+
+    def test_mismatched_descriptor(self):
+        self.symbols['boom_class1'] += 8
+        with self.assertRaisesRegex(ValueError, 'Wrong relocated'):
+            P.class_directory(self.obj, self.symbols, 2)
+
+    def test_mutable_directory(self):
+        self.obj.sections[1]['flags'] |= 0x80000000
+        with self.assertRaisesRegex(ValueError, 'Mutable'):
+            P.class_directory(self.obj, self.symbols, 2)
+
+
+class Execution(unittest.TestCase):
+    def test_no_implicit_game_start(self):
+        for options in ({}, dict(development_prefix=True, timeout=False), dict(development_prefix=True, timeout=3601)):
+            with self.assertRaisesRegex(ValueError, 'bounded timeout'):
+                A.start(None, None, **options)
+
+    def test_no_feedback_without_original_main(self):
+        status = dict(distinct=False, context={})
+        progress = dict(Main_stages=[1, 0, 0], main_context={})
+        run = dict(entry_progress_error=None, entry_progress=progress)
+        self.assertIsNone(A.next_batch(None, run, {}, status))
+        progress['Main_stages'] = [1, 1, 0]
+        self.assertIsNone(A.next_batch(None, run, {}, dict(status, distinct=True)))
+        self.assertIsNone(A.next_batch(None, run, {}, dict(status, context={'UID': 2})))
+        self.assertIsNone(A.next_batch(None, run, {}, None))
+
+    def test_partial_image_is_rejected(self):
+        candidate = dict(verified=True, tool='BoomAOT', linked=False)
+        with patch.object(P, 'read', return_value=candidate):
+            with self.assertRaisesRegex(ValueError, 'linked development'):
+                P.verify(None, None)
+
+    def test_no_launcher_on_failed_preflight(self):
+        with patch.object(A.R, 'destination', return_value=Path(__file__).with_suffix('.never')), \
+                patch.object(A.R, 'load', return_value={'main_owner': 'owner'}), \
+                patch.object(A.R, 'inspect', side_effect=ValueError('wrong resources')), \
+                patch.object(A.LAUNCH, 'launch') as launch:
+            with self.assertRaisesRegex(ValueError, 'wrong resources'):
+                A.start({}, None, development_prefix=True)
+            launch.assert_not_called()
+
+
+class Linking(unittest.TestCase):
+    def setUp(self):
+        self.method = dict(exports=['m'], imports=['call'], complete_COFF_equal=True)
+        self.adapter = dict(exports=['call'], imports=['m', 'target'], complete_COFF_equal=True)
+
+    def test_providers_and_replacements(self):
+        proof = F.dependencies([self.method], [self.adapter], {'target'}, {'m'})
+        self.assertTrue(proof['all_imports_resolved'])
+        self.assertEqual(proof['retire'], ['m'])
+
+    def test_diagnostic_target_does_not_count(self):
+        proof = F.dependencies([self.method], [self.adapter], set(), {'target'})
+        self.assertFalse(proof['all_imports_resolved'])
+        self.assertEqual(proof['diagnostic_imports'], ['target'])
+        self.assertEqual(proof['absent_imports'], [])
+
+    def test_missing_adapter(self):
+        proof = F.dependencies([self.method], [], {'target'}, set())
+        self.assertEqual(proof['absent_imports'], ['call'])
+        self.assertFalse(proof['all_imports_resolved'])
+
+    def test_duplicate_or_incomplete_pair(self):
+        for unit in (self.method, dict(self.adapter, complete_COFF_equal=False),
+                     dict(self.adapter, exports=['call', 'call']), dict(self.adapter, exports=['target'])):
+            with self.assertRaises(ValueError):
+                F.dependencies([self.method], [unit], {'target'}, set())
+
+    def test_unsupported_dispatch_is_deferred(self):
+        work = dict(paired={'units': []}, replay={'failed_methods': []})
+        for request in [dict(required_sites=[]), dict(required_sites=['c'], unindexed_dispatch=True),
+                        dict(required_sites=['c'], deferred_interfaces=[1])]:
+            self.assertIsNone(F.project_dispatch(None, {}, None, {}, request, work, {}))
+
+
+class FactoryEvidence(unittest.TestCase):
+    def setUp(self):
+        self.member = dict(method=6, name='f', descriptor='(Ljava/lang/Object;)V', class_id=5,
+                           code_sha256='0' * 64, class_sha256='1' * 64)
+        self.row = dict(UID=6, name='f', descriptor=self.member['descriptor'], Class=5,
+                        Class_SHA256='1' * 64, Code_SHA256='0' * 64)
+        self.unit = dict(UID=6, complete_COFF_equal=True, exports=['boom_m6_body', 'boom_m6'])
+        self.work = dict(replay=dict(original_methods=[self.row]), paired=dict(units=[self.unit]))
+
+    def test_original_callback_identity(self):
+        self.assertEqual(F.match_implementation(self.member, self.work), 'boom_m6')
+
+    def test_different_source_not_accepted(self):
+        for field in self.member:
+            with self.assertRaises(ValueError):
+                F.match_implementation({**self.member, field: None}, self.work)
+
+    def test_ambiguous_or_incomplete_implementation(self):
+        for units in ([], [self.unit] * 2, [dict(self.unit, exports=['boom_m6'])],
+                      [dict(self.unit, complete_COFF_equal=False)]):
+            with self.assertRaises(ValueError):
+                F.match_implementation(self.member, dict(self.work, paired=dict(units=units)))
+
+    def test_unresolved_dispatch_prevents_factory_generation(self):
+        for dispatch in (None, dict(closure=dict(all_imports_resolved=False))):
+            self.assertIsNone(F.consumer_factory(None, {}, {}, {}, None, {}, {}, self.work, dispatch, {}))
+
+    def test_only_observed_static_consumer(self):
+        dispatch = dict(closure=dict(all_imports_resolved=True))
+        for observed, plan in ((False, {}), (True, dict(rule='other')),
+                               (True, dict(rule=F.SOURCE.RULE, captures=['I'])),
+                               (True, dict(rule=F.SOURCE.RULE, captures=[], interface=dict(name='Runnable')))):
+            stop = dict(factories=[dict(observed=observed, contract=plan)])
+            self.assertIsNone(F.consumer_factory(None, {}, {}, {}, None, {}, stop, self.work, dispatch, {}))
+
+
+class TraceMetadata(unittest.TestCase):
+    def setUp(self):
+        self.before = ({'old'}, {'base'})
+        self.record = dict(type_id=30, methods=[dict(id=10), dict(id=11)])
+        self.after = ({'old', 'boom_trace_method10', 'boom_trace_method11'}, {'base', 'boom_t30'})
+
+    def test_frame_symbol_delta(self):
+        self.assertEqual(F.trace_symbols(self.before, self.after, self.record),
+                         dict(exports=['boom_trace_method10', 'boom_trace_method11'], imports=['boom_t30'],
+                              complete_COFF_equal=True))
+
+    def test_unconfirmed_frame_additions(self):
+        names, refs = self.after
+        for changes in [(names - {'old'}, refs), (names - {'boom_trace_method11'}, refs),
+                        (names, refs - {'boom_t30'}), (names, refs | {'unexpected'})]:
+            with self.assertRaises(ValueError):
+                F.trace_symbols(self.before, changes, self.record)
+
+
+class BatchLaunch(unittest.TestCase):
+    def test_require_verified_build_and_owner(self):
+        args = ['batch', '--coverage', 'report', '--pe', 'pe', '--output', 'out', '--development-prefix']
+        with tempfile.TemporaryDirectory() as temp, patch.object(P.B.PAIR, 'ROOT', Path(temp).resolve()):
+            args[6] = str(Path(temp).resolve() / 'candidate')
+            with patch.object(sys, 'argv', args), self.assertRaisesRegex(ValueError, 'verified VM home'):
+                P.B.main()
+            self.assertFalse(Path(args[6]).exists())
+
+    def test_build_runs_before_entry_and_preserves_exit_code(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(P.B.PAIR, 'ROOT', Path(temp).resolve()):
+            folder = Path(temp).resolve() / 'candidate'
+            args = ['batch', '--coverage', 'report', '--pe', 'pe', '--output', str(folder),
+                    '--compiler', 'replay', '--ml64', 'ml64.exe', '--jdk-base', 'jdk', '--ir', 'ir',
+                    '--lock', 'lock', '--linker', 'link.exe', '--main-owner', 'owner', '--timeout', '95',
+                    '--development-prefix']
+            stages = []
+
+            def build(context, source, options):
+                self.assertFalse(P.B.read(source)['linked'])
+                stages.append('build')
+                return dict(linked=True, executed=False)
+
+            def start(candidate, output, *, development_prefix, timeout):
+                self.assertTrue(P.B.read(candidate)['linked'])
+                self.assertEqual((output, development_prefix, timeout), (folder / 'launch', True, 95))
+                stages.append('launch')
+                return dict(process_exit=86, timed_out=False)
+
+            context = (dict(counts={}), [], {}, {}, {}, {}, [[1]], {}, set(), set())
+            receipt = dict(requested=[1], emitted=1, packed=[1], retire=[], failed=[], blocked=[])
+            with patch.object(sys, 'argv', args), patch.object(P.B, 'inventory', return_value=context), \
+                    patch.object(P.B, 'save_plan', return_value={}), patch('builtins.print'), \
+                    patch.object(P.B, 'compile_batches', return_value=[P.B.write(folder.parent / 'r.json', receipt)]), \
+                    patch.object(P.B, 'review_batches', return_value=dict(review=[], counts={'ok': 1})), \
+                    patch.object(P.B, '_load', side_effect=[SimpleNamespace(build=build), SimpleNamespace(start=start)]):
+                with self.assertRaises(SystemExit) as error:
+                    P.B.main()
+                self.assertEqual(error.exception.code, 86)
+                self.assertEqual(stages, ['build', 'launch'])
+
+
+class Increment(unittest.TestCase):
+    def setUp(self):
+        def stub(name, row):
+            return (f'PUBLIC {name}\n{name} PROC\n lea rdx,boom_diagnostic_row{row}\n'
+                    f' lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\n{name} ENDP\n')
+        self.label = 'boom_batch_call_18_5_186'
+        self.factory = stub(self.label, 12)
+        self.keep = stub('boom_m9', 15)
+        self.source = self.factory + self.keep + stub('boom_m11', 18)
+        self.diagnostic = dict(canonical_symbol=self.label, canonical_stop=self.factory, row=12)
+        self.names = [self.label, 'boom_m11']
+
+    def test_exact_retirement_keeps_other_bytes(self):
+        after, proof = I.retirement(self.source, self.diagnostic, self.names)
+        self.assertEqual(after, self.keep.encode('ascii'))
+        self.assertEqual(P.B.BANKS.ORDINARY.restore(after.decode('ascii'), proof), self.source)
+        self.assertEqual([row['ordinary_factory'] for row in proof['retired']], [True, False])
+
+    def test_requires_observed_row(self):
+        for changed in (dict(self.diagnostic, row=13), dict(self.diagnostic, canonical_stop='')):
+            with self.assertRaises(ValueError):
+                I.retirement(self.source, changed, self.names)
+
+    def test_disallow_unknown_or_repeated_symbols(self):
+        for labels in (self.names * 2, ['boom_m11'], self.names + ['boom_m20'], self.names + ['boom_t18']):
+            with self.assertRaises(ValueError):
+                I.retirement(self.source, self.diagnostic, labels)
+
+    def test_ambiguous_diagnostic(self):
+        with self.assertRaises(ValueError):
+            I.retirement(self.source + self.factory, self.diagnostic, self.names)
+
+    def test_existing_stack_policy_required(self):
+        with patch.object(I, 'read', return_value=dict(objects=[1], sites=2)):
+            with self.assertRaisesRegex(ValueError, 'Stale stack guard'):
+                I.guard_plan(dict(guard_plan={}, objects=[1], guard_sites=5), [], 0)
+
+    def test_guard_owner_matches_assembly(self):
+        unit = dict(role='m', guards=dict(projected_sha256='abc'), projected_sha256='def', object={}, imports=[])
+        with patch.object(I, 'read', return_value=dict(objects=[1], sites=2)):
+            with self.assertRaisesRegex(ValueError, 'Wrong guard owner'):
+                I.guard_plan(dict(guard_plan={}, objects=[1], guard_sites=2), [unit], 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

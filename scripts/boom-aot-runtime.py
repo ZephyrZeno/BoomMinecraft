@@ -346,6 +346,9 @@ def build(context, translation, args):
     directory = stage.directory(owners, methods, selection, procs)
     del selection, procs, patch
     frames = stage.frames(owners, methods, classes, record)
+    home = None
+    if args.main_owner:
+        home = B._load('boom-aot-home').project(stage, image, record, artifact(args.main_owner))
     plan = stage.compose(image, len(methods))
     adapters = {str(uid): rows[uid]['adapters'] for uid in methods if rows[uid].get('adapters')}
     summary = dict(methods=len(methods), reused_dispatch_methods=len(adapters),
@@ -354,7 +357,7 @@ def build(context, translation, args):
     receipt = write(stage.folder / 'verification.json', dict(
         verified=True, translation=translation, selection=patch_ref, directory=directory, frames=frames,
         parent=record['image'], pe=record['pe'], banks=banks, dispatch=adapters, counts=summary,
-        assembler=stage.assembler, guard_plan=write(stage.folder / 'guards.json', plan), **B.FLAGS))
+        assembler=stage.assembler, home=home, guard_plan=write(stage.folder / 'guards.json', plan), **B.FLAGS))
     print('runtime', summary, flush=True)
     retained = {uid for uid, row in rows.items() if row['selected']}
     require(len(retained) == record['counts']['linked'], 'Missing prior vanilla method coverage')

@@ -1,0 +1,86 @@
+"""Run a verified BoomAOT server entry in a fresh private directory without a JVM."""
+import argparse
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import struct
+
+
+spec = spec_from_file_location('boom_pe', Path(__file__).with_name('boom-aot-pe.py'))
+PE = module_from_spec(spec)
+spec.loader.exec_module(PE)
+LAUNCH = PE.B._load('launch-assembly-entry')
+R = LAUNCH.R
+FEEDBACK = PE.B._load('boom-aot-feedback')
+
+
+def next_batch(output, run, status, stop):
+    """Preserve the process evidence before deriving a new compiler request."""
+    if (not stop or stop['distinct'] or run['entry_progress_error'] or not run['entry_progress']
+            or run['entry_progress']['Main_stages'] != [1, 1, 0]
+            or run['entry_progress']['main_context'] != stop['context']):
+        return None
+    pe = R.load(run['actual_PE'])
+    data = R.checked(status['vm-entry-status.bin']).read_bytes()
+    R.require(LAUNCH.ROUTE.rows(data) == stop, 'Unexpected process diagnostic')
+    rows = PE.CLASSES.decode(R.checked(status[PE.CLASSES.FILE]).read_bytes(), R.load(pe['classes']))
+    observation = dict(verified=True, execution=R.artifact(output / 'entry/execution.json'),
+                       actual_build=run['actual_build'], actual_PE=run['actual_PE'],
+                       timed_out=run['timed_out'], natural_termination=run['natural_termination'],
+                       process_exit=run['process_exit'], Main_stages=run['entry_progress']['Main_stages'],
+                       original_Context=stop['context'], main_source_row=stop['main'],
+                       first_diagnostic_row=stop['first_process'], context_row_drops=struct.unpack_from('<I', data, 316)[0],
+                       class_failures=rows, full_game_ready=False)
+    ref = PE.write(output / 'observation.json', observation)
+    result = FEEDBACK.analyze(ref, output / 'next')
+    print('original classes ready', rows['ready'], 'feedback', result['status'], flush=True)
+    return PE.write(output / 'feedback.json', dict(result, observation=ref))
+
+
+def start(candidate, output, *, development_prefix=False, timeout=120):
+    R.require(development_prefix and type(timeout) is int and 1 <= timeout <= 3600,
+              'Explicit development entry and bounded timeout required')
+    output = R.destination(output)
+    R.require(not output.exists(), 'Expected a fresh BoomAOT launch directory')
+    build = R.load(candidate)
+    owner = build['main_owner']
+    R.inspect(candidate, owner, output / 'entry/resources')
+    output.mkdir()
+    pe = PE.verify(candidate, output)
+    run = LAUNCH.launch(candidate, pe, owner, output / 'entry',
+                        development_prefix=development_prefix, timeout=timeout)
+    status = {Path(r['path']).name: r for r in run['reports']}
+    stop = None
+    if run['natural_termination'] and run['process_exit'] == 86 and 'vm-entry-status.bin' in status:
+        raw = R.checked(status['vm-entry-status.bin']).read_bytes()
+        try:
+            stop = LAUNCH.ROUTE.rows(raw)
+        except ValueError:
+            # Keep the full raw process evidence even for a different exit-86 failure.
+            pass
+    receipt = dict(verified=run['verified'], candidate=candidate, pe=pe,
+                   execution=R.artifact(output / 'entry/execution.json'), executed=run['Native_executed'],
+                   process_exit=run['process_exit'], timed_out=run['timed_out'], entry_progress=run['entry_progress'],
+                   entry_progress_error=run['entry_progress_error'], stop=stop, full_game_ready=False,
+                   actual_graph_installed=False)
+    print('native process', receipt['process_exit'], receipt['entry_progress'], stop, flush=True)
+    R.write_json(output / 'process.json', receipt)
+    receipt['feedback'] = next_batch(output, run, status, stop)
+    R.write_json(output / 'verification.json', receipt)
+    return receipt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--candidate', type=Path, required=True)
+    parser.add_argument('--candidate-sha256', required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--development-prefix', action='store_true')
+    parser.add_argument('--timeout', type=int, default=120)
+    args = parser.parse_args()
+    run = start(R.accepted_cli_ref(args.candidate.absolute(), args.candidate_sha256), args.output.absolute(),
+                development_prefix=args.development_prefix, timeout=args.timeout)
+    raise SystemExit(124 if run['timed_out'] else run['process_exit'])
+
+
+if __name__ == '__main__':
+    main()

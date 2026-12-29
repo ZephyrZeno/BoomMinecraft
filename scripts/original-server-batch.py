@@ -143,6 +143,12 @@ def scan(summary, cache, classes, selected, jar):
 
 def providers(image_ref, image, pe, wanted):
     banks = BANKS.linked_banks(image_ref, pe, read=read)
+    return active_providers(image, banks, wanted)
+
+
+def active_providers(image, banks, wanted):
+    require(set(banks.values()) == {BANKS.CTOR_BANK, BANKS.ORDINARY_BANK} and len(banks) == 2
+            and banks.keys() <= {o['path'] for o in image['objects']}, 'Missing physical diagnostic banks')
     stubs = set()
     for ref in image['objects']:
         if ref['path'] in banks:
@@ -768,6 +774,10 @@ def main():
     p.add_argument('--reserve-mib', type=int, default=4096)
     p.add_argument('--linker', type=Path, help='Adapt and link an isolated x64 candidate with this link.exe')
     p.add_argument('--reuse', type=Path, help='Reuse matching unlinked packs from a prior verification.json')
+    p.add_argument('--main-owner', type=Path, help='Reassemble the retained VM home and JIMAGE owner for this checkout')
+    p.add_argument('--development-prefix', action='store_true',
+                   help='Verify the full image and launch the original nogui entry in an isolated directory')
+    p.add_argument('--timeout', type=int, default=120)
     args = p.parse_args()
     args.output = args.output.absolute()
     require(args.output.parent.resolve(strict=True).is_relative_to(PAIR.ROOT.resolve(strict=True))
@@ -778,6 +788,9 @@ def main():
     require(not args.linker or (all(tools) and args.scope != 'deferred' and args.linker.name.lower() == 'link.exe'),
             'BoomAOT linking requires the complete toolchain and candidate replay')
     require(not args.reuse or args.linker, 'Reused packs need runtime and machine verification')
+    require(not args.main_owner or args.linker, 'A relocated VM home requires a new native link')
+    require(not args.development_prefix or (args.main_owner and 1 <= args.timeout <= 3600),
+            'Development launch requires a verified VM home and a timeout of 1..3600 seconds')
     if args.reuse:
         args.reuse = artifact(args.reuse)
     require(1 <= args.batch_size <= 4096 and 1 <= args.workers <= 32 and args.reserve_mib >= 0
@@ -805,7 +818,12 @@ def main():
         result['reuse'] = args.reuse
         source = write(args.output / 'translation.json', result)
         result = _load('boom-aot-runtime').build(context, source, args)
-    print(write(args.output / 'verification.json', result), flush=True)
+    candidate = write(args.output / 'verification.json', result)
+    print(candidate, flush=True)
+    if args.development_prefix:
+        entry = _load('boom-aot-entry')
+        run = entry.start(candidate, args.output / 'launch', development_prefix=True, timeout=args.timeout)
+        raise SystemExit(124 if run['timed_out'] else run['process_exit'])
 
 
 if __name__ == '__main__':

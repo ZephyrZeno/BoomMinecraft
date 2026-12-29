@@ -259,6 +259,14 @@ def link(receipt, args, retained):
     env['TMP'] = env['TEMP'] = str(out)
     refs = [tool, receipt, runtime['guard_plan'], runtime['selection'], runtime['parent'], parent['runtime'],
             parent['link_response'], artifact(LINK.LINK.ENTRY_MANIFEST), *libraries, *plan['objects']]
+    if runtime.get('home'):
+        home = read(runtime['home'])
+        require(home['verified'] and plan['objects'].count(home['object']) == 1
+                and plan['objects'].count(home['properties']) == 1, 'Missing relocated VM inputs')
+        resources = [runtime['home'], home['model'], home['source_record'], home['runtime_modules'], *home['class_path']]
+        for ref in resources:
+            checked(ref)
+        refs.extend(resources)
     growth = sum(u['object']['digest']['size'] for u in plan['protected_units'] if not u['previous'])
     needed = ENTRY.required_space(parent, args.reserve_mib << 20) + 3 * growth
     require(shutil.disk_usage(out).free >= needed, 'Insufficient space for LINK and its private MAP')
@@ -291,6 +299,8 @@ def link(receipt, args, retained):
     copy = artifact(runtime_copy)
     require(copy['digest'] == parent['runtime']['digest'], 'Different runtime DLL')
     return dict(verified=True, tool='BoomAOT', linked=True, executed=False, full_game_ready=False,
+                objects=plan['objects'], main_owner=runtime.get('home'), guard_sites=plan['sites'],
+                server_argument=parent['server_argument'], heap_budget=parent['heap_budget'], parent_PE=runtime['pe'],
                 actual_graph_installed=False, development_only=True, translation=runtime['translation'],
                 counts=runtime['counts'], runtime_adaptation=receipt, linker=tool, guard_plan=runtime['guard_plan'],
                 runtime=parent['runtime'], runtime_copy=copy, parent=runtime['parent'], link_response=recipe,
