@@ -205,6 +205,12 @@ def symbol_projection(replaced, additions, retired):
 
 def verify_inventory(build, replaced, additions, labels, count):
     changed, required = symbol_projection(replaced, additions, labels)
+    return verify_changes(build, changed, required, labels, count)
+
+
+def verify_changes(build, changed, required, labels, count):
+    """Check the whole COFF inventory after the caller has qualified its own replacement policy."""
+    require(set(labels) <= required.keys() and len(labels) == len(set(labels)), 'Missing replacement owners')
     guards = INC.guard_plan(build, changed, count)
     previous = read(build['closure'])
     command = checked(build['link_response']).read_text('utf8').splitlines()

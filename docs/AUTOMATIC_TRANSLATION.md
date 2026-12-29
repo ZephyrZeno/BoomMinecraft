@@ -114,6 +114,10 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 目录验证成功后，[普通批次链接](../scripts/boom-aot-ordinary-image.py)重放诊断替换和栈保护变化，核对全部链接输入。空间不足会保留回执并推迟链接。开发启动流程在新目录生成程序，重新核验 PE 后运行。再次停下时，工具从本次实际保留的诊断表恢复原始调用位置。
 
+若普通方法镜像停在 `invokedynamic`，且实现方法已存在，[工厂生成步骤](../scripts/boom-aot-installed-factory.py)会检查当前诊断、调用者及实现入口。共享常量池条目的所有字节码位置都要保留。无捕获的静态 `IntFunction` 可以将具体实现类的返回值交给接口类型，前提是原始加载器下的类型关系成立。生成的汇编保留整型参数宽度、引用检查及异常路径。
+
+`factory_symbols_paired` 表示已核实工厂、失败根存储、跟踪表和诊断表的对象及符号。此时原程序保持不变。新类及垃圾回收根完成登记后才能进入下一次链接。
+
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
 开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。不同阶段的缺口应分开看。

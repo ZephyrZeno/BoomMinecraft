@@ -135,15 +135,27 @@ def guard_inputs(result, parent, guards, closure, previous_inputs):
             previous['closure'], *base]
 
 
-def observation(build, fields):
-    """Identify the next surviving diagnostic, including changes made by the ordinary batch."""
+def observation(build, fields, output, receipt):
+    """Reconstruct both installed generations before proposing a surviving factory."""
     audit = read(build['ordinary_audit'])
     case = read(audit['feedback'])
-    previous, added, _, _ = records(build['previous_build'], case)
+    previous, added, _, directories = records(build['previous_build'], case)
     _, _, prior, base = I.installed_inputs(previous)
     earlier, text, _, _ = P.F.ordinary_source(base)
     active, text = I.surviving(previous, earlier, text, prior['retirements'])
     change, text = I.surviving(build, active, text, added['retirements'])
     words = P.F.ordinary_stop(fields, text)
-    return dict(status='ordinary_observed', diagnostic=fields, words=words, bank=change['object'],
+    result = dict(status='ordinary_observed')
+    if words and words[1] == 3 and words[-1] == 186 and not fields['distinct']:
+        original, runtime = P.F.callback_owners(base, earlier)
+        owners = I.current_banks(previous, original, prior['retirements'])
+        owners = I.current_banks(build, owners, added['retirements'])
+        require(owners[P.ORDINARY] == change and added['assembler'] == prior['assembler'] == runtime['assembler'],
+                'Wrong ordinary diagnostic or assembler')
+        factory = B._load('boom-aot-installed-factory')
+        stage = factory.prepare(output, receipt, build, case, previous, added, directories, owners, words, text)
+        result['factory_symbols'] = stage
+        if 'path' in stage:
+            result['status'] = 'factory_symbols_paired'
+    return dict(result, diagnostic=fields, words=words, bank=change['object'],
                 previous_feedback=audit['feedback'], **B.FLAGS)

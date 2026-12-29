@@ -110,7 +110,7 @@ def _supported(plan):
         if (_host_to_int(plan) or static.boolean_result(plan) or static.int_function(plan)
                 or static.boolean_capture_function(plan)
                 or M.STATIC.F.long_function(plan)
-                or M.STATIC.F.shared_int_callback(plan)
+                or M.STATIC.F.shared_int_callback(plan) or M.STATIC.F.shared_int_function(plan)
                 or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)
                 or M.STATIC.F.exact_reference_result(plan) or M.STATIC.F.exact_void_consumer(plan)):
             return True
@@ -229,7 +229,8 @@ def check_bindings(record, bindings, normal):
     factory = (array_lookup or M.STATIC.F.OLD.F.boolean_result(plan) or M.STATIC.F.exact_reference_result(plan)
                or M.STATIC.F.OLD.F.boolean_capture_function(plan)
                or M.STATIC.F.long_function(plan)
-               or M.STATIC.F.shared_int_callback(plan) or M.STATIC.F.exact_void_consumer(plan))
+               or M.STATIC.F.shared_int_callback(plan) or M.STATIC.F.shared_int_function(plan)
+               or M.STATIC.F.exact_void_consumer(plan))
     to_int = _host_to_int(plan)
     if to_int:
         # The erased SAM still casts to the instantiated type when the

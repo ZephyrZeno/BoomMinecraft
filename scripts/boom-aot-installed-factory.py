@@ -1,0 +1,186 @@
+"""Derive a factory-only batch from a real ordinary-image invokedynamic stop.
+
+Every occurrence of the original constant must have selected Code. The target
+already has a physical provider. Publish no type until the runtime directories
+and persistent roots have also been extended.
+"""
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import shutil
+
+
+spec = spec_from_file_location('ordinary_replay', Path(__file__).with_name('boom-aot-ordinary-directories.py'))
+N = module_from_spec(spec)
+spec.loader.exec_module(N)
+I, O, W = N.I, N.O, N.F.W
+B, P = I.B, I.P
+D = B._load('boom-aot-demand-factories')
+CAP, F = D.CAP, D.F
+read, write, checked, require = B.read, B.write, B.checked, B.require
+
+
+def selected_calls(selection, dispatch):
+    """Keep the method and dispatch generations together without altering the prior selection."""
+    require(dispatch['closure']['all_imports_resolved'] and not dispatch['deferred_calls']
+            and not dispatch.get('receiver_pruning'), 'Incomplete installed dispatch')
+    selected = selection.copy()
+    for key, entries in dispatch['plan']['additions'].items():
+        prior = selected.get(key, {})
+        require(prior.keys().isdisjoint(entries), 'Repeated installed dispatch entry')
+        selected[key] = {**prior, **entries}
+    return selected
+
+
+def origins(plan, words, diagnostic):
+    row, kind, host, uid, cp, opcode = words
+    label = f'boom_batch_call_{host}_{cp}_186'
+    positions = CAP.PROFILE.instructions(plan)
+    require((kind, opcode) == (3, 186) and plan['host']['class_id'] == host and plan['constant'] == cp
+            and plan['binding_label'] == diagnostic['canonical_symbol'] == label
+            and diagnostic['row'] == row and diagnostic['DWORDs'] == words
+            and any(r['method'] == uid for r in positions), 'Factory stop is outside the original instructions')
+    return positions
+
+
+def source(files, selected, words, diagnostic):
+    try:
+        plan = CAP.site(files, files.classes[words[2]], words[4])
+        positions = origins(plan, words, diagnostic)
+        callers = CAP.PROFILE.selected_callers(files, plan, selected)
+        target = CAP._target(files, plan, selected)
+    except ValueError as error:
+        if type(error).__name__ != 'Deferred':
+            raise
+        return dict(deferred=str(error))
+    if plan['implementation']['reference_kind'] != 6 or plan['captures'] or 'dispatch' in target:
+        return dict(deferred='requires_additional_factory_bindings')
+    require(CAP.domain(plan) and [c['source_instruction'] for c in callers] == positions
+            and target['original_member'] == plan['implementation_member'], 'Incomplete selected factory callers')
+    return dict(plan=plan, callers=callers, target=target)
+
+
+def trace(folder, build, demand, directories, group, ml):
+    """Replay the sparse trace already extended by the last installed factory group."""
+    ctx = I.X.Context(demand)
+    previous = read(ctx.stack['previous'])['projection']
+    data = W.trace_source(ctx.active, ctx.factory, ctx.previous['objects'], ctx.new, previous).encode('ascii')
+    installed = ctx.factory['frames']['unit']
+    obj = installed['object']
+    assembly = dict(digest=dict(size=len(data), sha256=sha256(data).hexdigest()))
+    require(ctx.assembler == ml and directories['frames']['trace'] == obj and build['objects'].count(obj) == 1
+            and assembly['digest']['sha256'] == installed['projected_sha256'] == ctx.stack['trace_sha256'],
+            'Detached ordinary trace provider')
+    records = group['records']
+    delta = D.FRAMES.append_frames(dict(role=D.R.TRACE, assembly=assembly, object=obj), records, original=data)
+    require(delta.pop('original_assembly') == assembly and delta['exact_complete_source_inverse']
+            and delta['detail']['appended_rows'] == [m for r in records for m in r['methods']],
+            'Different generated trace entries')
+    unit = I.C.streamed(D.Z, folder, ml, D.R.TRACE, delta.pop('text').encode('ascii'), obj,
+                        reserve_bytes=P.RESERVE)
+    if 'deferred' in unit:
+        return unit
+    I.verify_pair(unit, ml)
+    return dict(previous_trace=assembly, delta=delta, unit=unit, symbols=D.trace_symbols(unit, records))
+
+
+def confirm(group, expected):
+    record, = group['records']
+    caller, = group['selected_callers']
+    binding, = group['targets']
+    constructor, target = binding['original_targets']
+    proof, = group['renderer']['backend_proofs']
+    label = expected['plan']['binding_label']
+    member = target['original_member']
+    require(record['contract'] == expected['plan'] and caller['binding'] == label == binding['binding']
+            and caller['instructions'] == expected['callers'] and constructor['original_member'] == record['object_constructor']
+            and all(target[k] == expected['target'][k] for k in ('original_member', 'entry_sha256', 'body_sha256'))
+            and proof['target_original_normal_entry'] == f"boom_m{member['method']}"
+            and proof['invocation_opcode'] == 184 and proof['actual_SAM_Code_sha256'] == record['methods'][-1]['code_sha256']
+            and group['guards']['sites'] == len(record['methods']) == 3,
+            'Different generated factory or implementation')
+    return label
+
+
+def project(folder, build, banks, text, diagnostic, group, frames, ml):
+    """Retire exactly one observed factory. Leave every other diagnostic installed."""
+    additions = [dict(u, guards=group['guards']) if u['role'] == 'factories' else u for u in group['units']]
+    for unit in additions:
+        I.verify_pair(unit, ml)
+    symbols = frames['symbols']
+    units = [*additions, symbols]
+    wanted = {n for u in units for k in ('imports', 'exports') for n in u[k]}
+    known, stops = B.active_providers(build, banks, wanted)
+    closure = F.dependencies([], units, known, stops)
+    labels = closure['retire']
+    require(labels == [diagnostic['canonical_symbol']], 'Mismatched observed factory replacement')
+    if not closure['all_imports_resolved']:
+        return dict(deferred='unresolved_factory_imports', closure=closure)
+    previous = diagnostic['actual_owner']['object']
+    data, changes = P.INC.retirement(text, diagnostic, labels)
+    bank = I.C.streamed(D.Z, folder, ml, P.ORDINARY, data, previous, reserve_bytes=P.RESERVE, retire=labels)
+    if 'deferred' in bank:
+        return bank
+    I.verify_pair(bank, ml)
+    require(bank['removed_exports'] == labels and not any(bank[k] for k in (
+            'add_exports', 'add_imports', 'removed_imports')), 'Unexpected factory bank symbols')
+    bank = dict(bank, changes=changes)
+    trace_unit = dict(frames['unit'], replaced_object=frames['unit']['previous'], symbol_delta=symbols)
+    changed = P.INC.symbol_units(bank, trace_unit, set(labels), additions)
+    required = dict.fromkeys(symbols['exports'], trace_unit['object'])
+    for unit in additions:
+        require(required.keys().isdisjoint(unit['exports']), 'Repeated factory symbol')
+        required.update(dict.fromkeys(unit['exports'], unit['object']))
+    guards, result, owners = P.verify_changes(build, changed, required, labels, group['guards']['sites'])
+    return dict(closure=closure, retirement=bank, symbol_owners=owners, coff=result,
+                guards=write(folder / 'guards.json', guards))
+
+
+def prepare(folder, receipt, build, case, previous, proposal, directories, owners, words, text):
+    observation = read(receipt)
+    audit = read(build['ordinary_audit'])
+    require(observation['verified'] and observation['natural_termination'] and observation['process_exit'] == 86
+            and observation['main_source_row'] == observation['first_diagnostic_row'] == words[0]
+            and read(observation['actual_build']) == build and build['verified'] and build['linked']
+            and build['development_only'] and not build['actual_graph_installed'] and not build['full_game_ready']
+            and build['translation'] == previous['translation'] and audit['verified']
+            and audit['guards'] == build['guard_plan'] == directories['guards']
+            and audit['ordinary_directories'] == case['ordinary_directories']
+            and audit['parent'] == build['previous_build'] and not any(audit[k] for k in B.FLAGS),
+            'Different installed ordinary image')
+    label = f'boom_batch_call_{words[2]}_{words[4]}_186'
+    owner = owners[P.ORDINARY]
+    diagnostic = F.LAMBDA._diagnostics(text, owner, {label: words[2:5]})[label]
+    require(diagnostic['DWORDs'] == words, 'Wrong surviving invokedynamic row')
+    ml = proposal['assembler']
+    needed = P.RESERVE + (8 << 20)
+    if shutil.disk_usage(folder.parent).free < needed:
+        return dict(deferred='disk_space', required_bytes=needed)
+    inventory_ref = read(build['translation'])['inventory']
+    inventory = read(inventory_ref)
+    files = F.Sources(inventory)
+    try:
+        context = D.A.context(previous, inventory, files, ml)
+        selection, _, _ = O.originals(files, inventory, previous, case, proposal, context[2])
+        selected = selected_calls(selection, read(proposal['dispatch']))
+        with files.archive_scope():
+            expected = source(files, selected, words, diagnostic)
+            if 'deferred' in expected:
+                return expected
+            folder.mkdir()
+            group = D.emit(folder, files, context, selected, [(words[2], words[4])], ml)
+            require(confirm(group, expected) == label, 'Different factory output')
+    finally:
+        files.close()
+    demand = read(read(previous['demand_audit'])['feedback'])
+    frames = trace(folder, build, demand, directories, group, ml)
+    if 'deferred' in frames:
+        return frames
+    banks = {u['object']['path']: k for k, u in owners.items()}
+    projected = project(folder, build, banks, text, diagnostic, group, frames, ml)
+    if 'deferred' in projected:
+        return projected
+    return write(folder / 'verification.json', dict(verified=True, observation=receipt, assembler=ml,
+                 previous_feedback=audit['feedback'], previous_guards=build['guard_plan'], previous_image=build['EXE'],
+                 inventory=inventory_ref, diagnostic=diagnostic, group=group, frames=frames,
+                 failure_roots_registered=False, runtime_metadata_installed=False, **projected, **B.FLAGS))

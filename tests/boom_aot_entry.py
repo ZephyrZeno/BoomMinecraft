@@ -474,6 +474,62 @@ class MethodCheckpoint(unittest.TestCase):
         self.assertFalse((self.path / 'image').exists())
 
 
+class InstalledFactory(unittest.TestCase):
+    producer = P.B._load('boom-aot-installed-factory')
+
+    def test_selection_retains_predecessor_and_rejects_duplicate_dispatch(self):
+        installed = dict(selected_dispatch_tables={'1': 'old'})
+        extra = dict(selected_dispatch_tables={'2': 'new'})
+        dispatch = dict(closure=dict(all_imports_resolved=True), deferred_calls={}, plan=dict(additions=extra))
+        updated = self.producer.selected_calls(installed, dispatch)
+        self.assertEqual(updated['selected_dispatch_tables'], {'1': 'old', '2': 'new'})
+        self.assertEqual(installed['selected_dispatch_tables'], {'1': 'old'})
+        with self.assertRaisesRegex(ValueError, 'Repeated installed'):
+            self.producer.selected_calls(updated, dispatch)
+        with self.assertRaisesRegex(ValueError, 'Incomplete installed'):
+            self.producer.selected_calls(installed, dict(dispatch, receiver_pruning=True))
+
+    def test_shared_row_must_belong_to_an_actual_caller(self):
+        producer = self.producer
+        label = 'boom_batch_call_12_7_186'
+        plan = dict(host=dict(class_id=12), constant=7, binding_label=label)
+        words = [32, 3, 12, 43, 7, 186]
+        diagnostic = dict(row=32, canonical_symbol=label, DWORDs=words)
+        positions = [dict(method=42, pc=5), dict(method=43, pc=12)]
+        with patch.object(producer.CAP.PROFILE, 'instructions', return_value=positions):
+            self.assertEqual(producer.origins(plan, words, diagnostic), positions)
+            foreign = [32, 3, 12, 44, 7, 186]
+            with self.assertRaisesRegex(ValueError, 'outside the original'):
+                producer.origins(plan, foreign, dict(diagnostic, DWORDs=foreign))
+            with self.assertRaisesRegex(ValueError, 'outside the original'):
+                producer.origins(plan, words, dict(diagnostic, row=31))
+
+    def test_generated_target_and_object_constructor_are_distinct_proofs(self):
+        label = 'boom_batch_call_12_7_186'
+        expected = dict(plan=dict(binding_label=label), callers=[dict(method=42)],
+                        target=dict(original_member=dict(method=53), entry_sha256='entry', body_sha256='body'))
+        ctor = dict(original_member=dict(method=9))
+        methods = [dict(code_sha256=k) for k in ('ctor', 'create', 'sam')]
+        record = dict(contract=expected['plan'], methods=methods, object_constructor=ctor['original_member'])
+        proof = dict(target_original_normal_entry='boom_m53', invocation_opcode=184, actual_SAM_Code_sha256='sam')
+        target = expected['target'].copy()
+        group = dict(records=[record], renderer=dict(backend_proofs=[proof]), guards=dict(sites=3),
+                     selected_callers=[dict(binding=label, instructions=expected['callers'])],
+                     targets=[dict(binding=label, original_targets=[ctor, target])])
+        self.assertEqual(self.producer.confirm(group, expected), label)
+        for row, key, value in ((ctor, 'original_member', dict(method=8)), (target, 'body_sha256', 'other'),
+                                (proof, 'target_original_normal_entry', 'boom_m53_body'),
+                                (proof, 'invocation_opcode', 182), (proof, 'actual_SAM_Code_sha256', 'other')):
+            with patch.dict(row, {key: value}), self.assertRaisesRegex(ValueError, 'Different generated'):
+                self.producer.confirm(group, expected)
+
+    def test_symbols_alone_cannot_trigger_relaunch(self):
+        with patch.object(A.R, 'load', return_value=dict(status='factory_symbols_paired', factory_symbols='pair')), \
+                patch.object(P.B, '_load') as load:
+            self.assertIsNone(A.follow_up('image', Path('entry'), 'feedback'))
+            load.assert_not_called()
+
+
 class DemandFactories(unittest.TestCase):
     @staticmethod
     def generated():

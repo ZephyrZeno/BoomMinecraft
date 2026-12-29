@@ -737,6 +737,71 @@ def virtual_comparator():
     return plan
 
 
+class SharedIntFunction(unittest.TestCase):
+    profile = FACTORIES.M.STATIC.F
+
+    @staticmethod
+    def factory():
+        plan = predicate([], ['I'])
+        rows = [dict(method=42, name='<clinit>', descriptor='()V', pc=pc, code_sha256='b' * 64)
+                for pc in (3, 19)]
+        plan.update(interface=dict(name='java/util/function/IntFunction', class_id=11),
+                    factory_descriptor='()Ljava/util/function/IntFunction;',
+                    sam_name='apply', sam_descriptor='(I)' + OBJECT, sam_result=OBJECT,
+                    instantiated_descriptor='(I)Ljava/util/List;', instantiated_result='Ljava/util/List;',
+                    implementation_result='Lp/ListImpl;', constant=7, source_instruction=deepcopy(rows[0]),
+                    source_instructions=rows)
+        for key in ('implementation', 'implementation_member'):
+            plan[key]['descriptor'] = '(I)Lp/ListImpl;'
+        return plan
+
+    def test_two_initializer_positions_generate_one_int_call_and_reference_cast(self):
+        plan = self.factory()
+        self.assertTrue(self.profile.shared_int_function(plan))
+        self.assertFalse(self.profile.shared_int_callback(plan))
+        self.assertTrue(METADATA._supported(plan))
+        self.assertEqual(FACTORIES.PROFILE.instruction_origin(plan)['host_instructions'], plan['source_instructions'])
+        blob = FACTORIES.PROFILE.generated_class(plan)
+        self.assertEqual([op['opcode'] for op in operations(blob)], [21, 184, 192, 176])
+        self.assertTrue(FACTORIES.PROFILE.semantics(blob, plan)['verified'])
+
+    def test_assignability_uses_host_loader_and_actual_direction(self):
+        plan = self.factory()
+        host = dict(origin=dict(loader='app'))
+        sources = SimpleNamespace(assignable=lambda loader, actual, exposed:
+                                  (loader, actual, exposed) == ('app', 'Lp/ListImpl;', 'Ljava/util/List;'))
+        with patch.object(self.profile, '_shared_int_site', return_value=plan):
+            parse = self.profile._shared_function_site
+            self.assertEqual(parse(sources, host, 7, plan['source_instructions']), plan)
+            host['origin']['loader'] = 'other'
+            self.assertRaises(ValueError, parse, sources, host, 7, plan['source_instructions'])
+            host['origin']['loader'] = 'app'
+            self.assertRaises(ValueError, parse, sources, host, 7, plan['source_instructions'][1:])
+
+    def test_capture_boxing_wrong_return_or_duplicate_pc_rejected(self):
+        for change in ('duplicate', 'capture', 'boxing', 'method', 'interface', 'target', 'descriptor', 'label'):
+            plan = self.factory()
+            if change == 'duplicate':
+                plan['source_instructions'][1] = plan['source_instruction']
+            elif change == 'capture':
+                plan['captures'] = [OBJECT]
+            elif change == 'boxing':
+                plan['instantiated_arguments'] = ['Ljava/lang/Integer;']
+            elif change == 'method':
+                plan['implementation_member']['access'] = 1
+            elif change == 'interface':
+                plan['interface']['name'] = 'p/IntFunction'
+            elif change == 'target':
+                plan['implementation_result'] = 'I'
+            elif change == 'descriptor':
+                plan['implementation']['descriptor'] = '(I)Ljava/util/List;'
+            else:
+                plan['sam_name'] = 'other'
+            with self.subTest(change=change):
+                self.assertFalse(self.profile.domain(plan))
+                self.assertRaises(ValueError, self.profile.instructions, plan)
+
+
 class InheritedCallbacks(unittest.TestCase):
     profile = FACTORIES.M.STATIC.F
 

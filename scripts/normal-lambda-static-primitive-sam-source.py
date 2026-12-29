@@ -11,6 +11,7 @@ dynamic arguments read captured state in declaration order.
 """
 from pathlib import Path
 import importlib.util
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -72,7 +73,8 @@ def _interface_int_target(plan):
             and all(origin.get(k) and origin[k] == member.get(k) for k in ('loader', 'source_id')))
 
 
-def _exact_static(plan, captures, erased, instantiated, result, *, erased_result=None, declared=None):
+def _exact_static(plan, captures, erased, instantiated, result, *, erased_result=None, declared=None,
+                  declared_result=None):
     """Check the complete signature again at the metadata and assembly boundaries."""
     target, member = plan.get('implementation', {}), plan.get('implementation_member', {})
     ordinary = plan.get('ordinary_target', {})
@@ -82,7 +84,9 @@ def _exact_static(plan, captures, erased, instantiated, result, *, erased_result
     sam = '(' + ''.join(erased) + ')' + erased_result
     dynamic = '(' + ''.join(instantiated) + ')' + result
     parameters = captures + (instantiated if declared is None else declared)
-    full = '(' + ''.join(parameters) + ')' + result
+    if declared_result is None:
+        declared_result = result
+    full = '(' + ''.join(parameters) + ')' + declared_result
     return (isinstance(interface, str) and bool(interface)
             and plan.get('factory_descriptor') == '(' + ''.join(captures) + ')L' + interface + ';'
             and plan.get('capture_layout') == E.capture_layout(captures)
@@ -90,7 +94,7 @@ def _exact_static(plan, captures, erased, instantiated, result, *, erased_result
             and plan.get('instantiated_arguments') == instantiated and plan.get('instantiated_descriptor') == dynamic
             and plan.get('implementation_arguments') == parameters
             and plan.get('sam_result') == erased_result
-            and plan.get('instantiated_result') == plan.get('implementation_result') == result
+            and plan.get('instantiated_result') == result and plan.get('implementation_result') == declared_result
             and target.get('reference_kind') == 6
             and (target.get('interface') is False
                  or (target.get('interface') is True and _interface_int_target(plan)))
@@ -276,18 +280,42 @@ def long_function(plan):
             and len({m['method'] for m in members.values()}) == len(members))
 
 
-def shared_int_callback(plan):
+def _shared_positions(plan):
     """One noncapturing factory per CP entry, retaining every original caller."""
     rows = plan.get('source_instructions')
-    args = ['I', _OBJECT]
     if (plan.get('rule') != E.RULE or 'host_initializer' in plan or 'long_function_declarations' in plan
             or plan.get('primitive_type_adaptation') != 'exact_descriptor_identity_only'
             or plan.get('captures') != [] or not isinstance(rows, list) or len(rows) < 2
-            or rows[0] != plan.get('source_instruction') or not _exact_static(plan, [], args, args, 'I')):
+            or rows[0] != plan.get('source_instruction')):
         return False
     return (all(isinstance(r, dict) and type(r.get('method')) is int and type(r.get('pc')) is int
                 and r['pc'] >= 0 and r['method'] >= 0 and r.get('code_sha256') and r.get('name') and r.get('descriptor')
                 for r in rows) and len({(r['method'], r['pc']) for r in rows}) == len(rows))
+
+
+def shared_int_callback(plan):
+    args = ['I', _OBJECT]
+    return _shared_positions(plan) and _exact_static(plan, [], args, args, 'I')
+
+
+def shared_int_function(plan):
+    """The SAM accepts an int and exposes the instantiated reference through Object."""
+    result = plan.get('implementation_result')
+    exposed = plan.get('instantiated_result')
+    return (_shared_positions(plan) and plan.get('interface', {}).get('name') == 'java/util/function/IntFunction'
+            and plan.get('sam_name') == 'apply' and plan.get('implementation', {}).get('interface') is False
+            and all(isinstance(t, str) and re.fullmatch(r'L[^.;\[/]+(?:/[^.;\[/]+)*;', t)
+                    for t in (result, exposed))
+            and _exact_static(plan, [], ['I'], ['I'], exposed, erased_result=_OBJECT, declared_result=result))
+
+
+def _shared_function_site(sources, host, constant, rows):
+    plan = _shared_int_site(sources, host, constant)
+    require(shared_int_function(plan) and plan['source_instructions'] == rows,
+            'Expected all original IntFunction positions')
+    require(sources.assignable(host['origin']['loader'], plan['implementation_result'], plan['instantiated_result']),
+            'IntFunction implementation must return a subtype of its instantiated result')
+    return plan
 
 
 _long_site, LONG_SOURCE_INVERSE = H.project(E.primitive_site, [
@@ -307,7 +335,7 @@ def primitive_sam_domain(plan):
     if 'long_function_declarations' in plan:
         return long_function(plan)
     if plan.get('rule') == E.RULE and 'source_instructions' in plan:
-        return shared_int_callback(plan)
+        return shared_int_callback(plan) or shared_int_function(plan)
     if 'host_initializer' in plan:
         return OLD.F.interface_initializer_callback(plan)
     if plan.get('sam_result') == 'V':
@@ -350,6 +378,11 @@ def site(sources, host, constant):
         plan = _long_site(sources, host, constant)
         require(long_function(plan), 'Expected original long function defaults and exact long argument')
         return plan
+    if (interface == 'Ljava/util/function/IntFunction;' and not captures
+            and sam_args == ['I'] and result == _OBJECT):
+        rows = OLD.F.X.occurrences(sources, host, constant)
+        if len(rows) > 1:
+            return _shared_function_site(sources, host, constant, rows)
     if (not captures and sam_args == ['I', _OBJECT] and result == 'I'
             and len(OLD.F.X.occurrences(sources, host, constant)) > 1):
         plan = _shared_int_site(sources, host, constant)
@@ -389,7 +422,7 @@ capture_layout = OLD.capture_layout
 
 def instructions(plan):
     if plan.get('rule') == E.RULE and 'source_instructions' in plan:
-        require(shared_int_callback(plan), 'Incomplete shared integer callback')
+        require(shared_int_callback(plan) or shared_int_function(plan), 'Incomplete shared integer callback')
         return plan['source_instructions']
     return OLD.instructions(plan)
 
