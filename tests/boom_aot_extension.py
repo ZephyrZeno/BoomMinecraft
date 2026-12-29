@@ -14,6 +14,7 @@ from normal_lambda_constant_pool_tail import base, pool
 E = load('boom-aot-extension')
 K = load('boom-aot-constant-pool')
 W = load('boom-aot-stackwalk')
+BW = load('boom-aot-demand-stackwalk')
 Q = load('boom-aot-class-queries')
 D = load('boom-aot-method-dispatch')
 L = load('boom-aot-class-loading')
@@ -171,6 +172,62 @@ class PoolBytes(unittest.TestCase):
         tail, recipe = K.CP._encode(meta, [pool(1)])
         with self.assertRaises(ValueError):
             K.rom_parts(previous, meta, tail + b'x', recipe)
+
+
+class BatchFrames(unittest.TestCase):
+    def setUp(self):
+        self.name = 'get'.encode('utf-16-le')
+        self.desc = '()V'.encode('utf-16-le')
+        self.extra = 'map\U00010400'.encode('utf-16-le')
+        missing = pack('<6I', 0xffffffff, 0, 0, 0, 0, 0)
+        row = pack('<4I4H', 1, 4, 0, 6, 3, 3, 2, 0)
+        self.old = BW.COFF.domain(missing + row, self.name + self.desc, 2, 8)
+        self.stream = pack('<II', 1, 1) + self.name + b'\0\0' + self.desc + b'\0\0'
+        self.prior = dict(method_text_stream_SHA256=sha256(self.stream).hexdigest())
+        method = dict(name='get', descriptor='()V', id=2, class_id=2, code_length=4, frame_flags=4,
+                      member_flags=0x06010008, access=8)
+        self.methods = [method, dict(method, id=3, class_id=3, name='map\U00010400')]
+
+    def test_preserves_missing_slots_and_interns_by_utf16_code_unit(self):
+        model, digest = BW.extend(self.old, self.prior, self.methods, 4, 9)
+        self.assertEqual(model['text'], self.old['text'] + self.extra)
+        self.assertEqual(model['rows'][:48], self.old['rows'])
+        self.assertEqual(model['rows'][48:], pack('<4I4H', 2, 0x06010008, 0, 6, 3, 3, 4, 4)
+                         + pack('<4I4H', 3, 0x06010008, 12, 6, 5, 3, 4, 4))
+        expected = self.stream
+        for uid, name in ((2, self.name), (3, self.extra)):
+            expected += pack('<II', uid, uid) + name + b'\0\0' + self.desc + b'\0\0'
+        self.assertEqual(digest, sha256(expected).hexdigest())
+        source = BW.W.frame_assembly(model['rows'], model['text'], 4, 9)
+        self.assertIn('boom_stack_walk_frame_metadata DWORD 04D465753h,1,24,4\n', source)
+        self.assertIn(' DWORD 22,4\n QWORD 00000000000000009h,0,0\n', source)
+
+    def test_stale_or_noncanonical_strings(self):
+        with self.assertRaises(ValueError):
+            BW.extend(self.old, dict(method_text_stream_SHA256='stale'), self.methods, 4, 9)
+        for text in (self.old['text'][:-2], self.old['text'] + self.extra):
+            with self.assertRaises(ValueError):
+                BW.extend(dict(self.old, text=text), self.prior, self.methods, 4, 9)
+        wrong = bytearray(self.old['rows'])
+        pack_into('<I', wrong, 24 + 8, 2)
+        with self.assertRaises(ValueError):
+            BW.extend(dict(self.old, rows=bytes(wrong)), self.prior, self.methods, 4, 9)
+
+    def test_no_hidden_native_or_misnumbered_generated_method(self):
+        for change in [dict(frame_flags=132), dict(frame_flags=36), dict(access=0x100), dict(id=3),
+                       dict(class_id=1), dict(class_id=3), dict(code_length=0), dict(code_length=65536)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                BW.extend(self.old, self.prior, [dict(self.methods[0], **change), self.methods[1]], 4, 9)
+
+    def test_malformed_or_stale_domain(self):
+        with self.assertRaises(ValueError):
+            BW.extend(self.old, self.prior, self.methods, 4, 8)
+        with self.assertRaises(ValueError):
+            BW.extend(dict(self.old, rows=pack('<II', 0xffffffff, 1) + self.old['rows'][8:]),
+                      self.prior, self.methods, 4, 9)
+        for rows, text in ((b'', b''), (bytes(23), b''), (bytes(24), b'a')):
+            with self.assertRaises(ValueError):
+                BW.W.frame_assembly(rows, text, 2, 8)
 
 
 class FrameCapacity(unittest.TestCase):

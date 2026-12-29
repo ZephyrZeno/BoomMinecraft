@@ -154,6 +154,22 @@ def pool_assembly(domain,epoch):
     return pool
 
 
+def frame_assembly(packed,book,type_capacity,epoch):
+    """Use the same MASM byte layout for full and incremental generation."""
+    cap=len(packed)//24
+    I.need(cap>0 and len(packed)%24==0 and len(book)%2==0,'Expected complete frame and UTF16 data')
+    body=['option casemap:none\n.const\nALIGN 8\nPUBLIC boom_stack_walk_frame_metadata\n',
+        f'boom_stack_walk_frame_metadata DWORD 04D465753h,1,24,{cap}\n',
+        ' QWORD OFFSET swgm_rows,OFFSET swgm_utf16\n',f' DWORD {len(book)},{type_capacity}\n QWORD 0{epoch:016X}h,0,0\nALIGN 8\nswgm_rows LABEL BYTE\n']
+    for at in range(0,len(packed),24):
+        a=struct.unpack_from('<6I',packed,at)
+        body.append(' DWORD '+','.join('0'+format(v,'X')+'h' for v in a)+'\n')
+    body.append('ALIGN 2\nswgm_utf16 LABEL WORD\n')
+    for at in range(0,len(book),32):body.append(' WORD '+','.join(str(v) for v in struct.unpack('<'+'H'*(len(book[at:at+32])//2),book[at:at+32]))+'\n')
+    body.append('END\n')
+    return ''.join(body)
+
+
 def main(args):
     global ROOT
     ROOT=args.repository.resolve();out=args.output.resolve()
@@ -235,16 +251,7 @@ def main(args):
         I.need(len(packed)==cap*24 and len(book)<0x100000000,'Complete bounded SFM Row24/UTF16 arena')
         epoch=int(traceunit['assembly']['digest']['sha256'][:16],16) or 1
         rawrowref=I.save(out/'method-rows.bin',bytes(packed));bookref=I.save(out/'utf16-book.bin',bytes(book))
-        body=['option casemap:none\n.const\nALIGN 8\nPUBLIC boom_stack_walk_frame_metadata\n',
-            f'boom_stack_walk_frame_metadata DWORD 04D465753h,1,24,{cap}\n',
-            ' QWORD OFFSET swgm_rows,OFFSET swgm_utf16\n',f' DWORD {len(book)},{namespace["type_capacity"]}\n QWORD 0{epoch:016X}h,0,0\nALIGN 8\nswgm_rows LABEL BYTE\n']
-        for at in range(0,len(packed),24):
-            a=struct.unpack_from('<6I',packed,at)
-            body.append(' DWORD '+','.join('0'+format(v,'X')+'h' for v in a)+'\n')
-        body.append('ALIGN 2\nswgm_utf16 LABEL WORD\n')
-        for at in range(0,len(book),32):body.append(' WORD '+','.join(str(v) for v in struct.unpack('<'+'H'*(len(book[at:at+32])//2),book[at:at+32]))+'\n')
-        body.append('END\n')
-        asmref=I.save(out/'frame-metadata.asm',''.join(body))
+        asmref=I.save(out/'frame-metadata.asm',frame_assembly(packed,book,namespace['type_capacity'],epoch))
         poolref=I.save(out/'general-pool.asm',pool_assembly(contract,epoch))
         reportref=I.save(out/'projection.json',dict(verified=True,source_only=True,source_parent=context.get('source_parent'),namespace=meta['derived_namespace'],
             contract=contractref,current_trace_unit=traceunit,frame_index=context['frame_index'],record_bytes=24,record_capacity=cap,

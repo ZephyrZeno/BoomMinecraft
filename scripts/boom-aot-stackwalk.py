@@ -143,7 +143,7 @@ def assemble(ctx, folder):
                 text_tail=R.save_bytes(folder / 'strings.bin', text[len(old['text']):]), **B.FLAGS)
 
 
-def verify(ctx, proof):
+def verified_model(ctx, proof):
     intake, domain, previous, old = baseline(ctx)
     summary = proof['projection']
     methods = declarations(ctx.new)
@@ -166,6 +166,11 @@ def verify(ctx, proof):
                         summary['source_epoch'])
     COFF.check_extension(old, model, methods)
     results = {role: COFF.verify(ctx.object(role, previous=True), ctx.object(role), role, old, model) for role in SYMBOLS}
-    return dict(rows=model['methods'], added=len(methods), sparse=summary['actual_sparse_Trace_rows'],
-                strings=len(model['text']), added_string_bytes=len(model['text']) - len(old['text']),
-                relocations=results, epoch=model['epoch'])
+    checks = dict(rows=model['methods'], added=len(methods), sparse=summary['actual_sparse_Trace_rows'],
+                  strings=len(model['text']), added_string_bytes=len(model['text']) - len(old['text']),
+                  relocations=results, epoch=model['epoch'])
+    return model, checks
+
+
+def verify(ctx, proof):
+    return verified_model(ctx, proof)[1]
