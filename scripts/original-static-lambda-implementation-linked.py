@@ -20,6 +20,47 @@ ENTRIES = _load('original-mixed-call-path')
 require = STEPS.require
 
 
+def captured_int_factory(callback):
+    """Adapt a replayed callback projection to the static implementation batch.
+
+    Only the factory edges must be direct. Calls inside the implementation
+    still go through the usual resolution and dispatch checks.
+    """
+    specs = callback.get('captured_to_int', [])
+    receivers = callback['receivers']
+    require(specs and not callback.get('dispatch') and not callback.get('package_dispatch')
+            and [s['record']['type_id'] for s in specs] == receivers
+            and len(receivers) == len(set(receivers)), 'Expected distinct captured ToIntFunction receivers')
+    edges = []
+    for spec in specs:
+        record = spec['record']
+        p = record['contract']
+        ctor, factory, bridge = record['methods']
+        target = p['implementation_member']
+        require(p['interface']['name'] == 'java/util/function/ToIntFunction' and p['captures'] == ['I']
+                and p['implementation']['reference_kind'] == 6 and target['access'] & 0x508 == 8
+                and all(m['class_id'] == record['type_id'] for m in (ctor, factory, bridge)),
+                'Expected a direct static int capture')
+        edges.extend([(ctor['id'], record['object_constructor']['method']),
+                      (factory['id'], ctor['id']), (bridge['id'], target['method'])])
+    require(len({uid for uid, _ in edges}) == len(edges)
+            and [list(row) for row in callback['targets']] == [[uid, f'boom_m{dest}'] for uid, dest in edges],
+            'Generated calls differ from the original callback projection')
+    return dict(receivers=receivers, edges=edges, sites=callback['sites'], tables=callback['tables'],
+                captured_to_int=specs)
+
+
+def _verify_int_bridges(image, symbols, factory, linked):
+    """Verify the stored int and erased reference cast against the linked method bodies."""
+    bridge = _load('linked-consumer-bridge')
+    reports = []
+    for spec in factory['captured_to_int']:
+        proof = bridge.verify_captured_to_int(image, symbols, spec['record'], spec['bindings'], linked)
+        require(proof['type_id'] == spec['argument_type'], 'Linked callback cast type changed')
+        reports.append(proof)
+    return reports
+
+
 def project(methods, selection, request, factory):
     """Bind a batch of original implementation bodies to its factory and invocations."""
     return _project(methods, selection, request, factory, {})
@@ -339,6 +380,8 @@ def _verify_dispatch_calls(linked, dispatch):
 def verify(image, symbols, plan, methods, assembly, *, factory_object, implementation_object):
     """Check both PE unwind views and every implementation call at its original PC."""
     factory = FACTORY.verify(image, symbols, plan['factory'], factory_object)
+    if 'captured_to_int' in plan['factory']:
+        factory['captured_to_int'] = _verify_int_bridges(image, symbols, plan['factory'], factory)
     bodies = _verify_bodies(image, symbols, plan, methods, assembly, implementation_object)
     dispatch = PATH.verify(image, symbols, plan['dispatch'], implementation_object) if plan['dispatch'] else None
     linked = []

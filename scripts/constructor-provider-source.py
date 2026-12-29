@@ -8,8 +8,22 @@ import zipfile
 def check(ok,message):
     if not ok:raise ValueError(message)
 
+def cache_path(path, cache):
+    """Rebase a frozen project path without changing its content identity."""
+    path = Path(path)
+    parts = path.parts
+    check(cache.name == '.boom' and path.is_absolute() and parts.count('.boom') == 1
+          and '..' not in parts, 'Expected an absolute project cache path')
+    current = cache.joinpath(*parts[parts.index('.boom') + 1:])
+    check(current.is_relative_to(cache) and current.resolve(strict=True) == current,
+          'Unexpected cache alias')
+    return current
+
+
 def artifact(record):
     p=Path(record['path'])
+    if '.boom' in p.parts and p.is_absolute():
+        p=cache_path(p, Path(__file__).resolve().parents[1]/'.boom')
     with p.open('rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
     check(p.stat().st_size==record['digest']['size'] and h==record['digest']['sha256'],'Constructor base metadata artifact changed')
     return p
@@ -35,9 +49,7 @@ class RawClasses:
         else:
             key=o['source_id']
             if key not in self.archives:
-                a=self.summary['frames']['original_input_files'][key];p=Path(a['path'])
-                with p.open('rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
-                check(p.stat().st_size==a['digest']['size'] and h==a['digest']['sha256'],'Original constructor source archive changed')
+                a=self.summary['frames']['original_input_files'][key];p=artifact(a)
                 self.archives[key]=zipfile.ZipFile(p)
             data=self.archives[key].read(entry)
         check(hashlib.sha256(data).hexdigest()==o['sha256'],'Original constructor class changed')

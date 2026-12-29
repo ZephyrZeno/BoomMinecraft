@@ -17,7 +17,7 @@
 | 汇编 Vulkan 渲染及游戏内性能优化 | 开发中，尚未完成整体验证 |
 | 模组兼容 | 后续阶段，边界设计中 |
 
-[最新进展](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · 无账号服务端已越过铜活板门注册处的停点，当前停在洞穴藤蔓的亮度回调创建处。
+[批量翻译](docs/AUTOMATIC_TRANSLATION.md)已覆盖原版服务端全部带字节码的方法。[最近一次无账号启动](docs/MBEAN_CONSTRUCTOR_LAUNCH.md)停在洞穴藤蔓亮度回调的创建处。
 
 ## 文档
 

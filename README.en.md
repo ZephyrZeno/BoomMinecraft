@@ -17,7 +17,7 @@ The goal is to run complete vanilla Minecraft through an in-house x86-64 assembl
 | Assembly Vulkan rendering and in-game performance optimizations | In development; full validation is incomplete |
 | Mod compatibility | A later phase; boundaries are being designed |
 
-[Latest progress](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) · Account-free server runs now pass the previous stop in copper trapdoor registration and reach the creation of the cave vines light emission callback.
+[Batch translation](docs/AUTOMATIC_TRANSLATION.md) covers every vanilla server method with bytecode. The [latest account-free run](docs/MBEAN_CONSTRUCTOR_LAUNCH.md) stopped while creating the cave vines light emission callback.
 
 ## Documentation (Chinese)
 

@@ -14,6 +14,58 @@ M = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(M)
 
 
+class CapturedIntBatch(unittest.TestCase):
+    def setUp(self):
+        contract = dict(interface=dict(name='java/util/function/ToIntFunction'), captures=['I'],
+                        implementation=dict(reference_kind=6), implementation_member=dict(access=4106, method=10))
+        record = dict(type_id=42, contract=contract, object_constructor=dict(method=5),
+                      methods=[dict(id=uid, class_id=42) for uid in (61, 62, 63)])
+        self.spec = dict(record=record, argument_type=9, bindings={'Arg': 9})
+        self.callback = dict(receivers=[42], sites=[dict(factory=62)], tables=[dict(id=8)],
+                             captured_to_int=[self.spec], dispatch={},
+                             targets=[[61, 'boom_m5'], [62, 'boom_m61'], [63, 'boom_m10']])
+
+    def test_replayed_targets_and_metadata(self):
+        original = deepcopy(self.callback)
+        result = M.captured_int_factory(self.callback)
+        self.assertEqual(result['edges'], [(61, 5), (62, 61), (63, 10)])
+        for key in ('captured_to_int', 'sites', 'tables', 'receivers'):
+            self.assertEqual(result[key], original[key])
+        self.assertEqual(self.callback, original)
+
+    def test_mixed_or_indirect_factory(self):
+        for change in (dict(receivers=[42, 43]), dict(captured_to_int=[]),
+                       dict(dispatch={'virtual': 1}), dict(package_dispatch={'method': 2})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                M.captured_int_factory(dict(self.callback, **change))
+
+    def test_wrong_capture_or_instance_target(self):
+        for change in (dict(captures=['J']), dict(implementation=dict(reference_kind=5)),
+                       dict(implementation_member=dict(access=2, method=10))):
+            callback = deepcopy(self.callback)
+            callback['captured_to_int'][0]['record']['contract'].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                M.captured_int_factory(callback)
+
+    def test_mismatched_entry_rejected_for_every_edge(self):
+        for i in range(3):
+            callback = deepcopy(self.callback)
+            callback['targets'][i][1] += '_body'
+            with self.subTest(edge=i), self.assertRaises(ValueError):
+                M.captured_int_factory(callback)
+
+    def test_bridge_checks_the_original_argument_type(self):
+        factory = M.captured_int_factory(self.callback)
+        linked = dict(edges=[dict(caller=63, callee=10)])
+        with patch.object(M, '_load') as load:
+            check = load.return_value.verify_captured_to_int
+            check.return_value = dict(type_id=9, capture_bits=32)
+            self.assertEqual(M._verify_int_bridges(1, {}, factory, linked), [check.return_value])
+            check.assert_called_once_with(1, {}, self.spec['record'], self.spec['bindings'], linked)
+            check.return_value = dict(type_id=8, capture_bits=32)
+            self.assertRaises(ValueError, M._verify_int_bridges, 1, {}, factory, linked)
+
+
 class FunctionImplementation(unittest.TestCase):
     def setUp(self):
         code = bytes.fromhex('2ab60004b60005b80006b0')
