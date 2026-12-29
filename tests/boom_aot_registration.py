@@ -109,10 +109,15 @@ class DemandRegistration(unittest.TestCase):
             loader.return_value.prepare.assert_called_once_with(Path('next/roots'), 'observation', proposal)
             self.assertEqual(actual, dict(result, demand_roots=deferred))
             roots, types = dict(path='roots.json'), dict(path='types.json')
-            loader.return_value.prepare.side_effect = [roots, types]
+            loader.return_value.prepare.side_effect = [roots, deferred]
             actual = F.analyze('observation', Path('next'))
-            self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=types))
+            self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=deferred))
             loader.return_value.prepare.assert_called_with(Path('next/types'), roots)
+            for receivers in (dict(path='receivers.json'), deferred):
+                loader.return_value.prepare.side_effect = [roots, types, receivers]
+                actual = F.analyze('observation', Path('next'))
+                self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=types, demand_receivers=receivers))
+                loader.return_value.prepare.assert_called_with(Path('next/receivers'), types)
 
 
 class Registration(unittest.TestCase):
@@ -346,6 +351,105 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(seen['boom_selected_provider_root_spans'], R.ENTRY)
         with self.assertRaises(ValueError):
             Z.owners({'boom_batch_vrows3': 'factory'}, self.check(), units)
+
+
+class DemandReceivers(unittest.TestCase):
+    X = Z.B._load('boom-aot-demand-receivers')
+    header = ('boom_batch_vtable3 DWORD 056445350h,1,1,0\n QWORD OFFSET boom_batch_vrows3,0\n'
+              ' DWORD 13,0\nboom_batch_vrows3 LABEL BYTE\n')
+    first = ' DWORD 3,0\n QWORD OFFSET boom_m10\n'
+    rows = [dict(id=3, method=11, appended=[dict(receiver=6, target=20), dict(receiver=7, target=10)])]
+
+    def project(self, source=None, rows=None):
+        return self.X.project((source or self.header + self.first).encode('ascii'), rows or self.rows, {'boom_m10'})
+
+    def test_append_existing_and_new_target_in_receiver_order(self):
+        old, text, review, extra = self.project()
+        self.assertEqual(extra, ['boom_m20'])
+        self.assertEqual(old, self.header + self.first)
+        self.assertEqual(text, 'EXTERN boom_m20:PROC\n' + self.header.replace(',1,1,0', ',1,3,0') + self.first
+                         + ' DWORD 6,0\n QWORD OFFSET boom_m20\n DWORD 7,0\n QWORD OFFSET boom_m10\n')
+        self.assertEqual((review[0]['old_rows'], review[0]['new_rows']), (1, 3))
+
+    def test_reject_table_truncation_and_reused_receiver(self):
+        for source in (self.header, self.header + self.first * 2, (self.header + self.first) * 2,
+                       self.header.replace('vrows3,', 'vrows4,') + self.first):
+            with self.assertRaises(ValueError):
+                self.project(source)
+        for cid in (3, 6):
+            with self.assertRaises(ValueError):
+                self.project(rows=[dict(id=3, appended=[dict(receiver=6, target=20), dict(receiver=cid, target=21)])])
+
+    def test_verify_multiple_coff_rows_and_all_pointer_targets(self):
+        review = self.project()[2]
+        old = Dispatch.directory(old=True)
+        header = pack('<4IQQ2I', 0x56445350, 1, 3, 0, 0, 0, 13, 0)
+        block = header + b''.join(pack('<IIQ', cid, 0, 0) for cid in (3, 6, 7))
+        refs = [(16, 'boom_batch_vrows3'), (48, 'boom_m10'), (64, 'boom_m20'), (80, 'boom_m10')]
+
+        def verify(body, pointers):
+            obj = T.Object(coff(('.rdata', body, [('boom_batch_vtable3', 0), ('boom_batch_vrows3', 40)], pointers)))
+            return self.X.verify_rows(old, obj, review)
+
+        self.assertEqual(set(verify(block, refs)), {3})
+        for changed in (refs[:-1], refs[:-1] + [(80, 'boom_m11')], refs[:1] + [(48, 'boom_m23')] + refs[2:]):
+            with self.assertRaises(ValueError):
+                verify(block, changed)
+        for pos in (40, 72, 76, 80):
+            bad = bytearray(block)
+            bad[pos] ^= 1
+            with self.assertRaises(ValueError):
+                verify(bytes(bad), refs)
+
+    def test_local_row_label_requires_same_section_and_exact_address(self):
+        header = pack('<4IQQ2I', 0x56445350, 1, 1, 0, 0, 0, 13, 0)
+        rows = header + pack('<IIQ', 3, 0, 0)
+        labels = [('boom_batch_vtable3', 0), ('boom_batch_vrows3', 40)]
+        refs = [(16, 'boom_batch_vrows3'), (48, 'boom_m10')]
+        blob = bytearray(coff(('.rdata', rows, labels, refs), ('.rdata', bytes(56), [], [])))
+        symbol = int.from_bytes(blob[8:12], 'little') + 18
+        blob[symbol + 16] = 3
+        table = dict(id=3, old_rows=1)
+        result = T.dispatch_prefixes(T.Object(bytes(blob)), [table], appended=False)
+        self.assertEqual(set(result), {3})
+        for offset, fmt, value in [(8, '<I', 32), (12, '<h', 2), (16, '<B', 6)]:
+            bad = blob.copy()
+            pack_into(fmt, bad, symbol + offset, value)
+            with self.assertRaises(ValueError):
+                T.dispatch_prefixes(T.Object(bytes(bad)), [table], appended=False)
+
+    def test_replay_the_intermediate_storage_edit_before_adding_receivers(self):
+        old = self.header + self.first
+        combined = 'boom_s42_1 QWORD ?\n' + old
+        step = R.DELTA.encode(R.DISPATCH, old, combined)
+        owner = dict(object='installed')
+        storage = dict(transition='step', unit=dict(role=R.DISPATCH, previous='installed', object='intermediate',
+                       complete_COFF_equal=True, projected_sha256=step['result']['sha256']))
+        with patch.object(self.X, 'read', return_value=step):
+            source = dict(projected_digest=step['base'])
+            descriptor, data = self.X.combine_storage(source, old.encode(), storage, owner)
+            self.assertEqual((descriptor['object'], descriptor['installed']), ('intermediate', 'installed'))
+            self.assertIn('boom_s42_1 QWORD ?\n', self.project(data.decode())[1])
+            for mistake in (dict(previous='foreign'), dict(projected_sha256='wrong')):
+                with patch.dict(storage['unit'], mistake), self.assertRaises(ValueError):
+                    self.X.combine_storage(source, old.encode(), storage, owner)
+
+    def test_overriding_default_requires_checked_concrete_entry(self):
+        method = dict(name='test', descriptor='(Ljava/lang/Object;)Z', annotations=[])
+        parent = dict(method, UID=50, access=0x401, holder=2)
+        child = dict(method, UID=70, access=1, holder=3, Code_SHA256='code')
+        resolver = SimpleNamespace(methods={50: parent, 70: child},
+                                   types={2: dict(kind=2, ancestors=[]), 3: dict(kind=2, ancestors=[2])})
+        record = dict(type=dict(ancestors=[1, 2, 3]), object_constructor=dict(class_id=1))
+        proposal = dict(symbol_owners=dict(boom_m70='obj'), pack=dict(object='obj', procedures=['boom_m70', 'boom_m70_body']))
+        forward = dict(method=70, class_id=3, code_sha256='code')
+        uid, choice = self.X.inherited(record, parent, resolver, {}, proposal, forward)
+        self.assertEqual((uid, choice['maximal']), (70, [70]))
+        for wrong in (None, dict(forward, code_sha256='wrong'), dict(forward, method=50)):
+            with self.assertRaises(ValueError):
+                self.X.inherited(record, parent, resolver, {}, proposal, wrong)
+        with patch.dict(proposal['symbol_owners'], boom_m70='other'), self.assertRaises(ValueError):
+            self.X.inherited(record, parent, resolver, {}, proposal, forward)
 
 
 class AutomaticSelection(unittest.TestCase):

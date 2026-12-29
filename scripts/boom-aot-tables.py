@@ -120,19 +120,19 @@ def verify_types(globals_obj, rows_obj, new, record):
 
 def dispatch_prefixes(obj, tables, *, appended):
     """Compare old receiver rows including relocations, independent of COFF symbol indices."""
-    ranges, digests = {}, {}
+    ranges, digests, prefixes, headers = {}, {}, {}, set()
     for table in tables:
         tid, old = table['id'], table['old_rows']
-        label, rows = f'boom_batch_vtable{tid}', f'boom_batch_vrows{tid}'
-        n = old + int(appended)
+        label = f'boom_batch_vtable{tid}'
+        n = old + (len(table['appended']) if appended else 0)
         require(old >= 0 and tid not in digests, 'Invalid receiver interval')
         section, pos = obj.location(label, 40 + 16 * n)
-        require(obj.location(rows, 16 * n) == (section, pos + 40)
-                and unpack_from('<4I', obj.bytes(section, pos, 16)) == (0x56445350, 1, n, 0),
+        require(unpack_from('<4IQ', obj.bytes(section, pos, 24)) == (0x56445350, 1, n, 0, 0),
                 'Wrong receiver table header')
         end = pos + 40 + 16 * old
         digests[tid] = sha256(obj.bytes(section, pos + 16, end - pos - 16))
-        ranges.setdefault(section['id'], []).append((pos, end, tid))
+        prefixes[tid] = end
+        ranges.setdefault(section['id'], []).append((pos, pos + 40 + 16 * n, tid))
     for sid, intervals in ranges.items():
         intervals.sort()
         starts = [start for start, _, _ in intervals]
@@ -148,10 +148,20 @@ def dispatch_prefixes(obj, tables, *, appended):
             offset = at - start
             name = target[0]
             require((kind, width) == (1, 8) and at + width <= end and at > last.get(tid, -1)
-                    and (offset in (16, 24) or (offset >= 48 and offset % 16 == 0))
-                    and target == obj.public.get(name, (name, 0, 0, 0, 2)), 'Invalid receiver relocation')
+                    and (offset in (16, 24) or (offset >= 48 and offset % 16 == 0)), 'Invalid receiver relocation')
             last[tid] = at
-            digests[tid].update(pack('<I', offset) + name.encode('ascii') + b'\0')
+            if offset == 16:
+                # ML64 retains some row labels as static COFF symbols. Both forms must
+                # point at the first byte following this very header in the same section.
+                require(target[:4] == (f'boom_batch_vrows{tid}', start + 40, sid, 0) and target[4] in (2, 3)
+                        and (name in obj.public) == (target[4] == 2), 'Different receiver row label')
+                headers.add(tid)
+                digests[tid].update(bytes([target[4]]))
+            else:
+                require(target == obj.public.get(name, (name, 0, 0, 0, 2)), 'Different receiver method symbol')
+            if at < prefixes[tid]:
+                digests[tid].update(pack('<I', offset) + name.encode('ascii') + b'\0')
+    require(headers == digests.keys(), 'Missing receiver row address')
     return {tid: digest.hexdigest() for tid, digest in digests.items()}
 
 

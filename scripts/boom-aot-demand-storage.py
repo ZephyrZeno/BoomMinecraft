@@ -179,7 +179,13 @@ def prepare(output, build, banks, sources, context, dispatch_ref, ml, *, reserve
             'Changed class initialization imports')
     checks = verify_objects(before, Z.TABLES.Object(checked(unit['object']).read_bytes()), states)
     needed = set(dispatch['closure']['absent_imports'])
+    # The same physical assembly also owns receiver tables. Keep the exact intermediate
+    # text reproducible so a later dispatch edit cannot silently discard these cells.
+    step = R.DELTA.encode(role, physical.decode('utf8'), text)
+    require(step['base'] == source['projected_digest'] and step['result']['sha256'] == unit['projected_sha256'],
+            'Storage transition does not match its assembly')
     return B.write(output / 'verification.json', dict(verified=True, dispatch=dispatch_ref,
+                   transition=B.write(output / 'storage-step.json', step),
                    metadata=audit['metadata'], declarations=inputs, checks=checks, unit=unit,
                    candidate_providers=sorted(names & needed), initializer_stops=sorted(thunks & stops),
                    runtime_metadata_installed=False, **B.FLAGS))

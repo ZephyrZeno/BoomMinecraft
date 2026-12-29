@@ -337,7 +337,11 @@ def analyze(receipt, output):
             result = dict(result, demand_roots=registration)
             if registration and 'path' in registration:
                 types = B._load('boom-aot-demand-types')
-                result['demand_types'] = types.prepare(output / 'types', registration)
+                directories = types.prepare(output / 'types', registration)
+                result['demand_types'] = directories
+                if directories and 'path' in directories:
+                    receivers = B._load('boom-aot-demand-receivers')
+                    result['demand_receivers'] = receivers.prepare(output / 'receivers', directories)
         return result
     if result['status'] != 'symbols_verified':
         return result
