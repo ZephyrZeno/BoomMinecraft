@@ -43,11 +43,42 @@ def retired(*batches):
     return sorted(rows)
 
 
+def target_increment(latest, base, build, surviving, states, additions):
+    """Include the method closure of a static handle that had no installed target."""
+    diagnostic = latest['diagnostic']
+    plan, = [row['contract'] for row in latest['group']['records']]
+    words = diagnostic['DWORDs']
+    _, uid = D.requested_method(words, plan)
+    labels = [diagnostic['canonical_symbol']]
+    require(surviving['object'] == diagnostic['actual_owner']['object'] and 'demand_audit' in build,
+            'Different physical owner of the observed factory')
+    if latest['method_batch']:
+        batch = read(latest['method_batch'])
+        expansion = batch['expansion']
+        dispatch = read(expansion['adapters'])
+        require(B._load('boom-aot-factory-demand').ready(batch)
+                and batch['observation'] == latest['observation'] and batch['words'] == words
+                and batch['method'] == uid and batch['bank'] == surviving['object']
+                and batch['inputs'] == base['inputs'] and batch['inventory'] == base['inventory']
+                and dispatch['closure'] == expansion['closure'] and not dispatch['deferred_calls']
+                and (dispatch['status'] == 'no_dispatch' or dispatch['status'] == 'dispatch_paired'
+                     and not dispatch['receiver_pruning'] and dispatch['selection'] == build['demand_audit']),
+                'Unrelated implementation batch')
+        state = checkpoint(batch, build, expansion['methods'])
+        require(uid in {unit['UID'] for group in state['groups'] for unit in read(group)['units']},
+                'Missing factory implementation')
+        states.append(state)
+        labels.extend(dispatch['closure']['retire'])
+        additions = dispatch_union(additions, dispatch.get('plan', {}).get('additions', {}))
+    return dict(removed_exports=labels), additions
+
+
 def inputs(receipt, symbols):
     actual = read(receipt)
     build = read(actual['actual_build'])
     latest = read(symbols)
     diagnostic = latest['diagnostic']
+    direct = 'method_batch' in latest
     words = diagnostic['DWORDs']
     label = diagnostic['canonical_symbol']
     require(actual['verified'] and actual['natural_termination'] and actual['process_exit'] == 86
@@ -56,10 +87,15 @@ def inputs(receipt, symbols):
             and build['development_only'] and not build['full_game_ready'] and build['inputs_before_after_equal']
             and latest['verified'] and not latest['failure_roots_registered'] and not latest['runtime_metadata_installed']
             and not any(latest[k] for k in B.FLAGS) and latest['previous_image'] == build['EXE']
-            and latest['previous_guards'] == build['guard_plan'] and latest['observation'] == receipt
-            and latest['closure']['all_imports_resolved'] and latest['closure']['retire'] == [label]
-            and latest['coff']['verified'] and latest['retirement']['removed_exports'] == [label],
+            and latest['previous_guards'] == build['guard_plan'] and latest['observation'] == receipt,
             'Unrelated latest factory or process observation')
+    if direct:
+        require('demand_audit' in build and 'ordinary_audit' not in build and 'retirement' not in latest,
+                'Unrelated direct factory')
+    else:
+        require(latest['closure']['all_imports_resolved'] and latest['closure']['retire'] == [label]
+                and latest['coff']['verified'] and latest['retirement']['removed_exports'] == [label],
+                'Unrelated factory symbol projection')
     added = []
     if 'ordinary_audit' in build:
         audit = read(build['ordinary_audit'])
@@ -81,7 +117,8 @@ def inputs(receipt, symbols):
             and all(c['inputs'] == base['inputs'] for c, _ in added)
             and original['verified'] and original['closure']['all_imports_resolved'],
             'Different original inputs or translation')
-    for unit in [*latest['group']['units'], latest['retirement'], latest['frames']['unit']]:
+    extra = [] if direct else [latest['retirement'], latest['frames']['unit']]
+    for unit in [*latest['group']['units'], *extra]:
         I.verify_pair(unit, latest['assembler'])
     owner, text, _, _ = F.ordinary_source(anchor)
     owners, runtime = F.callback_owners(anchor, owner)
@@ -96,8 +133,12 @@ def inputs(receipt, symbols):
         states.append(checkpoint(case, demand, len(batch['original_methods'])))
         removed.append(batch['retirements'])
         additions = dispatch_union(additions, read(batch['dispatch'])['plan']['additions'])
-    require(surviving['object'] == latest['retirement']['previous']
-            and F.LAMBDA._diagnostics(text, surviving, {label: words[2:5]})[label] == diagnostic,
+    if direct:
+        change, additions = target_increment(latest, base, build, surviving, states, additions)
+    else:
+        change = latest['retirement']
+        require(surviving['object'] == change['previous'], 'Different factory retirement')
+    require(F.LAMBDA._diagnostics(text, surviving, {label: words[2:5]})[label] == diagnostic,
             'Factory no longer belongs to the surviving image')
     observed = dict(P.observed_factories(original))
     require(label not in observed and len(latest['group']['records']) == 1
@@ -110,9 +151,11 @@ def inputs(receipt, symbols):
             'Partial cumulative checkpoint')
     history = dict(observation=receipt, factory_symbols=symbols, previous=audit['feedback'],
                    checkpoints=[base['checkpoint'], *[c['checkpoint'] for c, _ in added]])
+    if direct and latest['method_batch']:
+        history['checkpoints'].append(read(latest['method_batch'])['checkpoint'])
     return dict(base=base, anchor=anchor, banks={unit['object']['path']: k for k, unit in owners.items()},
                 dispatch=additions, replay=replay, combined=combined, history=history,
-                removed=retired(*removed, [latest['retirement']]), capacity=latest['group']['capacities'])
+                removed=retired(*removed, [change]), capacity=latest['group']['capacities'])
 
 
 def project(folder, spec, files, inventory):

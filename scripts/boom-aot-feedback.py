@@ -362,7 +362,7 @@ def analyze(receipt, output):
         if not proposal or 'path' not in proposal:
             return result
         return register_demand(output, receipt, result)
-    if result['status'] == 'factory_symbols_paired':
+    if result['status'] in ('factory_symbols_paired', 'factory_dependencies_paired'):
         cumulative = B._load('boom-aot-cumulative')
         folder = output / 'cumulative'
         ref = cumulative.prepare(folder, receipt, result['factory_symbols'])
@@ -469,7 +469,7 @@ def analyze_methods(receipt, output):
     if 'ordinary_audit' in build:
         return B._load('boom-aot-ordinary-image').observation(build, fields, output, receipt)
     if 'demand_audit' in build:
-        return B._load('boom-aot-demand-image').observation(build, fields, output)
+        return B._load('boom-aot-demand-image').observation(build, fields, output, receipt)
     if 'callback_audit' in build:
         return callback_observation(build, fields, output)
     owners = diagnostic_owners(build)

@@ -607,6 +607,112 @@ class CumulativeLaunch(unittest.TestCase):
             load.return_value.link.assert_called_once_with('origin', ref, Path('entry/cumulative-image'))
 
 
+class StaticFactoryDemand(unittest.TestCase):
+    factory = P.B._load('boom-aot-factory-demand')
+    reader = P.B._load('normal-lambda-static-cohort-source')
+    cumulative = P.B._load('boom-aot-cumulative')
+    words = [17, 3, 0, 43, 7, 186]
+
+    def setUp(self):
+        origin = dict(loader='app', source_id='archive', java_class_major=65)
+        self.host = dict(id=0, name='p/Root', origin=origin, access=0x601)
+        self.target = dict(id=1, name='p/Helper', origin=origin, access=0x21)
+        sources = SimpleNamespace(classes=[self.host, self.target],
+                                  summary={'class_literals': dict(loader_keys=['app'], index='original')})
+        sources._original_package_mirror_rows = {
+            c['id']: dict(loader=0, module=2, major=65, raw_access=c['access']) for c in sources.classes}
+        self.raw = [SimpleNamespace(attrs=[('NestMembers', struct.pack('>HH', 1, 4))],
+                                    class_name=lambda index: self.target['name']),
+                    SimpleNamespace(attrs=[('NestHost', struct.pack('>H', 9))],
+                                    class_name=lambda index: self.host['name'])]
+        sources.raw = lambda cls: self.raw[cls['id']]
+        sources.lookup = lambda loader, name: next(c for c in sources.classes if c['name'] == name)
+        self.sources = sources
+        access = self.reader.H.private_nest_access(sources, self.host, self.target)
+        handle = dict(name='convert', owner=self.target['name'], descriptor='(Lp/In;)Lp/Root;')
+        self.plan = dict(rule=self.reader.C.RULE, access_proof='original_private_static_nestmate', nest_access=access,
+                         implementation=dict(handle, reference_kind=6, interface=False),
+                         implementation_member=dict(handle, class_id=1, method=77, access=10, loader='app',
+                                                    source_id='archive', code_sha256='c' * 64),
+                         host=dict(class_id=0, name=self.host['name'], origin=origin),
+                         constant=7, binding_label='boom_batch_call_0_7_186', source_instruction=dict(method=43),
+                         sam_descriptor='(Ljava/lang/Object;)Ljava/lang/Object;', sam_name='apply',
+                         interface=dict(name='java/util/function/Function'), captures=[],
+                         factory_descriptor='()Ljava/util/function/Function;',
+                         instantiated_arguments=['Lp/In;'], implementation_arguments=['Lp/In;'],
+                         instantiated_result='Lp/Root;', implementation_result='Lp/Root;',
+                         instantiated_descriptor=handle['descriptor'])
+
+    def test_reciprocal_original_attributes_allow_static_function(self):
+        self.assertTrue(self.reader.domain(self.plan))
+        self.assertTrue(self.reader.NEST_SOURCE_INVERSE['whole_original_function_inverse'])
+        self.assertEqual(DEMAND.requested_method(self.words, self.plan), (1, 77))
+        self.assertEqual(DEMAND.requested_method([17, 1, 0, 43, 0, 0]), (0, 43))
+
+    def test_dollar_name_alone_confers_no_private_access(self):
+        self.target['name'] = 'p/Root$Inner'
+        self.raw[0].attrs.clear()
+        with self.assertRaisesRegex(ValueError, 'reciprocal'):
+            self.reader.H.private_nest_access(self.sources, self.host, self.target)
+
+    def test_distinct_nests_and_duplicate_host_attributes_fail(self):
+        self.raw[1].attrs *= 2
+        with self.assertRaisesRegex(ValueError, 'NestHost'):
+            self.reader.H.private_nest_access(self.sources, self.host, self.target)
+        self.raw[1].attrs.clear()
+        with self.assertRaisesRegex(ValueError, 'identical original nest host'):
+            self.reader.H.private_nest_access(self.sources, self.host, self.target)
+
+    def test_same_package_different_module_fails(self):
+        self.sources._original_package_mirror_rows[1]['module'] = 3
+        with self.assertRaisesRegex(ValueError, 'module_identity_differs'):
+            self.reader.H.private_nest_access(self.sources, self.host, self.target)
+
+    def test_static_nest_proof_rejects_other_sam_or_invented_access(self):
+        plan = self.plan
+        for update in (dict(nest_access=dict(plan['nest_access'], raw_NestHost_invented=True)),
+                       dict(implementation_member=dict(plan['implementation_member'], access=9)),
+                       dict(implementation=dict(plan['implementation'], interface=True)),
+                       dict(captures=['Lp/In;']), dict(instantiated_result='Ljava/lang/Object;'),
+                       dict(sam_name='get'), dict(access_proof='same_original_lookup_host')):
+            with self.subTest(update=update):
+                self.assertFalse(self.reader.domain(dict(plan, **update)))
+
+    def test_missing_symbol_request_requires_the_actual_factory_instruction(self):
+        for row in ([17, 3, 0, 44, 7, 186], [17, 3, 0, 43, 8, 186], [17, 1, 0, 43, 0, 0]):
+            with self.assertRaisesRegex(ValueError, 'Unrelated static'):
+                DEMAND.requested_method(row, self.plan)
+        with self.assertRaisesRegex(ValueError, 'ordinary method'):
+            DEMAND.requested_method(self.words)
+
+    def test_static_target_cannot_be_redirected(self):
+        for update in (dict(owner='p/Other'), dict(access=2), dict(code_sha256=None), dict(descriptor='()V')):
+            member = dict(self.plan['implementation_member'], **update)
+            with self.assertRaisesRegex(ValueError, 'Unrelated static'):
+                DEMAND.requested_method(self.words, dict(self.plan, implementation_member=member))
+
+    def test_factory_checkpoint_requires_complete_dependency_closure(self):
+        expansion = dict(reason='no_new_methods', boundary=[], classes=None, factories=None, proposal=None,
+                         closure=dict(all_imports_resolved=True))
+        result = dict(status='method_dependencies_paired', checkpoint='checkpoint', expansion=expansion)
+        self.assertTrue(self.factory.ready(result))
+        self.assertFalse(self.factory.ready(dict(result, checkpoint=None)))
+        for update in (dict(classes={'deferred': 'storage'}), dict(reason='batch_limit'), dict(boundary=[4]),
+                       dict(closure=dict(all_imports_resolved=False))):
+            self.assertFalse(self.factory.ready(dict(result, expansion=dict(expansion, **update))))
+
+    def test_installed_target_uses_only_the_observed_factory(self):
+        label = self.plan['binding_label']
+        diagnostic = dict(DWORDs=self.words, canonical_symbol=label, actual_owner=dict(object='current'))
+        latest = dict(diagnostic=diagnostic, group=dict(records=[dict(contract=self.plan)]), method_batch=None)
+        states = []
+        change, table = self.cumulative.target_increment(latest, {}, dict(demand_audit='proof'),
+                                                         dict(object='current'), states, {'t': {}})
+        self.assertEqual((change['removed_exports'], states, table), ([label], [], {'t': {}}))
+        with self.assertRaisesRegex(ValueError, 'physical owner'):
+            self.cumulative.target_increment(latest, {}, dict(demand_audit='proof'), dict(object='older'), [], {})
+
+
 class InstalledFactory(unittest.TestCase):
     producer = P.B._load('boom-aot-installed-factory')
 

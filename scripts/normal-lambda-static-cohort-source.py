@@ -545,7 +545,63 @@ def reference_action(plan):
         return False
 
 
+# Preserve the static source reader and require both original class files to
+# establish private access before generating a hidden nestmate.
+_nest_site, NEST_SOURCE_INVERSE = H.project(C.site, [
+    ("require(same_host or not target_member['access']&2,'private_target_requires_same_original_lookup_host')",
+     "nest=private_nest_access(sources,cls,target_cls)"),
+    ("access_proof='same_original_lookup_host' if same_host else 'same_locked_module_ordinary_member_access',",
+     "access_proof='original_private_static_nestmate',nest_access=nest,")],
+    dict(private_nest_access=H.private_nest_access))
+
+
+def nest_function(plan):
+    """A zero-capture, reference-only static Function in the original nest."""
+    try:
+        proof, host = plan['nest_access'], plan['host']
+        member, impl = plan['implementation_member'], plan['implementation']
+        origin, root = host['origin'], proof['original_nest_host']
+        args, result = plan['instantiated_arguments'], plan['instantiated_result']
+        return (plan['rule'] == C.RULE and plan['access_proof'] == 'original_private_static_nestmate'
+                and impl['reference_kind'] == 6 and impl['interface'] is False
+                and member['access'] & 0x50f == 10 and not member['name'].startswith('<')
+                and all(member[k] == impl[k] for k in ('name', 'owner', 'descriptor'))
+                and member['class_id'] == proof['declaring_class'] != proof['lookup_host'] == host['class_id']
+                and proof['mode'] == 'same_original_runtime_package' and proof['hidden_NESTMATE_required'] is True
+                and proof['private_non_overridable'] is True and proof['raw_NestHost_invented'] is False
+                and proof['original_loader'] == origin['loader'] == member['loader'] == root['origin']['loader']
+                and member['source_id'] == origin['source_id'] == root['origin']['source_id']
+                and all(row['major'] >= 55 and row['module'] == proof['original_module_id']
+                        and row['loader'] == proof['loader_key'] for row in (
+                            proof['host_Class_module_record'], proof['declaring_Class_module_record']))
+                and not plan['captures'] and plan['factory_descriptor'] == '()Ljava/util/function/Function;'
+                and plan['interface']['name'] == 'java/util/function/Function' and plan['sam_name'] == 'apply'
+                and plan['sam_descriptor'] == '(Ljava/lang/Object;)Ljava/lang/Object;'
+                and args == plan['implementation_arguments'] and len(args) == 1 and C.reference(args[0])
+                and result == plan['implementation_result'] and C.reference(result)
+                and impl['descriptor'] == plan['instantiated_descriptor'] == '(' + args[0] + ')' + result)
+    except (AttributeError, KeyError, IndexError, TypeError):
+        return False
+
+
+def reference_site(sources, host, constant):
+    try:
+        return H.MODULE.site(sources, host, constant)
+    except ValueError as error:
+        if type(error).__name__ != 'Deferred' or str(error) != 'private_target_requires_same_original_lookup_host':
+            raise
+    plan = _nest_site(sources, host, constant)
+    require(nest_function(plan), 'Expected a private static Function in the original nest')
+    for cid in (host['id'], plan['implementation_member']['class_id'], plan['nest_access']['original_nest_host']['class_id']):
+        origin = sources.classes[cid]['origin']
+        require(not origin.get('generated') and not origin.get('transformed') and origin['java_class_major'] >= 55,
+                'Unmodified original nest members required')
+    return plan
+
+
 def domain(plan):
+    if 'nest_access' in plan or plan.get('access_proof') == 'original_private_static_nestmate':
+        return nest_function(plan)
     if 'consumer_widening' in plan:
         return captured_consumer(plan)
     if plan.get('rule') == BOOLEAN_RULE:
@@ -607,7 +663,7 @@ def site(sources,host,constant):
         require(long_unary(plan),'Expected a noncapturing exact LongUnaryOperator')
     else:
         params,_=C.P.signature(raw.symbol(constant)['InvokeDynamic']['descriptor'])
-        plan=E.primitive_site(sources,host,constant)if any(not C.reference(t)for t in params)else H.MODULE.site(sources,host,constant)
+        plan=E.primitive_site(sources,host,constant)if any(not C.reference(t)for t in params)else reference_site(sources,host,constant)
     plan = _consumer_site(sources, plan)
     # Keep existing profiles and their generated identities byte-for-byte.
     # The original site parser already checks the metafactory, single abstract

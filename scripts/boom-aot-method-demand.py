@@ -278,9 +278,26 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
     return result
 
 
-def compile_methods(output, build, fields, sources_type, owners, runtime, *, ordinary=None):
-    _, kind, cid, uid, pc, opcode = fields
-    require((kind, pc, opcode) == (1, 0, 0), 'Expected an ordinary method diagnostic')
+def requested_method(fields, factory=None):
+    """Keep the original row as the cache identity, even for an unlinked implementation."""
+    _, kind, cid, uid, operand, opcode = fields
+    if factory is None:
+        require((kind, operand, opcode) == (1, 0, 0), 'Expected an ordinary method diagnostic')
+        return cid, uid
+    member = factory['implementation_member']
+    handle = factory['implementation']
+    require((kind, opcode) == (3, 186) and factory['host']['class_id'] == cid and factory['constant'] == operand
+            and factory['binding_label'] == f'boom_batch_call_{cid}_{operand}_186'
+            and any(row['method'] == uid for row in factory.get('source_instructions', [factory['source_instruction']]))
+            and handle['reference_kind'] == 6 and not factory['captures']
+            and all(handle[k] == member[k] for k in ('owner', 'name', 'descriptor'))
+            and member['access'] & 0x508 == 8 and not member['name'].startswith('<') and member['code_sha256'],
+            'Unrelated static implementation request')
+    return member['class_id'], member['method']
+
+
+def compile_methods(output, build, fields, sources_type, owners, runtime, *, ordinary=None, factory=None):
+    cid, uid = requested_method(fields, factory)
     translation = read(build['translation'])
     inventory = read(translation['inventory'])
     with checked(inventory['blocked']).open('rb') as stream:
@@ -298,7 +315,8 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
     candidates = {f'boom_m{key}' for key in [*wanted, *boundary]}
     lookup = ProviderIndex(build, banks)
     existing, stops = lookup(candidates)
-    require(f'boom_m{uid}' in stops, 'Demand root already has a provider')
+    require(f'boom_m{uid}' not in existing and (factory is not None or f'boom_m{uid}' in stops),
+            'Expected an unlinked implementation or an installed method stop')
     installed = [key for key in wanted if f'boom_m{key}' in existing]
     wanted = [key for key in wanted if key not in installed]
     inputs = read(translation['batches'][0])['inputs']
@@ -315,6 +333,11 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
     pairs = expansion = previous_cache = checkpoint = None
     records, previous_groups = [], []
     try:
+        if factory is not None:
+            generator = B._load('boom-aot-demand-factories')
+            with sources.archive_scope():
+                require(generator.CAP.site(sources, sources.classes[fields[2]], fields[4]) == factory
+                        and generator.CAP.domain(factory), 'Different original factory implementation')
         rows, skipped, archives = request_rows(sources, wanted)
         require(not skipped and rows[0]['class_id'] == cid, 'Wrong registered server method stop')
         hit = cache.resume(key, sources, inputs, inventory, rows)

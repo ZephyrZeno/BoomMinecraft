@@ -27,7 +27,7 @@ def candidates(previous, sources, methods, units, states, initializer, plan):
     """Use exact procedure hashes from the paired sources, without altering the installed selection."""
     result = A.include_callers(previous, methods, units, sources.classes)
     functions = result['selected_function_sha256'].copy()
-    for unit in [*units, initializer]:
+    for unit in ([*units, initializer] if initializer is not None else units):
         data = checked(unit['assembly']).read_bytes().replace(b'\r\n', b'\n')
         spans = B.SPANS.procedure_spans(data)
         require(unit['complete_COFF_equal'] and spans.keys() == set(unit['exports'])

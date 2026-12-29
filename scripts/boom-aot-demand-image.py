@@ -308,21 +308,30 @@ def surviving(build, earlier, before, retirements):
     return change, text
 
 
-def observation(build, fields, output):
+def observation(build, fields, output, receipt=None):
     """Reconstruct both installed banks before compiling the next original method."""
     audit, _, proposal, parent = installed_inputs(build)
     earlier, before, _, _ = P.F.ordinary_source(parent)
     change, text = surviving(build, earlier, before, proposal['retirements'])
     words = P.F.ordinary_stop(fields, text)
     status = dict(status='demand_observed')
-    if words and words[1] == 1 and words[4:] == [0, 0] and not fields['distinct']:
+    method = words and words[1] == 1 and words[4:] == [0, 0]
+    factory = words and words[1] == 3 and words[5] == 186 and receipt is not None
+    if (method or factory) and not fields['distinct']:
         previous, runtime = P.F.callback_owners(parent, earlier)
         owners = current_banks(build, previous, proposal['retirements'])
         require(owners[P.ORDINARY] == change and runtime['assembler'] == proposal['assembler'],
                 'Different installed assembler or diagnostic owner')
         for unit in proposal['retirements']:
             verify_pair(unit, proposal['assembler'])
-        demand = B._load('boom-aot-method-demand')
-        status = demand.compile_methods(output, build, words, P.F.Sources, owners, runtime, ordinary=text)
+        if factory:
+            demand = B._load('boom-aot-factory-demand')
+            stage = demand.prepare(output, receipt, build, owners, runtime, words, text)
+            status['factory_symbols'] = stage
+            if 'path' in stage:
+                status['status'] = 'factory_dependencies_paired'
+        else:
+            demand = B._load('boom-aot-method-demand')
+            status = demand.compile_methods(output, build, words, P.F.Sources, owners, runtime, ordinary=text)
     return dict(status, diagnostic=fields, words=words, bank=change['object'],
                 previous_feedback=audit['feedback'], **B.FLAGS)

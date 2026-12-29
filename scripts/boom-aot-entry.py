@@ -42,7 +42,8 @@ def follow_up(candidate, output, feedback):
     if not feedback:
         return None
     result = R.load(feedback)
-    if result['status'] == 'factory_symbols_paired' and 'path' in (result.get('cumulative') or {}):
+    if (result['status'] in ('factory_symbols_paired', 'factory_dependencies_paired')
+            and 'path' in (result.get('cumulative') or {})):
         case = R.load(result['cumulative'])
         history = case['cumulative']
         R.require(history['observation'] == result['observation'] and history['factory_symbols'] == result['factory_symbols']
