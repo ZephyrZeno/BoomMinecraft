@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 从 61087 自动翻译 Guava 依赖
+
+两次无账号 `nogui` 运行均在 `Collection.stream` 调用 `ImmutableList.spliterator` 时报告 61087，退出码为 86。首次运行从已锁定的 Guava 32.1.2-jre 读取原始字节码，生成并校验了四个方法的汇编。复跑从缓存恢复全部四个方法。**四个方法尚未链接，服务端未就绪，也未创建世界。**
+
+- 三批翻译覆盖 `ImmutableList.spliterator`（205048）、`CollectSpliterators.indexed` 的两个重载（203078、203079）和内部类构造方法（203101）。两次启动分别有 4,247 和 4,248 个类就绪。
+- 唯一缺失的导入为 `boom_batch_call_24460_63_186`。`spliterator` 在偏移 8 通过 `invokedynamic` 捕获列表，生成 `IntFunction`。目标 `java/util/List.get(int)`（64944）是抽象接口方法，需要按运行时接收者分派到具体实现。
+- 8,193 项回归测试通过。本地启动和复跑回执位于 `.boom/cave-vines-v1527-a/consumer/` 下的 `consumer-585-live-a/` 和 `consumer-585-repeat-a/`。
+
 ## 自动补齐 `xw$1` 类状态，越过 130575
 
 从 `cuq.<clinit>` 的实际停点开始，开发启动流程自动补齐了方法、分派和类初始化依赖。两次独立的无账号 `nogui` 运行均进入服务端 `Main`，主线程诊断和进程首条诊断均为 61087，退出码为 86。**服务端尚未就绪，未创建世界。**

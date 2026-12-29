@@ -102,6 +102,26 @@ def request_rows(sources, wanted, *, include_libraries=False, jdk_root=None):
     return [found[uid] for uid in wanted if uid in found], skipped, paths
 
 
+def root_rows(sources, wanted, cid, output, *, external):
+    """A library or system method can itself be the first observed missing method."""
+    require(wanted and type(cid) is int and 0 <= cid < len(sources.classes), 'Missing original method owner')
+    cls = sources.classes[cid]
+    require(cls['id'] == cid and wanted[0] in cls['method_ids'], 'Wrong original root declaration')
+    if external:
+        require(len(wanted) == 1, 'Library roots require independent discovery')
+        if cls['origin']['source_id'] == B.SERVER:
+            return [], {wanted[0]: 'unregistered_server_method'}, {}
+        rows, skipped, archives = request_rows(sources, wanted, include_libraries=True, jdk_root=output)
+    else:
+        rows, skipped, archives = request_rows(sources, wanted)
+    if skipped:
+        require(external and not rows and set(skipped) == {wanted[0]}, 'Missing registered server method')
+    else:
+        require(rows and rows[0]['class_id'] == cid and [r['method_id'] for r in rows] == wanted,
+                'Wrong registered method stop')
+    return rows, skipped, archives
+
+
 def emit(output, session, ml, inventory, rows):
     result = session.compile(rows)
     replay, report = result['candidate'], read(artifact(result['report']))
@@ -305,9 +325,8 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
         for row in map(json.loads, stream):
             require(row['method_id'] not in blocked, 'Repeated blocked method')
             blocked[row['method_id']] = row
-    if uid not in blocked:
-        return dict(status='outside_server_inventory', method=uid)
-    wanted, boundary = closure(blocked, uid, min(512, REPLAY.MAX_REQUESTS))
+    external = uid not in blocked
+    wanted, boundary = ([uid], []) if external else closure(blocked, uid, min(512, REPLAY.MAX_REQUESTS))
     change = owners[B.BANKS.ORDINARY_BANK]
     require(all(build['objects'].count(u['object']) == 1 for u in owners.values()),
             'Wrong linked method bank')
@@ -338,8 +357,12 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
             with sources.archive_scope():
                 require(generator.CAP.site(sources, sources.classes[fields[2]], fields[4]) == factory
                         and generator.CAP.domain(factory), 'Different original factory implementation')
-        rows, skipped, archives = request_rows(sources, wanted)
-        require(not skipped and rows[0]['class_id'] == cid, 'Wrong registered server method stop')
+        rows, skipped, archives = root_rows(sources, wanted, cid, output, external=external)
+        if skipped:
+            lookup.verify()
+            for ref in archives.values():
+                checked(ref)
+            return dict(status='outside_server_inventory', method=uid, reason=skipped[uid])
         hit = cache.resume(key, sources, inputs, inventory, rows)
         if hit:
             previous_cache, records, previous_groups = hit
@@ -377,7 +400,8 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
         fresh = list(cache.groups(first, expansion, expansion['classes']))
         checkpoint = cache.store(key, [fresh[0], *records[1:], *fresh[1:]])
     return dict(status='method_dependencies_paired' if pairs else 'method_replay_blocked', method=uid, requests=rows,
-                installed=installed, boundary=boundary, dependencies=[blocked[key] for key in wanted],
+                installed=installed, boundary=boundary, dependencies=[blocked[key] for key in wanted if key in blocked],
+                root_archives=archives, external_root=external,
                 inputs=inputs, manifests=[local_lock, local_jdk], inventory=translation['inventory'],
                 artifacts=artifacts, replay=replay, paired=pairs, expansion=expansion,
                 previous_cache=previous_cache, reused_methods=cache.inventory_of(records) if records else 0,

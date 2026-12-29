@@ -286,6 +286,58 @@ class DemandAdapters(unittest.TestCase):
             DEMAND.request_rows(sources, [3], include_libraries=True)
 
 
+class LibraryDemandRoots(unittest.TestCase):
+    def setUp(self):
+        self.archive = 'server/libraries/example/library.jar'
+        blob = b'fixture'
+        origin = dict(source_id=self.archive, sha256=DEMAND.sha256(blob).hexdigest())
+        self.cls = dict(id=0, method_ids=[31], origin=origin, name='example/T', access=1)
+        self.sources = SimpleNamespace(classes=[self.cls], files=SimpleNamespace(read=lambda cls: blob),
+                                       archive_records={self.archive: 'locked-jar'})
+        self.member = dict(access=1, name='size', descriptor='()I')
+        self.raw = SimpleNamespace(name='example/T', access=1, methods=[self.member],
+                                   code=lambda method: dict(bytes=b'\x03\xac'))
+
+    def test_library_root_must_match_the_class_and_pinned_archive(self):
+        with patch.object(DEMAND.B.REPLAY.RAW, 'Source', return_value=self.raw):
+            rows, skipped, archives = DEMAND.root_rows(self.sources, [31], 0, Path('root'), external=True)
+            self.assertEqual((rows[0]['method_id'], rows[0]['class_id'], skipped), (31, 0, {}))
+            self.assertEqual(rows[0]['code_sha256'], DEMAND.sha256(b'\x03\xac').hexdigest())
+            self.assertEqual(archives, {self.archive: 'locked-jar'})
+            self.sources.archive_records.clear()
+            with self.assertRaisesRegex(ValueError, 'Missing pinned server input'):
+                DEMAND.root_rows(self.sources, [31], 0, Path('root'), external=True)
+
+    def test_reject_unrelated_owner_and_multiple_roots(self):
+        for wanted, cid in (([33], 0), ([31], -1), ([31], 1), ([31, 33], 0)):
+            with self.subTest(wanted=wanted, cid=cid), self.assertRaises(ValueError):
+                DEMAND.root_rows(self.sources, wanted, cid, Path('root'), external=True)
+
+    def test_external_request_cannot_bypass_original_server_inventory(self):
+        for update in (dict(source_id=DEMAND.B.SERVER), dict(source_id='other.jar'),
+                       dict(transformed=True), dict(generated=True)):
+            with patch.dict(self.cls['origin'], update), patch.object(self.sources.files, 'read') as read:
+                rows, reasons, archives = DEMAND.root_rows(self.sources, [31], 0, Path('root'), external=True)
+                read.assert_not_called()
+                self.assertEqual((rows, list(reasons), archives), ([], [31], {}))
+
+    def test_native_or_abstract_root_keeps_a_diagnostic(self):
+        self.raw.code = lambda method: None
+        for flag in (0x100, 0x400):
+            with patch.dict(self.member, access=flag), patch.object(DEMAND.B.REPLAY.RAW, 'Source', return_value=self.raw):
+                rows, skipped, _ = DEMAND.root_rows(self.sources, [31], 0, Path('root'), external=True)
+                self.assertEqual((rows, skipped), ([], {31: 'no_Java_Code'}))
+
+    def test_jdk_class_uses_the_existing_pinned_system_stager(self):
+        with patch.dict(self.cls['origin'], source_id='jdk:java.base', jar_entry='java.base/example/T.class'), \
+                patch.object(DEMAND.B.REPLAY.RAW, 'Source', return_value=self.raw), \
+                patch.object(DEMAND, 'stage_system_class', return_value='staged') as stage:
+            self.sources.catalog = {}
+            rows, skipped, archives = DEMAND.root_rows(self.sources, [31], 0, Path('root'), external=True)
+            stage.assert_called_once_with(Path('root'), self.cls, self.sources.catalog, b'fixture')
+            self.assertEqual((rows[0]['method_id'], skipped, archives), (31, {}, {'java.base/example/T.class': 'staged'}))
+
+
 class ImplicitTargets(unittest.TestCase):
     def test_duplicate_targets_require_identical_original_source(self):
         row = dict(method_id=2, class_sha256='source', code_sha256='code')
