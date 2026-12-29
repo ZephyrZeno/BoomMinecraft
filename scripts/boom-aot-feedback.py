@@ -333,7 +333,11 @@ def analyze(receipt, output):
         proposal = (result.get('expansion') or {}).get('proposal')
         if proposal and 'path' in proposal:
             roots = B._load('boom-aot-demand-roots')
-            return dict(result, demand_roots=roots.prepare(output / 'roots', receipt, proposal))
+            registration = roots.prepare(output / 'roots', receipt, proposal)
+            result = dict(result, demand_roots=registration)
+            if registration and 'path' in registration:
+                types = B._load('boom-aot-demand-types')
+                result['demand_types'] = types.prepare(output / 'types', registration)
         return result
     if result['status'] != 'symbols_verified':
         return result

@@ -103,10 +103,16 @@ class DemandRegistration(unittest.TestCase):
             loader.assert_not_called()
             proposal = dict(path='checked-proposal.json')
             result['expansion']['proposal'] = proposal
-            loader.return_value.prepare.return_value = 'roots'
+            deferred = dict(deferred='disk_space')
+            loader.return_value.prepare.return_value = deferred
             actual = F.analyze('observation', Path('next'))
             loader.return_value.prepare.assert_called_once_with(Path('next/roots'), 'observation', proposal)
-            self.assertEqual(actual, dict(result, demand_roots='roots'))
+            self.assertEqual(actual, dict(result, demand_roots=deferred))
+            roots, types = dict(path='roots.json'), dict(path='types.json')
+            loader.return_value.prepare.side_effect = [roots, types]
+            actual = F.analyze('observation', Path('next'))
+            self.assertEqual(actual, dict(result, demand_roots=roots, demand_types=types))
+            loader.return_value.prepare.assert_called_with(Path('next/types'), roots)
 
 
 class Registration(unittest.TestCase):
@@ -200,6 +206,62 @@ class Coff(unittest.TestCase):
         writable = T.Object(coff(('.data', bytes(8), [('short', 0)], [])))
         with self.assertRaises(ValueError):
             writable.data('short', 0, 8)
+
+
+class DemandTypeTables(unittest.TestCase):
+    D = Z.B._load('boom-aot-demand-types')
+
+    def setUp(self):
+        self.first = dict(type_id=2, layout=dict(payload_bytes=12, reference_prefix=1,
+            fields=[dict(id=4, offset=8, reference=False), dict(id=5, offset=0, reference=True)]))
+        self.last = dict(type_id=3, layout=dict(payload_bytes=0, reference_prefix=0, fields=[]))
+        self.ns = dict(type_capacity=4, old_type_capacity=2, old_field_capacity=4, field_capacity=6,
+                       runtime_rows=3, old_runtime_rows=1, new_normal_additions=[self.first, self.last])
+
+    def verify(self, *, field='boom_batch_field_record4', second='boom_layout3', payload=12):
+        header = pack('<4IQ', 0x52545950, 2, 3, 4, 0)
+        globals_obj = T.Object(coff(
+            ('.data', header, [('boom_runtime_type_map', 0)], [(16, 'boom_batch_runtime_rows')]),
+            ('.rdata', bytes(80), [('boom_batch_type_descriptors', 0), ('boom_batch_field_records', 32)],
+             [(16, 'boom_t2'), (24, 'boom_t3'), (64, field), (72, 'boom_batch_field_record5')])))
+        rows = bytes(56) + pack('<2IQ2I', 2, 0, payload, 1, 0) + bytes(16) + pack('<2IQ2I', 3, 0, 0, 0, 0)
+        rows_obj = T.Object(coff(('.rdata', rows, [('boom_batch_runtime_rows', 0)],
+                                  [(40, 'boom_layout2'), (48, 'boom_t2'), (80, second), (88, 'boom_t3')])))
+        with patch.object(self.D.R.CAP.PROFILE, 'member_layout') as verify:
+            proof = self.D.verify_rows(globals_obj, rows_obj, self.ns)
+            self.assertEqual([c.args[0] for c in verify.call_args_list], [self.first, self.last])
+            return proof
+
+    def test_reference_prefix_keeps_declaration_order_in_global_field_map(self):
+        self.assertEqual(self.verify(), dict(fields=2, types=2, verified_pointers=9))
+        for changed in (dict(field='boom_batch_field_record5'), dict(second='boom_layout2'), dict(payload=16)):
+            with self.assertRaises(ValueError):
+                self.verify(**changed)
+
+    def test_contiguous_field_and_type_extents_required(self):
+        for change in (dict(runtime_rows=2), dict(old_type_capacity=1), dict(old_field_capacity=3)):
+            with self.assertRaises(ValueError):
+                self.D.fields(dict(self.ns, **change))
+
+    def test_class_names_interleave_existing_normal_and_hidden_entries(self):
+        prefix = dict(generated=[dict(type_id=3)], original_ranges=dict(types=3))
+        ns = dict(all_normal_additions=[dict(type_id=6)], all_slots=[dict(type_id=4)],
+                  all_named_additions=[dict(type_id=5)], type_capacity=7)
+        records = self.D.class_catalog(prefix, ns)['generated']
+        self.assertEqual([row['type_id'] for row in records], [3, 4, 5, 6])
+        self.assertEqual(prefix['generated'], [dict(type_id=3)])
+        with self.assertRaises(ValueError):
+            self.D.class_catalog(prefix, dict(ns, all_slots=[dict(type_id=5)]))
+
+    def test_mirror_cannot_change_loader_or_module(self):
+        for record in (self.first, self.last):
+            record['class_mirror'] = dict(type_id=record['type_id'], loader=2, module=44)
+        mirrors = {cid: dict(present=True, loader=2, module=44) for cid in (2, 3)}
+        with patch.object(self.D.LOADER, 'mirrors', return_value=mirrors):
+            self.assertEqual(self.D.verify_mirrors({}, self.ns), mirrors)
+            for key in ('loader', 'module'):
+                with patch.dict(mirrors[3], {key: 1}), self.assertRaises(ValueError):
+                    self.D.verify_mirrors({}, self.ns)
 
 
 class RuntimeTypes(unittest.TestCase):
