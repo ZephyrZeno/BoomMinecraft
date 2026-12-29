@@ -106,15 +106,23 @@ class HeapRetry(unittest.TestCase):
         self.heap = dict(budget=1 << 30, capacity=(1 << 30) - 128, remaining=32,
                          peak=(1 << 30) - 160, allocated=(1 << 30) - 160, collections=0, freed=0,
                          Main=[1, 1, 0], kind=3, native_error=20, exit_before_reports=70,
-                         directory_report_status=170)
+                         directory_report_status=170, diagnostic=0, cleanup=0)
 
     def test_only_exhausted_original_profile_can_retry(self):
         self.assertTrue(self.module.exhausted(self.heap))
         for key, value in [('budget', 1536 << 20), ('capacity', 1 << 30), ('remaining', 48), ('collections', 1),
                            ('freed', 32), ('kind', 7), ('Main', [0, 0, 0]), ('peak', self.heap['peak'] + 16),
-                           ('native_error', 0), ('exit_before_reports', 86), ('directory_report_status', 0)]:
+                           ('native_error', 0), ('exit_before_reports', 86), ('directory_report_status', 0),
+                           ('diagnostic', 1), ('cleanup', 1)]:
             with self.subTest(key=key):
                 self.assertFalse(self.module.exhausted(dict(self.heap, **{key: value})))
+
+    def test_retry_accepts_at_most_one_minimal_aligned_payload(self):
+        for tail in (0, 16, 32, 33, 47, 48, 49, 64, 4096):
+            allocated = self.heap['capacity'] - tail
+            report = dict(self.heap, peak=allocated, allocated=allocated, remaining=tail)
+            with self.subTest(tail=tail):
+                self.assertEqual(self.module.exhausted(report), tail in (0, 32, 48))
 
     def test_retry_requires_verified_process_and_heap_from_same_candidate(self):
         report = dict(path='entry-heap.bin')

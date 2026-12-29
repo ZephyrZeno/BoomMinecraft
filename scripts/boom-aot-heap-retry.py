@@ -31,9 +31,14 @@ EXE_ROLES = ('process_entry', 'array_table', 'access_table', *PROVIDERS)
 
 
 def exhausted(heap):
-    """A missing normal report alone is insufficient evidence of exhaustion."""
+    """Retry only the observed early failure with at most one minimal payload left."""
+    # heap.asm aligns to 16 bytes and splits only when a 32-byte header fits.
+    # With no collection the free tail can be empty, header-only, or hold one
+    # 16-byte payload. In particular, 16 bytes alone cannot be a free block.
     return (heap['budget'] == INITIAL and heap['capacity'] == INITIAL - 128
-            and 0 <= heap['remaining'] <= 32 and heap['allocated'] == heap['peak']
+            and heap['remaining'] == heap['capacity'] - heap['allocated']
+            and heap['remaining'] in (0, 32, 48) and heap['allocated'] == heap['peak']
+            and heap['diagnostic'] == heap['cleanup'] == 0
             and not heap['collections'] and not heap['freed'] and heap['Main'] == [1, 1, 0]
             and heap['kind'] == 3 and heap['native_error'] == 20 and heap['exit_before_reports'] == 70
             and heap['directory_report_status'] == 170)
