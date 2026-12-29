@@ -149,8 +149,116 @@ def leaf_return(code):
             or len(data) == 4 and data[0] == 17 and data[3] == 172)
 
 
-def dispatch_peers(sources, selection, root, frame, lookup, attempted, limit):
-    """Find other pending leaf implementations of the very same observed virtual call."""
+def receiver_requests(sources, selection, roots, origin_rows, classes, lookup, attempted, limit, carried):
+    """Collect bounded siblings on verified receiver rows, including one hop through a new object."""
+    if limit <= 0 or selection.get('dispatch_rows_pruned'):
+        return [], []
+    anchor = sources.classes[roots[0]['class_id']]['origin']
+    archive, loader = anchor['source_id'], anchor.get('loader')
+    if not loader or not (archive == B.SERVER or archive.startswith('server/libraries/') and archive.endswith('.jar')):
+        return [], []
+    family = {}
+    for cls in sources.classes:
+        src = cls['origin']
+        if (cls['id'] in classes and src.get('source_id') == archive and src.get('loader') == loader
+                and not src.get('generated') and not src.get('transformed')):
+            require(cls['name'] not in family, 'Ambiguous receiver class')
+            family[cls['name']] = cls
+    receivers = {r['class_id'] for r in roots
+                 if any(row['receiver'] == r['class_id'] and row['target'] == r['method_id']
+                        and not row['error'] for row in origin_rows)
+                 and family.get(sources.classes[r['class_id']]['name']) == sources.classes[r['class_id']]}
+    if not receivers:
+        return [], []
+    earlier = {}
+    # A prior verified pack may have installed an operation on a second receiver of this site.
+    for row in origin_rows:
+        cid = row['receiver']
+        if cid in receivers or row['error'] or row['target'] is None or cid not in classes:
+            continue
+        cls = sources.classes[cid]
+        if family.get(cls['name']) != cls or row['target'] not in cls['method_ids']:
+            continue
+        prior = carried.intersection(cls['method_ids'])
+        if prior and len(earlier) < 4:
+            earlier[cid] = min(prior)
+    sites = {}
+    for label, site in selection['selected_dispatch_sites'].items():
+        if site.get('diagnostic') is None and site.get('caller_methods') and site['opcode'] in (182, 185):
+            sites.setdefault(site['table'], (label, site))
+    requests, evidence = [], []
+    seen = set(attempted) | carried
+    allocated = {}
+
+    def collect(batch):
+        candidates = {}
+        for tid, (label, site) in sites.items():
+            table = selection['selected_dispatch_tables'].get(str(tid))
+            if not table or table.get('diagnostic') is not None:
+                continue
+            for row in table['rows']:
+                uid, cid = row['target'], row['receiver']
+                if (cid not in batch or row['error'] or uid is None or uid in seen
+                        or str(uid) in selection['selected_methods']):
+                    continue
+                candidates.setdefault((uid, cid), (label, site, table))
+        _, stops = lookup({f'boom_m{uid}' for uid, _ in candidates})
+        for uid, cid in sorted(candidates):
+            if len(requests) >= limit:
+                break
+            if uid in seen or f'boom_m{uid}' not in stops:
+                continue
+            label, site, table = candidates[uid, cid]
+            require(site['label'] == label and table['id'] == site['table']
+                    and table['resolved_method'] == site['resolved_method']
+                    and table['interface'] == (site['opcode'] == 185), 'Different receiver dispatch')
+            receiver = sources.classes[cid]
+            owner = receiver
+            if uid not in owner['method_ids']:
+                owner = family.get(receiver['superclass'])
+                if not owner or uid not in owner['method_ids']:
+                    continue
+            for cls in (receiver, owner):
+                require(cls['origin']['sha256'] == classes[cls['id']], 'Different receiver class source')
+            raw = sources.raw(owner)
+            method = raw.methods[owner['method_ids'].index(uid)]
+            if method['access'] & 0x52a or method['name'].startswith('<'):
+                continue
+            require(method['descriptor'] == site['descriptor'], 'Different receiver target descriptor')
+            code = raw.code(method)
+            if not code or not 0 < len(code['bytes']) <= 64:
+                continue
+            seen.add(uid)
+            requests.append(dict(method_id=uid, class_id=owner['id'], name=method['name'], descriptor=method['descriptor'],
+                                 class_sha256=classes[owner['id']], code_sha256=sha256(code['bytes']).hexdigest()))
+            evidence.append(dict(method=uid, receiver=cid, site=label, table=table['id'],
+                                 retained=earlier.get(cid), allocation=batch[cid]))
+
+    collect(dict.fromkeys(receivers | earlier.keys()))
+    if len(requests) < limit:
+        for request in [*roots, *requests]:
+            owner = sources.classes[request['class_id']]
+            if family.get(owner['name']) != owner:
+                continue
+            raw = sources.raw(owner)
+            code = raw.code(raw.methods[owner['method_ids'].index(request['method_id'])])
+            if not code or len(code['bytes']) > 64:
+                continue
+            require(sha256(code['bytes']).hexdigest() == request['code_sha256'], 'Different allocation caller')
+            for op in B.REPLAY.RAW.stream(code['bytes']):
+                if op['opcode'] != 187:
+                    continue
+                cp = B.REPLAY.constant_index(op)
+                child = family.get(raw.symbol(cp)['Class'])
+                if child and child['id'] not in receivers and child['id'] not in earlier:
+                    allocated.setdefault(child['id'], dict(caller=request['method_id'], PC=op['pc'], constant=cp))
+        if allocated:
+            collect(allocated)
+    return requests, evidence
+
+
+def dispatch_peers(sources, selection, root, frame, lookup, attempted, limit, *, carried=None):
+    """Start at an observed call, optionally walk verified dispatch rows on the same receivers."""
     if not frame or limit <= 0 or selection.get('dispatch_rows_pruned'):
         return None
     caller, pc = frame['UID'], frame['PC']
@@ -200,7 +308,8 @@ def dispatch_peers(sources, selection, root, frame, lookup, attempted, limit):
         owner = sources.classes[cid]
         origin = owner['origin']
         if (origin.get('generated') or origin.get('transformed') or uid not in owner['method_ids']
-                or str(uid) in selection['selected_methods'] or origin['source_id'] != archive):
+                or str(uid) in selection['selected_methods'] or origin['source_id'] != archive
+                or origin.get('loader') != sources.classes[root['class_id']]['origin'].get('loader')):
             continue
         require(owner['id'] == cid and origin['sha256'] == classes[cid], 'Different selected receiver Class')
         java = sources.raw(owner)
@@ -211,10 +320,18 @@ def dispatch_peers(sources, selection, root, frame, lookup, attempted, limit):
         if leaf_return(body):
             peers[uid] = dict(method_id=uid, class_id=cid, name=impl['name'], descriptor=impl['descriptor'],
                               class_sha256=classes[cid], code_sha256=sha256(body['bytes']).hexdigest())
-    if not peers:
+    leaves = [peers[uid] for uid in sorted(peers)[:min(8, limit)]]
+    extras, evidence = [], []
+    if carried is not None:
+        extras, evidence = receiver_requests(sources, selection, [root, *leaves], rows, classes, lookup,
+                                             set(attempted) | set(peers), limit - len(leaves), carried)
+    if not leaves and not extras:
         return None
-    return dict(caller=caller, PC=pc, site=label, table=table['id'], observed=root['method_id'],
-                requests=[peers[uid] for uid in sorted(peers)[:limit]])
+    result = dict(caller=caller, PC=pc, site=label, table=table['id'], observed=root['method_id'],
+                  requests=leaves + extras)
+    if evidence:
+        result['receivers'] = evidence
+    return result
 
 
 def emit(output, session, ml, inventory, rows):
@@ -419,7 +536,7 @@ def requested_method(fields, factory=None):
 
 
 def compile_methods(output, build, fields, sources_type, owners, runtime, *, ordinary=None, factory=None,
-                    retained=None, receipt=None):
+                    retained=None, receipt=None, receivers=False):
     cid, uid = requested_method(fields, factory)
     translation = read(build['translation'])
     inventory = read(translation['inventory'])
@@ -482,7 +599,8 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
             context = adapters.context(build, inventory, sources, ml)
             with sources.archive_scope():
                 prefetch = dispatch_peers(sources, context[2], rows[0], frame, lookup, carried.union(wanted),
-                                          min(8, REPLAY.MAX_REQUESTS - len(rows)))
+                                          min(16, REPLAY.MAX_REQUESTS - len(rows)),
+                                          carried=carried if receivers else None)
             if prefetch:
                 peer_ids = [r['method_id'] for r in prefetch['requests']]
                 additions, skipped, refs = request_rows(sources, peer_ids, include_libraries=True, jdk_root=output)

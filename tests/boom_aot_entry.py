@@ -227,6 +227,144 @@ class DispatchPrefetch(unittest.TestCase):
                 DEMAND.observed_frame('event', build, [12])
 
 
+class ReceiverRequests(unittest.TestCase):
+    def setUp(self):
+        self.classes = []
+        self.parsed = {}
+        self.selected = dict(selected_methods={}, selected_dispatch_sites={}, selected_dispatch_tables={})
+        self.table = dict(id=9, resolved_method=51, interface=True, rows=[])
+        self.site = dict(label='invoke', opcode=185, descriptor='()I', resolved_method=51, table=9, caller_methods=[6])
+        self.selected['selected_dispatch_sites']['invoke'] = self.site
+        self.selected['selected_dispatch_tables']['9'] = self.table
+        self.classes_by_id = {}
+        self.sources = SimpleNamespace(classes=self.classes, raw=lambda c: self.parsed[c['id']])
+        self.add('Queue', [10, 11], [b'\x03\xac', bytes.fromhex('bb000859b700095703ac')])
+        self.add('Child', [], [], parent='Parent')
+        self.add('Parent', [30], [b'\x04\xac'])
+        self.add('Other', [40, 41], [b'\x05\xac', b'\x06\xac'])
+        self.table['rows'] = [dict(receiver=0, error=0, target=11), dict(receiver=1, error=0, target=30),
+                              dict(receiver=3, error=0, target=41)]
+        self.roots = [dict(class_id=0, method_id=10, code_sha256=DEMAND.sha256(b'\x03\xac').hexdigest())]
+        self.rows = [dict(receiver=0, target=10, error=0), dict(receiver=3, target=41, error=0)]
+        self.stops = {'boom_m11', 'boom_m30', 'boom_m41'}
+
+    def add(self, name, ids, bodies, parent=''):
+        cid = len(self.classes)
+        self.classes.append(dict(id=cid, name=name, superclass=parent, method_ids=ids,
+                                 origin=dict(source_id='server/libraries/example.jar', loader='app', sha256=name)))
+        methods = [dict(name='operation', descriptor='()I', access=1, body=data) for data in bodies]
+        self.parsed[cid] = SimpleNamespace(methods=methods, code=lambda method: dict(bytes=method['body'], handlers=[]),
+                                           symbol=lambda index: {'Class': 'Child'} if index == 8 else {})
+        self.classes_by_id[cid] = name
+
+    def request(self, limit=16, carried=(), attempted=(10,)):
+        return DEMAND.receiver_requests(self.sources, self.selected, self.roots, self.rows, self.classes_by_id,
+                                        lambda symbols: (symbols - self.stops, symbols & self.stops),
+                                        attempted, limit, set(carried))
+
+    def test_receiver_and_inherited_target_from_real_allocation(self):
+        requested, evidence = self.request()
+        self.assertEqual([(r['method_id'], r['class_id']) for r in requested], [(11, 0), (30, 2)])
+        self.assertEqual(evidence[0]['site'], 'invoke')
+        self.assertIsNone(evidence[0]['allocation'])
+        self.assertEqual(evidence[1]['allocation'], dict(caller=11, PC=0, constant=8))
+        self.assertEqual(evidence[1]['receiver'], 1)
+        self.assertEqual(len(self.table['rows']), 3)
+        self.assertEqual(self.request(limit=0), ([], []))
+        self.assertEqual([r['method_id'] for r in self.request(limit=1)[0]], [11])
+
+    def test_previous_pack_only_reaches_related_receivers(self):
+        rows, proof = self.request(carried=[40])
+        self.assertEqual([r['method_id'] for r in rows], [11, 41, 30])
+        self.assertEqual(proof[1]['retained'], 40)
+        with patch.dict(self.rows[1], error=1):
+            self.assertEqual(self.request(carried=[40]), self.request())
+        self.rows.pop()
+        self.assertEqual(self.request(carried=[40]), self.request())
+
+    def test_no_pending_target_without_concrete_anchor(self):
+        for change in (dict(receiver=1), dict(target=22), dict(error=7)):
+            with patch.dict(self.rows[0], change):
+                self.assertEqual(self.request(carried=[40]), ([], []))
+        with patch.dict(self.selected, dispatch_rows_pruned=True):
+            self.assertEqual(self.request(), ([], []))
+        self.assertEqual(self.request(attempted=(10, 11)), ([], []))
+        self.assertEqual(self.request(carried=[11]), ([], []))
+        self.stops.clear()
+        self.assertEqual(self.request(), ([], []))
+
+    def test_isolate_loader_versions_and_transformed_classes(self):
+        for key in (1, 2):
+            for change in (dict(source_id='server/libraries/other.jar'), dict(loader='other'),
+                           dict(transformed=True), dict(generated=True)):
+                with patch.dict(self.classes[key]['origin'], change):
+                    self.assertEqual([r['method_id'] for r in self.request()[0]], [11])
+        self.classes_by_id.pop(1)
+        self.assertEqual([r['method_id'] for r in self.request()[0]], [11])
+
+    def test_skip_unrelated_and_special_methods(self):
+        for change in (dict(access=0x20), dict(access=2), dict(access=8), dict(access=0x100),
+                       dict(name='<init>'), dict(body=b'\0' * 65)):
+            with patch.dict(self.parsed[0].methods[1], change):
+                self.assertEqual(self.request(), ([], []))
+        with patch.dict(self.table['rows'][0], error=1):
+            self.assertEqual(self.request(), ([], []))
+        with patch.dict(self.table, diagnostic=99):
+            self.assertEqual(self.request(), ([], []))
+        with patch.dict(self.site, caller_methods=[]):
+            self.assertEqual(self.request(), ([], []))
+        self.selected['selected_methods']['11'] = {}
+        self.assertEqual(self.request(), ([], []))
+
+    def test_reject_changed_dispatch_source_or_descriptor(self):
+        with patch.dict(self.classes_by_id, {1: 'changed'}), self.assertRaisesRegex(ValueError, 'class source'):
+            self.request()
+        with patch.dict(self.site, resolved_method=50), self.assertRaisesRegex(ValueError, 'receiver dispatch'):
+            self.request()
+        with patch.dict(self.site, descriptor='()V'), self.assertRaisesRegex(ValueError, 'target descriptor'):
+            self.request()
+        with patch.dict(self.roots[0], code_sha256='other'), self.assertRaisesRegex(ValueError, 'allocation caller'):
+            self.request()
+
+
+class ReceiverContinuation(unittest.TestCase):
+    module = P.B._load('boom-aot-ordinary-replay')
+
+    def run_batch(self, first, second=None):
+        path = Path('out')
+        method = self.module
+        with patch.object(method.D, 'compile_methods', side_effect=[first, second]) as compiler, \
+                patch.object(method, 'write', return_value='trial') as saved:
+            actual = method.compile_continuation(path, 'parent', ['stop'], {}, {}, 'asm', 'prior', 'event')
+        for call in compiler.call_args_list:
+            self.assertEqual(call.args[1:3], ('parent', ['stop']))
+            self.assertEqual(call.kwargs['receipt'], 'event')
+            self.assertEqual(call.kwargs['retained'], 'prior')
+        return actual, compiler.call_args_list, saved
+
+    def test_replay_only_observed_group_if_siblings_are_open(self):
+        for exp in (None, dict(reason='no_new_methods'), dict(ordinary_symbols=dict(deferred='unsupported'))):
+            first = dict(dispatch_prefetch=dict(receivers=[{}]), expansion=exp)
+            actual, calls, saved = self.run_batch(first, dict(status='ready'))
+            self.assertEqual(actual, dict(status='ready', deferred_receivers='trial'))
+            self.assertEqual([c.kwargs['receivers'] for c in calls], [True, False])
+            self.assertEqual([c.args[0] for c in calls], [Path('out'), Path('out/observed')])
+            saved.assert_called_once_with(Path('out/receiver-attempt.json'), first)
+
+    def test_no_retry_for_verified_group_disk_shortfall_or_existing_method_path(self):
+        for first in (dict(expansion=None), dict(dispatch_prefetch=dict(requests=[{}])),
+                      dict(dispatch_prefetch=dict(receivers=[{}]), expansion=dict(ordinary_symbols=dict(path='ok'))),
+                      dict(dispatch_prefetch=dict(receivers=[{}]), expansion=dict(reason='disk_space'))):
+            actual, calls, saved = self.run_batch(first)
+            self.assertIs(actual, first)
+            self.assertEqual(len(calls), 1)
+            saved.assert_not_called()
+
+    def test_invalid_input_is_never_silently_retried(self):
+        with self.assertRaisesRegex(ValueError, 'wrong proof'):
+            self.run_batch(ValueError('wrong proof'))
+
+
 class MethodDemand(unittest.TestCase):
     def setUp(self):
         self.graph = {k: dict(method_id=k, requires=v) for k, v in [(3, [4, 5]), (4, [6, 3]), (5, [4, 6])]}
