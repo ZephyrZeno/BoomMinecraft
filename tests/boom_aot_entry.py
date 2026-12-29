@@ -17,6 +17,7 @@ H = P.B._load('boom-aot-home')
 I = P.B._load('boom-aot-increment')
 DEMAND = P.B._load('boom-aot-method-demand')
 ADAPTERS = P.B._load('boom-aot-demand-adapters')
+IMPLICIT = P.B._load('boom-aot-demand-implicit')
 
 
 class FollowUp(unittest.TestCase):
@@ -161,26 +162,30 @@ class DemandAdapters(unittest.TestCase):
 
     def test_loop_stops_before_running_out_of_disk(self):
         closure = dict(absent_imports=['boom_m3'], diagnostic_imports=[])
-        module = SimpleNamespace(context=lambda *args: (), prepare=lambda *args: dict(closure=closure))
+        module = SimpleNamespace(context=lambda *args: (None, None, None), F=SimpleNamespace(LAMBDA=None),
+                                 prepare=lambda *args: dict(closure=closure), discover=lambda *args: dict(requests=[]))
         with tempfile.TemporaryDirectory() as scratch, patch.object(DEMAND.B, '_load', return_value=module), \
                 patch.object(DEMAND.shutil, 'disk_usage', return_value=SimpleNamespace(free=1)), \
                 patch.object(DEMAND, 'emit') as compiler:
             result = DEMAND.extend(Path(scratch), None, None, None, None, None, None,
-                                   dict(original_methods=self.methods), dict(units=self.units))
+                                   dict(original_methods=self.methods), dict(units=self.units, available_imports=[]))
             compiler.assert_not_called()
             self.assertEqual(result['reason'], 'disk_space')
             self.assertEqual(result['boundary'], [3])
-            self.assertEqual(DEMAND.read(result['adapters']), dict(closure=closure))
+            receipt = DEMAND.read(result['adapters'])
+            self.assertEqual(DEMAND.read(receipt['implicit']), dict(requests=[]))
+            self.assertEqual(receipt, dict(closure=closure, implicit=receipt['implicit']))
 
     def test_unsupported_inputs_remain_in_closure(self):
         closure = dict(absent_imports=['boom_m7'], diagnostic_imports=['boom_m3'])
-        module = SimpleNamespace(context=lambda *args: (), prepare=lambda *args: dict(closure=closure))
+        module = SimpleNamespace(context=lambda *args: (None, None, None), F=SimpleNamespace(LAMBDA=None),
+                                 prepare=lambda *args: dict(closure=closure), discover=lambda *args: dict(requests=[]))
         with tempfile.TemporaryDirectory() as scratch, patch.object(DEMAND.B, '_load', return_value=module), \
                 patch.object(DEMAND.shutil, 'disk_usage', return_value=SimpleNamespace(free=2 << 30)), \
                 patch.object(DEMAND, 'request_rows', return_value=([], {3: 'outside_server_inputs'}, {})), \
                 patch.object(DEMAND, 'emit') as compiler:
             result = DEMAND.extend(Path(scratch), None, None, None, None, None, None,
-                                   dict(original_methods=self.methods), dict(units=self.units), budget=1)
+                                   dict(original_methods=self.methods), dict(units=self.units, available_imports=[]), budget=1)
             compiler.assert_not_called()
             self.assertEqual(result['reason'], 'no_emission')
             self.assertEqual(result['closure'], closure)
@@ -195,6 +200,36 @@ class DemandAdapters(unittest.TestCase):
         self.assertEqual((rows, set(skipped), paths), ([], {0, 1, 2}, {}))
         with self.assertRaises(ValueError):
             DEMAND.request_rows(sources, [3], include_libraries=True)
+
+
+class ImplicitTargets(unittest.TestCase):
+    def test_duplicate_targets_require_identical_original_source(self):
+        row = dict(method_id=2, class_sha256='source', code_sha256='code')
+        self.assertEqual(IMPLICIT.combined([row], [row.copy()], {}), [row])
+        with self.assertRaises(ValueError):
+            IMPLICIT.combined([row], [dict(row, code_sha256='other')], {})
+        with self.assertRaises(ValueError):
+            IMPLICIT.combined([row], [], {2: row})
+
+    def test_symbol_and_implicit_targets_are_scheduled_once(self):
+        closure = dict(absent_imports=['boom_class8', 'boom_m6'], diagnostic_imports=['boom_m9'])
+        self.assertEqual(DEMAND.frontier(closure, {3}, 2, [3, 6, 7, 10]), ([6, 7], [9, 10]))
+        self.assertEqual(closure['diagnostic_imports'], ['boom_m9'])
+
+    def test_implicit_targets_need_no_method_import(self):
+        closure = dict(absent_imports=['boom_class8'], diagnostic_imports=[])
+        row = dict(method_id=4, class_id=8, name='<clinit>', code_sha256='code')
+        module = SimpleNamespace(context=lambda *args: (None, None, None), F=SimpleNamespace(LAMBDA=None),
+                                 prepare=lambda *args: dict(closure=closure),
+                                 discover=lambda *args: dict(requests=[row]))
+        with tempfile.TemporaryDirectory() as scratch, patch.object(DEMAND.B, '_load', return_value=module), \
+                patch.object(DEMAND.shutil, 'disk_usage', return_value=SimpleNamespace(free=2 << 30)), \
+                patch.object(DEMAND, 'request_rows', return_value=([dict(row, code_sha256='other')], {}, {})), \
+                patch.object(DEMAND, 'emit') as compiler:
+            with self.assertRaisesRegex(ValueError, 'implicit method source'):
+                DEMAND.extend(Path(scratch), None, None, None, None, None, None,
+                              dict(original_methods=[dict(UID=5)]), dict(units=[], available_imports=[]))
+            compiler.assert_not_called()
 
 
 class ResourceBinding(unittest.TestCase):

@@ -49,7 +49,7 @@ def request_rows(sources, wanted, *, include_libraries=False):
         source = origin['source_id']
         library = source.startswith('server/libraries/') and source.endswith('.jar')
         require(keys.isdisjoint(found) and keys.isdisjoint(skipped), 'Duplicated method ownership')
-        if origin.get('generated') or (source != B.SERVER and not (include_libraries and library)):
+        if origin.get('generated') or origin.get('transformed') or (source != B.SERVER and not (include_libraries and library)):
             skipped.update({n: 'outside_server_inputs' for n in keys})
             continue
         require(source in sources.archive_records, 'Missing pinned server input')
@@ -93,13 +93,13 @@ def providers(build, banks, units):
     return B.active_providers(build, banks, symbols)
 
 
-def frontier(closure, attempted, budget):
+def frontier(closure, attempted, budget, implicit=()):
     """An unavailable or rejected target stays in the closure, without blocking unrelated work."""
     remaining = set(closure['absent_imports']) | set(closure['diagnostic_imports'])
     methods = sorted(int(m[1]) for name in remaining if (m := B.METHOD.fullmatch(name)))
     require(len(remaining) == len(closure['absent_imports']) + len(closure['diagnostic_imports'])
             and all(f'boom_m{uid}' in remaining for uid in methods), 'Conflicting or invalid method import')
-    available = [key for key in methods if key not in attempted]
+    available = sorted((set(methods) | set(implicit)) - attempted)
     limit = min(budget, REPLAY.MAX_REQUESTS)
     return available[:limit], available[limit:]
 
@@ -109,6 +109,8 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
     require(type(max_batches) is int and max_batches > 0 and type(budget) is int and budget > 0,
             'Invalid dispatch expansion limits')
     adapters = B._load('boom-aot-demand-adapters')
+    implicit = B._load('boom-aot-demand-implicit')
+    groups = [(root, pairs)]
     methods, units = root['original_methods'].copy(), pairs['units'].copy()
     attempted = {m['UID'] for m in methods}
     batches, steps = [], []
@@ -121,17 +123,20 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
             known, stubs = providers(build, banks, units)
             pairs = dict(B.ASM.classify(units, known, stubs), units=units)
         dispatch = adapters.prepare(folder, build, sources, context, methods, pairs, banks, ml)
+        extra = implicit.discover(adapters.F.LAMBDA, sources, context[2], groups, pairs['available_imports'])
+        pinned = {r['method_id']: r for r in extra['requests']}
+        dispatch['implicit'] = B.write(folder / 'implicit.json', extra)
         ref = B.write(folder / 'verification.json', dispatch)
         closure = dispatch['closure']
         steps.append(dict(adapters=ref, methods=len(units), pending=len(closure['absent_imports']),
                           diagnostics=len(closure['diagnostic_imports'])))
         print('method expansion', index, steps[-1]['methods'], 'pending', steps[-1]['pending'],
               'diagnostics', steps[-1]['diagnostics'], flush=True)
-        wanted, boundary = frontier(closure, attempted, budget)
+        wanted, boundary = frontier(closure, attempted, budget, pinned)
         if not wanted:
             reason = 'method_limit' if boundary else 'no_new_methods'
             break
-        if index == max_batches:
+        if index >= max_batches:
             boundary = wanted + boundary
             reason = 'batch_limit'
             break
@@ -142,12 +147,14 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
         path = output / f'targets-{index:03d}'
         path.mkdir()
         rows, skipped, archives = request_rows(sources, wanted, include_libraries=True)
+        require(all(pinned.get(r['method_id'], r) == r for r in rows), 'Different implicit method source')
         record = dict(requested=wanted, requests=rows, archives=archives, adapters=ref,
                       skipped={str(k): reason for k, reason in skipped.items()}, **B.FLAGS)
         if rows:
             replay, paired, artifacts = emit(path, session, ml, inventory, rows)
             record.update(replay=replay, artifacts=artifacts)
             if paired:
+                groups.append((replay, paired))
                 methods.extend(replay['original_methods'])
                 units.extend(paired['units'])
                 record.update(units=paired['units'], bytes=paired['Code_bytes'], original_PCs=paired['original_PCs'])
@@ -206,8 +213,7 @@ def compile_methods(output, build, fields, change, sources_type, diagnostics):
             if paired:
                 units = paired['units']
                 known, stubs = providers(build, banks, units)
-                pairs = dict(B.ASM.classify(units, known, stubs), units=units, bytes=paired['Code_bytes'],
-                             original_PCs=paired['original_PCs'])
+                pairs = dict(paired, **B.ASM.classify(units, known, stubs), bytes=paired['Code_bytes'])
                 if not replay['failed_methods']:
                     expansion = extend(output, build, banks, sources, inventory, session, ml, replay, pairs)
     finally:
