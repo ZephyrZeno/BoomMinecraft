@@ -336,7 +336,12 @@ def analyze(receipt, output):
             require(not proposal, 'Ambiguous ordinary and callback registrations')
             targets = B._load('boom-aot-ordinary-runtime')
             stage = targets.prepare(output / 'targets', dict(result, observation=receipt))
-            return dict(result, ordinary_targets=stage)
+            result = dict(result, ordinary_targets=stage)
+            if 'path' in stage:
+                directories = B._load('boom-aot-ordinary-directories')
+                result['ordinary_directories'] = directories.prepare(output / 'directories',
+                                                                      dict(result, observation=receipt))
+            return result
         if not proposal or 'path' not in proposal:
             return result
         stage = B._load('boom-aot-demand-roots').prepare(output / 'roots', receipt, proposal)

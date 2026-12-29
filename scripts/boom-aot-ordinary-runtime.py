@@ -63,7 +63,7 @@ def installed(files, inventory, ctx, prior, current):
     return text, model, selection
 
 
-def originals(files, inventory, build, feedback, proposal, selection):
+def replay(files, inventory, build, feedback, proposal):
     checkpoint = read(feedback['checkpoint'])
     key = C.identity(build, feedback['words'], dict(object=feedback['bank']), feedback['inputs'], feedback['inventory'])
     require(checkpoint['key'] == key and not any(checkpoint[k] for k in B.FLAGS)
@@ -76,6 +76,11 @@ def originals(files, inventory, build, feedback, proposal, selection):
             and sorted(m['UID'] for m in methods) == proposal['original_methods'], 'Incomplete ordinary checkpoint')
     dispatch = read(proposal['dispatch'])
     I.P.ordinary_batch(dispatch, read(dispatch['implicit']), methods, units)
+    return methods, units
+
+
+def originals(files, inventory, build, feedback, proposal, selection):
+    methods, units = replay(files, inventory, build, feedback, proposal)
     updated = M.F.A.include_callers(selection, methods, units, files.classes)
     procedures = proposal['pack']['procedures']
     require(updated['selected_function_sha256'].keys().isdisjoint(procedures), 'Overlapping original functions')

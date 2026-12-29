@@ -31,6 +31,7 @@ S = load('boom-aot-signatures')
 RL = load('boom-aot-relink')
 DI = load('boom-aot-demand-image')
 OR = load('boom-aot-ordinary-runtime')
+OD = load('boom-aot-ordinary-directories')
 HP = load('boom-aot-heap')
 Z = load('boom-aot-metadata')
 CS = load('boom-aot-demand-storage')
@@ -893,6 +894,43 @@ class SignatureExtension(unittest.TestCase):
         for mode in ('wrong', 'input', 'overflow', 'tail', 'failed'):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 self.native(mode)
+
+
+class OrdinaryDirectories(unittest.TestCase):
+    def setUp(self):
+        self.methods = {2: dict(Class=4, Code_SHA256='a'), 7: dict(Class=4, Code_SHA256='b')}
+        self.frames = [dict(uid=2, class_id=4, code_sha256='a'), dict(uid=7, class_id=4, code_sha256='b')]
+
+    def test_trace_labels_bind_to_the_complete_method_set(self):
+        self.assertEqual(OD.frame_labels(self.frames, self.methods), ['boom_trace_method2', 'boom_trace_method7'])
+        for rows in ([], self.frames[:1], list(reversed(self.frames)), self.frames * 2):
+            with self.assertRaisesRegex(ValueError, 'Original trace'):
+                OD.frame_labels(rows, self.methods)
+
+    def test_wrong_class_and_changed_code_are_rejected(self):
+        for changed in (dict(class_id=5), dict(code_sha256='a')):
+            with self.assertRaisesRegex(ValueError, 'method identity'):
+                OD.frame_labels([self.frames[0], dict(self.frames[1], **changed)], self.methods)
+
+    def test_installed_directory_requires_the_exact_predecessor_and_slot(self):
+        ctx = SimpleNamespace(owner=lambda role: dict(object='before'), build=dict(objects=['before', 'retained']),
+                              assembler='ml')
+        unit = dict(role='frames', object='now', previous='before')
+        runtime = dict(units=[unit])
+        with patch.object(OD.I, 'verify_pair') as check:
+            self.assertIs(OD.installed(ctx, dict(objects=['now', 'retained']), runtime, 'frames'), unit)
+            check.assert_called_once_with(unit, 'ml')
+            for slots in (['retained', 'now'], ['now', 'before'], ['now', 'now'], ['unrelated', 'retained']):
+                with self.assertRaisesRegex(ValueError, 'runtime slot'):
+                    OD.installed(ctx, dict(objects=slots), runtime, 'frames')
+
+    def test_no_partial_runtime_on_deferred_assembly(self):
+        ctx = SimpleNamespace(assembler='ml', reserve=1, folder=Path('work'))
+        with patch.object(OD.O.C, 'streamed', return_value=dict(deferred='disk_space')), \
+                patch.object(OD.E, 'physical_symbols') as symbols:
+            with self.assertRaises(OD.X.Deferred):
+                OD.pair(ctx, dict(role=OD.P.ROM, object='old'), b'assembly')
+            symbols.assert_not_called()
 
 
 class OrdinaryTargets(unittest.TestCase):

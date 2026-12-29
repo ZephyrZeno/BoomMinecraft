@@ -50,7 +50,7 @@ def baseline(ctx, files, prefix, trace):
     return text
 
 
-def assemble(ctx):
+def source(ctx):
     previous = read(ctx.stack['previous'])['projection']
     trace = W.trace_source(ctx.active, ctx.factory, ctx.previous['objects'], ctx.new, previous).encode('ascii')
     require(sha256(trace).hexdigest() == ctx.stack['trace_sha256'], 'Different StackWalker trace')
@@ -71,6 +71,12 @@ def assemble(ctx):
     finally:
         files.close()
     imports = cohorts(ctx.members['proof'], originals, ctx.new['new_normal_additions'], proof['records'])
+    return text, proof, trace, imports
+
+
+def assemble(ctx):
+    text, proof, _, imports = source(ctx)
+    member = ctx.original_members
     unit = ctx.pair(P.ROM, text.encode('ascii'), SYMBOLS[P.ROM], imports=imports)
     result = A.STACK_COFF.verify(ctx.object(P.ROM, previous=True), ctx.object(P.ROM), proof['records'])
     change = proof['transition']

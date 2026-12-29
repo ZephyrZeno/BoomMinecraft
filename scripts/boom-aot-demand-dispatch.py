@@ -2,6 +2,7 @@
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from types import SimpleNamespace
 
 
 spec = spec_from_file_location('dispatch_directory', Path(__file__).with_name('boom-aot-method-dispatch.py'))
@@ -81,7 +82,7 @@ def disposition(extra, added, models, virtual):
     return ordinary
 
 
-def assemble(ctx):
+def project(ctx):
     previous, installed_models, selection, virtual, original, classes = installed(ctx)
     dispatch = read(ctx.factory['dispatch'])
     require(dispatch['selection'] == ctx.active.record['selection']
@@ -104,6 +105,14 @@ def assemble(ctx):
     models, added = D.A.project(extended, original, virtual, ctx.new, installed_models,
                                  table_ids=extended['selected_dispatch_tables'].keys(), class_symbols=classes)
     ordinary = disposition(extra, added, models, virtual)
+    return SimpleNamespace(previous=previous, prior=installed_models, models=models, added=added, ordinary=ordinary,
+                           selection=extended, declarations=original, virtual=virtual, classes=classes, extra=extra)
+
+
+def assemble(ctx):
+    state = project(ctx)
+    previous, installed_models, models = state.previous, state.prior, state.models
+    added, ordinary, extra = state.added, state.ordinary, state.extra
     changes, counts = {}, {}
     for kind, role in D.ROLES.items():
         rows = added[kind]
