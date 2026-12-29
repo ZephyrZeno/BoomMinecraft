@@ -20,6 +20,7 @@ W = load('boom-aot-stackwalk')
 BW = load('boom-aot-demand-stackwalk')
 Q = load('boom-aot-class-queries')
 D = load('boom-aot-method-dispatch')
+BD = load('boom-aot-demand-dispatch')
 L = load('boom-aot-class-loading')
 BL = load('boom-aot-demand-loading')
 BS = load('boom-aot-demand-signatures')
@@ -494,6 +495,50 @@ class ClassQueries(unittest.TestCase):
             before = bytes(header) + b'X' * 32 + b'payload'
             actual = Q.append(role, before, 2, 1)
             self.assertEqual(actual[header:], b'X' * 32 + pack('<IIQ', 1, 0, 0) + b'payload')
+
+
+class BatchDispatch(unittest.TestCase):
+    def test_only_add_new_tables_with_explicit_symbols(self):
+        before = dict(selected_dispatch_tables={'8': 'old'}, dispatch_rows_pruned=False,
+                      selected_dispatch_data_sha256={'boom_batch_vtable8': 'original'})
+        add = dict(selected_dispatch_tables={'9': 'new'}, selected_dispatch_data_sha256={
+            'boom_batch_vtable9': 'table', 'boom_batch_vconstraints_test': 'constraint'})
+        providers = {'boom_batch_vtable9': 'owner'}
+        merged = BD.selection_for(before, add, providers)
+        self.assertEqual(merged['selected_dispatch_tables'], {'8': 'old', '9': 'new'})
+        self.assertEqual(before['selected_dispatch_tables'], {'8': 'old'})
+        for current, extra, objects in ((merged, add, providers), (before, add, {}),
+                                        (dict(before, dispatch_rows_pruned=True), add, providers),
+                                        (before, dict(add, selected_dispatch_data_sha256={}), providers)):
+            with self.assertRaises(ValueError):
+                BD.selection_for(current, extra, objects)
+
+    def test_virtual_dispatch_must_have_the_matching_slot(self):
+        table = {'7': dict(id=7, interface=False, resolved_method=0)}
+        model = dict(rows=[[0, 1, 2, 0x05010000, 0, 1]])
+        row = dict(table_id=7, method_uid=0)
+        self.assertEqual(BD.disposition(table, dict(virtual=[row]), {}, model), [])
+        for added in (dict(virtual=[]), dict(interface=[row]), dict(virtual=[row, row]),
+                      dict(virtual=[dict(row, method_uid=1)])):
+            with self.assertRaises(ValueError):
+                BD.disposition(table, added, {}, model)
+
+    def test_ordinary_table_retained_without_method_handle(self):
+        table = {'7': dict(id=7, interface=False, resolved_method=0)}
+        model = dict(rows=[[0, 1, 2, 0, 0, 0]])
+        result, = BD.disposition(table, dict(virtual=[]), {}, model)
+        self.assertEqual(result['identity'], model['rows'][0])
+        self.assertEqual(result['table_id'], 7)
+
+    def test_only_object_members_can_skip_interface_directory(self):
+        table = {'7': dict(id=7, interface=True, resolved_method=0)}
+        model = dict(rows=[[0, 1, 2, 0, 0, 0]])
+        objects = dict(interface=dict(object_methods=[0]))
+        result, = BD.disposition(table, dict(interface=[]), objects, model)
+        self.assertEqual(result['method_uid'], 0)
+        objects['interface']['object_methods'].clear()
+        with self.assertRaises(ValueError):
+            BD.disposition(table, dict(interface=[]), objects, model)
 
 
 class DispatchBinding(unittest.TestCase):

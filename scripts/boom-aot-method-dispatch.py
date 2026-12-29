@@ -76,7 +76,18 @@ def declarations(source, tables):
     return dict(classes=classes, methods=methods)
 
 
-def project(ctx, prior, links, decl):
+def extend_virtual(virtual, members, namespace):
+    proof = members['proof']
+    virtual = dict(virtual, rows=virtual['rows'] + proof['new_virtual_rows'],
+                   original_Class_count=namespace['type_capacity'], original_method_capacity=namespace['method_capacity'],
+                   normal_method_rows=proof['normal_methods'])
+    unit, = [u for u in members['units'] if u['role'] == X.VIRTUAL_ROLE]
+    require(sha256(X.VIRTUAL.render(virtual)[0].encode('ascii')).hexdigest() == unit['projected_sha256'],
+            'Wrong callback method directory')
+    return virtual
+
+
+def history(ctx, prior, links, decl):
     patch = read(ctx.record['selection'])
     require(patch['previous_source'] == read(ctx.build['runtime_adaptation'])['selection'],
             'Wrong original selection')
@@ -97,18 +108,16 @@ def project(ctx, prior, links, decl):
     require(all(all(original[key].get(k) == v for k, v in rows.items()) for key, rows in retained.items()),
             'Different original dispatch declarations')
     state = read(read(ctx.record['previous_members'])['source'])
-    virtual = X.virtual_history(state)
-    proof = ctx.members['proof']
-    virtual = dict(virtual, rows=virtual['rows'] + proof['new_virtual_rows'],
-                   original_Class_count=ctx.new['type_capacity'], original_method_capacity=ctx.new['method_capacity'],
-                   normal_method_rows=proof['normal_methods'])
-    unit, = [u for u in ctx.members['units'] if u['role'] == X.VIRTUAL_ROLE]
-    require(sha256(X.VIRTUAL.render(virtual)[0].encode('ascii')).hexdigest() == unit['projected_sha256'],
-            'Wrong callback method directory')
+    virtual = extend_virtual(X.virtual_history(state), ctx.members, ctx.new)
     models, added = A.project(selection, original, virtual, ctx.new, prior, table_ids=known.union(additions),
                               class_symbols=links['classes'].keys())
     require(all(str(row['table_id']) in additions for rows in added.values() for row in rows),
             'Method dispatch entry without a new table')
+    return models, added, selection, virtual, original
+
+
+def project(ctx, prior, links, decl):
+    models, added, *_ = history(ctx, prior, links, decl)
     return models, added
 
 
