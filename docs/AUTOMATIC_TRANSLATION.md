@@ -118,6 +118,12 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 `factory_symbols_paired` 表示已核实工厂、失败根存储、跟踪表和诊断表的对象及符号。此时原程序保持不变。新类及垃圾回收根完成登记后才能进入下一次链接。
 
+### 为已安装的记录类补齐基本方法
+
+`java/lang/runtime/ObjectMethods.bootstrap` 有单独的[记录类适配流程](../scripts/boom-aot-record-image.py)。启动流程核对原始 Record 属性、静态引导参数、字段映射、调用方及 JDK 依赖。类初始化错误如果传播给多个类，最深处的所有报告必须指向同一条原始指令。最深处的位置互相冲突时拒绝替换。
+
+同一宿主尚未提供的 `toString`、`hashCode` 和 `equals` 可以一起生成。回执的 `observed_symbol` 只标出实际触发的调用。生成对象和诊断表完成配对核验后，`record_objects_paired` 可触发重新链接。该步骤保留原 Java 方法、栈保护、目录和编号，核对原始字段操作、类初始化、符号归属及完整 PE 后再运行。
+
 ### 从工厂调用补齐尚未链接的实现方法
 
 按需映像遇到 `invokedynamic` 时，BoomAOT 从原始常量池、调用指令和方法句柄定位实现。无捕获静态工厂的实现即使从未分配过诊断入口，也可以触发翻译。缓存仍以进程实际报告的工厂位置为准。若目标已安装，工具直接核验入口和方法体。

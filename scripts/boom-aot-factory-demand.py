@@ -80,6 +80,11 @@ def prepare(folder, receipt, build, owners, runtime, words, text):
     inventory = read(case['inventory'])
     files = F.Sources(inventory)
     try:
+        raw = files.raw(files.classes[words[2]])
+        if raw.symbol(words[4])['InvokeDynamic']['bootstrap']['owner'] == 'java/lang/runtime/ObjectMethods':
+            records = B._load('boom-aot-record-image')
+            return dict(record=records.prepare(folder, receipt, build, build, case['inventory'], files,
+                                               owners, words, text, ml))
         with files.archive_scope():
             plan = bind(files, words, diagnostic)
         if 'deferred' in plan:

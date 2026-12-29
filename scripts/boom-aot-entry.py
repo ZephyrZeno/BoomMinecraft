@@ -42,6 +42,8 @@ def follow_up(candidate, output, feedback):
     if not feedback:
         return None
     result = R.load(feedback)
+    if result['status'] == 'record_objects_paired' and 'path' in (result.get('record') or {}):
+        return PE.B._load('boom-aot-record-image').link(candidate, feedback, output / 'record-image')
     if (result['status'] in ('factory_symbols_paired', 'factory_dependencies_paired')
             and 'path' in (result.get('cumulative') or {})):
         case = R.load(result['cumulative'])

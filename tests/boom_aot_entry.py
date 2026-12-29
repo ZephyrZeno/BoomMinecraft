@@ -607,6 +607,77 @@ class CumulativeLaunch(unittest.TestCase):
             load.return_value.link.assert_called_once_with('origin', ref, Path('entry/cumulative-image'))
 
 
+class RecordImages(unittest.TestCase):
+    image = P.B._load('boom-aot-record-image')
+
+    def setUp(self):
+        self.words = [7, 3, 18, 81, 5, 186]
+        self.plan = dict(host=dict(class_id=18), constant=5, source_instructions=[dict(method=81, pc=1)])
+        hit = dict(depth=4, UID=81, PC=1, kind=0xb001)
+        self.sites = [dict(hit, class_id=i) for i in (10, 12)]
+        self.event = dict(verified=True, natural_termination=True, timed_out=False, process_exit=86,
+                          Main_stages=[1, 1, 0], main_source_row=7, first_diagnostic_row=7,
+                          original_Context=dict(depth=0, UID=70, PC=0, kind=0xb001),
+                          class_failures=dict(rows=self.sites))
+
+    def test_propagated_failures_identify_one_record_instruction(self):
+        self.sites.append(dict(self.sites[0], PC=2, depth=1))
+        self.assertEqual(self.image.position(self.event, self.words, self.plan), dict(method=81, pc=1))
+
+    def test_distinct_deepest_instructions_cannot_authorize_a_record_adapter(self):
+        self.sites[0]['PC'] = 4
+        with self.assertRaisesRegex(ValueError, 'Ambiguous Record'):
+            self.image.position(self.event, self.words, self.plan)
+
+    def test_same_uid_requires_the_reported_pc(self):
+        plan = dict(self.plan, source_instructions=[dict(method=81, pc=6)])
+        with self.assertRaisesRegex(ValueError, 'Unrelated Record'):
+            self.image.position(self.event, self.words, plan)
+
+    def test_record_stop_without_class_failure_uses_original_context(self):
+        event = dict(self.event, class_failures=dict(rows=[]), original_Context=self.sites[0])
+        self.assertEqual(self.image.position(event, self.words, self.plan)['pc'], 1)
+
+    def test_foreign_record_or_incomplete_process_rejected(self):
+        for update in (dict(main_source_row=5), dict(first_diagnostic_row=8), dict(natural_termination=False),
+                       dict(process_exit=0), dict(timed_out=True), dict(Main_stages=[1, 0, 0])):
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, 'Record process'):
+                self.image.position(dict(self.event, **update), self.words, self.plan)
+        for row in ([7, 3, 18, 81, 6, 186], [7, 3, 17, 81, 5, 186], [7, 3, 18, 81, 5, 182]):
+            with self.assertRaisesRegex(ValueError, 'Record process'):
+                self.image.position(self.event, row, self.plan)
+
+    def test_record_replacement_keeps_the_original_java_method(self):
+        def stub(name, row):
+            return (f'PUBLIC {name}\n{name} PROC\n lea rdx,boom_diagnostic_row{row}\n'
+                    f' lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\n{name} ENDP\n')
+
+        label = 'boom_batch_call_18_5_186'
+        keep = stub('boom_m81', 3)
+        source = keep + stub(label, 7) + 'boom_diagnostic_row7 DWORD 7,3,18,81,5,186\n QWORD 0\n'
+        after, changes = self.image.removal(source, dict(diagnostics={label: self.words}))
+        self.assertIn(keep.encode(), after)
+        self.assertNotIn(label.encode(), after)
+        self.assertFalse(changes['retired'][0]['ordinary_factory'])
+        self.assertEqual(self.image.R.RETIRE.restore(after.decode(), changes), source)
+        with self.assertRaises(ValueError):
+            self.image.removal(source, dict(diagnostics={label: [12, *self.words[1:]]}))
+
+    def test_deferred_record_receipt_does_not_link(self):
+        row = dict(status='record_objects_paired', record=dict(deferred='disk_space'))
+        with patch.object(A.R, 'load', return_value=row), patch.object(P.B, '_load') as loader:
+            self.assertIsNone(A.follow_up('build', Path('entry'), 'feedback'))
+            loader.assert_not_called()
+
+    def test_verified_record_stage_links_with_the_actual_parent(self):
+        ref = dict(path='verified')
+        with patch.object(A.R, 'load', return_value=dict(status='record_objects_paired', record=ref)), \
+                patch.object(P.B, '_load') as loader:
+            A.follow_up('build', Path('entry'), 'feedback')
+            loader.assert_called_once_with('boom-aot-record-image')
+            loader.return_value.link.assert_called_once_with('build', 'feedback', Path('entry/record-image'))
+
+
 class StaticFactoryDemand(unittest.TestCase):
     factory = P.B._load('boom-aot-factory-demand')
     reader = P.B._load('normal-lambda-static-cohort-source')

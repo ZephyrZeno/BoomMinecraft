@@ -198,7 +198,8 @@ def link(candidate, feedback, folder, *, reserve_bytes=1 << 30):
 
 def emit(candidate, feedback, folder, selected, reserve_bytes, generation):
     """Use the same checked linker, heap and PE contract for both incremental image kinds."""
-    require(generation in ('demand_audit', 'ordinary_audit'), 'Unknown incremental image kind')
+    metadata_keys = dict(demand_audit='constants', ordinary_audit='ordinary_directories', record_audit='record')
+    require(generation in metadata_keys, 'Unknown incremental image kind')
     if 'deferred' in selected:
         return selected
     audit, build, guards = selected['audit'], selected['build'], selected['guards']
@@ -210,7 +211,7 @@ def emit(candidate, feedback, folder, selected, reserve_bytes, generation):
     free = shutil.disk_usage(folder).free
     if free < needed:
         return dict(deferred='disk_space', required_bytes=needed, free_bytes=free, audit=audit)
-    metadata = proof['constants'] if generation == 'demand_audit' else proof['ordinary_directories']
+    metadata = proof[metadata_keys[generation]]
     refs = [candidate, feedback, audit, metadata, proof['guards'], tool, build['link_response'],
             build['closure'], build['main_owner'], build['runtime'], build['EXE'], build['current_link_map'],
             *build['libraries'], artifact(RL.L.LINK.LINK.ENTRY_MANIFEST), *guards['objects']]
@@ -327,9 +328,14 @@ def observation(build, fields, output, receipt=None):
         if factory:
             demand = B._load('boom-aot-factory-demand')
             stage = demand.prepare(output, receipt, build, owners, runtime, words, text)
-            status['factory_symbols'] = stage
-            if 'path' in stage:
-                status['status'] = 'factory_dependencies_paired'
+            if 'record' in stage:
+                status['record'] = stage['record']
+                if 'path' in stage['record']:
+                    status['status'] = 'record_objects_paired'
+            else:
+                status['factory_symbols'] = stage
+                if 'path' in stage:
+                    status['status'] = 'factory_dependencies_paired'
         else:
             demand = B._load('boom-aot-method-demand')
             status = demand.compile_methods(output, build, words, P.F.Sources, owners, runtime, ordinary=text)
