@@ -1,5 +1,14 @@
 # 原生服务端启动记录
 
+## 在原生重启时替换已登记的迭代器构造函数
+
+无账号 `nogui` 启动已经越过 60196。Guava 的 `LocalCache$Segment.getNextEvictable()`（201900）原来停在偏移 4 的 `Queue.iterator()`。重新链接后，原生进程经过偏移 11 的 `hasNext()`，在偏移 20 调用 `Iterator.next()` 时报告 60487。待接入的实现为 `AbstractSequentialIterator.next()`（202715）。此时 4,268 个类就绪，退出码 86，**服务端尚未就绪，未创建世界。**
+
+- `LocalCache$AccessQueue.iterator()`（201713）偏移 9 的 `invokespecial` 通过常量池第 16 项调用 `AccessQueue$2` 构造函数（201724）。从已核验的汇编及替换记录复原的构造函数表有 34,403 个待处理入口。本次只移除 201724，核对了对象的全部导出符号和外部引用，并验证可以还原原表。
+- 对链接后的 EXE 逐字节核对该相对调用。在本次映像内，调用指令位于 `0x1e48aece`，指向 `0x1e48b317`，构造函数体起点为 `0x1e48b319`。批次内 33 个方法都能查到栈帧。普通调用表登记其中 31 个方法，另外两个构造函数通过直接调用执行。
+- 原版服务端 JAR 中带字节码的 55,392 个方法里，22,122 个在这次映像中有独立的可执行方法体和栈展开记录（39.94%）。本次新增的 Guava 方法属于依赖库，不计入原版方法覆盖率。
+- 8,221 项回归测试通过。本地核验记录位于 `.boom/cave-vines-v1527-a/` 下的 `consumer-602-check-a-result.json`、`consumer-603-chain-a-result.json` 和 `consumer/consumer-602-live-a/`。
+
 ## 同一调用点的两个 offer 实现合并为一次重启
 
 在 `java.util.AbstractQueue.add`（61653）偏移 2，原始 `invokevirtual` 引用常量池第 7 项，已安装的分派表 12923 有 97 行。原来从 60199 到 60192 要先后接入 `LocalCache$AccessQueue.offer`（201716）和 `LocalCache$2.offer`（201675），中间在 60181 退出一次。

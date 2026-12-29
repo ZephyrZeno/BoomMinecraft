@@ -157,7 +157,49 @@ def bank_inputs(build, banks, ml):
     return owners, runtime['banks'][CTOR], text
 
 
-def replace_banks(folder, ordinary, owners, prior, ml, labels, methods, thunks, *, factories=None, records=None):
+def remaining_constructors(before, model, old, current):
+    """Replay the constructor stops already removed by the installed demand image."""
+    require(old['role'] == current['role'] == CTOR
+            and old['projected_sha256'] == sha256(before.encode('ascii')).hexdigest(),
+            'Wrong original constructor bank')
+    if current == old:
+        return before, model
+    removed = current['removed_exports']
+    require(current['previous'] == old['object'] and removed and removed == sorted(set(removed)),
+            'Detached constructor bank')
+    after, edits = B.BANKS.CTOR.retire(before, model, removed)
+    require(edits == current['changes'] and B.BANKS.CTOR.restore(after, edits) == before
+            and sha256(after.encode('ascii')).hexdigest() == current['projected_sha256'],
+            'Different installed constructor removals')
+    gone = set(removed)
+    remaining = [r for r in model['rows'] if r['symbol'] not in gone]
+    require(len(remaining) + len(gone) == len(model['rows']), 'Unknown constructor removal')
+    return after, dict(model, rows=remaining)
+
+
+def installed_constructors(origin, owner, ml):
+    """Recover the streamed constructor source from the last complete assembly and checked edits."""
+    image = B._load('boom-aot-demand-image')
+    _, _, proposal, anchor = image.installed_inputs(origin)
+    prior, _, _, _ = F.ordinary_source(anchor)
+    owners, runtime = F.callback_owners(anchor, prior)
+    old, proof = owners[CTOR], runtime['banks'][CTOR]
+    require(image.current_banks(origin, owners, proposal['retirements'])[CTOR] == owner
+            and ml == proposal['assembler'] == runtime['assembler'] and proof['after'] == old['projected_sha256'],
+            'Different constructor predecessor')
+    image.verify_pair(old, ml)
+    image.verify_pair(owner, ml)
+    names, _ = B.COFF.link_symbols(checked(old['object']))
+    model = constructor_model(read(proof['model']), proof, names)
+    text, model = remaining_constructors(R.original_text(old), model, old, owner)
+    active, _ = B.COFF.link_symbols(checked(owner['object']))
+    require({r['symbol'] for r in model['rows']} == {n for n in active if B.METHOD.fullmatch(n)},
+            'Different live constructor stops')
+    return text, model
+
+
+def replace_banks(folder, ordinary, owners, prior, ml, labels, methods, thunks, *, factories=None, records=None,
+                  constructors=None):
     pending = set(labels)
     result = []
     for role in (ORDINARY, CTOR):
@@ -168,8 +210,12 @@ def replace_banks(folder, ordinary, owners, prior, ml, labels, methods, thunks, 
             continue
         require(selected <= pending, 'Repeated physical diagnostic')
         model = None
-        if role == CTOR:
-            require(prior['after'] == owner['projected_sha256'], 'Different physical constructor source')
+        if role == CTOR and constructors is not None:
+            require(prior is None, 'Ambiguous constructor predecessor')
+            before, model = constructors
+        elif role == CTOR:
+            require(prior is not None and prior['after'] == owner['projected_sha256'],
+                    'Different physical constructor source')
             model = constructor_model(read(prior['model']), prior, names)
             before = R.original_text(owner)
         else:
@@ -322,14 +368,16 @@ def ordinary_batch(dispatch, implicit, methods, units):
     return methods_by_id
 
 
-def direct_constructors(sources, by_id, units, labels):
+def direct_constructors(sources, by_id, units, labels, *, pending=()):
     """Bind new, pack-local constructors to their original invokespecial sites.
 
-    An existing constructor stop needs its own replacement protocol. Class
-    initializers also need an initialization owner, even if a body is present.
+    Existing constructor stops require a separate, verified retirement. Class
+    initializers need an initialization owner, even if a body is present.
     """
     targets = {f'boom_m{uid}': m for uid, m in by_id.items() if m['name'] == '<init>'}
-    if (not targets.keys().isdisjoint(labels) or any(m['name'] == '<clinit>' for m in by_id.values())
+    require(len(pending) == len(set(pending)) and set(pending) <= targets.keys() & set(labels),
+            'Different pending constructor targets')
+    if ((targets.keys() & set(labels)) != set(pending) or any(m['name'] == '<clinit>' for m in by_id.values())
             or len(targets) == len(by_id)):
         return None
     if not targets:
@@ -383,9 +431,6 @@ def prepare_ordinary(folder, build, sources, methods, units, dispatch_ref, ml, o
     implicit = read(dispatch['implicit'])
     by_id = ordinary_batch(dispatch, implicit, methods, units)
     labels = dispatch['closure']['retire']
-    constructors = direct_constructors(sources, by_id, units, labels)
-    if constructors is None:
-        return dict(deferred='special_method_registration', **B.FLAGS)
     source = owners[ORDINARY]
     origin = C.method_origin(build)
     require(build['verified'] and build['linked'] and build['development_only']
@@ -396,7 +441,12 @@ def prepare_ordinary(folder, build, sources, methods, units, dispatch_ref, ml, o
             and sha256(ordinary.encode('ascii')).hexdigest() == source['projected_sha256'],
             'Different installed ordinary generation')
     names, _ = B.COFF.link_symbols(checked(source['object']))
-    require(labels and set(labels) <= names, 'Missing ordinary diagnostic owner')
+    require(set(labels) & names, 'Missing ordinary diagnostic owner')
+    pending = sorted(set(labels) - names)
+    constructors = direct_constructors(sources, by_id, units, labels, pending=pending)
+    if constructors is None:
+        return dict(deferred='special_method_registration', **B.FLAGS)
+    active = installed_constructors(origin, owners[CTOR], ml) if pending else None
     folder.mkdir()
     pack = pack_methods(folder, sources, methods, units, ml)
     if 'deferred' in pack:
@@ -404,7 +454,7 @@ def prepare_ordinary(folder, build, sources, methods, units, dispatch_ref, ml, o
     additions = [pack, *dispatch.get('units', [])]
     for unit in additions:
         INC.check_pair(unit, ml)
-    retired = replace_banks(folder, ordinary, owners, None, ml, labels, by_id, {})
+    retired = replace_banks(folder, ordinary, owners, None, ml, labels, by_id, {}, constructors=active)
     if isinstance(retired, dict):
         return retired
     guards, result, required = verify_inventory(build, retired, additions, labels, len(methods))

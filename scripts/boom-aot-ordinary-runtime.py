@@ -76,7 +76,15 @@ def replay(files, inventory, build, feedback, proposal):
             and sorted(m['UID'] for m in methods) == proposal['original_methods'], 'Incomplete ordinary checkpoint')
     dispatch = read(proposal['dispatch'])
     by_id = I.P.ordinary_batch(dispatch, read(dispatch['implicit']), methods, units)
-    constructors = I.P.direct_constructors(files, by_id, units, dispatch['closure']['retire'])
+    pending = []
+    changes = [u for u in proposal['retirements'] if u['role'] == I.P.CTOR]
+    if changes:
+        change, = changes
+        pending = change['removed_exports']
+        require(pending and change['previous'] in build['objects'] and change['complete_COFF_equal'],
+                'Detached constructor replacement')
+        I.P.R.confirm_retirement(I.P.CTOR, set(pending), by_id, dict(rows=change['changes']['retired']))
+    constructors = I.P.direct_constructors(files, by_id, units, dispatch['closure']['retire'], pending=pending)
     require(constructors is not None and constructors == proposal.get('direct_constructors', []),
             'Different direct constructor sites')
     return methods, units

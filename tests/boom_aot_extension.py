@@ -1023,10 +1023,10 @@ class DirectConstructors(unittest.TestCase):
         self.source = 'boom_m5_body_L1:\n    call boom_m41\n'
         self.sites = [dict(UID=41, calls=[dict(caller=5, PC=1, constant=7)])]
 
-    def check(self, labels=()):
+    def check(self, labels=(), *, pending=()):
         data = SimpleNamespace(read_text=lambda encoding: self.source)
         with patch.object(DI.P, 'checked', return_value=data):
-            return DI.P.direct_constructors(self.sources, {5: self.caller, 41: self.target}, self.units, labels)
+            return DI.P.direct_constructors(self.sources, {5: self.caller, 41: self.target}, self.units, labels, pending=pending)
 
     def test_same_pack_constructor_has_a_direct_original_call(self):
         self.assertEqual(self.check(['boom_m5']), self.sites)
@@ -1041,6 +1041,36 @@ class DirectConstructors(unittest.TestCase):
         self.assertIsNone(self.check())
         self.target['name'] = '<clinit>'
         self.assertIsNone(self.check())
+
+    def test_constructor_stop_is_eligible_only_for_explicit_retirement(self):
+        name = 'boom_m41'
+        self.assertEqual(self.check([name, 'boom_m5'], pending=[name]), self.sites)
+        for pending in ([name, name], ['boom_m5'], ['boom_m88']):
+            with self.assertRaisesRegex(ValueError, 'pending constructor targets'):
+                self.check([name, 'boom_m5'], pending=pending)
+
+    def test_constructor_replay_keeps_the_unrelated_rows(self):
+        first, last = dict(symbol='boom_m41'), dict(symbol='boom_m59')
+        model = dict(rows=[first, last], ABI=1)
+        old = dict(role=DI.P.CTOR, object='base', projected_sha256=sha256(b'old').hexdigest())
+        edits = dict(retired=[first])
+        current = dict(role=DI.P.CTOR, object='now', previous='base', changes=edits, removed_exports=['boom_m41'],
+                       projected_sha256=sha256(b'new').hexdigest())
+        self.assertEqual(DI.P.remaining_constructors('old', model, old, old), ('old', model))
+        with patch.object(DI.P.B.BANKS.CTOR, 'retire', return_value=('new', edits)) as project, \
+                patch.object(DI.P.B.BANKS.CTOR, 'restore', return_value='old') as inverse:
+            self.assertEqual(DI.P.remaining_constructors('old', model, old, current),
+                             ('new', dict(model, rows=[last])))
+            project.assert_called_once_with('old', model, ['boom_m41'])
+            inverse.assert_called_once_with('new', edits)
+            for change in (dict(previous='other'), dict(changes={}), dict(projected_sha256='changed'),
+                           dict(removed_exports=['boom_m41'] * 2), dict(removed_exports=['boom_m90'])):
+                with self.assertRaisesRegex(ValueError, 'constructor'):
+                    DI.P.remaining_constructors('old', model, old, dict(current, **change))
+            inverse.return_value = 'changed'
+            with self.assertRaisesRegex(ValueError, 'constructor removals'):
+                DI.P.remaining_constructors('old', model, old, current)
+        self.assertEqual(model['rows'], [first, last])
 
     def test_wrong_constructor_identity_is_rejected(self):
         for change in (dict(name='run'), dict(descriptor='(I)V'), dict(owner='q/Item'), dict(interface=True)):
