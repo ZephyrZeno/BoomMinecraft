@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 从 Pair 的哈希计算进入 fastutil 布尔列表
+
+原生服务端已越过 64155。自动补译 `Pair.hashCode()` 和 Guava 的 `Objects.hashCode(Object[])` 后，核对了 EXE 中从前者进入后者、再调用 JDK `Arrays.hashCode(Object[])` 的两条直接调用。无账号进程随后在 `Arrays.hashCode` 偏移 43 请求 fastutil 的 `AbstractBooleanList.hashCode()`。主线程和进程均报告 69922，4,284 个类就绪，以 86 退出。新增方法来自依赖库，原版服务端方法覆盖数保持 22,126 / 55,392。
+
+这次自动重试保留了同一份实际进程记录。首次选择 17 个请求，连同先前的两个方法扩展到 531 个方法，达到单次扩展上限时仍有 374 个候选。移除额外的接收者操作后，保留 9 个 `hashCode` 请求，最终核对了 352 个方法、11 个类和 9 个初始化方法。合并包包含 1,651 个方法和 35 个工厂。这里记录到链接前检查为止。
+
+本地核验记录在 `.boom/cave-vines-v1527-a/` 下的 `consumer-609-pair-a-result.json`、`consumer-609-chain-a-result.json`、`consumer-610-caller-a.log` 和 `consumer-610-confirm-a-result.json`。
+
 ## 同时接入工厂、静态字段和类初始化方法
 
 原生进程已越过 3971。原版 `h.<clinit>` 偏移 1164 请求 `Consumer`，实现方法 272526 又在偏移 6 和 11 创建两个 `Function`。BoomAOT 这次从同一批次恢复了 30 个原始方法，其中 3 个来自服务端，27 个来自 fastutil。合并包包含 1,299 个原始方法和 35 个工厂。
