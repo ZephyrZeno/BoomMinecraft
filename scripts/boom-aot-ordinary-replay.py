@@ -88,7 +88,8 @@ def prepare(folder, build, receipt, fields, words):
     _, _, _, base = I.installed_inputs(root)
     earlier, _, _, _ = F.ordinary_source(base)
     _, runtime = F.callback_owners(base, earlier)
-    result = D.compile_methods(folder, parent, words, F.Sources, owners, runtime, ordinary=text, retained=retained)
+    result = D.compile_methods(folder, parent, words, F.Sources, owners, runtime, ordinary=text, retained=retained,
+                               receipt=receipt)
     current = dict(result, diagnostic=fields, words=words, bank=retained['bank']['object'],
                    previous_feedback=read(build['ordinary_audit'])['feedback'])
     expansion = result.get('expansion')

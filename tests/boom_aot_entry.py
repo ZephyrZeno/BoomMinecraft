@@ -124,6 +124,109 @@ class OriginalStop(unittest.TestCase):
             compiler.assert_not_called()
 
 
+class DispatchPrefetch(unittest.TestCase):
+    def setUp(self):
+        self.frame = dict(UID=11, PC=1)
+        self.root = dict(method_id=21, class_id=1, name='size', descriptor='()I')
+        self.member = dict(name='size', descriptor='()I')
+        self.body = dict(bytes=b'\x06\xac', handlers=[])
+        self.method = dict(self.member, access=1)
+        self.host = dict(bytes=bytes.fromhex('2ab60007ac'))
+        raw = SimpleNamespace(methods=[{}], code=lambda method: self.host, symbol=lambda cp: dict(Method=self.member))
+        peer = SimpleNamespace(methods=[self.method], code=lambda method: self.body)
+        self.classes = [dict(id=n, method_ids=[10 * n + 11], origin=dict(source_id='archive', sha256=str(n)))
+                        for n in range(3)]
+        self.files = SimpleNamespace(classes=self.classes, raw=lambda c: raw if c['id'] == 0 else peer)
+        label = 'boom_batch_call_0_7_182'
+        self.site = dict(label=label, caller_class=0, class_sha256='0', caller_methods=[11], constant=7,
+                         opcode=182, descriptor='()I', resolved_method=19, table=2)
+        self.table = dict(id=2, resolved_method=19, interface=False,
+                          rows=[dict(receiver=1, target=21, error=0), dict(receiver=2, target=31, error=0)])
+        self.caller = dict(class_id=0, source_sha256='0', code_sha256=DEMAND.sha256(self.host['bytes']).hexdigest())
+        self.selection = dict(selected_methods={'11': self.caller}, selected_dispatch_sites={label: self.site},
+                              selected_dispatch_tables={'2': self.table},
+                              selected_classes=[dict(class_id=c, source_sha256=str(c)) for c in range(3)])
+        self.stops = {'boom_m31'}
+
+    def peers(self, attempted=(21,), limit=8):
+        return DEMAND.dispatch_peers(self.files, self.selection, self.root, self.frame,
+                                     lambda names: (names - self.stops, names & self.stops), attempted, limit)
+
+    def test_original_call_and_pending_leaf_with_matching_descriptor(self):
+        result = self.peers()
+        self.assertEqual((result['caller'], result['PC'], result['table'], result['observed']), (11, 1, 2, 21))
+        self.assertEqual(result['requests'], [dict(method_id=31, class_id=2, name='size', descriptor='()I',
+                                                   class_sha256='2', code_sha256=DEMAND.sha256(b'\x06\xac').hexdigest())])
+        self.assertIsNone(self.peers((21, 31)))
+        self.assertIsNone(self.peers(limit=0))
+        self.stops.clear()
+        self.assertIsNone(self.peers())
+
+    def test_interface_site_keeps_all_receiver_rows(self):
+        self.host['bytes'] = bytes.fromhex('2ab900070100ac')
+        self.caller['code_sha256'] = DEMAND.sha256(self.host['bytes']).hexdigest()
+        self.site.update(label='boom_batch_call_0_7_185', opcode=185)
+        self.selection['selected_dispatch_sites'] = {self.site['label']: self.site}
+        self.table['interface'] = True
+        self.table['rows'].append(dict(receiver=9, target=31, error=0))
+        before = [dict(r) for r in self.table['rows']]
+        self.assertEqual([r['method_id'] for r in self.peers()['requests']], [31])
+        self.assertEqual(self.table['rows'], before)
+
+    def test_no_pruning_or_guessing_from_nearby_code(self):
+        for change in (dict(PC=0), dict(PC=3), dict(UID=12)):
+            with patch.dict(self.frame, change):
+                self.assertIsNone(self.peers())
+        with patch.dict(self.selection, dispatch_rows_pruned=True):
+            self.assertIsNone(self.peers())
+        with patch.dict(self.site, caller_methods=[]):
+            self.assertIsNone(self.peers())
+        with patch.dict(self.table['rows'][0], target=22):
+            self.assertIsNone(self.peers())
+        with patch.dict(self.table['rows'][1], error=14):
+            self.assertIsNone(self.peers())
+
+    def test_reject_unrelated_class_and_table(self):
+        with patch.dict(self.caller, code_sha256='other'), self.assertRaisesRegex(ValueError, 'dispatch caller'):
+            self.peers()
+        with patch.dict(self.table, resolved_method=51), self.assertRaisesRegex(ValueError, 'selected dispatch site'):
+            self.peers()
+        with patch.dict(self.classes[2]['origin'], sha256='wrong'), self.assertRaisesRegex(ValueError, 'receiver Class'):
+            self.peers()
+
+    def test_skip_uninstalled_owners_and_methods_with_dependencies(self):
+        for change in (dict(source_id='elsewhere'), dict(generated=True), dict(transformed=True)):
+            with patch.dict(self.classes[2]['origin'], change):
+                self.assertIsNone(self.peers())
+        for change in (dict(access=8), dict(access=0x20), dict(access=0x100), dict(name='clear')):
+            with patch.dict(self.method, change):
+                self.assertIsNone(self.peers())
+        with patch.dict(self.body, bytes=bytes.fromhex('2ab40001ac')):
+            self.assertIsNone(self.peers())
+        self.selection['selected_classes'].pop()
+        self.assertIsNone(self.peers())
+
+    def test_only_constant_returns_without_handlers(self):
+        for value in ('b1', '01b0', '02ac', '09ad', '0dae', '0faf', '10fcac', '110100ac'):
+            self.assertTrue(DEMAND.leaf_return(dict(bytes=bytes.fromhex(value), handlers=[])))
+        for value in ('', '02b0', 'b80001b1', '1100ac', '1201b0', '03acb1'):
+            self.assertFalse(DEMAND.leaf_return(dict(bytes=bytes.fromhex(value), handlers=[])))
+        self.assertFalse(DEMAND.leaf_return(dict(bytes=b'\xb1', handlers=[{}])))
+
+    def test_frame_tied_to_observed_build(self):
+        observation = dict(verified=True, natural_termination=True, timed_out=False, process_exit=86,
+                           actual_build='build', first_diagnostic_row=12, main_source_row=12,
+                           class_failures=dict(rows=[self.frame]))
+        build = dict(EXE='current')
+        with patch.object(DEMAND, 'read', side_effect={'event': observation, 'build': build}.__getitem__):
+            self.assertEqual(DEMAND.observed_frame('event', build, [12]), self.frame)
+            with self.assertRaisesRegex(ValueError, 'dispatch observation'):
+                DEMAND.observed_frame('event', dict(EXE='other'), [12])
+            observation['timed_out'] = True
+            with self.assertRaisesRegex(ValueError, 'dispatch observation'):
+                DEMAND.observed_frame('event', build, [12])
+
+
 class MethodDemand(unittest.TestCase):
     def setUp(self):
         self.graph = {k: dict(method_id=k, requires=v) for k, v in [(3, [4, 5]), (4, [6, 3]), (5, [4, 6])]}

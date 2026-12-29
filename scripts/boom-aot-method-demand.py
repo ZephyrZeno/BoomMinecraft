@@ -122,6 +122,101 @@ def root_rows(sources, wanted, cid, output, *, external):
     return rows, skipped, archives
 
 
+def observed_frame(receipt, physical, fields):
+    """The feedback reader already verified the class failure report against the native process."""
+    if receipt is None:
+        return None
+    observed = read(receipt)
+    require(observed['verified'] and observed['natural_termination'] and not observed['timed_out']
+            and observed['process_exit'] == 86 and read(observed['actual_build']) == physical
+            and observed['main_source_row'] == observed['first_diagnostic_row'] == fields[0],
+            'Different native dispatch observation')
+    rows = observed['class_failures']['rows']
+    return rows[0] if rows else None
+
+
+def leaf_return(code):
+    """Small constant returns need no field, method, or constant pool linkage."""
+    if not code or code['handlers']:
+        return False
+    data = code['bytes']
+    if len(data) == 2:
+        value, ret = data
+        return ((value == 1 and ret == 176) or (2 <= value <= 8 and ret == 172)
+                or (9 <= value <= 10 and ret == 173) or (11 <= value <= 13 and ret == 174)
+                or (14 <= value <= 15 and ret == 175))
+    return (data == b'\xb1' or len(data) == 3 and data[0] == 16 and data[2] == 172
+            or len(data) == 4 and data[0] == 17 and data[3] == 172)
+
+
+def dispatch_peers(sources, selection, root, frame, lookup, attempted, limit):
+    """Find other pending leaf implementations of the very same observed virtual call."""
+    if not frame or limit <= 0 or selection.get('dispatch_rows_pruned'):
+        return None
+    caller, pc = frame['UID'], frame['PC']
+    host = selection['selected_methods'].get(str(caller))
+    if not host or not host.get('code_sha256'):
+        return None
+    cls = sources.classes[host['class_id']]
+    raw = sources.raw(cls)
+    require(cls['id'] == host['class_id'] and caller in cls['method_ids'], 'Wrong dispatch caller class')
+    method = raw.methods[cls['method_ids'].index(caller)]
+    code = raw.code(method)
+    if not code or not 0 <= pc < len(code['bytes']) or code['bytes'][pc] not in (182, 185):
+        return None
+    require(host['source_sha256'] == cls['origin']['sha256']
+            and host['code_sha256'] == sha256(code['bytes']).hexdigest(), 'Different dispatch caller')
+    ins = next((i for i in B.REPLAY.RAW.stream(code['bytes']) if i['pc'] == pc), None)
+    if not ins:
+        return None
+    cp, opcode = B.REPLAY.constant_index(ins), ins['opcode']
+    label = f"boom_batch_call_{cls['id']}_{cp}_{opcode}"
+    site = selection['selected_dispatch_sites'].get(label)
+    if not site or site.get('diagnostic') is not None or caller not in site['caller_methods']:
+        return None
+    member = raw.symbol(cp)['Method']
+    if (member['name'], member['descriptor']) != (root['name'], root['descriptor']):
+        return None
+    table = selection['selected_dispatch_tables'].get(str(site['table']))
+    if not table or table.get('diagnostic') is not None:
+        return None
+    require(site['label'] == label and site['class_sha256'] == host['source_sha256']
+            and (site['caller_class'], site['constant'], site['opcode']) == (cls['id'], cp, opcode)
+            and site['descriptor'] == member['descriptor'] and site['resolved_method'] == table['resolved_method']
+            and table['id'] == site['table'] and table['interface'] == (opcode == 185),
+            'Different selected dispatch site')
+    rows = [row for row in table['rows'] if row['error'] == 0 and row['target'] is not None]
+    if not any(row['target'] == root['method_id'] for row in rows):
+        return None
+    classes = {c['class_id']: c['source_sha256'] for c in selection['selected_classes']}
+    targets = {r['target'] for r in rows if r['target'] not in attempted and r['receiver'] in classes}
+    _, stops = lookup({f'boom_m{uid}' for uid in targets})
+    archive = sources.classes[root['class_id']]['origin']['source_id']
+    peers = {}
+    for row in rows:
+        uid, cid = row['target'], row['receiver']
+        if cid not in classes or uid in peers or uid not in targets or f'boom_m{uid}' not in stops:
+            continue
+        owner = sources.classes[cid]
+        origin = owner['origin']
+        if (origin.get('generated') or origin.get('transformed') or uid not in owner['method_ids']
+                or str(uid) in selection['selected_methods'] or origin['source_id'] != archive):
+            continue
+        require(owner['id'] == cid and origin['sha256'] == classes[cid], 'Different selected receiver Class')
+        java = sources.raw(owner)
+        impl = java.methods[owner['method_ids'].index(uid)]
+        if impl['access'] & 0x528 or (impl['name'], impl['descriptor']) != (root['name'], root['descriptor']):
+            continue
+        body = java.code(impl)
+        if leaf_return(body):
+            peers[uid] = dict(method_id=uid, class_id=cid, name=impl['name'], descriptor=impl['descriptor'],
+                              class_sha256=classes[cid], code_sha256=sha256(body['bytes']).hexdigest())
+    if not peers:
+        return None
+    return dict(caller=caller, PC=pc, site=label, table=table['id'], observed=root['method_id'],
+                requests=[peers[uid] for uid in sorted(peers)[:limit]])
+
+
 def emit(output, session, ml, inventory, rows):
     result = session.compile(rows)
     replay, report = result['candidate'], read(artifact(result['report']))
@@ -202,7 +297,7 @@ def finalize(output, build, banks, sources, storage, dispatch_ref, session, ml, 
 
 
 def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *, max_batches=8, budget=512,
-           restored=(), lookup=None, installed_banks=None):
+           restored=(), lookup=None, installed_banks=None, context=None):
     """Recheck all accumulated callers against the installed image after each independent batch."""
     require(type(max_batches) is int and max_batches > 0 and type(budget) is int and budget > 0,
             'Invalid dispatch expansion limits')
@@ -213,7 +308,8 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
     units = [u for _, machine in groups for u in machine['units']]
     attempted = {m['UID'] for m in methods}
     batches, steps = [], []
-    context = adapters.context(build, inventory, sources, ml)
+    if context is None:
+        context = adapters.context(build, inventory, sources, ml)
     while True:
         index = len(batches)
         folder = output / f'dispatch-{index:03d}'
@@ -323,7 +419,7 @@ def requested_method(fields, factory=None):
 
 
 def compile_methods(output, build, fields, sources_type, owners, runtime, *, ordinary=None, factory=None,
-                    retained=None):
+                    retained=None, receipt=None):
     cid, uid = requested_method(fields, factory)
     translation = read(build['translation'])
     inventory = read(translation['inventory'])
@@ -366,7 +462,7 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
     # remain bound to the program that actually produced the diagnostic.
     physical, bank = (retained['build'], retained['bank']) if retained is not None else (build, change)
     key = cache.identity(physical, fields, bank, inputs, translation['inventory'])
-    pairs = expansion = previous_cache = checkpoint = None
+    pairs = expansion = previous_cache = checkpoint = context = prefetch = None
     records, previous_groups = [], []
     try:
         if factory is not None:
@@ -380,6 +476,19 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
             for ref in archives.values():
                 checked(ref)
             return dict(status='outside_server_inventory', method=uid, reason=skipped[uid])
+        frame = observed_frame(receipt, physical, fields)
+        if frame and ordinary is not None and len(rows) < REPLAY.MAX_REQUESTS:
+            adapters = B._load('boom-aot-demand-adapters')
+            context = adapters.context(build, inventory, sources, ml)
+            with sources.archive_scope():
+                prefetch = dispatch_peers(sources, context[2], rows[0], frame, lookup, carried.union(wanted),
+                                          min(8, REPLAY.MAX_REQUESTS - len(rows)))
+            if prefetch:
+                peer_ids = [r['method_id'] for r in prefetch['requests']]
+                additions, skipped, refs = request_rows(sources, peer_ids, include_libraries=True, jdk_root=output)
+                require(not skipped and additions == prefetch['requests'], 'Different dispatch peer inputs')
+                archives.update(refs)
+                rows = rows + additions
         kept = []
         if retained is not None:
             kept = [cache.restore(read(g), sources, inputs, inventory) for g in retained['groups']]
@@ -404,7 +513,7 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
                 pairs = dict(paired, **B.ASM.classify(units, known, stubs), bytes=paired['Code_bytes'])
                 if not replay['failed_methods']:
                     expansion = extend(output, build, banks, sources, inventory, session, ml, replay, pairs,
-                                       restored=[*previous_groups[1:], *kept], lookup=lookup,
+                                       restored=[*previous_groups[1:], *kept], lookup=lookup, context=context,
                                        installed_banks=(ordinary, owners) if ordinary is not None else None)
     finally:
         sources.close()
@@ -424,7 +533,7 @@ def compile_methods(output, build, fields, sources_type, owners, runtime, *, ord
         checkpoint = cache.store(key, [fresh[0], *records[1:], *fresh[1:]])
     return dict(status='method_dependencies_paired' if pairs else 'method_replay_blocked', method=uid, requests=rows,
                 installed=installed, boundary=boundary, dependencies=[blocked[key] for key in wanted if key in blocked],
-                root_archives=archives, external_root=external,
+                root_archives=archives, external_root=external, dispatch_prefetch=prefetch,
                 inputs=inputs, manifests=[local_lock, local_jdk], inventory=translation['inventory'],
                 artifacts=artifacts, replay=replay, paired=pairs, expansion=expansion,
                 previous_cache=previous_cache, reused_methods=cache.inventory_of(records) if records else 0,
