@@ -16,7 +16,7 @@ LABELS = {**N.SYMBOLS, N.P.DIRECTORY: A.SYMBOLS[N.P.DIRECTORY]}
 def records(candidate, case):
     observation = read(case['observation'])
     build = read(candidate)
-    prior = read(build['demand_audit'])
+    prior = read(build['record_audit'] if 'record_audit' in build else build['demand_audit'])
     proposal = read(case['expansion']['ordinary_symbols'])
     targets, directories = read(case['ordinary_targets']), read(case['ordinary_directories'])
     require(observation['verified'] and observation['natural_termination'] and not observation['timed_out']
@@ -140,17 +140,25 @@ def observation(build, fields, output, receipt):
     audit = read(build['ordinary_audit'])
     case = read(audit['feedback'])
     previous, added, _, directories = records(build['previous_build'], case)
-    _, _, prior, base = I.installed_inputs(previous)
-    earlier, text, _, _ = P.F.ordinary_source(base)
-    active, text = I.surviving(previous, earlier, text, prior['retirements'])
+    if 'record_audit' in previous:
+        records_module = B._load('boom-aot-record-image')
+        _, _, installed, text, assembler = records_module.installed(previous)
+        active = installed[P.ORDINARY]
+    else:
+        _, _, prior, base = I.installed_inputs(previous)
+        earlier, text, _, _ = P.F.ordinary_source(base)
+        active, text = I.surviving(previous, earlier, text, prior['retirements'])
     change, text = I.surviving(build, active, text, added['retirements'])
     words = P.F.ordinary_stop(fields, text)
     result = dict(status='ordinary_observed')
     if words and words[1] == 3 and words[-1] == 186 and not fields['distinct']:
-        original, runtime = P.F.callback_owners(base, earlier)
-        owners = I.current_banks(previous, original, prior['retirements'])
-        owners = I.current_banks(build, owners, added['retirements'])
-        require(owners[P.ORDINARY] == change and added['assembler'] == prior['assembler'] == runtime['assembler'],
+        if 'record_audit' not in previous:
+            original, runtime = P.F.callback_owners(base, earlier)
+            installed = I.current_banks(previous, original, prior['retirements'])
+            assembler = runtime['assembler']
+            require(prior['assembler'] == assembler, 'Different demand assembler')
+        owners = I.current_banks(build, installed, added['retirements'])
+        require(owners[P.ORDINARY] == change and added['assembler'] == assembler,
                 'Wrong ordinary diagnostic or assembler')
         factory = B._load('boom-aot-installed-factory')
         stage = factory.prepare(output, receipt, build, case, previous, added, directories, owners, words, text)

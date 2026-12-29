@@ -73,6 +73,102 @@ def target_increment(latest, base, build, surviving, states, additions):
     return dict(removed_exports=labels), additions
 
 
+def replay_base(demand):
+    """Reconstruct the linked bank and retain any adapters added since directory generation."""
+    origin = C.method_origin(demand)
+    audit, base, proposal, anchor = I.installed_inputs(origin)
+    original = read(proposal['factory'])
+    owner, text, _, _ = F.ordinary_source(anchor)
+    owners, runtime = F.callback_owners(anchor, owner)
+    require(owner['object'] == base['bank'] and runtime['assembler'] == proposal['assembler']
+            and original['verified'] and original['closure']['all_imports_resolved']
+            and anchor['translation'] == demand['translation'] and base['inputs'][1] == proposal['assembler'],
+            'Mismatched original diagnostic owner')
+    surviving, text = I.surviving(origin, owner, text, proposal['retirements'])
+    removed = [proposal['retirements']]
+    records = list(original.get('record_adapters', []))
+    changes = []
+    current = demand
+    while 'record_audit' in current:
+        ref = read(current['record_audit'])['record']
+        changes.append((current, ref))
+        current = read(current['previous_build'])
+    for image, ref in reversed(changes):
+        step = read(ref)
+        require(step['assembler'] == runtime['assembler'] and step['inventory'] == base['inventory']
+                and image['objects'].count(step['unit']['object']) == 1, 'Detached installed Record')
+        for unit in [step['unit'], step['retirement']]:
+            I.verify_pair(unit, step['assembler'])
+        records.append(ref)
+        removed.append([step['retirement']])
+        surviving, text = I.surviving(image, surviving, text, removed[-1])
+    return audit, base, proposal, anchor, original, owners, surviving, text, removed, records
+
+
+def merge_checkpoints(states):
+    combined = dict(groups=[r for s in states for r in s['groups']], methods=sum(s['methods'] for s in states),
+                    key=states[0]['key'], **B.FLAGS)
+    require(C.inventory_of([read(g) for g in combined['groups']]) == combined['methods'],
+            'Partial cumulative checkpoint')
+    return combined
+
+
+def class_batch(expansion):
+    """Only repeat a complete method request whose remaining storage needs are known."""
+    storage = (expansion.get('classes') or {}).get('storage') or {}
+    if storage.get('deferred') != 'demand_class_storage' or expansion.get('reason') != 'no_new_methods':
+        return False
+    dispatch = read(expansion['adapters'])
+    work = read(dispatch['implicit'])
+    states = work['required_class_states']
+    if not states or expansion['boundary'] or dispatch['deferred_calls'] or dispatch.get('receiver_pruning'):
+        return False
+    storage_names = {f"boom_class{s['class_id']}" for s in states}
+    storage_names.update(f"boom_s{s['class_id']}_{field['index']}" for s in states for field in s['fields'])
+    closure = dispatch['closure']
+    return (not closure['diagnostic_imports'] and set(closure['absent_imports']) <= storage_names
+            and dispatch['status'] in ('dispatch_paired', 'no_dispatch') and closure == expansion['closure'])
+
+
+def method_inputs(receipt, symbols):
+    observation, latest = read(receipt), read(symbols)
+    build = read(observation['actual_build'])
+    audit, base, proposal, anchor, original, owners, surviving, text, removed, records = replay_base(build)
+    words, expansion = latest['words'], latest['expansion']
+    require(observation['verified'] and observation['natural_termination'] and not observation['timed_out']
+            and observation['process_exit'] == 86 and observation['Main_stages'] == [1, 1, 0]
+            and observation['first_diagnostic_row'] == observation['main_source_row'] == words[0]
+            and latest['observation'] == receipt and latest['status'] == 'method_dependencies_paired'
+            and latest['previous_feedback'] == C.previous_feedback(build) and not any(latest[k] for k in B.FLAGS)
+            and latest['inputs'] == base['inputs'] and latest['inventory'] == base['inventory']
+            and latest['inventory'] == read(build['translation'])['inventory']
+            and latest['bank'] == surviving['object'] and latest['method'] == D.requested_method(words)[1]
+            and F.ordinary_stop(dict(main=words[0]), text) == words and class_batch(expansion),
+            'Unrelated class storage request')
+    dispatch = read(expansion['adapters'])
+    active = C.method_origin(build)
+    require(dispatch['status'] == 'no_dispatch' or dispatch['selection'] == active['demand_audit']
+            and dispatch['namespace'] == base['demand_roots'], 'Different original dispatch generation')
+    extra = read(dispatch['implicit'])
+    states = [checkpoint(base, anchor, proposal['original_methods']), checkpoint(latest, build, expansion['methods'])]
+    ids = {u['UID'] for ref in states[1]['groups'] for u in read(ref)['units']}
+    require(latest['method'] in ids and set(extra['required_initializers']) <= ids,
+            'Missing observed method or original initializer')
+    thunks = [f"boom_batch_initialize_{s['class_id']}" for s in extra['required_class_states']]
+    labels = dispatch['closure']['retire']
+    require(f"boom_m{latest['method']}" in labels and set(labels) <= {f'boom_m{i}' for i in ids},
+            'Invalid method replacements')
+    removed.append([dict(removed_exports=labels + thunks)])
+    additions = dispatch_union(read(original['dispatch'])['plan']['additions'],
+                               dispatch.get('plan', {}).get('additions', {}))
+    replay = dict(groups=[original['group']], observed=P.observed_factories(original), record_adapters=records)
+    history = dict(observation=receipt, method_batch=symbols, previous=audit['feedback'],
+                   checkpoints=[base['checkpoint'], latest['checkpoint']])
+    return dict(base=base, anchor=anchor, banks={unit['object']['path']: k for k, unit in owners.items()},
+                dispatch=additions, replay=replay, combined=merge_checkpoints(states), history=history,
+                removed=retired(*removed), capacity=original['group']['capacities'])
+
+
 def inputs(receipt, symbols):
     actual = read(receipt)
     build = read(actual['actual_build'])
@@ -109,8 +205,7 @@ def inputs(receipt, symbols):
         demand = build
         require(read(build['demand_audit'])['feedback'] == latest['previous_feedback'],
                 'Different installed demand feedback')
-    audit, base, proposal, anchor = I.installed_inputs(demand)
-    original = read(proposal['factory'])
+    audit, base, proposal, anchor, original, owners, surviving, text, removed, records = replay_base(demand)
     require(anchor['translation'] == demand['translation'] == build['translation']
             and read(build['translation'])['inventory'] == latest['inventory'] == base['inventory']
             and base['inputs'][1] == latest['assembler'] == proposal['assembler']
@@ -120,13 +215,7 @@ def inputs(receipt, symbols):
     extra = [] if direct else [latest['retirement'], latest['frames']['unit']]
     for unit in [*latest['group']['units'], *extra]:
         I.verify_pair(unit, latest['assembler'])
-    owner, text, _, _ = F.ordinary_source(anchor)
-    owners, runtime = F.callback_owners(anchor, owner)
-    require(owner['object'] == base['bank'] and runtime['assembler'] == latest['assembler'],
-            'Mismatched original diagnostic owner')
-    surviving, text = I.surviving(demand, owner, text, proposal['retirements'])
     states = [checkpoint(base, anchor, proposal['original_methods'])]
-    removed = [proposal['retirements']]
     additions = read(original['dispatch'])['plan']['additions']
     for case, batch in added:
         surviving, text = I.surviving(build, surviving, text, batch['retirements'])
@@ -144,11 +233,8 @@ def inputs(receipt, symbols):
     require(label not in observed and len(latest['group']['records']) == 1
             and latest['group']['records'][0]['contract']['binding_label'] == label, 'Repeated or foreign factory')
     observed[label] = words
-    replay = dict(groups=[original['group'], latest['group']], observed=observed)
-    combined = dict(groups=[r for s in states for r in s['groups']], methods=sum(s['methods'] for s in states),
-                    key=states[0]['key'], **B.FLAGS)
-    require(C.inventory_of([read(g) for g in combined['groups']]) == combined['methods'],
-            'Partial cumulative checkpoint')
+    replay = dict(groups=[original['group'], latest['group']], observed=observed, record_adapters=records)
+    combined = merge_checkpoints(states)
     history = dict(observation=receipt, factory_symbols=symbols, previous=audit['feedback'],
                    checkpoints=[base['checkpoint'], *[c['checkpoint'] for c, _ in added]])
     if direct and latest['method_batch']:
@@ -202,13 +288,13 @@ def project(folder, spec, files, inventory):
     return dict(methods=len(methods), adapters=adapters, factories=factories, proposal=proposal, **B.FLAGS)
 
 
-def prepare(folder, receipt, symbols):
+def prepare(folder, receipt, symbols, *, methods=False):
     # Reserve enough space for the small method and factory outputs. Streamed directories
     # and the final linker each check their own scratch budgets before materialization.
     minimum = P.RESERVE + (128 << 20)
     if shutil.disk_usage(folder.parent).free < minimum:
         return dict(deferred='disk_space', required_bytes=minimum)
-    spec = inputs(receipt, symbols)
+    spec = method_inputs(receipt, symbols) if methods else inputs(receipt, symbols)
     base = spec['base']
     inventory = read(base['inventory'])
     folder.mkdir()
@@ -229,7 +315,8 @@ def prepare(folder, receipt, symbols):
 def verify(case):
     """Bind the new image to the latest stop as well as to the original link inputs."""
     history = case['cumulative']
-    spec = inputs(history['observation'], history['factory_symbols'])
+    spec = (method_inputs(history['observation'], history['method_batch']) if 'method_batch' in history
+            else inputs(history['observation'], history['factory_symbols']))
     first, expansion = spec['base'], case['expansion']
     proposal = read(expansion['proposal'])
     factories = read(expansion['factories'])
@@ -239,6 +326,7 @@ def verify(case):
             and proposal['factory'] == expansion['factories'] and factories['dispatch'] == expansion['adapters']
             and read(expansion['adapters'])['plan']['additions'] == spec['dispatch']
             and P.observed_factories(factories) == spec['replay']['observed']
+            and factories.get('record_adapters', []) == spec['replay']['record_adapters']
             and retired(proposal['retirements']) == factories['closure']['retire'] == spec['removed']
             and factories['group']['records'] == [r for group in spec['replay']['groups'] for r in group['records']]
             and factories['group']['capacities'] == spec['capacity'], 'Different cumulative batch')

@@ -607,6 +607,132 @@ class CumulativeLaunch(unittest.TestCase):
             load.return_value.link.assert_called_once_with('origin', ref, Path('entry/cumulative-image'))
 
 
+class RecordClassReplay(unittest.TestCase):
+    module = P.B._load('boom-aot-cumulative')
+
+    def setUp(self):
+        self.label = 'boom_batch_call_12_7_186'
+        words = [32, 3, 12, 43, 7, 186]
+        self.plan = dict(binding_label=self.label, host=dict(class_id=12), constant=7, new_Java_IDs=0,
+                         new_Java_classes=0, source=dict(bootstrap=dict(owner='java/lang/runtime/ObjectMethods')),
+                         source_instructions=[dict(method=43)])
+        evidence = dict(contracts=[self.plan], observed_symbol=self.label, diagnostics={self.label: words})
+        self.unit = dict(role='record-methods', exports=[self.label], complete_COFF_equal=True)
+        self.step = dict(verified=True, evidence=evidence, unit=self.unit, words=words,
+                         closure=dict(retire=[self.label], all_imports_resolved=True),
+                         retirement=dict(removed_exports=[self.label]), **self.module.B.FLAGS)
+
+    def test_retain_record_binding_under_distinct_role(self):
+        with patch.object(self.module.P, 'read', return_value=self.step):
+            records, adapters = self.module.P.record_bindings(dict(record_adapters=['receipt']))
+            self.assertEqual(records, {self.label: self.step['words']})
+            self.assertEqual(adapters, [dict(self.unit, role='record-methods-0')])
+            self.assertEqual(self.unit['role'], 'record-methods')
+            with self.assertRaisesRegex(ValueError, 'repeated Record'):
+                self.module.P.record_bindings(dict(record_adapters=['one', 'two']))
+
+    def test_record_adapter_cannot_claim_a_factory_or_a_new_class(self):
+        with patch.object(self.module.P, 'read', return_value=self.step):
+            for update in (dict(new_Java_classes=1), dict(constant=9), dict(source_instructions=[dict(method=44)]),
+                           dict(source=dict(bootstrap=dict(owner='java/lang/invoke/LambdaMetafactory')))):
+                with patch.dict(self.plan, update), self.assertRaisesRegex(ValueError, 'Record instruction'):
+                    self.module.P.record_bindings(dict(record_adapters=['receipt']))
+
+    def test_record_rows_keep_their_non_factory_identity(self):
+        row = dict(row=32, symbol=self.label, ordinary_factory=False)
+        text = 'boom_diagnostic_row32 DWORD 32,3,12,43,7,186\n QWORD 0\n'
+        records = {self.label: self.step['words']}
+        self.module.P.validate_rows(text, [row], {}, {}, records=records)
+        with self.assertRaisesRegex(ValueError, 'original diagnostic row'):
+            self.module.P.validate_rows(text.replace('43,7', '41,7'), [row], {}, {}, records=records)
+        with self.assertRaisesRegex(ValueError, 'Wrong Record row'):
+            self.module.P.validate_rows(text, [dict(row, row=4)], {}, {}, records=records)
+
+    def test_only_known_class_storage_can_trigger_replay(self):
+        state = dict(class_id=4, fields=[dict(index=2)])
+        closure = dict(absent_imports=['boom_class4', 'boom_s4_2'], diagnostic_imports=[])
+        dispatch = dict(implicit='work', deferred_calls=[], status='dispatch_paired', closure=closure)
+        refs = dict(adapter=dispatch, work=dict(required_class_states=[state]))
+        expansion = dict(classes=dict(storage=dict(deferred='demand_class_storage')), adapters='adapter',
+                         reason='no_new_methods', boundary=[], closure=closure)
+        with patch.object(self.module, 'read', side_effect=refs.__getitem__):
+            self.assertTrue(self.module.class_batch(expansion))
+            self.assertFalse(self.module.class_batch(dict(expansion, boundary=[2])))
+            self.assertFalse(self.module.class_batch(dict(expansion, reason='disk_space')))
+            for field in ('boom_class5', 'boom_s4_3', 'boom_m55'):
+                with patch.dict(closure, absent_imports=[field]):
+                    self.assertFalse(self.module.class_batch(expansion))
+            with patch.dict(dispatch, receiver_pruning=True):
+                self.assertFalse(self.module.class_batch(expansion))
+
+    def test_class_relaunch_requires_the_same_method_receipt(self):
+        history = dict(observation='actual', method_batch='new-methods')
+        values = dict(feedback=dict(history, status='method_dependencies_paired', cumulative=dict(path='case')),
+                      case=dict(cumulative=history, observation='origin', demand_constants=dict(path='verified')),
+                      actual=dict(actual_build='current'), origin=dict(actual_build='base'))
+        with patch.object(A.R, 'load', side_effect=lambda r: values[r['path'] if isinstance(r, dict) else r]), \
+                patch.object(P.B, '_load') as loader:
+            A.follow_up('current', Path('entry'), 'feedback')
+            loader.return_value.link.assert_called_once_with('base', dict(path='case'), Path('entry/cumulative-image'))
+            with patch.dict(history, method_batch='foreign'), self.assertRaises(ValueError):
+                A.follow_up('current', Path('entry'), 'feedback')
+
+
+class RecordMethodOrigins(unittest.TestCase):
+    @staticmethod
+    def chain():
+        original = dict(demand_audit='methods', translation='ir', runtime='asm', guard_sites=11,
+                        objects=['entry', 'old', 'directory', 'guard'])
+        image = dict(record_audit='record', previous_build='parent', guard_plan='guards', guard_sites=11,
+                     verified=True, linked=True, inputs_before_after_equal=True, development_only=True,
+                     full_game_ready=False, translation='ir', runtime='asm',
+                     objects=['entry', 'current', 'directory', 'record_code', 'guard'])
+        audit = dict(verified=True, record='adapter', parent='parent', guards='guards',
+                     feedback='recent', **CACHE.B.FLAGS)
+        label = 'boom_batch_call_5_9_186'
+        step = dict(verified=True, parent='parent', evidence=dict(diagnostics={label: [7, 3, 5, 16, 9, 186]}),
+                    retirement=dict(role=CACHE.B.BANKS.ORDINARY_BANK, previous='old', object='current',
+                                    removed_exports=[label]),
+                    unit=dict(role='record-methods', exports=[label], object='record_code'))
+        return image, dict(record=audit, parent=original, adapter=step, methods=dict(feedback='earlier'))
+
+    def test_select_predecessor_methods_but_bind_physical_feedback(self):
+        image, refs = self.chain()
+        with patch.object(CACHE, 'read', side_effect=refs.__getitem__):
+            self.assertIs(CACHE.method_origin(image), refs['parent'])
+            self.assertEqual(CACHE.previous_feedback(image), 'recent')
+            self.assertEqual(CACHE.previous_feedback(refs['parent']), 'earlier')
+            self.assertEqual(image['objects'][-2], 'record_code')
+
+    def test_reordered_or_missing_adapter_rejected(self):
+        image, refs = self.chain()
+        with patch.object(CACHE, 'read', side_effect=refs.__getitem__):
+            for index in (0, 1, 2, 3, 4):
+                units = image['objects'].copy()
+                units[index] = 'unrelated'
+                with self.assertRaisesRegex(ValueError, 'method directory'):
+                    CACHE.method_origin(dict(image, objects=units))
+
+    def test_changed_record_generation_or_guard_count_rejected(self):
+        image, refs = self.chain()
+        with patch.object(CACHE, 'read', side_effect=refs.__getitem__):
+            for update in (dict(translation='foreign'), dict(guard_sites=10), dict(guard_plan='another'),
+                           dict(demand_audit='methods'), dict(inputs_before_after_equal=False)):
+                with self.assertRaisesRegex(ValueError, 'method predecessor'):
+                    CACHE.method_origin(dict(image, **update))
+
+    def test_record_method_cache_has_a_separate_physical_identity(self):
+        ref = dict(digest=dict(sha256='same'))
+        base = dict(EXE=ref, runtime=ref, current_link_map=ref)
+        args = ([8], dict(object=ref), [ref], ref)
+        key = CACHE.identity(dict(base, record_audit=ref), *args)
+        original = CACHE.identity(dict(base, demand_audit=ref), *args)
+        self.assertEqual(key['record'], ref['digest'])
+        self.assertNotEqual(CACHE.directory(key), CACHE.directory(original))
+        with self.assertRaisesRegex(ValueError, 'Ambiguous replay'):
+            CACHE.identity(dict(base, record_audit=ref, demand_audit=ref), *args)
+
+
 class RecordImages(unittest.TestCase):
     image = P.B._load('boom-aot-record-image')
 

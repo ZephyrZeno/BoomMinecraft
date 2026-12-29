@@ -164,6 +164,8 @@ def installed_context(build, inventory, sources, ml):
 
 
 def context(build, inventory, sources, ml):
+    if 'record_audit' in build:
+        build = B._load('boom-aot-demand-cache').method_origin(build)
     loader = installed_context if 'demand_audit' in build else callback_context
     result = loader(build, inventory, sources, ml)
     summary = sources.summary['dispatch']

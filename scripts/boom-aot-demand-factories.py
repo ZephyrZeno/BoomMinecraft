@@ -245,7 +245,9 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
     frames = trace(output, build, context, group['records'], ml, reserve)
     if 'deferred' in frames:
         return frames
-    additions = [*dispatch['units'], init['unit'], *group['units'], frames['symbols']]
+    retained = replay.get('record_adapters', []) if replay else []
+    records, adapters = B._load('boom-aot-demand-link').record_bindings(dict(record_adapters=retained))
+    additions = [*dispatch['units'], init['unit'], *adapters, *group['units'], frames['symbols']]
     provided = set(storage['unit']['add_exports'])
     wanted = {name for u in units + additions for k in ('exports', 'imports') for name in u[k]} | provided
     known, stops = lookup(wanted) if lookup else B.active_providers(build, banks, wanted)
@@ -254,9 +256,10 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
     for u in [storage['unit'], *units, *additions[:-1]]:
         checked(u['object'])
     closure = F.dependencies(units, additions, known | provided, stops)
-    require(closure['retire'] == sorted(init['closure']['retire'] + list(observed))
+    require(closure['retire'] == sorted(init['closure']['retire'] + list(observed) + list(records))
             and set(closure['absent_imports']) & pending == deferred.keys(), 'Unexpected Lambda ownership')
     return B.write(output / 'verification.json', dict(verified=True, initializers=initializers, dispatch=dispatch_ref,
                    accepted=sorted(accepted), deferred_calls=deferred, group=group, frames=frames, closure=closure,
                    failure_roots_registered=False, runtime_metadata_installed=False,
+                   **(dict(record_adapters=retained) if retained else {}),
                    **(dict(observed_factories=observed) if observed else {}), **B.FLAGS))

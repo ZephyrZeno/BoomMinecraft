@@ -53,9 +53,39 @@ def observed_factories(factory):
     return rows
 
 
-def validate_rows(text, rows, methods, thunks, *, factories=None):
+def record_bindings(factory):
+    """Restore installed ObjectMethods sites separately from Java Lambda classes."""
+    records, units = {}, []
+    for ref in factory.get('record_adapters', []):
+        step = read(ref)
+        evidence, unit = step['evidence'], step['unit']
+        diagnostics = evidence['diagnostics']
+        require(step['verified'] and not any(step[k] for k in B.FLAGS)
+                and unit['role'] == 'record-methods' and unit['complete_COFF_equal']
+                and step['closure']['all_imports_resolved'] and step['closure']['retire'] == unit['exports']
+                and step['retirement']['removed_exports'] == unit['exports'] == sorted(diagnostics)
+                and records.keys().isdisjoint(diagnostics)
+                and {p['binding_label'] for p in evidence['contracts']} == diagnostics.keys()
+                and len(evidence['contracts']) == len(diagnostics)
+                and diagnostics[evidence['observed_symbol']] == step['words'],
+                'Unrelated or repeated Record adapter')
+        for plan in evidence['contracts']:
+            label = plan['binding_label']
+            cid, cp = plan['host']['class_id'], plan['constant']
+            words = diagnostics[label]
+            require(label == f'boom_batch_call_{cid}_{cp}_186' and not plan['new_Java_IDs']
+                    and not plan['new_Java_classes'] and plan['source']['bootstrap']['owner'] == 'java/lang/runtime/ObjectMethods'
+                    and any(words[1:] == [3, cid, call['method'], cp, 186] for call in plan['source_instructions']),
+                    'Different installed Record instruction')
+            records[label] = words
+        units.append(dict(unit, role=f'record-methods-{len(units)}'))
+    return records, units
+
+
+def validate_rows(text, rows, methods, thunks, *, factories=None, records=None):
     """A method or initializer name alone cannot authorize a diagnostic removal."""
     expected = {}
+    records = records or {}
     factories = factories or {}
     require({r['symbol'] for r in rows if r['ordinary_factory']} == factories.keys(), 'Wrong factory retirements')
     for row in rows:
@@ -64,6 +94,9 @@ def validate_rows(text, rows, methods, thunks, *, factories=None):
         if symbol in factories:
             require(row['ordinary_factory'] and factories[symbol][0] == row['row'], 'Wrong observed factory row')
             fields = factories[symbol][1:]
+        elif symbol in records:
+            require(not row['ordinary_factory'] and records[symbol][0] == row['row'], 'Wrong Record row')
+            fields = records[symbol][1:]
         elif match:
             uid = int(match[1])
             require(uid in methods and symbol == f'boom_m{uid}', 'Missing original method provider')
@@ -83,10 +116,13 @@ def validate_rows(text, rows, methods, thunks, *, factories=None):
     require(seen == expected.keys(), 'Missing original diagnostic row')
 
 
-def retirement(role, before, labels, methods, thunks, model=None, *, factories=None):
+def retirement(role, before, labels, methods, thunks, model=None, *, factories=None, records=None):
     ordinary = B.BANKS.ORDINARY
     targets = set(labels)
     factories = factories or {}
+    records = records or {}
+    require(not records or role == ORDINARY and records.keys() <= targets
+            and records.keys().isdisjoint(factories) and records.keys().isdisjoint(thunks), 'Wrong Record bank')
     require(not factories or role == ORDINARY and factories.keys() <= targets and factories.keys().isdisjoint(thunks),
             'Wrong factory bank')
     require(targets and len(targets) == len(labels), 'Empty or duplicate replacements')
@@ -98,9 +134,9 @@ def retirement(role, before, labels, methods, thunks, model=None, *, factories=N
         require(check['removed'] == sorted(targets), 'Different pending constructors')
     else:
         require(role == ORDINARY and thunks.keys() <= targets, 'Wrong physical initializer owner')
-        R.confirm_retirement(role, targets - thunks.keys() - factories.keys(), methods, None)
+        R.confirm_retirement(role, targets - thunks.keys() - factories.keys() - records.keys(), methods, None)
         text, proof = ordinary.retire(before, sorted(targets), factories=set(factories), allowed_missing=set())
-        validate_rows(before, proof['retired'], methods, thunks, factories=factories)
+        validate_rows(before, proof['retired'], methods, thunks, factories=factories, records=records)
         require(ordinary.restore(text, proof) == before, 'Changed other diagnostics')
     return text.encode('ascii'), proof
 
@@ -121,7 +157,7 @@ def bank_inputs(build, banks, ml):
     return owners, runtime['banks'][CTOR], text
 
 
-def replace_banks(folder, ordinary, owners, prior, ml, labels, methods, thunks, *, factories=None):
+def replace_banks(folder, ordinary, owners, prior, ml, labels, methods, thunks, *, factories=None, records=None):
     pending = set(labels)
     result = []
     for role in (ORDINARY, CTOR):
@@ -139,7 +175,8 @@ def replace_banks(folder, ordinary, owners, prior, ml, labels, methods, thunks, 
         else:
             before = ordinary
         data, edits = retirement(role, before, selected, methods, thunks, model,
-                                 factories=factories if role == ORDINARY else None)
+                                 factories=factories if role == ORDINARY else None,
+                                 records=records if role == ORDINARY else None)
         unit = C.streamed(Z, folder, ml, role, data, owner['object'], reserve_bytes=RESERVE,
                           retire=sorted(selected))
         if 'deferred' in unit:
@@ -205,7 +242,7 @@ def pack_methods(folder, sources, methods, units, ml):
                 resolved_imports=pack['resolved_imports'])
 
 
-def symbol_projection(replaced, additions, retired, *, factories=()):
+def symbol_projection(replaced, additions, retired, *, factories=(), records=()):
     """Reconstruct complete symbols from physical objects and the narrow allowed changes."""
     changed, required = [], {}
     removed = set()
@@ -229,14 +266,18 @@ def symbol_projection(replaced, additions, retired, *, factories=()):
             destinations.update(unit['exports'])
         elif unit['role'] == 'factories':
             destinations.update(set(factories).intersection(unit['exports']))
+        elif unit['role'].startswith('record-methods-'):
+            require(set(unit['exports']) <= set(records), 'Unverified Record exports')
+            destinations.update(unit['exports'])
+    require(set(records) <= removed and set(records).isdisjoint(factories), 'Unexpected Record destination')
     require(set(factories) <= removed and all(re.fullmatch(r'boom_batch_call_[0-9]+_[0-9]+_186', k)
                                               for k in factories), 'Unexpected factory destination')
     require(removed == set(retired) and removed <= destinations, 'Missing diagnostic replacement provider')
     return changed + additions, required
 
 
-def verify_inventory(build, replaced, additions, labels, count, *, factories=()):
-    changed, required = symbol_projection(replaced, additions, labels, factories=factories)
+def verify_inventory(build, replaced, additions, labels, count, *, factories=(), records=()):
+    changed, required = symbol_projection(replaced, additions, labels, factories=factories, records=records)
     return verify_changes(build, changed, required, labels, count)
 
 
@@ -290,10 +331,11 @@ def prepare_ordinary(folder, build, sources, methods, units, dispatch_ref, ml, o
         return dict(deferred='special_method_registration', **B.FLAGS)
     labels = dispatch['closure']['retire']
     source = owners[ORDINARY]
+    origin = C.method_origin(build)
     require(build['verified'] and build['linked'] and build['development_only']
             and not build['actual_graph_installed'] and not build['full_game_ready']
-            and build.get('demand_audit') and (dispatch['status'] == 'no_dispatch'
-                                                or build['demand_audit'] == dispatch['selection'])
+            and origin.get('demand_audit') and (dispatch['status'] == 'no_dispatch'
+                                                or origin['demand_audit'] == dispatch['selection'])
             and all(build['objects'].count(u['object']) == 1 for u in owners.values())
             and sha256(ordinary.encode('ascii')).hexdigest() == source['projected_sha256'],
             'Different installed ordinary generation')
@@ -326,6 +368,7 @@ def prepare(folder, build, banks, sources, methods, units, factory_ref, ml):
     closure = factory['closure']
     labels = closure['retire']
     observed = observed_factories(factory)
+    records, adapters = record_bindings(factory)
     require(build['verified'] and build['linked'] and build['development_only']
             and not build['actual_graph_installed'] and factory['verified'] and storage['verified']
             and storage['dispatch'] == factory['dispatch'] and init['verified'] and not init['pending_initializers']
@@ -334,7 +377,7 @@ def prepare(folder, build, banks, sources, methods, units, factory_ref, ml):
             and not factory['runtime_metadata_installed'] and not factory['failure_roots_registered']
             and not factory['deferred_calls'] and closure['all_imports_resolved']
             and not closure['absent_imports'] and not closure['diagnostic_imports']
-            and labels == sorted(set(labels)) == sorted(init['closure']['retire'] + list(observed)),
+            and labels == sorted(set(labels)) == sorted(init['closure']['retire'] + list(observed) + list(records)),
             'Incomplete proposal for symbol check')
     states = read(dispatch['implicit'])['required_class_states']
     thunks = {f"boom_batch_initialize_{s['class_id']}": s['class_id'] for s in states}
@@ -350,7 +393,7 @@ def prepare(folder, build, banks, sources, methods, units, factory_ref, ml):
     if 'deferred' in pack:
         return pack
     group = factory['group']
-    additions = [pack, *dispatch['units'], init['unit'], *[
+    additions = [pack, *dispatch['units'], init['unit'], *adapters, *[
         dict(u, guards=group['guards']) if u['role'] == 'factories' else u for u in group['units']]]
     for unit in additions:
         INC.check_pair(unit, ml)
@@ -363,14 +406,14 @@ def prepare(folder, build, banks, sources, methods, units, factory_ref, ml):
     require(count == len(methods) + group['guards']['sites'] and len(group['records']) == len(factory['accepted']),
             'Missing Lambda guards')
     retired = replace_banks(folder, ordinary, owners, prior, ml, labels, {m['UID']: m for m in methods},
-                             thunks, factories=observed)
+                             thunks, factories=observed, records=records)
     if isinstance(retired, dict):
         return retired
     static = B._load('boom-aot-demand-static').prepare(folder, build, sources, states, storage, ml, RESERVE)
     if 'deferred' in static:
         return static
     replaced = [*retired, storage['unit'], frame, static['unit']]
-    guards, result, required = verify_inventory(build, replaced, additions, labels, count, factories=observed)
+    guards, result, required = verify_inventory(build, replaced, additions, labels, count, factories=observed, records=records)
     print('demand COFF inputs', result['objects'], 'changed', result['changed_units'],
           'retired', len(labels), 'guards', guards['sites'], 'registration pending', flush=True)
     return B.write(folder / 'verification.json', dict(verified=True, factory=factory_ref, assembler=ml,

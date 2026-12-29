@@ -343,6 +343,24 @@ def register_demand(output, receipt, result):
     return result
 
 
+def register_cumulative(output, receipt, result):
+    cumulative = B._load('boom-aot-cumulative')
+    folder = output / 'cumulative'
+    methods = result['status'] == 'method_dependencies_paired'
+    if methods:
+        batch = write(output / 'class-methods.json', dict(result, observation=receipt))
+        result = dict(result, method_batch=batch)
+        ref = cumulative.prepare(folder, receipt, batch, methods=True)
+    else:
+        ref = cumulative.prepare(folder, receipt, result['factory_symbols'])
+    if 'path' not in ref:
+        return dict(result, cumulative=ref)
+    case = read(ref)
+    cumulative.verify(case)
+    batch = register_demand(folder, case['observation'], case)
+    return dict(result, cumulative=write(folder / 'feedback.json', batch))
+
+
 def analyze(receipt, output):
     """Release the replay catalog before deriving the physical runtime from the verified increment."""
     result = analyze_methods(receipt, output)
@@ -360,18 +378,12 @@ def analyze(receipt, output):
                                                                       dict(result, observation=receipt))
             return result
         if not proposal or 'path' not in proposal:
+            if expansion.get('classes') and B._load('boom-aot-cumulative').class_batch(expansion):
+                return register_cumulative(output, receipt, result)
             return result
         return register_demand(output, receipt, result)
     if result['status'] in ('factory_symbols_paired', 'factory_dependencies_paired'):
-        cumulative = B._load('boom-aot-cumulative')
-        folder = output / 'cumulative'
-        ref = cumulative.prepare(folder, receipt, result['factory_symbols'])
-        if 'path' not in ref:
-            return dict(result, cumulative=ref)
-        case = read(ref)
-        cumulative.verify(case)
-        batch = register_demand(folder, case['observation'], case)
-        return dict(result, cumulative=write(folder / 'feedback.json', batch))
+        return register_cumulative(output, receipt, result)
     if result['status'] != 'symbols_verified':
         return result
     # Leave the same reserve as streamed assembly, plus space for the restored runtime sources.

@@ -44,13 +44,15 @@ def follow_up(candidate, output, feedback):
     result = R.load(feedback)
     if result['status'] == 'record_objects_paired' and 'path' in (result.get('record') or {}):
         return PE.B._load('boom-aot-record-image').link(candidate, feedback, output / 'record-image')
-    if (result['status'] in ('factory_symbols_paired', 'factory_dependencies_paired')
+    if (result['status'] in ('factory_symbols_paired', 'factory_dependencies_paired', 'method_dependencies_paired')
             and 'path' in (result.get('cumulative') or {})):
         case = R.load(result['cumulative'])
         history = case['cumulative']
-        R.require(history['observation'] == result['observation'] and history['factory_symbols'] == result['factory_symbols']
+        key = 'method_batch' if result['status'] == 'method_dependencies_paired' else 'factory_symbols'
+        R.require(history['observation'] == result['observation'] and history[key] == result[key]
+                  and not result.get('demand_constants') and not result.get('ordinary_directories')
                   and R.load(result['observation'])['actual_build'] == candidate,
-                  'Cumulative factory does not belong to this launch')
+                  'Cumulative request does not belong to this launch')
         if 'path' not in (case.get('demand_constants') or {}):
             return None
         origin = R.load(case['observation'])['actual_build']

@@ -13,9 +13,42 @@ REPLAY = B._load('original-entry-replay')
 require, read, checked = B.require, B.read, B.checked
 
 
+def method_origin(build):
+    """Peel off classless Record adapters only when every original method slot is preserved."""
+    current = build
+    while 'record_audit' in current:
+        audit = read(current['record_audit'])
+        previous = read(current['previous_build'])
+        record = read(audit['record'])
+        bank, unit = record['retirement'], record['unit']
+        require(audit['verified'] and not any(audit[k] for k in B.FLAGS) and record['verified']
+                and audit['parent'] == record['parent'] == current['previous_build']
+                and current['translation'] == previous['translation'] and current['runtime'] == previous['runtime']
+                and current['guard_plan'] == audit['guards'] and current['guard_sites'] == previous['guard_sites']
+                and current['verified'] and current['linked'] and current['inputs_before_after_equal']
+                and current['development_only'] and not current['full_game_ready']
+                and 'callback_audit' not in current and 'demand_audit' not in current and 'ordinary_audit' not in current
+                and bank['role'] == B.BANKS.ORDINARY_BANK and unit['role'] == 'record-methods'
+                and unit['exports'] == bank['removed_exports'] == sorted(record['evidence']['diagnostics'])
+                and previous['objects'].count(bank['previous']) == 1, 'Wrong Record method predecessor')
+        expected = previous['objects'].copy()
+        expected[expected.index(bank['previous'])] = bank['object']
+        expected.insert(-1, unit['object'])
+        require(expected == current['objects'], 'Record adapter changed a method directory')
+        current = previous
+    require(current is build or 'demand_audit' in current, 'Missing original method generation')
+    return current
+
+
+def previous_feedback(build):
+    key = 'record_audit' if 'record_audit' in build else 'demand_audit'
+    return read(build[key])['feedback']
+
+
 def identity(build, fields, change, inputs, inventory):
-    require(('callback_audit' in build) != ('demand_audit' in build), 'Ambiguous replay generation')
-    kind = 'demand' if 'demand_audit' in build else 'callback'
+    kinds = [key for key in ('demand', 'callback', 'record') if key + '_audit' in build]
+    require(len(kinds) == 1, 'Ambiguous replay generation')
+    kind, = kinds
     return dict(schema=1, diagnostic=list(fields), bank=change['object']['digest'],
                 executable=build['EXE']['digest'], runtime=build['runtime']['digest'],
                 link_map=build['current_link_map']['digest'], inputs=[ref['digest'] for ref in inputs],

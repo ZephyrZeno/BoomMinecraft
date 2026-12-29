@@ -90,7 +90,7 @@ def dispatch(ctx, build, runtime, proposal):
             and not any(prior[k] for k in B.FLAGS), 'Different installed MethodHandle dispatch')
     additions = {}
     if source['status'] == 'dispatch_paired':
-        require(source['selection'] == build['demand_audit'] and source['namespace'] == ctx.feedback['demand_roots']
+        require(source['selection'] == I.C.method_origin(build)['demand_audit'] and source['namespace'] == ctx.feedback['demand_roots']
                 and not source['receiver_pruning'], 'Unrelated ordinary dispatch')
         additions = source['plan']['additions']
     else:
@@ -134,14 +134,14 @@ def dispatch(ctx, build, runtime, proposal):
 def prepare(folder, feedback):
     targets = read(feedback['ordinary_targets'])
     build = read(read(feedback['observation'])['actual_build'])
-    audit, case, _, _ = I.installed_inputs(build)
+    audit, case, _, _ = I.installed_inputs(I.C.method_origin(build))
     proposal = read(targets['batch'])
     ctx = X.Context(case)
     runtime = read(case['demand_runtime'])
     guards = read(targets['guards'])
     require(all(r['verified'] and not r['runtime_metadata_installed'] and not any(r[k] for k in B.FLAGS)
                 for r in (targets, proposal, runtime))
-            and feedback['previous_feedback'] == audit['feedback'] and feedback['inventory'] == case['inventory']
+            and feedback['previous_feedback'] == I.C.previous_feedback(build) and feedback['inventory'] == case['inventory']
             and targets['batch'] == feedback['expansion']['ordinary_symbols']
             and targets['checkpoint'] == feedback['checkpoint'] and targets['observation'] == feedback['observation']
             and proposal['assembler'] == ctx.assembler and proposal['previous_image'] == build['EXE']

@@ -112,12 +112,12 @@ def prepare(folder, feedback):
     build = read(observation['actual_build'])
     batch = feedback['expansion']['ordinary_symbols']
     proposal = read(batch)
-    audit, case, _, _ = I.installed_inputs(build)
+    _, case, _, _ = I.installed_inputs(C.method_origin(build))
     ctx = X.Context(case)
     guards = read(proposal['guards'])
     require(observation['verified'] and observation['process_exit'] == 86 and observation['natural_termination']
             and not observation['timed_out'] and observation['main_source_row'] == feedback['words'][0]
-            and feedback['previous_feedback'] == audit['feedback'] and feedback['inventory'] == case['inventory']
+            and feedback['previous_feedback'] == C.previous_feedback(build) and feedback['inventory'] == case['inventory']
             and proposal['verified'] and not proposal['runtime_metadata_installed'] and proposal['coff']['verified']
             and proposal['dispatch'] == feedback['expansion']['adapters'] and proposal['assembler'] == ctx.assembler
             and proposal['previous_image'] == build['EXE'] and proposal['previous_guards'] == build['guard_plan']

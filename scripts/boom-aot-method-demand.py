@@ -247,7 +247,7 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
             reason = 'no_emission'
             break
     classes = None
-    if extra.get('required_class_states') and 'demand_audit' in build:
+    if extra.get('required_class_states') and ('demand_audit' in build or 'record_audit' in build):
         # The callback-only storage builder cannot consume a replaced class directory.
         classes = dict(storage=dict(deferred='demand_class_storage', **B.FLAGS), **B.FLAGS)
     elif extra.get('required_class_states'):

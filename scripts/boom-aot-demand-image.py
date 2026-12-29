@@ -78,12 +78,13 @@ def proposal(ctx):
             'Mismatched original method inputs')
     group = factory['group']
     replaced = [*p['retirements'], storage['unit'], factory['frames']['unit'], p['static']['unit']]
-    added = [p['pack'], *dispatch['units'], init['unit'], *[
+    records, adapters = P.record_bindings(factory)
+    added = [p['pack'], *dispatch['units'], init['unit'], *adapters, *[
         dict(u, guards=group['guards']) if u['role'] == 'factories' else u for u in group['units']]]
     for unit in replaced + added:
         verify_pair(unit, ctx.assembler)
     changes, owners = P.symbol_projection(replaced, added, factory['closure']['retire'],
-                                          factories=P.observed_factories(factory))
+                                          factories=P.observed_factories(factory), records=records)
     guards = R.INC.guard_plan(build, changes, p['original_methods'] + group['guards']['sites'])
     require(dict(guards, verified=True) == read(p['guards']) and owners == p['symbol_owners']
             and p['original_methods'] == ctx.feedback['expansion']['methods'], 'Changed initial guard or symbol plan')

@@ -172,7 +172,7 @@ def prepare(folder, receipt, build, case, previous, proposal, directories, owner
             require(confirm(group, expected) == label, 'Different factory output')
     finally:
         files.close()
-    demand = read(read(previous['demand_audit'])['feedback'])
+    demand = read(read(I.C.method_origin(previous)['demand_audit'])['feedback'])
     frames = trace(folder, build, demand, directories, group, ml)
     if 'deferred' in frames:
         return frames

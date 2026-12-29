@@ -250,7 +250,14 @@ def observation(build, fields, output, receipt):
     words = F.ordinary_stop(fields, text)
     result = dict(status='record_observed', bank=owners[P.ORDINARY]['object'], diagnostic=fields,
                   previous_feedback=read(build['record_audit'])['feedback'], words=words, **B.FLAGS)
-    if words and words[1] == 3 and words[5] == 186 and not fields['distinct']:
+    if words and words[1] == 1 and words[4:] == [0, 0] and not fields['distinct']:
+        _, _, _, parent = I.installed_inputs(root)
+        earlier, _, _, _ = F.ordinary_source(parent)
+        _, runtime = F.callback_owners(parent, earlier)
+        require(runtime['assembler'] == ml and I.C.method_origin(build) == root, 'Different method generation')
+        demand = B._load('boom-aot-method-demand')
+        result.update(demand.compile_methods(output, build, words, F.Sources, owners, runtime, ordinary=text))
+    elif words and words[1] == 3 and words[5] == 186 and not fields['distinct']:
         files = F.Sources(read(inventory))
         try:
             raw = files.raw(files.classes[words[2]])
