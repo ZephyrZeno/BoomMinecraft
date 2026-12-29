@@ -421,6 +421,8 @@ def analyze_methods(receipt, output):
     failures, = [ref for ref in execution['reports'] if Path(ref['path']).name == classes.FILE]
     require(classes.decode(checked(failures).read_bytes(), read(pe['classes'])) == observation['class_failures'],
             'Observed class failures differ from the original report')
+    if 'demand_audit' in build:
+        return B._load('boom-aot-demand-image').observation(build, fields)
     if 'callback_audit' in build:
         return callback_observation(build, fields, output)
     owners = diagnostic_owners(build)

@@ -42,6 +42,8 @@ def follow_up(candidate, output, feedback):
     if not feedback:
         return None
     result = R.load(feedback)
+    if result['status'] == 'method_dependencies_paired' and 'path' in (result.get('demand_constants') or {}):
+        return PE.B._load('boom-aot-demand-image').link(candidate, feedback, output / 'demand-image')
     if result['status'] != 'metadata_verified':
         return None
     audit = result['metadata_checks']

@@ -31,6 +31,21 @@ class FollowUp(unittest.TestCase):
                               metadata=1, members=2, storage=3, extension=4),
                 'candidate': dict(verified=True), 'guards': dict(verified=True)}
 
+    def test_complete_demand_receipt_triggers_automatic_link(self):
+        feedback = dict(status='method_dependencies_paired', demand_constants=dict(path='constants'))
+        with patch.object(A.R, 'load', return_value=feedback), patch.object(A.PE.B, '_load') as load:
+            load.return_value.link.return_value = dict(candidate='new')
+            result = A.follow_up('prior', Path('entry'), 'feedback')
+            self.assertEqual(result, dict(candidate='new'))
+            load.assert_called_once_with('boom-aot-demand-image')
+            load.return_value.link.assert_called_once_with('prior', 'feedback', Path('entry/demand-image'))
+
+    def test_deferred_pool_never_relinks(self):
+        result = dict(status='method_dependencies_paired', demand_constants=dict(deferred='disk_space'))
+        with patch.object(A.R, 'load', return_value=result), patch.object(A.PE.B, '_load') as load:
+            self.assertIsNone(A.follow_up('prior', Path('entry'), 'feedback'))
+            load.assert_not_called()
+
     def test_unverified_or_observed_inputs_do_not_trigger_relink(self):
         self.assertIsNone(A.follow_up(None, None, None))
         for name in ('symbols_verified', 'method_dependencies_paired', 'callback_observed'):

@@ -29,6 +29,7 @@ BL = load('boom-aot-demand-loading')
 BS = load('boom-aot-demand-signatures')
 S = load('boom-aot-signatures')
 RL = load('boom-aot-relink')
+DI = load('boom-aot-demand-image')
 HP = load('boom-aot-heap')
 Z = load('boom-aot-metadata')
 CS = load('boom-aot-demand-storage')
@@ -891,6 +892,43 @@ class SignatureExtension(unittest.TestCase):
         for mode in ('wrong', 'input', 'overflow', 'tail', 'failed'):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 self.native(mode)
+
+
+class DemandImage(unittest.TestCase):
+    def test_continuous_chain_retains_original_slot_and_forwards_symbols(self):
+        old = dict(path='old')
+        intermediate = dict(path='intermediate')
+        final = dict(path='final')
+        current = {'dispatch': dict(object=intermediate, previous=old)}
+        unit = dict(role='dispatch', previous=intermediate, object=final)
+        owners = dict(method=intermediate)
+        with patch.object(DI, 'checked', side_effect=lambda x: x), patch.object(
+                DI.B.COFF, 'link_symbols', return_value=({'method', 'rows'}, {'helper'})):
+            DI.combine(current, unit, ['rows'], owners)
+        self.assertEqual(owners, dict(method=final, rows=final))
+        self.assertEqual(current['dispatch']['previous'], old)
+        self.assertEqual(current['dispatch']['imports'], {'helper'})
+
+    def test_changed_role_cannot_skip_an_intermediate(self):
+        current = {'dispatch': dict(object='mid', previous='old')}
+        unit = dict(role='dispatch', previous='old', object='end')
+        with self.assertRaisesRegex(ValueError, 'Disjoint'):
+            DI.combine(current, unit, [], {})
+
+    def test_no_retired_or_foreign_symbol_owner(self):
+        unit = dict(role='dispatch', previous='mid', object='end')
+        with patch.object(DI, 'checked'), patch.object(DI.B.COFF, 'link_symbols', return_value=({'row'}, set())):
+            for owners in (dict(missing='mid'), dict(row='other')):
+                with self.assertRaisesRegex(ValueError, 'symbol owner'):
+                    DI.combine({}, unit, ['row'], owners)
+
+    def test_only_rebuilt_constant_object_can_use_exact_bytes(self):
+        unit = dict(role=DI.K.K.ROM, complete_byte_stream_digest_equal=True,
+                    object=dict(digest='hash'), object_digest='hash')
+        DI.verify_pair(unit, None)
+        for bad in (dict(unit, role='other'), dict(unit, object_digest='other')):
+            with self.assertRaises(ValueError):
+                DI.verify_pair(bad, None)
 
 
 class CallbackLink(unittest.TestCase):

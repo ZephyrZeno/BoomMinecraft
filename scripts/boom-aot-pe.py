@@ -295,6 +295,8 @@ def class_directory(image, symbols, count):
 
 def guard_inputs(result, parent, guards, closure):
     """An incremental image retains the original entry contract and has a newer physical parent."""
+    if 'demand_audit' in result:
+        return B._load('boom-aot-demand-image').guard_inputs(result, parent, guards, closure, guard_inputs)
     if 'callback_audit' not in result:
         require(guards['previous_plan'] == parent['guard_plan'], 'Different native guard parent')
         return []
@@ -326,10 +328,17 @@ def verify(candidate, folder):
     origin, heap_inputs = result, []
     if 'heap_transition' in result:
         origin, heap_inputs = B._load('boom-aot-heap').validate(result)
+    if 'demand_audit' in result:
+        require('heap_transition' not in result and 'callback_audit' not in result,
+                'Ambiguous development image generation')
+        # The demand audit validates the full heap transition against the original runtime below.
+        expected_runtime = read(result['previous_build'])['runtime']
+    else:
+        expected_runtime = parent['runtime']
     require(earlier['verified'] and earlier['actual_build'] == result['parent']
             and earlier['complete_named_relocation_closure'] and earlier['EXE'] == parent['EXE']
             and result['server_argument'] == parent['server_argument'] == 'nogui'
-            and parent['Original_Game_Main_call_preserved'] and origin['runtime'] == parent['runtime']
+            and parent['Original_Game_Main_call_preserved'] and origin['runtime'] == expected_runtime
             and result['runtime_copy']['digest'] == result['runtime']['digest'], 'Wrong original entry parent')
     home = read(result['main_owner'])
     guards = read(result['guard_plan'])

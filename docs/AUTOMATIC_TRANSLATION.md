@@ -104,6 +104,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 [生成类构造器](../scripts/boom-aot-demand-constructors.py)把初始化映射和真实调用点追加到同一份接收者对象，之后按相同的行号生成反射构造器和调用服务。每个参数同时核对描述符、类型编号与 COFF 指针。引用参数持有类型指针，标量参数的指针必须为空。
 
+[按需映像链接](../scripts/boom-aot-demand-image.py)在普通方法批次完成运行时适配和常量池验证后，由开发启动流程自动调用。链接前按对象归属合并连续替换，逐轮核对栈保护、分派表行和符号。局部行标签按节内地址验证，公开符号再核对链接映射。工具预留磁盘空间，保留原映像，并为新映像单独记录对象、常量池和堆版本。再次运行时从仍然有效的诊断表定位下一处停点。
+
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
 开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。不同阶段的缺口应分开看。
