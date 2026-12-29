@@ -77,9 +77,14 @@ def sha(text):
 
 
 class Edit:
-    def __init__(self, unit):
+    def __init__(self, unit, *, original=None):
         self.unit = unit
-        self.original = checked(unit['assembly']).read_bytes().decode('utf-8')
+        if original is None:
+            original = checked(unit['assembly']).read_bytes()
+        else:
+            require(type(original) is bytes and unit['assembly']['digest'] == dict(
+                size=len(original), sha256=hashlib.sha256(original).hexdigest()), 'Different in-memory assembly')
+        self.original = original.decode('utf-8')
         self.text = self.original
         self.edits = []
         self.extern_prefix = ''
@@ -195,10 +200,10 @@ def jcls_body(summary, manifest, verifier):
     return text, len(canonical)
 
 
-def append_frames(unit, appended):
+def append_frames(unit, appended, *, original=None):
     """Append the trace rows reserved for each generated callback class."""
     require(unit['role'] == 'contiguous-frames', 'Expected the contiguous trace directory')
-    edit = Edit(unit)
+    edit = Edit(unit, original=original)
     # The physical directory can omit methods without Code. Its row count is not a method ID.
     old_rows = re.findall(r'(?m)^boom_trace_method(\d+) DWORD', edit.text)
     old_frame_count = len(old_rows)

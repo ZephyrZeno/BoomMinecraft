@@ -86,6 +86,8 @@ def _host_to_int(plan):
 
 
 def _supported(plan):
+    if plan.get('rule') == CAPTURED.GETTER.RULE:
+        return CAPTURED.GETTER.domain(plan)
     if plan.get('rule') == CAPTURED.INTEGER.F.RULE or 'integer_adapter' in plan:
         return CAPTURED.INTEGER.F.domain(plan)
     kind = plan['implementation']['reference_kind']
@@ -214,7 +216,12 @@ def check_bindings(record, bindings, normal):
             ident = types.get(descriptor)
             require(type(ident) is int and ident == owner and ident in original.get(descriptor, ()),
                     'Wrapper conversion resolves to a different class')
-    virtual = CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan) or CAPTURED.INTEGER.virtual(plan)
+    getter = CAPTURED.GETTER.domain(plan)
+    if getter and 'boxing' in plan:
+        wrapper = plan['boxing']['member']
+        require(types.get(CAPTURED.GETTER.LONG) == wrapper['class_id']
+                and wrapper['class_id'] in original.get(CAPTURED.GETTER.LONG, ()), 'Different Long class binding')
+    virtual = getter or CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan) or CAPTURED.INTEGER.virtual(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
     array_lookup = M.STATIC.F.OLD.F.array_int_function(plan)
     if M.STATIC.F.OLD.F.reference_int_function(plan) and plan['captures']:
@@ -236,6 +243,8 @@ def check_bindings(record, bindings, normal):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'D', 'I', 'J', 'Z'}
         if integer:
             scalars.add('I')
+        if getter and 'boxing' in plan:
+            scalars.add('J')
         if unboxing:
             scalars.update(t for t in plan['implementation_arguments'] if t in CAPTURED.CTOR.F.WRAPPERS)
         for descriptor in scalars:

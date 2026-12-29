@@ -457,6 +457,143 @@ class DemandFactories(unittest.TestCase):
                                {'a': dict(class_id=0, constant=1, target=7)})
 
 
+class UnboundGetters(unittest.TestCase):
+    G = FACTORIES.CAP.GETTER
+
+    def test_package_private_receivers_need_same_loader_and_source(self):
+        source = dict(loader='app', source_id='server')
+        host = dict(name='pkg/Caller', origin=source)
+        owner = dict(name='pkg/Box', origin=source, access=0)
+        self.assertTrue(self.G.accessible(host, owner))
+        for other in (dict(name='other/Box'), dict(origin=dict(source, loader='child')),
+                      dict(origin=dict(source, source_id='library'))):
+            self.assertFalse(self.G.accessible(host, dict(owner, **other)))
+        self.assertTrue(self.G.accessible(host, dict(owner, name='other/Public', access=1)))
+
+    def test_class_query_signature_is_exact(self):
+        g = self.G
+        raw = SimpleNamespace(cp=[None, (18, (0, 2)), (12, (3, 4))],
+                              text=lambda i: '()L' + g.PREDICATE + ';')
+        handle = dict(reference_kind=5, interface=False, owner='java/lang/Class', name='isInterface', descriptor='()Z')
+        self.assertTrue(g.candidate(raw, 1, handle))
+        for changed in (dict(reference_kind=6), dict(interface=True), dict(name='isArray'),
+                        dict(owner='other/Class'), dict(descriptor='()I')):
+            self.assertFalse(g.candidate(raw, 1, dict(handle, **changed)))
+        raw.text = lambda i: g.I.FACTORY
+        self.assertFalse(g.candidate(raw, 1, handle))
+        self.assertTrue(g.candidate(raw, 1, dict(handle, descriptor='()J', owner='pkg/Box', name='get')))
+
+    def test_class_query_cannot_change_operation_or_unit(self):
+        import json
+        import zipfile
+        member = dict(method=41, class_id=13, class_sha256='0' * 64, name='isInterface',
+                      descriptor='()Z', access=0x101)
+        native = dict(member, operation=1, assembly_unit=0)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'pool.zip'
+
+            def query(rows):
+                with zipfile.ZipFile(path, 'w') as archive:
+                    archive.writestr('methods.jsonl', ''.join(json.dumps(r) + '\n' for r in rows))
+                pool = dict(index=P.B.artifact(path), units=[{}])
+                return self.G.query_entry(SimpleNamespace(summary=dict(class_literals=pool)), member)
+
+            self.assertEqual(query([native]), native)
+            for rows in ([], [native] * 2, [dict(native, operation=2)], [dict(native, assembly_unit=1)],
+                         [dict(native, assembly_unit=False)], [dict(native, name='isArray')]):
+                with self.assertRaises(ValueError):
+                    query(rows)
+
+    def test_default_predicate_requires_exact_forwarding_code(self):
+        g = self.G
+        cls = dict(name=g.PREDICATE, access=0x601, origin=dict(loader='app'), method_ids=[8])
+        parent = dict(name='java/util/function/Predicate', origin=dict(source_id='jdk:java.base'))
+        member = dict(owner=g.PREDICATE, name='apply', descriptor='(Ljava/lang/Object;)Z', interface=True)
+        raw = SimpleNamespace(interfaces=[parent['name']], methods=[8], member=lambda cp: member)
+        sources = SimpleNamespace(raw=lambda c: raw, lookup=lambda loader, name: parent)
+        forward = dict(method=8, access=1, code_sha256='a' * 64)
+
+        def declaration(_, owner, name, desc):
+            return forward if name == 'test' and owner == cls else dict(access=0x401)
+
+        code = bytes.fromhex('2a2bb900010200ac')
+        with patch.object(g.C, 'source_member', side_effect=declaration):
+            raw.code = lambda m: dict(bytes=code)
+            self.assertEqual(g.predicate_default(sources, cls), forward)
+            raw.code = lambda m: dict(bytes=code[:-1] + b'\xb0')
+            with self.assertRaises(ValueError):
+                g.predicate_default(sources, cls)
+            raw.code = lambda m: dict(bytes=code)
+            member['name'] = 'test'
+            with self.assertRaises(ValueError):
+                g.predicate_default(sources, cls)
+
+    def test_query_enqueues_only_uncompiled_default(self):
+        src = SimpleNamespace(classes={1: {}, 2: dict(method_ids=[5])}, raw=lambda c: None)
+        selected = dict(selected_methods={})
+        impl = dict(owner='java/lang/Class')
+        site = dict(class_id=1, constant=9, implementation=impl, target=4, deferred='no-original-code')
+        plan = dict(binding_label='label', implementation=impl,
+                    predicate_default=dict(class_id=2, method=5, code_sha256='default'))
+        getter = SimpleNamespace(candidate=lambda *a: True, site=lambda *a: plan,
+                                 installed_query=lambda *a: dict(method=4))
+        method = dict(UID=5, Code_SHA256='default', already_selected_Code=False)
+        code = SimpleNamespace(_method=lambda *a: (method, None, b'code'))
+        entry = SimpleNamespace(D=SimpleNamespace(CODE=code), _requests=lambda rows: [dict(method_id=5)])
+        request = dict(method_id=5)
+        with patch.object(IMPLICIT.B, '_load', return_value=getter):
+            sites = dict(label=site.copy(), other=dict(site, implementation=dict(owner='pkg/Other')))
+            self.assertEqual(IMPLICIT.query_defaults(entry, src, selected, {}, sites), [request])
+            self.assertNotIn('deferred', sites['label'])
+            self.assertEqual(sites['other']['deferred'], 'no-original-code')
+            self.assertEqual(IMPLICIT.query_defaults(entry, src, selected, {5: request}, dict(label=site.copy())), [])
+            for compiled, bad in (({5: {}}, site), ({}, dict(site, target=9))):
+                with self.assertRaises(ValueError):
+                    IMPLICIT.query_defaults(entry, src, selected, compiled, dict(label=bad.copy()))
+
+    def test_getter_assembly_cast_and_conversion_order(self):
+        g = self.G
+        getter = dict(class_id=1, method=9, owner='pkg/Box', name='get', descriptor='()J')
+        value = dict(class_id=2, method=10, owner='java/lang/Long', name='valueOf', descriptor='(J)' + g.LONG)
+        plan = dict(implementation_member=getter, host=dict(origin=dict(loader='app')),
+                    instantiated_arguments=['Lpkg/Box;'], boxing=dict(member=value))
+        record = dict(contract=plan, methods=[dict(id=12)])
+        sources = SimpleNamespace(classes={1: dict(name='pkg/Box'), 2: dict(name='java/lang/Long')},
+                                  ty=lambda *args: dict(id=1))
+        raw = SimpleNamespace(class_name=lambda cp: getter['owner'],
+                              member=lambda cp: dict({2: getter, 3: value}[cp], interface=False))
+        with patch.object(g.C, 'source_member', side_effect=lambda s, c, n, d: getter if n == 'get' else value):
+            code = bytes.fromhex('1901c00001b60002b80003b0')
+            text, report = g.lower(record, sources, raw, code)
+            self.assertTrue(report['full_width_long'])
+            self.assertEqual([op['PC'] for op in report['original_calls']], [5, 8])
+            parts = ['call boom_runtime_cast', 'jz lambda_m12_null', 'lea rdx,boom_layout1',
+                     'call boom_object_check', 'call boom_m9', f'mov QWORD PTR [rsp+{g.T.STACK_BASE}],rax',
+                     'call boom_class_ensure32', f'mov rax,QWORD PTR [rsp+{g.T.STACK_BASE}]', 'call boom_m10']
+            pos = 0
+            for part in parts:
+                pos = text.index(part, pos) + len(part)
+            with self.assertRaises(ValueError):
+                g.lower(record, sources, raw, b'\x19\x00' + code[2:])
+            del plan['boxing']
+            getter.update(name='get', descriptor='()Z')
+            text, report = g.lower(record, sources, raw, code[:8] + b'\xac')
+            self.assertIn('call boom_m9\n and eax,1', text)
+            self.assertFalse(report['full_width_long'])
+            self.assertNotIn('call boom_class_ensure32', text)
+
+    def test_in_memory_frame_source_requires_size_and_digest(self):
+        from hashlib import sha256
+        original = b'trace rows'
+        digest = dict(size=len(original), sha256=sha256(original).hexdigest())
+        unit = dict(assembly=dict(digest=digest))
+        edit = FACTORIES.FRAMES.Edit(unit, original=original)
+        self.assertEqual(edit.text, original.decode())
+        for changed in (original[:-1], b'trace rowx', bytearray(original)):
+            with self.assertRaises(ValueError):
+                FACTORIES.FRAMES.Edit(unit, original=changed)
+
+
 class DemandIndex(unittest.TestCase):
     def test_repeated_inputs_preserve_order_and_conflicts(self):
         first, second = dict(path='x', digest='a'), dict(path='y', digest='b')

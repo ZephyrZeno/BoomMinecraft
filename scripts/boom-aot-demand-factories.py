@@ -9,7 +9,6 @@ import json
 from pathlib import Path
 import re
 import shutil
-import tempfile
 import zipfile
 
 
@@ -159,14 +158,13 @@ def trace(output, build, context, records, ml, reserve):
             and source['projected_digest']['sha256'] == factory['trace']['projected_sha256'],
             'Different installed trace owner')
     checked(previous)
-    # Reconstruct the installed assembly in scratch space for the existing inverse-checked frame writer.
-    with tempfile.TemporaryDirectory(dir=output) as scratch:
-        ref = R.save_bytes(Path(scratch) / 'frames.asm', Z.materialize(source))
-        require(ref['digest'] == source['projected_digest'], 'Changed installed trace source')
-        delta = FRAMES.append_frames(dict(role=R.TRACE, assembly=ref, object=previous), records)
-        require(delta.pop('original_assembly') == ref and delta['exact_complete_source_inverse']
-                and delta['detail']['appended_rows'] == [m for r in records for m in r['methods']],
-                'Unverified Lambda trace source')
+    # Rebuild the checked source in memory. Only the streamed COFF needs disk space.
+    ref = dict(digest=source['projected_digest'])
+    delta = FRAMES.append_frames(dict(role=R.TRACE, assembly=ref, object=previous), records,
+                                 original=Z.materialize(source))
+    require(delta.pop('original_assembly') == ref and delta['exact_complete_source_inverse']
+            and delta['detail']['appended_rows'] == [m for r in records for m in r['methods']],
+            'Unverified Lambda trace source')
     cache = B._load('boom-aot-demand-cache')
     unit = cache.streamed(Z, output, ml, R.TRACE, delta.pop('text').encode('ascii'), previous, reserve_bytes=reserve)
     return dict(source=metadata['source'], delta=delta, unit=unit, symbols=trace_symbols(unit, records))
@@ -186,7 +184,8 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
             and pending and pending <= sites.keys() and pending <= set(init['closure']['absent_imports']),
             'Different factory inputs')
     reserve = 2 << 30
-    required = reserve + (128 << 20) + read(read(build['callback_audit'])['metadata'])['trace']['digest']['size']
+    trace_size = read(read(build['callback_audit'])['metadata'])['trace']['digest']['size']
+    required = reserve + trace_size + (4 << 20) + (max(16, len(pending)) << 20)
     if shutil.disk_usage(output.parent).free < required:
         return dict(deferred='disk_space', required_bytes=required, **B.FLAGS)
     selection = candidates(context[2], sources, methods, units, evidence['required_class_states'],

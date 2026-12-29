@@ -74,6 +74,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 同一开发启动再次到达相同的普通方法停点时，BoomAOT 自动从 `.boom/boom-aot/method-replay` 选择可验证的方法数最多的记录。缓存只保存原始编译结果和对象引用。若原有文件缺失或变动，工具会尝试其他批次或重新编译。记录写完后才发布，损坏的同名文件会保留。生成类存储和栈追踪表时，按汇编源码、汇编器和原对象标识匹配缓存。复用前核对实际对象和双份汇编摘要，再与当前映像逐项比对符号变化。系统类按需从锁定的 JDK 目录提取到本次编译输入，核对模块、类名、原始字节摘要和方法体，不启动 JVM。原生声明仍需接入汇编运行时。
 
+[回调依赖发现](../scripts/boom-aot-demand-implicit.py)对 `Class.isInterface` 核对原始方法句柄、已有汇编实现、类镜像索引和 Guava 的默认方法。只有核对通过才为该调用解除缺少原始方法体的标记。`dynamic.query_defaults` 列出需要补译的默认方法。生成工厂时再次检查原始方法及其汇编入口。栈追踪表在内存中重建，核对完整摘要、长度及修改可逆性，避免写入临时汇编文件。
+
 `feedback.json` 的 `previous_cache` 和 `reused_methods` 记录复用来源和数量，`checkpoint` 指向下次可用的记录。普通方法停点的 `feedback.json` 在 `expansion` 中记录每轮回执。每轮重新核对所有候选方法，用最新一轮的调用入口和所有已生成方法统计依赖。同一次启动的各轮共用已校验的分派索引和物理符号表，结束时复核映像、链接映射和诊断对象。同路径的重复输入只校验一次，摘要冲突会中止生成。各轮调用入口会覆盖相同符号，不能叠加链接。默认最多扩展 8 批、请求 512 个额外方法。达到上限或可用空间低于 1.25 GiB 时，`boundary` 保留尚未请求的方法。未解决的导入和仍指向诊断入口的调用分开记录。
 
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。

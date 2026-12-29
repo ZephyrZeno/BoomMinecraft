@@ -59,6 +59,49 @@ def shared_callers(entry, sources, selected, compiled, sites):
     return entry._requests(callers)
 
 
+def query_defaults(entry, sources, previous, compiled, sites):
+    """A verified physical Class query still needs Guava's original default method."""
+    requests = {}
+    getter = None
+    for label, site in sorted(sites.items()):
+        impl = site.get('implementation', {})
+        if site.get('deferred') != 'no-original-code' or impl.get('owner') != 'java/lang/Class':
+            continue
+        if getter is None:
+            getter = B._load('original-unbound-getters')
+        cls, cp = sources.classes[site['class_id']], site['constant']
+        if not getter.candidate(sources.raw(cls), cp, impl):
+            continue
+        try:
+            plan = getter.site(sources, cls, cp)
+            native = getter.installed_query(plan, previous)
+        except ValueError as error:
+            if type(error).__name__ != 'Deferred':
+                raise
+            continue
+        require(plan['binding_label'] == label and plan['implementation'] == impl
+                and native['method'] == site['target'], 'Different Class query caller or target')
+        forward = plan['predicate_default']
+        uid = forward['method']
+        selected = previous['selected_methods']
+        if str(uid) not in selected:
+            owner = sources.classes[forward['class_id']]
+            slot = owner['method_ids'].index(uid)
+            method, _, code = entry.D.CODE._method(sources, owner, slot, selected)
+            require(code and method['UID'] == uid and method['Code_SHA256'] == forward['code_sha256']
+                    and not method['already_selected_Code'], 'Different Predicate forwarder')
+            row, = entry._requests([method])
+            if uid in compiled:
+                require(compiled[uid] == row, 'Mismatched compiled Predicate forwarder')
+            else:
+                require(requests.setdefault(uid, row) == row, 'Conflicting Predicate forwarder')
+        else:
+            getter.MEMBER.selected_member(forward, previous)
+        site.update(class_query=native, predicate_default=forward)
+        del site['deferred']
+    return [requests[uid] for uid in sorted(requests)]
+
+
 def discover(entry, sources, previous, groups, available):
     """Join the original Class and Code, both machine callers and the physical import classification."""
     methods = {m['UID']: m for source, _ in groups for m in source['original_methods']}
@@ -71,8 +114,9 @@ def discover(entry, sources, previous, groups, available):
                                         open_coff=Caller, known=set(available))
         classes = CLASSES.ClassRequirements(entry.D, sources, previous)
         found = classes.collect(entry._requests(roots), roots, replay=replay)
+        defaults = query_defaults(entry, sources, previous, replay.requests, dynamic['sites'])
         shared = shared_callers(entry, sources, previous['selected_methods'], replay.requests, dynamic['sites'])
-        dynamic['shared_callers'] = shared
-        requests = combined(entry._requests(found), dynamic['compiler_requests'] + shared, replay.requests)
+        dynamic.update(shared_callers=shared, query_defaults=defaults)
+        requests = combined(entry._requests(found), dynamic['compiler_requests'] + shared + defaults, replay.requests)
     return classes.attach(dict(dynamic=dynamic, requests=requests, class_index=sources.summary['class_state']['index'],
                                required_class_states=[], required_initializers=[], **B.FLAGS))
