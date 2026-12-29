@@ -84,10 +84,7 @@ def follow_up(candidate, output, feedback):
     return dict(candidate=heap.refresh(current, output), audit=audit)
 
 
-def start(candidate, output, *, development_prefix=False, timeout=120):
-    R.require(development_prefix and type(timeout) is int and 1 <= timeout <= 3600,
-              'Explicit development entry and bounded timeout required')
-    output = R.destination(output)
+def _execute(candidate, output, *, development_prefix, timeout):
     R.require(not output.exists(), 'Expected a fresh BoomAOT launch directory')
     build = R.load(candidate)
     owner = build['main_owner']
@@ -112,17 +109,53 @@ def start(candidate, output, *, development_prefix=False, timeout=120):
                    actual_graph_installed=False)
     print('native process', receipt['process_exit'], receipt['entry_progress'], stop, flush=True)
     R.write_json(output / 'process.json', receipt)
-    receipt['feedback'] = next_batch(output, run, status, stop)
-    follow = follow_up(candidate, output, receipt['feedback'])
-    if not follow and run['process_exit'] == 74 and 'demand_audit' in build and build['heap_budget'] == 1 << 30:
-        retry = PE.B._load('boom-aot-heap-retry')
-        follow = retry.retry(candidate, receipt['execution'], output / 'heap-retry')
-    if follow:
-        receipt['follow_up'] = follow
-    R.write_json(output / 'verification.json', receipt)
-    if follow and 'candidate' in follow:
-        return start(follow['candidate'], output / 'relaunch', development_prefix=development_prefix, timeout=timeout)
-    return receipt
+    return build, run, status, receipt
+
+
+def start(candidate, output, *, development_prefix=False, timeout=120):
+    R.require(development_prefix and type(timeout) is int and 1 <= timeout <= 3600,
+              'Explicit development entry and bounded timeout required')
+    root = R.destination(output)
+    previous = owned = images = None
+    iteration = 0
+    while True:
+        output = R.destination(output)
+        build, run, status, receipt = _execute(candidate, output, development_prefix=development_prefix,
+                                               timeout=timeout)
+        current = (owned, receipt['execution']) if owned else None
+        if previous and current:
+            try:
+                receipt['retired_intermediate'] = images.retire(previous, current)
+            except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+                print('intermediate cleanup skipped:', error, flush=True)
+
+        receipt['feedback'] = next_batch(output, run, status, receipt['stop'])
+        follow = follow_up(candidate, output, receipt['feedback'])
+        if not follow and run['process_exit'] == 74 and 'demand_audit' in build and build['heap_budget'] == 1 << 30:
+            retry = PE.B._load('boom-aot-heap-retry')
+            follow = retry.retry(candidate, receipt['execution'], output / 'heap-retry')
+        if follow:
+            receipt['follow_up'] = follow
+        if not follow or 'candidate' not in follow:
+            R.write_json(output / 'verification.json', receipt)
+            return receipt
+
+        # Only LINK outputs created by this invocation may become disposable.
+        # Keep the original input and the last working executable intact.
+        candidate = follow['candidate']
+        previous, owned = current, None
+        if isinstance(candidate, dict) and Path(candidate['path']) == output / 'ordinary-image/verification.json':
+            if images is None:
+                images = PE.B._load('boom-aot-intermediate')
+            try:
+                owned = images.capture(output, candidate)
+            except (OSError, ValueError) as error:
+                print('retaining intermediate:', error, flush=True)
+        iteration += 1
+        directory = 'relaunch' if iteration == 1 else f'relaunch-{iteration:04d}'
+        receipt['next_output'] = str(root / directory)
+        R.write_json(output / 'verification.json', receipt)
+        output = root / directory
 
 
 def main():

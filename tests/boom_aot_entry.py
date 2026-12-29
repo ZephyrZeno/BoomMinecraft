@@ -2438,6 +2438,131 @@ class ClassTable(unittest.TestCase):
             P.class_directory(self.obj, self.symbols, 2)
 
 
+class IntermediateImages(unittest.TestCase):
+    images = P.B._load('boom-aot-intermediate')
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        for paths in (A.R, self.images.R):
+            binding = patch.object(paths, 'ROOT', root)
+            binding.start()
+            self.addCleanup(binding.stop)
+        self.root = root / '.boom'
+        self.root.mkdir()
+        self.base = self.write(self.root, 'base.json', self.pair(self.root))
+        self.tool = self.write(self.root, 'tool', b'link')
+        self.paths = []
+
+    @staticmethod
+    def write(folder, name, value):
+        path = folder / name
+        if isinstance(value, bytes):
+            path.write_bytes(value)
+        else:
+            A.R.write_json(path, value)
+        return A.R.artifact(path)
+
+    def pair(self, folder):
+        return dict(EXE=self.write(folder, 'boom-vm-entry.exe', b'image'),
+                    current_link_map=self.write(folder, 'boom-vm-entry.map', b'map'))
+
+    def link(self, folder, previous=None, *, lost=False):
+        path = folder / 'ordinary-image'
+        path.mkdir(parents=True)
+        count = A.R.load(previous[0]['candidate'])['guard_sites'] + 1 if previous else 1
+        group = [count] if lost else list(range(1, count + 1))
+        case = dict(checkpoint=self.write(path, 'checkpoint.json', dict(methods=count, groups=group)))
+        if previous:
+            owned, execution = previous
+            build = A.R.load(owned['candidate'])
+            old = A.R.load(build['ordinary_audit'])['feedback']
+            observation = dict(verified=True, actual_build=owned['candidate'], execution=execution,
+                               actual_PE=A.R.load(execution)['actual_PE'], main_source_row=27, first_diagnostic_row=27)
+            case['continuation'] = dict(observation=self.write(path, 'obs.json', observation), previous=old,
+                                        prior=A.R.load(old)['checkpoint'], words=[27],
+                                        delta=self.write(path, 'delta.json', dict(methods=1, groups=[count])))
+        audit = dict(verified=True, guards='guard', parent=self.base, feedback=self.write(path, 'case.json', case))
+        build = dict(verified=True, linked=True, inputs_before_after_equal=True, full_game_ready=False,
+                     development_only=True, tool='BoomAOT', server_argument='nogui', previous_build=self.base,
+                     guard_plan='guard', guard_sites=count, ordinary_audit=self.write(path, 'audit.json', audit),
+                     linker=self.tool, translation='translation', runtime=self.tool, libraries=[], objects=[self.tool],
+                     link_response=self.write(path, 'link.rsp', b'/BREPRO\n'), main_owner='owner', **self.pair(path))
+        candidate = self.write(path, 'verification.json', build)
+        return self.images.capture(folder, candidate)
+
+    def executed(self, image, *, code=86, uses=()):
+        ref, folder = image['candidate'], image['folder']
+        exe = A.R.load(ref)['EXE']
+        pe = dict(verified=True, actual_build=ref, EXE=exe, complete_named_relocation_closure=True, inputs=uses)
+        value = dict(verified=True, actual_build=ref, actual_PE=self.write(folder, 'pe.json', pe),
+                     EXE=exe, Native_executed=True, natural_termination=True, process_exit=code, timed_out=False,
+                     account_or_token_files_read=False, full_game_ready=False, input_artifacts_verified_before_and_after=True,
+                     checked_after=[], entry_progress_error=None, entry_progress=dict(Main_stages=[1, 1, 0]))
+        return image, self.write(folder, 'execution.json', value)
+
+    def test_retire_only_superseded_image_and_map(self):
+        old = self.executed(self.link(self.root / 'a'))
+        new = self.executed(self.link(self.root / 'b', old))
+        note = A.R.load(self.images.retire(old, new))
+        self.assertEqual(note['released_bytes'], 8)
+        self.assertFalse(any(p.exists() for p in old[0]['files']))
+        self.assertTrue(all(p.exists() for p in new[0]['files']))
+        for r in [old[0]['candidate'], old[1], self.base, self.tool, note['replay'], *A.R.load(self.base).values()]:
+            A.R.checked(r)
+
+    def test_keep_unconfirmed_image_and_non_cumulative_packs(self):
+        old = self.executed(self.link(self.root / 'a'))
+        for label, code, lost, uses in [('bad-exit', 70, False, []), ('missing', 86, True, []),
+                                        ('pinned', 86, False, [A.R.artifact(old[0]['files'][0])])]:
+            new = self.executed(self.link(self.root / label, old, lost=lost), code=code, uses=uses)
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.images.retire(old, new)
+        self.assertTrue(all(p.exists() for p in old[0]['files']))
+
+    def test_shared_or_changed_output_is_preserved(self):
+        old = self.executed(self.link(self.root / 'a'))
+        new = self.executed(self.link(self.root / 'b', old))
+        exe, index = old[0]['files']
+        (self.root / 'shared').hardlink_to(exe)
+        self.assertRaises(ValueError, self.images.retire, old, new)
+        self.assertTrue(index.exists())
+        self.assertIsNone(self.images.capture(self.root, old[0]['candidate']))
+
+        other = self.executed(self.link(self.root / 'c'))
+        next_image = self.executed(self.link(self.root / 'd', other))
+        other[0]['files'][1].write_bytes(b'changed')
+        self.assertRaises(ValueError, self.images.retire, other, next_image)
+        self.assertTrue(other[0]['files'][0].exists())
+
+    def test_start_never_claims_input_and_limits_relaunch_path_depth(self):
+        entry = self.link(self.root / 'caller')
+        pending = [entry]
+        seen = []
+
+        def execute(candidate, output, **kwargs):
+            output.mkdir()
+            recorded = self.executed(pending[-1])
+            seen.append(recorded)
+            self.paths.append(output)
+            return {}, dict(process_exit=86), {}, dict(execution=recorded[1], stop=None)
+
+        def follow(candidate, output, feedback):
+            if len(seen) < 3:
+                created = self.link(output, seen[-1])
+                pending.append(created)
+                return dict(candidate=created['candidate'])
+
+        with patch.object(A, '_execute', side_effect=execute), patch.object(A, 'next_batch', return_value=None), \
+                patch.object(A, 'follow_up', side_effect=follow), patch.object(A.PE.B, '_load', return_value=self.images):
+            result = A.start(entry['candidate'], self.root / 'work', development_prefix=True)
+        self.assertEqual(self.paths[2].parent, self.paths[0])
+        self.assertEqual(A.R.load(result['retired_intermediate'])['previous'], pending[1]['candidate'])
+        for i, owned in enumerate(pending):
+            self.assertEqual([p.exists() for p in owned['files']], [i != 1] * 2)
+
+
 class Execution(unittest.TestCase):
     def test_no_implicit_game_start(self):
         for options in ({}, dict(development_prefix=True, timeout=False), dict(development_prefix=True, timeout=3601)):
