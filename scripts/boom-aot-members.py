@@ -142,6 +142,43 @@ def promote(runtime, record, target, methods, procs):
                                                        'added_imports', 'old_row_counts', 'row_counts')}
 
 
+def member_bindings(files, records, void):
+    """Resolve each descriptor under the declaring host's loader before sharing a type ID."""
+    require(records, 'Empty generated member cohort')
+    bindings = {}
+    for record in records:
+        plan = record['contract']
+        host, interface = plan['host'], plan['interface']
+        loader = host['origin']['loader']
+        methods = record['methods']
+        require(files.classes[host['class_id']]['origin'] == host['origin']
+                and [m['name'] for m in methods] == ['<init>', '$capture', plan['sam_name']]
+                and methods[1]['descriptor'] == plan['factory_descriptor']
+                and methods[2]['descriptor'] == plan['sam_descriptor'], 'Different callback host or member order')
+        needed = {'Ljava/lang/Object;', 'V'}
+        for method in methods:
+            args, result = BATCH.R.descriptor_types(method['descriptor'])
+            needed.update([*args, result])
+        for name in sorted(needed):
+            if len(name) == 1:
+                row = files.type_names.get(('bootstrap', name))
+                require(row and row['kind'] == 0 and row['name'] == name and row['defining_loader'] == 'bootstrap',
+                        'Unresolved primitive descriptor')
+            else:
+                row = files.ty(loader, name)
+                expected = name[1:-1] if name.startswith('L') else name
+                require(row['name'] == expected and row['kind'] in (1, 2, 3), 'Mismatched reference descriptor')
+            ident = row['id']
+            require(type(ident) is int and ident >= 0 and files.types[ident] == row
+                    and bindings.setdefault(name, ident) == ident, 'Descriptor resolves to conflicting types')
+        expected = 'L' + interface['name'] + ';'
+        require(bindings['V'] == void and bindings['Ljava/lang/Object;'] == record['object_constructor']['class_id']
+                and expected in needed and bindings[expected] == interface['class_id']
+                and BATCH.R.descriptor_types(plan['factory_descriptor'])[1] == expected,
+                'Wrong Object, void or functional interface binding')
+    return bindings
+
+
 def member_model(state, files, prefix, prior, namespace, assemblies):
     nest = read(state['nestmate_proof'])
     cls = files.lookup('bootstrap', 'java/lang/invoke/InnerClassLambdaMetafactory')
@@ -149,23 +186,13 @@ def member_model(state, files, prefix, prior, namespace, assemblies):
             and sha256(files.files.read(cls)).hexdigest() == nest['original_factory_Class_SHA256'],
             'Unrelated lambda class factory proof')
     void = read(state['original_descriptor_types'])['bindings']['V']
-    require(files.types[void]['name'] == 'V' and files.types[void]['defining_loader'] == 'bootstrap',
-            'Wrong void type')
-    record, = namespace['new_normal_additions']
-    loader = record['contract']['host']['origin']['loader']
-    descriptors = {'Ljava/lang/Object;': None, 'V': void}
-    for method in record['methods']:
-        args, result = BATCH.R.descriptor_types(method['descriptor'])
-        for descriptor in [*args, result]:
-            descriptors.setdefault(descriptor, None)
-    for name, ident in descriptors.items():
-        if ident is None:
-            descriptors[name] = files.ty(loader, name)['id']
-    require(descriptors['Ljava/util/function/Consumer;'] == record['contract']['interface']['class_id'],
-            'Wrong functional interface')
-    model = PROFILE.members(files, [record], namespace, assemblies, descriptors, nest, prefix=prefix, prior=prior)
-    require(model['constructors_excluded_from_NMTH_and_MHCT'] and len(model['members']) == 3
-            and len(model['MHCT_rows']) == len(model['NMTH_rows']) == 2, 'Unexpected callback declaration shape')
+    records = namespace['new_normal_additions']
+    descriptors = member_bindings(files, records, void)
+    model = PROFILE.members(files, records, namespace, assemblies, descriptors, nest, prefix=prefix, prior=prior)
+    require(model['constructors_excluded_from_NMTH_and_MHCT'] and len(model['members']) == 3 * len(records)
+            and len(model['MHCT_rows']) == len(model['NMTH_rows']) == 2 * len(records)
+            and [row['UID'] for row in model['MHCT_rows']] == [m['id'] for r in records for m in r['methods'][1:]],
+            'Unexpected callback declaration shape')
     return model, descriptors
 
 

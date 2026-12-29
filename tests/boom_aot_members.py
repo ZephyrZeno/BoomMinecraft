@@ -11,6 +11,52 @@ X = module_from_spec(spec)
 spec.loader.exec_module(X)
 
 
+class MemberBindings(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        types = {cid: dict(id=cid, name=name, kind=kind, defining_loader=loader)
+                 for cid, name, kind, loader in (
+                     (1, 'java/lang/Object', 1, 'bootstrap'), (2, 'p/Work', 2, 'app'),
+                     (3, 'V', 0, 'bootstrap'), (4, 'I', 0, 'bootstrap'), (5, 'D', 0, 'bootstrap'),
+                     (6, 'Z', 0, 'bootstrap'), (7, '[I', 3, 'bootstrap'), (8, 'p/Other', 2, 'app'))}
+        self.first, self.second = dict(loader='app'), dict(loader='child')
+        self.files = SimpleNamespace(types=types, classes={9: dict(origin=self.first), 10: dict(origin=self.second)},
+                                     type_names={(r['defining_loader'], r['name']): r for r in types.values()})
+        references = {'Lp/Work;': 2, 'Lp/Other;': 8, 'Ljava/lang/Object;': 1, '[I': 7}
+        self.files.ty = lambda loader, name: types[references[name]]
+        self.records = []
+        for host, origin, cid, name, sam in ((9, self.first, 2, 'p/Work', '(I)Z'),
+                                            (10, self.second, 8, 'p/Other', '([I)Ljava/lang/Object;')):
+            desc = '(D)L' + name + ';'
+            plan = dict(host=dict(origin=origin, class_id=host), interface=dict(name=name, class_id=cid),
+                        sam_name='map', sam_descriptor=sam, factory_descriptor=desc)
+            methods = [dict(name=key, descriptor=d) for key, d in
+                       [('<init>', '(D)V'), ('$capture', desc), ('map', sam)]]
+            self.records.append(dict(contract=plan, methods=methods, object_constructor=dict(class_id=1)))
+
+    def test_mixed_primitive_array_and_interface_bindings(self):
+        self.assertEqual(X.member_bindings(self.files, self.records, 3), {
+            'Ljava/lang/Object;': 1, 'Lp/Work;': 2, 'V': 3, 'I': 4, 'D': 5, 'Z': 6, '[I': 7, 'Lp/Other;': 8})
+
+    def test_same_descriptor_with_another_type_id_is_not_merged(self):
+        self.files.types[11] = dict(self.files.types[1], id=11, defining_loader='child')
+        previous = self.files.ty
+        self.files.ty = lambda loader, name: self.files.types[11] if (
+            loader == 'child' and name == 'Ljava/lang/Object;') else previous(loader, name)
+        with self.assertRaisesRegex(ValueError, 'conflicting types'):
+            X.member_bindings(self.files, self.records, 3)
+
+    def test_reject_changed_interface_and_wrong_primitive_or_void(self):
+        with self.assertRaises(ValueError):
+            X.member_bindings(self.files, self.records, 4)
+        with patch.dict(self.files.types[5], kind=1), self.assertRaises(ValueError):
+            X.member_bindings(self.files, self.records, 3)
+        with patch.dict(self.records[1]['contract']['interface'], class_id=2), self.assertRaises(ValueError):
+            X.member_bindings(self.files, self.records, 3)
+        with patch.dict(self.records[0]['methods'][2], descriptor='(I)I'), self.assertRaises(ValueError):
+            X.member_bindings(self.files, self.records, 3)
+
+
 class ReflectionHistory(unittest.TestCase):
     def setUp(self):
         self.code = b'.code\nboom_method PROC FRAME\n ret\nboom_method ENDP\n'
