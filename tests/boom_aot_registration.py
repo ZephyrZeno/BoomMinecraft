@@ -252,13 +252,15 @@ class AutomaticSelection(unittest.TestCase):
             meta.assemble.return_value = 'objects'
             meta.bind_members.return_value = 'members'
             meta.bind_storage.return_value = 'storage'
+            meta.bind_extension.return_value = 'extension'
             meta.verify.return_value = 'checked'
             result = F.analyze('observation', root)
             meta.R.prepare.assert_called_once_with(root / 'registration', 'observation', 1, 2, 3, 4)
             meta.assemble.assert_called_once_with(root / 'metadata', 'registration')
             meta.bind_members.assert_called_once_with(root / 'members', 'objects')
             meta.bind_storage.assert_called_once_with(root / 'storage', 'members')
-            meta.verify.assert_called_once_with('objects', members='members', storage='storage')
+            meta.bind_extension.assert_called_once_with(root / 'extension', 'storage')
+            meta.verify.assert_called_once_with('objects', members='members', storage='storage', extension='extension')
             write.assert_called_once_with(root / 'metadata-checks.json', 'checked')
             self.assertEqual(result['status'], 'metadata_verified')
             self.assertFalse(any(result[k] for k in F.B.FLAGS))

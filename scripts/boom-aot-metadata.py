@@ -221,9 +221,16 @@ def bind_storage(folder, members, *, reserve_bytes=2 << 30):
                             reserve_bytes=reserve_bytes)
 
 
-def verify(machine_ref, *, members=None, storage=None):
+def bind_extension(folder, storage, *, reserve_bytes=2 << 30):
+    extension = B._load('boom-aot-extension')
+    return extension.assemble(folder, storage, materialize=materialize, streamed=streamed,
+                              reserve_bytes=reserve_bytes)
+
+
+def verify(machine_ref, *, members=None, storage=None, extension=None):
     """Verify all inputs together. This is still a proposal, never a linked program."""
-    require(not storage or members, 'Storage requires a physical method directory')
+    require(storage is None or members is not None, 'Storage requires a physical method directory')
+    require(extension is None or storage is not None, 'Runtime extension requires verified storage')
     machine = read(machine_ref)
     record = read(machine['source'])
     build = read(record['parent'])
@@ -277,6 +284,17 @@ def verify(machine_ref, *, members=None, storage=None):
         guards = receipt['guards']
         plan = read(guards)
         evidence.update(storage=storage, storage_directories=receipt['counts'])
+    if extension is not None:
+        service = B._load('boom-aot-extension')
+        receipt, additions, providers, checks = service.audit(extension, storage, machine_ref)
+        require(required.keys().isdisjoint(providers) and units.keys().isdisjoint(u['role'] for u in additions),
+                'Conflicting runtime table owners')
+        units.update({u['role']: u for u in receipt['units']})
+        changed.extend(additions)
+        required.update(providers)
+        guards = receipt['guards']
+        plan = read(guards)
+        evidence.update(extension=extension, runtime_tables=checks)
     lines = checked(build['link_response']).read_text('utf8').splitlines()
     exports = [line[8:] for line in lines if line.startswith('/EXPORT:')]
     result = LINK.verify(plan['objects'], build['libraries'], changed, exports, checked=checked, required_owners=required)
