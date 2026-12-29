@@ -46,7 +46,10 @@ def retired(*batches):
 def target_increment(latest, base, build, surviving, states, additions):
     """Include the method closure of a static handle that had no installed target."""
     diagnostic = latest['diagnostic']
-    plan, = [row['contract'] for row in latest['group']['records']]
+    observed = diagnostic['canonical_symbol']
+    plans = [row['contract'] for row in latest['group']['records']]
+    plan, = [p for p in plans if p['binding_label'] == observed]
+    require(latest['method_batch'] or len(plans) == 1, 'Unexpected nested factory without methods')
     words = diagnostic['DWORDs']
     _, uid = D.requested_method(words, plan)
     labels = [diagnostic['canonical_symbol']]
@@ -56,17 +59,20 @@ def target_increment(latest, base, build, surviving, states, additions):
         batch = read(latest['method_batch'])
         expansion = batch['expansion']
         dispatch = read(expansion['adapters'])
-        require(B._load('boom-aot-factory-demand').ready(batch)
+        demand = B._load('boom-aot-factory-demand')
+        require(demand.ready(batch)
                 and batch['observation'] == latest['observation'] and batch['words'] == words
                 and batch['method'] == uid and batch['bank'] == surviving['object']
                 and batch['inputs'] == base['inputs'] and batch['inventory'] == base['inventory']
-                and dispatch['closure'] == expansion['closure'] and not dispatch['deferred_calls']
+                and dispatch['closure'] == expansion['closure']
+                and (not dispatch['deferred_calls'] or demand.nested_sites(expansion))
                 and (dispatch['status'] == 'no_dispatch' or dispatch['status'] == 'dispatch_paired'
                      and not dispatch['receiver_pruning'] and dispatch['selection'] == build['demand_audit']),
                 'Unrelated implementation batch')
         state = checkpoint(batch, build, expansion['methods'])
-        require(uid in {unit['UID'] for group in state['groups'] for unit in read(group)['units']},
-                'Missing factory implementation')
+        ids = {unit['UID'] for group in state['groups'] for unit in read(group)['units']}
+        require(uid in ids, 'Missing factory implementation')
+        demand.confirm_nested(latest['group'], observed, batch, ids)
         states.append(state)
         labels.extend(dispatch['closure']['retire'])
         additions = dispatch_union(additions, dispatch.get('plan', {}).get('additions', {}))
@@ -146,15 +152,22 @@ def nested_group(expansion, prior, ids):
             and {r['contract']['binding_label'] for r in records} == labels
             and labels.isdisjoint(r['contract']['binding_label'] for r in prior['records']),
             'Different nested factory coverage')
-    capacity = prior['capacities'].copy()
     for record in records:
         plan = record['contract']
         label = plan['binding_label']
         site = evidence['dynamic']['sites'][label]
         G.original_calls(label, site, plan)
+        require({p['caller'] for p in site['positions']} <= ids, 'Unrelated nested factory caller')
+    check_appended(prior, group)
+    return group
+
+
+def check_appended(prior, group):
+    capacity = prior['capacities'].copy()
+    for record in group['records']:
+        plan = record['contract']
         fields = record['layout']['fields']
-        require(G.CAP.domain(plan) and {p['caller'] for p in site['positions']} <= ids
-                and record['type_id'] == record['class_id'] == capacity['type_capacity']
+        require(G.CAP.domain(plan) and record['type_id'] == record['class_id'] == capacity['type_capacity']
                 and [m['id'] for m in record['methods']] == [capacity['method_capacity'] + i for i in range(3)]
                 and [f['id'] for f in fields] == [capacity['field_capacity'] + i for i in range(len(plan['captures']))]
                 and checked(record['class_file']).read_bytes() == G.CAP.PROFILE.generated_class(plan),
@@ -163,7 +176,6 @@ def nested_group(expansion, prior, ids):
         capacity['method_capacity'] += 3
         capacity['field_capacity'] += len(fields)
     require(group['capacities'] == capacity, 'Different nested factory capacities')
-    return group
 
 
 def method_inputs(receipt, symbols):
@@ -270,8 +282,12 @@ def inputs(receipt, symbols):
     require(F.LAMBDA._diagnostics(text, surviving, {label: words[2:5]})[label] == diagnostic,
             'Factory no longer belongs to the surviving image')
     observed = dict(P.observed_factories(original))
-    require(label not in observed and len(latest['group']['records']) == 1
-            and latest['group']['records'][0]['contract']['binding_label'] == label, 'Repeated or foreign factory')
+    labels = [r['contract']['binding_label'] for r in latest['group']['records']]
+    require(label in labels and len(labels) == len(set(labels)) and (direct or labels == [label])
+            and set(labels).isdisjoint(r['contract']['binding_label'] for r in original['group']['records'])
+            and label not in observed, 'Repeated or foreign factory')
+    if len(labels) > 1:
+        check_appended(original['group'], latest['group'])
     observed[label] = words
     replay = dict(groups=[original['group'], latest['group']], observed=observed, record_adapters=records)
     combined = merge_checkpoints(states)

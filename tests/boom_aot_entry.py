@@ -1048,6 +1048,62 @@ class NestedMethodFactories(unittest.TestCase):
             with patch.dict(record, edits):
                 self.assertFalse(FACTORIES.nested_calls(self.dispatch, self.work))
 
+    def test_nested_sites_must_exactly_cover_the_remaining_implementation_imports(self):
+        factory = P.B._load('boom-aot-factory-demand')
+        self.work.update(P.B.FLAGS)
+        self.expansion.update(classes=None, factories=None, proposal=None)
+        batch = dict(status='method_dependencies_paired', checkpoint='checkpoint', expansion=self.expansion)
+        with patch.object(factory, 'read', side_effect=self.refs.__getitem__):
+            self.assertTrue(factory.ready(batch))
+            self.assertEqual(factory.nested_sites(self.expansion), {self.label: self.site})
+            for value, edits in ((self.dispatch, dict(receiver_pruning=True)),
+                                 (self.work, dict(required_initializers=[21])),
+                                 (self.work, dict(required_class_states=[{}])),
+                                 (self.work, dict(linked=True)), (self.site, dict(string_concat=True)),
+                                 (self.expansion, dict(boundary=[32])),
+                                 (self.closure, dict(absent_imports=[self.label, 'boom_m16'])),
+                                 (self.closure, dict(diagnostic_imports=['boom_m17']))):
+                with patch.dict(value, edits):
+                    self.assertFalse(factory.ready(batch))
+            with patch.dict(self.expansion, closure=dict(self.closure, retire=['other'])):
+                self.assertFalse(factory.ready(batch))
+
+    def test_observed_and_nested_bindings_are_unique_and_callers_are_in_the_batch(self):
+        factory = P.B._load('boom-aot-factory-demand')
+        self.work.update(P.B.FLAGS)
+        outer = 'boom_batch_call_2_5_186'
+        group = dict(records=[self.record, dict(contract=dict(binding_label=outer))])
+        batch = dict(expansion=self.expansion)
+        with patch.object(factory, 'read', side_effect=self.refs.__getitem__), \
+                patch.object(factory.G.CAP.PROFILE, 'instructions', return_value=[dict(method=10, pc=8)]), \
+                patch.object(factory.G.CAP, 'domain', return_value=True):
+            self.assertEqual(factory.confirm_nested(group, outer, batch, {10}), {self.label})
+            with self.assertRaisesRegex(ValueError, 'nested factory caller'):
+                factory.confirm_nested(group, outer, batch, {11})
+            for records in ([self.record], group['records'] * 2, group['records'][1:] * 2):
+                with self.assertRaisesRegex(ValueError, 'dependency set'):
+                    factory.confirm_nested(dict(records=records), outer, batch, {10})
+            with self.assertRaisesRegex(ValueError, 'dependency set'):
+                factory.confirm_nested(group, self.label, batch, {10})
+            with patch.dict(self.site, target=15), self.assertRaisesRegex(ValueError, 'original Lambda'):
+                factory.confirm_nested(group, outer, batch, {10})
+
+    def test_nested_and_observed_classes_use_consecutive_identifiers(self):
+        next_record = dict(self.record, type_id=9, class_id=9, methods=[dict(id=n) for n in range(34, 37)],
+                           layout=dict(fields=[]), contract=dict(self.record['contract'], captures=[]))
+        group = dict(records=[self.record, next_record],
+                     capacities=dict(type_capacity=10, method_capacity=37, field_capacity=6))
+        cap = self.module.G.CAP
+        with patch.object(self.module, 'checked', return_value=SimpleNamespace(read_bytes=lambda: b'code')), \
+                patch.object(cap.PROFILE, 'generated_class', return_value=b'code'), \
+                patch.object(cap, 'domain', return_value=True):
+            self.module.check_appended(self.prior, group)
+            for update in (dict(class_id=8), dict(methods=self.record['methods']), dict(layout=self.record['layout'])):
+                with patch.dict(next_record, update), self.assertRaisesRegex(ValueError, 'declaration or ID'):
+                    self.module.check_appended(self.prior, group)
+            with patch.dict(group['capacities'], field_capacity=7), self.assertRaisesRegex(ValueError, 'capacities'):
+                self.module.check_appended(self.prior, group)
+
     def test_append_only_after_all_installed_ids(self):
         cap = self.module.G.CAP
         with patch.object(self.module, 'read', side_effect=self.refs.__getitem__), \
@@ -1409,6 +1465,27 @@ class InstalledFactory(unittest.TestCase):
                 producer.origins(plan, foreign, dict(diagnostic, DWORDs=foreign))
             with self.assertRaisesRegex(ValueError, 'outside the original'):
                 producer.origins(plan, words, dict(diagnostic, row=31))
+
+    def test_observed_binding_follows_nested_constants_in_the_same_factory_group(self):
+        outer, inner = 'outer', 'inner'
+        ctor = dict(original_member=dict(method=9))
+        target = dict(original_member=dict(method=43), entry_sha256='entry', body_sha256='body')
+        expected = dict(plan=dict(binding_label=outer), callers=[dict(method=12)], target=target)
+        observed = dict(contract=expected['plan'], methods=[{}, {}, dict(code_sha256='sam')],
+                        object_constructor=ctor['original_member'])
+        proof = dict(target_original_normal_entry='boom_m43', invocation_opcode=184, actual_SAM_Code_sha256='sam')
+        group = dict(records=[dict(contract=dict(binding_label=inner)), observed],
+                     selected_callers=[dict(binding=inner), dict(binding=outer, instructions=expected['callers'])],
+                     targets=[dict(binding=inner), dict(binding=outer, original_targets=[ctor, target])],
+                     renderer=dict(backend_proofs=[dict(proof, invocation_opcode=185), proof]), guards=dict(sites=6))
+        self.assertEqual(self.producer.confirm(group, expected, nested={inner}), outer)
+        for labels in (set(), {'wrong'}, {outer}):
+            with self.assertRaisesRegex(ValueError, 'factory bindings'):
+                self.producer.confirm(group, expected, nested=labels)
+        for update in (dict(targets=list(reversed(group['targets']))), dict(guards=dict(sites=3)),
+                       dict(renderer=dict(backend_proofs=[proof]))):
+            with self.assertRaisesRegex(ValueError, 'Different generated'):
+                self.producer.confirm(dict(group, **update), expected, nested={inner})
 
     def test_generated_target_and_object_constructor_are_distinct_proofs(self):
         label = 'boom_batch_call_12_7_186'

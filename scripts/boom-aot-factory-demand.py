@@ -33,12 +33,39 @@ def bind(files, words, diagnostic):
     return plan
 
 
+def nested_sites(expansion):
+    """Only the exact nested metafactory imports may be resolved by the same group."""
+    if expansion['closure']['all_imports_resolved'] or not expansion.get('adapters'):
+        return {}
+    dispatch = read(expansion['adapters'])
+    implicit = read(dispatch['implicit'])
+    labels = G.nested_calls(dispatch, implicit)
+    if (dispatch['closure'] != expansion['closure'] or not labels
+            or any(r[key] for r in (dispatch, implicit) for key in B.FLAGS)):
+        return {}
+    return {label: implicit['dynamic']['sites'][label] for label in sorted(labels)}
+
+
+def confirm_nested(group, observed, batch, ids):
+    """Keep the process diagnostic distinct from the implementation's internal calls."""
+    sites = nested_sites(batch['expansion'])
+    plans = {r['contract']['binding_label']: r['contract'] for r in group['records']}
+    require(len(plans) == len(group['records']) == 1 + len(sites)
+            and observed not in sites and set(plans) == {observed, *sites}, 'Different factory dependency set')
+    for label, site in sites.items():
+        plan = plans[label]
+        G.original_calls(label, site, plan)
+        require(G.CAP.domain(plan) and {row['caller'] for row in site['positions']} <= ids,
+                'Unrelated nested factory caller')
+    return set(sites)
+
+
 def ready(result):
     expansion = result.get('expansion') or {}
     return (result['status'] == 'method_dependencies_paired' and result.get('checkpoint') is not None
             and expansion.get('reason') == 'no_new_methods' and not expansion['boundary']
             and not expansion['classes'] and not expansion['factories'] and not expansion['proposal']
-            and expansion['closure']['all_imports_resolved'])
+            and (expansion['closure']['all_imports_resolved'] or bool(nested_sites(expansion))))
 
 
 def extend(files, inventory, build, selected, batch):
@@ -54,7 +81,16 @@ def extend(files, inventory, build, selected, batch):
     methods = [m for result, _ in groups for m in result['original_methods']]
     units = [u for _, machine in groups for u in machine['units']]
     dispatch = read(batch['expansion']['adapters'])
-    targets = P.ordinary_batch(dispatch, read(dispatch['implicit']), methods, units)
+    nested = nested_sites(batch['expansion'])
+    if nested:
+        targets = {m['UID'] for m in methods}
+        require(len(targets) == len(methods) == len(units)
+                and targets == {u['UID'] for u in units} and all(u['complete_COFF_equal'] for u in units)
+                and {f'boom_m{uid}' for uid in targets} >= set(dispatch['closure']['retire'])
+                and {n for u in units for n in u['imports'] if n in nested} == set(nested),
+                'Different nested factory object coverage')
+    else:
+        targets = P.ordinary_batch(dispatch, read(dispatch['implicit']), methods, units)
     require(batch['method'] in targets and not any(r['failed_methods'] for r, _ in groups)
             and dispatch['closure'] == batch['expansion']['closure']
             and (dispatch['status'] == 'no_dispatch' or dispatch['selection'] == build['demand_audit']),
@@ -110,8 +146,19 @@ def prepare(folder, receipt, build, owners, runtime, words, text):
             source = Q.source(files, selected, words, diagnostic)
             if 'deferred' in source:
                 return source
-            group = G.emit(folder, files, context, selected, [(words[2], words[4])], ml)
-            require(Q.confirm(group, source) == label, 'Different implementation after translation')
+            coordinates = [(words[2], words[4])]
+            sites = nested_sites(request['expansion']) if batch else {}
+            if sites:
+                extra, pending = G.classify(files, selected, set(sites), sites)
+                if pending:
+                    return dict(deferred='unsupported_nested_factory', pending=pending, methods=batch)
+                coordinates.extend(extra)
+            group = G.emit(folder, files, context, selected, coordinates, ml)
+            if sites:
+                state = read(request['checkpoint'])
+                ids = {u['UID'] for ref in state['groups'] for u in read(ref)['units']}
+                confirm_nested(group, label, request, ids)
+            require(Q.confirm(group, source, nested=sites) == label, 'Different implementation after translation')
     finally:
         files.close()
     return write(folder / 'verification.json', dict(verified=True, observation=receipt, assembler=ml,

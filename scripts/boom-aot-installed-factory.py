@@ -84,20 +84,26 @@ def trace(folder, build, demand, directories, group, ml):
     return dict(previous_trace=assembly, delta=delta, unit=unit, symbols=D.trace_symbols(unit, records))
 
 
-def confirm(group, expected):
-    record, = group['records']
-    caller, = group['selected_callers']
-    binding, = group['targets']
-    constructor, target = binding['original_targets']
-    proof, = group['renderer']['backend_proofs']
+def confirm(group, expected, *, nested=()):
     label = expected['plan']['binding_label']
+    labels = [r['contract']['binding_label'] for r in group['records']]
+    proofs = group['renderer']['backend_proofs']
+    require(label not in nested and set(labels) == {label, *nested}
+            and len(labels) == len(nested) + 1 == len(proofs)
+            and [c['binding'] for c in group['selected_callers']] == labels
+            and [t['binding'] for t in group['targets']] == labels,
+            'Different generated factory bindings')
+    index = labels.index(label)
+    record, caller = group['records'][index], group['selected_callers'][index]
+    binding, proof = group['targets'][index], proofs[index]
+    constructor, target = binding['original_targets']
     member = target['original_member']
     require(record['contract'] == expected['plan'] and caller['binding'] == label == binding['binding']
             and caller['instructions'] == expected['callers'] and constructor['original_member'] == record['object_constructor']
             and all(target[k] == expected['target'][k] for k in ('original_member', 'entry_sha256', 'body_sha256'))
             and proof['target_original_normal_entry'] == f"boom_m{member['method']}"
             and proof['invocation_opcode'] == 184 and proof['actual_SAM_Code_sha256'] == record['methods'][-1]['code_sha256']
-            and group['guards']['sites'] == len(record['methods']) == 3,
+            and len(record['methods']) == 3 and group['guards']['sites'] == 3 * len(labels),
             'Different generated factory or implementation')
     return label
 
