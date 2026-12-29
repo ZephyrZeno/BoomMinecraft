@@ -659,6 +659,74 @@ class CumulativeLaunch(unittest.TestCase):
             load.return_value.link.assert_called_once_with('origin', ref, Path('entry/cumulative-image'))
 
 
+class NestedMethodFactories(unittest.TestCase):
+    module = P.B._load('boom-aot-cumulative')
+
+    def setUp(self):
+        self.label = 'boom_batch_call_2_4_186'
+        self.site = dict(class_id=2, constant=4, target=12, implementation=dict(reference_kind=9),
+                         positions=[dict(caller=10, PC=8)])
+        self.call = dict(label=self.label, identity=dict(opcode=186, caller_class=2, constant=4), callers=[10],
+                         positions=[dict(caller=10, PC=8)])
+        self.closure = dict(absent_imports=[self.label], diagnostic_imports=[], all_imports_resolved=False)
+        self.dispatch = dict(implicit='work', status='dispatch_paired', receiver_pruning=False,
+                             deferred_calls=[self.call], closure=self.closure, **P.B.FLAGS)
+        self.work = dict(required_class_states=[], required_initializers=[], dynamic=dict(sites={self.label: self.site}))
+        plan = dict(binding_label=self.label, host=dict(class_id=2), constant=4, captures=['Lp/X;'],
+                    implementation=self.site['implementation'], implementation_member=dict(method=12))
+        self.record = dict(type_id=8, class_id=8, contract=plan, class_file='blob',
+                           layout=dict(fields=[dict(id=5)]), methods=[dict(id=n) for n in range(31, 34)])
+        self.group = dict(records=[self.record], mirror_index='mirror',
+                          capacities=dict(type_capacity=9, method_capacity=34, field_capacity=6))
+        self.prior = dict(records=[], mirror_index='mirror',
+                          capacities=dict(type_capacity=8, method_capacity=31, field_capacity=5))
+        self.expansion = dict(reason='no_new_methods', boundary=[], adapters='adapter',
+                              nested_factories='new', closure=self.closure)
+        self.refs = dict(adapter=self.dispatch, work=self.work, new=dict(dispatch='adapter', group=self.group, **P.B.FLAGS))
+
+    def test_all_missing_calls_must_belong_to_the_original_sites(self):
+        self.assertEqual(FACTORIES.nested_calls(self.dispatch, self.work), {self.label})
+        for record, edits in ((self.dispatch, dict(receiver_pruning=True)),
+                              (self.dispatch, dict(deferred_calls=[self.call, self.call])),
+                              (self.closure, dict(diagnostic_imports=['boom_m9'])),
+                              (self.closure, dict(absent_imports=[self.label, 'other'])),
+                              (self.work, dict(required_class_states=[1])),
+                              (self.work, dict(required_initializers=[2])),
+                              (self.call, dict(callers=[11])),
+                              (self.call, dict(positions=[dict(caller=10, PC=7)])),
+                              (self.call['identity'], dict(opcode=182)), (self.site, dict(string_concat=True))):
+            with patch.dict(record, edits):
+                self.assertFalse(FACTORIES.nested_calls(self.dispatch, self.work))
+
+    def test_append_only_after_all_installed_ids(self):
+        cap = self.module.G.CAP
+        with patch.object(self.module, 'read', side_effect=self.refs.__getitem__), \
+                patch.object(self.module, 'checked', return_value=SimpleNamespace(read_bytes=lambda: b'code')), \
+                patch.object(cap.PROFILE, 'generated_class', return_value=b'code'), \
+                patch.object(cap.PROFILE, 'instructions', return_value=[dict(method=10, pc=8)]), \
+                patch.object(cap, 'domain', return_value=True):
+            self.assertEqual(self.module.nested_group(self.expansion, self.prior, {10}), self.group)
+            self.assertRaises(ValueError, self.module.nested_group, self.expansion, self.prior, {11})
+            for record, edits in ((self.group, dict(mirror_index='other')), (self.record, dict(type_id=7)),
+                                  (self.record['methods'][1], dict(id=34)), (self.record['layout']['fields'][0], dict(id=6)),
+                                  (self.group['capacities'], dict(method_capacity=37)),
+                                  (self.expansion, dict(boundary=[1])), (self.refs['new'], dict(dispatch='elsewhere')),
+                                  (self.prior, dict(records=[self.record]))):
+                with patch.dict(record, edits):
+                    self.assertRaises(ValueError, self.module.nested_group, self.expansion, self.prior, {10})
+
+    def test_retain_deferred_abstract_call_without_original_dispatch(self):
+        raw = SimpleNamespace(symbol=lambda i: dict(InvokeDynamic=dict(name='apply',
+                                                                      descriptor='(Lp/X;)Ljava/util/function/IntFunction;')))
+        sources = SimpleNamespace(classes=[{}, {}, {}], raw=lambda host: raw)
+        self.site.update(deferred='no-original-code',
+                         implementation=dict(reference_kind=9, interface=True, descriptor='(I)Ljava/lang/Object;'))
+        missing = FACTORIES.CAP.PUBLIC.A.MissingDispatch
+        with patch.object(FACTORIES.CAP, 'site', side_effect=missing('missing table')):
+            self.assertEqual(FACTORIES.classify(sources, {}, [self.label], self.work['dynamic']['sites']),
+                             ([], {self.label: 'missing table'}))
+
+
 class RecordClassReplay(unittest.TestCase):
     module = P.B._load('boom-aot-cumulative')
 

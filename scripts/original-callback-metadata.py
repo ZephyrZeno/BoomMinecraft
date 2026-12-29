@@ -101,7 +101,7 @@ def _supported(plan):
     if kind == 7:
         return CAPTURED.bound_private(plan)
     if kind == 9:
-        return _interface(plan) or CAPTURED.private_interface(plan)
+        return _interface(plan) or CAPTURED.private_interface(plan) or CAPTURED.BOUND_INT.domain(plan)
     if kind == 5 and (CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan)
                       or CAPTURED.SCALAR.F.domain(plan) or _unbound_private_action(plan)):
         return True
@@ -223,6 +223,7 @@ def check_bindings(record, bindings, normal):
                 and wrapper['class_id'] in original.get(CAPTURED.GETTER.LONG, ()), 'Different Long class binding')
     virtual = getter or CAPTURED.public_getter(plan) or CAPTURED.public_comparator(plan) or CAPTURED.INTEGER.virtual(plan)
     private_scalar = CAPTURED.SCALAR.F.domain(plan)
+    interface_int = CAPTURED.BOUND_INT.domain(plan)
     array_lookup = M.STATIC.F.OLD.F.array_int_function(plan)
     if M.STATIC.F.OLD.F.reference_int_function(plan) and plan['captures']:
         return CONSUMERS.check_bindings(record, bindings, normal)
@@ -242,7 +243,7 @@ def check_bindings(record, bindings, normal):
     # A private receiver can capture an int between two references. Only the
     # reference positions contribute constraints in the declaring loader.
     bound_int = 'I' in plan['captures'] and CAPTURED.bound_function_or_action(plan)
-    if (integer or unboxing or int_constructor or to_int or virtual or private_scalar or factory or bound_int
+    if (integer or unboxing or int_constructor or to_int or virtual or private_scalar or factory or bound_int or interface_int
             or M.STATIC.F.exact_predicate(plan) or M.STATIC.F.exact_callback(plan)):
         scalars = set(plan['captures'] + plan['sam_arguments'] + [plan['sam_result']]) & {'D', 'I', 'J', 'Z'}
         if integer:
@@ -268,7 +269,8 @@ def check_bindings(record, bindings, normal):
     unbound = _unbound_private_action(plan)
     instance = virtual or unbound or private_scalar or plan['implementation']['reference_kind'] in (7, 9)
     if instance:
-        receiver = plan['implementation_arguments'][0] if virtual or unbound else plan['captures'][0]
+        # A captured subtype may implement the interface that declares the indexed operation.
+        receiver = plan['implementation_arguments'][0] if virtual or unbound or interface_int else plan['captures'][0]
         owner = plan['implementation_member']['class_id']
         require(types.get(receiver) == owner, 'Receiver differs from its declaring class')
     constructor = plan['implementation']['reference_kind'] == 8
@@ -280,7 +282,7 @@ def check_bindings(record, bindings, normal):
         # The original resolver emits one constraint per reference position.
         # The same type can appear more than once.
         descriptors = list(plan['implementation_arguments'])
-        if factory or private_scalar or integer or unboxing or int_constructor or bound_int:
+        if factory or private_scalar or integer or unboxing or int_constructor or bound_int or interface_int:
             descriptors = [t for t in descriptors if M.C.reference(t)]
         if M.C.reference(plan['implementation_result']):
             descriptors.append(plan['implementation_result'])

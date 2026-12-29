@@ -1203,6 +1203,67 @@ class CapturedStaticArguments(unittest.TestCase):
                     METADATA.check_bindings(bad, {}, {})
 
 
+class BoundIntFunction(unittest.TestCase):
+    def setUp(self):
+        p = self.plan = interface_plan()
+        owner, receiver, descriptor = 'Ljava/util/List;', 'Lp/Items;', '(I)' + OBJECT
+        p.update(rule=FACTORIES.BOUND_INT.RULE, captures=[receiver], implementation_arguments=[owner, 'I'],
+                 interface=dict(name='java/util/function/IntFunction'), sam_name='apply',
+                 factory_descriptor='(' + receiver + ')Ljava/util/function/IntFunction;',
+                 sam_arguments=['I'], instantiated_arguments=['I'], sam_descriptor=descriptor,
+                 instantiated_descriptor=descriptor, sam_result=OBJECT, instantiated_result=OBJECT,
+                 implementation_result=OBJECT)
+        for key in ('implementation', 'implementation_member'):
+            p[key].update(owner='java/util/List', name='get', descriptor=descriptor)
+        p['invocation'].update(declared_arguments=['I'], effective_arguments=[owner, 'I'])
+
+    def test_captured_subtype_uses_int_local_and_interface_call(self):
+        self.assertTrue(FACTORIES.BOUND_INT.domain(self.plan))
+        self.assertTrue(METADATA._supported(self.plan))
+        self.assertFalse(FACTORIES.interface(self.plan))
+        blob = FACTORIES.PROFILE.generated_class(self.plan)
+        ops = operations(blob)
+        self.assertEqual([o['opcode'] for o in ops], [42, 180, 21, 185, 176])
+        self.assertEqual(ops[2]['operand']['Local'], 1)
+        self.assertEqual(ops[3]['operand']['Interface']['count'], 2)
+        self.assertEqual(ops[3]['pc'], 6)
+        self.assertTrue(FACTORIES.PROFILE.semantics(blob, self.plan)['verified'])
+
+    def test_reject_reference_load_or_different_index(self):
+        blob = FACTORIES.PROFILE.generated_class(self.plan)
+        for replacement in (b'\x19\x01\xb9', b'\x15\x00\xb9'):
+            changed = blob.replace(b'\x15\x01\xb9', replacement)
+            self.assertNotEqual(changed, blob)
+            with self.assertRaises(ValueError):
+                FACTORIES.PROFILE.semantics(changed, self.plan)
+
+    def test_only_accept_exact_sam_and_abstract_interface(self):
+        for key, value in (('captures', []), ('captures', ['I']), ('sam_arguments', [OBJECT]),
+                           ('instantiated_arguments', ['J']), ('implementation_arguments', [SET, 'I']),
+                           ('sam_result', 'I'), ('private_access', {}), ('rule', 'other')):
+            self.assertFalse(FACTORIES.BOUND_INT.domain(dict(self.plan, **{key: value})))
+        for key, change in (('implementation', dict(interface=False)), ('implementation', dict(reference_kind=5)),
+                            ('implementation_member', dict(access=1)), ('implementation_member', dict(access=0x409)),
+                            ('implementation_member', dict(code_sha256='a' * 64)),
+                            ('invocation', dict(receiver_source='SAM0')), ('invocation', dict(opcode=182)),
+                            ('ordinary_target', dict(CallerSensitive=True))):
+            with patch.dict(self.plan[key], change):
+                self.assertFalse(FACTORIES.BOUND_INT.domain(self.plan))
+
+    def test_require_complete_original_dispatch(self):
+        route = dict(kind='ordinary-original-dispatch', label='table', direct_declaration_body=False,
+                     declaring_owner_initialized=False, source_table_and_constraints_replayed=True,
+                     receiver_checked_by_original_dispatch=True)
+        with patch.object(FACTORIES.INT_INTERFACE, 'binding', return_value=route):
+            selection = dict(dispatch_rows_pruned=False)
+            self.assertEqual(FACTORIES.route(None, self.plan, selection, {'table'}), route)
+            for pruned, symbols in ((True, {'table'}), (False, {'boom_m15'})):
+                with self.assertRaises(ValueError):
+                    FACTORIES.route(None, self.plan, dict(dispatch_rows_pruned=pruned), symbols)
+            with patch.dict(route, direct_declaration_body=True), self.assertRaises(ValueError):
+                FACTORIES.route(None, self.plan, selection, {'table'})
+
+
 class CapturedInterface(unittest.TestCase):
     def test_preserve_dispatch_and_discard_boolean(self):
         p = interface_plan()

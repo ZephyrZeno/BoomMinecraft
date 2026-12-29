@@ -130,11 +130,48 @@ def class_batch(expansion):
             and dispatch['status'] in ('dispatch_paired', 'no_dispatch') and closure == expansion['closure'])
 
 
+def nested_group(expansion, prior, ids):
+    """Check the new caller positions and preserve every existing type, method and field ID."""
+    addition = read(expansion['nested_factories'])
+    dispatch = read(expansion['adapters'])
+    evidence = read(dispatch['implicit'])
+    labels = G.nested_calls(dispatch, evidence)
+    group = addition['group']
+    records = group['records']
+    require(expansion['reason'] == 'no_new_methods' and not expansion['boundary']
+            and not expansion.get('classes') and not expansion.get('factories') and not expansion.get('proposal')
+            and expansion['closure'] == dispatch['closure'] and addition['dispatch'] == expansion['adapters']
+            and not any(addition[k] for k in B.FLAGS) and not any(dispatch[k] for k in B.FLAGS)
+            and labels and len(records) == len(labels) and group['mirror_index'] == prior['mirror_index']
+            and {r['contract']['binding_label'] for r in records} == labels
+            and labels.isdisjoint(r['contract']['binding_label'] for r in prior['records']),
+            'Different nested factory coverage')
+    capacity = prior['capacities'].copy()
+    for record in records:
+        plan = record['contract']
+        label = plan['binding_label']
+        site = evidence['dynamic']['sites'][label]
+        G.original_calls(label, site, plan)
+        fields = record['layout']['fields']
+        require(G.CAP.domain(plan) and {p['caller'] for p in site['positions']} <= ids
+                and record['type_id'] == record['class_id'] == capacity['type_capacity']
+                and [m['id'] for m in record['methods']] == [capacity['method_capacity'] + i for i in range(3)]
+                and [f['id'] for f in fields] == [capacity['field_capacity'] + i for i in range(len(plan['captures']))]
+                and checked(record['class_file']).read_bytes() == G.CAP.PROFILE.generated_class(plan),
+                'Different nested factory declaration or ID')
+        capacity['type_capacity'] += 1
+        capacity['method_capacity'] += 3
+        capacity['field_capacity'] += len(fields)
+    require(group['capacities'] == capacity, 'Different nested factory capacities')
+    return group
+
+
 def method_inputs(receipt, symbols):
     observation, latest = read(receipt), read(symbols)
     build = read(observation['actual_build'])
     audit, base, proposal, anchor, original, owners, surviving, text, removed, records = replay_base(build)
     words, expansion = latest['words'], latest['expansion']
+    nested = 'nested_factories' in expansion
     require(observation['verified'] and observation['natural_termination'] and not observation['timed_out']
             and observation['process_exit'] == 86 and observation['Main_stages'] == [1, 1, 0]
             and observation['first_diagnostic_row'] == observation['main_source_row'] == words[0]
@@ -143,8 +180,8 @@ def method_inputs(receipt, symbols):
             and latest['inputs'] == base['inputs'] and latest['inventory'] == base['inventory']
             and latest['inventory'] == read(build['translation'])['inventory']
             and latest['bank'] == surviving['object'] and latest['method'] == D.requested_method(words)[1]
-            and F.ordinary_stop(dict(main=words[0]), text) == words and class_batch(expansion),
-            'Unrelated class storage request')
+            and F.ordinary_stop(dict(main=words[0]), text) == words and (nested or class_batch(expansion)),
+            'Unrelated method batch')
     dispatch = read(expansion['adapters'])
     active = C.method_origin(build)
     require(dispatch['status'] == 'no_dispatch' or dispatch['selection'] == active['demand_audit']
@@ -161,12 +198,15 @@ def method_inputs(receipt, symbols):
     removed.append([dict(removed_exports=labels + thunks)])
     additions = dispatch_union(read(original['dispatch'])['plan']['additions'],
                                dispatch.get('plan', {}).get('additions', {}))
-    replay = dict(groups=[original['group']], observed=P.observed_factories(original), record_adapters=records)
+    groups = [original['group']]
+    if nested:
+        groups.append(nested_group(expansion, groups[0], ids))
+    replay = dict(groups=groups, observed=P.observed_factories(original), record_adapters=records)
     history = dict(observation=receipt, method_batch=symbols, previous=audit['feedback'],
                    checkpoints=[base['checkpoint'], latest['checkpoint']])
     return dict(base=base, anchor=anchor, banks={unit['object']['path']: k for k, unit in owners.items()},
                 dispatch=additions, replay=replay, combined=merge_checkpoints(states), history=history,
-                removed=retired(*removed), capacity=original['group']['capacities'])
+                removed=retired(*removed), capacity=groups[-1]['capacities'])
 
 
 def inputs(receipt, symbols):

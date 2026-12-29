@@ -28,6 +28,8 @@ OWN_ASM = _load('normal-lambda-private-interface-assembly')
 CTOR = _load('normal-lambda-reference-constructor-assembly')
 INTEGER = _load('original-integer-function-assembly')
 GETTER = _load('original-unbound-getters')
+BOUND_INT = _load('original-bound-int-function')
+INT_INTERFACE = BOUND_INT.profile(I, M)
 require = M.require
 PROTOCOL = BASE.PROTOCOL
 
@@ -186,7 +188,8 @@ def public_comparator(plan):
 
 
 def public_instance(plan):
-    return INTEGER.virtual(plan) or interface(plan) or public_getter(plan) or public_comparator(plan)
+    return (INTEGER.virtual(plan) or interface(plan) or public_getter(plan) or public_comparator(plan)
+            or BOUND_INT.domain(plan))
 
 
 def bound_comparator(plan):
@@ -370,6 +373,9 @@ BOUND_PRIVATE = BASE.F.PROFILE.PRIVATE
 
 
 def _runtime(plan):
+    if plan.get('rule') == BOUND_INT.RULE:
+        require(BOUND_INT.domain(plan), 'Invalid interface IntFunction')
+        return INT_INTERFACE
     if plan.get('rule') == GETTER.RULE:
         require(GETTER.domain(plan), 'Invalid virtual getter')
         return GETTER
@@ -442,6 +448,8 @@ def site(sources, host, constant):
         require(public_getter(plan) or public_comparator(plan), 'Unsupported public virtual callback')
         return plan
     if kind == 9:
+        if BOUND_INT.candidate(raw.symbol(constant)['InvokeDynamic'], handle):
+            return INT_INTERFACE.F.site(sources, host, constant)
         plan = I.F.site(sources, host, constant)
         require(interface(plan), 'Expected a public captured interface receiver')
         return plan
@@ -454,7 +462,8 @@ def route(sources, plan, selection, available):
             'Expected complete public instance dispatch')
     if INTEGER.virtual(plan):
         return INTEGER.binding(sources, plan, selection, available)
-    binding = PUBLIC.binding(sources, plan, selection, available)
+    backend = INT_INTERFACE if BOUND_INT.domain(plan) else PUBLIC
+    binding = backend.binding(sources, plan, selection, available)
     if binding['kind'] == 'source-final-normal-entry':
         require((public_getter(plan) or public_comparator(plan)) and binding['label'] in available
                 and binding['normal_entry_not_body'] and (binding['final_owner'] or binding['final_member']),
@@ -518,7 +527,8 @@ def _body(record, sources, selection, available):
         M.selected_member(record['contract']['implementation_member'], selection, available)
         return OWN_ASM.body(record, sources)
     binding = route(sources, record['contract'], selection, available)
-    return PUBLIC.body(record, sources, binding, selection=selection, available_symbols=available)
+    backend = INT_INTERFACE if BOUND_INT.domain(record['contract']) else PUBLIC
+    return backend.body(record, sources, binding, selection=selection, available_symbols=available)
 
 
 def _counts(records):
@@ -547,6 +557,7 @@ def _counts(records):
                'unbound_comparator_REF5' if public_comparator(record['contract']) else
                'bound_virtual_REF5' if public_getter(record['contract']) and record['contract']['captures'] else
                'unbound_virtual_REF5' if public_getter(record['contract']) else
+               'bound_int_function_REF9' if runtime is INT_INTERFACE else
                'bound_interface_REF9' if runtime is INSTANCE else
                'own_private_REF5' if runtime is M.PRIVATE else 'typed_static'] += 1
     return dict(counts)
@@ -576,11 +587,11 @@ def _profile():
         ("selected_member(plan['implementation_member'], selection, available_symbols)",
          "_target(sources, plan, selection, available_symbols)"),
         ("if _runtime(g['contract']) is PRIVATE:",
-         "if _runtime(g['contract']) in (INSTANCE, PRIVATE_INTERFACE, BOUND_PRIVATE, SCALAR, CTOR.R, INTEGER.F, GETTER):\n"
+         "if _runtime(g['contract']) in (INSTANCE, INT_INTERFACE, PRIVATE_INTERFACE, BOUND_PRIVATE, SCALAR, CTOR.R, INTEGER.F, GETTER):\n"
          "            return _body(g, inputs, selection, available_symbols)\n"
          "        if _runtime(g['contract']) is PRIVATE:")
     ], dict(INSTANCE=INSTANCE, PRIVATE_INTERFACE=PRIVATE_INTERFACE, BOUND_PRIVATE=BOUND_PRIVATE, SCALAR=SCALAR, CTOR=CTOR,
-            GETTER=GETTER,
+            GETTER=GETTER, INT_INTERFACE=INT_INTERFACE,
             INTEGER=INTEGER, _target=_target, _body=_body))
     api._members = M.clone(M.STATIC._members, PROFILE=SimpleNamespace(domain=domain),
                            member_layout=api.member_layout,
@@ -617,7 +628,7 @@ def replay_factory(sources, selection, record, blob, unit):
     elif public_instance(plan):
         binding = target['dispatch']
         label = binding['label']
-        body, _ = PUBLIC.body(record, sources, binding, selection=selection, available_symbols=available)
+        body, _ = _body(record, sources, selection, available)
     else:
         label = 'boom_m' + str(plan['implementation_member']['method'])
         if bound_private(plan) or private_interface(plan) or _runtime(plan) in (CTOR.R, SCALAR):

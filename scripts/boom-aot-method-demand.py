@@ -291,6 +291,12 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
     result = dict(steps=steps, batches=batches, adapters=ref, boundary=boundary, reason=reason, classes=classes,
                   methods=len(units), closure=closure, factories=factories, proposal=proposal, **B.FLAGS)
     if (installed_banks and reason == 'no_new_methods' and not classes and not factories
+            and dispatch['deferred_calls']):
+        generator = B._load('boom-aot-demand-factories')
+        nested = generator.project_nested(output / 'nested', sources, context, methods, units, ref)
+        if nested:
+            result['nested_factories'] = nested
+    if (installed_banks and reason == 'no_new_methods' and not classes and not factories
             and not dispatch['deferred_calls'] and closure['all_imports_resolved']):
         linker = B._load('boom-aot-demand-link')
         result['ordinary_symbols'] = linker.prepare_ordinary(output / 'ordinary', build, sources, methods, units,

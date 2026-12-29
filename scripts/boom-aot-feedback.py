@@ -378,7 +378,8 @@ def analyze(receipt, output):
                                                                       dict(result, observation=receipt))
             return result
         if not proposal or 'path' not in proposal:
-            if expansion.get('classes') and B._load('boom-aot-cumulative').class_batch(expansion):
+            if (expansion.get('nested_factories')
+                    or expansion.get('classes') and B._load('boom-aot-cumulative').class_batch(expansion)):
                 return register_cumulative(output, receipt, result)
             return result
         return register_demand(output, receipt, result)

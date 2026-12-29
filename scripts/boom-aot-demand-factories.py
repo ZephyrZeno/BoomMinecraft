@@ -56,18 +56,25 @@ def classify(sources, selection, pending, sites):
     coordinates, deferred = [], {}
     for label in sorted(pending):
         site = sites[label]
-        if site.get('deferred') or 'target' not in site or site.get('string_concat'):
+        abstract = (site.get('deferred') == 'no-original-code' and 'target' in site
+                    and site.get('implementation', {}).get('reference_kind') == 9
+                    and CAP.BOUND_INT.candidate(sources.raw(sources.classes[site['class_id']]).symbol(
+                        site['constant'])['InvokeDynamic'], site['implementation']))
+        if (site.get('deferred') and not abstract) or 'target' not in site or site.get('string_concat'):
             deferred[label] = site.get('deferred', 'not_a_lambda_target')
             continue
         host = sources.classes[site['class_id']]
         try:
             plan = CAP.site(sources, host, site['constant'])
+            if abstract and not CAP.BOUND_INT.domain(plan):
+                deferred[label] = site['deferred']
+                continue
             original_calls(label, site, plan)
             CAP.PROFILE.selected_callers(sources, plan, selection)
             CAP._target(sources, plan, selection)
         except ValueError as error:
             # The source profiles are independently loaded modules with distinct Deferred classes.
-            if type(error).__name__ != 'Deferred':
+            if type(error).__name__ != 'Deferred' and not (abstract and type(error).__name__ == 'MissingDispatch'):
                 raise
             deferred[label] = str(error)
             continue
@@ -105,7 +112,7 @@ def mirrors_for(sources, coordinates):
     return mirrors
 
 
-def emit(output, sources, context, selection, coordinates, ml):
+def project_classes(output, sources, context, selection, coordinates):
     namespace, prefix = context[3:]
     mirrors = mirrors_for(sources, coordinates)
     result = CAP.propose(sources, namespace, selection, coordinates, mirrors,
@@ -118,7 +125,12 @@ def emit(output, sources, context, selection, coordinates, ml):
         cid = row['type_id']
         require(R.save_bytes(output / f'lambda-{cid}.class', blobs[cid]) == row['class_file'],
                 'Different generated Lambda bytes')
-    return assemble(output, sources, context, selection, ml, records, result['proposed_capacities'],
+    return result
+
+
+def emit(output, sources, context, selection, coordinates, ml):
+    result = project_classes(output, sources, context, selection, coordinates)
+    return assemble(output, sources, context, selection, ml, result['records'], result['proposed_capacities'],
                     result['selected_callers'], result['original_targets'])
 
 
@@ -142,6 +154,48 @@ def assemble(output, sources, context, selection, ml, records, capacities, calle
     checked(index)
     return dict(records=records, capacities=capacities, selected_callers=callers, targets=targets,
                 mirror_index=index, guards=guards, renderer=rendered, units=units)
+
+
+def nested_calls(dispatch, evidence):
+    """All missing symbols must be original factories in this method batch."""
+    closure = dispatch['closure']
+    calls = dispatch['deferred_calls']
+    labels = {row['label'] for row in calls}
+    if (not labels or len(labels) != len(calls) or dispatch.get('receiver_pruning')
+            or dispatch['status'] not in ('dispatch_paired', 'no_dispatch')
+            or evidence['required_class_states'] or evidence['required_initializers']
+            or closure['diagnostic_imports'] or closure['all_imports_resolved']
+            or sorted(labels) != sorted(closure['absent_imports'])
+            or not labels <= evidence['dynamic']['sites'].keys()):
+        return set()
+    for call in calls:
+        site = evidence['dynamic']['sites'][call['label']]
+        positions = [(p['caller'], p['PC']) for p in site['positions']]
+        if (call['identity']['opcode'] != 186 or site.get('string_concat') or 'target' not in site
+                or not positions or sorted(positions) != sorted((p['caller'], p['PC']) for p in call['positions'])
+                or sorted({uid for uid, _ in positions}) != call['callers']):
+            return set()
+    return labels
+
+
+def project_nested(folder, sources, context, methods, units, dispatch_ref):
+    """Allocate the new classes after the installed namespace, without linking a partial group."""
+    dispatch = read(dispatch_ref)
+    evidence = read(dispatch['implicit'])
+    labels = nested_calls(dispatch, evidence)
+    if not labels:
+        return None
+    selection = candidates(context[2], sources, methods, units, [], None, dispatch.get('plan', {'additions': {}}))
+    with sources.archive_scope():
+        sites = evidence['dynamic']['sites']
+        coordinates, deferred = classify(sources, selection, labels, sites)
+        if deferred:
+            return None
+        folder.mkdir()
+        result = project_classes(folder, sources, context, selection, coordinates)
+    group = dict(records=result['records'], capacities=result['proposed_capacities'],
+                 mirror_index=sources.summary['class_literals']['index'])
+    return B.write(folder / 'classes.json', dict(dispatch=dispatch_ref, group=group, **B.FLAGS))
 
 
 def regroup(output, sources, context, selection, coordinates, ml, replay):
