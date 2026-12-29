@@ -58,6 +58,20 @@ def exact_void_consumer(plan):
     return _exact_static(plan, captures, args, args, 'V')
 
 
+def _interface_int_target(plan):
+    """Qualify a private static lambda body in the interface that owns the factory."""
+    host = plan.get('host', {})
+    origin = host.get('origin', {})
+    member = plan.get('implementation_member', {})
+    return (plan.get('interface', {}).get('name') == 'java/util/function/ToIntFunction'
+            and plan.get('captures') == ['I'] and plan.get('sam_name') == 'applyAsInt'
+            and member.get('access') == 0x100a  # private static synthetic
+            and host.get('name') == member.get('owner')
+            and host.get('class_id') is not None and host['class_id'] == member.get('class_id')
+            and origin.get('sha256') == member.get('class_sha256')
+            and all(origin.get(k) and origin[k] == member.get(k) for k in ('loader', 'source_id')))
+
+
 def _exact_static(plan, captures, erased, instantiated, result, *, erased_result=None):
     """Check the complete signature again at the metadata and assembly boundaries."""
     target, member = plan.get('implementation', {}), plan.get('implementation_member', {})
@@ -76,7 +90,9 @@ def _exact_static(plan, captures, erased, instantiated, result, *, erased_result
             and plan.get('implementation_arguments') == captures + instantiated
             and plan.get('sam_result') == erased_result
             and plan.get('instantiated_result') == plan.get('implementation_result') == result
-            and target.get('reference_kind') == 6 and target.get('interface') is False
+            and target.get('reference_kind') == 6
+            and (target.get('interface') is False
+                 or (target.get('interface') is True and _interface_int_target(plan)))
             and target.get('descriptor') == member.get('descriptor') == full
             and all(target.get(k) is not None and target[k] == member.get(k) for k in ('owner', 'name'))
             and member.get('access', 0) & 0x508 == 8 and bool(member.get('code_sha256'))

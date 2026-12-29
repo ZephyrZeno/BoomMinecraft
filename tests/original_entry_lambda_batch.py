@@ -549,6 +549,42 @@ class LambdaEntry(unittest.TestCase):
         self.assertRaises(ValueError, self.inherited_plan, corrupt_table=True)
 
 
+class InterfaceIntCallback(unittest.TestCase):
+    def setUp(self):
+        self.host = dict(name='p/Callbacks', access=0x601)
+        self.symbol = dict(name='applyAsInt', descriptor='(I)Ljava/util/function/ToIntFunction;',
+                           bootstrap=dict(owner=M.STATIC.C.BOOTSTRAP), arguments=[1, 2, 3])
+        self.handle = dict(owner=self.host['name'], interface=True,
+                           descriptor='(ILp/State;)I')
+        self.raw = SimpleNamespace(cp=[None, (16, 0), (15, (6, 4)), (16, 0), (11, 0)],
+                                   member=lambda index: dict(self.handle))
+
+    def route(self):
+        with patch.object(M.STATIC.C, 'method_type', return_value='(Ljava/lang/Object;)I'):
+            return M.primitive_callback(self, self.host, self.raw, 7, self.symbol)
+
+    def test_static_interface_factory_replays_source_and_contract(self):
+        plan = object()
+        with patch.object(M.PRIMITIVE, 'site', return_value=plan) as site, \
+                patch.object(M.PRIMITIVE, 'verify_contract') as verify, \
+                patch.object(M.PRIMITIVE, 'exact_callback', return_value=True):
+            self.assertIs(self.route(), plan)
+        site.assert_called_once_with(self, self.host, 7)
+        verify.assert_called_once_with(self, plan)
+
+    def test_reject_other_interface_and_nonstatic_handle(self):
+        with patch.object(M.PRIMITIVE, 'site') as site:
+            self.handle['owner'] = 'p/Other'
+            self.assertIsNone(self.route())
+            self.handle['owner'] = self.host['name']
+            self.host['access'] = 1
+            self.assertIsNone(self.route())
+            self.host['access'] = 0x601
+            self.raw.cp[2] = (15, (9, 4))
+            self.assertIsNone(self.route())
+            site.assert_not_called()
+
+
 class StreamArrayCompanion(unittest.TestCase):
     def setUp(self):
         from original_array_int_function import ARRAY, ELEMENT, array_factory, object_mapper

@@ -458,6 +458,45 @@ class StaticPredicateAndSupplierTests(unittest.TestCase):
         _, ops = self.checked_class(p)
         self.assertEqual([op['opcode'] for op in ops], [42, 180, 25, 184, 172])
 
+    def interface_int_callback(self):
+        p = static_callback('ToIntFunction', 'applyAsInt', ['I'], 'I', argument=SET)
+        origin = dict(loader='app', source_id='app.jar')
+        p['host']['origin'] = dict(origin, sha256=p['implementation_member']['class_sha256'])
+        p['implementation_member'].update(origin)
+        p['implementation']['interface'] = True
+        return p
+
+    def test_interface_int_callback_retains_interface_methodref_and_static_call(self):
+        p = self.interface_int_callback()
+        raw, ops = self.checked_class(p)
+        self.assertEqual([op['opcode'] for op in ops], [42, 180, 25, 192, 184, 172])
+        index = ops[-2]['operand']['Constant']
+        self.assertEqual(raw.cp[index][0], 11)
+        self.assertTrue(raw.member(index)['interface'])
+        self.assertEqual(raw.member(index)['owner'], p['host']['name'])
+        self.assertEqual(ASSEMBLY.marshal_bounds(p)['SAM_target_cells'], 2)
+
+    def test_interface_int_callback_rejects_unrelated_owner_or_source(self):
+        p = self.interface_int_callback()
+        for change in (dict(class_id=14), dict(source_id='other.jar'), dict(loader='other'),
+                       dict(class_sha256='e' * 64), dict(access=0x1009), dict(access=0x1002)):
+            with self.subTest(change=change):
+                member = dict(p['implementation_member'], **change)
+                self.assertFalse(self.profile.exact_callback(dict(p, implementation_member=member)))
+        p['host']['name'] = 'p/Other'
+        self.assertFalse(self.profile.exact_callback(p))
+
+    def test_interface_int_callback_rejects_wrong_handle_and_other_sam(self):
+        p = self.interface_int_callback()
+        for kind in (5, 7, 9):
+            handle = dict(p['implementation'], reference_kind=kind)
+            self.assertFalse(self.profile.exact_callback(dict(p, implementation=handle)))
+        other = static_callback('Predicate', 'test', ['I'], 'Z', argument=SET)
+        other['host'] = p['host']
+        other['implementation']['interface'] = True
+        other['implementation_member'].update(loader='app', source_id='app.jar')
+        self.assertFalse(self.profile.exact_callback(other))
+
     def test_int_capture_to_int_function_requires_one_int_and_exact_signatures(self):
         for captures in ([], ['Z'], ['J'], [SET], ['I', 'I']):
             with self.subTest(captures=captures):

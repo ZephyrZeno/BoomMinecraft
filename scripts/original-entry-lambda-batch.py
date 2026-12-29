@@ -145,7 +145,12 @@ def primitive_callback(sources, host, raw, cp, symbol, *, void_only=False):
     else:
         return None
     handle = STATIC.C.handle(raw, args[1])
-    if handle['reference_kind'] != 6 or handle['interface'] or not handle['descriptor'].endswith(')' + result):
+    if handle['reference_kind'] != 6 or not handle['descriptor'].endswith(')' + result):
+        return None
+    # An interface Methodref can still be REF_invokeStatic. The source profile
+    # checks the declared access, declaring class and original class digest.
+    if handle['interface'] and not (check is PRIMITIVE.exact_callback
+                                    and host.get('access', 0) & 0x200 and handle['owner'] == host['name']):
         return None
     plan = PRIMITIVE.site(sources, host, cp)
     PRIMITIVE.verify_contract(sources, plan)
