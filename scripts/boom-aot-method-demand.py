@@ -3,6 +3,7 @@ from collections import deque
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+import shutil
 from pathlib import Path
 
 
@@ -34,27 +35,132 @@ def closure(blocked, uid, limit):
     return selected, boundary
 
 
-def requests(sources, wanted, cid):
-    found = {}
+def request_rows(sources, wanted, *, include_libraries=False):
+    """Only read pinned server inputs. Keep native, abstract and out-of-scope targets pending."""
+    found, skipped, paths = {}, {}, {}
     required = set(wanted)
+    require(len(required) == len(wanted) and all(type(n) is int and n >= 0 for n in required),
+            'Invalid or duplicate requested method')
     for cls in sources.classes:
-        if required.isdisjoint(cls['method_ids']):
+        keys = required.intersection(cls['method_ids'])
+        if not keys:
             continue
         origin = cls['origin']
+        source = origin['source_id']
+        library = source.startswith('server/libraries/') and source.endswith('.jar')
+        require(keys.isdisjoint(found) and keys.isdisjoint(skipped), 'Duplicated method ownership')
+        if origin.get('generated') or (source != B.SERVER and not (include_libraries and library)):
+            skipped.update({n: 'outside_server_inputs' for n in keys})
+            continue
+        require(source in sources.archive_records, 'Missing pinned server input')
+        paths[source] = sources.archive_records[source]
         blob = sources.files.read(cls)
-        require(origin['source_id'] == B.SERVER and sha256(blob).hexdigest() == origin['sha256'],
-                'Different server class in dependency walk')
+        require(sha256(blob).hexdigest() == origin['sha256'], 'Different class in dependency walk')
         raw = B.REPLAY.RAW.Source(blob)
         require(raw.name == cls['name'] and raw.access == cls['access'], 'Different original method owner')
         for uid, method in zip(cls['method_ids'], raw.methods, strict=True):
             if uid not in required:
                 continue
             code = raw.code(method)
-            require(code and uid not in found, 'Missing Code or repeated method definition')
+            require(uid not in found and uid not in skipped, 'Repeated method definition')
+            if method['access'] & 0x500:
+                require(not code, 'Unexpected native or abstract Code')
+                skipped[uid] = 'no_Java_Code'
+                continue
+            require(code, 'Missing original Code')
             found[uid] = dict(class_id=cls['id'], method_id=uid, name=method['name'], descriptor=method['descriptor'],
                               class_sha256=origin['sha256'], code_sha256=sha256(code['bytes']).hexdigest())
-    require(found.keys() == required and found[wanted[0]]['class_id'] == cid, 'Wrong registered method stop')
-    return [found[uid] for uid in wanted]
+    require(found.keys() | skipped.keys() == required, 'Missing method in original catalog')
+    return [found[uid] for uid in wanted if uid in found], skipped, paths
+
+
+def emit(output, session, ml, inventory, rows):
+    result = session.compile(rows)
+    replay, report = result['candidate'], read(artifact(result['report']))
+    require(report['input_fingerprint'] == inventory['input_fingerprint']
+            and report['ir_identity'] == inventory['ir_identity'], 'Mismatched compiler replay')
+    paired = None
+    if replay['original_methods']:
+        machine = B.ASM.assemble_prefetch(replay, [report], checked=checked, assembler=ml, work=output / 'objects',
+                                         known=set(), diagnostics=set(), artifact=artifact,
+                                         read_coff=B.OWNER.normalized_coff)
+        paired = machine['paired_candidates']
+    return replay, paired, [artifact(path) for path in result['files']]
+
+
+def providers(build, banks, units):
+    symbols = {name for unit in units for k in ('exports', 'imports') for name in unit[k]}
+    return B.active_providers(build, banks, symbols)
+
+
+def frontier(closure, attempted, budget):
+    """An unavailable or rejected target stays in the closure, without blocking unrelated work."""
+    remaining = set(closure['absent_imports']) | set(closure['diagnostic_imports'])
+    methods = sorted(int(m[1]) for name in remaining if (m := B.METHOD.fullmatch(name)))
+    require(len(remaining) == len(closure['absent_imports']) + len(closure['diagnostic_imports'])
+            and all(f'boom_m{uid}' in remaining for uid in methods), 'Conflicting or invalid method import')
+    available = [key for key in methods if key not in attempted]
+    limit = min(budget, REPLAY.MAX_REQUESTS)
+    return available[:limit], available[limit:]
+
+
+def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *, max_batches=8, budget=512):
+    """Recheck all accumulated callers against the installed image after each independent batch."""
+    require(type(max_batches) is int and max_batches > 0 and type(budget) is int and budget > 0,
+            'Invalid dispatch expansion limits')
+    adapters = B._load('boom-aot-demand-adapters')
+    methods, units = root['original_methods'].copy(), pairs['units'].copy()
+    attempted = {m['UID'] for m in methods}
+    batches, steps = [], []
+    context = adapters.context(build, inventory, sources, ml)
+    while True:
+        index = len(batches)
+        folder = output / f'dispatch-{index:03d}'
+        folder.mkdir()
+        if index:
+            known, stubs = providers(build, banks, units)
+            pairs = dict(B.ASM.classify(units, known, stubs), units=units)
+        dispatch = adapters.prepare(folder, build, sources, context, methods, pairs, banks, ml)
+        ref = B.write(folder / 'verification.json', dispatch)
+        closure = dispatch['closure']
+        steps.append(dict(adapters=ref, methods=len(units), pending=len(closure['absent_imports']),
+                          diagnostics=len(closure['diagnostic_imports'])))
+        print('method expansion', index, steps[-1]['methods'], 'pending', steps[-1]['pending'],
+              'diagnostics', steps[-1]['diagnostics'], flush=True)
+        wanted, boundary = frontier(closure, attempted, budget)
+        if not wanted:
+            reason = 'method_limit' if boundary else 'no_new_methods'
+            break
+        if index == max_batches:
+            boundary = wanted + boundary
+            reason = 'batch_limit'
+            break
+        if shutil.disk_usage(output).free < (1 << 30) + (256 << 20):
+            boundary = wanted + boundary
+            reason = 'disk_space'
+            break
+        path = output / f'targets-{index:03d}'
+        path.mkdir()
+        rows, skipped, archives = request_rows(sources, wanted, include_libraries=True)
+        record = dict(requested=wanted, requests=rows, archives=archives, adapters=ref,
+                      skipped={str(k): reason for k, reason in skipped.items()}, **B.FLAGS)
+        if rows:
+            replay, paired, artifacts = emit(path, session, ml, inventory, rows)
+            record.update(replay=replay, artifacts=artifacts)
+            if paired:
+                methods.extend(replay['original_methods'])
+                units.extend(paired['units'])
+                record.update(units=paired['units'], bytes=paired['Code_bytes'], original_PCs=paired['original_PCs'])
+        for item in archives.values():
+            checked(item)
+        batches.append(B.write(path / 'verification.json', record))
+        budget -= len(wanted)
+        attempted.update(wanted)
+        if 'units' not in record:
+            reason = 'no_emission'
+            break
+    return dict(steps=steps, batches=batches, adapters=ref, boundary=boundary, reason=reason,
+                methods=len(units), closure=closure, **B.FLAGS)
 
 
 def compile_methods(output, build, fields, change, sources_type, diagnostics):
@@ -89,30 +195,30 @@ def compile_methods(output, build, fields, change, sources_type, diagnostics):
     output.mkdir()
     local_lock, local_jdk = B.replay_manifests(lock, jdk, B.PAIR.ROOT, output)
     sources = sources_type(inventory)
+    pairs = expansion = None
     try:
-        rows = requests(sources, wanted, cid)
-        result = REPLAY._compile_rows(rows, compiler=checked(tool), lock=checked(local_lock), jdk=checked(local_jdk),
-                                      ir=checked(ir).parent, work=output / 'compiler', classes=sources.classes,
-                                      read_class=sources.files.read, workers=1)
+        rows, skipped, archives = request_rows(sources, wanted)
+        require(not skipped and rows[0]['class_id'] == cid, 'Wrong registered server method stop')
+        with REPLAY.ReplayStream(work=output / 'compiler', compiler=checked(tool), lock=checked(local_lock),
+                                 jdk=checked(local_jdk), ir=checked(ir).parent, classes=sources.classes,
+                                 read_class=sources.files.read, workers=1) as session:
+            replay, paired, artifacts = emit(output, session, ml, inventory, rows)
+            if paired:
+                units = paired['units']
+                known, stubs = providers(build, banks, units)
+                pairs = dict(B.ASM.classify(units, known, stubs), units=units, bytes=paired['Code_bytes'],
+                             original_PCs=paired['original_PCs'])
+                if not replay['failed_methods']:
+                    expansion = extend(output, build, banks, sources, inventory, session, ml, replay, pairs)
     finally:
         sources.close()
-    replay, report = result['candidate'], read(artifact(result['report']))
-    require(report['input_fingerprint'] == inventory['input_fingerprint']
-            and report['ir_identity'] == inventory['ir_identity'], 'Mismatched compiler replay')
-    pairs = None
-    if replay['original_methods']:
-        machine = B.ASM.assemble_prefetch(replay, [report], checked=checked, assembler=ml, work=output / 'objects',
-                                         known=set(), diagnostics=set(), artifact=artifact,
-                                         read_coff=B.OWNER.normalized_coff)
-        paired = machine['paired_candidates']
-        units = paired['units']
-        symbols = {name for unit in units for k in ('exports', 'imports') for name in unit[k]}
-        known, stubs = B.active_providers(build, banks, symbols)
-        pairs = dict(B.ASM.classify(units, known, stubs), units=units, bytes=paired['Code_bytes'],
-                     original_PCs=paired['original_PCs'])
-    for ref in [*inputs, local_lock, local_jdk, inventory['blocked']]:
+    if expansion:
+        for batch in expansion['batches']:
+            for ref in read(batch).get('artifacts', []):
+                checked(ref)
+    for ref in [*inputs, local_lock, local_jdk, inventory['blocked'], *archives.values(), *artifacts]:
         checked(ref)
     return dict(status='method_dependencies_paired' if pairs else 'method_replay_blocked', method=uid, requests=rows,
                 installed=installed, boundary=boundary, dependencies=[blocked[key] for key in wanted],
                 inputs=inputs, manifests=[local_lock, local_jdk], inventory=translation['inventory'],
-                artifacts=[artifact(path) for path in result['files']], replay=replay, paired=pairs, **B.FLAGS)
+                artifacts=artifacts, replay=replay, paired=pairs, expansion=expansion, **B.FLAGS)

@@ -1,0 +1,141 @@
+"""Build unlinked x64 call entries and retain the complete receiver dependency frontier."""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+
+spec = spec_from_file_location('demand_adapters_batch', Path(__file__).with_name('original-server-batch.py'))
+B = module_from_spec(spec)
+spec.loader.exec_module(B)
+R = B._load('boom-aot-registration')
+F = R.Q
+READY = B._load('original-ready-batch')
+A = READY.ADAPTERS
+read, checked, require = B.read, B.checked, B.require
+
+
+def candidates(methods, units, missing):
+    names = sorted(k for k in missing if k.startswith('boom_batch_call_'))
+    if not names:
+        return [], []
+    rows, positions = A.requests(methods, names)
+    supported, deferred = [], []
+    for name in names:
+        callers = {u['UID'] for u in units if name in u['imports']}
+        require(callers and callers == rows[name]['callers'], 'Call sites and COFF callers differ')
+        identity = rows[name]['identity']
+        if identity['opcode'] in (182, 185):
+            supported.append(name)
+        else:
+            deferred.append(dict(label=name, identity=identity, callers=sorted(callers),
+                                 positions=[p for p in positions if p['label'] == name]))
+    return supported, deferred
+
+
+def include_callers(selection, methods, units, classes):
+    """Expose paired caller identities for source checks only. Nothing is installed here."""
+    active = selection['selected_methods'].copy()
+    by_id = {u['UID']: u for u in units}
+    require(len(by_id) == len(units) == len(methods), 'Expected one machine unit per caller')
+    for row in methods:
+        uid, cid = row['UID'], row['Class']
+        cls = classes[cid]
+        require(str(uid) not in active and uid in by_id and by_id[uid]['complete_COFF_equal']
+                and row['assembly_SHA256'] == by_id[uid]['assembly']['digest']['sha256']
+                and cls['id'] == cid and cls['method_ids'][row['declared_slot']] == uid
+                and cls['origin']['sha256'] == row['Class_SHA256'], 'Mismatched original caller identity')
+        active[str(uid)] = dict(class_id=cid, name=row['name'], descriptor=row['descriptor'],
+                                source_sha256=row['Class_SHA256'], code_sha256=row['Code_SHA256'])
+    return dict(selection, selected_methods=active)
+
+
+def receiver_data(sources, selection, plan, prefix, namespace):
+    changes = plan['additions']
+    sites = changes.get('selected_dispatch_sites', {})
+    if not sites:
+        require(not plan['dispatch_data'] and not plan['retained_tables'], 'Unexpected clone dispatch')
+        return None
+    new = changes.get('selected_dispatch_tables', {})
+    if any(table['array_target'] is not None for table in new.values()):
+        return dict(deferred='array_receiver_extension')
+    retained = {key: selection['selected_dispatch_tables'][key] for key in plan['retained_tables']}
+    projection = dict(verified=True, sites=sites, tables={**retained, **new}, exports=sorted(sites),
+                      retained_tables=sorted(map(int, retained)), inputs=plan['inputs'],
+                      receiver_pruning=False, **B.FLAGS)
+    tables = F.DISPATCH.project_tables(sources, selection, projection, prefix, namespace, checked=checked)
+    require(tables['new_tables'] == sorted(map(int, new)), 'Incomplete receiver table coverage')
+    return tables
+
+
+def constraints(plan):
+    """Keep the checked per-site constraints separate from the extended type tables."""
+    proof = plan['dispatch_data']
+    parts, imports, exports = [], set(), []
+    for label, site in sorted(plan['additions']['selected_dispatch_sites'].items()):
+        name = 'boom_batch_vconstraints_' + label
+        fragment = A.T.D.constraint_source(site).replace(name + ' ', f'PUBLIC {name}\n{name} ', 1)
+        require(name in proof['exports'] and proof['assembly'].count(fragment) == 1,
+                'Missing or duplicate receiver constraint')
+        parts.append(fragment)
+        exports.append(name)
+        imports.update('boom_t' + str(site['dispatch'][k]) for k in ('symbolic_owner', 'receiver_constraint'))
+    header = 'option casemap:none\n' + ''.join(f'EXTERN {n}:BYTE\n' for n in sorted(imports))
+    return dict(assembly=header + '\n'.join(parts) + '\nEND\n', imports=sorted(imports), exports=exports)
+
+
+def project(sources, selection, methods, units, names, prefix, namespace):
+    plan = A.select(sources, selection, methods, names)
+    tables = receiver_data(sources, selection, plan, prefix, namespace)
+    if tables and 'deferred' in tables:
+        return tables
+    # Carry every unselected target into the candidate object as a real import.
+    # The normal ready/install path must still reject any unresolved import.
+    pending = (plan['dispatch_data'] or {}).get('unselected_target_UIDs', [])
+    calls = READY._adapter_assembly(plan, methods, units, None, pending)
+    require(calls['exports'] == names, 'Different call sites selected')
+    sources_by_role = {'calls': calls}
+    if tables:
+        sources_by_role['constraints'] = constraints(plan)
+        if tables['new_tables']:
+            sources_by_role['tables'] = tables
+    return dict(plan=plan, tables=tables, sources=sources_by_role)
+
+
+def context(build, inventory, sources, ml):
+    audit = read(build['callback_audit'])
+    record = read(read(audit['metadata'])['source'])
+    require(audit['verified'] and record['namespace'] == audit['namespace'] and record['assembler'] == ml,
+            'Different callback source or assembler')
+    previous = F.PATCH.restore(read(record['selection']), read=lambda ref: F.PATCH.restore(read(ref), read=read))
+    namespace = read(audit['namespace'])
+    prefix = R.original_domain(sources, namespace, inventory)
+    return audit['namespace'], record['selection'], previous, namespace, prefix
+
+
+def prepare(output, build, sources, context, methods, pairs, banks, ml):
+    units = pairs['units']
+    require(pairs['complete_COFF_equal'], 'Incomplete demand caller batch')
+    names, deferred = candidates(methods, units, pairs['absent_imports'])
+    pending = dict(absent_imports=pairs['absent_imports'], diagnostic_imports=pairs['diagnostic_imports'],
+                   retire=pairs['diagnostic_replacements_required'], all_imports_resolved=pairs['all_imports_resolved'])
+    if not names:
+        return dict(status='no_dispatch', deferred_calls=deferred, closure=pending, **B.FLAGS)
+    ns_ref, selection_ref, previous, namespace, prefix = context
+    selection = include_callers(previous, methods, units, sources.classes)
+    with sources.archive_scope():
+        result = project(sources, selection, methods, units, names, prefix, namespace)
+    if 'deferred' in result:
+        return dict(status=result['deferred'], deferred_calls=deferred, deferred_dispatch=names,
+                    closure=pending, **B.FLAGS)
+    additions = [F.pair_adapter(output, role, src['assembly'], src['exports'], src['imports'], ml)
+                 for role, src in result['sources'].items()]
+    wanted = {name for unit in units + additions for key in ('exports', 'imports') for name in unit[key]}
+    known, stops = B.active_providers(build, banks, wanted)
+    closure = F.dependencies(units, additions, known, stops)
+    require(closure['retire'] == pairs['diagnostic_replacements_required']
+            and {r['label'] for r in deferred} <= set(closure['absent_imports']),
+            'Unexpected method or adapter diagnostic ownership')
+    for ref in result['plan']['inputs']:
+        checked(ref)
+    return dict(status='dispatch_paired', namespace=ns_ref, selection=selection_ref,
+                plan=result['plan'], tables=result['tables'], deferred_calls=deferred, units=additions,
+                receiver_pruning=False, closure=closure, **B.FLAGS)

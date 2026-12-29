@@ -64,7 +64,10 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 | [调用签名](../scripts/boom-aot-signatures.py) | 用[两个汇编入口](../scripts/boom-aot-signature-native.py)核对新旧类型表下的签名。完整比对代码、展开信息、重定位和参数类型。 |
 | [对象复核](../scripts/boom-aot-metadata.py) | 对更新的组件分别汇编两次。[读取 COFF 数据和重定位](../scripts/boom-aot-tables.py)，核实类型布局、旧接收者、新回调目标和根目录，再核对完整的拟链接对象清单。 |
 | [重新链接](../scripts/boom-aot-relink.py) | 复核每个替换对象和新增对象，保留原入口及最后一个栈保护对象。若有配套的运行时构建记录，按需[刷新汇编堆](../scripts/boom-aot-heap.py)。 |
-| [方法依赖](../scripts/boom-aot-method-demand.py) | 用本次执行的诊断定位原始方法。按依赖顺序收集待编译方法，过滤已安装的实现，复译原始 Code 并列出缺失符号。 |
+| [方法依赖](../scripts/boom-aot-method-demand.py) | 用本次执行的诊断定位原始方法。在同一个无窗口编译进程中逐批补齐原版服务端及其随附库的方法。每批独立汇编两次，核对原始 Code、机器码与符号归属。 |
+| [调用入口](../scripts/boom-aot-demand-adapters.py) | 从调用者的字节码位置和对象导入重建虚调用、接口调用及数组克隆。保留完整接收者表，复用已安装的表，分别生成调用代码、约束和新增表。 |
+
+普通方法停点的 `feedback.json` 在 `expansion` 中记录每轮回执。每轮重新核对所有候选方法，用最新一轮的调用入口和所有已生成方法统计依赖。各轮调用入口会覆盖相同符号，不能叠加链接。默认最多扩展 8 批、请求 512 个额外方法。达到上限或可用空间低于 1.25 GiB 时，`boundary` 保留尚未请求的方法。未解决的导入和仍指向诊断入口的调用分开记录。
 
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 

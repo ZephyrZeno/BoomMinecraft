@@ -16,6 +16,7 @@ P, F = A.PE, A.FEEDBACK
 H = P.B._load('boom-aot-home')
 I = P.B._load('boom-aot-increment')
 DEMAND = P.B._load('boom-aot-method-demand')
+ADAPTERS = P.B._load('boom-aot-demand-adapters')
 
 
 class FollowUp(unittest.TestCase):
@@ -77,6 +78,123 @@ class MethodDemand(unittest.TestCase):
         self.graph[4]['requires'] = [False]
         with self.assertRaises(ValueError):
             DEMAND.closure(self.graph, 3, 10)
+
+
+class DemandAdapters(unittest.TestCase):
+    def setUp(self):
+        self.methods = [dict(UID=2, Class=0, declared_slot=0, name='run', descriptor='()V',
+                             Class_SHA256='cls', Code_SHA256='code', assembly_SHA256='asm')]
+        self.classes = [dict(id=0, method_ids=[2], origin=dict(sha256='cls'))]
+        self.units = [dict(UID=2, complete_COFF_equal=True, assembly=dict(digest=dict(sha256='asm')),
+                           imports=['boom_batch_call_0_4_182', 'boom_batch_call_0_9_186'])]
+        self.selection = dict(selected_methods={})
+
+    def test_provisional_callers_do_not_modify_installed_selection(self):
+        result = ADAPTERS.include_callers(self.selection, self.methods, self.units, self.classes)
+        self.assertEqual(result['selected_methods']['2']['code_sha256'], 'code')
+        self.assertEqual(self.selection, {'selected_methods': {}})
+        with self.assertRaises(ValueError):
+            ADAPTERS.include_callers(result, self.methods, self.units, self.classes)
+
+    def test_changed_class_or_unpaired_object(self):
+        for key, value in [('Class_SHA256', 'other'), ('assembly_SHA256', 'other'), ('UID', 3)]:
+            with self.assertRaises(ValueError):
+                ADAPTERS.include_callers(self.selection, [dict(self.methods[0], **{key: value})],
+                                         self.units, self.classes)
+        self.units[0]['complete_COFF_equal'] = False
+        with self.assertRaises(ValueError):
+            ADAPTERS.include_callers(self.selection, self.methods, self.units, self.classes)
+
+    def test_dynamic_call_keeps_its_positions(self):
+        names = self.units[0]['imports']
+        rows = {name: dict(callers={2}, identity=dict(opcode=int(name[-3:]))) for name in names}
+        pcs = [dict(label=names[1], caller=2, PC=pc) for pc in (3, 9)]
+        with patch.object(ADAPTERS.A, 'requests', return_value=(rows, pcs)):
+            active, pending = ADAPTERS.candidates(self.methods, self.units, names + ['boom_m3'])
+            self.assertEqual(active, names[:1])
+            self.assertEqual(pending, [dict(label=names[1], identity=dict(opcode=186), callers=[2], positions=pcs)])
+            rows[names[1]]['callers'].add(3)
+            with self.assertRaises(ValueError):
+                ADAPTERS.candidates(self.methods, self.units, names)
+
+    def test_array_receiver_needs_separate_extension(self):
+        plan = dict(additions=dict(selected_dispatch_sites={'site': {}},
+                                   selected_dispatch_tables={'8': dict(array_target=0)}))
+        self.assertEqual(ADAPTERS.receiver_data(None, {}, plan, None, None),
+                         dict(deferred='array_receiver_extension'))
+        plan = dict(additions={}, dispatch_data=None, retained_tables=[])
+        self.assertIsNone(ADAPTERS.receiver_data(None, {}, plan, None, None))
+
+    def test_receiver_constraints_keep_both_types(self):
+        site = dict(label='call', dispatch=dict(symbolic_owner=4, receiver_constraint=6))
+        name = 'boom_batch_vconstraints_call'
+        data = f'.const\nALIGN 8\nPUBLIC {name}\n{name} QWORD OFFSET boom_t4,OFFSET boom_t6\n'
+        plan = dict(additions=dict(selected_dispatch_sites={'call': site}),
+                    dispatch_data=dict(assembly=data, exports=[name]))
+        result = ADAPTERS.constraints(plan)
+        self.assertEqual(result['imports'], ['boom_t4', 'boom_t6'])
+        self.assertEqual(result['exports'], [name])
+        for changed in (data + data, data.replace('boom_t6', 'boom_t4')):
+            plan['dispatch_data']['assembly'] = changed
+            with self.assertRaises(ValueError):
+                ADAPTERS.constraints(plan)
+
+    def test_target_limit_preserves_other_methods_and_stops(self):
+        closure = dict(absent_imports=['boom_class9', 'boom_m13', 'boom_s2_0', 'boom_m2'],
+                       diagnostic_imports=['boom_m9'])
+        self.assertEqual(DEMAND.frontier(closure, set(), 2), ([2, 9], [13]))
+        self.assertEqual(DEMAND.frontier(closure, {2, 13}, 2), ([9], []))
+        self.assertEqual(DEMAND.frontier(closure, set(), 0), ([], [2, 9, 13]))
+        for name in ('boom_m09', 'boom_m2'):
+            with self.assertRaises(ValueError):
+                DEMAND.frontier(dict(closure, diagnostic_imports=[name]), set(), 2)
+
+    def test_only_methods_need_no_dispatch_data(self):
+        pairs = dict(units=self.units, absent_imports=['boom_m1'], diagnostic_imports=['boom_m4'],
+                     complete_COFF_equal=True, diagnostic_replacements_required=['boom_m2'],
+                     all_imports_resolved=False)
+        result = ADAPTERS.prepare(None, None, None, None, self.methods, pairs, None, None)
+        self.assertEqual(result['status'], 'no_dispatch')
+        self.assertEqual(result['closure']['retire'], ['boom_m2'])
+        self.assertEqual(DEMAND.frontier(result['closure'], set(), 4), ([1, 4], []))
+        self.assertFalse(result['linked'] or result['executed'])
+
+    def test_loop_stops_before_running_out_of_disk(self):
+        closure = dict(absent_imports=['boom_m3'], diagnostic_imports=[])
+        module = SimpleNamespace(context=lambda *args: (), prepare=lambda *args: dict(closure=closure))
+        with tempfile.TemporaryDirectory() as scratch, patch.object(DEMAND.B, '_load', return_value=module), \
+                patch.object(DEMAND.shutil, 'disk_usage', return_value=SimpleNamespace(free=1)), \
+                patch.object(DEMAND, 'emit') as compiler:
+            result = DEMAND.extend(Path(scratch), None, None, None, None, None, None,
+                                   dict(original_methods=self.methods), dict(units=self.units))
+            compiler.assert_not_called()
+            self.assertEqual(result['reason'], 'disk_space')
+            self.assertEqual(result['boundary'], [3])
+            self.assertEqual(DEMAND.read(result['adapters']), dict(closure=closure))
+
+    def test_unsupported_inputs_remain_in_closure(self):
+        closure = dict(absent_imports=['boom_m7'], diagnostic_imports=['boom_m3'])
+        module = SimpleNamespace(context=lambda *args: (), prepare=lambda *args: dict(closure=closure))
+        with tempfile.TemporaryDirectory() as scratch, patch.object(DEMAND.B, '_load', return_value=module), \
+                patch.object(DEMAND.shutil, 'disk_usage', return_value=SimpleNamespace(free=2 << 30)), \
+                patch.object(DEMAND, 'request_rows', return_value=([], {3: 'outside_server_inputs'}, {})), \
+                patch.object(DEMAND, 'emit') as compiler:
+            result = DEMAND.extend(Path(scratch), None, None, None, None, None, None,
+                                   dict(original_methods=self.methods), dict(units=self.units), budget=1)
+            compiler.assert_not_called()
+            self.assertEqual(result['reason'], 'no_emission')
+            self.assertEqual(result['closure'], closure)
+            self.assertEqual(result['boundary'], [7])
+            self.assertEqual(DEMAND.read(result['batches'][0])['skipped'], {'3': 'outside_server_inputs'})
+
+    def test_unrelated_inputs_never_read(self):
+        sources = SimpleNamespace(classes=[
+            dict(method_ids=[k], origin=dict(source_id=source))
+            for k, source in enumerate(['jdk:java.base', 'other.jar', 'server/libraries/dependency.jar'])])
+        rows, skipped, paths = DEMAND.request_rows(sources, [0, 1, 2])
+        self.assertEqual((rows, set(skipped), paths), ([], {0, 1, 2}, {}))
+        with self.assertRaises(ValueError):
+            DEMAND.request_rows(sources, [3], include_libraries=True)
 
 
 class ResourceBinding(unittest.TestCase):
