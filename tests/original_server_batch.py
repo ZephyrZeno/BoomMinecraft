@@ -2,6 +2,7 @@
 from pathlib import Path
 import importlib.util
 import unittest
+from unittest.mock import patch
 import hashlib
 import json
 import tempfile
@@ -171,6 +172,46 @@ class MigratedInputs(unittest.TestCase):
         self.assertEqual(M.read(jdk)['module_snapshot'], self.source)
         self.assertEqual(M.read(self.lock)['files'], [self.old])
         self.assertEqual(M.read(self.catalog)['module_snapshot'], self.old)
+
+    def replay(self, name):
+        folder = self.cache / name
+        folder.mkdir()
+        _, jdk = M.replay_manifests(self.lock, self.catalog, self.cache, folder)
+        path = M.checked(jdk)
+        self.assertEqual(path, folder / 'jdk-classes.json')
+        self.assertEqual(M.read(jdk)['module_snapshot'], self.source)
+        return path
+
+    def test_share_identical_replay_catalogs_without_linking_the_original(self):
+        first = self.replay('first')
+        second = self.replay('second')
+        self.assertTrue(first.samefile(second))
+        self.assertFalse(first.samefile(M.checked(self.catalog)))
+        self.assertEqual(len(list((self.cache / 'boom-aot' / 'replay-manifests').glob('*.json'))), 1)
+
+    def test_corrupt_catalog_is_skipped_without_overwriting_any_entry(self):
+        first = self.replay('first')
+        first.write_bytes(b'corrupt')
+        second = self.replay('second')
+        self.assertFalse(first.samefile(second))
+        self.assertEqual(first.read_bytes(), b'corrupt')
+        self.assertTrue(second.samefile(self.replay('third')))
+
+    def test_fallback_on_filesystem_without_hardlinks(self):
+        shared = self.replay('first')
+        with patch.object(Path, 'hardlink_to', side_effect=OSError('unsupported')):
+            separate = self.replay('second')
+        self.assertFalse(shared.samefile(separate))
+        self.assertEqual(shared.read_bytes(), separate.read_bytes())
+
+    def test_existing_session_catalog_is_never_replaced(self):
+        folder = self.cache / 'existing'
+        folder.mkdir()
+        file = folder / 'jdk-classes.json'
+        file.write_bytes(b'occupied')
+        with self.assertRaises(FileExistsError):
+            M.replay_manifests(self.lock, self.catalog, self.cache, folder)
+        self.assertEqual(file.read_bytes(), b'occupied')
 
     def test_content_mismatch_rejected_after_move(self):
         Path(self.source['path']).write_bytes(b'changed')

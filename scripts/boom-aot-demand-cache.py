@@ -2,9 +2,7 @@
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
-import os
 import shutil
-import tempfile
 from pathlib import Path
 
 
@@ -95,31 +93,7 @@ def inventory_of(records):
     return len(ids)
 
 
-def publish(folder, prefix, value):
-    """Publish whole records and preserve stale files for diagnosis, even after an interrupted write."""
-    folder.mkdir(parents=True, exist_ok=True)
-    require(folder.resolve(strict=True) == folder, 'Unexpected cache location')
-    raw = (json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
-    digest = sha256(raw).hexdigest()
-    for attempt in range(64):
-        suffix = '' if not attempt else f'-copy{attempt:02d}'
-        path = folder / f'{prefix}{suffix}-{digest}.json'
-        if not os.path.lexists(path):
-            with tempfile.TemporaryDirectory(dir=folder) as scratch:
-                draft = Path(scratch) / 'pending.json'
-                draft.write_bytes(raw)
-                try:
-                    if os.name == 'nt':
-                        draft.rename(path)  # Windows refuses an existing destination.
-                    else:
-                        path.hardlink_to(draft)
-                except FileExistsError:
-                    pass
-        if path.is_file() and path.resolve() == path and path.stat().st_size == len(raw):
-            ref = B.artifact(path)
-            if ref['digest']['sha256'] == digest:
-                return ref
-    raise ValueError('Too many conflicting cache entries')
+publish = B.publish_json
 
 
 def store(key, records):

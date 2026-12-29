@@ -50,6 +50,33 @@ def write(path, data):
     return artifact(path)
 
 
+def publish_json(folder, prefix, value):
+    """Publish whole records and preserve stale files for diagnosis, even after an interrupted write."""
+    folder.mkdir(parents=True, exist_ok=True)
+    require(folder.resolve(strict=True) == folder, 'Unexpected cache location')
+    raw = (json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    for attempt in range(64):
+        suffix = '' if not attempt else f'-copy{attempt:02d}'
+        path = folder / f'{prefix}{suffix}-{digest}.json'
+        if not os.path.lexists(path):
+            with tempfile.TemporaryDirectory(dir=folder) as scratch:
+                draft = Path(scratch) / 'pending.json'
+                draft.write_bytes(raw)
+                try:
+                    if os.name == 'nt':
+                        draft.rename(path)  # Windows refuses an existing destination.
+                    else:
+                        path.hardlink_to(draft)
+                except FileExistsError:
+                    pass
+        if path.is_file() and path.resolve() == path and path.stat().st_size == len(raw):
+            ref = artifact(path)
+            if ref['digest']['sha256'] == digest:
+                return ref
+    raise ValueError('Too many conflicting cache entries')
+
+
 def local(ref, cache):
     """Resolve a migrated cache suffix only. The frozen digest remains mandatory."""
     return dict(ref, path=str(PROVIDER.cache_path(ref['path'], cache)))
@@ -634,7 +661,23 @@ def replay_manifests(lock, jdk, cache, temp):
         catalog['module_snapshot'] = moved(catalog['module_snapshot'])
     # Only application methods are requested. The compiler reads nominal JDK
     # metadata and the snapshot, never a JDK class relative to this manifest.
-    return write(temp / 'server.json', inputs), write(temp / 'jdk-classes.json', catalog)
+    lock_ref = write(temp / 'server.json', inputs)
+    path = temp / 'jdk-classes.json'
+    if temp.resolve().is_relative_to(cache.resolve()):
+        # Keep the per-run filename expected by the replay tool. The catalog is
+        # immutable, and its bytes include any paths rewritten after migration.
+        shared = publish_json(cache.resolve() / 'boom-aot' / 'replay-manifests', 'jdk-classes', catalog)
+        try:
+            path.hardlink_to(checked(shared))
+        except FileExistsError:
+            raise
+        except OSError:
+            # A filesystem without hard links still supports an isolated replay.
+            return lock_ref, write(path, catalog)
+        current = artifact(path)
+        require(current['digest'] == shared['digest'], 'Changed replay catalog')
+        return lock_ref, current
+    return lock_ref, write(path, catalog)
 
 
 def reuse_packs(ref, context, inputs):
