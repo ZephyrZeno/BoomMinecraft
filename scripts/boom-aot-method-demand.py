@@ -116,9 +116,24 @@ def emit(output, session, ml, inventory, rows):
     return replay, paired, [artifact(path) for path in result['files']]
 
 
-def providers(build, banks, units):
+class ProviderIndex:
+    """Read the verified physical map once per launch. Keep diagnostics distinct from real providers."""
+    def __init__(self, build, banks):
+        self.inputs = [build['current_link_map'], build['runtime'],
+                       *(ref for ref in build['objects'] if ref['path'] in banks)]
+        self.known, self.stops = B.active_providers(build, banks, None)
+
+    def __call__(self, symbols):
+        return self.known & symbols, self.stops & symbols
+
+    def verify(self):
+        for ref in self.inputs:
+            checked(ref)
+
+
+def providers(build, banks, units, lookup=None):
     symbols = {name for unit in units for k in ('exports', 'imports') for name in unit[k]}
-    return B.active_providers(build, banks, symbols)
+    return lookup(symbols) if lookup else B.active_providers(build, banks, symbols)
 
 
 def frontier(closure, attempted, budget, implicit=()):
@@ -166,7 +181,7 @@ def finalize(output, build, banks, sources, storage, dispatch_ref, session, ml, 
 
 
 def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *, max_batches=8, budget=512,
-           restored=()):
+           restored=(), lookup=None):
     """Recheck all accumulated callers against the installed image after each independent batch."""
     require(type(max_batches) is int and max_batches > 0 and type(budget) is int and budget > 0,
             'Invalid dispatch expansion limits')
@@ -183,9 +198,9 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
         folder = output / f'dispatch-{index:03d}'
         folder.mkdir()
         if index or restored:
-            known, stubs = providers(build, banks, units)
+            known, stubs = providers(build, banks, units, lookup)
             pairs = dict(B.ASM.classify(units, known, stubs), units=units)
-        dispatch = adapters.prepare(folder, build, sources, context, methods, pairs, banks, ml)
+        dispatch = adapters.prepare(folder, build, sources, context, methods, pairs, banks, ml, lookup)
         extra = implicit.discover(adapters.F.LAMBDA, sources, context[2], groups, pairs['available_imports'])
         pinned = {r['method_id']: r for r in extra['requests']}
         dispatch['implicit'] = B.write(folder / 'implicit.json', extra)
@@ -258,7 +273,8 @@ def compile_methods(output, build, fields, change, sources_type, diagnostics):
     owners[B.BANKS.ORDINARY_BANK] = change
     banks = {u['object']['path']: role for role, u in owners.items()}
     candidates = {f'boom_m{key}' for key in [*wanted, *boundary]}
-    existing, stops = B.active_providers(build, banks, candidates)
+    lookup = ProviderIndex(build, banks)
+    existing, stops = lookup(candidates)
     require(f'boom_m{uid}' in stops, 'Demand root already has a provider')
     installed = [key for key in wanted if f'boom_m{key}' in existing]
     wanted = [key for key in wanted if key not in installed]
@@ -292,13 +308,14 @@ def compile_methods(output, build, fields, change, sources_type, diagnostics):
                 replay, paired, artifacts = emit(output, session, ml, inventory, rows)
             if paired:
                 units = paired['units']
-                known, stubs = providers(build, banks, units)
+                known, stubs = providers(build, banks, units, lookup)
                 pairs = dict(paired, **B.ASM.classify(units, known, stubs), bytes=paired['Code_bytes'])
                 if not replay['failed_methods']:
                     expansion = extend(output, build, banks, sources, inventory, session, ml, replay, pairs,
-                                       restored=previous_groups[1:])
+                                       restored=previous_groups[1:], lookup=lookup)
     finally:
         sources.close()
+    lookup.verify()
     if expansion:
         checks = expansion['batches'].copy()
         if expansion['classes'] and expansion['classes'].get('prefetch'):

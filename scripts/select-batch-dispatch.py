@@ -17,12 +17,27 @@ def constraint_source(site):
     return f".const\nALIGN 8\nboom_batch_vconstraints_{site['label']} QWORD OFFSET boom_t{d['symbolic_owner']},OFFSET boom_t{d['receiver_constraint']}\n"
 
 
+class IndexedSummary(dict):
+    """Share the immutable index lines across readers of one checked translation batch."""
+    def __init__(self, summary):
+        super().__init__(summary)
+        reader = Dispatch(summary, None)
+        reader.load()
+        self.dispatch_lines = json.dumps(summary['index'], sort_keys=True), reader.sites, reader.tables
+
+
 class Dispatch:
     def __init__(self,summary,sources):
         self.summary=summary;self.sources=sources;self.sites=None;self.tables=None
 
     def load(self):
         if self.sites is not None:return
+        shared = getattr(self.summary, 'dispatch_lines', None)
+        if shared is not None:
+            if shared[0] != json.dumps(self.summary['index'], sort_keys=True):
+                raise ValueError('Different dispatch source in shared index')
+            self.sites, self.tables = shared[1:]
+            return
         self.sites={};self.tables={}
         # Keep unselected records as compact JSON bytes. Parsing all row objects
         # permanently would multiply memory on a broad source closure.

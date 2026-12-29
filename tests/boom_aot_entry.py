@@ -318,6 +318,45 @@ class MethodCheckpoint(unittest.TestCase):
         self.assertFalse((self.path / 'image').exists())
 
 
+class DemandIndex(unittest.TestCase):
+    def test_repeated_inputs_preserve_order_and_conflicts(self):
+        first, second = dict(path='x', digest='a'), dict(path='y', digest='b')
+        self.assertEqual(ADAPTERS.distinct_inputs([first, second, first.copy()]), [first, second])
+        with self.assertRaisesRegex(ValueError, 'Conflicting'):
+            ADAPTERS.distinct_inputs([first, dict(first, digest='different')])
+
+    def test_one_map_scan_checks_physical_inputs_after_launch(self):
+        build = dict(current_link_map='map', runtime='dll', objects=[dict(path='bank'), dict(path='other')])
+        banks = {'bank': 'ordinary'}
+        with patch.object(DEMAND.B, 'active_providers', return_value=({'boom_x'}, {'boom_stop'})) as scan, \
+                patch.object(DEMAND, 'checked') as verify:
+            index = DEMAND.ProviderIndex(build, banks)
+            self.assertEqual(index({'boom_x', 'missing'}), ({'boom_x'}, set()))
+            self.assertEqual(index({'boom_stop'}), (set(), {'boom_stop'}))
+            index.verify()
+            scan.assert_called_once_with(build, banks, None)
+            self.assertEqual([call.args[0] for call in verify.call_args_list], ['map', 'dll', dict(path='bank')])
+
+    def test_multiple_readers_share_bytes_but_not_decoded_rows(self):
+        dispatch = ADAPTERS.A.T.D
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / 'index.zip'
+            with dispatch.zipfile.ZipFile(path, 'w') as archive:
+                archive.writestr('sites.jsonl', '{"label":"call","diagnostic":null,"table":7,"assembly_unit":0}')
+                archive.writestr('tables.jsonl', '{"id":7,"diagnostic":null,"assembly_unit":0}')
+            contract = dispatch.IndexedSummary(dict(index=dict(path=str(path))))
+            with patch.object(dispatch.zipfile, 'ZipFile', side_effect=AssertionError):
+                first = dispatch.Dispatch(contract, None)
+                first.site('call')['table'] = 0
+                first.table(7)['id'] = 0
+                second = dispatch.Dispatch(contract, None)
+                self.assertEqual(second.site('call')['table'], 7)
+                self.assertEqual(second.table(7)['id'], 7)
+                contract['index']['path'] = 'other'
+                with self.assertRaisesRegex(ValueError, 'Different dispatch'):
+                    dispatch.Dispatch(contract, None).load()
+
+
 class ResourceBinding(unittest.TestCase):
     def setUp(self):
         home = Path('previous') / 'jdk'

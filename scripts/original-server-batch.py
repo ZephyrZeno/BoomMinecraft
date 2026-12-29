@@ -156,11 +156,13 @@ def active_providers(image, banks, wanted):
             require(labels and stubs.isdisjoint(labels), 'Duplicate diagnostic provider')
             stubs.update(labels)
     present = set(DLL.pe_exports(checked(image['runtime'])))
-    wanted = {name.encode('ascii') for name in wanted | stubs}
+    # The iterative demand walk can request one complete index for this launch.
+    if wanted is not None:
+        wanted = {name.encode('ascii') for name in wanted | stubs}
     with checked(image['current_link_map']).open('rb') as f:
         for line in f:
             match = ADDRESS.match(line)
-            if match and match[1] in wanted:
+            if match and (wanted is None or match[1] in wanted):
                 present.add(match[1].decode('ascii'))
     require(stubs and stubs <= present, 'Diagnostic bank missing from verified map')
     return present - stubs, stubs

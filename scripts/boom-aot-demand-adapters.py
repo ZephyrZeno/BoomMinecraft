@@ -82,8 +82,19 @@ def constraints(plan):
     return dict(assembly=header + '\n'.join(parts) + '\nEND\n', imports=sorted(imports), exports=exports)
 
 
+def distinct_inputs(refs):
+    """Verify one file per path, never discard a disagreement between recorded digests."""
+    unique = {}
+    for ref in refs:
+        require(unique.setdefault(ref['path'], ref) == ref, 'Conflicting dispatch input identities')
+    return list(unique.values())
+
+
 def project(sources, selection, methods, units, names, prefix, namespace):
     plan = A.select(sources, selection, methods, names)
+    plan['inputs'] = distinct_inputs(plan['inputs'])
+    if plan['dispatch_data']:
+        plan['dispatch_data']['inputs'] = distinct_inputs(plan['dispatch_data']['inputs'])
     tables = receiver_data(sources, selection, plan, prefix, namespace)
     if tables and 'deferred' in tables:
         return tables
@@ -108,10 +119,14 @@ def context(build, inventory, sources, ml):
     previous = F.PATCH.restore(read(record['selection']), read=lambda ref: F.PATCH.restore(read(ref), read=read))
     namespace = read(audit['namespace'])
     prefix = R.original_domain(sources, namespace, inventory)
+    summary = sources.summary['dispatch']
+    checked(summary['index'])
+    sources.summary['dispatch'] = A.T.D.IndexedSummary(summary)
+    checked(summary['index'])
     return audit['namespace'], record['selection'], previous, namespace, prefix
 
 
-def prepare(output, build, sources, context, methods, pairs, banks, ml):
+def prepare(output, build, sources, context, methods, pairs, banks, ml, lookup=None):
     units = pairs['units']
     require(pairs['complete_COFF_equal'], 'Incomplete demand caller batch')
     names, deferred = candidates(methods, units, pairs['absent_imports'])
@@ -129,7 +144,7 @@ def prepare(output, build, sources, context, methods, pairs, banks, ml):
     additions = [F.pair_adapter(output, role, src['assembly'], src['exports'], src['imports'], ml)
                  for role, src in result['sources'].items()]
     wanted = {name for unit in units + additions for key in ('exports', 'imports') for name in unit[key]}
-    known, stops = B.active_providers(build, banks, wanted)
+    known, stops = lookup(wanted) if lookup else B.active_providers(build, banks, wanted)
     closure = F.dependencies(units, additions, known, stops)
     require(closure['retire'] == pairs['diagnostic_replacements_required']
             and {r['label'] for r in deferred} <= set(closure['absent_imports']),
