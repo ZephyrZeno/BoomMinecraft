@@ -1,4 +1,5 @@
 """Test BoomAOT runtime directory binding, exact x64 service deltas and failed compositions."""
+from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
 from struct import pack, pack_into
@@ -1007,6 +1008,74 @@ class OrdinaryTargets(unittest.TestCase):
             for objects in (['next', 'current'], ['old', 'current'], ['current', 'current']):
                 with self.assertRaisesRegex(ValueError, 'Wrong installed target slot'):
                     OR.owner(dict(objects=objects), ctx)
+
+
+class DirectConstructors(unittest.TestCase):
+    def setUp(self):
+        owner = dict(name='p/Item', method_ids=[41], origin=dict(sha256='class'))
+        self.member = dict(owner='p/Item', name='<init>', descriptor='()V', interface=False)
+        raw = SimpleNamespace(symbol=lambda cp: {'Method': self.member} if cp == 7 else {})
+        self.sources = SimpleNamespace(classes=[{}, owner], raw=lambda cls: raw, archive_scope=nullcontext)
+        self.caller = dict(UID=5, Class=0, name='create', Code_hex='2ab70007b1', emitted_PCs=[0, 1, 4])
+        self.target = dict(UID=41, Class=1, declared_slot=0, name='<init>', descriptor='()V',
+                           access=0, Class_SHA256='class')
+        self.units = [dict(UID=5, imports=['boom_m41'], assembly='caller'), dict(UID=41, imports=[])]
+        self.source = 'boom_m5_body_L1:\n    call boom_m41\n'
+        self.sites = [dict(UID=41, calls=[dict(caller=5, PC=1, constant=7)])]
+
+    def check(self, labels=()):
+        data = SimpleNamespace(read_text=lambda encoding: self.source)
+        with patch.object(DI.P, 'checked', return_value=data):
+            return DI.P.direct_constructors(self.sources, {5: self.caller, 41: self.target}, self.units, labels)
+
+    def test_same_pack_constructor_has_a_direct_original_call(self):
+        self.assertEqual(self.check(['boom_m5']), self.sites)
+        self.caller.update(Code_hex='2ab700072ab70007b1', emitted_PCs=[0, 1, 4, 5, 8])
+        self.source += self.source.replace('_L1:', '_L5:')
+        self.sites[0]['calls'].append(dict(caller=5, PC=5, constant=7))
+        self.assertEqual(self.check(), self.sites)
+
+    def test_unreferenced_or_pending_constructor_and_class_initializer_are_deferred(self):
+        self.assertIsNone(self.check(['boom_m41']))
+        self.units[0]['imports'] = []
+        self.assertIsNone(self.check())
+        self.target['name'] = '<clinit>'
+        self.assertIsNone(self.check())
+
+    def test_wrong_constructor_identity_is_rejected(self):
+        for change in (dict(name='run'), dict(descriptor='(I)V'), dict(owner='q/Item'), dict(interface=True)):
+            with patch.dict(self.member, change), self.assertRaisesRegex(ValueError, 'original constructor call'):
+                self.check()
+        for change in (dict(access=8), dict(access=0x100), dict(access=0x400), dict(descriptor='()I')):
+            with patch.dict(self.target, change), self.assertRaisesRegex(ValueError, 'instance constructor'):
+                self.check()
+
+    def test_wrong_opcode_or_missing_call_cannot_bind_a_constructor(self):
+        with patch.dict(self.caller, Code_hex='2ab60007b1'), self.assertRaisesRegex(ValueError, 'invokespecial'):
+            self.check()
+        text = self.source
+        for self.source in (text.replace('_L1:', '_L0:'), text + text, '    call boom_m41\n'):
+            with self.assertRaisesRegex(ValueError, 'invokespecial'):
+                self.check()
+        self.source = text.replace('call boom_m41', 'call boom_m410')
+        with self.assertRaisesRegex(ValueError, 'Missing direct constructor call'):
+            self.check()
+
+    def test_only_ordinary_methods_receive_call_target_rows(self):
+        plan = dict(original_methods=[5, 41], direct_constructors=self.sites,
+                    pack=dict(object='pack', resolved_imports=['boom_m41']),
+                    symbol_owners=dict.fromkeys(('boom_m5', 'boom_m41', 'boom_m41_body'), 'pack'))
+        row = dict(UID=5, old_row=[5, 0, 1, 0, None, None], new_row=[5, 0, 1, 1, 'boom_m5', None])
+        step = dict(promoted=[row])
+        self.assertEqual(OR.imports(step, plan), ['boom_m5'])
+        for rows in ([row, dict(UID=41)], [dict(UID=41)], []):
+            with self.assertRaisesRegex(ValueError, 'Incomplete ordinary promotions'):
+                OR.imports(dict(promoted=rows), plan)
+        for change in (dict(symbol_owners=dict(plan['symbol_owners'], boom_m41_body='foreign')),
+                       dict(pack=dict(plan['pack'], resolved_imports=[])),
+                       dict(direct_constructors=[dict(UID=41, calls=[])])):
+            with self.assertRaisesRegex(ValueError, 'direct constructor binding'):
+                OR.imports(step, dict(plan, **change))
 
 
 class OrdinarySymbols(unittest.TestCase):

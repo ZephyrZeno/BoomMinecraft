@@ -75,7 +75,10 @@ def replay(files, inventory, build, feedback, proposal):
     require(not any(r['failed_methods'] for r, _ in groups)
             and sorted(m['UID'] for m in methods) == proposal['original_methods'], 'Incomplete ordinary checkpoint')
     dispatch = read(proposal['dispatch'])
-    I.P.ordinary_batch(dispatch, read(dispatch['implicit']), methods, units)
+    by_id = I.P.ordinary_batch(dispatch, read(dispatch['implicit']), methods, units)
+    constructors = I.P.direct_constructors(files, by_id, units, dispatch['closure']['retire'])
+    require(constructors is not None and constructors == proposal.get('direct_constructors', []),
+            'Different direct constructor sites')
     return methods, units
 
 
@@ -86,7 +89,8 @@ def originals(files, inventory, build, feedback, proposal, selection):
     require(updated['selected_function_sha256'].keys().isdisjoint(procedures), 'Overlapping original functions')
     updated['selected_function_sha256'] = {**updated['selected_function_sha256'], **procedures}
     ordinary, bodies, special = M.original_procedures(methods, units, updated, proposal['pack'])
-    require(not any(special.values()), 'Unexpected special targets')
+    require(not special['<clinit>'] and special['<init>'] == [r['UID'] for r in proposal.get('direct_constructors', [])],
+            'Unexpected special targets')
     return updated, ordinary, bodies
 
 
@@ -94,7 +98,19 @@ def imports(step, proposal):
     """A pending entry already imports the public name. A gap needs a new relocation."""
     rows = step['promoted']
     ids = [r['UID'] for r in rows]
-    require(ids and ids == sorted(set(ids)) == proposal['original_methods'], 'Incomplete ordinary promotions')
+    # Constructors have direct procedure bindings and stack frames, never ordinary MHCT entries.
+    constructors = proposal.get('direct_constructors', [])
+    separate = [c['UID'] for c in constructors]
+    require(ids and ids == sorted(set(ids)) and separate == sorted(set(separate))
+            and set(ids).isdisjoint(separate) and sorted(ids + separate) == proposal['original_methods'],
+            'Incomplete ordinary promotions')
+    for ctor in constructors:
+        symbol = f"boom_m{ctor['UID']}"
+        pack = proposal['pack']
+        require(symbol in pack['resolved_imports'] and ctor['calls']
+                and all(site['caller'] in proposal['original_methods'] for site in ctor['calls'])
+                and all(proposal['symbol_owners'].get(label) == pack['object'] for label in (symbol, symbol + '_body')),
+                'Wrong direct constructor binding')
     extra = []
     for row in rows:
         uid, before = row['UID'], row['old_row']

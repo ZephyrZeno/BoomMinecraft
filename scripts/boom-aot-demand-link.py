@@ -301,7 +301,7 @@ def verify_changes(build, changed, required, labels, count):
 
 
 def ordinary_batch(dispatch, implicit, methods, units):
-    """Admit only original methods with no class, constructor or callback installation pending."""
+    """Admit a closed method pack with no class initialization or callback installation pending."""
     closure = dispatch['closure']
     labels = closure['retire']
     methods_by_id = {m['UID']: m for m in methods}
@@ -322,14 +322,70 @@ def ordinary_batch(dispatch, implicit, methods, units):
     return methods_by_id
 
 
+def direct_constructors(sources, by_id, units, labels):
+    """Bind new, pack-local constructors to their original invokespecial sites.
+
+    An existing constructor stop needs its own replacement protocol. Class
+    initializers also need an initialization owner, even if a body is present.
+    """
+    targets = {f'boom_m{uid}': m for uid, m in by_id.items() if m['name'] == '<init>'}
+    if (not targets.keys().isdisjoint(labels) or any(m['name'] == '<clinit>' for m in by_id.values())
+            or len(targets) == len(by_id)):
+        return None
+    if not targets:
+        return []
+    sites = {m['UID']: [] for m in targets.values()}
+    for method in targets.values():
+        require(not method['access'] & 0x508 and method['descriptor'].endswith(')V'),
+                'Expected an original instance constructor')
+    with sources.archive_scope():
+        for unit in units:
+            calls = targets.keys() & set(unit['imports'])
+            if not calls:
+                continue
+            uid = unit['UID']
+            caller = by_id[uid]
+            raw = sources.raw(sources.classes[caller['Class']])
+            ins = {i['pc']: i for i in B.REPLAY.RAW.stream(bytes.fromhex(caller['Code_hex']))}
+            text = checked(unit['assembly']).read_text('ascii')
+            pc, found, used = None, set(), set()
+            for line in text.splitlines():
+                if line.endswith(':'):
+                    label = re.fullmatch(fr'boom_m{uid}_body_L(\d+):', line)
+                    pc = int(label[1]) if label else None
+                instruction, _, name = line.strip().partition(' ')
+                if instruction != 'call' or name not in calls:
+                    continue
+                target = targets[name]
+                op = ins.get(pc)
+                require(op and op['opcode'] == 183 and pc in caller['emitted_PCs'] and pc not in used,
+                        'Constructor call outside invokespecial')
+                used.add(pc)
+                cp = B.REPLAY.constant_index(op)
+                member = raw.symbol(cp).get('Method')
+                owner = sources.classes[target['Class']]
+                require(member == dict(owner=owner['name'], name='<init>', descriptor=target['descriptor'],
+                                       interface=False) and owner['method_ids'][target['declared_slot']] == target['UID']
+                        and owner['origin']['sha256'] == target['Class_SHA256'],
+                        'Different original constructor call')
+                sites[target['UID']].append(dict(caller=uid, PC=pc, constant=cp))
+                found.add(name)
+            require(found == calls, 'Missing direct constructor call')
+    if not all(sites.values()):
+        return None
+    return [dict(UID=uid, calls=sorted(calls, key=lambda c: (c['caller'], c['PC'])))
+            for uid, calls in sorted(sites.items())]
+
+
 def prepare_ordinary(folder, build, sources, methods, units, dispatch_ref, ml, ordinary, owners):
     """Check the whole COFF inventory before the method and stack frame directories are updated."""
     dispatch = read(dispatch_ref)
     implicit = read(dispatch['implicit'])
     by_id = ordinary_batch(dispatch, implicit, methods, units)
-    if any(m['name'] in ('<init>', '<clinit>') for m in methods):
-        return dict(deferred='special_method_registration', **B.FLAGS)
     labels = dispatch['closure']['retire']
+    constructors = direct_constructors(sources, by_id, units, labels)
+    if constructors is None:
+        return dict(deferred='special_method_registration', **B.FLAGS)
     source = owners[ORDINARY]
     origin = C.method_origin(build)
     require(build['verified'] and build['linked'] and build['development_only']
@@ -356,7 +412,7 @@ def prepare_ordinary(folder, build, sources, methods, units, dispatch_ref, ml, o
           'retired', len(labels), 'guards', guards['sites'], 'registration pending', flush=True)
     return B.write(folder / 'verification.json', dict(verified=True, dispatch=dispatch_ref, assembler=ml,
                    previous_image=build['EXE'], previous_guards=build['guard_plan'], original_methods=sorted(by_id),
-                   pack=pack, retirements=retired, symbol_owners=required, coff=result,
+                   direct_constructors=constructors, pack=pack, retirements=retired, symbol_owners=required, coff=result,
                    guards=B.write(folder / 'guards.json', guards), runtime_metadata_installed=False, **B.FLAGS))
 
 

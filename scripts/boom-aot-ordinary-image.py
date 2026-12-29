@@ -36,6 +36,7 @@ def records(candidate, case):
             and proposal['original_methods'] == [r['uid'] for r in directories['frames']['records']]
             and len(proposal['original_methods']) == case['expansion']['methods']
             and case['method'] in proposal['original_methods'], 'Unrelated ordinary directory generation')
+    N.O.imports(targets['promotion'], proposal)
     return build, proposal, targets, directories
 
 

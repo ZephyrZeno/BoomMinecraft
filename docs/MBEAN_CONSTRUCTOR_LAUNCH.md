@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 同批次直接调用原版实例构造函数
+
+启动流程在处理 63223 时识别出 Guava 的 `AbstractFuture.get()`（215031）偏移 66 对 `AbstractFuture$Waiter.<init>()V`（215126）的直接调用。原始 `invokespecial` 使用常量池第 23 项。两段原版方法都由 BoomAOT 生成汇编，未替换等待逻辑。
+
+- 25 个方法都有已核验的入口、方法体和栈帧。普通方法调用表（MHCT）新增 24 个条目，构造函数保留独立调用方式。链接后核对到 `0x1e48b621` 的相对调用指向 `0x1e48edf1` 的构造函数入口，方法体起点是 `0x1e48edf3`。地址均为本次映像内的相对虚拟地址。
+- 首次自动重启越过 63223，4,266 个类就绪。程序在 `java.util.AbstractQueue.add`（61653）偏移 2 调用 `offer(Object)` 时报告 60199。启动流程自动翻译 `LocalCache$AccessQueue` 的桥接方法（201716）和接收 `ReferenceEntry` 的重载（201705）。累计 27 个方法重新生成调用表和栈帧，调用表中共有 109,049 个可用入口。
+- 原生执行接着经过 `LocalCache$2.offer`（60181）和 `LocalCache$AccessQueue.contains`（60192）两处停点。它们都能触发自动翻译。随后在原版 `dko` 的 257049 号方法偏移 38 遇到 138250。该处实际缺少的 `dcl.b_(Ljd;)Lepe;`（253629）已从本机 1.21.1 服务端 JAR 生成汇编并接入。
+- 第五次自动重启到达 68077。此时 `exv` 的 271208 号方法停在偏移 2，待补齐的原版方法为 `ext.a(Lji$a;)Lit/unimi/dsi/fastutil/doubles/DoubleList;`（271195）。原版 JAR 中已核实的程序方法体增加至 22,121 / 55,392（39.94%）。这个数值不表示已执行的方法数。
+- 8,212 项回归测试通过。可在本地 `.boom/cave-vines-v1527-a/` 下查阅 `consumer/consumer-599-live-a/`、`consumer-599-check-a-result.json` 和 `consumer-601-chain-a-result.json`。以上只记录连续启动的前五次重启，**服务端仍未就绪，尚未创建世界。**
+
 ## 连续补齐普通方法，原生入口到达 Future.get
 
 一次隔离的 `nogui` 开发启动自动重启 6 次，实际运行了 7 个原生程序。最后一次和独立复跑都在 Guava 的 `Uninterruptibles.getUninterruptibly`（216608）偏移 3 调用 `Future.get()` 时停下。主线程和进程首条诊断均为 63223，退出码 86，4,265 个类就绪。**服务端尚未就绪，未创建世界。**
