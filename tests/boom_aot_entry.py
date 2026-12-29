@@ -227,6 +227,77 @@ class HeapRetry(unittest.TestCase):
             self.assertEqual(result, dict(deferred='disk_space', required_bytes=50 + (128 << 20)))
 
 
+class HeapContinuation(unittest.TestCase):
+    module = P.B._load('boom-aot-heap-continuation')
+
+    def setUp(self):
+        c = self.module
+        budget = c.H.EXPANDED
+        self.history = dict(observation='obs', previous='previous')
+        self.hit = dict(candidate='small', execution='failed', pe='original_pe', report='original_report')
+        self.observation = dict(verified=True, actual_build='expanded', actual_PE='pe', execution='run',
+                                first_diagnostic_row=53, main_source_row=53, Main_stages=[1, 1, 0],
+                                process_exit=86, natural_termination=True, timed_out=False, full_game_ready=False)
+        self.run = dict(self.observation, EXE='exe', Native_executed=True, account_or_token_files_read=False,
+                        input_artifacts_verified_before_and_after=True, entry_progress_error=None,
+                        entry_progress=dict(Main_stages=[1, 1, 0]), reports=[dict(path='entry-heap.bin')])
+        self.build = dict(previous_build='parent', demand_audit='audit', heap_budget=budget, verified=True,
+                          linked=True, inputs_before_after_equal=True, development_only=True, full_game_ready=False,
+                          server_argument='nogui', runtime='dll', EXE='exe')
+        self.audit = dict(parent='parent', feedback='previous', heap_retry='profile')
+        self.profile = dict(evidence=self.hit, verified=True, budget=budget, full_game_ready=False, runtime='dll',
+                            linked=dict(object=dict(dll='dll')))
+        self.pe = dict(verified=True, complete_named_relocation_closure=True, actual_build='expanded',
+                       EXE='exe', heap=dict(budget=budget))
+        self.inputs = dict(obs=self.observation, run=self.run, expanded=self.build, pe=self.pe,
+                           audit=self.audit, small=dict(previous_build='parent'), profile=self.profile)
+        self.counters = dict(Main=[1, 1, 0], diagnostic=53, exit_before_reports=86, native_error=0,
+                             directory_report_status=0)
+        for mock in (patch.object(c, 'read', side_effect=self.inputs.__getitem__), patch.object(c, 'checked'),
+                     patch.object(c.H, 'evidence', return_value=self.hit),
+                     patch.object(c.H.PROFILE, 'decode', return_value=self.counters)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_inherit_only_a_verified_matching_expanded_launch(self):
+        check = self.module.predecessor
+        self.assertEqual(check('parent', self.history)[:2], ('profile', self.profile))
+        with patch.dict(self.audit, {'parent': 'parent', 'feedback': 'previous',
+                                     'heap_continuation': 'profile'}, clear=True):
+            self.assertEqual(check('parent', self.history)[0], 'profile')
+        with patch.dict(self.build, heap_budget=1 << 30):
+            self.assertIsNone(check('parent', self.history))
+        with patch.object(self.module.H, 'evidence', return_value=None):
+            self.assertRaises(ValueError, check, 'parent', self.history)
+
+    def test_wrong_execution_report_or_parent_rejects_inheritance(self):
+        changes = ((self.observation, dict(first_diagnostic_row=17)), (self.run, dict(actual_PE='other')),
+                   (self.run, dict(account_or_token_files_read=True)), (self.run, dict(timed_out=True)),
+                   (self.pe, dict(complete_named_relocation_closure=False)), (self.counters, dict(native_error=20)),
+                   (self.counters, dict(diagnostic=54)), (self.counters, dict(directory_report_status=170)),
+                   (self.inputs['small'], dict(previous_build='other')), (self.build, dict(server_argument='help')),
+                   (self.audit, dict(heap_continuation='profile')), (self.audit, dict(feedback='other')),
+                   (self.profile, dict(runtime='other')))
+        for row, change in changes:
+            with self.subTest(change=change), patch.dict(row, change):
+                self.assertRaises(ValueError, self.module.predecessor, 'parent', self.history)
+
+    def test_replacement_of_rebuilt_table_keeps_original_slot_and_all_other_units(self):
+        collapse = self.module.collapse
+        def unit(old, new):
+            return dict(previous=dict(path=old), object=dict(path=new), complete_COFF_equal=True)
+        table, unrelated = unit('table', 'current'), unit('other', 'other2')
+        expanded, static = unit('current', 'expanded'), unit('seed', 'seed2')
+        self.assertEqual(collapse([table, unrelated], [expanded, static]),
+                         [unrelated, unit('table', 'expanded'), static])
+        self.assertEqual(table['object']['path'], 'current')
+        for bad in (dict(table, previous=None), dict(table, complete_COFF_equal=False),
+                    dict(table, object=dict(path='current', digest='wrong'))):
+            self.assertRaises(ValueError, collapse, [bad], [expanded])
+        self.assertRaises(ValueError, collapse, [unrelated], [unit('seed', 'other2')])
+        self.assertRaises(ValueError, collapse, [table, table], [expanded])
+
+
 class OriginalStop(unittest.TestCase):
     def setUp(self):
         self.row = "boom_diagnostic_row8 DWORD 8,1,10,20,0,0\n QWORD 0\n"

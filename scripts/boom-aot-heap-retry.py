@@ -200,7 +200,12 @@ def seed_guard(build, previous):
 
 
 def origins(build, folder, *, create=False):
-    anchor = read(build['previous_build'])
+    return projected_origins(read(build['previous_build']), build, read(build['demand_audit']),
+                             read(build['closure'])['entry_object'], folder, create=create)
+
+
+def projected_origins(anchor, build, audit, entry_index, folder, *, create=False):
+    """Derive heap providers from a verified object layout, including a not-yet-linked generation."""
     recipe = read(anchor['heap_transition'])
     old = read(recipe['previous'])
     require(recipe['verified'] and old['verified'] and recipe['runtime'] == build['runtime'] == anchor['runtime']
@@ -211,7 +216,7 @@ def origins(build, folder, *, create=False):
     require(build['linker'] in recipe['inputs'] and checked(ml).parent == checked(build['linker']).parent,
             'Different heap toolchain')
     objects = [recipe['object'] if r == old['object'] else r for r in old['objects']]
-    entry = build['objects'][read(build['closure'])['entry_object']]
+    entry = build['objects'][entry_index]
     components = dict(process_entry=entry, heap=recipe['object'])
     for name in DLL_ROLES[1:]:
         components[name], = [r for r in objects if Path(r['path']).stem == name]
@@ -235,7 +240,7 @@ def origins(build, folder, *, create=False):
             f.write(guarded)
     require(seed.read_bytes() == guarded, 'Different guarded heap consumer')
     sources['windows_seed'] = artifact(seed)
-    tables = projected_tables(read(build['demand_audit']), folder, create)
+    tables = projected_tables(audit, folder, create)
     for name, (obj, source) in tables.items():
         require(build['objects'].count(obj) == 1, 'Missing generated heap consumer')
         components[name], sources[name] = obj, source

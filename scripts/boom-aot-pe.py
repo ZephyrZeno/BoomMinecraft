@@ -339,10 +339,12 @@ def verify(candidate, folder):
         # The demand audit validates the full heap transition against the original runtime below.
         expected_runtime = read(result['previous_build'])['runtime']
         if 'demand_audit' in generations:
-            retry = read(result['demand_audit']).get('heap_retry')
-            if retry:
+            audit = read(result['demand_audit'])
+            profiles = audit.keys() & {'heap_retry', 'heap_continuation'}
+            require(len(profiles) <= 1, 'Ambiguous heap provenance')
+            if profiles:
                 # guard_inputs validates the assembly pairs and exact predecessor.
-                expected_runtime = read(retry)['runtime']
+                expected_runtime = read(audit[profiles.pop()])['runtime']
     else:
         require(result['heap_budget'] == parent['heap_budget'], 'Unexpected initial heap size')
         expected_runtime = parent['runtime']

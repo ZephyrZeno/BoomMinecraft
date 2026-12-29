@@ -178,6 +178,15 @@ def prepare(candidate, feedback, folder, *, reserve_bytes=1 << 30):
         return ref
     constants = read(ref)
     plan, physical, owners = compose(ctx, runtime, constants)
+    guard_ref, heap_inputs, profile = constants['guards'], [], {}
+    if 'cumulative' in case and 'heap_transition' in build:
+        carry = B._load('boom-aot-heap-continuation')
+        inherited = carry.prepare(ctx, candidate, feedback, constants, physical, owners, folder / 'heap')
+        if inherited:
+            plan, physical, owners = inherited['guards'], inherited['physical'], inherited['owners']
+            guard_ref, heap_inputs = inherited['guard_ref'], inherited['refs']
+            profile['heap_continuation'] = inherited['profile']
+            build = dict(build, runtime=inherited['runtime'], heap_budget=inherited['budget'])
     exe = folder / 'boom-vm-entry.exe'
     response, report = RL.L.LINK.prepare(dict(origin, export_count=prior['export_count']), physical,
                                        build['libraries'], exe, checked=checked, required_owners=owners)
@@ -187,13 +196,14 @@ def prepare(candidate, feedback, folder, *, reserve_bytes=1 << 30):
             and all(report[k] == first[k] for k in ('objects', 'libraries', 'entry_object', 'export_count', 'imports'))
             and all(report['required_owners'][k] == i for k, i in first['required_owners'].items()),
             'Unexpected whole-image symbol change')
-    details = dict(verified=True, parent=candidate, feedback=feedback, constants=ref, guards=constants['guards'],
+    details = dict(verified=True, parent=candidate, feedback=feedback, constants=ref, guards=guard_ref,
                    guard_sites=plan['sites'], directories=len(ctx.installed), coff=report, symbol_owners=owners,
-                   runtime_metadata_installed=False, **B.FLAGS)
+                   runtime_metadata_installed=False, **profile, **B.FLAGS)
     audit = write(folder / 'admission.json', details)
     print('verified demand image', report['objects'], 'objects', report['changed_units'], 'changed',
           len(owners), 'owners', plan['sites'], 'guard sites', flush=True)
-    return dict(audit=audit, response=response, build=build, assembler=ctx.assembler, guards=plan)
+    return dict(audit=audit, response=response, build=build, assembler=ctx.assembler, guards=plan,
+                heap_inputs=heap_inputs)
 
 
 def link(candidate, feedback, folder, *, reserve_bytes=1 << 30):
@@ -219,7 +229,8 @@ def emit(candidate, feedback, folder, selected, reserve_bytes, generation):
     metadata = proof[metadata_keys[generation]]
     refs = [candidate, feedback, audit, metadata, proof['guards'], tool, build['link_response'],
             build['closure'], build['main_owner'], build['runtime'], build['EXE'], build['current_link_map'],
-            *build['libraries'], artifact(RL.L.LINK.LINK.ENTRY_MANIFEST), *guards['objects']]
+            *build['libraries'], artifact(RL.L.LINK.LINK.ENTRY_MANIFEST), *guards['objects'],
+            *selected.get('heap_inputs', [])]
     for ref in refs:
         checked(ref)
     kernel, = [lib for lib in build['libraries'] if Path(lib['path']).name.lower() == 'kernel32.lib']
@@ -249,6 +260,7 @@ def guard_inputs(result, parent, guards, closure, previous_inputs):
     """Validate the actual callback predecessor, including the separately verified assembly heap."""
     audit = read(result['demand_audit'])
     if 'heap_retry' in audit:
+        require('heap_continuation' not in audit, 'Ambiguous heap provenance')
         source, extra = B._load('boom-aot-heap-retry').validate(result, audit, guards, closure)
         return extra + previous_inputs(source, parent, read(source['guard_plan']), read(source['closure']))
     previous = read(result['previous_build'])
@@ -257,19 +269,25 @@ def guard_inputs(result, parent, guards, closure, previous_inputs):
             and audit['coff'] == closure and audit['guard_sites'] == guards['sites']
             and previous['linked'] and previous['verified'] and previous['inputs_before_after_equal']
             and previous['development_only'] and previous.get('callback_audit') and not previous.get('demand_audit')
-            and all(previous[k] == result[k] for k in ('parent', 'parent_PE', 'runtime', 'main_owner', 'libraries',
-                                                        'server_argument', 'heap_budget', 'translation', 'linker'))
+            and all(previous[k] == result[k] for k in ('parent', 'parent_PE', 'main_owner', 'libraries',
+                                                        'server_argument', 'translation', 'linker'))
             and result['objects'][-1] == previous['objects'][-1], 'Wrong demand predecessor')
     case = read(audit['feedback'])
     materialized = read(audit['constants'])
     require(read(case['observation'])['actual_build'] == audit['parent'] and materialized['verified']
-            and materialized['source'] == case['demand_constants'] and materialized['guards'] == audit['guards'],
-            'Different feedback or constant pool generation')
+            and materialized['source'] == case['demand_constants'], 'Different feedback or constant pool generation')
+    extra = []
+    if 'heap_continuation' in audit:
+        require('cumulative' in case and 'heap_transition' in previous, 'Missing heap continuation base')
+        extra = B._load('boom-aot-heap-continuation').validate(result, audit, guards, closure, case, materialized)
+    else:
+        require(materialized['guards'] == audit['guards'] and result['runtime'] == previous['runtime']
+                and result['heap_budget'] == previous['heap_budget'], 'Unexpected heap or constant pool generation')
     origin, heap = HEAP.validate(previous) if 'heap_transition' in previous else (previous, [])
     require(origin['runtime'] == parent['runtime'], 'Wrong original heap')
     base = previous_inputs(origin, parent, read(origin['guard_plan']), read(origin['closure']))
     return [result['demand_audit'], result['previous_build'], audit['feedback'], audit['constants'],
-            previous['guard_plan'], previous['closure'], *base, *heap]
+            previous['guard_plan'], previous['closure'], *base, *heap, *extra]
 
 
 def installed_inputs(build):
