@@ -252,8 +252,17 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
         proposal = storage.prepare(output / 'storage', build, banks, sources, context, ref, ml, lookup=lookup)
         classes = finalize(output, build, banks, sources, proposal, ref, session, ml, inventory, methods, units,
                            attempted, budget, lookup)
+    factories = None
+    if reason == 'no_new_methods' and classes and dispatch.get('status') == 'dispatch_paired':
+        initializers = classes.get('initializers')
+        pending = {site['label'] for site in dispatch['deferred_calls']}
+        if (initializers and 'path' in initializers and pending and pending <= extra['dynamic']['sites'].keys()
+                and not read(initializers)['pending_initializers']):
+            generator = B._load('boom-aot-demand-factories')
+            factories = generator.prepare(output / 'factories', build, banks, sources, context, methods, units,
+                                          ref, initializers, ml, lookup=lookup)
     return dict(steps=steps, batches=batches, adapters=ref, boundary=boundary, reason=reason, classes=classes,
-                methods=len(units), closure=closure, **B.FLAGS)
+                methods=len(units), closure=closure, factories=factories, **B.FLAGS)
 
 
 def compile_methods(output, build, fields, change, sources_type, diagnostics):

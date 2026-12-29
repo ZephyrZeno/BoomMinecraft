@@ -19,6 +19,7 @@ DEMAND = P.B._load('boom-aot-method-demand')
 ADAPTERS = P.B._load('boom-aot-demand-adapters')
 IMPLICIT = P.B._load('boom-aot-demand-implicit')
 CACHE = P.B._load('boom-aot-demand-cache')
+FACTORIES = P.B._load('boom-aot-demand-factories')
 
 
 class FollowUp(unittest.TestCase):
@@ -339,6 +340,60 @@ class MethodCheckpoint(unittest.TestCase):
             with self.assertRaises(ValueError):
                 DEMAND.stage_system_class(self.path, dict(name=name, origin=unit), catalog, b'x')
         self.assertFalse((self.path / 'image').exists())
+
+
+class DemandFactories(unittest.TestCase):
+    @staticmethod
+    def generated():
+        return dict(type_id=7, contract=dict(binding_label='boom_batch_call_2_4_186', sam_name='accept'),
+                    methods=[dict(id=uid, class_id=7, name=name)
+                             for uid, name in enumerate(('<init>', '$capture', 'accept'), 30)],
+                    layout=dict(fields=[dict(id=8)]))
+
+    def test_generated_exports_include_capture_storage_and_all_bodies(self):
+        record = self.generated()
+        names = FACTORIES.exports([record])
+        self.assertEqual(len(names), 12)
+        self.assertTrue({'boom_m30', 'boom_m31_body', 'boom_m32_body', 'boom_field_map8',
+                         'boom_batch_field_record8', 'boom_batch_call_2_4_186'} <= names)
+        with self.assertRaises(ValueError):
+            FACTORIES.exports([record, record])
+        record['methods'][-1]['name'] = 'wrong'
+        with self.assertRaises(ValueError):
+            FACTORIES.exports([record])
+
+    def test_trace_append_is_exact(self):
+        record = self.generated()
+        labels = [f'boom_trace_method{uid}' for uid in range(30, 33)]
+        unit = dict(complete_COFF_equal=True, add_imports=['boom_t7'], add_exports=labels, removed_imports=[])
+        self.assertEqual(FACTORIES.trace_symbols(unit, [record])['exports'], labels)
+        for change in (dict(add_exports=labels[:-1]), dict(add_imports=['boom_t8']),
+                       dict(removed_imports=['boom_t1']), dict(complete_COFF_equal=False)):
+            with self.assertRaises(ValueError):
+                FACTORIES.trace_symbols(dict(unit, **change), [record])
+
+    def test_original_site_identity_covers_both_calls_and_implementation(self):
+        label = 'boom_batch_call_2_4_186'
+        site = dict(class_id=2, constant=4, target=12, implementation={'reference_kind': 6},
+                    positions=[dict(caller=10, PC=p) for p in (5, 10)])
+        plan = dict(binding_label=label, host=dict(class_id=2), constant=4,
+                    implementation=site['implementation'], implementation_member=dict(method=12))
+        with patch.object(FACTORIES.CAP.PROFILE, 'instructions',
+                          return_value=[dict(method=10, pc=p) for p in (5, 10)]):
+            FACTORIES.original_calls(label, site, plan)
+            for change in (dict(positions=site['positions'] * 2), dict(positions=[dict(caller=10, PC=1)]),
+                           dict(target=11), dict(constant=3), dict(implementation={'reference_kind': 5})):
+                with self.assertRaises(ValueError):
+                    FACTORIES.original_calls(label, dict(site, **change), plan)
+
+    def test_deferred_site_never_hides_invalid_source(self):
+        unsupported = dict(deferred='no-original-code')
+        self.assertEqual(FACTORIES.classify(None, None, ['a'], {'a': unsupported}),
+                         ([], {'a': 'no-original-code'}))
+        with patch.object(FACTORIES.CAP, 'site', side_effect=ValueError('bad source')), \
+                self.assertRaisesRegex(ValueError, 'bad source'):
+            FACTORIES.classify(SimpleNamespace(classes=[{}]), None, ['a'],
+                               {'a': dict(class_id=0, constant=1, target=7)})
 
 
 class DemandIndex(unittest.TestCase):
