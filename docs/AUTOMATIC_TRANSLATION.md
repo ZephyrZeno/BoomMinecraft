@@ -118,6 +118,14 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 `factory_symbols_paired` 表示已核实工厂、失败根存储、跟踪表和诊断表的对象及符号。此时原程序保持不变。新类及垃圾回收根完成登记后才能进入下一次链接。
 
+### 将后续工厂合并到已登记的方法批次
+
+当已验证的普通方法镜像遇到新的工厂停点时，[批次合并工具](../scripts/boom-aot-cumulative.py)从最近的实际运行回执确定要替换的入口。工具回到能重建整套运行时目录的共同前置镜像，从各批次保存的编译记录恢复方法，并用原始 Class 和成对汇编对象重新检查每个方法。它会拒绝重复的方法、分派表、诊断编号或已发生变化的调用位置。
+
+合并时保留生成类和方法的原有编号。新工厂追加到旧批次末尾，即使按宿主类排序会把它放到前面。重新生成失败根存储和跟踪表后，工具检查完整的诊断替换集合，依次构建根目录、类型、接收者、方法、分配、栈遍历和其他运行时表，最后核对常量池。
+
+启动回执的 `observation` 保留触发本次合并的真实进程。其 `cumulative` 引用下的 `observation` 记录了物理链接所用的前置镜像，`cumulative.observation` 指回最新停点。链接前会再次检查两者的关系。空间不足或登记未完成时，启动流程保留回执并推迟链接。
+
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
 开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。不同阶段的缺口应分开看。

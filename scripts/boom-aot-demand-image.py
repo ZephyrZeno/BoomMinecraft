@@ -82,7 +82,8 @@ def proposal(ctx):
         dict(u, guards=group['guards']) if u['role'] == 'factories' else u for u in group['units']]]
     for unit in replaced + added:
         verify_pair(unit, ctx.assembler)
-    changes, owners = P.symbol_projection(replaced, added, factory['closure']['retire'])
+    changes, owners = P.symbol_projection(replaced, added, factory['closure']['retire'],
+                                          factories=P.observed_factories(factory))
     guards = R.INC.guard_plan(build, changes, p['original_methods'] + group['guards']['sites'])
     require(dict(guards, verified=True) == read(p['guards']) and owners == p['symbol_owners']
             and p['original_methods'] == ctx.feedback['expansion']['methods'], 'Changed initial guard or symbol plan')
@@ -143,9 +144,12 @@ def compose(ctx, runtime, constants):
 
 def prepare(candidate, feedback, folder, *, reserve_bytes=1 << 30):
     case = read(feedback)
+    if 'cumulative' in case:
+        require(B._load('boom-aot-cumulative').verify(case) == candidate, 'Different cumulative link origin')
     ctx = X.Context(case)
     build = ctx.build
     observation = read(case['observation'])
+    require(bool(P.observed_factories(ctx.factory)) == ('cumulative' in case), 'Missing observed factory provenance')
     runtime, pools = read(case['demand_runtime']), read(case['demand_constants'])
     require(observation['actual_build'] == candidate and observation['process_exit'] == 86
             and observation['verified'] and observation['natural_termination'] and not observation['timed_out']
@@ -292,7 +296,8 @@ def surviving(build, earlier, before, retirements):
     changes = [u for u in retirements if u['role'] == P.ORDINARY]
     if changes:
         change, = changes
-        text, replay = B.BANKS.ORDINARY.retire(before, change['removed_exports'], factories=set(), allowed_missing=set())
+        factories = {r['symbol'] for r in change['changes']['retired'] if r['ordinary_factory']}
+        text, replay = B.BANKS.ORDINARY.retire(before, change['removed_exports'], factories=factories, allowed_missing=set())
         require(change['previous'] == earlier['object'] and replay == change['changes']
                 and B.BANKS.ORDINARY.restore(text, replay) == before
                 and sha256(text.encode('ascii')).hexdigest() == change['projected_sha256'],

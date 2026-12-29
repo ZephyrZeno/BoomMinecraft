@@ -42,6 +42,16 @@ def follow_up(candidate, output, feedback):
     if not feedback:
         return None
     result = R.load(feedback)
+    if result['status'] == 'factory_symbols_paired' and 'path' in (result.get('cumulative') or {}):
+        case = R.load(result['cumulative'])
+        history = case['cumulative']
+        R.require(history['observation'] == result['observation'] and history['factory_symbols'] == result['factory_symbols']
+                  and R.load(result['observation'])['actual_build'] == candidate,
+                  'Cumulative factory does not belong to this launch')
+        if 'path' not in (case.get('demand_constants') or {}):
+            return None
+        origin = R.load(case['observation'])['actual_build']
+        return PE.B._load('boom-aot-demand-image').link(origin, result['cumulative'], output / 'cumulative-image')
     if result['status'] == 'method_dependencies_paired' and 'path' in (result.get('ordinary_directories') or {}):
         R.require(not result.get('demand_constants'), 'Ambiguous launch metadata')
         return PE.B._load('boom-aot-ordinary-image').link(candidate, feedback, output / 'ordinary-image')

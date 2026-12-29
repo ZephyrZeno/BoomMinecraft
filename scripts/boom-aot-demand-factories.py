@@ -92,8 +92,7 @@ def exports(records):
     return names
 
 
-def emit(output, sources, context, selection, coordinates, ml):
-    namespace, prefix = context[3:]
+def mirrors_for(sources, coordinates):
     hosts = {cid for cid, _ in coordinates}
     index = sources.summary['class_literals']['index']
     mirrors = {}
@@ -103,6 +102,12 @@ def emit(output, sources, context, selection, coordinates, ml):
             if row['type_id'] in hosts:
                 require(row['type_id'] not in mirrors, 'Ambiguous factory host')
                 mirrors[row['type_id']] = row
+    return mirrors
+
+
+def emit(output, sources, context, selection, coordinates, ml):
+    namespace, prefix = context[3:]
+    mirrors = mirrors_for(sources, coordinates)
     result = CAP.propose(sources, namespace, selection, coordinates, mirrors,
                          lambda cid, plan: output / f'lambda-{cid}.class', prefix=prefix)
     records = result['records']
@@ -113,6 +118,13 @@ def emit(output, sources, context, selection, coordinates, ml):
         cid = row['type_id']
         require(R.save_bytes(output / f'lambda-{cid}.class', blobs[cid]) == row['class_file'],
                 'Different generated Lambda bytes')
+    return assemble(output, sources, context, selection, ml, records, result['proposed_capacities'],
+                    result['selected_callers'], result['original_targets'])
+
+
+def assemble(output, sources, context, selection, ml, records, capacities, callers, targets):
+    namespace, prefix = context[3:]
+    index = sources.summary['class_literals']['index']
     bank = f"boom_aot_failure_roots_{namespace['type_capacity']}"
     rendered = CAP.render(records, sources, bank, selection, set(selection['selected_function_sha256']),
                           prefix=prefix, prior=namespace)
@@ -128,8 +140,33 @@ def emit(output, sources, context, selection, coordinates, ml):
     units = [F.pair_adapter(output, 'factories', text, exports(records), imports, ml),
              F.pair_adapter(output, 'failure-roots', roots, root_names, [], ml)]
     checked(index)
-    return dict(records=records, capacities=result['proposed_capacities'], selected_callers=result['selected_callers'],
-                targets=result['original_targets'], mirror_index=index, guards=guards, renderer=rendered, units=units)
+    return dict(records=records, capacities=capacities, selected_callers=callers, targets=targets,
+                mirror_index=index, guards=guards, renderer=rendered, units=units)
+
+
+def regroup(output, sources, context, selection, coordinates, ml, replay):
+    """Append observed bindings in installed ID order, even when host CP order differs."""
+    groups = replay['groups']
+    records = [record for group in groups for record in group['records']]
+    labels = [r['contract']['binding_label'] for r in records]
+    occupied = [(r['contract']['host']['class_id'], r['contract']['constant']) for r in records
+                if r['contract']['binding_label'] not in replay['observed']]
+    require(len(labels) == len(set(labels)) and sorted(coordinates) == sorted(occupied)
+            and replay['observed'].keys() <= set(labels)
+            and all(g['mirror_index'] == sources.summary['class_literals']['index'] for g in groups),
+            'Different retained factory bindings')
+    namespace, prefix = context[3:]
+    requests = [(r['contract']['host']['class_id'], r['contract']['constant']) for r in records]
+    proof = CAP.PROFILE.preflight(sources, namespace, selection, requests, mirrors_for(sources, requests), prefix=prefix)
+    plans = {p['binding_label']: p for p in proof['contracts']}
+    callers = {c['binding']: c for c in proof['selected_callers']}
+    targets = {t['binding']: t for t in proof['original_targets']}
+    require([plans[k] for k in labels] == [r['contract'] for r in records], 'Changed retained factory contract')
+    for record in records:
+        checked(record['class_file'])
+    ordered = [dict(targets[k], type_id=r['type_id']) for k, r in zip(labels, records, strict=True)]
+    return assemble(output, sources, context, selection, ml, records, groups[-1]['capacities'],
+                    [callers[k] for k in labels], ordered)
 
 
 def trace_symbols(unit, records):
@@ -172,7 +209,8 @@ def trace(output, build, context, records, ml, reserve):
     return dict(source=metadata['source'], delta=delta, unit=unit, symbols=trace_symbols(unit, records))
 
 
-def prepare(output, build, banks, sources, context, methods, units, dispatch_ref, initializers, ml, lookup=None):
+def prepare(output, build, banks, sources, context, methods, units, dispatch_ref, initializers, ml, lookup=None,
+            *, replay=None):
     dispatch = read(dispatch_ref)
     init = read(initializers)
     storage = read(init['storage'])
@@ -185,9 +223,12 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
             and not any(row[k] for row in (init, storage, dispatch) for k in B.FLAGS)
             and pending and pending <= sites.keys() and pending <= set(init['closure']['absent_imports']),
             'Different factory inputs')
+    observed = replay['observed'] if replay else {}
+    require(pending.isdisjoint(observed) and set(init['closure']['retire']).isdisjoint(observed),
+            'Overlapping observed factories')
     reserve = 2 << 30
     # Cache hits need no scratch trace file. Check its full size in streamed() only on a miss.
-    required = reserve + (4 << 20) + len(pending) * (128 << 10)
+    required = reserve + (4 << 20) + (len(pending) + len(observed)) * (128 << 10)
     if shutil.disk_usage(output.parent).free < required:
         return dict(deferred='disk_space', required_bytes=required, **B.FLAGS)
     selection = candidates(context[2], sources, methods, units, evidence['required_class_states'],
@@ -197,9 +238,10 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
         if not coordinates:
             return dict(deferred='no_eligible_factories', pending=deferred, **B.FLAGS)
         output.mkdir()
-        group = emit(output, sources, context, selection, coordinates, ml)
+        group = (regroup(output, sources, context, selection, coordinates, ml, replay) if replay else
+                 emit(output, sources, context, selection, coordinates, ml))
     accepted = {r['contract']['binding_label'] for r in group['records']}
-    require(accepted == pending - deferred.keys(), 'Different Lambda coverage')
+    require(accepted == (pending - deferred.keys()) | observed.keys(), 'Different Lambda coverage')
     frames = trace(output, build, context, group['records'], ml, reserve)
     if 'deferred' in frames:
         return frames
@@ -212,8 +254,9 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
     for u in [storage['unit'], *units, *additions[:-1]]:
         checked(u['object'])
     closure = F.dependencies(units, additions, known | provided, stops)
-    require(closure['retire'] == init['closure']['retire']
+    require(closure['retire'] == sorted(init['closure']['retire'] + list(observed))
             and set(closure['absent_imports']) & pending == deferred.keys(), 'Unexpected Lambda ownership')
     return B.write(output / 'verification.json', dict(verified=True, initializers=initializers, dispatch=dispatch_ref,
                    accepted=sorted(accepted), deferred_calls=deferred, group=group, frames=frames, closure=closure,
-                   failure_roots_registered=False, runtime_metadata_installed=False, **B.FLAGS))
+                   failure_roots_registered=False, runtime_metadata_installed=False,
+                   **(dict(observed_factories=observed) if observed else {}), **B.FLAGS))

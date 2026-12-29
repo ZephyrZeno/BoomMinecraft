@@ -326,6 +326,23 @@ def consumer_factory(output, build, inventory, runtime, sources, selection, stop
                 namespace_installed=False, **B.FLAGS)
 
 
+def register_demand(output, receipt, result):
+    """Use identical directory and constant-pool checks for direct and accumulated batches."""
+    proposal = result['expansion']['proposal']
+    stage = B._load('boom-aot-demand-roots').prepare(output / 'roots', receipt, proposal)
+    result = dict(result, demand_roots=stage)
+    for name in ('types', 'receivers', 'members', 'allocation', 'stackwalk', 'runtime'):
+        if not stage or 'path' not in stage:
+            return result
+        argument = dict(result, observation=receipt) if name in ('members', 'runtime') else stage
+        stage = B._load('boom-aot-demand-' + name).prepare(output / name, argument)
+        result['demand_' + name] = stage
+    if stage and 'path' in stage:
+        pools = B._load('boom-aot-demand-constants')
+        result['demand_constants'] = pools.prepare(output / 'constants', result['demand_stackwalk'], runtime_ref=stage)
+    return result
+
+
 def analyze(receipt, output):
     """Release the replay catalog before deriving the physical runtime from the verified increment."""
     result = analyze_methods(receipt, output)
@@ -344,18 +361,17 @@ def analyze(receipt, output):
             return result
         if not proposal or 'path' not in proposal:
             return result
-        stage = B._load('boom-aot-demand-roots').prepare(output / 'roots', receipt, proposal)
-        result = dict(result, demand_roots=stage)
-        for name in ('types', 'receivers', 'members', 'allocation', 'stackwalk', 'runtime'):
-            if not stage or 'path' not in stage:
-                return result
-            argument = dict(result, observation=receipt) if name in ('members', 'runtime') else stage
-            stage = B._load('boom-aot-demand-' + name).prepare(output / name, argument)
-            result['demand_' + name] = stage
-        if stage and 'path' in stage:
-            pools = B._load('boom-aot-demand-constants')
-            result['demand_constants'] = pools.prepare(output / 'constants', result['demand_stackwalk'], runtime_ref=stage)
-        return result
+        return register_demand(output, receipt, result)
+    if result['status'] == 'factory_symbols_paired':
+        cumulative = B._load('boom-aot-cumulative')
+        folder = output / 'cumulative'
+        ref = cumulative.prepare(folder, receipt, result['factory_symbols'])
+        if 'path' not in ref:
+            return dict(result, cumulative=ref)
+        case = read(ref)
+        cumulative.verify(case)
+        batch = register_demand(folder, case['observation'], case)
+        return dict(result, cumulative=write(folder / 'feedback.json', batch))
     if result['status'] != 'symbols_verified':
         return result
     # Leave the same reserve as streamed assembly, plus space for the restored runtime sources.

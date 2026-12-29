@@ -474,6 +474,139 @@ class MethodCheckpoint(unittest.TestCase):
         self.assertFalse((self.path / 'image').exists())
 
 
+class CumulativeLaunch(unittest.TestCase):
+    module = P.B._load('boom-aot-cumulative')
+    label = 'boom_batch_call_18_5_186'
+
+    def test_union_is_exact_and_leaves_each_installed_generation_intact(self):
+        one = {'tables': {'7': 'a'}, 'procedures': {'body': 1}}
+        two = {'tables': {'10': 'b'}, 'sites': {'20': 'site'}}
+        merged = self.module.dispatch_union(one, two)
+        self.assertEqual(merged['tables'], {'7': 'a', '10': 'b'})
+        self.assertEqual(merged['sites'], two['sites'])
+        self.assertEqual(merged['procedures'], one['procedures'])
+        self.assertEqual(one['tables'], {'7': 'a'})
+        with self.assertRaisesRegex(ValueError, 'Overlapping'):
+            self.module.dispatch_union(one, one)
+
+    def test_no_duplicate_diagnostic_in_separate_batches(self):
+        earlier = [dict(removed_exports=['a', 'c'])]
+        newest = [dict(removed_exports=['b'])]
+        self.assertEqual(self.module.retired(earlier, newest), ['a', 'b', 'c'])
+        with self.assertRaisesRegex(ValueError, 'Repeated physical'):
+            self.module.retired(earlier, newest, earlier)
+
+    def test_class_ids_survive_a_new_factory_with_an_earlier_host_id(self):
+        factory = self.module.G
+        sources = SimpleNamespace(summary=dict(class_literals=dict(index='mirrors')))
+        original = dict(binding_label='existing', host=dict(class_id=31), constant=9)
+        additional = dict(binding_label='observed', host=dict(class_id=8), constant=6)
+        records = [dict(contract=original, type_id=77, class_file='first'),
+                   dict(contract=additional, type_id=78, class_file='second')]
+        replay = dict(groups=[dict(records=[r], mirror_index='mirrors', capacities='capacity') for r in records],
+                      observed=dict(observed=[11, 3, 8, 5, 6, 186]))
+        checked = [dict(binding=k) for k in ('observed', 'existing')]
+        proof = dict(contracts=[additional, original], selected_callers=checked, original_targets=checked)
+        with patch.object(factory.CAP.PROFILE, 'preflight', return_value=proof), \
+                patch.object(factory, 'mirrors_for'), patch.object(factory, 'checked'), \
+                patch.object(factory, 'assemble') as assemble:
+            context = (None, None, {}, {}, {})
+            factory.regroup('out', sources, context, {}, [(31, 9)], 'ml', replay)
+            self.assertEqual(assemble.call_args.args[-2], checked[::-1])
+            self.assertEqual(assemble.call_args.args[-1],
+                             [dict(binding='existing', type_id=77), dict(binding='observed', type_id=78)])
+            with self.assertRaisesRegex(ValueError, 'Different retained'):
+                factory.regroup('out', sources, context, {}, [], 'ml', replay)
+            proof['contracts'][0] = dict(additional, constant=8)
+            with self.assertRaisesRegex(ValueError, 'Changed retained'):
+                factory.regroup('out', sources, context, {}, [(31, 9)], 'ml', replay)
+
+    def test_no_link_or_write_when_space_is_below_reserve(self):
+        with patch.object(self.module.shutil, 'disk_usage', return_value=SimpleNamespace(free=0)), \
+                patch.object(self.module, 'inputs') as load, patch.object(Path, 'mkdir') as mkdir:
+            result = self.module.prepare(Path('cumulative'), 'receipt', 'symbols')
+            self.assertEqual(result['deferred'], 'disk_space')
+            self.assertGreater(result['required_bytes'], self.module.P.RESERVE)
+            load.assert_not_called()
+            mkdir.assert_not_called()
+
+    def test_deferred_registration_cannot_relaunch(self):
+        data = dict(result=dict(status='factory_symbols_paired', cumulative=dict(deferred='disk_space')))
+        with patch.object(A.R, 'load', side_effect=data.__getitem__), patch.object(P.B, '_load') as load:
+            self.assertIsNone(A.follow_up('new', Path('entry'), 'result'))
+            load.assert_not_called()
+
+    def test_only_an_actual_caller_may_own_the_retired_factory(self):
+        link = self.module.P
+        plan = dict(binding_label=self.label, host=dict(class_id=18), constant=5,
+                    source_instruction=dict(method=81), source_instructions=[dict(method=81), dict(method=82)])
+        group = dict(records=[dict(contract=plan)])
+        words = [12, 3, 18, 82, 5, 186]
+        factory = dict(group=group, observed_factories={self.label: words})
+        self.assertEqual(link.observed_factories(factory), {self.label: words})
+        self.assertEqual(link.observed_factories(dict(group=group)), {})
+        for i, invalid in enumerate((-1, 1, 88, 83, 9, 182)):
+            change = words[:]
+            change[i] = invalid
+            with self.subTest(index=i), self.assertRaises(ValueError):
+                link.observed_factories(dict(factory, observed_factories={self.label: change}))
+        with self.assertRaises(ValueError):
+            link.observed_factories(dict(factory, observed_factories={'foreign': words}))
+
+    def test_cumulative_stop_removal_preserves_the_method_and_factory_identities(self):
+        link = self.module.P
+
+        def stub(name, row):
+            return (f'PUBLIC {name}\n{name} PROC\n lea rdx,boom_diagnostic_row{row}\n'
+                    f' lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\n{name} ENDP\n')
+
+        keep = stub('boom_m20', 4)
+        rows = ('boom_diagnostic_row12 DWORD 12,3,18,82,5,186\n QWORD 0\n'
+                'boom_diagnostic_row10 DWORD 10,1,18,23,0,0\n QWORD 0\n')
+        source = keep + stub(self.label, 12) + stub('boom_m23', 10) + rows
+        targets = [self.label, 'boom_m23']
+        methods = {23: dict(name='apply', Class=18)}
+        observed = {self.label: [12, 3, 18, 82, 5, 186]}
+        data, changes = link.retirement(link.ORDINARY, source, targets, methods, {}, factories=observed)
+        self.assertEqual(data.decode(), keep + rows)
+        self.assertEqual(link.B.BANKS.ORDINARY.restore(data.decode(), changes), source)
+        for bad in (source.replace('3,18,82', '3,18,83'), source.replace('5,186', '5,182'), source + rows):
+            with self.assertRaises(ValueError):
+                link.retirement(link.ORDINARY, bad, targets, methods, {}, factories=observed)
+        with self.assertRaises(ValueError):
+            link.retirement(link.CTOR, source, targets, methods, {}, factories=observed)
+
+    def test_only_declared_factory_exports_can_replace_factory_stops(self):
+        link = self.module.P
+        stop = dict(previous='old', object='new', role=link.ORDINARY, complete_COFF_equal=True,
+                    add_exports=[], add_imports=[], removed_imports=[], removed_exports=[self.label])
+        unit = dict(object='group', role='factories', exports=[self.label], imports=[])
+        with patch.object(link, 'checked', side_effect=lambda x: x), \
+                patch.object(link.B.COFF, 'link_symbols', return_value=({self.label}, set())):
+            with self.assertRaises(ValueError):
+                link.symbol_projection([stop], [unit], [self.label])
+            _, owners = link.symbol_projection([stop], [unit], [self.label], factories=[self.label])
+            self.assertEqual(owners, {self.label: 'group'})
+            with self.assertRaises(ValueError):
+                link.symbol_projection([stop], [dict(unit, role='calls')], [self.label], factories=[self.label])
+
+    def test_relaunch_checks_latest_candidate_but_links_the_recorded_origin(self):
+        history = dict(observation='latest', factory_symbols='group')
+        ref = dict(path='case')
+        data = dict(result=dict(history, status='factory_symbols_paired', cumulative=ref),
+                    case=dict(cumulative=history, observation='initial'),
+                    latest=dict(actual_build='new'), initial=dict(actual_build='origin'))
+        with patch.object(A.R, 'load', side_effect=lambda key: data['case' if key == ref else key]), \
+                patch.object(P.B, '_load') as load:
+            self.assertIsNone(A.follow_up('new', Path('entry'), 'result'))
+            load.assert_not_called()
+            data['case']['demand_constants'] = dict(path='checked')
+            with self.assertRaises(ValueError):
+                A.follow_up('old', Path('entry'), 'result')
+            A.follow_up('new', Path('entry'), 'result')
+            load.return_value.link.assert_called_once_with('origin', ref, Path('entry/cumulative-image'))
+
+
 class InstalledFactory(unittest.TestCase):
     producer = P.B._load('boom-aot-installed-factory')
 
