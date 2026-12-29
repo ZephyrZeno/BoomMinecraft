@@ -87,7 +87,7 @@ def thunks(output, sources, states, ml):
     return dict(unit, inputs=list(inputs.values()))
 
 
-def prepare(output, storage_ref, build, banks, sources, ml, methods, units):
+def prepare(output, storage_ref, build, banks, sources, ml, methods, units, *, lookup=None):
     storage = read(storage_ref)
     dispatch = read(storage['dispatch'])
     states = read(dispatch['implicit'])['required_class_states']
@@ -106,7 +106,8 @@ def prepare(output, storage_ref, build, banks, sources, ml, methods, units):
     additions = [*dispatch.get('units', []), unit]
     names = {n for part in units + additions for key in ('imports', 'exports') for n in part[key]}
     provided = set(storage['unit']['add_exports'])
-    known, stops = B.active_providers(build, banks, names | provided)
+    wanted = names | provided
+    known, stops = lookup(wanted) if lookup else B.active_providers(build, banks, wanted)
     require(labels <= stops and provided.isdisjoint(known | stops)
             and provided == set(storage['checks']['provided']) and not storage['unit']['add_imports']
             and not storage['unit']['removed_imports'], 'Overlapping class data or changed initialization imports')

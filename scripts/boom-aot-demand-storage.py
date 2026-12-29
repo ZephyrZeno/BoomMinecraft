@@ -129,7 +129,7 @@ def verify_objects(old, current, states):
                 provided=sorted(names), descriptor_pointers=len(pointers), map_updates=len(ids))
 
 
-def prepare(output, build, banks, sources, context, dispatch_ref, ml, *, reserve_bytes=2 << 30):
+def prepare(output, build, banks, sources, context, dispatch_ref, ml, *, reserve_bytes=2 << 30, lookup=None):
     dispatch = read(dispatch_ref)
     evidence = read(dispatch['implicit'])
     states = evidence['required_class_states']
@@ -157,7 +157,7 @@ def prepare(output, build, banks, sources, context, dispatch_ref, ml, *, reserve
     ids, roots, scalars = layout(states)
     names = {f'boom_class{cid}' for cid in ids} | set(roots) | set(scalars)
     thunks = {f'boom_batch_initialize_{cid}' for cid in ids}
-    known, stops = B.active_providers(build, banks, names | thunks)
+    known, stops = lookup(names | thunks) if lookup else B.active_providers(build, banks, names | thunks)
     require(names.isdisjoint(known | stops) and thunks <= known | stops, 'Conflicting class storage or missing thunk')
     before = Z.TABLES.Object(checked(previous).read_bytes())
     physical = Z.materialize(source)

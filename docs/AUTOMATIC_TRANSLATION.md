@@ -66,7 +66,7 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 | [重新链接](../scripts/boom-aot-relink.py) | 复核每个替换对象和新增对象，保留原入口及最后一个栈保护对象。若有配套的运行时构建记录，按需[刷新汇编堆](../scripts/boom-aot-heap.py)。 |
 | [方法依赖](../scripts/boom-aot-method-demand.py) | 用本次执行的诊断定位原始方法。在同一个无窗口编译进程中逐批补齐原版服务端及其随附库的方法。每批独立汇编两次，核对原始 Code、机器码与符号归属。 |
 | [方法缓存](../scripts/boom-aot-demand-cache.py) | 按映像、运行时、诊断表、停点、编译工具和输入区分批次。复用前重新核对原始类、编译报告、汇编和两份 COFF 对象。实际链接依赖由当前映像重新计算。 |
-| [调用入口](../scripts/boom-aot-demand-adapters.py) | 从调用者的字节码位置和对象导入重建虚调用、接口调用及数组克隆。保留完整接收者表，复用已安装的表，分别生成调用代码、约束和新增表。 |
+| [调用入口](../scripts/boom-aot-demand-adapters.py) | 从调用者的字节码位置和对象导入重建虚调用、接口调用及数组克隆。保留完整接收者表，复用已安装的表，分别生成调用代码、约束和新增表。对 `StringConcatFactory` 核验原始引导方法、每处调用位置、拼接模板和转换方法，分别汇编调用代码和只读常量池。其他动态调用保留在待适配清单中。 |
 | [隐式依赖](../scripts/boom-aot-demand-implicit.py) | 核对声明类、静态字段访问、对象分配和初始化顺序。由两份对象的实际调用指令和原始常量池定位动态调用目标。目标方法可预编译，工厂及捕获参数仍须另行适配。 |
 | [类存储](../scripts/boom-aot-demand-storage.py) | 从已链接对象的源文件和原始类声明恢复静态字段，核对类描述符、初始化表、垃圾回收根与保留的代码。生成对象时预留 2 GiB。 |
 | [初始化入口](../scripts/boom-aot-demand-initializers.py) | 核对依赖顺序和常量赋值，补上异常检查。将初始化入口与对应的原始方法体配对，统计候选对象合并后的缺失符号。 |

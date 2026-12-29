@@ -13,7 +13,7 @@ A = READY.ADAPTERS
 read, checked, require = B.read, B.checked, B.require
 
 
-def candidates(methods, units, missing):
+def candidates(methods, units, missing, dynamic=None):
     names = sorted(k for k in missing if k.startswith('boom_batch_call_'))
     if not names:
         return [], []
@@ -23,7 +23,18 @@ def candidates(methods, units, missing):
         callers = {u['UID'] for u in units if name in u['imports']}
         require(callers and callers == rows[name]['callers'], 'Call sites and COFF callers differ')
         identity = rows[name]['identity']
-        if identity['opcode'] in (182, 185):
+        site = (dynamic or {}).get(name)
+        if identity['opcode'] == 186 and site and site.get('string_concat') is True:
+            # Only the original BootstrapMethods entry and matching CALL relocations can identify concat.
+            observed = sorted((p['caller'], p['PC']) for p in site['positions'])
+            emitted = sorted((p['caller'], p['PC']) for p in positions if p['label'] == name)
+            require(observed and observed == emitted and {uid for uid, _ in observed} == callers
+                    and (site['class_id'], site['constant']) == (identity['caller_class'], identity['constant'])
+                    and site['bootstrap']['owner'] == A.CONCAT.V.OWNER
+                    and A.CONCAT.V.BOOTSTRAPS.get(site['bootstrap']['name']) == site['bootstrap']['descriptor'],
+                    'Different original concat call sites')
+            supported.append(name)
+        elif identity['opcode'] in (182, 185):
             supported.append(name)
         else:
             deferred.append(dict(label=name, identity=identity, callers=sorted(callers),
@@ -93,17 +104,20 @@ def distinct_inputs(refs):
 def project(sources, selection, methods, units, names, prefix, namespace):
     plan = A.select(sources, selection, methods, names)
     plan['inputs'] = distinct_inputs(plan['inputs'])
-    if plan['dispatch_data']:
-        plan['dispatch_data']['inputs'] = distinct_inputs(plan['dispatch_data']['inputs'])
+    for role in ('dispatch_data', 'concat_data'):
+        if plan[role]:
+            plan[role]['inputs'] = distinct_inputs(plan[role]['inputs'])
     tables = receiver_data(sources, selection, plan, prefix, namespace)
     if tables and 'deferred' in tables:
         return tables
     # Carry every unselected target into the candidate object as a real import.
     # The normal ready/install path must still reject any unresolved import.
     pending = (plan['dispatch_data'] or {}).get('unselected_target_UIDs', [])
-    calls = READY._adapter_assembly(plan, methods, units, None, pending)
+    calls = READY._adapter_assembly(plan, methods, units, sources.summary['string_concat'], pending)
     require(calls['exports'] == names, 'Different call sites selected')
     sources_by_role = {'calls': calls}
+    if plan['concat_data']:
+        sources_by_role['concat'] = plan['concat_data']
     if tables:
         sources_by_role['constraints'] = constraints(plan)
         if tables['new_tables']:
@@ -126,10 +140,10 @@ def context(build, inventory, sources, ml):
     return audit['namespace'], record['selection'], previous, namespace, prefix
 
 
-def prepare(output, build, sources, context, methods, pairs, banks, ml, lookup=None):
+def prepare(output, build, sources, context, methods, pairs, banks, ml, lookup=None, dynamic=None):
     units = pairs['units']
     require(pairs['complete_COFF_equal'], 'Incomplete demand caller batch')
-    names, deferred = candidates(methods, units, pairs['absent_imports'])
+    names, deferred = candidates(methods, units, pairs['absent_imports'], dynamic)
     pending = dict(absent_imports=pairs['absent_imports'], diagnostic_imports=pairs['diagnostic_imports'],
                    retire=pairs['diagnostic_replacements_required'], all_imports_resolved=pairs['all_imports_resolved'])
     if not names:

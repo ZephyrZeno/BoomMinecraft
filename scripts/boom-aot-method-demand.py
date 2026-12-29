@@ -148,7 +148,7 @@ def frontier(closure, attempted, budget, implicit=()):
 
 
 def finalize(output, build, banks, sources, storage, dispatch_ref, session, ml, inventory, methods, units,
-             attempted, budget):
+             attempted, budget, lookup=None):
     """Check static data and prepare the initialization entries, even if other call sites remain open."""
     initializer = B._load('boom-aot-demand-initializers')
     if not storage or 'deferred' in storage:
@@ -176,7 +176,8 @@ def finalize(output, build, banks, sources, storage, dispatch_ref, session, ml, 
         for ref in archives.values():
             checked(ref)
         prefetch = B.write(folder / 'verification.json', record)
-    result = initializer.prepare(output / 'initializers', storage, build, banks, sources, ml, methods, units)
+    result = initializer.prepare(output / 'initializers', storage, build, banks, sources, ml, methods, units,
+                                 lookup=lookup)
     return dict(storage=storage, prefetch=prefetch, initializers=result, methods=len(methods), **B.FLAGS)
 
 
@@ -200,8 +201,9 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
         if index or restored:
             known, stubs = providers(build, banks, units, lookup)
             pairs = dict(B.ASM.classify(units, known, stubs), units=units)
-        dispatch = adapters.prepare(folder, build, sources, context, methods, pairs, banks, ml, lookup)
         extra = implicit.discover(adapters.F.LAMBDA, sources, context[2], groups, pairs['available_imports'])
+        dispatch = adapters.prepare(folder, build, sources, context, methods, pairs, banks, ml, lookup,
+                                    extra.get('dynamic', {}).get('sites'))
         pinned = {r['method_id']: r for r in extra['requests']}
         dispatch['implicit'] = B.write(folder / 'implicit.json', extra)
         ref = B.write(folder / 'verification.json', dispatch)
@@ -247,9 +249,9 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
     classes = None
     if extra.get('required_class_states'):
         storage = B._load('boom-aot-demand-storage')
-        proposal = storage.prepare(output / 'storage', build, banks, sources, context, ref, ml)
+        proposal = storage.prepare(output / 'storage', build, banks, sources, context, ref, ml, lookup=lookup)
         classes = finalize(output, build, banks, sources, proposal, ref, session, ml, inventory, methods, units,
-                           attempted, budget)
+                           attempted, budget, lookup)
     return dict(steps=steps, batches=batches, adapters=ref, boundary=boundary, reason=reason, classes=classes,
                 methods=len(units), closure=closure, **B.FLAGS)
 

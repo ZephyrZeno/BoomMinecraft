@@ -119,6 +119,29 @@ class DemandAdapters(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ADAPTERS.candidates(self.methods, self.units, names)
 
+    def test_concat_requires_matching_original_bootstrap_and_callers(self):
+        label = self.units[0]['imports'][1]
+        identity = dict(opcode=186, caller_class=0, constant=9)
+        rows = {label: dict(callers={2}, identity=identity)}
+        pcs = [dict(label=label, caller=2, PC=pc) for pc in (3, 9)]
+        api = ADAPTERS.A.CONCAT.V
+        bootstrap = dict(owner=api.OWNER, name='makeConcat', descriptor=api.BOOTSTRAPS['makeConcat'],
+                         reference_kind=6, interface=False)
+        site = dict(class_id=0, constant=9, bootstrap=bootstrap, string_concat=True, positions=pcs)
+        with patch.object(ADAPTERS.A, 'requests', return_value=(rows, pcs)):
+            def collect(proof):
+                return ADAPTERS.candidates(self.methods, self.units, [label], {label: proof})
+
+            self.assertEqual(collect(site), ([label], []))
+            for change in (dict(constant=8), dict(class_id=1), dict(positions=pcs[:1]),
+                           dict(bootstrap=dict(bootstrap, owner='other')),
+                           dict(bootstrap=dict(bootstrap, descriptor='other'))):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Different original concat'):
+                    collect(dict(site, **change))
+            active, pending = collect(dict(site, string_concat=False))
+            self.assertFalse(active)
+            self.assertEqual(pending[0]['positions'], pcs)
+
     def test_array_receiver_needs_separate_extension(self):
         plan = dict(additions=dict(selected_dispatch_sites={'site': {}},
                                    selected_dispatch_tables={'8': dict(array_target=0)}))

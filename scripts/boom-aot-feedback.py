@@ -25,10 +25,11 @@ class Sources(SOURCE.Sources):
     """Read the original Class catalog even after moving the project cache."""
     def __init__(self, inventory):
         self.summary = read(inventory['batch'])
-        dispatch = self.summary['dispatch']
-        dispatch['index'] = B.local(dispatch['index'], B.PAIR.ROOT)
-        for unit in dispatch['units']:
-            unit['assembly'] = B.local(unit['assembly'], B.PAIR.ROOT)
+        for key in ('dispatch', 'string_concat'):
+            contract = self.summary[key]
+            contract['index'] = B.local(contract['index'], B.PAIR.ROOT)
+            for unit in contract['units']:
+                unit['assembly'] = B.local(unit['assembly'], B.PAIR.ROOT)
         with checked(inventory['catalog']).open('rb') as stream:
             self.classes = [json.loads(line) for line in stream]
         require(all(cls['id'] == i for i, cls in enumerate(self.classes)), 'Wrong original Class order')
