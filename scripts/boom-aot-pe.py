@@ -384,6 +384,9 @@ def verify(candidate, folder):
         server = ARGV.verify_linked(image, symbols, contract['model'])
         heap = HEAP.verify_linked(image, symbols, result['heap_budget'])
         classes = class_directory(image, symbols, earlier['class_failures']['count'])
+        caller_frames = None
+        if 'ordinary_audit' in result:
+            caller_frames = B._load('boom-aot-caller-frames').verify_linked(result, image, symbols)
         module_key = read(home['model'])['exact_modules_key']
         path = (module_key + '\0').encode('utf-16-le', 'surrogatepass')
         require(module_key == home['runtime_modules']['path']
@@ -415,6 +418,6 @@ def verify(candidate, folder):
     return write(folder / 'pe.json', dict(verified=True, actual_build=candidate, EXE=result['EXE'],
                  complete_named_relocation_closure=True, linked_object_count=len(objects),
                  objects_in_link_order=records, totals=dict(totals), imports=imports, server_argv=server, heap=heap,
-                 classes=write(folder / 'classes.json', classes),
+                 classes=write(folder / 'classes.json', classes), caller_frames=caller_frames,
                  depth_guards=depth, main_owner=result['main_owner'], inputs=inputs, Native_executed=False,
                  actual_graph_installed=False, full_game_ready=False))

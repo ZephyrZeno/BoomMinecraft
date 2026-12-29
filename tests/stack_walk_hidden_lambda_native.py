@@ -12,7 +12,9 @@ import stack_walk_class_only_v2_native as V
 
 
 def extend(f, ordinal, frames):
-    count = ordinal + len(frames) + 1
+    uids = [row[0] for row in frames]
+    V.check(uids and uids == sorted(set(uids)), 'Expected increasing Lambda method identifiers')
+    count = ordinal + uids[-1] - uids[0] + 2
     ntypes = max(row[1] for row in frames) + 1
     V.check(10 < ordinal < count < 2**21 and 16 < ntypes < 2**20, 'Fixture ranges')
     rows = C.create_string_buffer(count * 32)
@@ -45,7 +47,8 @@ def extend(f, ordinal, frames):
     f.q(f.jcls, 72, C.addressof(reverse))
     f.u(f.jcls, 80, slots - 1)
     types = {}
-    for offset, (uid, cid, length, flags) in enumerate(frames):
+    for uid, cid, length, flags in frames:
+        offset = uid - uids[0]
         if cid not in types:
             types[cid] = C.addressof(f.buffer(bytes(f.types[10])))
             f.q(records, cid * 48, types[cid])
@@ -53,7 +56,7 @@ def extend(f, ordinal, frames):
                          uid, flags, types[cid], length, cid, 0)
 
 
-def cases(fixture, code, ordinal, frames):
+def cases(fixture, code, ordinal, frames, *, observed_uid=None):
     """Check both endpoints, multiple hidden frames, and post-enter corruption."""
     V.check(os.name == 'nt' and len(frames) >= 3, 'Windows fixture and Lambda batch required')
     pair = V.fixture(Path(fixture), code)
@@ -63,9 +66,11 @@ def cases(fixture, code, ordinal, frames):
     results = []
     try:
         extend(f, ordinal, frames)
-        end = ordinal + len(frames) - 1
-        # Use the observed Supplier when present, otherwise the first SAM.
-        hit = ordinal + next((i for i, row in enumerate(frames) if row[0] == 533167), 2)
+        positions = {row[0]: ordinal + row[0] - frames[0][0] for row in frames}
+        end = positions[frames[-1][0]]
+        if observed_uid is None:
+            observed_uid = 533167 if 533167 in positions else frames[2][0]
+        hit = positions[observed_uid]
         start = C.addressof(f.trace_rows)
 
         def walk(name, indices, expected=0, change=None):
@@ -97,6 +102,16 @@ def cases(fixture, code, ordinal, frames):
         walk('capture', (ordinal + 1,))
         walk('observed-sam', (hit,))
         walk('last-sam', (end,))
+        gaps = [(a, b) for a, b in zip(frames, frames[1:]) if a[0] + 1 < b[0]]
+        if gaps:
+            left, right = gaps[0]
+            walk('across-sparse-rows', (positions[left[0]], positions[right[0]]))
+            # Even a well-formed hidden frame with the correct UID for a hole
+            # cannot borrow an adjacent Lambda's approval.
+            slot = positions[left[0]] + 1
+            C.memmove(start + slot * 32, start + hit * 32, 32)
+            struct.pack_into('<I', f.trace_rows, slot * 32, left[0] + 1)
+            walk('unregistered-row', (slot,), 7)
         walk('consecutive-hidden', (end, 8, hit, ordinal + 1, ordinal))
         for label, index in (('below-table', ordinal - 1), ('above-table', end + 1)):
             C.memmove(start + index * 32, start + hit * 32, 32)
@@ -110,7 +125,7 @@ def cases(fixture, code, ordinal, frames):
                 return lambda: setattr(slot, 'value', previous)
             return apply
 
-        uid, cid, length, flags = frames[hit - ordinal]
+        uid, cid, length, flags = next(row for row in frames if row[0] == observed_uid)
         address = start + hit * 32
         for label, offset, width, value, kind in (
                 ('wrong-method', 0, V.U, uid + 1, 7),

@@ -2438,6 +2438,71 @@ class ClassTable(unittest.TestCase):
             P.class_directory(self.obj, self.symbols, 2)
 
 
+class CallerFrames(unittest.TestCase):
+    walk = P.B._load('boom-aot-caller-frames')
+
+    def setUp(self):
+        self.first = (90, 5, 6, 21)
+        self.later = (93, 7, 9, 20)
+        self.frames = [self.first, self.later]
+        self.table = self.walk.sparse([self.first], [self.later], 94)
+        self.data = bytearray(512)
+        self.data[16:48] = self.table
+        self.section = dict(flags=0x40000000)
+        self.image = SimpleNamespace(base=4096, at=lambda rva, n: self.data[rva:rva+n],
+                                     virtual_section=lambda *_: self.section)
+        self.symbols = {self.walk.H.TABLE: 16, 'boom_trace_methods': 128, 'boom_t5': 308, 'boom_t7': 320}
+        for uid, cid, size, flags in self.frames:
+            site = 128 + (uid - 89) * 32
+            self.symbols['boom_trace_method' + str(uid)] = site
+            struct.pack_into('<IIQIIQ', self.data, site, uid, flags, 4096 + self.symbols['boom_t' + str(cid)],
+                             size, cid, 0)
+
+    def check(self):
+        self.walk.check_table(self.image, self.symbols, self.table, 1, self.frames)
+
+    def test_sparse_table_preserves_unavailable_rows(self):
+        self.assertEqual(len(self.table), 32)
+        self.assertEqual(self.table[8:24], bytes(16))
+        self.check()
+        for i in (16, 24, 40, 46, 160, 256, 260, 264, 272, 276, 280):
+            self.data[i] ^= 1
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                self.check()
+            self.data[i] ^= 1
+
+    def test_require_exact_physical_ordinal_and_readonly_table(self):
+        self.section['flags'] |= 0x80000000
+        self.assertRaises(ValueError, self.check)
+        self.section['flags'] = 0x40000000
+        self.symbols['boom_trace_method93'] = 224
+        self.assertRaises(ValueError, self.check)
+
+    def test_no_duplicate_unhidden_or_out_of_capacity_method(self):
+        for rows in [[self.later, self.later], [self.first], [(94, 7, 9, 20)],
+                     [(93, 7, 9, 4)], [(93, 7, 0, 20)], [(93, 7, 9, 148)]]:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.walk.sparse([self.first], rows, 94)
+
+    def test_extend_checked_kernel_without_admitting_unknown_generator(self):
+        h, w = self.walk.H, self.walk.W
+        original = h.assembly(w.runtime_assembly(h.BASE.read_text('utf8')), 1, [self.first], w)
+        rows = [dict(contract=dict(rule='unknown')),
+                dict(type_id=7, contract=dict(rule=sorted(h.RULES)[0]), class_file='class')]
+        ns = dict(type_capacity=8, method_capacity=94, all_normal_additions=rows)
+        with patch.object(h, 'class_frames', return_value=[self.later]) as verified:
+            source, proof, table, frames = self.walk.project(original, ns, lambda path: b'checked')
+            verified.assert_called_once_with(rows[1], b'checked', self.walk.B.REPLAY.RAW.Source)
+            self.assertEqual(frames, self.frames)
+            self.assertEqual(table, self.table)
+            self.assertEqual(proof['slots'], 4)
+            self.assertIn(b' QWORD 2 DUP(0)\n', source)
+            self.assertEqual(source.split(b'.data\n', 1)[1], original.encode('ascii').split(b'.data\n', 1)[1])
+            self.assertRaises(ValueError, self.walk.original, original.replace('EQU 6\n', 'EQU 0\n'))
+            ns['all_normal_additions'].append(rows[1])
+            self.assertRaises(ValueError, self.walk.project, original, ns, lambda path: b'checked')
+
+
 class IntermediateImages(unittest.TestCase):
     images = P.B._load('boom-aot-intermediate')
 

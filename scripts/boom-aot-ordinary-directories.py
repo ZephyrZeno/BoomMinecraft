@@ -15,7 +15,8 @@ F = B._load('boom-aot-demand-frames')
 S = B._load('boom-aot-demand-dispatch')
 D = S.D
 read, write, checked, require = O.read, O.write, O.checked, O.require
-SYMBOLS = {**F.SYMBOLS, **S.SYMBOLS}
+CALLERS = B._load('boom-aot-caller-frames')
+SYMBOLS = {**F.SYMBOLS, **S.SYMBOLS, **CALLERS.SYMBOLS}
 
 
 def installed(ctx, build, runtime, role):
@@ -159,6 +160,8 @@ def prepare(folder, feedback):
         frame, proof = frames(ctx, build, runtime, feedback, proposal)
         print('ordinary frames', proof['coff'], flush=True)
         units, bindings = dispatch(ctx, build, runtime, proposal)
+        caller, caller_frames = CALLERS.prepare(ctx, build, pair)
+        units.append(caller)
     except X.Deferred as exc:
         return exc.args[0]
     units.insert(0, frame)
@@ -166,4 +169,4 @@ def prepare(folder, feedback):
     print('ordinary dispatch', bindings['virtual'], bindings['interface'], flush=True)
     return write(folder / 'verification.json', dict(verified=True, targets=feedback['ordinary_targets'],
                  guards=write(folder / 'guards.json', plan), units=units, frames=proof, dispatch=bindings,
-                 runtime_metadata_installed=False, **B.FLAGS))
+                 caller_frames=caller_frames, runtime_metadata_installed=False, **B.FLAGS))

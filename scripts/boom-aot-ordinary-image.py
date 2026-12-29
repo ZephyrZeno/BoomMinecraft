@@ -42,6 +42,8 @@ def records(candidate, case):
 
 def roles(directories):
     expected = {N.P.ROM}
+    if 'caller_frames' in directories:
+        expected.update(N.CALLERS.SYMBOLS)
     for kind, role in N.D.ROLES.items():
         if directories['dispatch'][kind]['added']:
             expected.add(role)
