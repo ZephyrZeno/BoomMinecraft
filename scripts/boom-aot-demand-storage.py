@@ -150,9 +150,8 @@ def prepare(output, build, banks, sources, context, dispatch_ref, ml, *, reserve
             and record['assembler'] == ml and role not in record['guard_inputs']
             and build['objects'].count(previous) == 1 and owner['projected_sha256'] == source['projected_digest']['sha256']
             and evidence['class_index'] == sources.summary['class_state']['index'], 'Different class storage owner')
-    size = previous['digest']['size'] + (4 << 20)
-    if shutil.disk_usage(output.parent).free < size + reserve_bytes:
-        return dict(deferred='disk_space', required_bytes=size + reserve_bytes, **B.FLAGS)
+    if shutil.disk_usage(output.parent).free < reserve_bytes:
+        return dict(deferred='disk_space', required_bytes=reserve_bytes, **B.FLAGS)
     checked(evidence['class_index'])
     ids, roots, scalars = layout(states)
     names = {f'boom_class{cid}' for cid in ids} | set(roots) | set(scalars)
@@ -174,6 +173,8 @@ def prepare(output, build, banks, sources, context, dispatch_ref, ml, *, reserve
     output.mkdir()
     cache = B._load('boom-aot-demand-cache')
     unit = cache.streamed(Z, output, ml, role, updated, previous, reserve_bytes=reserve_bytes)
+    if 'deferred' in unit:
+        return unit
     require(unit['add_exports'] == sorted(names) and not unit['add_imports'] and not unit['removed_imports'],
             'Changed class initialization imports')
     checks = verify_objects(before, Z.TABLES.Object(checked(unit['object']).read_bytes()), states)

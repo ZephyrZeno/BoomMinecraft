@@ -44,6 +44,23 @@ def _match_field(pages, row):
 
 
 def project(classes, batches, previous, field_pages, *, source_sha256):
+    return _project(classes, batches, previous, lambda row: _match_field(field_pages, row), source_sha256)
+
+
+def project_image(classes, batches, previous, image, symbols, *, source_sha256):
+    """Read the original unbound Field64 records directly from the installed PE."""
+    def field(row):
+        page, index = divmod(row['id'], FIELDS.PAGE)
+        label = f'boom_java_unsafe_field_page{page}'
+        values = _field_record(row)
+        check(label in symbols and image.at(symbols[label] + 64 * index, 64) == struct.pack('<8I2Q2IQ', *values),
+              'Different original Field64 in the active image')
+        return dict(page=label, offset=index * 64, values=list(values))
+
+    return _project(classes, batches, previous, field, source_sha256)
+
+
+def _project(classes, batches, previous, match, source_sha256):
     """Admit complete sets of static fields from independently verified storage deltas."""
     check(classes and len({c['id'] for c in classes}) == len(classes), 'Unique original Classes required')
     # Instance maps do not alter static field positions. Check the actual unbound
@@ -78,7 +95,7 @@ def project(classes, batches, previous, field_pages, *, source_sha256):
                 if row['reference']:
                     root_index = end + len(tail)
                     tail.append(label)
-                physical.append(_match_field(field_pages, row))
+                physical.append(match(row))
                 additions.append(dict(field_id=row['id'], holder=cid, field_index=row['field_index'],
                                       kind=row['kind'], width=row['storage_bytes'], reference=row['reference'],
                                       access=row['access'], storage_symbol=label, registered_root_index=root_index,

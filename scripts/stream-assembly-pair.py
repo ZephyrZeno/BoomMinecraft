@@ -159,8 +159,11 @@ def replay_digest(data, output):
     debug = headers - 40
     name, virtual, address, size, offset, reloc, lines, nrel, nlines, flags = struct.unpack_from(
         '<8sIIIIIIHHI', data, debug)
+    # With an odd section end, ML64 can insert one zero byte to align the symbol table.
+    section_end = offset + size
     check(name == b'.debug$S' and flags == 0x42100040 and not any((virtual, address, reloc, lines, nrel, nlines))
-          and offset >= headers and size >= 24 and offset + size == table, 'Expected final CodeView section')
+          and offset >= headers and size >= 24 and (section_end == table or
+          section_end & 1 and section_end + 1 == table and data[section_end] == 0), 'Expected final CodeView section')
     for at in range(20, debug, 40):
         n, start, ptr, line, num, nl, attrs = struct.unpack_from('<IIIIHHI', data, at + 16)
         check(not line and not nl and (not start or headers <= start <= offset - n),
@@ -177,7 +180,7 @@ def replay_digest(data, output):
     path = os.fsencode(output)
     check((signature, kind, record, reserved) == (4, 0xf1, 0x1101, 0)
           and length == 7 + len(path) and data[offset + 20:compiler] == path + b'\0'
-          and compiler + 4 <= end <= table and table - end < 4 and not any(data[end:table]),
+          and compiler + 4 <= end <= section_end and section_end - end < 4 and not any(data[end:section_end]),
           'Invalid CodeView object path or alignment')
     length, record = struct.unpack_from('<HH', data, compiler)
     check(record == 0x113c and compiler + 2 + length == end, 'Expected one CodeView compiler record')
@@ -193,7 +196,8 @@ def replay_digest(data, output):
     struct.pack_into('<I', header, debug + 16, 0)
     result = sha256(header)
     view = memoryview(data)
-    for block in (view[headers:offset], view[compiler:end], view[table:aux + 18], bytes(4), view[aux + 22:]):
+    for block in (view[headers:offset], view[compiler:end], view[section_end:table],
+                  view[table:aux + 18], bytes(4), view[aux + 22:]):
         result.update(block)
     return result.hexdigest()
 

@@ -167,6 +167,8 @@ def trace(output, build, context, records, ml, reserve):
             'Unverified Lambda trace source')
     cache = B._load('boom-aot-demand-cache')
     unit = cache.streamed(Z, output, ml, R.TRACE, delta.pop('text').encode('ascii'), previous, reserve_bytes=reserve)
+    if 'deferred' in unit:
+        return unit
     return dict(source=metadata['source'], delta=delta, unit=unit, symbols=trace_symbols(unit, records))
 
 
@@ -184,8 +186,8 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
             and pending and pending <= sites.keys() and pending <= set(init['closure']['absent_imports']),
             'Different factory inputs')
     reserve = 2 << 30
-    trace_size = read(read(build['callback_audit'])['metadata'])['trace']['digest']['size']
-    required = reserve + trace_size + (4 << 20) + (max(16, len(pending)) << 20)
+    # Cache hits need no scratch trace file. Check its full size in streamed() only on a miss.
+    required = reserve + (4 << 20) + len(pending) * (128 << 10)
     if shutil.disk_usage(output.parent).free < required:
         return dict(deferred='disk_space', required_bytes=required, **B.FLAGS)
     selection = candidates(context[2], sources, methods, units, evidence['required_class_states'],
@@ -199,6 +201,8 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
     accepted = {r['contract']['binding_label'] for r in group['records']}
     require(accepted == pending - deferred.keys(), 'Different Lambda coverage')
     frames = trace(output, build, context, group['records'], ml, reserve)
+    if 'deferred' in frames:
+        return frames
     additions = [*dispatch['units'], init['unit'], *group['units'], frames['symbols']]
     provided = set(storage['unit']['add_exports'])
     wanted = {name for u in units + additions for k in ('exports', 'imports') for name in u[k]} | provided

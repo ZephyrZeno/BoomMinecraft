@@ -261,8 +261,12 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
             generator = B._load('boom-aot-demand-factories')
             factories = generator.prepare(output / 'factories', build, banks, sources, context, methods, units,
                                           ref, initializers, ml, lookup=lookup)
+    proposal = None
+    if factories and 'path' in factories and read(factories)['closure']['all_imports_resolved']:
+        linker = B._load('boom-aot-demand-link')
+        proposal = linker.prepare(output / 'proposal', build, banks, sources, methods, units, factories, ml)
     return dict(steps=steps, batches=batches, adapters=ref, boundary=boundary, reason=reason, classes=classes,
-                methods=len(units), closure=closure, factories=factories, **B.FLAGS)
+                methods=len(units), closure=closure, factories=factories, proposal=proposal, **B.FLAGS)
 
 
 def compile_methods(output, build, fields, change, sources_type, diagnostics):

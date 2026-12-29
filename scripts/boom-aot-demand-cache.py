@@ -3,6 +3,7 @@ from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -163,7 +164,7 @@ def object_key(ml, role, projected, size, previous):
                 previous=previous['digest'])
 
 
-def verify_unit(key, previous, unit):
+def verify_unit(key, previous, unit, *, retire=()):
     """Recheck a paired data object and reconstruct its delta against this launch's physical owner."""
     pair = unit['streamed_pair']
     obj = unit['object']
@@ -178,7 +179,10 @@ def verify_unit(key, previous, unit):
         local(ref)
     old_names, old_refs = B.COFF.link_symbols(checked(previous))
     names, refs = B.COFF.link_symbols(checked(obj))
-    require(old_names <= names and unit['add_exports'] == sorted(names - old_names)
+    require(unit.get('removed_exports', []) == list(retire) == sorted(old_names - names)
+            and (not retire or key['role'] in (B.BANKS.CTOR_BANK, B.BANKS.ORDINARY_BANK)
+                 and names < old_names and refs == old_refs)
+            and unit['add_exports'] == sorted(names - old_names)
             and unit['add_imports'] == sorted(refs - old_refs) and unit['removed_imports'] == sorted(old_refs - refs),
             'Different metadata symbol changes')
 
@@ -191,12 +195,10 @@ def remember(ml, unit):
     return publish(directory(key), 'metadata', dict(key=key, unit=unit, **B.FLAGS))
 
 
-def streamed(metadata, folder, ml, role, source, previous, *, reserve_bytes):
-    key = object_key(ml, role, sha256(source).hexdigest(), len(source), previous)
-    checked(ml)
+def candidates(key, prefix):
     root = directory(key)
     if root.is_dir() and root.resolve() == root:
-        for path in sorted(root.glob('metadata-*.json')):
+        for path in sorted(root.glob(prefix + '-*.json')):
             try:
                 if not path.is_file() or path.resolve() != path:
                     continue
@@ -205,11 +207,24 @@ def streamed(metadata, folder, ml, role, source, previous, *, reserve_bytes):
                     continue
                 data = read(ref)
                 require(data['key'] == key and not any(data[k] for k in B.FLAGS), 'Different cached metadata')
-                verify_unit(key, previous, data['unit'])
-                print('verified cached object', role, data['unit']['object']['digest']['size'], flush=True)
-                return dict(data['unit'], reused_from=ref)
+                yield ref, data['unit']
             except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
                 continue
-    unit = metadata.streamed(folder, ml, role, source, previous, reserve_bytes=reserve_bytes)
+
+
+def streamed(metadata, folder, ml, role, source, previous, *, reserve_bytes, retire=()):
+    key = object_key(ml, role, sha256(source).hexdigest(), len(source), previous)
+    checked(ml)
+    for ref, unit in candidates(key, 'metadata'):
+        try:
+            verify_unit(key, previous, unit, retire=retire)
+            print('verified cached object', role, unit['object']['digest']['size'], flush=True)
+            return dict(unit, reused_from=ref)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            continue
+    required = reserve_bytes + previous['digest']['size'] + (4 << 20)
+    if shutil.disk_usage(folder).free < required:
+        return dict(deferred='disk_space', required_bytes=required, **B.FLAGS)
+    unit = metadata.streamed(folder, ml, role, source, previous, reserve_bytes=reserve_bytes, retire=retire)
     remember(ml, unit)
     return unit

@@ -594,6 +594,115 @@ class UnboundGetters(unittest.TestCase):
                 FACTORIES.FRAMES.Edit(unit, original=changed)
 
 
+class DemandObjects(unittest.TestCase):
+    L = P.B._load('boom-aot-demand-link')
+
+    def test_constructor_model_matches_only_residual_entries(self):
+        model = dict(rows=[dict(symbol='boom_m1'), dict(symbol='boom_m9')])
+        prior = dict(role=self.L.CTOR, removed=['boom_m1'])
+        physical = {'boom_m9', 'boom_unselected_original_constructor_stop'}
+        reduced = self.L.constructor_model(model, prior, physical)
+        self.assertEqual(reduced['rows'], [dict(symbol='boom_m9')])
+        self.assertEqual(len(model['rows']), 2)
+        for bad in ([], ['boom_m9'], ['boom_m1', 'boom_m1'], ['boom_m1', 'boom_m2']):
+            with self.assertRaises(ValueError):
+                self.L.constructor_model(model, dict(prior, removed=bad), physical)
+
+    def test_method_and_initializer_retire_only_exact_diagnostic_rows(self):
+        def body(symbol, index):
+            return (f'PUBLIC {symbol}\n{symbol} PROC\n lea rdx,boom_diagnostic_row{index}\n'
+                    f' lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\n{symbol} ENDP\n')
+
+        method = 'boom_m31'
+        init = 'boom_batch_initialize_4'
+        rows = ('boom_diagnostic_row13 DWORD 13,1,7,31,0,0\n QWORD 0\n'
+                'boom_diagnostic_row47 DWORD 47,5,4,0,0,0\n QWORD 0\n')
+        base = body(method, 13) + body('boom_m88', 2) + body(init, 47) + rows
+        data = {31: dict(name='read', Class=7)}
+        thunks = {init: 4}
+        args = ([method, init], data, thunks)
+        after, proof = self.L.retirement(self.L.ORDINARY, base, *args)
+        self.assertEqual(after.decode(), body('boom_m88', 2) + rows)
+        self.assertEqual(self.L.B.BANKS.ORDINARY.restore(after.decode(), proof), base)
+        for bad in (base.replace('13,1,7', '13,1,8'), base.replace('47,5,4', '47,1,4'),
+                    base.replace('47,5,4', '48,5,4'), base + rows, base[:-len(rows)]):
+            with self.assertRaises(ValueError):
+                self.L.retirement(self.L.ORDINARY, bad, *args)
+        for names in ([method], [init, method, method], [init, 'boom_m88']):
+            with self.assertRaises(ValueError):
+                self.L.retirement(self.L.ORDINARY, base, names, data, thunks)
+
+    def test_symbol_projection_retains_existing_references(self):
+        stop = dict(role=self.L.ORDINARY, previous='old', object='new', removed_exports=['boom_m1'],
+                    add_exports=[], add_imports=[], removed_imports=[], complete_COFF_equal=True)
+        method = dict(role='demand-methods', exports=['boom_m1', 'boom_m1_body'], object='methods')
+        with patch.object(self.L, 'checked', side_effect=lambda p: p), \
+                patch.object(self.L.B.COFF, 'link_symbols', return_value=({'keep', 'boom_m1'}, {'trace'})):
+            units, owners = self.L.symbol_projection([stop], [method], ['boom_m1'])
+            self.assertEqual(units[0]['exports'], {'keep'})
+            self.assertEqual(units[0]['imports'], {'trace'})
+            self.assertEqual(owners, dict(boom_m1='methods', boom_m1_body='methods'))
+            for replacements, additions in (([stop], []), ([stop], [dict(method, role='calls')]),
+                    ([stop], [method, method]), ([dict(stop, removed_imports=['trace'])], [method]),
+                    ([dict(stop, removed_exports=['missing'])], [method])):
+                with self.assertRaises(ValueError):
+                    self.L.symbol_projection(replacements, additions, ['boom_m1'])
+
+    def test_insufficient_space_for_unseen_pack_does_not_start_assembler(self):
+        with patch.object(self.L, 'checked'), patch.object(self.L.C, 'candidates', return_value=[]), \
+                patch.object(self.L.shutil, 'disk_usage', return_value=SimpleNamespace(free=self.L.RESERVE)), \
+                patch.object(self.L.F, 'pair_adapter') as assemble:
+            result = self.L.pair_pack(None, dict(digest='ml'), b'code', [], [])
+            self.assertEqual(result['deferred'], 'disk_space')
+            self.assertGreater(result['required_bytes'], self.L.RESERVE)
+            assemble.assert_not_called()
+
+    def test_changed_cached_pack_is_never_selected(self):
+        with patch.object(self.L, 'checked'), patch.object(self.L.C, 'candidates',
+                return_value=[('x', dict(exports=[], imports=[])), ('y', dict(exports=['m'], imports=[]))]), \
+                patch.object(self.L, 'check_pack'), patch.object(self.L.F, 'pair_adapter') as assemble:
+            result = self.L.pair_pack(None, dict(digest='ml'), b'code', ['m'], [])
+            self.assertEqual(result['reused_from'], 'y')
+            assemble.assert_not_called()
+
+    def test_static_bindings_require_exact_field_bytes_on_installed_page(self):
+        admit = self.L.B._load('original-static-field-admission')
+        row = dict(id=1027, class_id=5, field_index=2, access=9, address_map=None, reference=True,
+                   kind=9, name_offset=17, name_units=3, storage_bytes=8)
+        symbols = {'boom_java_unsafe_field_page1': 72}
+        expected = struct.pack('<8I2Q2IQ', *admit._field_record(row))
+        image = SimpleNamespace(at=lambda rva, n: expected if (rva, n) == (72 + 3 * 64, 64) else bytes(n))
+        with patch.object(admit, '_project', side_effect=lambda classes, batches, old, match, digest: match(row)):
+            def project():
+                return admit.project_image([], [], {}, image, symbols, source_sha256='x')
+
+            self.assertEqual(project()['offset'], 192)
+            row['name_units'] = 4
+            with self.assertRaisesRegex(ValueError, 'Field64'):
+                project()
+            row['name_units'] = 3
+            symbols.clear()
+            with self.assertRaisesRegex(ValueError, 'Field64'):
+                project()
+
+    def test_only_verified_diagnostic_banks_can_lose_symbols(self):
+        key = dict(role=self.L.ORDINARY, source='x', source_bytes=1, assembler=dict(sha256='ml'))
+        pair = dict(assembler_sha256='ml', projected_sha256='x', source_bytes=1, object_bytes=2,
+                    object_sha256=['obj', 'canonical'], normalized_sha256='a', paired_sha256='a')
+        obj = dict(digest=dict(sha256='obj', size=2))
+        unit = dict(previous='old', role=key['role'], streamed_pair=pair, complete_COFF_equal=True,
+                    projected_sha256='x', object=obj, logs=[], removed_exports=['gone'],
+                    add_exports=[], add_imports=[], removed_imports=[])
+        with patch.object(CACHE, 'local'), patch.object(CACHE, 'checked', side_effect=lambda r: r), \
+                patch.object(CACHE.B.PAIR, '_normalized', return_value='a'), \
+                patch.object(CACHE.B.COFF, 'link_symbols',
+                             side_effect=lambda ref: ({'keep', 'gone'} if ref == 'old' else {'keep'}, set())):
+            CACHE.verify_unit(key, 'old', unit, retire=['gone'])
+            for role, names in ((key['role'], []), (key['role'], ['keep']), ('other', ['gone'])):
+                with self.assertRaisesRegex(ValueError, 'symbol changes'):
+                    CACHE.verify_unit(dict(key, role=role), 'old', dict(unit, role=role), retire=names)
+
+
 class DemandIndex(unittest.TestCase):
     def test_repeated_inputs_preserve_order_and_conflicts(self):
         first, second = dict(path='x', digest='a'), dict(path='y', digest='b')

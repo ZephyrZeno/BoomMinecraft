@@ -346,7 +346,7 @@ def analyze(receipt, output):
                 storage=storage, extension=extension, metadata_checks=write(output / 'metadata-checks.json', checks))
 
 
-def callback_observation(build, fields, output):
+def ordinary_source(build):
     """Recover the current physical diagnostic bank instead of reading the old factory stop."""
     audit = read(build['callback_audit'])
     record = read(read(audit['metadata'])['source'])
@@ -361,6 +361,11 @@ def callback_observation(build, fields, output):
     after, replay = B.BANKS.ORDINARY.retire(before, sorted(symbols), factories=factories, allowed_missing=set())
     require(replay == edits and sha256(after.encode('ascii')).hexdigest() == change['projected_sha256']
             and B.BANKS.ORDINARY.restore(after, edits) == before, 'Different callback diagnostic replay')
+    return change, after, symbols, audit['namespace']
+
+
+def callback_observation(build, fields, output):
+    change, after, symbols, namespace = ordinary_source(build)
     marker = f"boom_diagnostic_row{fields['main']} DWORD "
     words, status = None, dict(status='callback_observed')
     if marker in after:
@@ -374,7 +379,7 @@ def callback_observation(build, fields, output):
             demand = B._load('boom-aot-method-demand')
             status = demand.compile_methods(output, build, words, change, Sources, diagnostic_owners)
     return dict(status, diagnostic=fields, words=words, bank=change['object'],
-                retired=symbols, namespace=audit['namespace'], **B.FLAGS)
+                retired=symbols, namespace=namespace, **B.FLAGS)
 
 
 def analyze_methods(receipt, output):

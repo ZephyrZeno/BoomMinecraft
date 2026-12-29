@@ -179,6 +179,25 @@ class StreamTests(unittest.TestCase):
             self.assertIn(before, obj)
             self.assertNotEqual(B.replay_digest(obj.replace(before, after), path), expected)
 
+    def test_replay_accepts_only_one_zero_for_odd_symbol_alignment(self):
+        def aligned(path, pad, odd=True):
+            obj = bytearray(replay_sample(path))
+            table, = struct.unpack_from('<I', obj, 8)
+            if odd:
+                obj[104:104] = b'x'
+                struct.pack_into('<I', obj, 36, 5)
+                struct.pack_into('<I', obj, 80, 105)
+                table += 1
+            obj[table:table] = pad
+            struct.pack_into('<I', obj, 8, table + len(pad))
+            return B.replay_digest(obj, path)
+
+        first = aligned(b'unit.obj', b'\0')
+        self.assertEqual(first, aligned(b'long/folder/unit.obj', b'\0'))
+        for pad, odd in ((b'\0\0', True), (b'\x01', True), (b'\0', False)):
+            with self.assertRaisesRegex(ValueError, 'final CodeView'):
+                aligned(b'unit.obj', pad, odd)
+
     def test_replay_rejects_wrong_path_and_corrupt_layout(self):
         path = b'unit.obj'
         obj = replay_sample(path)

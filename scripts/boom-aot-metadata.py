@@ -27,7 +27,10 @@ def materialize(unit):
     return text.encode('utf8')
 
 
-def streamed(folder, ml, role, source, previous, *, reserve_bytes, policy=None):
+def streamed(folder, ml, role, source, previous, *, reserve_bytes, policy=None, retire=()):
+    if retire:
+        require(role in (B.BANKS.CTOR_BANK, B.BANKS.ORDINARY_BANK) and not policy
+                and sorted(set(retire)) == list(retire), 'Only explicit diagnostic entries can be retired')
     path = folder / role
     digest = sha256(source).hexdigest()
     outputs, pair = STREAM.build(checked(ml), path, source, expected_sha256=digest,
@@ -42,11 +45,14 @@ def streamed(folder, ml, role, source, previous, *, reserve_bytes, policy=None):
     del outputs
     old_names, old_refs = B.COFF.link_symbols(checked(previous))
     names, refs = B.COFF.link_symbols(checked(obj))
-    require(old_names <= names, 'Runtime lost an export in ' + role)
+    require(old_names - names == set(retire) and (not retire or names < old_names and refs == old_refs),
+            'Unexpected runtime symbol changes in ' + role)
     result = dict(role=role, object=obj, previous=previous, streamed_pair=pair, projected_sha256=digest,
                   complete_COFF_equal=True, add_exports=sorted(names - old_names), add_imports=sorted(refs - old_refs),
                   removed_imports=sorted(old_refs - refs), logs=[artifact(path / (name + '.log'))
                                                                 for name in ('actual', 'canonical')])
+    if retire:
+        result['removed_exports'] = list(retire)
     if policy is not None:
         require(policy['projected_sha256'] == digest and GUARDS.STACK.HELPER.decode('ascii') in refs,
                 'Lost existing stack protection')

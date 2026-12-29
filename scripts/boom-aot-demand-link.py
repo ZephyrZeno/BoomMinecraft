@@ -1,0 +1,279 @@
+"""Project an import-complete demand batch onto the current physical x64 object list.
+
+This is the symbol check before runtime registration. It never overwrites the
+running image or publishes pending classes to the receiver directories.
+"""
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+import re
+import shutil
+
+
+spec = spec_from_file_location('demand_batch', Path(__file__).with_name('original-server-batch.py'))
+B = module_from_spec(spec)
+spec.loader.exec_module(B)
+F = B._load('boom-aot-feedback')
+Z = B._load('boom-aot-metadata')
+C = B._load('boom-aot-demand-cache')
+R = B._load('boom-aot-runtime')
+INC = Z.INC
+CTOR, ORDINARY = B.BANKS.CTOR_BANK, B.BANKS.ORDINARY_BANK
+checked, read, require = B.checked, B.read, B.require
+RESERVE = 2 << 30
+
+
+def constructor_model(model, prior, physical):
+    """Reconstruct the remaining model after the preceding translation's own replacements."""
+    removed = set(prior['removed'])
+    names = {r['symbol'] for r in model['rows']}
+    require(prior['role'] == CTOR and len(names) == len(model['rows'])
+            and sorted(removed) == prior['removed'] and removed <= names
+            and names - removed == {n for n in physical if B.METHOD.fullmatch(n)},
+            'Constructor model differs from installed entries')
+    return dict(model, rows=[r for r in model['rows'] if r['symbol'] not in removed])
+
+
+def validate_rows(text, rows, methods, thunks):
+    """A method or initializer name alone cannot authorize a diagnostic removal."""
+    expected = {}
+    for row in rows:
+        symbol = row['symbol']
+        match = B.METHOD.fullmatch(symbol)
+        if match:
+            uid = int(match[1])
+            require(uid in methods and symbol == f'boom_m{uid}', 'Missing original method provider')
+            fields = [1, methods[uid]['Class'], uid, 0, 0]
+        else:
+            require(symbol in thunks, 'Missing initializer provider')
+            fields = [5, thunks[symbol], 0, 0, 0]
+        require(not row['ordinary_factory'] and row['row'] not in expected, 'Unexpected diagnostic identity')
+        expected[row['row']] = fields
+    seen = set()
+    for match in F.AUTO.ENTRY.DIAG.ROW.finditer(text):
+        index = int(match[1])
+        if index in expected:
+            require(index not in seen and [int(v) for v in match[2].split(',')] == [index, *expected[index]],
+                    'Unexpected original diagnostic row')
+            seen.add(index)
+    require(seen == expected.keys(), 'Missing original diagnostic row')
+
+
+def retirement(role, before, labels, methods, thunks, model=None):
+    ordinary = B.BANKS.ORDINARY
+    targets = set(labels)
+    require(targets and len(targets) == len(labels), 'Empty or duplicate replacements')
+    if role == CTOR:
+        R.confirm_retirement(role, targets, methods, model)
+        text, proof = B.BANKS.CTOR.retire(before, model, sorted(targets))
+        kept = [row for row in model['rows'] if row['symbol'] not in targets]
+        check = B.BANKS.qualify(role, before, text, proof, targets, parent_model=model, remaining_rows=kept)
+        require(check['removed'] == sorted(targets), 'Different pending constructors')
+    else:
+        require(role == ORDINARY and thunks.keys() <= targets, 'Wrong physical initializer owner')
+        R.confirm_retirement(role, targets - thunks.keys(), methods, None)
+        text, proof = ordinary.retire(before, sorted(targets), factories=set(), allowed_missing=set())
+        validate_rows(before, proof['retired'], methods, thunks)
+        require(ordinary.restore(text, proof) == before, 'Changed other diagnostics')
+    return text.encode('ascii'), proof
+
+
+def bank_inputs(build, banks, ml):
+    previous = read(build['previous_build'])
+    runtime = read(previous['runtime_adaptation'])
+    require(previous['verified'] and runtime['verified'] and runtime['assembler'] == ml,
+            'Different physical translation or assembler')
+    pending = F.diagnostic_owners(previous)[CTOR]
+    ordinary, text, _, _ = F.ordinary_source(build)
+    owners = {ORDINARY: ordinary, CTOR: pending}
+    require(banks == {u['object']['path']: role for role, u in owners.items()}
+            and all(build['objects'].count(u['object']) == 1 for u in owners.values()),
+            'Missing diagnostic predecessor')
+    for unit in owners.values():
+        INC.check_pair(unit, ml)
+    return owners, runtime['banks'][CTOR], text
+
+
+def replace_banks(folder, ordinary, owners, prior, ml, labels, methods, thunks):
+    pending = set(labels)
+    result = []
+    for role in (ORDINARY, CTOR):
+        owner = owners[role]
+        names, _ = B.COFF.link_symbols(checked(owner['object']))
+        selected = names.intersection(labels)
+        if not selected:
+            continue
+        require(selected <= pending, 'Repeated physical diagnostic')
+        model = None
+        if role == CTOR:
+            require(prior['after'] == owner['projected_sha256'], 'Different physical constructor source')
+            model = constructor_model(read(prior['model']), prior, names)
+            before = R.original_text(owner)
+        else:
+            before = ordinary
+        data, edits = retirement(role, before, selected, methods, thunks, model)
+        unit = C.streamed(Z, folder, ml, role, data, owner['object'], reserve_bytes=RESERVE,
+                          retire=sorted(selected))
+        if 'deferred' in unit:
+            return unit
+        require(not unit['add_exports'] and not unit['add_imports'] and not unit['removed_imports']
+                and unit['removed_exports'] == sorted(selected), 'Unexpected replacement object')
+        result.append(dict(unit, changes=edits))
+        pending -= selected
+    require(not pending and all(v in labels for v in thunks), 'Unowned diagnostic entry')
+    return result
+
+
+def pack_key(ml, data):
+    return dict(schema=1, role='demand-methods', assembler=ml['digest'],
+                source=sha256(data).hexdigest(), source_bytes=len(data))
+
+
+def check_pack(ml, key, unit):
+    for name in ('object', 'canonical_object', 'assembly', 'pair'):
+        C.local(unit[name])
+    INC.check_pair(unit, ml)
+    require(unit['role'] == key['role'] and unit['projected_sha256'] == key['source']
+            and unit['assembly']['digest']['size'] == key['source_bytes']
+            and B.COFF.link_symbols(checked(unit['object'])) == (set(unit['exports']), set(unit['imports'])),
+            'Different cached method pack')
+
+
+def pair_pack(folder, ml, data, exports, imports):
+    key = pack_key(ml, data)
+    checked(ml)
+    for ref, unit in C.candidates(key, 'methods'):
+        try:
+            check_pack(ml, key, unit)
+            require(unit['exports'] == sorted(exports) and unit['imports'] == sorted(imports),
+                    'Different packed method symbols')
+            return dict(unit, reused_from=ref)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            continue
+    needed = RESERVE + len(data) + 2 * max(8 << 20, 2 * len(data))
+    if shutil.disk_usage(folder).free < needed:
+        return dict(deferred='disk_space', required_bytes=needed, **B.FLAGS)
+    unit = F.pair_adapter(folder, key['role'], data.decode('ascii'), exports, imports, ml)
+    check_pack(ml, key, unit)
+    C.publish(C.directory(key), 'methods', dict(key=key, unit=unit, **B.FLAGS))
+    return unit
+
+
+def pack_methods(folder, sources, methods, units, ml):
+    """Join declarations, retain every method, replay exception tables and guard every body."""
+    with sources.archive_scope():
+        pack = B.PACK.pack(methods, units, lambda ref: checked(ref).read_text('ascii'),
+                           B.SPANS.procedure_spans, sources=sources)
+    source = pack.pop('assembly').encode('ascii')
+    data, policy = F.STACK.project(source, len(methods))
+    helper = F.STACK.HELPER.decode('ascii')
+    unit = pair_pack(folder, ml, data, pack['exports'], [*pack['imports'], helper])
+    if 'deferred' in unit:
+        return unit
+    require(policy['sites'] == len(methods) and unit['projected_sha256'] == policy['projected_sha256']
+            and len(pack['procedure_hashes']) == 2 * len(methods), 'Incomplete guarded original methods')
+    return dict(unit, guards=policy, unguarded_sha256=sha256(source).hexdigest(),
+                procedures=pack['procedure_hashes'], handlers=pack['handler_sha256'],
+                resolved_imports=pack['resolved_imports'])
+
+
+def symbol_projection(replaced, additions, retired):
+    """Reconstruct complete symbols from physical objects and the narrow allowed changes."""
+    changed, required = [], {}
+    removed = set()
+    for unit in replaced:
+        names, refs = B.COFF.link_symbols(checked(unit['previous']))
+        extra, calls = set(unit['add_exports']), set(unit['add_imports'])
+        gone = set(unit.get('removed_exports', []))
+        require(unit['complete_COFF_equal'] and not unit['removed_imports']
+                and gone <= names and gone.isdisjoint(removed) and extra.isdisjoint(names)
+                and calls.isdisjoint(refs) and extra.isdisjoint(required)
+                and (not gone or unit['role'] in (CTOR, ORDINARY) and not extra and not calls),
+                'Conflicting demand replacement symbols')
+        changed.append(dict(unit, exports=(names - gone) | extra, imports=refs | calls))
+        removed.update(gone)
+        required.update(dict.fromkeys(extra, unit['object']))
+    destinations = set()
+    for unit in additions:
+        require(required.keys().isdisjoint(unit['exports']), 'Repeated demand provider')
+        required.update(dict.fromkeys(unit['exports'], unit['object']))
+        if unit['role'] in ('demand-methods', 'initialize'):
+            destinations.update(unit['exports'])
+    require(removed == set(retired) and removed <= destinations, 'Missing diagnostic replacement provider')
+    return changed + additions, required
+
+
+def verify_inventory(build, replaced, additions, labels, count):
+    changed, required = symbol_projection(replaced, additions, labels)
+    guards = INC.guard_plan(build, changed, count)
+    previous = read(build['closure'])
+    command = checked(build['link_response']).read_text('utf8').splitlines()
+    exports = [line[8:] for line in command if line.startswith('/EXPORT:')]
+    require(previous['verified'] and previous['objects'] == len(build['objects'])
+            and previous['export_count'] == len(exports) and all(re.fullmatch(r'[A-Za-z_]\w*', e, re.ASCII)
+                                                                  for e in exports), 'Wrong parent export list')
+    result = INC.LINK.verify(guards['objects'], build['libraries'], changed, exports,
+                              checked=checked, required_owners=required)
+    require(result['verified'] and result['imports'] == previous['imports']
+            and result['entry_object'] == previous['entry_object']
+            and result['definitions'] == previous['definitions'] + len(required) - len(labels),
+            'Unexpected whole-program changes')
+    return dict(guards, verified=True), result, required
+
+
+def prepare(folder, build, banks, sources, methods, units, factory_ref, ml):
+    factory = read(factory_ref)
+    init = read(factory['initializers'])
+    dispatch = read(factory['dispatch'])
+    storage = read(init['storage'])
+    closure = factory['closure']
+    labels = closure['retire']
+    require(build['verified'] and build['linked'] and build['development_only']
+            and not build['actual_graph_installed'] and factory['verified'] and storage['verified']
+            and storage['dispatch'] == factory['dispatch'] and init['verified'] and not init['pending_initializers']
+            and dispatch['status'] == 'dispatch_paired' and not dispatch['receiver_pruning']
+            and not any(v[k] for v in (init, factory, dispatch, storage) for k in B.FLAGS)
+            and not factory['runtime_metadata_installed'] and not factory['failure_roots_registered']
+            and not factory['deferred_calls'] and closure['all_imports_resolved']
+            and not closure['absent_imports'] and not closure['diagnostic_imports']
+            and labels == sorted(set(labels)) == init['closure']['retire'], 'Incomplete proposal for symbol check')
+    states = read(dispatch['implicit'])['required_class_states']
+    thunks = {f"boom_batch_initialize_{s['class_id']}": s['class_id'] for s in states}
+    require(sorted(thunks) == storage['initializer_stops'] == init['unit']['exports']
+            and storage['checks']['classes'] == sorted(thunks.values()), 'Different initializer inventory')
+    # Keep room for both manifests. Each actual cache miss checks its own object sizes.
+    needed = RESERVE + (6 << 20)
+    if shutil.disk_usage(folder.parent).free < needed:
+        return dict(deferred='disk_space', required_bytes=needed, **B.FLAGS)
+    owners, prior, ordinary = bank_inputs(build, banks, ml)
+    folder.mkdir()
+    pack = pack_methods(folder, sources, methods, units, ml)
+    if 'deferred' in pack:
+        return pack
+    group = factory['group']
+    additions = [pack, *dispatch['units'], init['unit'], *[
+        dict(u, guards=group['guards']) if u['role'] == 'factories' else u for u in group['units']]]
+    for unit in additions:
+        INC.check_pair(unit, ml)
+    frame = factory['frames']['unit']
+    for unit in [storage['unit'], frame]:
+        key = C.object_key(ml, unit['role'], unit['projected_sha256'], unit['streamed_pair']['source_bytes'],
+                           unit['previous'])
+        C.verify_unit(key, unit['previous'], unit)
+    count = len(methods) + sum(len(record['methods']) for record in group['records'])
+    require(count == len(methods) + group['guards']['sites'] and len(group['records']) == len(factory['accepted']),
+            'Missing Lambda guards')
+    retired = replace_banks(folder, ordinary, owners, prior, ml, labels, {m['UID']: m for m in methods}, thunks)
+    if isinstance(retired, dict):
+        return retired
+    static = B._load('boom-aot-demand-static').prepare(folder, build, sources, states, storage, ml, RESERVE)
+    if 'deferred' in static:
+        return static
+    replaced = [*retired, storage['unit'], frame, static['unit']]
+    guards, result, required = verify_inventory(build, replaced, additions, labels, count)
+    print('demand COFF inputs', result['objects'], 'changed', result['changed_units'],
+          'retired', len(labels), 'guards', guards['sites'], 'registration pending', flush=True)
+    return B.write(folder / 'verification.json', dict(verified=True, factory=factory_ref, assembler=ml,
+                   previous_image=build['EXE'], previous_guards=build['guard_plan'], original_methods=len(methods),
+                   pack=pack, retirements=retired, static=static, symbol_owners=required, coff=result,
+                   guards=B.write(folder / 'guards.json', guards), runtime_metadata_installed=False, **B.FLAGS))

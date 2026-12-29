@@ -78,6 +78,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 `feedback.json` 的 `previous_cache` 和 `reused_methods` 记录复用来源和数量，`checkpoint` 指向下次可用的记录。普通方法停点的 `feedback.json` 在 `expansion` 中记录每轮回执。每轮重新核对所有候选方法，用最新一轮的调用入口和所有已生成方法统计依赖。同一次启动的各轮共用已校验的分派索引和物理符号表，结束时复核映像、链接映射和诊断对象。同路径的重复输入只校验一次，摘要冲突会中止生成。各轮调用入口会覆盖相同符号，不能叠加链接。默认最多扩展 8 批、请求 512 个额外方法。达到上限或可用空间低于 1.25 GiB 时，`boundary` 保留尚未请求的方法。未解决的导入和仍指向诊断入口的调用分开记录。
 
+普通方法批次的工厂导入全部解决后，`expansion.proposal` 指向[候选对象清单](../scripts/boom-aot-demand-link.py)。启动流程合并方法、重建异常表并加入栈检查，按实际归属替换构造方法、普通方法和类初始化诊断入口。静态字段与根表同时更新。再次启动时，核验原始输入、汇编摘要、对象及符号变化后可复用已完成的步骤。空间不足会返回 `deferred=disk_space`。整批对象通过校验后仍需完成运行时登记和映像验证。
+
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
 开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。不同阶段的缺口应分开看。
