@@ -96,6 +96,8 @@ scripts/boom-aot-entry.py --candidate <verification.json> --candidate-sha256 <�
 
 [类查询生成器](../scripts/boom-aot-demand-queries.py)先复现已链接的五份属性表，再按生成类的直接接口和实际属性扩展表项。接口编号可以重复，顺序由类型编号决定。声明类和外层方法的结果必须与分配阶段生成的表一致。
 
+[类加载器](../scripts/boom-aot-demand-loading.py)以类文件内容、类型编号、调用约定、镜像和上代回执确定版本号。只忽略本次启动输出目录的差异。同步更新注册表、归档和映像，并检查旧版本号是否仍被其他对象使用。[签名生成器](../scripts/boom-aot-demand-signatures.py)复核上一代的汇编输出，再用同一套原生签名函数验证两个 ABI 的新记录。
+
 `feedback.json` 中的 `symbols_verified` 表示首批对象的符号校验已通过。进入运行时登记前若可用空间低于 3 GiB，工具会保留这份结果并写入 `metadata_deferred=disk_space`。登记完成后，`metadata_verified` 对应 `next/metadata-checks.json`，记录候选对象、栈保护、根目录、方法和存储表的验证结果。[运行时表扩展](../scripts/boom-aot-extension.py)沿用旧对象的物理位置，核对每组产物的符号归属。
 
 开发入口收到完整的回调验证回执后会检查链接所需空间。空间不足时，`verification.json` 的 `follow_up` 记录所需空间和可用空间。空间足够时自动重新链接一次，在 `relaunch` 下核验新映像并启动，保留两次进程记录，返回最后一次的退出码。若新停点是已知的普通方法，`method_dependencies_paired` 表示已生成并比对候选对象。不同阶段的缺口应分开看。

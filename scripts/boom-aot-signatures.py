@@ -61,29 +61,38 @@ def baseline(ctx):
     return ref, sources, roles, pools
 
 
-def bind(ctx):
-    _, _, roles, pools = baseline(ctx)
+def symbols_for(namespace, roles, pools):
     symbols = {role: [COFF.POOLS[kind][0]] for role, kind in pools.items()}
     symbols[SHARED] = ['boom_mhn_invoke_exact_pool']
     symbols[INVOKE] = ['boom_mhn_invoke_adapt_pool']
     for role in roles.keys() - symbols.keys():
-        symbols[role] = template_symbols(ctx.old, role)
+        symbols[role] = template_symbols(namespace, role)
     require(roles.keys() == symbols.keys(), 'Missing signature consumers')
-    return SimpleNamespace(SYMBOLS=symbols, assemble=assemble, verify=verify)
+    return symbols
 
 
-def type_projection(ctx, sources):
-    old = read(sources['capacity']['new_BSPC'])
-    before = checked(old['type_sort_table']).read_bytes()
-    record, = ctx.new['new_normal_additions']
-    require(record['type_id'] == ctx.old['type_capacity'] == len(before)
-            and record['class_mirror']['flags'] & 2 and record['class_mirror']['component'] is None,
-            'Expected an ordinary hidden reference')
-    after = before + b'\x01'
+def bind(ctx):
+    _, _, roles, pools = baseline(ctx)
+    return SimpleNamespace(SYMBOLS=symbols_for(ctx.old, roles, pools), assemble=assemble, verify=verify)
+
+
+def extend_types(ctx, old, before):
+    records = ctx.new['new_normal_additions']
+    require(records and ctx.old['type_capacity'] == len(before)
+            and ctx.new['type_capacity'] == len(before) + len(records)
+            and all(r['type_id'] == i and r['class_mirror']['flags'] & 2
+                    and r['class_mirror']['component'] is None for i, r in enumerate(records, len(before))),
+            'Expected contiguous ordinary hidden references')
+    after = before + b'\x01' * len(records)
     current = dict(old, type_capacity=ctx.new['type_capacity'],
                    type_sort_table=dict(digest=dict(size=len(after), sha256=sha256(after).hexdigest())))
     REBASE.validate_extension(old, before, current, after)
     return old, before, current, after
+
+
+def type_projection(ctx, sources):
+    old = read(sources['capacity']['new_BSPC'])
+    return extend_types(ctx, old, checked(old['type_sort_table']).read_bytes())
 
 
 def pool_source(kind, source, old, new):
@@ -91,9 +100,10 @@ def pool_source(kind, source, old, new):
     result = FIELDS.replace_fields(source, name, {k: (4, len(old), len(new)) for k in offsets})
     if kind == 'BSPC':
         marker = b'boom_mhn_basic_signature_type_sorts LABEL BYTE\n'
-        require(result.count(marker) == 1 and result.endswith(b'\nEND\n') and new == old + b'\x01',
-                'Expected one type sort at the end of BSPC')
-        result = result[:-4] + b' BYTE 1\nEND\n'
+        growth = len(new) - len(old)
+        require(result.count(marker) == 1 and result.endswith(b'\nEND\n')
+                and growth > 0 and new == old + b'\x01' * growth, 'Invalid BSPC reference sorts')
+        result = result[:-4] + b' BYTE 1\n' * growth + b'END\n'
     return result
 
 
@@ -157,11 +167,16 @@ def process(ctx, *, assemble):
         stats = COFF.verify(ctx.object(role, previous=True), ctx.object(role), kind,
                             old_sorts=old, sorts=new, records=keys)
         results[role] = dict(stats, kind=kind)
+    return summarize(ref, sources, results, counts, old, new)
+
+
+def summarize(ref, sources, results, counts, old, new):
+    previous = sources['signatures']
     expected = previous['unique_ABI1_keys'] + sum(s['keys'] for k, s in sources.items() if k.startswith('static_'))
     require(counts == dict(ABI1=expected, ABI2=previous['unique_ABI2_consumers']),
             'Missing original signature consumer')
     totals = {k: sum(r[k] for r in results.values()) for k in ('records', 'capacity_fields', 'appended_bytes', 'relocations')}
-    require(totals['appended_bytes'] == 1 and totals['records'] == sum(counts.values())
+    require(totals['appended_bytes'] == len(new) - len(old) and totals['records'] == sum(counts.values())
             and totals['capacity_fields'] == totals['records'] + sum(len(v[-1]) for v in COFF.POOLS.values()),
             'Unexpected signature field coverage')
     return dict(previous=ref, generators=previous['native_canonicalization'], results=results,

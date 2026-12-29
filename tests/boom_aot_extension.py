@@ -21,6 +21,8 @@ BW = load('boom-aot-demand-stackwalk')
 Q = load('boom-aot-class-queries')
 D = load('boom-aot-method-dispatch')
 L = load('boom-aot-class-loading')
+BL = load('boom-aot-demand-loading')
+BS = load('boom-aot-demand-signatures')
 S = load('boom-aot-signatures')
 RL = load('boom-aot-relink')
 HP = load('boom-aot-heap')
@@ -569,6 +571,32 @@ class DispatchBinding(unittest.TestCase):
 
 
 class LoadingEpoch(unittest.TestCase):
+    def test_hidden_registry_places_complete_batch_before_names(self):
+        rows = pack('<8I', 0xffffffff, 9, 4, 0, 0xffffffff, 7, 4, 0)
+        original = b'types\n' + L.BOUNDARY + b'names\n'
+        with patch.dict(L.COFF.HEADERS, {L.REGISTRY: ()}):
+            result = L.project(L.REGISTRY, original, old_epoch=1, epoch=2, old_types=bytes(32),
+                               types=bytes(32) + rows, manifests=[])
+        self.assertEqual(result, b'types\n DWORD 4294967295,9,4,0\n DWORD 4294967295,7,4,0\n'
+                         + L.BOUNDARY + b'names\n')
+
+    def test_hidden_registry_rejects_partial_or_changed_prefix(self):
+        with patch.dict(L.COFF.HEADERS, {L.REGISTRY: ()}):
+            for types in (bytes(16), bytes(33), b'x' + bytes(31)):
+                with self.assertRaises(ValueError):
+                    L.project(L.REGISTRY, L.BOUNDARY, old_epoch=1, epoch=2, old_types=bytes(16),
+                              types=types, manifests=[])
+
+    def test_loading_identity_only_omits_per_launch_path(self):
+        def record(path, content, host):
+            return dict(type_id=5, contract=dict(host=host), class_file=dict(path=path, digest=content))
+        with patch.object(BL, 'checked') as check:
+            first = BL.identity([record('a', 'bytes', 4)])
+            self.assertEqual(first, BL.identity([record('b', 'bytes', 4)]))
+            self.assertNotEqual(first, BL.identity([record('a', 'other', 4)]))
+            self.assertNotEqual(first, BL.identity([record('a', 'bytes', 2)]))
+            self.assertEqual(check.call_count, 4)
+
     def test_hex_and_decimal_capacity_are_position_bound(self):
         raw = (b'pool DWORD 99,1,3,3\n QWORD OFFSET data,00000000000000011h\n'
                b' DWORD 3,20\npayload DWORD 3,17\n')
@@ -612,6 +640,32 @@ class LoadingEpoch(unittest.TestCase):
 
 
 class SignatureExtension(unittest.TestCase):
+    def test_signature_pool_appends_all_references(self):
+        raw = (b'boom_mhn_basic_signature_pool DWORD 043505342h,1,128,2\n QWORD 11,22,OFFSET sorts\n'
+               b' DWORD 2,255\nboom_mhn_basic_signature_type_sorts LABEL BYTE\n BYTE 1,1\nEND\n')
+        result = S.pool_source('BSPC', raw, b'\1\1', b'\1' * 5)
+        self.assertTrue(result.endswith(b' BYTE 1,1\n' + b' BYTE 1\n' * 3 + b'END\n'))
+        for bad in (b'\1\1', b'\1\1\1\2', b'\0\1\1'):
+            with self.assertRaises(ValueError):
+                S.pool_source('BSPC', raw, b'\1\1', bad)
+
+    def test_type_extension_rejects_gaps_arrays_or_named_references(self):
+        first = dict(type_id=2, class_mirror=dict(flags=2, component=None))
+        for cid, flags, component in ((4, 2, None), (3, 2, 1), (3, 0, None)):
+            last = dict(type_id=cid, class_mirror=dict(flags=flags, component=component))
+            ctx = SimpleNamespace(old=dict(type_capacity=2), new=dict(type_capacity=4, new_normal_additions=[first, last]))
+            with self.assertRaisesRegex(ValueError, 'hidden references'):
+                S.extend_types(ctx, {}, b'\1\1')
+
+    def test_invoke_site_keeps_full_abi2_request(self):
+        site = dict(normalization_symbol='key', type_capacity=99, full_parameter_type_IDs=[1, 3], full_return_type_ID=4)
+        raw = b'BSGN' + bytes(44) + pack('<I', 111) + bytes(12)
+        data = b'key LABEL BYTE\n BYTE ' + b','.join(str(x).encode() for x in raw) + b'\n'
+        current = BS.next_site(site, data)
+        self.assertEqual(current, dict(site, type_capacity=111, canonical_BSGN_hex=raw.hex(),
+                                       canonical_BSGN_SHA256=sha256(raw).hexdigest()))
+        self.assertEqual(site['type_capacity'], 99)
+
     def test_pool_sort_only_appends_a_reference(self):
         raw = (b'boom_mhn_basic_signature_pool DWORD 043505342h,1,128,2\n QWORD 11,22,OFFSET sorts\n'
                b' DWORD 2,255\nboom_mhn_basic_signature_type_sorts LABEL BYTE\n BYTE 1,1\nEND\n')

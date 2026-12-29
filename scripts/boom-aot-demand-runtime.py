@@ -11,7 +11,7 @@ B, R, T = E.B, E.R, E.T
 D, C = B._load('boom-aot-demand-roots'), B._load('boom-aot-demand-cache')
 Z = D.Z
 read, write, checked, require = B.read, B.write, B.checked, B.require
-GROUPS = ('frames', 'queries')
+GROUPS = ('frames', 'queries', 'signatures', 'loading')
 
 
 class Context:
@@ -99,7 +99,10 @@ class Deferred(Exception):
 def prepare(folder, feedback):
     ctx = Context(feedback)
     ctx.folder, ctx.reserve = folder, 2 << 30
-    steps = {name: B._load('boom-aot-demand-' + name) for name in GROUPS}
+    steps = {}
+    for name in GROUPS:
+        step = B._load('boom-aot-demand-' + name)
+        steps[name] = step.bind(ctx) if hasattr(step, 'bind') else step
     roles = E.roles_for(steps)
     needed = ctx.reserve + (192 << 20) + sum(ctx.owner(r)['object']['digest']['size'] for r in roles)
     if shutil.disk_usage(folder.parent).free < needed:

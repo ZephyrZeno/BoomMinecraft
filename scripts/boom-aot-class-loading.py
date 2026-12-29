@@ -130,10 +130,13 @@ def project(role, source, *, old_epoch, epoch, old_types, types, manifests):
         source = replace_fields(source, label, fields)
     if role == REGISTRY:
         require(source.count(BOUNDARY) == 1 and types.startswith(old_types)
-                and len(types) == len(old_types) + 16, 'Expected one hidden registry row')
-        values = unpack_from('<4I', types, len(old_types))
-        row = (' DWORD ' + ','.join(map(str, values)) + '\n').encode('ascii')
-        source = source.replace(BOUNDARY, row + BOUNDARY, 1)
+                and len(types) > len(old_types) > 0 and len(types) % 16 == len(old_types) % 16 == 0,
+                'Invalid hidden registry rows')
+        rows = []
+        for at in range(len(old_types), len(types), 16):
+            values = unpack_from('<4I', types, at)
+            rows.append((' DWORD ' + ','.join(map(str, values)) + '\n').encode('ascii'))
+        source = source.replace(BOUNDARY, b''.join(rows) + BOUNDARY, 1)
     return source
 
 
