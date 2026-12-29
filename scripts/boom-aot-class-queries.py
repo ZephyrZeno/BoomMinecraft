@@ -124,20 +124,30 @@ def directory(obj, role, capacity):
     return data, refs
 
 
-def append(role, data, capacity, interface):
+def append_batch(role, data, capacity, interfaces):
     _, header, _, _ = LAYOUTS[role]
     split = header + capacity * 16
+    require(interfaces and len(data) >= split and all(type(i) is int and 0 < i < capacity for i in interfaces),
+            'Invalid Class query batch')
     result = bytearray(data[:split])
-    result[12:16] = pack('<I', capacity + 1)
+    result[12:16] = pack('<I', capacity + len(interfaces))
     if role == INTERFACES:
         count, width = unpack_from('<II', data, 56)
-        require(width == 16 and len(data) == split + 4 * count and 0 < interface < capacity,
-                'Invalid previous direct interfaces')
-        result[56:60] = pack('<I', count + 1)
-        result.extend(pack('<IIQ', 1, 1, count) + data[split:] + pack('<I', interface))
+        require(width == 16 and len(data) == split + 4 * count, 'Invalid previous direct interfaces')
+        result[56:60] = pack('<I', count + len(interfaces))
+        for index in range(len(interfaces)):
+            result.extend(pack('<IIQ', 1, 1, count + index))
+        result.extend(data[split:])
+        for interface in interfaces:
+            result.extend(pack('<I', interface))
     else:
-        result.extend(pack('<IIQ', 1, 0, 0) + data[split:])
+        result.extend(pack('<IIQ', 1, 0, 0) * len(interfaces))
+        result.extend(data[split:])
     return bytes(result)
+
+
+def append(role, data, capacity, interface):
+    return append_batch(role, data, capacity, [interface])
 
 
 def code(obj):
@@ -149,18 +159,25 @@ def code(obj):
             and not (part['name'] == '.debug$S' and part['flags'] == 0x42100040 and not part['nrel'])]
 
 
-def check(ctx):
-    record, = ctx.new['new_normal_additions']
-    interface = record['contract']['interface']['class_id']
-    capacity = ctx.old['type_capacity']
-    require(record['type_id'] == capacity and ctx.new['type_capacity'] == capacity + 1, 'Wrong Class query extent')
+def check_batch(ctx):
+    records = ctx.new['new_normal_additions']
+    capacity, end = ctx.old['type_capacity'], ctx.new['type_capacity']
+    require(records and end == capacity + len(records)
+            and all(r['type_id'] == capacity + i for i, r in enumerate(records)), 'Wrong Class query extent')
+    interfaces = [r['contract']['interface']['class_id'] for r in records]
     for role in SYMBOLS:
         previous, current = ctx.object(role, previous=True), ctx.object(role)
         before, refs = directory(previous, role, capacity)
-        require(directory(current, role, capacity + 1) == (append(role, before, capacity, interface), refs)
+        require(directory(current, role, end) == (append_batch(role, before, capacity, interfaces), refs)
                 and code(previous) == code(current), 'Unexpected physical Class query changes in ' + role)
-    return dict(type_capacity=capacity + 1, direct_interface=interface, retained_rows=len(SYMBOLS) * capacity,
-                absent_attributes=4, lexical_replayed=len(STORAGE.LEXICAL), guarded_services=len(NATIVES))
+    return dict(type_capacity=end, direct_interfaces=interfaces, retained_rows=len(SYMBOLS) * capacity,
+                absent_attributes=4 * len(records), lexical_replayed=len(STORAGE.LEXICAL), guarded_services=len(NATIVES))
+
+
+def check(ctx):
+    result = check_batch(ctx)
+    interface, = result.pop('direct_interfaces')
+    return dict(result, direct_interface=interface)
 
 
 def assemble(ctx, folder):

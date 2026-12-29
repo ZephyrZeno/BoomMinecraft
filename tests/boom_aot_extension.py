@@ -431,6 +431,39 @@ class ClassQueries(unittest.TestCase):
         self.assertEqual(actual[80:112], data[80:112])
         self.assertEqual(actual[112:], pack('<IIQIII', 1, 1, 2, 7, 9, 1))
 
+    def test_query_batch_preserves_duplicate_interfaces_and_order(self):
+        data, _ = Q.directory(self.directory(), Q.INTERFACES, 2)
+        data = Q.append(Q.INTERFACES, data, 2, 1)
+        actual = Q.append_batch(Q.INTERFACES, data, 3, [2, 1, 2])
+        self.assertEqual(actual[12:16], pack('<I', 6))
+        self.assertEqual(actual[56:60], pack('<I', 6))
+        self.assertEqual(actual[80:128], data[80:128])
+        self.assertEqual(actual[128:176], b''.join(pack('<IIQ', 1, 1, n) for n in range(3, 6)))
+        self.assertEqual(actual[176:], pack('<6I', 7, 9, 1, 2, 1, 2))
+
+    def test_query_batch_keeps_all_attribute_arenas(self):
+        for role in (Q.SIMPLE, Q.GENERIC, Q.RAW, Q.PERMITTED):
+            header = Q.LAYOUTS[role][1]
+            before = bytes(header) + b'X' * 48 + b'payload'
+            actual = Q.append_batch(role, before, 3, [1, 2])
+            self.assertEqual(actual[12:16], pack('<I', 5))
+            self.assertEqual(actual[header:], b'X' * 48 + pack('<IIQ', 1, 0, 0) * 2 + b'payload')
+
+    def test_query_batch_rejects_bad_tail(self):
+        data, _ = Q.directory(self.directory(), Q.INTERFACES, 2)
+        for interfaces in ([], [1, 2], [1, False], [1, True], [1, 1.0], [1, 0]):
+            with self.assertRaises(ValueError):
+                Q.append_batch(Q.INTERFACES, data, 2, interfaces)
+        with self.assertRaises(ValueError):
+            Q.append_batch(Q.SIMPLE, bytes(Q.LAYOUTS[Q.SIMPLE][1] + 31), 2, [1])
+
+    def test_query_batch_requires_contiguous_types(self):
+        for ids, size in (([], 3), ([3, 3], 5), ([4, 3], 5), ([3, 4], 6)):
+            ctx = SimpleNamespace(old=dict(type_capacity=3),
+                                  new=dict(type_capacity=size, new_normal_additions=[dict(type_id=i) for i in ids]))
+            with self.assertRaisesRegex(ValueError, 'extent'):
+                Q.check_batch(ctx)
+
     def test_detached_arena_or_missing_pointer_rejected(self):
         for obj in (self.directory(offset=96), self.directory(missing=True)):
             with self.assertRaises(ValueError):
