@@ -108,10 +108,9 @@ def constructor_params(g,row,ids):
         descriptor=field['descriptor']
         if C.reference(descriptor):result+=f' DWORD 8,{tid}\n QWORD OFFSET boom_t{tid}\n'
         else:
-            require(descriptor in ('Z','I','F'),'Expected a boolean, int or float capture')
-            if descriptor == 'Z':
-                require(field['reference'] is False and field['storage_bytes'] == 1,
-                        'Boolean constructor argument must refer to a one-byte scalar field')
+            require(descriptor in ('Z','I','F','D'),'Expected a boolean, int, float or double capture')
+            require(field['reference'] is False and field['storage_bytes'] == U.field_shape(descriptor)['storage_bytes'],
+                    'Constructor scalar width or reference flag differs')
             kind='ZBCSIJFD'.index(descriptor);result+=f' DWORD {kind},{tid}\n QWORD 0\n'
     return result
 

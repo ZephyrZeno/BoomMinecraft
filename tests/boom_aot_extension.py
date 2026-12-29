@@ -18,6 +18,7 @@ BF = load('boom-aot-demand-frames')
 BR = load('boom-aot-demand-runtime')
 CT = load('boom-aot-demand-directories')
 UF = load('boom-aot-demand-fields')
+CC = load('boom-aot-demand-constructors')
 W = load('boom-aot-stackwalk')
 BW = load('boom-aot-demand-stackwalk')
 Q = load('boom-aot-class-queries')
@@ -497,6 +498,47 @@ class ClassQueries(unittest.TestCase):
             before = bytes(header) + b'X' * 32 + b'payload'
             actual = Q.append(role, before, 2, 1)
             self.assertEqual(actual[header:], b'X' * 32 + pack('<IIQ', 1, 0, 0) + b'payload')
+
+
+class TypedConstructor(unittest.TestCase):
+    @staticmethod
+    def record():
+        args = ['Ljava/lang/Object;', 'D', 'I', 'Ljava/lang/Object;']
+        fields = [dict(descriptor=k, **CC.S.U.field_shape(k)) for k in args]
+        ctor = dict(name='<init>', id=10, descriptor='(' + ''.join(args) + ')V', access=0x1002)
+        return dict(type_id=5, methods=[ctor], fields=fields, contract=dict(captures=args))
+
+    def test_repeated_reference_and_double_parameters(self):
+        g = self.record()
+        facts = dict(type_ids={'Ljava/lang/Object;': 2, 'D': 3, 'I': 4})
+        args = CC.arguments(g, facts)
+        self.assertEqual(args, [[8, 2], [7, 3], [4, 4], [8, 2]])
+        data = CC.S.constructor_params(g, 5, [2, 3, 4, 2])
+        self.assertEqual(data.count('OFFSET boom_t2'), 2)
+        self.assertIn(' DWORD 7,3\n QWORD 0\n DWORD 4,4\n QWORD 0\n', data)
+
+    def test_double_requires_eight_untraced_bytes(self):
+        for bad in (dict(storage_bytes=4), dict(reference=True)):
+            g = self.record()
+            g['fields'][1].update(bad)
+            with self.assertRaises(ValueError):
+                CC.S.constructor_params(g, 5, [2, 3, 4, 2])
+
+    def test_constructor_binding_rejects_inconsistent_aliases(self):
+        site = dict(row=1, type_id=5, uid=10, args=[[8, 2], [7, 3], [4, 4], [8, 2]])
+        cases = [dict(site, uid=9), dict(site, type_id=4), dict(site, row=2),
+                 dict(site, args=site['args'][:3] + [[8, 3]])]
+        for invalid in cases:
+            with self.assertRaises(ValueError):
+                CC.parameters([self.record()], dict(start=1, sites=[invalid]))
+
+    def test_scalar_cannot_have_object_relocation(self):
+        obj = SimpleNamespace(relocations=lambda part: [(8, 1, 8, ('boom_t3', 0, 0, 0, 2))])
+        with self.assertRaises(ValueError):
+            CC.pointers(obj, {}, {8: None})
+        with self.assertRaises(ValueError):
+            CC.pointers(obj, {}, {8: ('boom_t4', 0, 0, 0, 2)})
+        CC.pointers(obj, {}, {8: ('boom_t3', 0, 0, 0, 2)})
 
 
 class ClassCapacity(unittest.TestCase):

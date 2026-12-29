@@ -235,8 +235,8 @@ def sources_for_tables(rows, metadata, record, build, ml, storage):
     data = Z.materialize(source)
     needed = {r['id'] for r in rows}
     found = R.INHERITED.I.header_index(data.decode('ascii'))
-    if needed.intersection(found):
-        yield combine_storage(source, data, storage, owner)
+    # This object also owns the Class initialization map and reflection constructor sites.
+    yield combine_storage(source, data, storage, owner)
     missing = needed - found.keys()
     if missing:
         yield from auxiliary(build['objects'], missing, ml)
@@ -277,11 +277,13 @@ def prepare(folder, types_ref):
         return dict(deferred='disk_space', required_bytes=reserve + (8 << 20), **B.FLAGS)
     prior = R.Q.PATCH.restore(read(record['selection']), read=lambda ref: R.Q.PATCH.restore(read(ref), read=read))
     inventory = read(read(build['translation'])['inventory'])
+    constructors = B._load('boom-aot-demand-constructors')
     sources = R.Q.Sources(inventory)
     try:
         R.original_domain(sources, old, inventory)
         with sources.archive_scope():
             rows, proof = targets(sources, ns['new_normal_additions'], prior, dispatch['plan']['additions'], proposal)
+            binding = constructors.bindings(sources, metadata, old, ns, proposal, factory)
     finally:
         sources.close()
     del sources, prior
@@ -293,7 +295,14 @@ def prepare(folder, types_ref):
         require(previous['objects'].count(obj) == build['objects'].count(installed) == 1
                 and previous['objects'].index(obj) == build['objects'].index(installed), 'Different dispatch owner')
         _, imports = B.COFF.link_symbols(checked(obj))
-        before, after, review, added = project(data, rows, imports)
+        if role == R.DISPATCH and not {r['id'] for r in rows}.intersection(R.INHERITED.I.header_index(data.decode('ascii'))):
+            before = after = data.decode('ascii')
+            review, added = [], []
+        else:
+            before, after, review, added = project(data, rows, imports)
+        if role == R.DISPATCH:
+            after, extra = constructors.append_sites(after, ns, binding, imports.union(added))
+            added = sorted(set(added).union(extra))
         ids = {r['id'] for r in review}
         require(seen.isdisjoint(ids), 'Multiple objects own a dispatch table')
         seen.update(ids)
@@ -314,8 +323,11 @@ def prepare(folder, types_ref):
             return unit
         require(not unit['add_exports'] and not unit['removed_imports'] and unit['add_imports'] == added,
                 'Unexpected assembly dependencies for dispatch')
-        change['prefixes'] = verify_rows(T.Object(checked(obj).read_bytes()),
-                                         T.Object(checked(unit['object']).read_bytes()), review)
+        prior_obj, current_obj = T.Object(checked(obj).read_bytes()), T.Object(checked(unit['object']).read_bytes())
+        change['prefixes'] = verify_rows(prior_obj, current_obj, review) if review else {}
+        if role == R.DISPATCH:
+            constructors.check_sites(prior_obj, current_obj, binding)
+        del prior_obj, current_obj
         units.append(unit)
         changes.append(change)
         print('paired dispatch', role, len(ids), sum(len(r['appended']) for r in review), flush=True)
@@ -340,6 +352,7 @@ def prepare(folder, types_ref):
                               loader_cells=loaders, module_cells=modules)
     require(counters == types['counters'], 'Receiver edits changed GC root bounds')
     return write(folder / 'verification.json', dict(verified=True, types=types_ref, units=units, sources=changes,
-                 counters=counters, declarations=proof, tables=len(rows), receivers=sum(len(r['appended']) for r in rows),
+                 counters=counters, declarations=proof, constructors=binding,
+                 tables=len(rows), receivers=sum(len(r['appended']) for r in rows),
                  guards=write(folder / 'guards.json', dict(guards, verified=True)), runtime_metadata_installed=False,
                  **B.FLAGS))
