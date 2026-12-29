@@ -174,6 +174,59 @@ def following_sites(selection, cls, raw, code, caller, pc):
     return later
 
 
+def comparison_site(selection, cls, raw):
+    """Find one original Object.equals instruction in the observed hash caller's class."""
+    for label, site in selection['selected_dispatch_sites'].items():
+        if (site.get('caller_class') != cls['id'] or site['opcode'] != 182 or site.get('diagnostic') is not None
+                or site['descriptor'] != '(Ljava/lang/Object;)Z'):
+            continue
+        member = raw.symbol(site['constant'])['Method']
+        if (member['owner'], member['name']) != ('java/lang/Object', 'equals'):
+            continue
+        for uid in site['caller_methods']:
+            host = selection['selected_methods'].get(str(uid))
+            if not host or not host.get('code_sha256'):
+                continue
+            require(host['class_id'] == cls['id'] and host['source_sha256'] == cls['origin']['sha256']
+                    and uid in cls['method_ids'], 'Different equality caller class')
+            code = raw.code(raw.methods[cls['method_ids'].index(uid)])
+            require(code and sha256(code['bytes']).hexdigest() == host['code_sha256'], 'Different equality caller')
+            calls = following_sites(selection, cls, raw, code, uid, -1)
+            require(label in calls, 'Missing equality instruction')
+            return {label: dict(calls[label], caller=uid)}
+    return {}
+
+
+def field_reader(raw, method, code):
+    """Accept only an exact instance field read with the matching return instruction."""
+    if not code or code['handlers'] or not method['descriptor'].startswith('()'):
+        return False
+    data = code['bytes']
+    if len(data) != 5 or data[:2] != b'\x2a\xb4':
+        return False
+    field = raw.symbol(int.from_bytes(data[2:4], 'big'))['Field']
+    desc = field['descriptor']
+    ret = {'J': 173, 'F': 174, 'D': 175, 'L': 176, '[': 176}.get(desc[0], 172)
+    return (field['owner'] == raw.name and method['descriptor'] == '()' + desc and data[4] == ret
+            and any(f['name'] == field['name'] and f['descriptor'] == desc and not f['access'] & 8 for f in raw.fields))
+
+
+def local_receiver_sites(sources, selection, root):
+    """Look for no-argument calls immediately following aload_0 in the requested body."""
+    cls = sources.classes[root['class_id']]
+    raw = sources.raw(cls)
+    uid = root['method_id']
+    method = raw.methods[cls['method_ids'].index(uid)]
+    code = raw.code(method)
+    if method['access'] & 8 or not code or len(code['bytes']) > 128:
+        return {}
+    require(sha256(code['bytes']).hexdigest() == root['code_sha256'], 'Different receiver or allocation caller')
+    sites = following_sites(selection, cls, raw, code, uid, -1)
+    loads = {op['pc'] + 1 for op in B.REPLAY.RAW.stream(code['bytes']) if op['opcode'] == 42}
+    return {key: dict(row, caller=uid) for key, row in sites.items()
+            if row['PC'] in loads and selection['selected_dispatch_sites'][key]['descriptor'].startswith('()')}
+
+
 def receiver_requests(sources, selection, roots, origin_rows, classes, lookup, attempted, limit, carried, *,
                       later=None):
     """Collect bounded siblings on verified receiver rows, including one hop through a new object."""
@@ -208,17 +261,17 @@ def receiver_requests(sources, selection, roots, origin_rows, classes, lookup, a
         prior = carried.intersection(cls['method_ids'])
         if prior and len(earlier) < 4:
             earlier[cid] = min(prior)
-    sites = {}
-    for label, site in selection['selected_dispatch_sites'].items():
-        if later is not None and label not in later:
-            continue
-        if site.get('diagnostic') is None and site.get('caller_methods') and site['opcode'] in (182, 185):
-            sites.setdefault(site['table'], (label, site))
     requests, evidence = [], []
     seen = set(attempted) | carried
     allocated = {}
 
-    def collect(batch):
+    def collect(batch, positions=None, *, readers=False):
+        sites = {}
+        for label, site in selection['selected_dispatch_sites'].items():
+            if positions is not None and label not in positions:
+                continue
+            if site.get('diagnostic') is None and site.get('caller_methods') and site['opcode'] in (182, 185):
+                sites.setdefault(site['table'], (label, site))
         candidates = {}
         for tid, (label, site) in sites.items():
             table = selection['selected_dispatch_tables'].get(str(tid))
@@ -253,20 +306,35 @@ def receiver_requests(sources, selection, roots, origin_rows, classes, lookup, a
             if method['access'] & 0x52a or method['name'].startswith('<'):
                 continue
             require(method['descriptor'] == site['descriptor']
-                    and (later is None or method['name'] == later[label]['name']),
+                    and (positions is None or method['name'] == positions[label]['name']),
                     'Different receiver target descriptor')
             code = raw.code(method)
             if not code or not 0 < len(code['bytes']) <= 64:
+                continue
+            if readers and not (field_reader(raw, method, code) or leaf_return(code)):
                 continue
             seen.add(uid)
             requests.append(dict(method_id=uid, class_id=owner['id'], name=method['name'], descriptor=method['descriptor'],
                                  class_sha256=classes[owner['id']], code_sha256=sha256(code['bytes']).hexdigest()))
             evidence.append(dict(method=uid, receiver=cid, site=label, table=table['id'],
                                  retained=earlier.get(cid), allocation=batch[cid]))
-            if later is not None:
-                evidence[-1]['caller_PC'] = later[label]['PC']
+            if positions is not None:
+                evidence[-1]['caller_PC'] = positions[label]['PC']
+                if 'caller' in positions[label]:
+                    evidence[-1]['caller_UID'] = positions[label]['caller']
 
-    collect(dict.fromkeys(receivers | earlier.keys()))
+    root = roots[0]
+    host = sources.classes[root['class_id']]
+    if family.get(host['name']) == host:
+        sites = local_receiver_sites(sources, selection, root)
+        if sites:
+            inherited = {row['receiver'] for row in origin_rows if not row['error']
+                         and row['target'] == root['method_id'] and row['receiver'] in classes
+                         and family.get(sources.classes[row['receiver']]['name']) == sources.classes[row['receiver']]}
+            collect(dict.fromkeys(inherited), sites, readers=True)
+            if requests:
+                return requests, evidence
+    collect(dict.fromkeys(receivers | earlier.keys()), later)
     if later is None and len(requests) < limit:
         for request in [*roots, *requests]:
             owner = sources.classes[request['class_id']]
@@ -355,11 +423,14 @@ def dispatch_peers(sources, selection, root, frame, lookup, attempted, limit, *,
     leaves = [peers[uid] for uid in sorted(peers)[:min(8, limit)]]
     extras, evidence = [], []
     if carried is not None:
-        # Before there is a retained batch, restrict extra operations to this caller's following sites.
-        later = None if carried else following_sites(selection, cls, raw, code, caller, pc)
-        if later is None or later:
-            extras, evidence = receiver_requests(sources, selection, [root, *leaves], rows, classes, lookup,
-                                                 set(attempted) | set(peers), limit - len(leaves), carried, later=later)
+        fixed_contract = (member.get('owner') == 'java/lang/Object' and
+                          (member['name'], member['descriptor']) in (('hashCode', '()I'), ('equals', '(Ljava/lang/Object;)Z')))
+        later = following_sites(selection, cls, raw, code, caller, pc) if not carried or fixed_contract else None
+        if fixed_contract and member['name'] == 'hashCode':
+            for key, row in comparison_site(selection, cls, raw).items():
+                later.setdefault(key, row)
+        extras, evidence = receiver_requests(sources, selection, [root, *leaves], rows, classes, lookup,
+                                             set(attempted) | set(peers), limit - len(leaves), carried, later=later)
     if not leaves and not extras:
         return None
     result = dict(caller=caller, PC=pc, site=label, table=table['id'], observed=root['method_id'],
@@ -583,7 +654,7 @@ def compile_observed(output, build, fields, sources_type, owners, runtime, *, or
         return result
     if expansion.get('reason') == 'disk_space':
         return result
-    if retained is None and expansion.get('classes') and B._load('boom-aot-cumulative').class_batch(expansion):
+    if expansion.get('classes') and B._load('boom-aot-cumulative').class_batch(expansion):
         return result
     trial = B.write(output / 'receiver-attempt.json', result)
     observed = compile_batch(output / 'observed', False)

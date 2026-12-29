@@ -49,10 +49,11 @@ def target_increment(latest, base, build, surviving, states, additions):
     observed = diagnostic['canonical_symbol']
     plans = [row['contract'] for row in latest['group']['records']]
     plan, = [p for p in plans if p['binding_label'] == observed]
-    require(latest['method_batch'] or len(plans) == 1, 'Unexpected nested factory without methods')
+    ahead = latest.get('prefetched_factories', {})
+    require(latest['method_batch'] or len(plans) == 1 + len(ahead), 'Unexpected nested factory without methods')
     words = diagnostic['DWORDs']
     _, uid = D.requested_method(words, plan)
-    labels = [diagnostic['canonical_symbol']]
+    labels = [observed, *ahead]
     require(surviving['object'] == diagnostic['actual_owner']['object'] and 'demand_audit' in build,
             'Different physical owner of the observed factory')
     if latest['method_batch']:
@@ -72,7 +73,7 @@ def target_increment(latest, base, build, surviving, states, additions):
         state = checkpoint(batch, build, expansion['methods'])
         ids = {unit['UID'] for group in state['groups'] for unit in read(group)['units']}
         require(uid in ids, 'Missing factory implementation')
-        demand.confirm_nested(latest['group'], observed, batch, ids)
+        demand.confirm_nested(latest['group'], observed, batch, ids, prefetched=ahead)
         states.append(state)
         labels.extend(dispatch['closure']['retire'])
         classes, _ = demand.requirements(expansion)
@@ -214,7 +215,8 @@ def method_inputs(receipt, symbols):
     groups = [original['group']]
     if nested:
         groups.append(nested_group(expansion, groups[0], ids))
-    replay = dict(groups=groups, observed=P.observed_factories(original), record_adapters=records)
+    replay = dict(groups=groups, observed=P.observed_factories(original), record_adapters=records,
+                  prefetched=original.get('prefetched_factories', {}))
     history = dict(observation=receipt, method_batch=symbols, previous=audit['feedback'],
                    checkpoints=[base['checkpoint'], latest['checkpoint']])
     return dict(base=base, anchor=anchor, banks={unit['object']['path']: k for k, unit in owners.items()},
@@ -283,6 +285,15 @@ def inputs(receipt, symbols):
     require(F.LAMBDA._diagnostics(text, surviving, {label: words[2:5]})[label] == diagnostic,
             'Factory no longer belongs to the surviving image')
     observed = dict(P.observed_factories(original))
+    ahead = latest.get('prefetched_factories', {})
+    retained = original.get('prefetched_factories', {})
+    if ahead:
+        require(direct and ahead.keys().isdisjoint(retained), 'Only fresh direct factories may be prefetched')
+        source = dict(group=latest['group'], observed_factories={label: words}, prefetched_factories=ahead)
+        rows = P.factory_diagnostics(source)
+        expected = {name: rows[name][2:5] for name in ahead}
+        actual = F.LAMBDA._diagnostics(text, surviving, expected)
+        require(all(actual[name]['DWORDs'] == rows[name] for name in ahead), 'Changed prefetched diagnostic')
     labels = [r['contract']['binding_label'] for r in latest['group']['records']]
     require(label in labels and len(labels) == len(set(labels)) and (direct or labels == [label])
             and set(labels).isdisjoint(r['contract']['binding_label'] for r in original['group']['records'])
@@ -290,7 +301,8 @@ def inputs(receipt, symbols):
     if len(labels) > 1:
         check_appended(original['group'], latest['group'])
     observed[label] = words
-    replay = dict(groups=[original['group'], latest['group']], observed=observed, record_adapters=records)
+    replay = dict(groups=[original['group'], latest['group']], observed=observed, record_adapters=records,
+                  prefetched={**retained, **ahead})
     combined = merge_checkpoints(states)
     history = dict(observation=receipt, factory_symbols=symbols, previous=audit['feedback'],
                    checkpoints=[base['checkpoint'], *[c['checkpoint'] for c, _ in added]])
@@ -383,6 +395,7 @@ def verify(case):
             and proposal['factory'] == expansion['factories'] and factories['dispatch'] == expansion['adapters']
             and read(expansion['adapters'])['plan']['additions'] == spec['dispatch']
             and P.observed_factories(factories) == spec['replay']['observed']
+            and factories.get('prefetched_factories', {}) == spec['replay']['prefetched']
             and factories.get('record_adapters', []) == spec['replay']['record_adapters']
             and retired(proposal['retirements']) == factories['closure']['retire'] == spec['removed']
             and factories['group']['records'] == [r for group in spec['replay']['groups'] for r in group['records']]

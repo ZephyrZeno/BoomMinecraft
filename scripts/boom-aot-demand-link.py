@@ -36,10 +36,13 @@ def constructor_model(model, prior, physical):
 
 def observed_factories(factory):
     """Only original, retained factory instructions can replace an observed invokedynamic stop."""
-    rows = factory.get('observed_factories', {})
+    return checked_factory_rows(factory.get('group', {}), factory.get('observed_factories', {}))
+
+
+def checked_factory_rows(group, rows):
     if not rows:
         return {}
-    records = {g['contract']['binding_label']: g['contract'] for g in factory['group']['records']}
+    records = {g['contract']['binding_label']: g['contract'] for g in group['records']}
     require(rows.keys() <= records.keys() and len({v[0] for v in rows.values()}) == len(rows),
             'Missing or aliased observed factory')
     for name, words in rows.items():
@@ -51,6 +54,40 @@ def observed_factories(factory):
                 and any(words[1:] == [3, host, item['method'], cp, 186] for item in positions),
                 'Inconsistent observed factory source')
     return rows
+
+
+FACTORY_LOOKAHEAD = 8
+
+
+def factory_diagnostics(factory):
+    """Validate observed rows and preserve separate provenance for later instructions."""
+    observed = observed_factories(factory)
+    added = factory.get('prefetched_factories', {})
+    if not added:
+        return observed
+    plans = {r['contract']['binding_label']: r['contract'] for r in factory['group']['records']}
+    require(added.keys().isdisjoint(observed) and added.keys() <= plans.keys(),
+            'Repeated or unknown prefetched factory')
+    rows = dict(observed)
+    counts = {}
+    for label, entry in added.items():
+        anchor = entry['after']
+        counts[anchor] = counts.get(anchor, 0) + 1
+        require(anchor in observed and counts[anchor] <= FACTORY_LOOKAHEAD, 'Missing observed factory predecessor')
+        source, target = plans[anchor], plans[label]
+        first, second = source['source_instruction'], target['source_instruction']
+        actual = observed[anchor]
+        words = entry['words']
+        require(not target['captures'] and target['implementation']['reference_kind'] == 6
+                and source.get('source_instructions', [first]) == [first]
+                and target.get('source_instructions', [second]) == [second]
+                and first['method'] == second['method'] == actual[3]
+                and first['code_sha256'] == second['code_sha256'] and first['pc'] < second['pc']
+                and source['host'] == target['host'] and words[2:4] == actual[2:4],
+                'Unrelated prefetched factory')
+        rows[label] = words
+    # Apply the same constant, method, row and uniqueness checks to the full retirement set.
+    return checked_factory_rows(factory['group'], rows)
 
 
 def record_bindings(factory):
@@ -473,7 +510,7 @@ def prepare(folder, build, banks, sources, methods, units, factory_ref, ml):
     storage = read(init['storage'])
     closure = factory['closure']
     labels = closure['retire']
-    observed = observed_factories(factory)
+    diagnostics = factory_diagnostics(factory)
     records, adapters = record_bindings(factory)
     require(build['verified'] and build['linked'] and build['development_only']
             and not build['actual_graph_installed'] and factory['verified'] and storage['verified']
@@ -483,7 +520,7 @@ def prepare(folder, build, banks, sources, methods, units, factory_ref, ml):
             and not factory['runtime_metadata_installed'] and not factory['failure_roots_registered']
             and not factory['deferred_calls'] and closure['all_imports_resolved']
             and not closure['absent_imports'] and not closure['diagnostic_imports']
-            and labels == sorted(set(labels)) == sorted(init['closure']['retire'] + list(observed) + list(records)),
+            and labels == sorted(set(labels)) == sorted(init['closure']['retire'] + list(diagnostics) + list(records)),
             'Incomplete proposal for symbol check')
     states = read(dispatch['implicit'])['required_class_states']
     thunks = {f"boom_batch_initialize_{s['class_id']}": s['class_id'] for s in states}
@@ -512,14 +549,14 @@ def prepare(folder, build, banks, sources, methods, units, factory_ref, ml):
     require(count == len(methods) + group['guards']['sites'] and len(group['records']) == len(factory['accepted']),
             'Missing Lambda guards')
     retired = replace_banks(folder, ordinary, owners, prior, ml, labels, {m['UID']: m for m in methods},
-                             thunks, factories=observed, records=records)
+                             thunks, factories=diagnostics, records=records)
     if isinstance(retired, dict):
         return retired
     static = B._load('boom-aot-demand-static').prepare(folder, build, sources, states, storage, ml, RESERVE)
     if 'deferred' in static:
         return static
     replaced = [*retired, storage['unit'], frame, static['unit']]
-    guards, result, required = verify_inventory(build, replaced, additions, labels, count, factories=observed, records=records)
+    guards, result, required = verify_inventory(build, replaced, additions, labels, count, factories=diagnostics, records=records)
     print('demand COFF inputs', result['objects'], 'changed', result['changed_units'],
           'retired', len(labels), 'guards', guards['sites'], 'registration pending', flush=True)
     return B.write(folder / 'verification.json', dict(verified=True, factory=factory_ref, assembler=ml,

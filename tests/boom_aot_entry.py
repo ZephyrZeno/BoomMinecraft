@@ -152,6 +152,19 @@ class DispatchPrefetch(unittest.TestCase):
         return DEMAND.dispatch_peers(self.files, self.selection, self.root, self.frame,
                                      lambda names: (names - self.stops, names & self.stops), attempted, limit)
 
+    def test_retained_batch_still_limits_object_hash_and_comparison_calls(self):
+        for owner, name, desc, expected in [
+                ('java/lang/Object', 'equals', '(Ljava/lang/Object;)Z', {}),
+                ('java/lang/Object', 'hashCode', '()I', {}),
+                ('Other', 'equals', '(Ljava/lang/Object;)Z', None),
+                ('Other', 'size', '()I', None)]:
+            with self.subTest(owner=owner, name=name), patch.dict(self.root, name=name, descriptor=desc), \
+                    patch.dict(self.member, owner=owner, name=name, descriptor=desc), patch.dict(self.site, descriptor=desc), \
+                    patch.object(DEMAND, 'receiver_requests', return_value=([], [])) as request:
+                DEMAND.dispatch_peers(self.files, self.selection, self.root, self.frame,
+                                      lambda names: (set(), set()), {21}, 8, carried={100})
+                self.assertEqual(request.call_args.kwargs['later'], expected)
+
     def test_original_call_and_pending_leaf_with_matching_descriptor(self):
         result = self.peers()
         self.assertEqual((result['caller'], result['PC'], result['table'], result['observed']), (11, 1, 2, 21))
@@ -295,6 +308,76 @@ class ReceiverRequests(unittest.TestCase):
                                         lambda symbols: (symbols - self.stops, symbols & self.stops),
                                         attempted, limit, set(carried))
 
+    def test_field_getter_requires_exact_field_owner_type_and_opcode(self):
+        field = dict(owner='Owner', name='value', descriptor='I')
+        declared = dict(name='value', descriptor='I', access=0)
+        raw = SimpleNamespace(name='Owner', fields=[declared], symbol=lambda i: dict(Field=field))
+        method = dict(descriptor='()I')
+        code = dict(bytes=bytes.fromhex('2ab40011ac'), handlers=[])
+        for desc, opcode in [('I', 172), ('Z', 172), ('J', 173), ('F', 174), ('D', 175), ('[I', 176)]:
+            with patch.dict(field, descriptor=desc), patch.dict(declared, descriptor=desc), \
+                    patch.dict(method, descriptor='()' + desc), patch.dict(code, bytes=code['bytes'][:4] + bytes([opcode])):
+                self.assertTrue(DEMAND.field_reader(raw, method, code))
+        for record, edits in [(field, dict(owner='Other')), (declared, dict(access=8)), (field, dict(name='other')),
+                              (code, dict(handlers=[{}])), (code, dict(bytes=bytes.fromhex('2bb40011ac'))),
+                              (code, dict(bytes=bytes.fromhex('2ab40011ad'))), (method, dict(descriptor='(I)I'))]:
+            with patch.dict(record, edits):
+                self.assertFalse(DEMAND.field_reader(raw, method, code))
+
+    def test_inherited_receiver_prefers_a_getter_called_in_the_requested_body(self):
+        label = 'boom_batch_call_0_7_182'
+        site = dict(self.site, caller_class=0, class_sha256='Queue', label=label, opcode=182, constant=7,
+                    table=19, caller_methods=[10])
+        self.selected['selected_dispatch_sites'][label] = site
+        self.selected['selected_dispatch_tables']['19'] = dict(self.table, id=19, interface=False,
+                                                               rows=[dict(receiver=3, error=0, target=40)])
+        original_symbol = self.parsed[0].symbol
+        self.parsed[0].symbol = lambda i: dict(Method=dict(name='operation', descriptor='()I')) if i == 7 else original_symbol(i)
+        target = self.parsed[3]
+        target.name = 'Other'
+        target.fields = [dict(name='value', descriptor='I', access=1)]
+        target.symbol = lambda index: dict(Field=dict(owner='Other', name='value', descriptor='I'))
+        target.methods[0]['body'] = bytes.fromhex('2ab40006ac')
+        self.rows[1]['target'] = 10
+        self.stops.add('boom_m40')
+
+        def read(data):
+            self.parsed[0].methods[0]['body'] = data
+            self.roots[0]['code_sha256'] = DEMAND.sha256(data).hexdigest()
+            return self.request()
+
+        body = bytes.fromhex('2ab60007ac')
+        requests, proof = read(body)
+        self.assertEqual([r['method_id'] for r in requests], [40])
+        self.assertEqual((proof[0]['caller_UID'], proof[0]['caller_PC'], proof[0]['receiver']), (10, 1, 3))
+        for record, edits in [(self.rows[1], dict(target=41)), (site, dict(caller_methods=[])),
+                              (target.methods[0], dict(body=bytes.fromhex('2ab60001ac'))),
+                              (self.classes[3]['origin'], dict(loader='different'))]:
+            with patch.dict(record, edits):
+                self.assertNotIn(40, [r['method_id'] for r in read(body)[0]])
+        self.assertNotIn(40, [r['method_id'] for r in read(bytes.fromhex('2bb60007ac'))[0]])
+
+    def test_hash_comparison_site_is_bound_to_a_verified_source_method(self):
+        label = 'boom_batch_call_0_7_182'
+        descriptor = '(Ljava/lang/Object;)Z'
+        raw, host = self.parsed[0], self.classes[0]
+        member = dict(name='equals', descriptor=descriptor, owner='java/lang/Object')
+        raw.symbol = lambda _: dict(Method=member)
+        raw.methods[0]['body'] = bytes.fromhex('2a2bb60007ac')
+        method = dict(class_id=0, source_sha256='Queue', code_sha256=DEMAND.sha256(raw.methods[0]['body']).hexdigest())
+        self.selected['selected_methods']['10'] = method
+        site = dict(self.site, label=label, caller_class=0, class_sha256='Queue', constant=7,
+                    descriptor=descriptor, caller_methods=[10], opcode=182)
+        self.selected['selected_dispatch_sites'][label] = site
+        actual = DEMAND.comparison_site
+        self.assertEqual(actual(self.selected, host, raw), {label: dict(caller=10, PC=2, name='equals')})
+        for record, edits in [(member, dict(owner='Other')), (member, dict(name='compare')),
+                              (site, dict(diagnostic=2)), (site, dict(caller_methods=[12]))]:
+            with patch.dict(record, edits):
+                self.assertFalse(actual(self.selected, host, raw))
+        with patch.dict(method, code_sha256='stale'), self.assertRaisesRegex(ValueError, 'equality caller'):
+            actual(self.selected, host, raw)
+
     def test_first_request_does_not_walk_unrelated_tables_or_allocations(self):
         def selected(sites):
             return DEMAND.receiver_requests(self.sources, self.selected, self.roots, self.rows, self.classes_by_id,
@@ -402,6 +485,14 @@ class ReceiverContinuation(unittest.TestCase):
             self.assertIs(actual, first)
             self.assertEqual(len(calls), 1)
             saved.assert_not_called()
+
+    def test_retained_batch_accepts_a_complete_class_storage_projection(self):
+        first = dict(dispatch_prefetch=dict(receivers=[{}]), expansion=dict(classes={'storage': 'pending'}))
+        with patch.object(DEMAND.B, '_load', return_value=SimpleNamespace(class_batch=lambda e: True)):
+            actual, calls, saved = self.run_batch(first)
+        self.assertEqual(actual, first)
+        self.assertEqual(len(calls), 1)
+        saved.assert_not_called()
 
     def test_first_batch_may_install_verified_original_class_storage(self):
         first = dict(dispatch_prefetch=dict(receivers=[{}]), expansion=dict(classes={'storage': 'pending'}))
@@ -1062,6 +1153,82 @@ class CumulativeLaunch(unittest.TestCase):
                 A.follow_up('old', Path('entry'), 'result')
             A.follow_up('new', Path('entry'), 'result')
             load.return_value.link.assert_called_once_with('origin', ref, Path('entry/cumulative-image'))
+
+
+class FactoryLookahead(unittest.TestCase):
+    module = P.B._load('boom-aot-factory-demand')
+
+    def setUp(self):
+        self.link = self.module.P
+        self.anchor = 'boom_batch_call_12_7_186'
+        self.label = 'boom_batch_call_12_8_186'
+        self.first = dict(method=13, pc=0, code_sha256='original')
+        self.second = dict(self.first, pc=5)
+        self.plan = dict(binding_label=self.anchor, source_instruction=self.first, host=dict(class_id=12),
+                         constant=7, captures=[], implementation=dict(reference_kind=6))
+        self.next = dict(self.plan, binding_label=self.label, constant=8, source_instruction=self.second,
+                         implementation_member=dict(method=41))
+        self.observed = [37, 3, 12, 13, 7, 186]
+        self.words = [42, 3, 12, 13, 8, 186]
+        self.group = dict(records=[dict(contract=self.plan), dict(contract=self.next)])
+        self.later = dict(after=self.anchor, words=self.words)
+        self.case = dict(group=self.group, observed_factories={self.anchor: self.observed},
+                         prefetched_factories={self.label: self.later})
+
+    def test_retirement_includes_the_later_row_without_changing_observed_stops(self):
+        self.assertEqual(self.link.factory_diagnostics(self.case), {self.anchor: self.observed, self.label: self.words})
+        self.assertEqual(self.link.observed_factories(self.case), {self.anchor: self.observed})
+        with patch.dict(self.case, prefetched_factories={}):
+            self.assertEqual(self.link.factory_diagnostics(self.case), {self.anchor: self.observed})
+
+    def test_prefetch_requires_a_unique_later_non_capturing_static_target(self):
+        for obj, changes in ((self.second, dict(pc=0)), (self.second, dict(code_sha256='stale')),
+                             (self.second, dict(method=99)), (self.next, dict(captures=['I'])),
+                             (self.next, dict(implementation=dict(reference_kind=5))),
+                             (self.next, dict(source_instructions=[self.second, self.first])),
+                             (self.later, dict(after=self.label)), (self.later, dict(words=[37, *self.words[1:]])),
+                             (self.later, dict(words=[42, 3, 12, 13, 6, 186]))):
+            with patch.dict(obj, changes), self.assertRaises(ValueError):
+                self.link.factory_diagnostics(self.case)
+        with patch.object(self.link, 'FACTORY_LOOKAHEAD', 0), self.assertRaises(ValueError):
+            self.link.factory_diagnostics(self.case)
+
+    def test_scan_uses_the_actual_caller_and_a_complete_installed_entry(self):
+        bootstrap = dict(owner='java/lang/invoke/LambdaMetafactory', name='metafactory')
+        indy = dict(bootstrap=bootstrap, descriptor='()LAction;', arguments=[1, 2, 3])
+        handle = dict(reference_kind=6)
+        raw = SimpleNamespace(methods=[{}], code=lambda _: dict(bytes=bytes.fromhex('ba00070000ba00080000b1')),
+                              symbol=lambda _: dict(InvokeDynamic=indy))
+        files = SimpleNamespace(classes={12: dict(method_ids=[13])}, raw=lambda _: raw)
+        module = self.module
+        source = dict(plan=self.next)
+        diagnostic = dict(DWORDs=self.words)
+
+        def scan(symbols, excluded=(), present=True):
+            selected = dict(selected_function_sha256=dict.fromkeys(symbols))
+            text = f'PUBLIC {self.label}\n' if present else ''
+            return module.following_factories(files, self.plan, self.observed, selected, 'bank', text, excluded)
+
+        both = ['boom_m41', 'boom_m41_body']
+        with patch.object(module.G.CAP.PROFILE, 'instructions', side_effect=lambda p: [p['source_instruction']]), \
+                patch.object(module.F.LAMBDA.STATIC.C, 'handle', return_value=handle), \
+                patch.object(module.G.CAP, 'site', return_value=self.next) as parse, \
+                patch.object(module.G.CAP, 'domain', return_value=True), \
+                patch.object(module.F.LAMBDA, '_diagnostics', return_value={self.label: diagnostic}) as read, \
+                patch.object(module.Q, 'source', return_value=source):
+            self.assertFalse(scan(both[:1]))
+            self.assertFalse(scan(both[1:]))
+            self.assertFalse(scan(both, {self.label}))
+            self.assertFalse(scan(both, present=False))
+            parse.reset_mock()
+            for obj, change in [(bootstrap, dict(name='altMetafactory')), (indy, dict(arguments=[])),
+                                (indy, dict(descriptor='(I)LAction;')), (handle, dict(reference_kind=5))]:
+                with patch.dict(obj, change):
+                    self.assertFalse(scan(both))
+            parse.assert_not_called()
+            read.assert_not_called()
+            self.assertEqual(scan(both), {self.label: dict(source=source, diagnostic=diagnostic)})
+            read.assert_called_once_with(f'PUBLIC {self.label}\n', 'bank', {self.label: [12, 13, 8]})
 
 
 class NestedMethodFactories(unittest.TestCase):

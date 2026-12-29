@@ -84,7 +84,7 @@ def proposal(ctx):
     for unit in replaced + added:
         verify_pair(unit, ctx.assembler)
     changes, owners = P.symbol_projection(replaced, added, factory['closure']['retire'],
-                                          factories=P.observed_factories(factory), records=records)
+                                          factories=P.factory_diagnostics(factory), records=records)
     guards = R.INC.guard_plan(build, changes, p['original_methods'] + group['guards']['sites'])
     require(dict(guards, verified=True) == read(p['guards']) and owners == p['symbol_owners']
             and p['original_methods'] == ctx.feedback['expansion']['methods'], 'Changed initial guard or symbol plan')

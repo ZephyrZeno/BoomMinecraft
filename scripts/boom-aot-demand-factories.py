@@ -211,10 +211,11 @@ def regroup(output, sources, context, selection, coordinates, ml, replay):
     groups = replay['groups']
     records = [record for group in groups for record in group['records']]
     labels = [r['contract']['binding_label'] for r in records]
+    diagnostics = replay['observed'].keys() | replay.get('prefetched', {}).keys()
     occupied = [(r['contract']['host']['class_id'], r['contract']['constant']) for r in records
-                if r['contract']['binding_label'] not in replay['observed']]
+                if r['contract']['binding_label'] not in diagnostics]
     require(len(labels) == len(set(labels)) and sorted(coordinates) == sorted(occupied)
-            and replay['observed'].keys() <= set(labels)
+            and diagnostics <= set(labels)
             and all(g['mirror_index'] == sources.summary['class_literals']['index'] for g in groups),
             'Different retained factory bindings')
     namespace, prefix = context[3:]
@@ -286,11 +287,14 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
             and pending and pending <= sites.keys() and pending <= set(init['closure']['absent_imports']),
             'Different factory inputs')
     observed = replay['observed'] if replay else {}
-    require(pending.isdisjoint(observed) and set(init['closure']['retire']).isdisjoint(observed),
+    ahead = replay.get('prefetched', {}) if replay else {}
+    diagnostics = observed.keys() | ahead.keys()
+    require(observed.keys().isdisjoint(ahead) and pending.isdisjoint(diagnostics)
+            and set(init['closure']['retire']).isdisjoint(diagnostics),
             'Overlapping observed factories')
     reserve = 2 << 30
     # Cache hits need no scratch trace file. Check its full size in streamed() only on a miss.
-    required = reserve + (4 << 20) + (len(pending) + len(observed)) * (128 << 10)
+    required = reserve + (4 << 20) + (len(pending) + len(diagnostics)) * (128 << 10)
     if shutil.disk_usage(output.parent).free < required:
         return dict(deferred='disk_space', required_bytes=required, **B.FLAGS)
     selection = candidates(context[2], sources, methods, units, evidence['required_class_states'],
@@ -303,7 +307,7 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
         group = (regroup(output, sources, context, selection, coordinates, ml, replay) if replay else
                  emit(output, sources, context, selection, coordinates, ml))
     accepted = {r['contract']['binding_label'] for r in group['records']}
-    require(accepted == (pending - deferred.keys()) | observed.keys(), 'Different Lambda coverage')
+    require(accepted == (pending - deferred.keys()) | diagnostics, 'Different Lambda coverage')
     frames = trace(output, build, context, group['records'], ml, reserve)
     if 'deferred' in frames:
         return frames
@@ -318,10 +322,11 @@ def prepare(output, build, banks, sources, context, methods, units, dispatch_ref
     for u in [storage['unit'], *units, *additions[:-1]]:
         checked(u['object'])
     closure = F.dependencies(units, additions, known | provided, stops)
-    require(closure['retire'] == sorted(init['closure']['retire'] + list(observed) + list(records))
+    require(closure['retire'] == sorted(init['closure']['retire'] + list(diagnostics) + list(records))
             and set(closure['absent_imports']) & pending == deferred.keys(), 'Unexpected Lambda ownership')
     return B.write(output / 'verification.json', dict(verified=True, initializers=initializers, dispatch=dispatch_ref,
                    accepted=sorted(accepted), deferred_calls=deferred, group=group, frames=frames, closure=closure,
                    failure_roots_registered=False, runtime_metadata_installed=False,
                    **(dict(record_adapters=retained) if retained else {}),
+                   **(dict(prefetched_factories=ahead) if ahead else {}),
                    **(dict(observed_factories=observed) if observed else {}), **B.FLAGS))

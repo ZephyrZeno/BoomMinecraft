@@ -72,7 +72,7 @@ def nested_sites(expansion):
     return result[1] if result else {}
 
 
-def confirm_nested(group, observed, batch, ids):
+def confirm_nested(group, observed, batch, ids, *, prefetched=()):
     """Keep the process diagnostic distinct from the implementation's internal calls."""
     result = requirements(batch['expansion'])
     require(result is not None, 'Incomplete factory dependency set')
@@ -80,8 +80,8 @@ def confirm_nested(group, observed, batch, ids):
     require({s['initializer']['method'] for s in states if s['initializer']} <= ids,
             'Missing factory class initializer')
     plans = {r['contract']['binding_label']: r['contract'] for r in group['records']}
-    require(len(plans) == len(group['records']) == 1 + len(sites)
-            and observed not in sites and set(plans) == {observed, *sites}, 'Different factory dependency set')
+    require(len(plans) == len(group['records']) == 1 + len(sites) + len(prefetched)
+            and set(plans) == {observed, *sites, *prefetched}, 'Different factory dependency set')
     for label, site in sites.items():
         plan = plans[label]
         G.original_calls(label, site, plan)
@@ -129,6 +129,63 @@ def extend(files, inventory, build, selected, batch):
             and (dispatch['status'] == 'no_dispatch' or dispatch['selection'] == build['demand_audit']),
             'Incomplete factory target selection')
     return G.candidates(selected, files, methods, units, states, None, dispatch.get('plan', dict(additions={})))
+
+
+def following_factories(files, plan, words, selected, owner, text, excluded):
+    """Prefetch later, unambiguous static factories with already installed implementations."""
+    _, _, cid, uid, _, _ = words
+    positions = G.CAP.PROFILE.instructions(plan)
+    if len(positions) != 1 or positions[0]['method'] != uid:
+        return {}
+    cls = files.classes[cid]
+    raw = files.raw(cls)
+    code = raw.code(raw.methods[cls['method_ids'].index(uid)])
+    pending = {}
+    for op in B.REPLAY.RAW.stream(code['bytes']):
+        if op['opcode'] != 186 or op['pc'] <= positions[0]['pc']:
+            continue
+        cp = B.REPLAY.constant_index(op)
+        symbol = f'boom_batch_call_{cid}_{cp}_186'
+        if symbol in excluded or symbol in pending:
+            continue
+        indy = raw.symbol(cp)['InvokeDynamic']
+        if (indy['bootstrap'].get('owner') != 'java/lang/invoke/LambdaMetafactory'
+                or indy['bootstrap'].get('name') != 'metafactory' or len(indy['arguments']) != 3
+                or not indy['descriptor'].startswith('()')
+                or F.LAMBDA.STATIC.C.handle(raw, indy['arguments'][1])['reference_kind'] != 6
+                or f'PUBLIC {symbol}\n' not in text):
+            continue
+        try:
+            candidate = G.CAP.site(files, cls, cp)
+        except ValueError as error:
+            if type(error).__name__ != 'Deferred':
+                raise
+            continue
+        calls = G.CAP.PROFILE.instructions(candidate)
+        if (candidate['captures'] or candidate['implementation']['reference_kind'] != 6
+                or len(calls) != 1 or (calls[0]['method'], calls[0]['pc']) != (uid, op['pc'])
+                or not G.CAP.domain(candidate)):
+            continue
+        target = candidate['implementation_member']['method']
+        if {f'boom_m{target}', f'boom_m{target}_body'} <= selected['selected_function_sha256'].keys():
+            pending[symbol] = candidate
+        if len(pending) == P.FACTORY_LOOKAHEAD:
+            break
+    if not pending:
+        return {}
+    # Read the physical diagnostic bank just once for the entire candidate set.
+    labels = {name: [cid, uid, candidate['constant']] for name, candidate in pending.items()}
+    diagnostics = F.LAMBDA._diagnostics(text, owner, labels)
+    sites = {}
+    for symbol, candidate in pending.items():
+        diagnostic = diagnostics[symbol]
+        source = Q.source(files, selected, diagnostic['DWORDs'], diagnostic)
+        if 'deferred' in source:
+            continue
+        require(source['plan'] == candidate and source['plan']['binding_label'] == symbol,
+                'Different later factory implementation')
+        sites[symbol] = dict(source=source, diagnostic=diagnostic)
+    return sites
 
 
 def prepare(folder, receipt, build, owners, runtime, words, text):
@@ -186,15 +243,25 @@ def prepare(folder, receipt, build, owners, runtime, words, text):
                 if pending:
                     return dict(deferred='unsupported_nested_factory', pending=pending, methods=batch)
                 coordinates.extend(extra)
+            later = following_factories(files, plan, words, context[2], owner, text, {label, *sites})
+            coordinates.extend((words[2], v['source']['plan']['constant']) for v in later.values())
             group = G.emit(folder, files, context, selected, coordinates, ml)
             if sites:
                 state = read(request['checkpoint'])
                 ids = {u['UID'] for ref in state['groups'] for u in read(ref)['units']}
-                confirm_nested(group, label, request, ids)
-            require(Q.confirm(group, source, nested=sites) == label, 'Different implementation after translation')
+                confirm_nested(group, label, request, ids, prefetched=later)
+            expected = {label: source, **{k: v['source'] for k, v in later.items()}}
+            labels = {*sites, *expected}
+            for name, target in expected.items():
+                require(Q.confirm(group, target, nested=labels - {name}) == name,
+                        'Different implementation after translation')
+            ahead = {k: dict(after=label, words=v['diagnostic']['DWORDs']) for k, v in later.items()}
+            if ahead:
+                P.factory_diagnostics(dict(group=group, observed_factories={label: words}, prefetched_factories=ahead))
     finally:
         files.close()
     return write(folder / 'verification.json', dict(verified=True, observation=receipt, assembler=ml,
                  previous_feedback=audit['feedback'], previous_guards=build['guard_plan'], previous_image=build['EXE'],
                  inventory=case['inventory'], diagnostic=diagnostic, group=group, method_batch=batch,
+                 **(dict(prefetched_factories=ahead) if ahead else {}),
                  failure_roots_registered=False, runtime_metadata_installed=False, **B.FLAGS))

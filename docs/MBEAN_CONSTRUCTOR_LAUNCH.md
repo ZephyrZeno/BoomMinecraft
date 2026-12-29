@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 布尔列表、比较方法和 IntFunction
+
+原生服务端已通过 `AbstractBooleanList.hashCode()`、`BooleanArrayList.size()`、`Pair.equals(Object)` 和 `BooleanArrayList.equals(Object)`。在 69922 后的可执行文件中核对了新增批次的 352 个方法体、11 个类描述符及异常根、22 个静态字段地址和 12 条直接调用。随后进程回到原版 `h.<clinit>` 偏移 1194，报告 3973，4,287 个类就绪。
+
+接入 `IntFunction` 后，合并包有 1,674 个方法和 36 个工厂。核对了原版初始化方法到两个工厂、两个生成接口方法到原始实现的 4 条 x64 调用。新进程以 74 退出，仅有独立堆报告可用于判断启动阶段。1 GiB 堆的对象区只剩 32 字节，回收次数为零，`Main` 阶段为 `[1, 1, 0]`。常规进度报告未写完，无法确认下一处调用。原版方法覆盖仍为 22,126 / 55,392，按字节码为 678,029 / 2,373,202 字节。
+
+新策略单独回放了同一批原始进程记录。它能在 `Pair.hashCode` 处选中后续的 `equals`，在继承的布尔列表哈希方法中选中两个 `size` 实现。69960 处跳过了扩展到 542 个方法仍不完整的尝试，最终 23 个方法的汇编逐字节相同。在 3971 处同时选中 3973 的工厂，生成的 36 个工厂和异常根的汇编与分步接入结果相同。两组目标文件的节内容差异仅在调试节。上述回放验证到链接前，未据此推算节省的启动时间。
+
+8,249 项回归测试通过。本地核验记录在 `.boom/cave-vines-v1527-a/` 下的 `consumer-611-pe-a-result.json`、`consumer-614-chain-a-result.json`、`consumer-619-pe-a-result.json`、`consumer-616-*-a.log`、`consumer-618-projection-c-result.json` 和 `consumer-620-source-b.log`。
+
 ## 从 Pair 的哈希计算进入 fastutil 布尔列表
 
 原生服务端已越过 64155。自动补译 `Pair.hashCode()` 和 Guava 的 `Objects.hashCode(Object[])` 后，核对了 EXE 中从前者进入后者、再调用 JDK `Arrays.hashCode(Object[])` 的两条直接调用。无账号进程随后在 `Arrays.hashCode` 偏移 43 请求 fastutil 的 `AbstractBooleanList.hashCode()`。主线程和进程均报告 69922，4,284 个类就绪，以 86 退出。新增方法来自依赖库，原版服务端方法覆盖数保持 22,126 / 55,392。
