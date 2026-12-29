@@ -172,7 +172,8 @@ def prepare(output, build, banks, sources, context, dispatch_ref, ml, *, reserve
     require(delta['root_symbols'] == roots and delta['provided_data_symbols'] == sorted(names)
             and delta['added_class_ids'] == ids, 'Original static selection differs')
     output.mkdir()
-    unit = Z.streamed(output, ml, role, updated, previous, reserve_bytes=reserve_bytes)
+    cache = B._load('boom-aot-demand-cache')
+    unit = cache.streamed(Z, output, ml, role, updated, previous, reserve_bytes=reserve_bytes)
     require(unit['add_exports'] == sorted(names) and not unit['add_imports'] and not unit['removed_imports'],
             'Changed class initialization imports')
     checks = verify_objects(before, Z.TABLES.Object(checked(unit['object']).read_bytes()), states)

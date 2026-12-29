@@ -167,7 +167,8 @@ def trace(output, build, context, records, ml, reserve):
         require(delta.pop('original_assembly') == ref and delta['exact_complete_source_inverse']
                 and delta['detail']['appended_rows'] == [m for r in records for m in r['methods']],
                 'Unverified Lambda trace source')
-    unit = Z.streamed(output, ml, R.TRACE, delta.pop('text').encode('ascii'), previous, reserve_bytes=reserve)
+    cache = B._load('boom-aot-demand-cache')
+    unit = cache.streamed(Z, output, ml, R.TRACE, delta.pop('text').encode('ascii'), previous, reserve_bytes=reserve)
     return dict(source=metadata['source'], delta=delta, unit=unit, symbols=trace_symbols(unit, records))
 
 

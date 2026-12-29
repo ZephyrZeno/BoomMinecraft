@@ -328,6 +328,52 @@ class MethodCheckpoint(unittest.TestCase):
         with patch.object(CACHE, 'restore', side_effect=ValueError('changed COFF')):
             self.assertIsNone(CACHE.resume(self.key, None, [], {}, self.rows))
 
+    def test_broken_group_and_checkpoint_can_be_rebuilt_without_overwriting(self):
+        state = CACHE.store(self.key, [self.first])
+        old = Path(CACHE.read(state)['groups'][0]['path'])
+        old.write_bytes(b'broken')
+        repaired = CACHE.store(self.key, [self.first])
+        self.assertNotEqual(repaired, state)
+        self.assertEqual(old.read_bytes(), b'broken')
+        Path(repaired['path']).write_bytes(b'')
+        newest = CACHE.store(self.key, [self.first])
+        self.assertNotEqual(newest, repaired)
+        self.assertEqual(newest, CACHE.store(self.key, [self.first]))
+        with patch.object(CACHE, 'restore', return_value=self.results):
+            self.assertEqual(CACHE.resume(self.key, None, [], {}, self.rows)[0], newest)
+
+    def test_metadata_reuse_rechecks_object_and_recomputes_symbol_delta(self):
+        ml = CACHE.B.write(self.path / 'tool', 'ml')
+        previous = CACHE.B.write(self.path / 'owner', 'first')
+        obj = CACHE.B.write(self.path / 'new', 'second')
+        data = b'assembly'
+        digest = CACHE.sha256(data).hexdigest()
+        pair = dict(assembler_sha256=ml['digest']['sha256'], projected_sha256=digest,
+                    object_bytes=obj['digest']['size'], source_bytes=len(data),
+                    normalized_sha256='normalized', paired_sha256='normalized',
+                    object_sha256=[obj['digest']['sha256'], 'other'])
+        unit = dict(role='data', object=obj, previous=previous, projected_sha256=digest, streamed_pair=pair,
+                    logs=[], complete_COFF_equal=True, add_exports=['added'], add_imports=['ref'], removed_imports=[])
+        ref = CACHE.remember(ml, unit)
+        key = CACHE.object_key(ml, 'data', digest, len(data), previous)
+        with patch.object(CACHE.B.PAIR, '_normalized', return_value='normalized'), \
+                patch.object(CACHE.B.COFF, 'link_symbols', side_effect=[({'old'}, set()), ({'old', 'added'}, {'ref'}),
+                                                                       ({'old'}, set()), ({'old'}, set())]):
+            result = CACHE.streamed(None, None, ml, 'data', data, previous, reserve_bytes=0)
+            self.assertEqual(result, dict(unit, reused_from=ref))
+            with self.assertRaisesRegex(ValueError, 'symbol changes'):
+                CACHE.verify_unit(key, previous, unit)
+        Path(obj['path']).write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            CACHE.verify_unit(key, previous, unit)
+
+    def test_metadata_identity_separates_source_tool_role_and_physical_owner(self):
+        a, b = dict(digest='a'), dict(digest='b')
+        expected = CACHE.object_key(a, 'r', 's', 1, a)
+        for args in ((b, 'r', 's', 1, a), (a, 'q', 's', 1, a), (a, 'r', 't', 1, a),
+                     (a, 'r', 's', 2, a), (a, 'r', 's', 1, b)):
+            self.assertNotEqual(CACHE.object_key(*args), expected)
+
     def test_repeated_method_cannot_supply_an_object_twice(self):
         with self.assertRaises(ValueError):
             CACHE.store(self.key, [self.first, self.first])

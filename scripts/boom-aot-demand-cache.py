@@ -2,6 +2,8 @@
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+import os
+import tempfile
 from pathlib import Path
 
 
@@ -92,26 +94,39 @@ def inventory_of(records):
     return len(ids)
 
 
+def publish(folder, prefix, value):
+    """Publish whole records and preserve stale files for diagnosis, even after an interrupted write."""
+    folder.mkdir(parents=True, exist_ok=True)
+    require(folder.resolve(strict=True) == folder, 'Unexpected cache location')
+    raw = (json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+    digest = sha256(raw).hexdigest()
+    for attempt in range(64):
+        suffix = '' if not attempt else f'-copy{attempt:02d}'
+        path = folder / f'{prefix}{suffix}-{digest}.json'
+        if not os.path.lexists(path):
+            with tempfile.TemporaryDirectory(dir=folder) as scratch:
+                draft = Path(scratch) / 'pending.json'
+                draft.write_bytes(raw)
+                try:
+                    if os.name == 'nt':
+                        draft.rename(path)  # Windows refuses an existing destination.
+                    else:
+                        path.hardlink_to(draft)
+                except FileExistsError:
+                    pass
+        if path.is_file() and path.resolve() == path and path.stat().st_size == len(raw):
+            ref = B.artifact(path)
+            if ref['digest']['sha256'] == digest:
+                return ref
+    raise ValueError('Too many conflicting cache entries')
+
+
 def store(key, records):
     """Content-address all groups so a later launch writes only the new ones."""
     folder = directory(key)
-    folder.mkdir(parents=True, exist_ok=True)
-    require(folder.resolve(strict=True) == folder, 'Unexpected method cache location')
-
-    def save(prefix, value):
-        raw = (json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
-        digest = sha256(raw).hexdigest()
-        path = folder / f'{prefix}-{digest}.json'
-        if not path.exists():
-            with path.open('xb') as f:
-                f.write(raw)
-        ref = B.artifact(path)
-        require(ref['digest']['sha256'] == digest, 'Changed method cache record')
-        return ref
-
     count = inventory_of(records)
-    refs = [save('group', r) for r in records]
-    return save(f'checkpoint-{count:09d}', dict(key=key, methods=count, groups=refs, **B.FLAGS))
+    refs = [publish(folder, 'group', r) for r in records]
+    return publish(folder, f'checkpoint-{count:09d}', dict(key=key, methods=count, groups=refs, **B.FLAGS))
 
 
 def resume(key, sources, inputs, inventory, rows):
@@ -141,3 +156,60 @@ def resume(key, sources, inputs, inventory, rows):
             # Stale or incomplete cache entries can never supply a method. Try an older checkpoint.
             continue
     return None
+
+
+def object_key(ml, role, projected, size, previous):
+    return dict(schema=1, assembler=ml['digest'], role=role, source=projected, source_bytes=size,
+                previous=previous['digest'])
+
+
+def verify_unit(key, previous, unit):
+    """Recheck a paired data object and reconstruct its delta against this launch's physical owner."""
+    pair = unit['streamed_pair']
+    obj = unit['object']
+    require(unit['role'] == key['role'] and unit['complete_COFF_equal'] is True and unit['previous'] == previous
+            and unit['projected_sha256'] == pair['projected_sha256'] == key['source']
+            and pair['assembler_sha256'] == key['assembler']['sha256'] and pair['source_bytes'] == key['source_bytes']
+            and pair['object_bytes'] == obj['digest']['size'] and len(pair['object_sha256']) == 2
+            and pair['object_sha256'][0] == obj['digest']['sha256']
+            and pair['normalized_sha256'] == pair['paired_sha256'] == B.PAIR._normalized(local(obj)),
+            'Changed cached metadata or assembler')
+    for ref in unit['logs']:
+        local(ref)
+    old_names, old_refs = B.COFF.link_symbols(checked(previous))
+    names, refs = B.COFF.link_symbols(checked(obj))
+    require(old_names <= names and unit['add_exports'] == sorted(names - old_names)
+            and unit['add_imports'] == sorted(refs - old_refs) and unit['removed_imports'] == sorted(old_refs - refs),
+            'Different metadata symbol changes')
+
+
+def remember(ml, unit):
+    pair = unit['streamed_pair']
+    key = object_key(ml, unit['role'], unit['projected_sha256'], pair['source_bytes'], unit['previous'])
+    require(pair['assembler_sha256'] == ml['digest']['sha256'] and unit['complete_COFF_equal'],
+            'Unpaired demand metadata')
+    return publish(directory(key), 'metadata', dict(key=key, unit=unit, **B.FLAGS))
+
+
+def streamed(metadata, folder, ml, role, source, previous, *, reserve_bytes):
+    key = object_key(ml, role, sha256(source).hexdigest(), len(source), previous)
+    checked(ml)
+    root = directory(key)
+    if root.is_dir() and root.resolve() == root:
+        for path in sorted(root.glob('metadata-*.json')):
+            try:
+                if not path.is_file() or path.resolve() != path:
+                    continue
+                ref = B.artifact(path)
+                if not path.stem.endswith('-' + ref['digest']['sha256']):
+                    continue
+                data = read(ref)
+                require(data['key'] == key and not any(data[k] for k in B.FLAGS), 'Different cached metadata')
+                verify_unit(key, previous, data['unit'])
+                print('verified cached object', role, data['unit']['object']['digest']['size'], flush=True)
+                return dict(data['unit'], reused_from=ref)
+            except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+                continue
+    unit = metadata.streamed(folder, ml, role, source, previous, reserve_bytes=reserve_bytes)
+    remember(ml, unit)
+    return unit
