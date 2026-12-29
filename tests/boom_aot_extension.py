@@ -21,6 +21,100 @@ S = load('boom-aot-signatures')
 RL = load('boom-aot-relink')
 HP = load('boom-aot-heap')
 Z = load('boom-aot-metadata')
+CS = load('boom-aot-demand-storage')
+
+
+CI = load('boom-aot-demand-initializers')
+
+
+class InitializationEntries(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(class_id=3, dependencies=[1, 2], fields=[], diagnostic=None,
+                        initializer=dict(method=9, code_sha256='code'), source_sha256='cls')
+        self.method = dict(UID=9, Class=3, name='<clinit>', descriptor='()V', access=8,
+                           Class_SHA256='cls', Code_SHA256='code', assembly_SHA256='asm')
+        self.unit = dict(UID=9, exports=['boom_m9', 'boom_m9_body'], complete_COFF_equal=True,
+                         assembly=dict(digest=dict(sha256='asm')))
+
+    @staticmethod
+    def source(row):
+        lines = CI.STATE.initialization_body(row).splitlines()
+        return ''.join(('' if line.startswith('boom_') else ' ') + line + '\n' for line in lines)
+
+    def test_initializer_checks_pending_exception_after_calls(self):
+        text, calls, data = CI.procedure(self.row, self.source(self.row))
+        self.assertEqual(calls, {'boom_class_ensure32', 'boom_m9_body'})
+        self.assertEqual(data, {'boom_class1', 'boom_class2'})
+        self.assertEqual(text.count('cmp QWORD PTR [r10+16],0'), 4)
+        self.assertLess(text.index('lea rcx,boom_class1'), text.index('lea rcx,boom_class2'))
+
+    def test_implicit_initialization_does_not_invent_a_method(self):
+        row = dict(self.row, initializer=None, fields=[dict(index=4, constant=7,
+                   string_constant=None, initial_bits=11)])
+        _, calls, data = CI.procedure(row, self.source(row))
+        self.assertEqual(calls, {'boom_class_ensure32'})
+        self.assertEqual(data, {'boom_class1', 'boom_class2', 'boom_s3_4'})
+        with self.assertRaises(ValueError):
+            CI.procedure(row, self.source(row).replace('boom_class2', 'boom_class1'))
+
+    def test_unavailable_initializer_is_preserved(self):
+        self.assertEqual(CI.bodies([self.row], [], []), ([], [9]))
+        self.assertEqual(CI.bodies([self.row], [self.method], [self.unit]), ([9], []))
+        for change in (dict(access=0), dict(name='other'), dict(Code_SHA256='changed')):
+            with self.assertRaises(ValueError):
+                CI.bodies([self.row], [dict(self.method, **change)], [self.unit])
+
+
+class ClassStorage(unittest.TestCase):
+    def setUp(self):
+        self.states = [dict(class_id=1, diagnostic=None, fields=[
+            dict(index=0, access=8, reference=True), dict(index=2, access=8, reference=False)])]
+
+    @staticmethod
+    def fixture(added, *, code=b'\xc3', field=8, scalar=32, count=3, pointer=16, root='boom_batch_class_failure_root1',
+                magic=0x434c4153, move=24, wrong_map=False):
+        cells = [(CS.ROOTS, 0), ('old_root', 0), ('old_scalar', move if added else 8)]
+        table = [(CS.COUNT, 0), (CS.CLASS_MAP, 8)]
+        thunk = 'boom_batch_initialize_1'
+        data = bytes(8)
+        if added:
+            cells.extend([('boom_s1_0', field), ('boom_batch_class_failure_root1', 16), ('boom_s1_2', scalar)])
+            data += pack('<4IQII4Q', magic, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0)
+            desc = [('boom_class1', 8)]
+            pointers = [(8 + pointer, thunk), (8 + 56, root)]
+            directory = [(24, 'boom_s1_0' if wrong_map else 'boom_class1')]
+        else:
+            desc, pointers, directory = [], [], [(32, thunk)]
+        raw = bytearray(coff(('.bss', bytes(40 if added else 16), cells, []),
+                             ('.data', data, desc, pointers),
+                             ('.rdata', pack('<Q', count if added else 1) + bytes(32), table, directory),
+                             ('.text$mn', code, [], []), ('.xdata', bytes(4), [], []), ('.pdata', bytes(12), [], [])))
+        pack_into('<I', raw, 20 + 20, 0)
+        pack_into('<I', raw, 20 + 36, 0xc0000080)
+        return CS.Z.TABLES.Object(raw)
+
+    def test_reference_and_failure_slots_extend_the_root_span(self):
+        check = CS.verify_objects(self.fixture(False), self.fixture(True), self.states)
+        self.assertEqual((check['roots_before'], check['roots_after']), (1, 3))
+        self.assertEqual(check['scalars'], ['boom_s1_2'])
+        self.assertEqual(check['roots'], ['boom_s1_0', 'boom_batch_class_failure_root1'])
+
+    def test_changed_map_and_descriptor_rejected(self):
+        for change in (dict(pointer=24), dict(magic=0), dict(root='boom_s1_0'), dict(wrong_map=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                CS.verify_objects(self.fixture(False), self.fixture(True, **change), self.states)
+
+    def test_hidden_scalar_or_moved_retained_field_rejected(self):
+        for change in (dict(count=4), dict(field=32), dict(scalar=8), dict(move=16), dict(code=b'\x90')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                CS.verify_objects(self.fixture(False), self.fixture(True, **change), self.states)
+
+    def test_duplicate_states_and_nonstatic_cells_rejected(self):
+        with self.assertRaises(ValueError):
+            CS.layout(self.states * 2)
+        self.states[0]['fields'][0]['access'] = 1
+        with self.assertRaises(ValueError):
+            CS.layout(self.states)
 
 
 class PoolBytes(unittest.TestCase):

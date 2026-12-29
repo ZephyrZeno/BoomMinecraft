@@ -104,6 +104,39 @@ def frontier(closure, attempted, budget, implicit=()):
     return available[:limit], available[limit:]
 
 
+def finalize(output, build, banks, sources, storage, dispatch_ref, session, ml, inventory, methods, units,
+             attempted, budget):
+    """Check static data and prepare the initialization entries, even if other call sites remain open."""
+    initializer = B._load('boom-aot-demand-initializers')
+    if not storage or 'deferred' in storage:
+        return dict(storage=storage, **B.FLAGS)
+    require(read(storage)['dispatch'] == dispatch_ref, 'Class storage from another dispatch batch')
+    work = read(read(dispatch_ref)['implicit'])
+    missing = set(work['required_initializers']) - attempted
+    extra = [row for row in work['requests'] if row['method_id'] in missing][:min(budget, REPLAY.MAX_REQUESTS)]
+    prefetch = None
+    if extra:
+        folder = output / 'initializer-bodies'
+        folder.mkdir()
+        rows, skipped, archives = request_rows(sources, [r['method_id'] for r in extra], include_libraries=True)
+        require(rows == [r for r in extra if r['method_id'] not in skipped]
+                and all(r['name'] == '<clinit>' and r['descriptor'] == '()V' for r in rows),
+                'Different final initializer requests')
+        record = dict(requests=rows, skipped={str(k): v for k, v in skipped.items()}, archives=archives, **B.FLAGS)
+        if rows:
+            replay, paired, artifacts = emit(folder, session, ml, inventory, rows)
+            record.update(replay=replay, artifacts=artifacts)
+            if paired:
+                record.update(units=paired['units'], bytes=paired['Code_bytes'], original_PCs=paired['original_PCs'])
+                methods = methods + replay['original_methods']
+                units = units + paired['units']
+        for ref in archives.values():
+            checked(ref)
+        prefetch = B.write(folder / 'verification.json', record)
+    result = initializer.prepare(output / 'initializers', storage, build, banks, sources, ml, methods, units)
+    return dict(storage=storage, prefetch=prefetch, initializers=result, methods=len(methods), **B.FLAGS)
+
+
 def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *, max_batches=8, budget=512):
     """Recheck all accumulated callers against the installed image after each independent batch."""
     require(type(max_batches) is int and max_batches > 0 and type(budget) is int and budget > 0,
@@ -166,7 +199,13 @@ def extend(output, build, banks, sources, inventory, session, ml, root, pairs, *
         if 'units' not in record:
             reason = 'no_emission'
             break
-    return dict(steps=steps, batches=batches, adapters=ref, boundary=boundary, reason=reason,
+    classes = None
+    if extra.get('required_class_states'):
+        storage = B._load('boom-aot-demand-storage')
+        proposal = storage.prepare(output / 'storage', build, banks, sources, context, ref, ml)
+        classes = finalize(output, build, banks, sources, proposal, ref, session, ml, inventory, methods, units,
+                           attempted, budget)
+    return dict(steps=steps, batches=batches, adapters=ref, boundary=boundary, reason=reason, classes=classes,
                 methods=len(units), closure=closure, **B.FLAGS)
 
 
@@ -219,7 +258,10 @@ def compile_methods(output, build, fields, change, sources_type, diagnostics):
     finally:
         sources.close()
     if expansion:
-        for batch in expansion['batches']:
+        checks = expansion['batches'].copy()
+        if expansion['classes'] and expansion['classes'].get('prefetch'):
+            checks.append(expansion['classes']['prefetch'])
+        for batch in checks:
             for ref in read(batch).get('artifacts', []):
                 checked(ref)
     for ref in [*inputs, local_lock, local_jdk, inventory['blocked'], *archives.values(), *artifacts]:
