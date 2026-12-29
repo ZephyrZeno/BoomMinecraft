@@ -209,8 +209,21 @@ def owners(previous, tables, units):
     return expected
 
 
-def verify(machine_ref):
+def bind_members(folder, machine_ref, *, reserve_bytes=2 << 30):
+    members = B._load('boom-aot-members')
+    return members.assemble(folder, machine_ref, materialize=materialize, streamed=streamed,
+                            reserve_bytes=reserve_bytes)
+
+
+def bind_storage(folder, members, *, reserve_bytes=2 << 30):
+    storage = B._load('boom-aot-storage')
+    return storage.assemble(folder, members, materialize=materialize, streamed=streamed,
+                            reserve_bytes=reserve_bytes)
+
+
+def verify(machine_ref, *, members=None, storage=None):
     """Verify all inputs together. This is still a proposal, never a linked program."""
+    require(not storage or members, 'Storage requires a physical method directory')
     machine = read(machine_ref)
     record = read(machine['source'])
     build = read(record['parent'])
@@ -241,6 +254,29 @@ def verify(machine_ref):
     evidence = directories(record, units, build, parent, roots, namespace, factory)
     required = owners(increment['symbol_owners'], evidence['tables'], units)
     changed = changed_inputs(record, machine, factory, namespace, increment, units)
+    guards = machine['guards']
+    if members is not None:
+        service = B._load('boom-aot-members')
+        receipt, additions, providers = service.audit(members, machine_ref, machine, record, build, factory, namespace)
+        require(all(required.get(name, ref) == ref for name, ref in providers.items())
+                and units.keys().isdisjoint(service.SYMBOLS), 'Conflicting method directory providers')
+        units.update({u['role']: u for u in receipt['units']})
+        changed.extend(additions)
+        required.update(providers)
+        guards = receipt['guards']
+        plan = read(guards)
+        evidence.update(members=members, method_directories=receipt['coff'])
+    if storage is not None:
+        service = B._load('boom-aot-storage')
+        receipt, additions, providers = service.audit(storage, members, machine, record, build, namespace)
+        require(required.keys().isdisjoint(providers) and units.keys().isdisjoint(service.SYMBOLS),
+                'Conflicting storage owners')
+        units.update({u['role']: u for u in receipt['units']})
+        changed.extend(additions)
+        required.update(providers)
+        guards = receipt['guards']
+        plan = read(guards)
+        evidence.update(storage=storage, storage_directories=receipt['counts'])
     lines = checked(build['link_response']).read_text('utf8').splitlines()
     exports = [line[8:] for line in lines if line.startswith('/EXPORT:')]
     result = LINK.verify(plan['objects'], build['libraries'], changed, exports, checked=checked, required_owners=required)
@@ -253,6 +289,6 @@ def verify(machine_ref):
             'Unexpected whole-program metadata changes')
     print('verified callback metadata', result['objects'], 'objects', result['changed_units'], 'changed',
           evidence['old_receivers'], 'old receivers', plan['sites'], 'guards', flush=True)
-    return dict(verified=True, metadata=machine_ref, parent=record['parent'], guards=machine['guards'],
+    return dict(verified=True, metadata=machine_ref, parent=record['parent'], guards=guards,
                 namespace=record['namespace'], symbol_owners=required, coff=result, guard_sites=plan['sites'],
                 runtime_metadata_installed=False, **evidence, **B.FLAGS)

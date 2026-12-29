@@ -337,9 +337,11 @@ def analyze(receipt, output):
     registration = metadata.R.prepare(output / 'registration', receipt, result['increment'],
                                       result['factory'], result['methods'], result['dispatch'])
     machine = metadata.assemble(output / 'metadata', registration)
-    checks = metadata.verify(machine)
-    return dict(result, status='metadata_verified', registration=registration, metadata=machine,
-                metadata_checks=write(output / 'metadata-checks.json', checks))
+    members = metadata.bind_members(output / 'members', machine)
+    storage = metadata.bind_storage(output / 'storage', members)
+    checks = metadata.verify(machine, members=members, storage=storage)
+    return dict(result, status='metadata_verified', registration=registration, metadata=machine, members=members,
+                storage=storage, metadata_checks=write(output / 'metadata-checks.json', checks))
 
 
 def analyze_methods(receipt, output):

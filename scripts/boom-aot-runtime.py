@@ -164,6 +164,32 @@ def confirm_pack(meta, folder, rows, eligible, assembler, prior, known, stubs):
     return raw, data, methods, procs
 
 
+def frame_contracts(traces, methods, classes, read_class):
+    """Resolve each owner through its original archive, including dependency libraries."""
+    grouped = defaultdict(list)
+    require(len(traces) == len(methods) and {r['id'] for r in traces} == methods.keys(),
+            'Incomplete original frame selection')
+    for row in traces:
+        grouped[row['class_id']].append(row)
+    contracts = []
+    for cid, rows in sorted(grouped.items()):
+        cls = classes[cid]
+        blob = read_class(cls)
+        digest = sha256(blob).hexdigest()
+        require(cls['id'] == cid and digest == cls['origin']['sha256'], 'Different frame Class origin')
+        owner, members = FRAMES.original_methods(blob)
+        for row in rows:
+            method = methods[row['id']]
+            slot = method['declared_slot']
+            require(method['Class'] == cid and digest == method['Class_SHA256']
+                    and 0 <= slot < len(members) and cls['method_ids'][slot] == row['id']
+                    and row['code_length'] == len(bytes.fromhex(method['Code_hex']))
+                    and row['flags'] == FRAMES.flags(owner, members[slot], True, False, False),
+                    'Original Java frame flags or length differ')
+        contracts.append(dict(Class=cls, bytes=blob, traces=rows))
+    return contracts
+
+
 class Assembly:
     def __init__(self, args):
         self.folder = args.output / 'runtime'
@@ -249,21 +275,8 @@ class Assembly:
         trace, _ = owners[TRACES]
         rom, parent = owners[ROM]
         traces = TRACE.original_trace_rows(original_text(trace), list(methods))
-        grouped = defaultdict(list)
-        for row in traces:
-            grouped[row['class_id']].append(row)
-        contracts = []
         with zipfile.ZipFile(checked(record['jar'])) as jar:
-            for cid, rows in sorted(grouped.items()):
-                cls = classes[cid]
-                blob = jar.read(cls['origin']['jar_entry'])
-                owner, members = FRAMES.original_methods(blob)
-                for row in rows:
-                    method = methods[row['id']]
-                    require(method['Class'] == cid and row['code_length'] == len(bytes.fromhex(method['Code_hex']))
-                            and row['flags'] == FRAMES.flags(owner, members[method['declared_slot']], True, False, False),
-                            'Original Java frame flags or length differ')
-                contracts.append(dict(Class=cls, bytes=blob, traces=rows))
+            contracts = frame_contracts(traces, methods, classes, lambda cls: jar.read(cls['origin']['jar_entry']))
         require(rom['assembly']['digest']['sha256'] == rom['projected_sha256'], 'Different frame ROM')
         plan, records = STE.project(rom, contracts)
         detail = plan['detail']

@@ -278,11 +278,8 @@ def project_runtime(sources, prefix, old, new, units, normal, selection, factory
     return plans, model, checks[0], resolver.cases
 
 
-def selected_methods(runtime, sources, work, dispatch, factory):
-    """Bind new Java entries, dispatch code and receiver tables without modifying the parent selection."""
-    profile = B._load('boom-aot-runtime')
-    adapters = B._load('original-call-adapter-selection')
-    previous = Q.PATCH.restore(read(runtime['selection']), read=read)
+def method_bodies(sources, work, factory):
+    """Return only original entry/body pairs bound to the checked Class and assembly inputs."""
     methods = {m['UID']: m for m in work['replay']['original_methods']}
     units = {u['UID']: u for u in work['paired']['units']}
     require(work['replay']['verified'] and work['paired']['complete_COFF_equal']
@@ -301,6 +298,15 @@ def selected_methods(runtime, sources, work, dispatch, factory):
         spans = B.SPANS.procedure_spans(data)
         require(spans.keys() == {f'boom_m{uid}', f'boom_m{uid}_body'}, 'Wrong procedure ownership')
         procs.update({name: data[a:b].decode('ascii') for name, (a, b) in spans.items()})
+    return methods, procs
+
+
+def selected_methods(runtime, sources, work, dispatch, factory):
+    """Bind new Java entries, dispatch code and receiver tables without modifying the parent selection."""
+    profile = B._load('boom-aot-runtime')
+    adapters = B._load('original-call-adapter-selection')
+    previous = Q.PATCH.restore(read(runtime['selection']), read=read)
+    methods, procs = method_bodies(sources, work, factory)
     retired = set(dispatch['closure']['retire'])
     _, selection = profile.selection_patch(runtime, methods, procs, retired, sources.classes, previous=previous)
     calls = dispatch['sites']
