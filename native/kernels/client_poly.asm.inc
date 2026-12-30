@@ -56,8 +56,8 @@ ph_execute PROC PRIVATE FRAME
  .pushreg r14
  push r15
  .pushreg r15
- sub rsp,48
- .allocstack 48
+ sub rsp,64
+ .allocstack 64
  .endprolog
  mov rbx,rcx
  mov rsi,rdx
@@ -71,8 +71,8 @@ ph_execute PROC PRIVATE FRAME
  test rsi,rsi
  jz ph_bad
  mov r12d,DWORD PTR [rdi+4]
- cmp DWORD PTR [rdi],3
- jae ph_linker
+ cmp DWORD PTR [rdi+12],1
+ jne ph_linker
  mov rdx,QWORD PTR [rsi]
  test rdx,rdx
  jz ph_null
@@ -106,8 +106,8 @@ ph_mirror:
  call boom_java_class_typeid
  cmp DWORD PTR [rbx],0
  jne ph_stop
- cmp DWORD PTR [rdi],1
- je ph_compare
+ cmp DWORD PTR [rdi],2
+ jne ph_compare
  ; invokeBasic reduces all references to L and subword types to I.
  sub eax,@BASE@
  jb ph_reference
@@ -158,9 +158,21 @@ ph_member:
  jne ph_missing
  mov ecx,DWORD PTR [rax+@FLAGS@]
  and ecx,0F0F0008h
+ cmp DWORD PTR [rdi],5
+ je ph_virtual_kind
+ cmp DWORD PTR [rdi],6
+ je ph_interface_kind
  cmp DWORD PTR [rdi],4
  je ph_special_kind
  cmp ecx,06010008h
+ jne ph_missing
+ jmp ph_token
+ph_virtual_kind:
+ cmp ecx,05010000h
+ jne ph_missing
+ jmp ph_token
+ph_interface_kind:
+ cmp ecx,09010000h
  jne ph_missing
  jmp ph_token
 ph_special_kind:
@@ -224,6 +236,10 @@ ph_target:
  and eax,0FFFFFFh
  cmp eax,DWORD PTR [rdi+8]
  jne ph_missing
+ ; Virtual calls must use the receiver, even for concrete declarations.
+ ; The immutable target row holds a Dispatch40 pointer, never a code pointer.
+ test DWORD PTR [rdi+12],18h
+ jnz ph_dispatch
  cmp DWORD PTR [rdi],4
  jne ph_invoke
  mov rdx,QWORD PTR [rsi]
@@ -234,10 +250,32 @@ ph_target:
  call ph_typed
  test rax,rax
  jz ph_bad
+ jmp ph_invoke
+ph_dispatch:
+ mov rdx,QWORD PTR [rsi]
+ test rdx,rdx
+ jz ph_null
+ mov r8,QWORD PTR [r14+16]
+ mov r9d,1
+ call ph_typed
+ test rax,rax
+ jz ph_bad
+ ; Only public declarations are admitted by the compiler. Both receiver
+ ; constraints are the exact declaring type resolved by MethodHandleNatives.
+ mov rax,QWORD PTR [r14+16]
+ mov QWORD PTR [rsp+40],rax
+ mov QWORD PTR [rsp+48],rax
+ mov rcx,rbx
+ mov rdx,rsi
+ mov r8,QWORD PTR [r14+8]
+ lea r9,[rsp+40]
+ call boom_batch_virtual_invoke
+ jmp ph_return
 ph_invoke:
  mov rcx,rbx
  mov rdx,rsi
  call QWORD PTR [r14+8]
+ph_return:
  cmp DWORD PTR [rbx],0
  jne ph_stop
  mov rcx,QWORD PTR [rsp+32]
@@ -289,7 +327,7 @@ ph_error:
 ph_stop:
  xor eax,eax
 ph_done:
- add rsp,48
+ add rsp,64
  pop r15
  pop r14
  pop r13
@@ -299,3 +337,127 @@ ph_done:
  pop rbx
  ret
 ph_execute ENDP
+
+; MethodHandle.invoke. Materialize the *nominal* MethodType, including
+; loader-specific class mirrors. Only the signature is shared across threads.
+; JDK asType selects the adapter for this receiver, including varargs.
+; Pass a private argv to the exact path so the caller keeps its own handle.
+ph_adapt PROC PRIVATE FRAME
+ push rbx
+ .pushreg rbx
+ push rsi
+ .pushreg rsi
+ push rdi
+ .pushreg rdi
+ push r12
+ .pushreg r12
+ push r13
+ .pushreg r13
+ ; 32 bytes of shadow space, 255 words of Java arguments and the caller PC.
+ sub rsp,2080
+ .allocstack 2080
+ .endprolog
+ mov rbx,rcx
+ mov rsi,rdx
+ mov rdi,r8
+ mov r12,r9
+ test rbx,rbx
+ jz ph_adapt_stop
+ cmp DWORD PTR [rbx],0
+ jne ph_adapt_stop
+ mov rax,QWORD PTR [rbx+4]
+ mov QWORD PTR [rsp+2072],rax
+ test rsi,rsi
+ jz ph_adapt_bad
+ mov r13d,DWORD PTR [rdi+4]
+ cmp r13d,254
+ ja ph_adapt_bad
+ mov rdx,QWORD PTR [rsi]
+ test rdx,rdx
+ jz ph_adapt_null
+ lea r8,boom_t@HANDLE@
+ mov r9d,1
+ call ph_typed
+ test rax,rax
+ jz ph_adapt_bad
+ mov rax,QWORD PTR [r12]
+ test rax,rax
+ jnz ph_adapt_receiver
+ mov rcx,rbx
+ lea rdx,boom_java_class_pool
+ mov r8d,DWORD PTR [rdi+16]
+ call boom_java_class_load
+ test rax,rax
+ jz ph_adapt_bad
+ mov QWORD PTR [rsp+32],rax
+ mov rcx,rbx
+ lea rdx,[rdi+20]
+ mov r8d,r13d
+ call boom_client_ctor_types
+ test rax,rax
+ jz ph_adapt_bad
+ mov QWORD PTR [rsp+40],rax
+ mov rcx,rbx
+ lea rdx,[rsp+32]
+ call boom_m@TYPE_FACTORY@
+ cmp DWORD PTR [rbx],0
+ jne ph_adapt_stop
+ mov rdx,rax
+ mov r8d,@MT@
+ xor r9d,r9d
+ call ph_typed
+ test rax,rax
+ jz ph_adapt_bad
+ mov rdx,rax
+ xor eax,eax
+ lock cmpxchg QWORD PTR [r12],rdx
+ cmovz rax,rdx
+ph_adapt_receiver:
+ mov QWORD PTR [rsp+40],rax
+ mov rax,QWORD PTR [rsi]
+ mov QWORD PTR [rsp+32],rax
+ mov rcx,QWORD PTR [rsp+2072]
+ mov QWORD PTR [rbx+4],rcx
+ mov rcx,rbx
+ lea rdx,[rsp+32]
+ call boom_m@AS_TYPE@
+ cmp DWORD PTR [rbx],0
+ jne ph_adapt_stop
+ test rax,rax
+ jz ph_adapt_bad
+ mov QWORD PTR [rsp+32],rax
+ test r13d,r13d
+ jz ph_adapt_exact
+ph_adapt_copy:
+ mov rdx,QWORD PTR [rsi+r13*8]
+ mov QWORD PTR [rsp+r13*8+32],rdx
+ dec r13d
+ jnz ph_adapt_copy
+ph_adapt_exact:
+ mov rcx,QWORD PTR [rsp+2072]
+ mov QWORD PTR [rbx+4],rcx
+ mov rcx,rbx
+ lea rdx,[rsp+32]
+ mov r8,rdi
+ call ph_execute
+ jmp ph_adapt_done
+ph_adapt_null:
+ mov eax,4
+ jmp ph_adapt_error
+ph_adapt_bad:
+ mov eax,7
+ph_adapt_error:
+ cmp DWORD PTR [rbx],0
+ jne ph_adapt_stop
+ mov DWORD PTR [rbx],eax
+ph_adapt_stop:
+ xor eax,eax
+ph_adapt_done:
+ add rsp,2080
+ pop r13
+ pop r12
+ pop rdi
+ pop rsi
+ pop rbx
+ ret
+ph_adapt ENDP

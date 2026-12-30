@@ -34,6 +34,34 @@ const PAGE: usize = 8192;
 const ENTRY: u32 = 1;
 const STATIC: u32 = 2;
 const SPECIAL: u32 = 4;
+const VIRTUAL: u32 = 8;
+const INTERFACE: u32 = 16;
+type Tables = BTreeMap<(usize, bool), usize>;
+
+// A final or private method is canonicalized to REF_invokeSpecial by
+// resolve. Virtual/interface roots must keep their original invocation kind.
+// Protected access needs a narrower receiver than just the declaration.
+fn instance_kind(owner: u16, access: u16) -> Option<u32> {
+    if access & 8 != 0 {
+        return None;
+    }
+    if owner & 0x200 != 0 {
+        return (access & 1 != 0).then_some(INTERFACE);
+    }
+    if owner & 0x10 != 0 || access & 0x12 != 0 {
+        return (access & 0x500 == 0).then_some(SPECIAL);
+    }
+    (access & 1 != 0).then_some(VIRTUAL)
+}
+
+fn dispatch_id(tables: &Tables, uid: usize, mask: u32) -> Option<usize> {
+    let interface = match mask {
+        VIRTUAL => false,
+        INTERFACE => true,
+        _ => return None,
+    };
+    tables.get(&(uid, interface)).copied()
+}
 
 pub(super) fn holder(name: &str) -> bool {
     matches!(
@@ -52,11 +80,17 @@ enum Mode {
     Basic,
     Static,
     Special,
+    Virtual,
+    Interface,
+    Invoke,
 }
 impl Mode {
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "invokeExact" => Self::Exact,
+            "invoke" => Self::Invoke,
+            "linkToVirtual" => Self::Virtual,
+            "linkToInterface" => Self::Interface,
             "invokeBasic" => Self::Basic,
             "linkToStatic" => Self::Static,
             "linkToSpecial" => Self::Special,
@@ -65,7 +99,9 @@ impl Mode {
     }
     fn contract(self) -> (u8, u16, u32) {
         match self {
-            Self::Exact => (182, 0x191, ENTRY),
+            Self::Exact | Self::Invoke => (182, 0x191, ENTRY),
+            Self::Virtual => (184, 0x188, VIRTUAL),
+            Self::Interface => (184, 0x188, INTERFACE),
             Self::Basic => (182, 0x190, ENTRY),
             Self::Static => (184, 0x188, STATIC),
             Self::Special => (184, 0x188, SPECIAL),
@@ -78,10 +114,10 @@ impl Mode {
                 ty.parameters.pop() == Some(JavaType::Object(MEMBER.to_owned())),
                 "Missing linker MemberName"
             );
-            if self == Self::Special {
+            if self != Self::Static {
                 ensure!(
                     ty.parameters.first().is_some_and(|t| tag(t) == 0),
-                    "Missing special receiver"
+                    "Missing instance linker receiver"
                 );
             }
         } else {
@@ -163,6 +199,8 @@ struct Layout {
     throwable: usize,
     wrong: usize,
     constructor: usize,
+    type_factory: usize,
+    as_type: usize,
     mh_type: usize,
     mh_form: usize,
     result: usize,
@@ -199,6 +237,22 @@ impl Layout {
             member: member_id,
             wrong,
             constructor,
+            type_factory: member(
+                c,
+                "java/lang/invoke/MethodType",
+                "methodType",
+                "(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/invoke/MethodType;",
+                9,
+            )?
+            .1,
+            as_type: member(
+                c,
+                HANDLE,
+                "asType",
+                "(Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;",
+                0x11,
+            )?
+            .1,
             token: java(c, "java/lang/invoke/ResolvedMethodName")?,
             throwable: java(c, "java/lang/Throwable")?,
             class_array: descriptor_id(c, u, "bootstrap", "[Ljava/lang/Class;")?,
@@ -234,6 +288,8 @@ impl Layout {
             ("THROWABLE", self.throwable),
             ("WRONG", self.wrong),
             ("CTOR", self.constructor),
+            ("TYPE_FACTORY", self.type_factory),
+            ("AS_TYPE", self.as_type),
             ("MH_TYPE", self.mh_type),
             ("MH_FORM", self.mh_form),
             ("RESULT", self.result),
@@ -303,7 +359,7 @@ impl Requests {
             };
             // Package-private VM intrinsics are only valid in the JDK and
             // its own generated forms. Never widen access for other callers.
-            if mode != Mode::Exact
+            if !matches!(mode, Mode::Exact | Mode::Invoke)
                 && !(class.origin.source_id == "jdk:java.base"
                     || class.origin.source_id == client_hidden::SOURCE)
             {
@@ -356,6 +412,7 @@ impl Requests {
         session: &ReplaySession<'_>,
         root: &Path,
         link: &LinkInputs,
+        tables: &Tables,
     ) -> Result<Option<Manifest>> {
         ensure!(self.pending.is_empty(), "Missing MethodHandle class files");
         self.sites
@@ -377,23 +434,25 @@ impl Requests {
                 && node.origin.generated.is_none())
                 || node.origin.source_id == client_hidden::SOURCE;
             for (m, &uid) in node.methods.iter().zip(&node.method_ids) {
-                if m.access & 0x500 != 0 || m.name.starts_with('<') {
+                if m.name.starts_with('<') {
                     continue;
                 }
                 let instance = m.access & 8 == 0;
-                let modes = if !instance {
+                let modes = if !instance && m.access & 0x500 == 0 {
                     STATIC | if entry { ENTRY } else { 0 }
-                } else if node.access & 0x200 == 0
-                    && (node.access & 0x10 != 0 || m.access & 0x12 != 0)
-                {
-                    SPECIAL
+                } else if let Some(kind) = instance_kind(node.access, m.access) {
+                    kind
                 } else {
                     continue;
                 };
                 let key = shape(&MethodType::parse(&m.descriptor)?, instance);
                 let mask = modes & wanted.get(&key).copied().unwrap_or_default();
                 if mask == 0
-                    || !compiled(link, uid)
+                    || (if matches!(mask, VIRTUAL | INTERFACE) {
+                        dispatch_id(tables, uid, mask).is_none()
+                    } else {
+                        !compiled(link, uid)
+                    })
                     || (instance && !link.defines(&format!("boom_t{}", node.id)))
                 {
                     continue;
@@ -423,7 +482,7 @@ impl Requests {
         fs::create_dir(&dir)?;
         let symbols = Symbols::new()?;
         let mut units = vec![];
-        plan.emit(|id, body| {
+        plan.emit(tables, |id, body| {
             units.push(write_unit(
                 &symbols,
                 &dir.join(format!("{id:04}.asm")),
@@ -461,7 +520,7 @@ impl Plan {
     fn pages(&self) -> BTreeSet<usize> {
         self.targets.keys().map(|uid| uid / PAGE).collect()
     }
-    fn emit(&self, mut emit: impl FnMut(usize, &str) -> Result<()>) -> Result<()> {
+    fn emit(&self, tables: &Tables, mut emit: impl FnMut(usize, &str) -> Result<()>) -> Result<()> {
         let pages = self.pages();
         let mut body = String::from(".const\nALIGN 8\nph_pages LABEL QWORD\n");
         for page in 0..self.layout.methods.div_ceil(PAGE) {
@@ -486,7 +545,7 @@ impl Plan {
                 s.types.len() - 1
             );
             if mask == ENTRY {
-                let types = if s.mode == Mode::Exact {
+                let types = if s.mode != Mode::Basic {
                     s.types.clone()
                 } else {
                     std::iter::once(key[0])
@@ -498,7 +557,15 @@ impl Plan {
                     body += &format!(" DWORD {}\n", numbers(chunk));
                 }
             }
-            code += &format!("{label} PROC\n lea r8,ph_site{i}\n jmp ph_execute\n{label} ENDP\n");
+            if s.mode == Mode::Invoke {
+                // Cache the nominal type, never a receiver-specific adapter.
+                code += &format!(
+                    ".data?\nALIGN 8\nph_cache{i} QWORD ?\n.code\n{label} PROC\n lea r8,ph_site{i}\n lea r9,ph_cache{i}\n jmp ph_adapt\n{label} ENDP\n"
+                );
+            } else {
+                code +=
+                    &format!("{label} PROC\n lea r8,ph_site{i}\n jmp ph_execute\n{label} ENDP\n");
+            }
         }
         body += &self.layout.kernel()?;
         body += &code;
@@ -517,11 +584,18 @@ impl Plan {
                 if uid > next {
                     data += &format!(" QWORD {} DUP(0)\n", (uid - next) * 3);
                 }
+                let destination = if matches!(mask, VIRTUAL | INTERFACE) {
+                    let table = dispatch_id(tables, uid, mask)
+                        .ok_or_else(|| anyhow::anyhow!("No virtual handle table for {uid}"))?;
+                    format!("boom_batch_vtable{table}")
+                } else {
+                    format!("boom_m{uid}")
+                };
                 data += &format!(
-                    " DWORD {},{owner}\n QWORD OFFSET boom_m{uid},",
+                    " DWORD {},{owner}\n QWORD OFFSET {destination},",
                     id | (mask << 24)
                 );
-                if mask & SPECIAL != 0 {
+                if matches!(mask, SPECIAL | VIRTUAL | INTERFACE) {
                     data += &format!("OFFSET boom_t{owner}\n");
                 } else {
                     data += "0\n";
@@ -536,13 +610,21 @@ impl Plan {
         Ok(())
     }
 
-    fn verify(&self, link: &LinkInputs, requested: &Names, seen: &mut Names) -> Result<()> {
+    fn verify(
+        &self,
+        link: &LinkInputs,
+        requested: &Names,
+        seen: &mut Names,
+        tables: &Tables,
+    ) -> Result<()> {
         let l = &self.layout;
         ensure!(
             l.classes <= l.primitives
                 && l.primitives < i32::MAX as usize
                 && l.methods <= i32::MAX as usize
                 && compiled(link, l.constructor)
+                && compiled(link, l.type_factory)
+                && compiled(link, l.as_type)
                 && !self.sites.is_empty()
                 && !self.targets.is_empty()
                 && self.shapes.len() < 1 << 24
@@ -554,10 +636,17 @@ impl Plan {
             ensure!(
                 uid < l.methods
                     && owner < l.classes
-                    && compiled(link, uid)
                     && (id as usize) < self.shapes.len()
-                    && matches!(mask, 1..=4)
-                    && (mask != SPECIAL || link.defines(&format!("boom_t{owner}"))),
+                    && match mask {
+                        1..=4 => compiled(link, uid),
+                        VIRTUAL | INTERFACE =>
+                            dispatch_id(tables, uid, mask).is_some_and(
+                                |table| link.defines(&format!("boom_batch_vtable{table}"))
+                            ),
+                        _ => false,
+                    }
+                    && (!matches!(mask, SPECIAL | VIRTUAL | INTERFACE)
+                        || link.defines(&format!("boom_t{owner}"))),
                 "Uncompiled handle target {uid}"
             );
             available[id as usize] |= mask;
@@ -607,12 +696,13 @@ impl Manifest {
         link: &mut LinkInputs,
         requested: &Names,
         seen: &mut Names,
+        tables: &Tables,
     ) -> Result<usize> {
         let (index, defs, refs) = self.group.objects(&root.join(DIR), "index.zip", link)?;
         let mut zip = ZipArchive::new(Cursor::new(index))?;
         ensure!(zip.len() == 1, "Unexpected handle archive");
         let plan: Plan = serde_json::from_reader(zip.by_name("plan.json")?)?;
-        plan.verify(link, requested, seen)?;
+        plan.verify(link, requested, seen, tables)?;
         let mut expected: Names = plan.sites.keys().cloned().collect();
         if let Some(v) = &plan.variables {
             v.verify(
@@ -633,7 +723,7 @@ impl Manifest {
         );
         let symbols = Symbols::new()?;
         let mut imports = Names::new();
-        plan.emit(|id, body| {
+        plan.emit(tables, |id, body| {
             let asm = symbols.module(body).0;
             ensure!(
                 self.group.matches_unit(id, &asm),
@@ -719,11 +809,60 @@ mod tests {
                 .signature("(ILjava/lang/invoke/MemberName;)V")
                 .is_err()
         );
-        for unsupported in ["invoke", "linkToVirtual", "linkToInterface", "linkToNative"] {
+        for unsupported in ["invokeWithArguments", "linkToNative"] {
             assert!(Mode::parse(unsupported).is_none());
         }
         Ok(())
     }
+    #[test]
+    fn adapted_invocations_retain_the_exact_nominal_signature() -> Result<()> {
+        let invoke = Mode::parse("invoke").unwrap();
+        assert_eq!(invoke.contract(), (182, 0x191, ENTRY));
+        assert_ne!(invoke, Mode::Exact);
+        let nominal = "(Ljava/lang/String;[BZJ)Ljava/lang/Number;";
+        let t = invoke.signature(nominal)?;
+        assert_eq!(t, Mode::Exact.signature(nominal)?);
+        assert_eq!(shape(&t, true), [0, 0, 0, 0, 1, 2]);
+        assert_eq!(descriptor(&t.parameters[0]), "Ljava/lang/String;");
+        assert_eq!(descriptor(&t.parameters[2]), "Z");
+        assert_eq!(shape(&invoke.signature("(J)V")?, true), [5, 0, 2]);
+        assert!(
+            invoke
+                .signature(&format!("({})V", "J".repeat(128)))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn method_handle_dispatch_preserves_the_resolved_invocation_kind() -> Result<()> {
+        let tables = Tables::from([((17, false), 300), ((17, true), 301)]);
+        for (op, kind, index) in [
+            ("linkToVirtual", VIRTUAL, 300),
+            ("linkToInterface", INTERFACE, 301),
+        ] {
+            let mode = Mode::parse(op).unwrap();
+            assert_eq!(mode.contract(), (184, 0x188, kind));
+            assert_eq!(dispatch_id(&tables, 17, kind), Some(index));
+            assert_eq!(dispatch_id(&tables, 18, kind), None);
+            assert!(mode.signature("(Ljava/lang/invoke/MemberName;)V").is_err());
+            assert!(mode.signature("(JLjava/lang/invoke/MemberName;)V").is_err());
+            assert!(mode.signature("(Ljava/lang/Object;I)V").is_err());
+            let ty = mode.signature("(Ljava/lang/Object;ILjava/lang/invoke/MemberName;)V")?;
+            assert_eq!(shape(&ty, false), [5, 0, 1]);
+        }
+        assert_eq!(dispatch_id(&tables, 17, SPECIAL), None);
+        assert_eq!(instance_kind(1, 1), Some(VIRTUAL));
+        assert_eq!(instance_kind(1, 0x401), Some(VIRTUAL));
+        assert_eq!(instance_kind(0x601, 0x401), Some(INTERFACE));
+        assert_eq!(instance_kind(0x601, 2), None);
+        assert_eq!(instance_kind(0x601, 9), None);
+        assert_eq!(instance_kind(1, 4), None);
+        assert_eq!(instance_kind(1, 0x11), Some(SPECIAL));
+        assert_eq!(instance_kind(0x11, 1), Some(SPECIAL));
+        Ok(())
+    }
+
     #[test]
     fn only_jdk_form_holders_are_named_entry_roots() {
         assert!(holder("java/lang/invoke/DirectMethodHandle$Holder"));

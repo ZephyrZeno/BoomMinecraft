@@ -227,7 +227,7 @@ impl Calls {
             dispatch: assemble(&dir.join("dispatch"), d.index.digest, d.units)?,
             clones: assemble(&dir.join("array-clone"), a.index.digest, a.units)?,
             concat: assemble(&dir.join("string-concat"), c.index.digest, c.units)?,
-            poly: self.poly.build(session, dir, link)?,
+            poly: self.poly.build(session, dir, link, &d.linker_tables)?,
             records: self.records.build(session, shape, dir, link)?,
             switches: self.switches.build(session.catalog(), dir, link)?,
             lambdas: self.lambdas.build(session, dir, link)?,
@@ -388,6 +388,7 @@ impl Manifest {
         let mut seen = Names::new();
         let mut provided = 0;
         let mut root_sites = EntryTargets::new();
+        let mut linker_tables = BTreeMap::new();
         let mut first_import = BTreeMap::new();
         if let Some((_, _, expansions)) = entry {
             for (round, expansion) in expansions.iter().enumerate() {
@@ -422,6 +423,12 @@ impl Manifest {
                         "Wrong client selection table identity"
                     );
                     let row = selection(&table)?;
+                    if let Some(key) = table.linker_key() {
+                        ensure!(
+                            linker_tables.insert(key, table.id).is_none(),
+                            "Duplicate dispatch table for method handle"
+                        );
+                    }
                     if row.emitted {
                         expected.insert(format!("boom_batch_vtable{}", table.id));
                         targets.extend(&row.targets);
@@ -526,7 +533,7 @@ impl Manifest {
             provided += records.inspect(dir, link, &requested, &mut seen)?;
         }
         if let Some(poly) = &self.poly {
-            provided += poly.inspect(dir, link, &requested, &mut seen)?;
+            provided += poly.inspect(dir, link, &requested, &mut seen, &linker_tables)?;
         }
         if let Some((_, _, expansions)) = entry {
             for owner in expansions.iter().filter_map(|e| e.record_owner) {
@@ -567,6 +574,35 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_or_unemitted_dispatch_tables_are_not_method_handle_targets() {
+        let mut t = Table {
+            id: 14,
+            resolved_method: 90,
+            interface: true,
+            rows: vec![batch_dispatch::Row {
+                receiver: 1,
+                target: None,
+                error: 14,
+            }],
+            array_target: None,
+            array_error: 13,
+            assembly_unit: Some(2),
+            diagnostic: None,
+        };
+        assert!(t.linker_key().is_none());
+        t.rows.push(batch_dispatch::Row {
+            receiver: 2,
+            target: Some(74),
+            error: 0,
+        });
+        assert_eq!(t.linker_key(), Some((90, true)));
+        t.assembly_unit = None;
+        assert!(t.linker_key().is_none());
+        t.diagnostic = Some("missing class".into());
+        assert!(t.linker_key().is_none());
+    }
 
     #[test]
     fn ordered_receivers_keep_real_java_entries_and_array_selection() -> Result<()> {

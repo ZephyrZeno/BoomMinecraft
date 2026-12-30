@@ -279,6 +279,10 @@ pub struct Target {
 }
 #[derive(Serialize)]
 pub struct Summary {
+    // Reuse exactly the tables emitted for ordinary bytecode calls. The
+    // persistent representation already lives in dispatch/tables.jsonl.
+    #[serde(skip)]
+    pub(super) linker_tables: BTreeMap<(usize, bool), usize>,
     pub abi: u32,
     pub context_bytes: usize,
     pub virtual_sites: usize,
@@ -478,6 +482,12 @@ fn plan_tables<'a>(
 }
 
 impl Table {
+    pub(super) fn linker_key(&self) -> Option<(usize, bool)> {
+        (self.assembly_unit.is_some()
+            && self.diagnostic.is_none()
+            && (self.array_target.is_some() || self.rows.iter().any(|r| r.target.is_some())))
+            .then_some((self.resolved_method, self.interface))
+    }
     pub(super) fn targets(&self) -> BTreeSet<usize> {
         if self.diagnostic.is_some() {
             return BTreeSet::new();
@@ -643,6 +653,10 @@ pub(super) fn generate(
     }
     temp.persist(&path).map_err(|e| e.error)?;
     Ok(Summary {
+        linker_tables: tables
+            .iter()
+            .filter_map(|t| Some((t.linker_key()?, t.id)))
+            .collect(),
         abi: 1,
         context_bytes: 32,
         virtual_sites: requests.sites.len(),

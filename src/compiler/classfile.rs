@@ -42,6 +42,8 @@ pub struct ClassFile {
     pub inner_access: Option<u16>,
     pub declaring_class: Option<String>,
     pub enclosing_class: Option<String>,
+    pub(super) enclosing_method: Option<(String, String)>,
+    pub(super) declared_members: Vec<String>,
     pub record_components: Option<Vec<(String, String)>>,
     method_reflection: Vec<ReflectionMetadata>,
     // The source pool is data for java.base reflection. It includes no
@@ -758,6 +760,8 @@ impl ClassFile {
         let mut inner_access = None;
         let mut declaring_class = None;
         let mut enclosing_class = None;
+        let mut enclosing_method = None;
+        let mut declared_members = Vec::new();
         let mut record_components = None;
         let mut inner_classes_seen = false;
         for _ in 0..reader.u16()? {
@@ -778,8 +782,7 @@ impl ClassFile {
                         else {
                             bail!("Invalid EnclosingMethod name/type");
                         };
-                        text(&constants, *n)?;
-                        text(&constants, *d)?;
+                        enclosing_method = Some((text(&constants, *n)?, text(&constants, *d)?));
                     }
                     body.finish()?;
                 }
@@ -815,8 +818,8 @@ impl ClassFile {
                     for _ in 0..body.u16()? {
                         let inner = class_name(&constants, body.u16()?)?;
                         let outer = body.u16()?;
-                        if outer != 0 {
-                            class_name(&constants, outer)?;
+                        if outer != 0 && class_name(&constants, outer)? == name {
+                            declared_members.push(inner.clone());
                         }
                         let simple = optional_text(&constants, body.u16()?)?;
                         let flags = body.u16()?;
@@ -964,6 +967,8 @@ impl ClassFile {
             inner_access,
             declaring_class,
             enclosing_class,
+            enclosing_method,
+            declared_members,
             record_components,
             method_reflection,
             pool_bytes,

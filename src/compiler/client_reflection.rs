@@ -13,7 +13,7 @@ use super::{
     client_graph::LinkInputs,
     client_interfaces, client_invoke,
     client_metadata::{self, Group},
-    client_methods, client_natives,
+    client_methods, client_natives, client_nesting,
     original_replay::ReplaySession,
     symbolic::{JavaType, MethodType},
     translation_ir::Store,
@@ -44,6 +44,7 @@ const ERROR_INIT: &str = "(Ljava/lang/String;)V";
 pub(super) fn specs() -> impl Iterator<Item = Spec> {
     SPECS
         .into_iter()
+        .chain(client_nesting::SPECS)
         .chain([client_interfaces::SPEC])
         .chain(client_invoke::SPECS)
         .chain(client_constant_pool::SPECS)
@@ -105,6 +106,7 @@ pub(super) struct Sources {
     methods: client_methods::Attributes,
     pub(super) sensitive: BTreeSet<(usize, usize)>,
     pools: client_constant_pool::Sources,
+    nesting: client_nesting::Sources,
 }
 fn flags(raw: u16, inner: Option<u16>) -> u32 {
     u32::from(raw) | (u32::from(inner.unwrap_or(raw) & !0x20) << 16)
@@ -120,6 +122,7 @@ impl Sources {
         source: &ClassFile,
     ) -> Result<()> {
         self.pools.capture(session, id, source)?;
+        self.nesting.capture(session.catalog(), id, source);
         ensure!(
             self.access
                 .insert(id, flags(source.access, source.inner_access))
@@ -419,6 +422,7 @@ fn write_index(
     methods: &[Method],
     entries: &[Entry],
     targets: &[client_invoke::Target],
+    nesting: &client_nesting::Plan,
 ) -> Result<crate::files::FileDigest> {
     let mut z = ZipWriter::new(Cursor::new(Vec::new()));
     let opt = SimpleFileOptions::default()
@@ -431,6 +435,8 @@ fn write_index(
     }
     z.start_file("header.json", opt)?;
     serde_json::to_writer(&mut z, h)?;
+    z.start_file("nesting.json", opt)?;
+    serde_json::to_writer(&mut z, nesting)?;
     z.start_file("constructors.jsonl", opt)?;
     for e in entries {
         serde_json::to_writer(&mut z, e)?;
@@ -645,9 +651,13 @@ impl Sources {
             )?);
             Ok(())
         };
-        let (interface, rest) = methods[SPECS.len()..]
-            .split_first_mut()
-            .context("Missing interface native")?;
+        let nesting = self.nesting.build(c, &omitted)?;
+        let (queries, rest) = methods[SPECS.len()..].split_at_mut(client_nesting::SPECS.len());
+        for m in queries.iter_mut() {
+            m.assembly_unit = first_service;
+        }
+        emit(&nesting.source(h.classes, h.capacity, h.object_array, queries)?)?;
+        let (interface, rest) = rest.split_first_mut().context("Missing interface native")?;
         let (invoke, pool) = rest.split_at_mut(client_invoke::SPECS.len());
         emit(&client_interfaces::source(
             c,
@@ -658,14 +668,14 @@ impl Sources {
         )?)?;
         emit(&client_invoke::source(session, &h, invoke, &targets)?)?;
         h.pools = self.pools.write(session, &h, &omitted, pool, emit)?;
-        interface.assembly_unit = first_service;
+        interface.assembly_unit = first_service + 1;
         for m in invoke {
             m.assembly_unit = interface.assembly_unit + 1;
         }
         for m in pool {
             m.assembly_unit = units.len() - 1;
         }
-        let index = write_index(&dir, &h, &methods, &entries, &targets)?;
+        let index = write_index(&dir, &h, &methods, &entries, &targets, &nesting)?;
         client_metadata::assemble(&dir, index, units)
     }
 }
@@ -676,9 +686,10 @@ pub(super) fn verify(
     link: &LinkInputs,
     defs: &BTreeSet<String>,
     refs: &BTreeSet<String>,
-    units: usize,
+    group: &Group,
 ) -> Result<()> {
-    ensure!(z.len() == 4, "Unexpected reflection index");
+    let units = group.unit_count();
+    ensure!(z.len() == 5, "Unexpected reflection index");
     let h: Header = serde_json::from_reader(z.by_name("header.json")?)?;
     let method_pages = h.method_table.verify(h.classes, defs, refs)?;
     let cp_pages = h.pools.verify(h.classes, defs, refs)?;
@@ -696,13 +707,30 @@ pub(super) fn verify(
         h.rows > 0
             && h.classes < h.capacity
             && h.capacity <= 0x100000
-            && units == 1 + h.rows.div_ceil(PAGE) + method_pages + 3 + cp_pages
+            && units == 1 + h.rows.div_ceil(PAGE) + method_pages + 4 + cp_pages
             && h.method_array >= h.classes
             && h.method_array < h.capacity
             && link.defines(&format!("boom_t{}", h.method_array))
             && refs.contains(&format!("boom_t{}", h.method_array))
             && link.defines(&format!("boom_m{}_body", h.method_init)),
         "Invalid reflection table sizes"
+    );
+    let nesting: client_nesting::Plan = serde_json::from_reader(z.by_name("nesting.json")?)?;
+    let unit = 1 + h.rows.div_ceil(PAGE) + method_pages;
+    let mut queries = Vec::new();
+    client_calls::rows(z, "methods.jsonl", |m: Method| {
+        if m.assembly_unit == unit {
+            queries.push(m);
+        }
+        Ok(())
+    })?;
+    let text = nesting.source(h.classes, h.capacity, h.object_array, &queries)?;
+    ensure!(
+        group.matches_unit(unit, &Symbols::new()?.module(&text).0)
+            && defs.contains("boom_client_nesting")
+            && link.defines(&format!("boom_t{}", h.object_array))
+            && refs.contains(&format!("boom_t{}", h.object_array)),
+        "Different nesting service or Object[] layout"
     );
     for (id, owner, method, desc, access) in [
         (h.constructor, CONSTRUCTOR, h.constructor_init, CTOR_INIT, 0),

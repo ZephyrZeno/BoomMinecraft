@@ -19,6 +19,7 @@ pub(super) const GROUP: &str = "client-intrinsics";
 const KERNEL: &str = include_str!("../../native/kernels/client_intrinsics.asm.inc");
 const OBJECT: &str = "java/lang/Object";
 const SYSTEM: &str = "java/lang/System";
+const PREVIEW: &str = "jdk/internal/misc/PreviewFeatures";
 type Spec = (&'static str, &'static str, &'static str, u16, u32);
 
 pub(super) fn specs() -> impl Iterator<Item = Spec> {
@@ -36,6 +37,7 @@ pub(super) fn specs() -> impl Iterator<Item = Spec> {
         .chain([
             (scoped_memory::OWNER, "registerNatives", "()V", 0x10a, 0),
             (OBJECT, "hashCode", "()I", 0x101, 0),
+            (PREVIEW, "isPreviewEnabled", "()Z", 0x10a, 0),
             (
                 SYSTEM,
                 "identityHashCode",
@@ -56,6 +58,10 @@ fn adapter(owner: &str, method: usize, class: usize, operation: u32) -> Result<S
             "boom_provider_scoped_memory_pool",
             "boom_provider_scoped_memory_service",
         ),
+        PREVIEW if operation == 0 => (
+            "boom_preview_features_pool",
+            "boom_preview_features_service",
+        ),
         SYSTEM if operation == 1 => ("boom_runtime_type_map", "boom_client_identity"),
         // An instance call checks its receiver. Unlike invokestatic, it
         // must not force initialization of the owner here.
@@ -71,6 +77,13 @@ fn adapter(owner: &str, method: usize, class: usize, operation: u32) -> Result<S
 
 pub(super) fn build(catalog: &Catalog, root: &Path) -> Result<Group> {
     let mut body = String::from(KERNEL);
+    // The client profile does not enable preview class files. Only the JDK
+    // initializer may copy this immutable VM option to PreviewFeatures.ENABLED.
+    body.push_str("\n.const\nALIGN 8\nPUBLIC boom_preview_features_pool\nboom_preview_features_pool DWORD 050525657h,1,16,0\n");
+    body.push_str(include_str!(
+        "../../native/providers/preview_features.asm.inc"
+    ));
+    body.push('\n');
     // Register the actual DLL target. closeScope0 itself has no implementation
     // until all threads can participate in the foreign-memory handshake.
     body.push_str("\nEXTERN __imp_boom_scoped_close_unavailable:QWORD\n.data\nALIGN 8\nPUBLIC boom_provider_scoped_memory_pool\nboom_provider_scoped_memory_pool DWORD 0504E4353h,1,0,1\n QWORD 0,0\n");
@@ -152,6 +165,7 @@ pub(super) fn verify_symbols(
         format!("boom_class{}", owners[scoped_memory::OWNER]),
         format!("boom_class{}", owners[cds::OWNER]),
         format!("boom_class{}", owners[SYSTEM]),
+        format!("boom_class{}", owners[PREVIEW]),
     ]);
     ensure!(
         refs == &expected
@@ -160,11 +174,13 @@ pub(super) fn verify_symbols(
                 "boom_client_cds_init",
                 "boom_provider_scoped_memory_pool",
                 "boom_provider_scoped_memory_service",
-                "boom_client_identity"
+                "boom_client_identity",
+                "boom_preview_features_pool",
+                "boom_preview_features_service"
             ]
             .iter()
             .all(|s| defs.contains(*s))
-            && defs.len() == 5 + 2 * specs().count(),
+            && defs.len() == 7 + 2 * specs().count(),
         "Invalid client intrinsic imports or exports"
     );
     Ok(())
@@ -193,6 +209,20 @@ mod tests {
         }
         assert_eq!(ops, BTreeSet::from([0, 1, 2, 3, 4]));
         assert!(adapter(cds::OWNER, 90, 8, 5).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_vm_option_query_is_native() -> Result<()> {
+        assert_eq!(
+            specs().filter(|s| s.0 == PREVIEW).collect::<Vec<_>>(),
+            [(PREVIEW, "isPreviewEnabled", "()Z", 0x10a, 0)]
+        );
+        let body = adapter(PREVIEW, 17, 5, 0)?;
+        assert!(body.contains("call boom_class_ensure32"));
+        assert!(body.contains("lea r8,boom_preview_features_pool"));
+        assert!(body.contains("jmp boom_preview_features_service"));
+        assert!(adapter(PREVIEW, 17, 5, 1).is_err());
         Ok(())
     }
 

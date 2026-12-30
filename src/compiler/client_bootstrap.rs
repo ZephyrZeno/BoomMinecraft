@@ -499,7 +499,7 @@ impl Services {
             }
             let mut z = ZipArchive::new(Cursor::new(index))?;
             if folder == client_reflection::GROUP {
-                client_reflection::verify(&mut z, store, link, &defs, &refs, group.unit_count())?;
+                client_reflection::verify(&mut z, store, link, &defs, &refs, group)?;
             }
             if folder == "class-lookup" {
                 lookup.verify_map(&mut z, link)?;
@@ -658,7 +658,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 152);
+        assert_eq!(specs.len(), 156);
         let fields: Vec<_> = specs
             .iter()
             .filter(|s| s.group == client_handles::GROUP && s.operation >= Some(3))
