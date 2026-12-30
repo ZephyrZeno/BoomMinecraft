@@ -8,7 +8,8 @@ use super::{
     client_graph::{self, LinkInputs},
     client_intrinsics,
     client_metadata::{Group, assemble},
-    client_natives, client_process, client_reflection, client_streams, client_workers,
+    client_natives, client_phase2, client_process, client_reflection, client_streams,
+    client_workers,
     original_replay::ReplaySession,
     system_properties,
     translation_ir::Store,
@@ -71,6 +72,38 @@ struct Spec {
     operation: Option<u32>,
 }
 
+pub(super) fn native_declaration(
+    c: &super::batch_catalog::Catalog,
+    expected: u16,
+    (owner, name, descriptor, access, operation): (&str, &str, &str, u16, u32),
+) -> Result<super::batch_class_bootstrap::Method> {
+    use super::batch_class_bootstrap::Method;
+    let class_id = client_process::java(c, owner)?;
+    let node = &c.nodes[class_id];
+    let mut matches = node
+        .methods
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.name == name && m.descriptor == descriptor);
+    let (index, m) = matches
+        .next()
+        .with_context(|| format!("Missing {owner}.{name}"))?;
+    ensure!(
+        matches.next().is_none() && node.access == expected && m.access == access,
+        "Changed bootstrap native {owner}.{name}"
+    );
+    Ok(Method {
+        method: node.method_ids[index],
+        class_id,
+        class_sha256: node.origin.sha256.clone(),
+        name: name.into(),
+        descriptor: descriptor.into(),
+        access,
+        operation,
+        assembly_unit: 0,
+    })
+}
+
 fn specs() -> Vec<Spec> {
     let mut result = vec![];
     let mut add = |group, owner, name: &str, descriptor: &str, access, operation| {
@@ -98,6 +131,9 @@ fn specs() -> Vec<Spec> {
     }
     for (owner, name, desc, op) in client_streams::SPECS {
         add(client_streams::GROUP, owner, name, desc, 0x10a, Some(op));
+    }
+    for (owner, name, desc, access, op) in client_phase2::SPECS {
+        add(client_phase2::GROUP, owner, name, desc, access, Some(op));
     }
     for (owner, name, desc, access, op) in client_workers::SPECS {
         add(client_workers::GROUP, owner, name, desc, access, Some(op));
@@ -181,8 +217,12 @@ struct Binding {
 
 impl Services {
     pub(super) fn add_owners(session: &ReplaySession<'_>, wanted: &mut Ids) -> Result<()> {
-        for spec in specs() {
-            wanted.insert(session.catalog().lookup("bootstrap", spec.owner)?);
+        for name in specs()
+            .into_iter()
+            .map(|s| s.owner)
+            .chain(client_phase2::SUPPORT)
+        {
+            wanted.insert(session.catalog().lookup("bootstrap", name)?);
         }
         Ok(())
     }
@@ -197,6 +237,7 @@ impl Services {
         reflection: Group,
         process: Group,
         workers: Group,
+        phase2: Group,
     ) -> Result<Self> {
         let string = &strings.source_layout;
         let catalog = session.catalog();
@@ -217,6 +258,7 @@ impl Services {
         groups.insert(client_reflection::GROUP.into(), reflection);
         groups.insert(client_process::GROUP.into(), process);
         groups.insert(client_workers::GROUP.into(), workers);
+        groups.insert(client_phase2::GROUP.into(), phase2);
         let props =
             batch_properties::generate(inputs, catalog, string, types, classes, dir, false)?.0;
         let array_type = props.array_type;
@@ -285,7 +327,11 @@ impl Services {
     ) -> Result<Ids> {
         let specs = specs();
         let keys: BTreeSet<_> = specs.iter().map(|s| s.group).collect();
-        let owners: BTreeSet<_> = specs.iter().map(|s| s.owner).collect();
+        let owners: BTreeSet<_> = specs
+            .iter()
+            .map(|s| s.owner)
+            .chain(client_phase2::SUPPORT)
+            .collect();
         ensure!(
             keys.iter()
                 .copied()
@@ -310,6 +356,9 @@ impl Services {
         for folder in keys {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
+            if folder == client_phase2::GROUP {
+                client_phase2::verify(link, &defs, &refs, &self.owners, &headers)?;
+            }
             if folder == client_workers::GROUP {
                 client_workers::verify(link, &defs, &refs, &lookup.callbacks)?;
             }
@@ -359,13 +408,13 @@ impl Services {
                 Ok(())
             })?;
             ensure!(expected.next().is_none(), "Missing bootstrap service");
-            if folder == client_workers::GROUP {
+            if matches!(folder, client_workers::GROUP | client_phase2::GROUP) {
                 ensure!(
                     methods.iter().all(|id| {
                         let frame = format!("boom_trace_method{id}");
                         link.defines(&frame) && refs.contains(&frame)
                     }),
-                    "Incomplete worker native frames"
+                    "Incomplete native frames for {folder}"
                 );
             }
             let expected: BTreeSet<_> = methods
@@ -424,7 +473,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 102);
+        assert_eq!(specs.len(), 104);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

@@ -162,11 +162,11 @@ pub(super) fn java(c: &Catalog, name: &str) -> Result<usize> {
 }
 
 #[derive(Copy, Clone)]
-struct Field {
-    owner: &'static str,
-    name: &'static str,
-    desc: &'static str,
-    access: u16,
+pub(super) struct Field {
+    pub owner: &'static str,
+    pub name: &'static str,
+    pub desc: &'static str,
+    pub access: u16,
 }
 const THREAD_FIELDS: [Field; 7] = [
     Field {
@@ -245,7 +245,7 @@ const CONTEXT_FIELDS: [Field; 5] = [
     },
 ];
 impl Field {
-    fn member(self, c: &Catalog) -> Result<(usize, usize)> {
+    pub(super) fn member(self, c: &Catalog) -> Result<(usize, usize)> {
         let id = java(c, self.owner)?;
         let mut matches = c.nodes[id]
             .fields
@@ -262,7 +262,7 @@ impl Field {
         );
         Ok((id, i))
     }
-    fn offset(self, session: &ReplaySession<'_>) -> Result<usize> {
+    pub(super) fn offset(self, session: &ReplaySession<'_>) -> Result<usize> {
         let (id, index) = self.member(session.catalog())?;
         let layout = &session.layouts()[id];
         let obj = layout.candidate.as_ref().context("Missing VM layout")?;
@@ -274,7 +274,9 @@ impl Field {
         let bytes = super::hierarchy::storage_bytes(self.desc)?;
         ensure!(
             layout.diagnostic.is_none()
+                && layout.source_sha256 == session.catalog().nodes[id].origin.sha256
                 && obj.class == id
+                && obj.reference_prefix <= obj.payload_bytes / 8
                 && f.member.access == self.access
                 && f.member.descriptor == self.desc
                 && f.member.name == self.name
@@ -282,7 +284,9 @@ impl Field {
                 && f.offset % bytes == 0
                 && f.reference == self.desc.starts_with(['L', '['])
                 && (f.offset < obj.reference_prefix * 8) == f.reference
-                && f.offset + bytes <= obj.payload_bytes,
+                && f.offset
+                    .checked_add(bytes)
+                    .is_some_and(|end| end <= obj.payload_bytes),
             "Invalid {}.{} layout",
             self.owner,
             self.name

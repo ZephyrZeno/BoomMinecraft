@@ -126,6 +126,10 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
                 | "TlsSetValue"
                 | "Sleep"
                 | "GetTickCount64"
+                | "GetModuleHandleExW"
+                | "GetProcAddress"
+                | "__imp_CreateFileW"
+                | "GetCurrentThreadId"
         ) || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
         {
             continue;
@@ -734,6 +738,10 @@ mod tests {
             "boom_heap_create",
             "__imp_boom_heap_create",
             "WaitOnAddress",
+            "GetModuleHandleExW",
+            "GetProcAddress",
+            "__imp_CreateFileW",
+            "GetCurrentThreadId",
             "boom_m55_body",
             "boom_batch_call_1_5_182",
             "boom_batch_missing_class_4_2_187",
@@ -749,6 +757,8 @@ mod tests {
             "boom_batch_call_1_2_3_4",
             "boom_batch_call_1_2",
             "__imp_other",
+            "__imp_CreateFileA",
+            "CreateFileW",
             "boom_heap_alloc",
             "boom_m00",
         ] {

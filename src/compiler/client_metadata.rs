@@ -454,9 +454,10 @@ pub(super) fn build(
         .map(|m| m.method)
         .collect();
     let workers = super::client_workers::declarations(session.catalog())?;
+    let phase2 = super::client_phase2::declarations(session.catalog())?;
     let mut native_frames = BTreeMap::from([(caller.method, 0x109)]);
     native_frames.extend(lookup_traces.into_iter().map(|id| (id, 0x10a)));
-    for method in &workers {
+    for method in workers.iter().chain(&phase2) {
         ensure!(
             native_frames.insert(method.method, method.access).is_none(),
             "Duplicate native frame"
@@ -503,6 +504,7 @@ pub(super) fn build(
             .capture(session, class, original, &mut needs.fields)?;
         let id = class.class_id;
         let emitted = |i: usize| link.defines(&format!("boom_m{}_body", class.methods[i].id));
+        super::client_unsafe::capture(session, class, emitted, &mut needs.fields);
         if needs.classes.contains(&id) {
             let state = ClassState::capture(class, |i| Ok(emitted(i)));
             for field in &state.fields {
@@ -606,6 +608,7 @@ pub(super) fn build(
         dir,
         false,
     )?;
+    let phase2 = super::client_phase2::build(session, dir, &mirrors, &phase2)?;
     let mirrors = assemble(
         &dir.join("class-literals"),
         mirrors.index.digest,
@@ -649,7 +652,7 @@ pub(super) fn build(
         &workers,
     )?;
     let services = client_bootstrap::Services::build(
-        session, inputs, dir, &types, &classes, &strings, reflection, process, workers,
+        session, inputs, dir, &types, &classes, &strings, reflection, process, workers, phase2,
     )?;
     let types = assemble(
         &dir.join("runtime-metadata"),

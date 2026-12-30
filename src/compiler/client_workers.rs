@@ -62,8 +62,6 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
     SPECS
         .into_iter()
         .map(|(owner, name, descriptor, access, operation)| {
-            let class_id = java(c, owner)?;
-            let node = &c.nodes[class_id];
             let expected = match owner {
                 THREAD | OBJECT => 0x21,
                 UNSAFE => 0x31,
@@ -71,28 +69,11 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
                 FINALIZER => 0x30,
                 _ => anyhow::bail!("Unknown worker class {owner}"),
             };
-            let mut matches = node
-                .methods
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m.name == name && m.descriptor == descriptor);
-            let (index, m) = matches
-                .next()
-                .with_context(|| format!("Missing {owner}.{name}"))?;
-            ensure!(
-                matches.next().is_none() && node.access == expected && m.access == access,
-                "Changed worker native {owner}.{name}"
-            );
-            Ok(Method {
-                method: node.method_ids[index],
-                class_id,
-                class_sha256: node.origin.sha256.clone(),
-                name: name.into(),
-                descriptor: descriptor.into(),
-                access,
-                operation,
-                assembly_unit: 0,
-            })
+            super::client_bootstrap::native_declaration(
+                c,
+                expected,
+                (owner, name, descriptor, access, operation),
+            )
         })
         .collect()
 }
