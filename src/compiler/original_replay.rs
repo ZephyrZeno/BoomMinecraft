@@ -298,6 +298,22 @@ impl<'a> ReplaySession<'a> {
         &self.layouts
     }
 
+    /// Reuse the exact module snapshot pinned by this replay. Its descriptor
+    /// set includes JDK modules that contribute no ordinary class files.
+    pub(super) fn system_modules(&self) -> Result<crate::boot_modules::Snapshot> {
+        let jdk_classes::ClassInputs::System(system) = &self.base else {
+            anyhow::bail!("Module registration needs resolved system classes")
+        };
+        let pinned = &system.module_snapshot;
+        let snapshot = crate::boot_modules::Snapshot::read(&pinned.path, self.inputs)?;
+        ensure!(
+            snapshot.fingerprint == system.module_snapshot_fingerprint
+                && files::digest(&pinned.path)? == pinned.digest,
+            "System module snapshot changed during client compilation"
+        );
+        Ok(snapshot)
+    }
+
     pub(super) fn universe(&self) -> &Universe {
         &self.universe
     }

@@ -255,12 +255,46 @@ fn mirror_flags(loader: usize, module: usize, hidden: bool) -> u32 {
     u32::from(loader == 0 && module == 0) | (u32::from(hidden) << 1)
 }
 
+// Modules with no defined classes (for example an agent module) still
+// participate in the boot layer. Append them after the existing identities
+// so none of the mirror or unnamed module slots change.
+fn complete_modules(
+    keys: &mut Vec<(String, Option<String>)>,
+    graph: &crate::boot_modules::Graph,
+) -> Result<()> {
+    let mut present = BTreeSet::new();
+    for (loader, name) in keys.iter() {
+        if let Some(name) = name {
+            let row = graph
+                .resolved
+                .get(name)
+                .context("Unresolved class module")?;
+            ensure!(
+                crate::jdk_classes::loader_name(row.loader) == loader
+                    && present.insert(name.clone()),
+                "Class module has a different loader or duplicate identity: {name}"
+            );
+        }
+    }
+    for (name, row) in &graph.resolved {
+        if !present.contains(name) {
+            keys.push((
+                crate::jdk_classes::loader_name(row.loader).into(),
+                Some(name.clone()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn generate(
     catalog: &Catalog,
     layouts: &[Layout],
     metadata: &batch_metadata::Summary,
     strings: &super::batch_literals::Summary,
     mut sites: BTreeMap<String, Site>,
+    graph: Option<&crate::boot_modules::Graph>,
     output: &Path,
     assemble: bool,
 ) -> Result<(Summary, BTreeSet<usize>)> {
@@ -349,6 +383,14 @@ pub(super) fn generate(
     module_keys.remove(&base);
     let mut keys: Vec<_> = std::iter::once(base).chain(module_keys).collect();
     let bootstrap_unnamed_module_slot = bootstrap_unnamed_slot(&mut keys);
+    if let Some(graph) = graph {
+        complete_modules(&mut keys, graph)?;
+        ensure!(
+            keys.iter()
+                .all(|(loader, _)| loader_ids.contains_key(loader)),
+            "Missing class loader for a resolved module"
+        );
+    }
     ensure!(keys.len() <= 65536, "Class module identity budget exceeded");
     let module_ids: BTreeMap<_, _> = keys
         .iter()
@@ -603,6 +645,41 @@ pub(super) fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn descriptor_only_modules_follow_existing_mirror_roots() -> Result<()> {
+        use crate::boot_modules::{Graph, Loader, Resolved};
+        let row = |loader| Resolved {
+            loader,
+            reads: BTreeSet::new(),
+        };
+        let graph = Graph {
+            profile: String::new(),
+            roots: BTreeSet::new(),
+            service_bindings: Vec::new(),
+            resolved: BTreeMap::from([
+                ("java.base".into(), row(Loader::Bootstrap)),
+                ("example.empty".into(), row(Loader::Application)),
+            ]),
+        };
+        let mut keys = vec![
+            ("bootstrap".into(), Some("java.base".into())),
+            ("vanilla-application".into(), None),
+        ];
+        let slot = bootstrap_unnamed_slot(&mut keys);
+        let prefix = keys.clone();
+        complete_modules(&mut keys, &graph)?;
+        complete_modules(&mut keys, &graph)?;
+        assert_eq!(keys.len(), 4);
+        assert_eq!(keys[..=slot], prefix);
+        assert_eq!(
+            keys[3],
+            ("vanilla-application".into(), Some("example.empty".into()))
+        );
+        keys[3].0 = "platform".into();
+        assert!(complete_modules(&mut keys, &graph).is_err());
+        Ok(())
+    }
+
     #[test]
     fn hidden_mirrors_keep_the_host_bootstrap_policy() {
         assert_eq!(mirror_flags(0, 0, true), 3);

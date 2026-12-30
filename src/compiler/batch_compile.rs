@@ -726,6 +726,7 @@ pub fn compile(
         &runtime_metadata,
         &string_literals,
         std::mem::take(&mut contracts.class_literals),
+        None,
         &output,
         assemble,
     )?;

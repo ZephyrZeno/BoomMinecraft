@@ -8,6 +8,7 @@ use super::{
     batch_compile::{Symbols, write_unit},
     batch_frames, client_bootstrap, client_graph, client_loader as loader,
     client_metadata::{self, Group},
+    client_modules as modules,
     client_process::{CALLBACKS, Field, java},
     client_winpaths as paths,
     original_replay::ReplaySession,
@@ -24,10 +25,14 @@ pub(super) const GROUP: &str = "module-bootstrap";
 const WINDOWS: &str = "java/io/WinNTFileSystem";
 const FILE: &str = "java/io/File";
 const BOOT: &str = "jdk/internal/loader/BootLoader";
-const MODULE: &str = "java/lang/Module";
-pub(super) const SUPPORT: [&str; 5] = [
+pub(super) const MODULE: &str = "java/lang/Module";
+pub(super) const SUPPORT: [&str; 9] = [
     FILE,
-    MODULE,
+    modules::LOADERS,
+    modules::ERRORS[0],
+    modules::ERRORS[1],
+    modules::ERRORS[2],
+    modules::ERRORS[3],
     loader::DIRECTIVES,
     loader::FINAL,
     paths::ERROR,
@@ -35,7 +40,7 @@ pub(super) const SUPPORT: [&str; 5] = [
 const FILE_POOL: &str = "boom_provider_winnt_file_pool";
 const FILE_INIT: &str = "boom_provider_winnt_file_service";
 const PUBLISH: &str = "boom_boot_unnamed_normal";
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 18] = [
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 23] = [
     (WINDOWS, "initIDs", "()V", 0x10a, 0),
     (
         BOOT,
@@ -108,6 +113,41 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 18] = [
         0x102,
         0,
     ),
+    (
+        MODULE,
+        "defineModule0",
+        "(Ljava/lang/Module;ZLjava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V",
+        0x10a,
+        0,
+    ),
+    (
+        MODULE,
+        "addReads0",
+        "(Ljava/lang/Module;Ljava/lang/Module;)V",
+        0x10a,
+        1,
+    ),
+    (
+        MODULE,
+        "addExports0",
+        "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)V",
+        0x10a,
+        2,
+    ),
+    (
+        MODULE,
+        "addExportsToAll0",
+        "(Ljava/lang/Module;Ljava/lang/String;)V",
+        0x10a,
+        3,
+    ),
+    (
+        MODULE,
+        "addExportsToAllUnnamed0",
+        "(Ljava/lang/Module;Ljava/lang/String;)V",
+        0x10a,
+        4,
+    ),
 ];
 const PATH: Field = Field {
     owner: FILE,
@@ -122,8 +162,12 @@ const UNNAMED: Field = Field {
     access: 0x1a,
 };
 
-pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 2]> {
-    Ok([PATH.map_id(s)?, loader::REFERENT.map_id(s)?])
+pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 3]> {
+    Ok([
+        PATH.map_id(s)?,
+        loader::REFERENT.map_id(s)?,
+        modules::UNNAMED.map_id(s)?,
+    ])
 }
 
 pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
@@ -132,6 +176,7 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
         .map(|spec| {
             let flags = match spec.0 {
                 WINDOWS => 0x30,
+                MODULE => 0x31,
                 BOOT | loader::PHANTOM | paths::THROWABLE => 0x21,
                 loader::LOADER | loader::REFERENCE => 0x421,
                 _ => anyhow::bail!("Unknown phase 2 native"),
@@ -230,6 +275,7 @@ pub(super) fn build(
     session: &ReplaySession<'_>,
     root: &Path,
     mirrors: &batch_classes::Summary,
+    snapshot: &crate::boot_modules::Snapshot,
     methods: &[Method],
     callbacks: &[usize; CALLBACKS.len()],
 ) -> Result<Group> {
@@ -241,6 +287,7 @@ pub(super) fn build(
         PATH,
         callbacks,
     )?);
+    body.push_str(&modules::emit(session, mirrors, snapshot, callbacks)?);
     let mut records = Vec::new();
     for m in methods {
         let (pool, service) = match m.name.as_str() {
@@ -257,6 +304,7 @@ pub(super) fn build(
             | "getNameMax0"
             | "checkAccess0" => paths::QUERIES,
             "fillInStackTrace" => paths::TRACE,
+            _ if m.class_id == mirrors.source_shape.module_type => modules::DEFINITIONS,
             _ => anyhow::bail!("Unexpected module bootstrap method"),
         };
         body.push_str(&batch_frames::native_adapter(
@@ -298,6 +346,7 @@ pub(super) fn verify(
         loader::ASSERTIONS,
         loader::REFERENTS,
         paths::TRACE,
+        modules::DEFINITIONS,
         paths::CANONICAL,
         paths::QUERIES,
     ] {
@@ -306,6 +355,7 @@ pub(super) fn verify(
             "Missing module bootstrap service {service}"
         );
     }
+    modules::verify(link, defs, refs, owners, headers, ids)?;
     for api in paths::IMPORTS {
         ensure!(refs.contains(*api), "Missing Windows metadata API {api}");
     }

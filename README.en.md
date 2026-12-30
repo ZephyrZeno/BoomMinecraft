@@ -12,7 +12,7 @@ BoomAOT compiles Java bytecode ahead of time into x86-64 assembly. The goal is t
 
 | Area | Status |
 | --- | --- |
-| Vanilla client | Launch automatically compiles the client and runs an [account-free diagnostic](docs/DEVELOPMENT.md#无账号启动诊断). Execution stops during JDK initialization before client `Main` |
+| Vanilla client | The [account-free diagnostic](docs/DEVELOPMENT.md#原版客户端入口) reaches client `Main.main` and stops at a reflective method lookup while processing launch arguments, before the main menu |
 | Vanilla server | An account-free test reached server `Main`. Startup and world creation remain incomplete |
 | Assembly Vulkan rendering and in-game performance optimizations | In development, with full validation pending |
 | Mod compatibility | Fabric, NeoForge, and other loaders are planned after full vanilla support |

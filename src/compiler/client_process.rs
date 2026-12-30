@@ -67,7 +67,8 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 // three callbacks. Slots 7 and 8 hold the privileged frame slots. The remaining
 // callbacks describe thread dispatch, exit and wait paths (9..16), followed
 // by the String and IOException methods used for Windows file operations.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 20] = [
+// The last four slots are the exception constructors for Module natives.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 24] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -132,6 +133,30 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 20] = [
         "fillInStackTrace",
         "()Ljava/lang/Throwable;",
         0x21,
+    ),
+    (
+        super::client_modules::ERRORS[0],
+        "<init>",
+        "(Ljava/lang/String;)V",
+        1,
+    ),
+    (
+        super::client_modules::ERRORS[1],
+        "<init>",
+        "(Ljava/lang/String;)V",
+        1,
+    ),
+    (
+        super::client_modules::ERRORS[2],
+        "<init>",
+        "(Ljava/lang/String;)V",
+        1,
+    ),
+    (
+        super::client_modules::ERRORS[3],
+        "<init>",
+        "(Ljava/lang/String;)V",
+        1,
     ),
 ];
 

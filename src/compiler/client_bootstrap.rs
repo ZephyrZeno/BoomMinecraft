@@ -480,7 +480,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 120);
+        assert_eq!(specs.len(), 125);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

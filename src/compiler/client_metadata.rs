@@ -600,16 +600,19 @@ pub(super) fn build(
         Some(&needs.fields),
     )?;
     let strings = batch_literals::generate(catalog, layouts, universe, literals, dir, false)?;
+    let modules = session.system_modules()?;
     let (mirrors, natives) = batch_classes::generate(
         catalog,
         layouts,
         &types,
         &strings,
         class_literals,
+        Some(&modules.graph),
         dir,
         false,
     )?;
-    let phase2 = super::client_phase2::build(session, dir, &mirrors, &phase2, &lookup.callbacks)?;
+    let phase2 =
+        super::client_phase2::build(session, dir, &mirrors, &modules, &phase2, &lookup.callbacks)?;
     let mirrors = assemble(
         &dir.join("class-literals"),
         mirrors.index.digest,
