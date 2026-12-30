@@ -49,6 +49,7 @@ mod client_records;
 mod client_reflection;
 mod client_storage;
 mod client_streams;
+mod client_workers;
 pub mod concat;
 pub mod constructor_entries;
 pub mod deferred_source;

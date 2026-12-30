@@ -24,6 +24,8 @@ EXTERN boom_vm_thread_bootstrap:PROC
 EXTERN boom_provider_signal_open:PROC
 EXTERN boom_provider_signal_close:PROC
 EXTERN boom_provider_signal_pool:BYTE
+EXTERN boom_client_workers_open:PROC
+EXTERN boom_client_workers_close:PROC
 EXTERN boom_provider_thread_registry:QWORD
 EXTERN boom_provider_thread_bind:PROC
 EXTERN boom_threads_detach:PROC
@@ -52,8 +54,9 @@ owner_tid DWORD 0
 report_gate DWORD 0
 ; magic, version, stage, exit, terminal index, context kind/pc/id,
 ; pending exception present, phase 2 return code, thread flags, cleanup status
-receipt DWORD 04D4F4F42h,3,10 DUP(0)
+receipt DWORD 04D4F4F42h,4,10 DUP(0)
 frames DWORD 512 DUP(0)
+worker_stats DWORD 16 DUP(0)
 .code
 PUBLIC boom_start
 boom_start PROC FRAME
@@ -91,6 +94,11 @@ boom_start PROC FRAME
  test rax,rax
  jz host_error
  or DWORD PTR [receipt+40],2
+ mov DWORD PTR [receipt+8],16
+ lea rcx,worker_stats
+ call boom_client_workers_open
+ test eax,eax
+ jnz host_error
 
  mov DWORD PTR [receipt+8],1
  lea rcx,ctx
@@ -239,6 +247,13 @@ trace_error:
 trace_empty:
  test DWORD PTR [receipt+40],2
  jz detach_owner
+ cmp DWORD PTR [worker_stats],1
+ jne close_dispatcher
+ lea rcx,worker_stats
+ call boom_client_workers_close
+ test eax,eax
+ jnz worker_error
+close_dispatcher:
  xor eax,eax
  mov QWORD PTR [trace_ctx],rax
  mov QWORD PTR [trace_ctx+8],rax
@@ -279,8 +294,11 @@ detach_owner:
  jnz detach_error
  or DWORD PTR [receipt+40],8
  jmp submit
+worker_error:
+ mov DWORD PTR [receipt+44],6
+ jmp submit
 foreign_stop:
- ; The dispatcher must never try to join itself.
+ ; A dispatcher or Java worker must never try to join itself.
  mov DWORD PTR [receipt+44],1
  jmp submit
 close_error:
@@ -312,7 +330,7 @@ emit_report:
  call GetStdHandle
  mov rcx,rax
  lea rdx,receipt
- mov r8d,2096
+ mov r8d,2160
  lea r9,[rsp+48]
  mov QWORD PTR [rsp+32],0
  call WriteFile

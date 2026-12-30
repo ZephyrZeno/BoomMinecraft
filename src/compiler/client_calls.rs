@@ -77,6 +77,10 @@ pub(super) struct Calls {
 }
 
 impl Calls {
+    pub(super) fn dispatch_sites(&self) -> impl Iterator<Item = &batch_dispatch::Site> {
+        self.requests.sites()
+    }
+
     pub(super) fn add(&mut self, method: usize, sha: &str, bindings: &[Binding]) -> Result<()> {
         let mut direct = Vec::new();
         for b in bindings.iter().filter(|b| b.label.starts_with(PREFIX)) {

@@ -285,7 +285,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v18",
+            "client-entry-graph-v19",
             &root,
             entry,
             &store.identity,

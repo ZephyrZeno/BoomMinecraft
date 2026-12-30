@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn initialization_and_public_default_construction_are_separate_edges() -> Result<()> {
         let mut r = Roots {
-            callbacks: [9, 10, 11, 12, 13, 14, 15, 16, 17],
+            callbacks: std::array::from_fn(|i| i + 9),
             ..Roots::default()
         };
         r.methods(

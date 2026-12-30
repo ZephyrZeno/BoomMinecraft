@@ -24,7 +24,7 @@ use std::{
 
 const ENTRY: &str = include_str!("../../native/kernels/client_entry.asm.inc");
 const RECIPE: &str = include_str!("../../native-config/assembly-runtime-build.json");
-const REPORT_BYTES: usize = 48 + 128 * 16;
+const REPORT_BYTES: usize = 48 + 128 * 16 + 16 * 4;
 
 struct Runtime {
     dll: PathBuf,
@@ -112,7 +112,20 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
     for name in imports {
         if matches!(
             name.as_str(),
-            "WaitOnAddress" | "WakeByAddressAll" | "GetLastError"
+            "WaitOnAddress"
+                | "WakeByAddressAll"
+                | "GetLastError"
+                | "AcquireSRWLockExclusive"
+                | "ReleaseSRWLockExclusive"
+                | "AcquireSRWLockShared"
+                | "ReleaseSRWLockShared"
+                | "GetSystemTimeAsFileTime"
+                | "TlsAlloc"
+                | "TlsFree"
+                | "TlsGetValue"
+                | "TlsSetValue"
+                | "Sleep"
+                | "GetTickCount64"
         ) || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
         {
             continue;
@@ -268,6 +281,8 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
         "boom_provider_signal_open",
         "boom_provider_signal_close",
         "boom_provider_signal_pool",
+        "boom_client_workers_open",
+        "boom_client_workers_close",
         "boom_provider_thread_registry",
         "boom_provider_thread_bind",
         "boom_threads_detach",
@@ -379,6 +394,85 @@ struct Frame {
 }
 
 #[derive(Debug, Serialize)]
+struct Workers {
+    state: &'static str,
+    started: u32,
+    entered: u32,
+    returned: u32,
+    exits: u32,
+    exited: u32,
+    joined: u32,
+    reference_waits: u32,
+    park_waits: u32,
+    object_waits: u32,
+    stops_issued: u32,
+    stops_consumed: u32,
+    kind: u32,
+    method: u32,
+    pc: u32,
+    error: u32,
+}
+
+fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers> {
+    let [
+        state,
+        started,
+        entered,
+        returned,
+        exits,
+        exited,
+        joined,
+        reference_waits,
+        park_waits,
+        object_waits,
+        stops_issued,
+        stops_consumed,
+        kind,
+        method,
+        pc,
+        error,
+    ] = words;
+    let label = match state {
+        0 if words == [0; 16] && !matches!(stage, 1..=5 | 16) => "unopened",
+        1 if matches!(stage, 1..=5) && matches!(cleanup, 1 | 4 | 5) => "open",
+        2 if matches!(stage, 1..=5) && matches!(cleanup, 0 | 2 | 3 | 4) => {
+            ensure!(
+                [entered, exits, exited, joined]
+                    .iter()
+                    .all(|n| *n == started)
+                    && returned <= started
+                    && stops_issued == stops_consumed
+                    && [kind, method, pc, error] == [0; 4],
+                "Inconsistent worker counters"
+            );
+            "closed"
+        }
+        3 if error != 0 && (stage == 16 || matches!(stage, 1..=5) && matches!(cleanup, 4 | 6)) => {
+            "failed"
+        }
+        _ => anyhow::bail!("Invalid worker lifecycle"),
+    };
+    Ok(Workers {
+        state: label,
+        started,
+        entered,
+        returned,
+        exits,
+        exited,
+        joined,
+        reference_waits,
+        park_waits,
+        object_waits,
+        stops_issued,
+        stops_consumed,
+        kind,
+        method,
+        pc,
+        error,
+    })
+}
+
+#[derive(Debug, Serialize)]
 struct Stop {
     stage: &'static str,
     exit: i32,
@@ -393,6 +487,7 @@ struct Stop {
     dispatcher_joined: bool,
     registry_destroyed: bool,
     cleanup_error: Option<&'static str>,
+    workers: Workers,
     frames: Vec<Frame>,
 }
 
@@ -420,13 +515,15 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         cleanup,
     ] = head;
     ensure!(
-        magic == 0x4D4F4F42 && version == 3 && rc == exit as u32 && pending <= 1,
+        magic == 0x4D4F4F42 && version == 4 && rc == exit as u32 && pending <= 1,
         "Invalid startup report header"
     );
     let stage_name = if stage == 14 {
         "primordial_thread"
     } else if stage == 15 {
         "signal_dispatcher"
+    } else if stage == 16 {
+        "worker_services"
     } else if stage >= 6 {
         *super::client_lookup::EARLY
             .get((stage - 6) as usize)
@@ -450,10 +547,11 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         3 => Some("registry_shutdown"),
         4 => Some("secondary_stop"),
         5 => Some("trace_unwind"),
+        6 => Some("worker_shutdown"),
         _ => anyhow::bail!("Invalid cleanup status"),
     };
     let started = match stage {
-        1..=5 => 3,
+        1..=5 | 16 => 3,
         15 => 1,
         _ => 0,
     };
@@ -466,6 +564,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
                 3 => matches!(lifecycle, 1 | 7),
                 4 => matches!(lifecycle, 0 | 1 | 3 | 7 | 9 | 15),
                 5 => matches!(lifecycle, 1 | 3),
+                6 => lifecycle == 3,
                 _ => false,
             },
         "Inconsistent thread lifecycle"
@@ -473,6 +572,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
     ensure!(
         (rc == 86) == (site != 0)
             && (phase2 == 0 || stage == 2)
+            && (stage != 16 || rc == 88)
             && match rc {
                 86 => stage != 0,
                 87 => stage != 0 && (kind != 0 || pending != 0),
@@ -519,6 +619,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         dispatcher_joined: lifecycle & 4 != 0,
         registry_destroyed: lifecycle & 8 != 0,
         cleanup_error,
+        workers: decode_workers(std::array::from_fn(|_| d.next().unwrap()), stage, cleanup)?,
         frames,
     })
 }
@@ -710,6 +811,7 @@ mod tests {
             "call boom_class_ensure32",
             "call boom_vm_thread_bootstrap",
             "call boom_provider_signal_open",
+            "call boom_client_workers_open",
             "call boom_m11",
             "call boom_m12",
             "call boom_m13",
@@ -718,6 +820,7 @@ mod tests {
             "call boom_m88",
             "call boom_trace_head",
             "call boom_trace_leave",
+            "call boom_client_workers_close",
             "call boom_provider_signal_close",
             "call boom_threads_detach",
             "call boom_provider_thread_bind",
@@ -737,16 +840,34 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_checks_thread_exits_and_stop_tokens() -> Result<()> {
+        let clean = [2, 2, 2, 0, 2, 2, 2, 1, 1, 0, 2, 2, 0, 0, 0, 0];
+        assert_eq!(decode_workers(clean, 2, 0)?.joined, 2);
+        for i in [1, 2, 4, 5, 6, 10, 11, 12, 13, 14, 15] {
+            let mut bad = clean;
+            bad[i] += 1;
+            assert!(decode_workers(bad, 2, 0).is_err());
+        }
+        let mut failed = clean;
+        failed[0] = 3;
+        failed[15] = 258;
+        assert!(decode_workers(failed, 1, 0).is_err());
+        assert_eq!(decode_workers(failed, 1, 6)?.error, 258);
+        Ok(())
+    }
+
+    #[test]
     fn startup_report_requires_a_consistent_nonzero_exit() -> Result<()> {
         let missing = vec!["boom_m1".into()];
         let mut data = [0u8; REPORT_BYTES];
         let set = |buf: &mut [u8], i: usize, x: u32| {
             buf[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes())
         };
-        for (i, x) in [0x4D4F4F42, 3, 1, 86, 1].into_iter().enumerate() {
+        for (i, x) in [0x4D4F4F42, 4, 1, 86, 1].into_iter().enumerate() {
             set(&mut data, i, x);
         }
         set(&mut data, 10, 15);
+        set(&mut data, 524, 2);
         set(&mut data, 12, 123);
         set(&mut data, 15, 1);
         let stop = decode(&data, 86, &missing)?;
@@ -761,11 +882,13 @@ mod tests {
         assert!(stop.cleanup_error.is_none());
         set(&mut data, 10, 3);
         assert!(decode(&data, 86, &missing).is_err());
+        set(&mut data, 524, 1);
         set(&mut data, 11, 5);
         assert_eq!(
             decode(&data, 86, &missing)?.cleanup_error,
             Some("trace_unwind")
         );
+        set(&mut data, 524, 2);
         set(&mut data, 11, 2);
         assert_eq!(
             decode(&data, 86, &missing)?.cleanup_error,
@@ -783,6 +906,7 @@ mod tests {
         set(&mut data, 8, 1);
         assert!(decode(&data, 87, &missing)?.pending);
         set(&mut data, 10, 0);
+        set(&mut data, 524, 0);
         set(&mut data, 2, 13);
         assert_eq!(
             decode(&data, 87, &missing)?.stage,
@@ -796,6 +920,18 @@ mod tests {
         assert_eq!(decode(&data, 87, &missing)?.stage, "signal_dispatcher");
         set(&mut data, 2, 16);
         assert!(decode(&data, 87, &missing).is_err());
+        set(&mut data, 3, 88);
+        set(&mut data, 10, 15);
+        set(&mut data, 524, 3);
+        set(&mut data, 539, 87);
+        set(&mut data, 8, 0);
+        assert_eq!(decode(&data, 88, &missing)?.stage, "worker_services");
+        set(&mut data, 2, 17);
+        assert!(decode(&data, 88, &missing).is_err());
+        set(&mut data, 8, 1);
+        set(&mut data, 3, 87);
+        set(&mut data, 524, 2);
+        set(&mut data, 539, 0);
         set(&mut data, 2, 1);
         set(&mut data, 10, 15);
         set(&mut data, 23, 1);

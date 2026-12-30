@@ -64,8 +64,9 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 ];
 
 // VTBP192 consumes the first four constructors. NSIG256 uses the next
-// three callbacks. The final two methods contain the privileged frame slots.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 9] = [
+// three callbacks. Slots 7 and 8 hold the privileged frame slots. The remaining
+// callbacks describe the platform thread dispatch, exit and wait paths.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 16] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -105,6 +106,23 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 9] = [
         "(Ljava/security/PrivilegedExceptionAction;Ljava/security/AccessControlContext;Ljava/lang/Class;)Ljava/lang/Object;",
         0xa,
     ),
+    (THREAD, "run", "()V", 1),
+    (
+        THREAD,
+        "runWith",
+        "(Ljava/lang/Object;Ljava/lang/Runnable;)V",
+        0x10,
+    ),
+    (
+        THREAD,
+        "dispatchUncaughtException",
+        "(Ljava/lang/Throwable;)V",
+        0,
+    ),
+    ("java/lang/InterruptedException", "<init>", "()V", 1),
+    (OBJECT, "<init>", "()V", 1),
+    ("java/lang/ref/Reference$ReferenceHandler", "run", "()V", 1),
+    ("java/lang/ref/Finalizer$FinalizerThread", "run", "()V", 1),
 ];
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {
@@ -133,7 +151,7 @@ pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) 
     Ok(())
 }
 
-fn java(c: &Catalog, name: &str) -> Result<usize> {
+pub(super) fn java(c: &Catalog, name: &str) -> Result<usize> {
     let id = c.lookup("bootstrap", name)?;
     let origin = &c.nodes[id].origin;
     ensure!(
@@ -150,7 +168,7 @@ struct Field {
     desc: &'static str,
     access: u16,
 }
-const THREAD_FIELDS: [Field; 5] = [
+const THREAD_FIELDS: [Field; 7] = [
     Field {
         owner: THREAD,
         name: "tid",
@@ -179,6 +197,18 @@ const THREAD_FIELDS: [Field; 5] = [
         owner: HOLDER,
         name: "priority",
         desc: "I",
+        access: 0x40,
+    },
+    Field {
+        owner: HOLDER,
+        name: "stackSize",
+        desc: "J",
+        access: 0x10,
+    },
+    Field {
+        owner: THREAD,
+        name: "interrupted",
+        desc: "Z",
         access: 0x40,
     },
 ];
@@ -293,7 +323,11 @@ fn canonical_main(strings: &batch_literals::Summary) -> Result<usize> {
     selected.context("Missing original main thread name")
 }
 
-fn process_data(s: &ReplaySession<'_>, main: usize, ids: &[usize; 9]) -> Result<String> {
+fn process_data(
+    s: &ReplaySession<'_>,
+    main: usize,
+    ids: &[usize; CALLBACKS.len()],
+) -> Result<String> {
     let c = s.catalog();
     let thread = java(c, THREAD)?;
     let group = java(c, THREAD_GROUP)?;
@@ -306,8 +340,11 @@ fn process_data(s: &ReplaySession<'_>, main: usize, ids: &[usize; 9]) -> Result<
         access: 0x4a,
     }
     .member(c)?;
-    let [tid, peer, holder, status, priority] = THREAD_FIELDS.map(|f| f.offset(s));
+    let [tid, peer, holder, status, priority, stack, interrupted] =
+        THREAD_FIELDS.map(|f| f.offset(s));
     priority?;
+    stack?;
+    interrupted?;
     let fields = maps(c)?;
     let virtual_thread = java(c, "java/lang/BaseVirtualThread")?;
     let mut out = String::from(
@@ -544,7 +581,7 @@ pub(super) fn build(
     types: &batch_metadata::Summary,
     strings: &batch_literals::Summary,
     frames: &[FrameMethod],
-    ids: &[usize; 9],
+    ids: &[usize; CALLBACKS.len()],
 ) -> Result<Group> {
     for (id, &(owner, name, descriptor, access)) in ids.iter().zip(&CALLBACKS) {
         let i = frames
@@ -562,7 +599,7 @@ pub(super) fn build(
             "Changed VM callback"
         );
     }
-    let (capacity, table) = views(s, frames, &ids[7..])?;
+    let (capacity, table) = views(s, frames, &ids[7..9])?;
     let mut body = process_data(s, canonical_main(strings)?, ids)?;
     body.push_str(&access_data(s, types, capacity)?);
     kernels(&mut body);
@@ -641,7 +678,7 @@ pub(super) fn verify(
     link: &client_graph::LinkInputs,
     defs: &BTreeSet<String>,
     refs: &BTreeSet<String>,
-    ids: &[usize; 9],
+    ids: &[usize; CALLBACKS.len()],
 ) -> Result<()> {
     for name in [
         "boom_client_thread_pool",

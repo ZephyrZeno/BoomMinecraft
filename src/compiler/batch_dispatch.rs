@@ -53,6 +53,10 @@ pub(super) struct Requests {
     provided_natives: BTreeSet<usize>,
 }
 impl Requests {
+    pub(super) fn sites(&self) -> impl Iterator<Item = &Site> {
+        self.sites.values()
+    }
+
     pub(super) fn retain_call_imports(&mut self, names: &BTreeSet<String>) {
         self.sites.retain(|s, _| names.contains(s));
         self.array_clones.retain(|s, _| names.contains(s));

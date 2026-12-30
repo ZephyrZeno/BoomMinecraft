@@ -447,14 +447,22 @@ pub(super) fn build(
     needs.classes.extend(lookup.classes.keys().copied());
     let callers = batch_frames::source_methods(session.catalog())?;
     let caller = &callers[0];
-    needs.traces.insert(caller.method);
     // Class lookup enters a native frame for the caller-sensitive lookup.
     // Keep the original zero-length declaration, never a generated Java body.
     let lookup_traces: Ids = super::batch_class_lookup::source_methods(session.catalog())?
         .into_iter()
         .map(|m| m.method)
         .collect();
-    needs.traces.extend(&lookup_traces);
+    let workers = super::client_workers::declarations(session.catalog())?;
+    let mut native_frames = BTreeMap::from([(caller.method, 0x109)]);
+    native_frames.extend(lookup_traces.into_iter().map(|id| (id, 0x10a)));
+    for method in &workers {
+        ensure!(
+            native_frames.insert(method.method, method.access).is_none(),
+            "Duplicate native frame"
+        );
+    }
+    needs.traces.extend(native_frames.keys().copied());
     needs
         .classes
         .extend(sites.calls.lambdas.owners(session, &imports));
@@ -539,15 +547,22 @@ pub(super) fn build(
             }
         }
         if class.methods.iter().any(|m| needs.traces.contains(&m.id)) {
-            let records = batch_frames::capture(catalog, original, id, &class.origin, emitted);
-            for m in records.into_iter().filter(|m| needs.traces.contains(&m.id)) {
-                if lookup_traces.contains(&m.id) || m.id == caller.method {
+            let records = batch_frames::capture_selected(
+                catalog,
+                original,
+                id,
+                &class.origin,
+                emitted,
+                |index| needs.traces.contains(&catalog.nodes[id].method_ids[index]),
+            );
+            for m in records {
+                if let Some(&access) = native_frames.get(&m.id) {
                     ensure!(
                         !m.assembly_emitted
                             && m.code_sha256.is_none()
                             && m.code_length == 0
                             && m.flags & 32 != 0
-                            && m.access == (if m.id == caller.method { 0x109 } else { 0x10a })
+                            && m.access == access
                             && m.source_id == "jdk:java.base"
                             && m.loader == "bootstrap",
                         "Invalid native trace method"
@@ -625,8 +640,16 @@ pub(super) fn build(
     }
     let process =
         super::client_process::build(session, dir, &types, &strings, &methods, &lookup.callbacks)?;
+    let workers = super::client_workers::build(
+        catalog,
+        dir,
+        &types,
+        &sites.calls,
+        &lookup.callbacks,
+        &workers,
+    )?;
     let services = client_bootstrap::Services::build(
-        session, inputs, dir, &types, &classes, &strings, reflection, process,
+        session, inputs, dir, &types, &classes, &strings, reflection, process, workers,
     )?;
     let types = assemble(
         &dir.join("runtime-metadata"),

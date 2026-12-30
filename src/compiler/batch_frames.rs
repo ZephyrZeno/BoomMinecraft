@@ -61,6 +61,22 @@ pub(super) fn capture(
     origin: &ClassOrigin,
     emitted: impl Fn(usize) -> bool,
 ) -> Vec<FrameMethod> {
+    capture_selected(catalog, class, id, origin, emitted, |index| {
+        let m = &class.methods[index];
+        m.code.is_some() || wanted_native(&class.name, &m.name, &m.descriptor)
+    })
+}
+
+// The client determines its frame set from COFF trace imports and the
+// selected native providers. Keep the batch compiler's own selection separate.
+pub(super) fn capture_selected(
+    catalog: &Catalog,
+    class: &ClassFile,
+    id: usize,
+    origin: &ClassOrigin,
+    emitted: impl Fn(usize) -> bool,
+    selected: impl Fn(usize) -> bool,
+) -> Vec<FrameMethod> {
     let trusted = matches!(origin.loader.as_str(), "bootstrap" | "platform")
         && origin.source_id.starts_with("jdk:")
         && origin.generated.is_none();
@@ -82,7 +98,7 @@ pub(super) fn capture(
         .methods
         .iter()
         .enumerate()
-        .filter(|(_, m)| m.code.is_some() || wanted_native(&class.name, &m.name, &m.descriptor))
+        .filter(|(index, _)| selected(*index))
         .map(|(index, m)| {
             let annotated =
                 |name: &str| trusted && m.runtime_visible_annotations.iter().any(|a| a == name);

@@ -8,7 +8,7 @@ use super::{
     client_graph::{self, LinkInputs},
     client_intrinsics,
     client_metadata::{Group, assemble},
-    client_natives, client_process, client_reflection, client_streams,
+    client_natives, client_process, client_reflection, client_streams, client_workers,
     original_replay::ReplaySession,
     system_properties,
     translation_ir::Store,
@@ -98,6 +98,9 @@ fn specs() -> Vec<Spec> {
     }
     for (owner, name, desc, op) in client_streams::SPECS {
         add(client_streams::GROUP, owner, name, desc, 0x10a, Some(op));
+    }
+    for (owner, name, desc, access, op) in client_workers::SPECS {
+        add(client_workers::GROUP, owner, name, desc, access, Some(op));
     }
     for (owner, name, desc, access, op) in client_process::SPECS {
         add(client_process::GROUP, owner, name, desc, access, Some(op));
@@ -193,6 +196,7 @@ impl Services {
         strings: &batch_literals::Summary,
         reflection: Group,
         process: Group,
+        workers: Group,
     ) -> Result<Self> {
         let string = &strings.source_layout;
         let catalog = session.catalog();
@@ -212,6 +216,7 @@ impl Services {
         let mut groups = BTreeMap::new();
         groups.insert(client_reflection::GROUP.into(), reflection);
         groups.insert(client_process::GROUP.into(), process);
+        groups.insert(client_workers::GROUP.into(), workers);
         let props =
             batch_properties::generate(inputs, catalog, string, types, classes, dir, false)?.0;
         let array_type = props.array_type;
@@ -305,6 +310,9 @@ impl Services {
         for folder in keys {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
+            if folder == client_workers::GROUP {
+                client_workers::verify(link, &defs, &refs, &lookup.callbacks)?;
+            }
             if folder == client_process::GROUP {
                 client_process::verify(link, &defs, &refs, &lookup.callbacks)?;
             }
@@ -351,6 +359,15 @@ impl Services {
                 Ok(())
             })?;
             ensure!(expected.next().is_none(), "Missing bootstrap service");
+            if folder == client_workers::GROUP {
+                ensure!(
+                    methods.iter().all(|id| {
+                        let frame = format!("boom_trace_method{id}");
+                        link.defines(&frame) && refs.contains(&frame)
+                    }),
+                    "Incomplete worker native frames"
+                );
+            }
             let expected: BTreeSet<_> = methods
                 .iter()
                 .flat_map(|m| [format!("boom_m{m}"), format!("boom_m{m}_native")])
@@ -407,7 +424,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 90);
+        assert_eq!(specs.len(), 102);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

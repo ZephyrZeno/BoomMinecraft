@@ -206,6 +206,9 @@ impl LinkInputs {
         }
         Ok(methods)
     }
+    pub(super) fn imports(&self, name: &str) -> bool {
+        self.imports.contains(name)
+    }
     pub(super) fn defines(&self, name: &str) -> bool {
         self.defined.contains(name)
     }
