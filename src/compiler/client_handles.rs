@@ -1,6 +1,6 @@
-//! Bind the normal method forms of MethodHandleNatives to the client's
-//! paged declaration table. Resolution publishes a Java ResolvedMethodName,
-//! not a pointer disguised as an oop. Field and intrinsic entries stay separate.
+//! Bind MethodHandleNatives to the client's paged method and field tables.
+//! Methods use ResolvedMethodName tokens. Fields use the declaring Class
+//! mirror and the checked offset encoding shared with typed Unsafe.
 use super::{
     batch_catalog::{Catalog, Header},
     batch_class_bootstrap::Method,
@@ -31,14 +31,15 @@ const RESOLVED: &str = "java/lang/invoke/ResolvedMethodName";
 const LONG: &str = "java/lang/Long";
 const STRING: &str = "java/lang/String";
 const THROWABLE: &str = "java/lang/Throwable";
-const ERRORS: [&str; 5] = [
+const ERRORS: [&str; 6] = [
     "java/lang/NullPointerException",
     "java/lang/InternalError",
     "java/lang/NoSuchMethodError",
     "java/lang/IllegalAccessError",
     "java/lang/IncompatibleClassChangeError",
+    "java/lang/NoSuchFieldError",
 ];
-pub(super) const SUPPORT: [&str; 12] = [
+pub(super) const SUPPORT: [&str; 13] = [
     HANDLE,
     MEMBER,
     METHOD_TYPE,
@@ -51,8 +52,9 @@ pub(super) const SUPPORT: [&str; 12] = [
     ERRORS[2],
     ERRORS[3],
     ERRORS[4],
+    ERRORS[5],
 ];
-pub(super) const SPECS: [Spec; 3] = [
+pub(super) const SPECS: [Spec; 6] = [
     (OWNER, "registerNatives", "()V", 0x10a, 0),
     (
         OWNER,
@@ -68,10 +70,37 @@ pub(super) const SPECS: [Spec; 3] = [
         0x108,
         2,
     ),
+    (
+        OWNER,
+        "objectFieldOffset",
+        "(Ljava/lang/invoke/MemberName;)J",
+        0x108,
+        3,
+    ),
+    (
+        OWNER,
+        "staticFieldOffset",
+        "(Ljava/lang/invoke/MemberName;)J",
+        0x108,
+        4,
+    ),
+    (
+        OWNER,
+        "staticFieldBase",
+        "(Ljava/lang/invoke/MemberName;)Ljava/lang/Object;",
+        0x108,
+        5,
+    ),
 ];
 const POOL: &str = "boom_mhn_bindings_pool";
 const SERVICE: &str = "boom_mhn_bindings_service";
-const EXTERNAL: [&str; 2] = ["boom_client_resolve_method", "boom_client_member_info"];
+const EXTERNAL: [&str; 5] = [
+    "boom_client_resolve_method",
+    "boom_client_member_info",
+    "boom_client_object_field_offset",
+    "boom_client_static_field_offset",
+    "boom_client_static_field_base",
+];
 const HOLDERS: &str = "boom_client_handle_classes";
 const SELECTORS: &str = "boom_client_handle_selectors";
 const SENSITIVE: u32 = 1 << 30;
@@ -90,6 +119,17 @@ fn publish(methods: &[Method]) -> Result<String> {
         "EXTERN AcquireSRWLockShared:PROC\nEXTERN ReleaseSRWLockShared:PROC\nEXTERN AcquireSRWLockExclusive:PROC\nEXTERN ReleaseSRWLockExclusive:PROC\n",
     );
     let n = EXTERNAL.len();
+    ensure!(
+        methods.len() == n + 1
+            && methods
+                .iter()
+                .zip(SPECS)
+                .all(|(m, (_, name, desc, access, op))| m.name == name
+                    && m.descriptor == desc
+                    && m.access == access
+                    && m.operation == op),
+        "Invalid handle registration order"
+    );
     writeln!(asm, "MHRG_NATIVE_COUNT EQU {n}\n.const")?;
     let mut rows = String::new();
     for (m, handler) in methods.iter().skip(1).zip(EXTERNAL) {
@@ -341,6 +381,9 @@ fn kernel(
         [java(c, "java/lang/Object")?, mn, java(c, ENTRY_POINT)?],
         &decls,
     )?;
+    text.push_str(include_str!(
+        "../../native/kernels/client_handle_fields.asm.inc"
+    ));
     let mut code = include_str!("../../native/kernels/client_handles.asm.inc").to_owned();
     for (tag, id) in [
         ("CLASSES", c.nodes.len()),
@@ -451,6 +494,9 @@ pub(super) fn verify(
             "boom_mhn_basic_signature_invoke_basic",
             EXTERNAL[0],
             EXTERNAL[1],
+            EXTERNAL[2],
+            EXTERNAL[3],
+            EXTERNAL[4],
         ]
         .map(str::to_owned),
     );
@@ -508,6 +554,7 @@ pub(super) fn verify(
             HOLDERS,
             SELECTORS,
             "boom_client_method_pages",
+            "boom_java_unsafe_field_pool",
             "boom_trace_enter",
             "boom_trace_leave",
             "boom_class_ensure32",
@@ -573,21 +620,32 @@ mod tests {
     }
 
     #[test]
+    fn registration_refuses_missing_or_misordered_fields() {
+        let mut methods = sample();
+        methods.swap(3, 4);
+        assert!(publish(&methods).is_err());
+        methods.swap(3, 4);
+        methods.pop();
+        assert!(publish(&methods).is_err());
+    }
+
+    #[test]
     fn registration_only_publishes_bound_operations() -> Result<()> {
         let text = publish(&sample())?;
-        assert!(text.contains("MHRG_NATIVE_COUNT EQU 2"));
+        assert!(text.contains("MHRG_NATIVE_COUNT EQU 5"));
         let magic = text
             .lines()
             .find_map(|l| l.strip_prefix(" cmp DWORD PTR [rcx],"))
             .expect("binding pool validation");
         assert!(text.contains(&format!("{POOL} DWORD {magic},1,128,0")));
-        for (id, handler) in [21, 22].into_iter().zip(EXTERNAL) {
+        for (id, handler) in (21..=25).zip(EXTERNAL) {
             let route =
                 format!("OFFSET boom_m{id}_native,OFFSET {handler},OFFSET boom_trace_method{id}");
             assert_eq!(text.matches(&route).count(), 2);
         }
         assert!(!text.contains("OFFSET boom_m20_native,"));
-        assert!(!text.contains("objectFieldOffset"));
+        assert!(text.contains("objectFieldOffset"));
+        assert!(!text.contains("getMembers"));
         Ok(())
     }
 
@@ -609,6 +667,9 @@ mod tests {
             [2, 3, 4],
             &[11, 12, 13, 14, 15],
         )?;
+        asm.push_str(include_str!(
+            "../../native/kernels/client_handle_fields.asm.inc"
+        ));
         let code = include_str!("../../native/kernels/client_handles.asm.inc");
         asm.push_str(&regex::Regex::new("@[A-Z_]+@")?.replace_all(code, "32"));
         let dir = tempfile::tempdir()?;
@@ -621,7 +682,7 @@ mod tests {
         );
         let (defs, refs) =
             crate::assembly_cache::coff_symbols(&fs::read(path.with_extension("obj"))?)?;
-        for i in [20, 21, 22] {
+        for i in 20..=25 {
             assert!(
                 defs.contains(&format!("boom_m{i}_native"))
                     && refs.contains(&format!("boom_trace_method{i}"))
@@ -637,6 +698,7 @@ mod tests {
             refs.contains("boom_client_method_pages")
                 && refs.contains(SELECTORS)
                 && refs.contains(HOLDERS)
+                && refs.contains("boom_java_unsafe_field_pool")
         );
         Ok(())
     }

@@ -748,6 +748,7 @@ pub fn compile(
         &universe,
         &runtime_metadata,
         &string_literals.source_layout,
+        None,
         &output,
         assemble,
     )?;

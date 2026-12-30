@@ -3232,6 +3232,19 @@ fn stack_reorder(op: u8, stack: &[Type]) -> Result<(usize, Vec<usize>)> {
 fn imm(bits: u64) -> String {
     format!("0{bits:016X}h")
 }
+// Unsafe stores and compare/exchange can update just the actual byte or
+// word in a static cell. Ignore its padding when rebuilding a JVM int.
+fn static_load(narrow: u8, wide: bool, name: &str) -> String {
+    let op = match narrow {
+        b'Z' => "movzx eax, BYTE",
+        b'B' => "movsx eax, BYTE",
+        b'C' => "movzx eax, WORD",
+        b'S' => "movsx eax, WORD",
+        _ if wide => "mov rax, QWORD",
+        _ => "mov eax, DWORD",
+    };
+    format!("{op} PTR [{name}]")
+}
 fn memory(offset: usize, wide: bool) -> String {
     format!(
         "{} PTR [rsp+{offset}]",
@@ -5603,11 +5616,10 @@ fn emit_prepared_function(
                             "; volatile acquire load (aligned x86-64 MOV; no hoisting/CSE)".into(),
                         );
                     }
-                    emit(format!(
-                        "mov {}, {} PTR [{name}]",
-                        if field.ty.bits64() { "rax" } else { "eax" },
-                        if field.ty.bits64() { "QWORD" } else { "DWORD" }
-                    ));
+                    emit(static_load(field.narrow, field.ty.bits64(), &name));
+                    if field.narrow == b'Z' {
+                        emit("and eax, 1".into());
+                    }
                     emit(format!("mov {}, rax", stack(depth)));
                 } else {
                     emit(format!("mov rax, {}", stack(depth - 1)));
@@ -6679,6 +6691,23 @@ pub(super) fn linked_dependencies(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn static_load_uses_declared_width_after_partial_stores() {
+        for (tag, op) in [
+            (b'Z', "movzx eax, BYTE"),
+            (b'B', "movsx eax, BYTE"),
+            (b'S', "movsx eax, WORD"),
+            (b'C', "movzx eax, WORD"),
+            (b'I', "mov eax, DWORD"),
+            (b'J', "mov rax, QWORD"),
+        ] {
+            assert_eq!(
+                super::static_load(tag, tag == b'J', "cell"),
+                format!("{op} PTR [cell]")
+            );
+        }
+    }
+
     #[test]
     fn call_results_check_pending_only_in_context32() {
         use super::*;

@@ -1,4 +1,4 @@
-; MethodHandleNatives.resolve and getMemberVMInfo, ordinary Java methods.
+; MethodHandleNatives resolution, VM info and field storage queries.
 ; The immutable owner and selector tables describe this linked image only.
 ; One strong reference per resolved declaration. No VM pointer or slot is
 ; injected into a Java object. GC follows the client's quiescent heap model.
@@ -143,6 +143,22 @@ mh_service PROC PRIVATE FRAME
  mov eax,DWORD PTR [rdi+@FLAGS@]
  mov DWORD PTR [rsp+52],eax
  and eax,0F0F0000h
+ test eax,040000h
+ jz mh_is_method
+ mov ecx,eax
+ and ecx,0F0000h
+ cmp ecx,040000h
+ jne mh_unsupported
+ shr eax,24
+ dec eax
+ cmp eax,3
+ ja mh_unsupported
+ cmp QWORD PTR [rdi+@TOKEN@],0
+ jne mh_unsupported
+ jmp mh_normal
+mh_is_method:
+ cmp DWORD PTR [rsp+48],1
+ ja mh_unsupported
  cmp eax,05010000h
  je mh_normal
  cmp eax,06010000h
@@ -166,8 +182,11 @@ mh_normal:
  jne mh_stop
  cmp eax,@CLASSES@
  jae mh_unsupported
+ test DWORD PTR [rsp+52],040000h
+ jnz mh_class_key
  cmp eax,@VAR_HANDLE@
  je mh_unsupported
+mh_class_key:
  mov DWORD PTR [rsp+56],eax
  mov DWORD PTR [rsp+60],-1
  cmp DWORD PTR [rsp+48],0
@@ -187,6 +206,20 @@ mh_signature:
  mov rdx,QWORD PTR [rdi+@SIGNATURE@]
  test rdx,rdx
  jz mh_nothing
+ test DWORD PTR [rsp+52],040000h
+ jz mh_method_type
+ ; A field's type is a Class, not a MethodType.
+ mov r8,rdx
+ mov rcx,rbx
+ lea rdx,boom_java_class_pool
+ call boom_java_class_typeid
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ cmp eax,@CAPACITY@
+ jae mh_bad
+ mov DWORD PTR [rsp+64],eax
+ jmp mh_name
+mh_method_type:
  mov r8d,@TYPE@
  call mh_check
  test rax,rax
@@ -256,6 +289,8 @@ mh_name:
  mov DWORD PTR [rsp+144],0
  mov DWORD PTR [rsp+148],0
  mov r14d,DWORD PTR [rsp+56]
+ test DWORD PTR [rsp+52],040000h
+ jnz mh_owner
  cmp r14d,@HANDLE@
  jne mh_owner
  ; These declarations are package-private in java.base. Calls made by
@@ -302,6 +337,8 @@ mh_owner:
  shl rax,5
  lea r12,boom_client_handle_classes
  add r12,rax
+ test DWORD PTR [rsp+52],040000h
+ jnz mh_field_scan
  mov ecx,DWORD PTR [r12+24]
  or DWORD PTR [rsp+144],ecx
  test DWORD PTR [r12+4],200h
@@ -357,10 +394,43 @@ mh_parent:
  jne mh_unsupported
  mov r15d,2
  jmp mh_lookup_error
+mh_field_scan:
+ mov ecx,r14d
+ lea rdx,[rsp+64]
+ call mh_field_lookup
+ cmp rax,-1
+ je mh_bad
+ cmp rax,1
+ je mh_unsupported
+ test rax,rax
+ jnz mh_field_found
+ ; Interface fields take precedence over inherited class fields.
+ ; Leave an unsearched interface hierarchy unresolved.
+ cmp DWORD PTR [r12+24],0
+ jne mh_unsupported
+ test DWORD PTR [r12+4],200h
+ jnz mh_field_missing
+ mov r14d,DWORD PTR [r12]
+ cmp r14d,-1
+ jne mh_owner
+mh_field_missing:
+ mov r15d,5
+ jmp mh_lookup_error
+mh_field_found:
+ mov r13,rax
+ movzx r15d,WORD PTR [r13+8]
+ cmp DWORD PTR [rsp+48],0
+ jne mh_field_kind
+ cmp DWORD PTR [rsp+60],-1
+ jne mh_access
+ cmp DWORD PTR [rsi+16],-1
+ jne mh_denied
+ jmp mh_field_kind
 mh_found:
- ; A directly declared private method is visible within its validated
- ; nest. Protected access additionally admits callers in a subclass.
  movzx r15d,WORD PTR [r13+4]
+mh_access:
+ ; Private members require the declaring class or its validated nest.
+ ; Protected access additionally admits callers in a subclass.
  mov eax,DWORD PTR [rsp+60]
  cmp eax,-1
  je mh_kind
@@ -411,6 +481,8 @@ mh_loader:
  cmp eax,DWORD PTR [r12+28]
  jne mh_unsupported
 mh_kind:
+ test DWORD PTR [rsp+52],040000h
+ jnz mh_field_kind
  movzx ecx,WORD PTR [r13+6]
  cmp ecx,DWORD PTR [r12+20]
  jae mh_bad
@@ -515,6 +587,82 @@ mh_publish:
 mh_result:
  mov rax,rdi
  jmp mh_success
+mh_field_kind:
+ ; Field reference kinds 1/3 are instance and 2/4 are static. Preserve
+ ; get versus put while replacing symbolic modifiers with declared ones.
+ mov eax,DWORD PTR [rsp+52]
+ and eax,0F000000h
+ and r15d,050DFh
+ or r15d,eax
+ or r15d,040000h
+ test r15d,8
+ jz mh_field_instance
+ test eax,01000000h
+ jnz mh_wrong_kind
+ cmp QWORD PTR [r13+40],0
+ je mh_unsupported
+ cmp QWORD PTR [r13+32],0
+ jne mh_bad
+ jmp mh_field_operation
+mh_field_instance:
+ test eax,01000000h
+ jz mh_wrong_kind
+ cmp QWORD PTR [r13+40],0
+ jne mh_bad
+mh_field_operation:
+ cmp DWORD PTR [rsp+48],0
+ jne mh_field_query
+ ; Loading the mirror must not initialize the field's declaring class.
+ mov rcx,rbx
+ lea rdx,boom_java_class_pool
+ mov r8d,r14d
+ call boom_java_class_load
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ test rax,rax
+ jz mh_bad
+ mov QWORD PTR [rdi+@CLASS@],rax
+ mov DWORD PTR [rdi+@FLAGS@],r15d
+ jmp mh_result
+mh_field_query:
+ ; Verify every query against the resolved owner, name, type and flags.
+ cmp r14d,DWORD PTR [rsp+56]
+ jne mh_unsupported
+ cmp r15d,DWORD PTR [rsp+52]
+ jne mh_unsupported
+ mov ecx,DWORD PTR [rsp+48]
+ mov eax,DWORD PTR [r13+48]
+ inc eax
+ cmp eax,0FFFFFFh
+ ja mh_bad
+ shl eax,8
+ or eax,80h
+ test r15d,8
+ jz mh_field_object
+ cmp ecx,2
+ je mh_unsupported
+ cmp ecx,4
+ je mh_field_base
+ lea rdx,boom_java_unsafe_field_pool
+ or rax,QWORD PTR [rdx+112]
+ jmp mh_field_offset
+mh_field_base:
+ mov rax,QWORD PTR [rdi+@CLASS@]
+ jmp mh_success
+mh_field_object:
+ cmp ecx,2
+ ja mh_unsupported
+ ; DirectMethodHandle.Accessor stores an int, widened by i2l. Only
+ ; offsets representable in that form may reach an instance address map.
+ test eax,eax
+ js mh_unsupported
+ cmp QWORD PTR [r13+32],0
+ je mh_unsupported
+mh_field_offset:
+ cmp ecx,1
+ jne mh_success
+ mov QWORD PTR [rsp+112],rax
+ jmp mh_box_info
 mh_existing:
  cmp QWORD PTR [rcx],rax
  jne mh_unsupported
@@ -526,8 +674,9 @@ mh_existing:
  jnz mh_unsupported
  cmp DWORD PTR [rsp+48],0
  je mh_result
- ; Return a fresh Object[] and boxed Long. No Java callbacks after
- ; allocation; the canonical token stays rooted throughout the query.
+mh_box_info:
+ ; Return a fresh Object[] and boxed Long. Field offsets pair with
+ ; the declaring mirror and method selectors pair with the MemberName.
  lea rcx,boom_class@LONG@
  mov rdx,rbx
  call boom_class_ensure32
@@ -556,7 +705,12 @@ mh_existing:
  mov rdx,QWORD PTR [rsp+112]
  mov QWORD PTR [rax+@LONG_VALUE@],rdx
  mov QWORD PTR [r14],rax
- mov QWORD PTR [r14+8],rdi
+ mov rdx,rdi
+ test DWORD PTR [rsp+52],040000h
+ jz mh_info_target
+ mov rdx,QWORD PTR [rdi+@CLASS@]
+mh_info_target:
+ mov QWORD PTR [r14+8],rdx
  mov rax,r14
 mh_success:
  mov rdx,QWORD PTR [rsp+136]

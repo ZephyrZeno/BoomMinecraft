@@ -2,9 +2,11 @@
 ; UFMP128: magic/ABI0/4,typeCount8,fieldCount12,heapCell16,ClassPool24,
 ; RuntimeMap32,UnsafeLayout40,UnsafeBootstrap48,StringLayout56,names64,
 ; classRanges72,fieldPages80,nameUnits88,pageCount92,valueOff96,coderOff100,
-; UnsafeId104,recordBytes108,cookieTag112,reserved120. Pages hold 1024 rows.
+; UnsafeId104,recordBytes108,cookieTag112,clientMarker120 (zero before ABI3). Pages hold 1024 rows.
 ; Field64: class0,index4,access8,kind12,nameOffset16,nameLen20,width24,
-; flags28(ref1/static2),addressFunction32,reserved40,id48,reserved52/56.
+; flags28(ref1/static2),addressFunction32,staticCell40,id48,typePlusOne52,zero56.
+; ABI3 retains ABI2 cookies. Only a tagged static offset with the declaring
+; Class mirror may reach a relocated cell. ABI1/2 reserve bytes 40 and 52.
 ; ABI1 cookies are UFLD:globalID+1. ABI2 uses UFL2:((globalID+1)<<8)|80h.
 ; Each ABI2 field has its own virtual byte slot, independent of its position
 ; in a receiver. Original JDK byte/short CAS may align that slot to a DWORD;
@@ -34,7 +36,7 @@ uf_pool_valid PROC
  jne uf_pool_done
  mov ecx,DWORD PTR [r13+4]
  dec ecx
- cmp ecx,1
+ cmp ecx,2
  ja uf_pool_done
  mov ecx,DWORD PTR [r13+8]
  dec ecx
@@ -61,7 +63,12 @@ uf_pool_valid PROC
 uf_pool_tag_ready:
  cmp QWORD PTR [r13+112],r10
  jne uf_pool_done
- cmp QWORD PTR [r13+120],0
+ xor ecx,ecx
+ cmp DWORD PTR [r13+4],3
+ jne uf_pool_marker
+ mov ecx,053464C44h
+uf_pool_marker:
+ cmp QWORD PTR [r13+120],rcx
  jne uf_pool_done
  mov ecx,16
 uf_pool_pointers:
@@ -137,10 +144,28 @@ uf_record PROC
  add r10,rcx
  cmp DWORD PTR [r10+48],r9d
  jne uf_record_bad
+ cmp DWORD PTR [r13+4],3
+ je uf_client_record
  cmp QWORD PTR [r10+40],0
  jne uf_record_bad
  cmp DWORD PTR [r10+52],0
  jne uf_record_bad
+ jmp uf_record_tail
+uf_client_record:
+ mov eax,DWORD PTR [r10+52]
+ cmp eax,DWORD PTR [r13+8]
+ ja uf_record_bad
+ test DWORD PTR [r10+8],8
+ jz uf_instance_record
+ cmp QWORD PTR [r10+32],0
+ jne uf_record_bad
+ test QWORD PTR [r10+40],7
+ jnz uf_record_bad
+ jmp uf_record_tail
+uf_instance_record:
+ cmp QWORD PTR [r10+40],0
+ jne uf_record_bad
+uf_record_tail:
  cmp QWORD PTR [r10+56],0
  jne uf_record_bad
  mov eax,DWORD PTR [r10]
@@ -386,7 +411,7 @@ uf_int_instance_cookie PROC FRAME
  .allocstack 40
  .endprolog
  cmp DWORD PTR [r13+4],2
- jne uf_int_cookie_no
+ jb uf_int_cookie_no
  movsxd r10,eax
  cmp rax,r10
  jne uf_int_cookie_no
@@ -414,7 +439,7 @@ uf_int_cookie_done:
 uf_int_instance_cookie ENDP
 
 ; address(Context32 RCX,pool RDX,object R8,cookie R9) -> checked address.
-; No static/base/off-heap/array address is silently accepted by this helper.
+; The two domains use different base validation. No off-heap or array address.
 boom_java_unsafe_field_address PROC FRAME
  push rbx
  .pushreg rbx
@@ -472,7 +497,7 @@ ufa_decode_id:
  test rax,rax
  jz ufa_bad
  test DWORD PTR [rax+28],2
- jnz ufa_unbound
+ jnz ufa_static
  mov rdi,QWORD PTR [rax+32]
  test rdi,rdi
  jz ufa_unbound
@@ -485,6 +510,26 @@ ufa_decode_id:
  mov rcx,rsi
  mov rdx,rbx
  call rdi
+ jmp ufa_done
+ufa_static:
+ cmp DWORD PTR [r13+4],3
+ jne ufa_unbound
+ ; Never turn an int-projected instance offset into a static one.
+ xor rdi,QWORD PTR [r13+112]
+ shr rdi,32
+ jnz ufa_bad
+ mov rdi,rax
+ cmp QWORD PTR [rdi+40],0
+ je ufa_unbound
+ mov rcx,rbx
+ mov rdx,QWORD PTR [r13+24]
+ mov r8,rsi
+ call boom_java_class_typeid
+ cmp DWORD PTR [rbx],0
+ jne ufa_zero
+ cmp eax,DWORD PTR [rdi]
+ jne ufa_bad
+ mov rax,QWORD PTR [rdi+40]
  jmp ufa_done
 ufa_unbound:
  mov DWORD PTR [rbx],20
@@ -509,7 +554,7 @@ boom_java_unsafe_field_address ENDP
 ; op=(action<<4)|kind, kind 1..9 uses Field64 kinds. actions: plain get0,
 ; put1, volatile get2, put3, compareAndSet4, compareAndExchange5 (I/J/ref only).
 ; argv: Unsafe receiver, object/array, field cookie/array byte offset, value or
-; expected, desired. Null base/off-heap and static cookies stay unprovided.
+; expected, desired. ABI3 also carries relocated static storage.
 ; No GC can run concurrently: the current collector contract is quiescence.
 boom_java_unsafe_memory PROC FRAME
  push rbx
@@ -626,6 +671,8 @@ um_decode_id:
  call uf_record
  test rax,rax
  jz um_bad
+ cmp DWORD PTR [r13+4],3
+ je um_virtual_field
  test DWORD PTR [rax+28],2
  jnz um_unbound
  cmp DWORD PTR [r13+4],2

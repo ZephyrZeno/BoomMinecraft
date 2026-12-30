@@ -84,6 +84,15 @@ pub(super) fn array_component(
     text: &str,
 ) -> Result<usize> {
     let component = text.strip_prefix('[').context("Missing array prefix")?;
+    descriptor_id(catalog, universe, loader, component)
+}
+
+pub(super) fn descriptor_id(
+    catalog: &Catalog,
+    universe: &Universe,
+    loader: &str,
+    component: &str,
+) -> Result<usize> {
     if component.starts_with('[') {
         return universe.array_id(catalog, loader, &JavaType::field(component)?);
     }

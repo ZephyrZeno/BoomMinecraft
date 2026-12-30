@@ -24,6 +24,69 @@ use std::{
 };
 use zip::ZipArchive;
 
+// Cross-check the client-only static relocations against the normal class
+// state definitions. The provider cannot introduce a second storage location.
+fn verify_field_cells(
+    index: &mut ZipArchive<Cursor<Vec<u8>>>,
+    link: &LinkInputs,
+    defs: &BTreeSet<String>,
+    refs: &BTreeSet<String>,
+) -> Result<()> {
+    #[derive(Deserialize)]
+    struct FieldCell {
+        id: usize,
+        class_id: usize,
+        field_index: usize,
+        access: u16,
+        address_map: Option<usize>,
+        static_cell: Option<String>,
+    }
+    let mut cells = BTreeSet::new();
+    let mut id = 0;
+    client_calls::rows(index, "fields.jsonl", |row: FieldCell| {
+        ensure!(row.id == id, "Reordered field declarations");
+        id += 1;
+        if row.access & 8 == 0 {
+            ensure!(
+                row.static_cell.is_none(),
+                "Instance field aliases static storage"
+            );
+            return Ok(());
+        }
+        let symbol = format!("boom_s{}_{}", row.class_id, row.field_index);
+        ensure!(
+            row.address_map.is_none() && row.static_cell.is_some() == link.defines(&symbol),
+            "Static field storage differs"
+        );
+        if let Some(actual) = row.static_cell {
+            ensure!(
+                actual == symbol && cells.insert(actual),
+                "Incorrect static field relocation"
+            );
+        }
+        Ok(())
+    })?;
+    let actual: BTreeSet<_> = refs
+        .iter()
+        .filter(|s| {
+            s.strip_prefix("boom_s")
+                .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .cloned()
+        .collect();
+    ensure!(
+        defs.contains("boom_java_unsafe_field_pool"),
+        "Missing field pool in the unsafe-fields group"
+    );
+    ensure!(
+        !cells.is_empty() && actual == cells,
+        "Static field import set differs (expected {}, found {})",
+        cells.len(),
+        actual.len()
+    );
+    Ok(())
+}
+
 const SYSTEM: &str = "java/lang/System";
 const STRING: &str = "java/lang/String";
 const UNSAFE: &str = "jdk/internal/misc/Unsafe";
@@ -327,8 +390,16 @@ impl Services {
         );
         group!(
             "unsafe-fields",
-            batch_unsafe_fields::generate(catalog, session.universe(), types, string, dir, false)?
-                .0
+            batch_unsafe_fields::generate(
+                catalog,
+                session.universe(),
+                types,
+                string,
+                Some(classes),
+                dir,
+                false
+            )?
+            .0
         );
         group!(
             "unsafe-memory",
@@ -432,6 +503,9 @@ impl Services {
             }
             if folder == "class-lookup" {
                 lookup.verify_map(&mut z, link)?;
+            }
+            if folder == "unsafe-fields" {
+                verify_field_cells(&mut z, link, &defs, &refs)?;
             }
             let mut expected = specs.iter().filter(|s| s.group == folder);
             let mut methods = Ids::new();
@@ -555,6 +629,28 @@ impl Services {
 mod tests {
     use super::*;
     #[test]
+    fn field_pool_is_local_but_static_cells_come_from_class_state() -> Result<()> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("fields.jsonl", zip::write::SimpleFileOptions::default())?;
+        zip.write_all(
+            br#"{"id":0,"class_id":7,"field_index":4,"access":8,"static_cell":"boom_s7_4"}"#,
+        )?;
+        let mut index = ZipArchive::new(zip.finish()?)?;
+        let mut link = LinkInputs::default();
+        let pool = BTreeSet::from(["boom_java_unsafe_field_pool".to_owned()]);
+        let cells = BTreeSet::from(["boom_s7_4".to_owned()]);
+        let empty = BTreeSet::new();
+        assert!(verify_field_cells(&mut index, &link, &pool, &cells).is_err());
+        link.extend(cells.clone(), empty.clone())?;
+        verify_field_cells(&mut index, &link, &pool, &cells)?;
+        assert!(verify_field_cells(&mut index, &link, &pool, &empty).is_err());
+        link.extend(pool.clone(), empty.clone())?;
+        assert!(verify_field_cells(&mut index, &link, &empty, &cells).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn bootstrap_natives_are_unique_and_keep_raw_slots() {
         let specs = specs();
         let keys: BTreeSet<_> = specs
@@ -562,7 +658,20 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 149);
+        assert_eq!(specs.len(), 152);
+        let fields: Vec<_> = specs
+            .iter()
+            .filter(|s| s.group == client_handles::GROUP && s.operation >= Some(3))
+            .map(|s| (s.name.as_str(), s.operation))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("objectFieldOffset", Some(3)),
+                ("staticFieldOffset", Some(4)),
+                ("staticFieldBase", Some(5)),
+            ]
+        );
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

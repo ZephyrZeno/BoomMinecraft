@@ -3,6 +3,7 @@
 use super::{
     batch_catalog::Catalog,
     batch_class_bootstrap::{Method, native_adapter},
+    batch_class_state,
     batch_compile::{ASSEMBLY_BODY_BUDGET, AssemblyBodies, AssemblyUnit, Symbols, write_unit},
     batch_literals::StringShape,
     batch_metadata,
@@ -23,6 +24,7 @@ use std::{
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 pub const FIELD_ABI: u32 = 2;
+pub const CLIENT_FIELD_ABI: u32 = 3;
 pub const COOKIE_TAG: u64 = 0x55464c3200000000;
 pub const PAGE_FIELDS: usize = 1024;
 const OWNER: &str = "jdk/internal/misc/Unsafe";
@@ -42,6 +44,10 @@ pub struct Field {
     pub name_offset: usize,
     pub name_units: usize,
     pub address_map: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_id: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub static_cell: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -123,11 +129,75 @@ fn field_kind(descriptor: &str) -> Result<u32> {
     })
 }
 
+// Only the client image shares its original getstatic/putstatic cells
+// with MethodHandleNatives. Other emitters keep the existing UFMP ABI.
+fn class_storage(
+    catalog: &Catalog,
+    states: &batch_class_state::Summary,
+) -> Result<BTreeSet<usize>> {
+    #[derive(serde::Deserialize)]
+    struct State {
+        class_id: usize,
+        source_sha256: String,
+        assembly_unit: Option<usize>,
+    }
+    let mut bundle = ZipArchive::new(fs::File::open(&states.index.path)?)?;
+    let mut ids = BTreeSet::new();
+    for line in BufReader::new(bundle.by_name("classes.jsonl")?).lines() {
+        let row: State = serde_json::from_str(&line?)?;
+        if let Some(unit) = row.assembly_unit {
+            ensure!(
+                unit < states.units.len()
+                    && row.class_id < catalog.nodes.len()
+                    && catalog.nodes[row.class_id].origin.sha256 == row.source_sha256
+                    && ids.insert(row.class_id),
+                "Invalid field storage owner"
+            );
+        }
+    }
+    ensure!(
+        ids.len() == states.provided_classes,
+        "Static field owner count differs"
+    );
+    Ok(ids)
+}
+
+fn render_field(text: &mut String, row: &Field) -> Result<()> {
+    let map = row
+        .address_map
+        .map_or_else(|| "0".into(), |id| format!("OFFSET boom_field_map{id}"));
+    let cell = row
+        .static_cell
+        .as_ref()
+        .map_or_else(|| "0".into(), |s| format!("OFFSET {s}"));
+    let flags = u32::from(row.reference) | if row.access & 8 != 0 { 2 } else { 0 };
+    ensure!(
+        row.static_cell.is_none() || (flags & 2 != 0 && row.address_map.is_none()),
+        "Static storage cannot alias an instance field"
+    );
+    // A zero type word is unresolved. Class ID zero remains representable.
+    let ty = row.type_id.map_or(0, |id| id + 1);
+    writeln!(
+        text,
+        " DWORD {},{},{},{}\n DWORD {},{},{},{flags}\n QWORD {map},{cell}\n DWORD {},{ty}\n QWORD 0",
+        row.class_id,
+        row.field_index,
+        row.access,
+        row.kind,
+        row.name_offset,
+        row.name_units,
+        row.storage_bytes,
+        row.id
+    )?;
+    Ok(())
+}
+
 pub(super) fn generate(
     catalog: &Catalog,
     universe: &Universe,
     metadata: &batch_metadata::Summary,
     string: &StringShape,
+    client: Option<&batch_class_state::Summary>,
     output: &Path,
     assemble: bool,
 ) -> Result<(Summary, BTreeSet<usize>)> {
@@ -174,6 +244,18 @@ pub(super) fn generate(
         !arena.is_empty() && arena.len() <= 0x1000000,
         "Unsafe field-name budget exceeded"
     );
+    let storage = client.map(|s| class_storage(catalog, s)).transpose()?;
+    let (abi, marker) = if storage.is_some() {
+        (CLIENT_FIELD_ABI, "053464C44h")
+    } else {
+        (FIELD_ABI, "0")
+    };
+    let omitted: BTreeSet<_> = metadata
+        .omitted_classes
+        .iter()
+        .chain(&metadata.omitted_arrays)
+        .copied()
+        .collect();
     let mut fields = vec![];
     let mut ranges = vec![(0_usize, 0_usize); metadata.type_capacity];
     for node in &catalog.nodes {
@@ -190,7 +272,26 @@ pub(super) fn generate(
             );
             let id = fields.len();
             let kind = field_kind(&field.descriptor)?;
+            let type_id = storage.as_ref().and_then(|_| {
+                batch_metadata::descriptor_id(
+                    catalog,
+                    universe,
+                    &node.key.loader,
+                    &field.descriptor,
+                )
+                .ok()
+                .filter(|id| !omitted.contains(id))
+            });
+            ensure!(
+                type_id.is_none_or(|i| i < metadata.type_capacity),
+                "Invalid field type ID"
+            );
+            let static_cell = (field.access & 8 != 0
+                && storage.as_ref().is_some_and(|s| s.contains(&node.id)))
+            .then(|| format!("boom_s{}_{index}", node.id));
             fields.push(Field {
+                type_id,
+                static_cell,
                 id,
                 class_id: node.id,
                 class_sha256: node.origin.sha256.clone(),
@@ -211,6 +312,12 @@ pub(super) fn generate(
         !fields.is_empty() && fields.len() == metadata.field_capacity && fields.len() <= 0xffffff,
         "Source field capacity differs"
     );
+    if let Some(states) = client {
+        ensure!(
+            fields.iter().filter(|f| f.static_cell.is_some()).count() == states.static_fields,
+            "Incomplete static field storage"
+        );
+    }
     let pages = fields.len().div_ceil(PAGE_FIELDS);
     let mut bodies = AssemblyBodies::new(ASSEMBLY_BODY_BUDGET);
     let mut text = String::from(
@@ -246,27 +353,12 @@ pub(super) fn generate(
             ".const\nALIGN 8\nPUBLIC boom_java_unsafe_field_page{page}\nboom_java_unsafe_field_page{page} LABEL BYTE\n"
         );
         for row in rows {
-            let map = row
-                .address_map
-                .map_or_else(|| "0".into(), |id| format!("OFFSET boom_field_map{id}"));
-            let flags = u32::from(row.reference) | if row.access & 8 != 0 { 2 } else { 0 };
-            writeln!(
-                text,
-                " DWORD {},{},{},{}\n DWORD {},{},{},{flags}\n QWORD {map},0\n DWORD {},0\n QWORD 0",
-                row.class_id,
-                row.field_index,
-                row.access,
-                row.kind,
-                row.name_offset,
-                row.name_units,
-                row.storage_bytes,
-                row.id
-            )?;
+            render_field(&mut text, row)?;
         }
         bodies.push(&text);
     }
     let pool = format!(
-        ".const\nALIGN 8\nPUBLIC boom_java_unsafe_field_pool\nboom_java_unsafe_field_pool DWORD 055464D50h,{FIELD_ABI},{},{}\n QWORD OFFSET boom_heap_ptr,OFFSET boom_java_class_pool,OFFSET boom_runtime_type_map,OFFSET boom_layout{class_id}\n QWORD OFFSET boom_java_unsafe_pool,OFFSET boom_layout{}\n QWORD OFFSET boom_java_unsafe_field_names,OFFSET boom_java_unsafe_field_ranges,OFFSET boom_java_unsafe_field_pages\n DWORD {},{pages},{},{},{class_id},64\n QWORD 0{COOKIE_TAG:016X}h,0\n",
+        ".const\nALIGN 8\nPUBLIC boom_java_unsafe_field_pool\nboom_java_unsafe_field_pool DWORD 055464D50h,{abi},{},{}\n QWORD OFFSET boom_heap_ptr,OFFSET boom_java_class_pool,OFFSET boom_runtime_type_map,OFFSET boom_layout{class_id}\n QWORD OFFSET boom_java_unsafe_pool,OFFSET boom_layout{}\n QWORD OFFSET boom_java_unsafe_field_names,OFFSET boom_java_unsafe_field_ranges,OFFSET boom_java_unsafe_field_pages\n DWORD {},{pages},{},{},{class_id},64\n QWORD 0{COOKIE_TAG:016X}h,{marker}\n",
         metadata.type_capacity,
         fields.len(),
         string.class_id,
@@ -338,7 +430,7 @@ pub(super) fn generate(
     .collect::<Result<_>>()?;
     let instance_fields = fields.iter().filter(|f| f.access & 8 == 0).count();
     let summary = Summary {
-        abi: FIELD_ABI,
+        abi,
         context_bytes: 32,
         pool_bytes: 128,
         record_bytes: 64,
@@ -373,4 +465,45 @@ pub(super) fn generate(
         game_started: false,
     };
     Ok((summary, methods.iter().map(|m| m.method).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_row_separates_static_cells_from_instance_address_maps() -> Result<()> {
+        let mut row = Field {
+            id: 12,
+            class_id: 3,
+            class_sha256: String::new(),
+            field_index: 2,
+            name: "ref".into(),
+            descriptor: "Ljava/lang/Object;".into(),
+            access: 8,
+            kind: 9,
+            storage_bytes: 8,
+            reference: true,
+            name_offset: 0,
+            name_units: 3,
+            address_map: None,
+            static_cell: Some("boom_s3_2".into()),
+            type_id: Some(0),
+        };
+        let mut text = String::new();
+        render_field(&mut text, &row)?;
+        assert!(text.contains("QWORD 0,OFFSET boom_s3_2\n DWORD 12,1\n"));
+        row.address_map = Some(12);
+        assert!(render_field(&mut String::new(), &row).is_err());
+        row.access = 0;
+        row.address_map = None;
+        assert!(render_field(&mut String::new(), &row).is_err());
+        row.static_cell = None;
+        row.type_id = None;
+        row.address_map = Some(12);
+        text.clear();
+        render_field(&mut text, &row)?;
+        assert!(text.contains("QWORD OFFSET boom_field_map12,0\n DWORD 12,0\n"));
+        Ok(())
+    }
 }
