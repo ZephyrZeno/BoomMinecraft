@@ -21,22 +21,24 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+pub(super) const SPECS: [(&str, &str, &str, u32); 2] = [
+    (
+        "java/lang/Class",
+        "forName0",
+        "(Ljava/lang/String;ZLjava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/Class;",
+        0,
+    ),
+    (
+        "java/lang/ClassLoader",
+        "findBootstrapClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;",
+        1,
+    ),
+];
+
 pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
     let mut out = vec![];
-    for (owner, name, desc, operation) in [
-        (
-            "java/lang/Class",
-            "forName0",
-            "(Ljava/lang/String;ZLjava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/Class;",
-            0,
-        ),
-        (
-            "java/lang/ClassLoader",
-            "findBootstrapClass",
-            "(Ljava/lang/String;)Ljava/lang/Class;",
-            1,
-        ),
-    ] {
+    for (owner, name, desc, operation) in SPECS {
         let class_id = catalog.lookup("bootstrap", owner)?;
         let c = &catalog.nodes[class_id];
         ensure!(

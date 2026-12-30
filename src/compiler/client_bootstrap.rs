@@ -1,0 +1,360 @@
+//! Original java.base entries called by the assembly process, including methods
+//! that have no Java caller. Keep their Java bodies in the normal dependency
+//! graph and only bind exact native declarations to the existing MASM services.
+use super::{
+    batch_bitcasts, batch_class_bootstrap, batch_class_lookup, batch_class_state, batch_literals,
+    batch_metadata, batch_properties, batch_runtime_resources, batch_string_intern,
+    batch_unsafe_fields, batch_unsafe_memory, batch_vm, client_calls,
+    client_graph::{self, LinkInputs},
+    client_metadata::{Group, assemble},
+    client_natives,
+    original_replay::ReplaySession,
+    system_properties,
+    translation_ir::Store,
+};
+use crate::{bytecode::ClassArchives, lock::InputLock};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Cursor,
+    path::Path,
+};
+use zip::ZipArchive;
+
+const SYSTEM: &str = "java/lang/System";
+const STRING: &str = "java/lang/String";
+const UNSAFE: &str = "jdk/internal/misc/Unsafe";
+const CLASS: &str = "java/lang/Class";
+const PHASES: [(&str, &str); 3] = [
+    ("initPhase1", "()V"),
+    ("initPhase2", "(ZZ)I"),
+    ("initPhase3", "()V"),
+];
+
+pub(super) fn phases(store: &Store, system: usize) -> Result<[usize; 3]> {
+    let header = client_natives::owner(store, system, SYSTEM)?;
+    let mut ids = [0; 3];
+    for (i, (name, descriptor)) in PHASES.iter().enumerate() {
+        let mut found = header
+            .methods
+            .iter()
+            .filter(|m| m.name == *name && m.descriptor == *descriptor);
+        let m = found
+            .next()
+            .context("Missing System initialization phase")?;
+        ensure!(
+            found.next().is_none() && m.access == 0xa && m.code_sha256.is_some(),
+            "Changed System initialization contract"
+        );
+        ids[i] = m.id;
+    }
+    Ok(ids)
+}
+
+type Ids = BTreeSet<usize>;
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Services {
+    pub array_type: usize,
+    owners: BTreeMap<String, usize>,
+    groups: BTreeMap<String, Group>,
+}
+
+struct Spec {
+    group: &'static str,
+    owner: &'static str,
+    name: String,
+    descriptor: String,
+    access: u16,
+    operation: Option<u32>,
+}
+
+fn specs() -> Vec<Spec> {
+    let mut result = vec![];
+    let mut add = |group, owner, name: &str, descriptor: &str, access, operation| {
+        result.push(Spec {
+            group,
+            owner,
+            name: name.into(),
+            descriptor: descriptor.into(),
+            access,
+            operation,
+        })
+    };
+    for (group, owner, list) in [
+        ("class-bootstrap", CLASS, &batch_class_bootstrap::SPECS[..]),
+        (
+            "runtime-resources",
+            batch_runtime_resources::OWNER,
+            &batch_runtime_resources::SPECS[..],
+        ),
+        ("vm-registration", batch_vm::OWNER, &batch_vm::SPECS[..]),
+    ] {
+        for &(name, desc, access, op) in list {
+            add(group, owner, name, desc, access, Some(op));
+        }
+    }
+    for (owner, name, desc, op) in batch_class_lookup::SPECS {
+        add("class-lookup", owner, name, desc, 0x10a, Some(op));
+    }
+    for (owner, name, desc, op) in batch_bitcasts::SPECS {
+        add("bitcasts", owner, name, desc, 0x109, Some(op));
+    }
+    add(
+        "string-intern",
+        STRING,
+        "intern",
+        "()Ljava/lang/String;",
+        0x101,
+        None,
+    );
+    for (op, name) in ["platformProperties", "vmProperties"]
+        .into_iter()
+        .enumerate()
+    {
+        add(
+            "properties",
+            system_properties::OWNER,
+            name,
+            system_properties::DESCRIPTOR,
+            0x10a,
+            Some(op as u32),
+        );
+    }
+    add(
+        "unsafe-fields",
+        UNSAFE,
+        "objectFieldOffset1",
+        "(Ljava/lang/Class;Ljava/lang/String;)J",
+        0x102,
+        Some(0),
+    );
+    for (name, desc, access, op) in batch_unsafe_memory::specs() {
+        add("unsafe-memory", UNSAFE, &name, &desc, access, Some(op));
+    }
+    result
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    method: usize,
+    class_id: usize,
+    class_sha256: String,
+    name: String,
+    descriptor: String,
+    access: u16,
+    operation: Option<u32>,
+    assembly_unit: usize,
+}
+
+impl Services {
+    pub(super) fn add_owners(session: &ReplaySession<'_>, wanted: &mut Ids) -> Result<()> {
+        for spec in specs() {
+            wanted.insert(session.catalog().lookup("bootstrap", spec.owner)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn build(
+        session: &ReplaySession<'_>,
+        inputs: &InputLock,
+        dir: &Path,
+        types: &batch_metadata::Summary,
+        classes: &batch_class_state::Summary,
+        strings: &batch_literals::Summary,
+    ) -> Result<Self> {
+        let string = &strings.source_layout;
+        let catalog = session.catalog();
+        let mut selected = Ids::new();
+        Self::add_owners(session, &mut selected)?;
+        let mut owners = BTreeMap::new();
+        session.visit_classes(&selected, &ClassArchives::default(), |c, _| {
+            ensure!(
+                c.origin.loader == "bootstrap"
+                    && c.origin.source_id == "jdk:java.base"
+                    && c.origin.generated.is_none(),
+                "Invalid VM service owner"
+            );
+            owners.insert(c.name.clone(), c.class_id);
+            Ok(())
+        })?;
+        let mut groups = BTreeMap::new();
+        let props =
+            batch_properties::generate(inputs, catalog, string, types, classes, dir, false)?.0;
+        let array_type = props.array_type;
+        // Every module produces a methods.jsonl index and independent COFF units.
+        // Do not pass through the native entry IDs returned by the emitter:
+        // replay below derives them again from the locked class headers.
+        macro_rules! group {
+            ($folder:literal, $summary:expr) => {{
+                let s = $summary;
+                let g = assemble(&dir.join($folder), s.index.digest, s.units)?;
+                groups.insert($folder.into(), g);
+            }};
+        }
+        group!("properties", props);
+        group!(
+            "class-lookup",
+            batch_class_lookup::generate(catalog, types, classes, strings, dir, false)?.0
+        );
+        group!(
+            "class-bootstrap",
+            batch_class_bootstrap::generate(catalog, types, dir, false)?.0
+        );
+        group!(
+            "runtime-resources",
+            batch_runtime_resources::generate(catalog, dir, false)?.0
+        );
+        group!("bitcasts", batch_bitcasts::generate(catalog, dir, false)?.0);
+        group!(
+            "vm-registration",
+            batch_vm::generate(catalog, dir, false)?.0
+        );
+        group!(
+            "string-intern",
+            batch_string_intern::generate(catalog, string, dir, false)?.0
+        );
+        group!(
+            "unsafe-fields",
+            batch_unsafe_fields::generate(catalog, session.universe(), types, string, dir, false)?
+                .0
+        );
+        group!(
+            "unsafe-memory",
+            batch_unsafe_memory::generate(catalog, dir, false)?.0
+        );
+        Ok(Self {
+            array_type,
+            owners,
+            groups,
+        })
+    }
+
+    pub(super) fn inspect(&self, dir: &Path, store: &Store, link: &mut LinkInputs) -> Result<Ids> {
+        let specs = specs();
+        let keys: BTreeSet<_> = specs.iter().map(|s| s.group).collect();
+        let owners: BTreeSet<_> = specs.iter().map(|s| s.owner).collect();
+        ensure!(
+            keys.iter()
+                .copied()
+                .eq(self.groups.keys().map(String::as_str))
+                && owners
+                    .iter()
+                    .copied()
+                    .eq(self.owners.keys().map(String::as_str)),
+            "Different bootstrap service inventory"
+        );
+        let mut headers = BTreeMap::new();
+        for owner in owners {
+            let id = self.owners[owner];
+            let h = client_natives::owner(store, id, owner)?;
+            ensure!(
+                link.defines(&format!("boom_class{id}")),
+                "Missing service class state for {owner}"
+            );
+            headers.insert(owner, h);
+        }
+        let mut all = Ids::new();
+        for folder in keys {
+            let group = &self.groups[folder];
+            let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
+            let mut z = ZipArchive::new(Cursor::new(index))?;
+            let mut expected = specs.iter().filter(|s| s.group == folder);
+            let mut methods = Ids::new();
+            client_calls::rows(&mut z, "methods.jsonl", |b: Binding| {
+                let s = expected.next().context("Extra native bootstrap service")?;
+                let h = &headers[s.owner];
+                let m = h
+                    .methods
+                    .iter()
+                    .find(|m| m.id == b.method)
+                    .context("Unknown bootstrap native")?;
+                ensure!(
+                    b.class_id == h.class_id
+                        && b.class_sha256 == h.origin.sha256
+                        && b.name == s.name
+                        && b.descriptor == s.descriptor
+                        && b.operation == s.operation
+                        && b.access == s.access
+                        && b.assembly_unit < group.unit_count()
+                        && m.access == b.access
+                        && m.name == b.name
+                        && m.descriptor == b.descriptor
+                        && m.code_sha256.is_none()
+                        && all.insert(b.method)
+                        && methods.insert(b.method),
+                    "Different native declaration for {}",
+                    s.name
+                );
+                Ok(())
+            })?;
+            ensure!(expected.next().is_none(), "Missing bootstrap service");
+            let expected: BTreeSet<_> = methods
+                .iter()
+                .flat_map(|m| [format!("boom_m{m}"), format!("boom_m{m}_native")])
+                .collect();
+            let actual: BTreeSet<_> = defs
+                .iter()
+                .filter(|n| {
+                    n.strip_prefix("boom_m")
+                        .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+                })
+                .cloned()
+                .collect();
+            ensure!(expected == actual, "Wrong native exports for {folder}");
+            link.extend(defs, refs)?;
+        }
+        ensure!(
+            link.defines(&format!("boom_t{}", self.array_type))
+                && link.defines("boom_java_string_literals_bind_heap"),
+            "Incomplete entry argument runtime"
+        );
+        Ok(all)
+    }
+    pub(super) fn check_arguments(&self, dir: &Path, types: &Group) -> Result<()> {
+        let bytes = client_graph::checked(&dir.join("runtime-metadata/index.zip"), &types.index)?;
+        let mut z = ZipArchive::new(Cursor::new(bytes))?;
+        let mut found = false;
+        client_calls::rows(&mut z, "types.jsonl", |t: batch_metadata::TypeRecord| {
+            if t.id == self.array_type {
+                ensure!(
+                    !found
+                        && t.kind == 3
+                        && t.name == "[Ljava/lang/String;"
+                        && t.defining_loader == "bootstrap"
+                        && t.parent_component == self.owners.get(STRING).copied(),
+                    "Wrong entry argument type"
+                );
+                found = true;
+            }
+            Ok(())
+        })?;
+        ensure!(found, "Missing String[] metadata");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bootstrap_natives_are_unique_and_keep_raw_slots() {
+        let specs = specs();
+        let keys: BTreeSet<_> = specs
+            .iter()
+            .map(|s| (s.owner, &s.name, &s.descriptor))
+            .collect();
+        assert_eq!(keys.len(), specs.len());
+        assert_eq!(specs.len(), 61);
+        assert_eq!(
+            specs.iter().filter(|s| s.group == "class-lookup").count(),
+            2
+        );
+        assert!(specs.iter().all(|s| s.access & 0x100 != 0));
+        assert!(specs.iter().any(|s| s.group == "properties"
+            && s.operation == Some(1)
+            && s.descriptor == "()[Ljava/lang/String;"));
+    }
+}

@@ -29,13 +29,7 @@ const TYPES: [(&str, &str, u32); 9] = [
     ("Reference", "Ljava/lang/Object;", 9),
 ];
 
-pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
-    let class_id = catalog.lookup("bootstrap", OWNER)?;
-    let c = &catalog.nodes[class_id];
-    ensure!(
-        c.origin.source_id == "jdk:java.base" && c.origin.generated.is_none() && c.access == 0x31,
-        "Typed Unsafe requires original final java.base source"
-    );
+pub(super) fn specs() -> Vec<(String, String, u16, u32)> {
     let mut specs = vec![];
     for (name, ty, kind) in TYPES {
         for action in 0..4 {
@@ -69,6 +63,17 @@ pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
             }
         }
     }
+    specs
+}
+
+pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
+    let class_id = catalog.lookup("bootstrap", OWNER)?;
+    let c = &catalog.nodes[class_id];
+    ensure!(
+        c.origin.source_id == "jdk:java.base" && c.origin.generated.is_none() && c.access == 0x31,
+        "Typed Unsafe requires original final java.base source"
+    );
+    let specs = specs();
     let mut methods = vec![];
     for (name, descriptor, access, operation) in specs {
         let found: Vec<_> = c

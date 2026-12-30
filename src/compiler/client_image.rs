@@ -1,0 +1,678 @@
+//! Link the verified client graph for a no-account startup diagnostic.
+//! Missing Java providers get distinct non-returning *stops*. They stay
+//! unresolved for application linking, even when the diagnostic PE runs.
+use super::client_entry::LaunchInputs;
+use crate::{
+    assembly_cache,
+    files::{self, FileDigest},
+    jdk,
+    lock::InputLock,
+    tools,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    fmt::Write,
+    fs,
+    io::{Read, Seek},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const ENTRY: &str = include_str!("../../native/kernels/client_entry.asm.inc");
+const RECIPE: &str = include_str!("../../native-config/assembly-runtime-build.json");
+const REPORT_BYTES: usize = 48 + 128 * 16;
+
+struct Runtime {
+    dll: PathBuf,
+    lib: PathBuf,
+    dll_digest: FileDigest,
+    lib_digest: FileDigest,
+    exports: BTreeSet<String>,
+}
+
+impl Runtime {
+    fn load(root: &Path) -> Result<Self> {
+        let exe = std::env::current_exe()?;
+        let packaged = exe
+            .parent()
+            .context("Missing compiler directory")?
+            .join("native/runtime");
+        let dir = if packaged.join("build.json").try_exists()? {
+            packaged
+        } else {
+            root.join("dist/launcher/native/runtime")
+        };
+        let manifest = dir.join("build.json");
+        jdk::plain_chain(&manifest)?;
+        let data: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+        let recipe: Value = serde_json::from_str(RECIPE)?;
+        ensure!(
+            data["scope"] == "declared_pure_MASM_runtime_build_only"
+                && data["linked"] == true
+                && data["executed"] == false
+                && data["plan"]["recipe"] == recipe,
+            "Different packaged MASM runtime"
+        );
+        let verify = |key: &str, file: &str| -> Result<(PathBuf, FileDigest)> {
+            // Use only the adjacent files, never a path supplied by a manifest.
+            let path = dir.join(file);
+            jdk::plain_chain(&path)?;
+            let digest = files::digest(&path)?;
+            let expected = &data[key]["digest"];
+            ensure!(
+                expected["size"] == digest.size && expected["sha256"] == digest.sha256,
+                "Changed packaged runtime file {file}"
+            );
+            Ok((path, digest))
+        };
+        let (dll, dll_digest) = verify("runtime", "boom-runtime.dll")?;
+        let (lib, lib_digest) = verify("import_library", "boom-runtime.lib")?;
+        let exports = serde_json::from_value(recipe["exports"].clone())?;
+        Ok(Self {
+            dll,
+            lib,
+            dll_digest,
+            lib_digest,
+            exports,
+        })
+    }
+}
+
+fn method_id(name: &str) -> Option<usize> {
+    let id = name.strip_prefix("boom_m")?;
+    let id = id.strip_suffix("_body").unwrap_or(id);
+    id.parse::<usize>().ok().filter(|n| n.to_string() == id)
+}
+
+fn site(name: &str) -> bool {
+    if method_id(name).is_some() {
+        return true;
+    }
+    let Some(rest) = name
+        .strip_prefix("boom_batch_call_")
+        .or_else(|| name.strip_prefix("boom_batch_missing_class_"))
+    else {
+        return false;
+    };
+    let mut fields = rest.split('_');
+    [u32::MAX, 65535, 255].iter().all(|max| {
+        fields.next().is_some_and(|part| {
+            part.parse::<u32>()
+                .is_ok_and(|v| v <= *max && v.to_string() == part)
+        })
+    }) && fields.next().is_none()
+}
+
+fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<Vec<String>> {
+    let mut missing = vec![];
+    for name in imports {
+        if matches!(name.as_str(), "WaitOnAddress" | "WakeByAddressAll")
+            || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
+        {
+            continue;
+        }
+        ensure!(site(name), "Unexpected client runtime reference {name}");
+        missing.push(name.clone());
+    }
+    Ok(missing)
+}
+
+fn arguments(input: &InputLock, dir: &Path) -> Result<Vec<String>> {
+    let assets = input
+        .assets_root
+        .as_deref()
+        .context("Missing client assets")?;
+    let index = input
+        .file("asset-index")?
+        .path
+        .file_stem()
+        .and_then(|x| x.to_str())
+        .context("Invalid asset index")?;
+    Ok(vec![
+        "--version".into(),
+        crate::GAME_VERSION.into(),
+        "--gameDir".into(),
+        dir.to_str().context("Invalid diagnostic path")?.into(),
+        "--assetsDir".into(),
+        assets.to_str().context("Invalid assets path")?.into(),
+        "--assetIndex".into(),
+        index.into(),
+    ])
+}
+
+fn source(
+    inputs: &LaunchInputs,
+    missing: &[String],
+    args: &[String],
+    heap_mib: u32,
+) -> Result<String> {
+    ensure!(
+        (1..=1024).contains(&heap_mib) && (1..=64).contains(&args.len()),
+        "Invalid diagnostic configuration"
+    );
+    let mut strings = String::new();
+    let mut copies = String::new();
+    for (index, value) in args.iter().enumerate() {
+        let words: Vec<u16> = value.encode_utf16().collect();
+        ensure!(
+            (1..=65535).contains(&words.len()) && !words.contains(&0),
+            "Invalid client argument"
+        );
+        writeln!(strings, "parameter{index} LABEL WORD")?;
+        for chunk in words.chunks(16) {
+            writeln!(
+                strings,
+                " WORD {}",
+                chunk
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )?;
+        }
+        writeln!(
+            copies,
+            " lea rcx,ctx\n lea rdx,boom_java_vm_properties_pool\n lea r8,parameter{index}\n mov r9d,{}\n call boom_java_property_copy\n check_java\n test rax,rax\n jz host_error\n mov rdx,arg\n mov QWORD PTR [rdx+{}],rax",
+            words.len(),
+            index * 8
+        )?;
+    }
+    let mut body = ENTRY
+        .replace("@STRINGS@", &strings)
+        .replace("@COPIES@", &copies)
+        .replace("@HEAP@", &(heap_mib * 1048576).to_string())
+        .replace("@PHASE1@", &inputs.phases[0].to_string())
+        .replace("@PHASE2@", &inputs.phases[1].to_string())
+        .replace("@PHASE3@", &inputs.phases[2].to_string())
+        .replace("@ARRAY@", &inputs.string_array.to_string())
+        .replace("@ARGC@", &args.len().to_string())
+        .replace("@MAIN@", &inputs.main.to_string());
+    for (i, name) in missing.iter().enumerate() {
+        ensure!(site(name), "Non-Java diagnostic site");
+        writeln!(
+            body,
+            "PUBLIC {name}\n{name} PROC\n mov r10d,{}\n jmp boom_unresolved\n{name} ENDP",
+            i + 1
+        )?;
+    }
+    body.push_str("END\n");
+    Ok(body)
+}
+
+fn hidden(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.stdin(Stdio::null());
+}
+
+fn input_path(rsp: &mut String, path: &Path, digest: &FileDigest) -> Result<()> {
+    jdk::plain_chain(path)?;
+    let text = path.to_str().context("Invalid client link path")?;
+    ensure!(
+        path.is_absolute() && !text.contains(['\r', '\n', '"']) && files::digest(path)? == *digest,
+        "Changed or invalid client link input {}",
+        path.display()
+    );
+    writeln!(rsp, "\"{text}\"")?;
+    Ok(())
+}
+
+fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[String]) -> Result<()> {
+    let src = dir.join("entry.asm");
+    let obj = dir.join("entry.obj");
+    fs::write(&src, body)?;
+    let result = assembly_cache::assemble(&src, &obj, &dir.join("entry.log"), None)?;
+    ensure!(
+        result.success
+            && result.cache.assembly_sha256 == files::digest_bytes(body.as_bytes()).sha256,
+        "Cannot assemble the diagnostic entry, assembler exit {:?}",
+        result.exit_code
+    );
+    let (defs, refs) = assembly_cache::coff_symbols(&fs::read(&obj)?)?;
+    let mut expected: BTreeSet<_> = missing.iter().cloned().collect();
+    expected.insert("boom_start".to_owned());
+    let mut imports: BTreeSet<String> = [
+        "boom_heap_create",
+        "boom_heap_ptr",
+        "boom_java_string_literals_bind_heap",
+        "boom_java_property_copy",
+        "boom_java_vm_properties_pool",
+        "boom_trace_pool",
+        "boom_trace_head",
+        "boom_typed_multi_new",
+        "WriteFile",
+        "GetStdHandle",
+        "ExitProcess",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    imports.insert(format!("boom_t{}", inputs.string_array));
+    for id in inputs.phases.iter().chain([&inputs.main]) {
+        ensure!(
+            imports.insert(format!("boom_m{id}")),
+            "Repeated client startup method"
+        );
+    }
+    ensure!(
+        defs == expected && refs == imports && defs.is_disjoint(&refs),
+        "Changed diagnostic entry points"
+    );
+    Ok(())
+}
+
+fn link(
+    dir: &Path,
+    inputs: &LaunchInputs,
+    runtime: &Runtime,
+    body: &str,
+    missing: &[String],
+) -> Result<PathBuf> {
+    assemble_entry(dir, inputs, body, missing)?;
+    let mut rsp = "entry.obj\n".to_owned();
+    for (path, digest) in &inputs.objects {
+        ensure!(
+            path.extension().is_some_and(|ext| ext == "obj"),
+            "Unexpected client object extension"
+        );
+        input_path(&mut rsp, path, digest)?;
+    }
+    input_path(&mut rsp, &runtime.lib, &runtime.lib_digest)?;
+    rsp.push_str("kernel32.lib\nsynchronization.lib\n");
+    fs::write(
+        dir.join("objects.rsp"),
+        "\u{feff}"
+            .encode_utf16()
+            .chain(rsp.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )?;
+    let dll = dir.join("boom-runtime.dll");
+    fs::copy(&runtime.dll, &dll)?;
+    ensure!(
+        files::digest(&dll)? == runtime.dll_digest,
+        "Changed client runtime"
+    );
+    let mut cmd = tools::msvc_command("link.exe")?;
+    hidden(&mut cmd);
+    let result = cmd
+        .current_dir(dir)
+        .env_remove("LINK")
+        .env_remove("_LINK_")
+        .env("TEMP", dir)
+        .env("TMP", dir)
+        .args([
+            "/NOLOGO",
+            "/NODEFAULTLIB",
+            "/SUBSYSTEM:CONSOLE",
+            "/ENTRY:boom_start",
+            "/MACHINE:X64",
+            "/INCREMENTAL:NO",
+            "/OPT:NOREF",
+            "/STACK:16777216,1048576",
+            "/ERRORREPORT:NONE",
+            "/OUT:client.exe",
+            "@objects.rsp",
+        ])
+        .output()?;
+    if !result.status.success() {
+        let msg = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        bail!(
+            "Client diagnostic link failed: {}",
+            msg.chars().take(900).collect::<String>()
+        );
+    }
+    let exe = dir.join("client.exe");
+    jdk::plain_chain(&exe)?;
+    Ok(exe)
+}
+
+#[derive(Debug, Serialize)]
+struct Frame {
+    method: u32,
+    pc: u32,
+    class: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct Stop {
+    stage: &'static str,
+    exit: i32,
+    missing: Option<String>,
+    kind: u32,
+    pc: u32,
+    method: u32,
+    pending: bool,
+    phase2: i32,
+    frames: Vec<Frame>,
+}
+
+fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
+    ensure!(
+        data.len() == REPORT_BYTES,
+        "Invalid startup report length for process exit {exit}"
+    );
+    let mut d = data
+        .chunks_exact(4)
+        .map(|s| u32::from_le_bytes(s.try_into().unwrap()));
+    let head: [u32; 12] = std::array::from_fn(|_| d.next().unwrap());
+    let [
+        magic,
+        version,
+        stage,
+        rc,
+        site,
+        kind,
+        pc,
+        method,
+        pending,
+        phase2,
+        r1,
+        r2,
+    ] = head;
+    ensure!(
+        magic == 0x4D4F4F42
+            && version == 2
+            && rc == exit as u32
+            && pending <= 1
+            && r1 == 0
+            && r2 == 0,
+        "Invalid startup report header"
+    );
+    let stage_name = *[
+        "heap",
+        "System.initPhase1",
+        "System.initPhase2",
+        "System.initPhase3",
+        "String[]",
+        "Main.main",
+    ]
+    .get(stage as usize)
+    .context("Invalid client stage")?;
+    ensure!(
+        (rc == 86) == (site != 0)
+            && (phase2 == 0 || stage == 2)
+            && match rc {
+                86 => stage != 0,
+                87 => stage != 0 && (kind != 0 || pending != 0),
+                88 => stage == 0 || stage == 4,
+                89 => stage == 5 && kind == 0 && pending == 0,
+                90 => stage == 2 && phase2 != 0 && kind == 0 && pending == 0,
+                _ => false,
+            },
+        "Inconsistent startup diagnostic"
+    );
+    let missing = if site == 0 {
+        None
+    } else {
+        Some(
+            missing
+                .get(site as usize - 1)
+                .context("Invalid diagnostic symbol index")?
+                .clone(),
+        )
+    };
+    let mut frames = vec![];
+    let mut end = false;
+    for _ in 0..128 {
+        let [method, pc, class, used]: [u32; 4] = std::array::from_fn(|_| d.next().unwrap());
+        if used == 0 {
+            ensure!(method == 0 && pc == 0 && class == 0, "Nonzero empty frame");
+            end = true;
+        } else {
+            ensure!(used == 1 && !end, "Invalid startup stack");
+            frames.push(Frame { method, pc, class });
+        }
+    }
+    Ok(Stop {
+        stage: stage_name,
+        exit,
+        missing,
+        kind,
+        pc,
+        method,
+        pending: pending != 0,
+        phase2: phase2 as i32,
+        frames,
+    })
+}
+
+fn run(dir: &Path, exe: &Path, missing: &[String]) -> Result<Stop> {
+    let mut output = tempfile::tempfile_in(dir)?;
+    let mut cmd = Command::new(exe);
+    hidden(&mut cmd);
+    let mut child = cmd
+        .current_dir(dir)
+        .env("TEMP", dir)
+        .env("TMP", dir)
+        .stdout(output.try_clone()?)
+        .stderr(Stdio::null())
+        .spawn()?;
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(45) {
+            child.kill()?;
+            child.wait()?;
+            bail!("Assembly startup diagnostic timed out");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    output.rewind()?;
+    let mut bytes = vec![];
+    output
+        .take(REPORT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    decode(
+        &bytes,
+        status.code().context("Interrupted assembly client")?,
+        missing,
+    )
+}
+
+pub(crate) fn launch(
+    root: &Path,
+    inputs: &LaunchInputs,
+    input: &InputLock,
+    memory_mib: u32,
+) -> Result<String> {
+    let root = files::absolute(root)?;
+    let runtime = Runtime::load(&root)?;
+    let missing = unresolved(&inputs.imports, &runtime.exports)?;
+    let folder = root.join(".boom/startup");
+    fs::create_dir_all(&folder)?;
+    jdk::plain_chain(&folder)?;
+    // The diagnostic PE is large. Keep only its evidence across launches.
+    // Isolate the working directory and --gameDir from all player saves.
+    let work = tempfile::Builder::new()
+        .prefix("client-")
+        .tempdir_in(&folder)?;
+    let args = arguments(input, &work.path().join("game"))?;
+    let heap_mib = memory_mib.min(1024);
+    let body = source(inputs, &missing, &args, heap_mib)?;
+    let exe = link(work.path(), inputs, &runtime, &body, &missing)?;
+    let size = fs::metadata(&exe)?.len();
+    let stop = run(work.path(), &exe, &missing)?;
+    work.close()?;
+    let method = stop
+        .missing
+        .as_deref()
+        .and_then(method_id)
+        .and_then(|id| inputs.withheld.get(&id));
+    let detail = match stop.exit {
+        86 => format!(
+            "缺少实现 {}",
+            method
+                .map(String::as_str)
+                .unwrap_or_else(|| stop.missing.as_deref().unwrap())
+        ),
+        87 => format!(
+            "方法 {} 的字节码偏移 {} 出现运行时错误 {}，待处理异常 {}",
+            stop.method, stop.pc, stop.kind, stop.pending
+        ),
+        88 => "无法初始化堆或参数".to_string(),
+        89 => "入口方法已经返回，尚未验证游戏画面".to_string(),
+        90 => format!("第二阶段返回 {}", stop.phase2),
+        _ => unreachable!(),
+    };
+    let report = json!({
+        "schema":1,"scope":"assembly_client_startup_diagnostic","key":inputs.key,
+        "full_game_ready":false,"application_linked":false,"diagnostic_executed":true,
+        "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
+        "image_bytes":size,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
+        "entry_sha256":files::digest_bytes(body.as_bytes()).sha256,
+        "unresolved":missing,"missing_method":method,"stop":stop
+    });
+    files::write_atomic(
+        &folder.join(format!("client-{}.json", inputs.key)),
+        &serde_json::to_vec_pretty(&report)?,
+    )?;
+    Ok(format!(
+        "加载汇编运行时后仍缺 {} 个符号。无账号诊断在 {} 停止，{}。",
+        missing.len(),
+        stop.stage,
+        detail
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_known_java_sites_can_be_terminal() -> Result<()> {
+        let exports = BTreeSet::from(["boom_heap_create".to_owned()]);
+        let imports = [
+            "boom_heap_create",
+            "__imp_boom_heap_create",
+            "WaitOnAddress",
+            "boom_m55_body",
+            "boom_batch_call_1_5_182",
+            "boom_batch_missing_class_4_2_187",
+        ]
+        .map(str::to_owned)
+        .into();
+        assert_eq!(unresolved(&imports, &exports)?.len(), 3);
+        for bad in [
+            "boom_m1_native",
+            "boom_m-2",
+            "boom_m2\n ret",
+            "boom_batch_call_2_3_256",
+            "boom_batch_call_1_2_3_4",
+            "boom_batch_call_1_2",
+            "__imp_other",
+            "boom_heap_alloc",
+            "boom_m00",
+        ] {
+            assert!(
+                unresolved(&BTreeSet::from([bad.to_string()]), &exports).is_err(),
+                "{bad}"
+            );
+        }
+        Ok(())
+    }
+
+    fn entry_fixture() -> LaunchInputs {
+        LaunchInputs {
+            key: String::new(),
+            objects: Default::default(),
+            imports: Default::default(),
+            withheld: Default::default(),
+            main: 88,
+            phases: [11, 12, 13],
+            string_array: 9,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn assembled_entry_exports_only_the_process_and_terminal_stops() -> Result<()> {
+        let inputs = entry_fixture();
+        let missing = [
+            "boom_m19",
+            "boom_batch_call_1_5_182",
+            "boom_batch_missing_class_2_9_187",
+        ]
+        .map(str::to_owned);
+        let body = source(
+            &inputs,
+            &missing,
+            &["--gameDir".into(), "中文 目录".into()],
+            512,
+        )?;
+        let dir = tempfile::tempdir()?;
+        assemble_entry(dir.path(), &inputs, &body, &missing)?;
+        Ok(())
+    }
+
+    #[test]
+    fn startup_orders_java_phases_before_main_and_encodes_only_utf16() -> Result<()> {
+        let inputs = entry_fixture();
+        let body = source(
+            &inputs,
+            &["boom_m19".to_owned()],
+            &["中😃\nEND".into()],
+            1024,
+        )?;
+        let mut rest = body.as_str();
+        for token in [
+            "call boom_java_string_literals_bind_heap",
+            "call boom_m11",
+            "call boom_m12",
+            "call boom_m13",
+            "call boom_typed_multi_new",
+            "call boom_java_property_copy",
+            "call boom_m88",
+            "boom_m19 PROC\n mov r10d,1\n jmp boom_unresolved",
+        ] {
+            rest = rest.split_once(token).context("Startup order")?.1;
+        }
+        assert!(
+            body.is_ascii()
+                && body.contains("20013,55357,56835,10,69,78,68")
+                && !body.contains('@')
+        );
+        assert!(!body.contains(" ret\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn startup_report_requires_a_consistent_nonzero_exit() -> Result<()> {
+        let missing = vec!["boom_m1".into()];
+        let mut data = [0u8; REPORT_BYTES];
+        let set = |buf: &mut [u8], i: usize, x: u32| {
+            buf[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes())
+        };
+        for (i, x) in [0x4D4F4F42, 2, 1, 86, 1].into_iter().enumerate() {
+            set(&mut data, i, x);
+        }
+        set(&mut data, 12, 123);
+        set(&mut data, 15, 1);
+        let stop = decode(&data, 86, &missing)?;
+        assert_eq!(stop.missing, Some(missing[0].clone()));
+        assert_eq!(stop.frames[0].method, 123);
+        assert!(decode(&data, 0, &missing).is_err());
+        assert!(decode(&data[..200], 86, &missing).is_err());
+        assert!(decode(&data, 86, &[]).is_err());
+        set(&mut data, 4, 0);
+        set(&mut data, 3, 87);
+        assert!(decode(&data, 87, &missing).is_err());
+        set(&mut data, 8, 1);
+        assert!(decode(&data, 87, &missing)?.pending);
+        set(&mut data, 23, 1);
+        assert!(decode(&data, 87, &missing).is_err());
+        Ok(())
+    }
+}

@@ -1,7 +1,7 @@
 //! Prepare vanilla client entry objects during play. These objects still need
 //! the application linker, dynamic dispatch and the assembly runtime.
 use super::{
-    client_calls, client_graph, client_metadata, client_natives,
+    client_bootstrap, client_calls, client_graph, client_metadata, client_natives,
     original_replay::{ReplaySession, Request},
     translation_ir::{Class, Store},
 };
@@ -36,6 +36,7 @@ struct Receipt {
     key: String,
     generation: String,
     class_sha256: String,
+    system: usize,
     ir_identity: String,
     report: FileDigest,
     dependencies: FileDigest,
@@ -172,6 +173,18 @@ pub(crate) struct Prepared {
     pub vulkan: usize,
     pub remaining: usize,
     pub calls: usize,
+    pub launch: LaunchInputs,
+}
+
+/// Only the objects read and checked during graph replay are eligible to link.
+pub(crate) struct LaunchInputs {
+    pub key: String,
+    pub objects: std::collections::BTreeMap<PathBuf, FileDigest>,
+    pub imports: std::collections::BTreeSet<String>,
+    pub withheld: std::collections::BTreeMap<usize, String>,
+    pub main: usize,
+    pub phases: [usize; 3],
+    pub string_array: usize,
 }
 
 fn inspect(
@@ -184,15 +197,17 @@ fn inspect(
 ) -> Result<Prepared> {
     verify(cache, receipt, key, requested)?;
     let code = cache.join(&receipt.generation).join("code");
+    let phases = client_bootstrap::phases(store, receipt.system)?;
     let mut summary = client_graph::verify(
         &code,
         key,
         &store.identity,
         requested,
         &receipt.dependencies,
+        &phases,
     )?;
     let natives = client_natives::verify(store, &code, key, &receipt.natives, &mut summary.link)?;
-    let metadata_natives =
+    let (metadata_natives, string_array) =
         client_metadata::verify(store, &code, key, &receipt.metadata, &mut summary.link)?;
     let (remaining, calls) = client_calls::verify(
         &code,
@@ -203,7 +218,23 @@ fn inspect(
         &summary.entry_dispatch,
         &summary.expansions,
     )?;
+    let main = requested
+        .iter()
+        .find(|r| r.name == "main" && r.descriptor == "([Ljava/lang/String;)V")
+        .context("Missing client main")?
+        .method_id;
+    let imports = summary.link.unresolved();
+    let launch = LaunchInputs {
+        key: key.to_string(),
+        objects: summary.link.objects,
+        withheld: summary.withheld,
+        imports,
+        main,
+        phases,
+        string_array,
+    };
     Ok(Prepared {
+        launch,
         roots: requested.len(),
         hit,
         methods: summary.methods,
@@ -244,7 +275,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v11",
+            "client-entry-graph-v13",
             &root,
             entry,
             &store.identity,
@@ -326,20 +357,25 @@ pub(crate) fn prepare(
             object: files::digest(&obj)?,
         });
     }
+    let system = session.catalog().lookup("bootstrap", "java/lang/System")?;
+    let phases = client_bootstrap::phases(&store, system)?;
     let (dependencies, mut link) = client_graph::build(
         &session,
         &code,
         &key,
         &store.identity,
         &requested,
+        &phases,
         &mut sites,
     )?;
     let natives = client_natives::build(&session, &code, &key)?;
     client_natives::verify(&store, &code, &key, &natives, &mut link)?;
-    let (metadata, calls) = client_metadata::build(&session, &code, &key, &mut link, sites)?;
+    let (metadata, calls) =
+        client_metadata::build(&session, &store, input, &code, &key, &mut link, sites)?;
     drop(link);
     drop(session);
     let receipt = Receipt {
+        system,
         dependencies,
         metadata,
         calls,
@@ -416,6 +452,7 @@ mod tests {
             descriptor: "([Ljava/lang/String;)V".into(),
         };
         let mut receipt = Receipt {
+            system: 2,
             key: "key".into(),
             generation: "entry-first".into(),
             ir_identity: "ir".into(),

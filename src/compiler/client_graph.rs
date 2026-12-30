@@ -19,7 +19,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Cursor, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -101,6 +101,7 @@ struct Graph {
 pub(crate) struct Summary {
     pub methods: usize,
     pub link: LinkInputs,
+    pub withheld: BTreeMap<usize, String>,
     pub entry_dispatch: EntryTargets,
     pub expansions: Vec<Expansion>,
     pub vulkan: usize,
@@ -152,8 +153,16 @@ fn definitions(ids: &Ids) -> Names {
 pub(super) struct LinkInputs {
     defined: Names,
     imports: Names,
+    pub objects: BTreeMap<PathBuf, FileDigest>,
 }
 impl LinkInputs {
+    pub(super) fn object(&mut self, path: PathBuf, digest: &FileDigest) -> Result<()> {
+        ensure!(
+            self.objects.insert(path, digest.clone()).is_none(),
+            "Repeated client object path"
+        );
+        Ok(())
+    }
     fn add(&mut self, object: &[u8], ids: &Ids) -> Result<Names> {
         let (defs, refs) = assembly_cache::coff_symbols(object)?;
         ensure!(
@@ -167,10 +176,10 @@ impl LinkInputs {
     fn roots(dir: &Path, ids: &Ids) -> Result<Self> {
         let mut state = Self::default();
         for id in ids {
-            state.add(
-                &fs::read(dir.join(format!("method-{id}.obj")))?,
-                &Ids::from([*id]),
-            )?;
+            let path = dir.join(format!("method-{id}.obj"));
+            let bytes = fs::read(&path)?;
+            state.add(&bytes, &Ids::from([*id]))?;
+            state.object(path, &files::digest_bytes(&bytes))?;
         }
         Ok(state)
     }
@@ -366,12 +375,19 @@ impl Packs<'_> {
     }
 }
 
+fn add_vm_roots(needed: &mut Ids, seen: &mut Ids, phases: &[usize]) {
+    if needed.is_empty() {
+        needed.extend(phases.iter().copied().filter(|id| seen.insert(*id)));
+    }
+}
+
 pub(super) fn build(
     session: &ReplaySession<'_>,
     dir: &Path,
     key: &str,
     identity: &str,
     requests: &[Request],
+    phases: &[usize],
     sites: &mut super::client_metadata::Sites,
 ) -> Result<(FileDigest, LinkInputs)> {
     let catalog = session.catalog();
@@ -437,6 +453,9 @@ pub(super) fn build(
                 expansion.record_owner = Some(owner);
                 needed = expand_methods(&expansion, &mut seen, &mut classes, init)?;
             }
+            // VM calls have no Java invocation site. Keep the ordinary client
+            // walk stable, then follow all edges of the startup phases.
+            add_vm_roots(&mut needed, &mut seen, phases);
             graph.expansions.push(expansion);
         }
         if needed.is_empty() {
@@ -598,6 +617,7 @@ pub(super) fn verify(
     identity: &str,
     requests: &[Request],
     expected: &FileDigest,
+    phases: &[usize],
 ) -> Result<Summary> {
     let graph = read_graph(dir, expected)?;
     let roots: Ids = requests.iter().map(|r| r.method_id).collect();
@@ -624,6 +644,7 @@ pub(super) fn verify(
     let mut index = 0;
     let mut methods = 0;
     let mut vulkan = 0;
+    let mut withheld = BTreeMap::new();
     let lookup = |cid| {
         graph
             .initializers
@@ -658,6 +679,7 @@ pub(super) fn verify(
                 "Dispatch expansion differs from emitted imports"
             );
             needed = expand_methods(expansion, &mut seen, &mut classes, lookup)?;
+            add_vm_roots(&mut needed, &mut seen, phases);
         }
         let Some(wave) = wave else {
             ensure!(needed.is_empty(), "Unfinished client dependency wave");
@@ -687,6 +709,11 @@ pub(super) fn verify(
             if item.diagnostic.is_none() {
                 ensure!(item.code_sha256.is_some(), "Client method without Code");
                 emitted.insert(item.id);
+            } else {
+                withheld.insert(
+                    item.id,
+                    format!("{}.{}{}", item.owner, item.name, item.descriptor),
+                );
             }
         }
         for pack in &wave.objects {
@@ -697,6 +724,7 @@ pub(super) fn verify(
                 "Unexpected packaged client method"
             );
             refs.extend(state.add(&obj, &pack.members)?);
+            state.object(dir.join(format!("deps-{index}.obj")), &pack.object)?;
             methods += pack.members.len();
             index += 1;
         }
@@ -708,9 +736,16 @@ pub(super) fn verify(
             && graph.unresolved == state.unresolved(),
         "Incomplete client dependency graph"
     );
+    ensure!(
+        phases
+            .iter()
+            .all(|id| state.defines(&format!("boom_m{id}_body"))),
+        "Missing Java System initialization body"
+    );
     Ok(Summary {
         methods,
         link: state,
+        withheld,
         entry_dispatch: graph.entry_dispatch,
         expansions: graph.expansions,
         vulkan,
@@ -720,6 +755,20 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vm_roots_follow_the_original_graph_and_are_requested_once() {
+        let mut needed = Ids::from([3]);
+        let mut seen = Ids::from([2, 3]);
+        let phases = [2, 4, 7];
+        add_vm_roots(&mut needed, &mut seen, &phases);
+        assert_eq!(needed, Ids::from([3]));
+        needed.clear();
+        add_vm_roots(&mut needed, &mut seen, &phases);
+        assert_eq!(needed, Ids::from([4, 7]));
+        needed.clear();
+        add_vm_roots(&mut needed, &mut seen, &phases);
+        assert!(needed.is_empty());
+    }
 
     fn object(ids: &[usize], refs: &[&str]) -> Vec<u8> {
         let mut data = vec![0u8; 60];
@@ -942,7 +991,7 @@ mod tests {
             game_executed: false,
         };
         let check = |g: &Graph| -> Result<Summary> {
-            verify(dir, "key", "ir", &request, &write_graph(dir, g)?)
+            verify(dir, "key", "ir", &request, &write_graph(dir, g)?, &[])
         };
         let result = check(&graph)?;
         assert_eq!((result.methods, result.link.unresolved().len()), (2, 3));

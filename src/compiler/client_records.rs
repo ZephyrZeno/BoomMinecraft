@@ -371,7 +371,7 @@ impl Manifest {
         requested: &Names,
         seen: &mut Names,
     ) -> Result<usize> {
-        let (index, defs, refs) = self.group.objects(&dir.join(DIR), "index.zip")?;
+        let (index, defs, refs) = self.group.objects(&dir.join(DIR), "index.zip", link)?;
         let mut zip = ZipArchive::new(Cursor::new(index))?;
         ensure!(
             self.profile == PROFILE

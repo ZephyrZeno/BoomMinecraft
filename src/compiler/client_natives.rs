@@ -416,6 +416,8 @@ pub(super) fn verify(
         .chain(&p.system.methods)
         .filter(|id| missing.contains(&format!("boom_m{id}")))
         .count();
+    link.object(dir.join("system.obj"), &p.system.object)?;
+    link.object(dir.join("thread.obj"), &p.thread.object)?;
     link.extend(defs, refs)?;
     Ok(provided)
 }

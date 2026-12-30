@@ -7,7 +7,7 @@ use super::{
     batch_compile::{AssemblyUnit, Symbols, write_unit},
     batch_frames, batch_literals, batch_metadata,
     batch_types::Binding,
-    batch_unsafe, client_calls,
+    batch_unsafe, client_bootstrap, client_calls,
     client_graph::{self, LinkInputs, number},
     client_natives, hierarchy, numeric,
     original_replay::ReplaySession,
@@ -93,7 +93,7 @@ struct Unit {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Group {
-    index: FileDigest,
+    pub(super) index: FileDigest,
     units: Vec<Unit>,
 }
 
@@ -166,6 +166,7 @@ struct Manifest {
     strings: Group,
     mirrors: Group,
     unsafe_bootstrap: Option<UnsafeBootstrap>,
+    services: client_bootstrap::Services,
     owners: BTreeMap<String, usize>,
     frames: Group,
     unresolved: Names,
@@ -223,7 +224,12 @@ impl Group {
         self.units.len()
     }
 
-    pub(super) fn objects(&self, dir: &Path, index: &str) -> Result<(Vec<u8>, Names, Names)> {
+    pub(super) fn objects(
+        &self,
+        dir: &Path,
+        index: &str,
+        link: &mut LinkInputs,
+    ) -> Result<(Vec<u8>, Names, Names)> {
         let data = client_graph::checked(&dir.join(index), &self.index)?;
         let mut exports = Names::new();
         let mut imports = Names::new();
@@ -232,6 +238,7 @@ impl Group {
             client_graph::checked(&asm, &unit.assembly)?;
             let object = client_graph::checked(&asm.with_extension("obj"), &unit.object)?;
             let (defs, refs) = assembly_cache::coff_symbols(&object)?;
+            link.object(asm.with_extension("obj"), &unit.object)?;
             ensure!(
                 !defs.is_empty() && exports.is_disjoint(&defs),
                 "Empty or duplicate client object"
@@ -248,7 +255,7 @@ impl Group {
             .flat_map(|id| [format!("boom_m{id}"), format!("boom_m{id}_native")])
             .collect();
         ensure!(!self.units.is_empty(), "Empty client metadata group");
-        let (_, defs, refs) = self.objects(dir, index)?;
+        let (_, defs, refs) = self.objects(dir, index, link)?;
         for name in &defs {
             if client_graph::method(name.trim_end_matches("_native"))?.is_some() {
                 ensure!(expected.remove(name), "Unexpected metadata method {name}");
@@ -266,7 +273,8 @@ impl Manifest {
         link: &mut LinkInputs,
         natives: &Ids,
         unsafe_ids: &Ids,
-    ) -> Result<Names> {
+        store: &Store,
+    ) -> Result<(Names, Ids)> {
         let none = Ids::new();
         self.types
             .verify(&dir.join("runtime-metadata"), "index.zip", link, &none)?;
@@ -281,6 +289,7 @@ impl Manifest {
         if let Some(bootstrap) = &self.unsafe_bootstrap {
             bootstrap.verify(dir, link, unsafe_ids)?;
         }
+        let service_ids = self.services.inspect(dir, store, link)?;
         for name in [
             "boom_trace_pool",
             "boom_java_class_pool",
@@ -303,7 +312,7 @@ impl Manifest {
                 "Incomplete client metadata for {name}"
             );
         }
-        Ok(missing)
+        Ok((missing, service_ids))
     }
 }
 
@@ -313,7 +322,7 @@ pub(super) fn verify(
     key: &str,
     digest: &FileDigest,
     link: &mut LinkInputs,
-) -> Result<usize> {
+) -> Result<(usize, usize)> {
     let data = client_graph::checked(&dir.join("metadata.json"), digest)?;
     let report: Manifest = serde_json::from_slice(&data)?;
     ensure!(
@@ -347,22 +356,26 @@ pub(super) fn verify(
         .map(|b| b.methods(store))
         .transpose()?
         .unwrap_or_default();
+    report.services.check_arguments(dir, &report.types)?;
     let old = link.unresolved();
+    let (remaining, service_ids) = report.inspect(dir, link, &natives, &unsafe_ids, store)?;
     let provided = natives
         .iter()
         .chain(&unsafe_ids)
+        .chain(&service_ids)
         .filter(|id| old.contains(&format!("boom_m{id}")))
         .count();
-    let remaining = report.inspect(dir, link, &natives, &unsafe_ids)?;
     ensure!(
         remaining == report.unresolved,
         "Different client metadata imports"
     );
-    Ok(provided)
+    Ok((provided, report.services.array_type))
 }
 
 pub(super) fn build(
     session: &ReplaySession<'_>,
+    store: &Store,
+    inputs: &crate::lock::InputLock,
     dir: &Path,
     key: &str,
     link: &mut LinkInputs,
@@ -370,6 +383,14 @@ pub(super) fn build(
 ) -> Result<(FileDigest, FileDigest)> {
     let imports = link.unresolved();
     let mut needs = Needs::collect(&imports)?;
+    client_bootstrap::Services::add_owners(session, &mut needs.classes)?;
+    // Class lookup enters a native frame for the caller-sensitive lookup.
+    // Keep the original zero-length declaration, never a generated Java body.
+    let lookup_traces: Ids = super::batch_class_lookup::source_methods(session.catalog())?
+        .into_iter()
+        .map(|m| m.method)
+        .collect();
+    needs.traces.extend(&lookup_traces);
     needs
         .classes
         .extend(sites.calls.lambdas.owners(session, &imports));
@@ -460,10 +481,23 @@ pub(super) fn build(
         if class.methods.iter().any(|m| needs.traces.contains(&m.id)) {
             let records = batch_frames::capture(catalog, original, id, &class.origin, emitted);
             for m in records.into_iter().filter(|m| needs.traces.contains(&m.id)) {
-                ensure!(
-                    m.assembly_emitted && m.code_sha256.is_some() && m.code_length > 0,
-                    "Missing original Java trace method"
-                );
+                if lookup_traces.contains(&m.id) {
+                    ensure!(
+                        !m.assembly_emitted
+                            && m.code_sha256.is_none()
+                            && m.code_length == 0
+                            && m.flags & 32 != 0
+                            && m.access == 0x10a
+                            && m.source_id == "jdk:java.base"
+                            && m.loader == "bootstrap",
+                        "Invalid class lookup native trace method"
+                    );
+                } else {
+                    ensure!(
+                        m.assembly_emitted && m.code_sha256.is_some() && m.code_length > 0,
+                        "Missing original Java trace method"
+                    );
+                }
                 methods.push(m);
             }
         }
@@ -522,6 +556,8 @@ pub(super) fn build(
     } else {
         (None, Ids::new())
     };
+    let services =
+        client_bootstrap::Services::build(session, inputs, dir, &types, &classes, &strings)?;
     let omitted: Ids = types.omitted_classes.into_iter().collect();
     for method in &mut methods {
         if omitted.contains(&method.class_id) {
@@ -571,13 +607,14 @@ pub(super) fn build(
         strings,
         mirrors,
         unsafe_bootstrap,
+        services,
         owners: mirror_owners,
         frames,
         unresolved: Names::new(),
         linked: false,
         game_executed: false,
     };
-    report.unresolved = report.inspect(dir, link, &natives, &unsafe_ids)?;
+    report.unresolved = report.inspect(dir, link, &natives, &unsafe_ids, store)?.0;
     let calls = sites.calls.build(session, &string_layout, dir, key, link)?;
     session.verify_graph_inputs()?;
     let path = dir.join("metadata.json");

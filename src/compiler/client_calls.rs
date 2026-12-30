@@ -396,7 +396,7 @@ impl Manifest {
             (Kind::Clone, "array-clone", &self.clones),
             (Kind::Concat, "string-concat", &self.concat),
         ] {
-            let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip")?;
+            let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
             let mut zip = ZipArchive::new(Cursor::new(index))?;
             let mut expected = Names::new();
             let mut targets = Ids::new();

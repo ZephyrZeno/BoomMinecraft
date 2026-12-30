@@ -540,7 +540,7 @@ impl Manifest {
         seen: &mut Names,
         expansions: Option<&[Expansion]>,
     ) -> Result<usize> {
-        let (index, defs, refs) = self.group.objects(&dir.join(DIR), "index.zip")?;
+        let (index, defs, refs) = self.group.objects(&dir.join(DIR), "index.zip", link)?;
         let mut zip = ZipArchive::new(Cursor::new(index))?;
         ensure!(
             zip.len() == 2 && self.bootstrap_sha256.len() == 64,

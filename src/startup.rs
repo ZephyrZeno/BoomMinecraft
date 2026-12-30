@@ -274,6 +274,8 @@ fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result
         };
         match crate::compiler::client_entry::prepare(root, &input, entry)? {
             Some(deps) => {
+                let status =
+                    crate::compiler::client_image::launch(root, &deps.launch, &input, memory_mib)?;
                 let count = deps.roots;
                 let action = if deps.hit {
                     "已核验并复用"
@@ -281,7 +283,7 @@ fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result
                     "已生成"
                 };
                 format!(
-                    "客户端 Main 类{action} {count} 个汇编目标文件，另有 {} 个依赖方法已汇编，{} 个原生方法和 {} 个调用入口已生成汇编适配。{} 个方法需要 Vulkan 适配，{} 个外部符号待解析。尚未链接。",
+                    "客户端 Main 类{action} {count} 个汇编目标文件，另有 {} 个依赖方法已汇编，{} 个原生方法和 {} 个调用入口已生成汇编适配。{} 个方法需要 Vulkan 适配，{} 个外部符号待解析。{status}",
                     deps.methods, deps.natives, deps.calls, deps.vulkan, deps.remaining
                 )
             }
@@ -290,9 +292,8 @@ fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result
     } else {
         String::new()
     };
-    // Do not download gigabytes, claim partial DLLs are a game, or silently start
-    // a JVM when the full assembly runtime/application linker is unavailable.
-    // The player launch path remains closed until those implementations exist.
+    // A diagnostic stop (including a return from Main) cannot authorize
+    // starting the full application or falling back to a Java runtime.
     if !plan.full_game_ready {
         bail!(
             "当前开发构建尚不能启动完整 Minecraft 1.21.1。{entry_status}{graphics_status}缺少完整 String 转换与反射、动态类加载和通用数组执行、完整类链接与初始化、完整异常处理、GC 安全点与栈映射、标准库/JNI、图形音频和完整应用链接支持。启动检查已停止；没有切换到 JVM，也没有修改游戏存档。"
