@@ -1,0 +1,509 @@
+//! Materialize the data and MASM services used by the client's actual objects.
+//! Keep the original nominal world for layout and subtype queries. Only reached
+//! classes get static storage, and only the runtime may initialize those cells.
+use super::{
+    batch_class_state::{self, ClassState},
+    batch_classes,
+    batch_compile::{AssemblyUnit, Symbols, write_unit},
+    batch_frames, batch_literals, batch_metadata,
+    batch_types::Binding,
+    client_graph::{self, LinkInputs, number},
+    client_natives, hierarchy, numeric,
+    original_replay::ReplaySession,
+    symbolic::{Constant, JavaType},
+    translation_ir::Store,
+};
+use crate::{
+    assembly_cache,
+    bytecode::ClassArchives,
+    files::{self, FileDigest},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+type Ids = BTreeSet<usize>;
+type Names = BTreeSet<String>;
+const LITERAL: &str = "boom_batch_literal_load_";
+
+#[derive(Default)]
+pub(super) struct ClassSites(BTreeMap<String, batch_classes::Site>);
+impl ClassSites {
+    pub(super) fn add(&mut self, method: usize, sha: &str, bindings: &[Binding]) -> Result<()> {
+        for b in bindings {
+            if b.kind == "literal_resolution" && b.protocol.as_deref() == Some("java/lang/Class") {
+                ensure!(
+                    b.caller_method == method
+                        && b.label == format!("{LITERAL}{}_{}", b.caller_class, b.constant),
+                    "Wrong Class literal binding"
+                );
+                batch_classes::record(&mut self.0, method, sha, b)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Needs {
+    classes: Ids,
+    fields: Ids,
+    traces: Ids,
+    constants: BTreeMap<usize, BTreeSet<u16>>,
+}
+
+impl Needs {
+    fn collect(names: &Names) -> Result<Self> {
+        let mut needs = Self::default();
+        for s in names {
+            if let Some(id) = client_graph::state_owner(s)? {
+                needs.classes.insert(id);
+            } else if let Some((id, cp)) = client_graph::pair(s, LITERAL)? {
+                ensure!(cp != 0, "Zero literal constant index");
+                needs
+                    .constants
+                    .entry(id)
+                    .or_default()
+                    .insert(u16::try_from(cp)?);
+            } else if let Some(id) = number(s, "boom_field_map")? {
+                needs.fields.insert(id);
+            } else if let Some(id) = number(s, "boom_trace_method")? {
+                needs.traces.insert(id);
+            }
+        }
+        Ok(needs)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unit {
+    assembly: FileDigest,
+    object: FileDigest,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    index: FileDigest,
+    units: Vec<Unit>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    key: String,
+    types: Group,
+    classes: Group,
+    strings: Group,
+    mirrors: Group,
+    owners: BTreeMap<String, usize>,
+    frames: Group,
+    unresolved: Names,
+    linked: bool,
+    game_executed: bool,
+}
+
+// One layout for both generation and cache verification. Paths come from the
+// compiler, never from JSON. The executable's hash is part of the entry key.
+fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>) -> Result<Group> {
+    let mut units = vec![];
+    for (id, source) in sources.into_iter().enumerate() {
+        let asm = dir.join(format!("{id:04}.asm"));
+        let obj = asm.with_extension("obj");
+        let log = asm.with_extension("log");
+        ensure!(
+            source.id == id && Path::new(&source.assembly.path) == asm,
+            "Different client metadata source"
+        );
+        let result = assembly_cache::assemble(&asm, &obj, &log, None)?;
+        if !result.success {
+            let detail = fs::read_to_string(log).unwrap_or_default();
+            anyhow::bail!(
+                "Cannot assemble client metadata {}: {}",
+                asm.display(),
+                detail.chars().take(512).collect::<String>()
+            );
+        }
+        ensure!(
+            result.cache.assembly_sha256 == source.assembly.digest.sha256,
+            "Metadata changed during assembly"
+        );
+        units.push(Unit {
+            assembly: source.assembly.digest,
+            object: files::digest(&obj)?,
+        });
+    }
+    Ok(Group { index, units })
+}
+
+impl Group {
+    fn verify(&self, dir: &Path, index: &str, link: &mut LinkInputs, natives: &Ids) -> Result<()> {
+        let mut expected: Names = natives
+            .iter()
+            .flat_map(|id| [format!("boom_m{id}"), format!("boom_m{id}_native")])
+            .collect();
+        client_graph::checked(&dir.join(index), &self.index)?;
+        ensure!(!self.units.is_empty(), "Empty client metadata group");
+        for (id, unit) in self.units.iter().enumerate() {
+            let asm = dir.join(format!("{id:04}.asm"));
+            client_graph::checked(&asm, &unit.assembly)?;
+            let object = client_graph::checked(&asm.with_extension("obj"), &unit.object)?;
+            let (defs, refs) = assembly_cache::coff_symbols(&object)?;
+            ensure!(!defs.is_empty(), "Empty client metadata object");
+            for name in &defs {
+                if client_graph::method(name.trim_end_matches("_native"))?.is_some() {
+                    ensure!(expected.remove(name), "Unexpected metadata method {name}");
+                }
+            }
+            link.extend(defs, refs)?;
+        }
+        ensure!(expected.is_empty(), "Missing metadata native methods");
+        Ok(())
+    }
+}
+
+impl Manifest {
+    fn inspect(&self, dir: &Path, link: &mut LinkInputs, natives: &Ids) -> Result<Names> {
+        let none = Ids::new();
+        self.types
+            .verify(&dir.join("runtime-metadata"), "index.zip", link, &none)?;
+        self.classes
+            .verify(&dir.join("class-state"), "index.zip", link, &none)?;
+        self.strings
+            .verify(&dir.join("string-literals"), "index.zip", link, &none)?;
+        self.frames
+            .verify(&dir.join("frames"), "methods.json", link, &none)?;
+        self.mirrors
+            .verify(&dir.join("class-literals"), "index.zip", link, natives)?;
+        for name in [
+            "boom_trace_pool",
+            "boom_java_class_pool",
+            "boom_runtime_type_map",
+            "boom_heap_ptr",
+            "boom_java_string_literal_pool",
+            "boom_batch_class_descriptors",
+            "boom_default_mxcsr",
+        ] {
+            ensure!(link.defines(name), "Missing client metadata export {name}");
+        }
+        let missing = link.unresolved();
+        for name in &missing {
+            ensure!(
+                number(name, "boom_trace_method")?.is_none(),
+                "Incomplete client metadata for {name}"
+            );
+        }
+        Ok(missing)
+    }
+}
+
+pub(super) fn verify(
+    store: &Store,
+    dir: &Path,
+    key: &str,
+    digest: &FileDigest,
+    link: &mut LinkInputs,
+) -> Result<(usize, usize)> {
+    let data = client_graph::checked(&dir.join("metadata.json"), digest)?;
+    let report: Manifest = serde_json::from_slice(&data)?;
+    ensure!(
+        report.key == key && !report.linked && !report.game_executed,
+        "Invalid client metadata receipt"
+    );
+    let mut headers = BTreeMap::new();
+    for (name, id) in &report.owners {
+        ensure!(
+            batch_classes::SPECS.iter().any(|s| s.0 == name),
+            "Unexpected mirror class"
+        );
+        headers.insert(name.as_str(), client_natives::owner(store, *id, name)?);
+    }
+    let mut natives = Ids::new();
+    for (owner, name, descriptor, flags, _) in batch_classes::SPECS {
+        let h = headers.get(owner).context("Missing Class native owner")?;
+        let m = h
+            .methods
+            .iter()
+            .find(|m| m.name == name && m.descriptor == descriptor)
+            .context("Missing Class native")?;
+        ensure!(
+            m.access == flags && m.code_sha256.is_none() && natives.insert(m.id),
+            "Different Class native declaration"
+        );
+    }
+    let old = link.unresolved();
+    let provided = natives
+        .iter()
+        .filter(|id| old.contains(&format!("boom_m{id}")))
+        .count();
+    let remaining = report.inspect(dir, link, &natives)?;
+    ensure!(
+        remaining == report.unresolved,
+        "Different client metadata imports"
+    );
+    Ok((remaining.len(), provided))
+}
+
+pub(super) fn build(
+    session: &ReplaySession<'_>,
+    dir: &Path,
+    key: &str,
+    link: &mut LinkInputs,
+    mut sites: ClassSites,
+) -> Result<FileDigest> {
+    let mut needs = Needs::collect(&link.unresolved())?;
+    let catalog = session.catalog();
+    let mut work: Vec<_> = needs.classes.iter().copied().collect();
+    while let Some(id) = work.pop() {
+        ensure!(id < catalog.nodes.len(), "Unknown client class state");
+        // Invalid hierarchies remain diagnosed by the shared generator. It
+        // withholds their descriptors and propagates the missing dependency.
+        if let Ok(deps) = hierarchy::initialization_dependencies(catalog, id) {
+            for parent in deps {
+                if needs.classes.insert(parent) {
+                    work.push(parent);
+                }
+            }
+        }
+    }
+    let mut owners = needs.classes.clone();
+    owners.extend(needs.constants.keys().copied());
+    for node in &catalog.nodes {
+        if node.method_ids.iter().any(|id| needs.traces.contains(id)) {
+            owners.insert(node.id);
+        }
+    }
+    let mirror_owners = batch_classes::SPECS
+        .iter()
+        .map(|s| Ok((s.0.to_owned(), catalog.lookup("bootstrap", s.0)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    owners.extend(mirror_owners.values().copied());
+    let mut class_literals = BTreeMap::new();
+    let mut states = vec![];
+    let mut literals = vec![];
+    let mut methods = vec![];
+    session.visit_classes(&owners, &ClassArchives::default(), |class, original| {
+        let id = class.class_id;
+        let emitted = |i: usize| link.defines(&format!("boom_m{}_body", class.methods[i].id));
+        if needs.classes.contains(&id) {
+            let state = ClassState::capture(class, |i| Ok(emitted(i)));
+            for field in &state.fields {
+                if let Some(cp) = field.string_constant {
+                    needs.constants.entry(id).or_default().insert(cp);
+                }
+            }
+            states.push(state);
+        }
+        if let Some(constants) = needs.constants.get(&id) {
+            for cp in constants {
+                match class.constants.get(cp) {
+                    Some(Constant::StringUtf16(text)) => literals.push(batch_literals::Request {
+                        class_id: id,
+                        constant: *cp,
+                        utf16: text.clone(),
+                    }),
+                    Some(Constant::Class(name)) => {
+                        let label = format!("{LITERAL}{id}_{cp}");
+                        let site = sites
+                            .0
+                            .remove(&label)
+                            .context("Missing source Class literal call")?;
+                        let loader = &class.origin.loader;
+                        let target = if name.starts_with('[') {
+                            session
+                                .universe()
+                                .array_id(catalog, loader, &JavaType::field(name)?)?
+                        } else {
+                            catalog.lookup(loader, name)?
+                        };
+                        ensure!(
+                            site.type_id == target && site.class_sha256 == class.origin.sha256,
+                            "Different Class literal target"
+                        );
+                        class_literals.insert(label, site);
+                    }
+                    // Leave unsupported reference literals visible to the linker.
+                    Some(Constant::MethodType(_) | Constant::Handle(_)) => {}
+                    _ => anyhow::bail!("Invalid client literal {id}/{cp}"),
+                }
+            }
+        }
+        if class.methods.iter().any(|m| needs.traces.contains(&m.id)) {
+            let records = batch_frames::capture(catalog, original, id, &class.origin, emitted);
+            for m in records.into_iter().filter(|m| needs.traces.contains(&m.id)) {
+                ensure!(
+                    m.assembly_emitted && m.code_sha256.is_some() && m.code_length > 0,
+                    "Missing original Java trace method"
+                );
+                methods.push(m);
+            }
+        }
+        Ok(())
+    })?;
+    methods.sort_by_key(|m| m.id);
+    ensure!(
+        methods
+            .iter()
+            .map(|m| m.id)
+            .eq(needs.traces.iter().copied()),
+        "Trace methods differ from original declarations"
+    );
+    let layouts = session.layouts();
+    let universe = session.universe();
+    let types = batch_metadata::generate_selected(
+        catalog,
+        layouts,
+        universe,
+        dir,
+        false,
+        Some(&needs.fields),
+    )?;
+    let strings = batch_literals::generate(catalog, layouts, universe, literals, dir, false)?;
+    let (mirrors, natives) = batch_classes::generate(
+        catalog,
+        layouts,
+        &types,
+        &strings,
+        class_literals,
+        dir,
+        false,
+    )?;
+    let mirrors = assemble(
+        &dir.join("class-literals"),
+        mirrors.index.digest,
+        mirrors.units,
+    )?;
+    let omitted: Ids = types.omitted_classes.into_iter().collect();
+    for method in &mut methods {
+        if omitted.contains(&method.class_id) {
+            method.flags |= 128;
+        }
+    }
+    let types = assemble(
+        &dir.join("runtime-metadata"),
+        types.index.digest,
+        types.units,
+    )?;
+    let classes = batch_class_state::generate_selected(catalog, states, dir, false)?;
+    let classes = assemble(
+        &dir.join("class-state"),
+        classes.index.digest,
+        classes.units,
+    )?;
+    let strings = assemble(
+        &dir.join("string-literals"),
+        strings.index.digest,
+        strings.units,
+    )?;
+    let frame_dir = dir.join("frames");
+    fs::create_dir(&frame_dir)?;
+    let index = frame_dir.join("methods.json");
+    files::write_atomic(&index, &serde_json::to_vec(&methods)?)?;
+    let symbols = Symbols::new()?;
+    let pool = write_unit(
+        &symbols,
+        &frame_dir.join("0000.asm"),
+        0,
+        &batch_frames::pool(&methods)?,
+        false,
+    )?;
+    let kernel = write_unit(
+        &symbols,
+        &frame_dir.join("0001.asm"),
+        1,
+        &numeric::shared_numeric_module(),
+        false,
+    )?;
+    let frames = assemble(&frame_dir, files::digest(&index)?, vec![pool, kernel])?;
+    let mut report = Manifest {
+        key: key.to_string(),
+        types,
+        classes,
+        strings,
+        mirrors,
+        owners: mirror_owners,
+        frames,
+        unresolved: Names::new(),
+        linked: false,
+        game_executed: false,
+    };
+    report.unresolved = report.inspect(dir, link, &natives)?;
+    session.verify_graph_inputs()?;
+    let path = dir.join("metadata.json");
+    files::write_atomic(&path, &serde_json::to_vec(&report)?)?;
+    files::digest(&path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_demand_is_exact_and_includes_static_only_owners() -> Result<()> {
+        let names = [
+            "boom_class1",
+            "boom_class_ensure32",
+            "boom_s6_0",
+            "boom_s6_4",
+            "boom_field_map12",
+            "boom_trace_method23",
+            "boom_trace_methods",
+            "boom_batch_literal_load_1_3",
+            "boom_batch_literal_load_1_8",
+            "boom_system_dispatch",
+        ];
+        let needs = Needs::collect(&names.map(str::to_string).into_iter().collect())?;
+        assert_eq!(needs.classes, Ids::from([1, 6]));
+        assert_eq!(needs.traces, Ids::from([23]));
+        assert_eq!(needs.fields, Ids::from([12]));
+        assert_eq!(
+            needs.constants,
+            BTreeMap::from([(1, BTreeSet::from([3, 8]))])
+        );
+        for name in [
+            "boom_s2_01",
+            "boom_class05",
+            "boom_batch_literal_load_1_0",
+            "boom_batch_literal_load_4_65536",
+        ] {
+            assert!(Needs::collect(&Names::from([name.into()])).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn class_literals_must_belong_to_the_calling_method_and_constant() -> Result<()> {
+        let mut binding: Binding = serde_json::from_value(serde_json::json!({
+            "kind": "literal_resolution", "label": "boom_batch_literal_load_42_11",
+            "caller_class":42, "caller_method": 7, "opcode":18, "constant":11,
+            "descriptor":"Ljava/lang/Class;", "implemented": false, "resolved_method":null,
+            "protocol":"java/lang/Class", "literal_type":12
+        }))?;
+        let mut sites = ClassSites::default();
+        sites.add(7, "sha", std::slice::from_ref(&binding))?;
+        assert_eq!(sites.0[&binding.label].type_id, 12);
+        assert!(sites.add(8, "sha", std::slice::from_ref(&binding)).is_err());
+        binding.literal_type = Some(14);
+        assert!(sites.add(7, "sha", std::slice::from_ref(&binding)).is_err());
+        binding.constant = 12;
+        assert!(sites.add(7, "sha", std::slice::from_ref(&binding)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn added_objects_can_resolve_old_imports_and_require_new_ones() -> Result<()> {
+        let mut link = LinkInputs::default();
+        let sym = |s: &str| Names::from([s.into()]);
+        link.extend(sym("boom_m7_body"), sym("boom_class2"))?;
+        link.extend(sym("boom_class2"), sym("boom_m9_body"))?;
+        assert_eq!(link.unresolved(), sym("boom_m9_body"));
+        assert!(link.extend(sym("boom_m7_body"), Names::new()).is_err());
+        assert_eq!(link.unresolved(), sym("boom_m9_body"));
+        Ok(())
+    }
+}

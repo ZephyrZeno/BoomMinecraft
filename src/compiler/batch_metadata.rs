@@ -10,7 +10,13 @@ use super::{
 use crate::files;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use std::{collections::BTreeMap, fmt::Write as _, fs, io::Write, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    fs,
+    io::Write,
+    path::Path,
+};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 #[derive(Serialize, serde::Deserialize)]
@@ -102,6 +108,19 @@ pub(super) fn generate(
     output: &Path,
     assemble: bool,
 ) -> Result<Summary> {
+    generate_selected(catalog, layouts, universe, output, assemble, None)
+}
+
+/// Preserve all nominal IDs and receiver layouts. The client only needs
+/// field accessors referenced by its current set of compiled methods.
+pub(super) fn generate_selected(
+    catalog: &Catalog,
+    layouts: &[Layout],
+    universe: &Universe,
+    output: &Path,
+    assemble: bool,
+    fields: Option<&BTreeSet<usize>>,
+) -> Result<Summary> {
     let string_id = catalog.lookup("bootstrap", "java/lang/String")?;
     let primitives_start = catalog.nodes.len() + universe.arrays.len();
     let type_capacity = primitives_start + PRIMITIVES.len();
@@ -169,6 +188,9 @@ pub(super) fn generate(
                 continue;
             }
             let id = universe.field_ids[slot.member.owner] + slot.member.index;
+            if fields.is_some_and(|ids| !ids.contains(&id)) {
+                continue;
+            }
             let map = maps.entry(id).or_insert_with(|| FieldMap {
                 id,
                 declaring_class: slot.member.owner,

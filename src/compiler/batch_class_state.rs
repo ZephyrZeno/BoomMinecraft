@@ -56,6 +56,18 @@ pub struct ClassState {
 }
 impl ClassState {
     pub(super) fn from_source(class: &translation_ir::Class, methods: &[MethodResult]) -> Self {
+        Self::capture(class, |index| {
+            Ok(methods
+                .get(index)
+                .context("Missing initializer compilation result")?
+                .assembly_emitted)
+        })
+    }
+
+    pub(super) fn capture(
+        class: &translation_ir::Class,
+        emitted: impl Fn(usize) -> Result<bool>,
+    ) -> Self {
         let mut state = Self {
             class_id: class.class_id,
             source_sha256: class.origin.sha256.clone(),
@@ -122,10 +134,7 @@ impl ClassState {
                         .code_sha256
                         .clone()
                         .context("Class initializer has no Java Code")?,
-                    assembly_emitted: methods
-                        .get(index)
-                        .context("Missing initializer compilation result")?
-                        .assembly_emitted,
+                    assembly_emitted: emitted(index)?,
                 });
             }
             Ok(())
@@ -184,15 +193,30 @@ struct IndexedClass<'a> {
 
 pub(super) fn generate(
     catalog: &Catalog,
+    requests: Vec<ClassState>,
+    output: &Path,
+    assemble: bool,
+) -> Result<Summary> {
+    ensure!(
+        requests.len() == catalog.nodes.len(),
+        "Class-state source coverage differs"
+    );
+    generate_selected(catalog, requests, output, assemble)
+}
+
+/// Keep the original class ID space even when only a subset has been reached.
+/// Missing dependencies invalidate their dependents instead of implying readiness.
+pub(super) fn generate_selected(
+    catalog: &Catalog,
     mut requests: Vec<ClassState>,
     output: &Path,
     assemble: bool,
 ) -> Result<Summary> {
     requests.sort_by_key(|r| r.class_id);
     ensure!(
-        requests.len() == catalog.nodes.len()
-            && requests.iter().enumerate().all(|(i, r)| r.class_id == i),
-        "Class-state source coverage differs"
+        requests.iter().all(|s| s.class_id < catalog.nodes.len())
+            && requests.windows(2).all(|w| w[0].class_id < w[1].class_id),
+        "Invalid or repeated class-state identity"
     );
     let mut provided = BTreeSet::new();
     for state in &mut requests {
@@ -219,19 +243,18 @@ pub(super) fn generate(
     // Do not fabricate a descriptor that makes this dependency appear ready.
     loop {
         let invalid: Vec<_> = requests
-            .iter()
+            .iter_mut()
             .filter(|r| {
                 provided.contains(&r.class_id)
                     && r.dependencies.iter().any(|d| !provided.contains(d))
             })
-            .map(|r| r.class_id)
             .collect();
         if invalid.is_empty() {
             break;
         }
-        for id in invalid {
-            provided.remove(&id);
-            requests[id].diagnostic =
+        for state in invalid {
+            provided.remove(&state.class_id);
+            state.diagnostic =
                 Some("Initialization dependency has no valid source state plan".into());
         }
     }

@@ -265,7 +265,7 @@ fn read(path: &Path, digest: &FileDigest) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn owner(store: &Store, id: usize, name: &str) -> Result<Header> {
+pub(super) fn owner(store: &Store, id: usize, name: &str) -> Result<Header> {
     let shard = store
         .shards
         .iter()
@@ -336,8 +336,9 @@ pub(super) fn verify(
     dir: &Path,
     key: &str,
     digest: &FileDigest,
-    missing: &Names,
-) -> Result<(usize, usize)> {
+    link: &mut super::client_graph::LinkInputs,
+) -> Result<usize> {
+    let missing = link.unresolved();
     let p: Providers = serde_json::from_slice(&read(&dir.join("natives.json"), digest)?)?;
     ensure!(
         p.key == key && !p.linked && !p.executed,
@@ -415,8 +416,8 @@ pub(super) fn verify(
         .chain(&p.system.methods)
         .filter(|id| missing.contains(&format!("boom_m{id}")))
         .count();
-    refs.extend(missing.iter().cloned());
-    Ok((provided, refs.difference(&defs).count()))
+    link.extend(defs, refs)?;
+    Ok(provided)
 }
 
 #[cfg(test)]

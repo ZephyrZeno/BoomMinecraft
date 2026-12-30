@@ -259,6 +259,14 @@ impl<'a> ReplaySession<'a> {
         &self.catalog
     }
 
+    pub(super) fn layouts(&self) -> &[Layout] {
+        &self.layouts
+    }
+
+    pub(super) fn universe(&self) -> &Universe {
+        &self.universe
+    }
+
     pub(super) fn verify_graph_inputs(&self) -> Result<()> {
         self.inputs.verify()?;
         self.pins.verify(self.jdk_path, &self.store.root)?;

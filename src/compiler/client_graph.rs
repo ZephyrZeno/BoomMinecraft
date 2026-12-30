@@ -93,11 +93,11 @@ struct Graph {
 
 pub(crate) struct Summary {
     pub methods: usize,
-    pub unresolved: Names,
+    pub link: LinkInputs,
     pub vulkan: usize,
 }
 
-fn number(s: &str, prefix: &str) -> Result<Option<usize>> {
+pub(super) fn number(s: &str, prefix: &str) -> Result<Option<usize>> {
     let Some(n) = s.strip_prefix(prefix) else {
         return Ok(None);
     };
@@ -108,7 +108,29 @@ fn number(s: &str, prefix: &str) -> Result<Option<usize>> {
     ensure!(id.to_string() == n, "Noncanonical nominal symbol {s}");
     Ok(Some(id))
 }
-fn method(name: &str) -> Result<Option<usize>> {
+pub(super) fn pair(name: &str, prefix: &str) -> Result<Option<(usize, usize)>> {
+    let Some(rest) = name.strip_prefix(prefix) else {
+        return Ok(None);
+    };
+    let Some((owner, index)) = rest.split_once('_') else {
+        return Ok(None);
+    };
+    let Some(id) = number(owner, "")? else {
+        return Ok(None);
+    };
+    Ok(number(index, "")?.map(|slot| (id, slot)))
+}
+
+pub(super) fn state_owner(name: &str) -> Result<Option<usize>> {
+    if let Some(owner) = number(name, "boom_class")? {
+        return Ok(Some(owner));
+    }
+    // A static cell can be imported without a separate class state import
+    // (for example, a field read during an initialization method).
+    Ok(pair(name, "boom_s")?.map(|(owner, _)| owner))
+}
+
+pub(super) fn method(name: &str) -> Result<Option<usize>> {
     number(name.strip_suffix("_body").unwrap_or(name), "boom_m")
 }
 fn definitions(ids: &Ids) -> Names {
@@ -118,7 +140,7 @@ fn definitions(ids: &Ids) -> Names {
 }
 
 #[derive(Default)]
-struct LinkInputs {
+pub(super) struct LinkInputs {
     defined: Names,
     imports: Names,
 }
@@ -143,7 +165,19 @@ impl LinkInputs {
         }
         Ok(state)
     }
-    fn unresolved(&self) -> Names {
+    pub(super) fn extend(&mut self, defs: Names, refs: Names) -> Result<()> {
+        ensure!(
+            self.defined.is_disjoint(&defs),
+            "Conflicting client object definitions"
+        );
+        self.defined.extend(defs);
+        self.imports.extend(refs);
+        Ok(())
+    }
+    pub(super) fn defines(&self, name: &str) -> bool {
+        self.defined.contains(name)
+    }
+    pub(super) fn unresolved(&self) -> Names {
         self.imports.difference(&self.defined).cloned().collect()
     }
 }
@@ -184,7 +218,7 @@ fn frontier(
         if let Some(id) = method(name)? {
             needed.insert(id);
         }
-        if let Some(cid) = number(name, "boom_class")?
+        if let Some(cid) = state_owner(name)?
             && classes.insert(cid)
         {
             needed.extend(init(cid)?);
@@ -229,7 +263,8 @@ pub(super) fn build(
     key: &str,
     identity: &str,
     requests: &[Request],
-) -> Result<FileDigest> {
+    sites: &mut super::client_metadata::ClassSites,
+) -> Result<(FileDigest, LinkInputs)> {
     let catalog = session.catalog();
     let owners = catalog
         .nodes
@@ -326,6 +361,7 @@ pub(super) fn build(
                                 && item.diagnostic.is_none(),
                             "Unverified dependency"
                         );
+                        sites.add(m.id, &item.class_sha256, &item.bindings)?;
                         text.push_str(&body);
                         text.push('\n');
                         ids.insert(m.id);
@@ -357,10 +393,10 @@ pub(super) fn build(
     session.verify_graph_inputs()?;
     let path = dir.join("dependencies.json");
     files::write_atomic(&path, &serde_json::to_vec(&graph)?)?;
-    files::digest(&path)
+    Ok((files::digest(&path)?, state))
 }
 
-fn checked(path: &Path, expected: &FileDigest) -> Result<Vec<u8>> {
+pub(super) fn checked(path: &Path, expected: &FileDigest) -> Result<Vec<u8>> {
     jdk::plain_chain(path)?;
     ensure!(
         expected.size > 0 && fs::metadata(path)?.len() == expected.size,
@@ -456,7 +492,7 @@ pub(super) fn verify(
     );
     Ok(Summary {
         methods,
-        unresolved: graph.unresolved,
+        link: state,
         vulkan,
     })
 }
@@ -555,6 +591,10 @@ mod tests {
             "boom_m4_body",
             "boom_m1",
             "boom_class10",
+            "boom_s10_0",
+            "boom_s20_0",
+            "boom_s20_1",
+            "boom_system_dispatch",
             "boom_class_ensure32",
             "boom_batch_call_8_9_182",
             "boom_trace_method8",
@@ -563,16 +603,22 @@ mod tests {
         let mut seen = Ids::from([1]);
         let mut classes = Ids::new();
         let required = frontier(&names, &mut seen, &mut classes, |id| {
-            assert_eq!(id, 10);
-            Ok(Ids::from([5, 7]))
+            Ok(match id {
+                10 => Ids::from([5, 7]),
+                20 => Ids::from([8]),
+                _ => panic!("unexpected class state"),
+            })
         })?;
-        assert_eq!(required, Ids::from([4, 5, 7]));
+        assert_eq!(required, Ids::from([4, 5, 7, 8]));
+        assert_eq!(classes, Ids::from([10, 20]));
         assert!(
             frontier(&names, &mut seen, &mut classes, |_| panic!(
                 "repeated initializer"
             ))?
             .is_empty()
         );
+        assert_eq!(state_owner("boom_system_helper_01")?, None);
+        assert!(state_owner("boom_s01_1").is_err());
         assert!(method("boom_m0004").is_err());
         assert!(method("boom_m9999999999999999999999999999").is_err());
         Ok(())
@@ -644,7 +690,7 @@ mod tests {
             verify(dir, "key", "ir", &request, &files::digest_bytes(&bytes))
         };
         let result = check(&graph)?;
-        assert_eq!((result.methods, result.unresolved.len()), (2, 3));
+        assert_eq!((result.methods, result.link.unresolved().len()), (2, 3));
         graph.waves[0].methods[0].owner = "org/lwjgl/opengl/GL11".into();
         assert!(check(&graph).is_err());
         graph.waves[0].methods[0].owner = "test/Client".into();

@@ -2,7 +2,7 @@
 use super::{
     batch_catalog::Catalog,
     batch_class_bootstrap::Method,
-    batch_compile::{AssemblyUnit, MethodResult, Symbols, write_unit},
+    batch_compile::{AssemblyUnit, Symbols, write_unit},
     batch_metadata,
     classfile::ClassFile,
     translation_plan::Artifact,
@@ -59,7 +59,7 @@ pub(super) fn capture(
     class: &ClassFile,
     id: usize,
     origin: &ClassOrigin,
-    results: &[MethodResult],
+    emitted: impl Fn(usize) -> bool,
 ) -> Vec<FrameMethod> {
     let trusted = matches!(origin.loader.as_str(), "bootstrap" | "platform")
         && origin.source_id.starts_with("jdk:")
@@ -130,7 +130,7 @@ pub(super) fn capture(
                 code_length: m.code.as_ref().map_or(0, |c| c.bytes.len()),
                 annotations: m.runtime_visible_annotations.clone(),
                 flags,
-                assembly_emitted: results[index].assembly_emitted,
+                assembly_emitted: emitted(index),
             }
         })
         .collect()
@@ -199,6 +199,35 @@ pub struct Summary {
     pub automatic_gc: bool,
     pub game_started: bool,
 }
+pub(super) fn pool(methods: &[FrameMethod]) -> Result<String> {
+    ensure!(
+        !methods.is_empty()
+            && methods.len() <= 1048576
+            && methods.windows(2).all(|w| w[0].id < w[1].id),
+        "Invalid trace pool method identities"
+    );
+    let mut body =
+        String::from(".const\nALIGN 8\nPUBLIC boom_trace_methods\nboom_trace_methods LABEL BYTE\n");
+    for m in methods {
+        let declaring = if m.flags & 128 == 0 {
+            format!("OFFSET boom_t{}", m.class_id)
+        } else {
+            "0".into()
+        };
+        writeln!(
+            body,
+            "PUBLIC boom_trace_method{}\nboom_trace_method{} DWORD {},{}\n QWORD {declaring}\n DWORD {},{}\n QWORD 0",
+            m.id, m.id, m.id, m.flags, m.code_length, m.class_id
+        )?;
+    }
+    writeln!(
+        body,
+        ".data\nALIGN 8\nPUBLIC boom_trace_pool\nboom_trace_pool DWORD 05452504Ch,3,0,0FFFFFFFFh\n DWORD {},0\n QWORD OFFSET boom_trace_methods,0,0\n.code\nPUBLIC boom_release_trace_pool\nboom_release_trace_pool PROC\n lea rcx,boom_trace_pool\n jmp boom_trace_release\nboom_release_trace_pool ENDP\n",
+        methods.len()
+    )?;
+    Ok(body)
+}
+
 pub(super) fn generate(
     catalog: &Catalog,
     metadata: &batch_metadata::Summary,
@@ -236,25 +265,7 @@ pub(super) fn generate(
         source.flags & 40 == 40 && source.code_length == 0,
         "Caller native lacks original CallerSensitive declaration"
     );
-    let mut body =
-        String::from(".const\nALIGN 8\nPUBLIC boom_trace_methods\nboom_trace_methods LABEL BYTE\n");
-    for m in &methods {
-        let declaring = if m.flags & 128 == 0 {
-            format!("OFFSET boom_t{}", m.class_id)
-        } else {
-            "0".into()
-        };
-        writeln!(
-            body,
-            "PUBLIC boom_trace_method{}\nboom_trace_method{} DWORD {},{}\n QWORD {declaring}\n DWORD {},{}\n QWORD 0",
-            m.id, m.id, m.id, m.flags, m.code_length, m.class_id
-        )?;
-    }
-    writeln!(
-        body,
-        ".data\nALIGN 8\nPUBLIC boom_trace_pool\nboom_trace_pool DWORD 05452504Ch,3,0,0FFFFFFFFh\n DWORD {},0\n QWORD OFFSET boom_trace_methods,0,0\n.code\nPUBLIC boom_release_trace_pool\nboom_release_trace_pool PROC\n lea rcx,boom_trace_pool\n jmp boom_trace_release\nboom_release_trace_pool ENDP\n",
-        methods.len()
-    )?;
+    let body = pool(&methods)?;
     let mut caller_body = format!(
         ".const\nALIGN 8\nPUBLIC boom_java_caller_pool\nboom_java_caller_pool DWORD 04A434352h,1\n QWORD OFFSET boom_java_class_pool,OFFSET boom_trace_pool\n DWORD {},{},32,32,0,0\n QWORD 0,0\n",
         caller.method, caller.class_id

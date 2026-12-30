@@ -452,7 +452,7 @@ fn compile_shard(
                 &source,
                 class.class_id,
                 &class.origin,
-                &methods,
+                |index| methods[index].assembly_emitted,
             ));
             class_states.push(batch_class_state::ClassState::from_source(&class, &methods));
             zip.start_file(format!("classes/{:06}.json", class.class_id), options)?;
