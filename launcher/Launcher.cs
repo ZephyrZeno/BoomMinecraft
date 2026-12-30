@@ -143,6 +143,16 @@ sealed class LauncherForm : Form {
 }
 
 static class Launcher {
+    // The packaged launcher can live in dist/launcher or in a private build directory.
+    internal static string ProjectRoot(string directory) {
+        for(var path=new DirectoryInfo(directory);path!=null;path=path.Parent) {
+            string root=path.FullName;
+            if(File.Exists(Path.Combine(root,"Cargo.toml")) &&
+               File.Exists(Path.Combine(root,"src","startup.rs")) &&
+               Directory.Exists(Path.Combine(root,"scripts")))return root;
+        }
+        return directory;
+    }
     internal static string[] PlayArguments(string directory,decimal memory,string session) {
         var arguments=new List<string>(new[]{"play","--game-dir",directory,"--memory-mib",memory.ToString(System.Globalization.CultureInfo.InvariantCulture)});
         if(!String.IsNullOrWhiteSpace(session))arguments.AddRange(new[]{"--auth-file",session});
@@ -158,7 +168,8 @@ static class Launcher {
             child.Process.WaitForExit();string line;var output=new StringBuilder();while(child.Lines.TryDequeue(out line))output.AppendLine(line);
             if(child.Process.ExitCode!=0)throw new Exception(output.ToString());
             var plan=serializer.Deserialize<Dictionary<string,object>>(output.ToString());
-            if((string)plan["backend"]!="own-assembly" || (bool)plan["full_game_ready"] || Convert.ToInt32(plan["memory_mib"])!=4096)throw new Exception("Unexpected launch plan");
+            if((string)plan["backend"]!="own-assembly" || (string)plan["graphics_backend"]!="own-assembly-vulkan" ||
+               (bool)plan["full_game_ready"] || Convert.ToInt32(plan["memory_mib"])!=4096)throw new Exception("Unexpected launch plan");
             if(!String.Equals(((string)plan["game_directory"]).TrimEnd('\\'),directory.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))throw new Exception("Quoted Unicode game directory was changed");
             if(Directory.Exists(directory))throw new Exception("Dry run created game files");
         }
@@ -170,9 +181,7 @@ static class Launcher {
         bool selfTest=false;
         try {
             string directory=AppDomain.CurrentDomain.BaseDirectory;
-            string root=directory, backend=Path.Combine(directory,"boom.exe");
-            var parent=Directory.GetParent(directory.TrimEnd(Path.DirectorySeparatorChar));
-            if(parent!=null && File.Exists(Path.Combine(parent.FullName,"Cargo.toml")))root=parent.FullName;
+            string root=ProjectRoot(directory), backend=Path.Combine(directory,"boom.exe");
             for(int i=0;i<args.Length;i++) {
                 if(args[i]=="--workspace" && i+1<args.Length)root=Path.GetFullPath(args[++i]);
                 else if(args[i]=="--self-test")selfTest=true;
