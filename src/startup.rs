@@ -273,13 +273,16 @@ fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result
             None => InputLock::read(&plan.graphics_preparation.client_lock)?,
         };
         match crate::compiler::client_entry::prepare(root, &input, entry)? {
-            Some((count, hit)) => {
+            Some((count, hit, deps)) => {
                 let action = if hit {
                     "已核验并复用"
                 } else {
                     "已生成"
                 };
-                format!("客户端 Main 类{action} {count} 个汇编目标文件，尚未链接。")
+                format!(
+                    "客户端 Main 类{action} {count} 个汇编目标文件，另有 {} 个依赖方法已汇编。{} 个方法需要 Vulkan 适配，{} 个外部符号待解析。尚未链接。",
+                    deps.methods, deps.vulkan, deps.remaining
+                )
             }
             None => "客户端编译索引尚未准备。".to_owned(),
         }

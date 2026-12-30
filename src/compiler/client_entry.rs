@@ -1,7 +1,8 @@
 //! Prepare vanilla client entry objects during play. These objects still need
 //! the application linker, class initializers and the assembly runtime.
 use super::{
-    original_replay::{self, Request},
+    client_graph,
+    original_replay::{ReplaySession, Request},
     translation_ir::{Class, Store},
 };
 use crate::{
@@ -37,6 +38,7 @@ struct Receipt {
     class_sha256: String,
     ir_identity: String,
     report: FileDigest,
+    dependencies: FileDigest,
     units: Vec<Unit>,
     linked: bool,
     game_executed: bool,
@@ -163,7 +165,7 @@ pub(crate) fn prepare(
     root: &Path,
     input: &InputLock,
     entry: &ClientJarEntry,
-) -> Result<Option<(usize, bool)>> {
+) -> Result<Option<(usize, bool, client_graph::Summary)>> {
     let root = files::absolute(root)?;
     let ir_hint = root.join(".boom/latest-client-translation-ir.txt");
     let jdk_hint = root.join(".boom/latest-client-jdk-classes.txt");
@@ -189,7 +191,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-v1",
+            "client-entry-graph-v3",
             &root,
             entry,
             &store.identity,
@@ -215,17 +217,25 @@ pub(crate) fn prepare(
         );
         store.verify_shards()?;
         verify(&cache, &receipt, &key, &requested)?;
+        let summary = client_graph::verify(
+            &cache.join(&receipt.generation).join("code"),
+            &key,
+            &store.identity,
+            &requested,
+            &receipt.dependencies,
+        )?;
         ensure!(
             key == identity()?,
             "Client inputs changed during cache verification"
         );
-        return Ok(Some((requested.len(), true)));
+        return Ok(Some((requested.len(), true, summary)));
     }
     let work = tempfile::Builder::new()
         .prefix("entry-")
         .tempdir_in(&cache)?;
     let code = work.path().join("code");
-    let result = original_replay::replay(input, &catalog, &ir, &requested, &code, 2)?;
+    let mut session = ReplaySession::open(input, &catalog, &ir, 2)?;
+    let result = session.compile(&requested, &code)?;
     ensure!(
         result.locked_original_inputs_rechecked
             && result.nominal_ids_preserved
@@ -268,7 +278,11 @@ pub(crate) fn prepare(
             object: files::digest(&obj)?,
         });
     }
+    let dependencies = client_graph::build(&session, &code, &key, &store.identity, &requested)?;
+    drop(session);
+    let summary = client_graph::verify(&code, &key, &store.identity, &requested, &dependencies)?;
     let receipt = Receipt {
+        dependencies,
         key: key.clone(),
         generation: work
             .path()
@@ -290,7 +304,7 @@ pub(crate) fn prepare(
     );
     files::write_atomic(&path, &serde_json::to_vec_pretty(&receipt)?)?;
     let _ = work.keep();
-    Ok(Some((requested.len(), false)))
+    Ok(Some((requested.len(), false, summary)))
 }
 
 #[cfg(test)]
@@ -346,6 +360,7 @@ mod tests {
             ir_identity: "ir".into(),
             class_sha256: "class".into(),
             report: artifact("report.json")?,
+            dependencies: artifact("dependencies.json")?,
             units: vec![Unit {
                 method_id: 9,
                 code_sha256: "code".into(),

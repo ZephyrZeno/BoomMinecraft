@@ -255,6 +255,133 @@ impl<'a> ReplaySession<'a> {
         })
     }
 
+    pub(super) fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub(super) fn verify_graph_inputs(&self) -> Result<()> {
+        self.inputs.verify()?;
+        self.pins.verify(self.jdk_path, &self.store.root)?;
+        self.store.verify_shards()
+    }
+
+    fn original(&self, class: &Class, archives: &ClassArchives) -> Result<ClassFile> {
+        let node = self
+            .catalog
+            .nodes
+            .get(class.class_id)
+            .context("IR class is outside the nominal world")?;
+        ensure!(
+            node.origin == class.origin
+                && node
+                    .method_ids
+                    .iter()
+                    .copied()
+                    .eq(class.methods.iter().map(|m| m.id)),
+            "Original class or method identities changed"
+        );
+        let bytes = if jdk_classes::is_system(&class.origin) {
+            let (bytes, origin) = self
+                .base
+                .read_class(self.jdk_path, &class.origin.binary_name)?;
+            ensure!(origin == class.origin, "Original JDK source changed");
+            bytes
+        } else {
+            archives.read(
+                &self.inputs.file(&class.origin.source_id)?.path,
+                &class.origin,
+            )?
+        };
+        check_original(class, &bytes)
+    }
+
+    /// Read only the classes reached by this wave, retaining the original nominal IDs.
+    pub(super) fn visit_classes(
+        &self,
+        ids: &BTreeSet<usize>,
+        archives: &ClassArchives,
+        mut visit: impl FnMut(&Class, &ClassFile) -> Result<()>,
+    ) -> Result<()> {
+        let mut pending = ids.clone();
+        for shard in &self.store.shards {
+            if !shard.entries.iter().any(|e| pending.contains(&e.class_id)) {
+                continue;
+            }
+            for class in self
+                .store
+                .read_matching::<Class>(shard.id, |id| pending.contains(&id))?
+            {
+                ensure!(
+                    pending.remove(&class.class_id),
+                    "Duplicate or unrequested dependency class"
+                );
+                let source = self.original(&class, archives)?;
+                visit(&class, &source)?;
+            }
+        }
+        ensure!(pending.is_empty(), "Missing original dependency classes");
+        Ok(())
+    }
+
+    pub(super) fn translate<T>(
+        &self,
+        class: &Class,
+        source: &ClassFile,
+        index: usize,
+        publish: impl FnOnce(String) -> Result<T>,
+    ) -> (MethodResult, Option<T>) {
+        let env = Environment::new(
+            &self.catalog,
+            &self.universe,
+            &self.layouts,
+            class.class_id,
+            index,
+        )
+        .with_hierarchy_replay();
+        let mut method = MethodResult {
+            id: class.methods[index].id,
+            name: class.methods[index].name.clone(),
+            descriptor: class.methods[index].descriptor.clone(),
+            code_sha256: class.methods[index].code_sha256.clone(),
+            stage: "operand_verification".into(),
+            operand_verified: false,
+            assembly_emitted: false,
+            assembly_unit: None,
+            diagnostic: None,
+            references: vec![],
+            bindings: vec![],
+            deferred_types: vec![],
+        };
+        let attempt = (|| -> Result<T> {
+            let prepared = numeric::prepare_symbolic_method(source, index, class, &env)?;
+            method.operand_verified = true;
+            method.references = prepared.reference_maps();
+            method.stage = "assembly_generation".into();
+            let (body, _) = numeric::emit_prepared_linked_function(
+                source,
+                index,
+                class.methods[index].id,
+                &env,
+                &prepared,
+            )?;
+            let body = context32_initialization_calls(&body);
+            let artifact = publish(body)?;
+            method.assembly_emitted = true;
+            method.stage = "assembly_emitted_unlinked".into();
+            Ok(artifact)
+        })();
+        let assembly = match attempt {
+            Ok(artifact) => Some(artifact),
+            Err(error) => {
+                method.diagnostic = Some(format!("{error:#}"));
+                None
+            }
+        };
+        method.bindings = env.bindings.into_inner();
+        method.deferred_types = env.deferred_types.into_inner();
+        (method, assembly)
+    }
+
     pub fn compile(&mut self, requests: &[Request], output: &Path) -> Result<Report> {
         validate_requests(requests)?;
         ensure!(!output.exists(), "Replay output must be fresh");
@@ -272,7 +399,6 @@ impl<'a> ReplaySession<'a> {
             store.verify_shards()?;
         }
         self.started = true;
-        let base = &self.base;
         let catalog = &self.catalog;
         let archives = ClassArchives::default();
         let wanted: BTreeSet<_> = requests.iter().map(|r| r.class_id).collect();
@@ -297,14 +423,7 @@ impl<'a> ReplaySession<'a> {
                     "Unexpected original IR class"
                 );
                 let node = &catalog.nodes[class.class_id];
-                let bytes = if jdk_classes::is_system(&class.origin) {
-                    let (bytes, origin) = base.read_class(jdk_path, &class.origin.binary_name)?;
-                    ensure!(origin == class.origin, "Original JDK source changed");
-                    bytes
-                } else {
-                    archives.read(&inputs.file(&class.origin.source_id)?.path, &class.origin)?
-                };
-                let source = check_original(&class, &bytes)?;
+                let source = self.original(&class, &archives)?;
                 for request in requests.iter().filter(|r| r.class_id == class.class_id) {
                     let index = request_index(request, &class, node)?;
                     let code_bytes = source.methods[index]
@@ -313,61 +432,15 @@ impl<'a> ReplaySession<'a> {
                         .context("Original Java Code required")?
                         .bytes
                         .len();
-                    let env = Environment::new(
-                        catalog,
-                        &self.universe,
-                        &self.layouts,
-                        class.class_id,
-                        index,
-                    )
-                    .with_hierarchy_replay();
-                    let mut method = MethodResult {
-                        id: request.method_id,
-                        name: request.name.clone(),
-                        descriptor: request.descriptor.clone(),
-                        code_sha256: Some(request.code_sha256.clone()),
-                        stage: "operand_verification".into(),
-                        operand_verified: false,
-                        assembly_emitted: false,
-                        assembly_unit: None,
-                        diagnostic: None,
-                        references: vec![],
-                        bindings: vec![],
-                        deferred_types: vec![],
-                    };
-                    let attempt = (|| -> Result<Artifact> {
-                        let prepared =
-                            numeric::prepare_symbolic_method(&source, index, &class, &env)?;
-                        method.operand_verified = true;
-                        method.references = prepared.reference_maps();
-                        method.stage = "assembly_generation".into();
-                        let (body, _) = numeric::emit_prepared_linked_function(
-                            &source,
-                            index,
-                            request.method_id,
-                            &env,
-                            &prepared,
-                        )?;
-                        let body = context32_initialization_calls(&body);
+                    let (method, assembly) = self.translate(&class, &source, index, |body| {
                         let (text, _, _) = self.symbols.module(&body);
                         let path = output.join(format!("method-{}.asm", request.method_id));
                         files::write_atomic(&path, text.as_bytes())?;
-                        method.assembly_emitted = true;
-                        method.stage = "assembly_emitted_unlinked".into();
                         Ok(Artifact {
                             path: path.display().to_string(),
                             digest: files::digest(&path)?,
                         })
-                    })();
-                    let assembly = match attempt {
-                        Ok(artifact) => Some(artifact),
-                        Err(error) => {
-                            method.diagnostic = Some(format!("{error:#}"));
-                            None
-                        }
-                    };
-                    method.bindings = env.bindings.into_inner();
-                    method.deferred_types = env.deferred_types.into_inner();
+                    });
                     results.push(ReplayedMethod {
                         class_id: class.class_id,
                         class_sha256: class.origin.sha256.clone(),

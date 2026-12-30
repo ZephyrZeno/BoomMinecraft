@@ -3,7 +3,7 @@
 use crate::{files, tools};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::Path};
+use std::{collections::BTreeSet, fs, io::Write, path::Path};
 
 const MAGIC: &[u8; 8] = b"BMCACHE1";
 const MAX_METADATA: usize = 1024 * 1024;
@@ -101,6 +101,78 @@ fn check_coff(object: &[u8]) -> Result<()> {
         "Expected relocatable COFF, not PE"
     );
     Ok(())
+}
+
+/// Read the strong, named symbols of a relocatable AMD64 MASM object.
+/// Weak and common symbols require linker policy and cannot prove a direct dependency.
+pub(crate) fn coff_symbols(bytes: &[u8]) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+    check_coff(bytes)?;
+    let word = |at: usize| -> Result<usize> {
+        let raw = bytes.get(at..at + 4).context("Truncated COFF word")?;
+        Ok(u32::from_le_bytes(raw.try_into()?) as usize)
+    };
+    let sections = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
+    let start = word(8)?;
+    let count = word(12)?;
+    ensure!(
+        start >= 20 + 40 * sections
+            && start <= bytes.len()
+            && count > 0
+            && count <= (bytes.len() - start) / 18,
+        "Invalid COFF symbol table"
+    );
+    let strings = start + count * 18;
+    let size = word(strings)?;
+    ensure!(
+        size >= 4 && size <= bytes.len() - strings,
+        "Invalid COFF string table"
+    );
+    let mut defined = BTreeSet::new();
+    let mut imported = BTreeSet::new();
+    let mut i = 0;
+    while i < count {
+        let pos = start + 18 * i;
+        let item = &bytes[pos..pos + 18];
+        i += 1 + usize::from(item[17]);
+        ensure!(
+            i <= count && item[16] != 105,
+            "Invalid auxiliary or weak COFF symbol"
+        );
+        if item[16] != 2 {
+            continue;
+        }
+        let section = u16::from_le_bytes([item[12], item[13]]) as usize;
+        ensure!(
+            section <= sections && (section != 0 || word(pos + 8)? == 0),
+            "Unsupported external COFF section or common symbol"
+        );
+        let raw = if word(pos)? == 0 {
+            let offset = word(pos + 4)?;
+            ensure!((4..size).contains(&offset), "Invalid COFF name pointer");
+            let tail = &bytes[strings + offset..strings + size];
+            let end = tail
+                .iter()
+                .position(|b| *b == 0)
+                .context("Unterminated COFF name")?;
+            &tail[..end]
+        } else {
+            &item[..item[..8].iter().position(|b| *b == 0).unwrap_or(8)]
+        };
+        let name = std::str::from_utf8(raw)?;
+        ensure!(
+            !name.is_empty()
+                && name.is_ascii()
+                && !defined.contains(name)
+                && !imported.contains(name),
+            "Invalid or duplicate COFF external name"
+        );
+        if section == 0 {
+            imported.insert(name.to_owned());
+        } else {
+            defined.insert(name.to_owned());
+        }
+    }
+    Ok((defined, imported))
 }
 
 fn encode(identity: &Identity, object: &[u8], log: &str) -> Result<Vec<u8>> {
