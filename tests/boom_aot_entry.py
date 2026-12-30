@@ -270,6 +270,48 @@ class HeapContinuation(unittest.TestCase):
         with patch.object(self.module.H, 'evidence', return_value=None):
             self.assertRaises(ValueError, check, 'parent', self.history)
 
+    def ordinary_batch(self):
+        self.history.update(factory_symbols='factory')
+        self.build.update(libraries=['lib'], linker='link', main_owner='Main', translation='asm')
+        owner = dict(self.build, EXE='before')
+        del self.build['demand_audit']
+        self.build.update(ordinary_audit='step', previous_build='owner', guard_plan='guards')
+        self.inputs.update(owner=owner, batch=dict(ordinary_directories='directories'),
+                           step=dict(verified=True, parent='owner', feedback='batch', guards='guards',
+                                     ordinary_directories='directories'),
+                           factory=dict(verified=True, previous_feedback='batch', observation='obs',
+                                        previous_image='exe', previous_guards='guards'))
+        loader = patch.object(self.module.B, '_load')
+        records = loader.start().return_value.records
+        self.addCleanup(loader.stop)
+        records.return_value = owner, {}, {}, dict(guards='guards')
+        return records
+
+    def test_ordinary_factory_uses_owner_heap_and_latest_process(self):
+        records = self.ordinary_batch()
+        profile, _, refs = self.module.predecessor('parent', self.history)
+        records.assert_called_once_with('owner', self.inputs['batch'])
+        self.assertEqual(profile, 'profile')
+        self.assertTrue({'owner', 'step', 'batch', 'directories', 'factory', 'audit', 'expanded', 'exe'} <=
+                        {r for r in refs if isinstance(r, str)})
+        with patch.dict(self.run, EXE='before'):
+            self.assertRaises(ValueError, self.module.predecessor, 'parent', self.history)
+
+    def test_ordinary_heap_rejects_mixed_generations_and_changed_directories(self):
+        self.ordinary_batch()
+        changes = ((self.inputs['owner'], dict(runtime='other')), (self.inputs['owner'], dict(heap_budget=1 << 30)),
+                   (self.inputs['owner'], dict(translation='different')), (self.inputs['step'], dict(parent='wrong')),
+                   (self.inputs['step'], dict(guards='wrong')), (self.inputs['step'], dict(verified=False)),
+                   (self.inputs['batch'], dict(ordinary_directories='wrong')),
+                   (self.inputs['factory'], dict(previous_feedback='different')),
+                   (self.inputs['factory'], dict(previous_image='before')),
+                   (self.inputs['factory'], dict(observation='another')),
+                   (self.inputs['factory'], dict(previous_guards='earlier')),
+                   (self.build, dict(demand_audit='audit')), (self.history, dict(method_batch='methods')))
+        for row, change in changes:
+            with self.subTest(change=change), patch.dict(row, change):
+                self.assertRaises(ValueError, self.module.predecessor, 'parent', self.history)
+
     def test_wrong_execution_report_or_parent_rejects_inheritance(self):
         changes = ((self.observation, dict(first_diagnostic_row=17)), (self.run, dict(actual_PE='other')),
                    (self.run, dict(account_or_token_files_read=True)), (self.run, dict(timed_out=True)),

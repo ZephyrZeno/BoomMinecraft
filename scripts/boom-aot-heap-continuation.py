@@ -11,16 +11,43 @@ B, read, checked, require, write = H.B, H.read, H.checked, H.require, H.write
 REBUILD = ('process_entry', 'array_table', 'access_table', 'windows_seed')
 
 
+def demand_owner(build, history):
+    """Recover the expanded heap owner after an ordinary batch and its next factory stop."""
+    if 'ordinary_audit' not in build:
+        return build, []
+    require('demand_audit' not in build and 'factory_symbols' in history and 'method_batch' not in history,
+            'Ambiguous ordinary heap history')
+    parent = build['previous_build']
+    step = read(build['ordinary_audit'])
+    latest = read(history['factory_symbols'])
+    case = read(step['feedback'])
+    owner, _, _, directories = B._load('boom-aot-ordinary-image').records(parent, case)
+    require(step['verified'] and step['parent'] == parent
+            and step['guards'] == directories['guards'] == build['guard_plan']
+            and step['ordinary_directories'] == case['ordinary_directories']
+            and step['feedback'] == latest['previous_feedback'] and latest['verified']
+            and latest['observation'] == history['observation']
+            and latest['previous_image'] == build['EXE'] and latest['previous_guards'] == build['guard_plan']
+            and all(build[k] == owner[k] for k in ('runtime', 'heap_budget', 'linker', 'libraries',
+                                                   'main_owner', 'server_argument', 'translation')),
+            'Unrelated ordinary heap owner or factory stop')
+    return owner, [parent, build['ordinary_audit'], step['feedback'], step['ordinary_directories'],
+                   history['factory_symbols']]
+
+
 def predecessor(parent, history):
     """Bind the previous expanded launch and the original exhaustion to this exact base."""
     observation = read(history['observation'])
     candidate = observation['actual_build']
     build = read(candidate)
-    if 'demand_audit' not in build or build['heap_budget'] != H.EXPANDED:
+    if build['heap_budget'] != H.EXPANDED:
         return None
-    audit = read(build['demand_audit'])
+    owner, via = demand_owner(build, history)
+    if 'demand_audit' not in owner:
+        return None
+    audit = read(owner['demand_audit'])
     keys = audit.keys() & {'heap_retry', 'heap_continuation'}
-    require(len(keys) == 1 and build['previous_build'] == audit['parent'] == parent
+    require(len(keys) == 1 and owner['previous_build'] == audit['parent'] == parent
             and audit['feedback'] == history['previous'] and build['verified'] and build['linked']
             and build['inputs_before_after_equal'] and build['development_only'] and not build['full_game_ready']
             and build['server_argument'] == 'nogui', 'Unrelated expanded predecessor')
@@ -49,7 +76,7 @@ def predecessor(parent, history):
             and counters['diagnostic'] and not counters['native_error'] and not counters['directory_report_status'],
             'Different expanded heap stop')
     refs = [history['previous'], history['observation'], observation['actual_PE'], observation['execution'], candidate, build['EXE'],
-            build['demand_audit'], profile_ref, hit['candidate'], hit['execution'], hit['pe'], hit['report'], report]
+            *via, owner['demand_audit'], profile_ref, hit['candidate'], hit['execution'], hit['pe'], hit['report'], report]
     return profile_ref, profile, refs
 
 
