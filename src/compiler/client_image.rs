@@ -110,8 +110,10 @@ fn site(name: &str) -> bool {
 fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<Vec<String>> {
     let mut missing = vec![];
     for name in imports {
-        if matches!(name.as_str(), "WaitOnAddress" | "WakeByAddressAll")
-            || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
+        if matches!(
+            name.as_str(),
+            "WaitOnAddress" | "WakeByAddressAll" | "GetLastError"
+        ) || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
         {
             continue;
         }
@@ -258,7 +260,19 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
         "boom_java_vm_properties_pool",
         "boom_trace_pool",
         "boom_trace_head",
+        "boom_trace_leave",
         "boom_typed_multi_new",
+        "boom_client_thread_pool",
+        "boom_client_thread_roots",
+        "boom_vm_thread_bootstrap",
+        "boom_provider_signal_open",
+        "boom_provider_signal_close",
+        "boom_provider_signal_pool",
+        "boom_provider_thread_registry",
+        "boom_provider_thread_bind",
+        "boom_threads_detach",
+        "boom_threads_destroy",
+        "GetCurrentThreadId",
         "WriteFile",
         "GetStdHandle",
         "ExitProcess",
@@ -374,6 +388,11 @@ struct Stop {
     method: u32,
     pending: bool,
     phase2: i32,
+    primordial_attached: bool,
+    dispatcher_opened: bool,
+    dispatcher_joined: bool,
+    registry_destroyed: bool,
+    cleanup_error: Option<&'static str>,
     frames: Vec<Frame>,
 }
 
@@ -397,19 +416,18 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         method,
         pending,
         phase2,
-        r1,
-        r2,
+        lifecycle,
+        cleanup,
     ] = head;
     ensure!(
-        magic == 0x4D4F4F42
-            && version == 2
-            && rc == exit as u32
-            && pending <= 1
-            && r1 == 0
-            && r2 == 0,
+        magic == 0x4D4F4F42 && version == 3 && rc == exit as u32 && pending <= 1,
         "Invalid startup report header"
     );
-    let stage_name = if stage >= 6 {
+    let stage_name = if stage == 14 {
+        "primordial_thread"
+    } else if stage == 15 {
+        "signal_dispatcher"
+    } else if stage >= 6 {
         *super::client_lookup::EARLY
             .get((stage - 6) as usize)
             .context("Invalid bootstrap class stage")?
@@ -425,6 +443,33 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         .get(stage as usize)
         .context("Invalid client stage")?
     };
+    let cleanup_error = match cleanup {
+        0 => None,
+        1 => Some("foreign_thread"),
+        2 => Some("dispatcher_shutdown"),
+        3 => Some("registry_shutdown"),
+        4 => Some("secondary_stop"),
+        5 => Some("trace_unwind"),
+        _ => anyhow::bail!("Invalid cleanup status"),
+    };
+    let started = match stage {
+        1..=5 => 3,
+        15 => 1,
+        _ => 0,
+    };
+    ensure!(
+        lifecycle & 3 == started
+            && match cleanup {
+                0 => matches!(lifecycle, 0 | 9 | 15),
+                1 => matches!(lifecycle, 1 | 3),
+                2 => lifecycle == 3,
+                3 => matches!(lifecycle, 1 | 7),
+                4 => matches!(lifecycle, 0 | 1 | 3 | 7 | 9 | 15),
+                5 => matches!(lifecycle, 1 | 3),
+                _ => false,
+            },
+        "Inconsistent thread lifecycle"
+    );
     ensure!(
         (rc == 86) == (site != 0)
             && (phase2 == 0 || stage == 2)
@@ -432,7 +477,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
                 86 => stage != 0,
                 87 => stage != 0 && (kind != 0 || pending != 0),
                 88 => stage == 0 || stage == 4 || stage >= 6,
-                89 => stage == 5 && kind == 0 && pending == 0,
+                89 => stage == 5 && kind == 0 && pending == 0 && cleanup == 0,
                 90 => stage == 2 && phase2 != 0 && kind == 0 && pending == 0,
                 _ => false,
             },
@@ -469,6 +514,11 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         method,
         pending: pending != 0,
         phase2: phase2 as i32,
+        primordial_attached: lifecycle & 1 != 0,
+        dispatcher_opened: lifecycle & 2 != 0,
+        dispatcher_joined: lifecycle & 4 != 0,
+        registry_destroyed: lifecycle & 8 != 0,
+        cleanup_error,
         frames,
     })
 }
@@ -548,7 +598,7 @@ pub(crate) fn launch(
             "方法 {} 的字节码偏移 {} 出现运行时错误 {}，待处理异常 {}",
             stop.method, stop.pc, stop.kind, stop.pending
         ),
-        88 => "无法初始化堆或参数".to_string(),
+        88 => format!("无法完成初始化步骤 {}", stop.stage),
         89 => "入口方法已经返回，尚未验证游戏画面".to_string(),
         90 => format!("第二阶段返回 {}", stop.phase2),
         _ => unreachable!(),
@@ -658,12 +708,21 @@ mod tests {
             "lea rcx,boom_class101",
             "lea rcx,boom_class108",
             "call boom_class_ensure32",
+            "call boom_vm_thread_bootstrap",
+            "call boom_provider_signal_open",
             "call boom_m11",
             "call boom_m12",
             "call boom_m13",
             "call boom_typed_multi_new",
             "call boom_java_property_copy",
             "call boom_m88",
+            "call boom_trace_head",
+            "call boom_trace_leave",
+            "call boom_provider_signal_close",
+            "call boom_threads_detach",
+            "call boom_provider_thread_bind",
+            "call boom_threads_destroy",
+            "call WriteFile",
             "boom_m19 PROC\n mov r10d,1\n jmp boom_unresolved",
         ] {
             rest = rest.split_once(token).context("Startup order")?.1;
@@ -684,14 +743,37 @@ mod tests {
         let set = |buf: &mut [u8], i: usize, x: u32| {
             buf[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes())
         };
-        for (i, x) in [0x4D4F4F42, 2, 1, 86, 1].into_iter().enumerate() {
+        for (i, x) in [0x4D4F4F42, 3, 1, 86, 1].into_iter().enumerate() {
             set(&mut data, i, x);
         }
+        set(&mut data, 10, 15);
         set(&mut data, 12, 123);
         set(&mut data, 15, 1);
         let stop = decode(&data, 86, &missing)?;
         assert_eq!(stop.missing, Some(missing[0].clone()));
         assert_eq!(stop.frames[0].method, 123);
+        assert!(
+            stop.primordial_attached
+                && stop.dispatcher_opened
+                && stop.dispatcher_joined
+                && stop.registry_destroyed
+        );
+        assert!(stop.cleanup_error.is_none());
+        set(&mut data, 10, 3);
+        assert!(decode(&data, 86, &missing).is_err());
+        set(&mut data, 11, 5);
+        assert_eq!(
+            decode(&data, 86, &missing)?.cleanup_error,
+            Some("trace_unwind")
+        );
+        set(&mut data, 11, 2);
+        assert_eq!(
+            decode(&data, 86, &missing)?.cleanup_error,
+            Some("dispatcher_shutdown")
+        );
+        set(&mut data, 10, 15);
+        assert!(decode(&data, 86, &missing).is_err());
+        set(&mut data, 11, 0);
         assert!(decode(&data, 0, &missing).is_err());
         assert!(decode(&data[..200], 86, &missing).is_err());
         assert!(decode(&data, 86, &[]).is_err());
@@ -700,14 +782,22 @@ mod tests {
         assert!(decode(&data, 87, &missing).is_err());
         set(&mut data, 8, 1);
         assert!(decode(&data, 87, &missing)?.pending);
+        set(&mut data, 10, 0);
         set(&mut data, 2, 13);
         assert_eq!(
             decode(&data, 87, &missing)?.stage,
             "java/lang/reflect/Method"
         );
         set(&mut data, 2, 14);
+        assert_eq!(decode(&data, 87, &missing)?.stage, "primordial_thread");
+        set(&mut data, 2, 15);
+        assert!(decode(&data, 87, &missing).is_err());
+        set(&mut data, 10, 9);
+        assert_eq!(decode(&data, 87, &missing)?.stage, "signal_dispatcher");
+        set(&mut data, 2, 16);
         assert!(decode(&data, 87, &missing).is_err());
         set(&mut data, 2, 1);
+        set(&mut data, 10, 15);
         set(&mut data, 23, 1);
         assert!(decode(&data, 87, &missing).is_err());
         Ok(())

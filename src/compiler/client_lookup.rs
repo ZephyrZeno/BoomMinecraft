@@ -5,6 +5,7 @@ use super::{
     batch_catalog::{Header, MethodHeader},
     client_calls,
     client_graph::LinkInputs,
+    client_process,
     translation_ir::Store,
 };
 use anyhow::{Result, ensure};
@@ -35,6 +36,7 @@ pub(super) struct Roots {
     pub early: [usize; EARLY.len()],
     pub initializers: Ids,
     pub constructors: Ids,
+    pub callbacks: [usize; client_process::CALLBACKS.len()],
 }
 
 pub(super) fn addressable(loader: &str, generated: bool, name: &str, access: u16) -> bool {
@@ -47,6 +49,7 @@ impl Roots {
     pub(super) fn read(store: &Store) -> Result<Self> {
         let mut result = Self::default();
         let mut early = [None; EARLY.len()];
+        let mut callbacks = [None; client_process::CALLBACKS.len()];
         let mut next = 0;
         for shard in &store.shards {
             let headers = store.read_shard::<Header>(shard.id)?;
@@ -71,6 +74,7 @@ impl Roots {
                 ) {
                     continue;
                 }
+                client_process::capture(&h, &mut callbacks)?;
                 if let Some(i) = EARLY.iter().position(|&name| h.name == name) {
                     ensure!(
                         h.origin.source_id == "jdk:java.base"
@@ -89,6 +93,11 @@ impl Roots {
         ensure!(next == store.methods, "Lookup method coverage changed");
         for (id, value) in result.early.iter_mut().zip(early) {
             *id = value.ok_or_else(|| anyhow::anyhow!("Missing early bootstrap class"))?;
+        }
+        let mut distinct = Ids::new();
+        for (id, value) in result.callbacks.iter_mut().zip(callbacks) {
+            *id = value.ok_or_else(|| anyhow::anyhow!("Missing bootstrap thread callback"))?;
+            ensure!(distinct.insert(*id), "Duplicate bootstrap thread callback");
         }
         Ok(result)
     }
@@ -127,6 +136,11 @@ impl Roots {
                     .copied()
                     .filter(|id| seen.insert(*id)),
             );
+        }
+        // Exhaust the lookup graph before adding VM-only callbacks so its
+        // existing object packs can be reused on a cold launch.
+        if needed.is_empty() {
+            needed.extend(self.callbacks.iter().copied().filter(|id| seen.insert(*id)));
         }
     }
 
@@ -220,7 +234,10 @@ mod tests {
     }
     #[test]
     fn initialization_and_public_default_construction_are_separate_edges() -> Result<()> {
-        let mut r = Roots::default();
+        let mut r = Roots {
+            callbacks: [9, 10, 11, 12, 13, 14, 15, 16, 17],
+            ..Roots::default()
+        };
         r.methods(
             0x21,
             &[
@@ -247,6 +264,9 @@ mod tests {
         needed.clear();
         r.extend(&mut needed, &mut seen);
         assert_eq!(needed, Ids::from([5]));
+        needed.clear();
+        r.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from(r.callbacks));
         needed.clear();
         r.extend(&mut needed, &mut seen);
         assert!(needed.is_empty());

@@ -11,12 +11,24 @@ EXTERN boom_java_property_copy:PROC
 EXTERN boom_java_vm_properties_pool:BYTE
 EXTERN boom_trace_pool:BYTE
 EXTERN boom_trace_head:PROC
+EXTERN boom_trace_leave:PROC
 EXTERN boom_typed_multi_new:PROC
 EXTERN boom_t@ARRAY@:BYTE
 EXTERN boom_m@PHASE1@:PROC
 EXTERN boom_m@PHASE2@:PROC
 EXTERN boom_m@PHASE3@:PROC
 EXTERN boom_m@MAIN@:PROC
+EXTERN boom_client_thread_pool:BYTE
+EXTERN boom_client_thread_roots:QWORD
+EXTERN boom_vm_thread_bootstrap:PROC
+EXTERN boom_provider_signal_open:PROC
+EXTERN boom_provider_signal_close:PROC
+EXTERN boom_provider_signal_pool:BYTE
+EXTERN boom_provider_thread_registry:QWORD
+EXTERN boom_provider_thread_bind:PROC
+EXTERN boom_threads_detach:PROC
+EXTERN boom_threads_destroy:PROC
+EXTERN GetCurrentThreadId:PROC
 EXTERN WriteFile:PROC
 EXTERN GetStdHandle:PROC
 EXTERN ExitProcess:PROC
@@ -36,9 +48,11 @@ ctx QWORD 4 DUP(0)
 trace_ctx QWORD 4 DUP(0)
 arg QWORD 0,0
 argc64 QWORD @ARGC@
+owner_tid DWORD 0
+report_gate DWORD 0
 ; magic, version, stage, exit, terminal index, context kind/pc/id,
-; pending exception present, phase 2 return code, reserved
-receipt DWORD 04D4F4F42h,2,10 DUP(0)
+; pending exception present, phase 2 return code, thread flags, cleanup status
+receipt DWORD 04D4F4F42h,3,10 DUP(0)
 frames DWORD 512 DUP(0)
 .code
 PUBLIC boom_start
@@ -46,6 +60,8 @@ boom_start PROC FRAME
  sub rsp,56
  .allocstack 56
  .endprolog
+ call GetCurrentThreadId
+ mov owner_tid,eax
  mov ecx,@HEAP@
  call boom_heap_create
  test rax,rax
@@ -56,6 +72,26 @@ boom_start PROC FRAME
  jz host_error
 
 @EARLY_INIT@
+ ; Invoke the original ThreadGroup, AccessControlContext and Thread
+ ; constructors before the system initializer asks for currentThread().
+ mov DWORD PTR [receipt+8],14
+ lea rcx,ctx
+ lea rdx,boom_client_thread_pool
+ call boom_vm_thread_bootstrap
+ check_java
+ test rax,rax
+ jz host_error
+ mov DWORD PTR [receipt+40],1
+ mov DWORD PTR [receipt+8],15
+ lea rcx,ctx
+ mov rdx,QWORD PTR [boom_client_thread_roots+16]
+ lea r8,boom_provider_signal_pool
+ call boom_provider_signal_open
+ check_java
+ test rax,rax
+ jz host_error
+ or DWORD PTR [receipt+40],2
+
  mov DWORD PTR [receipt+8],1
  lea rcx,ctx
  lea rdx,arg
@@ -109,19 +145,27 @@ java_error:
 host_error:
  mov ecx,88
 finish:
- mov DWORD PTR [receipt+12],ecx
+ xor edx,edx
  add rsp,56
  jmp write_report
 boom_start ENDP
 boom_unresolved PROC PRIVATE
- mov DWORD PTR [receipt+12],86
- mov DWORD PTR [receipt+16],r10d
+ mov ecx,86
+ mov edx,r10d
  jmp write_report
 boom_unresolved ENDP
 write_report PROC PRIVATE FRAME
  sub rsp,56
  .allocstack 56
  .endprolog
+ ; The dispatcher can also encounter a terminal call. Save only the
+ ; first cause, including when another stop occurs inside Thread.exit.
+ xor eax,eax
+ mov r8d,1
+ lock cmpxchg report_gate,r8d
+ jne secondary_stop
+ mov DWORD PTR [receipt+12],ecx
+ mov DWORD PTR [receipt+16],edx
  mov eax,DWORD PTR [ctx]
  mov DWORD PTR [receipt+20],eax
  mov eax,DWORD PTR [ctx+4]
@@ -155,6 +199,115 @@ walk:
  dec r11d
  jnz walk
 done:
+ ; Publish the completed stack before shutdown can invoke more Java code.
+ mov eax,2
+ xchg report_gate,eax
+ call GetCurrentThreadId
+ cmp eax,owner_tid
+ jne foreign_stop
+ test DWORD PTR [receipt+40],1
+ jz submit
+ ; A terminal tail jump bypasses ordinary Java epilogues. After copying
+ ; the diagnostic stack, release each owner frame through the TLS API.
+ ; Signal unbinding refuses a live trace, even after the worker has left.
+ mov DWORD PTR [rsp+32],128
+drain_trace:
+ lea rcx,boom_trace_pool
+ lea rdx,trace_ctx
+ call boom_trace_head
+ cmp DWORD PTR [trace_ctx],0
+ jne trace_error
+ test rax,rax
+ jz trace_empty
+ cmp DWORD PTR [rsp+32],0
+ je trace_error
+ dec DWORD PTR [rsp+32]
+ cmp DWORD PTR [rax],04652414Dh
+ jne trace_error
+ mov rdx,rax
+ lea r8,ctx
+ cmp QWORD PTR [rdx+32],r8
+ jne trace_error
+ lea rcx,boom_trace_pool
+ call boom_trace_leave
+ test eax,eax
+ jnz trace_error
+ jmp drain_trace
+trace_error:
+ mov DWORD PTR [receipt+44],5
+ jmp submit
+trace_empty:
+ test DWORD PTR [receipt+40],2
+ jz detach_owner
+ xor eax,eax
+ mov QWORD PTR [trace_ctx],rax
+ mov QWORD PTR [trace_ctx+8],rax
+ mov QWORD PTR [trace_ctx+16],rax
+ mov QWORD PTR [trace_ctx+24],rax
+ lea rcx,trace_ctx
+ lea rdx,boom_provider_signal_pool
+ call boom_provider_signal_close
+ test eax,eax
+ jnz close_error
+ cmp DWORD PTR [trace_ctx],0
+ jne close_error
+ cmp QWORD PTR [trace_ctx+16],0
+ jne close_error
+ cmp DWORD PTR [boom_provider_signal_pool+8],4
+ jne close_error
+ ; Require one successful Java exit and the matching attach/detach pair.
+ cmp QWORD PTR [boom_provider_signal_pool+200],1
+ jne close_error
+ cmp QWORD PTR [boom_provider_signal_pool+208],1
+ jne close_error
+ cmp QWORD PTR [boom_provider_signal_pool+216],1
+ jne close_error
+ or DWORD PTR [receipt+40],4
+detach_owner:
+ mov rcx,boom_provider_thread_registry
+ mov QWORD PTR [rsp+40],rcx
+ call boom_threads_detach
+ test eax,eax
+ jnz detach_error
+ xor ecx,ecx
+ call boom_provider_thread_bind
+ test eax,eax
+ jnz detach_error
+ mov rcx,QWORD PTR [rsp+40]
+ call boom_threads_destroy
+ test eax,eax
+ jnz detach_error
+ or DWORD PTR [receipt+40],8
+ jmp submit
+foreign_stop:
+ ; The dispatcher must never try to join itself.
+ mov DWORD PTR [receipt+44],1
+ jmp submit
+close_error:
+ mov DWORD PTR [receipt+44],2
+ jmp submit
+detach_error:
+ mov DWORD PTR [receipt+44],3
+ jmp submit
+secondary_stop:
+ pause
+ cmp report_gate,1
+ je secondary_stop
+ mov eax,2
+ mov ecx,3
+ lock cmpxchg report_gate,ecx
+ jne wait_exit
+ mov DWORD PTR [receipt+44],4
+ jmp emit_report
+wait_exit:
+ pause
+ jmp wait_exit
+submit:
+ mov eax,2
+ mov ecx,3
+ lock cmpxchg report_gate,ecx
+ jne wait_exit
+emit_report:
  mov ecx,-11
  call GetStdHandle
  mov rcx,rax

@@ -349,6 +349,7 @@ impl Manifest {
             "boom_runtime_type_map",
             "boom_heap_ptr",
             "boom_java_string_literal_pool",
+            "boom_java_vm_properties_pool",
             "boom_batch_class_descriptors",
             "boom_default_mxcsr",
         ] {
@@ -440,6 +441,9 @@ pub(super) fn build(
     let imports = link.unresolved();
     let mut needs = Needs::collect(&imports)?;
     client_bootstrap::Services::add_owners(session, &mut needs.classes)?;
+    needs
+        .fields
+        .extend(super::client_process::maps(session.catalog())?);
     needs.classes.extend(lookup.classes.keys().copied());
     let callers = batch_frames::source_methods(session.catalog())?;
     let caller = &callers[0];
@@ -613,15 +617,17 @@ pub(super) fn build(
         (None, Ids::new())
     };
     let reflection = reflection.build(session, dir, &types, &classes, link)?;
-    let services = client_bootstrap::Services::build(
-        session, inputs, dir, &types, &classes, &strings, reflection,
-    )?;
-    let omitted: Ids = types.omitted_classes.into_iter().collect();
+    let omitted: Ids = types.omitted_classes.iter().copied().collect();
     for method in &mut methods {
         if omitted.contains(&method.class_id) {
             method.flags |= 128;
         }
     }
+    let process =
+        super::client_process::build(session, dir, &types, &strings, &methods, &lookup.callbacks)?;
+    let services = client_bootstrap::Services::build(
+        session, inputs, dir, &types, &classes, &strings, reflection, process,
+    )?;
     let types = assemble(
         &dir.join("runtime-metadata"),
         types.index.digest,

@@ -999,6 +999,13 @@ mod tests {
             bindings: vec![],
             diagnostic: native.then(|| "native provider required".into()),
         };
+        // This synthetic graph has no VM methods. Make every VM callback
+        // resolve to the already compiled root, leaving dispatch as the
+        // only source of new bodies after the two direct import waves.
+        let lookup = client_lookup::Roots {
+            callbacks: [1; super::super::client_process::CALLBACKS.len()],
+            ..client_lookup::Roots::default()
+        };
         let mut graph = Graph {
             key: "key".into(),
             ir_identity: "ir".into(),
@@ -1013,7 +1020,7 @@ mod tests {
                 lambdas: vec![],
             }],
             initializers: BTreeMap::from([(8, Ids::from([3]))]),
-            lookup: client_lookup::Roots::default(),
+            lookup: lookup.clone(),
             waves: vec![
                 Wave {
                     methods: vec![item(2, false), item(3, false)],
@@ -1045,11 +1052,29 @@ mod tests {
                 &request,
                 &write_graph(dir, g)?,
                 &[],
-                &client_lookup::Roots::default(),
+                &lookup,
             )
         };
         let result = check(&graph)?;
         assert_eq!((result.methods, result.link.unresolved().len()), (2, 3));
+        let mut stale = lookup.clone();
+        stale.callbacks[0] = 6;
+        graph.lookup = stale.clone();
+        assert!(check(&graph).is_err());
+        assert!(
+            verify(
+                dir,
+                "key",
+                "ir",
+                &request,
+                &write_graph(dir, &graph)?,
+                &[],
+                &stale
+            )
+            .is_err()
+        );
+        graph.lookup = lookup.clone();
+        check(&graph)?;
         assert!(!dir.join("dependencies.json").exists());
         let path = dir.join("dependencies.zip");
         let digest = files::digest(&path)?;

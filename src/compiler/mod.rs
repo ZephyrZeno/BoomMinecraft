@@ -43,6 +43,7 @@ mod client_lambdas;
 mod client_lookup;
 mod client_metadata;
 mod client_natives;
+mod client_process;
 mod client_record_asm;
 mod client_records;
 mod client_reflection;
