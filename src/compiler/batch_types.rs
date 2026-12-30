@@ -13,7 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-fn descriptor(ty: &JavaType) -> String {
+pub(super) fn descriptor(ty: &JavaType) -> String {
     match ty {
         JavaType::Boolean => "Z".into(),
         JavaType::Byte => "B".into(),

@@ -38,6 +38,7 @@ pub(super) struct Roots {
     pub constructors: Ids,
     pub enum_values: Ids,
     pub hidden_methods: Ids,
+    pub holder_methods: Ids,
     pub callbacks: [usize; client_process::CALLBACKS.len()],
 }
 
@@ -82,6 +83,21 @@ impl Roots {
                     continue;
                 }
                 client_process::capture(&h, &mut callbacks)?;
+                // These JDK-generated entry points are stored in LambdaForm.vmentry.
+                // No invokestatic in the ordinary dependency graph names them.
+                if h.origin.source_id == "jdk:java.base" && super::client_poly::holder(&h.name) {
+                    for m in &h.methods {
+                        if m.access & 0x508 == 8
+                            && !m.name.starts_with('<')
+                            && m.code_sha256.is_some()
+                        {
+                            ensure!(
+                                result.holder_methods.insert(m.id),
+                                "Duplicate holder callback"
+                            );
+                        }
+                    }
+                }
                 if let Some(i) = EARLY.iter().position(|&name| h.name == name) {
                     ensure!(
                         h.origin.source_id == "jdk:java.base"
@@ -174,6 +190,14 @@ impl Roots {
         if needed.is_empty() {
             needed.extend(
                 self.hidden_methods
+                    .iter()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
+        if needed.is_empty() {
+            needed.extend(
+                self.holder_methods
                     .iter()
                     .copied()
                     .filter(|id| seen.insert(*id)),

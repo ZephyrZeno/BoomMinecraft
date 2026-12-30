@@ -70,6 +70,7 @@ impl CallImports {
 #[derive(Default)]
 pub(super) struct Calls {
     requests: Requests,
+    pub(super) poly: super::client_poly::Requests,
     pub(super) records: client_records::Requests,
     pub(super) switches: client_switch::Requests,
     pub(super) lambdas: client_lambdas::Requests,
@@ -91,7 +92,9 @@ impl Calls {
                     && b.label == label(b.caller_class, b.constant, b.opcode),
                 "Different client call binding"
             );
-            if client_lambdas::recognizes(b) {
+            if b.kind == "signature_polymorphic_native" {
+                self.poly.add(b, sha);
+            } else if client_lambdas::recognizes(b) {
                 self.lambdas.add(b, sha)?;
             } else if client_records::recognizes(b) {
                 self.records.add(b, sha);
@@ -224,6 +227,7 @@ impl Calls {
             dispatch: assemble(&dir.join("dispatch"), d.index.digest, d.units)?,
             clones: assemble(&dir.join("array-clone"), a.index.digest, a.units)?,
             concat: assemble(&dir.join("string-concat"), c.index.digest, c.units)?,
+            poly: self.poly.build(session, dir, link)?,
             records: self.records.build(session, shape, dir, link)?,
             switches: self.switches.build(session.catalog(), dir, link)?,
             lambdas: self.lambdas.build(session, dir, link)?,
@@ -246,6 +250,7 @@ struct Manifest {
     dispatch: Group,
     clones: Group,
     concat: Group,
+    poly: Option<super::client_poly::Manifest>,
     records: Option<client_records::Manifest>,
     switches: Option<client_switch::Manifest>,
     lambdas: Option<client_lambdas::Manifest>,
@@ -519,6 +524,9 @@ impl Manifest {
         }
         if let Some(records) = &self.records {
             provided += records.inspect(dir, link, &requested, &mut seen)?;
+        }
+        if let Some(poly) = &self.poly {
+            provided += poly.inspect(dir, link, &requested, &mut seen)?;
         }
         if let Some((_, _, expansions)) = entry {
             for owner in expansions.iter().filter_map(|e| e.record_owner) {

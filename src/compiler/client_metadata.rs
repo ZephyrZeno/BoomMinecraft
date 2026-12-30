@@ -240,6 +240,11 @@ impl Group {
     pub(super) fn matches_source(&self, source: &str) -> bool {
         self.units.len() == 1 && self.units[0].assembly == files::digest_bytes(source.as_bytes())
     }
+    pub(super) fn matches_unit(&self, id: usize, source: &str) -> bool {
+        self.units
+            .get(id)
+            .is_some_and(|u| u.assembly == files::digest_bytes(source.as_bytes()))
+    }
     pub(super) fn unit_count(&self) -> usize {
         self.units.len()
     }
@@ -527,6 +532,7 @@ pub(super) fn build(
     session.visit_classes(&owners, &ClassArchives::default(), |class, original| {
         reflection.capture(session, class.class_id, original)?;
         sites.calls.capture(class)?;
+        sites.calls.poly.capture(session, class, original)?;
         sites.calls.switches.capture(catalog, class, original)?;
         sites
             .calls
