@@ -203,6 +203,7 @@ pub struct ReplaySession<'a> {
     base: jdk_classes::ClassInputs,
     started: bool,
     pub(super) lambdas: super::client_lambdas::Pool,
+    forms: std::collections::BTreeMap<usize, (Class, ClassFile)>,
 }
 
 impl<'a> ReplaySession<'a> {
@@ -278,6 +279,7 @@ impl<'a> ReplaySession<'a> {
             base,
             started: false,
             lambdas: super::client_lambdas::Pool::default(),
+            forms: Default::default(),
         };
         if client && !candidates.is_empty() {
             let pool = super::client_lambdas::Pool::discover(&session, &candidates)?;
@@ -288,6 +290,22 @@ impl<'a> ReplaySession<'a> {
             session.verify_graph_inputs()?;
         }
         Ok(session)
+    }
+
+    pub(super) fn append_forms(&mut self, forms: Vec<(Class, ClassFile)>) -> Result<()> {
+        ensure!(
+            !self.started && self.forms.is_empty(),
+            "Late hidden class extension"
+        );
+        if !forms.is_empty() {
+            for (ir, source) in forms {
+                self.catalog.append_form(&ir)?;
+                self.forms.insert(ir.class_id, (ir, source));
+            }
+            self.universe = Universe::new(&self.catalog)?;
+            self.layouts = self.catalog.layouts();
+        }
+        Ok(())
     }
 
     pub(super) fn catalog(&self) -> &Catalog {
@@ -379,6 +397,14 @@ impl<'a> ReplaySession<'a> {
             }
         }
         for id in pending {
+            if let Some((ir, source)) = self.forms.get(&id) {
+                ensure!(
+                    ir.class_id == id && self.catalog.nodes[id].origin == ir.origin,
+                    "Changed hidden class input"
+                );
+                visit(ir, source)?;
+                continue;
+            }
             let g = self
                 .lambdas
                 .generated(id)

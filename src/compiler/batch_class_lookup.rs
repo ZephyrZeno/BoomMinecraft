@@ -36,6 +36,29 @@ pub(super) const SPECS: [(&str, &str, &str, u32); 2] = [
     ),
 ];
 
+// An array can be constructed from a hidden Class mirror without making
+// its descriptor a valid Class.forName lookup. Peel every array dimension.
+pub(super) fn named_component(name: &[u16]) -> Result<Option<&[u16]>> {
+    let dimensions = name.iter().take_while(|&&c| c == u16::from(b'[')).count();
+    ensure!(
+        (1..=255).contains(&dimensions),
+        "Invalid array name in bootstrap lookup"
+    );
+    let base = &name[dimensions..];
+    if let [primitive] = base {
+        ensure!(
+            b"ZBCSIJFD".iter().any(|&c| u16::from(c) == *primitive),
+            "Invalid array component"
+        );
+        return Ok(None);
+    }
+    ensure!(
+        base.len() > 2 && base[0] == u16::from(b'L') && base.last() == Some(&u16::from(b';')),
+        "Invalid reference array name"
+    );
+    Ok(Some(&base[1..base.len() - 1]))
+}
+
 pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
     let mut out = vec![];
     for (owner, name, desc, operation) in SPECS {
@@ -140,10 +163,14 @@ pub(super) fn generate(
         .values()
         .filter(|t| t.defining_loader == "bootstrap" && t.kind == 3)
     {
+        let descriptor: Vec<u16> = t.name.replace('/', ".").encode_utf16().collect();
+        if let Some(base) = named_component(&descriptor)?
+            && !names.contains_key(base)
+        {
+            continue;
+        }
         ensure!(
-            names
-                .insert(t.name.replace('/', ".").encode_utf16().collect(), (t.id, 3))
-                .is_none(),
+            names.insert(descriptor, (t.id, 3)).is_none(),
             "Duplicate bootstrap lookup name"
         );
     }

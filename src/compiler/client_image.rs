@@ -223,7 +223,27 @@ fn source(
         .replace("@ARRAY@", &inputs.string_array.to_string())
         .replace("@ARGC@", &args.len().to_string())
         .replace("@MAIN@", &inputs.main.to_string());
+    let mut definition = None;
+    if let Some((plan, sources)) = &inputs.forms {
+        let symbol = format!("boom_m{}", plan.native.1);
+        let index = missing
+            .iter()
+            .position(|s| *s == symbol)
+            .context("Missing ClassLoader definition boundary")?;
+        writeln!(body, "HF_STOP EQU {}", index + 1)?;
+        body.push_str(&plan.kernel(sources)?);
+        body=body.replace("exception_type DWORD 0,0","exception_type DWORD 0,0\nhf_report DWORD 04D524F46h,0,0,0\nhf_capture BYTE 65535 DUP(0)")
+            .replace("mov r8d,2168","mov r8d,DWORD PTR [hf_report+4]\n add r8d,2184");
+        definition = Some(index);
+    }
     for (i, name) in missing.iter().enumerate() {
+        if definition == Some(i) {
+            writeln!(
+                body,
+                "PUBLIC {name}\n{name} PROC\n jmp hf_define\n{name} ENDP"
+            )?;
+            continue;
+        }
         ensure!(site(name), "Non-Java diagnostic site");
         writeln!(
             body,
@@ -303,6 +323,9 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
     .into_iter()
     .map(str::to_owned)
     .collect();
+    if let Some((plan, _)) = &inputs.forms {
+        imports.extend(plan.imports());
+    }
     imports.insert("boom_class_ensure32".to_owned());
     for id in inputs.early {
         ensure!(
@@ -641,7 +664,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
     })
 }
 
-fn run(dir: &Path, exe: &Path, missing: &[String]) -> Result<Stop> {
+fn run(dir: &Path, exe: &Path, missing: &[String]) -> Result<(Stop, Vec<u8>)> {
     let mut output = tempfile::tempfile_in(dir)?;
     let mut cmd = Command::new(exe);
     hidden(&mut cmd);
@@ -667,13 +690,21 @@ fn run(dir: &Path, exe: &Path, missing: &[String]) -> Result<Stop> {
     output.rewind()?;
     let mut bytes = vec![];
     output
-        .take(REPORT_BYTES as u64 + 1)
+        .take(
+            (REPORT_BYTES + super::client_hidden::TRAILER + super::client_hidden::MAX_CLASS + 1)
+                as u64,
+        )
         .read_to_end(&mut bytes)?;
-    decode(
-        &bytes,
-        status.code().context("Interrupted assembly client")?,
-        missing,
-    )
+    ensure!(bytes.len() >= REPORT_BYTES, "Truncated startup report");
+    let payload = bytes.split_off(REPORT_BYTES);
+    Ok((
+        decode(
+            &bytes,
+            status.code().context("Interrupted assembly client")?,
+            missing,
+        )?,
+        payload,
+    ))
 }
 
 pub(crate) fn launch(
@@ -681,7 +712,7 @@ pub(crate) fn launch(
     inputs: &LaunchInputs,
     input: &InputLock,
     memory_mib: u32,
-) -> Result<String> {
+) -> Result<Option<String>> {
     let root = files::absolute(root)?;
     let runtime = Runtime::load(&root)?;
     let missing = unresolved(&inputs.imports, &runtime.exports)?;
@@ -698,8 +729,20 @@ pub(crate) fn launch(
     let body = source(inputs, &missing, &args, heap_mib)?;
     let exe = link(work.path(), inputs, &runtime, &body, &missing)?;
     let size = fs::metadata(&exe)?.len();
-    let stop = run(work.path(), &exe, &missing)?;
+    let (stop, trailer) = run(work.path(), &exe, &missing)?;
     work.close()?;
+    let (plan, sources) = inputs.forms.as_ref().context("Missing client form plan")?;
+    ensure!(!trailer.is_empty(), "No hidden class observation");
+    let eligible = stop.exit == 86
+        && stop.missing == Some(format!("boom_m{}", plan.native.1))
+        && stop.cleanup_error.is_none()
+        && stop.frames.len() >= plan.chain.len()
+        && plan
+            .chain
+            .iter()
+            .zip(&stop.frames)
+            .all(|(&(owner, method), f)| (f.class as usize, f.method as usize) == (owner, method));
+    let forms = super::client_hidden::observe(&trailer, plan, sources, eligible)?;
     let method = stop
         .missing
         .as_deref()
@@ -742,18 +785,24 @@ pub(crate) fn launch(
         "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
         "image_bytes":size,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
         "entry_sha256":files::digest_bytes(body.as_bytes()).sha256,
-        "early_classes":inputs.early,"unresolved":missing,"missing_method":method,"exception_class":exception,"stop":stop
+        "hidden_forms":forms,"early_classes":inputs.early,"unresolved":missing,"missing_method":method,"exception_class":exception,"stop":stop
     });
     files::write_atomic(
         &folder.join(format!("client-{}.json", inputs.key)),
         &serde_json::to_vec_pretty(&report)?,
     )?;
-    Ok(format!(
+    if forms.queued {
+        // The isolated diagnostic has exited. Only the launcher compiler can
+        // extend the image, with a fresh key and a new set of nominal IDs.
+        eprintln!("BoomAOT: preparing a requested JDK LambdaForm");
+        return Ok(None);
+    }
+    Ok(Some(format!(
         "加载汇编运行时后仍缺 {} 个符号。无账号诊断在 {} 停止，{}。",
         missing.len(),
         stop.stage,
         detail
-    ))
+    )))
 }
 
 #[cfg(test)]
@@ -811,6 +860,7 @@ mod tests {
             phases: [11, 12, 13],
             early: [101, 102, 103, 104, 105, 106, 107, 108],
             string_array: 9,
+            forms: None,
             classes: Default::default(),
         }
     }
@@ -833,6 +883,33 @@ mod tests {
         )?;
         let dir = tempfile::tempdir()?;
         assemble_entry(dir.path(), &inputs, &body, &missing)?;
+        let mut live = inputs;
+        let mut plan = super::super::client_hidden::Plan::default();
+        plan.native = (17, 19);
+        live.forms = Some((plan, Default::default()));
+        let body = source(
+            &live,
+            &missing,
+            &["--gameDir".into(), "中文 目录".into()],
+            512,
+        )?;
+        assert!(body.contains("boom_m19 PROC\n jmp hf_define"));
+        assert!(body.contains("add r8d,2184"));
+        let dir = tempfile::tempdir()?;
+        assemble_entry(dir.path(), &live, &body, &missing)?;
+        let (plan, sources) = live.forms.as_mut().unwrap();
+        plan.base = 230;
+        sources.bytes = vec![super::super::client_hidden::tests::fixture(); 2];
+        plan.forms = sources.fingerprints();
+        let body = source(
+            &live,
+            &missing,
+            &["--gameDir".into(), "中文 目录".into()],
+            512,
+        )?;
+        assert!(body.contains("call boom_field_map0"));
+        let dir = tempfile::tempdir()?;
+        assemble_entry(dir.path(), &live, &body, &missing)?;
         Ok(())
     }
 

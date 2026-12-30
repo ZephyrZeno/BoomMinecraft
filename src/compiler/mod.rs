@@ -41,6 +41,7 @@ mod client_constant_pool;
 pub(crate) mod client_entry;
 mod client_graph;
 mod client_handles;
+mod client_hidden;
 pub(crate) mod client_image;
 mod client_interfaces;
 mod client_intrinsics;

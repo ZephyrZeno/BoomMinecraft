@@ -411,6 +411,24 @@ pub(super) fn lower_lambda(
     lower_definition(parsed, id, origin, None, first)
 }
 
+pub(super) fn lower_hidden(
+    parsed: ClassFile,
+    id: usize,
+    origin: &ClassOrigin,
+    first: usize,
+) -> Result<Class> {
+    ensure!(
+        origin
+            .generated
+            .as_ref()
+            .is_some_and(|g| g.generator == super::client_hidden::GENERATOR)
+            && origin.binary_name == parsed.name.replace('/', ".")
+            && origin.java_class_major == parsed.major,
+        "Different hidden compiler input"
+    );
+    lower_definition(parsed, id, origin, None, first)
+}
+
 fn lower_definition(
     parsed: ClassFile,
     id: usize,

@@ -44,6 +44,7 @@ struct Receipt {
     metadata: FileDigest,
     calls: FileDigest,
     units: Vec<Unit>,
+    forms: super::client_hidden::Plan,
     linked: bool,
     game_executed: bool,
 }
@@ -186,6 +187,7 @@ pub(crate) struct LaunchInputs {
     pub phases: [usize; 3],
     pub early: [usize; super::client_lookup::EARLY.len()],
     pub string_array: usize,
+    pub(super) forms: Option<(super::client_hidden::Plan, super::client_hidden::Sources)>,
     pub classes: std::collections::BTreeMap<usize, String>,
 }
 
@@ -197,6 +199,7 @@ fn inspect(
     store: &Store,
     lookup: &super::client_lookup::Roots,
     hit: bool,
+    sources: &super::client_hidden::Sources,
 ) -> Result<Prepared> {
     verify(cache, receipt, key, requested)?;
     let code = cache.join(&receipt.generation).join("code");
@@ -233,6 +236,15 @@ fn inspect(
         .find(|r| r.name == "main" && r.descriptor == "([Ljava/lang/String;)V")
         .context("Missing client main")?
         .method_id;
+    receipt
+        .forms
+        .check(store, sources, &classes, &summary.link)?;
+    let kernel = code.join("forms.inc");
+    jdk::plain_chain(&kernel)?;
+    ensure!(
+        fs::read_to_string(kernel)? == receipt.forms.kernel(sources)?,
+        "Different LambdaForm specialization"
+    );
     let imports = summary.link.unresolved();
     let launch = LaunchInputs {
         key: key.to_string(),
@@ -243,6 +255,7 @@ fn inspect(
         phases,
         early: lookup.early,
         string_array,
+        forms: Some((receipt.forms.clone(), sources.clone())),
         classes,
     };
     Ok(Prepared {
@@ -285,9 +298,10 @@ pub(crate) fn prepare(
     );
     let requested = requests(&store, entry)?;
     let assembler = tools::msvc_command("ml64.exe")?;
-    let identity = || -> Result<String> {
+    let identity = |sources: &super::client_hidden::Sources| -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v28",
+            "client-entry-graph-v29",
+            sources.fingerprints(),
             &root,
             entry,
             &store.identity,
@@ -299,12 +313,13 @@ pub(crate) fn prepare(
         ))?)
         .sha256)
     };
-    let key = identity()?;
+    let sources = super::client_hidden::Sources::read(&root, &store.identity)?;
+    let key = identity(&sources)?;
     let cache = root.join(".boom/cache/client-entry");
     fs::create_dir_all(&cache)?;
     jdk::plain_chain(&cache)?;
     let path = cache.join(format!("{key}.json"));
-    let lookup = super::client_lookup::Roots::read(&store)?;
+    let mut lookup = super::client_lookup::Roots::read(&store)?;
     if path.try_exists()? {
         jdk::plain_chain(&path)?;
         let receipt: Receipt = serde_json::from_slice(&fs::read(&path)?)?;
@@ -312,9 +327,15 @@ pub(crate) fn prepare(
             receipt.ir_identity == store.identity,
             "Client entry cache belongs to a different IR"
         );
-        let summary = inspect(&cache, &receipt, &key, &requested, &store, &lookup, true)?;
+        receipt.forms.roots(&mut lookup)?;
+        let summary = inspect(
+            &cache, &receipt, &key, &requested, &store, &lookup, true, &sources,
+        )?;
         ensure!(
-            key == identity()?,
+            key == identity(&super::client_hidden::Sources::read(
+                &root,
+                &store.identity
+            )?)?,
             "Client inputs changed during cache verification"
         );
         return Ok(Some(summary));
@@ -324,6 +345,8 @@ pub(crate) fn prepare(
         .tempdir_in(&cache)?;
     let code = work.path().join("code");
     let mut session = ReplaySession::open_client(input, &catalog, &ir, 2)?;
+    let forms = sources.install(&mut session)?;
+    forms.roots(&mut lookup)?;
     let result = session.compile(&requested, &code)?;
     ensure!(
         result.locked_original_inputs_rechecked
@@ -386,10 +409,12 @@ pub(crate) fn prepare(
     let (metadata, calls) = client_metadata::build(
         &session, &store, input, &code, &key, &mut link, sites, &lookup,
     )?;
+    fs::write(code.join("forms.inc"), forms.kernel(&sources)?)?;
     drop(link);
     drop(session);
     let receipt = Receipt {
         system,
+        forms,
         dependencies,
         metadata,
         calls,
@@ -408,9 +433,14 @@ pub(crate) fn prepare(
         linked: false,
         game_executed: false,
     };
-    let summary = inspect(&cache, &receipt, &key, &requested, &store, &lookup, false)?;
+    let summary = inspect(
+        &cache, &receipt, &key, &requested, &store, &lookup, false, &sources,
+    )?;
     ensure!(
-        key == identity()?,
+        key == identity(&super::client_hidden::Sources::read(
+            &root,
+            &store.identity
+        )?)?,
         "Client inputs changed during translation"
     );
     files::write_atomic(&path, &serde_json::to_vec_pretty(&receipt)?)?;
@@ -467,6 +497,7 @@ mod tests {
         };
         let mut receipt = Receipt {
             system: 2,
+            forms: Default::default(),
             key: "key".into(),
             generation: "entry-first".into(),
             ir_identity: "ir".into(),

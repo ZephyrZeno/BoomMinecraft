@@ -394,7 +394,6 @@ impl Catalog {
         }
         Ok(catalog)
     }
-    // Only accepted client metafactory templates may extend this catalog.
     // Their methods are appended in (source class, constant pool index) order.
     pub(super) fn append_lambda(
         &mut self,
@@ -435,7 +434,51 @@ impl Catalog {
                     .all(|(i, m)| m.id == self.methods + i && m.diagnostic.is_none()),
             "Invalid synthetic lambda class identity"
         );
-        let mut ancestors = self.ancestors(interface)?.clone();
+        let ancestors = self.ancestors(interface)?.clone();
+        self.append_generated(class, key, root, vec![interface], ancestors)
+    }
+
+    pub(super) fn append_form(&mut self, class: &translation_ir::Class) -> Result<()> {
+        let key = ClassKey {
+            loader: class.origin.loader.clone(),
+            name: class.name.clone(),
+        };
+        ensure!(
+            self.nodes.len() < 100_000
+                && self.methods + class.methods.len() <= 1_000_000
+                && class.class_id == self.nodes.len()
+                && class.access == 0x30
+                && class.superclass == "java/lang/Object"
+                && class.interfaces.is_empty()
+                && class.origin.source_id == super::client_hidden::SOURCE
+                && class
+                    .origin
+                    .generated
+                    .as_ref()
+                    .is_some_and(|g| g.generator == super::client_hidden::GENERATOR)
+                && key.loader == "bootstrap"
+                && !self.index.contains_key(&key)
+                && class
+                    .methods
+                    .iter()
+                    .enumerate()
+                    .all(|(i, m)| m.id == self.methods + i
+                        && m.body.is_some()
+                        && m.diagnostic.is_none()),
+            "Invalid hidden class identity"
+        );
+        self.append_generated(class, key, self.root_object()?, vec![], BTreeSet::new())
+    }
+
+    fn append_generated(
+        &mut self,
+        class: &translation_ir::Class,
+        key: ClassKey,
+        root: usize,
+        interfaces: Vec<usize>,
+        mut ancestors: BTreeSet<usize>,
+    ) -> Result<()> {
+        let id = class.class_id;
         ancestors.extend([id, root]);
         let node = Node {
             id,
@@ -443,7 +486,7 @@ impl Catalog {
             origin: class.origin.clone(),
             access: class.access,
             superclass: Some(root),
-            interfaces: vec![interface],
+            interfaces,
             fields: class
                 .fields
                 .iter()

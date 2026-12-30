@@ -37,6 +37,7 @@ pub(super) struct Roots {
     pub initializers: Ids,
     pub constructors: Ids,
     pub enum_values: Ids,
+    pub hidden_methods: Ids,
     pub callbacks: [usize; client_process::CALLBACKS.len()],
 }
 
@@ -170,6 +171,14 @@ impl Roots {
                     .filter(|id| seen.insert(*id)),
             );
         }
+        if needed.is_empty() {
+            needed.extend(
+                self.hidden_methods
+                    .iter()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
     }
 
     pub(super) fn verify_map(
@@ -187,24 +196,35 @@ impl Roots {
         struct Name {
             type_id: usize,
             flags: u32,
+            utf16: Vec<u16>,
         }
         let mut named = Ids::new();
+        let mut class_names = BTreeSet::new();
+        let mut components = BTreeSet::new();
         client_calls::rows(zip, "names.jsonl", |row: Name| {
             if row.flags == 3 {
                 ensure!(
                     !self.classes.contains_key(&row.type_id),
                     "Lookup array shadows class"
                 );
+                if let Some(base) = super::batch_class_lookup::named_component(&row.utf16)? {
+                    components.insert(base.to_vec());
+                }
             } else {
                 ensure!(
                     row.flags == 1
                         && self.classes.contains_key(&row.type_id)
-                        && named.insert(row.type_id),
+                        && named.insert(row.type_id)
+                        && class_names.insert(row.utf16),
                     "Wrong or duplicate nameable class"
                 );
             }
             Ok(())
         })?;
+        ensure!(
+            components.is_subset(&class_names),
+            "Lookup array exposes an unavailable component"
+        );
         ensure!(
             named.len() == self.classes.len(),
             "Missing bootstrap class name"
@@ -238,6 +258,30 @@ impl Roots {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn array_name_lookup_requires_a_nameable_leaf_class() -> Result<()> {
+        use super::super::batch_class_lookup::named_component;
+        let utf = |v: &str| v.encode_utf16().collect::<Vec<_>>();
+        let names = BTreeSet::from([utf("java.lang.String")]);
+        for (desc, visible) in [
+            ("[I", true),
+            ("[[D", true),
+            ("[[Ljava.lang.String;", true),
+            ("[Ljava.lang.invoke.LambdaForm$$BoomHidden0001;", false),
+            ("[[Ljava.lang.invoke.LambdaForm$$BoomHidden0002;", false),
+        ] {
+            assert_eq!(
+                named_component(&utf(desc))?.is_none_or(|base| names.contains(base)),
+                visible
+            );
+        }
+        for desc in ["V", "[V", "[L;", "[", "[[Lnope"] {
+            assert!(named_component(&utf(desc)).is_err());
+        }
+        Ok(())
+    }
+
     fn method(id: usize, name: &str, descriptor: &str, access: u16) -> MethodHeader {
         MethodHeader {
             id,

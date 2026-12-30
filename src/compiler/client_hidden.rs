@@ -1,0 +1,670 @@
+//! AOT specialization for bootstrap LambdaForm definitions. Saved bytes are
+//! compilation candidates. Only defineClass0 can publish a Class at runtime.
+use super::{
+    batch_catalog::Catalog,
+    classfile::ClassFile,
+    client_graph::LinkInputs,
+    client_lookup, client_natives,
+    client_reflection::{member, offset},
+    original_replay::ReplaySession,
+    symbolic::JavaType,
+    translation_ir::{self, Store},
+};
+use crate::{
+    bytecode::{ClassOrigin, GeneratedOrigin},
+    files::{self, FileDigest},
+    jdk,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub(super) const GENERATOR: &str = "jdk-lambda-form";
+pub(super) const SOURCE: &str = "boom:lambda-form-v1";
+pub(super) const HOST: &str = "java/lang/invoke/LambdaForm";
+const LOADER: &str = "java/lang/ClassLoader";
+const NATIVE: &str = "(Ljava/lang/ClassLoader;Ljava/lang/Class;Ljava/lang/String;[BIILjava/security/ProtectionDomain;ZILjava/lang/Object;)Ljava/lang/Class;";
+const CHAIN: [(&str, &str, &str, u16); 4] = [
+    (
+        "java/lang/System$2",
+        "defineClass",
+        "(Ljava/lang/ClassLoader;Ljava/lang/Class;Ljava/lang/String;[BLjava/security/ProtectionDomain;ZILjava/lang/Object;)Ljava/lang/Class;",
+        1,
+    ),
+    (
+        "java/lang/invoke/MethodHandles$Lookup$ClassDefiner",
+        "defineClass",
+        "(ZLjava/lang/Object;)Ljava/lang/Class;",
+        0,
+    ),
+    (
+        "java/lang/invoke/InvokerBytecodeGenerator",
+        "loadMethod",
+        "([B)Ljava/lang/invoke/MemberName;",
+        2,
+    ),
+    (
+        "java/lang/invoke/InvokerBytecodeGenerator",
+        "generateCustomizedCode",
+        "(Ljava/lang/invoke/LambdaForm;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MemberName;",
+        8,
+    ),
+];
+// One bit per definition in the startup report. Even byte-identical definitions
+// require separate Class mirrors, storage, initialization and method identities.
+pub(super) const LIMIT: usize = 32;
+pub(super) const MAX_CLASS: usize = 65535;
+pub(super) const TRAILER: usize = 16;
+const KERNEL: &str = include_str!("../../native/kernels/client_hidden.asm.inc");
+
+pub(super) fn alias(site: u16) -> String {
+    format!("{HOST}$$BoomHidden{site:04x}")
+}
+
+pub(super) fn native(c: &Catalog) -> Result<(usize, usize)> {
+    member(c, LOADER, "defineClass0", NATIVE, 0x108)
+}
+
+pub(super) fn data_map(c: &Catalog) -> Result<usize> {
+    let class = c.lookup("bootstrap", "java/lang/Class")?;
+    let fields = &c.nodes[class].fields;
+    let slot = fields
+        .iter()
+        .position(|f| {
+            f.name == "classData" && f.descriptor == "Ljava/lang/Object;" && f.access == 0x82
+        })
+        .context("Missing Class.classData")?;
+    Ok(c.nodes[..class]
+        .iter()
+        .map(|n| n.fields.len())
+        .sum::<usize>()
+        + slot)
+}
+
+// The profile owns one LambdaForm class-data constant and its original
+// initializer. Reject alternate initialization protocols before reserving IDs.
+fn parse(bytes: &[u8]) -> Result<ClassFile> {
+    ensure!(
+        (16..=MAX_CLASS).contains(&bytes.len()),
+        "Invalid hidden class size"
+    );
+    let class = ClassFile::parse(bytes)?;
+    ensure!(
+        class.major == 65
+            && class.access == 0x30
+            && class.super_name == "java/lang/Object"
+            && matches!(
+                class.name.as_str(),
+                "java/lang/invoke/LambdaForm$DMH" | "java/lang/invoke/LambdaForm$MH"
+            )
+            && class.nest_host.is_none()
+            && class.nest_members.is_none()
+            && class.interface_names.is_empty()
+            && class.field_info.len() == 1
+            && class.methods.len() == 2,
+        "Unsupported hidden class profile"
+    );
+    let f = &class.field_info[0];
+    let m = &class.methods[0];
+    let init = &class.methods[1];
+    ensure!(
+        f.name == "_D_0"
+            && f.descriptor == "Ljava/lang/invoke/LambdaForm;"
+            && f.access == 0x18
+            && f.constant_value.is_none()
+            && m.access == 8
+            && m.code.is_some()
+            && matches!(
+                m.name.as_str(),
+                "invoke" | "invokeSpecial" | "invokeStatic" | "invokeVirtual" | "invokeInterface"
+            )
+            && init.name == "<clinit>"
+            && init.descriptor == "()V"
+            && init.access == 8,
+        "Unsupported LambdaForm members"
+    );
+    let code = &init
+        .code
+        .as_ref()
+        .context("No LambdaForm initializer")?
+        .bytes;
+    let [0x12, this, 0xb8, a, b, 0xc0, c, d, 0xb3, e, g, 0xb1] = code.as_slice() else {
+        anyhow::bail!("Unsupported LambdaForm initializer")
+    };
+    ensure!(
+        class.constant_class(u16::from(*this))? == class.name
+            && class.method_reference(u16::from_be_bytes([*a, *b]))?
+                == (
+                    "java/lang/invoke/MethodHandles".into(),
+                    "classData".into(),
+                    "(Ljava/lang/Class;)Ljava/lang/Object;".into()
+                )
+            && class.constant_class(u16::from_be_bytes([*c, *d]))? == HOST
+            && class.field_reference(u16::from_be_bytes([*e, *g]))?
+                == (class.name.clone(), f.name.clone(), f.descriptor.clone()),
+        "Different LambdaForm class-data binding"
+    );
+    Ok(class)
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Sources {
+    pub directory: PathBuf,
+    pub bytes: Vec<Vec<u8>>,
+}
+impl Sources {
+    pub(super) fn read(root: &Path, identity: &str) -> Result<Self> {
+        ensure!(
+            identity.len() == 64 && identity.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid client IR identity"
+        );
+        let directory = root.join(".boom/cache/client-forms").join(identity);
+        let mut result = Self {
+            directory,
+            bytes: vec![],
+        };
+        if !result.directory.try_exists()? {
+            return Ok(result);
+        }
+        jdk::plain_chain(&result.directory)?;
+        let mut paths = vec![];
+        for entry in fs::read_dir(&result.directory)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|v| v == "class") {
+                ensure!(paths.len() < LIMIT, "Too many LambdaForm sources");
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        for (i, path) in paths.iter().enumerate() {
+            jdk::plain_chain(path)?;
+            let stat = path.metadata()?;
+            ensure!(
+                stat.is_file() && stat.len() <= MAX_CLASS as u64,
+                "Invalid LambdaForm file"
+            );
+            let bytes = fs::read(path)?;
+            ensure!(
+                *path == result.path(i, &bytes),
+                "Changed LambdaForm source or slot"
+            );
+            parse(&bytes)?;
+            result.bytes.push(bytes);
+        }
+        Ok(result)
+    }
+    fn path(&self, i: usize, bytes: &[u8]) -> PathBuf {
+        self.directory.join(format!(
+            "{i:02}-{}.class",
+            files::digest_bytes(bytes).sha256
+        ))
+    }
+    pub(super) fn fingerprints(&self) -> Vec<FileDigest> {
+        self.bytes.iter().map(|v| files::digest_bytes(v)).collect()
+    }
+    pub(super) fn append(&self, bytes: &[u8]) -> Result<()> {
+        parse(bytes)?;
+        let i = self.bytes.len();
+        ensure!(i < LIMIT, "No free LambdaForm identities");
+        fs::create_dir_all(&self.directory)?;
+        jdk::plain_chain(&self.directory)?;
+        let path = self.path(i, bytes);
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.directory)?;
+        std::io::Write::write_all(&mut tmp, bytes)?;
+        tmp.persist_noclobber(&path)
+            .context("LambdaForm source changed during startup")?;
+        Ok(())
+    }
+
+    pub(super) fn install(&self, session: &mut ReplaySession<'_>) -> Result<Plan> {
+        let c = session.catalog();
+        let host = c.lookup("bootstrap", HOST)?;
+        let owner = &c.nodes[host].origin;
+        ensure!(
+            owner.source_id == "jdk:java.base" && owner.generated.is_none(),
+            "Invalid LambdaForm host"
+        );
+        let base = c.nodes.len();
+        let first = c.methods;
+        let mut forms = Vec::new();
+        for (i, bytes) in self.bytes.iter().enumerate() {
+            let site = u16::try_from(i + 1)?;
+            let mut source = parse(bytes)?;
+            let mut decoded = parse(bytes)?;
+            source.rebind_hidden_self(&alias(site))?;
+            decoded.rebind_hidden_self(&alias(site))?;
+            let origin = ClassOrigin {
+                loader: "bootstrap".into(),
+                binary_name: source.name.replace('/', "."),
+                source_id: SOURCE.into(),
+                jar_entry: format!("hidden/{site}.class"),
+                java_class_major: source.major,
+                sha256: files::digest_bytes(bytes).sha256,
+                generated: Some(Box::new(GeneratedOrigin {
+                    generator: GENERATOR.into(),
+                    abi: 1,
+                    host_loader: "bootstrap".into(),
+                    host_class: HOST.into(),
+                    host_source_id: owner.source_id.clone(),
+                    host_sha256: owner.sha256.clone(),
+                    site,
+                })),
+            };
+            let ir = translation_ir::lower_hidden(decoded, base + i, &origin, first + 2 * i)?;
+            forms.push((ir, source));
+        }
+        session.append_forms(forms)?;
+        let c = session.catalog();
+        let mut chain = [(0, 0); 4];
+        for (pair, (class, name, sig, access)) in chain.iter_mut().zip(CHAIN) {
+            *pair = member(c, class, name, sig, access)?;
+        }
+        let string = c.lookup("bootstrap", "java/lang/String")?;
+        Ok(Plan {
+            native: native(c)?,
+            host,
+            chain,
+            base,
+            first,
+            forms: self.fingerprints(),
+            string,
+            value: offset(session, string, "value", "[B")?,
+            coder: offset(session, string, "coder", "B")?,
+            byte_array: session
+                .universe()
+                .array_id(c, "bootstrap", &JavaType::field("[B")?)?,
+            data_map: data_map(c)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Default))]
+#[serde(deny_unknown_fields)]
+pub(super) struct Plan {
+    pub native: (usize, usize),
+    pub host: usize,
+    pub chain: [(usize, usize); 4],
+    pub base: usize,
+    pub first: usize,
+    pub forms: Vec<FileDigest>,
+    string: usize,
+    value: usize,
+    coder: usize,
+    byte_array: usize,
+    data_map: usize,
+}
+
+impl Plan {
+    pub(super) fn roots(&self, lookup: &mut client_lookup::Roots) -> Result<()> {
+        ensure!(
+            self.base <= 100_000 && self.first <= 1_000_000 && self.forms.len() <= LIMIT,
+            "Invalid hidden ID range"
+        );
+        lookup
+            .hidden_methods
+            .extend(self.first..self.first + 2 * self.forms.len());
+        Ok(())
+    }
+
+    pub(super) fn check(
+        &self,
+        store: &Store,
+        sources: &Sources,
+        classes: &BTreeMap<usize, String>,
+        link: &LinkInputs,
+    ) -> Result<()> {
+        ensure!(
+            self.forms == sources.fingerprints()
+                && self.base >= store.classes
+                && self.first >= store.methods
+                && classes.get(&self.host).is_some_and(|n| n == HOST)
+                && classes
+                    .get(&self.string)
+                    .is_some_and(|n| n == "java/lang/String")
+                && self.value < 1024
+                && self.coder < 1024
+                && self.value.is_multiple_of(8)
+                && self.value != self.coder
+                && link.defines(&format!("boom_t{}", self.byte_array))
+                && link.defines(&format!("boom_trace_method{}", self.native.1))
+                && link.imports(&format!("boom_m{}", self.native.1)),
+            "Different hidden definition inputs"
+        );
+        client_natives::owner(store, self.host, HOST)?;
+        for ((cid, uid), (owner, name, desc, access)) in
+            std::iter::once((self.native, (LOADER, "defineClass0", NATIVE, 0x108)))
+                .chain(self.chain.into_iter().zip(CHAIN))
+        {
+            let h = client_natives::owner(store, cid, owner)?;
+            ensure!(
+                h.methods.iter().any(|m| m.id == uid
+                    && m.name == name
+                    && m.descriptor == desc
+                    && m.access == access
+                    && m.code_sha256.is_some() == (access & 0x100 == 0)),
+                "Changed LambdaForm request route"
+            );
+        }
+        if !self.forms.is_empty() {
+            ensure!(
+                link.defines(&format!("boom_field_map{}", self.data_map)),
+                "Missing Class.classData field map"
+            );
+        }
+        for i in 0..self.forms.len() {
+            let id = self.base + i;
+            ensure!(
+                classes.get(&id) == Some(&alias((i + 1) as u16))
+                    && link.defines(&format!("boom_class{id}"))
+                    && link.defines(&format!("boom_s{id}_0"))
+                    && (0..2)
+                        .all(|j| link.defines(&format!("boom_m{}_body", self.first + 2 * i + j))),
+                "Missing LambdaForm body or storage for {id}"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn imports(&self) -> BTreeSet<String> {
+        let mut refs = BTreeSet::from([
+            "boom_java_class_typeid".to_string(),
+            "boom_java_class_pool".to_string(),
+        ]);
+        if !self.forms.is_empty() {
+            refs.extend([
+                "boom_java_class_load".into(),
+                "boom_trace_enter".into(),
+                format!("boom_trace_method{}", self.native.1),
+                format!("boom_field_map{}", self.data_map),
+            ]);
+            for i in self.base..self.base + self.forms.len() {
+                refs.extend([format!("boom_class{i}"), format!("boom_s{i}_0")]);
+            }
+        }
+        refs
+    }
+
+    pub(super) fn kernel(&self, sources: &Sources) -> Result<String> {
+        ensure!(
+            self.forms == sources.fingerprints(),
+            "Hidden source snapshot changed"
+        );
+        let mut table = String::new();
+        let mut data = String::new();
+        let mut ext = String::new();
+        for name in self.imports() {
+            let kind = if matches!(
+                name.as_str(),
+                "boom_java_class_typeid" | "boom_java_class_load" | "boom_trace_enter"
+            ) || name.starts_with("boom_field_map")
+            {
+                "PROC"
+            } else {
+                "BYTE"
+            };
+            writeln!(ext, "EXTERN {name}:{kind}")?;
+        }
+        for (i, bytes) in sources.bytes.iter().enumerate() {
+            let name = parse(bytes)?.name;
+            let id = self.base + i;
+            writeln!(
+                table,
+                " QWORD OFFSET hf_bytes{i},OFFSET hf_name{i},OFFSET boom_class{id},OFFSET boom_s{id}_0\n DWORD {},{},{id},{}",
+                bytes.len(),
+                name.len(),
+                1u32 << i
+            )?;
+            for (kind, raw) in [("name", name.as_bytes()), ("bytes", bytes.as_slice())] {
+                writeln!(data, "hf_{kind}{i} LABEL BYTE")?;
+                for chunk in raw.chunks(32) {
+                    writeln!(
+                        data,
+                        " BYTE {}",
+                        chunk
+                            .iter()
+                            .map(u8::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )?;
+                }
+            }
+        }
+        let mut route = String::new();
+        for (cid, method) in self.chain {
+            writeln!(route, " DWORD {method},{cid}")?;
+        }
+        let mut code = KERNEL
+            .replace("@HF_IMPORTS@", &ext)
+            .replace("@HF_ROUTE@", &route)
+            .replace("@HF_TABLE@", &table)
+            .replace("@HF_BYTES@", &data);
+        for (tag, v) in [
+            ("COUNT", self.forms.len()),
+            ("HOST", self.host),
+            ("BYTES_ID", self.byte_array),
+            ("STRING", self.string),
+            ("VALUE", self.value),
+            ("CODER", self.coder),
+            ("NATIVE", self.native.1),
+            ("MAP", self.data_map),
+        ] {
+            code = code.replace(&format!("@HF_{tag}@"), &v.to_string());
+        }
+        ensure!(!code.contains("@HF_"), "Unfilled hidden binding");
+        Ok(code)
+    }
+}
+
+/// The wire format contains classfile bytes and slot masks only, never an
+/// object pointer, a Java String, class data, game arguments or credentials.
+#[derive(Debug, Default, Serialize)]
+pub(super) struct Observation {
+    pub matched: u32,
+    pub initialized: u32,
+    pub requested: Option<FileDigest>,
+    pub queued: bool,
+}
+pub(super) fn observe(
+    data: &[u8],
+    plan: &Plan,
+    sources: &Sources,
+    eligible: bool,
+) -> Result<Observation> {
+    let mut result = Observation::default();
+    ensure!(
+        plan.forms == sources.fingerprints(),
+        "Changed hidden source snapshot"
+    );
+    ensure!(
+        data.len() >= TRAILER && &data[..4] == b"FORM",
+        "Invalid class definition trailer"
+    );
+    let word = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
+    let bytes = &data[TRAILER..];
+    result.matched = word(8);
+    result.initialized = word(12);
+    let slots = plan.forms.len();
+    ensure!(
+        slots <= LIMIT
+            && (u64::from(result.matched) >> slots) == 0
+            && result.initialized & !result.matched == 0
+            && bytes.len() == word(4) as usize
+            && bytes.len() <= MAX_CLASS,
+        "Invalid hidden slot usage"
+    );
+    if !bytes.is_empty() {
+        ensure!(eligible, "Unexpected hidden source outside the generator");
+        result.requested = Some(files::digest_bytes(bytes));
+        // Do not admit a repeat unless every byte-identical reservation was
+        // used by a separate definition. A failure must not trigger a loop.
+        if slots < LIMIT
+            && parse(bytes).is_ok()
+            && sources
+                .bytes
+                .iter()
+                .enumerate()
+                .all(|(i, b)| b != bytes || result.matched & (1 << i) != 0)
+        {
+            sources.append(bytes)?;
+            result.queued = true;
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    // Deliberately tiny synthetic class. Retain an unused String that shares
+    // the self name's UTF8 entry to check that nominal rebinding is local.
+    pub(in crate::compiler) fn fixture() -> Vec<u8> {
+        fn words(v: &mut Vec<u8>, values: &[u16]) {
+            for n in values {
+                v.extend(n.to_be_bytes());
+            }
+        }
+        let mut v = Vec::new();
+        words(&mut v, &[0xcafe, 0xbabe, 0, 65, 23]);
+        for name in [
+            "java/lang/invoke/LambdaForm$MH",
+            "java/lang/Object",
+            HOST,
+            "_D_0",
+            "Ljava/lang/invoke/LambdaForm;",
+            "java/lang/invoke/MethodHandles",
+            "classData",
+            "(Ljava/lang/Class;)Ljava/lang/Object;",
+            "invoke",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            "<clinit>",
+            "()V",
+            "Code",
+        ] {
+            v.push(1);
+            words(&mut v, &[name.len() as u16]);
+            v.extend(name.as_bytes());
+        }
+        for id in [1, 2, 3, 6] {
+            v.push(7);
+            words(&mut v, &[id]);
+        }
+        for (tag, a, b) in [(12, 7, 8), (10, 17, 18), (12, 4, 5), (9, 14, 20)] {
+            v.push(tag);
+            words(&mut v, &[a, b]);
+        }
+        v.extend([8, 0, 1]);
+        words(&mut v, &[0x30, 14, 15, 0, 1, 0x18, 4, 5, 0, 2]);
+        for (name, sig, locals, body) in [
+            (9, 10, 1, &[0x2a, 0xb0][..]),
+            (
+                11,
+                12,
+                0,
+                &[0x12, 14, 0xb8, 0, 19, 0xc0, 0, 16, 0xb3, 0, 21, 0xb1][..],
+            ),
+        ] {
+            let size = body.len() as u16;
+            words(
+                &mut v,
+                &[8, name, sig, 1, 13, 0, 12 + size, 1, locals, 0, size],
+            );
+            v.extend(body);
+            words(&mut v, &[0, 0]);
+        }
+        words(&mut v, &[0]);
+        v
+    }
+
+    fn trailer(matched: u32, initialized: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = b"FORM".to_vec();
+        for n in [body.len() as u32, matched, initialized] {
+            out.extend(n.to_le_bytes())
+        }
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn two_identical_definitions_keep_distinct_nominal_ids() -> Result<()> {
+        let bytes = fixture();
+        let dir = tempfile::tempdir()?;
+        let identity = "e".repeat(64);
+        let mut plan = Plan {
+            base: 120,
+            first: 240,
+            ..Default::default()
+        };
+        let packet = trailer(0, 0, &bytes);
+        let mut sources = Sources::read(dir.path(), &identity)?;
+        assert!(observe(&packet, &plan, &sources, false).is_err());
+        assert!(!sources.directory.exists());
+        assert!(observe(&packet, &plan, &sources, true)?.queued);
+        sources = Sources::read(dir.path(), &identity)?;
+        plan.forms = sources.fingerprints();
+        assert!(!observe(&packet, &plan, &sources, true)?.queued);
+        assert!(observe(&trailer(1, 1, &bytes), &plan, &sources, true)?.queued);
+        sources = Sources::read(dir.path(), &identity)?;
+        plan.forms = sources.fingerprints();
+        assert_eq!(plan.forms.len(), 2);
+        assert_eq!(plan.forms[0], plan.forms[1]);
+        let code = plan.kernel(&sources)?;
+        assert!(code.contains("OFFSET boom_class120,OFFSET boom_s120_0"));
+        assert!(code.contains("OFFSET boom_class121,OFFSET boom_s121_0"));
+        let mut roots = client_lookup::Roots::default();
+        plan.roots(&mut roots)?;
+        assert_eq!(
+            roots.hidden_methods.into_iter().collect::<Vec<_>>(),
+            [240, 241, 242, 243]
+        );
+        for site in [1, 2] {
+            let mut c = parse(&bytes)?;
+            c.rebind_hidden_self(&alias(site))?;
+            assert_eq!(c.constant_class(14)?, alias(site));
+            assert_eq!(c.field_reference(21)?.0, alias(site));
+            assert_eq!(c.constant_class(16)?, HOST);
+            assert_eq!(
+                c.string_literal(22)?,
+                Some("java/lang/invoke/LambdaForm$MH".encode_utf16().collect())
+            );
+        }
+        fs::write(sources.path(0, &bytes), b"changed")?;
+        assert!(Sources::read(dir.path(), &identity).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn definition_trailers_are_bounded_and_require_provenance() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut sources = Sources::read(dir.path(), &"a".repeat(64))?;
+        let b = fixture();
+        let mut plan = Plan::default();
+        for data in [
+            vec![],
+            trailer(1, 0, &[]),
+            trailer(0, 1, &[]),
+            trailer(0, 0, &vec![0; MAX_CLASS + 1]),
+            trailer(0, 0, &b)[..TRAILER].to_vec(),
+        ] {
+            assert!(observe(&data, &plan, &sources, true).is_err());
+        }
+        let mut bad = b.clone();
+        let pos = bad.len() - 7;
+        bad[pos] = 0;
+        assert!(parse(&bad).is_err());
+        assert!(!observe(&trailer(0, 0, &bad), &plan, &sources, true)?.queued);
+        assert!(!sources.directory.exists());
+        sources.bytes = vec![b.clone(); LIMIT];
+        plan.forms = sources.fingerprints();
+        assert!(observe(&trailer(1, 2, &[]), &plan, &sources, false).is_err());
+        assert!(!observe(&trailer(u32::MAX, u32::MAX, &b), &plan, &sources, true)?.queued);
+        assert!(!sources.directory.exists());
+        Ok(())
+    }
+}

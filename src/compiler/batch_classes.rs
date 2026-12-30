@@ -232,6 +232,25 @@ pub(super) fn module_source(catalog: &Catalog, id: usize) -> Result<&str> {
         .find(&g.host_loader, &g.host_class)
         .context("Missing host of generated Class")?;
     let owner = &catalog.nodes[host];
+    if n.origin.source_id == super::client_hidden::SOURCE {
+        ensure!(
+            host < id
+                && g.generator == super::client_hidden::GENERATOR
+                && g.abi == 1
+                && g.host_loader == "bootstrap"
+                && g.host_loader == n.key.loader
+                && g.host_class == super::client_hidden::HOST
+                && g.host_source_id == "jdk:java.base"
+                && owner.origin.source_id == g.host_source_id
+                && owner.origin.generated.is_none()
+                && owner.origin.sha256 == g.host_sha256
+                && g.site != 0
+                && n.access == 0x30
+                && n.key.name == super::client_hidden::alias(g.site),
+            "Invalid generated LambdaForm host"
+        );
+        return Ok(&owner.origin.source_id);
+    }
     ensure!(
         host < id
             && n.origin.source_id == "boom:lambda-v1"

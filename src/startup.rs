@@ -272,22 +272,31 @@ fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result
             Some(input) => input,
             None => InputLock::read(&plan.graphics_preparation.client_lock)?,
         };
-        match crate::compiler::client_entry::prepare(root, &input, entry)? {
-            Some(deps) => {
-                let status =
-                    crate::compiler::client_image::launch(root, &deps.launch, &input, memory_mib)?;
-                let count = deps.roots;
-                let action = if deps.hit {
-                    "已核验并复用"
-                } else {
-                    "已生成"
-                };
-                format!(
-                    "客户端 Main 类{action} {count} 个汇编目标文件，另有 {} 个依赖方法已汇编，{} 个原生方法和 {} 个调用入口已生成汇编适配。{} 个方法需要 Vulkan 适配，{} 个外部符号待解析。{status}",
-                    deps.methods, deps.natives, deps.calls, deps.vulkan, deps.remaining
-                )
+        loop {
+            match crate::compiler::client_entry::prepare(root, &input, entry)? {
+                Some(deps) => {
+                    let Some(status) = crate::compiler::client_image::launch(
+                        root,
+                        &deps.launch,
+                        &input,
+                        memory_mib,
+                    )?
+                    else {
+                        continue;
+                    };
+                    let count = deps.roots;
+                    let action = if deps.hit {
+                        "已核验并复用"
+                    } else {
+                        "已生成"
+                    };
+                    break format!(
+                        "客户端 Main 类{action} {count} 个汇编目标文件，另有 {} 个依赖方法已汇编，{} 个原生方法和 {} 个调用入口已生成汇编适配。{} 个方法需要 Vulkan 适配，{} 个外部符号待解析。{status}",
+                        deps.methods, deps.natives, deps.calls, deps.vulkan, deps.remaining
+                    );
+                }
+                None => break "客户端编译索引尚未准备。".to_owned(),
             }
-            None => "客户端编译索引尚未准备。".to_owned(),
         }
     } else {
         String::new()

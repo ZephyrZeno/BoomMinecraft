@@ -402,6 +402,31 @@ fn class_name(constants: &[Constant], index: u16) -> Result<String> {
 }
 
 impl ClassFile {
+    /// Give only self Class constants a private nominal identity. The captured
+    /// pool bytes, String literals, descriptors, and original Code stay intact.
+    pub(super) fn rebind_hidden_self(&mut self, alias: &str) -> Result<()> {
+        let mut slots = Vec::new();
+        for (i, c) in self.constants.iter().enumerate() {
+            if let Constant::Class(index) = c
+                && text(&self.constants, *index)? == self.name
+            {
+                slots.push(i);
+            }
+        }
+        ensure!(
+            !slots.is_empty() && alias.is_ascii(),
+            "Missing hidden self reference"
+        );
+        let index = u16::try_from(self.constants.len())?;
+        self.constants
+            .push(Constant::Utf8(alias.as_bytes().to_vec()));
+        for i in slots {
+            self.constants[i] = Constant::Class(index);
+        }
+        self.name = alias.into();
+        Ok(())
+    }
+
     /// Raw constant category for whole-input planning; no execution permission.
     pub fn constant_tag(&self, index: u16) -> Result<u8> {
         Ok(

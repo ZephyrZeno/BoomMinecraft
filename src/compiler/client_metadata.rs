@@ -449,6 +449,11 @@ pub(super) fn build(
         .extend(super::client_process::maps(session.catalog())?);
     needs.fields.extend(super::client_phase2::maps(session)?);
     needs.classes.extend(lookup.classes.keys().copied());
+    if !lookup.hidden_methods.is_empty() {
+        needs
+            .fields
+            .insert(super::client_hidden::data_map(session.catalog())?);
+    }
     let callers = batch_frames::source_methods(session.catalog())?;
     let caller = &callers[0];
     // Class lookup enters a native frame for the caller-sensitive lookup.
@@ -460,6 +465,7 @@ pub(super) fn build(
     let workers = super::client_workers::declarations(session.catalog())?;
     let phase2 = super::client_phase2::declarations(session.catalog())?;
     let mut native_frames = BTreeMap::from([(caller.method, 0x109)]);
+    native_frames.insert(super::client_hidden::native(session.catalog())?.1, 0x108);
     native_frames.extend(lookup_traces.into_iter().map(|id| (id, 0x10a)));
     let clone = super::client_clone::declaration(session.catalog())?;
     let handle_methods = super::client_handles::declarations(session.catalog())?;
