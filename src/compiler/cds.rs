@@ -15,19 +15,23 @@ pub enum Operation {
     GetRandomSeedForDumping = 4,
 }
 impl Operation {
+    pub(super) const NO_ARCHIVE: [Self; 5] = [
+        Self::InitializeFromArchive,
+        Self::IsDumpingClassList,
+        Self::IsDumpingArchive,
+        Self::IsSharingEnabled,
+        Self::GetRandomSeedForDumping,
+    ];
+    pub(super) fn access(self) -> u16 {
+        if self.private() { 0x10a } else { 0x109 }
+    }
     pub(super) fn resolve(owner: &str, name: &str, descriptor: &str) -> Option<Self> {
         if owner != OWNER {
             return None;
         }
-        [
-            Self::InitializeFromArchive,
-            Self::IsDumpingClassList,
-            Self::IsDumpingArchive,
-            Self::IsSharingEnabled,
-            Self::GetRandomSeedForDumping,
-        ]
-        .into_iter()
-        .find(|op| op.name() == name && op.descriptor() == descriptor)
+        Self::NO_ARCHIVE
+            .into_iter()
+            .find(|op| op.name() == name && op.descriptor() == descriptor)
     }
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -140,7 +144,7 @@ pub(super) fn binding(
         .context("Missing CDS definition")?
         .method(operation.name(), Some(operation.descriptor()))?;
     ensure!(
-        method.access == if operation.private() { 0x10a } else { 0x109 } && method.code.is_none(),
+        method.access == operation.access() && method.code.is_none(),
         "CDS native member contract changed"
     );
     if operation.private() {

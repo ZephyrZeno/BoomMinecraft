@@ -38,6 +38,7 @@ mod client_calls;
 pub(crate) mod client_entry;
 mod client_graph;
 pub(crate) mod client_image;
+mod client_intrinsics;
 mod client_lambdas;
 mod client_lookup;
 mod client_metadata;

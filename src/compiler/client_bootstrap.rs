@@ -6,6 +6,7 @@ use super::{
     batch_metadata, batch_properties, batch_runtime_resources, batch_string_intern,
     batch_unsafe_fields, batch_unsafe_memory, batch_vm, client_calls,
     client_graph::{self, LinkInputs},
+    client_intrinsics,
     client_metadata::{Group, assemble},
     client_natives,
     original_replay::ReplaySession,
@@ -94,6 +95,16 @@ fn specs() -> Vec<Spec> {
         for &(name, desc, access, op) in list {
             add(group, owner, name, desc, access, Some(op));
         }
+    }
+    for (owner, name, desc, access, op) in client_intrinsics::specs() {
+        add(
+            client_intrinsics::GROUP,
+            owner,
+            name,
+            desc,
+            access,
+            Some(op),
+        );
     }
     for (owner, name, desc, op) in batch_class_lookup::SPECS {
         add("class-lookup", owner, name, desc, 0x10a, Some(op));
@@ -194,6 +205,10 @@ impl Services {
                 groups.insert($folder.into(), g);
             }};
         }
+        groups.insert(
+            client_intrinsics::GROUP.into(),
+            client_intrinsics::build(catalog, dir)?,
+        );
         group!("properties", props);
         group!(
             "class-lookup",
@@ -266,6 +281,9 @@ impl Services {
         for folder in keys {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
+            if folder == client_intrinsics::GROUP {
+                client_intrinsics::verify_symbols(&defs, &refs, &self.owners)?;
+            }
             let mut z = ZipArchive::new(Cursor::new(index))?;
             if folder == "class-lookup" {
                 lookup.verify_map(&mut z, link)?;
@@ -356,7 +374,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 61);
+        assert_eq!(specs.len(), 68);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

@@ -1,0 +1,181 @@
+//! Bind the nonmoving client heap and no-archive startup profile to exact
+//! java.base declarations. Java class initialization remains in the graph.
+use super::{
+    batch_catalog::Catalog,
+    batch_class_bootstrap::{Method, native_adapter},
+    batch_compile::{Symbols, write_unit},
+    cds, client_graph,
+    client_metadata::{self, Group},
+};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+pub(super) const GROUP: &str = "client-intrinsics";
+const KERNEL: &str = include_str!("../../native/kernels/client_intrinsics.asm.inc");
+const OBJECT: &str = "java/lang/Object";
+const SYSTEM: &str = "java/lang/System";
+type Spec = (&'static str, &'static str, &'static str, u16, u32);
+
+pub(super) fn specs() -> impl Iterator<Item = Spec> {
+    cds::Operation::NO_ARCHIVE
+        .into_iter()
+        .map(|op| {
+            (
+                cds::OWNER,
+                op.name(),
+                op.descriptor(),
+                op.access(),
+                op.code(),
+            )
+        })
+        .chain([
+            (OBJECT, "hashCode", "()I", 0x101, 0),
+            (
+                SYSTEM,
+                "identityHashCode",
+                "(Ljava/lang/Object;)I",
+                0x109,
+                1,
+            ),
+        ])
+}
+
+fn adapter(owner: &str, method: usize, class: usize, operation: u32) -> Result<String> {
+    let (pool, service) = match owner {
+        cds::OWNER if operation == cds::Operation::InitializeFromArchive.code() => {
+            ("boom_java_cds_profile", "boom_client_cds_init")
+        }
+        cds::OWNER if (1..=4).contains(&operation) => ("boom_java_cds_profile", "boom_cds_service"),
+        SYSTEM if operation == 1 => ("boom_runtime_type_map", "boom_client_identity"),
+        // An instance call checks its receiver. Unlike invokestatic, it
+        // must not force initialization of the owner here.
+        OBJECT if operation == 0 => {
+            return Ok(format!(
+                ".code\nboom_m{method} PROC\n jmp boom_m{method}_native\nboom_m{method} ENDP\nboom_m{method}_native PROC\n lea r8,boom_runtime_type_map\n xor r9d,r9d\n jmp boom_client_identity\nboom_m{method}_native ENDP\n"
+            ));
+        }
+        _ => anyhow::bail!("Invalid client native operation {owner}/{operation}"),
+    };
+    Ok(native_adapter(method, class, pool, service, operation))
+}
+
+pub(super) fn build(catalog: &Catalog, root: &Path) -> Result<Group> {
+    let mut body = String::from(KERNEL);
+    let mut methods = Vec::new();
+    for (owner, name, descriptor, access, operation) in specs() {
+        let class_id = catalog.lookup("bootstrap", owner)?;
+        let node = &catalog.nodes[class_id];
+        ensure!(
+            node.origin.source_id == "jdk:java.base"
+                && node.origin.generated.is_none()
+                && node.access & 0x601 == 1,
+            "Invalid client intrinsic class {owner}"
+        );
+        let i = node
+            .methods
+            .iter()
+            .position(|m| m.name == name && m.descriptor == descriptor)
+            .with_context(|| format!("Missing client intrinsic {owner}.{name}"))?;
+        ensure!(
+            node.methods[i].access == access,
+            "Changed client intrinsic {owner}.{name}"
+        );
+        let method = node.method_ids[i];
+        body.push_str(&adapter(owner, method, class_id, operation)?);
+        serde_json::to_writer(
+            &mut methods,
+            &Method {
+                method,
+                class_id,
+                class_sha256: node.origin.sha256.clone(),
+                name: name.into(),
+                descriptor: descriptor.into(),
+                access,
+                operation,
+                assembly_unit: 0,
+            },
+        )?;
+        methods.push(b'\n');
+    }
+    let dir = root.join(GROUP);
+    fs::create_dir(&dir)?;
+    let unit = write_unit(&Symbols::new()?, &dir.join("0000.asm"), 0, &body, false)?;
+    let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &methods)?;
+    client_metadata::assemble(&dir, index, vec![unit])
+}
+
+pub(super) fn verify_symbols(
+    defs: &BTreeSet<String>,
+    refs: &BTreeSet<String>,
+    owners: &BTreeMap<String, usize>,
+) -> Result<()> {
+    let expected = BTreeSet::from([
+        "boom_java_class_pool".into(),
+        "boom_java_class_typeid".into(),
+        "boom_class_ensure32".into(),
+        "boom_cds_service".into(),
+        "boom_runtime_type_map".into(),
+        "boom_runtime_type".into(),
+        "boom_identity_hash".into(),
+        format!("boom_class{}", owners[cds::OWNER]),
+        format!("boom_class{}", owners[SYSTEM]),
+    ]);
+    ensure!(
+        refs == &expected
+            && [
+                "boom_java_cds_profile",
+                "boom_client_cds_init",
+                "boom_client_identity"
+            ]
+            .iter()
+            .all(|s| defs.contains(*s))
+            && defs.len() == 3 + 2 * specs().count(),
+        "Invalid client intrinsic imports or exports"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_cds_only_binds_the_non_dumping_profile() -> Result<()> {
+        let mut ops = BTreeSet::new();
+        for (_, name, desc, access, op) in specs().filter(|s| s.0 == cds::OWNER) {
+            assert!(ops.insert(op));
+            assert_eq!(access, if (1..=3).contains(&op) { 0x10a } else { 0x109 });
+            assert_eq!(
+                cds::Operation::resolve(cds::OWNER, name, desc)
+                    .unwrap()
+                    .code(),
+                op
+            );
+            let body = adapter(cds::OWNER, 90, 8, op)?;
+            assert!(body.contains("call boom_class_ensure32"));
+            assert_eq!(body.contains("jmp boom_client_cds_init"), op == 0);
+            assert_eq!(body.contains("jmp boom_cds_service"), op != 0);
+        }
+        assert_eq!(ops, BTreeSet::from([0, 1, 2, 3, 4]));
+        assert!(adapter(cds::OWNER, 90, 8, 5).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn instance_hash_and_static_identity_keep_separate_entry_contracts() -> Result<()> {
+        let instance = adapter(OBJECT, 10, 1, 0)?;
+        let system = adapter(SYSTEM, 11, 2, 1)?;
+        assert!(instance.contains("xor r9d,r9d") && !instance.contains("boom_class_ensure32"));
+        assert!(system.contains("mov r9d,1") && system.contains("call boom_class_ensure32"));
+        for asm in [instance, system] {
+            assert!(asm.contains("jmp boom_client_identity"));
+        }
+        assert!(adapter(OBJECT, 10, 1, 1).is_err());
+        assert!(adapter(SYSTEM, 11, 2, 0).is_err());
+        Ok(())
+    }
+}
