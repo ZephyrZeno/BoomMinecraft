@@ -10,7 +10,7 @@ use super::{
     batch_types::Binding,
     batch_unsafe, client_bootstrap, client_calls,
     client_graph::{self, LinkInputs, number},
-    client_natives, hierarchy, numeric,
+    client_natives, client_reflection, hierarchy, numeric,
     original_replay::ReplaySession,
     symbolic::{Constant, JavaType},
     translation_ir::Store,
@@ -470,24 +470,20 @@ pub(super) fn build(
             }
         }
     }
-    let mut owners = needs.classes.clone();
-    owners.extend(sites.calls.records.callers());
-    owners.extend(needs.constants.keys().copied());
-    for node in &catalog.nodes {
-        if node.method_ids.iter().any(|id| needs.traces.contains(id)) {
-            owners.insert(node.id);
-        }
-    }
+    // Include uncalled classes for InnerClasses flags and declared constructors.
+    // This expands the source scan, never the set of initialized classes.
+    let owners: Ids = (0..catalog.nodes.len()).collect();
+    let mut reflection = client_reflection::Sources::default();
     let mirror_owners = batch_classes::SPECS
         .iter()
         .map(|s| Ok((s.0.to_owned(), catalog.lookup("bootstrap", s.0)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
-    owners.extend(mirror_owners.values().copied());
     let mut class_literals = BTreeMap::new();
     let mut states = vec![];
     let mut literals = vec![];
     let mut methods = vec![];
     session.visit_classes(&owners, &ClassArchives::default(), |class, original| {
+        reflection.capture(class.class_id, original)?;
         sites.calls.capture(class)?;
         sites
             .calls
@@ -616,8 +612,10 @@ pub(super) fn build(
     } else {
         (None, Ids::new())
     };
-    let services =
-        client_bootstrap::Services::build(session, inputs, dir, &types, &classes, &strings)?;
+    let reflection = reflection.build(session, dir, &types, &classes, link)?;
+    let services = client_bootstrap::Services::build(
+        session, inputs, dir, &types, &classes, &strings, reflection,
+    )?;
     let omitted: Ids = types.omitted_classes.into_iter().collect();
     for method in &mut methods {
         if omitted.contains(&method.class_id) {

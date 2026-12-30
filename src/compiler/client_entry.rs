@@ -184,6 +184,7 @@ pub(crate) struct LaunchInputs {
     pub withheld: std::collections::BTreeMap<usize, String>,
     pub main: usize,
     pub phases: [usize; 3],
+    pub early: [usize; super::client_lookup::EARLY.len()],
     pub string_array: usize,
 }
 
@@ -239,6 +240,7 @@ fn inspect(
         imports,
         main,
         phases,
+        early: lookup.early,
         string_array,
     };
     Ok(Prepared {
@@ -283,7 +285,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v14",
+            "client-entry-graph-v16",
             &root,
             entry,
             &store.identity,

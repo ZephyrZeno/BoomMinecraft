@@ -39,6 +39,7 @@ pub struct ClassFile {
     pub source_file: Option<String>,
     pub inner_simple_name: Option<String>,
     pub inner_class_entry: bool,
+    pub inner_access: Option<u16>,
     pub declaring_class: Option<String>,
     pub enclosing_class: Option<String>,
     pub record_components: Option<Vec<(String, String)>>,
@@ -710,6 +711,7 @@ impl ClassFile {
         let mut source_file = None;
         let mut inner_simple_name = None;
         let mut inner_class_entry = false;
+        let mut inner_access = None;
         let mut declaring_class = None;
         let mut enclosing_class = None;
         let mut record_components = None;
@@ -773,8 +775,9 @@ impl ClassFile {
                             class_name(&constants, outer)?;
                         }
                         let simple = optional_text(&constants, body.u16()?)?;
-                        body.u16()?;
+                        let flags = body.u16()?;
                         if inner == name {
+                            inner_access = Some(flags);
                             ensure!(!matched, "Duplicate own InnerClasses entry");
                             matched = true;
                             inner_class_entry = true;
@@ -914,6 +917,7 @@ impl ClassFile {
             source_file,
             inner_simple_name,
             inner_class_entry,
+            inner_access,
             declaring_class,
             enclosing_class,
             record_components,

@@ -1,0 +1,695 @@
+//! Reflection over the same class, method and layout identities as ordinary
+//! client dispatch. The index records declarations even when a body is absent.
+//! Reading metadata never loads a class or executes a constructor.
+use super::{
+    batch_catalog::Catalog,
+    batch_class_bootstrap::{Method, native_adapter},
+    batch_class_state,
+    batch_compile::{Symbols, write_unit},
+    batch_metadata::{self, PRIMITIVES},
+    batch_types::Universe,
+    classfile::{ClassFile, ReflectionMetadata},
+    client_calls,
+    client_graph::LinkInputs,
+    client_metadata::{self, Group},
+    client_natives,
+    original_replay::ReplaySession,
+    symbolic::{JavaType, MethodType},
+    translation_ir::Store,
+};
+use crate::files;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    fs,
+    io::{Cursor, Write as _},
+    path::Path,
+};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+pub(super) const GROUP: &str = "reflection";
+const CLASS: &str = "java/lang/Class";
+const CONSTRUCTOR: &str = "java/lang/reflect/Constructor";
+const WRAPPER: &str = "java/lang/reflect/InvocationTargetException";
+const CTOR_INIT: &str =
+    "(Ljava/lang/Class;[Ljava/lang/Class;[Ljava/lang/Class;IILjava/lang/String;[B[B)V";
+const WRAP_INIT: &str = "(Ljava/lang/Throwable;)V";
+const NEW: &str = "(Ljava/lang/reflect/Constructor;[Ljava/lang/Object;)Ljava/lang/Object;";
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 5] = [
+    (
+        CLASS,
+        "getDeclaredConstructors0",
+        "(Z)[Ljava/lang/reflect/Constructor;",
+        0x102,
+        0,
+    ),
+    (
+        "jdk/internal/reflect/Reflection",
+        "getClassAccessFlags",
+        "(Ljava/lang/Class;)I",
+        0x109,
+        0,
+    ),
+    (CLASS, "getModifiers", "()I", 0x101, 1),
+    (
+        "jdk/internal/reflect/DirectConstructorHandleAccessor$NativeAccessor",
+        "newInstance0",
+        NEW,
+        0x10a,
+        0,
+    ),
+    (
+        "jdk/internal/reflect/NativeConstructorAccessorImpl",
+        "newInstance0",
+        NEW,
+        0x10a,
+        0,
+    ),
+];
+const BOXES: [&str; 8] = [
+    "Boolean",
+    "Byte",
+    "Character",
+    "Short",
+    "Integer",
+    "Long",
+    "Float",
+    "Double",
+];
+const PAGE: usize = 4096;
+
+#[derive(Default)]
+pub(super) struct Sources {
+    access: BTreeMap<usize, u32>,
+    declarations: BTreeMap<(usize, usize), ReflectionMetadata>,
+}
+fn flags(raw: u16, inner: Option<u16>) -> u32 {
+    u32::from(raw) | (u32::from(inner.unwrap_or(raw) & !0x20) << 16)
+}
+fn array_flags(element: u32) -> u32 {
+    (element & 0x70000) | 0x4100000
+}
+impl Sources {
+    pub(super) fn capture(&mut self, id: usize, source: &ClassFile) -> Result<()> {
+        ensure!(
+            self.access
+                .insert(id, flags(source.access, source.inner_access))
+                .is_none(),
+            "Duplicate reflection source"
+        );
+        for (slot, m) in source.methods.iter().enumerate() {
+            if m.name == "<init>" {
+                ensure!(
+                    m.access & 0x508 == 0 && m.code.is_some(),
+                    "Invalid constructor flags or missing Code"
+                );
+                self.declarations
+                    .insert((id, slot), source.reflection_metadata(slot)?.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    class_id: usize,
+    slot: usize,
+    method: usize,
+    modifiers: u16,
+    descriptor: String,
+    parameters: Vec<usize>,
+    exceptions: Vec<usize>,
+    metadata: ReflectionMetadata,
+    unavailable_type: Option<String>,
+    callable: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    classes: usize,
+    capacity: usize,
+    rows: usize,
+    constructor: usize,
+    constructor_init: usize,
+    wrapper: usize,
+    wrapper_init: usize,
+    clazz_offset: usize,
+    slot_offset: usize,
+    class_array: usize,
+    constructor_array: usize,
+    object_array: usize,
+}
+
+// Rows use 32-bit offsets into a byte-addressed, four-byte-aligned data area.
+// An unresolved parameter is a diagnostic, never an empty parameter list.
+fn pack(e: &Entry, bytes: &mut Vec<u8>) -> Result<[u32; 8]> {
+    let mut words = [0u32; 8];
+    words[0] = e.slot.try_into()?;
+    words[1] = u32::from(e.modifiers);
+    words[2] = e.parameters.len().try_into()?;
+    words[3] = e.exceptions.len().try_into()?;
+    if e.unavailable_type.is_some() {
+        words[4] = u32::MAX;
+        return Ok(words);
+    }
+    words[4] = bytes.len().try_into()?;
+    for &id in e.parameters.iter().chain(&e.exceptions) {
+        bytes.extend_from_slice(&u32::try_from(id)?.to_le_bytes());
+    }
+    if let Some(signature) = &e.metadata.signature {
+        for c in signature.encode_utf16() {
+            bytes.extend_from_slice(&c.to_le_bytes());
+            words[5] += 1;
+        }
+        ensure!(
+            (1..=65535).contains(&words[5]),
+            "Invalid generic constructor signature length"
+        );
+    }
+    words[6] = e.metadata.annotations.len().try_into()?;
+    words[7] = e.metadata.parameter_annotations.len().try_into()?;
+    bytes.extend_from_slice(&e.metadata.annotations);
+    bytes.extend_from_slice(&e.metadata.parameter_annotations);
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    ensure!(
+        bytes.len() < u32::MAX as usize,
+        "Constructor metadata exceeds image limits"
+    );
+    Ok(words)
+}
+
+fn class_id_for_type(c: &Catalog, u: &Universe, loader: &str, t: &JavaType) -> Result<usize> {
+    Ok(match t {
+        JavaType::Object(n) => c.lookup(loader, n)?,
+        JavaType::Array { .. } => u.array_id(c, loader, t)?,
+        JavaType::Void => anyhow::bail!("Void constructor argument"),
+        ty => {
+            let index = match ty {
+                JavaType::Boolean => 0,
+                JavaType::Byte => 1,
+                JavaType::Char => 2,
+                JavaType::Short => 3,
+                JavaType::Int => 4,
+                JavaType::Long => 5,
+                JavaType::Float => 6,
+                JavaType::Double => 7,
+                _ => unreachable!(),
+            };
+            c.nodes.len() + u.arrays.len() + index
+        }
+    })
+}
+
+fn words(out: &mut String, name: &str, values: &[u32]) -> Result<()> {
+    ensure!(!values.is_empty(), "Empty reflection table");
+    writeln!(out, ".const\nALIGN 4\nPUBLIC {name}\n{name} LABEL DWORD")?;
+    for chunk in values.chunks(12) {
+        out.push_str(" DWORD ");
+        for (i, n) in chunk.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            write!(out, "{n}")?;
+        }
+        out.push('\n');
+    }
+    Ok(())
+}
+
+fn offset(session: &ReplaySession<'_>, id: usize, name: &str, desc: &str) -> Result<usize> {
+    let layout = session.layouts()[id]
+        .candidate
+        .as_ref()
+        .context("Missing reflection layout")?;
+    let mut entries = layout
+        .fields
+        .iter()
+        .filter(|f| f.member.owner == id && f.member.name == name && f.member.descriptor == desc);
+    let field = entries.next().context("Missing reflection field")?;
+    ensure!(
+        entries.next().is_none() && field.storage_bytes == super::hierarchy::storage_bytes(desc)?,
+        "Ambiguous reflection field"
+    );
+    Ok(field.offset)
+}
+fn member(c: &Catalog, owner: &str, name: &str, desc: &str, access: u16) -> Result<(usize, usize)> {
+    let id = c.lookup("bootstrap", owner)?;
+    let node = &c.nodes[id];
+    ensure!(
+        node.origin.source_id == "jdk:java.base" && node.origin.generated.is_none(),
+        "Different reflection provider"
+    );
+    let mut matches = node
+        .methods
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.name == name && m.descriptor == desc);
+    let (slot, m) = matches
+        .next()
+        .with_context(|| format!("Missing {owner}.{name}{desc}"))?;
+    ensure!(
+        matches.next().is_none() && m.access == access,
+        "Changed flags for {owner}.{name}{desc}"
+    );
+    Ok((id, node.method_ids[slot]))
+}
+fn access_table(c: &Catalog, u: &Universe, s: &Sources) -> Result<Vec<u32>> {
+    ensure!(
+        s.access.keys().copied().eq(0..c.nodes.len()),
+        "Incomplete class access inventory"
+    );
+    let mut table: Vec<_> = s.access.values().copied().collect();
+    for a in &u.arrays {
+        let ty = JavaType::field(&a.descriptor)?;
+        let JavaType::Array { element, .. } = ty else {
+            anyhow::bail!("Invalid client array name")
+        };
+        let flags = if let JavaType::Object(name) = *element {
+            c.find(&a.defining_loader, &name)
+                .map_or(0, |i| array_flags(table[i]))
+        } else {
+            0x4110000
+        };
+        ensure!(table.len() == a.id, "Invalid array type order");
+        table.push(flags);
+    }
+    table.extend([0x04110411; PRIMITIVES.len()]);
+    Ok(table)
+}
+fn runtime(session: &ReplaySession<'_>, h: &Header, methods: &[Method]) -> Result<String> {
+    let mut body = [
+        include_str!("../../native/kernels/client_constructors.asm.inc"),
+        include_str!("../../native/kernels/client_class_flags.asm.inc"),
+        include_str!("../../native/kernels/client_invoke_constructor.asm.inc"),
+    ]
+    .join("\n");
+    for (name, value) in [
+        ("NATIVE", methods[0].method),
+        ("CONSTRUCTOR", h.constructor),
+        ("INIT", h.constructor_init),
+        ("CLASS_ARRAY", h.class_array),
+        ("CTOR_ARRAY", h.constructor_array),
+        ("OBJECT_ARRAY", h.object_array),
+        ("CAPACITY", h.capacity),
+        ("CLASSES", h.classes),
+        ("ROWS", h.rows),
+        ("CLAZZ_OFFSET", h.clazz_offset),
+        ("SLOT_OFFSET", h.slot_offset),
+        ("WRAPPER", h.wrapper),
+        ("WRAP_INIT", h.wrapper_init),
+    ] {
+        body = body.replace(&format!("@{name}@"), &value.to_string());
+    }
+    ensure!(!body.contains('@'), "Incomplete reflection kernel");
+    for (i, m) in methods.iter().enumerate().skip(1) {
+        if i == 2 {
+            let id = m.method;
+            writeln!(
+                body,
+                ".code\nboom_m{id} PROC\n jmp boom_m{id}_native\nboom_m{id} ENDP\nboom_m{id}_native PROC\n mov r9d,1\n jmp boom_client_class_flags\nboom_m{id}_native ENDP"
+            )?;
+        } else {
+            let (pool, service) = if i == 1 {
+                ("boom_client_reflection_flags", "boom_client_class_flags")
+            } else {
+                ("boom_client_ctor_pages", "boom_client_invoke_constructor")
+            };
+            body.push_str(&native_adapter(
+                m.method,
+                m.class_id,
+                pool,
+                service,
+                m.operation,
+            ));
+        }
+    }
+    body.push_str(
+        ".const\nALIGN 8\nPUBLIC boom_client_ctor_boxes\nboom_client_ctor_boxes LABEL QWORD\n",
+    );
+    for (index, owner) in BOXES.iter().enumerate() {
+        let id = session
+            .catalog()
+            .lookup("bootstrap", &format!("java/lang/{owner}"))?;
+        let at = offset(session, id, "value", PRIMITIVES[index])?;
+        writeln!(body, " QWORD OFFSET boom_t{id}\n DWORD {at},0")?;
+    }
+    body.push_str("PUBLIC boom_client_ctor_pages\nboom_client_ctor_pages LABEL QWORD\n");
+    for i in 0..h.rows.div_ceil(PAGE) {
+        writeln!(body, " QWORD OFFSET boom_client_ctor_targets_{i}")?;
+    }
+    Ok(body)
+}
+
+fn write_index(
+    dir: &Path,
+    h: &Header,
+    methods: &[Method],
+    entries: &[Entry],
+) -> Result<crate::files::FileDigest> {
+    let mut z = ZipWriter::new(Cursor::new(Vec::new()));
+    let opt = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(1));
+    z.start_file("methods.jsonl", opt)?;
+    for m in methods {
+        serde_json::to_writer(&mut z, m)?;
+        z.write_all(b"\n")?;
+    }
+    z.start_file("header.json", opt)?;
+    serde_json::to_writer(&mut z, h)?;
+    z.start_file("constructors.jsonl", opt)?;
+    for e in entries {
+        serde_json::to_writer(&mut z, e)?;
+        z.write_all(b"\n")?;
+    }
+    let data = z.finish()?.into_inner();
+    files::write_atomic(&dir.join("index.zip"), &data)?;
+    Ok(files::digest_bytes(&data))
+}
+
+impl Sources {
+    pub(super) fn build(
+        self,
+        session: &ReplaySession<'_>,
+        root: &Path,
+        types: &batch_metadata::Summary,
+        classes: &batch_class_state::Summary,
+        link: &LinkInputs,
+    ) -> Result<Group> {
+        let c = session.catalog();
+        let u = session.universe();
+        let mut methods = Vec::new();
+        for (owner, name, desc, access, operation) in SPECS {
+            let (class_id, method) = member(c, owner, name, desc, access)?;
+            methods.push(Method {
+                method,
+                class_id,
+                class_sha256: c.nodes[class_id].origin.sha256.clone(),
+                name: name.into(),
+                descriptor: desc.into(),
+                access,
+                operation,
+                assembly_unit: 0,
+            });
+        }
+        let (constructor, constructor_init) = member(c, CONSTRUCTOR, "<init>", CTOR_INIT, 0)?;
+        let (wrapper, wrapper_init) = member(c, WRAPPER, "<init>", WRAP_INIT, 1)?;
+        let array =
+            |name: &str| u.array_id(c, "bootstrap", &JavaType::field(&format!("[L{name};"))?);
+        let h = Header {
+            classes: c.nodes.len(),
+            capacity: types.type_capacity,
+            rows: self.declarations.len(),
+            constructor,
+            constructor_init,
+            wrapper,
+            wrapper_init,
+            clazz_offset: offset(session, constructor, "clazz", "Ljava/lang/Class;")?,
+            slot_offset: offset(session, constructor, "slot", "I")?,
+            class_array: array(CLASS)?,
+            constructor_array: array(CONSTRUCTOR)?,
+            object_array: array("java/lang/Object")?,
+        };
+        let flags = access_table(c, u, &self)?;
+        ensure!(
+            h.capacity == flags.len() && h.rows > 0,
+            "Missing constructor metadata"
+        );
+        #[derive(Deserialize)]
+        struct State {
+            class_id: usize,
+            assembly_unit: Option<usize>,
+            diagnostic: Option<String>,
+        }
+        let mut ready = BTreeSet::new();
+        let mut z = ZipArchive::new(Cursor::new(fs::read(&classes.index.path)?))?;
+        client_calls::rows(&mut z, "classes.jsonl", |s: State| {
+            if s.assembly_unit.is_some() && s.diagnostic.is_none() {
+                ready.insert(s.class_id);
+            }
+            Ok(())
+        })?;
+        let omitted: BTreeSet<_> = types
+            .omitted_classes
+            .iter()
+            .chain(&types.omitted_arrays)
+            .copied()
+            .collect();
+        let mut entries = Vec::with_capacity(h.rows);
+        let mut ranges = vec![0; h.classes + 1];
+        let mut payload = Vec::new();
+        let mut rows = Vec::with_capacity(h.rows * 8);
+        for ((class_id, slot), metadata) in self.declarations {
+            let node = &c.nodes[class_id];
+            let m = &node.methods[slot];
+            let method = node.method_ids[slot];
+            let desc = MethodType::parse(&m.descriptor)?;
+            ensure!(
+                desc.result == JavaType::Void && desc.parameters.len() <= 254 && m.name == "<init>",
+                "Invalid constructor descriptor"
+            );
+            let resolve = |arg: &JavaType| -> Result<usize> {
+                let id = class_id_for_type(c, u, &node.key.loader, arg)?;
+                ensure!(!omitted.contains(&id), "Unresolved constructor type {id}");
+                Ok(id)
+            };
+            let resolved = (|| -> Result<_> {
+                let parameters = desc
+                    .parameters
+                    .iter()
+                    .map(resolve)
+                    .collect::<Result<Vec<_>>>()?;
+                let exceptions = metadata
+                    .exceptions
+                    .iter()
+                    .map(|s| resolve(&JavaType::Object(s.clone())))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((parameters, exceptions))
+            })();
+            let (parameters, exceptions, unavailable_type) = match resolved {
+                Ok((p, x)) => (p, x, None),
+                Err(e) => (vec![], vec![], Some(format!("{e:#}"))),
+            };
+            let callable = unavailable_type.is_none()
+                && node.access & 0x600 == 0
+                && ready.contains(&class_id)
+                && !omitted.contains(&class_id)
+                && link.defines(&format!("boom_m{method}_body"));
+            let entry = Entry {
+                class_id,
+                slot,
+                method,
+                modifiers: m.access,
+                descriptor: m.descriptor.clone(),
+                metadata,
+                parameters,
+                exceptions,
+                unavailable_type,
+                callable,
+            };
+            rows.extend(pack(&entry, &mut payload)?);
+            ranges[class_id + 1] += 1;
+            entries.push(entry);
+        }
+        for i in 1..ranges.len() {
+            ranges[i] += ranges[i - 1];
+        }
+        let dir = root.join(GROUP);
+        fs::create_dir(&dir)?;
+        let index = write_index(&dir, &h, &methods, &entries)?;
+        let mut main = runtime(session, &h, &methods)?;
+        words(&mut main, "boom_client_reflection_flags", &flags)?;
+        words(&mut main, "boom_client_ctor_ranges", &ranges)?;
+        words(&mut main, "boom_client_ctor_rows", &rows)?;
+        // A last zero-length row may point just past the final payload.
+        payload.extend_from_slice(&[0; 4]);
+        let data: Vec<_> = payload
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        words(&mut main, "boom_client_ctor_data", &data)?;
+        let symbols = Symbols::new()?;
+        let mut units = vec![write_unit(
+            &symbols,
+            &dir.join("0000.asm"),
+            0,
+            &main,
+            false,
+        )?];
+        for (page, chunk) in entries.chunks(PAGE).enumerate() {
+            let mut text = format!(
+                ".const\nALIGN 8\nPUBLIC boom_client_ctor_targets_{page}\nboom_client_ctor_targets_{page} LABEL QWORD\n"
+            );
+            for e in chunk {
+                if e.callable {
+                    writeln!(
+                        text,
+                        " QWORD OFFSET boom_m{},OFFSET boom_class{},OFFSET boom_layout{}",
+                        e.method, e.class_id, e.class_id
+                    )?;
+                } else {
+                    text.push_str(" QWORD 0,0,0\n");
+                }
+            }
+            let id = units.len();
+            units.push(write_unit(
+                &symbols,
+                &dir.join(format!("{id:04}.asm")),
+                id,
+                &text,
+                false,
+            )?);
+        }
+        client_metadata::assemble(&dir, index, units)
+    }
+}
+
+pub(super) fn verify(
+    z: &mut ZipArchive<Cursor<Vec<u8>>>,
+    store: &Store,
+    link: &LinkInputs,
+    defs: &BTreeSet<String>,
+    refs: &BTreeSet<String>,
+    units: usize,
+) -> Result<()> {
+    ensure!(z.len() == 3, "Unexpected reflection index");
+    let h: Header = serde_json::from_reader(z.by_name("header.json")?)?;
+    ensure!(
+        h.rows > 0
+            && h.classes < h.capacity
+            && h.capacity <= 0x100000
+            && units == 1 + h.rows.div_ceil(PAGE),
+        "Invalid reflection table sizes"
+    );
+    for (id, owner, method, desc, access) in [
+        (h.constructor, CONSTRUCTOR, h.constructor_init, CTOR_INIT, 0),
+        (h.wrapper, WRAPPER, h.wrapper_init, WRAP_INIT, 1),
+    ] {
+        let source = client_natives::owner(store, id, owner)?;
+        ensure!(
+            source.methods.iter().any(|m| m.id == method
+                && m.name == "<init>"
+                && m.access == access
+                && m.descriptor == desc
+                && m.code_sha256.is_some()),
+            "Wrong reflective initializer"
+        );
+        for name in [
+            format!("boom_layout{id}"),
+            format!("boom_class{id}"),
+            format!("boom_m{method}"),
+        ] {
+            ensure!(
+                link.defines(&name) && refs.contains(&name),
+                "Missing reflection dependency {name}"
+            );
+        }
+    }
+    for page in 0..units - 1 {
+        let name = format!("boom_client_ctor_targets_{page}");
+        ensure!(
+            defs.contains(&name) && refs.contains(&name),
+            "Missing reflection target page"
+        );
+    }
+    let mut last = None;
+    let mut count = 0;
+    let mut expected = BTreeSet::new();
+    client_calls::rows(z, "constructors.jsonl", |e: Entry| {
+        let key = (e.class_id, e.slot);
+        ensure!(
+            e.class_id < h.classes
+                && last.is_none_or(|k| k < key)
+                && e.modifiers & 0x508 == 0
+                && e.parameters
+                    .iter()
+                    .chain(&e.exceptions)
+                    .all(|&v| v < h.capacity),
+            "Invalid constructor identity"
+        );
+        last = Some(key);
+        count += 1;
+        if e.callable {
+            ensure!(
+                e.unavailable_type.is_none() && expected.insert(e.method),
+                "Invalid callable constructor"
+            );
+            ensure!(
+                link.defines(&format!("boom_m{}_body", e.method)),
+                "Untranslated constructor target"
+            );
+            for name in [
+                format!("boom_layout{}", e.class_id),
+                format!("boom_class{}", e.class_id),
+                format!("boom_m{}", e.method),
+            ] {
+                ensure!(
+                    link.defines(&name) && refs.contains(&name),
+                    "Missing constructor dependency {name}"
+                );
+            }
+        }
+        Ok(())
+    })?;
+    expected.extend([h.constructor_init, h.wrapper_init]);
+    let mut imported = BTreeSet::new();
+    for name in refs {
+        if let Some(id) = super::client_graph::method(name)? {
+            imported.insert(id);
+        }
+    }
+    ensure!(
+        count == h.rows && imported == expected,
+        "Changed constructor target inventory"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn member_flags_and_array_visibility_are_distinct_from_raw_access() {
+        assert_eq!(flags(0x31, None), 0x110031);
+        assert_eq!(flags(0x20, Some(0xa)), 0xa0020);
+        assert_eq!(array_flags(flags(0x20, Some(0xa))), 0x4120000);
+        assert_eq!(array_flags(flags(0x21, Some(0xc))), 0x4140000);
+    }
+    #[test]
+    fn constructor_payload_preserves_order_utf16_and_raw_attributes() -> Result<()> {
+        let mut e = Entry {
+            class_id: 2,
+            slot: 9,
+            method: 12,
+            modifiers: 1,
+            descriptor: "(I)V".into(),
+            parameters: vec![42],
+            exceptions: vec![127],
+            metadata: ReflectionMetadata {
+                signature: Some("X🚀".into()),
+                annotations: vec![0, 1],
+                parameter_annotations: vec![1, 0, 0],
+                ..Default::default()
+            },
+            unavailable_type: None,
+            callable: true,
+        };
+        let mut bytes = vec![];
+        assert_eq!(pack(&e, &mut bytes)?, [9, 1, 1, 1, 0, 3, 2, 3]);
+        assert_eq!(
+            bytes,
+            [
+                42, 0, 0, 0, 127, 0, 0, 0, 88, 0, 61, 216, 128, 222, 0, 1, 1, 0, 0, 0
+            ]
+        );
+        e.unavailable_type = Some("missing".into());
+        assert_eq!(pack(&e, &mut bytes)?[4], u32::MAX);
+        assert_eq!(bytes.len(), 20);
+        Ok(())
+    }
+}

@@ -6,6 +6,7 @@ use super::{
     batch_compile::{Symbols, write_unit},
     cds, client_graph,
     client_metadata::{self, Group},
+    scoped_memory,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -33,6 +34,7 @@ pub(super) fn specs() -> impl Iterator<Item = Spec> {
             )
         })
         .chain([
+            (scoped_memory::OWNER, "registerNatives", "()V", 0x10a, 0),
             (OBJECT, "hashCode", "()I", 0x101, 0),
             (
                 SYSTEM,
@@ -50,6 +52,10 @@ fn adapter(owner: &str, method: usize, class: usize, operation: u32) -> Result<S
             ("boom_java_cds_profile", "boom_client_cds_init")
         }
         cds::OWNER if (1..=4).contains(&operation) => ("boom_java_cds_profile", "boom_cds_service"),
+        scoped_memory::OWNER if operation == 0 => (
+            "boom_provider_scoped_memory_pool",
+            "boom_provider_scoped_memory_service",
+        ),
         SYSTEM if operation == 1 => ("boom_runtime_type_map", "boom_client_identity"),
         // An instance call checks its receiver. Unlike invokestatic, it
         // must not force initialization of the owner here.
@@ -65,6 +71,11 @@ fn adapter(owner: &str, method: usize, class: usize, operation: u32) -> Result<S
 
 pub(super) fn build(catalog: &Catalog, root: &Path) -> Result<Group> {
     let mut body = String::from(KERNEL);
+    // Register the actual DLL target. closeScope0 itself has no implementation
+    // until all threads can participate in the foreign-memory handshake.
+    body.push_str("\nEXTERN __imp_boom_scoped_close_unavailable:QWORD\n.data\nALIGN 8\nPUBLIC boom_provider_scoped_memory_pool\nboom_provider_scoped_memory_pool DWORD 0504E4353h,1,0,1\n QWORD 0,0\n");
+    body.push_str(include_str!("../../native/providers/scoped_memory.asm.inc"));
+    body.push('\n');
     let mut methods = Vec::new();
     for (owner, name, descriptor, access, operation) in specs() {
         let class_id = catalog.lookup("bootstrap", owner)?;
@@ -75,6 +86,21 @@ pub(super) fn build(catalog: &Catalog, root: &Path) -> Result<Group> {
                 && node.access & 0x601 == 1,
             "Invalid client intrinsic class {owner}"
         );
+        if owner == scoped_memory::OWNER {
+            ensure!(
+                node.access == 0x21
+                    && node
+                        .methods
+                        .iter()
+                        .filter(|m| m.access & 0x100 != 0)
+                        .count()
+                        == 2
+                    && node.methods.iter().any(|m| m.name == "closeScope0"
+                        && m.descriptor == "(Ljdk/internal/foreign/MemorySessionImpl;)Z"
+                        && m.access == 0x100),
+                "Changed ScopedMemoryAccess native inventory"
+            );
+        }
         let i = node
             .methods
             .iter()
@@ -121,6 +147,9 @@ pub(super) fn verify_symbols(
         "boom_runtime_type_map".into(),
         "boom_runtime_type".into(),
         "boom_identity_hash".into(),
+        "boom_scoped_native_register".into(),
+        "__imp_boom_scoped_close_unavailable".into(),
+        format!("boom_class{}", owners[scoped_memory::OWNER]),
         format!("boom_class{}", owners[cds::OWNER]),
         format!("boom_class{}", owners[SYSTEM]),
     ]);
@@ -129,11 +158,13 @@ pub(super) fn verify_symbols(
             && [
                 "boom_java_cds_profile",
                 "boom_client_cds_init",
+                "boom_provider_scoped_memory_pool",
+                "boom_provider_scoped_memory_service",
                 "boom_client_identity"
             ]
             .iter()
             .all(|s| defs.contains(*s))
-            && defs.len() == 3 + 2 * specs().count(),
+            && defs.len() == 5 + 2 * specs().count(),
         "Invalid client intrinsic imports or exports"
     );
     Ok(())
@@ -162,6 +193,21 @@ mod tests {
         }
         assert_eq!(ops, BTreeSet::from([0, 1, 2, 3, 4]));
         assert!(adapter(cds::OWNER, 90, 8, 5).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_memory_only_binds_registration() -> Result<()> {
+        let entries: Vec<_> = specs().filter(|s| s.0 == scoped_memory::OWNER).collect();
+        assert_eq!(
+            entries,
+            [(scoped_memory::OWNER, "registerNatives", "()V", 0x10a, 0)]
+        );
+        assert!(
+            adapter(scoped_memory::OWNER, 22, 4, 0)?
+                .contains("jmp boom_provider_scoped_memory_service")
+        );
+        assert!(adapter(scoped_memory::OWNER, 23, 4, 1).is_err());
         Ok(())
     }
 

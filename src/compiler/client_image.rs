@@ -181,7 +181,19 @@ fn source(
             index * 8
         )?;
     }
+    let mut classes = String::new();
+    let mut init = String::new();
+    for (index, id) in inputs.early.iter().enumerate() {
+        writeln!(classes, "EXTERN boom_class{id}:BYTE")?;
+        writeln!(
+            init,
+            " mov DWORD PTR [receipt+8],{}\n lea rcx,boom_class{id}\n lea rdx,ctx\n call boom_class_ensure32\n check_java\n test eax,eax\n jnz host_error",
+            index + 6
+        )?;
+    }
     let mut body = ENTRY
+        .replace("@EARLY_CLASSES@", &classes)
+        .replace("@EARLY_INIT@", &init)
         .replace("@STRINGS@", &strings)
         .replace("@COPIES@", &copies)
         .replace("@HEAP@", &(heap_mib * 1048576).to_string())
@@ -254,6 +266,13 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
     .into_iter()
     .map(str::to_owned)
     .collect();
+    imports.insert("boom_class_ensure32".to_owned());
+    for id in inputs.early {
+        ensure!(
+            imports.insert(format!("boom_class{id}")),
+            "Repeated bootstrap initialization"
+        );
+    }
     imports.insert(format!("boom_t{}", inputs.string_array));
     for id in inputs.phases.iter().chain([&inputs.main]) {
         ensure!(
@@ -390,23 +409,29 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
             && r2 == 0,
         "Invalid startup report header"
     );
-    let stage_name = *[
-        "heap",
-        "System.initPhase1",
-        "System.initPhase2",
-        "System.initPhase3",
-        "String[]",
-        "Main.main",
-    ]
-    .get(stage as usize)
-    .context("Invalid client stage")?;
+    let stage_name = if stage >= 6 {
+        *super::client_lookup::EARLY
+            .get((stage - 6) as usize)
+            .context("Invalid bootstrap class stage")?
+    } else {
+        *[
+            "heap",
+            "System.initPhase1",
+            "System.initPhase2",
+            "System.initPhase3",
+            "String[]",
+            "Main.main",
+        ]
+        .get(stage as usize)
+        .context("Invalid client stage")?
+    };
     ensure!(
         (rc == 86) == (site != 0)
             && (phase2 == 0 || stage == 2)
             && match rc {
                 86 => stage != 0,
                 87 => stage != 0 && (kind != 0 || pending != 0),
-                88 => stage == 0 || stage == 4,
+                88 => stage == 0 || stage == 4 || stage >= 6,
                 89 => stage == 5 && kind == 0 && pending == 0,
                 90 => stage == 2 && phase2 != 0 && kind == 0 && pending == 0,
                 _ => false,
@@ -534,7 +559,7 @@ pub(crate) fn launch(
         "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
         "image_bytes":size,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
         "entry_sha256":files::digest_bytes(body.as_bytes()).sha256,
-        "unresolved":missing,"missing_method":method,"stop":stop
+        "early_classes":inputs.early,"unresolved":missing,"missing_method":method,"stop":stop
     });
     files::write_atomic(
         &folder.join(format!("client-{}.json", inputs.key)),
@@ -592,6 +617,7 @@ mod tests {
             withheld: Default::default(),
             main: 88,
             phases: [11, 12, 13],
+            early: [101, 102, 103, 104, 105, 106, 107, 108],
             string_array: 9,
         }
     }
@@ -629,6 +655,9 @@ mod tests {
         let mut rest = body.as_str();
         for token in [
             "call boom_java_string_literals_bind_heap",
+            "lea rcx,boom_class101",
+            "lea rcx,boom_class108",
+            "call boom_class_ensure32",
             "call boom_m11",
             "call boom_m12",
             "call boom_m13",
@@ -671,6 +700,14 @@ mod tests {
         assert!(decode(&data, 87, &missing).is_err());
         set(&mut data, 8, 1);
         assert!(decode(&data, 87, &missing)?.pending);
+        set(&mut data, 2, 13);
+        assert_eq!(
+            decode(&data, 87, &missing)?.stage,
+            "java/lang/reflect/Method"
+        );
+        set(&mut data, 2, 14);
+        assert!(decode(&data, 87, &missing).is_err());
+        set(&mut data, 2, 1);
         set(&mut data, 23, 1);
         assert!(decode(&data, 87, &missing).is_err());
         Ok(())

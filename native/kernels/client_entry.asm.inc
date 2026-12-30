@@ -3,6 +3,8 @@
 ; Record the first failure. No missing implementation can return to Java.
 option casemap:none
 EXTERN boom_heap_create:PROC
+EXTERN boom_class_ensure32:PROC
+@EARLY_CLASSES@
 EXTERN boom_heap_ptr:QWORD
 EXTERN boom_java_string_literals_bind_heap:PROC
 EXTERN boom_java_property_copy:PROC
@@ -53,6 +55,7 @@ boom_start PROC FRAME
  test eax,eax
  jz host_error
 
+@EARLY_INIT@
  mov DWORD PTR [receipt+8],1
  lea rcx,ctx
  lea rdx,arg

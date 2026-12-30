@@ -48,7 +48,13 @@ cargo test --locked --lib
 
 `UnsafeConstants` 的初始化需要汇编运行时写入平台常量。启动编译核对原始初始化方法和 5 个静态字段，生成相应的存储、数组元素步长表和 `Unsafe` 的 4 个原生入口，分别用于注册、数组基址、元素步长和完整内存屏障。
 
-启动编译还会核对 68 个 JDK 原生声明及其汇编实现，涵盖系统属性、类注册与查找、运行时资源查询、浮点位转换、字符串驻留、部分 `Unsafe` 操作、类数据共享（CDS）查询及对象哈希。`Reflection.getCallerClass` 接入现有的汇编调用栈查询。编译器核对 `CallerSensitive` 注解，并为 `getCallerClass`、`Class.forName0` 和 `ClassLoader.findBootstrapClass` 保留原生栈帧。按本次目标文件的实际引用统计，全部适配合计提供 89 个原生方法。原生方法与已翻译的 Java 方法体分开计数。
+启动编译还会核对 80 个 JDK 原生声明及其汇编实现，涵盖系统属性、类注册与查找、资源查询、浮点位转换、字符串驻留、部分 `Unsafe` 操作、类数据共享（CDS）查询、对象哈希、构造器反射、标准流初始化和内存访问服务注册。`Reflection.getCallerClass` 接入现有的汇编调用栈查询。编译器核对 `CallerSensitive` 注解，并为 `getCallerClass`、`Class.forName0` 和 `ClassLoader.findBootstrapClass` 保留原生栈帧。按本次目标文件的实际引用统计，全部适配合计提供 101 个原生方法。原生方法与已翻译的 Java 方法体分开计数。
+
+客户端从原始类文件提取构造器，按类编号和声明顺序记录参数、异常、泛型签名和注解。汇编入口根据调用方要求筛选公开构造器，调用 JDK 自身的 `Constructor` 构造方法创建反射对象。执行 `newInstance0` 时，汇编只从编译器生成的只读表中选择目标，检查参数后才分配对象并调用原始方法。无法解析的类型和缺少实现的构造器保留诊断。
+
+独立检查将 88,560 个类的声明与目标文件逐项核对。103,586 个构造器中，66,779 个具有可调用的汇编目标，包含 21,031 个无参和 45,748 个带参构造器。数字包含 JDK、依赖库和生成类。隔离执行的 109 个检查点覆盖了 8 种基本类型的全部 64 种传参组合，另有引用、空值、参数数量、类修饰符及无效构造器编号检查。
+
+启动编译根据原始字段布局生成 `FileInputStream`、`FileOutputStream` 和 `FileDescriptor` 的注册表。汇编运行时负责发布表、读取 Windows 标准句柄和查询字节序。这里不包含普通文件的完整读写。启动时还会执行 `ScopedMemoryAccess.registerNatives`。关闭外部内存会话所需的线程同步尚未实现，`closeScope0` 不会返回成功。
 
 客户端不映射或写出 CDS 归档。三个状态查询和归档种子查询反映这一配置。调用 `initializeFromArchive` 时，汇编入口通过客户端类对象表校验参数，静态字段仍由原始 Java 初始化方法设置。
 
@@ -85,7 +91,7 @@ BoomAOT 按原始类加载器和常量池索引解析标准 `LambdaMetafactory.m
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。
 
-汇编入口先创建堆并绑定字符串常量池，然后按顺序执行 JDK 的 `System.initPhase1()`、`initPhase2(false, false)` 和 `initPhase3()`。这三个方法由运行环境调用，编译器从锁定的 `java.base` 中查找声明，分别加入依赖分析。任一阶段失败都会停止。全部通过后，入口才会创建真实的 `String[]` 并调用客户端 `Main.main`。
+汇编入口先创建堆并绑定字符串常量池，再按顺序初始化 `String`、`System`、`Class`、`ThreadGroup`、`Thread`、`Module`、`UnsafeConstants` 和 `java.lang.reflect.Method`。这让 `AccessibleObject` 能在首次读取反射服务前完成注册。随后依次执行 JDK 的 `System.initPhase1()`、`initPhase2(false, false)` 和 `initPhase3()`。这三个方法由运行环境调用，编译器从锁定的 `java.base` 中查找声明，分别加入依赖分析。任一阶段失败都会停止。全部通过后，入口才会创建真实的 `String[]` 并调用客户端 `Main.main`。
 
 诊断使用临时工作目录和独立的 `--gameDir`，只传版本号、隔离路径、资源目录和资源索引。启动过程不读取账号信息。此时堆上限为 1 GiB。程序退出后清除临时映像，在 `.boom/startup/client-<key>.json` 保存本次结果。检查 `main_invoked` 可判断是否实际调用了入口。
 
@@ -103,19 +109,19 @@ BoomAOT 按原始类加载器和常量池索引解析标准 `LambdaMetafactory.m
 
 ### 客户端链接结果
 
-1,693 个目标文件与汇编运行时及 Windows 导入库一起进行无入口链接检查，剩余 2,645 个未解析符号。
+1,721 个目标文件与汇编运行时及 Windows 导入库一起进行无入口链接检查，剩余 2,633 个未解析符号。
 
 | 缺口 | 符号数 | 来源 |
 | --- | ---: | --- |
 | 动态调用及特殊调用入口 | 445 | 44 个 Lambda、360 个签名多态调用、40 个类型分支及 1 个特殊调用 |
-| 方法 | 1,960 | 1,820 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
+| 方法 | 1,948 | 1,808 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
 | 类解析 | 240 | 原始输入没有提供相应类的定义 |
 
 等待 Vulkan 适配的方法包括两个 OpenGL 调试回调接口的类初始化方法。它们仍保留外部引用，不会回退到 OpenGL。
 
 按名称查找的 16,913 个 JDK 类均有初始化记录。3,607 个静态初始化方法和 3,160 个公开无参构造方法已全部汇编。独立核对原始 JDK 类文件后，确认其中 282 个静态初始化方法和 1,818 个构造方法是本次新增。
 
-首次编译、复用缓存和打包后的无账号诊断均进入 `Class.newInstance`，越过了 `ImmutableCollections` 及 `Reflection` 的初始化。`System.initPhase1` 仍未完成。核对 9 层调用栈和 JDK 原始字节码后确认，`Class.privateGetDeclaredConstructors` 在字节码偏移 52 调用了尚未实现的 `Class.getDeclaredConstructors0(boolean)`，进程以 86 退出。
+无账号诊断已完成反射构造、标准流初始化和 `ScopedMemoryAccess` 注册。`System.initPhase1` 在字节码偏移 170 调用 `Terminator.setup`，继而进入 `Signal` 构造器。构造器在偏移 54 调用尚未接入的 `Signal.findSignal0(String)`，进程以 86 退出。首次编译、复用缓存和打包后的无账号诊断都停在同一位置。复用前后，客户端入口缓存的文件摘要和修改时间保持不变。
 
 当前尚未从这条路径调用 `Main.main`，未执行 GPU 绘制或创建世界。
 

@@ -76,7 +76,7 @@ pub struct Summary {
     pub automatic_gc: bool,
 }
 
-const PRIMITIVES: [&str; 9] = ["Z", "B", "C", "S", "I", "J", "F", "D", "V"];
+pub(super) const PRIMITIVES: [&str; 9] = ["Z", "B", "C", "S", "I", "J", "F", "D", "V"];
 fn array_component(
     catalog: &Catalog,
     universe: &Universe,

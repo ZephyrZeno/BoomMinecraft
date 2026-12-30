@@ -8,7 +8,7 @@ use super::{
     client_graph::{self, LinkInputs},
     client_intrinsics,
     client_metadata::{Group, assemble},
-    client_natives,
+    client_natives, client_reflection, client_streams,
     original_replay::ReplaySession,
     system_properties,
     translation_ir::Store,
@@ -96,6 +96,19 @@ fn specs() -> Vec<Spec> {
             add(group, owner, name, desc, access, Some(op));
         }
     }
+    for (owner, name, desc, op) in client_streams::SPECS {
+        add(client_streams::GROUP, owner, name, desc, 0x10a, Some(op));
+    }
+    for (owner, name, desc, access, op) in client_reflection::SPECS {
+        add(
+            client_reflection::GROUP,
+            owner,
+            name,
+            desc,
+            access,
+            Some(op),
+        );
+    }
     for (owner, name, desc, access, op) in client_intrinsics::specs() {
         add(
             client_intrinsics::GROUP,
@@ -175,6 +188,7 @@ impl Services {
         types: &batch_metadata::Summary,
         classes: &batch_class_state::Summary,
         strings: &batch_literals::Summary,
+        reflection: Group,
     ) -> Result<Self> {
         let string = &strings.source_layout;
         let catalog = session.catalog();
@@ -192,6 +206,7 @@ impl Services {
             Ok(())
         })?;
         let mut groups = BTreeMap::new();
+        groups.insert(client_reflection::GROUP.into(), reflection);
         let props =
             batch_properties::generate(inputs, catalog, string, types, classes, dir, false)?.0;
         let array_type = props.array_type;
@@ -208,6 +223,10 @@ impl Services {
         groups.insert(
             client_intrinsics::GROUP.into(),
             client_intrinsics::build(catalog, dir)?,
+        );
+        groups.insert(
+            client_streams::GROUP.into(),
+            client_streams::build(session, dir)?,
         );
         group!("properties", props);
         group!(
@@ -281,10 +300,16 @@ impl Services {
         for folder in keys {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
+            if folder == client_streams::GROUP {
+                client_streams::verify_symbols(&defs, &refs, &self.owners)?;
+            }
             if folder == client_intrinsics::GROUP {
                 client_intrinsics::verify_symbols(&defs, &refs, &self.owners)?;
             }
             let mut z = ZipArchive::new(Cursor::new(index))?;
+            if folder == client_reflection::GROUP {
+                client_reflection::verify(&mut z, store, link, &defs, &refs, group.unit_count())?;
+            }
             if folder == "class-lookup" {
                 lookup.verify_map(&mut z, link)?;
             }
@@ -374,7 +399,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 68);
+        assert_eq!(specs.len(), 80);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

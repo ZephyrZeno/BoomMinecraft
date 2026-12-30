@@ -171,9 +171,6 @@ impl Requests {
             .or_default()
             .push((b.clone(), sha.into()));
     }
-    pub(super) fn callers(&self) -> impl Iterator<Item = usize> + '_ {
-        self.pending.keys().copied()
-    }
     pub(super) fn owner(&self, session: &ReplaySession<'_>) -> Result<Option<usize>> {
         if self.pending.is_empty() {
             return Ok(None);

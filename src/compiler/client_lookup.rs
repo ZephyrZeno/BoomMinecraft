@@ -15,10 +15,24 @@ use zip::ZipArchive;
 
 type Ids = BTreeSet<usize>;
 
+// Method initializes its AccessibleObject superclass. That superclass installs
+// JavaLangReflectAccess before ReflectionFactory reads it for the first time.
+pub(super) const EARLY: [&str; 8] = [
+    "java/lang/String",
+    "java/lang/System",
+    "java/lang/Class",
+    "java/lang/ThreadGroup",
+    "java/lang/Thread",
+    "java/lang/Module",
+    "jdk/internal/misc/UnsafeConstants",
+    "java/lang/reflect/Method",
+];
+
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Roots {
     pub classes: BTreeMap<usize, String>,
+    pub early: [usize; EARLY.len()],
     pub initializers: Ids,
     pub constructors: Ids,
 }
@@ -32,6 +46,7 @@ impl Roots {
     // headers checks the shard and individual payload digests at the same time.
     pub(super) fn read(store: &Store) -> Result<Self> {
         let mut result = Self::default();
+        let mut early = [None; EARLY.len()];
         let mut next = 0;
         for shard in &store.shards {
             let headers = store.read_shard::<Header>(shard.id)?;
@@ -56,6 +71,13 @@ impl Roots {
                 ) {
                     continue;
                 }
+                if let Some(i) = EARLY.iter().position(|&name| h.name == name) {
+                    ensure!(
+                        h.origin.source_id == "jdk:java.base"
+                            && early[i].replace(h.class_id).is_none(),
+                        "Different early bootstrap class"
+                    );
+                }
                 ensure!(
                     h.origin.source_id.starts_with("jdk:")
                         && result.classes.insert(h.class_id, h.origin.sha256).is_none(),
@@ -65,6 +87,9 @@ impl Roots {
             }
         }
         ensure!(next == store.methods, "Lookup method coverage changed");
+        for (id, value) in result.early.iter_mut().zip(early) {
+            *id = value.ok_or_else(|| anyhow::anyhow!("Missing early bootstrap class"))?;
+        }
         Ok(result)
     }
 
