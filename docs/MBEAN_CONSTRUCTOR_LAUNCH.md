@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 迭代器调用已通过，开始初始化 Guava 弱引用表
+
+在 `ItemEnchantments.<init>` 偏移 25，原生程序报告了 fastutil 的 `MapIterator.hasNext()`。BoomAOT 补译了这处调用和相关依赖，共新增 21 个库方法。合并后按需方法达到 1,718 个，复用了 17 个汇编单元和原有的 1.5 GiB 堆配置。可执行文件中仍保留全部 3,707 个接收者对应的分派记录，`EntryIterator` 的记录指向刚刚接入的方法。
+
+两次无账号实跑依次越过了 `hasNext()` 和 Guava 的 `InternerBuilder.weak()`。最后一次核验覆盖了 2,136 个对象和 17,808,378 处重定位，另检查了 26 处调用和 4 张分派表。新增方法来自依赖库，原版 JAR 的方法体覆盖仍为 22,135 / 55,392。
+
+最新诊断 61597 来自 `MapMaker.getKeyEquivalence()` 偏移 8，正在请求 `MapMakerInternalMap$Strength$2.defaultEquivalence()`。4,352 个类就绪，7 个类初始化失败。服务端 `Main` 尚未返回，进程以 86 退出。没有创建世界。
+
+本地记录位于 `.boom/cave-vines-v1527-a/`，对应 `consumer-712-live-a-result.json`、`consumer-715-calls-a-result.json`、`consumer-720-live-a-result.json` 和 `consumer-724-calls-a-result.json`。
+
 ## 附魔数据初始化已创建迭代器
 
 BoomAOT 根据原生运行报告补译了 fastutil 的 `MapEntrySet.iterator()` 和两个 `EntryIterator` 构造方法。新程序在 `ItemEnchantments.<init>` 中从偏移 18 推进到偏移 25。下一处诊断 113400 指向 `Object2IntOpenHashMap$MapIterator.hasNext()`。无账号运行时有 4,342 个类就绪、4 个类初始化失败，进程以 86 退出，服务端 `Main` 尚未返回。
