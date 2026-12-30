@@ -17,7 +17,7 @@ use std::{
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-const SPECS: [(&str, &str, u16, Option<u32>); 7] = [
+pub(super) const SPECS: [(&str, &str, u16, Option<u32>); 7] = [
     ("registerNatives", "()V", 0x10a, None),
     ("currentTimeMillis", "()J", 0x109, Some(0)),
     ("nanoTime", "()J", 0x109, Some(1)),
@@ -108,11 +108,14 @@ pub(super) fn stream_pool(class: usize, slots: &[StreamSlot]) -> String {
     out.push_str(&format!("PUBLIC boom_batch_system_stream_pool\nboom_batch_system_stream_pool DWORD 053595349h,1\n QWORD OFFSET boom_class{class},OFFSET boom_heap_ptr,OFFSET boom_runtime_type_map,OFFSET boom_batch_system_stream_rows\n DWORD 3,0\n QWORD 0,0\n"));
     out
 }
-pub(super) fn generate(
-    catalog: &Catalog,
-    output: &Path,
-    assemble: bool,
-) -> Result<(Summary, BTreeSet<usize>)> {
+pub(super) struct Source {
+    pub class: usize,
+    pub methods: Vec<Method>,
+    pub assembly: String,
+    pub stream_slots: Vec<StreamSlot>,
+}
+
+pub(super) fn source(catalog: &Catalog) -> Result<Source> {
     let class = catalog.lookup("bootstrap", "java/lang/System")?;
     let node = &catalog.nodes[class];
     ensure!(
@@ -123,7 +126,6 @@ pub(super) fn generate(
         "System native bindings require original final bootstrap System source"
     );
     let mut methods = vec![];
-    let mut provided = BTreeSet::new();
     let mut assembly = POOL.to_string();
     let mut stream_slots = vec![];
     for (operation, (field, desc, target)) in [
@@ -165,7 +167,6 @@ pub(super) fn generate(
             "Original System.{name} native access differs"
         );
         let id = node.method_ids[index];
-        provided.insert(id);
         assembly.push_str(&body(id, class, operation));
         methods.push(Method {
             method: id,
@@ -178,6 +179,27 @@ pub(super) fn generate(
             assembly_unit: 0,
         });
     }
+    Ok(Source {
+        class,
+        methods,
+        assembly,
+        stream_slots,
+    })
+}
+
+pub(super) fn generate(
+    catalog: &Catalog,
+    output: &Path,
+    assemble: bool,
+) -> Result<(Summary, BTreeSet<usize>)> {
+    let Source {
+        class,
+        methods,
+        assembly,
+        stream_slots,
+    } = source(catalog)?;
+    let node = &catalog.nodes[class];
+    let provided = methods.iter().map(|m| m.method).collect();
     let directory = output.join("system-natives");
     fs::create_dir_all(&directory)?;
     let unit = write_unit(

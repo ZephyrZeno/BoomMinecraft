@@ -4,7 +4,7 @@ use crate::{bytecode::ClassOrigin, files};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 pub const OWNER: &str = "java/lang/Thread";
-const MEMBERS: [(&str, &str, u16); 18] = [
+pub(super) const MEMBERS: [(&str, &str, u16); 18] = [
     ("start0", "()V", 0x102),
     ("setPriority0", "(I)V", 0x102),
     ("yield0", "()V", 0x10a),

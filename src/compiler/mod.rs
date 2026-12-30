@@ -35,6 +35,7 @@ pub mod class_queries;
 pub mod classfile;
 pub(crate) mod client_entry;
 mod client_graph;
+mod client_natives;
 pub mod concat;
 pub mod constructor_entries;
 pub mod deferred_source;

@@ -1,7 +1,7 @@
 //! Prepare vanilla client entry objects during play. These objects still need
 //! the application linker, class initializers and the assembly runtime.
 use super::{
-    client_graph,
+    client_graph, client_natives,
     original_replay::{ReplaySession, Request},
     translation_ir::{Class, Store},
 };
@@ -39,6 +39,7 @@ struct Receipt {
     ir_identity: String,
     report: FileDigest,
     dependencies: FileDigest,
+    natives: FileDigest,
     units: Vec<Unit>,
     linked: bool,
     game_executed: bool,
@@ -161,11 +162,49 @@ fn verify(cache: &Path, receipt: &Receipt, key: &str, requested: &[Request]) -> 
     Ok(())
 }
 
+pub(crate) struct Prepared {
+    pub roots: usize,
+    pub hit: bool,
+    pub methods: usize,
+    pub natives: usize,
+    pub vulkan: usize,
+    pub remaining: usize,
+}
+
+fn inspect(
+    cache: &Path,
+    receipt: &Receipt,
+    key: &str,
+    requested: &[Request],
+    store: &Store,
+    hit: bool,
+) -> Result<Prepared> {
+    verify(cache, receipt, key, requested)?;
+    let code = cache.join(&receipt.generation).join("code");
+    let summary = client_graph::verify(
+        &code,
+        key,
+        &store.identity,
+        requested,
+        &receipt.dependencies,
+    )?;
+    let (natives, remaining) =
+        client_natives::verify(store, &code, key, &receipt.natives, &summary.unresolved)?;
+    Ok(Prepared {
+        roots: requested.len(),
+        hit,
+        methods: summary.methods,
+        natives,
+        vulkan: summary.vulkan,
+        remaining,
+    })
+}
+
 pub(crate) fn prepare(
     root: &Path,
     input: &InputLock,
     entry: &ClientJarEntry,
-) -> Result<Option<(usize, bool, client_graph::Summary)>> {
+) -> Result<Option<Prepared>> {
     let root = files::absolute(root)?;
     let ir_hint = root.join(".boom/latest-client-translation-ir.txt");
     let jdk_hint = root.join(".boom/latest-client-jdk-classes.txt");
@@ -191,7 +230,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v3",
+            "client-entry-graph-v4",
             &root,
             entry,
             &store.identity,
@@ -216,19 +255,12 @@ pub(crate) fn prepare(
             "Client entry cache belongs to a different IR"
         );
         store.verify_shards()?;
-        verify(&cache, &receipt, &key, &requested)?;
-        let summary = client_graph::verify(
-            &cache.join(&receipt.generation).join("code"),
-            &key,
-            &store.identity,
-            &requested,
-            &receipt.dependencies,
-        )?;
+        let summary = inspect(&cache, &receipt, &key, &requested, &store, true)?;
         ensure!(
             key == identity()?,
             "Client inputs changed during cache verification"
         );
-        return Ok(Some((requested.len(), true, summary)));
+        return Ok(Some(summary));
     }
     let work = tempfile::Builder::new()
         .prefix("entry-")
@@ -279,10 +311,11 @@ pub(crate) fn prepare(
         });
     }
     let dependencies = client_graph::build(&session, &code, &key, &store.identity, &requested)?;
+    let natives = client_natives::build(&session, &code, &key)?;
     drop(session);
-    let summary = client_graph::verify(&code, &key, &store.identity, &requested, &dependencies)?;
     let receipt = Receipt {
         dependencies,
+        natives,
         key: key.clone(),
         generation: work
             .path()
@@ -297,14 +330,14 @@ pub(crate) fn prepare(
         linked: false,
         game_executed: false,
     };
-    verify(&cache, &receipt, &key, &requested)?;
+    let summary = inspect(&cache, &receipt, &key, &requested, &store, false)?;
     ensure!(
         key == identity()?,
         "Client inputs changed during translation"
     );
     files::write_atomic(&path, &serde_json::to_vec_pretty(&receipt)?)?;
     let _ = work.keep();
-    Ok(Some((requested.len(), false, summary)))
+    Ok(Some(summary))
 }
 
 #[cfg(test)]
@@ -361,6 +394,7 @@ mod tests {
             class_sha256: "class".into(),
             report: artifact("report.json")?,
             dependencies: artifact("dependencies.json")?,
+            natives: artifact("natives.json")?,
             units: vec![Unit {
                 method_id: 9,
                 code_sha256: "code".into(),

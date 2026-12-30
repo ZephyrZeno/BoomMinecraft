@@ -93,7 +93,7 @@ struct Graph {
 
 pub(crate) struct Summary {
     pub methods: usize,
-    pub remaining: usize,
+    pub unresolved: Names,
     pub vulkan: usize,
 }
 
@@ -456,7 +456,7 @@ pub(super) fn verify(
     );
     Ok(Summary {
         methods,
-        remaining: graph.unresolved.len(),
+        unresolved: graph.unresolved,
         vulkan,
     })
 }
@@ -644,7 +644,7 @@ mod tests {
             verify(dir, "key", "ir", &request, &files::digest_bytes(&bytes))
         };
         let result = check(&graph)?;
-        assert_eq!((result.methods, result.remaining), (2, 3));
+        assert_eq!((result.methods, result.unresolved.len()), (2, 3));
         graph.waves[0].methods[0].owner = "org/lwjgl/opengl/GL11".into();
         assert!(check(&graph).is_err());
         graph.waves[0].methods[0].owner = "test/Client".into();
