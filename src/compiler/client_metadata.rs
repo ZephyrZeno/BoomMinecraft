@@ -272,6 +272,7 @@ pub(super) fn build(
     mut sites: Sites,
 ) -> Result<(FileDigest, FileDigest)> {
     let mut needs = Needs::collect(&link.unresolved())?;
+    needs.classes.extend(sites.calls.concat_owner(session)?);
     let catalog = session.catalog();
     let mut work: Vec<_> = needs.classes.iter().copied().collect();
     while let Some(id) = work.pop() {

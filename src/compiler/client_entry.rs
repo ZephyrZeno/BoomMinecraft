@@ -200,6 +200,7 @@ fn inspect(
         &mut summary.link,
         requested[0].class_id,
         &summary.entry_dispatch,
+        &summary.expansion,
     )?;
     Ok(Prepared {
         roots: requested.len(),
@@ -242,7 +243,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v6",
+            "client-entry-graph-v7",
             &root,
             entry,
             &store.identity,

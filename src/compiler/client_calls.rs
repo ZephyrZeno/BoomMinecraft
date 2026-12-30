@@ -29,6 +29,33 @@ fn label(owner: usize, cp: u16, opcode: u8) -> String {
     format!("{PREFIX}{owner}_{cp}_{opcode}")
 }
 
+/// Capture the boundary after the entry's direct dependency walk. A later
+/// pass can reproduce it from the sealed COFF imports and final tables.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Expansion {
+    pub after_waves: usize,
+    pub imports: Names,
+    pub targets: Ids,
+    pub concat_owner: Option<usize>,
+}
+
+impl Expansion {
+    fn imports(link: &LinkInputs) -> Names {
+        link.unresolved()
+            .into_iter()
+            .filter(|name| name.starts_with(PREFIX))
+            .collect()
+    }
+    pub(super) fn check(&self, link: &LinkInputs) -> Result<()> {
+        ensure!(
+            self.imports == Self::imports(link),
+            "Dispatch expansion differs from emitted imports"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Calls {
     requests: Requests,
@@ -94,6 +121,37 @@ impl Calls {
         )?;
         targets.retain(|name, _| refs.contains(name));
         Ok(targets)
+    }
+
+    pub(super) fn concat_owner(&self, session: &ReplaySession<'_>) -> Result<Option<usize>> {
+        if self.concat.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(
+            session.catalog().lookup("bootstrap", batch_concat::OWNER)?,
+        ))
+    }
+
+    pub(super) fn expand(
+        &self,
+        session: &ReplaySession<'_>,
+        link: &LinkInputs,
+        after_waves: usize,
+    ) -> Result<Expansion> {
+        let imports = Expansion::imports(link);
+        let targets = self.requests.selected_methods(
+            session.catalog(),
+            session.universe(),
+            session.layouts(),
+            &imports,
+            WORKERS,
+        )?;
+        Ok(Expansion {
+            after_waves,
+            imports,
+            targets,
+            concat_owner: self.concat_owner(session)?,
+        })
     }
 
     pub(super) fn build(
@@ -256,12 +314,14 @@ impl Manifest {
         &self,
         dir: &Path,
         link: &mut LinkInputs,
-        entry: Option<(usize, &EntryTargets)>,
+        entry: Option<(usize, &EntryTargets, &Expansion)>,
     ) -> Result<usize> {
         let requested = link.unresolved();
         let mut seen = Names::new();
         let mut provided = 0;
         let mut root_sites = EntryTargets::new();
+        let mut expanded = Ids::new();
+        let mut selected_tables = Ids::new();
         for (kind, folder, group) in [
             (Kind::Dispatch, "dispatch", &self.dispatch),
             (Kind::Clone, "array-clone", &self.clones),
@@ -316,8 +376,13 @@ impl Manifest {
                                 && matches!(s.opcode, 182 | 185),
                             "Different client dispatch contract"
                         );
-                        if entry.is_some_and(|(class, _)| class == s.caller_class) {
-                            root_sites.insert(s.label.clone(), table.targets.clone());
+                        if let Some((class, _, expansion)) = entry {
+                            if class == s.caller_class {
+                                root_sites.insert(s.label.clone(), table.targets.clone());
+                            }
+                            if expansion.imports.contains(&s.label) && selected_tables.insert(id) {
+                                expanded.extend(&table.targets);
+                            }
                         }
                     }
                     Kind::Clone => {
@@ -347,7 +412,17 @@ impl Manifest {
             );
             link.extend(defs, refs)?;
         }
-        if let Some((_, expected)) = entry {
+        if let Some((_, expected, expansion)) = entry {
+            ensure!(
+                expanded == expansion.targets,
+                "Follow-up methods differ from actual client dispatch tables"
+            );
+            if let Some(id) = expansion.concat_owner {
+                ensure!(
+                    link.defines(&format!("boom_class{id}")),
+                    "Missing client concat bootstrap class"
+                );
+            }
             ensure!(
                 &root_sites == expected,
                 "Entry dependency targets differ from assembled dispatch"
@@ -364,6 +439,7 @@ pub(super) fn verify(
     link: &mut LinkInputs,
     entry_class: usize,
     entry: &EntryTargets,
+    expansion: &Expansion,
 ) -> Result<(usize, usize)> {
     let data = client_graph::checked(&dir.join("calls.json"), digest)?;
     let report: Manifest = serde_json::from_slice(&data)?;
@@ -371,7 +447,7 @@ pub(super) fn verify(
         report.key == key && !report.linked && !report.game_executed,
         "Invalid client call cache"
     );
-    let emitted = report.inspect(dir, link, Some((entry_class, entry)))?;
+    let emitted = report.inspect(dir, link, Some((entry_class, entry, expansion)))?;
     let remaining = link.unresolved();
     ensure!(
         remaining == report.unresolved,

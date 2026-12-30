@@ -4,6 +4,7 @@ use super::{
     batch_catalog::Catalog,
     batch_compile::Symbols,
     batch_types::Binding,
+    client_calls::Expansion,
     original_replay::{ReplaySession, Request},
 };
 use crate::{
@@ -86,6 +87,7 @@ struct Graph {
     ir_identity: String,
     roots: Ids,
     entry_dispatch: EntryTargets,
+    expansion: Expansion,
     initializers: BTreeMap<usize, Ids>,
     waves: Vec<Wave>,
     unresolved: Names,
@@ -97,6 +99,7 @@ pub(crate) struct Summary {
     pub methods: usize,
     pub link: LinkInputs,
     pub entry_dispatch: EntryTargets,
+    pub expansion: Expansion,
     pub vulkan: usize,
 }
 
@@ -247,6 +250,24 @@ fn frontier(
     Ok(needed)
 }
 
+// Only the first exhausted direct walk feeds the next dispatch pass.
+// Targets from later tables remain explicit imports until a subsequent pass.
+fn expand_methods(
+    plan: &Expansion,
+    seen: &mut Ids,
+    classes: &mut Ids,
+    mut init: impl FnMut(usize) -> Result<Ids>,
+) -> Result<Ids> {
+    let mut needed = plan.targets.clone();
+    if let Some(owner) = plan.concat_owner
+        && classes.insert(owner)
+    {
+        needed.extend(init(owner)?);
+    }
+    needed.retain(|id| seen.insert(*id));
+    Ok(needed)
+}
+
 fn publish(
     dir: &Path,
     index: usize,
@@ -304,6 +325,7 @@ pub(super) fn build(
         ir_identity: identity.into(),
         roots,
         entry_dispatch: sites.calls.entry_targets(session, &refs)?,
+        expansion: Expansion::default(),
         initializers: BTreeMap::new(),
         waves: vec![],
         unresolved: Names::new(),
@@ -313,18 +335,25 @@ pub(super) fn build(
     let archives = ClassArchives::default();
     let symbols = Symbols::new()?;
     let mut index = 0;
+    let mut expanded = false;
     loop {
-        let needed = frontier(
+        let mut init = |cid| {
+            let ids = initializers(catalog, cid)?;
+            graph.initializers.insert(cid, ids.clone());
+            Ok(ids)
+        };
+        let mut needed = frontier(
             &refs,
             &graph.entry_dispatch,
             &mut seen,
             &mut classes,
-            |cid| {
-                let ids = initializers(catalog, cid)?;
-                graph.initializers.insert(cid, ids.clone());
-                Ok(ids)
-            },
+            &mut init,
         )?;
+        if needed.is_empty() && !expanded {
+            graph.expansion = sites.calls.expand(session, &state, graph.waves.len())?;
+            expanded = true;
+            needed = expand_methods(&graph.expansion, &mut seen, &mut classes, init)?;
+        }
         if needed.is_empty() {
             break;
         }
@@ -475,14 +504,34 @@ pub(super) fn verify(
             .cloned()
             .context("Missing class dependency")
     };
-    for wave in &graph.waves {
-        let needed = frontier(
+    ensure!(
+        graph.expansion.after_waves <= graph.waves.len(),
+        "Missing client dispatch expansion"
+    );
+    // Replay the terminal frontier too, including expansions with no new code.
+    for (wave_index, wave) in graph
+        .waves
+        .iter()
+        .map(Some)
+        .chain(std::iter::once(None))
+        .enumerate()
+    {
+        let mut needed = frontier(
             &refs,
             &graph.entry_dispatch,
             &mut seen,
             &mut classes,
             lookup,
         )?;
+        if wave_index == graph.expansion.after_waves {
+            ensure!(needed.is_empty(), "Premature client dispatch expansion");
+            graph.expansion.check(&state)?;
+            needed = expand_methods(&graph.expansion, &mut seen, &mut classes, lookup)?;
+        }
+        let Some(wave) = wave else {
+            ensure!(needed.is_empty(), "Unfinished client dependency wave");
+            break;
+        };
         ensure!(
             !needed.is_empty() && wave.methods.iter().map(|m| m.id).eq(needed.iter().copied()),
             "Unexpected client dependency requests"
@@ -524,22 +573,14 @@ pub(super) fn verify(
         ensure!(emitted.is_empty(), "Client dependency missing from objects");
     }
     ensure!(
-        frontier(
-            &refs,
-            &graph.entry_dispatch,
-            &mut seen,
-            &mut classes,
-            lookup
-        )?
-        .is_empty()
-            && classes.len() == graph.initializers.len()
-            && graph.unresolved == state.unresolved(),
+        classes.len() == graph.initializers.len() && graph.unresolved == state.unresolved(),
         "Incomplete client dependency graph"
     );
     Ok(Summary {
         methods,
         link: state,
         entry_dispatch: graph.entry_dispatch,
+        expansion: graph.expansion,
         vulkan,
     })
 }
@@ -674,8 +715,29 @@ mod tests {
     }
 
     #[test]
-    fn graph_verification_replays_reachable_imports_without_claiming_dynamic_dispatch() -> Result<()>
-    {
+    fn dispatch_and_concat_share_the_existing_method_and_class_sets() -> Result<()> {
+        let mut seen = Ids::from([1, 2]);
+        let mut classes = Ids::from([8]);
+        let plan = Expansion {
+            targets: Ids::from([2, 3, 4]),
+            concat_owner: Some(12),
+            ..Expansion::default()
+        };
+        let needed = expand_methods(&plan, &mut seen, &mut classes, |owner| {
+            assert_eq!(owner, 12);
+            Ok(Ids::from([1, 3, 5]))
+        })?;
+        assert_eq!(needed, Ids::from([3, 4, 5]));
+        assert_eq!(classes, Ids::from([8, 12]));
+        assert!(
+            expand_methods(&plan, &mut seen, &mut classes, |_| panic!("duplicate init"))?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn graph_verification_replays_direct_imports_and_dispatch_expansion() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path();
         let request = [Request {
@@ -711,6 +773,12 @@ mod tests {
             ir_identity: "ir".into(),
             roots: Ids::from([1]),
             entry_dispatch: EntryTargets::new(),
+            expansion: Expansion {
+                after_waves: 2,
+                imports: Names::from(["boom_batch_call_8_50_185".into()]),
+                targets: Ids::from([2, 4]),
+                concat_owner: None,
+            },
             initializers: BTreeMap::from([(8, Ids::from([3]))]),
             waves: vec![
                 Wave {
@@ -741,6 +809,26 @@ mod tests {
         };
         let result = check(&graph)?;
         assert_eq!((result.methods, result.link.unresolved().len()), (2, 3));
+        graph.expansion.after_waves = 1;
+        assert!(check(&graph).is_err());
+        graph.expansion.after_waves = 3;
+        assert!(check(&graph).is_err());
+        graph.expansion.after_waves = 2;
+        graph.expansion.imports.clear();
+        assert!(check(&graph).is_err());
+        graph
+            .expansion
+            .imports
+            .insert("boom_batch_call_8_50_185".into());
+        graph.expansion.targets.insert(5);
+        assert!(check(&graph).is_err());
+        graph.waves.push(Wave {
+            methods: vec![item(5, true)],
+            objects: vec![],
+        });
+        check(&graph)?;
+        graph.waves.pop();
+        graph.expansion.targets.remove(&5);
         graph.waves[0].methods[0].owner = "org/lwjgl/opengl/GL11".into();
         assert!(check(&graph).is_err());
         graph.waves[0].methods[0].owner = "test/Client".into();

@@ -487,6 +487,40 @@ impl Table {
 }
 
 impl Requests {
+    /// Compute the union once per table. Thousands of sites may share
+    /// an Object method table.
+    pub(super) fn selected_methods(
+        &self,
+        catalog: &Catalog,
+        universe: &Universe,
+        layouts: &[Layout],
+        imports: &BTreeSet<String>,
+        workers: usize,
+    ) -> Result<BTreeSet<usize>> {
+        let selected: BTreeSet<_> = self
+            .sites
+            .values()
+            .filter(|site| imports.contains(&site.label))
+            .map(|site| (site.resolved_method, site.dispatch.interface))
+            .collect();
+        if selected.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let tables = plan_tables(
+            catalog,
+            universe,
+            layouts,
+            self,
+            &method_owners(catalog),
+            workers,
+        )?;
+        Ok(tables
+            .into_iter()
+            .filter(|table| selected.contains(&(table.resolved_method, table.interface)))
+            .flat_map(|table| table.targets())
+            .collect())
+    }
+
     pub(super) fn entry_targets(
         &self,
         catalog: &Catalog,
