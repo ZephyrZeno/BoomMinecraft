@@ -357,7 +357,14 @@ impl Services {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
             if folder == client_phase2::GROUP {
-                client_phase2::verify(link, &defs, &refs, &self.owners, &headers)?;
+                client_phase2::verify(
+                    link,
+                    &defs,
+                    &refs,
+                    &self.owners,
+                    &headers,
+                    &lookup.callbacks,
+                )?;
             }
             if folder == client_workers::GROUP {
                 client_workers::verify(link, &defs, &refs, &lookup.callbacks)?;
@@ -473,7 +480,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 104);
+        assert_eq!(specs.len(), 120);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

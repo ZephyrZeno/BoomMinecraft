@@ -65,8 +65,9 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 
 // VTBP192 consumes the first four constructors. NSIG256 uses the next
 // three callbacks. Slots 7 and 8 hold the privileged frame slots. The remaining
-// callbacks describe the platform thread dispatch, exit and wait paths.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 16] = [
+// callbacks describe thread dispatch, exit and wait paths (9..16), followed
+// by the String and IOException methods used for Windows file operations.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 20] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -123,6 +124,15 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 16] = [
     (OBJECT, "<init>", "()V", 1),
     ("java/lang/ref/Reference$ReferenceHandler", "run", "()V", 1),
     ("java/lang/ref/Finalizer$FinalizerThread", "run", "()V", 1),
+    ("java/lang/String", "length", "()I", 1),
+    ("java/lang/String", "toCharArray", "()[C", 1),
+    ("java/io/IOException", "<init>", "(Ljava/lang/String;)V", 1),
+    (
+        "java/lang/Throwable",
+        "fillInStackTrace",
+        "()Ljava/lang/Throwable;",
+        0x21,
+    ),
 ];
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {
@@ -262,9 +272,21 @@ impl Field {
         );
         Ok((id, i))
     }
+    pub(super) fn map_id(self, session: &ReplaySession<'_>) -> Result<usize> {
+        let (owner, index) = self.member(session.catalog())?;
+        ensure!(self.access & 8 == 0, "Expected instance field map");
+        Ok(session.universe().field_ids[owner] + index)
+    }
     pub(super) fn offset(self, session: &ReplaySession<'_>) -> Result<usize> {
+        self.receiver_offset(session, java(session.catalog(), self.owner)?)
+    }
+    pub(super) fn receiver_offset(
+        self,
+        session: &ReplaySession<'_>,
+        receiver: usize,
+    ) -> Result<usize> {
         let (id, index) = self.member(session.catalog())?;
-        let layout = &session.layouts()[id];
+        let layout = &session.layouts()[receiver];
         let obj = layout.candidate.as_ref().context("Missing VM layout")?;
         let f = obj
             .fields
@@ -274,8 +296,8 @@ impl Field {
         let bytes = super::hierarchy::storage_bytes(self.desc)?;
         ensure!(
             layout.diagnostic.is_none()
-                && layout.source_sha256 == session.catalog().nodes[id].origin.sha256
-                && obj.class == id
+                && layout.source_sha256 == session.catalog().nodes[receiver].origin.sha256
+                && obj.class == receiver
                 && obj.reference_prefix <= obj.payload_bytes / 8
                 && f.member.access == self.access
                 && f.member.descriptor == self.desc

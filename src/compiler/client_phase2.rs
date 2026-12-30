@@ -6,9 +6,10 @@ use super::{
     batch_class_bootstrap::Method,
     batch_classes::{self, Module},
     batch_compile::{Symbols, write_unit},
-    batch_frames, client_bootstrap, client_graph,
+    batch_frames, client_bootstrap, client_graph, client_loader as loader,
     client_metadata::{self, Group},
-    client_process::{Field, java},
+    client_process::{CALLBACKS, Field, java},
+    client_winpaths as paths,
     original_replay::ReplaySession,
 };
 use anyhow::{Context, Result, ensure};
@@ -24,17 +25,87 @@ const WINDOWS: &str = "java/io/WinNTFileSystem";
 const FILE: &str = "java/io/File";
 const BOOT: &str = "jdk/internal/loader/BootLoader";
 const MODULE: &str = "java/lang/Module";
-pub(super) const SUPPORT: [&str; 2] = [FILE, MODULE];
+pub(super) const SUPPORT: [&str; 5] = [
+    FILE,
+    MODULE,
+    loader::DIRECTIVES,
+    loader::FINAL,
+    paths::ERROR,
+];
 const FILE_POOL: &str = "boom_provider_winnt_file_pool";
 const FILE_INIT: &str = "boom_provider_winnt_file_service";
 const PUBLISH: &str = "boom_boot_unnamed_normal";
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 2] = [
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 18] = [
     (WINDOWS, "initIDs", "()V", 0x10a, 0),
     (
         BOOT,
         "setBootLoaderUnnamedModule0",
         "(Ljava/lang/Module;)V",
         0x10a,
+        0,
+    ),
+    (loader::LOADER, "registerNatives", "()V", 0x10a, 0),
+    (
+        loader::LOADER,
+        "retrieveDirectives",
+        "()Ljava/lang/AssertionStatusDirectives;",
+        0x10a,
+        1,
+    ),
+    (loader::REFERENCE, "get0", "()Ljava/lang/Object;", 0x102, 0),
+    (
+        loader::REFERENCE,
+        "refersTo0",
+        "(Ljava/lang/Object;)Z",
+        0x102,
+        1,
+    ),
+    (loader::REFERENCE, "clear0", "()V", 0x102, 2),
+    (
+        loader::PHANTOM,
+        "refersTo0",
+        "(Ljava/lang/Object;)Z",
+        0x102,
+        3,
+    ),
+    (
+        WINDOWS,
+        "canonicalize0",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        0x102,
+        0,
+    ),
+    (
+        WINDOWS,
+        "getDriveDirectory",
+        "(I)Ljava/lang/String;",
+        0x102,
+        1,
+    ),
+    (
+        WINDOWS,
+        "getBooleanAttributes0",
+        "(Ljava/io/File;)I",
+        0x102,
+        0,
+    ),
+    (
+        WINDOWS,
+        "getLastModifiedTime0",
+        "(Ljava/io/File;)J",
+        0x102,
+        1,
+    ),
+    (WINDOWS, "getLength0", "(Ljava/io/File;)J", 0x102, 2),
+    (WINDOWS, "listRoots0", "()I", 0x10a, 3),
+    (WINDOWS, "getSpace0", "(Ljava/io/File;I)J", 0x102, 4),
+    (WINDOWS, "getNameMax0", "(Ljava/lang/String;)I", 0x102, 5),
+    (WINDOWS, "checkAccess0", "(Ljava/io/File;I)Z", 0x102, 6),
+    (
+        paths::THROWABLE,
+        "fillInStackTrace",
+        "(I)Ljava/lang/Throwable;",
+        0x102,
         0,
     ),
 ];
@@ -51,13 +122,18 @@ const UNNAMED: Field = Field {
     access: 0x1a,
 };
 
+pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 2]> {
+    Ok([PATH.map_id(s)?, loader::REFERENT.map_id(s)?])
+}
+
 pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
     SPECS
         .into_iter()
         .map(|spec| {
             let flags = match spec.0 {
                 WINDOWS => 0x30,
-                BOOT => 0x21,
+                BOOT | loader::PHANTOM | paths::THROWABLE => 0x21,
+                loader::LOADER | loader::REFERENCE => 0x421,
                 _ => anyhow::bail!("Unknown phase 2 native"),
             };
             client_bootstrap::native_declaration(c, flags, spec)
@@ -155,13 +231,32 @@ pub(super) fn build(
     root: &Path,
     mirrors: &batch_classes::Summary,
     methods: &[Method],
+    callbacks: &[usize; CALLBACKS.len()],
 ) -> Result<Group> {
     let mut body = body(session, mirrors)?;
+    body.push_str(&loader::emit(session, methods)?);
+    body.push_str(&paths::emit(
+        session,
+        java(session.catalog(), WINDOWS)?,
+        PATH,
+        callbacks,
+    )?);
     let mut records = Vec::new();
     for m in methods {
         let (pool, service) = match m.name.as_str() {
             "initIDs" => (FILE_POOL, FILE_INIT),
             "setBootLoaderUnnamedModule0" => ("boom_java_class_pool", PUBLISH),
+            "registerNatives" | "retrieveDirectives" => loader::ASSERTIONS,
+            "get0" | "refersTo0" | "clear0" => loader::REFERENTS,
+            "canonicalize0" | "getDriveDirectory" => paths::CANONICAL,
+            "getBooleanAttributes0"
+            | "getLastModifiedTime0"
+            | "getLength0"
+            | "listRoots0"
+            | "getSpace0"
+            | "getNameMax0"
+            | "checkAccess0" => paths::QUERIES,
+            "fillInStackTrace" => paths::TRACE,
             _ => anyhow::bail!("Unexpected module bootstrap method"),
         };
         body.push_str(&batch_frames::native_adapter(
@@ -187,6 +282,7 @@ pub(super) fn verify(
     refs: &BTreeSet<String>,
     owners: &BTreeMap<String, usize>,
     headers: &BTreeMap<&str, super::batch_catalog::Header>,
+    ids: &[usize; CALLBACKS.len()],
 ) -> Result<()> {
     let file = owners[FILE];
     let module = owners[MODULE];
@@ -198,6 +294,40 @@ pub(super) fn verify(
             f.name == UNNAMED.name && f.descriptor == UNNAMED.desc && f.access == UNNAMED.access
         })
         .context("Missing BootLoader module root")?;
+    for (pool, service) in [
+        loader::ASSERTIONS,
+        loader::REFERENTS,
+        paths::TRACE,
+        paths::CANONICAL,
+        paths::QUERIES,
+    ] {
+        ensure!(
+            defs.contains(pool) && defs.contains(service),
+            "Missing module bootstrap service {service}"
+        );
+    }
+    for api in paths::IMPORTS {
+        ensure!(refs.contains(*api), "Missing Windows metadata API {api}");
+    }
+    for name in refs {
+        if [
+            "boom_field_map",
+            "boom_t",
+            "boom_layout",
+            "boom_class",
+            "boom_m",
+        ]
+        .iter()
+        .any(|p| {
+            name.strip_prefix(*p)
+                .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+        }) {
+            ensure!(
+                link.defines(name),
+                "Unresolved module bootstrap import {name}"
+            );
+        }
+    }
     for s in [FILE_POOL, FILE_INIT, PUBLISH] {
         ensure!(defs.contains(s), "Missing module bootstrap export {s}");
     }
@@ -207,6 +337,16 @@ pub(super) fn verify(
         format!("boom_class{file}"),
         format!("boom_class{}", owners[WINDOWS]),
         format!("boom_class{boot}"),
+        format!("boom_class{}", owners[loader::DIRECTIVES]),
+        format!("boom_layout{}", owners[loader::DIRECTIVES]),
+        format!("boom_t{}", owners[loader::FINAL]),
+        format!("boom_t{}", owners[loader::PHANTOM]),
+        format!("boom_t{}", owners[paths::THROWABLE]),
+        format!("boom_m{}", ids[16]),
+        format!("boom_m{}", ids[17]),
+        format!("boom_m{}", ids[18]),
+        "boom_runtime_type_map".into(),
+        "boom_java_class_bootstrap_pool".into(),
         format!("boom_s{boot}_{boot_field}"),
         "boom_trace_pool".into(),
         "boom_java_class_pool".into(),

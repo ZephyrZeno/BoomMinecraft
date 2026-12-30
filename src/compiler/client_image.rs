@@ -130,7 +130,8 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
                 | "GetProcAddress"
                 | "__imp_CreateFileW"
                 | "GetCurrentThreadId"
-        ) || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
+        ) || super::client_winpaths::IMPORTS.contains(&name.as_str())
+            || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
         {
             continue;
         }
@@ -741,6 +742,8 @@ mod tests {
             "GetModuleHandleExW",
             "GetProcAddress",
             "__imp_CreateFileW",
+            "CreateFileW",
+            "GetFileTime",
             "GetCurrentThreadId",
             "boom_m55_body",
             "boom_batch_call_1_5_182",
@@ -758,7 +761,8 @@ mod tests {
             "boom_batch_call_1_2",
             "__imp_other",
             "__imp_CreateFileA",
-            "CreateFileW",
+            "CreateFileA",
+            "DeleteFileW",
             "boom_heap_alloc",
             "boom_m00",
         ] {

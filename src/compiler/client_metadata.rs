@@ -444,6 +444,7 @@ pub(super) fn build(
     needs
         .fields
         .extend(super::client_process::maps(session.catalog())?);
+    needs.fields.extend(super::client_phase2::maps(session)?);
     needs.classes.extend(lookup.classes.keys().copied());
     let callers = batch_frames::source_methods(session.catalog())?;
     let caller = &callers[0];
@@ -608,7 +609,7 @@ pub(super) fn build(
         dir,
         false,
     )?;
-    let phase2 = super::client_phase2::build(session, dir, &mirrors, &phase2)?;
+    let phase2 = super::client_phase2::build(session, dir, &mirrors, &phase2, &lookup.callbacks)?;
     let mirrors = assemble(
         &dir.join("class-literals"),
         mirrors.index.digest,
