@@ -232,7 +232,13 @@ impl Services {
         })
     }
 
-    pub(super) fn inspect(&self, dir: &Path, store: &Store, link: &mut LinkInputs) -> Result<Ids> {
+    pub(super) fn inspect(
+        &self,
+        dir: &Path,
+        store: &Store,
+        link: &mut LinkInputs,
+        lookup: &super::client_lookup::Roots,
+    ) -> Result<Ids> {
         let specs = specs();
         let keys: BTreeSet<_> = specs.iter().map(|s| s.group).collect();
         let owners: BTreeSet<_> = specs.iter().map(|s| s.owner).collect();
@@ -261,6 +267,9 @@ impl Services {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
             let mut z = ZipArchive::new(Cursor::new(index))?;
+            if folder == "class-lookup" {
+                lookup.verify_map(&mut z, link)?;
+            }
             let mut expected = specs.iter().filter(|s| s.group == folder);
             let mut methods = Ids::new();
             client_calls::rows(&mut z, "methods.jsonl", |b: Binding| {

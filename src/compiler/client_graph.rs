@@ -5,6 +5,7 @@ use super::{
     batch_compile::Symbols,
     batch_types::Binding,
     client_calls::{CallImports, Expansion},
+    client_lookup,
     original_replay::{ReplaySession, Request},
 };
 use crate::{
@@ -92,6 +93,7 @@ struct Graph {
     entry_dispatch: EntryTargets,
     expansions: Vec<Expansion>,
     initializers: BTreeMap<usize, Ids>,
+    lookup: client_lookup::Roots,
     waves: Vec<Wave>,
     unresolved: Names,
     linked: bool,
@@ -290,36 +292,58 @@ fn expand_methods(
 // Keep the exact ml64 input alongside each object without retaining a
 // second uncompressed copy of every dependency's MASM text.
 fn archive_source(dir: &Path, index: usize, source: &[u8]) -> Result<FileDigest> {
+    archive_file(
+        &dir.join(format!("deps-{index}.zip")),
+        &format!("deps-{index}.asm"),
+        source,
+    )
+}
+
+pub(super) fn archive_file(path: &Path, name: &str, source: &[u8]) -> Result<FileDigest> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file(
-        format!("deps-{index}.asm"),
+        name,
         SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .compression_level(Some(1)),
     )?;
     zip.write_all(source)?;
     let bytes = zip.finish()?.into_inner();
-    files::write_atomic(&dir.join(format!("deps-{index}.zip")), &bytes)?;
+    files::write_atomic(path, &bytes)?;
     Ok(files::digest_bytes(&bytes))
 }
 
 fn verify_source(dir: &Path, index: usize, pack: &Pack) -> Result<()> {
-    let bytes = checked(&dir.join(format!("deps-{index}.zip")), &pack.source_archive)?;
+    verify_archive(
+        &dir.join(format!("deps-{index}.zip")),
+        &pack.source_archive,
+        &format!("deps-{index}.asm"),
+        &pack.assembly,
+    )
+}
+
+pub(super) fn verify_archive(
+    path: &Path,
+    archive: &FileDigest,
+    name: &str,
+    source: &FileDigest,
+) -> Result<()> {
+    let bytes = checked(path, archive)?;
     let mut zip = ZipArchive::new(Cursor::new(bytes))?;
     ensure!(zip.len() == 1, "Unexpected dependency source count");
     let file = zip.by_index(0)?;
     ensure!(
-        file.name()? == format!("deps-{index}.asm")
+        file.name()? == name
             && file.is_file()
-            && file.size() == pack.assembly.size
-            && file.size() > 0,
+            && file.size() == source.size
+            && (1..=512 * 1024 * 1024).contains(&file.size()),
         "Wrong dependency assembly entry"
     );
     let mut text = Vec::new();
-    file.take(pack.assembly.size.saturating_add(1))
+    file.take(source.size.saturating_add(1))
         .read_to_end(&mut text)?;
     ensure!(
-        files::digest_bytes(&text) == pack.assembly,
+        files::digest_bytes(&text) == *source,
         "Changed dependency assembly"
     );
     Ok(())
@@ -388,6 +412,7 @@ pub(super) fn build(
     identity: &str,
     requests: &[Request],
     phases: &[usize],
+    lookup: &client_lookup::Roots,
     sites: &mut super::client_metadata::Sites,
 ) -> Result<(FileDigest, LinkInputs)> {
     let catalog = session.catalog();
@@ -412,6 +437,7 @@ pub(super) fn build(
         entry_dispatch: sites.calls.entry_targets(session, &refs)?,
         expansions: vec![],
         initializers: BTreeMap::new(),
+        lookup: lookup.clone(),
         waves: vec![],
         unresolved: Names::new(),
         linked: false,
@@ -456,6 +482,7 @@ pub(super) fn build(
             // VM calls have no Java invocation site. Keep the ordinary client
             // walk stable, then follow all edges of the startup phases.
             add_vm_roots(&mut needed, &mut seen, phases);
+            lookup.extend(&mut needed, &mut seen);
             graph.expansions.push(expansion);
         }
         if needed.is_empty() {
@@ -618,6 +645,7 @@ pub(super) fn verify(
     requests: &[Request],
     expected: &FileDigest,
     phases: &[usize],
+    expected_lookup: &client_lookup::Roots,
 ) -> Result<Summary> {
     let graph = read_graph(dir, expected)?;
     let roots: Ids = requests.iter().map(|r| r.method_id).collect();
@@ -627,7 +655,8 @@ pub(super) fn verify(
             && !graph.linked
             && !graph.game_executed
             && !roots.is_empty()
-            && graph.roots == roots,
+            && graph.roots == roots
+            && &graph.lookup == expected_lookup,
         "Wrong client dependency graph"
     );
     let mut state = LinkInputs::roots(dir, &roots)?;
@@ -680,6 +709,7 @@ pub(super) fn verify(
             );
             needed = expand_methods(expansion, &mut seen, &mut classes, lookup)?;
             add_vm_roots(&mut needed, &mut seen, phases);
+            expected_lookup.extend(&mut needed, &mut seen);
         }
         let Some(wave) = wave else {
             ensure!(needed.is_empty(), "Unfinished client dependency wave");
@@ -755,6 +785,22 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_archive_binds_the_member_name_and_contents() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("0000.asm.zip");
+        let body = b"option casemap:none\nEND\n";
+        let digest = files::digest_bytes(body);
+        let archive = archive_file(&path, "0000.asm", body)?;
+        verify_archive(&path, &archive, "0000.asm", &digest)?;
+        assert!(verify_archive(&path, &archive, "0001.asm", &digest).is_err());
+        let other = files::digest_bytes(&vec![0; body.len()]);
+        assert!(verify_archive(&path, &archive, "0000.asm", &other).is_err());
+        fs::write(&path, b"bad")?;
+        assert!(verify_archive(&path, &archive, "0000.asm", &digest).is_err());
+        Ok(())
+    }
+
     #[test]
     fn vm_roots_follow_the_original_graph_and_are_requested_once() {
         let mut needed = Ids::from([3]);
@@ -967,6 +1013,7 @@ mod tests {
                 lambdas: vec![],
             }],
             initializers: BTreeMap::from([(8, Ids::from([3]))]),
+            lookup: client_lookup::Roots::default(),
             waves: vec![
                 Wave {
                     methods: vec![item(2, false), item(3, false)],
@@ -991,7 +1038,15 @@ mod tests {
             game_executed: false,
         };
         let check = |g: &Graph| -> Result<Summary> {
-            verify(dir, "key", "ir", &request, &write_graph(dir, g)?, &[])
+            verify(
+                dir,
+                "key",
+                "ir",
+                &request,
+                &write_graph(dir, g)?,
+                &[],
+                &client_lookup::Roots::default(),
+            )
         };
         let result = check(&graph)?;
         assert_eq!((result.methods, result.link.unresolved().len()), (2, 3));

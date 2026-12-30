@@ -1,6 +1,7 @@
 //! Materialize the data and MASM services used by the client's actual objects.
-//! Keep the original nominal world for layout and subtype queries. Only reached
-//! classes get static storage, and only the runtime may initialize those cells.
+//! Keep the original nominal world for layout and subtype queries. Reached
+//! classes and nameable bootstrap classes get storage. The MASM runtime
+//! initializes those cells on demand.
 use super::{
     batch_class_state::{self, ClassState},
     batch_classes,
@@ -87,6 +88,7 @@ impl Needs {
 #[serde(deny_unknown_fields)]
 struct Unit {
     assembly: FileDigest,
+    source_archive: Option<FileDigest>,
     object: FileDigest,
 }
 
@@ -169,6 +171,8 @@ struct Manifest {
     services: client_bootstrap::Services,
     owners: BTreeMap<String, usize>,
     frames: Group,
+    frame_source: FileDigest,
+    caller_class: usize,
     unresolved: Names,
     linked: bool,
     game_executed: bool,
@@ -180,11 +184,7 @@ pub(super) fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>
     let mut units = vec![];
     let shared = super::client_storage::SharedFiles::for_group(dir);
     if let Some(s) = &shared {
-        s.share(&dir.join(if dir.ends_with("frames") {
-            "methods.json"
-        } else {
-            "index.zip"
-        }));
+        s.share(&dir.join("index.zip"));
     }
     for (id, source) in sources.into_iter().enumerate() {
         let asm = dir.join(format!("{id:04}.asm"));
@@ -207,11 +207,28 @@ pub(super) fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>
             result.cache.assembly_sha256 == source.assembly.digest.sha256,
             "Metadata changed during assembly"
         );
+        let shared_source = shared.as_ref().is_some_and(|s| s.share(&asm));
+        let source_archive = if !shared_source && source.assembly.digest.size >= 1024 * 1024 {
+            // Keep the exact MASM source, even for large literal and dispatch
+            // tables. Remove only this generation's verified private copy.
+            let body = client_graph::checked(&asm, &source.assembly.digest)?;
+            let packed = asm.with_extension("asm.zip");
+            let name = format!("{id:04}.asm");
+            let digest = client_graph::archive_file(&packed, &name, &body)?;
+            if let Some(s) = &shared {
+                s.share(&packed);
+            }
+            client_graph::verify_archive(&packed, &digest, &name, &source.assembly.digest)?;
+            fs::remove_file(&asm)?;
+            Some(digest)
+        } else {
+            None
+        };
         if let Some(s) = &shared {
-            s.share(&asm);
             s.share(&obj);
         }
         units.push(Unit {
+            source_archive,
             assembly: source.assembly.digest,
             object: files::digest(&obj)?,
         });
@@ -235,7 +252,16 @@ impl Group {
         let mut imports = Names::new();
         for (id, unit) in self.units.iter().enumerate() {
             let asm = dir.join(format!("{id:04}.asm"));
-            client_graph::checked(&asm, &unit.assembly)?;
+            if let Some(archive) = &unit.source_archive {
+                client_graph::verify_archive(
+                    &asm.with_extension("asm.zip"),
+                    archive,
+                    &format!("{id:04}.asm"),
+                    &unit.assembly,
+                )?;
+            } else {
+                client_graph::checked(&asm, &unit.assembly)?;
+            }
             let object = client_graph::checked(&asm.with_extension("obj"), &unit.object)?;
             let (defs, refs) = assembly_cache::coff_symbols(&object)?;
             link.object(asm.with_extension("obj"), &unit.object)?;
@@ -274,6 +300,7 @@ impl Manifest {
         natives: &Ids,
         unsafe_ids: &Ids,
         store: &Store,
+        lookup: &super::client_lookup::Roots,
     ) -> Result<(Names, Ids)> {
         let none = Ids::new();
         self.types
@@ -282,14 +309,40 @@ impl Manifest {
             .verify(&dir.join("class-state"), "index.zip", link, &none)?;
         self.strings
             .verify(&dir.join("string-literals"), "index.zip", link, &none)?;
-        self.frames
-            .verify(&dir.join("frames"), "methods.json", link, &none)?;
+        let h = client_natives::owner(store, self.caller_class, "jdk/internal/reflect/Reflection")?;
+        let caller = h
+            .methods
+            .iter()
+            .find(|m| m.name == "getCallerClass" && m.descriptor == "()Ljava/lang/Class;")
+            .context("Missing JDK native caller")?;
+        ensure!(
+            caller.access == 0x109 && caller.code_sha256.is_none(),
+            "Wrong JDK native caller"
+        );
+        client_graph::verify_archive(
+            &dir.join("frames/index.zip"),
+            &self.frames.index,
+            "methods.json",
+            &self.frame_source,
+        )?;
+        self.frames.verify(
+            &dir.join("frames"),
+            "index.zip",
+            link,
+            &Ids::from([caller.id]),
+        )?;
+        ensure!(
+            link.defines("boom_java_caller_pool")
+                && link.defines(&format!("boom_trace_method{}", caller.id)),
+            "Missing caller frame"
+        );
         self.mirrors
             .verify(&dir.join("class-literals"), "index.zip", link, natives)?;
         if let Some(bootstrap) = &self.unsafe_bootstrap {
             bootstrap.verify(dir, link, unsafe_ids)?;
         }
-        let service_ids = self.services.inspect(dir, store, link)?;
+        let mut service_ids = self.services.inspect(dir, store, link, lookup)?;
+        ensure!(service_ids.insert(caller.id), "Duplicate caller service");
         for name in [
             "boom_trace_pool",
             "boom_java_class_pool",
@@ -322,6 +375,7 @@ pub(super) fn verify(
     key: &str,
     digest: &FileDigest,
     link: &mut LinkInputs,
+    lookup: &super::client_lookup::Roots,
 ) -> Result<(usize, usize)> {
     let data = client_graph::checked(&dir.join("metadata.json"), digest)?;
     let report: Manifest = serde_json::from_slice(&data)?;
@@ -358,7 +412,8 @@ pub(super) fn verify(
         .unwrap_or_default();
     report.services.check_arguments(dir, &report.types)?;
     let old = link.unresolved();
-    let (remaining, service_ids) = report.inspect(dir, link, &natives, &unsafe_ids, store)?;
+    let (remaining, service_ids) =
+        report.inspect(dir, link, &natives, &unsafe_ids, store, lookup)?;
     let provided = natives
         .iter()
         .chain(&unsafe_ids)
@@ -380,10 +435,15 @@ pub(super) fn build(
     key: &str,
     link: &mut LinkInputs,
     mut sites: Sites,
+    lookup: &super::client_lookup::Roots,
 ) -> Result<(FileDigest, FileDigest)> {
     let imports = link.unresolved();
     let mut needs = Needs::collect(&imports)?;
     client_bootstrap::Services::add_owners(session, &mut needs.classes)?;
+    needs.classes.extend(lookup.classes.keys().copied());
+    let callers = batch_frames::source_methods(session.catalog())?;
+    let caller = &callers[0];
+    needs.traces.insert(caller.method);
     // Class lookup enters a native frame for the caller-sensitive lookup.
     // Keep the original zero-length declaration, never a generated Java body.
     let lookup_traces: Ids = super::batch_class_lookup::source_methods(session.catalog())?
@@ -481,16 +541,16 @@ pub(super) fn build(
         if class.methods.iter().any(|m| needs.traces.contains(&m.id)) {
             let records = batch_frames::capture(catalog, original, id, &class.origin, emitted);
             for m in records.into_iter().filter(|m| needs.traces.contains(&m.id)) {
-                if lookup_traces.contains(&m.id) {
+                if lookup_traces.contains(&m.id) || m.id == caller.method {
                     ensure!(
                         !m.assembly_emitted
                             && m.code_sha256.is_none()
                             && m.code_length == 0
                             && m.flags & 32 != 0
-                            && m.access == 0x10a
+                            && m.access == (if m.id == caller.method { 0x109 } else { 0x10a })
                             && m.source_id == "jdk:java.base"
                             && m.loader == "bootstrap",
-                        "Invalid class lookup native trace method"
+                        "Invalid native trace method"
                     );
                 } else {
                     ensure!(
@@ -582,8 +642,13 @@ pub(super) fn build(
     )?;
     let frame_dir = dir.join("frames");
     fs::create_dir(&frame_dir)?;
-    let index = frame_dir.join("methods.json");
-    files::write_atomic(&index, &serde_json::to_vec(&methods)?)?;
+    let (index, frame_source) = {
+        let data = serde_json::to_vec(&methods)?;
+        (
+            client_graph::archive_file(&frame_dir.join("index.zip"), "methods.json", &data)?,
+            files::digest_bytes(&data),
+        )
+    };
     let symbols = Symbols::new()?;
     let pool = write_unit(
         &symbols,
@@ -592,14 +657,21 @@ pub(super) fn build(
         &batch_frames::pool(&methods)?,
         false,
     )?;
-    let kernel = write_unit(
+    let caller_unit = write_unit(
         &symbols,
         &frame_dir.join("0001.asm"),
         1,
+        &batch_frames::caller_module(&methods, caller)?,
+        false,
+    )?;
+    let kernel = write_unit(
+        &symbols,
+        &frame_dir.join("0002.asm"),
+        2,
         &numeric::shared_numeric_module(),
         false,
     )?;
-    let frames = assemble(&frame_dir, files::digest(&index)?, vec![pool, kernel])?;
+    let frames = assemble(&frame_dir, index, vec![pool, caller_unit, kernel])?;
     let mut report = Manifest {
         key: key.to_string(),
         types,
@@ -610,11 +682,15 @@ pub(super) fn build(
         services,
         owners: mirror_owners,
         frames,
+        frame_source,
+        caller_class: caller.class_id,
         unresolved: Names::new(),
         linked: false,
         game_executed: false,
     };
-    report.unresolved = report.inspect(dir, link, &natives, &unsafe_ids, store)?.0;
+    report.unresolved = report
+        .inspect(dir, link, &natives, &unsafe_ids, store, lookup)?
+        .0;
     let calls = sites.calls.build(session, &string_layout, dir, key, link)?;
     session.verify_graph_inputs()?;
     let path = dir.join("metadata.json");

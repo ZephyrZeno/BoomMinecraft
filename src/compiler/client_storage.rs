@@ -67,9 +67,9 @@ impl SharedFiles {
     // Called exclusively on fresh files inside the private generation.
     // Make the link first so validation and publication refer to the same
     // file. Failed comparisons leave the new artifact untouched.
-    pub(super) fn share(&self, fresh: &Path) {
+    pub(super) fn share(&self, fresh: &Path) -> bool {
         let Some(name) = fresh.file_name() else {
-            return;
+            return false;
         };
         let old = self.previous.join(name);
         let temp = self.stage.path().join(name);
@@ -82,21 +82,23 @@ impl SharedFiles {
             || !matches!(eligible(), Ok(true))
             || fs::hard_link(&old, &temp).is_err()
         {
-            return;
+            return false;
         }
-        let publish = || -> std::io::Result<()> {
+        let publish = || -> std::io::Result<bool> {
             let a = fs::read(fresh)?;
             let b = fs::read(&temp)?;
             if a == b || (fresh.extension().is_some_and(|e| e == "obj") && same_coff(&a, &b)) {
                 fs::rename(&temp, fresh)?;
+                return Ok(true);
             }
-            Ok(())
+            Ok(false)
         };
-        let _ = publish();
+        let shared = publish().unwrap_or(false);
         // A rejected link is private to the temporary staging directory.
         if temp.exists() {
             let _ = fs::remove_file(temp);
         }
+        shared
     }
 }
 
@@ -227,7 +229,7 @@ mod tests {
             previous: old.clone(),
             stage: tempfile::tempdir_in(d.path())?,
         };
-        s.share(&fresh);
+        assert!(!s.share(&fresh));
         assert_eq!(fs::read(&fresh)?, b"new");
         assert_eq!(fs::read(old.join("module.asm"))?, b"old");
         Ok(())

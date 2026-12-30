@@ -228,6 +228,29 @@ pub(super) fn pool(methods: &[FrameMethod]) -> Result<String> {
     Ok(body)
 }
 
+pub(super) fn caller_module(methods: &[FrameMethod], caller: &Method) -> Result<String> {
+    let source = methods
+        .iter()
+        .find(|m| m.id == caller.method)
+        .ok_or_else(|| anyhow::anyhow!("Missing native caller frame"))?;
+    ensure!(
+        source.flags & 40 == 40 && source.code_length == 0,
+        "Caller native lacks original CallerSensitive declaration"
+    );
+    let mut caller_body = format!(
+        ".const\nALIGN 8\nPUBLIC boom_java_caller_pool\nboom_java_caller_pool DWORD 04A434352h,1\n QWORD OFFSET boom_java_class_pool,OFFSET boom_trace_pool\n DWORD {},{},32,32,0,0\n QWORD 0,0\n",
+        caller.method, caller.class_id
+    );
+    caller_body.push_str(&native_adapter(
+        caller.method,
+        caller.class_id,
+        "boom_java_caller_pool",
+        "boom_java_caller",
+        0,
+    ));
+    Ok(caller_body)
+}
+
 pub(super) fn generate(
     catalog: &Catalog,
     metadata: &batch_metadata::Summary,
@@ -260,23 +283,8 @@ pub(super) fn generate(
     }
     let natives = source_methods(catalog)?;
     let caller = &natives[0];
-    let source = methods.iter().find(|m| m.id == caller.method).unwrap();
-    ensure!(
-        source.flags & 40 == 40 && source.code_length == 0,
-        "Caller native lacks original CallerSensitive declaration"
-    );
     let body = pool(&methods)?;
-    let mut caller_body = format!(
-        ".const\nALIGN 8\nPUBLIC boom_java_caller_pool\nboom_java_caller_pool DWORD 04A434352h,1\n QWORD OFFSET boom_java_class_pool,OFFSET boom_trace_pool\n DWORD {},{},32,32,0,0\n QWORD 0,0\n",
-        caller.method, caller.class_id
-    );
-    caller_body.push_str(&native_adapter(
-        caller.method,
-        caller.class_id,
-        "boom_java_caller_pool",
-        "boom_java_caller",
-        0,
-    ));
+    let caller_body = caller_module(&methods, caller)?;
     let directory = output.join("frames");
     fs::create_dir_all(&directory)?;
     let symbols = Symbols::new()?;

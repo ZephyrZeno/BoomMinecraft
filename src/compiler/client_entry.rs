@@ -193,6 +193,7 @@ fn inspect(
     key: &str,
     requested: &[Request],
     store: &Store,
+    lookup: &super::client_lookup::Roots,
     hit: bool,
 ) -> Result<Prepared> {
     verify(cache, receipt, key, requested)?;
@@ -205,10 +206,17 @@ fn inspect(
         requested,
         &receipt.dependencies,
         &phases,
+        lookup,
     )?;
     let natives = client_natives::verify(store, &code, key, &receipt.natives, &mut summary.link)?;
-    let (metadata_natives, string_array) =
-        client_metadata::verify(store, &code, key, &receipt.metadata, &mut summary.link)?;
+    let (metadata_natives, string_array) = client_metadata::verify(
+        store,
+        &code,
+        key,
+        &receipt.metadata,
+        &mut summary.link,
+        lookup,
+    )?;
     let (remaining, calls) = client_calls::verify(
         &code,
         key,
@@ -275,7 +283,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v13",
+            "client-entry-graph-v14",
             &root,
             entry,
             &store.identity,
@@ -292,6 +300,7 @@ pub(crate) fn prepare(
     fs::create_dir_all(&cache)?;
     jdk::plain_chain(&cache)?;
     let path = cache.join(format!("{key}.json"));
+    let lookup = super::client_lookup::Roots::read(&store)?;
     if path.try_exists()? {
         jdk::plain_chain(&path)?;
         let receipt: Receipt = serde_json::from_slice(&fs::read(&path)?)?;
@@ -299,8 +308,7 @@ pub(crate) fn prepare(
             receipt.ir_identity == store.identity,
             "Client entry cache belongs to a different IR"
         );
-        store.verify_shards()?;
-        let summary = inspect(&cache, &receipt, &key, &requested, &store, true)?;
+        let summary = inspect(&cache, &receipt, &key, &requested, &store, &lookup, true)?;
         ensure!(
             key == identity()?,
             "Client inputs changed during cache verification"
@@ -366,12 +374,14 @@ pub(crate) fn prepare(
         &store.identity,
         &requested,
         &phases,
+        &lookup,
         &mut sites,
     )?;
     let natives = client_natives::build(&session, &code, &key)?;
     client_natives::verify(&store, &code, &key, &natives, &mut link)?;
-    let (metadata, calls) =
-        client_metadata::build(&session, &store, input, &code, &key, &mut link, sites)?;
+    let (metadata, calls) = client_metadata::build(
+        &session, &store, input, &code, &key, &mut link, sites, &lookup,
+    )?;
     drop(link);
     drop(session);
     let receipt = Receipt {
@@ -394,7 +404,7 @@ pub(crate) fn prepare(
         linked: false,
         game_executed: false,
     };
-    let summary = inspect(&cache, &receipt, &key, &requested, &store, false)?;
+    let summary = inspect(&cache, &receipt, &key, &requested, &store, &lookup, false)?;
     ensure!(
         key == identity()?,
         "Client inputs changed during translation"

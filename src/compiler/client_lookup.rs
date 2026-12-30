@@ -1,0 +1,231 @@
+//! Compilation roots for reflective lookup in the locked bootstrap loader.
+//! Retaining an initialization record does not run its initializer. Only the
+//! MASM lookup kernel can request initialization at the Java call site.
+use super::{
+    batch_catalog::{Header, MethodHeader},
+    client_calls,
+    client_graph::LinkInputs,
+    translation_ir::Store,
+};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Cursor;
+use zip::ZipArchive;
+
+type Ids = BTreeSet<usize>;
+
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Roots {
+    pub classes: BTreeMap<usize, String>,
+    pub initializers: Ids,
+    pub constructors: Ids,
+}
+
+pub(super) fn addressable(loader: &str, generated: bool, name: &str, access: u16) -> bool {
+    loader == "bootstrap" && !generated && name != "module-info" && access & 0x8000 == 0
+}
+
+impl Roots {
+    // Reconstruct the same inventory on cold and cached launches. Reading the
+    // headers checks the shard and individual payload digests at the same time.
+    pub(super) fn read(store: &Store) -> Result<Self> {
+        let mut result = Self::default();
+        let mut next = 0;
+        for shard in &store.shards {
+            let headers = store.read_shard::<Header>(shard.id)?;
+            ensure!(
+                headers.len() == shard.entries.len(),
+                "Missing lookup source"
+            );
+            for (h, e) in headers.into_iter().zip(&shard.entries) {
+                ensure!(
+                    h.class_id == e.class_id && h.origin.sha256 == e.class_sha256,
+                    "Different lookup source"
+                );
+                for m in &h.methods {
+                    ensure!(m.id == next, "Noncontiguous lookup method ids");
+                    next += 1;
+                }
+                if !addressable(
+                    &h.origin.loader,
+                    h.origin.generated.is_some(),
+                    &h.name,
+                    h.access,
+                ) {
+                    continue;
+                }
+                ensure!(
+                    h.origin.source_id.starts_with("jdk:")
+                        && result.classes.insert(h.class_id, h.origin.sha256).is_none(),
+                    "Changed bootstrap lookup owner"
+                );
+                result.methods(h.access, &h.methods)?;
+            }
+        }
+        ensure!(next == store.methods, "Lookup method coverage changed");
+        Ok(result)
+    }
+
+    fn methods(&mut self, access: u16, methods: &[MethodHeader]) -> Result<()> {
+        for m in methods {
+            if m.descriptor != "()V" {
+                continue;
+            }
+            if m.name == "<clinit>" {
+                ensure!(
+                    m.access & 0x508 == 8
+                        && m.code_sha256.is_some()
+                        && self.initializers.insert(m.id),
+                    "Invalid bootstrap initializer"
+                );
+            } else if m.name == "<init>" && access & 0x600 == 0 && m.access & 1 != 0 {
+                ensure!(
+                    m.access & 0x508 == 0
+                        && m.code_sha256.is_some()
+                        && self.constructors.insert(m.id),
+                    "Invalid reflective constructor"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    // Run only after exhausting the ordinary Java and VM roots. This keeps
+    // their pack boundaries stable and avoids changing caller/loader identity.
+    pub(super) fn extend(&self, needed: &mut Ids, seen: &mut Ids) {
+        if needed.is_empty() {
+            needed.extend(
+                self.initializers
+                    .union(&self.constructors)
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
+    }
+
+    pub(super) fn verify_map(
+        &self,
+        zip: &mut ZipArchive<Cursor<Vec<u8>>>,
+        link: &LinkInputs,
+    ) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Entry {
+            class_id: usize,
+            source_sha256: String,
+        }
+        #[derive(Deserialize)]
+        struct Name {
+            type_id: usize,
+            flags: u32,
+        }
+        let mut named = Ids::new();
+        client_calls::rows(zip, "names.jsonl", |row: Name| {
+            if row.flags == 3 {
+                ensure!(
+                    !self.classes.contains_key(&row.type_id),
+                    "Lookup array shadows class"
+                );
+            } else {
+                ensure!(
+                    row.flags == 1
+                        && self.classes.contains_key(&row.type_id)
+                        && named.insert(row.type_id),
+                    "Wrong or duplicate nameable class"
+                );
+            }
+            Ok(())
+        })?;
+        ensure!(
+            named.len() == self.classes.len(),
+            "Missing bootstrap class name"
+        );
+        let mut actual = Ids::new();
+        client_calls::rows(zip, "initializers.jsonl", |e: Entry| {
+            // The shared state map can also hold hidden classes. They cannot
+            // have a name in the lookup index above.
+            ensure!(
+                self.classes
+                    .get(&e.class_id)
+                    .is_none_or(|sha| sha == &e.source_sha256)
+                    && link.defines(&format!("boom_class{}", e.class_id))
+                    && actual.insert(e.class_id),
+                "Invalid or duplicate bootstrap initialization entry"
+            );
+            Ok(())
+        })?;
+        for id in self.classes.keys() {
+            ensure!(
+                actual.contains(id)
+                    && link.defines(&format!("boom_class{id}"))
+                    && link.defines(&format!("boom_t{id}")),
+                "Missing bootstrap initialization record for class {id}"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn method(id: usize, name: &str, descriptor: &str, access: u16) -> MethodHeader {
+        MethodHeader {
+            id,
+            name: name.into(),
+            descriptor: descriptor.into(),
+            access,
+            code_sha256: Some("body".into()),
+        }
+    }
+    #[test]
+    fn lookup_identity_does_not_cross_loader_or_hidden_boundaries() {
+        assert!(addressable("bootstrap", false, "sun/nio/cs/GBK", 1));
+        assert!(!addressable(
+            "vanilla-application",
+            false,
+            "sun/nio/cs/GBK",
+            1
+        ));
+        assert!(!addressable("platform", false, "sun/nio/cs/GBK", 1));
+        assert!(!addressable("bootstrap", true, "hidden", 1));
+        assert!(!addressable("bootstrap", false, "module-info", 0x8000));
+    }
+    #[test]
+    fn initialization_and_public_default_construction_are_separate_edges() -> Result<()> {
+        let mut r = Roots::default();
+        r.methods(
+            0x21,
+            &[
+                method(1, "<init>", "()V", 1),
+                method(2, "<init>", "(I)V", 1),
+                method(3, "other", "()V", 1),
+            ],
+        )?;
+        assert!(r.initializers.is_empty());
+        r.methods(
+            0x401,
+            &[
+                method(4, "<init>", "()V", 1),
+                method(5, "<clinit>", "()V", 8),
+            ],
+        )?;
+        r.methods(1, &[method(6, "<init>", "()V", 2)])?;
+        assert_eq!(r.initializers, Ids::from([5]));
+        assert_eq!(r.constructors, Ids::from([1]));
+        let mut seen = Ids::from([1, 8]);
+        let mut needed = Ids::from([8]);
+        r.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from([8]));
+        needed.clear();
+        r.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from([5]));
+        needed.clear();
+        r.extend(&mut needed, &mut seen);
+        assert!(needed.is_empty());
+        assert!(r.methods(1, &[method(7, "<clinit>", "()V", 0)]).is_err());
+        Ok(())
+    }
+}
