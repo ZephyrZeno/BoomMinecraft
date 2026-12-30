@@ -341,7 +341,7 @@ pub(super) fn plan(
         conversions,
     })
 }
-pub(super) fn body(label: &str, plan: &Plan, bsm: usize, shape: &StringShape) -> String {
+pub(super) fn pool(label: &str, plan: &Plan, shape: &StringShape) -> String {
     let mut out = format!(".const\nALIGN 8\n{label}_rows LABEL BYTE\n");
     if plan.parts.is_empty() {
         out.push_str(" DWORD 0,0\n QWORD 0,0\n");
@@ -375,6 +375,10 @@ pub(super) fn body(label: &str, plan: &Plan, bsm: usize, shape: &StringShape) ->
         }
     }
     writeln!(out,"ALIGN 8\n{label}_pool DWORD 04A434E43h,1,{},{}\n QWORD OFFSET {label}_rows,OFFSET boom_heap_ptr,OFFSET boom_layout{}\n DWORD {},{},{},{},1,0,32,0\n QWORD 0",plan.parts.len(),plan.arguments.len(),shape.class_id,shape.value_offset,shape.coder_offset,shape.hash_offset,shape.hash_is_zero_offset).unwrap();
+    out
+}
+pub(super) fn body(label: &str, plan: &Plan, bsm: usize, shape: &StringShape) -> String {
+    let mut out = pool(label, plan, shape);
     let frame = (80 + plan.arguments.len() * 8).div_ceil(16) * 16 + 8;
     writeln!(out,".code\n{label} PROC FRAME\n sub rsp,{frame}\n .allocstack {frame}\n .endprolog\n mov QWORD PTR [rsp+32],rcx\n mov QWORD PTR [rsp+40],rdx\n test rcx,rcx\n jz {label}_zero\n cmp DWORD PTR [rcx],0\n jne {label}_zero").unwrap();
     if !plan.arguments.is_empty() {

@@ -262,10 +262,10 @@ fn expand_methods(
     mut init: impl FnMut(usize) -> Result<Ids>,
 ) -> Result<Ids> {
     let mut needed = plan.targets.clone();
-    if let Some(owner) = plan.concat_owner
-        && classes.insert(owner)
-    {
-        needed.extend(init(owner)?);
+    for owner in [plan.concat_owner, plan.record_owner].into_iter().flatten() {
+        if classes.insert(owner) {
+            needed.extend(init(owner)?);
+        }
     }
     needed.retain(|id| seen.insert(*id));
     Ok(needed)
@@ -309,39 +309,54 @@ fn verify_source(dir: &Path, index: usize, pack: &Pack) -> Result<()> {
     Ok(())
 }
 
-fn publish(
-    dir: &Path,
-    index: usize,
-    symbols: &Symbols,
-    text: &mut String,
-    ids: &mut Ids,
-    state: &mut LinkInputs,
-    refs: &mut Names,
-) -> Result<Pack> {
-    let obj = dir.join(format!("deps-{index}.obj"));
-    let (module, _, _) = symbols.module(text);
-    let mut source = tempfile::Builder::new()
-        .prefix("deps-")
-        .suffix(".asm")
-        .tempfile_in(dir)?;
-    source.write_all(module.as_bytes())?;
-    let path = source.into_temp_path();
-    let result = assembly_cache::assemble(&path, &obj, &obj.with_extension("log"), None)?;
-    path.close()?;
-    let assembly = files::digest_bytes(module.as_bytes());
-    ensure!(
-        result.success && result.cache.assembly_sha256 == assembly.sha256,
-        "Client dependency assembly failed for pack {index}"
-    );
-    let bytes = fs::read(obj)?;
-    refs.extend(state.add(&bytes, ids)?);
-    text.clear();
-    Ok(Pack {
-        members: std::mem::take(ids),
-        source_archive: archive_source(dir, index, module.as_bytes())?,
-        assembly,
-        object: files::digest_bytes(&bytes),
-    })
+struct Packs<'a> {
+    dir: &'a Path,
+    next: usize,
+    symbols: Symbols,
+    shared: Option<super::client_storage::SharedFiles>,
+}
+
+impl Packs<'_> {
+    fn publish(
+        &mut self,
+        text: &mut String,
+        ids: &mut Ids,
+        state: &mut LinkInputs,
+        refs: &mut Names,
+    ) -> Result<Pack> {
+        let dir = self.dir;
+        let index = self.next;
+        self.next += 1;
+        let obj = dir.join(format!("deps-{index}.obj"));
+        let (module, _, _) = self.symbols.module(text);
+        let mut source = tempfile::Builder::new()
+            .prefix("deps-")
+            .suffix(".asm")
+            .tempfile_in(dir)?;
+        source.write_all(module.as_bytes())?;
+        let path = source.into_temp_path();
+        let result = assembly_cache::assemble(&path, &obj, &obj.with_extension("log"), None)?;
+        path.close()?;
+        let assembly = files::digest_bytes(module.as_bytes());
+        ensure!(
+            result.success && result.cache.assembly_sha256 == assembly.sha256,
+            "Client dependency assembly failed for pack {index}"
+        );
+        let source_archive = archive_source(dir, index, module.as_bytes())?;
+        if let Some(shared) = &self.shared {
+            shared.share(&obj.with_extension("zip"));
+            shared.share(&obj);
+        }
+        let bytes = fs::read(obj)?;
+        refs.extend(state.add(&bytes, ids)?);
+        text.clear();
+        Ok(Pack {
+            members: std::mem::take(ids),
+            source_archive,
+            assembly,
+            object: files::digest_bytes(&bytes),
+        })
+    }
 }
 
 pub(super) fn build(
@@ -380,8 +395,12 @@ pub(super) fn build(
         game_executed: false,
     };
     let archives = ClassArchives::default();
-    let symbols = Symbols::new()?;
-    let mut index = 0;
+    let mut packs = Packs {
+        dir,
+        next: 0,
+        symbols: Symbols::new()?,
+        shared: super::client_storage::SharedFiles::for_code(dir),
+    };
     let mut imports = CallImports::default();
     loop {
         imports.observe(&refs);
@@ -398,10 +417,19 @@ pub(super) fn build(
             &mut init,
         )?;
         if needed.is_empty() {
-            let expansion = sites
+            let mut expansion = sites
                 .calls
                 .expand(session, imports.take(), graph.waves.len())?;
-            needed = expand_methods(&expansion, &mut seen, &mut classes, init)?;
+            needed = expand_methods(&expansion, &mut seen, &mut classes, &mut init)?;
+            // Keep completed direct and virtual batches stable when adding
+            // a protocol. Then follow all edges from its real initializer.
+            if needed.is_empty()
+                && let Some(owner) = sites.calls.records.owner(session)?
+                && !classes.contains(&owner)
+            {
+                expansion.record_owner = Some(owner);
+                needed = expand_methods(&expansion, &mut seen, &mut classes, init)?;
+            }
             graph.expansions.push(expansion);
         }
         if needed.is_empty() {
@@ -471,10 +499,8 @@ pub(super) fn build(
                         text.push('\n');
                         ids.insert(m.id);
                         if text.len() >= PACK_BYTES {
-                            wave.objects.push(publish(
-                                dir, index, &symbols, &mut text, &mut ids, &mut state, &mut refs,
-                            )?);
-                            index += 1;
+                            wave.objects
+                                .push(packs.publish(&mut text, &mut ids, &mut state, &mut refs)?);
                         }
                     }
                 }
@@ -483,10 +509,8 @@ pub(super) fn build(
             Ok(())
         })?;
         if !ids.is_empty() {
-            wave.objects.push(publish(
-                dir, index, &symbols, &mut text, &mut ids, &mut state, &mut refs,
-            )?);
-            index += 1;
+            wave.objects
+                .push(packs.publish(&mut text, &mut ids, &mut state, &mut refs)?);
         }
         ensure!(
             wave.methods.iter().map(|m| m.id).eq(needed.iter().copied()),
@@ -496,9 +520,55 @@ pub(super) fn build(
     }
     graph.unresolved = state.unresolved();
     session.verify_graph_inputs()?;
-    let path = dir.join("dependencies.json");
-    files::write_atomic(&path, &serde_json::to_vec(&graph)?)?;
-    Ok((files::digest(&path)?, state))
+    Ok((write_graph(dir, &graph)?, state))
+}
+
+// The expanded graph can be larger than all source archives combined.
+// Stream it into one archive so publication never needs a second JSON copy.
+fn write_graph(dir: &Path, graph: &Graph) -> Result<FileDigest> {
+    let path = dir.join("dependencies.zip");
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    {
+        let mut zip = ZipWriter::new(temp.as_file_mut());
+        zip.start_file(
+            "dependencies.json",
+            SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .compression_level(Some(1)),
+        )?;
+        let mut output = std::io::BufWriter::with_capacity(256 * 1024, &mut zip);
+        serde_json::to_writer(&mut output, graph)?;
+        output.flush()?;
+        drop(output);
+        zip.finish()?;
+    }
+    temp.persist(&path).map_err(|e| e.error)?;
+    files::digest(&path)
+}
+
+fn read_graph(dir: &Path, expected: &FileDigest) -> Result<Graph> {
+    let data = checked(&dir.join("dependencies.zip"), expected)?;
+    let mut zip = ZipArchive::new(Cursor::new(data))?;
+    ensure!(
+        zip.len() == 1,
+        "Unexpected dependency graph archive contents"
+    );
+    let file = zip.by_index(0)?;
+    let size = file.size();
+    ensure!(
+        file.is_file()
+            && file.name()? == "dependencies.json"
+            && size > 0
+            && size <= 2 * 1024 * 1024 * 1024,
+        "Invalid dependency graph member"
+    );
+    let mut bytes = Vec::new();
+    file.take(size + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == size,
+        "Different dependency graph length"
+    );
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 pub(super) fn checked(path: &Path, expected: &FileDigest) -> Result<Vec<u8>> {
@@ -522,7 +592,7 @@ pub(super) fn verify(
     requests: &[Request],
     expected: &FileDigest,
 ) -> Result<Summary> {
-    let graph: Graph = serde_json::from_slice(&checked(&dir.join("dependencies.json"), expected)?)?;
+    let graph = read_graph(dir, expected)?;
     let roots: Ids = requests.iter().map(|r| r.method_id).collect();
     ensure!(
         graph.key == key
@@ -776,14 +846,18 @@ mod tests {
         let plan = Expansion {
             targets: Ids::from([2, 3, 4]),
             concat_owner: Some(12),
+            record_owner: Some(13),
             ..Expansion::default()
         };
         let needed = expand_methods(&plan, &mut seen, &mut classes, |owner| {
-            assert_eq!(owner, 12);
-            Ok(Ids::from([1, 3, 5]))
+            Ok(match owner {
+                12 => Ids::from([1, 3, 5]),
+                13 => Ids::from([1, 5, 6]),
+                _ => panic!("unexpected bootstrap class"),
+            })
         })?;
-        assert_eq!(needed, Ids::from([3, 4, 5]));
-        assert_eq!(classes, Ids::from([8, 12]));
+        assert_eq!(needed, Ids::from([3, 4, 5, 6]));
+        assert_eq!(classes, Ids::from([8, 12, 13]));
         assert!(
             expand_methods(&plan, &mut seen, &mut classes, |_| panic!("duplicate init"))?
                 .is_empty()
@@ -833,6 +907,7 @@ mod tests {
                 imports: Names::from(["boom_batch_call_8_50_185".into()]),
                 targets: Ids::from([2, 4]),
                 concat_owner: None,
+                record_owner: None,
             }],
             initializers: BTreeMap::from([(8, Ids::from([3]))]),
             waves: vec![
@@ -859,12 +934,16 @@ mod tests {
             game_executed: false,
         };
         let check = |g: &Graph| -> Result<Summary> {
-            let bytes = serde_json::to_vec(g)?;
-            fs::write(dir.join("dependencies.json"), &bytes)?;
-            verify(dir, "key", "ir", &request, &files::digest_bytes(&bytes))
+            verify(dir, "key", "ir", &request, &write_graph(dir, g)?)
         };
         let result = check(&graph)?;
         assert_eq!((result.methods, result.link.unresolved().len()), (2, 3));
+        assert!(!dir.join("dependencies.json").exists());
+        let path = dir.join("dependencies.zip");
+        let digest = files::digest(&path)?;
+        fs::write(&path, b"truncated")?;
+        assert!(read_graph(dir, &digest).is_err());
+        assert!(read_graph(dir, &files::digest(&path)?).is_err());
         graph.expansions[0].after_waves = 1;
         assert!(check(&graph).is_err());
         graph.expansions[0].after_waves = 3;
@@ -900,6 +979,7 @@ mod tests {
             imports: Names::from(["boom_batch_call_8_51_182".into()]),
             targets: Ids::from([2, 5]),
             concat_owner: None,
+            record_owner: None,
         });
         assert_eq!(check(&graph)?.methods, 3);
         graph.expansions[1]

@@ -177,6 +177,14 @@ struct Manifest {
 // compiler, never from JSON. The executable's hash is part of the entry key.
 pub(super) fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>) -> Result<Group> {
     let mut units = vec![];
+    let shared = super::client_storage::SharedFiles::for_group(dir);
+    if let Some(s) = &shared {
+        s.share(&dir.join(if dir.ends_with("frames") {
+            "methods.json"
+        } else {
+            "index.zip"
+        }));
+    }
     for (id, source) in sources.into_iter().enumerate() {
         let asm = dir.join(format!("{id:04}.asm"));
         let obj = asm.with_extension("obj");
@@ -198,6 +206,10 @@ pub(super) fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>
             result.cache.assembly_sha256 == source.assembly.digest.sha256,
             "Metadata changed during assembly"
         );
+        if let Some(s) = &shared {
+            s.share(&asm);
+            s.share(&obj);
+        }
         units.push(Unit {
             assembly: source.assembly.digest,
             object: files::digest(&obj)?,
@@ -207,6 +219,10 @@ pub(super) fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>
 }
 
 impl Group {
+    pub(super) fn unit_count(&self) -> usize {
+        self.units.len()
+    }
+
     pub(super) fn objects(&self, dir: &Path, index: &str) -> Result<(Vec<u8>, Names, Names)> {
         let data = client_graph::checked(&dir.join(index), &self.index)?;
         let mut exports = Names::new();
@@ -354,6 +370,7 @@ pub(super) fn build(
 ) -> Result<(FileDigest, FileDigest)> {
     let mut needs = Needs::collect(&link.unresolved())?;
     needs.classes.extend(sites.calls.concat_owner(session)?);
+    needs.classes.extend(sites.calls.records.owner(session)?);
     let catalog = session.catalog();
     let mut work: Vec<_> = needs.classes.iter().copied().collect();
     while let Some(id) = work.pop() {
@@ -369,6 +386,7 @@ pub(super) fn build(
         }
     }
     let mut owners = needs.classes.clone();
+    owners.extend(sites.calls.records.callers());
     owners.extend(needs.constants.keys().copied());
     for node in &catalog.nodes {
         if node.method_ids.iter().any(|id| needs.traces.contains(id)) {
@@ -386,6 +404,10 @@ pub(super) fn build(
     let mut methods = vec![];
     session.visit_classes(&owners, &ClassArchives::default(), |class, original| {
         sites.calls.capture(class)?;
+        sites
+            .calls
+            .records
+            .capture(session, class, original, &mut needs.fields)?;
         let id = class.class_id;
         let emitted = |i: usize| link.defines(&format!("boom_m{}_body", class.methods[i].id));
         if needs.classes.contains(&id) {

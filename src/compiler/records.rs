@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub const MARKER: &str = "$$BoomRecord$";
 pub const METHOD: &str = "$apply";
 pub const BOOTSTRAP_OWNER: &str = "java/lang/runtime/ObjectMethods";
-const BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;";
+pub(super) const BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Plan {

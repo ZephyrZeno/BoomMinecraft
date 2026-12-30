@@ -7,6 +7,7 @@ use super::{
     batch_types::{Binding, VirtualCall},
     client_graph::{self, EntryTargets, LinkInputs},
     client_metadata::{Group, assemble},
+    client_records,
     original_replay::ReplaySession,
     translation_ir::Class,
 };
@@ -25,7 +26,7 @@ type Ids = BTreeSet<usize>;
 const PREFIX: &str = "boom_batch_call_";
 const WORKERS: usize = 2;
 
-fn label(owner: usize, cp: u16, opcode: u8) -> String {
+pub(super) fn label(owner: usize, cp: u16, opcode: u8) -> String {
     format!("{PREFIX}{owner}_{cp}_{opcode}")
 }
 
@@ -38,6 +39,7 @@ pub(super) struct Expansion {
     pub imports: Names,
     pub targets: Ids,
     pub concat_owner: Option<usize>,
+    pub record_owner: Option<usize>,
 }
 
 /// Record each adapter import in the first walk that referenced it. Method
@@ -65,6 +67,7 @@ impl CallImports {
 #[derive(Default)]
 pub(super) struct Calls {
     requests: Requests,
+    pub(super) records: client_records::Requests,
     visited_tables: BTreeSet<(usize, bool)>,
     concat: BTreeMap<usize, Vec<(Binding, String)>>,
 }
@@ -79,7 +82,9 @@ impl Calls {
                     && b.label == label(b.caller_class, b.constant, b.opcode),
                 "Different client call binding"
             );
-            if batch_concat::recognizes(b) {
+            if client_records::recognizes(b) {
+                self.records.add(b, sha);
+            } else if batch_concat::recognizes(b) {
                 // The recipe and bootstrap arguments live in the caller's
                 // original constant pool. Capture those on the metadata pass.
                 self.concat
@@ -158,6 +163,7 @@ impl Calls {
             imports,
             targets,
             concat_owner: self.concat_owner(session)?,
+            record_owner: None,
         })
     }
 
@@ -204,6 +210,7 @@ impl Calls {
             dispatch: assemble(&dir.join("dispatch"), d.index.digest, d.units)?,
             clones: assemble(&dir.join("array-clone"), a.index.digest, a.units)?,
             concat: assemble(&dir.join("string-concat"), c.index.digest, c.units)?,
+            records: self.records.build(session, shape, dir, link)?,
             unresolved: Names::new(),
             linked: false,
             game_executed: false,
@@ -223,6 +230,7 @@ struct Manifest {
     dispatch: Group,
     clones: Group,
     concat: Group,
+    records: Option<client_records::Manifest>,
     unresolved: Names,
     linked: bool,
     game_executed: bool,
@@ -253,7 +261,7 @@ struct Conversion {
     method: usize,
 }
 
-fn rows<T: serde::de::DeserializeOwned>(
+pub(super) fn rows<T: serde::de::DeserializeOwned>(
     zip: &mut ZipArchive<Cursor<Vec<u8>>>,
     name: &str,
     mut visit: impl FnMut(T) -> Result<()>,
@@ -478,6 +486,17 @@ impl Manifest {
                 &root_sites == expected,
                 "Entry dependency targets differ from assembled dispatch"
             );
+        }
+        if let Some(records) = &self.records {
+            provided += records.inspect(dir, link, &requested, &mut seen)?;
+        }
+        if let Some((_, _, expansions)) = entry {
+            for owner in expansions.iter().filter_map(|e| e.record_owner) {
+                ensure!(
+                    self.records.as_ref().is_some_and(|r| r.owner == owner),
+                    "Different record bootstrap class"
+                );
+            }
         }
         Ok(provided)
     }

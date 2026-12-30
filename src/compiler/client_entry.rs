@@ -244,7 +244,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v8",
+            "client-entry-graph-v10",
             &root,
             entry,
             &store.identity,
@@ -421,7 +421,7 @@ mod tests {
             ir_identity: "ir".into(),
             class_sha256: "class".into(),
             report: artifact("report.json")?,
-            dependencies: artifact("dependencies.json")?,
+            dependencies: artifact("dependencies.zip")?,
             natives: artifact("natives.json")?,
             metadata: artifact("metadata.json")?,
             calls: artifact("calls.json")?,
