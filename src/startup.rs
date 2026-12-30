@@ -253,8 +253,8 @@ fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result
         &root.join(".boom/locks/client.json"),
     )?;
     let graphics_status = if plan.graphics_preparation.missing_requirements.is_empty() {
-        if let Some(input) = plan.relocated.take() {
-            plan.graphics_preparation.client_lock = publish_client_lock(root, &input)?;
+        if let Some(input) = plan.relocated.as_ref() {
+            plan.graphics_preparation.client_lock = publish_client_lock(root, input)?;
         }
         let receipt = graphics_startup::prepare(&plan.graphics_preparation)?;
         format!(
@@ -267,12 +267,31 @@ fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result
             plan.graphics_preparation.missing_requirements.join("；")
         )
     };
+    let entry_status = if let Some(entry) = &plan.verified_client_jar_entry {
+        let input = match plan.relocated.take() {
+            Some(input) => input,
+            None => InputLock::read(&plan.graphics_preparation.client_lock)?,
+        };
+        match crate::compiler::client_entry::prepare(root, &input, entry)? {
+            Some((count, hit)) => {
+                let action = if hit {
+                    "已核验并复用"
+                } else {
+                    "已生成"
+                };
+                format!("客户端 Main 类{action} {count} 个汇编目标文件，尚未链接。")
+            }
+            None => "客户端编译索引尚未准备。".to_owned(),
+        }
+    } else {
+        String::new()
+    };
     // Do not download gigabytes, claim partial DLLs are a game, or silently start
     // a JVM when the full assembly runtime/application linker is unavailable.
     // The player launch path remains closed until those implementations exist.
     if !plan.full_game_ready {
         bail!(
-            "当前开发构建尚不能启动完整 Minecraft 1.21.1。{graphics_status}缺少完整 String 转换与反射、动态类加载和通用数组执行、完整类链接与初始化、完整异常处理、GC 安全点与栈映射、标准库/JNI、图形音频和完整应用链接支持。启动检查已停止；没有切换到 JVM，也没有修改游戏存档。"
+            "当前开发构建尚不能启动完整 Minecraft 1.21.1。{entry_status}{graphics_status}缺少完整 String 转换与反射、动态类加载和通用数组执行、完整类链接与初始化、完整异常处理、GC 安全点与栈映射、标准库/JNI、图形音频和完整应用链接支持。启动检查已停止；没有切换到 JVM，也没有修改游戏存档。"
         );
     }
     bail!("No complete assembly game image is available")

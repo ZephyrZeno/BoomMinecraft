@@ -33,6 +33,7 @@ pub mod class_initialization;
 pub mod class_loaders;
 pub mod class_queries;
 pub mod classfile;
+pub(crate) mod client_entry;
 pub mod concat;
 pub mod constructor_entries;
 pub mod deferred_source;

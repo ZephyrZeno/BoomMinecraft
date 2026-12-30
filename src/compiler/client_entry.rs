@@ -1,0 +1,380 @@
+//! Prepare vanilla client entry objects during play. These objects still need
+//! the application linker, class initializers and the assembly runtime.
+use super::{
+    original_replay::{self, Request},
+    translation_ir::{Class, Store},
+};
+use crate::{
+    assembly_cache,
+    files::{self, FileDigest},
+    jdk,
+    jdk_classes::ClassInputs,
+    lock::InputLock,
+    startup::ClientJarEntry,
+    tools,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unit {
+    method_id: usize,
+    code_sha256: String,
+    assembly: FileDigest,
+    object: FileDigest,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    key: String,
+    generation: String,
+    class_sha256: String,
+    ir_identity: String,
+    report: FileDigest,
+    units: Vec<Unit>,
+    linked: bool,
+    game_executed: bool,
+}
+
+// Do not follow a pointer into another checkout. Older pointers may still
+// contain the previous drive letter. Keep only the local generation name.
+fn generation(root: &Path, pointer: &str, collection: &str) -> Result<PathBuf> {
+    let location = Path::new(pointer.trim());
+    let name = location
+        .file_name()
+        .context("Missing client generation name")?;
+    ensure!(
+        location
+            .parent()
+            .is_some_and(|p| p.ends_with(Path::new(".boom").join(collection)))
+            && !location
+                .components()
+                .any(|p| matches!(p, std::path::Component::ParentDir)),
+        "Unexpected client input location"
+    );
+    let dir = root.join(".boom").join(collection).join(name);
+    jdk::plain_chain(&dir)?;
+    Ok(dir)
+}
+
+fn requests(store: &Store, entry: &ClientJarEntry) -> Result<Vec<Request>> {
+    let mut matches = store
+        .shards
+        .iter()
+        .flat_map(|s| s.entries.iter().map(move |e| (s.id, e)))
+        .filter(|(_, e)| e.class_sha256 == entry.class_sha256);
+    let (shard, index) = matches
+        .next()
+        .context("Client Main missing from the locked IR")?;
+    ensure!(
+        matches.next().is_none() && index.class_diagnostic.is_none(),
+        "Ambiguous or unsupported client Main"
+    );
+    let mut classes = store.read_matching::<Class>(shard, |id| id == index.class_id)?;
+    let class = classes.pop().context("Client Main IR is missing")?;
+    ensure!(
+        classes.is_empty()
+            && class.name == entry.class.replace('.', "/")
+            && class.class_id == index.class_id
+            && class.origin.source_id == "client-game"
+            && class.origin.sha256 == entry.class_sha256
+            && class.diagnostic.is_none(),
+        "Different client class in symbolic IR"
+    );
+    let mut list = Vec::new();
+    for m in class.methods {
+        if m.access & 0x500 != 0 {
+            continue;
+        }
+        ensure!(
+            m.diagnostic.is_none() && m.body.is_some(),
+            "Incomplete client method IR"
+        );
+        list.push(Request {
+            class_id: class.class_id,
+            method_id: m.id,
+            class_sha256: entry.class_sha256.clone(),
+            code_sha256: m.code_sha256.context("Client method lacks original Code")?,
+            name: m.name,
+            descriptor: m.descriptor,
+        });
+    }
+    list.sort_by_key(|m| m.method_id);
+    ensure!(
+        !list.is_empty()
+            && list.windows(2).all(|w| w[0].method_id != w[1].method_id)
+            && list
+                .iter()
+                .filter(|m| m.name == entry.method
+                    && m.descriptor == entry.descriptor
+                    && m.code_sha256 == entry.bytecode_sha256)
+                .count()
+                == 1,
+        "Client main Code differs from its JAR"
+    );
+    Ok(list)
+}
+
+fn verify(cache: &Path, receipt: &Receipt, key: &str, requested: &[Request]) -> Result<()> {
+    ensure!(
+        !requested.is_empty()
+            && receipt.key == key
+            && !receipt.linked
+            && !receipt.game_executed
+            && receipt.class_sha256 == requested[0].class_sha256
+            && receipt.units.len() == requested.len(),
+        "Wrong cached client entry"
+    );
+    let directory = files::safe_join(cache, &receipt.generation)?;
+    ensure!(
+        directory.parent() == Some(cache) && receipt.generation.starts_with("entry-"),
+        "Invalid client generation"
+    );
+    let code = directory.join("code");
+    jdk::plain_chain(&code)?;
+    let check = |name: &str, expected: &FileDigest| -> Result<()> {
+        let path = code.join(name);
+        jdk::plain_chain(&path)?;
+        ensure!(
+            expected.size > 0 && files::digest(&path)? == *expected,
+            "Changed client entry artifact {name}"
+        );
+        Ok(())
+    };
+    check("report.json", &receipt.report)?;
+    for (u, r) in receipt.units.iter().zip(requested) {
+        ensure!(
+            u.method_id == r.method_id && u.code_sha256 == r.code_sha256,
+            "Wrong client entry method"
+        );
+        check(&format!("method-{}.asm", u.method_id), &u.assembly)?;
+        check(&format!("method-{}.obj", u.method_id), &u.object)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare(
+    root: &Path,
+    input: &InputLock,
+    entry: &ClientJarEntry,
+) -> Result<Option<(usize, bool)>> {
+    let root = files::absolute(root)?;
+    let ir_hint = root.join(".boom/latest-client-translation-ir.txt");
+    let jdk_hint = root.join(".boom/latest-client-jdk-classes.txt");
+    if !ir_hint.try_exists()? || !jdk_hint.try_exists()? {
+        return Ok(None);
+    }
+    let ir = generation(&root, &fs::read_to_string(ir_hint)?, "translation-ir")?;
+    let catalog =
+        generation(&root, &fs::read_to_string(jdk_hint)?, "jdk-classes")?.join("jdk-classes.json");
+    ensure!(
+        input.fingerprint == entry.input_fingerprint
+            && input.main_class == entry.class
+            && input.file("client-game")?.digest.sha256 == entry.jar_sha256,
+        "Different client input lock"
+    );
+    input.verify()?;
+    let store = Store::open(&ir, &input.fingerprint)?;
+    ensure!(
+        ClassInputs::read(&catalog, input)?.fingerprint() == store.jdk_fingerprint,
+        "Different client JDK"
+    );
+    let requested = requests(&store, entry)?;
+    let assembler = tools::msvc_command("ml64.exe")?;
+    let identity = || -> Result<String> {
+        Ok(files::digest_bytes(&serde_json::to_vec(&(
+            "client-entry-v1",
+            &root,
+            entry,
+            &store.identity,
+            files::digest(&std::env::current_exe()?)?,
+            files::digest(Path::new(assembler.get_program()))?,
+            files::digest(&catalog)?,
+            files::digest(&ir.join("summary.json"))?,
+            files::digest(&ir.join("shards.jsonl"))?,
+        ))?)
+        .sha256)
+    };
+    let key = identity()?;
+    let cache = root.join(".boom/cache/client-entry");
+    fs::create_dir_all(&cache)?;
+    jdk::plain_chain(&cache)?;
+    let path = cache.join(format!("{key}.json"));
+    if path.try_exists()? {
+        jdk::plain_chain(&path)?;
+        let receipt: Receipt = serde_json::from_slice(&fs::read(&path)?)?;
+        ensure!(
+            receipt.ir_identity == store.identity,
+            "Client entry cache belongs to a different IR"
+        );
+        store.verify_shards()?;
+        verify(&cache, &receipt, &key, &requested)?;
+        ensure!(
+            key == identity()?,
+            "Client inputs changed during cache verification"
+        );
+        return Ok(Some((requested.len(), true)));
+    }
+    let work = tempfile::Builder::new()
+        .prefix("entry-")
+        .tempdir_in(&cache)?;
+    let code = work.path().join("code");
+    let result = original_replay::replay(input, &catalog, &ir, &requested, &code, 2)?;
+    ensure!(
+        result.locked_original_inputs_rechecked
+            && result.nominal_ids_preserved
+            && result.ir_identity == store.identity
+            && result.methods.len() == requested.len()
+            && result.failed_methods == 0
+            && result.assembly_emitted == requested.len(),
+        "Client Main compilation incomplete: {:?}",
+        result
+            .methods
+            .iter()
+            .filter_map(|r| r.method.diagnostic.as_ref())
+            .collect::<Vec<_>>()
+    );
+    let mut units = Vec::new();
+    for (item, r) in result.methods.iter().zip(&requested) {
+        let asm = item.assembly.as_ref().context("Client assembly missing")?;
+        let src = code.join(format!("method-{}.asm", r.method_id));
+        let obj = src.with_extension("obj");
+        ensure!(
+            item.class_id == r.class_id
+                && item.class_sha256 == r.class_sha256
+                && item.method.id == r.method_id
+                && item.method.operand_verified
+                && item.method.assembly_emitted
+                && Path::new(&asm.path) == src
+                && files::digest(&src)? == asm.digest,
+            "Client method identity changed"
+        );
+        let run = assembly_cache::assemble(&src, &obj, &src.with_extension("log"), None)?;
+        ensure!(
+            run.success && run.cache.assembly_sha256 == asm.digest.sha256,
+            "Client MASM failed for {}",
+            r.method_id
+        );
+        units.push(Unit {
+            method_id: r.method_id,
+            code_sha256: r.code_sha256.clone(),
+            assembly: asm.digest.clone(),
+            object: files::digest(&obj)?,
+        });
+    }
+    let receipt = Receipt {
+        key: key.clone(),
+        generation: work
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        class_sha256: entry.class_sha256.clone(),
+        ir_identity: store.identity.clone(),
+        report: files::digest(&code.join("report.json"))?,
+        units,
+        linked: false,
+        game_executed: false,
+    };
+    verify(&cache, &receipt, &key, &requested)?;
+    ensure!(
+        key == identity()?,
+        "Client inputs changed during translation"
+    );
+    files::write_atomic(&path, &serde_json::to_vec_pretty(&receipt)?)?;
+    let _ = work.keep();
+    Ok(Some((requested.len(), false)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_generation_only_uses_the_named_local_collection() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let ir = root.join(".boom/translation-ir/client-data");
+        fs::create_dir_all(&ir)?;
+        assert_eq!(
+            generation(
+                root,
+                "moved/.boom/translation-ir/client-data\n",
+                "translation-ir"
+            )?,
+            ir
+        );
+        for value in [
+            "",
+            "other/client-data",
+            ".boom/jdk-classes/client-data",
+            "../.boom/translation-ir/client-data",
+        ] {
+            assert!(generation(root, value, "translation-ir").is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn entry_reuse_binds_request_artifacts_and_unlinked_status() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let code = temp.path().join("entry-first/code");
+        fs::create_dir_all(&code)?;
+        let artifact = |name: &str| -> Result<FileDigest> {
+            let file = code.join(name);
+            fs::write(&file, name.as_bytes())?;
+            files::digest(&file)
+        };
+        let method = Request {
+            class_id: 7,
+            method_id: 9,
+            class_sha256: "class".into(),
+            code_sha256: "code".into(),
+            name: "main".into(),
+            descriptor: "([Ljava/lang/String;)V".into(),
+        };
+        let mut receipt = Receipt {
+            key: "key".into(),
+            generation: "entry-first".into(),
+            ir_identity: "ir".into(),
+            class_sha256: "class".into(),
+            report: artifact("report.json")?,
+            units: vec![Unit {
+                method_id: 9,
+                code_sha256: "code".into(),
+                assembly: artifact("method-9.asm")?,
+                object: artifact("method-9.obj")?,
+            }],
+            linked: false,
+            game_executed: false,
+        };
+        let check = |r: &Receipt| verify(temp.path(), r, "key", std::slice::from_ref(&method));
+        check(&receipt)?;
+        receipt.linked = true;
+        assert!(check(&receipt).is_err());
+        receipt.linked = false;
+        receipt.game_executed = true;
+        assert!(check(&receipt).is_err());
+        receipt.game_executed = false;
+        receipt.units[0].method_id = 10;
+        assert!(check(&receipt).is_err());
+        receipt.units[0].method_id = 9;
+        receipt.generation = "entry-first/../entry-first".into();
+        assert!(check(&receipt).is_err());
+        receipt.generation = "entry-first".into();
+        for name in ["method-9.obj", "method-9.asm", "report.json"] {
+            fs::write(code.join(name), b"stale")?;
+            assert!(check(&receipt).is_err());
+            artifact(name)?;
+            check(&receipt)?;
+        }
+        Ok(())
+    }
+}

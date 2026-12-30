@@ -166,6 +166,39 @@ fn system_path(root: &Path, origin: &ClassOrigin, owners: &Packages) -> Result<P
     jdk::plain_chain(&path)?;
     Ok(path)
 }
+// Only a catalog stored inside this project may rebase a missing local module snapshot.
+// The catalog identity and snapshot digest are checked separately from their locations.
+fn local_snapshot(manifest: &Path, recorded: &Path) -> Result<PathBuf> {
+    if !recorded.is_absolute() || recorded.try_exists()? {
+        return Ok(recorded.to_owned());
+    }
+    let Some(root) = manifest.ancestors().nth(3) else {
+        return Ok(recorded.to_owned());
+    };
+    let Some(old) = recorded.ancestors().nth(4) else {
+        return Ok(recorded.to_owned());
+    };
+    if !root.ends_with(".boom")
+        || !old.ends_with(".boom")
+        || manifest.ancestors().nth(2) != Some(root.join("jdk-classes").as_path())
+        || !manifest.ends_with("jdk-classes.json")
+        || recorded.ancestors().nth(3) != Some(old.join("jdk-module-tests").as_path())
+        || !recorded.ends_with("snapshot/jdk-modules.json")
+    {
+        return Ok(recorded.to_owned());
+    }
+    let relative = recorded.strip_prefix(old)?;
+    ensure!(
+        relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Invalid module snapshot path"
+    );
+    let local = root.join(relative);
+    jdk::plain_chain(&local)?;
+    Ok(local)
+}
+
 impl SystemClasses {
     fn identity(&self) -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
@@ -187,7 +220,7 @@ impl SystemClasses {
             fs::metadata(manifest)?.len() <= 64 * 1024 * 1024,
             "Oversized system class manifest"
         );
-        let catalog: Self = serde_json::from_slice(&fs::read(manifest)?)?;
+        let mut catalog: Self = serde_json::from_slice(&fs::read(manifest)?)?;
         ensure!(
             catalog.schema == 1
                 && catalog.mode == "resolved_system_classes"
@@ -195,6 +228,7 @@ impl SystemClasses {
                 && catalog.fingerprint == catalog.identity()?,
             "System class catalog identity mismatch"
         );
+        catalog.module_snapshot.path = local_snapshot(manifest, &catalog.module_snapshot.path)?;
         ensure!(
             files::digest(&catalog.module_snapshot.path)? == catalog.module_snapshot.digest,
             "System module snapshot changed"
@@ -448,6 +482,30 @@ pub fn prepare(inputs: &InputLock, module_manifest: &Path, output: &Path) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_module_snapshot_can_only_move_with_its_catalog() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let old = temp
+            .path()
+            .join("before/.boom/jdk-module-tests/id/snapshot/jdk-modules.json");
+        let projected = temp
+            .path()
+            .join("after/.boom/jdk-module-tests/id/snapshot/jdk-modules.json");
+        let manifest = temp
+            .path()
+            .join("after/.boom/jdk-classes/id/jdk-classes.json");
+        fs::create_dir_all(projected.parent().unwrap())?;
+        fs::write(&projected, b"moved")?;
+        assert_eq!(local_snapshot(&manifest, &old)?, projected);
+        let external = temp.path().join("before/other/jdk-modules.json");
+        assert_eq!(local_snapshot(&manifest, &external)?, external);
+        assert_eq!(local_snapshot(&external, &old)?, old);
+        fs::create_dir_all(old.parent().unwrap())?;
+        fs::write(&old, b"old")?;
+        assert_eq!(local_snapshot(&manifest, &old)?, old);
+        Ok(())
+    }
+
     #[test]
     fn package_routing_preserves_defining_loader_and_blocks_classpath_fallback() {
         let packages = Packages::from([(

@@ -232,6 +232,11 @@ pub fn assemble(
     ensure!(object != log, "Object and assembler log paths must differ");
     let assembly = fs::read(&source)?;
     let mut command = tools::msvc_command("ml64.exe")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
     // ML supplies implicit command line switches. No hidden switch may change
     // the result without changing the recorded identity.
     command.env_remove("ML");
