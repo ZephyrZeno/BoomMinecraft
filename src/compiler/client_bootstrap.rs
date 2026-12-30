@@ -221,6 +221,7 @@ impl Services {
             .into_iter()
             .map(|s| s.owner)
             .chain(client_phase2::SUPPORT)
+            .chain([super::client_methods::OWNER])
         {
             wanted.insert(session.catalog().lookup("bootstrap", name)?);
         }
@@ -331,6 +332,7 @@ impl Services {
             .iter()
             .map(|s| s.owner)
             .chain(client_phase2::SUPPORT)
+            .chain([super::client_methods::OWNER])
             .collect();
         ensure!(
             keys.iter()
@@ -480,7 +482,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 125);
+        assert_eq!(specs.len(), 126);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

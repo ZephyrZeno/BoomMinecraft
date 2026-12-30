@@ -484,7 +484,7 @@ pub(super) fn build(
             }
         }
     }
-    // Include uncalled classes for InnerClasses flags and declared constructors.
+    // Include uncalled classes for InnerClasses flags, methods and constructors.
     // This expands the source scan, never the set of initialized classes.
     let owners: Ids = (0..catalog.nodes.len()).collect();
     let mut reflection = client_reflection::Sources::default();

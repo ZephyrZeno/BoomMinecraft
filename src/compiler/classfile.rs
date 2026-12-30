@@ -239,6 +239,8 @@ pub struct ReflectionMetadata {
     pub exceptions: Vec<String>,
     pub annotations: Vec<u8>,
     pub parameter_annotations: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotation_default: Vec<u8>,
     pub type_annotations: Vec<u8>,
     pub parameters: Vec<u8>,
 }
@@ -578,6 +580,7 @@ impl ClassFile {
                         | "Exceptions"
                         | "RuntimeVisibleAnnotations"
                         | "RuntimeVisibleParameterAnnotations"
+                        | "AnnotationDefault"
                         | "RuntimeVisibleTypeAnnotations"
                         | "MethodParameters"
                 ) {
@@ -606,6 +609,12 @@ impl ClassFile {
                         }
                         "RuntimeVisibleTypeAnnotations" => {
                             reflection.type_annotations = content.to_vec()
+                        }
+                        "AnnotationDefault" => {
+                            let mut r = Reader::new(content);
+                            annotation_value(&constants, &mut r, 0)?;
+                            r.finish()?;
+                            reflection.annotation_default = content.to_vec();
                         }
                         "MethodParameters" => reflection.parameters = content.to_vec(),
                         _ => unreachable!(),
@@ -1242,6 +1251,44 @@ mod tests {
         invalid[16] = 3; // Integer element cannot reference UTF8.
         assert!(annotation(&constants, &mut Reader::new(&invalid), 0).is_err());
     }
+    #[test]
+    fn annotation_method_keeps_one_complete_default_value() {
+        fn fixture(default: &[u8], count: u16) -> Vec<u8> {
+            let mut b = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65, 0, 9];
+            for text in [
+                "p/Annotation",
+                "java/lang/Object",
+                "value",
+                "()I",
+                "AnnotationDefault",
+            ] {
+                b.push(1);
+                b.extend((text.len() as u16).to_be_bytes());
+                b.extend(text.as_bytes());
+            }
+            b.extend([7, 0, 1, 7, 0, 2, 3, 0, 0, 0, 7]);
+            for v in [0x2601u16, 6, 7, 0, 0, 1, 0x401, 3, 4, count] {
+                b.extend(v.to_be_bytes());
+            }
+            for _ in 0..count {
+                b.extend(5u16.to_be_bytes());
+                b.extend((default.len() as u32).to_be_bytes());
+                b.extend(default);
+            }
+            b.extend([0, 0]);
+            b
+        }
+        let value = [b'I', 0, 8];
+        let class = ClassFile::parse(&fixture(&value, 1)).unwrap();
+        assert_eq!(
+            class.reflection_metadata(0).unwrap().annotation_default,
+            value
+        );
+        assert!(ClassFile::parse(&fixture(&value, 2)).is_err());
+        assert!(ClassFile::parse(&fixture(&[b'I', 0, 8, 0], 1)).is_err());
+        assert!(ClassFile::parse(&fixture(&[b'I', 0, 2], 1)).is_err());
+    }
+
     fn debug_fixture(bad_pc: bool, duplicate_source: bool) -> Vec<u8> {
         fn utf(b: &mut Vec<u8>, s: &str) {
             b.push(1);

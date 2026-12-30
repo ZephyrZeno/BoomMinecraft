@@ -67,8 +67,9 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 // three callbacks. Slots 7 and 8 hold the privileged frame slots. The remaining
 // callbacks describe thread dispatch, exit and wait paths (9..16), followed
 // by the String and IOException methods used for Windows file operations.
-// The last four slots are the exception constructors for Module natives.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 24] = [
+// Slots 20..24 are exception constructors for Module natives. Slot 24
+// constructs java.lang.reflect.Method from declared method metadata.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 25] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -157,6 +158,12 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 24] = [
         "<init>",
         "(Ljava/lang/String;)V",
         1,
+    ),
+    (
+        super::client_methods::OWNER,
+        "<init>",
+        super::client_methods::INIT,
+        0,
     ),
 ];
 

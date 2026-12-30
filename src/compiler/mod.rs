@@ -43,6 +43,7 @@ mod client_lambdas;
 mod client_loader;
 mod client_lookup;
 mod client_metadata;
+mod client_methods;
 mod client_modules;
 mod client_natives;
 mod client_phase2;

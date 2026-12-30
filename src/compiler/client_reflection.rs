@@ -12,7 +12,7 @@ use super::{
     client_calls,
     client_graph::LinkInputs,
     client_metadata::{self, Group},
-    client_natives,
+    client_methods, client_natives,
     original_replay::ReplaySession,
     symbolic::{JavaType, MethodType},
     translation_ir::Store,
@@ -37,7 +37,7 @@ const CTOR_INIT: &str =
     "(Ljava/lang/Class;[Ljava/lang/Class;[Ljava/lang/Class;IILjava/lang/String;[B[B)V";
 const WRAP_INIT: &str = "(Ljava/lang/Throwable;)V";
 const NEW: &str = "(Ljava/lang/reflect/Constructor;[Ljava/lang/Object;)Ljava/lang/Object;";
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 5] = [
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 6] = [
     (
         CLASS,
         "getDeclaredConstructors0",
@@ -67,6 +67,13 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 5] = [
         0x10a,
         0,
     ),
+    (
+        CLASS,
+        "getDeclaredMethods0",
+        "(Z)[Ljava/lang/reflect/Method;",
+        0x102,
+        0,
+    ),
 ];
 const BOXES: [&str; 8] = [
     "Boolean",
@@ -84,6 +91,7 @@ const PAGE: usize = 4096;
 pub(super) struct Sources {
     access: BTreeMap<usize, u32>,
     declarations: BTreeMap<(usize, usize), ReflectionMetadata>,
+    methods: client_methods::Attributes,
 }
 fn flags(raw: u16, inner: Option<u16>) -> u32 {
     u32::from(raw) | (u32::from(inner.unwrap_or(raw) & !0x20) << 16)
@@ -107,6 +115,9 @@ impl Sources {
                 );
                 self.declarations
                     .insert((id, slot), source.reflection_metadata(slot)?.clone());
+            } else if m.name != "<clinit>" {
+                self.methods
+                    .capture(id, slot, source.reflection_metadata(slot)?);
             }
         }
         Ok(())
@@ -143,6 +154,10 @@ struct Header {
     class_array: usize,
     constructor_array: usize,
     object_array: usize,
+    method: usize,
+    method_init: usize,
+    method_array: usize,
+    method_table: client_methods::Summary,
 }
 
 // Rows use 32-bit offsets into a byte-addressed, four-byte-aligned data area.
@@ -183,7 +198,12 @@ fn pack(e: &Entry, bytes: &mut Vec<u8>) -> Result<[u32; 8]> {
     Ok(words)
 }
 
-fn class_id_for_type(c: &Catalog, u: &Universe, loader: &str, t: &JavaType) -> Result<usize> {
+pub(super) fn class_id_for_type(
+    c: &Catalog,
+    u: &Universe,
+    loader: &str,
+    t: &JavaType,
+) -> Result<usize> {
     Ok(match t {
         JavaType::Object(n) => c.lookup(loader, n)?,
         JavaType::Array { .. } => u.array_id(c, loader, t)?,
@@ -205,7 +225,7 @@ fn class_id_for_type(c: &Catalog, u: &Universe, loader: &str, t: &JavaType) -> R
     })
 }
 
-fn words(out: &mut String, name: &str, values: &[u32]) -> Result<()> {
+pub(super) fn words(out: &mut String, name: &str, values: &[u32]) -> Result<()> {
     ensure!(!values.is_empty(), "Empty reflection table");
     writeln!(out, ".const\nALIGN 4\nPUBLIC {name}\n{name} LABEL DWORD")?;
     for chunk in values.chunks(12) {
@@ -288,7 +308,13 @@ fn runtime(session: &ReplaySession<'_>, h: &Header, methods: &[Method]) -> Resul
         include_str!("../../native/kernels/client_invoke_constructor.asm.inc"),
     ]
     .join("\n");
+    body.push('\n');
+    body.push_str(&client_methods::kernel());
     for (name, value) in [
+        ("METHOD_NATIVE", methods[5].method),
+        ("METHOD", h.method),
+        ("METHOD_INIT", h.method_init),
+        ("METHOD_ARRAY", h.method_array),
         ("NATIVE", methods[0].method),
         ("CONSTRUCTOR", h.constructor),
         ("INIT", h.constructor_init),
@@ -306,7 +332,8 @@ fn runtime(session: &ReplaySession<'_>, h: &Header, methods: &[Method]) -> Resul
         body = body.replace(&format!("@{name}@"), &value.to_string());
     }
     ensure!(!body.contains('@'), "Incomplete reflection kernel");
-    for (i, m) in methods.iter().enumerate().skip(1) {
+    for (i, m) in methods[1..5].iter().enumerate() {
+        let i = i + 1;
         if i == 2 {
             let id = m.method;
             writeln!(
@@ -342,6 +369,7 @@ fn runtime(session: &ReplaySession<'_>, h: &Header, methods: &[Method]) -> Resul
     for i in 0..h.rows.div_ceil(PAGE) {
         writeln!(body, " QWORD OFFSET boom_client_ctor_targets_{i}")?;
     }
+    h.method_table.directory(&mut body)?;
     Ok(body)
 }
 
@@ -401,7 +429,21 @@ impl Sources {
         let (wrapper, wrapper_init) = member(c, WRAPPER, "<init>", WRAP_INIT, 1)?;
         let array =
             |name: &str| u.array_id(c, "bootstrap", &JavaType::field(&format!("[L{name};"))?);
+        let flags = access_table(c, u, &self)?;
+        let (method, method_init) =
+            member(c, client_methods::OWNER, "<init>", client_methods::INIT, 0)?;
+        let omitted: BTreeSet<_> = types
+            .omitted_classes
+            .iter()
+            .chain(&types.omitted_arrays)
+            .copied()
+            .collect();
+        let (method_table, pages) = self.methods.pages(c, u, &omitted)?;
         let h = Header {
+            method,
+            method_init,
+            method_array: array(client_methods::OWNER)?,
+            method_table,
             classes: c.nodes.len(),
             capacity: types.type_capacity,
             rows: self.declarations.len(),
@@ -415,7 +457,6 @@ impl Sources {
             constructor_array: array(CONSTRUCTOR)?,
             object_array: array("java/lang/Object")?,
         };
-        let flags = access_table(c, u, &self)?;
         ensure!(
             h.capacity == flags.len() && h.rows > 0,
             "Missing constructor metadata"
@@ -434,12 +475,6 @@ impl Sources {
             }
             Ok(())
         })?;
-        let omitted: BTreeSet<_> = types
-            .omitted_classes
-            .iter()
-            .chain(&types.omitted_arrays)
-            .copied()
-            .collect();
         let mut entries = Vec::with_capacity(h.rows);
         let mut ranges = vec![0; h.classes + 1];
         let mut payload = Vec::new();
@@ -545,6 +580,7 @@ impl Sources {
                 false,
             )?);
         }
+        client_methods::write_pages(&symbols, &dir, pages, &mut units)?;
         client_metadata::assemble(&dir, index, units)
     }
 }
@@ -559,16 +595,29 @@ pub(super) fn verify(
 ) -> Result<()> {
     ensure!(z.len() == 3, "Unexpected reflection index");
     let h: Header = serde_json::from_reader(z.by_name("header.json")?)?;
+    let method_pages = h.method_table.verify(h.classes, defs, refs)?;
     ensure!(
         h.rows > 0
             && h.classes < h.capacity
             && h.capacity <= 0x100000
-            && units == 1 + h.rows.div_ceil(PAGE),
+            && units == 1 + h.rows.div_ceil(PAGE) + method_pages
+            && h.method_array >= h.classes
+            && h.method_array < h.capacity
+            && link.defines(&format!("boom_t{}", h.method_array))
+            && refs.contains(&format!("boom_t{}", h.method_array))
+            && link.defines(&format!("boom_m{}_body", h.method_init)),
         "Invalid reflection table sizes"
     );
     for (id, owner, method, desc, access) in [
         (h.constructor, CONSTRUCTOR, h.constructor_init, CTOR_INIT, 0),
         (h.wrapper, WRAPPER, h.wrapper_init, WRAP_INIT, 1),
+        (
+            h.method,
+            client_methods::OWNER,
+            h.method_init,
+            client_methods::INIT,
+            0,
+        ),
     ] {
         let source = client_natives::owner(store, id, owner)?;
         ensure!(
@@ -590,7 +639,7 @@ pub(super) fn verify(
             );
         }
     }
-    for page in 0..units - 1 {
+    for page in 0..h.rows.div_ceil(PAGE) {
         let name = format!("boom_client_ctor_targets_{page}");
         ensure!(
             defs.contains(&name) && refs.contains(&name),
@@ -636,7 +685,7 @@ pub(super) fn verify(
         }
         Ok(())
     })?;
-    expected.extend([h.constructor_init, h.wrapper_init]);
+    expected.extend([h.constructor_init, h.wrapper_init, h.method_init]);
     let mut imported = BTreeSet::new();
     for name in refs {
         if let Some(id) = super::client_graph::method(name)? {
@@ -645,7 +694,7 @@ pub(super) fn verify(
     }
     ensure!(
         count == h.rows && imported == expected,
-        "Changed constructor target inventory"
+        "Changed reflection target inventory"
     );
     Ok(())
 }
