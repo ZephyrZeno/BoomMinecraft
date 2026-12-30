@@ -1,7 +1,7 @@
 //! Prepare vanilla client entry objects during play. These objects still need
 //! the application linker, dynamic dispatch and the assembly runtime.
 use super::{
-    client_graph, client_metadata, client_natives,
+    client_calls, client_graph, client_metadata, client_natives,
     original_replay::{ReplaySession, Request},
     translation_ir::{Class, Store},
 };
@@ -41,6 +41,7 @@ struct Receipt {
     dependencies: FileDigest,
     natives: FileDigest,
     metadata: FileDigest,
+    calls: FileDigest,
     units: Vec<Unit>,
     linked: bool,
     game_executed: bool,
@@ -170,6 +171,7 @@ pub(crate) struct Prepared {
     pub natives: usize,
     pub vulkan: usize,
     pub remaining: usize,
+    pub calls: usize,
 }
 
 fn inspect(
@@ -190,8 +192,15 @@ fn inspect(
         &receipt.dependencies,
     )?;
     let natives = client_natives::verify(store, &code, key, &receipt.natives, &mut summary.link)?;
-    let (remaining, mirrors) =
-        client_metadata::verify(store, &code, key, &receipt.metadata, &mut summary.link)?;
+    let mirrors = client_metadata::verify(store, &code, key, &receipt.metadata, &mut summary.link)?;
+    let (remaining, calls) = client_calls::verify(
+        &code,
+        key,
+        &receipt.calls,
+        &mut summary.link,
+        requested[0].class_id,
+        &summary.entry_dispatch,
+    )?;
     Ok(Prepared {
         roots: requested.len(),
         hit,
@@ -199,6 +208,7 @@ fn inspect(
         natives: natives + mirrors,
         vulkan: summary.vulkan,
         remaining,
+        calls,
     })
 }
 
@@ -232,7 +242,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v5",
+            "client-entry-graph-v6",
             &root,
             entry,
             &store.identity,
@@ -285,7 +295,7 @@ pub(crate) fn prepare(
             .collect::<Vec<_>>()
     );
     let mut units = Vec::new();
-    let mut sites = client_metadata::ClassSites::default();
+    let mut sites = client_metadata::Sites::default();
     for (item, r) in result.methods.iter().zip(&requested) {
         let asm = item.assembly.as_ref().context("Client assembly missing")?;
         let src = code.join(format!("method-{}.asm", r.method_id));
@@ -324,12 +334,13 @@ pub(crate) fn prepare(
     )?;
     let natives = client_natives::build(&session, &code, &key)?;
     client_natives::verify(&store, &code, &key, &natives, &mut link)?;
-    let metadata = client_metadata::build(&session, &code, &key, &mut link, sites)?;
+    let (metadata, calls) = client_metadata::build(&session, &code, &key, &mut link, sites)?;
     drop(link);
     drop(session);
     let receipt = Receipt {
         dependencies,
         metadata,
+        calls,
         natives,
         key: key.clone(),
         generation: work
@@ -411,6 +422,7 @@ mod tests {
             dependencies: artifact("dependencies.json")?,
             natives: artifact("natives.json")?,
             metadata: artifact("metadata.json")?,
+            calls: artifact("calls.json")?,
             units: vec![Unit {
                 method_id: 9,
                 code_sha256: "code".into(),

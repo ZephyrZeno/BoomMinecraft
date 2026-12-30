@@ -50,6 +50,7 @@ fn needs_vulkan(owner: &str, name: &str) -> bool {
 const PACK_BYTES: usize = 4 << 20;
 type Names = BTreeSet<String>;
 type Ids = BTreeSet<usize>;
+pub(super) type EntryTargets = BTreeMap<String, Ids>;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +85,7 @@ struct Graph {
     key: String,
     ir_identity: String,
     roots: Ids,
+    entry_dispatch: EntryTargets,
     initializers: BTreeMap<usize, Ids>,
     waves: Vec<Wave>,
     unresolved: Names,
@@ -94,6 +96,7 @@ struct Graph {
 pub(crate) struct Summary {
     pub methods: usize,
     pub link: LinkInputs,
+    pub entry_dispatch: EntryTargets,
     pub vulkan: usize,
 }
 
@@ -174,6 +177,18 @@ impl LinkInputs {
         self.imports.extend(refs);
         Ok(())
     }
+    pub(super) fn native_methods(&self) -> Result<Ids> {
+        let mut methods = Ids::new();
+        for name in &self.defined {
+            if let Some(base) = name.strip_suffix("_native")
+                && let Some(id) = number(base, "boom_m")?
+                && self.defines(base)
+            {
+                methods.insert(id);
+            }
+        }
+        Ok(methods)
+    }
     pub(super) fn defines(&self, name: &str) -> bool {
         self.defined.contains(name)
     }
@@ -209,12 +224,16 @@ fn initializers(catalog: &Catalog, id: usize) -> Result<Ids> {
 
 fn frontier(
     refs: &Names,
+    dispatch: &EntryTargets,
     seen: &mut Ids,
     classes: &mut Ids,
     mut init: impl FnMut(usize) -> Result<Ids>,
 ) -> Result<Ids> {
     let mut needed = Ids::new();
     for name in refs {
+        if let Some(targets) = dispatch.get(name) {
+            needed.extend(targets);
+        }
         if let Some(id) = method(name)? {
             needed.insert(id);
         }
@@ -263,7 +282,7 @@ pub(super) fn build(
     key: &str,
     identity: &str,
     requests: &[Request],
-    sites: &mut super::client_metadata::ClassSites,
+    sites: &mut super::client_metadata::Sites,
 ) -> Result<(FileDigest, LinkInputs)> {
     let catalog = session.catalog();
     let owners = catalog
@@ -284,6 +303,7 @@ pub(super) fn build(
         key: key.into(),
         ir_identity: identity.into(),
         roots,
+        entry_dispatch: sites.calls.entry_targets(session, &refs)?,
         initializers: BTreeMap::new(),
         waves: vec![],
         unresolved: Names::new(),
@@ -294,11 +314,17 @@ pub(super) fn build(
     let symbols = Symbols::new()?;
     let mut index = 0;
     loop {
-        let needed = frontier(&refs, &mut seen, &mut classes, |cid| {
-            let ids = initializers(catalog, cid)?;
-            graph.initializers.insert(cid, ids.clone());
-            Ok(ids)
-        })?;
+        let needed = frontier(
+            &refs,
+            &graph.entry_dispatch,
+            &mut seen,
+            &mut classes,
+            |cid| {
+                let ids = initializers(catalog, cid)?;
+                graph.initializers.insert(cid, ids.clone());
+                Ok(ids)
+            },
+        )?;
         if needed.is_empty() {
             break;
         }
@@ -430,6 +456,13 @@ pub(super) fn verify(
     );
     let mut state = LinkInputs::roots(dir, &roots)?;
     let mut refs = state.unresolved();
+    ensure!(
+        graph
+            .entry_dispatch
+            .keys()
+            .all(|label| label.starts_with("boom_batch_call_") && refs.contains(label)),
+        "Foreign client entry dispatch request"
+    );
     let mut seen = roots;
     let mut classes = Ids::new();
     let mut index = 0;
@@ -443,7 +476,13 @@ pub(super) fn verify(
             .context("Missing class dependency")
     };
     for wave in &graph.waves {
-        let needed = frontier(&refs, &mut seen, &mut classes, lookup)?;
+        let needed = frontier(
+            &refs,
+            &graph.entry_dispatch,
+            &mut seen,
+            &mut classes,
+            lookup,
+        )?;
         ensure!(
             !needed.is_empty() && wave.methods.iter().map(|m| m.id).eq(needed.iter().copied()),
             "Unexpected client dependency requests"
@@ -485,7 +524,14 @@ pub(super) fn verify(
         ensure!(emitted.is_empty(), "Client dependency missing from objects");
     }
     ensure!(
-        frontier(&refs, &mut seen, &mut classes, lookup)?.is_empty()
+        frontier(
+            &refs,
+            &graph.entry_dispatch,
+            &mut seen,
+            &mut classes,
+            lookup
+        )?
+        .is_empty()
             && classes.len() == graph.initializers.len()
             && graph.unresolved == state.unresolved(),
         "Incomplete client dependency graph"
@@ -493,6 +539,7 @@ pub(super) fn verify(
     Ok(Summary {
         methods,
         link: state,
+        entry_dispatch: graph.entry_dispatch,
         vulkan,
     })
 }
@@ -602,17 +649,19 @@ mod tests {
         let names = refs.into_iter().map(String::from).collect();
         let mut seen = Ids::from([1]);
         let mut classes = Ids::new();
-        let required = frontier(&names, &mut seen, &mut classes, |id| {
+        let dispatch =
+            EntryTargets::from([("boom_batch_call_8_9_182".into(), Ids::from([1, 4, 30, 31]))]);
+        let required = frontier(&names, &dispatch, &mut seen, &mut classes, |id| {
             Ok(match id {
                 10 => Ids::from([5, 7]),
                 20 => Ids::from([8]),
                 _ => panic!("unexpected class state"),
             })
         })?;
-        assert_eq!(required, Ids::from([4, 5, 7, 8]));
+        assert_eq!(required, Ids::from([4, 5, 7, 8, 30, 31]));
         assert_eq!(classes, Ids::from([10, 20]));
         assert!(
-            frontier(&names, &mut seen, &mut classes, |_| panic!(
+            frontier(&names, &dispatch, &mut seen, &mut classes, |_| panic!(
                 "repeated initializer"
             ))?
             .is_empty()
@@ -661,6 +710,7 @@ mod tests {
             key: "key".into(),
             ir_identity: "ir".into(),
             roots: Ids::from([1]),
+            entry_dispatch: EntryTargets::new(),
             initializers: BTreeMap::from([(8, Ids::from([3]))]),
             waves: vec![
                 Wave {

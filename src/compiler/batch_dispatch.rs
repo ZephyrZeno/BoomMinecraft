@@ -53,6 +53,16 @@ pub(super) struct Requests {
     provided_natives: BTreeSet<usize>,
 }
 impl Requests {
+    pub(super) fn retain_call_imports(&mut self, names: &BTreeSet<String>) {
+        self.sites.retain(|s, _| names.contains(s));
+        self.array_clones.retain(|s, _| names.contains(s));
+        self.concat_sites.retain(|s, _| names.contains(s));
+        self.gaps.retain(|_, gap| {
+            gap.symbols.retain(|s| names.contains(s));
+            gap.examples.retain(|s, _| names.contains(s));
+            !gap.symbols.is_empty()
+        });
+    }
     pub(super) fn resolve_native_methods(&mut self, provided: &BTreeSet<usize>) {
         self.provided_natives.extend(provided);
         self.gaps.retain(|_, gap| {
@@ -233,13 +243,13 @@ impl Requests {
         Ok(())
     }
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub struct Row {
     pub receiver: usize,
     pub target: Option<usize>,
     pub error: u32,
 }
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 pub struct Table {
     pub id: usize,
     pub resolved_method: usize,
@@ -369,21 +379,26 @@ fn write_entry<T: Serialize>(
     }
     Ok(())
 }
-pub(super) fn generate(
-    catalog: &Catalog,
-    universe: &Universe,
-    layouts: &[Layout],
-    mut requests: Requests,
-    output: &Path,
-    assemble: bool,
-    workers: usize,
-) -> Result<Summary> {
+fn method_owners(catalog: &Catalog) -> Vec<(usize, usize)> {
     let mut owners = vec![(usize::MAX, usize::MAX); catalog.methods];
     for node in &catalog.nodes {
         for (index, &id) in node.method_ids.iter().enumerate() {
             owners[id] = (node.id, index);
         }
     }
+    owners
+}
+
+// Both the entry dependency walk and the emitted MASM tables must select
+// the same methods, including defaults, covariant arrays and access errors.
+fn plan_tables(
+    catalog: &Catalog,
+    universe: &Universe,
+    layouts: &[Layout],
+    requests: &Requests,
+    owners: &[(usize, usize)],
+    workers: usize,
+) -> Result<Vec<Table>> {
     // One inverted ancestry pass, rather than a whole-image scan per call site.
     let mut receivers = vec![vec![]; catalog.nodes.len()];
     for node in &catalog.nodes {
@@ -455,11 +470,71 @@ pub(super) fn generate(
             })
         },
     )?;
-    let mut tables = planned.results.into_iter().collect::<Result<Vec<_>>>()?;
-    let table_ids = ordered
+    planned.results.into_iter().collect()
+}
+
+impl Table {
+    pub(super) fn targets(&self) -> BTreeSet<usize> {
+        if self.diagnostic.is_some() {
+            return BTreeSet::new();
+        }
+        self.rows
+            .iter()
+            .filter_map(|r| r.target)
+            .chain(self.array_target)
+            .collect()
+    }
+}
+
+impl Requests {
+    pub(super) fn entry_targets(
+        &self,
+        catalog: &Catalog,
+        universe: &Universe,
+        layouts: &[Layout],
+        workers: usize,
+    ) -> Result<BTreeMap<String, BTreeSet<usize>>> {
+        if self.sites.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let tables = plan_tables(
+            catalog,
+            universe,
+            layouts,
+            self,
+            &method_owners(catalog),
+            workers,
+        )?;
+        let targets: BTreeMap<_, _> = tables
+            .iter()
+            .map(|t| ((t.resolved_method, t.interface), t.targets()))
+            .collect();
+        self.sites
+            .iter()
+            .map(|(label, site)| {
+                let methods = targets
+                    .get(&(site.resolved_method, site.dispatch.interface))
+                    .context("Missing entry selection table")?;
+                Ok((label.clone(), methods.clone()))
+            })
+            .collect()
+    }
+}
+
+pub(super) fn generate(
+    catalog: &Catalog,
+    universe: &Universe,
+    layouts: &[Layout],
+    mut requests: Requests,
+    output: &Path,
+    assemble: bool,
+    workers: usize,
+) -> Result<Summary> {
+    let owners = method_owners(catalog);
+    let mut tables = plan_tables(catalog, universe, layouts, &requests, &owners, workers)?;
+    let table_ids = tables
         .iter()
-        .enumerate()
-        .map(|(id, (key, _))| (*key, id))
+        .map(|t| ((t.resolved_method, t.interface), t.id))
         .collect::<BTreeMap<_, _>>();
     let mut bodies = AssemblyBodies::new(ASSEMBLY_BODY_BUDGET);
     let kernel = include_str!("../../native/kernels/batch_virtual_dispatch.inc");

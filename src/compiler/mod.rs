@@ -33,6 +33,7 @@ pub mod class_initialization;
 pub mod class_loaders;
 pub mod class_queries;
 pub mod classfile;
+mod client_calls;
 pub(crate) mod client_entry;
 mod client_graph;
 mod client_metadata;

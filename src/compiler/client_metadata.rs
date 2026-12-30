@@ -7,6 +7,7 @@ use super::{
     batch_compile::{AssemblyUnit, Symbols, write_unit},
     batch_frames, batch_literals, batch_metadata,
     batch_types::Binding,
+    client_calls,
     client_graph::{self, LinkInputs, number},
     client_natives, hierarchy, numeric,
     original_replay::ReplaySession,
@@ -31,8 +32,11 @@ type Names = BTreeSet<String>;
 const LITERAL: &str = "boom_batch_literal_load_";
 
 #[derive(Default)]
-pub(super) struct ClassSites(BTreeMap<String, batch_classes::Site>);
-impl ClassSites {
+pub(super) struct Sites {
+    literals: BTreeMap<String, batch_classes::Site>,
+    pub(super) calls: client_calls::Calls,
+}
+impl Sites {
     pub(super) fn add(&mut self, method: usize, sha: &str, bindings: &[Binding]) -> Result<()> {
         for b in bindings {
             if b.kind == "literal_resolution" && b.protocol.as_deref() == Some("java/lang/Class") {
@@ -41,10 +45,10 @@ impl ClassSites {
                         && b.label == format!("{LITERAL}{}_{}", b.caller_class, b.constant),
                     "Wrong Class literal binding"
                 );
-                batch_classes::record(&mut self.0, method, sha, b)?;
+                batch_classes::record(&mut self.literals, method, sha, b)?;
             }
         }
-        Ok(())
+        self.calls.add(method, sha, bindings)
     }
 }
 
@@ -88,7 +92,7 @@ struct Unit {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Group {
+pub(super) struct Group {
     index: FileDigest,
     units: Vec<Unit>,
 }
@@ -110,7 +114,7 @@ struct Manifest {
 
 // One layout for both generation and cache verification. Paths come from the
 // compiler, never from JSON. The executable's hash is part of the entry key.
-fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>) -> Result<Group> {
+pub(super) fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>) -> Result<Group> {
     let mut units = vec![];
     for (id, source) in sources.into_iter().enumerate() {
         let asm = dir.join(format!("{id:04}.asm"));
@@ -142,28 +146,39 @@ fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>) -> Result
 }
 
 impl Group {
-    fn verify(&self, dir: &Path, index: &str, link: &mut LinkInputs, natives: &Ids) -> Result<()> {
-        let mut expected: Names = natives
-            .iter()
-            .flat_map(|id| [format!("boom_m{id}"), format!("boom_m{id}_native")])
-            .collect();
-        client_graph::checked(&dir.join(index), &self.index)?;
-        ensure!(!self.units.is_empty(), "Empty client metadata group");
+    pub(super) fn objects(&self, dir: &Path, index: &str) -> Result<(Vec<u8>, Names, Names)> {
+        let data = client_graph::checked(&dir.join(index), &self.index)?;
+        let mut exports = Names::new();
+        let mut imports = Names::new();
         for (id, unit) in self.units.iter().enumerate() {
             let asm = dir.join(format!("{id:04}.asm"));
             client_graph::checked(&asm, &unit.assembly)?;
             let object = client_graph::checked(&asm.with_extension("obj"), &unit.object)?;
             let (defs, refs) = assembly_cache::coff_symbols(&object)?;
-            ensure!(!defs.is_empty(), "Empty client metadata object");
-            for name in &defs {
-                if client_graph::method(name.trim_end_matches("_native"))?.is_some() {
-                    ensure!(expected.remove(name), "Unexpected metadata method {name}");
-                }
+            ensure!(
+                !defs.is_empty() && exports.is_disjoint(&defs),
+                "Empty or duplicate client object"
+            );
+            exports.extend(defs);
+            imports.extend(refs);
+        }
+        Ok((data, exports, imports))
+    }
+
+    fn verify(&self, dir: &Path, index: &str, link: &mut LinkInputs, natives: &Ids) -> Result<()> {
+        let mut expected: Names = natives
+            .iter()
+            .flat_map(|id| [format!("boom_m{id}"), format!("boom_m{id}_native")])
+            .collect();
+        ensure!(!self.units.is_empty(), "Empty client metadata group");
+        let (_, defs, refs) = self.objects(dir, index)?;
+        for name in &defs {
+            if client_graph::method(name.trim_end_matches("_native"))?.is_some() {
+                ensure!(expected.remove(name), "Unexpected metadata method {name}");
             }
-            link.extend(defs, refs)?;
         }
         ensure!(expected.is_empty(), "Missing metadata native methods");
-        Ok(())
+        link.extend(defs, refs)
     }
 }
 
@@ -208,7 +223,7 @@ pub(super) fn verify(
     key: &str,
     digest: &FileDigest,
     link: &mut LinkInputs,
-) -> Result<(usize, usize)> {
+) -> Result<usize> {
     let data = client_graph::checked(&dir.join("metadata.json"), digest)?;
     let report: Manifest = serde_json::from_slice(&data)?;
     ensure!(
@@ -246,7 +261,7 @@ pub(super) fn verify(
         remaining == report.unresolved,
         "Different client metadata imports"
     );
-    Ok((remaining.len(), provided))
+    Ok(provided)
 }
 
 pub(super) fn build(
@@ -254,8 +269,8 @@ pub(super) fn build(
     dir: &Path,
     key: &str,
     link: &mut LinkInputs,
-    mut sites: ClassSites,
-) -> Result<FileDigest> {
+    mut sites: Sites,
+) -> Result<(FileDigest, FileDigest)> {
     let mut needs = Needs::collect(&link.unresolved())?;
     let catalog = session.catalog();
     let mut work: Vec<_> = needs.classes.iter().copied().collect();
@@ -288,6 +303,7 @@ pub(super) fn build(
     let mut literals = vec![];
     let mut methods = vec![];
     session.visit_classes(&owners, &ClassArchives::default(), |class, original| {
+        sites.calls.capture(class)?;
         let id = class.class_id;
         let emitted = |i: usize| link.defines(&format!("boom_m{}_body", class.methods[i].id));
         if needs.classes.contains(&id) {
@@ -310,7 +326,7 @@ pub(super) fn build(
                     Some(Constant::Class(name)) => {
                         let label = format!("{LITERAL}{id}_{cp}");
                         let site = sites
-                            .0
+                            .literals
                             .remove(&label)
                             .context("Missing source Class literal call")?;
                         let loader = &class.origin.loader;
@@ -395,6 +411,7 @@ pub(super) fn build(
         classes.index.digest,
         classes.units,
     )?;
+    let string_layout = strings.source_layout;
     let strings = assemble(
         &dir.join("string-literals"),
         strings.index.digest,
@@ -433,10 +450,11 @@ pub(super) fn build(
         game_executed: false,
     };
     report.unresolved = report.inspect(dir, link, &natives)?;
+    let calls = sites.calls.build(session, &string_layout, dir, key, link)?;
     session.verify_graph_inputs()?;
     let path = dir.join("metadata.json");
     files::write_atomic(&path, &serde_json::to_vec(&report)?)?;
-    files::digest(&path)
+    Ok((files::digest(&path)?, calls))
 }
 
 #[cfg(test)]
@@ -484,9 +502,9 @@ mod tests {
             "descriptor":"Ljava/lang/Class;", "implemented": false, "resolved_method":null,
             "protocol":"java/lang/Class", "literal_type":12
         }))?;
-        let mut sites = ClassSites::default();
+        let mut sites = Sites::default();
         sites.add(7, "sha", std::slice::from_ref(&binding))?;
-        assert_eq!(sites.0[&binding.label].type_id, 12);
+        assert_eq!(sites.literals[&binding.label].type_id, 12);
         assert!(sites.add(8, "sha", std::slice::from_ref(&binding)).is_err());
         binding.literal_type = Some(14);
         assert!(sites.add(7, "sha", std::slice::from_ref(&binding)).is_err());

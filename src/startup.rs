@@ -281,8 +281,8 @@ fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result
                     "已生成"
                 };
                 format!(
-                    "客户端 Main 类{action} {count} 个汇编目标文件，另有 {} 个依赖方法已汇编，{} 个原生方法有汇编适配入口。{} 个方法需要 Vulkan 适配，{} 个外部符号待解析。尚未链接。",
-                    deps.methods, deps.natives, deps.vulkan, deps.remaining
+                    "客户端 Main 类{action} {count} 个汇编目标文件，另有 {} 个依赖方法已汇编，{} 个原生方法和 {} 个调用入口已生成汇编适配。{} 个方法需要 Vulkan 适配，{} 个外部符号待解析。尚未链接。",
+                    deps.methods, deps.natives, deps.calls, deps.vulkan, deps.remaining
                 )
             }
             None => "客户端编译索引尚未准备。".to_owned(),
