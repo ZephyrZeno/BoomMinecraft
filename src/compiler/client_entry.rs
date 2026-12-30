@@ -244,7 +244,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v10",
+            "client-entry-graph-v11",
             &root,
             entry,
             &store.identity,
@@ -280,7 +280,7 @@ pub(crate) fn prepare(
         .prefix("entry-")
         .tempdir_in(&cache)?;
     let code = work.path().join("code");
-    let mut session = ReplaySession::open(input, &catalog, &ir, 2)?;
+    let mut session = ReplaySession::open_client(input, &catalog, &ir, 2)?;
     let result = session.compile(&requested, &code)?;
     ensure!(
         result.locked_original_inputs_rechecked

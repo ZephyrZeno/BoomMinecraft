@@ -6,6 +6,7 @@ use super::{
     batch_literals::StringShape,
     batch_types::{Binding, VirtualCall},
     client_graph::{self, EntryTargets, LinkInputs},
+    client_lambdas,
     client_metadata::{Group, assemble},
     client_records,
     original_replay::ReplaySession,
@@ -40,6 +41,8 @@ pub(super) struct Expansion {
     pub targets: Ids,
     pub concat_owner: Option<usize>,
     pub record_owner: Option<usize>,
+    #[serde(default)]
+    pub lambdas: Vec<client_lambdas::Entry>,
 }
 
 /// Record each adapter import in the first walk that referenced it. Method
@@ -68,6 +71,7 @@ impl CallImports {
 pub(super) struct Calls {
     requests: Requests,
     pub(super) records: client_records::Requests,
+    pub(super) lambdas: client_lambdas::Requests,
     visited_tables: BTreeSet<(usize, bool)>,
     concat: BTreeMap<usize, Vec<(Binding, String)>>,
 }
@@ -82,7 +86,9 @@ impl Calls {
                     && b.label == label(b.caller_class, b.constant, b.opcode),
                 "Different client call binding"
             );
-            if client_records::recognizes(b) {
+            if client_lambdas::recognizes(b) {
+                self.lambdas.add(b, sha)?;
+            } else if client_records::recognizes(b) {
                 self.records.add(b, sha);
             } else if batch_concat::recognizes(b) {
                 // The recipe and bootstrap arguments live in the caller's
@@ -159,6 +165,7 @@ impl Calls {
             WORKERS,
         )?;
         Ok(Expansion {
+            lambdas: self.lambdas.selected(session, &imports),
             after_waves,
             imports,
             targets,
@@ -211,6 +218,7 @@ impl Calls {
             clones: assemble(&dir.join("array-clone"), a.index.digest, a.units)?,
             concat: assemble(&dir.join("string-concat"), c.index.digest, c.units)?,
             records: self.records.build(session, shape, dir, link)?,
+            lambdas: self.lambdas.build(session, dir, link)?,
             unresolved: Names::new(),
             linked: false,
             game_executed: false,
@@ -231,6 +239,7 @@ struct Manifest {
     clones: Group,
     concat: Group,
     records: Option<client_records::Manifest>,
+    lambdas: Option<client_lambdas::Manifest>,
     unresolved: Names,
     linked: bool,
     game_executed: bool,
@@ -485,6 +494,15 @@ impl Manifest {
             ensure!(
                 &root_sites == expected,
                 "Entry dependency targets differ from assembled dispatch"
+            );
+        }
+        if let Some(lambdas) = &self.lambdas {
+            provided +=
+                lambdas.inspect(dir, link, &requested, &mut seen, entry.map(|(_, _, xs)| xs))?;
+        } else if let Some((_, _, xs)) = entry {
+            ensure!(
+                xs.iter().all(|x| x.lambdas.is_empty()),
+                "Missing lambda adapters"
             );
         }
         if let Some(records) = &self.records {

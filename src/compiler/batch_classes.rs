@@ -221,6 +221,40 @@ fn bootstrap_unnamed_slot(keys: &mut Vec<(String, Option<String>)>) -> usize {
     id
 }
 
+// Class mirrors of AOT lambdas share their caller's defining module.
+// Only templates whose host still matches the catalog can claim its identity.
+fn module_source(catalog: &Catalog, id: usize) -> Result<&str> {
+    let n = &catalog.nodes[id];
+    let Some(g) = n.origin.generated.as_deref() else {
+        return Ok(&n.origin.source_id);
+    };
+    let host = catalog
+        .find(&g.host_loader, &g.host_class)
+        .context("Missing host of generated Class")?;
+    let owner = &catalog.nodes[host];
+    ensure!(
+        host < id
+            && n.origin.source_id == "boom:lambda-v1"
+            && n.access == 0x1030
+            && g.generator == "boom-lambda"
+            && g.abi == 1
+            && g.site != 0
+            && g.host_loader == n.key.loader
+            && g.host_loader == owner.key.loader
+            && g.host_source_id == owner.origin.source_id
+            && g.host_sha256 == owner.origin.sha256
+            && owner.origin.generated.is_none()
+            && n.key.name == format!("{}{}{:04x}", owner.key.name, super::lambdas::MARKER, g.site),
+        "Invalid generated Class provenance"
+    );
+    Ok(&owner.origin.source_id)
+}
+
+// java_classes.asm Row48: early java.base mirror and Class.isHidden.
+fn mirror_flags(loader: usize, module: usize, hidden: bool) -> u32 {
+    u32::from(loader == 0 && module == 0) | (u32::from(hidden) << 1)
+}
+
 pub(super) fn generate(
     catalog: &Catalog,
     layouts: &[Layout],
@@ -305,10 +339,10 @@ pub(super) fn generate(
         .collect();
     let mut module_keys = BTreeSet::new();
     for ty in types.values().filter(|t| matches!(t.kind, 1 | 2)) {
-        let n = &catalog.nodes[ty.id];
+        let source = module_source(catalog, ty.id)?;
         module_keys.insert((
             ty.defining_loader.clone(),
-            n.origin.source_id.strip_prefix("jdk:").map(str::to_string),
+            source.strip_prefix("jdk:").map(str::to_string),
         ));
     }
     let base = ("bootstrap".to_string(), Some("java.base".to_string()));
@@ -338,13 +372,10 @@ pub(super) fn generate(
             (0, 0, 0, None)
         } else {
             let n = &catalog.nodes[t.id];
-            ensure!(
-                n.origin.generated.is_none(),
-                "Hidden/generated Class metadata requires its own generation contract"
-            );
+            let source = module_source(catalog, t.id)?;
             let module = module_ids[&(
                 t.defining_loader.clone(),
-                n.origin.source_id.strip_prefix("jdk:").map(str::to_string),
+                source.strip_prefix("jdk:").map(str::to_string),
             )];
             (
                 module,
@@ -361,7 +392,11 @@ pub(super) fn generate(
                 superclass,
                 loader,
                 module,
-                flags: u32::from(loader == 0 && module == 0),
+                flags: mirror_flags(
+                    loader,
+                    module,
+                    t.kind != 0 && catalog.nodes[t.id].origin.generated.is_some(),
+                ),
                 raw_access: access,
                 major,
             },
@@ -390,7 +425,7 @@ pub(super) fn generate(
                 superclass: Some(catalog.root_object()?),
                 loader,
                 module,
-                flags: u32::from(loader == 0 && module == 0),
+                flags: mirror_flags(loader, module, false),
                 raw_access: 0,
                 major: 0,
             },
@@ -568,6 +603,14 @@ pub(super) fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_mirrors_keep_the_host_bootstrap_policy() {
+        assert_eq!(mirror_flags(0, 0, true), 3);
+        assert_eq!(mirror_flags(0, 0, false), 1);
+        assert_eq!(mirror_flags(0, 1, true), 2);
+        assert_eq!(mirror_flags(1, 1, true), 2);
+        assert_eq!(mirror_flags(1, 1, false), 0);
+    }
     #[test]
     fn bootstrap_unnamed_key_keeps_existing_ids_and_is_unique() {
         let original = vec![

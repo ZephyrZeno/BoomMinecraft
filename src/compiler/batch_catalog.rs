@@ -40,7 +40,7 @@ pub struct Header {
     pub constants: TypeMentions,
 }
 #[derive(Debug, Default)]
-pub struct TypeMentions(pub Vec<String>);
+pub struct TypeMentions(pub Vec<String>, pub bool);
 impl<'de> Deserialize<'de> for TypeMentions {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
@@ -50,7 +50,16 @@ impl<'de> Deserialize<'de> for TypeMentions {
         struct Descriptor {
             descriptor: String,
         }
-        struct Mention(Option<String>);
+        #[derive(Deserialize)]
+        struct Bootstrap {
+            owner: String,
+        }
+        #[derive(Deserialize)]
+        struct InvokeDynamic {
+            descriptor: String,
+            bootstrap: Bootstrap,
+        }
+        struct Mention(Option<String>, bool);
         impl<'de> Deserialize<'de> for Mention {
             fn deserialize<D: serde::Deserializer<'de>>(
                 deserializer: D,
@@ -66,8 +75,9 @@ impl<'de> Deserialize<'de> for TypeMentions {
                         mut map: A,
                     ) -> std::result::Result<Mention, A::Error> {
                         let Some(kind) = map.next_key::<String>()? else {
-                            return Ok(Mention(None));
+                            return Ok(Mention(None, false));
                         };
+                        let mut lambda = false;
                         let value = match kind.as_str() {
                             "Class" => {
                                 let name = map.next_value::<String>()?;
@@ -77,7 +87,13 @@ impl<'de> Deserialize<'de> for TypeMentions {
                                     format!("L{name};")
                                 })
                             }
-                            "Field" | "Method" | "Handle" | "Dynamic" | "InvokeDynamic" => {
+                            "InvokeDynamic" => {
+                                let site = map.next_value::<InvokeDynamic>()?;
+                                lambda =
+                                    site.bootstrap.owner == "java/lang/invoke/LambdaMetafactory";
+                                Some(site.descriptor)
+                            }
+                            "Field" | "Method" | "Handle" | "Dynamic" => {
                                 Some(map.next_value::<Descriptor>()?.descriptor)
                             }
                             "MethodType" => Some(map.next_value::<String>()?),
@@ -87,7 +103,7 @@ impl<'de> Deserialize<'de> for TypeMentions {
                             }
                         };
                         ensure_empty(&mut map)?;
-                        Ok(Mention(value))
+                        Ok(Mention(value, lambda))
                     }
                 }
                 deserializer.deserialize_map(Value)
@@ -111,12 +127,15 @@ impl<'de> Deserialize<'de> for TypeMentions {
                 mut map: A,
             ) -> std::result::Result<TypeMentions, A::Error> {
                 let mut values = BTreeSet::new();
+                let mut lambda = false;
                 while map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                    if let Some(value) = map.next_value::<Mention>()?.0 {
+                    let mention = map.next_value::<Mention>()?;
+                    lambda |= mention.1;
+                    if let Some(value) = mention.0 {
                         values.insert(value);
                     }
                 }
-                Ok(TypeMentions(values.into_iter().collect()))
+                Ok(TypeMentions(values.into_iter().collect(), lambda))
             }
         }
         deserializer.deserialize_map(Constants)
@@ -375,6 +394,98 @@ impl Catalog {
         }
         Ok(catalog)
     }
+    // Only accepted client metafactory templates may extend this catalog.
+    // Their methods are appended in (source class, constant pool index) order.
+    pub(super) fn append_lambda(
+        &mut self,
+        class: &translation_ir::Class,
+        host: usize,
+        interface: usize,
+    ) -> Result<()> {
+        let id = self.nodes.len();
+        let root = self.root_object()?;
+        let owner = &self.nodes[host];
+        let origin = class
+            .origin
+            .generated
+            .as_ref()
+            .context("Lambda provenance required")?;
+        let key = ClassKey {
+            loader: class.origin.loader.clone(),
+            name: class.name.clone(),
+        };
+        ensure!(
+            id < 100_000
+                && self.methods + class.methods.len() <= 1_000_000
+                && class.class_id == id
+                && key.loader == owner.key.loader
+                && class.origin.source_id == "boom:lambda-v1"
+                && origin.generator == "boom-lambda"
+                && origin.host_sha256 == owner.origin.sha256
+                && origin.host_class == owner.key.name
+                && !self.index.contains_key(&key)
+                && class.superclass == "java/lang/Object"
+                && class.access == 0x1030
+                && class.interfaces == [self.nodes[interface].key.name.as_str()]
+                && self.nodes[interface].access & 0x200 != 0
+                && class
+                    .methods
+                    .iter()
+                    .enumerate()
+                    .all(|(i, m)| m.id == self.methods + i && m.diagnostic.is_none()),
+            "Invalid synthetic lambda class identity"
+        );
+        let mut ancestors = self.ancestors(interface)?.clone();
+        ancestors.extend([id, root]);
+        let node = Node {
+            id,
+            key: key.clone(),
+            origin: class.origin.clone(),
+            access: class.access,
+            superclass: Some(root),
+            interfaces: vec![interface],
+            fields: class
+                .fields
+                .iter()
+                .map(|f| Field {
+                    name: f.name.clone(),
+                    descriptor: f.descriptor.clone(),
+                    access: f.access,
+                    constant_value: f.constant_value,
+                })
+                .collect(),
+            methods: class
+                .methods
+                .iter()
+                .map(|m| Method {
+                    name: m.name.clone(),
+                    descriptor: m.descriptor.clone(),
+                    access: m.access,
+                    code: None,
+                    line_numbers: vec![],
+                    runtime_visible_annotations: vec![],
+                })
+                .collect(),
+            method_ids: class.methods.iter().map(|m| m.id).collect(),
+            nest_host: None,
+            nest_members: None,
+            hierarchy_error: None,
+        };
+        for d in class
+            .fields
+            .iter()
+            .map(|f| &f.descriptor)
+            .chain(class.methods.iter().map(|m| &m.descriptor))
+        {
+            self.type_mentions.push((key.loader.clone(), d.clone()));
+        }
+        self.methods += node.method_ids.len();
+        self.index.insert(key, id);
+        self.ancestors.push(ancestors);
+        self.nodes.push(node);
+        Ok(())
+    }
+
     pub(super) fn missing_supertype(&self, id: usize) -> Option<&MissingSupertype> {
         self.missing_supertypes.get(&id)
     }

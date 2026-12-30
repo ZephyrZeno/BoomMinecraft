@@ -368,7 +368,11 @@ pub(super) fn build(
     link: &mut LinkInputs,
     mut sites: Sites,
 ) -> Result<(FileDigest, FileDigest)> {
-    let mut needs = Needs::collect(&link.unresolved())?;
+    let imports = link.unresolved();
+    let mut needs = Needs::collect(&imports)?;
+    needs
+        .classes
+        .extend(sites.calls.lambdas.owners(session, &imports));
     needs.classes.extend(sites.calls.concat_owner(session)?);
     needs.classes.extend(sites.calls.records.owner(session)?);
     let catalog = session.catalog();

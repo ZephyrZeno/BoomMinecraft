@@ -202,6 +202,7 @@ pub struct ReplaySession<'a> {
     symbols: Symbols,
     base: jdk_classes::ClassInputs,
     started: bool,
+    pub(super) lambdas: super::client_lambdas::Pool,
 }
 
 impl<'a> ReplaySession<'a> {
@@ -210,6 +211,25 @@ impl<'a> ReplaySession<'a> {
         jdk_path: &'a Path,
         ir_path: &Path,
         workers: usize,
+    ) -> Result<Self> {
+        Self::open_for(inputs, jdk_path, ir_path, workers, false)
+    }
+
+    pub(super) fn open_client(
+        inputs: &'a InputLock,
+        jdk_path: &'a Path,
+        ir_path: &Path,
+        workers: usize,
+    ) -> Result<Self> {
+        Self::open_for(inputs, jdk_path, ir_path, workers, true)
+    }
+
+    fn open_for(
+        inputs: &'a InputLock,
+        jdk_path: &'a Path,
+        ir_path: &Path,
+        workers: usize,
+        client: bool,
     ) -> Result<Self> {
         ensure!(
             (1..=64).contains(&workers),
@@ -223,7 +243,7 @@ impl<'a> ReplaySession<'a> {
             store.jdk_fingerprint == base.fingerprint(),
             "Locked IR JDK identity differs"
         );
-        let headers = parallel::ordered_map(&store.shards, workers, |index, _| {
+        let headers: Vec<Header> = parallel::ordered_map(&store.shards, workers, |index, _| {
             store.read_shard::<Header>(index)
         })?
         .results
@@ -232,6 +252,11 @@ impl<'a> ReplaySession<'a> {
         .into_iter()
         .flatten()
         .collect();
+        let candidates = headers
+            .iter()
+            .filter(|h| client && h.constants.1)
+            .map(|h| h.class_id)
+            .collect::<BTreeSet<_>>();
         let catalog = Catalog::with_packages(headers, base.packages()?)?;
         ensure!(
             catalog.nodes.len() == store.classes && catalog.methods == store.methods,
@@ -241,7 +266,7 @@ impl<'a> ReplaySession<'a> {
         let layouts = catalog.layouts();
         let symbols = Symbols::new()?;
         pins.verify(jdk_path, &store.root)?;
-        Ok(Self {
+        let mut session = Self {
             inputs,
             jdk_path,
             pins,
@@ -252,7 +277,17 @@ impl<'a> ReplaySession<'a> {
             symbols,
             base,
             started: false,
-        })
+            lambdas: super::client_lambdas::Pool::default(),
+        };
+        if client && !candidates.is_empty() {
+            let pool = super::client_lambdas::Pool::discover(&session, &candidates)?;
+            pool.extend(&mut session.catalog)?;
+            session.universe = Universe::new(&session.catalog)?;
+            session.layouts = session.catalog.layouts();
+            session.lambdas = pool;
+            session.verify_graph_inputs()?;
+        }
+        Ok(session)
     }
 
     pub(super) fn catalog(&self) -> &Catalog {
@@ -327,7 +362,17 @@ impl<'a> ReplaySession<'a> {
                 visit(&class, &source)?;
             }
         }
-        ensure!(pending.is_empty(), "Missing original dependency classes");
+        for id in pending {
+            let g = self
+                .lambdas
+                .generated(id)
+                .context("Missing dependency class")?;
+            ensure!(
+                g.ir.class_id == id && self.catalog.nodes[id].origin == g.ir.origin,
+                "Invalid generated dependency"
+            );
+            visit(&g.ir, &g.raw)?;
+        }
         Ok(())
     }
 
@@ -338,7 +383,7 @@ impl<'a> ReplaySession<'a> {
         index: usize,
         publish: impl FnOnce(String) -> Result<T>,
     ) -> (MethodResult, Option<T>) {
-        let env = Environment::new(
+        let mut env = Environment::new(
             &self.catalog,
             &self.universe,
             &self.layouts,
@@ -346,6 +391,11 @@ impl<'a> ReplaySession<'a> {
             index,
         )
         .with_hierarchy_replay();
+        if let Some(g) = self.lambdas.generated(class.class_id)
+            && class.methods[index].id == g.entry.sam
+        {
+            env = env.with_lambda_target(g.entry.caller, &g.plan.implementation);
+        }
         let mut method = MethodResult {
             id: class.methods[index].id,
             name: class.methods[index].name.clone(),

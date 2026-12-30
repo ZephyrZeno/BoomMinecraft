@@ -377,6 +377,47 @@ fn lower_class(bytes: &[u8], input: &InputClass) -> Result<Class> {
         parsed.name == input.class.name && parsed.methods.len() == input.methods.len(),
         "Class declaration changed from input plan"
     );
+    lower_definition(
+        parsed,
+        input.class.id,
+        &input.class.origin,
+        Some(&input.methods),
+        0,
+    )
+}
+
+/// Run a source-proven metafactory template through the same symbolic
+/// decoder as a locked input, assigning IDs after the original inventory.
+pub(super) fn lower_lambda(
+    bytes: &[u8],
+    id: usize,
+    origin: &ClassOrigin,
+    first: usize,
+) -> Result<Class> {
+    ensure!(
+        origin
+            .generated
+            .as_ref()
+            .is_some_and(|g| g.generator == "boom-lambda")
+            && files::digest_bytes(bytes).sha256 == origin.sha256,
+        "Invalid lambda source"
+    );
+    let parsed = ClassFile::parse(bytes)?;
+    ensure!(
+        parsed.name.replace('/', ".") == origin.binary_name
+            && parsed.major == origin.java_class_major,
+        "Lambda definition changed"
+    );
+    lower_definition(parsed, id, origin, None, first)
+}
+
+fn lower_definition(
+    parsed: ClassFile,
+    id: usize,
+    origin: &ClassOrigin,
+    original: Option<&[MethodInput]>,
+    first: usize,
+) -> Result<Class> {
     let mut decoder = symbolic::Decoder::new(&parsed);
     let mut fields = vec![];
     for field in &parsed.field_info {
@@ -392,18 +433,26 @@ fn lower_class(bytes: &[u8], input: &InputClass) -> Result<Class> {
         });
     }
     let mut methods = vec![];
-    for (member, source) in parsed.methods.iter().zip(&input.methods) {
-        ensure!(
-            member.name == source.symbol.name
-                && member.descriptor == source.symbol.descriptor
-                && member.access == source.access,
-            "Method declaration changed from plan"
-        );
+    for (index, member) in parsed.methods.iter().enumerate() {
         let digest = member
             .code
             .as_ref()
             .map(|c| files::digest_bytes(&c.bytes).sha256);
-        ensure!(digest == source.code_sha256, "Planned method Code changed");
+        let method_id = if let Some(inputs) = original {
+            let source = &inputs[index];
+            ensure!(
+                member.name == source.symbol.name
+                    && member.descriptor == source.symbol.descriptor
+                    && member.access == source.access,
+                "Method declaration changed from plan"
+            );
+            ensure!(digest == source.code_sha256, "Planned method Code changed");
+            source.id
+        } else {
+            first
+                .checked_add(index)
+                .context("Generated method ID overflow")?
+        };
         let signature = symbolic::MethodType::parse(&member.descriptor);
         let (body, diagnostic) = if let Err(error) = &signature {
             (None, Some(format!("{error:#}")))
@@ -418,7 +467,7 @@ fn lower_class(bytes: &[u8], input: &InputClass) -> Result<Class> {
             (None, None)
         };
         methods.push(Method {
-            id: source.id,
+            id: method_id,
             name: member.name.clone(),
             descriptor: member.descriptor.clone(),
             access: member.access,
@@ -440,8 +489,8 @@ fn lower_class(bytes: &[u8], input: &InputClass) -> Result<Class> {
     let constants = decoder.constants;
     Ok(Class {
         schema: symbolic::SCHEMA,
-        class_id: input.class.id,
-        origin: input.class.origin.clone(),
+        class_id: id,
+        origin: origin.clone(),
         name: parsed.name,
         access: parsed.access,
         superclass: parsed.super_name,

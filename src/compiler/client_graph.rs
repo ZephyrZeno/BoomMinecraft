@@ -262,7 +262,14 @@ fn expand_methods(
     mut init: impl FnMut(usize) -> Result<Ids>,
 ) -> Result<Ids> {
     let mut needed = plan.targets.clone();
-    for owner in [plan.concat_owner, plan.record_owner].into_iter().flatten() {
+    for lambda in &plan.lambdas {
+        needed.extend(lambda.methods());
+    }
+    for owner in [plan.concat_owner, plan.record_owner]
+        .into_iter()
+        .flatten()
+        .chain(plan.lambdas.iter().flat_map(|e| e.classes()))
+    {
         if classes.insert(owner) {
             needed.extend(init(owner)?);
         }
@@ -908,6 +915,7 @@ mod tests {
                 targets: Ids::from([2, 4]),
                 concat_owner: None,
                 record_owner: None,
+                lambdas: vec![],
             }],
             initializers: BTreeMap::from([(8, Ids::from([3]))]),
             waves: vec![
@@ -980,6 +988,7 @@ mod tests {
             targets: Ids::from([2, 5]),
             concat_owner: None,
             record_owner: None,
+            lambdas: vec![],
         });
         assert_eq!(check(&graph)?.methods, 3);
         graph.expansions[1]

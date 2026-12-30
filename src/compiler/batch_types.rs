@@ -328,6 +328,7 @@ pub struct Environment<'a> {
     pub bindings: RefCell<Vec<Binding>>,
     pub deferred_types: RefCell<Vec<DeferredType>>,
     replay_hierarchy: bool,
+    lambda_target: Option<(usize, &'a super::classfile::MethodHandle)>,
     joins: RefCell<Vec<Vec<Type>>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -352,6 +353,7 @@ impl<'a> Environment<'a> {
             bindings: RefCell::new(vec![]),
             deferred_types: RefCell::new(vec![]),
             replay_hierarchy: false,
+            lambda_target: None,
             joins: RefCell::new(vec![]),
         }
     }
@@ -360,6 +362,21 @@ impl<'a> Environment<'a> {
     pub(super) fn with_hierarchy_replay(mut self) -> Self {
         self.replay_hierarchy = true;
         self
+    }
+    pub(super) fn with_lambda_target(
+        mut self,
+        host: usize,
+        target: &'a super::classfile::MethodHandle,
+    ) -> Self {
+        self.lambda_target = Some((host, target));
+        self
+    }
+    pub(super) fn lambda_assignable(&self, from: &str, to: &str) -> Result<bool> {
+        let ty = |d: &str| {
+            self.universe
+                .ty(self.catalog, self.loader(), &JavaType::field(d)?)
+        };
+        self.assign(ty(from)?, ty(to)?)
     }
     fn loader(&self) -> &str {
         &self.catalog.nodes[self.caller].key.loader
@@ -827,9 +844,22 @@ impl<'a> Environment<'a> {
         } else {
             hierarchy::resolve_method(self.catalog, symbolic_owner, name, descriptor, interface)?
         };
+        // The Lookup belongs to the original invokedynamic caller. Limit
+        // its access context to the exact implementation handle inside the
+        // generated SAM. Boxing, casts and the factory keep ordinary access.
+        let lookup_caller = match self.lambda_target {
+            Some((host, handle))
+                if super::client_lambdas::matches_handle(
+                    handle, owner, name, descriptor, interface, opcode,
+                ) =>
+            {
+                host
+            }
+            _ => self.caller,
+        };
         let protected = self
             .catalog
-            .accessible(self.caller, symbolic_owner, &member)?;
+            .accessible(lookup_caller, symbolic_owner, &member)?;
         ensure!(
             (member.access & 8 != 0) == is_static,
             "Method static/instance kind mismatch"
@@ -875,19 +905,19 @@ impl<'a> Environment<'a> {
         if opcode == 0xb7 && name != "<init>" {
             ensure!(
                 !interface
-                    || symbolic_owner == self.caller
-                    || self.catalog.nodes[self.caller]
+                    || symbolic_owner == lookup_caller
+                    || self.catalog.nodes[lookup_caller]
                         .interfaces
                         .contains(&symbolic_owner),
                 "invokespecial requires a direct superinterface"
             );
             let mut lookup = symbolic_owner;
-            if self.catalog.nodes[self.caller].access & 0x20 != 0
-                && Metadata::assignable(self.catalog, self.caller, symbolic_owner)
-                && self.caller != symbolic_owner
+            if self.catalog.nodes[lookup_caller].access & 0x20 != 0
+                && Metadata::assignable(self.catalog, lookup_caller, symbolic_owner)
+                && lookup_caller != symbolic_owner
                 && self.catalog.nodes[symbolic_owner].access & 0x200 == 0
             {
-                lookup = self.catalog.nodes[self.caller]
+                lookup = self.catalog.nodes[lookup_caller]
                     .superclass
                     .context("Missing invokespecial superclass")?;
             }

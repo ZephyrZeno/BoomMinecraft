@@ -142,7 +142,7 @@ fn widening(from: &Ty, to: &Ty) -> bool {
         }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     pub site: u16,
     pub host: String,
@@ -206,32 +206,6 @@ impl Plan {
         })
     }
     pub fn validate(&self, registry: &mut types::Registry<'_>, loader: &str) -> Result<()> {
-        fn assign(r: &mut types::Registry<'_>, l: &str, a: &Ty, b: &Ty) -> Result<bool> {
-            let a = r.field(l, &a.0)?;
-            let b = r.field(l, &b.0)?;
-            Ok(r.assignable(a, b))
-        }
-        fn adapt(r: &mut types::Registry<'_>, l: &str, a: &Ty, b: &Ty, ret: bool) -> Result<bool> {
-            if b.0 == "V" {
-                return Ok(ret);
-            }
-            if a.reference() && b.reference() {
-                return Ok(ret || assign(r, l, a, b)?);
-            }
-            if !a.reference() && !b.reference() {
-                return Ok(widening(a, b));
-            }
-            if !a.reference() {
-                return match wrapper(a) {
-                    Some(w) => assign(r, l, &Ty(format!("L{w};")), b),
-                    None => Ok(false),
-                };
-            }
-            if let Some(p) = unwrapped(a) {
-                return Ok(widening(&p, b));
-            }
-            Ok(ret) // return-only casts from Object/Number are checked by the generated adapter
-        }
         let bootstrap = registry.class("bootstrap", "java/lang/invoke/LambdaMetafactory")?;
         let types::Type::Class { key, origin, .. } = &registry.types[bootstrap] else {
             unreachable!()
@@ -255,6 +229,42 @@ impl Plan {
             matches!(&registry.types[interface],types::Type::Class{access,..} if access&0x200!=0),
             "Lambda factory return is not an interface"
         );
+        self.validate_types(|a, b| {
+            let a = registry.field(loader, &a.0)?;
+            let b = registry.field(loader, &b.0)?;
+            Ok(registry.assignable(a, b))
+        })
+    }
+    pub(super) fn validate_types(
+        &self,
+        mut assign: impl FnMut(&Ty, &Ty) -> Result<bool>,
+    ) -> Result<()> {
+        fn adapt(
+            assign: &mut impl FnMut(&Ty, &Ty) -> Result<bool>,
+            a: &Ty,
+            b: &Ty,
+            ret: bool,
+        ) -> Result<bool> {
+            if b.0 == "V" {
+                return Ok(ret);
+            }
+            if a.reference() && b.reference() {
+                return Ok(ret || assign(a, b)?);
+            }
+            if !a.reference() && !b.reference() {
+                return Ok(widening(a, b));
+            }
+            if !a.reference() {
+                return match wrapper(a) {
+                    Some(w) => assign(&Ty(format!("L{w};")), b),
+                    None => Ok(false),
+                };
+            }
+            if let Some(p) = unwrapped(a) {
+                return Ok(widening(&p, b));
+            }
+            Ok(ret) // return-only casts from Object/Number are checked by the generated adapter
+        }
         let f = Sig::parse(&self.factory_descriptor)?;
         let sam = Sig::parse(&self.sam_descriptor)?;
         let dynamic = Sig::parse(&self.dynamic_descriptor)?;
@@ -267,13 +277,13 @@ impl Plan {
                         && self.implementation.reference_kind != 8
                         && a.reference()
                         && b.reference()
-                        && assign(registry, loader, a, b)?),
+                        && assign(a, b)?),
                 "Lambda captured type mismatch"
             );
         }
         for (u, t) in sam.arguments.iter().zip(&dynamic.arguments) {
             ensure!(
-                u == t || (u.reference() && t.reference() && assign(registry, loader, t, u)?),
+                u == t || (u.reference() && t.reference() && assign(t, u)?),
                 "Lambda instantiated argument is not a SAM subtype"
             );
         }
@@ -281,7 +291,7 @@ impl Plan {
             sam.result == dynamic.result
                 || (sam.result.reference()
                     && dynamic.result.reference()
-                    && assign(registry, loader, &dynamic.result, &sam.result)?),
+                    && assign(&dynamic.result, &sam.result)?),
             "Lambda instantiated return is not a SAM subtype"
         );
         for (a, b) in dynamic
@@ -290,12 +300,12 @@ impl Plan {
             .zip(&target.arguments[f.arguments.len()..])
         {
             ensure!(
-                adapt(registry, loader, a, b, false)?,
+                adapt(&mut assign, a, b, false)?,
                 "Lambda argument cannot adapt to implementation"
             );
         }
         ensure!(
-            adapt(registry, loader, &target.result, &dynamic.result, true)?,
+            adapt(&mut assign, &target.result, &dynamic.result, true)?,
             "Lambda implementation result cannot adapt to SAM"
         );
         Ok(())

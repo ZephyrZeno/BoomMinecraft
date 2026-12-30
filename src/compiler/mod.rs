@@ -36,6 +36,7 @@ pub mod classfile;
 mod client_calls;
 pub(crate) mod client_entry;
 mod client_graph;
+mod client_lambdas;
 mod client_metadata;
 mod client_natives;
 mod client_record_asm;
