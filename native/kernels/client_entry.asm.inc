@@ -6,6 +6,9 @@ EXTERN boom_heap_create:PROC
 EXTERN boom_class_ensure32:PROC
 @EARLY_CLASSES@
 EXTERN boom_heap_ptr:QWORD
+EXTERN boom_heap_contains:PROC
+EXTERN boom_runtime_row:PROC
+EXTERN boom_runtime_type_map:BYTE
 EXTERN boom_java_string_literals_bind_heap:PROC
 EXTERN boom_java_property_copy:PROC
 EXTERN boom_java_vm_properties_pool:BYTE
@@ -48,15 +51,17 @@ ENDM
 ALIGN 8
 ctx QWORD 4 DUP(0)
 trace_ctx QWORD 4 DUP(0)
+exception_ctx QWORD 4 DUP(0)
 arg QWORD 0,0
 argc64 QWORD @ARGC@
 owner_tid DWORD 0
 report_gate DWORD 0
 ; magic, version, stage, exit, terminal index, context kind/pc/id,
 ; pending exception present, phase 2 return code, thread flags, cleanup status
-receipt DWORD 04D4F4F42h,4,10 DUP(0)
+receipt DWORD 04D4F4F42h,5,10 DUP(0)
 frames DWORD 512 DUP(0)
 worker_stats DWORD 16 DUP(0)
+exception_type DWORD 0,0
 .code
 PUBLIC boom_start
 boom_start PROC FRAME
@@ -182,6 +187,30 @@ write_report PROC PRIVATE FRAME
  mov DWORD PTR [receipt+28],eax
  cmp QWORD PTR [ctx+16],0
  setne BYTE PTR [receipt+32]
+ ; Resolve only the identity of a thrown object. Do not invoke Java,
+ ; consume the pending exception, or export the pointer or its contents.
+ je report_trace
+ cmp DWORD PTR [ctx],16
+ jne report_trace
+ mov rcx,QWORD PTR [boom_heap_ptr]
+ test rcx,rcx
+ jz report_trace
+ mov rdx,QWORD PTR [ctx+16]
+ call boom_heap_contains
+ test eax,eax
+ jz report_trace
+ mov rcx,QWORD PTR [ctx+16]
+ lea rdx,boom_runtime_type_map
+ lea r8,exception_ctx
+ call boom_runtime_row
+ test rax,rax
+ jz report_trace
+ cmp DWORD PTR [rax+20],0
+ jne report_trace
+ mov eax,DWORD PTR [rax+16]
+ mov DWORD PTR [exception_type+4],eax
+ mov DWORD PTR [exception_type],1
+report_trace:
  lea rcx,boom_trace_pool
  lea rdx,trace_ctx
  call boom_trace_head
@@ -330,7 +359,7 @@ emit_report:
  call GetStdHandle
  mov rcx,rax
  lea rdx,receipt
- mov r8d,2160
+ mov r8d,2168
  lea r9,[rsp+48]
  mov QWORD PTR [rsp+32],0
  call WriteFile

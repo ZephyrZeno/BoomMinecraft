@@ -237,6 +237,9 @@ pub(super) fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>
 }
 
 impl Group {
+    pub(super) fn matches_source(&self, source: &str) -> bool {
+        self.units.len() == 1 && self.units[0].assembly == files::digest_bytes(source.as_bytes())
+    }
     pub(super) fn unit_count(&self) -> usize {
         self.units.len()
     }
@@ -377,7 +380,7 @@ pub(super) fn verify(
     digest: &FileDigest,
     link: &mut LinkInputs,
     lookup: &super::client_lookup::Roots,
-) -> Result<(usize, usize)> {
+) -> Result<(usize, usize, BTreeMap<usize, String>)> {
     let data = client_graph::checked(&dir.join("metadata.json"), digest)?;
     let report: Manifest = serde_json::from_slice(&data)?;
     ensure!(
@@ -411,7 +414,7 @@ pub(super) fn verify(
         .map(|b| b.methods(store))
         .transpose()?
         .unwrap_or_default();
-    report.services.check_arguments(dir, &report.types)?;
+    let classes = report.services.check_arguments(dir, &report.types)?;
     let old = link.unresolved();
     let (remaining, service_ids) =
         report.inspect(dir, link, &natives, &unsafe_ids, store, lookup)?;
@@ -425,7 +428,7 @@ pub(super) fn verify(
         remaining == report.unresolved,
         "Different client metadata imports"
     );
-    Ok((provided, report.services.array_type))
+    Ok((provided, report.services.array_type, classes))
 }
 
 pub(super) fn build(
@@ -458,7 +461,8 @@ pub(super) fn build(
     let phase2 = super::client_phase2::declarations(session.catalog())?;
     let mut native_frames = BTreeMap::from([(caller.method, 0x109)]);
     native_frames.extend(lookup_traces.into_iter().map(|id| (id, 0x10a)));
-    for method in workers.iter().chain(&phase2) {
+    let clone = super::client_clone::declaration(session.catalog())?;
+    for method in workers.iter().chain(&phase2).chain([&clone]) {
         ensure!(
             native_frames.insert(method.method, method.access).is_none(),
             "Duplicate native frame"
@@ -477,6 +481,9 @@ pub(super) fn build(
         .extend(sites.calls.lambdas.owners(session, &imports));
     needs.classes.extend(sites.calls.concat_owner(session)?);
     needs.classes.extend(sites.calls.records.owner(session)?);
+    needs
+        .classes
+        .extend(sites.calls.switches.owner(session.catalog())?);
     let catalog = session.catalog();
     let mut work: Vec<_> = needs.classes.iter().copied().collect();
     while let Some(id) = work.pop() {
@@ -506,6 +513,7 @@ pub(super) fn build(
     session.visit_classes(&owners, &ClassArchives::default(), |class, original| {
         reflection.capture(session, class.class_id, original)?;
         sites.calls.capture(class)?;
+        sites.calls.switches.capture(catalog, class, original)?;
         sites
             .calls
             .records

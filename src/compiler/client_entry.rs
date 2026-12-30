@@ -186,6 +186,7 @@ pub(crate) struct LaunchInputs {
     pub phases: [usize; 3],
     pub early: [usize; super::client_lookup::EARLY.len()],
     pub string_array: usize,
+    pub classes: std::collections::BTreeMap<usize, String>,
 }
 
 fn inspect(
@@ -210,7 +211,7 @@ fn inspect(
         lookup,
     )?;
     let natives = client_natives::verify(store, &code, key, &receipt.natives, &mut summary.link)?;
-    let (metadata_natives, string_array) = client_metadata::verify(
+    let (metadata_natives, string_array, classes) = client_metadata::verify(
         store,
         &code,
         key,
@@ -242,6 +243,7 @@ fn inspect(
         phases,
         early: lookup.early,
         string_array,
+        classes,
     };
     Ok(Prepared {
         launch,
@@ -285,7 +287,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v24",
+            "client-entry-graph-v25",
             &root,
             entry,
             &store.identity,

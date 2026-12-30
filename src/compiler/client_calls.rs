@@ -8,7 +8,7 @@ use super::{
     client_graph::{self, EntryTargets, LinkInputs},
     client_lambdas,
     client_metadata::{Group, assemble},
-    client_records,
+    client_records, client_switch,
     original_replay::ReplaySession,
     translation_ir::Class,
 };
@@ -71,6 +71,7 @@ impl CallImports {
 pub(super) struct Calls {
     requests: Requests,
     pub(super) records: client_records::Requests,
+    pub(super) switches: client_switch::Requests,
     pub(super) lambdas: client_lambdas::Requests,
     visited_tables: BTreeSet<(usize, bool)>,
     concat: BTreeMap<usize, Vec<(Binding, String)>>,
@@ -94,6 +95,8 @@ impl Calls {
                 self.lambdas.add(b, sha)?;
             } else if client_records::recognizes(b) {
                 self.records.add(b, sha);
+            } else if client_switch::recognizes(b) {
+                self.switches.add(b, sha);
             } else if batch_concat::recognizes(b) {
                 // The recipe and bootstrap arguments live in the caller's
                 // original constant pool. Capture those on the metadata pass.
@@ -222,6 +225,7 @@ impl Calls {
             clones: assemble(&dir.join("array-clone"), a.index.digest, a.units)?,
             concat: assemble(&dir.join("string-concat"), c.index.digest, c.units)?,
             records: self.records.build(session, shape, dir, link)?,
+            switches: self.switches.build(session.catalog(), dir, link)?,
             lambdas: self.lambdas.build(session, dir, link)?,
             unresolved: Names::new(),
             linked: false,
@@ -243,6 +247,7 @@ struct Manifest {
     clones: Group,
     concat: Group,
     records: Option<client_records::Manifest>,
+    switches: Option<client_switch::Manifest>,
     lambdas: Option<client_lambdas::Manifest>,
     unresolved: Names,
     linked: bool,
@@ -508,6 +513,9 @@ impl Manifest {
                 xs.iter().all(|x| x.lambdas.is_empty()),
                 "Missing lambda adapters"
             );
+        }
+        if let Some(switches) = &self.switches {
+            provided += switches.inspect(dir, link, &requested, &mut seen)?;
         }
         if let Some(records) = &self.records {
             provided += records.inspect(dir, link, &requested, &mut seen)?;

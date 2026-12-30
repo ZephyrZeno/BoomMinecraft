@@ -24,7 +24,7 @@ use std::{
 
 const ENTRY: &str = include_str!("../../native/kernels/client_entry.asm.inc");
 const RECIPE: &str = include_str!("../../native-config/assembly-runtime-build.json");
-const REPORT_BYTES: usize = 48 + 128 * 16 + 16 * 4;
+const REPORT_BYTES: usize = 48 + 128 * 16 + 16 * 4 + 8;
 
 struct Runtime {
     dll: PathBuf,
@@ -273,6 +273,9 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
     let mut imports: BTreeSet<String> = [
         "boom_heap_create",
         "boom_heap_ptr",
+        "boom_heap_contains",
+        "boom_runtime_row",
+        "boom_runtime_type_map",
         "boom_java_string_literals_bind_heap",
         "boom_java_property_copy",
         "boom_java_vm_properties_pool",
@@ -486,6 +489,7 @@ struct Stop {
     pc: u32,
     method: u32,
     pending: bool,
+    exception_type: Option<u32>,
     phase2: i32,
     primordial_attached: bool,
     dispatcher_opened: bool,
@@ -520,7 +524,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         cleanup,
     ] = head;
     ensure!(
-        magic == 0x4D4F4F42 && version == 4 && rc == exit as u32 && pending <= 1,
+        magic == 0x4D4F4F42 && version == 5 && rc == exit as u32 && pending <= 1,
         "Invalid startup report header"
     );
     let stage_name = if stage == 14 {
@@ -610,7 +614,15 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
             frames.push(Frame { method, pc, class });
         }
     }
+    let workers = decode_workers(std::array::from_fn(|_| d.next().unwrap()), stage, cleanup)?;
+    let [known, id]: [u32; 2] = std::array::from_fn(|_| d.next().unwrap());
+    let exception_type = match (known, id) {
+        (0, 0) => None,
+        (1, id) if kind == 16 && pending == 1 => Some(id),
+        _ => bail!("Inconsistent startup exception type"),
+    };
     Ok(Stop {
+        exception_type,
         stage: stage_name,
         exit,
         missing,
@@ -624,7 +636,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         dispatcher_joined: lifecycle & 4 != 0,
         registry_destroyed: lifecycle & 8 != 0,
         cleanup_error,
-        workers: decode_workers(std::array::from_fn(|_| d.next().unwrap()), stage, cleanup)?,
+        workers,
         frames,
     })
 }
@@ -693,12 +705,27 @@ pub(crate) fn launch(
         .as_deref()
         .and_then(method_id)
         .and_then(|id| inputs.withheld.get(&id));
+    let exception = stop
+        .exception_type
+        .map(|id| {
+            inputs
+                .classes
+                .get(&(id as usize))
+                .context("Unknown startup exception class")
+        })
+        .transpose()?;
     let detail = match stop.exit {
         86 => format!(
             "缺少实现 {}",
             method
                 .map(String::as_str)
                 .unwrap_or_else(|| stop.missing.as_deref().unwrap())
+        ),
+        87 if exception.is_some() => format!(
+            "方法 {} 在字节码偏移 {} 抛出 {}",
+            stop.method,
+            stop.pc,
+            exception.unwrap()
         ),
         87 => format!(
             "方法 {} 的字节码偏移 {} 出现运行时错误 {}，待处理异常 {}",
@@ -715,7 +742,7 @@ pub(crate) fn launch(
         "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
         "image_bytes":size,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
         "entry_sha256":files::digest_bytes(body.as_bytes()).sha256,
-        "early_classes":inputs.early,"unresolved":missing,"missing_method":method,"stop":stop
+        "early_classes":inputs.early,"unresolved":missing,"missing_method":method,"exception_class":exception,"stop":stop
     });
     files::write_atomic(
         &folder.join(format!("client-{}.json", inputs.key)),
@@ -784,6 +811,7 @@ mod tests {
             phases: [11, 12, 13],
             early: [101, 102, 103, 104, 105, 106, 107, 108],
             string_array: 9,
+            classes: Default::default(),
         }
     }
 
@@ -877,7 +905,7 @@ mod tests {
         let set = |buf: &mut [u8], i: usize, x: u32| {
             buf[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes())
         };
-        for (i, x) in [0x4D4F4F42, 4, 1, 86, 1].into_iter().enumerate() {
+        for (i, x) in [0x4D4F4F42, 5, 1, 86, 1].into_iter().enumerate() {
             set(&mut data, i, x);
         }
         set(&mut data, 10, 15);
@@ -919,6 +947,18 @@ mod tests {
         assert!(decode(&data, 87, &missing).is_err());
         set(&mut data, 8, 1);
         assert!(decode(&data, 87, &missing)?.pending);
+        set(&mut data, 541, 21);
+        assert!(decode(&data, 87, &missing).is_err());
+        set(&mut data, 540, 1);
+        assert!(decode(&data, 87, &missing).is_err());
+        set(&mut data, 5, 16);
+        assert_eq!(decode(&data, 87, &missing)?.exception_type, Some(21));
+        set(&mut data, 8, 0);
+        assert!(decode(&data, 87, &missing).is_err());
+        set(&mut data, 8, 1);
+        set(&mut data, 5, 0);
+        set(&mut data, 540, 0);
+        set(&mut data, 541, 0);
         set(&mut data, 10, 0);
         set(&mut data, 524, 0);
         set(&mut data, 2, 13);

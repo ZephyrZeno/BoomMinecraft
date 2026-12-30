@@ -4,7 +4,7 @@
 use super::{
     batch_bitcasts, batch_class_bootstrap, batch_class_lookup, batch_class_state, batch_literals,
     batch_metadata, batch_properties, batch_runtime_resources, batch_string_intern,
-    batch_unsafe_fields, batch_unsafe_memory, batch_vm, client_calls,
+    batch_unsafe_fields, batch_unsafe_memory, batch_vm, client_calls, client_clone,
     client_graph::{self, LinkInputs},
     client_intrinsics,
     client_metadata::{Group, assemble},
@@ -151,6 +151,8 @@ fn specs() -> Vec<Spec> {
             Some(op),
         );
     }
+    let (owner, name, desc, access, op) = client_clone::SPEC;
+    add(client_clone::GROUP, owner, name, desc, access, Some(op));
     for (owner, name, desc, access, op) in client_intrinsics::specs() {
         add(
             client_intrinsics::GROUP,
@@ -221,6 +223,7 @@ impl Services {
             .into_iter()
             .map(|s| s.owner)
             .chain(client_phase2::SUPPORT)
+            .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER])
         {
             wanted.insert(session.catalog().lookup("bootstrap", name)?);
@@ -257,6 +260,10 @@ impl Services {
         })?;
         let mut groups = BTreeMap::new();
         groups.insert(client_reflection::GROUP.into(), reflection);
+        groups.insert(
+            client_clone::GROUP.into(),
+            client_clone::build(catalog, dir)?,
+        );
         groups.insert(client_process::GROUP.into(), process);
         groups.insert(client_workers::GROUP.into(), workers);
         groups.insert(client_phase2::GROUP.into(), phase2);
@@ -332,6 +339,7 @@ impl Services {
             .iter()
             .map(|s| s.owner)
             .chain(client_phase2::SUPPORT)
+            .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER])
             .collect();
         ensure!(
@@ -358,6 +366,9 @@ impl Services {
         for folder in keys {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
+            if folder == client_clone::GROUP {
+                client_clone::verify(link, &defs, &refs, &headers)?;
+            }
             if folder == client_phase2::GROUP {
                 client_phase2::verify(
                     link,
@@ -455,7 +466,12 @@ impl Services {
         );
         Ok(all)
     }
-    pub(super) fn check_arguments(&self, dir: &Path, types: &Group) -> Result<()> {
+    pub(super) fn check_arguments(
+        &self,
+        dir: &Path,
+        types: &Group,
+    ) -> Result<BTreeMap<usize, String>> {
+        let mut classes = BTreeMap::new();
         let bytes = client_graph::checked(&dir.join("runtime-metadata/index.zip"), &types.index)?;
         let mut z = ZipArchive::new(Cursor::new(bytes))?;
         let mut found = false;
@@ -471,10 +487,16 @@ impl Services {
                 );
                 found = true;
             }
+            if t.kind == 1 {
+                ensure!(
+                    classes.insert(t.id, t.name).is_none(),
+                    "Duplicate client class type"
+                );
+            }
             Ok(())
         })?;
         ensure!(found, "Missing String[] metadata");
-        Ok(())
+        Ok(classes)
     }
 }
 
@@ -489,7 +511,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 143);
+        assert_eq!(specs.len(), 144);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2
