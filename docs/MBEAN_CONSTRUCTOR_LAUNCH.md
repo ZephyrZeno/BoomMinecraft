@@ -1,5 +1,13 @@
 # 原生服务端启动记录
 
+## 附魔数据初始化已创建迭代器
+
+BoomAOT 根据原生运行报告补译了 fastutil 的 `MapEntrySet.iterator()` 和两个 `EntryIterator` 构造方法。新程序在 `ItemEnchantments.<init>` 中从偏移 18 推进到偏移 25。下一处诊断 113400 指向 `Object2IntOpenHashMap$MapIterator.hasNext()`。无账号运行时有 4,342 个类就绪、4 个类初始化失败，进程以 86 退出，服务端 `Main` 尚未返回。
+
+链接核验覆盖 2,136 个对象和 17,808,055 处重定位。另对照了 23 处直接调用和 3 张虚方法分派表，含新加入的两个构造方法之间的调用。新增的 3 个方法都来自依赖库，原版服务端 JAR 的方法体覆盖仍为 22,135 / 55,392（39.96%），对应 678,372 / 2,373,202 字节（28.58%）。
+
+本地核验记录位于 `.boom/cave-vines-v1527-a/` 的 `consumer-699-request-a-result.json`、`consumer-705-calls-a-result.json` 和 `consumer-706-proof-a-result.json`。
+
 ## 合并两个稀有度回调后进入附魔数据初始化
 
 从原版 1.21.1 的第一次停点重新生成时，进程只报告了 `Rarity.<clinit>` 偏移 93 的调用。BoomAOT 从同一方法的后续字节码找到了偏移 113 的另一个 `ToIntFunction`，其诊断与此前独立运行得到的结果一致。两个工厂一起接入，省去了一次为第二个工厂单独链接和启动的步骤。
