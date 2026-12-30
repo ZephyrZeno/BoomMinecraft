@@ -224,6 +224,19 @@ def method_inputs(receipt, symbols):
                 removed=retired(*removed), capacity=groups[-1]['capacities'])
 
 
+def installed_labels(latest):
+    """The installed batch may add only the observed call and proven lookahead sites."""
+    diagnostic = latest['diagnostic']
+    label = diagnostic['canonical_symbol']
+    rows = P.factory_diagnostics(dict(group=latest['group'], observed_factories={label: diagnostic['DWORDs']},
+                                      prefetched_factories=latest.get('prefetched_factories', {})))
+    labels = sorted(r['contract']['binding_label'] for r in latest['group']['records'])
+    require(latest['closure']['all_imports_resolved'] and latest['coff']['verified']
+            and latest['closure']['retire'] == latest['retirement']['removed_exports'] == labels == sorted(rows),
+            'Unrelated factory symbol projection')
+    return labels
+
+
 def inputs(receipt, symbols):
     actual = read(receipt)
     build = read(actual['actual_build'])
@@ -244,9 +257,8 @@ def inputs(receipt, symbols):
         require('demand_audit' in build and 'ordinary_audit' not in build and 'retirement' not in latest,
                 'Unrelated direct factory')
     else:
-        require(latest['closure']['all_imports_resolved'] and latest['closure']['retire'] == [label]
-                and latest['coff']['verified'] and latest['retirement']['removed_exports'] == [label],
-                'Unrelated factory symbol projection')
+        require('ordinary_audit' in build and 'demand_audit' not in build, 'Missing ordinary factory input')
+        installed_labels(latest)
     added = []
     if 'ordinary_audit' in build:
         audit = read(build['ordinary_audit'])
@@ -288,14 +300,14 @@ def inputs(receipt, symbols):
     ahead = latest.get('prefetched_factories', {})
     retained = original.get('prefetched_factories', {})
     if ahead:
-        require(direct and ahead.keys().isdisjoint(retained), 'Only fresh direct factories may be prefetched')
+        require(ahead.keys().isdisjoint(retained), 'Repeated factory lookahead')
         source = dict(group=latest['group'], observed_factories={label: words}, prefetched_factories=ahead)
         rows = P.factory_diagnostics(source)
         expected = {name: rows[name][2:5] for name in ahead}
         actual = F.LAMBDA._diagnostics(text, surviving, expected)
         require(all(actual[name]['DWORDs'] == rows[name] for name in ahead), 'Changed prefetched diagnostic')
     labels = [r['contract']['binding_label'] for r in latest['group']['records']]
-    require(label in labels and len(labels) == len(set(labels)) and (direct or labels == [label])
+    require(label in labels and len(labels) == len(set(labels))
             and set(labels).isdisjoint(r['contract']['binding_label'] for r in original['group']['records'])
             and label not in observed, 'Repeated or foreign factory')
     if len(labels) > 1:

@@ -1,5 +1,15 @@
 # 原生服务端启动记录
 
+## 合并两个稀有度回调后进入附魔数据初始化
+
+从原版 1.21.1 的第一次停点重新生成时，进程只报告了 `Rarity.<clinit>` 偏移 93 的调用。BoomAOT 从同一方法的后续字节码找到了偏移 113 的另一个 `ToIntFunction`，其诊断与此前独立运行得到的结果一致。两个工厂一起接入，省去了一次为第二个工厂单独链接和启动的步骤。
+
+实测程序包含 1,694 个按需方法和 43 个工厂。链接后核验了 2,135 个对象和 17,808,007 处重定位。另在可执行文件中检查了 16 处直接调用和 3 张虚方法分派表，包含两个工厂及其分别指向原版 `lambda$static$0` 和 `lambda$static$1` 的调用。8,283 项回归测试通过。原版服务端的方法体覆盖仍为 22,135 / 55,392，新增的回调适配代码单独计数。
+
+隔离运行已越过这两处调用。4,341 个类就绪，4 个类初始化失败。最深的失败位置为 `ItemEnchantments.<init>` 偏移 18，诊断 113391 指向 fastutil 的 `Object2IntOpenHashMap$MapEntrySet.iterator()`。进程以 86 退出，未完成服务端启动，也未创建世界。
+
+本地核验记录位于 `.boom/cave-vines-v1527-a/` 的 `consumer-691-request-a-result.json`、`consumer-693-live-a-result.json` 和 `consumer-696-calls-a-result.json`。
+
 ## 物品稀有度初始化已通过第一个 Lambda 工厂
 
 服务端先在 `ItemLore.<clinit>` 的偏移 19 请求颜色，再在偏移 26 请求斜体。BoomAOT 沿用原始字节码和依赖关系，接入了 `Style.checkEmptyAfterChange`、两个 `withColor` 重载和 `withItalic`。下一次无账号运行已越过这两个位置，4,338 个类就绪。首个诊断 3037 指向 `Rarity.<clinit>` 偏移 93 处的 `invokedynamic`，它需要由原版 `lambda$static$0` 提供的 `ToIntFunction`。

@@ -131,113 +131,6 @@ def extend(files, inventory, build, selected, batch):
     return G.candidates(selected, files, methods, units, states, None, dispatch.get('plan', dict(additions={})))
 
 
-def paired_constructor(files, plan, words, selected, owner, text, excluded):
-    """Prefetch only a matching Boolean constructor whose complete provider set is installed."""
-    _, _, cid, uid, _, _ = words
-    cls = files.classes[cid]
-    raw = files.raw(cls)
-    code = raw.code(raw.methods[cls['method_ids'].index(uid)])
-    pairs = {}
-    for op in B.REPLAY.RAW.stream(code['bytes']):
-        if op['opcode'] != 186:
-            continue
-        cp = B.REPLAY.constant_index(op)
-        symbol = f'boom_batch_call_{cid}_{cp}_186'
-        if symbol in excluded or symbol in pairs or f'PUBLIC {symbol}\n' not in text:
-            continue
-        indy = raw.symbol(cp)['InvokeDynamic']
-        if (indy['bootstrap']['owner'] != 'java/lang/invoke/LambdaMetafactory'
-                or indy['bootstrap']['name'] != 'metafactory' or len(indy['arguments']) != 3
-                or indy['descriptor'] != G.CAP.GETTER.I.FACTORY):
-            continue
-        handle = F.LAMBDA.STATIC.C.handle(raw, indy['arguments'][1])
-        if (handle['reference_kind'], handle['owner'], handle['descriptor']) != (
-                8, plan['implementation']['owner'], '(Z)V'):
-            continue
-        try:
-            candidate = G.CAP.site(files, cls, cp)
-        except ValueError as error:
-            if type(error).__name__ != 'Deferred':
-                raise
-            continue
-        if not G.CAP.conversion_pair(plan, candidate):
-            continue
-        methods = [candidate['implementation_member'], candidate['constructor_unbox']['member']]
-        required = {f"boom_m{m['method']}{suffix}" for m in methods for suffix in ('', '_body')}
-        if required <= selected['selected_function_sha256'].keys():
-            pairs[symbol] = candidate
-    if len(pairs) != 1:
-        return {}
-    symbol, candidate = next(iter(pairs.items()))
-    callers = {row['method'] for row in G.CAP.PROFILE.instructions(candidate)}
-    diagnostic = F.LAMBDA._diagnostics(text, owner, {symbol: [cid, uid, candidate['constant']]},
-                                       origins={symbol: callers})[symbol]
-    source = Q.source(files, selected, diagnostic['DWORDs'], diagnostic)
-    if 'deferred' in source:
-        return {}
-    require(source['plan'] == candidate, 'Changed complementary constructor source')
-    return {symbol: dict(source=source, diagnostic=diagnostic)}
-
-
-def following_factories(files, plan, words, selected, owner, text, excluded):
-    """Prefetch verified complementary conversions or later independent static factories."""
-    if 'boxing' in plan and G.CAP.boolean_function(plan):
-        return paired_constructor(files, plan, words, selected, owner, text, excluded)
-    _, _, cid, uid, _, _ = words
-    positions = G.CAP.PROFILE.instructions(plan)
-    if len(positions) != 1 or positions[0]['method'] != uid:
-        return {}
-    cls = files.classes[cid]
-    raw = files.raw(cls)
-    code = raw.code(raw.methods[cls['method_ids'].index(uid)])
-    pending = {}
-    for op in B.REPLAY.RAW.stream(code['bytes']):
-        if op['opcode'] != 186 or op['pc'] <= positions[0]['pc']:
-            continue
-        cp = B.REPLAY.constant_index(op)
-        symbol = f'boom_batch_call_{cid}_{cp}_186'
-        if symbol in excluded or symbol in pending:
-            continue
-        indy = raw.symbol(cp)['InvokeDynamic']
-        if (indy['bootstrap'].get('owner') != 'java/lang/invoke/LambdaMetafactory'
-                or indy['bootstrap'].get('name') != 'metafactory' or len(indy['arguments']) != 3
-                or not indy['descriptor'].startswith('()')
-                or F.LAMBDA.STATIC.C.handle(raw, indy['arguments'][1])['reference_kind'] != 6
-                or f'PUBLIC {symbol}\n' not in text):
-            continue
-        try:
-            candidate = G.CAP.site(files, cls, cp)
-        except ValueError as error:
-            if type(error).__name__ != 'Deferred':
-                raise
-            continue
-        calls = G.CAP.PROFILE.instructions(candidate)
-        if (candidate['captures'] or candidate['implementation']['reference_kind'] != 6
-                or len(calls) != 1 or (calls[0]['method'], calls[0]['pc']) != (uid, op['pc'])
-                or not G.CAP.domain(candidate)):
-            continue
-        target = candidate['implementation_member']['method']
-        if {f'boom_m{target}', f'boom_m{target}_body'} <= selected['selected_function_sha256'].keys():
-            pending[symbol] = candidate
-        if len(pending) == P.FACTORY_LOOKAHEAD:
-            break
-    if not pending:
-        return {}
-    # Read the physical diagnostic bank just once for the entire candidate set.
-    labels = {name: [cid, uid, candidate['constant']] for name, candidate in pending.items()}
-    diagnostics = F.LAMBDA._diagnostics(text, owner, labels)
-    sites = {}
-    for symbol, candidate in pending.items():
-        diagnostic = diagnostics[symbol]
-        source = Q.source(files, selected, diagnostic['DWORDs'], diagnostic)
-        if 'deferred' in source:
-            continue
-        require(source['plan'] == candidate and source['plan']['binding_label'] == symbol,
-                'Different later factory implementation')
-        sites[symbol] = dict(source=source, diagnostic=diagnostic)
-    return sites
-
-
 def prepare(folder, receipt, build, owners, runtime, words, text):
     audit, case, previous, _ = I.installed_inputs(build)
     observation = read(receipt)
@@ -287,28 +180,18 @@ def prepare(folder, receipt, build, owners, runtime, words, text):
             source = Q.source(files, selected, words, diagnostic)
             if 'deferred' in source:
                 return source
-            coordinates = [(words[2], words[4])]
             sites = nested_sites(request['expansion']) if batch else {}
+            extra = []
             if sites:
                 extra, pending = G.classify(files, selected, set(sites), sites)
                 if pending:
                     return dict(deferred='unsupported_nested_factory', pending=pending, methods=batch)
-                coordinates.extend(extra)
-            later = following_factories(files, plan, words, context[2], owner, text, {label, *sites})
-            coordinates.extend((words[2], v['source']['plan']['constant']) for v in later.values())
-            group = G.emit(folder, files, context, selected, coordinates, ml)
+            group, ahead = Q.emit_group(folder, files, context, selected, ml, source, words, owner, text,
+                                        installed=context[2], extra=extra, nested=sites)
             if sites:
                 state = read(request['checkpoint'])
                 ids = {u['UID'] for ref in state['groups'] for u in read(ref)['units']}
-                confirm_nested(group, label, request, ids, prefetched=later)
-            expected = {label: source, **{k: v['source'] for k, v in later.items()}}
-            labels = {*sites, *expected}
-            for name, target in expected.items():
-                require(Q.confirm(group, target, nested=labels - {name}) == name,
-                        'Different implementation after translation')
-            ahead = {k: dict(after=label, words=v['diagnostic']['DWORDs']) for k, v in later.items()}
-            if ahead:
-                P.factory_diagnostics(dict(group=group, observed_factories={label: words}, prefetched_factories=ahead))
+                confirm_nested(group, label, request, ids, prefetched=ahead)
     finally:
         files.close()
     return write(folder / 'verification.json', dict(verified=True, observation=receipt, assembler=ml,

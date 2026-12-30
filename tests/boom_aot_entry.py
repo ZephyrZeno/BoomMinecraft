@@ -1434,6 +1434,66 @@ class FactoryLookahead(unittest.TestCase):
         with patch.object(self.link, 'FACTORY_LOOKAHEAD', 0), self.assertRaises(ValueError):
             self.link.factory_diagnostics(self.case)
 
+    def test_ordinary_factory_group_uses_both_installed_targets_without_an_extra_launch(self):
+        producer = self.module.Q
+        observed = dict(plan=self.plan)
+        other = dict(plan=self.next)
+        later = {self.label: dict(source=other, diagnostic=dict(DWORDs=self.words))}
+        installed = dict(selected_function_sha256={'boom_m41': 'entry', 'boom_m41_body': 'body'})
+        with patch.object(producer, 'following_factories', return_value=later) as scan, \
+                patch.object(producer.D, 'emit', return_value=self.group) as emit, \
+                patch.object(producer, 'confirm', side_effect=[self.anchor, self.label]) as confirm:
+            group, ahead = producer.emit_group('out', 'files', 'ctx', installed, 'ml', observed, self.observed,
+                                               'bank', 'text', installed=installed)
+        scan.assert_called_once_with('files', self.plan, self.observed, installed, 'bank', 'text', {self.anchor})
+        emit.assert_called_once_with('out', 'files', 'ctx', installed, [(12, 7), (12, 8)], 'ml')
+        self.assertEqual(group, self.group)
+        self.assertEqual(ahead, {self.label: self.later})
+        self.assertEqual([call.args[1] for call in confirm.call_args_list], [observed, other])
+        self.assertEqual([call.kwargs['nested'] for call in confirm.call_args_list], [{self.label}, {self.anchor}])
+
+    def test_ordinary_group_retirement_is_reversible_and_requires_every_original_row(self):
+        def stub(name, row):
+            return (f'PUBLIC {name}\n{name} PROC\n lea rdx,boom_diagnostic_row{row}\n'
+                    f' lea r8,boom_diagnostic_pool\n jmp boom_diagnostic_stop_context\n{name} ENDP\n')
+
+        keep = stub('boom_m20', 4)
+        first = stub(self.anchor, 37)
+        second = stub(self.label, 42)
+        rows = ('boom_diagnostic_row37 DWORD 37,3,12,13,7,186\n QWORD 0\n'
+                'boom_diagnostic_row42 DWORD 42,3,12,13,8,186\n QWORD 0\n')
+        source = keep + first + second + rows
+        prior = dict(canonical_symbol=self.anchor, canonical_stop=first, row=37, DWORDs=self.observed)
+        labels = [self.anchor, self.label]
+        ahead = {self.label: self.later}
+        retire = self.module.Q.factory_retirement
+        data, proof = retire(source, prior, self.group, ahead, labels)
+        self.assertEqual(data.decode(), keep + rows)
+        self.assertEqual(P.B.BANKS.ORDINARY.restore(data.decode(), proof), source)
+        for text, diagnostic, names in ((source, prior, labels[:1]), (source, prior, [*labels, 'boom_m20']),
+                                        (source, dict(prior, canonical_stop=second), labels),
+                                        (source.replace('13,8,186', '14,8,186'), prior, labels)):
+            self.assertRaises(ValueError, retire, text, diagnostic, self.group, ahead, names)
+
+    def test_cumulative_replay_requires_matching_group_closure_and_bank(self):
+        cumulative = P.B._load('boom-aot-cumulative')
+        labels = [self.anchor, self.label]
+        request = dict(diagnostic=dict(canonical_symbol=self.anchor, DWORDs=self.observed),
+                       group=self.group, prefetched_factories={self.label: self.later}, coff=dict(verified=True),
+                       closure=dict(all_imports_resolved=True, retire=labels), retirement=dict(removed_exports=labels))
+        self.assertEqual(cumulative.installed_labels(request), labels)
+        for row, changes in ((request, dict(prefetched_factories={})), (request['closure'], dict(retire=labels[:1])),
+                             (request['retirement'], dict(removed_exports=labels[:1])),
+                             (request['closure'], dict(all_imports_resolved=False)),
+                             (request['coff'], dict(verified=False)), (self.second, dict(pc=0)),
+                             (self.group, dict(records=self.group['records'] * 2))):
+            with self.subTest(changes=changes), patch.dict(row, changes):
+                self.assertRaises(ValueError, cumulative.installed_labels, request)
+        with patch.dict(request, prefetched_factories={}, group=dict(records=self.group['records'][:1]),
+                        closure=dict(all_imports_resolved=True, retire=labels[:1]),
+                        retirement=dict(removed_exports=labels[:1])):
+            self.assertEqual(cumulative.installed_labels(request), labels[:1])
+
     def test_scan_uses_the_actual_caller_and_a_complete_installed_entry(self):
         bootstrap = dict(owner='java/lang/invoke/LambdaMetafactory', name='metafactory')
         indy = dict(bootstrap=bootstrap, descriptor='()LAction;', arguments=[1, 2, 3])
@@ -1448,7 +1508,7 @@ class FactoryLookahead(unittest.TestCase):
         def scan(symbols, excluded=(), present=True):
             selected = dict(selected_function_sha256=dict.fromkeys(symbols))
             text = f'PUBLIC {self.label}\n' if present else ''
-            return module.following_factories(files, self.plan, self.observed, selected, 'bank', text, excluded)
+            return module.Q.following_factories(files, self.plan, self.observed, selected, 'bank', text, excluded)
 
         both = ['boom_m41', 'boom_m41_body']
         with patch.object(module.G.CAP.PROFILE, 'instructions', side_effect=lambda p: [p['source_instruction']]), \

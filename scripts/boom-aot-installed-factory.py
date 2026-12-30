@@ -158,8 +158,147 @@ def confirm(group, expected, *, nested=()):
     return label
 
 
-def project(folder, build, banks, text, diagnostic, group, frames, ml):
-    """Retire exactly one observed factory. Leave every other diagnostic installed."""
+def paired_constructor(files, plan, words, selected, owner, text, excluded):
+    """Prefetch only a matching Boolean constructor whose complete provider set is installed."""
+    _, _, cid, uid, _, _ = words
+    cls = files.classes[cid]
+    raw = files.raw(cls)
+    code = raw.code(raw.methods[cls['method_ids'].index(uid)])
+    pairs = {}
+    for op in B.REPLAY.RAW.stream(code['bytes']):
+        if op['opcode'] != 186:
+            continue
+        cp = B.REPLAY.constant_index(op)
+        symbol = f'boom_batch_call_{cid}_{cp}_186'
+        if symbol in excluded or symbol in pairs or f'PUBLIC {symbol}\n' not in text:
+            continue
+        indy = raw.symbol(cp)['InvokeDynamic']
+        if (indy['bootstrap']['owner'] != 'java/lang/invoke/LambdaMetafactory'
+                or indy['bootstrap']['name'] != 'metafactory' or len(indy['arguments']) != 3
+                or indy['descriptor'] != CAP.GETTER.I.FACTORY):
+            continue
+        handle = F.LAMBDA.STATIC.C.handle(raw, indy['arguments'][1])
+        if (handle['reference_kind'], handle['owner'], handle['descriptor']) != (
+                8, plan['implementation']['owner'], '(Z)V'):
+            continue
+        try:
+            candidate = CAP.site(files, cls, cp)
+        except ValueError as error:
+            if type(error).__name__ != 'Deferred':
+                raise
+            continue
+        if not CAP.conversion_pair(plan, candidate):
+            continue
+        methods = [candidate['implementation_member'], candidate['constructor_unbox']['member']]
+        required = {f"boom_m{m['method']}{suffix}" for m in methods for suffix in ('', '_body')}
+        if required <= selected['selected_function_sha256'].keys():
+            pairs[symbol] = candidate
+    if len(pairs) != 1:
+        return {}
+    symbol, candidate = next(iter(pairs.items()))
+    callers = {row['method'] for row in CAP.PROFILE.instructions(candidate)}
+    diagnostic = F.LAMBDA._diagnostics(text, owner, {symbol: [cid, uid, candidate['constant']]},
+                                       origins={symbol: callers})[symbol]
+    bound = source(files, selected, diagnostic['DWORDs'], diagnostic)
+    if 'deferred' in bound:
+        return {}
+    require(bound['plan'] == candidate, 'Changed complementary constructor source')
+    return {symbol: dict(source=bound, diagnostic=diagnostic)}
+
+
+def following_factories(files, plan, words, selected, owner, text, excluded):
+    """Prefetch verified complementary conversions or later independent static factories."""
+    if 'boxing' in plan and CAP.boolean_function(plan):
+        return paired_constructor(files, plan, words, selected, owner, text, excluded)
+    _, _, cid, uid, _, _ = words
+    positions = CAP.PROFILE.instructions(plan)
+    if len(positions) != 1 or positions[0]['method'] != uid:
+        return {}
+    cls = files.classes[cid]
+    raw = files.raw(cls)
+    code = raw.code(raw.methods[cls['method_ids'].index(uid)])
+    pending = {}
+    for op in B.REPLAY.RAW.stream(code['bytes']):
+        if op['opcode'] != 186 or op['pc'] <= positions[0]['pc']:
+            continue
+        cp = B.REPLAY.constant_index(op)
+        symbol = f'boom_batch_call_{cid}_{cp}_186'
+        if symbol in excluded or symbol in pending:
+            continue
+        indy = raw.symbol(cp)['InvokeDynamic']
+        if (indy['bootstrap'].get('owner') != 'java/lang/invoke/LambdaMetafactory'
+                or indy['bootstrap'].get('name') != 'metafactory' or len(indy['arguments']) != 3
+                or not indy['descriptor'].startswith('()')
+                or F.LAMBDA.STATIC.C.handle(raw, indy['arguments'][1])['reference_kind'] != 6
+                or f'PUBLIC {symbol}\n' not in text):
+            continue
+        try:
+            candidate = CAP.site(files, cls, cp)
+        except ValueError as error:
+            if type(error).__name__ != 'Deferred':
+                raise
+            continue
+        calls = CAP.PROFILE.instructions(candidate)
+        if (candidate['captures'] or candidate['implementation']['reference_kind'] != 6
+                or len(calls) != 1 or (calls[0]['method'], calls[0]['pc']) != (uid, op['pc'])
+                or not CAP.domain(candidate)):
+            continue
+        target = candidate['implementation_member']['method']
+        if {f'boom_m{target}', f'boom_m{target}_body'} <= selected['selected_function_sha256'].keys():
+            pending[symbol] = candidate
+        if len(pending) == P.FACTORY_LOOKAHEAD:
+            break
+    if not pending:
+        return {}
+    # Read the physical diagnostic bank just once for the entire candidate set.
+    labels = {name: [cid, uid, candidate['constant']] for name, candidate in pending.items()}
+    diagnostics = F.LAMBDA._diagnostics(text, owner, labels)
+    sites = {}
+    for symbol, candidate in pending.items():
+        diagnostic = diagnostics[symbol]
+        bound = source(files, selected, diagnostic['DWORDs'], diagnostic)
+        if 'deferred' in bound:
+            continue
+        require(bound['plan'] == candidate and bound['plan']['binding_label'] == symbol,
+                'Different later factory implementation')
+        sites[symbol] = dict(source=bound, diagnostic=diagnostic)
+    return sites
+
+
+def emit_group(folder, files, context, selected, ml, observed, words, owner, text, *,
+               installed, extra=(), nested=()):
+    """Bind later sites only to already installed bodies. Only the first row was observed."""
+    plan = observed['plan']
+    label = plan['binding_label']
+    later = following_factories(files, plan, words, installed, owner, text, {label, *nested})
+    expected = {label: observed, **{name: item['source'] for name, item in later.items()}}
+    coordinates = [(words[2], words[4]), *extra]
+    coordinates.extend((words[2], item['source']['plan']['constant']) for item in later.values())
+    group = D.emit(folder, files, context, selected, coordinates, ml)
+    labels = {*nested, *expected}
+    for name, target in expected.items():
+        require(confirm(group, target, nested=labels - {name}) == name, 'Different factory implementation')
+    ahead = {name: dict(after=label, words=item['diagnostic']['DWORDs']) for name, item in later.items()}
+    if ahead:
+        P.factory_diagnostics(dict(group=group, observed_factories={label: words}, prefetched_factories=ahead))
+    return group, ahead
+
+
+def factory_retirement(text, diagnostic, group, ahead, labels):
+    """Replace only validated sites from the same physical diagnostic bank."""
+    anchor = diagnostic['canonical_symbol']
+    rows = P.factory_diagnostics(dict(group=group, observed_factories={anchor: diagnostic['DWORDs']},
+                                      prefetched_factories=ahead))
+    require(labels == sorted(rows), 'Mismatched installed factory replacements')
+    data, changes = P.retirement(P.ORDINARY, text, labels, {}, {}, factories=rows)
+    original, = [r for r in changes['retired'] if r['symbol'] == anchor]
+    require(original['old_Source'] == diagnostic['canonical_stop'] and original['row'] == diagnostic['row'],
+            'Changed observed factory source')
+    return data, changes
+
+
+def project(folder, build, banks, text, diagnostic, group, frames, ml, ahead):
+    """Install all verified factory symbols together or keep the entire bank intact."""
     additions = [dict(u, guards=group['guards']) if u['role'] == 'factories' else u for u in group['units']]
     for unit in additions:
         I.verify_pair(unit, ml)
@@ -169,11 +308,10 @@ def project(folder, build, banks, text, diagnostic, group, frames, ml):
     known, stops = B.active_providers(build, banks, wanted)
     closure = F.dependencies([], units, known, stops)
     labels = closure['retire']
-    require(labels == [diagnostic['canonical_symbol']], 'Mismatched observed factory replacement')
     if not closure['all_imports_resolved']:
         return dict(deferred='unresolved_factory_imports', closure=closure)
     previous = diagnostic['actual_owner']['object']
-    data, changes = P.INC.retirement(text, diagnostic, labels)
+    data, changes = factory_retirement(text, diagnostic, group, ahead, labels)
     bank = I.C.streamed(D.Z, folder, ml, P.ORDINARY, data, previous, reserve_bytes=P.RESERVE, retire=labels)
     if 'deferred' in bank:
         return bank
@@ -224,8 +362,8 @@ def prepare(folder, receipt, build, case, previous, proposal, directories, owner
             if 'deferred' in expected:
                 return expected
             folder.mkdir()
-            group = D.emit(folder, files, context, selected, [(words[2], words[4])], ml)
-            require(confirm(group, expected) == label, 'Different factory output')
+            group, ahead = emit_group(folder, files, context, selected, ml, expected, words,
+                                      owner, text, installed=selected)
     finally:
         files.close()
     demand = read(read(I.C.method_origin(previous)['demand_audit'])['feedback'])
@@ -233,10 +371,11 @@ def prepare(folder, receipt, build, case, previous, proposal, directories, owner
     if 'deferred' in frames:
         return frames
     banks = {u['object']['path']: k for k, u in owners.items()}
-    projected = project(folder, build, banks, text, diagnostic, group, frames, ml)
+    projected = project(folder, build, banks, text, diagnostic, group, frames, ml, ahead)
     if 'deferred' in projected:
         return projected
     return write(folder / 'verification.json', dict(verified=True, observation=receipt, assembler=ml,
                  previous_feedback=audit['feedback'], previous_guards=build['guard_plan'], previous_image=build['EXE'],
                  inventory=inventory_ref, diagnostic=diagnostic, group=group, frames=frames,
+                 **(dict(prefetched_factories=ahead) if ahead else {}),
                  failure_roots_registered=False, runtime_metadata_installed=False, **projected, **B.FLAGS))
