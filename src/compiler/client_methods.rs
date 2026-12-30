@@ -20,8 +20,8 @@ use std::{
 
 pub(super) const OWNER: &str = "java/lang/reflect/Method";
 pub(super) const INIT: &str = "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Class;Ljava/lang/Class;[Ljava/lang/Class;IILjava/lang/String;[B[B[B)V";
-const SHIFT: usize = 11;
-const PAGE: usize = 1 << SHIFT;
+pub(super) const SHIFT: usize = 11;
+pub(super) const PAGE: usize = 1 << SHIFT;
 const HEADER: usize = 32;
 
 #[derive(Default)]

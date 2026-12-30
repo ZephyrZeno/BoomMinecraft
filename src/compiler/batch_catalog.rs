@@ -645,7 +645,7 @@ impl Catalog {
         Ok(a.loader == b.loader
             && a.name.rsplit_once('/').map(|p| p.0) == b.name.rsplit_once('/').map(|p| p.0))
     }
-    fn nest_host(&self, id: usize) -> usize {
+    pub(super) fn nest_host(&self, id: usize) -> usize {
         let node = &self.nodes[id];
         let Some(name) = &node.nest_host else {
             return id;

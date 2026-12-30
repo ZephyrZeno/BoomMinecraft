@@ -1,0 +1,595 @@
+; MethodHandleNatives.resolve and getMemberVMInfo, ordinary Java methods.
+; The immutable owner and selector tables describe this linked image only.
+; One strong reference per resolved declaration. No VM pointer or slot is
+; injected into a Java object. GC follows the client's quiescent heap model.
+.data?
+ALIGN 8
+PUBLIC boom_client_handle_roots
+boom_client_handle_roots QWORD @METHODS@ DUP(?)
+
+.code
+boom_client_resolve_method PROC
+ xor r9d,r9d
+ jmp mh_service
+boom_client_resolve_method ENDP
+boom_client_member_info PROC
+ mov r9d,1
+ jmp mh_service
+boom_client_member_info ENDP
+
+; RBX is the current context. Validate heap membership, the normal runtime
+; row (including array shape), and exact nominal ID before accessing data.
+mh_check PROC PRIVATE FRAME
+ sub rsp,56
+ .allocstack 56
+ .endprolog
+ mov QWORD PTR [rsp+32],rdx
+ mov DWORD PTR [rsp+40],r8d
+ mov rcx,QWORD PTR [boom_heap_ptr]
+ call boom_heap_contains
+ test eax,eax
+ jz mh_check_bad
+ mov rcx,QWORD PTR [rsp+32]
+ lea rdx,boom_runtime_type_map
+ mov r8,rbx
+ call boom_runtime_row
+ test rax,rax
+ jz mh_check_exit
+ mov ecx,DWORD PTR [rsp+40]
+ cmp ecx,DWORD PTR [rax+16]
+ jne mh_check_bad
+ mov rax,QWORD PTR [rsp+32]
+ jmp mh_check_exit
+mh_check_bad:
+ mov DWORD PTR [rbx],7
+ xor eax,eax
+mh_check_exit:
+ add rsp,56
+ ret
+mh_check ENDP
+
+; RCX is a validated Method row, RDX points to the lookup key at rsp+64.
+; Parameters and return type use actual Class mirror identities. Names use
+; UTF-16 even when the compact Java String is stored as Latin-1.
+mh_match PROC PRIVATE
+ mov r8d,DWORD PTR [rdx]
+ cmp DWORD PTR [rcx+12],r8d
+ jne mh_different
+ mov r8d,DWORD PTR [rdx+4]
+ cmp WORD PTR [rcx+8],r8w
+ jne mh_different
+ mov r9d,DWORD PTR [rdx+16]
+ cmp WORD PTR [rcx+16],r9w
+ jne mh_different
+ xor eax,eax
+mh_compare_args:
+ cmp eax,r8d
+ jae mh_compare_name
+ mov r10d,DWORD PTR [rdx+rax*4+96]
+ cmp DWORD PTR [rcx+rax*4+32],r10d
+ jne mh_different
+ inc eax
+ jmp mh_compare_args
+mh_compare_name:
+ movzx eax,WORD PTR [rcx+10]
+ add eax,r8d
+ lea r10,[rcx+rax*4+32]
+ mov r11,QWORD PTR [rdx+8]
+ xor eax,eax
+ cmp DWORD PTR [rdx+20],0
+ jne mh_wide
+mh_narrow:
+ cmp eax,r9d
+ jae mh_equal
+ movzx ecx,BYTE PTR [r11+rax]
+ cmp WORD PTR [r10+rax*2],cx
+ jne mh_different
+ inc eax
+ jmp mh_narrow
+mh_wide:
+ cmp eax,r9d
+ jae mh_equal
+ mov cx,WORD PTR [r11+rax*2]
+ cmp WORD PTR [r10+rax*2],cx
+ jne mh_different
+ inc eax
+ jmp mh_wide
+mh_equal:
+ mov eax,1
+ ret
+mh_different:
+ xor eax,eax
+ ret
+mh_match ENDP
+
+; RCX Context32, RDX argv. Register publication has released its lock.
+; Locals 48 operation, 52 flags, 56 symbolic owner, 60 caller, 64 key,
+; 96 row end, 104 method ID, 108 canonical flags, 112 selector,
+; 120 declaring Class, 128 token cell, 136 saved PC/method, 144 lookup
+; uncertainty, 148 depth, 160..1179 up to 255 parameter type IDs.
+mh_service PROC PRIVATE FRAME
+ push rbx
+ .pushreg rbx
+ push rsi
+ .pushreg rsi
+ push rdi
+ .pushreg rdi
+ push r12
+ .pushreg r12
+ push r13
+ .pushreg r13
+ push r14
+ .pushreg r14
+ push r15
+ .pushreg r15
+ sub rsp,1184
+ .allocstack 1184
+ .endprolog
+ mov rbx,rcx
+ mov rsi,rdx
+ mov DWORD PTR [rsp+48],r9d
+ mov rax,QWORD PTR [rbx+4]
+ mov QWORD PTR [rsp+136],rax
+ test rsi,rsi
+ jz mh_bad
+ mov rdi,QWORD PTR [rsi]
+ test rdi,rdi
+ jz mh_null
+ mov rdx,rdi
+ mov r8d,@MEMBER@
+ call mh_check
+ test rax,rax
+ jz mh_stop
+ mov eax,DWORD PTR [rdi+@FLAGS@]
+ mov DWORD PTR [rsp+52],eax
+ and eax,0F0F0000h
+ cmp eax,05010000h
+ je mh_normal
+ cmp eax,06010000h
+ je mh_normal
+ cmp eax,09010000h
+ je mh_normal
+ ; A direct reference produced by a prior virtual resolution may be
+ ; canonical REF_invokeSpecial. A fresh findSpecial needs distinct rules.
+ cmp eax,07010000h
+ jne mh_unsupported
+ cmp QWORD PTR [rdi+@TOKEN@],0
+ je mh_unsupported
+mh_normal:
+ mov r8,QWORD PTR [rdi+@CLASS@]
+ test r8,r8
+ jz mh_nothing
+ mov rcx,rbx
+ lea rdx,boom_java_class_pool
+ call boom_java_class_typeid
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ cmp eax,@CLASSES@
+ jae mh_unsupported
+ cmp eax,@HANDLE@
+ je mh_unsupported
+ cmp eax,@VAR_HANDLE@
+ je mh_unsupported
+ mov DWORD PTR [rsp+56],eax
+ mov DWORD PTR [rsp+60],-1
+ cmp DWORD PTR [rsp+48],0
+ jne mh_signature
+ mov r8,QWORD PTR [rsi+8]
+ test r8,r8
+ jz mh_signature
+ mov rcx,rbx
+ lea rdx,boom_java_class_pool
+ call boom_java_class_typeid
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ cmp eax,@CLASSES@
+ jae mh_unsupported
+ mov DWORD PTR [rsp+60],eax
+mh_signature:
+ mov rdx,QWORD PTR [rdi+@SIGNATURE@]
+ test rdx,rdx
+ jz mh_nothing
+ mov r8d,@TYPE@
+ call mh_check
+ test rax,rax
+ jz mh_stop
+ mov r8,QWORD PTR [rax+@RETURN@]
+ mov rdx,QWORD PTR [rax+@PARAMS@]
+ mov QWORD PTR [rsp+88],rdx
+ mov rcx,rbx
+ lea rdx,boom_java_class_pool
+ call boom_java_class_typeid
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ cmp eax,@CAPACITY@
+ jae mh_bad
+ mov DWORD PTR [rsp+64],eax
+ mov rdx,QWORD PTR [rsp+88]
+ mov r8d,@CLASS_ARRAY@
+ call mh_check
+ test rax,rax
+ jz mh_stop
+ mov eax,DWORD PTR [rax-20]
+ cmp eax,255
+ ja mh_unsupported
+ mov DWORD PTR [rsp+68],eax
+ xor r15d,r15d
+mh_arguments:
+ cmp r15d,DWORD PTR [rsp+68]
+ jae mh_name
+ mov rax,QWORD PTR [rsp+88]
+ mov r8,QWORD PTR [rax+r15*8]
+ mov rcx,rbx
+ lea rdx,boom_java_class_pool
+ call boom_java_class_typeid
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ cmp eax,@CAPACITY@
+ jae mh_bad
+ mov DWORD PTR [rsp+r15*4+160],eax
+ inc r15d
+ jmp mh_arguments
+mh_name:
+ mov rdx,QWORD PTR [rdi+@NAME@]
+ test rdx,rdx
+ jz mh_nothing
+ mov r8d,@STRING@
+ call mh_check
+ test rax,rax
+ jz mh_stop
+ movzx ecx,BYTE PTR [rax+@CODER@]
+ cmp ecx,1
+ ja mh_bad
+ mov DWORD PTR [rsp+84],ecx
+ mov rdx,QWORD PTR [rax+@VALUE@]
+ mov r8d,@BYTE_ARRAY@
+ call mh_check
+ test rax,rax
+ jz mh_stop
+ mov QWORD PTR [rsp+72],rax
+ mov rdx,QWORD PTR [rax-16]
+ mov ecx,DWORD PTR [rsp+84]
+ test ecx,edx
+ jnz mh_bad
+ shr rdx,cl
+ cmp rdx,65535
+ ja mh_unsupported
+ mov DWORD PTR [rsp+80],edx
+ mov DWORD PTR [rsp+144],0
+ mov DWORD PTR [rsp+148],0
+ mov r14d,DWORD PTR [rsp+56]
+mh_owner:
+ inc DWORD PTR [rsp+148]
+ cmp DWORD PTR [rsp+148],128
+ ja mh_unsupported
+ cmp r14d,@CLASSES@
+ jae mh_bad
+ mov eax,r14d
+ shl rax,5
+ lea r12,boom_client_handle_classes
+ add r12,rax
+ mov ecx,DWORD PTR [r12+24]
+ or DWORD PTR [rsp+144],ecx
+ test DWORD PTR [r12+4],200h
+ jz mh_class
+ cmp BYTE PTR [rsp+55],5
+ je mh_unsupported
+ jmp mh_rows
+mh_class:
+ cmp BYTE PTR [rsp+55],9
+ je mh_unsupported
+mh_rows:
+ mov eax,r14d
+ shr eax,@PAGE_SHIFT@
+ lea rdx,boom_client_method_pages
+ mov rdx,QWORD PTR [rdx+rax*8]
+ mov eax,r14d
+ and eax,@PAGE_MASK@
+ mov r13d,DWORD PTR [rdx+rax*4]
+ mov eax,DWORD PTR [rdx+rax*4+4]
+ add r13,rdx
+ add rax,rdx
+ mov QWORD PTR [rsp+96],rax
+mh_scan:
+ cmp r13,QWORD PTR [rsp+96]
+ je mh_parent
+ ja mh_bad
+ mov eax,DWORD PTR [r13]
+ cmp eax,32
+ jb mh_bad
+ test eax,3
+ jnz mh_bad
+ add rax,r13
+ cmp rax,QWORD PTR [rsp+96]
+ ja mh_bad
+ cmp DWORD PTR [r13+12],@CAPACITY@
+ jae mh_unsupported
+ mov rcx,r13
+ lea rdx,[rsp+64]
+ call mh_match
+ test eax,eax
+ jnz mh_found
+ mov eax,DWORD PTR [r13]
+ add r13,rax
+ jmp mh_scan
+mh_parent:
+ ; No guessed defaults or inherited interface targets.
+ test DWORD PTR [r12+4],200h
+ jnz mh_unsupported
+ mov r14d,DWORD PTR [r12]
+ cmp r14d,-1
+ jne mh_owner
+ cmp DWORD PTR [rsp+144],0
+ jne mh_unsupported
+ mov r15d,2
+ jmp mh_lookup_error
+mh_found:
+ ; A directly declared private method is visible within its validated
+ ; nest. Protected access additionally admits callers in a subclass.
+ movzx r15d,WORD PTR [r13+4]
+ mov eax,DWORD PTR [rsp+60]
+ cmp eax,-1
+ je mh_kind
+ cmp eax,r14d
+ je mh_kind
+ mov ecx,eax
+ shl rcx,5
+ lea rdx,boom_client_handle_classes
+ add rcx,rdx
+ test r15d,1
+ jnz mh_loader
+ test r15d,2
+ jz mh_package
+ mov eax,DWORD PTR [rcx+12]
+ cmp eax,-1
+ je mh_unsupported
+ cmp DWORD PTR [r12+12],-1
+ je mh_unsupported
+ cmp eax,DWORD PTR [r12+12]
+ je mh_loader
+ jmp mh_denied
+mh_package:
+ mov eax,DWORD PTR [rcx+8]
+ cmp eax,DWORD PTR [r12+8]
+ je mh_loader
+ test r15d,4
+ jz mh_denied
+ mov eax,DWORD PTR [rcx]
+ mov r9d,128
+mh_protected:
+ cmp eax,r14d
+ je mh_loader
+ cmp eax,-1
+ je mh_denied
+ cmp eax,@CLASSES@
+ jae mh_bad
+ dec r9d
+ jz mh_unsupported
+ shl rax,5
+ mov eax,DWORD PTR [rdx+rax]
+ jmp mh_protected
+mh_loader:
+ ; MethodType contains actual Class objects. Without the trusted lookup
+ ; mode a second loader also needs a separate loader constraint check.
+ test DWORD PTR [rsi+16],20h
+ jnz mh_kind
+ mov eax,DWORD PTR [rcx+28]
+ cmp eax,DWORD PTR [r12+28]
+ jne mh_unsupported
+mh_kind:
+ movzx ecx,WORD PTR [r13+6]
+ cmp ecx,DWORD PTR [r12+20]
+ jae mh_bad
+ mov eax,DWORD PTR [r12+16]
+ add eax,ecx
+ cmp eax,@METHODS@
+ jae mh_bad
+ mov DWORD PTR [rsp+104],eax
+ lea rdx,boom_client_handle_selectors
+ mov edx,DWORD PTR [rdx+rax*4]
+ cmp edx,-1
+ je mh_bad
+ mov eax,edx
+ and eax,03FFFFFFFh
+ mov QWORD PTR [rsp+112],rax
+ and r15d,01DFFh
+ or r15d,010000h
+ test edx,040000000h
+ jz mh_static
+ or r15d,0100000h
+mh_static:
+ test r15d,8
+ jz mh_instance
+ cmp BYTE PTR [rsp+55],6
+ jne mh_wrong_kind
+ or r15d,06000000h
+ jmp mh_direct
+mh_instance:
+ cmp BYTE PTR [rsp+55],6
+ je mh_wrong_kind
+ test DWORD PTR [r12+4],200h
+ jz mh_virtual
+ test r15d,1
+ jz mh_unsupported
+ or r15d,09000000h
+ jmp mh_canonical
+mh_virtual:
+ test r15d,12h
+ jnz mh_special
+ test DWORD PTR [r12+4],10h
+ jnz mh_special
+ cmp BYTE PTR [rsp+55],5
+ jne mh_unsupported
+ or r15d,05000000h
+ jmp mh_canonical
+mh_special:
+ or r15d,07000000h
+mh_direct:
+ mov QWORD PTR [rsp+112],-2
+mh_canonical:
+ mov DWORD PTR [rsp+108],r15d
+ mov eax,DWORD PTR [rsp+104]
+ lea rcx,boom_client_handle_roots
+ lea rcx,[rcx+rax*8]
+ mov QWORD PTR [rsp+128],rcx
+ mov rax,QWORD PTR [rdi+@TOKEN@]
+ test rax,rax
+ jnz mh_existing
+ cmp DWORD PTR [rsp+48],0
+ jne mh_unsupported
+ ; Loading the holder mirror must not run the target class initializer.
+ mov rcx,rbx
+ lea rdx,boom_java_class_pool
+ mov r8d,r14d
+ call boom_java_class_load
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ test rax,rax
+ jz mh_bad
+ mov QWORD PTR [rsp+120],rax
+ mov rcx,QWORD PTR [rsp+128]
+ mov rax,QWORD PTR [rcx]
+ test rax,rax
+ jnz mh_publish
+ lea rcx,boom_class@RESOLVED@
+ mov rdx,rbx
+ call boom_class_ensure32
+ test eax,eax
+ jnz mh_stop
+ mov rcx,QWORD PTR [boom_heap_ptr]
+ lea rdx,boom_layout@RESOLVED@
+ mov r8,rbx
+ call boom_object_new
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ test rax,rax
+ jz mh_bad
+ ; No calls while publishing the new normal heap object. A racing
+ ; resolution observes the same canonical token, including overloaded names.
+ mov rdx,rax
+ mov rcx,QWORD PTR [rsp+128]
+ xor eax,eax
+ lock cmpxchg QWORD PTR [rcx],rdx
+ cmovz rax,rdx
+mh_publish:
+ mov rdx,QWORD PTR [rsp+120]
+ mov QWORD PTR [rdi+@CLASS@],rdx
+ mov DWORD PTR [rdi+@FLAGS@],r15d
+ mov QWORD PTR [rdi+@TOKEN@],rax
+ ; Factory.resolve owns the Java resolution field and type-alias check.
+mh_result:
+ mov rax,rdi
+ jmp mh_success
+mh_existing:
+ cmp QWORD PTR [rcx],rax
+ jne mh_unsupported
+ cmp r14d,DWORD PTR [rsp+56]
+ jne mh_unsupported
+ mov ecx,DWORD PTR [rsp+52]
+ xor ecx,r15d
+ and ecx,0F0FFFFFFh
+ jnz mh_unsupported
+ cmp DWORD PTR [rsp+48],0
+ je mh_result
+ ; Return a fresh Object[] and boxed Long. No Java callbacks after
+ ; allocation; the canonical token stays rooted throughout the query.
+ lea rcx,boom_class@LONG@
+ mov rdx,rbx
+ call boom_class_ensure32
+ test eax,eax
+ jnz mh_stop
+ mov QWORD PTR [rsp+40],2
+ mov QWORD PTR [rsp+32],rbx
+ mov rcx,QWORD PTR [boom_heap_ptr]
+ lea rdx,[rsp+40]
+ lea r8,boom_t@OBJECT_ARRAY@
+ mov r9d,1
+ call boom_typed_multi_new
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ test rax,rax
+ jz mh_bad
+ mov r14,rax
+ mov rcx,QWORD PTR [boom_heap_ptr]
+ lea rdx,boom_layout@LONG@
+ mov r8,rbx
+ call boom_object_new
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ test rax,rax
+ jz mh_bad
+ mov rdx,QWORD PTR [rsp+112]
+ mov QWORD PTR [rax+@LONG_VALUE@],rdx
+ mov QWORD PTR [r14],rax
+ mov QWORD PTR [r14+8],rdi
+ mov rax,r14
+mh_success:
+ mov rdx,QWORD PTR [rsp+136]
+ mov QWORD PTR [rbx+4],rdx
+ jmp mh_exit
+
+mh_denied:
+ mov r15d,3
+ jmp mh_lookup_error
+mh_wrong_kind:
+ mov r15d,4
+mh_lookup_error:
+ cmp DWORD PTR [rsp+48],0
+ jne mh_unsupported
+ cmp DWORD PTR [rsi+24],1
+ jne mh_throw
+ ; A speculative lookup may fail with null and no pending exception.
+ xor eax,eax
+ jmp mh_success
+mh_null:
+ xor r15d,r15d
+ jmp mh_throw
+mh_nothing:
+ mov r15d,1
+mh_throw:
+ lea r14,mhn_errors
+ imul eax,r15d,24
+ add r14,rax
+ mov rcx,QWORD PTR [r14]
+ mov rdx,rbx
+ call boom_class_ensure32
+ test eax,eax
+ jnz mh_stop
+ mov rcx,QWORD PTR [boom_heap_ptr]
+ mov rdx,QWORD PTR [r14+8]
+ mov r8,rbx
+ call boom_object_new
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ test rax,rax
+ jz mh_bad
+ mov QWORD PTR [rsp+40],rax
+ mov rcx,rbx
+ lea rdx,[rsp+40]
+ call QWORD PTR [r14+16]
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ mov rcx,rbx
+ mov rdx,QWORD PTR [rsp+40]
+ lea r8,boom_runtime_type_map
+ lea r9,boom_t@THROWABLE@
+ call boom_exception_set32
+ jmp mh_stop
+mh_unsupported:
+ mov DWORD PTR [rbx],20
+ jmp mh_stop
+mh_bad:
+ mov DWORD PTR [rbx],7
+mh_stop:
+ xor eax,eax
+mh_exit:
+ add rsp,1184
+ pop r15
+ pop r14
+ pop r13
+ pop r12
+ pop rdi
+ pop rsi
+ pop rbx
+ ret
+mh_service ENDP

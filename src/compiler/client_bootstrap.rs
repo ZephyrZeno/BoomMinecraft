@@ -6,7 +6,7 @@ use super::{
     batch_metadata, batch_properties, batch_runtime_resources, batch_string_intern,
     batch_unsafe_fields, batch_unsafe_memory, batch_vm, client_calls, client_clone,
     client_graph::{self, LinkInputs},
-    client_intrinsics,
+    client_handles, client_intrinsics,
     client_metadata::{Group, assemble},
     client_natives, client_phase2, client_process, client_reflection, client_streams,
     client_workers,
@@ -59,6 +59,7 @@ type Ids = BTreeSet<usize>;
 #[serde(deny_unknown_fields)]
 pub(super) struct Services {
     pub array_type: usize,
+    object_array: usize,
     owners: BTreeMap<String, usize>,
     groups: BTreeMap<String, Group>,
 }
@@ -151,6 +152,9 @@ fn specs() -> Vec<Spec> {
             Some(op),
         );
     }
+    for (owner, name, desc, access, op) in client_handles::SPECS {
+        add(client_handles::GROUP, owner, name, desc, access, Some(op));
+    }
     let (owner, name, desc, access, op) = client_clone::SPEC;
     add(client_clone::GROUP, owner, name, desc, access, Some(op));
     for (owner, name, desc, access, op) in client_intrinsics::specs() {
@@ -222,6 +226,7 @@ impl Services {
         for name in specs()
             .into_iter()
             .map(|s| s.owner)
+            .chain(client_handles::SUPPORT)
             .chain(client_phase2::SUPPORT)
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER])
@@ -242,6 +247,7 @@ impl Services {
         process: Group,
         workers: Group,
         phase2: Group,
+        handles: Group,
     ) -> Result<Self> {
         let string = &strings.source_layout;
         let catalog = session.catalog();
@@ -260,6 +266,7 @@ impl Services {
         })?;
         let mut groups = BTreeMap::new();
         groups.insert(client_reflection::GROUP.into(), reflection);
+        groups.insert(client_handles::GROUP.into(), handles);
         groups.insert(
             client_clone::GROUP.into(),
             client_clone::build(catalog, dir)?,
@@ -321,6 +328,11 @@ impl Services {
         );
         Ok(Self {
             array_type,
+            object_array: session.universe().array_id(
+                catalog,
+                "bootstrap",
+                &super::symbolic::JavaType::field("[Ljava/lang/Object;")?,
+            )?,
             owners,
             groups,
         })
@@ -338,6 +350,7 @@ impl Services {
         let owners: BTreeSet<_> = specs
             .iter()
             .map(|s| s.owner)
+            .chain(client_handles::SUPPORT)
             .chain(client_phase2::SUPPORT)
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER])
@@ -366,6 +379,16 @@ impl Services {
         for folder in keys {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
+            if folder == client_handles::GROUP {
+                client_handles::verify(
+                    link,
+                    &defs,
+                    &refs,
+                    &headers,
+                    self.object_array,
+                    group.unit_count(),
+                )?;
+            }
             if folder == client_clone::GROUP {
                 client_clone::verify(link, &defs, &refs, &headers)?;
             }
@@ -460,7 +483,8 @@ impl Services {
             link.extend(defs, refs)?;
         }
         ensure!(
-            link.defines(&format!("boom_t{}", self.array_type))
+            link.defines("boom_client_method_pages")
+                && link.defines(&format!("boom_t{}", self.array_type))
                 && link.defines("boom_java_string_literals_bind_heap"),
             "Incomplete entry argument runtime"
         );
@@ -475,7 +499,19 @@ impl Services {
         let bytes = client_graph::checked(&dir.join("runtime-metadata/index.zip"), &types.index)?;
         let mut z = ZipArchive::new(Cursor::new(bytes))?;
         let mut found = false;
+        let mut object_found = false;
         client_calls::rows(&mut z, "types.jsonl", |t: batch_metadata::TypeRecord| {
+            if t.id == self.object_array {
+                ensure!(
+                    !object_found
+                        && t.kind == 3
+                        && t.name == "[Ljava/lang/Object;"
+                        && t.defining_loader == "bootstrap"
+                        && t.parent_component == self.owners.get("java/lang/Object").copied(),
+                    "Wrong VM info array type"
+                );
+                object_found = true;
+            }
             if t.id == self.array_type {
                 ensure!(
                     !found
@@ -495,7 +531,10 @@ impl Services {
             }
             Ok(())
         })?;
-        ensure!(found, "Missing String[] metadata");
+        ensure!(
+            found && object_found,
+            "Missing String[] or Object[] metadata"
+        );
         Ok(classes)
     }
 }
@@ -511,7 +550,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 144);
+        assert_eq!(specs.len(), 147);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

@@ -103,7 +103,7 @@ pub(super) struct Sources {
     access: BTreeMap<usize, u32>,
     declarations: BTreeMap<(usize, usize), ReflectionMetadata>,
     methods: client_methods::Attributes,
-    sensitive: BTreeSet<(usize, usize)>,
+    pub(super) sensitive: BTreeSet<(usize, usize)>,
     pools: client_constant_pool::Sources,
 }
 fn flags(raw: u16, inner: Option<u16>) -> u32 {

@@ -462,7 +462,13 @@ pub(super) fn build(
     let mut native_frames = BTreeMap::from([(caller.method, 0x109)]);
     native_frames.extend(lookup_traces.into_iter().map(|id| (id, 0x10a)));
     let clone = super::client_clone::declaration(session.catalog())?;
-    for method in workers.iter().chain(&phase2).chain([&clone]) {
+    let handle_methods = super::client_handles::declarations(session.catalog())?;
+    for method in workers
+        .iter()
+        .chain(&phase2)
+        .chain([&clone])
+        .chain(&handle_methods)
+    {
         ensure!(
             native_frames.insert(method.method, method.access).is_none(),
             "Duplicate native frame"
@@ -657,6 +663,8 @@ pub(super) fn build(
         strings.compact_strings,
         "Reflection requires the compact string layout"
     );
+    let handles =
+        super::client_handles::build(session, dir, &types, &reflection.sensitive, &handle_methods)?;
     let reflection = reflection.build(session, dir, &types, &classes, link)?;
     let omitted: Ids = types.omitted_classes.iter().copied().collect();
     for method in &mut methods {
@@ -676,6 +684,7 @@ pub(super) fn build(
     )?;
     let services = client_bootstrap::Services::build(
         session, inputs, dir, &types, &classes, &strings, reflection, process, workers, phase2,
+        handles,
     )?;
     let types = assemble(
         &dir.join("runtime-metadata"),
