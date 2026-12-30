@@ -9,8 +9,9 @@ use super::{
     batch_metadata::{self, PRIMITIVES},
     batch_types::Universe,
     classfile::{ClassFile, ReflectionMetadata},
-    client_calls,
+    client_calls, client_constant_pool,
     client_graph::LinkInputs,
+    client_interfaces, client_invoke,
     client_metadata::{self, Group},
     client_methods, client_natives,
     original_replay::ReplaySession,
@@ -37,7 +38,17 @@ const CTOR_INIT: &str =
     "(Ljava/lang/Class;[Ljava/lang/Class;[Ljava/lang/Class;IILjava/lang/String;[B[B)V";
 const WRAP_INIT: &str = "(Ljava/lang/Throwable;)V";
 const NEW: &str = "(Ljava/lang/reflect/Constructor;[Ljava/lang/Object;)Ljava/lang/Object;";
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 6] = [
+pub(super) type Spec = (&'static str, &'static str, &'static str, u16, u32);
+const ERROR: &str = "java/lang/IllegalArgumentException";
+const ERROR_INIT: &str = "(Ljava/lang/String;)V";
+pub(super) fn specs() -> impl Iterator<Item = Spec> {
+    SPECS
+        .into_iter()
+        .chain([client_interfaces::SPEC])
+        .chain(client_invoke::SPECS)
+        .chain(client_constant_pool::SPECS)
+}
+const SPECS: [Spec; 6] = [
     (
         CLASS,
         "getDeclaredConstructors0",
@@ -92,6 +103,8 @@ pub(super) struct Sources {
     access: BTreeMap<usize, u32>,
     declarations: BTreeMap<(usize, usize), ReflectionMetadata>,
     methods: client_methods::Attributes,
+    sensitive: BTreeSet<(usize, usize)>,
+    pools: client_constant_pool::Sources,
 }
 fn flags(raw: u16, inner: Option<u16>) -> u32 {
     u32::from(raw) | (u32::from(inner.unwrap_or(raw) & !0x20) << 16)
@@ -100,7 +113,13 @@ fn array_flags(element: u32) -> u32 {
     (element & 0x70000) | 0x4100000
 }
 impl Sources {
-    pub(super) fn capture(&mut self, id: usize, source: &ClassFile) -> Result<()> {
+    pub(super) fn capture(
+        &mut self,
+        session: &ReplaySession<'_>,
+        id: usize,
+        source: &ClassFile,
+    ) -> Result<()> {
+        self.pools.capture(session, id, source)?;
         ensure!(
             self.access
                 .insert(id, flags(source.access, source.inner_access))
@@ -116,6 +135,12 @@ impl Sources {
                 self.declarations
                     .insert((id, slot), source.reflection_metadata(slot)?.clone());
             } else if m.name != "<clinit>" {
+                if m.runtime_visible_annotations
+                    .iter()
+                    .any(|s| s == "Ljdk/internal/reflect/CallerSensitive;")
+                {
+                    self.sensitive.insert((id, slot));
+                }
                 self.methods
                     .capture(id, slot, source.reflection_metadata(slot)?);
             }
@@ -141,20 +166,24 @@ struct Entry {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Header {
-    classes: usize,
-    capacity: usize,
+pub(super) struct Header {
+    pub(super) error: usize,
+    pub(super) error_init: usize,
+    invocations: usize,
+    pools: client_constant_pool::Summary,
+    pub(super) classes: usize,
+    pub(super) capacity: usize,
     rows: usize,
     constructor: usize,
     constructor_init: usize,
-    wrapper: usize,
-    wrapper_init: usize,
+    pub(super) wrapper: usize,
+    pub(super) wrapper_init: usize,
     clazz_offset: usize,
     slot_offset: usize,
-    class_array: usize,
+    pub(super) class_array: usize,
     constructor_array: usize,
     object_array: usize,
-    method: usize,
+    pub(super) method: usize,
     method_init: usize,
     method_array: usize,
     method_table: client_methods::Summary,
@@ -241,7 +270,12 @@ pub(super) fn words(out: &mut String, name: &str, values: &[u32]) -> Result<()> 
     Ok(())
 }
 
-fn offset(session: &ReplaySession<'_>, id: usize, name: &str, desc: &str) -> Result<usize> {
+pub(super) fn offset(
+    session: &ReplaySession<'_>,
+    id: usize,
+    name: &str,
+    desc: &str,
+) -> Result<usize> {
     let layout = session.layouts()[id]
         .candidate
         .as_ref()
@@ -257,7 +291,13 @@ fn offset(session: &ReplaySession<'_>, id: usize, name: &str, desc: &str) -> Res
     );
     Ok(field.offset)
 }
-fn member(c: &Catalog, owner: &str, name: &str, desc: &str, access: u16) -> Result<(usize, usize)> {
+pub(super) fn member(
+    c: &Catalog,
+    owner: &str,
+    name: &str,
+    desc: &str,
+    access: u16,
+) -> Result<(usize, usize)> {
     let id = c.lookup("bootstrap", owner)?;
     let node = &c.nodes[id];
     ensure!(
@@ -378,6 +418,7 @@ fn write_index(
     h: &Header,
     methods: &[Method],
     entries: &[Entry],
+    targets: &[client_invoke::Target],
 ) -> Result<crate::files::FileDigest> {
     let mut z = ZipWriter::new(Cursor::new(Vec::new()));
     let opt = SimpleFileOptions::default()
@@ -393,6 +434,11 @@ fn write_index(
     z.start_file("constructors.jsonl", opt)?;
     for e in entries {
         serde_json::to_writer(&mut z, e)?;
+        z.write_all(b"\n")?;
+    }
+    z.start_file("invocations.jsonl", opt)?;
+    for t in targets {
+        serde_json::to_writer(&mut z, t)?;
         z.write_all(b"\n")?;
     }
     let data = z.finish()?.into_inner();
@@ -412,7 +458,7 @@ impl Sources {
         let c = session.catalog();
         let u = session.universe();
         let mut methods = Vec::new();
-        for (owner, name, desc, access, operation) in SPECS {
+        for (owner, name, desc, access, operation) in specs() {
             let (class_id, method) = member(c, owner, name, desc, access)?;
             methods.push(Method {
                 method,
@@ -439,7 +485,12 @@ impl Sources {
             .copied()
             .collect();
         let (method_table, pages) = self.methods.pages(c, u, &omitted)?;
-        let h = Header {
+        let (error, error_init) = member(c, ERROR, "<init>", ERROR_INIT, 1)?;
+        let mut h = Header {
+            error,
+            error_init,
+            invocations: 0,
+            pools: Default::default(),
             method,
             method_init,
             method_array: array(client_methods::OWNER)?,
@@ -536,7 +587,8 @@ impl Sources {
         }
         let dir = root.join(GROUP);
         fs::create_dir(&dir)?;
-        let index = write_index(&dir, &h, &methods, &entries)?;
+        let targets = client_invoke::select(session, &ready, &omitted, &self.sensitive, link)?;
+        h.invocations = targets.len();
         let mut main = runtime(session, &h, &methods)?;
         words(&mut main, "boom_client_reflection_flags", &flags)?;
         words(&mut main, "boom_client_ctor_ranges", &ranges)?;
@@ -581,6 +633,39 @@ impl Sources {
             )?);
         }
         client_methods::write_pages(&symbols, &dir, pages, &mut units)?;
+        let first_service = units.len();
+        let mut emit = |text: &str| -> Result<()> {
+            let id = units.len();
+            units.push(write_unit(
+                &symbols,
+                &dir.join(format!("{id:04}.asm")),
+                id,
+                text,
+                false,
+            )?);
+            Ok(())
+        };
+        let (interface, rest) = methods[SPECS.len()..]
+            .split_first_mut()
+            .context("Missing interface native")?;
+        let (invoke, pool) = rest.split_at_mut(client_invoke::SPECS.len());
+        emit(&client_interfaces::source(
+            c,
+            h.capacity,
+            &omitted,
+            h.class_array,
+            interface,
+        )?)?;
+        emit(&client_invoke::source(session, &h, invoke, &targets)?)?;
+        h.pools = self.pools.write(session, &h, &omitted, pool, emit)?;
+        interface.assembly_unit = first_service;
+        for m in invoke {
+            m.assembly_unit = interface.assembly_unit + 1;
+        }
+        for m in pool {
+            m.assembly_unit = units.len() - 1;
+        }
+        let index = write_index(&dir, &h, &methods, &entries, &targets)?;
         client_metadata::assemble(&dir, index, units)
     }
 }
@@ -593,14 +678,25 @@ pub(super) fn verify(
     refs: &BTreeSet<String>,
     units: usize,
 ) -> Result<()> {
-    ensure!(z.len() == 3, "Unexpected reflection index");
+    ensure!(z.len() == 4, "Unexpected reflection index");
     let h: Header = serde_json::from_reader(z.by_name("header.json")?)?;
     let method_pages = h.method_table.verify(h.classes, defs, refs)?;
+    let cp_pages = h.pools.verify(h.classes, defs, refs)?;
+    for service in [
+        client_interfaces::SERVICE,
+        client_invoke::SERVICE,
+        client_constant_pool::SERVICE,
+    ] {
+        ensure!(
+            defs.contains(service),
+            "Missing reflection service {service}"
+        );
+    }
     ensure!(
         h.rows > 0
             && h.classes < h.capacity
             && h.capacity <= 0x100000
-            && units == 1 + h.rows.div_ceil(PAGE) + method_pages
+            && units == 1 + h.rows.div_ceil(PAGE) + method_pages + 3 + cp_pages
             && h.method_array >= h.classes
             && h.method_array < h.capacity
             && link.defines(&format!("boom_t{}", h.method_array))
@@ -611,6 +707,7 @@ pub(super) fn verify(
     for (id, owner, method, desc, access) in [
         (h.constructor, CONSTRUCTOR, h.constructor_init, CTOR_INIT, 0),
         (h.wrapper, WRAPPER, h.wrapper_init, WRAP_INIT, 1),
+        (h.error, ERROR, h.error_init, ERROR_INIT, 1),
         (
             h.method,
             client_methods::OWNER,
@@ -685,7 +782,44 @@ pub(super) fn verify(
         }
         Ok(())
     })?;
-    expected.extend([h.constructor_init, h.wrapper_init, h.method_init]);
+    let mut last = None;
+    let mut targets = 0;
+    client_calls::rows(z, "invocations.jsonl", |t: client_invoke::Target| {
+        let key = (t.class_id, t.slot);
+        ensure!(
+            t.class_id < h.classes
+                && t.result < h.capacity
+                && last.is_none_or(|k| k < key)
+                && t.slot <= u16::MAX as usize
+                && !t.name.is_empty()
+                && client_invoke::eligible(t.modifiers, &t.descriptor)
+                && expected.insert(t.method)
+                && link.defines(&format!("boom_m{}_body", t.method)),
+            "Invalid reflected static target"
+        );
+        for name in [
+            format!("boom_class{}", t.class_id),
+            format!("boom_m{}", t.method),
+        ] {
+            ensure!(
+                link.defines(&name) && refs.contains(&name),
+                "Missing reflected dependency {name}"
+            );
+        }
+        last = Some(key);
+        targets += 1;
+        Ok(())
+    })?;
+    ensure!(
+        targets > 0 && targets == h.invocations,
+        "Changed reflected target count"
+    );
+    expected.extend([
+        h.constructor_init,
+        h.wrapper_init,
+        h.method_init,
+        h.error_init,
+    ]);
     let mut imported = BTreeSet::new();
     for name in refs {
         if let Some(id) = super::client_graph::method(name)? {

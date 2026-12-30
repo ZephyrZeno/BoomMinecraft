@@ -141,7 +141,7 @@ fn specs() -> Vec<Spec> {
     for (owner, name, desc, access, op) in client_process::SPECS {
         add(client_process::GROUP, owner, name, desc, access, Some(op));
     }
-    for (owner, name, desc, access, op) in client_reflection::SPECS {
+    for (owner, name, desc, access, op) in client_reflection::specs() {
         add(
             client_reflection::GROUP,
             owner,
@@ -414,6 +414,13 @@ impl Services {
                     "Different native declaration for {}",
                     s.name
                 );
+                if folder == client_reflection::GROUP && b.name == "invoke0" {
+                    let frame = format!("boom_trace_method{}", b.method);
+                    ensure!(
+                        link.defines(&frame) && refs.contains(&frame),
+                        "Missing reflection invocation frame"
+                    );
+                }
                 Ok(())
             })?;
             ensure!(expected.next().is_none(), "Missing bootstrap service");
@@ -482,7 +489,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 126);
+        assert_eq!(specs.len(), 143);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

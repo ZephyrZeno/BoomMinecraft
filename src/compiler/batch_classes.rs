@@ -223,7 +223,7 @@ fn bootstrap_unnamed_slot(keys: &mut Vec<(String, Option<String>)>) -> usize {
 
 // Class mirrors of AOT lambdas share their caller's defining module.
 // Only templates whose host still matches the catalog can claim its identity.
-fn module_source(catalog: &Catalog, id: usize) -> Result<&str> {
+pub(super) fn module_source(catalog: &Catalog, id: usize) -> Result<&str> {
     let n = &catalog.nodes[id];
     let Some(g) = n.origin.generated.as_deref() else {
         return Ok(&n.origin.source_id);

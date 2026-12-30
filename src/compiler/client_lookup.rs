@@ -36,6 +36,7 @@ pub(super) struct Roots {
     pub early: [usize; EARLY.len()],
     pub initializers: Ids,
     pub constructors: Ids,
+    pub enum_values: Ids,
     pub callbacks: [usize; client_process::CALLBACKS.len()],
 }
 
@@ -65,6 +66,11 @@ impl Roots {
                 for m in &h.methods {
                     ensure!(m.id == next, "Noncontiguous lookup method ids");
                     next += 1;
+                }
+                // Class.getEnumConstantsShared looks up values() by name.
+                // This applies to original application and library enums too.
+                if h.access & 0x4000 != 0 && h.origin.generated.is_none() {
+                    result.enums(&h.name, &h.methods)?;
                 }
                 if !addressable(
                     &h.origin.loader,
@@ -100,6 +106,20 @@ impl Roots {
             ensure!(distinct.insert(*id), "Duplicate bootstrap thread callback");
         }
         Ok(result)
+    }
+
+    fn enums(&mut self, owner: &str, methods: &[MethodHeader]) -> Result<()> {
+        let descriptor = format!("()[L{owner};");
+        for m in methods {
+            if m.name == "values"
+                && m.descriptor == descriptor
+                && m.access & 0x509 == 9
+                && m.code_sha256.is_some()
+            {
+                ensure!(self.enum_values.insert(m.id), "Duplicate enum lookup root");
+            }
+        }
+        Ok(())
     }
 
     fn methods(&mut self, access: u16, methods: &[MethodHeader]) -> Result<()> {
@@ -141,6 +161,14 @@ impl Roots {
         // existing object packs can be reused on a cold launch.
         if needed.is_empty() {
             needed.extend(self.callbacks.iter().copied().filter(|id| seen.insert(*id)));
+        }
+        if needed.is_empty() {
+            needed.extend(
+                self.enum_values
+                    .iter()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
         }
     }
 
@@ -238,6 +266,17 @@ mod tests {
             callbacks: std::array::from_fn(|i| i + 9),
             ..Roots::default()
         };
+        r.enums(
+            "p/Choice",
+            &[
+                method(60, "values", "()[Lp/Choice;", 9),
+                method(61, "values", "()[Lp/Other;", 9),
+                method(62, "values", "(I)[Lp/Choice;", 9),
+                method(63, "values", "()[Lp/Choice;", 1),
+                method(64, "values", "()[Lp/Choice;", 0x109),
+            ],
+        )?;
+        assert_eq!(r.enum_values, Ids::from([60]));
         r.methods(
             0x21,
             &[
@@ -267,6 +306,9 @@ mod tests {
         needed.clear();
         r.extend(&mut needed, &mut seen);
         assert_eq!(needed, Ids::from(r.callbacks));
+        needed.clear();
+        r.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from([60]));
         needed.clear();
         r.extend(&mut needed, &mut seen);
         assert!(needed.is_empty());

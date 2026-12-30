@@ -464,6 +464,13 @@ pub(super) fn build(
             "Duplicate native frame"
         );
     }
+    for (owner, name, desc, access, _) in super::client_invoke::SPECS {
+        let (_, id) = client_reflection::member(session.catalog(), owner, name, desc, access)?;
+        ensure!(
+            native_frames.insert(id, access).is_none(),
+            "Duplicate reflection native frame"
+        );
+    }
     needs.traces.extend(native_frames.keys().copied());
     needs
         .classes
@@ -497,7 +504,7 @@ pub(super) fn build(
     let mut literals = vec![];
     let mut methods = vec![];
     session.visit_classes(&owners, &ClassArchives::default(), |class, original| {
-        reflection.capture(class.class_id, original)?;
+        reflection.capture(session, class.class_id, original)?;
         sites.calls.capture(class)?;
         sites
             .calls
@@ -638,6 +645,10 @@ pub(super) fn build(
     } else {
         (None, Ids::new())
     };
+    ensure!(
+        strings.compact_strings,
+        "Reflection requires the compact string layout"
+    );
     let reflection = reflection.build(session, dir, &types, &classes, link)?;
     let omitted: Ids = types.omitted_classes.iter().copied().collect();
     for method in &mut methods {

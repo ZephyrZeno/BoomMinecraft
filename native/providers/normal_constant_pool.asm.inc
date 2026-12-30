@@ -481,6 +481,17 @@ ncp_class_input:
  je ncp_zero
  cmp eax,DWORD PTR [rdi+8]
  jae ncp_bad
+IFDEF BOOM_NCP_PAGE_SHIFT
+ ; Client images store bounded entry and data ranges per page of classes.
+ ; Array and primitive ids use the shared directory under the first header.
+ cmp eax,BOOM_NCP_CLASSES
+ jae ncp_page_selected
+ mov ecx,eax
+ shr ecx,BOOM_NCP_PAGE_SHIFT
+ imul rcx,rcx,192
+ add rdi,rcx
+ncp_page_selected:
+ENDIF
  imul rax,24
  add rax,QWORD PTR [rdi+32]
  mov r14,rax

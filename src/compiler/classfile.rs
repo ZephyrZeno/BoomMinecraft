@@ -44,6 +44,10 @@ pub struct ClassFile {
     pub enclosing_class: Option<String>,
     pub record_components: Option<Vec<(String, String)>>,
     method_reflection: Vec<ReflectionMetadata>,
+    // The source pool is data for java.base reflection. It includes no
+    // method bodies. Offsets retain zero and the second slot of long/double.
+    pub(super) pool_bytes: Vec<u8>,
+    pub(super) pool_offsets: Vec<u32>,
     constants: Vec<Constant>,
     bootstrap_methods: Vec<BootstrapMethod>,
 }
@@ -463,8 +467,12 @@ impl ClassFile {
         );
         let count = reader.u16()? as usize;
         ensure!(count > 0, "Empty constant pool");
+        let pool_start = reader.position;
+        let mut pool_offsets = Vec::with_capacity(count);
+        pool_offsets.push(u32::MAX);
         let mut constants = vec![Constant::Other];
         while constants.len() < count {
+            pool_offsets.push((reader.position - pool_start).try_into()?);
             let tag = reader.u8()?;
             let value = match tag {
                 1 => {
@@ -489,6 +497,7 @@ impl ClassFile {
                 5 | 6 => {
                     let bits = u64::from_be_bytes(reader.take(8)?.try_into()?);
                     ensure!(constants.len() + 1 < count, "Invalid two-slot constant");
+                    pool_offsets.push(u32::MAX);
                     constants.push(if tag == 5 {
                         Constant::Long(bits as i64)
                     } else {
@@ -518,6 +527,7 @@ impl ClassFile {
             };
             constants.push(value);
         }
+        let pool_bytes = bytes[pool_start..reader.position].to_vec();
         let access = reader.u16()?;
         let name = class_name(&constants, reader.u16()?)?;
         let super_index = reader.u16()?;
@@ -931,6 +941,8 @@ impl ClassFile {
             enclosing_class,
             record_components,
             method_reflection,
+            pool_bytes,
+            pool_offsets,
             constants,
             bootstrap_methods: bootstrap_methods.unwrap_or_default(),
         };
