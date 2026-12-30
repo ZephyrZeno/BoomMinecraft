@@ -4,7 +4,7 @@ use super::{
     batch_catalog::Catalog,
     batch_compile::Symbols,
     batch_types::Binding,
-    client_calls::Expansion,
+    client_calls::{CallImports, Expansion},
     original_replay::{ReplaySession, Request},
 };
 use crate::{
@@ -18,8 +18,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{Cursor, Read, Write},
     path::Path,
 };
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const VULKAN: &str = "Vulkan adapter required";
 
@@ -71,6 +73,7 @@ struct Method {
 #[serde(deny_unknown_fields)]
 struct Pack {
     members: Ids,
+    source_archive: FileDigest,
     assembly: FileDigest,
     object: FileDigest,
 }
@@ -87,7 +90,7 @@ struct Graph {
     ir_identity: String,
     roots: Ids,
     entry_dispatch: EntryTargets,
-    expansion: Expansion,
+    expansions: Vec<Expansion>,
     initializers: BTreeMap<usize, Ids>,
     waves: Vec<Wave>,
     unresolved: Names,
@@ -99,7 +102,7 @@ pub(crate) struct Summary {
     pub methods: usize,
     pub link: LinkInputs,
     pub entry_dispatch: EntryTargets,
-    pub expansion: Expansion,
+    pub expansions: Vec<Expansion>,
     pub vulkan: usize,
 }
 
@@ -250,8 +253,8 @@ fn frontier(
     Ok(needed)
 }
 
-// Only the first exhausted direct walk feeds the next dispatch pass.
-// Targets from later tables remain explicit imports until a subsequent pass.
+// Continue from each exhausted direct walk. A method enters at most once,
+// even for cycles, native declarations and withheld graphics methods.
 fn expand_methods(
     plan: &Expansion,
     seen: &mut Ids,
@@ -268,6 +271,44 @@ fn expand_methods(
     Ok(needed)
 }
 
+// Keep the exact ml64 input alongside each object without retaining a
+// second uncompressed copy of every dependency's MASM text.
+fn archive_source(dir: &Path, index: usize, source: &[u8]) -> Result<FileDigest> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(
+        format!("deps-{index}.asm"),
+        SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .compression_level(Some(1)),
+    )?;
+    zip.write_all(source)?;
+    let bytes = zip.finish()?.into_inner();
+    files::write_atomic(&dir.join(format!("deps-{index}.zip")), &bytes)?;
+    Ok(files::digest_bytes(&bytes))
+}
+
+fn verify_source(dir: &Path, index: usize, pack: &Pack) -> Result<()> {
+    let bytes = checked(&dir.join(format!("deps-{index}.zip")), &pack.source_archive)?;
+    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+    ensure!(zip.len() == 1, "Unexpected dependency source count");
+    let file = zip.by_index(0)?;
+    ensure!(
+        file.name()? == format!("deps-{index}.asm")
+            && file.is_file()
+            && file.size() == pack.assembly.size
+            && file.size() > 0,
+        "Wrong dependency assembly entry"
+    );
+    let mut text = Vec::new();
+    file.take(pack.assembly.size.saturating_add(1))
+        .read_to_end(&mut text)?;
+    ensure!(
+        files::digest_bytes(&text) == pack.assembly,
+        "Changed dependency assembly"
+    );
+    Ok(())
+}
+
 fn publish(
     dir: &Path,
     index: usize,
@@ -277,11 +318,16 @@ fn publish(
     state: &mut LinkInputs,
     refs: &mut Names,
 ) -> Result<Pack> {
-    let path = dir.join(format!("deps-{index}.asm"));
-    let obj = path.with_extension("obj");
+    let obj = dir.join(format!("deps-{index}.obj"));
     let (module, _, _) = symbols.module(text);
-    files::write_atomic(&path, module.as_bytes())?;
-    let result = assembly_cache::assemble(&path, &obj, &path.with_extension("log"), None)?;
+    let mut source = tempfile::Builder::new()
+        .prefix("deps-")
+        .suffix(".asm")
+        .tempfile_in(dir)?;
+    source.write_all(module.as_bytes())?;
+    let path = source.into_temp_path();
+    let result = assembly_cache::assemble(&path, &obj, &obj.with_extension("log"), None)?;
+    path.close()?;
     let assembly = files::digest_bytes(module.as_bytes());
     ensure!(
         result.success && result.cache.assembly_sha256 == assembly.sha256,
@@ -292,6 +338,7 @@ fn publish(
     text.clear();
     Ok(Pack {
         members: std::mem::take(ids),
+        source_archive: archive_source(dir, index, module.as_bytes())?,
         assembly,
         object: files::digest_bytes(&bytes),
     })
@@ -325,7 +372,7 @@ pub(super) fn build(
         ir_identity: identity.into(),
         roots,
         entry_dispatch: sites.calls.entry_targets(session, &refs)?,
-        expansion: Expansion::default(),
+        expansions: vec![],
         initializers: BTreeMap::new(),
         waves: vec![],
         unresolved: Names::new(),
@@ -335,8 +382,9 @@ pub(super) fn build(
     let archives = ClassArchives::default();
     let symbols = Symbols::new()?;
     let mut index = 0;
-    let mut expanded = false;
+    let mut imports = CallImports::default();
     loop {
+        imports.observe(&refs);
         let mut init = |cid| {
             let ids = initializers(catalog, cid)?;
             graph.initializers.insert(cid, ids.clone());
@@ -349,10 +397,12 @@ pub(super) fn build(
             &mut classes,
             &mut init,
         )?;
-        if needed.is_empty() && !expanded {
-            graph.expansion = sites.calls.expand(session, &state, graph.waves.len())?;
-            expanded = true;
-            needed = expand_methods(&graph.expansion, &mut seen, &mut classes, init)?;
+        if needed.is_empty() {
+            let expansion = sites
+                .calls
+                .expand(session, imports.take(), graph.waves.len())?;
+            needed = expand_methods(&expansion, &mut seen, &mut classes, init)?;
+            graph.expansions.push(expansion);
         }
         if needed.is_empty() {
             break;
@@ -504,10 +554,8 @@ pub(super) fn verify(
             .cloned()
             .context("Missing class dependency")
     };
-    ensure!(
-        graph.expansion.after_waves <= graph.waves.len(),
-        "Missing client dispatch expansion"
-    );
+    let mut imports = CallImports::default();
+    let mut expansions = graph.expansions.iter();
     // Replay the terminal frontier too, including expansions with no new code.
     for (wave_index, wave) in graph
         .waves
@@ -516,6 +564,7 @@ pub(super) fn verify(
         .chain(std::iter::once(None))
         .enumerate()
     {
+        imports.observe(&refs);
         let mut needed = frontier(
             &refs,
             &graph.entry_dispatch,
@@ -523,10 +572,15 @@ pub(super) fn verify(
             &mut classes,
             lookup,
         )?;
-        if wave_index == graph.expansion.after_waves {
-            ensure!(needed.is_empty(), "Premature client dispatch expansion");
-            graph.expansion.check(&state)?;
-            needed = expand_methods(&graph.expansion, &mut seen, &mut classes, lookup)?;
+        if needed.is_empty() {
+            let expansion = expansions
+                .next()
+                .context("Missing client dispatch expansion")?;
+            ensure!(
+                expansion.after_waves == wave_index && expansion.imports == imports.take(),
+                "Dispatch expansion differs from emitted imports"
+            );
+            needed = expand_methods(expansion, &mut seen, &mut classes, lookup)?;
         }
         let Some(wave) = wave else {
             ensure!(needed.is_empty(), "Unfinished client dependency wave");
@@ -559,9 +613,8 @@ pub(super) fn verify(
             }
         }
         for pack in &wave.objects {
-            let src = dir.join(format!("deps-{index}.asm"));
-            checked(&src, &pack.assembly)?;
-            let obj = checked(&src.with_extension("obj"), &pack.object)?;
+            verify_source(dir, index, pack)?;
+            let obj = checked(&dir.join(format!("deps-{index}.obj")), &pack.object)?;
             ensure!(
                 pack.members.iter().all(|id| emitted.remove(id)),
                 "Unexpected packaged client method"
@@ -573,14 +626,16 @@ pub(super) fn verify(
         ensure!(emitted.is_empty(), "Client dependency missing from objects");
     }
     ensure!(
-        classes.len() == graph.initializers.len() && graph.unresolved == state.unresolved(),
+        expansions.next().is_none()
+            && classes.len() == graph.initializers.len()
+            && graph.unresolved == state.unresolved(),
         "Incomplete client dependency graph"
     );
     Ok(Summary {
         methods,
         link: state,
         entry_dispatch: graph.entry_dispatch,
-        expansion: graph.expansion,
+        expansions: graph.expansions,
         vulkan,
     })
 }
@@ -755,7 +810,7 @@ mod tests {
         let obj = object(&[2, 3], &["boom_m1", "boom_m4", "boom_batch_call_8_50_185"]);
         let asm = b"test dependency assembly";
         fs::write(dir.join("deps-0.obj"), &obj)?;
-        fs::write(dir.join("deps-0.asm"), asm)?;
+        let archive = archive_source(dir, 0, asm)?;
         let item = |id, native: bool| Method {
             id,
             class_id: 8,
@@ -773,18 +828,19 @@ mod tests {
             ir_identity: "ir".into(),
             roots: Ids::from([1]),
             entry_dispatch: EntryTargets::new(),
-            expansion: Expansion {
+            expansions: vec![Expansion {
                 after_waves: 2,
                 imports: Names::from(["boom_batch_call_8_50_185".into()]),
                 targets: Ids::from([2, 4]),
                 concat_owner: None,
-            },
+            }],
             initializers: BTreeMap::from([(8, Ids::from([3]))]),
             waves: vec![
                 Wave {
                     methods: vec![item(2, false), item(3, false)],
                     objects: vec![Pack {
                         members: Ids::from([2, 3]),
+                        source_archive: archive,
                         assembly: files::digest_bytes(asm),
                         object: files::digest_bytes(&obj),
                     }],
@@ -809,26 +865,63 @@ mod tests {
         };
         let result = check(&graph)?;
         assert_eq!((result.methods, result.link.unresolved().len()), (2, 3));
-        graph.expansion.after_waves = 1;
+        graph.expansions[0].after_waves = 1;
         assert!(check(&graph).is_err());
-        graph.expansion.after_waves = 3;
+        graph.expansions[0].after_waves = 3;
         assert!(check(&graph).is_err());
-        graph.expansion.after_waves = 2;
-        graph.expansion.imports.clear();
+        graph.expansions[0].after_waves = 2;
+        graph.expansions[0].imports.clear();
         assert!(check(&graph).is_err());
-        graph
-            .expansion
+        graph.expansions[0]
             .imports
             .insert("boom_batch_call_8_50_185".into());
-        graph.expansion.targets.insert(5);
+        graph.expansions[0].targets.insert(5);
         assert!(check(&graph).is_err());
+        // A newly compiled dispatch target references the old adapter and
+        // a new one. Only the second belongs to the next expansion.
+        let more = object(
+            &[5],
+            &["boom_batch_call_8_50_185", "boom_batch_call_8_51_182"],
+        );
+        fs::write(dir.join("deps-1.obj"), &more)?;
         graph.waves.push(Wave {
-            methods: vec![item(5, true)],
-            objects: vec![],
+            methods: vec![item(5, false)],
+            objects: vec![Pack {
+                members: Ids::from([5]),
+                source_archive: archive_source(dir, 1, asm)?,
+                assembly: files::digest_bytes(asm),
+                object: files::digest_bytes(&more),
+            }],
         });
-        check(&graph)?;
+        graph.unresolved.insert("boom_batch_call_8_51_182".into());
+        assert!(check(&graph).is_err());
+        graph.expansions.push(Expansion {
+            after_waves: 3,
+            imports: Names::from(["boom_batch_call_8_51_182".into()]),
+            targets: Ids::from([2, 5]),
+            concat_owner: None,
+        });
+        assert_eq!(check(&graph)?.methods, 3);
+        graph.expansions[1]
+            .imports
+            .insert("boom_batch_call_8_50_185".into());
+        assert!(check(&graph).is_err());
+        graph.expansions[1]
+            .imports
+            .remove("boom_batch_call_8_50_185");
+        graph.expansions.push(Expansion::default());
+        assert!(check(&graph).is_err());
+        graph.expansions.pop();
+        graph.waves[2].objects[0].assembly = files::digest_bytes(&vec![b'x'; asm.len()]);
+        assert!(check(&graph).is_err());
+        graph.waves[2].objects[0].assembly = files::digest_bytes(asm);
+        fs::copy(dir.join("deps-0.zip"), dir.join("deps-1.zip"))?;
+        graph.waves[2].objects[0].source_archive = files::digest(&dir.join("deps-1.zip"))?;
+        assert!(check(&graph).is_err());
+        graph.expansions.pop();
         graph.waves.pop();
-        graph.expansion.targets.remove(&5);
+        graph.unresolved.remove("boom_batch_call_8_51_182");
+        graph.expansions[0].targets.remove(&5);
         graph.waves[0].methods[0].owner = "org/lwjgl/opengl/GL11".into();
         assert!(check(&graph).is_err());
         graph.waves[0].methods[0].owner = "test/Client".into();

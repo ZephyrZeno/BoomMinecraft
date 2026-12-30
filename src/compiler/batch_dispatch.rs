@@ -391,11 +391,11 @@ fn method_owners(catalog: &Catalog) -> Vec<(usize, usize)> {
 
 // Both the entry dependency walk and the emitted MASM tables must select
 // the same methods, including defaults, covariant arrays and access errors.
-fn plan_tables(
+fn plan_tables<'a>(
     catalog: &Catalog,
     universe: &Universe,
     layouts: &[Layout],
-    requests: &Requests,
+    sites: impl Iterator<Item = &'a Site>,
     owners: &[(usize, usize)],
     workers: usize,
 ) -> Result<Vec<Table>> {
@@ -410,7 +410,7 @@ fn plan_tables(
         }
     }
     let mut keys = BTreeMap::new();
-    for site in requests.sites.values() {
+    for site in sites {
         ensure!(
             site.dispatch.receiver_constraint < catalog.nodes.len() + universe.arrays.len(),
             "Invalid receiver constraint"
@@ -487,21 +487,21 @@ impl Table {
 }
 
 impl Requests {
-    /// Compute the union once per table. Thousands of sites may share
-    /// an Object method table.
+    /// Tables are keyed by declaration and invocation kind. Only plan a
+    /// table the first time a reachable call imports it, even across waves.
     pub(super) fn selected_methods(
         &self,
         catalog: &Catalog,
         universe: &Universe,
         layouts: &[Layout],
         imports: &BTreeSet<String>,
+        visited: &mut BTreeSet<(usize, bool)>,
         workers: usize,
     ) -> Result<BTreeSet<usize>> {
-        let selected: BTreeSet<_> = self
-            .sites
-            .values()
-            .filter(|site| imports.contains(&site.label))
-            .map(|site| (site.resolved_method, site.dispatch.interface))
+        let selected: Vec<_> = imports
+            .iter()
+            .filter_map(|label| self.sites.get(label))
+            .filter(|site| visited.insert((site.resolved_method, site.dispatch.interface)))
             .collect();
         if selected.is_empty() {
             return Ok(BTreeSet::new());
@@ -510,15 +510,11 @@ impl Requests {
             catalog,
             universe,
             layouts,
-            self,
+            selected.into_iter(),
             &method_owners(catalog),
             workers,
         )?;
-        Ok(tables
-            .into_iter()
-            .filter(|table| selected.contains(&(table.resolved_method, table.interface)))
-            .flat_map(|table| table.targets())
-            .collect())
+        Ok(tables.into_iter().flat_map(|table| table.targets()).collect())
     }
 
     pub(super) fn entry_targets(
@@ -535,7 +531,7 @@ impl Requests {
             catalog,
             universe,
             layouts,
-            self,
+            self.sites.values(),
             &method_owners(catalog),
             workers,
         )?;
@@ -565,7 +561,14 @@ pub(super) fn generate(
     workers: usize,
 ) -> Result<Summary> {
     let owners = method_owners(catalog);
-    let mut tables = plan_tables(catalog, universe, layouts, &requests, &owners, workers)?;
+    let mut tables = plan_tables(
+        catalog,
+        universe,
+        layouts,
+        requests.sites.values(),
+        &owners,
+        workers,
+    )?;
     let table_ids = tables
         .iter()
         .map(|t| ((t.resolved_method, t.interface), t.id))

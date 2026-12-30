@@ -7,7 +7,7 @@ use super::{
     batch_compile::{AssemblyUnit, Symbols, write_unit},
     batch_frames, batch_literals, batch_metadata,
     batch_types::Binding,
-    client_calls,
+    batch_unsafe, client_calls,
     client_graph::{self, LinkInputs, number},
     client_natives, hierarchy, numeric,
     original_replay::ReplaySession,
@@ -99,12 +99,73 @@ pub(super) struct Group {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct UnsafeBootstrap {
+    owner: usize,
+    constants: usize,
+    initializer: usize,
+    objects: Group,
+}
+
+impl UnsafeBootstrap {
+    fn methods(&self, store: &Store) -> Result<Ids> {
+        let owner = client_natives::owner(store, self.owner, batch_unsafe::OWNER)?;
+        let constants = client_natives::owner(store, self.constants, batch_unsafe::CONSTANTS)?;
+        ensure!(
+            owner.access == 0x31
+                && constants.access == 0x30
+                && constants.fields.len() == batch_unsafe::FIELDS.len()
+                && constants.fields.iter().zip(batch_unsafe::FIELDS).all(
+                    |(field, (name, ty))| field.name == name
+                        && field.descriptor == ty
+                        && field.access == 0x18
+                )
+                && constants.methods.iter().any(|m| m.id == self.initializer
+                    && m.name == "<clinit>"
+                    && m.descriptor == "()V"
+                    && m.access == 8
+                    && m.code_sha256.is_some()),
+            "Different UnsafeConstants declaration"
+        );
+        let mut ids = Ids::new();
+        for (name, descriptor, flags, _) in batch_unsafe::SPECS {
+            let m = owner
+                .methods
+                .iter()
+                .find(|m| m.name == name && m.descriptor == descriptor)
+                .context("Missing Unsafe bootstrap method")?;
+            ensure!(
+                m.access == flags && m.code_sha256.is_none() && ids.insert(m.id),
+                "Different Unsafe native declaration"
+            );
+        }
+        Ok(ids)
+    }
+
+    fn verify(&self, dir: &Path, link: &mut LinkInputs, ids: &Ids) -> Result<()> {
+        self.objects
+            .verify(&dir.join("unsafe-bootstrap"), "index.zip", link, ids)?;
+        ensure!(
+            link.defines("boom_java_unsafe_pool")
+                && link.defines(&format!("boom_class{}", self.owner))
+                && link.defines(&format!("boom_class{}", self.constants))
+                && link.defines(&format!("boom_m{}_body", self.initializer))
+                && (0..batch_unsafe::FIELDS.len())
+                    .all(|i| link.defines(&format!("boom_s{}_{i}", self.constants))),
+            "Incomplete Unsafe bootstrap storage"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Manifest {
     key: String,
     types: Group,
     classes: Group,
     strings: Group,
     mirrors: Group,
+    unsafe_bootstrap: Option<UnsafeBootstrap>,
     owners: BTreeMap<String, usize>,
     frames: Group,
     unresolved: Names,
@@ -183,7 +244,13 @@ impl Group {
 }
 
 impl Manifest {
-    fn inspect(&self, dir: &Path, link: &mut LinkInputs, natives: &Ids) -> Result<Names> {
+    fn inspect(
+        &self,
+        dir: &Path,
+        link: &mut LinkInputs,
+        natives: &Ids,
+        unsafe_ids: &Ids,
+    ) -> Result<Names> {
         let none = Ids::new();
         self.types
             .verify(&dir.join("runtime-metadata"), "index.zip", link, &none)?;
@@ -195,6 +262,9 @@ impl Manifest {
             .verify(&dir.join("frames"), "methods.json", link, &none)?;
         self.mirrors
             .verify(&dir.join("class-literals"), "index.zip", link, natives)?;
+        if let Some(bootstrap) = &self.unsafe_bootstrap {
+            bootstrap.verify(dir, link, unsafe_ids)?;
+        }
         for name in [
             "boom_trace_pool",
             "boom_java_class_pool",
@@ -207,6 +277,10 @@ impl Manifest {
             ensure!(link.defines(name), "Missing client metadata export {name}");
         }
         let missing = link.unresolved();
+        ensure!(
+            !missing.contains("boom_java_unsafe_pool"),
+            "Missing Unsafe constants provider"
+        );
         for name in &missing {
             ensure!(
                 number(name, "boom_trace_method")?.is_none(),
@@ -251,12 +325,19 @@ pub(super) fn verify(
             "Different Class native declaration"
         );
     }
+    let unsafe_ids = report
+        .unsafe_bootstrap
+        .as_ref()
+        .map(|b| b.methods(store))
+        .transpose()?
+        .unwrap_or_default();
     let old = link.unresolved();
     let provided = natives
         .iter()
+        .chain(&unsafe_ids)
         .filter(|id| old.contains(&format!("boom_m{id}")))
         .count();
-    let remaining = report.inspect(dir, link, &natives)?;
+    let remaining = report.inspect(dir, link, &natives, &unsafe_ids)?;
     ensure!(
         remaining == report.unresolved,
         "Different client metadata imports"
@@ -395,6 +476,26 @@ pub(super) fn build(
         mirrors.index.digest,
         mirrors.units,
     )?;
+    // The post-initialization hook imports the Unsafe pool. Its cells start
+    // with Java defaults and are populated only by the assembly runtime.
+    let has_hook = states
+        .iter()
+        .any(|s| s.vm_post_initializer == Some("unsafe_constants"));
+    let classes = batch_class_state::generate_selected(catalog, states, dir, false)?;
+    let (unsafe_bootstrap, unsafe_ids) = if has_hook {
+        let (b, ids) = batch_unsafe::generate(catalog, &types, &classes, dir, false)?;
+        (
+            Some(UnsafeBootstrap {
+                owner: b.class_id,
+                constants: b.constants_class_id,
+                initializer: b.constants_initializer,
+                objects: assemble(&dir.join("unsafe-bootstrap"), b.index.digest, b.units)?,
+            }),
+            ids,
+        )
+    } else {
+        (None, Ids::new())
+    };
     let omitted: Ids = types.omitted_classes.into_iter().collect();
     for method in &mut methods {
         if omitted.contains(&method.class_id) {
@@ -406,7 +507,6 @@ pub(super) fn build(
         types.index.digest,
         types.units,
     )?;
-    let classes = batch_class_state::generate_selected(catalog, states, dir, false)?;
     let classes = assemble(
         &dir.join("class-state"),
         classes.index.digest,
@@ -444,13 +544,14 @@ pub(super) fn build(
         classes,
         strings,
         mirrors,
+        unsafe_bootstrap,
         owners: mirror_owners,
         frames,
         unresolved: Names::new(),
         linked: false,
         game_executed: false,
     };
-    report.unresolved = report.inspect(dir, link, &natives)?;
+    report.unresolved = report.inspect(dir, link, &natives, &unsafe_ids)?;
     let calls = sites.calls.build(session, &string_layout, dir, key, link)?;
     session.verify_graph_inputs()?;
     let path = dir.join("metadata.json");

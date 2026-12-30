@@ -29,8 +29,8 @@ fn label(owner: usize, cp: u16, opcode: u8) -> String {
     format!("{PREFIX}{owner}_{cp}_{opcode}")
 }
 
-/// Capture the boundary after the entry's direct dependency walk. A later
-/// pass can reproduce it from the sealed COFF imports and final tables.
+/// At the end of each direct walk, record only the new call imports and
+/// targets from tables used for the first time. The last walk adds no code.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Expansion {
@@ -40,25 +40,32 @@ pub(super) struct Expansion {
     pub concat_owner: Option<usize>,
 }
 
-impl Expansion {
-    fn imports(link: &LinkInputs) -> Names {
-        link.unresolved()
-            .into_iter()
-            .filter(|name| name.starts_with(PREFIX))
-            .collect()
+/// Record each adapter import in the first walk that referenced it. Method
+/// objects only define Java entry points, so these all remain imports until
+/// the adapter pass. Build and cache replay consume the same COFF edges.
+#[derive(Default)]
+pub(super) struct CallImports {
+    seen: Names,
+    pending: Names,
+}
+
+impl CallImports {
+    pub(super) fn observe(&mut self, refs: &Names) {
+        for label in refs.iter().filter(|name| name.starts_with(PREFIX)) {
+            if self.seen.insert(label.clone()) {
+                self.pending.insert(label.clone());
+            }
+        }
     }
-    pub(super) fn check(&self, link: &LinkInputs) -> Result<()> {
-        ensure!(
-            self.imports == Self::imports(link),
-            "Dispatch expansion differs from emitted imports"
-        );
-        Ok(())
+    pub(super) fn take(&mut self) -> Names {
+        std::mem::take(&mut self.pending)
     }
 }
 
 #[derive(Default)]
 pub(super) struct Calls {
     requests: Requests,
+    visited_tables: BTreeSet<(usize, bool)>,
     concat: BTreeMap<usize, Vec<(Binding, String)>>,
 }
 
@@ -133,17 +140,17 @@ impl Calls {
     }
 
     pub(super) fn expand(
-        &self,
+        &mut self,
         session: &ReplaySession<'_>,
-        link: &LinkInputs,
+        imports: Names,
         after_waves: usize,
     ) -> Result<Expansion> {
-        let imports = Expansion::imports(link);
         let targets = self.requests.selected_methods(
             session.catalog(),
             session.universe(),
             session.layouts(),
             &imports,
+            &mut self.visited_tables,
             WORKERS,
         )?;
         Ok(Expansion {
@@ -263,6 +270,35 @@ struct Selection {
     interface: bool,
     emitted: bool,
     targets: Ids,
+    first_round: Option<usize>,
+}
+
+impl Selection {
+    fn observe(&mut self, round: usize) {
+        // Site order in the finished index is independent of discovery order.
+        self.first_round = Some(self.first_round.map_or(round, |old| old.min(round)));
+    }
+}
+
+fn check_selections(tables: &[Selection], expansions: &[Expansion]) -> Result<()> {
+    let mut expected = vec![Ids::new(); expansions.len()];
+    for table in tables {
+        let round = table
+            .first_round
+            .context("Unreferenced client dispatch table")?;
+        expected
+            .get_mut(round)
+            .context("Unrecorded dispatch round")?
+            .extend(&table.targets);
+    }
+    ensure!(
+        expected
+            .iter()
+            .zip(expansions)
+            .all(|(ids, e)| *ids == e.targets),
+        "Follow-up methods differ from actual client dispatch tables"
+    );
+    Ok(())
 }
 
 fn selection(table: &Table) -> Result<Selection> {
@@ -285,6 +321,7 @@ fn selection(table: &Table) -> Result<Selection> {
         interface: table.interface,
         emitted,
         targets: table.targets(),
+        first_round: None,
     })
 }
 
@@ -314,14 +351,29 @@ impl Manifest {
         &self,
         dir: &Path,
         link: &mut LinkInputs,
-        entry: Option<(usize, &EntryTargets, &Expansion)>,
+        entry: Option<(usize, &EntryTargets, &[Expansion])>,
     ) -> Result<usize> {
         let requested = link.unresolved();
         let mut seen = Names::new();
         let mut provided = 0;
         let mut root_sites = EntryTargets::new();
-        let mut expanded = Ids::new();
-        let mut selected_tables = Ids::new();
+        let mut first_import = BTreeMap::new();
+        if let Some((_, _, expansions)) = entry {
+            for (round, expansion) in expansions.iter().enumerate() {
+                for label in &expansion.imports {
+                    ensure!(
+                        first_import.insert(label.as_str(), round).is_none(),
+                        "Repeated dispatch import"
+                    );
+                }
+                if let Some(id) = expansion.concat_owner {
+                    ensure!(
+                        link.defines(&format!("boom_class{id}")),
+                        "Missing client concat bootstrap class"
+                    );
+                }
+            }
+        }
         for (kind, folder, group) in [
             (Kind::Dispatch, "dispatch", &self.dispatch),
             (Kind::Clone, "array-clone", &self.clones),
@@ -368,7 +420,9 @@ impl Manifest {
                     Kind::Dispatch => {
                         let id = s.table.context("Missing virtual table ID")?;
                         let spec = s.dispatch.context("Missing dispatch constraints")?;
-                        let table = tables.get(id).context("Unknown client dispatch table")?;
+                        let table = tables
+                            .get_mut(id)
+                            .context("Unknown client dispatch table")?;
                         ensure!(
                             s.resolved_method == Some(table.method)
                                 && table.interface == spec.interface
@@ -376,13 +430,15 @@ impl Manifest {
                                 && matches!(s.opcode, 182 | 185),
                             "Different client dispatch contract"
                         );
-                        if let Some((class, _, expansion)) = entry {
+                        if let Some((class, _, _)) = entry {
                             if class == s.caller_class {
                                 root_sites.insert(s.label.clone(), table.targets.clone());
                             }
-                            if expansion.imports.contains(&s.label) && selected_tables.insert(id) {
-                                expanded.extend(&table.targets);
-                            }
+                            table.observe(
+                                *first_import
+                                    .get(s.label.as_str())
+                                    .context("Dispatch site missing from dependency walks")?,
+                            );
                         }
                     }
                     Kind::Clone => {
@@ -405,6 +461,11 @@ impl Manifest {
                 }
                 Ok(())
             })?;
+            if kind == Kind::Dispatch
+                && let Some((_, _, expansions)) = entry
+            {
+                check_selections(&tables, expansions)?;
+            }
             ensure!(expected == defs, "Different {folder} adapter definitions");
             ensure!(
                 targets == method_refs(&refs)?,
@@ -412,17 +473,7 @@ impl Manifest {
             );
             link.extend(defs, refs)?;
         }
-        if let Some((_, expected, expansion)) = entry {
-            ensure!(
-                expanded == expansion.targets,
-                "Follow-up methods differ from actual client dispatch tables"
-            );
-            if let Some(id) = expansion.concat_owner {
-                ensure!(
-                    link.defines(&format!("boom_class{id}")),
-                    "Missing client concat bootstrap class"
-                );
-            }
+        if let Some((_, expected, _)) = entry {
             ensure!(
                 &root_sites == expected,
                 "Entry dependency targets differ from assembled dispatch"
@@ -439,7 +490,7 @@ pub(super) fn verify(
     link: &mut LinkInputs,
     entry_class: usize,
     entry: &EntryTargets,
-    expansion: &Expansion,
+    expansions: &[Expansion],
 ) -> Result<(usize, usize)> {
     let data = client_graph::checked(&dir.join("calls.json"), digest)?;
     let report: Manifest = serde_json::from_slice(&data)?;
@@ -447,7 +498,7 @@ pub(super) fn verify(
         report.key == key && !report.linked && !report.game_executed,
         "Invalid client call cache"
     );
-    let emitted = report.inspect(dir, link, Some((entry_class, entry, expansion)))?;
+    let emitted = report.inspect(dir, link, Some((entry_class, entry, expansions)))?;
     let remaining = link.unresolved();
     ensure!(
         remaining == report.unresolved,
@@ -497,6 +548,32 @@ mod tests {
         assert!(selection(&table).is_err());
         assert!(method_refs(&Names::from(["boom_m7_body".into()])).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn shared_tables_belong_to_the_first_round_even_when_visited_out_of_order() {
+        let mut table = Selection {
+            method: 4,
+            interface: true,
+            emitted: true,
+            targets: Ids::from([5, 9]),
+            first_round: None,
+        };
+        let mut rounds = [
+            Expansion {
+                targets: table.targets.clone(),
+                ..Expansion::default()
+            },
+            Expansion::default(),
+        ];
+        assert!(check_selections(std::slice::from_ref(&table), &rounds).is_err());
+        table.observe(1);
+        assert!(check_selections(std::slice::from_ref(&table), &rounds).is_err());
+        table.observe(0);
+        table.observe(1);
+        assert!(check_selections(std::slice::from_ref(&table), &rounds).is_ok());
+        rounds[1].targets.insert(5);
+        assert!(check_selections(&[table], &rounds).is_err());
     }
 
     #[test]

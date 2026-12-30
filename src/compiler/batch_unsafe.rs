@@ -270,7 +270,10 @@ pub(super) fn generate(
                 .count(),
             registered_prelinked_methods: 3,
             type_capacity: scales.len(),
-            kernel_sha256: files::digest(Path::new("native/runtime/java_unsafe.asm"))?.sha256,
+            kernel_sha256: files::digest_bytes(include_bytes!(
+                "../../native/runtime/java_unsafe.asm"
+            ))
+            .sha256,
             index: Artifact {
                 path: path.display().to_string(),
                 digest: files::digest(&path)?,

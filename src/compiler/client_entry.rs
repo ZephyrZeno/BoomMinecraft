@@ -192,7 +192,8 @@ fn inspect(
         &receipt.dependencies,
     )?;
     let natives = client_natives::verify(store, &code, key, &receipt.natives, &mut summary.link)?;
-    let mirrors = client_metadata::verify(store, &code, key, &receipt.metadata, &mut summary.link)?;
+    let metadata_natives =
+        client_metadata::verify(store, &code, key, &receipt.metadata, &mut summary.link)?;
     let (remaining, calls) = client_calls::verify(
         &code,
         key,
@@ -200,13 +201,13 @@ fn inspect(
         &mut summary.link,
         requested[0].class_id,
         &summary.entry_dispatch,
-        &summary.expansion,
+        &summary.expansions,
     )?;
     Ok(Prepared {
         roots: requested.len(),
         hit,
         methods: summary.methods,
-        natives: natives + mirrors,
+        natives: natives + metadata_natives,
         vulkan: summary.vulkan,
         remaining,
         calls,
@@ -243,7 +244,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = || -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v7",
+            "client-entry-graph-v8",
             &root,
             entry,
             &store.identity,
