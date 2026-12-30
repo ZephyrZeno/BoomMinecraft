@@ -125,6 +125,7 @@ fn primitive_tags() -> Result<Vec<u8>> {
 pub(super) struct Requests {
     pending: BTreeMap<usize, Vec<(Binding, String)>>,
     sites: BTreeMap<String, Site>,
+    variables: super::client_varhandles::Requests,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -263,6 +264,7 @@ struct Target(usize, u32, u32);
 struct Plan {
     layout: Layout,
     sites: BTreeMap<String, Site>,
+    variables: Option<super::client_varhandles::Plan>,
     shapes: Vec<Vec<u8>>,
     targets: BTreeMap<usize, Target>,
 }
@@ -288,6 +290,11 @@ impl Requests {
         let c = session.catalog();
         for (b, sha) in self.pending.remove(&class.class_id).into_iter().flatten() {
             let (owner, name, desc) = original.method_reference(b.constant)?;
+            if owner == super::client_varhandles::OWNER {
+                self.variables
+                    .capture(session, class, &b, sha, name, desc)?;
+                continue;
+            }
             if owner != HANDLE {
                 continue;
             }
@@ -408,6 +415,7 @@ impl Requests {
         let plan = Plan {
             layout: Layout::read(session)?,
             sites: self.sites,
+            variables: self.variables.build(session, link)?,
             shapes,
             targets,
         };
@@ -436,7 +444,7 @@ impl Requests {
     }
 }
 
-fn compiled(link: &LinkInputs, uid: usize) -> bool {
+pub(super) fn compiled(link: &LinkInputs, uid: usize) -> bool {
     link.defines(&format!("boom_m{uid}_body")) && link.defines(&format!("boom_m{uid}"))
 }
 fn numbers(xs: impl IntoIterator<Item = impl ToString>) -> String {
@@ -494,6 +502,9 @@ impl Plan {
         }
         body += &self.layout.kernel()?;
         body += &code;
+        if let Some(v) = &self.variables {
+            v.emit(&mut body)?;
+        }
         emit(0, &body)?;
         // One read-only page per occupied UID range. Zero runs carry no
         // relocations. A target address never comes from a Java heap object.
@@ -603,6 +614,17 @@ impl Manifest {
         let plan: Plan = serde_json::from_reader(zip.by_name("plan.json")?)?;
         plan.verify(link, requested, seen)?;
         let mut expected: Names = plan.sites.keys().cloned().collect();
+        if let Some(v) = &plan.variables {
+            v.verify(
+                link,
+                requested,
+                seen,
+                plan.layout.methods,
+                plan.layout.primitives,
+                &mut expected,
+            )?;
+        }
+        let provided = expected.len();
         let pages = plan.pages();
         expected.extend(pages.iter().copied().map(page_name));
         ensure!(
@@ -632,6 +654,8 @@ impl Manifest {
                     | "boom_runtime_row"
                     | "boom_type_assignable"
                     | "boom_java_class_typeid"
+                    | "boom_java_class_load"
+                    | "boom_java_property_copy"
                     | "boom_class_ensure32"
                     | "boom_object_new"
                     | "boom_exception_set32"
@@ -643,7 +667,7 @@ impl Manifest {
             }
         }
         link.extend(defs, refs)?;
-        Ok(plan.sites.len())
+        Ok(provided)
     }
 }
 

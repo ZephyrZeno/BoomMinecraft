@@ -39,6 +39,7 @@ pub(super) struct Roots {
     pub enum_values: Ids,
     pub hidden_methods: Ids,
     pub holder_methods: Ids,
+    pub variable_methods: Ids,
     pub callbacks: [usize; client_process::CALLBACKS.len()],
 }
 
@@ -52,6 +53,7 @@ impl Roots {
     pub(super) fn read(store: &Store) -> Result<Self> {
         let mut result = Self::default();
         let mut early = [None; EARLY.len()];
+        let mut variables = super::client_varhandles::Callbacks::default();
         let mut callbacks = [None; client_process::CALLBACKS.len()];
         let mut next = 0;
         for shard in &store.shards {
@@ -83,6 +85,7 @@ impl Roots {
                     continue;
                 }
                 client_process::capture(&h, &mut callbacks)?;
+                variables.capture(&h);
                 // These JDK-generated entry points are stored in LambdaForm.vmentry.
                 // No invokestatic in the ordinary dependency graph names them.
                 if h.origin.source_id == "jdk:java.base" && super::client_poly::holder(&h.name) {
@@ -114,6 +117,7 @@ impl Roots {
             }
         }
         ensure!(next == store.methods, "Lookup method coverage changed");
+        result.variable_methods = variables.finish();
         for (id, value) in result.early.iter_mut().zip(early) {
             *id = value.ok_or_else(|| anyhow::anyhow!("Missing early bootstrap class"))?;
         }
@@ -198,6 +202,14 @@ impl Roots {
         if needed.is_empty() {
             needed.extend(
                 self.holder_methods
+                    .iter()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
+        if needed.is_empty() {
+            needed.extend(
+                self.variable_methods
                     .iter()
                     .copied()
                     .filter(|id| seen.insert(*id)),

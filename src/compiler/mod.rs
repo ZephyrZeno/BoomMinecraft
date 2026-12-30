@@ -55,6 +55,7 @@ mod client_modules;
 mod client_natives;
 mod client_phase2;
 mod client_poly;
+mod client_varhandles;
 mod client_process;
 mod client_record_asm;
 mod client_records;
