@@ -4,7 +4,7 @@
 use super::{
     batch_bitcasts, batch_class_bootstrap, batch_class_lookup, batch_class_state, batch_literals,
     batch_metadata, batch_properties, batch_runtime_resources, batch_string_intern,
-    batch_unsafe_fields, batch_unsafe_memory, batch_vm, client_calls, client_clone,
+    batch_unsafe_fields, batch_unsafe_memory, batch_vm, client_arrays, client_calls, client_clone,
     client_graph::{self, LinkInputs},
     client_handles, client_intrinsics,
     client_metadata::{Group, assemble},
@@ -152,6 +152,9 @@ fn specs() -> Vec<Spec> {
             Some(op),
         );
     }
+    for (owner, name, desc, access, op) in client_arrays::SPECS {
+        add(client_arrays::GROUP, owner, name, desc, access, Some(op));
+    }
     for (owner, name, desc, access, op) in client_handles::SPECS {
         add(client_handles::GROUP, owner, name, desc, access, Some(op));
     }
@@ -227,6 +230,7 @@ impl Services {
             .into_iter()
             .map(|s| s.owner)
             .chain(client_handles::SUPPORT)
+            .chain(client_arrays::SUPPORT)
             .chain(client_phase2::SUPPORT)
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER])
@@ -267,6 +271,10 @@ impl Services {
         let mut groups = BTreeMap::new();
         groups.insert(client_reflection::GROUP.into(), reflection);
         groups.insert(client_handles::GROUP.into(), handles);
+        groups.insert(
+            client_arrays::GROUP.into(),
+            client_arrays::build(session, types, dir)?,
+        );
         groups.insert(
             client_clone::GROUP.into(),
             client_clone::build(catalog, dir)?,
@@ -351,6 +359,7 @@ impl Services {
             .iter()
             .map(|s| s.owner)
             .chain(client_handles::SUPPORT)
+            .chain(client_arrays::SUPPORT)
             .chain(client_phase2::SUPPORT)
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER])
@@ -379,6 +388,9 @@ impl Services {
         for folder in keys {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
+            if folder == client_arrays::GROUP {
+                client_arrays::verify(link, &defs, &refs, &headers, group.unit_count())?;
+            }
             if folder == client_handles::GROUP {
                 client_handles::verify(
                     link,
@@ -550,7 +562,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 147);
+        assert_eq!(specs.len(), 149);
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
             2

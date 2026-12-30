@@ -38,7 +38,8 @@ const ERRORS: [&str; 5] = [
     "java/lang/IllegalAccessError",
     "java/lang/IncompatibleClassChangeError",
 ];
-pub(super) const SUPPORT: [&str; 11] = [
+pub(super) const SUPPORT: [&str; 12] = [
+    HANDLE,
     MEMBER,
     METHOD_TYPE,
     RESOLVED,
@@ -216,6 +217,90 @@ fn tables(c: &Catalog, sensitive: &BTreeSet<(usize, usize)>) -> Result<(Vec<u32>
     Ok((classes, selectors))
 }
 
+const HANDLE: &str = "java/lang/invoke/MethodHandle";
+const ENTRY_POINT: &str = "jdk/internal/foreign/abi/NativeEntryPoint";
+const ERASED: &str = "([Ljava/lang/Object;)Ljava/lang/Object;";
+const LINKERS: [(u32, &str, u16); 5] = [
+    (1, "linkToVirtual", 0x188),
+    (2, "linkToStatic", 0x188),
+    (3, "linkToSpecial", 0x188),
+    (4, "linkToInterface", 0x188),
+    (6, "invokeBasic", 0x190),
+];
+
+// The ordinal space and both identities are local to this executable.
+// Exclude unresolved hierarchies, including arrays whose component is absent.
+fn signature_pool(
+    text: &mut String,
+    capacity: usize,
+    omitted: impl Iterator<Item = usize>,
+    [object, member, entry]: [usize; 3],
+    declarations: &[usize; 5],
+) -> Result<()> {
+    let start = capacity
+        .checked_sub(batch_metadata::PRIMITIVES.len())
+        .context("Missing primitive types")?;
+    ensure!(
+        batch_metadata::PRIMITIVES == ["Z", "B", "C", "S", "I", "J", "F", "D", "V"]
+            && capacity <= 0x100000,
+        "Different signature primitive order"
+    );
+    let mut present = vec![1u8; start];
+    for id in omitted {
+        ensure!(
+            id < start && present[id] == 1,
+            "Invalid omitted signature type"
+        );
+        present[id] = 0;
+    }
+    ensure!(
+        [object, member, entry]
+            .into_iter()
+            .all(|id| present.get(id) == Some(&1))
+            && object != member
+            && object != entry
+            && member != entry,
+        "Invalid signature reference types"
+    );
+    text.push_str(".const\nmh_type_sorts LABEL BYTE\n");
+    for run in present.chunk_by(|a, b| a == b) {
+        writeln!(text, " BYTE {} DUP({})", run.len(), run[0])?;
+    }
+    let primitive = (start..capacity)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    writeln!(
+        text,
+        " BYTE 2,3,4,5,6,7,8,9,10\nALIGN 8\nmh_signature_pool DWORD 043505342h,1,128,{capacity}
+ QWORD OFFSET mh_signature_pool,OFFSET boom_java_class_pool,OFFSET mh_type_sorts
+ DWORD {capacity},255,{object},{member},{entry}
+ DWORD {primitive}
+ QWORD 4 DUP(0)"
+    )?;
+    let mut names = String::new();
+    for ((kind, name, _), &uid) in LINKERS.into_iter().zip(declarations) {
+        let flags = if kind == 6 { 0x07011110u32 } else { 0x06011118 };
+        writeln!(text, "mh_link_name{kind} BYTE '{name}'")?;
+        writeln!(
+            names,
+            " DWORD {kind},{flags},{},{uid}\n QWORD OFFSET mh_link_name{kind}",
+            name.len()
+        )?;
+    }
+    writeln!(text, "ALIGN 8\nmh_link_names LABEL BYTE\n{names} DWORD 0")?;
+    for part in [
+        include_str!("../../native/kernels/mhn_basic_signature.asm.inc"),
+        include_str!("../../native/kernels/mhn_invoke_basic_signature.asm.inc"),
+        include_str!("../../native/kernels/client_handle_keys.asm.inc"),
+    ] {
+        for line in part.lines().filter(|line| !line.starts_with("PUBLIC ")) {
+            writeln!(text, "{line}")?;
+        }
+    }
+    Ok(())
+}
+
 fn kernel(
     session: &ReplaySession<'_>,
     types: &batch_metadata::Summary,
@@ -241,6 +326,21 @@ fn kernel(
             " QWORD OFFSET boom_class{id},OFFSET boom_layout{id},OFFSET boom_m{init}"
         )?;
     }
+    let mut decls = [0usize; 5];
+    for ((_, name, access), id) in LINKERS.into_iter().zip(&mut decls) {
+        *id = member(c, HANDLE, name, ERASED, access)?.1;
+    }
+    signature_pool(
+        &mut text,
+        types.type_capacity,
+        types
+            .omitted_classes
+            .iter()
+            .chain(&types.omitted_arrays)
+            .copied(),
+        [java(c, "java/lang/Object")?, mn, java(c, ENTRY_POINT)?],
+        &decls,
+    )?;
     let mut code = include_str!("../../native/kernels/client_handles.asm.inc").to_owned();
     for (tag, id) in [
         ("CLASSES", c.nodes.len()),
@@ -281,7 +381,7 @@ fn kernel(
         ("VALUE", offset(session, string, "value", "[B")?),
         ("CODER", offset(session, string, "coder", "B")?),
         ("LONG_VALUE", offset(session, long, "value", "J")?),
-        ("HANDLE", java(c, "java/lang/invoke/MethodHandle")?),
+        ("HANDLE", java(c, HANDLE)?),
         ("VAR_HANDLE", java(c, "java/lang/invoke/VarHandle")?),
     ] {
         code = code.replace(&format!("@{tag}@"), &id.to_string());
@@ -347,11 +447,22 @@ pub(super) fn verify(
             "boom_mhn_bindings_register",
             "boom_mhn_unsupported",
             "boom_client_handle_roots",
+            "boom_mhn_basic_signature",
+            "boom_mhn_basic_signature_invoke_basic",
             EXTERNAL[0],
             EXTERNAL[1],
         ]
         .map(str::to_owned),
     );
+    for (_, name, access) in LINKERS {
+        ensure!(
+            owners[HANDLE].methods.iter().any(|m| m.name == name
+                && m.descriptor == ERASED
+                && m.access == access
+                && m.code_sha256.is_none()),
+            "Different signature-polymorphic declaration"
+        );
+    }
     let mut imports = BTreeSet::from([
         format!("boom_t{array}"),
         format!("boom_t{}", owners[THROWABLE].class_id),
@@ -442,6 +553,26 @@ mod tests {
     }
 
     #[test]
+    fn signature_keys_preserve_source_ids_and_omit_unavailable_types() -> Result<()> {
+        let mut text = String::new();
+        let ids = [47, 48, 49, 50, 46];
+        signature_pool(&mut text, 17, [2, 3, 7].into_iter(), [0, 1, 5], &ids)?;
+        assert!(text.contains(" BYTE 2 DUP(1)\n BYTE 2 DUP(0)\n BYTE 3 DUP(1)\n BYTE 1 DUP(0)"));
+        assert!(text.contains(" DWORD 8,9,10,11,12,13,14,15,16\n"));
+        for ((kind, name, _), uid) in LINKERS.into_iter().zip(ids) {
+            assert!(text.contains(&format!("mh_link_name{kind} BYTE '{name}'")));
+            assert!(text.contains(&format!(",{uid}\n QWORD OFFSET mh_link_name{kind}")));
+        }
+        assert!(!text.contains("linkToNative"));
+        for bad in [0, 1, 5, 8, 17] {
+            assert!(
+                signature_pool(&mut String::new(), 17, [bad].into_iter(), [0, 1, 5], &ids).is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn registration_only_publishes_bound_operations() -> Result<()> {
         let text = publish(&sample())?;
         assert!(text.contains("MHRG_NATIVE_COUNT EQU 2"));
@@ -471,6 +602,13 @@ mod tests {
                 " QWORD OFFSET boom_class{i},OFFSET boom_layout{i},OFFSET boom_m{i}"
             )?;
         }
+        signature_pool(
+            &mut asm,
+            128,
+            std::iter::empty(),
+            [2, 3, 4],
+            &[11, 12, 13, 14, 15],
+        )?;
         let code = include_str!("../../native/kernels/client_handles.asm.inc");
         asm.push_str(&regex::Regex::new("@[A-Z_]+@")?.replace_all(code, "32"));
         let dir = tempfile::tempdir()?;

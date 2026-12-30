@@ -166,8 +166,6 @@ mh_normal:
  jne mh_stop
  cmp eax,@CLASSES@
  jae mh_unsupported
- cmp eax,@HANDLE@
- je mh_unsupported
  cmp eax,@VAR_HANDLE@
  je mh_unsupported
  mov DWORD PTR [rsp+56],eax
@@ -258,6 +256,42 @@ mh_name:
  mov DWORD PTR [rsp+144],0
  mov DWORD PTR [rsp+148],0
  mov r14d,DWORD PTR [rsp+56]
+ cmp r14d,@HANDLE@
+ jne mh_owner
+ ; These declarations are package-private in java.base. Calls made by
+ ; IMPL_LOOKUP have no symbolic caller. An ordinary caller must have
+ ; package access in the same defining loader.
+ cmp DWORD PTR [rsp+48],0
+ jne mh_intrinsic
+ mov eax,DWORD PTR [rsp+60]
+ cmp eax,-1
+ jne mh_link_caller
+ cmp DWORD PTR [rsi+16],-1
+ jne mh_denied
+ jmp mh_intrinsic
+mh_link_caller:
+ test DWORD PTR [rsi+16],8
+ jz mh_denied
+ shl rax,5
+ lea rdx,boom_client_handle_classes
+ mov ecx,DWORD PTR [rdx+rax+8]
+ cmp ecx,DWORD PTR [rdx+@HANDLE@*32+8]
+ jne mh_denied
+mh_intrinsic:
+ xor edx,edx
+ cmp DWORD PTR [rsp+48],0
+ jne mh_intrinsic_key
+ cmp QWORD PTR [rdi+@TOKEN@],0
+ sete dl
+mh_intrinsic_key:
+ lea rcx,[rsp+48]
+ call mh_intrinsic_slot
+ test rax,rax
+ jz mh_unsupported
+ mov rcx,rax
+ mov r15d,edx
+ mov QWORD PTR [rsp+112],-2
+ jmp mh_token_cell
 mh_owner:
  inc DWORD PTR [rsp+148]
  cmp DWORD PTR [rsp+148],128
@@ -431,6 +465,7 @@ mh_canonical:
  mov eax,DWORD PTR [rsp+104]
  lea rcx,boom_client_handle_roots
  lea rcx,[rcx+rax*8]
+mh_token_cell:
  mov QWORD PTR [rsp+128],rcx
  mov rax,QWORD PTR [rdi+@TOKEN@]
  test rax,rax

@@ -49,9 +49,9 @@ cargo test --locked --lib
 
 `UnsafeConstants` 的初始化需要汇编运行时写入平台常量。启动编译核对原始初始化方法和 5 个静态字段，生成相应的存储、数组元素步长表和 `Unsafe` 的 4 个原生入口，分别用于注册、数组基址、元素步长和完整内存屏障。
 
-启动编译核对 147 个 JDK 原生声明及其汇编实现，覆盖系统属性、类与资源查找、类型转换、字符串驻留、部分 `Unsafe` 操作、接口与常量池查询、构造器与方法反射、普通方法句柄解析、文件系统查询、模块注册、信号和线程管理等。按本次目标文件的实际引用统计，各组共提供 157 个原生方法。原生方法与已翻译的 Java 方法体分开计数。
+启动编译核对 149 个 JDK 原生声明及其汇编实现，覆盖系统属性、类与资源查找、类型转换、字符串驻留、部分 `Unsafe` 操作、接口与常量池查询、构造器与方法反射、方法句柄解析、反射数组分配、文件系统查询、模块注册、信号和线程管理等。按本次目标文件的实际引用统计，各组共提供 159 个原生方法。原生方法与已翻译的 Java 方法体分开计数。
 
-`Reflection.getCallerClass` 通过汇编调用栈查找调用方。编译器核对 `CallerSensitive` 注解，为调用方查询、反射调用、方法句柄、对象克隆、类查找、线程服务和模块启动等操作保留 44 个原生栈帧。
+`Reflection.getCallerClass` 通过汇编调用栈查找调用方。编译器核对 `CallerSensitive` 注解，为调用方查询、反射调用、方法句柄、反射数组、对象克隆、类查找、线程服务和模块启动等操作保留 46 个原生栈帧。
 
 调用 `Class.getDeclaredMethods0(boolean)` 时，汇编运行时按类定位方法声明，按需筛选公开方法，解析参数、返回类型和异常类型，再调用 JDK 的 `Method` 构造器。每次查询都创建新的数组和反射对象，同名方法共享驻留的名称。查询不触发被检查类的初始化。
 
@@ -113,16 +113,20 @@ Windows 路径服务支持路径规范化、驱动器目录和只读文件查询
 
 ### 方法句柄解析
 
-`MethodHandleNatives.registerNatives` 在核对声明和栈帧后发布 `resolve` 与 `getMemberVMInfo` 两个汇编入口。解析器按声明类、方法名、参数和返回类型查找普通方法，检查访问权限和调用种类。它复用反射的方法表，为每个已解析的声明保留一个 `ResolvedMethodName`。查询时重新核对对象身份，返回包含调用索引与 `MemberName` 的新数组。
+`MethodHandleNatives.registerNatives` 在核对声明和栈帧后发布 `resolve` 与 `getMemberVMInfo` 两个汇编入口。普通方法按声明类、方法名、参数和返回类型匹配，再检查访问权限和调用种类。编译器为 88,560 个类和 700,748 个方法位置生成辅助表，索引只在当前映像内有效。
 
-编译器为 88,560 个类和 700,748 个方法位置生成辅助表。索引只在当前映像内有效。隔离测试通过 JDK 的 `MethodType` 工厂和 `MemberName` 构造器构造输入，检查 9 次成功解析、6 组错误条件与 18 次查询，覆盖重载、继承、静态方法、接口方法及重复解析。字段、构造器、直接请求的 `findSpecial`、继承的接口方法和签名多态调用仍需适配。
+`MethodHandle` 的 `linkToStatic`、`linkToSpecial`、`linkToVirtual`、`linkToInterface` 和 `invokeBasic` 使用调用方提供的实际 `MethodType`。汇编代码检查接收者、尾参数和 JVM 参数槽数，把普通引用归为 `Object`，把布尔及窄整数归为 `int`，为 `linkTo*` 保留末尾的 `MemberName`。同一映像中，操作与规范化签名相同的请求共享一个 `ResolvedMethodName`。最多保存 4,096 组签名，查询时重新核对对象身份。
 
-两次独立测试都在 `DirectMethodHandle.makePreparedLambdaForm` 偏移 330 调用 `resolveOrFail` 时停止，汇编运行时返回状态 20。额外的只读检查确认了两处请求的实际签名。
+隔离测试通过 JDK 的 `MethodType` 工厂和 `MemberName` 构造器创建输入，检查 20 次成功解析、7 组错误条件和 40 次查询。另测了 254 与 255 个参数槽的边界、错误接收者、缺少尾参数及未支持的 `linkToNative`。解析成功后仍需实现实际分派，链接检查中还有 360 处签名多态调用。字段、构造器、直接请求的 `findSpecial` 和继承的接口方法也待适配。
 
-- 从原版客户端的类型分支进入 `SwitchBootstraps.<clinit>`，JDK 已解析 `Class.isInstance(Object)`，接着需要 `int MethodHandle.linkToSpecial(Object, Object, MemberName)`。
-- 先完成上述方法句柄测试再调用 `Main.main`，在偏移 108 注册选项时，反射代码通过 `MethodHandleAccessorFactory` 请求 `Object MethodHandle.linkToStatic(MemberName)`。
+### 反射数组与启动路径
 
-第二条路径提前初始化了方法句柄相关类。正常启动不运行这些测试，实际停点见[原版客户端入口](#原版客户端入口)。
+`java.lang.reflect.Array.newArray` 和 `multiNewArray` 使用原版 `Class` 镜像，按组件类型编号找到下一维数组的描述符。编译器核对了 91,554 组对应关系。汇编代码先检查所有维度，再按实际元素类型分配。隔离测试覆盖 19 组正常输入和 11 组异常输入，包括 8 种基本类型、引用数组、已有数组组件、零长度、空引用、负长度和总维数超限。
+
+以下两条隔离路径改变了类初始化顺序。正常启动的结果见[原版客户端入口](#原版客户端入口)。
+
+- 从原版客户端的类型分支进入 `SwitchBootstraps.<clinit>` 后，JDK 已解析 `linkToSpecial`，执行到 `ClassLoader.defineClass0` 时停止。开发工具对实际生成的 936 字节隐藏类 `LambdaForm$DMH` 完成了来源核对与 `invokeSpecial`、`<clinit>` 两个方法的符号解码。该类尚未通过类型校验、汇编或运行时加载。
+- 先运行方法句柄测试再调用 `Main.main`，JDK 已解析 `linkToStatic`。`MethodHandles.Lookup.resolveOrFail` 在字节码偏移 43 查找 `SimpleMethodHandle.BMH_SPECIES` 静态字段时返回状态 20。目标字段类型为 `BoundMethodHandle$SpeciesData`。
 
 ### Lambda 工厂与回调
 
@@ -160,12 +164,12 @@ BoomAOT 按原始类加载器和常量池索引解析标准 `LambdaMetafactory.m
 
 ### 客户端链接结果
 
-1,965 个目标文件与汇编运行时及 Windows 导入库一起进行无入口链接检查，剩余 2,539 个未解析符号。
+1,967 个目标文件与汇编运行时及 Windows 导入库一起进行无入口链接检查，剩余 2,537 个未解析符号。
 
 | 缺口 | 符号数 | 来源 |
 | --- | ---: | --- |
 | 动态调用及特殊调用入口 | 405 | 44 个 Lambda、360 个签名多态调用及 1 个特殊调用 |
-| 方法 | 1,894 | 1,754 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
+| 方法 | 1,892 | 1,752 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
 | 类解析 | 240 | 原始输入没有提供相应类的定义 |
 
 等待 Vulkan 适配的方法包括两个 OpenGL 调试回调接口的类初始化方法。它们仍保留外部引用，不会回退到 OpenGL。

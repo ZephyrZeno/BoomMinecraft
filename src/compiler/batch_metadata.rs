@@ -77,7 +77,7 @@ pub struct Summary {
 }
 
 pub(super) const PRIMITIVES: [&str; 9] = ["Z", "B", "C", "S", "I", "J", "F", "D", "V"];
-fn array_component(
+pub(super) fn array_component(
     catalog: &Catalog,
     universe: &Universe,
     loader: &str,

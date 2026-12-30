@@ -463,11 +463,13 @@ pub(super) fn build(
     native_frames.extend(lookup_traces.into_iter().map(|id| (id, 0x10a)));
     let clone = super::client_clone::declaration(session.catalog())?;
     let handle_methods = super::client_handles::declarations(session.catalog())?;
+    let array_methods = super::client_arrays::declarations(session.catalog())?;
     for method in workers
         .iter()
         .chain(&phase2)
         .chain([&clone])
         .chain(&handle_methods)
+        .chain(&array_methods)
     {
         ensure!(
             native_frames.insert(method.method, method.access).is_none(),

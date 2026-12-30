@@ -33,6 +33,7 @@ pub mod class_initialization;
 pub mod class_loaders;
 pub mod class_queries;
 pub mod classfile;
+mod client_arrays;
 mod client_bootstrap;
 mod client_calls;
 mod client_clone;
