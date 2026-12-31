@@ -291,7 +291,11 @@ mod tests {
     #[test]
     fn alias_lookups_must_be_retranslated() {
         use crate::compiler::{client_hidden, client_injected};
-        for alias in [client_hidden::alias(2), client_injected::alias("p/Host", 7)] {
+        for alias in [
+            client_hidden::alias(2),
+            client_injected::alias("p/Host", 7),
+            crate::compiler::client_service_lambda::alias("p/Host", 8),
+        ] {
             assert!(Prefix::mentions_hidden(format!("([L{alias};)V").as_bytes()));
         }
         assert!(!Prefix::mentions_hidden(b"java/lang/invoke/LambdaForm$MH"));

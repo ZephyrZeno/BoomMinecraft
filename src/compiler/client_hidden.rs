@@ -6,6 +6,7 @@ use super::{
     client_graph::LinkInputs,
     client_injected as injected, client_lookup, client_natives,
     client_reflection::{member, offset},
+    client_service_lambda as service,
     original_replay::ReplaySession,
     symbolic::JavaType,
     translation_ir::{self, Store},
@@ -308,7 +309,10 @@ fn parse(bytes: &[u8]) -> Result<ClassFile> {
 // includes its lookup class ID, even when another host uses identical bytes.
 fn decode(bytes: &[u8]) -> Result<(Option<usize>, &[u8], ClassFile)> {
     ensure!(bytes.len() <= MAX_CLASS, "Oversized hidden class request");
-    if injected::tagged(bytes) {
+    if service::tagged(bytes) {
+        let (host, raw) = injected::split(bytes)?;
+        Ok((Some(host), raw, service::parse(raw)?))
+    } else if injected::tagged(bytes) {
         let (host, raw) = injected::split(bytes)?;
         Ok((Some(host), raw, injected::parse(raw)?))
     } else {
@@ -344,7 +348,7 @@ impl Sources {
             let path = entry?.path();
             if path
                 .extension()
-                .is_some_and(|v| v == "class" || v == "bind")
+                .is_some_and(|v| v == "class" || v == "bind" || v == "service")
             {
                 ensure!(paths.len() < LIMIT, "Too many hidden sources");
                 paths.push(path);
@@ -376,7 +380,9 @@ impl Sources {
         Ok(result)
     }
     fn path(&self, i: usize, bytes: &[u8]) -> PathBuf {
-        let ext = if injected::tagged(bytes) {
+        let ext = if service::tagged(bytes) {
+            "service"
+        } else if injected::tagged(bytes) {
             "bind"
         } else {
             "class"
@@ -421,9 +427,27 @@ impl Sources {
             let mut decoded = ClassFile::parse(raw)?;
             let (lookup, identity, generator, source_id) = if let Some(id) = host_id {
                 let scope = injected::Host::read(c, id)?;
-                let name = injected::alias(&scope.name, site);
+                let profile = if service::tagged(bytes) {
+                    ensure!(
+                        source.name.strip_suffix(service::SUFFIX) == Some(scope.name.as_str()),
+                        "Service lambda does not belong to the lookup class"
+                    );
+                    (
+                        id,
+                        service::alias(&scope.name, site),
+                        service::GENERATOR,
+                        service::SOURCE,
+                    )
+                } else {
+                    (
+                        id,
+                        injected::alias(&scope.name, site),
+                        injected::GENERATOR,
+                        injected::SOURCE,
+                    )
+                };
                 invokers.insert(i, scope);
-                (id, name, injected::GENERATOR, injected::SOURCE)
+                profile
             } else {
                 (host, alias(site), GENERATOR, SOURCE)
             };
@@ -460,11 +484,18 @@ impl Sources {
         for (pair, (class, name, sig, access)) in bind_chain[2..].iter_mut().zip(injected::ROUTE) {
             *pair = member(c, class, name, sig, access)?;
         }
+        let mut service_chain = [(0, 0); 6];
+        service_chain[..2].copy_from_slice(&chain[..2]);
+        for (pair, (class, name, sig, access)) in service_chain[2..].iter_mut().zip(service::ROUTE)
+        {
+            *pair = member(c, class, name, sig, access)?;
+        }
         let string = c.lookup("bootstrap", "java/lang/String")?;
         let class = c.lookup("bootstrap", "java/lang/Class")?;
         Ok(Plan {
             invokers,
             bind_chain,
+            service_chain,
             class_name: offset(session, class, "name", "Ljava/lang/String;")?,
             native: native(c)?,
             host,
@@ -491,6 +522,9 @@ pub(super) struct Plan {
     pub host: usize,
     pub chain: [(usize, usize); 4],
     pub bind_chain: [(usize, usize); 4],
+    pub service_chain: [(usize, usize); 6],
+    // Both application profiles use a single slot-to-host map. The tag
+    // in the digest-checked source determines which profile owns the slot.
     pub invokers: BTreeMap<usize, injected::Host>,
     class_name: usize,
     pub base: usize,
@@ -541,6 +575,7 @@ impl Plan {
         ensure!(
             self.forms == sources.fingerprints()
                 && self.bind_chain[..2] == self.chain[..2]
+                && self.service_chain[..2] == self.chain[..2]
                 && self.class_name < 1024
                 && self.class_name.is_multiple_of(8)
                 && link.defines(injected::DOMAIN)
@@ -564,6 +599,7 @@ impl Plan {
             std::iter::once((self.native, (LOADER, "defineClass0", NATIVE, 0x108)))
                 .chain(self.chain.into_iter().zip(CHAIN))
                 .chain(self.bind_chain.into_iter().skip(2).zip(injected::ROUTE))
+                .chain(self.service_chain.into_iter().skip(2).zip(service::ROUTE))
         {
             let h = client_natives::owner(store, cid, owner)?;
             ensure!(
@@ -590,7 +626,16 @@ impl Plan {
                     classes.get(&h.id) == Some(&h.name),
                     "Unknown invoker lookup class"
                 );
-                injected::alias(&h.name, site)
+                let bytes = &sources.bytes[i];
+                ensure!(
+                    injected::split(bytes)?.0 == h.id,
+                    "Changed application lookup ID"
+                );
+                if service::tagged(bytes) {
+                    service::alias(&h.name, site)
+                } else {
+                    injected::alias(&h.name, site)
+                }
             } else {
                 ensure!(
                     link.defines(&format!("boom_s{id}_0")),
@@ -663,7 +708,16 @@ impl Plan {
             let scope = self.invokers.get(&i);
             ensure!(host == scope.map(|h| h.id), "Changed invoker scope");
             let (name, storage) = if let Some(h) = scope {
-                (format!("{}{}", h.name, injected::SUFFIX), "0".to_owned())
+                let name = if service::tagged(bytes) {
+                    ensure!(
+                        class.name.strip_suffix(service::SUFFIX) == Some(h.name.as_str()),
+                        "Changed service lambda host"
+                    );
+                    class.name
+                } else {
+                    format!("{}{}", h.name, injected::SUFFIX)
+                };
+                (name, "0".to_owned())
             } else {
                 (class.name, format!("OFFSET boom_s{id}_0"))
             };
@@ -699,7 +753,13 @@ impl Plan {
         for (cid, method) in self.bind_chain {
             writeln!(bind_route, " DWORD {method},{cid}")?;
         }
+        let mut service_route = String::new();
+        for (cid, method) in self.service_chain {
+            writeln!(service_route, " DWORD {method},{cid}")?;
+        }
         let mut code = KERNEL
+            .replace("@HF_SERVICE_ROUTE@", &service_route)
+            .replace("@HF_SERVICE_SUFFIX@", service::SUFFIX)
             .replace("@HF_BIND_ROUTE@", &bind_route)
             .replace("@HF_SUFFIX@", injected::SUFFIX)
             .replace("@HF_IMPORTS@", &ext)
@@ -711,6 +771,7 @@ impl Plan {
             ("HOST", self.host),
             ("CLASS_NAME", self.class_name),
             ("SUFFIX_LENGTH", injected::SUFFIX.len()),
+            ("SERVICE_SUFFIX_LENGTH", service::SUFFIX.len()),
             (
                 "APP_LOADER",
                 super::client_services::slot(injected::LOADER)
@@ -860,7 +921,7 @@ impl Pending {
         if !bytes.is_empty() {
             ensure!(eligible, "Unexpected hidden source outside the generator");
             result.requested = Some(files::digest_bytes(bytes));
-            if injected::tagged(bytes) {
+            if injected::tagged(bytes) || service::tagged(bytes) {
                 result.lookup_class = Some(injected::split(bytes)?.0);
             }
             // Do not admit a repeat unless every byte-identical reservation was
@@ -1542,6 +1603,61 @@ pub(super) mod tests {
         assert_eq!(path.extension().unwrap(), "bind");
         fs::write(path, &sources.bytes[1])?;
         assert!(Sources::read(dir.path(), &identity).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn service_definitions_keep_their_lookup_and_require_a_free_slot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let identity = "a".repeat(64);
+        let mut plan = Plan {
+            base: 300,
+            ..Default::default()
+        };
+        let sources = Sources::read(dir.path(), &identity)?;
+        let mut pending = Pending::default();
+        let body = service::tests::fixture(11);
+        let packet = trailer(0, 0, &body);
+        assert!(pending.observe(&packet, &plan, &sources, false).is_err());
+        for wrong in [injected::tests::fixture(11), service::tests::fixture(11)] {
+            let mut bad = wrong;
+            let tag = if service::tagged(&bad) {
+                b"BIND"
+            } else {
+                b"SERV"
+            };
+            bad[..4].copy_from_slice(tag);
+            assert!(
+                !pending
+                    .observe(&trailer(0, 0, &bad), &plan, &sources, true)?
+                    .queued
+            );
+        }
+        assert!(decode(&service::tests::fixture(100_000)).is_err());
+        assert!(decode(&body[..7]).is_err());
+        let observed = pending.observe(&packet, &plan, &sources, true)?;
+        assert!(observed.queued);
+        assert_eq!(observed.lookup_class, Some(11));
+        assert_eq!(pending.publish(&sources)?, 1);
+        let sources = Sources::read(dir.path(), &identity)?;
+        assert_eq!(sources.bytes[0], body);
+        assert_eq!(sources.path(0, &body).extension().unwrap(), "service");
+        plan.forms = sources.fingerprints();
+        plan.invokers.insert(
+            0,
+            injected::Host {
+                id: 11,
+                name: "test/Caller".into(),
+            },
+        );
+        let mut plan: Plan = serde_json::from_slice(&serde_json::to_vec(&plan)?)?;
+        let code = plan.kernel(&sources)?;
+        assert!(code.contains("OFFSET boom_class300,0"));
+        assert!(!code.contains("boom_s300_0"));
+        assert!(!observe(&packet, &plan, &sources, true)?.queued);
+        assert!(observe(&trailer(1, 1, &body), &plan, &sources, true)?.queued);
+        plan.invokers.get_mut(&0).unwrap().name = "test/Other".into();
+        assert!(plan.kernel(&sources).is_err());
         Ok(())
     }
 

@@ -426,6 +426,9 @@ pub(super) fn lower_hidden(
             ) | (
                 super::client_injected::GENERATOR,
                 super::client_injected::SOURCE
+            ) | (
+                super::client_service_lambda::GENERATOR,
+                super::client_service_lambda::SOURCE
             )
         )) && origin.binary_name == parsed.name.replace('/', ".")
             && origin.java_class_major == parsed.major,

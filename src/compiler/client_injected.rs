@@ -1,8 +1,9 @@
-//! BindCaller uses the same generated classfile in different application
-//! nests. Its original lookup class is part of the cache and link identity.
+//! JDK-generated application classes in different nests can share bytes.
+//! The original lookup class is part of the cache and link identity.
 use super::{
     batch_catalog::{Catalog, Header, Node},
     classfile::ClassFile,
+    client_service_lambda as service,
     translation_ir::Store,
 };
 use crate::bytecode::ClassOrigin;
@@ -36,13 +37,17 @@ pub(super) fn tagged(bytes: &[u8]) -> bool {
     bytes.starts_with(b"BIND")
 }
 
+pub(super) fn application_source(source: &str) -> bool {
+    matches!(source, SOURCE | service::SOURCE)
+}
+
 pub(super) fn split(bytes: &[u8]) -> Result<(usize, &[u8])> {
     ensure!(
-        tagged(bytes) && bytes.len() >= 24,
-        "Invalid BindCaller request"
+        (tagged(bytes) || service::tagged(bytes)) && bytes.len() >= 24,
+        "Invalid hidden application class request"
     );
     let id = u32::from_le_bytes(bytes[4..8].try_into()?) as usize;
-    ensure!(id < 100_000, "Invalid BindCaller host ID");
+    ensure!(id < 100_000, "Invalid application lookup ID");
     Ok((id, &bytes[8..]))
 }
 
@@ -127,7 +132,10 @@ impl Host {
         Ok(())
     }
     pub(super) fn read(c: &Catalog, id: usize) -> Result<Self> {
-        let node = c.nodes.get(id).context("Missing BindCaller host")?;
+        let node = c
+            .nodes
+            .get(id)
+            .context("Missing hidden application class host")?;
         let host = Self {
             id,
             name: node.key.name.clone(),
@@ -135,7 +143,7 @@ impl Host {
         host.check_origin(&node.key.name, &node.origin, node.access)?;
         ensure!(
             node.id == id && node.key.loader == LOADER && c.lookup(LOADER, &host.name)? == id,
-            "Noncanonical BindCaller host"
+            "Noncanonical hidden application class host"
         );
         Ok(host)
     }
@@ -144,12 +152,15 @@ impl Host {
             .shards
             .iter()
             .find(|s| s.entries.iter().any(|e| e.class_id == self.id))
-            .context("Unknown BindCaller host in IR")?;
+            .context("Unknown hidden application class host in IR")?;
         let h = store
             .read_matching::<Header>(shard.id, |i| i == self.id)?
             .pop()
-            .context("Missing BindCaller host in IR")?;
-        ensure!(h.class_id == self.id, "Changed BindCaller host ID");
+            .context("Missing hidden application class host in IR")?;
+        ensure!(
+            h.class_id == self.id,
+            "Changed hidden application class host ID"
+        );
         self.check_origin(&h.name, &h.origin, h.access)
     }
 }
@@ -161,23 +172,31 @@ pub(super) fn host_id(c: &Catalog, n: &Node) -> Result<usize> {
         .origin
         .generated
         .as_ref()
-        .context("Missing BindCaller provenance")?;
+        .context("Missing hidden application class provenance")?;
     let id = c.lookup(LOADER, &g.host_class)?;
     let host = Host::read(c, id)?;
     let origin = &c.nodes[id].origin;
+    let (access, generator, name) = match n.origin.source_id.as_str() {
+        SOURCE => (ACCESS, GENERATOR, alias(&host.name, g.site)),
+        service::SOURCE => (
+            service::ACCESS,
+            service::GENERATOR,
+            service::alias(&host.name, g.site),
+        ),
+        _ => anyhow::bail!("Unknown hidden application class"),
+    };
     ensure!(
         id < n.id
-            && n.origin.source_id == SOURCE
-            && n.access == ACCESS
+            && n.access == access
             && n.key.loader == LOADER
             && n.origin.loader == LOADER
-            && g.generator == GENERATOR
+            && g.generator == generator
             && g.abi == 1
             && g.host_loader == LOADER
             && g.site != 0
             && g.host_source_id == origin.source_id
             && g.host_sha256 == origin.sha256
-            && n.key.name == alias(&host.name, g.site)
+            && n.key.name == name
             && n.origin.binary_name == n.key.name.replace('/', "."),
         "Invalid injected invoker identity"
     );

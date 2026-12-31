@@ -232,7 +232,7 @@ pub(super) fn module_source(catalog: &Catalog, id: usize) -> Result<&str> {
         .find(&g.host_loader, &g.host_class)
         .context("Missing host of generated Class")?;
     let owner = &catalog.nodes[host];
-    if n.origin.source_id == super::client_injected::SOURCE {
+    if super::client_injected::application_source(&n.origin.source_id) {
         ensure!(
             super::client_injected::host_id(catalog, n)? == host,
             "Different injected Class host"

@@ -778,10 +778,12 @@ fn run(dir: &Path, exe: &Path, missing: &[String], selector: &str) -> Result<(St
 }
 
 fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan, trailer: &[u8]) -> bool {
-    let route = if trailer
+    let payload = trailer
         .get(super::client_hidden::TRAILER..)
-        .is_some_and(super::client_injected::tagged)
-    {
+        .unwrap_or_default();
+    let route: &[(usize, usize)] = if super::client_service_lambda::tagged(payload) {
+        &plan.service_chain
+    } else if super::client_injected::tagged(payload) {
         &plan.bind_chain
     } else {
         &plan.chain
@@ -1052,12 +1054,20 @@ mod tests {
         sources.bytes = vec![
             super::super::client_hidden::tests::fixture(),
             super::super::client_injected::tests::fixture(21),
+            super::super::client_service_lambda::tests::fixture(22),
         ];
         plan.invokers.insert(
             1,
             super::super::client_injected::Host {
                 id: 21,
                 name: "app/Test".into(),
+            },
+        );
+        plan.invokers.insert(
+            2,
+            super::super::client_injected::Host {
+                id: 22,
+                name: "test/Caller".into(),
             },
         );
         plan.forms = sources.fingerprints();
@@ -1281,7 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn bind_caller_and_lambda_form_routes_do_not_mix() -> Result<()> {
+    fn hidden_requests_require_the_full_matching_generator_route() -> Result<()> {
         let mut data = [0u8; REPORT_BYTES];
         for (i, n) in [
             (0, 0x4D4F4F42u32),
@@ -1301,19 +1311,29 @@ mod tests {
         plan.bind_chain = [(1, 2), (3, 4), (9, 10), (11, 12)];
         let mut wire = vec![0; super::super::client_hidden::TRAILER];
         wire.extend(super::super::client_injected::tests::fixture(21));
-        for (route, bind) in [(plan.chain, false), (plan.bind_chain, true)] {
+        plan.service_chain = [(1, 2), (3, 4), (13, 14), (13, 15), (13, 16), (17, 18)];
+        let mut service = vec![0; super::super::client_hidden::TRAILER];
+        service.extend(super::super::client_service_lambda::tests::fixture(21));
+        let packets: [&[u8]; 3] = [&[], &wire, &service];
+        for (index, route) in [plan.chain.as_slice(), &plan.bind_chain, &plan.service_chain]
+            .into_iter()
+            .enumerate()
+        {
             stop.frames = route
-                .into_iter()
-                .map(|(class, method)| Frame {
+                .iter()
+                .map(|&(class, method)| Frame {
                     class: class as u32,
                     method: method as u32,
                     pc: 0,
                 })
                 .collect();
-            assert_eq!(can_capture(&stop, &plan, &wire), bind);
-            assert_eq!(can_capture(&stop, &plan, &[]), !bind);
-            stop.frames[2].method += 1;
-            assert!(!can_capture(&stop, &plan, &wire));
+            for (i, packet) in packets.iter().enumerate() {
+                assert_eq!(can_capture(&stop, &plan, packet), i == index);
+            }
+            stop.frames.last_mut().unwrap().method += 1;
+            assert!(!can_capture(&stop, &plan, packets[index]));
+            stop.frames.pop();
+            assert!(!can_capture(&stop, &plan, packets[index]));
         }
         Ok(())
     }

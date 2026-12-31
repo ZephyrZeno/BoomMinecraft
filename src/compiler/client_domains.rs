@@ -162,7 +162,7 @@ pub(super) fn kernel(c: &Catalog, ids: &[usize; CALLBACKS.len()]) -> Result<Stri
     let targets = c
         .nodes
         .iter()
-        .filter(|n| n.origin.source_id == super::client_injected::SOURCE)
+        .filter(|n| super::client_injected::application_source(&n.origin.source_id))
         .map(|n| Ok((super::client_injected::host_id(c, n)?, n.id)))
         .collect::<Result<Vec<_>>>()?;
     render(

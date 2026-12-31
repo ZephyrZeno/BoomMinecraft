@@ -164,10 +164,12 @@ impl Universe {
                     node.key.loader == "bootstrap"
                         && node.key.name == super::client_hidden::alias(site)
                 }
-                super::client_injected::SOURCE => {
-                    let host = super::client_injected::host_id(catalog, node)?;
-                    node.key.name
-                        == super::client_injected::alias(&catalog.nodes[host].key.name, site)
+                source if super::client_injected::application_source(source) => {
+                    super::client_injected::host_id(catalog, node)?;
+                    node.origin
+                        .generated
+                        .as_ref()
+                        .is_some_and(|g| g.site == site)
                 }
                 _ => false,
             };

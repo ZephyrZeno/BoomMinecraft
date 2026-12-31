@@ -443,12 +443,14 @@ impl Catalog {
             loader: class.origin.loader.clone(),
             name: class.name.clone(),
         };
-        use super::{client_hidden, client_injected};
+        use super::{client_hidden, client_injected, client_service_lambda as service};
         let g = class
             .origin
             .generated
             .as_ref()
             .context("Missing hidden class origin")?;
+        let mut interfaces = Vec::new();
+        let mut ancestors = BTreeSet::new();
         let profile = match class.origin.source_id.as_str() {
             client_hidden::SOURCE => {
                 class.access == 0x30
@@ -462,6 +464,23 @@ impl Catalog {
                     && g.generator == client_injected::GENERATOR
                     && key.name == client_injected::alias(&g.host_class, g.site)
             }
+            service::SOURCE => {
+                let (id, _) = super::client_reflection::member(
+                    self,
+                    service::INTERFACE,
+                    "run",
+                    service::RUN,
+                    0x401,
+                )?;
+                interfaces.push(id);
+                ancestors = self.ancestors(id)?.clone();
+                class.access == service::ACCESS
+                    && key.loader == client_injected::LOADER
+                    && g.generator == service::GENERATOR
+                    && key.name == service::alias(&g.host_class, g.site)
+                    && self.nodes[id].access & 0x200 != 0
+                    && class.interfaces == [service::INTERFACE]
+            }
             _ => false,
         };
         ensure!(
@@ -472,7 +491,7 @@ impl Catalog {
                 && g.site != 0
                 && class.methods.len() == 2
                 && class.superclass == "java/lang/Object"
-                && class.interfaces.is_empty()
+                && class.interfaces.len() == interfaces.len()
                 && !self.index.contains_key(&key)
                 && class
                     .methods
@@ -483,7 +502,7 @@ impl Catalog {
                         && m.diagnostic.is_none()),
             "Invalid hidden class identity"
         );
-        self.append_generated(class, key, self.root_object()?, vec![], BTreeSet::new())
+        self.append_generated(class, key, self.root_object()?, interfaces, ancestors)
     }
 
     fn append_generated(
@@ -706,9 +725,9 @@ impl Catalog {
     }
     pub(super) fn nest_host(&self, id: usize) -> usize {
         let node = &self.nodes[id];
-        // BindCaller asks for NESTMATE. Only a validated original lookup
+        // Application hidden classes request NESTMATE. Only the original lookup
         // may supply the nest, and its own NestHost must still be reciprocal.
-        if node.origin.source_id == super::client_injected::SOURCE {
+        if super::client_injected::application_source(&node.origin.source_id) {
             return super::client_injected::host_id(self, node)
                 .map(|lookup| self.nest_host(lookup))
                 .unwrap_or(id);
@@ -870,6 +889,71 @@ mod tests {
             constants: TypeMentions::default(),
         }
     }
+    #[test]
+    fn service_lambda_keeps_its_nest_fields_and_interface_dispatch() -> Result<()> {
+        use crate::compiler::{
+            batch_classes, client_injected as injected, client_service_lambda as service,
+        };
+        let object = "java/lang/Object";
+        let mut action = header(1, service::INTERFACE, object, "bootstrap");
+        action.origin.source_id = "jdk:java.base".into();
+        action.access = 0x601;
+        action.methods.push(MethodHeader {
+            id: 0,
+            name: "run".into(),
+            descriptor: service::RUN.into(),
+            access: 0x401,
+            code_sha256: None,
+        });
+        let host = header(2, "test/Caller", object, injected::LOADER);
+        let mut c = Catalog::new(vec![header(0, object, "", "bootstrap"), action, host])?;
+        let payload = service::tests::fixture(2);
+        let (id, raw) = injected::split(&payload)?;
+        let scope = injected::Host::read(&c, id)?;
+        let mut class = service::parse(raw)?;
+        let alias = service::alias(&scope.name, 1);
+        class.rebind_hidden_self(&alias)?;
+        let owner = &c.nodes[id].origin;
+        let origin = ClassOrigin {
+            loader: owner.loader.clone(),
+            binary_name: alias.replace('/', "."),
+            source_id: service::SOURCE.into(),
+            jar_entry: "hidden/1.class".into(),
+            java_class_major: class.major,
+            sha256: crate::files::digest_bytes(raw).sha256,
+            generated: Some(Box::new(crate::bytecode::GeneratedOrigin {
+                generator: service::GENERATOR.into(),
+                abi: 1,
+                host_loader: owner.loader.clone(),
+                host_class: scope.name,
+                host_source_id: owner.source_id.clone(),
+                host_sha256: owner.sha256.clone(),
+                site: 1,
+            })),
+        };
+        let mut ir = translation_ir::lower_hidden(class, 3, &origin, 1)?;
+        ir.interfaces.clear();
+        assert!(c.append_form(&ir).is_err());
+        ir.interfaces.push(service::INTERFACE.into());
+        c.append_form(&ir)?;
+        assert_eq!(c.nest_host(3), 2);
+        assert_eq!(batch_classes::module_source(&c, 3)?, "fixture");
+        let layout = hierarchy::compact_layout(&c, 3)?;
+        assert_eq!(layout.fields.len(), 2);
+        assert_eq!((layout.fields[0].offset, layout.fields[1].offset), (0, 8));
+        let run = hierarchy::resolve_method(&c, 1, "run", service::RUN, true)?;
+        let hierarchy::Selection::Method { member } =
+            hierarchy::select_method(&c, 3, 1, &run, true)?
+        else {
+            bail!("Missing service action dispatch");
+        };
+        assert_eq!(c.declared_method_id(&member)?, 2);
+        c.nodes[2].origin.sha256 = "b".repeat(64);
+        assert!(batch_classes::module_source(&c, 3).is_err());
+        assert_eq!(c.nest_host(3), 3);
+        Ok(())
+    }
+
     #[test]
     fn compact_layout_and_member_rules_are_shared_with_original_linker() {
         let mut base = header(1, "p/Base", "java/lang/Object", "vanilla-application");

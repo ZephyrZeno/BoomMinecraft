@@ -500,7 +500,7 @@ pub(super) fn build(
                 .catalog()
                 .nodes
                 .iter()
-                .filter(|n| n.origin.source_id == super::client_injected::SOURCE)
+                .filter(|n| super::client_injected::application_source(&n.origin.source_id))
                 .map(|n| n.id),
         );
         needs

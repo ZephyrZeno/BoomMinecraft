@@ -68,6 +68,7 @@ mod client_process;
 mod client_record_asm;
 mod client_records;
 mod client_reflection;
+mod client_service_lambda;
 mod client_services;
 mod client_storage;
 mod client_streams;
