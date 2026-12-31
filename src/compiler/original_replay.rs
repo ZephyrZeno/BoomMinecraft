@@ -206,6 +206,22 @@ pub struct ReplaySession<'a> {
     forms: std::collections::BTreeMap<usize, (Class, ClassFile)>,
 }
 
+// Original dependency classes are decoded on demand. Generated classes
+// already live in the session and can be borrowed by a translation window.
+pub(super) enum DependencyClass<'a> {
+    Original(Box<(Class, ClassFile)>),
+    Generated(&'a Class, &'a ClassFile),
+}
+
+impl DependencyClass<'_> {
+    pub(super) fn pair(&self) -> (&Class, &ClassFile) {
+        match self {
+            Self::Original(pair) => (&pair.0, &pair.1),
+            Self::Generated(ir, source) => (ir, source),
+        }
+    }
+}
+
 impl<'a> ReplaySession<'a> {
     pub fn open(
         inputs: &'a InputLock,
@@ -381,6 +397,18 @@ impl<'a> ReplaySession<'a> {
         archives: &ClassArchives,
         mut visit: impl FnMut(&Class, &ClassFile) -> Result<()>,
     ) -> Result<()> {
+        self.visit_inputs(ids, archives, |input| {
+            let (class, source) = input.pair();
+            visit(class, source)
+        })
+    }
+
+    pub(super) fn visit_inputs<'s>(
+        &'s self,
+        ids: &BTreeSet<usize>,
+        archives: &ClassArchives,
+        mut visit: impl FnMut(DependencyClass<'s>) -> Result<()>,
+    ) -> Result<()> {
         let mut pending = ids.clone();
         for shard in &self.store.shards {
             if !shard.entries.iter().any(|e| pending.contains(&e.class_id)) {
@@ -395,7 +423,7 @@ impl<'a> ReplaySession<'a> {
                     "Duplicate or unrequested dependency class"
                 );
                 let source = self.original(&class, archives)?;
-                visit(&class, &source)?;
+                visit(DependencyClass::Original(Box::new((class, source))))?;
             }
         }
         for id in pending {
@@ -404,7 +432,7 @@ impl<'a> ReplaySession<'a> {
                     ir.class_id == id && self.catalog.nodes[id].origin == ir.origin,
                     "Changed hidden class input"
                 );
-                visit(ir, source)?;
+                visit(DependencyClass::Generated(ir, source))?;
                 continue;
             }
             let g = self
@@ -415,7 +443,7 @@ impl<'a> ReplaySession<'a> {
                 g.ir.class_id == id && self.catalog.nodes[id].origin == g.ir.origin,
                 "Invalid generated dependency"
             );
-            visit(&g.ir, &g.raw)?;
+            visit(DependencyClass::Generated(&g.ir, &g.raw))?;
         }
         Ok(())
     }

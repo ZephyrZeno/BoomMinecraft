@@ -548,6 +548,149 @@ impl<'a> Packs<'a> {
     }
 }
 
+// Keep decoded inputs and emitted MASM bounded independently. A class can
+// have many large methods, and a wave can reach most of the client at once.
+const CLASS_WINDOW: usize = 64;
+const METHOD_WINDOW: usize = 256;
+const CODE_WINDOW: usize = 64 * 1024;
+
+fn translate_method(
+    session: &ReplaySession<'_>,
+    class: &super::translation_ir::Class,
+    source: &super::classfile::ClassFile,
+    i: usize,
+) -> Result<(Method, Option<String>)> {
+    let m = &class.methods[i];
+    let mut item = Method {
+        id: m.id,
+        class_id: class.class_id,
+        owner: class.name.clone(),
+        source_id: class.origin.source_id.clone(),
+        class_sha256: class.origin.sha256.clone(),
+        name: m.name.clone(),
+        descriptor: m.descriptor.clone(),
+        code_sha256: m.code_sha256.clone(),
+        bindings: vec![],
+        diagnostic: None,
+    };
+    if needs_vulkan(&class.name, &m.name) {
+        item.diagnostic = Some(VULKAN.into());
+    } else if m.access & 0x500 != 0 {
+        ensure!(m.code_sha256.is_none(), "Unexpected Code in declaration");
+        item.diagnostic = Some(
+            if m.access & 0x100 != 0 {
+                "native provider required"
+            } else {
+                "abstract declaration"
+            }
+            .into(),
+        );
+    } else {
+        ensure!(
+            m.code_sha256.is_some(),
+            "Missing concrete client dependency Code"
+        );
+        let (info, body) = session.translate(class, source, i, Ok);
+        item.bindings = info.bindings;
+        item.diagnostic = info.diagnostic;
+        if body.is_some() {
+            ensure!(
+                info.operand_verified && info.assembly_emitted && item.diagnostic.is_none(),
+                "Unverified dependency"
+            );
+        }
+        return Ok((item, body));
+    }
+    Ok((item, None))
+}
+
+fn next_translation_batch<T>(
+    inputs: &mut std::iter::Peekable<impl Iterator<Item = (T, usize)>>,
+) -> Vec<T> {
+    let mut bytes = 0;
+    let mut batch = Vec::new();
+    while batch.len() < METHOD_WINDOW {
+        let Some((item, size)) = inputs.next_if(|(_, size)| {
+            batch.is_empty() || (bytes <= CODE_WINDOW && *size <= CODE_WINDOW - bytes)
+        }) else {
+            break;
+        };
+        batch.push(item);
+        bytes += size;
+    }
+    batch
+}
+
+fn translate_window(
+    session: &ReplaySession<'_>,
+    classes: &[super::original_replay::DependencyClass<'_>],
+    needed: &Ids,
+    jobs: usize,
+    emit: &mut impl FnMut(Method, Option<String>) -> Result<()>,
+) -> Result<()> {
+    for input in classes {
+        let (class, source) = input.pair();
+        ensure!(
+            class.methods.len() == source.methods.len(),
+            "Changed dependency method table"
+        );
+    }
+    let mut inputs = classes
+        .iter()
+        .flat_map(|input| {
+            let (class, source) = input.pair();
+            class.methods.iter().enumerate().filter_map(move |(i, m)| {
+                if !needed.contains(&m.id) {
+                    return None;
+                }
+                let bytes = source.methods[i]
+                    .code
+                    .as_ref()
+                    .map_or(0, |body| body.bytes.len());
+                Some(((class, source, i), bytes))
+            })
+        })
+        .peekable();
+    while inputs.peek().is_some() {
+        let batch = next_translation_batch(&mut inputs);
+        let translate =
+            |_: usize, &(class, source, i): &_| translate_method(session, class, source, i);
+        if jobs == 1 || batch.len() < 16 {
+            for (n, method) in batch.iter().enumerate() {
+                let (item, body) = translate(n, method)?;
+                emit(item, body)?;
+            }
+        } else {
+            // Preserve class and method order when recording sites and packing MASM.
+            for row in crate::parallel::ordered_map(&batch, jobs, translate)?.results {
+                let (item, body) = row?;
+                emit(item, body)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn translate_wave(
+    session: &ReplaySession<'_>,
+    wanted: &Ids,
+    needed: &Ids,
+    archives: &ClassArchives,
+    jobs: usize,
+    mut emit: impl FnMut(Method, Option<String>) -> Result<()>,
+) -> Result<()> {
+    let mut classes = Vec::with_capacity(CLASS_WINDOW);
+    session.visit_inputs(wanted, archives, |input| {
+        classes.push(input);
+        if classes.len() == CLASS_WINDOW {
+            translate_window(session, &classes, needed, jobs, &mut emit)?;
+            classes.clear();
+        }
+        Ok(())
+    })?;
+    translate_window(session, &classes, needed, jobs, &mut emit)
+}
+
 fn add_vm_roots(needed: &mut Ids, seen: &mut Ids, phases: &[usize]) {
     if needed.is_empty() {
         needed.extend(phases.iter().copied().filter(|id| seen.insert(*id)));
@@ -645,70 +788,31 @@ pub(super) fn build(
             .collect::<Result<Ids>>()?;
         let mut wave = Wave::default();
         let mut pack = PackSource::default();
-        session.visit_classes(&wanted, &archives, |class, source| {
-            for (i, m) in class
-                .methods
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| needed.contains(&m.id))
-            {
-                let mut item = Method {
-                    id: m.id,
-                    class_id: class.class_id,
-                    owner: class.name.clone(),
-                    source_id: class.origin.source_id.clone(),
-                    class_sha256: class.origin.sha256.clone(),
-                    name: m.name.clone(),
-                    descriptor: m.descriptor.clone(),
-                    code_sha256: m.code_sha256.clone(),
-                    bindings: vec![],
-                    diagnostic: None,
-                };
-                if needs_vulkan(&class.name, &m.name) {
-                    item.diagnostic = Some(VULKAN.into());
-                } else if m.access & 0x500 != 0 {
-                    ensure!(m.code_sha256.is_none(), "Unexpected Code in declaration");
-                    item.diagnostic = Some(
-                        if m.access & 0x100 != 0 {
-                            "native provider required"
-                        } else {
-                            "abstract declaration"
-                        }
-                        .into(),
-                    );
-                } else {
-                    ensure!(
-                        m.code_sha256.is_some(),
-                        "Missing concrete client dependency Code"
-                    );
-                    let (info, body) = session.translate(class, source, i, Ok);
-                    item.bindings = info.bindings;
-                    item.diagnostic = info.diagnostic;
-                    if let Some(body) = body {
-                        ensure!(
-                            info.operand_verified
-                                && info.assembly_emitted
-                                && item.diagnostic.is_none(),
-                            "Unverified dependency"
-                        );
-                        sites.add(m.id, &item.class_sha256, &item.bindings)?;
-                        pack.body.push_str(&body);
-                        pack.body.push('\n');
-                        pack.members.insert(m.id);
-                        if pack.body.len() >= PACK_BYTES {
-                            packs.submit(
-                                std::mem::take(&mut pack),
-                                &mut wave,
-                                &mut state,
-                                &mut refs,
-                            )?;
-                        }
+        translate_wave(
+            session,
+            &wanted,
+            &needed,
+            &archives,
+            packs.width,
+            |item, body| {
+                if let Some(body) = body {
+                    sites.add(item.id, &item.class_sha256, &item.bindings)?;
+                    pack.body.push_str(&body);
+                    pack.body.push('\n');
+                    pack.members.insert(item.id);
+                    if pack.body.len() >= PACK_BYTES {
+                        packs.submit(
+                            std::mem::take(&mut pack),
+                            &mut wave,
+                            &mut state,
+                            &mut refs,
+                        )?;
                     }
                 }
                 wave.methods.push(item);
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         if !pack.members.is_empty() {
             packs.submit(pack, &mut wave, &mut state, &mut refs)?;
         }
@@ -941,6 +1045,33 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn translation_batches_keep_order_and_limit_code_and_count() {
+        let cases = [
+            (0, 1),
+            (1, CODE_WINDOW - 1),
+            (2, 1),
+            (3, CODE_WINDOW),
+            (4, CODE_WINDOW + 1),
+            (5, 0),
+            (6, 1),
+        ];
+        let mut inputs = cases.into_iter().peekable();
+        for expected in [vec![0, 1], vec![2], vec![3], vec![4], vec![5, 6], vec![]] {
+            assert_eq!(next_translation_batch(&mut inputs), expected);
+        }
+        let mut inputs = (0..METHOD_WINDOW + 2).map(|n| (n, 0)).peekable();
+        assert_eq!(
+            next_translation_batch(&mut inputs),
+            (0..METHOD_WINDOW).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            next_translation_batch(&mut inputs),
+            vec![METHOD_WINDOW, METHOD_WINDOW + 1]
+        );
+        assert_eq!(inputs.next(), None);
+    }
+
     #[cfg(windows)]
     fn pack_input(id: usize) -> PackSource {
         PackSource {
