@@ -455,6 +455,8 @@ fn kernel(
     let resolved = java(c, RESOLVED)?;
     let reflected = java(c, "java/lang/reflect/Method")?;
     let method_field = |name, desc| offset(session, reflected, name, desc);
+    let constructor = java(c, "java/lang/reflect/Constructor")?;
+    let ctor_field = |name, desc| offset(session, constructor, name, desc);
     let string = java(c, STRING)?;
     let long = java(c, LONG)?;
     let mut text = publish(methods)?;
@@ -503,6 +505,14 @@ fn kernel(
         ("RESOLVED", resolved),
         ("MEMBER", mn),
         ("TYPE", mt),
+        ("REFLECT_CTOR", constructor),
+        ("CTOR_CLASS", ctor_field("clazz", "Ljava/lang/Class;")?),
+        ("CTOR_SLOT", ctor_field("slot", "I")?),
+        ("CTOR_MODS", ctor_field("modifiers", "I")?),
+        (
+            "CTOR_PARAMS",
+            ctor_field("parameterTypes", "[Ljava/lang/Class;")?,
+        ),
         ("REFLECT_METHOD", reflected),
         ("REFLECT_CLASS", method_field("clazz", "Ljava/lang/Class;")?),
         ("REFLECT_SLOT", method_field("slot", "I")?),

@@ -545,7 +545,9 @@ impl Services {
                     "Different native declaration for {}",
                     s.name
                 );
-                if (folder == client_process::GROUP && b.name == super::client_domains::NAME)
+                if (folder == client_process::GROUP
+                    && (b.name == super::client_domains::NAME
+                        || b.name == client_process::ENV_NATIVE.1))
                     || folder == client_reflection::GROUP
                         && (b.name == "invoke0"
                             || b.name == super::client_nesting::NESTMATES.1
@@ -680,7 +682,13 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 221);
+        assert_eq!(specs.len(), 222);
+        assert!(specs.iter().any(|s| s.group == client_process::GROUP
+            && s.owner == "java/lang/ProcessEnvironment"
+            && s.name == "environmentBlock"
+            && s.descriptor == "()Ljava/lang/String;"
+            && s.access == 0x10a
+            && s.operation == Some(0)));
         let (owner, name, desc, access, op) = super::super::client_nesting::NESTMATES;
         assert!(specs.iter().any(|s| s.group == client_reflection::GROUP
             && s.owner == owner

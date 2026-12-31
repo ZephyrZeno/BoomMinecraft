@@ -32,7 +32,23 @@ const SIGNAL: &str = "jdk/internal/misc/Signal";
 const ERROR_MODE: &str = super::windows_startup::OWNER;
 const OBJECT: &str = "java/lang/Object";
 pub(super) const GROUP: &str = "process";
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 11] = [
+const ENVIRONMENT: &str = "java/lang/ProcessEnvironment";
+const ENV_POOL: &str = "boom_process_environment_block_pool";
+const ENV_SERVICE: &str = "boom_process_environment_block_service";
+pub(super) const ENV_IMPORTS: [&str; 4] = [
+    "GetEnvironmentStringsW",
+    "FreeEnvironmentStringsW",
+    "GetEnvironmentStringsA",
+    "FreeEnvironmentStringsA",
+];
+pub(super) const ENV_NATIVE: (&str, &str, &str, u16, u32) = (
+    ENVIRONMENT,
+    "environmentBlock",
+    "()Ljava/lang/String;",
+    0x10a,
+    0,
+);
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 12] = [
     (SIGNAL, "findSignal0", "(Ljava/lang/String;)I", 0x10a, 0),
     (SIGNAL, "handle0", "(IJ)J", 0x10a, 0),
     (SIGNAL, "raise0", "(I)V", 0x10a, 1),
@@ -62,6 +78,7 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 11] = [
     (OBJECT, "notify", "()V", 0x111, 0),
     (OBJECT, "notifyAll", "()V", 0x111, 1),
     client_domains::NATIVE,
+    ENV_NATIVE,
 ];
 
 // VTBP192 consumes the first four constructors. NSIG256 uses the next
@@ -691,6 +708,46 @@ fn access_data(
     Ok(out)
 }
 
+// The standalone provider has a fixed String ID. Bind its single type check to
+// this client's catalog, just like the layout relocation in the PEBP128 pool.
+// The two identity words come from the locked declaring class and String.
+// No process environment data is read by the compiler or embedded in a cache.
+fn environment_data(string: usize, owner_sha: &str, string_sha: &str) -> Result<String> {
+    let tag = |digest: &str| -> Result<u64> {
+        let value = u64::from_str_radix(
+            digest
+                .get(..16)
+                .context("Short environment source digest")?,
+            16,
+        )?;
+        ensure!(value != 0, "Empty environment source tag");
+        Ok(value)
+    };
+    let epoch = tag(owner_sha)?;
+    let namespace = tag(string_sha)?;
+    let mut text = super::client_winpaths::string_pool("peb_copy_pool");
+    for api in ENV_IMPORTS {
+        writeln!(text, "EXTERN {api}:PROC")?;
+    }
+    writeln!(text, "ALIGN 8
+PUBLIC {ENV_POOL}
+{ENV_POOL} DWORD 050424550h,1,128,65535
+ QWORD OFFSET peb_copy_pool,OFFSET GetEnvironmentStringsW,OFFSET FreeEnvironmentStringsW,OFFSET GetEnvironmentStringsA
+ QWORD OFFSET FreeEnvironmentStringsA,OFFSET boom_java_property_copy,OFFSET boom_heap_ptr,OFFSET boom_java_properties_string_pool
+ QWORD OFFSET boom_layout{string}
+ DWORD {string},0
+ QWORD 0{epoch:016X}h,0{namespace:016X}h,0,0")?;
+    let service = include_str!("../../native/providers/process_environment_block.asm.inc");
+    let check = "cmp DWORD PTR [r12+88],4680";
+    ensure!(
+        service.matches(check).count() == 1,
+        "Changed PEBP128 String check"
+    );
+    text.push_str(&service.replace(check, &format!("cmp DWORD PTR [r12+88],{string}")));
+    text.push('\n');
+    Ok(text)
+}
+
 fn kernels(body: &mut String) {
     // write_unit infers the runtime imports and local procedure exports.
     for kernel in [
@@ -740,6 +797,13 @@ pub(super) fn build(
     body.push_str(&access_data(s, types, capacity)?);
     kernels(&mut body);
     body.push_str(&client_domains::kernel(s.catalog(), ids)?);
+    let c = s.catalog();
+    let string = java(c, "java/lang/String")?;
+    body.push_str(&environment_data(
+        string,
+        &c.nodes[java(c, ENVIRONMENT)?].origin.sha256,
+        &c.nodes[string].origin.sha256,
+    )?);
     let mut records = Vec::new();
     for (owner, name, descriptor, access, op) in SPECS {
         let class_id = java(s.catalog(), owner)?;
@@ -752,6 +816,7 @@ pub(super) fn build(
         let (slot, m) = found.next().context("Missing VM service method")?;
         let class_access = match owner {
             SIGNAL | ACCESS | client_domains::CLASS => 0x31,
+            ENVIRONMENT => 0x30,
             THREAD | OBJECT | ERROR_MODE => 0x21,
             _ => anyhow::bail!("Unknown process native owner"),
         };
@@ -764,6 +829,7 @@ pub(super) fn build(
         );
         let method = node.method_ids[slot];
         let (pool, service) = match (owner, name) {
+            (ENVIRONMENT, "environmentBlock") => (ENV_POOL, ENV_SERVICE),
             (SIGNAL, "findSignal0") => (
                 "boom_provider_signal_lookup_pool",
                 "boom_provider_signal_lookup_service",
@@ -787,7 +853,7 @@ pub(super) fn build(
             }
             _ => anyhow::bail!("Unknown process native"),
         };
-        let adapter = if owner == client_domains::CLASS {
+        let adapter = if matches!(owner, client_domains::CLASS | ENVIRONMENT) {
             super::batch_frames::native_adapter
         } else {
             native_adapter
@@ -845,6 +911,8 @@ pub(super) fn verify(
         "boom_provider_windows_startup_service",
         "boom_provider_access_service",
         client_domains::SERVICE,
+        ENV_POOL,
+        ENV_SERVICE,
         super::client_injected::DOMAIN,
         client_domains::TABLE,
         "boom_client_domain_slots",
@@ -862,6 +930,20 @@ pub(super) fn verify(
             "Missing process data {name}"
         );
     }
+    for api in ENV_IMPORTS {
+        ensure!(
+            refs.contains(api),
+            "Missing Windows environment function {api}"
+        );
+    }
+    // The properties group is loaded after process. Check these imports
+    // here and their definitions once every service group is registered.
+    ensure!(
+        refs.contains("boom_java_properties_string_pool")
+            && refs.contains("boom_java_property_copy")
+            && refs.contains("boom_java_string_literal"),
+        "Missing environment String dependency"
+    );
     ensure!(
         refs.contains("boom_java_vm_properties_pool"),
         "Missing signal property dependency"
@@ -917,6 +999,31 @@ mod tests {
         assert_eq!(view_flags(64, true), 5);
         assert_eq!(view_flags(8 | 64, true), 7);
     }
+    #[test]
+    fn environment_uses_image_string_and_paired_windows_imports() -> Result<()> {
+        let owner = "175a9d4b00000003".repeat(4);
+        let string = "f327844200000004".repeat(4);
+        let body = environment_data(73, &owner, &string)?;
+        assert!(body.contains("QWORD OFFSET boom_layout73\n DWORD 73,0"));
+        assert!(body.contains("cmp DWORD PTR [r12+88],73\n"));
+        assert!(body.contains("QWORD 0175A9D4B00000003h,0F327844200000004h,0,0"));
+        assert!(environment_data(73, "", &string).is_err());
+        assert!(environment_data(73, &owner, &"0".repeat(64)).is_err());
+        let (module, _, _) = Symbols::new()?.module(&body);
+        for api in ENV_IMPORTS {
+            assert_eq!(module.matches(&format!("EXTERN {api}:PROC")).count(), 1);
+            assert_eq!(module.matches(&format!("OFFSET {api}")).count(), 1);
+        }
+        for name in [
+            "boom_java_property_copy",
+            "boom_java_properties_string_pool",
+            "boom_layout73",
+        ] {
+            assert!(module.contains(&format!("EXTERN {name}:")));
+        }
+        Ok(())
+    }
+
     #[test]
     fn signal_and_context_services_use_the_assembly_providers() -> Result<()> {
         let mut body = String::new();

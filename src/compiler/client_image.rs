@@ -131,6 +131,7 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
                 | "__imp_CreateFileW"
                 | "GetCurrentThreadId"
         ) || super::client_winpaths::IMPORTS.contains(&name.as_str())
+            || super::client_process::ENV_IMPORTS.contains(&name.as_str())
             || super::client_jimage::IMPORTS.contains(&name.as_str())
             || super::client_files::IMPORTS.contains(&name.as_str())
             || super::client_perf::IMPORTS.contains(&name.as_str())
@@ -964,6 +965,10 @@ mod tests {
             "__imp_CreateFileW",
             "CreateFileW",
             "GetFileTime",
+            "GetEnvironmentStringsW",
+            "FreeEnvironmentStringsW",
+            "GetEnvironmentStringsA",
+            "FreeEnvironmentStringsA",
             "ReadFile",
             "SetFilePointerEx",
             "WriteFile",
@@ -989,6 +994,7 @@ mod tests {
             "__imp_CreateFileA",
             "CreateFileA",
             "DeleteFileW",
+            "SetEnvironmentVariableW",
             "boom_heap_alloc",
             "boom_m00",
         ] {

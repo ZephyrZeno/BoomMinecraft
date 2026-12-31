@@ -40,12 +40,19 @@ mh_check PROC PRIVATE FRAME
  test rax,rax
  jz mh_check_exit
  mov ecx,DWORD PTR [rsp+40]
+ cmp ecx,-1
+ je mh_reflection_carrier
  cmp ecx,DWORD PTR [rax+16]
  je mh_check_exact
- ; The second argument to init is Object. Field and Constructor are
- ; legitimate reflection carriers with different layouts, still unbound.
+ jmp mh_check_bad
+mh_reflection_carrier:
+ ; Only init accepts multiple exact carrier types. Return the checked
+ ; nominal class in ECX before reading any layout-dependent field.
+ mov ecx,DWORD PTR [rax+16]
  cmp ecx,@REFLECT_METHOD@
- jne mh_check_bad
+ je mh_check_exact
+ cmp ecx,@REFLECT_CTOR@
+ je mh_check_exact
  mov DWORD PTR [rbx],20
  xor eax,eax
  jmp mh_check_exit
@@ -280,8 +287,8 @@ mh_signature:
  mov DWORD PTR [rsp+68],0
  jmp mh_name
 mh_reflected:
- ; MemberName(Method, boolean) supplies a fresh receiver. Its Java body
- ; fills name and type after init returns. Do not modify it on failure.
+ ; Both reflected MemberName constructors supply a fresh receiver. Their
+ ; Java bodies set name and type after init returns. Never publish on failure.
  mov rax,QWORD PTR [rdi+@CLASS@]
  or rax,QWORD PTR [rdi+@TOKEN@]
  or rax,QWORD PTR [rdi+@NAME@]
@@ -292,12 +299,20 @@ mh_reflected:
  mov rdx,QWORD PTR [rsi+8]
  test rdx,rdx
  jz mh_null
- mov r8d,@REFLECT_METHOD@
+ mov r8d,-1
  call mh_check
  test rax,rax
  jz mh_stop
  mov r13,rax
+ mov DWORD PTR [rsp+52],0
+ cmp ecx,@REFLECT_CTOR@
+ je mh_reflected_ctor
  mov r8,QWORD PTR [r13+@REFLECT_CLASS@]
+ jmp mh_reflected_owner
+mh_reflected_ctor:
+ mov DWORD PTR [rsp+52],07020000h
+ mov r8,QWORD PTR [r13+@CTOR_CLASS@]
+mh_reflected_owner:
  mov rcx,rbx
  lea rdx,boom_java_class_pool
  call boom_java_class_typeid
@@ -307,6 +322,17 @@ mh_reflected:
  jae mh_unsupported
  mov DWORD PTR [rsp+56],eax
  mov DWORD PTR [rsp+60],-1
+ test DWORD PTR [rsp+52],020000h
+ jz mh_reflected_method
+ mov eax,DWORD PTR [r13+@CTOR_SLOT@]
+ mov DWORD PTR [rsp+152],eax
+ mov eax,DWORD PTR [r13+@CTOR_MODS@]
+ mov DWORD PTR [rsp+156],eax
+ mov DWORD PTR [rsp+64],@VOID@
+ mov rdx,QWORD PTR [r13+@CTOR_PARAMS@]
+ mov QWORD PTR [rsp+88],rdx
+ jmp mh_parameter_array
+mh_reflected_method:
  mov eax,DWORD PTR [r13+@REFLECT_SLOT@]
  mov DWORD PTR [rsp+152],eax
  mov eax,DWORD PTR [r13+@REFLECT_MODS@]
@@ -331,6 +357,7 @@ mh_parameter_types:
  cmp eax,@CAPACITY@
  jae mh_bad
  mov DWORD PTR [rsp+64],eax
+mh_parameter_array:
  mov rdx,QWORD PTR [rsp+88]
  mov r8d,@CLASS_ARRAY@
  call mh_check
@@ -360,6 +387,8 @@ mh_name:
  mov rdx,QWORD PTR [rdi+@NAME@]
  cmp DWORD PTR [rsp+48],5
  jne mh_check_name
+ test DWORD PTR [rsp+52],020000h
+ jnz mh_owner_key
  mov rdx,QWORD PTR [r13+@REFLECT_NAME@]
 mh_check_name:
  test rdx,rdx
@@ -386,6 +415,7 @@ mh_check_name:
  cmp rdx,65535
  ja mh_unsupported
  mov DWORD PTR [rsp+80],edx
+mh_owner_key:
  mov DWORD PTR [rsp+144],0
  mov DWORD PTR [rsp+148],0
  mov r14d,DWORD PTR [rsp+56]
@@ -439,12 +469,12 @@ mh_owner:
  shl rax,5
  lea r12,boom_client_handle_classes
  add r12,rax
+ test DWORD PTR [rsp+52],020000h
+ jnz mh_constructor
  cmp DWORD PTR [rsp+48],5
  je mh_rows
  test DWORD PTR [rsp+52],040000h
  jnz mh_field_scan
- test DWORD PTR [rsp+52],020000h
- jnz mh_constructor
  mov ecx,DWORD PTR [r12+24]
  or DWORD PTR [rsp+144],ecx
  test DWORD PTR [r12+4],200h
@@ -534,6 +564,10 @@ mh_constructor:
  jne mh_no_method
  cmp DWORD PTR [rsp+68],254
  ja mh_no_method
+ ; Constructor has no name field. Its exact classfile slot, modifiers
+ ; and parameter mirrors identify the declaration in the same table.
+ cmp DWORD PTR [rsp+48],5
+ je mh_ctor_range
  cmp DWORD PTR [rsp+80],6
  jne mh_no_method
  mov rdx,QWORD PTR [rsp+72]
@@ -570,6 +604,15 @@ mh_ctor_range:
 mh_ctor_row:
  cmp r13,QWORD PTR [rsp+96]
  je mh_ctor_absent
+ cmp DWORD PTR [rsp+48],5
+ jne mh_ctor_signature
+ mov eax,DWORD PTR [rsp+152]
+ cmp eax,DWORD PTR [r13]
+ jne mh_ctor_next
+ mov eax,DWORD PTR [rsp+156]
+ cmp eax,DWORD PTR [r13+4]
+ jne mh_unsupported
+mh_ctor_signature:
  mov eax,DWORD PTR [r13+16]
  cmp eax,-1
  je mh_ctor_unknown

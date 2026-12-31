@@ -15,6 +15,7 @@ Java 21 用于原版输入处理和开发对照。交付的游戏执行路线使
 ```powershell
 cargo build --release --locked --bin boom
 cargo test --locked --lib
+cargo test --locked --test client_member_init
 .\target\release\boom.exe --help
 ```
 
@@ -436,9 +437,29 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 启动流程自动编入了第 31 份定义，生成 `invoke` 和 `<clinit>` 两个汇编方法，编号为 700856 和 700857。重试时复用了 1,611 / 1,612 个依赖包，只有编号 1588 的包重新汇编。最终生成 506,215 个方法体、225 个原生方法适配和 339,505 个调用入口。原版客户端方法覆盖仍为 68,224 / 71,190。加载运行时后有 2,233 个符号未解析，其中包括 122 个等待 Vulkan 适配的方法。
 
-**当前可复现的停点**　新编译和复用缓存的两次运行都在隔离的 `LogUtils` 进程中匹配并初始化了第 31 份定义。退出记录为 `SLF4JServiceProvider.initialize`（方法 552287）偏移 1，状态 20，没有缺失符号名或内层调用栈。该指令创建 `Log4jMarkerFactory`。核对原始字节码和对应的汇编后确认，此处先初始化类 57349，再执行对象分配和实例构造。其类初始化器调用 `StatusLogger.getLogger`。上述方法均有汇编方法体，下一步需保留内部首次失败的位置。
+**接入反射构造器之前**　新编译和复用缓存的两次运行都在隔离的 `LogUtils` 进程中匹配并初始化了第 31 份定义。退出记录为 `SLF4JServiceProvider.initialize`（方法 552287）偏移 1，状态 20，没有缺失符号名或内层调用栈。该指令创建 `Log4jMarkerFactory`。核对原始字节码和对应的汇编后确认，此处先初始化类 57349，再执行对象分配和实例构造。其类初始化器调用 `StatusLogger.getLogger`。上述方法均有汇编方法体。内层首次失败的位置见[反射构造器的排查记录](#通过反射创建服务实例)。
 
 两个无账号 `Main` 进程仍在偏移 33 抛出缺少必填参数的异常。独立的 `SwitchBootstraps` 初始化成功，诊断工作线程均已回收。复用缓存前后的 42 份入口回执摘要一致。尚未验证主菜单、世界创建或游戏内性能。
+
+### 通过反射创建服务实例
+
+复查日志初始化的状态 20 时，开发时用汇编在第一个失败栈帧退出前记录了 39 层方法编号和字节码位置。最内层是 `MethodHandleNatives.init`（47021）。`ServiceLoader` 创建服务实例时，`MethodHandles.Lookup.unreflectConstructor` 调用了接收 `Constructor` 的 `MemberName` 构造器。先前只能根据 `Method` 解析成员，等到外层报告失败时，内层栈帧已经退出。
+
+[方法句柄汇编入口](../native/kernels/client_handles.asm.inc) 在检查堆对象和运行时类型后区分这两种反射对象。[翻译器](../src/compiler/client_handles.rs) 分别读取两种对象的字段偏移。构造器要求声明类、原始槽位、修饰符和参数类型逐项匹配，不搜索父类。成功时发布声明类、标志和共享的解析对象，名称和类型由原始 Java 方法对应的汇编代码填写。失败时保留接收对象原值。
+
+[原生回归测试](../tests/client_member_init.rs) 使用两种不同的对象布局、两个构造器重载和一个普通静态方法。十个场景都执行同一个汇编入口，包含错误的槽位、修饰符、声明类、参数和反射对象类型。旧版在第一个场景就失败了。分别移除修饰符、参数类型和反射对象类型检查时，测试分别在第 3、5、7 个场景失败。另用 JDK 21 独立对照了无参、私有、宽参数和可变参数构造器的标志及初始化时机。
+
+### Windows 进程环境
+
+隔离复测随后执行到 `ProcessEnvironment.<clinit>`（42585）偏移 39，调用 `environmentBlock`（42577）。[进程服务](../src/compiler/client_process.rs) 为这个原生声明接入[已有的汇编实现](../native/providers/process_environment_block.asm.inc)，绑定当前镜像的字符串布局并保留原生栈帧。编译时只生成服务表。执行时读取所在进程的 Unicode 环境块，复制到普通 Java 字符串后释放系统分配的内存。读取结果不写入编译缓存。
+
+[环境块测试](../tests/process_environment_block_native.py) 在独立环境中通过 10 组、92 次请求，包括 4 个线程并发读取。测试只记录计数和检查结果。当前上限为 65,535 个 UTF-16 代码单元。超过上限或需要旧版 ANSI 解码时，服务明确报告不支持，详见[环境块边界](PROCESS_ENVIRONMENT_BLOCK.md)。
+
+### 日志初始化中的权限上下文
+
+修正版通过了 500 项库测试和独立的 x64 反射入口测试。打包版冷启动和复用缓存后的运行都完成了 `SwitchBootstraps` 初始化。两个 `LogUtils` 进程都停在状态 7，外层报告的位置仍是方法 552287 偏移 1。两次用到的隐藏类集合略有差异，均包含第 31 份定义。无账号主入口和两次隔离检查的工作线程均已回收。
+
+在同一组 2,083 个目标文件上重新链接带记录功能的开发入口后，最先退出的失败栈帧是 `AccessController.getContext`。另一次隔离复测在[访问控制汇编](../native/providers/normal_access.asm.inc)的失败分支记录了方法编号和类编号。栈遍历到 `LoaderUtil.getThreadContextClassLoader`（方法 551787，偏移 27）时，类 57294 的保护域绑定标志为 0。[来源表](../src/compiler/client_domains.rs)中该类的槽位为 32，对应 `log4j-api-2.22.1.jar`。下一步需通过定义加载器取得规范保护域，绑定后重新验证栈遍历。不能将尚未绑定的应用类当作拥有空保护域的引导类。
 
 ### 无账号启动诊断
 
@@ -479,17 +500,19 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 ### 客户端链接结果
 
-接入保护域查询后，2,083 个目标文件与汇编运行时及 Windows 导入库核对后剩余 2,251 个未解析符号。与先前的 22 份隐藏类基准相比，已解析 `Class.getProtectionDomain0`，没有新增未解析符号。其中仍包含 `ClassLoader.defineClass0`。上述隐藏类请求仅由诊断入口处理。
+在 31 份隐藏类定义下，打包版生成了 506,215 个汇编方法体、226 个启动报告统计的原生方法适配和 339,505 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
+
+将 2,083 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,232 个未解析符号**。相比接入反射构造器和环境读取之前的同一组隐藏类，移除了 `boom_m42577`，没有新增未解析符号。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
 
 | 缺口 | 符号数 | 来源 |
 | --- | ---: | --- |
-| 动态调用及特殊调用入口 | 182 | 44 个 Lambda、137 个签名多态调用及 1 个特殊调用 |
-| 方法 | 1,829 | 1,689 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
+| 调用入口 | 166 | 123 个 `invokevirtual`、14 个 `invokestatic`、1 个 `invokespecial` 和 28 个 `invokedynamic` |
+| 方法 | 1,826 | 1,686 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
 | 类解析 | 240 | 原始输入没有提供相应类的定义 |
 
 17 个 ZIP 相关入口中，13 个补上了已有的链接缺口。另四个入口是 `Inflater.setDictionaryBuffer`、`Inflater.getAdler`、`CRC32.updateByteBuffer0` 和 `Adler32.updateByteBuffer`，已由隔离程序直接验证。
 
-剩余 137 个签名多态调用包括 2 个 `VarHandle`、121 个 `invokeBasic`、11 个 `linkToSpecial` 和 3 个 `linkToStatic`。
+未解析的方法中仍包含 `ClassLoader.defineClass0`。上述隐藏类请求仅由诊断入口处理。
 
 等待 Vulkan 适配的方法包括两个 OpenGL 调试回调接口的类初始化方法。它们仍保留外部引用，不会回退到 OpenGL。
 

@@ -392,6 +392,7 @@ impl Manifest {
             "boom_heap_ptr",
             "boom_java_string_literal_pool",
             "boom_java_vm_properties_pool",
+            "boom_java_properties_string_pool",
             "boom_batch_class_descriptors",
             "boom_default_mxcsr",
         ] {
@@ -526,6 +527,12 @@ pub(super) fn build(
         0x31,
         super::client_domains::NATIVE,
     )?;
+    let environment = super::client_bootstrap::native_declaration(
+        session.catalog(),
+        0x30,
+        super::client_process::ENV_NATIVE,
+    )?;
+    needs.classes.insert(environment.class_id);
     for name in [
         super::client_domains::URI,
         super::client_domains::SOURCE,
@@ -543,7 +550,7 @@ pub(super) fn build(
     for method in workers
         .iter()
         .chain(&phase2)
-        .chain([&clone, &domain])
+        .chain([&clone, &domain, &environment])
         .chain(&handle_methods)
         .chain(&array_methods)
     {
