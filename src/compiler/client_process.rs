@@ -7,7 +7,7 @@ use super::{
     batch_class_bootstrap::{Method, native_adapter},
     batch_compile::{Symbols, write_unit},
     batch_frames::FrameMethod,
-    batch_literals, batch_metadata, client_calls, client_graph,
+    batch_literals, batch_metadata, client_calls, client_domains, client_graph,
     client_metadata::{self, Group},
     original_replay::ReplaySession,
     symbolic::JavaType,
@@ -32,7 +32,7 @@ const SIGNAL: &str = "jdk/internal/misc/Signal";
 const ERROR_MODE: &str = super::windows_startup::OWNER;
 const OBJECT: &str = "java/lang/Object";
 pub(super) const GROUP: &str = "process";
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 11] = [
     (SIGNAL, "findSignal0", "(Ljava/lang/String;)I", 0x10a, 0),
     (SIGNAL, "handle0", "(IJ)J", 0x10a, 0),
     (SIGNAL, "raise0", "(I)V", 0x10a, 1),
@@ -61,6 +61,7 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
     (THREAD, "setPriority0", "(I)V", 0x102, 0),
     (OBJECT, "notify", "()V", 0x111, 0),
     (OBJECT, "notifyAll", "()V", 0x111, 1),
+    client_domains::NATIVE,
 ];
 
 // VTBP192 consumes the first four constructors. NSIG256 uses the next
@@ -73,7 +74,8 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 // Slots 27 to 30 construct file exceptions via the original Java methods.
 // Slots 31 to 33 construct performance buffers and their exceptions.
 // Slots 34 and 35 construct ZIP errors. Slot 36 constructs reflected Fields.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 37] = [
+// Slots 37..41 build an unsigned code source and use the defining loader's cache.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 41] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -210,6 +212,20 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 37] = [
         "<init>",
         super::client_fields::INIT,
         0,
+    ),
+    (client_domains::URI, "<init>", "(Ljava/lang/String;)V", 1),
+    (client_domains::URI, "toURL", "()Ljava/net/URL;", 1),
+    (
+        client_domains::SOURCE,
+        "<init>",
+        "(Ljava/net/URL;[Ljava/security/CodeSigner;)V",
+        1,
+    ),
+    (
+        client_domains::LOADER,
+        "getProtectionDomain",
+        "(Ljava/security/CodeSource;)Ljava/security/ProtectionDomain;",
+        2,
     ),
 ];
 
@@ -685,8 +701,9 @@ pub(super) fn build(
     types: &batch_metadata::Summary,
     strings: &batch_literals::Summary,
     frames: &[FrameMethod],
-    ids: &[usize; CALLBACKS.len()],
+    lookup: &super::client_lookup::Roots,
 ) -> Result<Group> {
+    let ids = &lookup.callbacks;
     for (id, &(owner, name, descriptor, access)) in ids.iter().zip(&CALLBACKS) {
         let i = frames
             .binary_search_by_key(id, |f| f.id)
@@ -707,6 +724,7 @@ pub(super) fn build(
     let mut body = process_data(s, canonical_main(strings)?, ids)?;
     body.push_str(&access_data(s, types, capacity)?);
     kernels(&mut body);
+    body.push_str(&client_domains::kernel(s.catalog(), ids)?);
     let mut records = Vec::new();
     for (owner, name, descriptor, access, op) in SPECS {
         let class_id = java(s.catalog(), owner)?;
@@ -718,7 +736,7 @@ pub(super) fn build(
             .filter(|(_, m)| m.name == name && m.descriptor == descriptor);
         let (slot, m) = found.next().context("Missing VM service method")?;
         let class_access = match owner {
-            SIGNAL | ACCESS => 0x31,
+            SIGNAL | ACCESS | client_domains::CLASS => 0x31,
             THREAD | OBJECT | ERROR_MODE => 0x21,
             _ => anyhow::bail!("Unknown process native owner"),
         };
@@ -749,9 +767,17 @@ pub(super) fn build(
                 "boom_provider_object_notification_service",
             ),
             (ACCESS, _) => ("boom_provider_access_pool", "boom_provider_access_service"),
+            (client_domains::CLASS, client_domains::NAME) => {
+                ("boom_provider_access_pool", client_domains::SERVICE)
+            }
             _ => anyhow::bail!("Unknown process native"),
         };
-        body.push_str(&native_adapter(method, class_id, pool, service, op));
+        let adapter = if owner == client_domains::CLASS {
+            super::batch_frames::native_adapter
+        } else {
+            native_adapter
+        };
+        body.push_str(&adapter(method, class_id, pool, service, op));
         serde_json::to_writer(
             &mut records,
             &Method {
@@ -773,6 +799,13 @@ pub(super) fn build(
     let units = vec![
         write_unit(&symbols, &dir.join("0000.asm"), 0, &body, false)?,
         write_unit(&symbols, &dir.join("0001.asm"), 1, &table, false)?,
+        write_unit(
+            &symbols,
+            &dir.join("0002.asm"),
+            2,
+            &lookup.domains.table()?,
+            false,
+        )?,
     ];
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &records)?;
     client_metadata::assemble(&dir, index, units)
@@ -796,6 +829,9 @@ pub(super) fn verify(
         "boom_provider_object_notification_service",
         "boom_provider_windows_startup_service",
         "boom_provider_access_service",
+        client_domains::SERVICE,
+        client_domains::TABLE,
+        "boom_client_domain_slots",
     ] {
         ensure!(defs.contains(name), "Missing process export {name}");
     }
@@ -814,7 +850,11 @@ pub(super) fn verify(
         refs.contains("boom_java_vm_properties_pool"),
         "Missing signal property dependency"
     );
-    let expected: BTreeSet<_> = ids[..7].iter().map(|id| format!("boom_m{id}")).collect();
+    let expected: BTreeSet<_> = ids[..7]
+        .iter()
+        .chain(&ids[client_domains::FIRST..])
+        .map(|id| format!("boom_m{id}"))
+        .collect();
     let actual: BTreeSet<_> = refs
         .iter()
         .filter(|n| {

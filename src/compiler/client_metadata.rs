@@ -511,13 +511,27 @@ pub(super) fn build(
     let mut native_frames = BTreeMap::from([(caller.method, 0x109)]);
     native_frames.insert(super::client_hidden::native(session.catalog())?.1, 0x108);
     native_frames.extend(lookup_traces);
+    let domain = super::client_bootstrap::native_declaration(
+        session.catalog(),
+        0x31,
+        super::client_domains::NATIVE,
+    )?;
+    for name in [
+        super::client_domains::URI,
+        super::client_domains::SOURCE,
+        super::client_domains::LOADER,
+    ] {
+        needs
+            .classes
+            .insert(super::client_process::java(session.catalog(), name)?);
+    }
     let clone = super::client_clone::declaration(session.catalog())?;
     let handle_methods = super::client_handles::declarations(session.catalog())?;
     let array_methods = super::client_arrays::declarations(session.catalog())?;
     for method in workers
         .iter()
         .chain(&phase2)
-        .chain([&clone])
+        .chain([&clone, &domain])
         .chain(&handle_methods)
         .chain(&array_methods)
     {
@@ -771,8 +785,7 @@ pub(super) fn build(
             method.flags |= 128;
         }
     }
-    let process =
-        super::client_process::build(session, dir, &types, &strings, &methods, &lookup.callbacks)?;
+    let process = super::client_process::build(session, dir, &types, &strings, &methods, lookup)?;
     let workers = super::client_workers::build(
         catalog,
         dir,

@@ -484,6 +484,7 @@ impl Services {
                 client_workers::verify(link, &defs, &refs, &lookup.callbacks)?;
             }
             if folder == client_process::GROUP {
+                lookup.domains.verify(group)?;
                 client_process::verify(link, &defs, &refs, &lookup.callbacks)?;
             }
             if folder == client_streams::GROUP {
@@ -544,16 +545,18 @@ impl Services {
                     "Different native declaration for {}",
                     s.name
                 );
-                if folder == client_reflection::GROUP
-                    && (b.name == "invoke0"
-                        || super::client_fields::SPECS
-                            .iter()
-                            .any(|spec| spec.0 == s.owner && spec.1 == b.name))
+                if (folder == client_process::GROUP && b.name == super::client_domains::NAME)
+                    || folder == client_reflection::GROUP
+                        && (b.name == "invoke0"
+                            || super::client_fields::SPECS
+                                .iter()
+                                .any(|spec| spec.0 == s.owner && spec.1 == b.name))
                 {
                     let frame = format!("boom_trace_method{}", b.method);
                     ensure!(
                         link.defines(&frame) && refs.contains(&frame),
-                        "Missing reflection native frame"
+                        "Missing native frame for {}",
+                        b.name
                     );
                 }
                 Ok(())
@@ -676,7 +679,14 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 218);
+        assert_eq!(specs.len(), 219);
+        let (owner, name, descriptor, access, op) = super::super::client_domains::NATIVE;
+        assert!(specs.iter().any(|s| s.group == client_process::GROUP
+            && s.owner == owner
+            && s.name == name
+            && s.descriptor == descriptor
+            && s.access == access
+            && s.operation == Some(op)));
         for (owner, name, desc, access, op) in super::super::client_fields::SPECS {
             assert!(specs.iter().any(|s| s.group == client_reflection::GROUP
                 && s.owner == owner

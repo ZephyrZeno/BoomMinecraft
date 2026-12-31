@@ -35,6 +35,7 @@ pub(super) struct Roots {
     pub classes: BTreeMap<usize, String>,
     pub builtin_names: BTreeMap<usize, (u32, String, String)>,
     pub providers: client_services::Providers,
+    pub domains: super::client_domains::Plan,
     pub load_class: Option<usize>,
     pub early: [usize; EARLY.len()],
     pub initializers: Ids,
@@ -57,6 +58,7 @@ impl Default for Roots {
             classes: BTreeMap::new(),
             builtin_names: BTreeMap::new(),
             providers: client_services::Providers::default(),
+            domains: Default::default(),
             load_class: None,
             early: [0; EARLY.len()],
             initializers: Ids::new(),
@@ -110,6 +112,7 @@ impl Roots {
                     h.class_id == e.class_id && h.origin.sha256 == e.class_sha256,
                     "Different lookup source"
                 );
+                providers.domains.capture(&h)?;
                 for m in &h.methods {
                     ensure!(m.id == next, "Noncontiguous lookup method ids");
                     next += 1;
@@ -198,6 +201,7 @@ impl Roots {
             result.load_class.is_some(),
             "Missing ClassLoader.loadClass(String)"
         );
+        result.domains = std::mem::take(&mut providers.domains);
         result.providers = providers.finish();
         result.variable_methods = variables.finish();
         for (id, value) in result.early.iter_mut().zip(early) {

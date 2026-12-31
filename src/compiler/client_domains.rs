@@ -1,0 +1,323 @@
+//! Resolve the original client's unsigned code sources. The signed game and
+//! unknown origins must never reach the CodeSource(URL, null) factory.
+use super::{
+    batch_catalog::{Catalog, Header},
+    batch_compile::Symbols,
+    client_metadata::Group,
+    client_process::{CALLBACKS, java},
+    client_reflection::words,
+    client_services,
+};
+use crate::{files, lock::LockedFile};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+
+pub(super) const CLASS: &str = "java/lang/Class";
+pub(super) const NAME: &str = "getProtectionDomain0";
+pub(super) const DESC: &str = "()Ljava/security/ProtectionDomain;";
+pub(super) const NATIVE: (&str, &str, &str, u16, u32) = (CLASS, NAME, DESC, 0x102, 0);
+pub(super) const URI: &str = "java/net/URI";
+pub(super) const SOURCE: &str = "java/security/CodeSource";
+pub(super) const LOADER: &str = "java/security/SecureClassLoader";
+pub(super) const SERVICE: &str = "boom_client_class_domain";
+pub(super) const TABLE: &str = "boom_client_domain_table";
+pub(super) const FIRST: usize = 37;
+const APPLICATION: &str = "vanilla-application";
+const KERNEL: &str = include_str!("../../native/kernels/client_domains.asm.inc");
+
+// Include signature-related entries even if a JAR has incomplete signer
+// metadata. The unsigned path does not perform signature verification.
+pub(super) fn signature_entry(name: &str) -> bool {
+    let upper = name.replace('\\', "/").to_ascii_uppercase();
+    let Some(member) = upper.trim_start_matches('/').strip_prefix("META-INF/") else {
+        return false;
+    };
+    member.starts_with("SIG-")
+        || [".SF", ".RSA", ".DSA", ".EC"]
+            .iter()
+            .any(|s| member.ends_with(s))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    id: String,
+    sha256: String,
+    uri: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Plan {
+    sources: Vec<Source>,
+    // Indexed by the original class id. Zero denies construction. Derived
+    // classes outside the source catalog cannot acquire a domain by name.
+    slots: Vec<u32>,
+}
+
+impl Plan {
+    pub(super) fn archive(&mut self, file: &LockedFile, signed: bool) -> Result<()> {
+        if signed || file.role != "library" {
+            return Ok(());
+        }
+        let uri = reqwest::Url::from_file_path(&file.path)
+            .map_err(|_| anyhow::anyhow!("Invalid client code source path"))?;
+        ensure!(
+            uri.host_str().is_none()
+                && uri.to_file_path().ok().as_ref() == Some(&file.path)
+                && !self.sources.iter().any(|s| s.id == file.id)
+                && files::digest(&file.path)? == file.digest,
+            "Ambiguous or changed client code source"
+        );
+        self.sources.push(Source {
+            id: file.id.clone(),
+            sha256: file.digest.sha256.clone(),
+            uri: uri.to_string(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn capture(&mut self, header: &Header) -> Result<()> {
+        ensure!(
+            header.class_id == self.slots.len(),
+            "Noncontiguous domain class ids"
+        );
+        let origin = &header.origin;
+        let mut slot = 0;
+        if origin.loader == APPLICATION
+            && origin.generated.is_none()
+            && header.access & 0x8000 == 0
+            && header.name != "module-info"
+            && let Some(i) = self.sources.iter().position(|s| s.id == origin.source_id)
+        {
+            ensure!(
+                origin.binary_name == header.name.replace('/', "."),
+                "Changed application class identity"
+            );
+            slot = u32::try_from(i + 1)?;
+        }
+        self.slots.push(slot);
+        Ok(())
+    }
+
+    pub(super) fn table(&self) -> Result<String> {
+        let loader = client_services::slot(APPLICATION).context("Missing application loader")?;
+        ensure!(
+            self.slots.len() <= 1_048_576
+                && self.slots.iter().all(|&i| i as usize <= self.sources.len()),
+            "Invalid code source slot"
+        );
+        let mut text = format!(
+            ".const\nALIGN 8\nPUBLIC {TABLE}\n{TABLE} LABEL QWORD\n DWORD {},{}\n QWORD OFFSET cd_sources\n",
+            self.slots.len(),
+            self.sources.len()
+        );
+        words(&mut text, "boom_client_domain_slots", &self.slots)?;
+        text.push_str("ALIGN 8\ncd_sources LABEL QWORD\n");
+        for (i, source) in self.sources.iter().enumerate() {
+            ensure!(
+                source.uri.is_ascii() && (1..=65535).contains(&source.uri.len()),
+                "Invalid file URI"
+            );
+            writeln!(
+                text,
+                " QWORD OFFSET cd_uri_{i}\n DWORD {},{loader}",
+                source.uri.len()
+            )?;
+        }
+        for (i, source) in self.sources.iter().enumerate() {
+            writeln!(text, "cd_uri_{i} LABEL WORD")?;
+            for chunk in source.uri.as_bytes().chunks(16) {
+                text.push_str(" WORD ");
+                for (k, c) in chunk.iter().enumerate() {
+                    if k != 0 {
+                        text.push(',');
+                    }
+                    write!(text, "{c}")?;
+                }
+                text.push('\n');
+            }
+        }
+        Ok(text)
+    }
+
+    pub(super) fn verify(&self, group: &Group) -> Result<()> {
+        let (expected, _, _) = Symbols::new()?.module(&self.table()?);
+        ensure!(
+            group.unit_count() == 3 && group.matches_unit(2, &expected),
+            "Changed client code source table"
+        );
+        Ok(())
+    }
+}
+
+pub(super) fn kernel(c: &Catalog, ids: &[usize; CALLBACKS.len()]) -> Result<String> {
+    render(
+        [java(c, URI)?, java(c, SOURCE)?, java(c, LOADER)?],
+        &ids[FIRST..],
+    )
+}
+
+fn render(classes: [usize; 3], callbacks: &[usize]) -> Result<String> {
+    ensure!(
+        callbacks.len() == 4,
+        "Expected four protection domain callbacks"
+    );
+    let mut body = KERNEL.to_owned();
+    for (key, id) in ["URI", "SOURCE", "LOADER"].into_iter().zip(classes) {
+        body = body.replace(&format!("@CD_{key}@"), &id.to_string());
+    }
+    for (name, id) in ["NEW_URI", "TO_URL", "NEW_SOURCE", "GET_DOMAIN"]
+        .into_iter()
+        .zip(callbacks)
+    {
+        body = body.replace(&format!("@CD_{name}@"), &id.to_string());
+    }
+    ensure!(
+        !body.contains("@CD_"),
+        "Incomplete client protection domain kernel"
+    );
+    Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn signer_files_exclude_the_entire_archive() {
+        for entry in [
+            "META-INF/MOJANGCS.SF",
+            "meta-inf/test.Rsa",
+            "/META-INF/ec.EC",
+            "META-INF/SIG-special",
+            "META-INF\\name.DSA",
+        ] {
+            assert!(signature_entry(entry), "{entry}");
+        }
+        assert!(!signature_entry("META-INF/services/com.example.Reader"));
+        assert!(!signature_entry("com/example/Sig-Reader.class"));
+    }
+
+    fn header() -> Result<Header> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "schema":1, "class_id":0,
+            "origin":{"loader":APPLICATION, "binary_name":"sample.Library", "source_id":"library",
+                "jar_entry":"sample/Library.class", "java_class_major":65, "sha256":"abc"},
+            "name":"sample/Library", "access":33, "superclass":"java/lang/Object",
+            "interfaces":[], "fields":[], "nest_members":[], "methods":[]
+        }))?)
+    }
+
+    #[test]
+    fn code_sources_are_bound_to_the_archive_and_original_loader() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("a #中%.jar");
+        fs::write(&path, b"test")?;
+        let mut library = LockedFile {
+            id: "library".into(),
+            role: "library".into(),
+            digest: files::digest(&path)?,
+            path,
+        };
+        let mut domains = Plan::default();
+        domains.archive(&library, true)?;
+        library.role = "client-game".into();
+        domains.archive(&library, false)?;
+        assert!(domains.sources.is_empty());
+        library.role = "library".into();
+        domains.archive(&library, false)?;
+        assert_eq!(domains.sources.len(), 1);
+        assert!(domains.sources[0].uri.ends_with("a%20%23%E4%B8%AD%25.jar"));
+        assert!(domains.archive(&library, false).is_err());
+        fs::write(&library.path, b"changed")?;
+        assert!(Plan::default().archive(&library, false).is_err());
+
+        let mut h = header()?;
+        domains.capture(&h)?;
+        assert!(domains.capture(&h).is_err());
+        h.class_id = 1;
+        h.origin.loader = "platform".into();
+        domains.capture(&h)?;
+        h.class_id = 2;
+        h.origin.loader = APPLICATION.into();
+        h.origin.binary_name = "sample.Other".into();
+        assert!(domains.capture(&h).is_err());
+        h.origin.source_id = "missing".into();
+        domains.capture(&h)?;
+        assert_eq!(domains.slots, [1, 0, 0]);
+        let serialized = serde_json::to_vec(&domains)?;
+        let mut replay: Plan = serde_json::from_slice(&serialized)?;
+        assert_eq!(replay.table()?, domains.table()?);
+        replay.slots[1] = 2;
+        assert!(replay.table().is_err());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_domain_service_assembles_with_the_process_access_pool() -> Result<()> {
+        use super::super::batch_compile::write_unit;
+        let temp = tempfile::tempdir()?;
+        let symbols = Symbols::new()?;
+        let mut body = String::new();
+        for line in include_str!("../../native/providers/normal_access.asm.inc").lines() {
+            if !line.starts_with("EXTERN boom_") {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        body.push_str(&render([23, 24, 25], &[31, 32, 33, 34])?);
+        body.push_str(&super::super::batch_frames::native_adapter(
+            80,
+            4,
+            "boom_provider_access_pool",
+            SERVICE,
+            0,
+        ));
+        let mut plan = Plan::default();
+        plan.sources.push(Source {
+            id: "library".into(),
+            sha256: "abc".into(),
+            uri: "file:///F:/lib.jar".into(),
+        });
+        plan.capture(&header()?)?;
+        let mut symbols_seen = Vec::new();
+        for (i, text) in [body, plan.table()?].iter().enumerate() {
+            let file = temp.path().join(format!("{i:04}.asm"));
+            write_unit(&symbols, &file, i, text, false)?;
+            let log = file.with_extension("log");
+            let run =
+                crate::assembly_cache::assemble(&file, &file.with_extension("obj"), &log, None)?;
+            ensure!(run.success, "Assembly failed: {}", fs::read_to_string(log)?);
+            symbols_seen.push(crate::assembly_cache::coff_symbols(&fs::read(
+                file.with_extension("obj"),
+            )?)?);
+        }
+        let (exports, refs) = &symbols_seen[0];
+        assert!(exports.contains(SERVICE) && exports.contains("boom_m80_native"));
+        for name in [TABLE, "boom_client_domain_slots"] {
+            assert!(
+                refs.contains(name) && symbols_seen[1].0.contains(name),
+                "{name}"
+            );
+        }
+        for name in [
+            "boom_java_class_typeid",
+            "boom_trace_method80",
+            "boom_m31",
+            "boom_m32",
+            "boom_m33",
+            "boom_m34",
+            "boom_t25",
+            "boom_layout23",
+            "boom_layout24",
+        ] {
+            assert!(refs.contains(name), "{name}");
+        }
+        assert!(symbols_seen[1].1.is_empty());
+        Ok(())
+    }
+}

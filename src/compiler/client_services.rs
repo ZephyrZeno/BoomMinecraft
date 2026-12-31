@@ -63,6 +63,7 @@ fn declarations(out: &mut Providers, service: &str, contents: &str) {
 
 #[derive(Default)]
 pub(super) struct Scan {
+    pub(super) domains: super::client_domains::Plan,
     result: Providers,
     visible: BTreeSet<String>,
     candidates: BTreeMap<String, Candidate>,
@@ -97,8 +98,10 @@ impl Scan {
         for file in &input.classpath {
             let entry = input.file(file)?;
             let mut z = ZipArchive::new(File::open(&entry.path)?)?;
+            let mut signed = false;
             for i in 0..z.len() {
                 let member = z.by_index_raw(i)?;
+                signed |= super::client_domains::signature_entry(&member.name()?);
                 let Some(service) = member
                     .name()?
                     .strip_prefix(PREFIX)
@@ -114,6 +117,7 @@ impl Scan {
                     .with_context(|| format!("Invalid service declaration in {file}"))?;
                 declarations(&mut scan.result, &service, &contents);
             }
+            scan.domains.archive(entry, signed)?;
         }
         scan.result.unavailable = scan.result.services.values().flatten().cloned().collect();
         Ok(scan)

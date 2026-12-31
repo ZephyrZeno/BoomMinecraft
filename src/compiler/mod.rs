@@ -38,6 +38,7 @@ mod client_bootstrap;
 mod client_calls;
 mod client_clone;
 mod client_constant_pool;
+mod client_domains;
 pub(crate) mod client_entry;
 mod client_fields;
 mod client_files;
