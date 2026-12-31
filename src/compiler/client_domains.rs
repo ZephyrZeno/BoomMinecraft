@@ -22,7 +22,7 @@ pub(super) const SOURCE: &str = "java/security/CodeSource";
 pub(super) const LOADER: &str = "java/security/SecureClassLoader";
 pub(super) const SERVICE: &str = "boom_client_class_domain";
 pub(super) const TABLE: &str = "boom_client_domain_table";
-pub(super) const FIRST: usize = 37;
+pub(super) const CALLBACK_RANGE: std::ops::Range<usize> = 37..41;
 const APPLICATION: &str = "vanilla-application";
 const KERNEL: &str = include_str!("../../native/kernels/client_domains.asm.inc");
 
@@ -167,7 +167,7 @@ pub(super) fn kernel(c: &Catalog, ids: &[usize; CALLBACKS.len()]) -> Result<Stri
         .collect::<Result<Vec<_>>>()?;
     render(
         [java(c, URI)?, java(c, SOURCE)?, java(c, LOADER)?],
-        &ids[FIRST..],
+        &ids[CALLBACK_RANGE],
         &targets,
     )
 }

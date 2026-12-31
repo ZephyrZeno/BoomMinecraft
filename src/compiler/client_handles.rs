@@ -114,6 +114,8 @@ const EXTERNAL: [&str; SPECS.len() - 1] = [
 const HOLDERS: &str = "boom_client_handle_classes";
 const SELECTORS: &str = "boom_client_handle_selectors";
 const SENSITIVE: u32 = 1 << 30;
+// Separate from method slots and the unavailable <clinit> sentinel.
+const CONSTRUCTOR: u32 = 1 << 31;
 
 pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
     SPECS
@@ -241,10 +243,18 @@ fn tables(c: &Catalog, sensitive: &BTreeSet<(usize, usize)>) -> Result<(Vec<u32>
             loader,
         ]);
         for (slot, m) in node.methods.iter().enumerate() {
-            if matches!(m.name.as_str(), "<init>" | "<clinit>") {
+            let uid = first + slot;
+            if m.name == "<init>" {
+                ensure!(
+                    m.access & 0x508 == 0 && m.descriptor.ends_with(")V"),
+                    "Invalid constructor declaration"
+                );
+                selectors[uid] = CONSTRUCTOR;
                 continue;
             }
-            let uid = first + slot;
+            if m.name == "<clinit>" {
+                continue;
+            }
             let sensitive = sensitive.contains(&(node.id, slot))
                 && node.origin.source_id.starts_with("jdk:")
                 && matches!(node.origin.loader.as_str(), "bootstrap" | "platform")
@@ -483,6 +493,10 @@ fn kernel(
         ("CLASSES", c.nodes.len()),
         ("METHODS", c.methods),
         ("CAPACITY", types.type_capacity),
+        (
+            "VOID",
+            batch_metadata::descriptor_id(c, session.universe(), "bootstrap", "V")?,
+        ),
         ("PAGE_SHIFT", client_methods::SHIFT),
         ("PAGE_MASK", client_methods::PAGE - 1),
         ("LONG", long),
@@ -657,6 +671,9 @@ pub(super) fn verify(
             HOLDERS,
             SELECTORS,
             "boom_client_method_pages",
+            "boom_client_ctor_ranges",
+            "boom_client_ctor_rows",
+            "boom_client_ctor_data",
             "boom_java_unsafe_field_pool",
             "boom_trace_enter",
             "boom_trace_leave",
@@ -996,6 +1013,9 @@ mod tests {
         }
         assert!(
             refs.contains("boom_client_method_pages")
+                && refs.contains("boom_client_ctor_ranges")
+                && refs.contains("boom_client_ctor_rows")
+                && refs.contains("boom_client_ctor_data")
                 && refs.contains(SELECTORS)
                 && refs.contains(HOLDERS)
                 && refs.contains("boom_java_unsafe_field_pool")

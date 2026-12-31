@@ -530,6 +530,8 @@ pub(super) fn build(
         super::client_domains::URI,
         super::client_domains::SOURCE,
         super::client_domains::LOADER,
+        super::client_workers::INSTANTIATION,
+        super::client_workers::ILLEGAL,
     ] {
         needs
             .classes

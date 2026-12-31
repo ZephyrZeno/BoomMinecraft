@@ -36,6 +36,9 @@ const STATIC: u32 = 2;
 const SPECIAL: u32 = 4;
 const VIRTUAL: u32 = 8;
 const INTERFACE: u32 = 16;
+// A constructor uses linkToSpecial after allocation. Preserve a separate
+// target bit so a Method member cannot be used as an initializer or vice versa.
+const CONSTRUCTOR: u32 = SPECIAL | 32;
 type Tables = BTreeMap<(usize, bool), usize>;
 
 // A final or private method is canonicalized to REF_invokeSpecial by
@@ -52,6 +55,19 @@ fn instance_kind(owner: u16, access: u16) -> Option<u32> {
         return (access & 0x500 == 0).then_some(SPECIAL);
     }
     (access & 1 != 0).then_some(VIRTUAL)
+}
+
+fn target_modes(name: &str, owner: u16, access: u16, entry: bool) -> Option<u32> {
+    if name == "<init>" {
+        return (owner & 0x600 == 0 && access & 0x508 == 0).then_some(CONSTRUCTOR);
+    }
+    if name.starts_with('<') {
+        return None;
+    }
+    if access & 8 != 0 {
+        return (access & 0x500 == 0).then_some(STATIC | if entry { ENTRY } else { 0 });
+    }
+    instance_kind(owner, access)
 }
 
 fn dispatch_id(tables: &Tables, uid: usize, mask: u32) -> Option<usize> {
@@ -434,17 +450,10 @@ impl Requests {
                 && node.origin.generated.is_none())
                 || node.origin.source_id == client_hidden::SOURCE;
             for (m, &uid) in node.methods.iter().zip(&node.method_ids) {
-                if m.name.starts_with('<') {
-                    continue;
-                }
-                let instance = m.access & 8 == 0;
-                let modes = if !instance && m.access & 0x500 == 0 {
-                    STATIC | if entry { ENTRY } else { 0 }
-                } else if let Some(kind) = instance_kind(node.access, m.access) {
-                    kind
-                } else {
+                let Some(modes) = target_modes(&m.name, node.access, m.access, entry) else {
                     continue;
                 };
+                let instance = m.access & 8 == 0;
                 let key = shape(&MethodType::parse(&m.descriptor)?, instance);
                 let mask = modes & wanted.get(&key).copied().unwrap_or_default();
                 if mask == 0
@@ -457,6 +466,15 @@ impl Requests {
                 {
                     continue;
                 }
+                let mask = if modes == CONSTRUCTOR {
+                    ensure!(
+                        mask == SPECIAL && key.starts_with(&[tag(&JavaType::Void), 0]),
+                        "Invalid constructor handle shape"
+                    );
+                    CONSTRUCTOR
+                } else {
+                    mask
+                };
                 let index = shapes.binary_search(&key).unwrap();
                 available[index] |= mask;
                 targets.insert(uid, Target(node.id, index as u32, mask));
@@ -639,6 +657,10 @@ impl Plan {
                     && (id as usize) < self.shapes.len()
                     && match mask {
                         1..=4 => compiled(link, uid),
+                        CONSTRUCTOR =>
+                            compiled(link, uid)
+                                && link.defines(&format!("boom_t{owner}"))
+                                && self.shapes[id as usize].starts_with(&[tag(&JavaType::Void), 0]),
                         VIRTUAL | INTERFACE =>
                             dispatch_id(tables, uid, mask).is_some_and(
                                 |table| link.defines(&format!("boom_batch_vtable{table}"))
@@ -831,6 +853,23 @@ mod tests {
                 .signature(&format!("({})V", "J".repeat(128)))
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn constructors_are_distinct_special_targets() -> Result<()> {
+        assert_eq!(target_modes("<init>", 0x1030, 2, false), Some(CONSTRUCTOR));
+        assert_eq!(target_modes("<init>", 1, 1, true), Some(CONSTRUCTOR));
+        assert_eq!(target_modes("<clinit>", 1, 8, true), None);
+        assert_eq!(target_modes("run", 0x1030, 1, false), Some(SPECIAL));
+        for (owner, access) in [(0x601, 1), (0x401, 1), (1, 8), (1, 0x101), (1, 0x401)] {
+            assert_eq!(target_modes("<init>", owner, access, false), None);
+        }
+        let ctor = MethodType::parse("(Ljava/lang/Class;Ljava/lang/ClassLoader;)V")?;
+        let site = Mode::Special.signature("(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/invoke/MemberName;)V")?;
+        assert_eq!(shape(&ctor, true), shape(&site, false));
+        assert_eq!(CONSTRUCTOR & Mode::Special.contract().2, SPECIAL);
+        assert_eq!(CONSTRUCTOR & (VIRTUAL | INTERFACE | STATIC | ENTRY), 0);
         Ok(())
     }
 

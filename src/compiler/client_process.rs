@@ -75,7 +75,8 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 11] = [
 // Slots 31 to 33 construct performance buffers and their exceptions.
 // Slots 34 and 35 construct ZIP errors. Slot 36 constructs reflected Fields.
 // Slots 37..41 build an unsigned code source and use the defining loader's cache.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 41] = [
+// Slots 41..45 materialize Unsafe.allocateInstance failures.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 45] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -227,6 +228,20 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 41] = [
         "(Ljava/security/CodeSource;)Ljava/security/ProtectionDomain;",
         2,
     ),
+    (super::client_workers::INSTANTIATION, "<init>", "()V", 1),
+    (
+        super::client_workers::INSTANTIATION,
+        "<init>",
+        "(Ljava/lang/String;)V",
+        1,
+    ),
+    (
+        super::client_workers::ILLEGAL,
+        "<init>",
+        "(Ljava/lang/String;)V",
+        1,
+    ),
+    ("java/lang/Class", "getName", "()Ljava/lang/String;", 1),
 ];
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {
@@ -853,7 +868,7 @@ pub(super) fn verify(
     );
     let expected: BTreeSet<_> = ids[..7]
         .iter()
-        .chain(&ids[client_domains::FIRST..])
+        .chain(&ids[client_domains::CALLBACK_RANGE])
         .map(|id| format!("boom_m{id}"))
         .collect();
     let actual: BTreeSet<_> = refs

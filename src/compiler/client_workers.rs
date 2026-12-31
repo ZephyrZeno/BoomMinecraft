@@ -17,7 +17,11 @@ const FINALIZER: &str = "java/lang/ref/Finalizer";
 const OBJECT: &str = "java/lang/Object";
 const UNSAFE: &str = "jdk/internal/misc/Unsafe";
 pub(super) const GROUP: &str = "workers";
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 12] = [
+pub(super) const INSTANTIATION: &str = "java/lang/InstantiationException";
+pub(super) const ILLEGAL: &str = "java/lang/IllegalAccessException";
+const ALLOCATE: &str = "boom_client_allocate_instance";
+const ALLOCATION_CALLBACKS: std::ops::Range<usize> = 41..45;
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 13] = [
     (THREAD, "start0", "()V", 0x102, 0),
     (
         REFERENCE,
@@ -47,6 +51,13 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 12] = [
         "(Ljava/lang/Class;)Z",
         0x102,
         1,
+    ),
+    (
+        UNSAFE,
+        "allocateInstance",
+        "(Ljava/lang/Class;)Ljava/lang/Object;",
+        0x101,
+        2,
     ),
 ];
 
@@ -199,6 +210,38 @@ boom_provider_unsafe_park_pool DWORD 04B524150h,1,0,0
     ))
 }
 
+// Use the same Unsafe receiver layout and Class initialization map as the
+// other Unsafe class operations. RTYP2 rows are sorted by nominal ID.
+fn allocation_kernel(capacity: usize, owners: [usize; 4], methods: &[usize]) -> Result<String> {
+    let [class, instantiation, illegal, throwable] = owners;
+    let [empty, named, denied, get_name] = methods else {
+        anyhow::bail!("Expected four allocation callbacks")
+    };
+    ensure!(
+        capacity <= 0x100000
+            && owners.iter().all(|&id| id < capacity)
+            && owners.into_iter().collect::<BTreeSet<_>>().len() == owners.len()
+            && methods.iter().copied().collect::<BTreeSet<_>>().len() == methods.len(),
+        "Invalid allocation binding"
+    );
+    let mut source = include_str!("../../native/kernels/client_allocate.asm.inc").to_owned();
+    for (key, id) in [
+        ("CAPACITY", capacity),
+        ("CLASS", class),
+        ("INSTANTIATION", instantiation),
+        ("ILLEGAL", illegal),
+        ("THROWABLE", throwable),
+        ("EMPTY", *empty),
+        ("NAMED", *named),
+        ("DENIED", *denied),
+        ("GET_NAME", *get_name),
+    ] {
+        source = source.replace(&format!("@{key}@"), &id.to_string());
+    }
+    ensure!(!source.contains('@'), "Unbound allocation kernel");
+    Ok(source)
+}
+
 fn kernels(body: &mut String, object: usize, ctor: usize) {
     let park = include_str!("../../native/providers/unsafe_park.asm.inc")
         .replace("UP_OBJECT_CLASS", &format!("boom_class{object}"))
@@ -231,6 +274,16 @@ pub(super) fn build(
     let run = run_dispatch(c, calls, ids[10])?;
     let mut body = data(c, types.type_capacity, run, ids)?;
     kernels(&mut body, java(c, OBJECT)?, ids[13]);
+    body.push_str(&allocation_kernel(
+        types.type_capacity,
+        [
+            java(c, "java/lang/Class")?,
+            java(c, INSTANTIATION)?,
+            java(c, ILLEGAL)?,
+            java(c, "java/lang/Throwable")?,
+        ],
+        &ids[ALLOCATION_CALLBACKS],
+    )?);
     let mut records = Vec::new();
     for method in methods {
         let (pool, service) = match method.name.as_str() {
@@ -260,6 +313,7 @@ pub(super) fn build(
                 "boom_provider_unsafe_class_init_pool",
                 "boom_provider_unsafe_class_init",
             ),
+            "allocateInstance" => ("boom_provider_unsafe_class_init_pool", ALLOCATE),
             _ => anyhow::bail!("Unknown worker native"),
         };
         body.push_str(&batch_frames::native_adapter(
@@ -286,6 +340,7 @@ pub(super) fn verify(
     ids: &[usize; CALLBACKS.len()],
 ) -> Result<()> {
     for symbol in [
+        ALLOCATE,
         "boom_client_workers_open",
         "boom_client_workers_close",
         "boom_provider_reference_boundary",
@@ -300,6 +355,8 @@ pub(super) fn verify(
     }
     for name in [
         "boom_java_class_initialization_map",
+        "boom_client_reflection_flags",
+        "boom_java_class_pool",
         "boom_provider_thread_priority_start",
         "boom_trace_pool",
         "boom_provider_thread_registry",
@@ -316,7 +373,10 @@ pub(super) fn verify(
         dispatch.next().is_none() && label.ends_with("_185") && link.imports(label),
         "Different worker dispatch import"
     );
-    for id in [ids[5], ids[11], ids[12], ids[13]] {
+    for id in [ids[5], ids[11], ids[12], ids[13]]
+        .into_iter()
+        .chain(ids[ALLOCATION_CALLBACKS].iter().copied())
+    {
         let name = format!("boom_m{id}");
         ensure!(
             refs.contains(&name) && link.defines(&name),
@@ -340,4 +400,25 @@ pub(super) fn verify(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn allocation_uses_class_metadata_and_only_exception_callbacks() -> Result<()> {
+        let classes = [8, 9, 10, 11];
+        let calls = [30, 31, 32, 33];
+        let body = allocation_kernel(16, classes, &calls)?;
+        for id in calls {
+            assert!(body.contains(&format!("boom_m{id}")));
+        }
+        assert!(body.contains("boom_java_class_initialization_map"));
+        assert!(body.contains("boom_runtime_type_map"));
+        assert!(allocation_kernel(11, classes, &calls).is_err());
+        assert!(allocation_kernel(16, [8, 9, 10, 10], &calls).is_err());
+        assert!(allocation_kernel(16, classes, &calls[..3]).is_err());
+        assert!(allocation_kernel(16, classes, &[30, 31, 32, 30]).is_err());
+        Ok(())
+    }
 }

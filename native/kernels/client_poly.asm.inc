@@ -177,6 +177,10 @@ ph_interface_kind:
  jmp ph_token
 ph_special_kind:
  cmp ecx,07010000h
+ je ph_token
+ ; Only the asSpecial view may call <init>. The allocation handle itself
+ ; (REF_newInvokeSpecial) cannot be passed directly to linkToSpecial.
+ cmp ecx,07020000h
  jne ph_missing
 ph_token:
  mov rdx,QWORD PTR [r15+@METHOD@]
@@ -233,6 +237,12 @@ ph_target:
  shr ecx,24
  test ecx,DWORD PTR [rdi+12]
  jz ph_missing
+ ; Both the canonical token row and the MemberName must be constructors.
+ mov edx,DWORD PTR [r15+@FLAGS@]
+ shr edx,12
+ xor edx,ecx
+ test edx,20h
+ jnz ph_missing
  and eax,0FFFFFFh
  cmp eax,DWORD PTR [rdi+8]
  jne ph_missing
@@ -245,8 +255,14 @@ ph_target:
  mov rdx,QWORD PTR [rsi]
  test rdx,rdx
  jz ph_null
+ ; A constructor handle initializes only an allocation of this exact class.
+ mov r8d,r12d
+ xor r9d,r9d
+ test DWORD PTR [r14],20000000h
+ jnz ph_special_receiver
  mov r8,QWORD PTR [r14+16]
  mov r9d,1
+ph_special_receiver:
  call ph_typed
  test rax,rax
  jz ph_bad

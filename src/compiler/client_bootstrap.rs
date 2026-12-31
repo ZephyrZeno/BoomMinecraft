@@ -679,7 +679,13 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 219);
+        assert_eq!(specs.len(), 220);
+        assert!(specs.iter().any(|s| s.group == client_workers::GROUP
+            && s.owner == UNSAFE
+            && s.name == "allocateInstance"
+            && s.descriptor == "(Ljava/lang/Class;)Ljava/lang/Object;"
+            && s.access == 0x101
+            && s.operation == Some(2)));
         let (owner, name, descriptor, access, op) = super::super::client_domains::NATIVE;
         assert!(specs.iter().any(|s| s.group == client_process::GROUP
             && s.owner == owner

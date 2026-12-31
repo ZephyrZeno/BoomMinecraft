@@ -407,6 +407,25 @@ JDK 21 对照程序按 Log4j 的调用签名生成 `PrivilegedAction`。两次�
 
 隔离测试覆盖了字段布局、接口分派、来源变化和请求去重。26 项 Rust 测试通过。测试单独编译了相关模块，省略了持久化序列化，未运行完整 Cargo 测试套件。两份 x64 汇编测试程序在受控的类镜像与回调下通过 168 项检查，汇编输出的请求可由翻译器读取。受磁盘空间限制，本次没有重建启动器或重新链接客户端。仍需在真实启动流程中验证 Log4j 初始化。
 
+### 隐藏类的构造器与对象分配
+
+JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通过 `linkToSpecial` 调用构造器。独立的 JDK 对照程序验证了服务加载器所用的 `(Class, ClassLoader)void` 构造器和含 `long`、`double` 的构造器。查找阶段不会初始化目标类。用于分配的句柄和直接调用构造器的句柄共享同一个解析结果，虚表索引均为 `-2`。
+
+[句柄解析](../native/kernels/client_handles.asm.inc)只在声明类的构造器表内查找 `<init>`，按返回类型和每个参数的类身份匹配。缺失的参数类型不能当作空参数列表。普通方法仍走原有分派规则。[直接调用入口](../native/kernels/client_poly.asm.inc)检查构造器标记、目标方法、参数形状和接收者的实际类型，只接受用于直接调用的句柄。
+
+[对象分配](../native/kernels/client_allocate.asm.inc)通过原有的类镜像、初始化表和堆实现 `Unsafe.allocateInstance`。它先检查类型和布局，再执行类初始化，随后分配零初始化的实例，不调用实例构造器。基本类型与 `void` 产生无消息的 `InstantiationException`，接口、抽象类和数组使用类名作为异常消息。分配 `java.lang.Class` 实例会产生 `IllegalAccessException`。
+
+构造器解析与调用在受控堆和调用目标下通过 61 项 x64 汇编检查。另有 63 项检查使用打包版汇编运行时的真实堆、类型索引、调用栈、类初始化和异常传播，类型元数据、类初始化回调、类名与异常构造器由测试提供。4 个线程各分配 16 个实例，共得到 64 个不同的对象，该类只初始化一次。测试还覆盖首次初始化失败、再次使用失败的类、堆耗尽和错误元数据。并发分配测试没有测量游戏帧率或区块加载速度。
+
+### 服务加载器的打包验证
+
+498 项 Rust 库测试通过。打包时核对了 368 个输入，启动器自检确认玩家入口仍为 `play`，没有编译按钮。两轮无账号诊断均执行了原版 `Main`，在 `OptionParser.ensureRequiredOptions` 的字节码偏移 33 因缺少 `accessToken` 抛出 `joptsimple/MissingRequiredOptionsException`。以下日志初始化结果来自隔离进程。
+
+1. 首轮编入 29 份隐藏类定义。`LogUtils` 从 Log4j 的 `PropertiesUtil$Environment` 捕获了第 30 份请求，包含 8 字节的来源记录和 554 字节的类文件。启动流程自动重试。前 22 轮依赖分析复用了 11,226 条方法记录。按每个包的汇编、源文件归档和目标文件摘要核对，1,612 个依赖包复用 1,610 个，仅重新汇编了编号 164 和 1588 的包。
+2. 第二轮将类 88605 的构造器和 `run` 方法编为汇编，编号分别为 700854 和 700855。构造器进入直接调用表。`LogUtils` 实际匹配并初始化了这份定义，随后进入 `MethodHandles.Lookup.findConstructor`。`VerifyAccess.isMemberAccessible` 在偏移 263 调用 `Reflection.areNestMates` 时缺少原生入口 `boom_m117034`。尚未执行到该对象的分配和构造。两轮 `SwitchBootstraps` 均初始化成功，所有诊断线程均已回收。
+
+最后一轮生成 506,213 个方法体和 339,504 个调用入口，原版客户端仍覆盖 68,224 个方法和 3,137,653 字节。加载汇编运行时后剩余 2,234 个未解析符号。与前一次打包相比，20 个符号从清单移除，新增 3 个。完整应用尚未链接，仍有 122 个方法需要 Vulkan 适配。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。
@@ -415,7 +434,7 @@ JDK 21 对照程序按 Log4j 的调用签名生成 `PrivilegedAction`。两次�
 
 进入系统初始化前，汇编运行时调用原始 JDK 构造方法创建线程组、访问控制上下文和主线程，再启动 Windows 信号分发线程。编译器根据锁定的类文件确定字段偏移、回调和两种 `executePrivileged` 方法的局部变量位置。权限检查遇到未绑定的应用保护域时会停止。
 
-`Thread.start0()` 使用 `Thread.runWith` 中的 `Runnable.run()` 接口分派表。编译器核对原始调用点、线程字段布局和 `Thread.exit` 等回调。Windows 工作线程通过各自的上下文执行原始 `run()`，保留子类覆盖的方法。`workers` 组为 12 个原生方法生成带调用栈记录的汇编入口。
+`Thread.start0()` 使用 `Thread.runWith` 中的 `Runnable.run()` 接口分派表。编译器核对原始调用点、线程字段布局和 `Thread.exit` 等回调。Windows 工作线程通过各自的上下文执行原始 `run()`，保留子类覆盖的方法。`workers` 组为 13 个原生方法生成带调用栈记录的汇编入口，包括 `Unsafe.allocateInstance`。
 
 接下来按顺序调用 `System.initPhase1()`、`initPhase2(false, false)` 和 `initPhase3()`。这三个方法由运行环境调用，编译器从锁定的 `java.base` 中查找声明，分别加入依赖分析。任一阶段失败都会停止。全部通过后，入口才会创建真实的 `String[]` 并调用客户端 `Main.main`。
 

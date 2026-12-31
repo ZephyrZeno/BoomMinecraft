@@ -211,6 +211,12 @@ mh_service PROC PRIVATE FRAME
 mh_is_method:
  cmp DWORD PTR [rsp+48],1
  ja mh_unsupported
+ ; A fresh constructor must use REF_newInvokeSpecial. The JDK also
+ ; queries the REF_invokeSpecial view of the same resolved token.
+ cmp eax,08020000h
+ je mh_normal
+ cmp eax,07020000h
+ je mh_resolved_special
  cmp eax,05010000h
  je mh_normal
  cmp eax,06010000h
@@ -221,6 +227,7 @@ mh_is_method:
  ; canonical REF_invokeSpecial. A fresh findSpecial needs distinct rules.
  cmp eax,07010000h
  jne mh_unsupported
+mh_resolved_special:
  cmp QWORD PTR [rdi+@TOKEN@],0
  je mh_unsupported
 mh_normal:
@@ -384,7 +391,7 @@ mh_check_name:
  mov r14d,DWORD PTR [rsp+56]
  cmp DWORD PTR [rsp+48],5
  je mh_owner
- test DWORD PTR [rsp+52],040000h
+ test DWORD PTR [rsp+52],060000h
  jnz mh_owner
  cmp r14d,@HANDLE@
  jne mh_owner
@@ -436,6 +443,8 @@ mh_owner:
  je mh_rows
  test DWORD PTR [rsp+52],040000h
  jnz mh_field_scan
+ test DWORD PTR [rsp+52],020000h
+ jnz mh_constructor
  mov ecx,DWORD PTR [r12+24]
  or DWORD PTR [rsp+144],ecx
  test DWORD PTR [r12+4],200h
@@ -516,6 +525,91 @@ mh_interface_tail:
 mh_no_method:
  mov r15d,2
  jmp mh_lookup_error
+mh_constructor:
+ ; The reflection group owns these immutable Row32 ranges. Never walk a
+ ; parent or a default interface for <init>. The return type must be void.
+ test DWORD PTR [r12+4],200h
+ jnz mh_no_method
+ cmp DWORD PTR [rsp+64],@VOID@
+ jne mh_no_method
+ cmp DWORD PTR [rsp+68],254
+ ja mh_no_method
+ cmp DWORD PTR [rsp+80],6
+ jne mh_no_method
+ mov rdx,QWORD PTR [rsp+72]
+ cmp DWORD PTR [rsp+84],0
+ jne mh_ctor_wide
+ cmp DWORD PTR [rdx],0696E693Ch ; <ini
+ jne mh_no_method
+ cmp WORD PTR [rdx+4],03E74h ; t>
+ jne mh_no_method
+ jmp mh_ctor_range
+mh_ctor_wide:
+ cmp DWORD PTR [rdx],069003Ch
+ jne mh_no_method
+ cmp DWORD PTR [rdx+4],069006Eh
+ jne mh_no_method
+ cmp DWORD PTR [rdx+8],03E0074h
+ jne mh_no_method
+mh_ctor_range:
+ lea rdx,boom_client_ctor_ranges
+ mov eax,DWORD PTR [rdx+r14*4]
+ mov ecx,DWORD PTR [rdx+r14*4+4]
+ cmp eax,ecx
+ ja mh_bad
+ cmp ecx,DWORD PTR [rdx+@CLASSES@*4]
+ ja mh_bad
+ cmp ecx,@METHODS@
+ ja mh_bad
+ shl rax,5
+ shl rcx,5
+ lea rdx,boom_client_ctor_rows
+ lea r13,[rdx+rax]
+ add rdx,rcx
+ mov QWORD PTR [rsp+96],rdx
+mh_ctor_row:
+ cmp r13,QWORD PTR [rsp+96]
+ je mh_ctor_absent
+ mov eax,DWORD PTR [r13+16]
+ cmp eax,-1
+ je mh_ctor_unknown
+ mov ecx,DWORD PTR [r13+8]
+ cmp ecx,DWORD PTR [rsp+68]
+ jne mh_ctor_next
+ lea rdx,boom_client_ctor_data
+ add rdx,rax
+ xor eax,eax
+mh_ctor_arg:
+ cmp eax,ecx
+ je mh_ctor_match
+ mov r8d,DWORD PTR [rdx+rax*4]
+ cmp r8d,DWORD PTR [rsp+rax*4+160]
+ jne mh_ctor_next
+ inc eax
+ jmp mh_ctor_arg
+mh_ctor_unknown:
+ ; An unavailable parameter is not a zero-argument declaration. Keep
+ ; searching, but do not manufacture NoSuchMethodError on an uncertain miss.
+ mov DWORD PTR [rsp+144],1
+mh_ctor_next:
+ add r13,32
+ jmp mh_ctor_row
+mh_ctor_absent:
+ cmp DWORD PTR [rsp+144],0
+ jne mh_unsupported
+ jmp mh_no_method
+mh_ctor_match:
+ mov r15d,DWORD PTR [r13+4]
+ test r15d,0FFFF0508h
+ jnz mh_bad
+ cmp DWORD PTR [rsp+48],0
+ jne mh_kind
+ cmp DWORD PTR [rsp+60],-1
+ jne mh_access
+ cmp DWORD PTR [rsi+16],-1
+ jne mh_denied
+ jmp mh_kind
+
 mh_field_scan:
  mov ecx,r14d
  lea rdx,[rsp+64]
@@ -633,6 +727,10 @@ mh_kind:
  test DWORD PTR [rsp+52],040000h
  jnz mh_field_kind
  movzx ecx,WORD PTR [r13+6]
+ test DWORD PTR [rsp+52],020000h
+ jz mh_method_slot
+ mov ecx,DWORD PTR [r13]
+mh_method_slot:
  cmp ecx,DWORD PTR [r12+20]
  jae mh_bad
  mov eax,DWORD PTR [r12+16]
@@ -642,8 +740,10 @@ mh_kind:
  mov DWORD PTR [rsp+104],eax
  lea rdx,boom_client_handle_selectors
  mov edx,DWORD PTR [rdx+rax*4]
- cmp edx,-1
- je mh_bad
+ test DWORD PTR [rsp+52],020000h
+ jnz mh_constructor_kind
+ test edx,edx
+ js mh_bad
  mov eax,edx
  and eax,03FFFFFFFh
  mov QWORD PTR [rsp+112],rax
@@ -679,6 +779,13 @@ mh_virtual:
  jmp mh_canonical
 mh_special:
  or r15d,07000000h
+ jmp mh_direct
+mh_constructor_kind:
+ ; A constructor slot cannot be substituted for an ordinary direct target.
+ cmp edx,080000000h
+ jne mh_bad
+ and r15d,01DFFh
+ or r15d,07020000h
 mh_direct:
  mov QWORD PTR [rsp+112],-2
 mh_canonical:
