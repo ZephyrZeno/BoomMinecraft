@@ -41,14 +41,24 @@ pub(super) const ENV_IMPORTS: [&str; 4] = [
     "GetEnvironmentStringsA",
     "FreeEnvironmentStringsA",
 ];
-pub(super) const ENV_NATIVE: (&str, &str, &str, u16, u32) = (
+type Spec = (&'static str, &'static str, &'static str, u16, u32);
+const ENV_NATIVE: Spec = (
     ENVIRONMENT,
     "environmentBlock",
     "()Ljava/lang/String;",
     0x10a,
     0,
 );
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 12] = [
+const ACCESS_DOMAIN: Spec = (
+    ACCESS,
+    "getProtectionDomain",
+    "(Ljava/lang/Class;)Ljava/security/ProtectionDomain;",
+    0x10a,
+    0,
+);
+const TRACED: [Spec; 3] = [client_domains::NATIVE, ENV_NATIVE, ACCESS_DOMAIN];
+
+const SERVICES: [Spec; 10] = [
     (SIGNAL, "findSignal0", "(Ljava/lang/String;)I", 0x10a, 0),
     (SIGNAL, "handle0", "(IJ)J", 0x10a, 0),
     (SIGNAL, "raise0", "(I)V", 0x10a, 1),
@@ -77,9 +87,31 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 12] = [
     (THREAD, "setPriority0", "(I)V", 0x102, 0),
     (OBJECT, "notify", "()V", 0x111, 0),
     (OBJECT, "notifyAll", "()V", 0x111, 1),
-    client_domains::NATIVE,
-    ENV_NATIVE,
 ];
+
+pub(super) fn specs() -> impl Iterator<Item = Spec> {
+    SERVICES.into_iter().chain(TRACED)
+}
+
+pub(super) fn traced(owner: &str, name: &str) -> bool {
+    TRACED.iter().any(|s| s.0 == owner && s.1 == name)
+}
+
+fn owner_access(owner: &str) -> Result<u16> {
+    match owner {
+        SIGNAL | ACCESS | client_domains::CLASS => Ok(0x31),
+        ENVIRONMENT => Ok(0x30),
+        THREAD | OBJECT | ERROR_MODE => Ok(0x21),
+        _ => anyhow::bail!("Unknown process native owner"),
+    }
+}
+
+pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
+    TRACED
+        .into_iter()
+        .map(|s| super::client_bootstrap::native_declaration(c, owner_access(s.0)?, s))
+        .collect()
+}
 
 // VTBP192 consumes the first four constructors. NSIG256 uses the next
 // three callbacks. Slots 7 and 8 hold the privileged frame slots. The remaining
@@ -795,6 +827,7 @@ pub(super) fn build(
     let (capacity, table) = views(s, frames, &ids[7..9])?;
     let mut body = process_data(s, canonical_main(strings)?, ids)?;
     body.push_str(&access_data(s, types, capacity)?);
+    body.push_str("CLIENT_ACCESS_DOMAINS EQU 1\n");
     kernels(&mut body);
     body.push_str(&client_domains::kernel(s.catalog(), ids)?);
     let c = s.catalog();
@@ -805,7 +838,7 @@ pub(super) fn build(
         &c.nodes[string].origin.sha256,
     )?);
     let mut records = Vec::new();
-    for (owner, name, descriptor, access, op) in SPECS {
+    for (owner, name, descriptor, access, op) in specs() {
         let class_id = java(s.catalog(), owner)?;
         let node = &s.catalog().nodes[class_id];
         let mut found = node
@@ -814,12 +847,7 @@ pub(super) fn build(
             .enumerate()
             .filter(|(_, m)| m.name == name && m.descriptor == descriptor);
         let (slot, m) = found.next().context("Missing VM service method")?;
-        let class_access = match owner {
-            SIGNAL | ACCESS | client_domains::CLASS => 0x31,
-            ENVIRONMENT => 0x30,
-            THREAD | OBJECT | ERROR_MODE => 0x21,
-            _ => anyhow::bail!("Unknown process native owner"),
-        };
+        let class_access = owner_access(owner)?;
         ensure!(
             found.next().is_none()
                 && node.access == class_access
@@ -847,13 +875,15 @@ pub(super) fn build(
                 "boom_provider_object_notification_pool",
                 "boom_provider_object_notification_service",
             ),
-            (ACCESS, _) => ("boom_provider_access_pool", "boom_provider_access_service"),
-            (client_domains::CLASS, client_domains::NAME) => {
+            // Both declarations pass the Class mirror in argv[0]. The raw
+            // domain must be identical, even for a bootstrap null result.
+            (client_domains::CLASS, client_domains::NAME) | (ACCESS, "getProtectionDomain") => {
                 ("boom_provider_access_pool", client_domains::SERVICE)
             }
+            (ACCESS, _) => ("boom_provider_access_pool", "boom_provider_access_service"),
             _ => anyhow::bail!("Unknown process native"),
         };
-        let adapter = if matches!(owner, client_domains::CLASS | ENVIRONMENT) {
+        let adapter = if traced(owner, name) {
             super::batch_frames::native_adapter
         } else {
             native_adapter

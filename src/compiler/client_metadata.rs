@@ -38,6 +38,11 @@ pub(super) struct Sites {
     pub(super) calls: client_calls::Calls,
 }
 impl Sites {
+    pub(super) fn literal_targets(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.literals
+            .values()
+            .map(|s| (s.label.as_str(), s.type_id))
+    }
     pub(super) fn add(&mut self, method: usize, sha: &str, bindings: &[Binding]) -> Result<()> {
         for b in bindings {
             if b.kind == "literal_resolution" && b.protocol.as_deref() == Some("java/lang/Class") {
@@ -161,7 +166,7 @@ impl UnsafeBootstrap {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub(super) struct Manifest {
     key: String,
     types: Group,
     classes: Group,
@@ -335,6 +340,42 @@ impl Group {
 }
 
 impl Manifest {
+    pub(super) fn read(dir: &Path, key: &str, digest: &FileDigest) -> Result<Self> {
+        let data = client_graph::checked(&dir.join("metadata.json"), digest)?;
+        let report: Self = serde_json::from_slice(&data)?;
+        ensure!(
+            report.key == key && !report.linked && !report.game_executed,
+            "Invalid client metadata receipt"
+        );
+        Ok(report)
+    }
+
+    // Replay the same literal edges from the checked source index, including
+    // those in Main, whose method bodies are outside the dependency waves.
+    pub(super) fn literal_targets(&self, dir: &Path) -> Result<BTreeMap<String, usize>> {
+        #[derive(Deserialize)]
+        struct Literal {
+            label: String,
+            caller_class: usize,
+            constant: u16,
+            type_id: usize,
+        }
+        let data =
+            client_graph::checked(&dir.join("class-literals/index.zip"), &self.mirrors.index)?;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data))?;
+        let mut targets = BTreeMap::new();
+        client_calls::rows(&mut zip, "sites.jsonl", |s: Literal| {
+            ensure!(
+                s.constant != 0
+                    && s.label == format!("{LITERAL}{}_{}", s.caller_class, s.constant)
+                    && targets.insert(s.label, s.type_id).is_none(),
+                "Wrong or duplicate Class literal in client index"
+            );
+            Ok(())
+        })?;
+        Ok(targets)
+    }
+
     fn inspect(
         &self,
         dir: &Path,
@@ -416,17 +457,10 @@ impl Manifest {
 pub(super) fn verify(
     store: &Store,
     dir: &Path,
-    key: &str,
-    digest: &FileDigest,
+    report: &Manifest,
     link: &mut LinkInputs,
     lookup: &super::client_lookup::Roots,
 ) -> Result<(usize, usize, BTreeMap<usize, String>)> {
-    let data = client_graph::checked(&dir.join("metadata.json"), digest)?;
-    let report: Manifest = serde_json::from_slice(&data)?;
-    ensure!(
-        report.key == key && !report.linked && !report.game_executed,
-        "Invalid client metadata receipt"
-    );
     let mut headers = BTreeMap::new();
     for (name, id) in &report.owners {
         ensure!(
@@ -490,6 +524,7 @@ pub(super) fn build(
     needs.fields.extend(super::client_phase2::maps(session)?);
     needs.fields.extend(super::client_nio::maps(session)?);
     needs.classes.extend(lookup.classes.keys().copied());
+    needs.classes.extend(&link.reflective);
     needs
         .classes
         .extend(lookup.providers.classes.keys().copied());
@@ -522,17 +557,7 @@ pub(super) fn build(
     let mut native_frames = BTreeMap::from([(caller.method, 0x109)]);
     native_frames.insert(super::client_hidden::native(session.catalog())?.1, 0x108);
     native_frames.extend(lookup_traces);
-    let domain = super::client_bootstrap::native_declaration(
-        session.catalog(),
-        0x31,
-        super::client_domains::NATIVE,
-    )?;
-    let environment = super::client_bootstrap::native_declaration(
-        session.catalog(),
-        0x30,
-        super::client_process::ENV_NATIVE,
-    )?;
-    needs.classes.insert(environment.class_id);
+    let process_methods = super::client_process::trace_methods(session.catalog())?;
     for name in [
         super::client_domains::URI,
         super::client_domains::SOURCE,
@@ -550,7 +575,8 @@ pub(super) fn build(
     for method in workers
         .iter()
         .chain(&phase2)
-        .chain([&clone, &domain, &environment])
+        .chain([&clone])
+        .chain(&process_methods)
         .chain(&handle_methods)
         .chain(&array_methods)
     {

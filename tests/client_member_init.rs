@@ -2,9 +2,10 @@
 //! java.lang.reflect.Method and Constructor. No Java code runs in this test.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use anyhow::{Result, ensure};
-use boom_minecraft::tools::msvc_command;
-use std::{fs, os::windows::process::CommandExt, process::Command};
+use anyhow::Result;
+
+#[path = "fixtures/client_x64.rs"]
+mod client_x64;
 
 #[test]
 fn reflected_constructors_require_an_exact_declaration() -> Result<()> {
@@ -54,44 +55,5 @@ fn reflected_constructors_require_an_exact_declaration() -> Result<()> {
         kernel = kernel.replace(&format!("@{tag}@"), &value.to_string());
     }
     let fixture = include_str!("fixtures/client_member_init.asm");
-    let dir = tempfile::tempdir()?;
-    fs::write(
-        dir.path().join("init.asm"),
-        format!("option casemap:none\n{kernel}\n{fixture}"),
-    )?;
-    for (tool, args) in [
-        ("ml64.exe", &["/nologo", "/c", "init.asm"][..]),
-        (
-            "link.exe",
-            &[
-                "/nologo",
-                "/nodefaultlib",
-                "/machine:x64",
-                "/subsystem:console",
-                "/entry:verify_member_init",
-                "/out:init.exe",
-                "init.obj",
-            ][..],
-        ),
-    ] {
-        let out = msvc_command(tool)?
-            .creation_flags(0x08000000)
-            .current_dir(dir.path())
-            .env_remove("LINK")
-            .env_remove("_LINK_")
-            .args(args)
-            .output()?;
-        ensure!(
-            out.status.success(),
-            "{tool} failed\n{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let run = Command::new(dir.path().join("init.exe"))
-        .creation_flags(0x08000000)
-        .current_dir(dir.path())
-        .output()?;
-    assert_eq!(run.status.code(), Some(0), "failed member init case");
-    Ok(())
+    client_x64::run("verify_member_init", &format!("{kernel}\n{fixture}"))
 }

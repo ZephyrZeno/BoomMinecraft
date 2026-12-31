@@ -444,7 +444,12 @@ impl Roots {
                 "Missing compiled bound handle factory {id}"
             );
         }
-        for id in self.classes.keys().chain(self.providers.classes.keys()) {
+        for id in self
+            .classes
+            .keys()
+            .chain(self.providers.classes.keys())
+            .chain(&link.reflective)
+        {
             ensure!(
                 actual.contains(id)
                     && link.defines(&format!("boom_class{id}"))

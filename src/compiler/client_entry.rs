@@ -319,6 +319,7 @@ fn inspect(
     verify(cache, receipt, key, requested)?;
     let code = cache.join(&receipt.generation).join("code");
     let phases = client_bootstrap::phases(store, receipt.system)?;
+    let metadata = client_metadata::Manifest::read(&code, key, &receipt.metadata)?;
     let mut summary = client_graph::verify(
         &code,
         key,
@@ -327,16 +328,11 @@ fn inspect(
         &receipt.dependencies,
         &phases,
         lookup,
+        &metadata.literal_targets(&code)?,
     )?;
     let natives = client_natives::verify(store, &code, key, &receipt.natives, &mut summary.link)?;
-    let (metadata_natives, string_array, classes) = client_metadata::verify(
-        store,
-        &code,
-        key,
-        &receipt.metadata,
-        &mut summary.link,
-        lookup,
-    )?;
+    let (metadata_natives, string_array, classes) =
+        client_metadata::verify(store, &code, &metadata, &mut summary.link, lookup)?;
     let (remaining, calls) = client_calls::verify(
         &code,
         key,
@@ -446,7 +442,7 @@ pub(crate) fn prepare(
         // The retry may extend only the hidden-class suffix. Pin everything
         // else separately, including the compiler, assembler and IR index.
         let base = files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v43",
+            "client-entry-graph-v44",
             super::client_jimage::modules(&input.java)?,
             &root,
             entry,

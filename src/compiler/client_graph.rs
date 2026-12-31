@@ -157,6 +157,7 @@ fn definitions(ids: &Ids) -> Names {
 pub(super) struct LinkInputs {
     defined: Names,
     imports: Names,
+    pub(super) reflective: Ids,
     pub objects: BTreeMap<PathBuf, FileDigest>,
 }
 impl LinkInputs {
@@ -194,6 +195,36 @@ impl LinkInputs {
         );
         self.defined.extend(defs);
         self.imports.extend(refs);
+        Ok(())
+    }
+    // A class literal can be converted to a name and loaded again with
+    // initialization enabled. Keep its state and public default constructor
+    // only after the ordinary graph has reached a fixed point. A later wave
+    // may use more literals, so intersect with actual COFF imports each time.
+    fn extend_literals<'a>(
+        &mut self,
+        lookup: &client_lookup::Roots,
+        literals: impl Iterator<Item = (&'a str, usize)>,
+        needed: &mut Ids,
+        seen: &mut Ids,
+        classes: &mut Ids,
+        mut init: impl FnMut(usize) -> Result<Ids>,
+    ) -> Result<()> {
+        if !needed.is_empty() {
+            return Ok(());
+        }
+        for (label, owner) in literals {
+            if let Some(&ctor) = lookup.providers.literal_constructors.get(&owner)
+                && self.imports.contains(label)
+                && self.reflective.insert(owner)
+            {
+                needed.insert(ctor);
+                if classes.insert(owner) {
+                    needed.extend(init(owner)?);
+                }
+            }
+        }
+        needed.retain(|id| seen.insert(*id));
         Ok(())
     }
     pub(super) fn native_methods(&self) -> Result<Ids> {
@@ -784,12 +815,20 @@ pub(super) fn build(
                 && !classes.contains(&owner)
             {
                 expansion.record_owner = Some(owner);
-                needed = expand_methods(&expansion, &mut seen, &mut classes, init)?;
+                needed = expand_methods(&expansion, &mut seen, &mut classes, &mut init)?;
             }
             // VM calls have no Java invocation site. Keep the ordinary client
             // walk stable, then follow all edges of the startup phases.
             add_vm_roots(&mut needed, &mut seen, phases);
             lookup.extend(&mut needed, &mut seen);
+            state.extend_literals(
+                lookup,
+                sites.literal_targets(),
+                &mut needed,
+                &mut seen,
+                &mut classes,
+                init,
+            )?;
             graph.expansions.push(expansion);
         }
         if needed.is_empty() {
@@ -944,6 +983,7 @@ pub(super) fn verify(
     expected: &FileDigest,
     phases: &[usize],
     expected_lookup: &client_lookup::Roots,
+    literals: &BTreeMap<String, usize>,
 ) -> Result<Summary> {
     let graph = read_graph(dir, expected)?;
     let roots: Ids = requests.iter().map(|r| r.method_id).collect();
@@ -1008,6 +1048,14 @@ pub(super) fn verify(
             needed = expand_methods(expansion, &mut seen, &mut classes, lookup)?;
             add_vm_roots(&mut needed, &mut seen, phases);
             expected_lookup.extend(&mut needed, &mut seen);
+            state.extend_literals(
+                expected_lookup,
+                literals.iter().map(|(s, &id)| (s.as_str(), id)),
+                &mut needed,
+                &mut seen,
+                &mut classes,
+                lookup,
+            )?;
         }
         let Some(wave) = wave else {
             ensure!(needed.is_empty(), "Unfinished client dependency wave");
@@ -1060,6 +1108,7 @@ pub(super) fn verify(
     }
     ensure!(
         expansions.next().is_none()
+            && literals.keys().all(|s| state.imports(s))
             && classes.len() == graph.initializers.len()
             && graph.unresolved == state.unresolved(),
         "Incomplete client dependency graph"
@@ -1083,6 +1132,53 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn literal_roots_follow_linked_code_without_forcing_initialization() -> Result<()> {
+        let mut roots = client_lookup::Roots::default();
+        roots.providers.literal_constructors = BTreeMap::from([(9, 90), (10, 100), (11, 110)]);
+        let sites = [
+            ("first", 9),
+            ("alias", 9),
+            ("later", 10),
+            ("unused", 11),
+            ("array", 42),
+        ];
+        let mut link = LinkInputs::default();
+        link.imports
+            .extend(["first".into(), "array".into(), "alias".into()]);
+        let mut seen = Ids::from([1, 91]);
+        let mut classes = Ids::from([10]);
+        let mut needed = Ids::from([1]);
+        let mut expand = |link: &mut LinkInputs, needed: &mut Ids| {
+            link.extend_literals(
+                &roots,
+                sites.into_iter(),
+                needed,
+                &mut seen,
+                &mut classes,
+                |id| {
+                    ensure!(id == 9, "unrequested initializer");
+                    Ok(Ids::from([91, 92]))
+                },
+            )
+        };
+        expand(&mut link, &mut needed)?;
+        assert!(link.reflective.is_empty());
+        needed.clear();
+        expand(&mut link, &mut needed)?;
+        assert_eq!(needed, Ids::from([90, 92]));
+        assert_eq!(link.reflective, Ids::from([9]));
+        link.imports.insert("later".into());
+        needed.clear();
+        expand(&mut link, &mut needed)?;
+        assert_eq!(needed, Ids::from([100]));
+        needed.clear();
+        expand(&mut link, &mut needed)?;
+        assert!(needed.is_empty());
+        assert_eq!(link.reflective, Ids::from([9, 10]));
+        Ok(())
+    }
+
     #[test]
     fn translation_batches_keep_order_and_limit_code_and_count() {
         let cases = [
@@ -1558,6 +1654,7 @@ mod tests {
                 &write_graph(dir, g)?,
                 &[],
                 &lookup,
+                &BTreeMap::new(),
             )
         };
         let result = check(&graph)?;
@@ -1574,7 +1671,8 @@ mod tests {
                 &request,
                 &write_graph(dir, &graph)?,
                 &[],
-                &stale
+                &stale,
+                &BTreeMap::new(),
             )
             .is_err()
         );

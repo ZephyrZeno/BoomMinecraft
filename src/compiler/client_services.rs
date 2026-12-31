@@ -29,6 +29,9 @@ pub(super) struct Providers {
     pub classes: BTreeMap<usize, String>,
     pub methods: BTreeSet<usize>,
     pub unavailable: BTreeSet<String>,
+    // Candidate IDs only. A literal import is required to make a non-service
+    // constructor a graph root. This list does not register any new services.
+    pub literal_constructors: BTreeMap<usize, usize>,
 }
 
 fn binary(name: &str) -> bool {
@@ -73,7 +76,7 @@ struct Candidate {
     id: usize,
     sha: String,
     parents: Vec<String>,
-    ctor: Option<usize>,
+    ctor: usize,
     init: Option<usize>,
 }
 
@@ -124,9 +127,12 @@ impl Scan {
     }
     pub fn capture(&mut self, h: &Header) -> Result<()> {
         self.visible.insert(h.name.clone());
-        if h.origin.loader != LOADERS[2] || !self.result.unavailable.contains(&h.name) {
+        if h.origin.loader != LOADERS[2] || h.diagnostic.is_some() {
             return Ok(());
         }
+        let Some(ctor) = constructor(h.access, &h.methods) else {
+            return Ok(());
+        };
         let c = Candidate {
             id: h.class_id,
             sha: h.origin.sha256.clone(),
@@ -135,7 +141,7 @@ impl Scan {
                 .filter(|n| !n.is_empty())
                 .cloned()
                 .collect(),
-            ctor: constructor(h.access, &h.methods),
+            ctor,
             init: h
                 .methods
                 .iter()
@@ -149,7 +155,7 @@ impl Scan {
         };
         ensure!(
             self.candidates.insert(h.name.clone(), c).is_none(),
-            "Duplicate application provider"
+            "Duplicate application constructor candidate"
         );
         Ok(())
     }
@@ -158,11 +164,12 @@ impl Scan {
             if c.parents.iter().any(|p| !self.visible.contains(p)) {
                 continue;
             }
-            if let Some(ctor) = c.ctor {
+            if self.result.unavailable.remove(&name) {
                 self.result.classes.insert(c.id, c.sha);
-                self.result.methods.insert(ctor);
+                self.result.methods.insert(c.ctor);
                 self.result.methods.extend(c.init);
-                self.result.unavailable.remove(&name);
+            } else {
+                self.result.literal_constructors.insert(c.id, c.ctor);
             }
         }
         self.result
@@ -214,21 +221,25 @@ mod tests {
     #[test]
     fn absent_supertypes_do_not_become_linked_providers() {
         let mut scan = Scan::default();
-        for (idx, n) in ["A", "B"].into_iter().enumerate() {
-            scan.result.unavailable.insert(n.into());
+        for (idx, n) in ["A", "B", "C", "D"].into_iter().enumerate() {
+            if idx < 2 {
+                scan.result.unavailable.insert(n.into());
+            }
             scan.candidates.insert(
                 n.into(),
                 Candidate {
                     id: idx,
                     sha: String::new(),
                     parents: vec![format!("S{idx}")],
-                    ctor: Some(2 * idx),
+                    ctor: 2 * idx,
                     init: Some(2 * idx + 1),
                 },
             );
         }
-        scan.visible.insert("S1".into());
+        scan.visible.extend(["S1".into(), "S3".into()]);
         let p = scan.finish();
+        assert_eq!(p.literal_constructors, BTreeMap::from([(3, 6)]));
+        assert_eq!(p.classes.keys().copied().collect::<Vec<_>>(), [1]);
         assert_eq!(p.methods, BTreeSet::from([2, 3]));
         assert_eq!(p.unavailable, BTreeSet::from(["A".into()]));
     }

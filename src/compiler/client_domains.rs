@@ -326,7 +326,7 @@ mod tests {
         use super::super::batch_compile::write_unit;
         let temp = tempfile::tempdir()?;
         let symbols = Symbols::new()?;
-        let mut body = String::new();
+        let mut body = String::from("CLIENT_ACCESS_DOMAINS EQU 1\n");
         for line in include_str!("../../native/providers/normal_access.asm.inc").lines() {
             if !line.starts_with("EXTERN boom_") {
                 body.push_str(line);
@@ -371,6 +371,7 @@ mod tests {
         }
         for name in [
             "boom_java_class_typeid",
+            "boom_java_class_load",
             "boom_trace_method80",
             "boom_m31",
             "boom_m32",

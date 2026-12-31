@@ -344,7 +344,46 @@ nac_frame_domain:
     jae nac_query_bad
     mov rax,QWORD PTR [rdi+128]
     cmp DWORD PTR [rax+rdx*4],1
+IFDEF CLIENT_ACCESS_DOMAINS
+    je nac_domain_bound
+    ; An application class can enter a stack before getProtectionDomain0
+    ; has been called. Resolve only an empty, unpublished row. No Java
+    ; callback may run while this reader prevents the loader from publishing.
+    cmp DWORD PTR [rax+rdx*4],0
     jne nac_query_bad
+    mov rax,QWORD PTR [rdi+120]
+    cmp QWORD PTR [rax+rdx*8],0
+    jne nac_query_bad
+    mov DWORD PTR [rsp+80],edx
+    mov DWORD PTR [rsp+32],0
+    lea rcx,[rdi+160]
+    call nac_release_shared
+    mov rcx,rbx
+    mov rdx,rdi
+    mov r8d,DWORD PTR [rsp+80]
+    call cd_stack_domain
+    cmp DWORD PTR [rbx],0
+    jne nac_query_error
+    cmp QWORD PTR [rbx+16],0
+    jne nac_query_error
+    test rax,rax
+    jz nac_query_bad
+    ; Published roots are immutable. Validate the exact row and object
+    ; under a fresh shared lock before continuing this same frame.
+    mov QWORD PTR [rsp+72],rax
+    lea rcx,[rdi+160]
+    call nac_acquire_shared
+    mov DWORD PTR [rsp+32],1
+    mov edx,DWORD PTR [rsp+80]
+    mov rax,QWORD PTR [rdi+120]
+    mov rcx,QWORD PTR [rsp+72]
+    cmp QWORD PTR [rax+rdx*8],rcx
+    jne nac_query_bad
+    mov rax,QWORD PTR [rdi+128]
+    cmp DWORD PTR [rax+rdx*4],1
+ENDIF
+    jne nac_query_bad
+nac_domain_bound:
     mov rax,QWORD PTR [rdi+120]
     mov rax,QWORD PTR [rax+rdx*8]
     test rax,rax

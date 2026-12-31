@@ -321,6 +321,81 @@ cd_done:
  ret
 boom_client_class_domain ENDP
 
+; (Context32, validated ACCP192/2, frame class ID) -> canonical non-null
+; ProtectionDomain. Never infer a source for signed, hidden or unknown classes.
+; Do not run the declaring class initializer just to obtain the Class mirror.
+cd_stack_domain PROC PRIVATE FRAME
+ push rbx
+ .pushreg rbx
+ push rsi
+ .pushreg rsi
+ push rdi
+ .pushreg rdi
+ sub rsp,48
+ .allocstack 48
+ .endprolog
+ mov rbx,rcx
+ mov rdi,rdx
+ mov esi,r8d
+ cmp QWORD PTR [rbx+16],0
+ jne cds_zero
+ lea rax,boom_client_domain_table
+ cmp esi,DWORD PTR [rax]
+ jae cds_bad
+ lea rdx,boom_client_domain_slots
+ mov ecx,DWORD PTR [rdx+rsi*4]
+ dec ecx
+ cmp ecx,DWORD PTR [rax+4]
+ jae cds_bad
+ mov rax,QWORD PTR [rbx+4]
+ mov QWORD PTR [rsp+40],rax
+ mov rcx,rbx
+ mov rdx,QWORD PTR [rdi+32]
+ mov r8d,esi
+ call boom_java_class_load
+ cmp DWORD PTR [rbx],0
+ jne cds_zero
+ cmp QWORD PTR [rbx+16],0
+ jne cds_zero
+ test rax,rax
+ jz cds_bad
+ mov QWORD PTR [rsp+32],rax
+ mov r8,rax
+ mov rcx,rbx
+ mov rdx,QWORD PTR [rdi+32]
+ call boom_java_class_typeid
+ cmp DWORD PTR [rbx],0
+ jne cds_zero
+ cmp QWORD PTR [rbx+16],0
+ jne cds_zero
+ cmp eax,esi
+ jne cds_bad
+ mov rcx,rbx
+ lea rdx,[rsp+32]
+ mov r8,rdi
+ xor r9d,r9d
+ call boom_client_class_domain
+ cmp DWORD PTR [rbx],0
+ jne cds_zero
+ cmp QWORD PTR [rbx+16],0
+ jne cds_zero
+ test rax,rax
+ jz cds_bad
+ mov rdx,QWORD PTR [rsp+40]
+ mov QWORD PTR [rbx+4],rdx
+ jmp cds_done
+cds_bad:
+ mov DWORD PTR [rbx],7
+cds_zero:
+ xor eax,eax
+cds_done:
+ add rsp,48
+ pop rdi
+ pop rsi
+ pop rbx
+ ret
+cd_stack_domain ENDP
+
 ; (ACCP192/2, lookup type ID, ProtectionDomain oop, proposed hidden type ID).
 ; -1 checks a request without changing the root bank. A publication also
 ; requires an exact compiler-verified (lookup, hidden class) pair. No Java

@@ -202,7 +202,7 @@ fn specs() -> Vec<Spec> {
     for (owner, name, desc, access, op) in client_workers::SPECS {
         add(client_workers::GROUP, owner, name, desc, access, Some(op));
     }
-    for (owner, name, desc, access, op) in client_process::SPECS {
+    for (owner, name, desc, access, op) in client_process::specs() {
         add(client_process::GROUP, owner, name, desc, access, Some(op));
     }
     for (owner, name, desc, access, op) in client_reflection::specs() {
@@ -545,9 +545,7 @@ impl Services {
                     "Different native declaration for {}",
                     s.name
                 );
-                if (folder == client_process::GROUP
-                    && (b.name == super::client_domains::NAME
-                        || b.name == client_process::ENV_NATIVE.1))
+                if (folder == client_process::GROUP && client_process::traced(s.owner, &b.name))
                     || folder == client_reflection::GROUP
                         && (b.name == "invoke0"
                             || b.name == super::client_nesting::NESTMATES.1
@@ -682,7 +680,18 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 222);
+        assert_eq!(specs.len(), 223);
+        assert!(specs.iter().any(|s| s.group == client_process::GROUP
+            && s.owner == "java/security/AccessController"
+            && s.name == "getProtectionDomain"
+            && s.descriptor == "(Ljava/lang/Class;)Ljava/security/ProtectionDomain;"
+            && s.access == 0x10a
+            && s.operation == Some(0)
+            && client_process::traced(s.owner, &s.name)));
+        assert!(!client_process::traced(
+            "java/security/AccessController",
+            "getStackAccessControlContext"
+        ));
         assert!(specs.iter().any(|s| s.group == client_process::GROUP
             && s.owner == "java/lang/ProcessEnvironment"
             && s.name == "environmentBlock"
