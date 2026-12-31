@@ -291,10 +291,14 @@ fn play_client(
             Some(input) => input,
             None => InputLock::read(&plan.graphics_preparation.client_lock)?,
         };
-        let mut retry = None;
+        let mut retry = crate::compiler::client_entry::Retry::default();
         loop {
             match crate::compiler::client_entry::prepare(
-                root, &input, entry, checks.is_some(), &mut retry,
+                root,
+                &input,
+                entry,
+                checks.is_some(),
+                &mut retry,
             )? {
                 Some(deps) => {
                     let Some(status) = crate::compiler::client_image::launch(
@@ -310,6 +314,7 @@ fn play_client(
                         }
                         continue;
                     };
+                    retry.finish()?;
                     let count = deps.roots;
                     let action = if deps.hit {
                         "已核验并复用"

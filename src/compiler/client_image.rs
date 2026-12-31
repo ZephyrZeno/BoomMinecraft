@@ -910,8 +910,10 @@ pub(crate) fn launch(
         90 => format!("第二阶段返回 {}", stop.phase2),
         _ => unreachable!(),
     };
+    let retry = forms.queued || (added > 0 && rebuild_checks);
     let report = json!({
         "schema":1,"scope":"assembly_client_startup_diagnostic","key":inputs.key,
+        "compiled_hidden_forms":plan.forms,"retry_requested":retry,
         "full_game_ready":false,"application_linked":false,"diagnostic_executed":true,
         "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
         "image_bytes":size,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
@@ -923,7 +925,7 @@ pub(crate) fn launch(
         &folder.join(format!("client-{}.json", inputs.key)),
         &serde_json::to_vec_pretty(&report)?,
     )?;
-    if forms.queued || (added > 0 && rebuild_checks) {
+    if retry {
         // The isolated diagnostic has exited. Only the launcher compiler can
         // extend the image, with a fresh key and a new set of nominal IDs.
         eprintln!("BoomAOT: preparing {added} requested JDK hidden class definition(s)");

@@ -18,6 +18,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -164,6 +165,55 @@ fn verify(cache: &Path, receipt: &Receipt, key: &str, requested: &[Request]) -> 
         check(&format!("method-{}.obj", u.method_id), &u.object)?;
     }
     Ok(())
+}
+
+// A retry reads objects from the preceding pass while building and checking
+// its successor. Keep ownership of that temporary directory for exactly that
+// interval. Published cache hits never transfer directory ownership here.
+#[derive(Default)]
+pub(crate) struct Retry {
+    packs: Option<client_graph::RetryPacks>,
+    staged: Option<Staged>,
+}
+
+struct Staged {
+    work: tempfile::TempDir,
+    pointer: PathBuf,
+    receipt: Vec<u8>,
+}
+
+impl Retry {
+    fn replace(&mut self, next: Option<Staged>) -> Result<()> {
+        if let Some(old) = self.staged.take() {
+            old.work
+                .close()
+                .context("Cannot release temporary client retry")?;
+        }
+        self.staged = next;
+        Ok(())
+    }
+
+    // Only a terminal pass publishes a reusable receipt. A concurrent play
+    // may already have published the same key, so never replace its pointer.
+    pub(crate) fn finish(self) -> Result<()> {
+        let Some(stage) = self.staged else {
+            return Ok(());
+        };
+        let parent = stage.work.path().parent().context("Missing client cache")?;
+        ensure!(
+            stage.pointer.parent() == Some(parent),
+            "Different client cache"
+        );
+        jdk::plain_chain(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(&stage.receipt)?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(&stage.pointer)
+            .map_err(|e| e.error)
+            .context("Cannot publish client entry receipt without replacing another launch")?;
+        let _ = stage.work.keep();
+        Ok(())
+    }
 }
 
 pub(crate) struct Prepared {
@@ -367,7 +417,7 @@ pub(crate) fn prepare(
     input: &InputLock,
     entry: &ClientJarEntry,
     diagnose_initializers: bool,
-    retry: &mut Option<client_graph::RetryPacks>,
+    retry: &mut Retry,
 ) -> Result<Option<Prepared>> {
     let root = files::absolute(root)?;
     let ir_hint = root.join(".boom/latest-client-translation-ir.txt");
@@ -447,7 +497,8 @@ pub(crate) fn prepare(
             "Client inputs changed during cache verification"
         );
         // A disk cache hit cannot seed the in-process assembler shortcut.
-        *retry = None;
+        retry.packs = None;
+        retry.replace(None)?;
         return Ok(Some(summary));
     }
     let work = tempfile::Builder::new()
@@ -515,7 +566,7 @@ pub(crate) fn prepare(
         &mut sites,
         &base_key,
         &forms,
-        retry,
+        &mut retry.packs,
     )?;
     let natives = client_natives::build(&session, &code, &key)?;
     client_natives::verify(&store, &code, &key, &natives, &mut link)?;
@@ -565,14 +616,93 @@ pub(crate) fn prepare(
         .1,
         "Client inputs changed during translation"
     );
-    files::write_atomic(&path, &serde_json::to_vec_pretty(&receipt)?)?;
-    let _ = work.keep();
+    retry.replace(Some(Staged {
+        work,
+        pointer: path,
+        receipt: serde_json::to_vec_pretty(&receipt)?,
+    }))?;
     Ok(Some(summary))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stage(cache: &Path, key: &str) -> Result<Staged> {
+        let work = tempfile::Builder::new()
+            .prefix("entry-")
+            .tempdir_in(cache)?;
+        let receipt = work
+            .path()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        Ok(Staged {
+            work,
+            pointer: cache.join(format!("{key}.json")),
+            receipt,
+        })
+    }
+
+    #[test]
+    fn only_terminal_pass_keeps_objects_and_publishes_a_pointer() -> Result<()> {
+        let cache = tempfile::tempdir()?;
+        let root = cache.path();
+        let mut retry = Retry::default();
+        let first = stage(root, "one")?;
+        let old = first.work.path().to_owned();
+        fs::write(old.join("pack.obj"), b"reused")?;
+        retry.replace(Some(first))?;
+        assert!(!root.join("one.json").exists());
+        for key in ["two", "last"] {
+            let prior = retry.staged.as_ref().unwrap().work.path().to_owned();
+            let next = stage(root, key)?;
+            let obj = next.work.path().join("pack.obj");
+            fs::hard_link(prior.join("pack.obj"), &obj)?;
+            assert!(prior.exists());
+            retry.replace(Some(next))?;
+            assert!(!prior.exists());
+            assert_eq!(fs::read(&obj)?, b"reused");
+            assert!(!root.join(format!("{key}.json")).exists());
+        }
+        retry.finish()?;
+        let last = root.join(fs::read_to_string(root.join("last.json"))?);
+        assert_eq!(fs::read(last.join("pack.obj"))?, b"reused");
+        assert!(!root.join("one.json").exists() && !root.join("two.json").exists());
+        assert_eq!(fs::read_dir(root)?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn cache_hit_or_aborted_launch_releases_only_owned_temporaries() -> Result<()> {
+        let cache = tempfile::tempdir()?;
+        let root = cache.path();
+        let mut initial = Retry::default();
+        initial.replace(Some(stage(root, "published")?))?;
+        initial.finish()?;
+        let pointer = root.join("published.json");
+        let entry = root.join(fs::read_to_string(&pointer)?);
+        fs::write(entry.join("object"), b"preserved")?;
+        for outcome in ["cache-hit", "error", "racing-publisher"] {
+            let mut retry = Retry::default();
+            retry.replace(Some(stage(root, "published")?))?;
+            match outcome {
+                "cache-hit" => {
+                    retry.replace(None)?;
+                    retry.finish()?;
+                }
+                "error" => drop(retry),
+                _ => assert!(retry.finish().is_err()),
+            }
+            assert_eq!(root.join(fs::read_to_string(&pointer)?), entry);
+            assert_eq!(fs::read(entry.join("object"))?, b"preserved");
+            assert_eq!(fs::read_dir(root)?.count(), 2);
+        }
+        Ok(())
+    }
 
     #[test]
     fn entry_generation_only_uses_the_named_local_collection() -> Result<()> {
