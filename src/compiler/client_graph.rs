@@ -354,7 +354,7 @@ pub(super) fn verify_archive(
 
 // Keep only a few independent MASM inputs in memory. A graph wave can
 // contain hundreds of packs, and its successors depend on actual COFF imports.
-const MAX_ASSEMBLERS: usize = 3;
+pub(super) const MAX_ASSEMBLERS: usize = 3;
 
 #[derive(Default)]
 struct PackSource {
@@ -375,6 +375,33 @@ pub(crate) struct RetryPacks {
     dir: PathBuf,
     assembler: String,
     packs: Vec<Pack>,
+}
+
+// numeric::asm_comment wraps the generated Java signature every 100
+// characters. A class such as ProcessEnvironment is not a MASM ENVIRON
+// dependency. This exception is private to generated dependency packs;
+// compare and archive the original, unfiltered bytes in all cases.
+fn retry_self_contained(module: &str) -> bool {
+    if assembly_cache::self_contained(module.as_bytes()) {
+        return true;
+    }
+    // Only handle plain, LF-delimited lines without MASM continuation.
+    if !module.is_ascii()
+        || module
+            .bytes()
+            .any(|c| c == b'\\' || (c.is_ascii_control() && !matches!(c, b'\n' | b'\t')))
+    {
+        return false;
+    }
+    let mut code = String::with_capacity(module.len());
+    let mut signature = false;
+    for line in module.split_inclusive('\n') {
+        signature = line.starts_with("; class=") || (signature && line.starts_with("; "));
+        if !signature {
+            code.push_str(line);
+        }
+    }
+    assembly_cache::self_contained(code.as_bytes())
 }
 
 impl RetryPacks {
@@ -437,7 +464,7 @@ impl<'a> Packs<'a> {
             && let Some(pack) = previous.packs.get(index)
             && pack.members == source.members
             && pack.assembly == assembly
-            && assembly_cache::self_contained(module.as_bytes())
+            && retry_self_contained(&module)
         {
             let object = previous.restore(&obj, &pack.object)?;
             previous.restore(&obj.with_extension("zip"), &pack.source_archive)?;
@@ -972,6 +999,31 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn only_generated_signature_comments_are_ignored_for_retry() {
+        let header =
+            "; class=java/lang/ProcessEnvironment method=getenv()V\n; /other/Included;)V\n";
+        assert!(!assembly_cache::self_contained(header.as_bytes()));
+        assert!(retry_self_contained(&format!("{header}.code\nret\nEND\n")));
+        for other in [
+            "INCLUDE file.inc",
+            "incbin data",
+            "db @Environ(PATH)",
+            "db @FileName",
+            "db @Time",
+            "% expand",
+            "; Environment",
+            "db 1, \\\n",
+            "\r",
+            "\x1a",
+        ] {
+            assert!(
+                !retry_self_contained(&format!("{header}.code\n{other}\nEND\n")),
+                "{other}"
+            );
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn retry_reuses_only_identical_packs_and_rechecks_imports() -> Result<()> {
@@ -986,6 +1038,10 @@ mod tests {
             let mut refs = Names::new();
             for id in 1..=3 {
                 let mut src = pack_input(id);
+                if id == 1 {
+                    src.body
+                        .insert_str(0, "; class=java/lang/ProcessEnvironment method=getenv()V\n");
+                }
                 if id == 2 && pass != 0 {
                     src.body = src.body.replace("boom_m102", "boom_m902");
                 }

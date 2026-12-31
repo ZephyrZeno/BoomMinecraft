@@ -180,20 +180,41 @@ struct Manifest {
 
 // One layout for both generation and cache verification. Paths come from the
 // compiler, never from JSON. The executable's hash is part of the entry key.
-pub(super) fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>) -> Result<Group> {
-    let mut units = vec![];
+pub(super) fn assemble(
+    dir: &Path,
+    index: FileDigest,
+    sources: impl AsRef<[AssemblyUnit]>,
+) -> Result<Group> {
+    assemble_with_jobs(
+        dir,
+        index,
+        sources.as_ref(),
+        crate::parallel::recommended_jobs(),
+    )
+}
+
+fn assemble_with_jobs(
+    dir: &Path,
+    index: FileDigest,
+    sources: &[AssemblyUnit],
+    jobs: usize,
+) -> Result<Group> {
+    // Validate the entire numbering before giving workers their own paths.
+    for (id, source) in sources.iter().enumerate() {
+        ensure!(
+            source.id == id && Path::new(&source.assembly.path) == dir.join(format!("{id:04}.asm")),
+            "Different client metadata source"
+        );
+    }
     let shared = super::client_storage::SharedFiles::for_group(dir);
     if let Some(s) = &shared {
         s.share(&dir.join("index.zip"));
     }
-    for (id, source) in sources.into_iter().enumerate() {
+    let compile = |_: usize, source: &AssemblyUnit| -> Result<Unit> {
+        let id = source.id;
         let asm = dir.join(format!("{id:04}.asm"));
         let obj = asm.with_extension("obj");
         let log = asm.with_extension("log");
-        ensure!(
-            source.id == id && Path::new(&source.assembly.path) == asm,
-            "Different client metadata source"
-        );
         let result = assembly_cache::assemble(&asm, &obj, &log, None)?;
         if !result.success {
             let detail = fs::read_to_string(log).unwrap_or_default();
@@ -227,11 +248,24 @@ pub(super) fn assemble(dir: &Path, index: FileDigest, sources: Vec<AssemblyUnit>
         if let Some(s) = &shared {
             s.share(&obj);
         }
-        units.push(Unit {
+        Ok(Unit {
             source_archive,
-            assembly: source.assembly.digest,
+            assembly: source.assembly.digest.clone(),
             object: files::digest(&obj)?,
-        });
+        })
+    };
+    // Bound simultaneous ml64 processes and source/archive verification.
+    // Only complete, ordered batches can enter the group's manifest.
+    let width = jobs.clamp(1, client_graph::MAX_ASSEMBLERS);
+    let mut units = Vec::with_capacity(sources.len());
+    for batch in sources.chunks(width) {
+        if let [one] = batch {
+            units.push(compile(0, one)?);
+        } else {
+            for result in crate::parallel::ordered_map(batch, width, compile)?.results {
+                units.push(result?);
+            }
+        }
     }
     Ok(Group { index, units })
 }
@@ -642,7 +676,19 @@ pub(super) fn build(
         false,
         Some(&needs.fields),
     )?;
+    // Later builders need the indices and layouts, not the expanded MASM
+    // files. Finish each large group before emitting the next one.
+    let type_group = assemble(
+        &dir.join("runtime-metadata"),
+        types.index.digest.clone(),
+        &types.units,
+    )?;
     let strings = batch_literals::generate(catalog, layouts, universe, literals, dir, false)?;
+    let string_group = assemble(
+        &dir.join("string-literals"),
+        strings.index.digest.clone(),
+        &strings.units,
+    )?;
     let modules = session.system_modules()?;
     let (mirrors, natives) = batch_classes::generate(
         catalog,
@@ -668,6 +714,11 @@ pub(super) fn build(
         .iter()
         .any(|s| s.vm_post_initializer == Some("unsafe_constants"));
     let classes = batch_class_state::generate_selected(catalog, states, dir, false)?;
+    let class_group = assemble(
+        &dir.join("class-state"),
+        classes.index.digest.clone(),
+        &classes.units,
+    )?;
     let unsafe_fields = super::batch_unsafe_fields::generate(
         catalog,
         universe,
@@ -744,22 +795,7 @@ pub(super) fn build(
         handles,
         unsafe_fields,
     )?;
-    let types = assemble(
-        &dir.join("runtime-metadata"),
-        types.index.digest,
-        types.units,
-    )?;
-    let classes = assemble(
-        &dir.join("class-state"),
-        classes.index.digest,
-        classes.units,
-    )?;
     let string_layout = strings.source_layout;
-    let strings = assemble(
-        &dir.join("string-literals"),
-        strings.index.digest,
-        strings.units,
-    )?;
     let frame_dir = dir.join("frames");
     fs::create_dir(&frame_dir)?;
     let (index, frame_source) = {
@@ -794,9 +830,9 @@ pub(super) fn build(
     let frames = assemble(&frame_dir, index, vec![pool, caller_unit, kernel])?;
     let mut report = Manifest {
         key: key.to_string(),
-        types,
-        classes,
-        strings,
+        types: type_group,
+        classes: class_group,
+        strings: string_group,
         mirrors,
         unsafe_bootstrap,
         services,
@@ -821,6 +857,78 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    fn sample_units(dir: &Path) -> Result<Vec<AssemblyUnit>> {
+        let symbols = Symbols::new()?;
+        (0..4).map(|id| {
+            let mut body = format!(
+                "boom_metadata_{id} PROC\n call boom_import_{id}\n ret\nboom_metadata_{id} ENDP\n"
+            );
+            if id == 1 {
+                body.push_str(&";0123456789abcdef\n".repeat(60_000));
+            }
+            write_unit(&symbols, &dir.join(format!("{id:04}.asm")), id, &body, false)
+        }).collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn metadata_workers_preserve_unit_order_and_source_archives() -> Result<()> {
+        let mut baseline = None;
+        for jobs in [1, 2, 64] {
+            let tmp = tempfile::tempdir()?;
+            let dir = tmp.path();
+            let sources = sample_units(dir)?;
+            fs::write(dir.join("index"), b"table")?;
+            let index = files::digest_bytes(b"table");
+            let group = assemble_with_jobs(dir, index, &sources, jobs)?;
+            assert_eq!(group.unit_count(), sources.len());
+            for (id, (input, unit)) in sources.iter().zip(&group.units).enumerate() {
+                assert_eq!(unit.assembly, input.assembly.digest);
+                assert_eq!(unit.source_archive.is_some(), id == 1);
+                assert_eq!(dir.join(format!("{id:04}.asm")).exists(), id != 1);
+                let bytes = client_graph::checked(&dir.join(format!("{id:04}.obj")), &unit.object)?;
+                let (defs, refs) = assembly_cache::coff_symbols(&bytes)?;
+                assert_eq!(defs, Names::from([format!("boom_metadata_{id}")]));
+                assert_eq!(refs, Names::from([format!("boom_import_{id}")]));
+            }
+            let seen = group.objects(dir, "index", &mut LinkInputs::default())?;
+            assert_eq!(seen, *baseline.get_or_insert_with(|| seen.clone()));
+            fs::write(dir.join("0001.asm.zip"), b"changed")?;
+            assert!(
+                group
+                    .objects(dir, "index", &mut LinkInputs::default())
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_metadata_stops_before_scheduling_more_units() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let mut sources = sample_units(dir)?;
+        let index = files::digest_bytes(b"table");
+        sources.swap(2, 3);
+        assert!(assemble_with_jobs(dir, index.clone(), &sources, 3).is_err());
+        assert!(!dir.join("0000.obj").exists());
+        sources.swap(2, 3);
+        sources[1].assembly.digest = files::digest_bytes(b"wrong");
+        let failure = assemble_with_jobs(dir, index, &sources, 64);
+        assert!(
+            failure
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Metadata changed")
+        );
+        assert!(dir.join("0001.asm").exists());
+        assert!(!dir.join("0003.obj").exists());
+        Ok(())
+    }
 
     #[test]
     fn client_demand_is_exact_and_includes_static_only_owners() -> Result<()> {

@@ -205,6 +205,7 @@ impl Calls {
             dir,
             false,
         )?;
+        let clones = assemble(&dir.join("array-clone"), a.index.digest, a.units)?;
         let (c, rejected) = batch_concat::generate(
             catalog,
             shape,
@@ -213,6 +214,7 @@ impl Calls {
             false,
         )?;
         requests.reject_concat(rejected)?;
+        let concat = assemble(&dir.join("string-concat"), c.index.digest, c.units)?;
         let d = batch_dispatch::generate(
             catalog,
             universe,
@@ -225,8 +227,8 @@ impl Calls {
         let mut report = Manifest {
             key: key.to_owned(),
             dispatch: assemble(&dir.join("dispatch"), d.index.digest, d.units)?,
-            clones: assemble(&dir.join("array-clone"), a.index.digest, a.units)?,
-            concat: assemble(&dir.join("string-concat"), c.index.digest, c.units)?,
+            clones,
+            concat,
             poly: self.poly.build(session, dir, link, &d.linker_tables)?,
             records: self.records.build(session, shape, dir, link)?,
             switches: self.switches.build(session.catalog(), dir, link)?,
