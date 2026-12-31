@@ -1,0 +1,231 @@
+//! Reflective entry points selected from the locked client class path.
+//! The JDK still reads the service files and performs discovery and access
+//! checks at run time. This scan only retains code that has no ordinary edge.
+use super::batch_catalog::{Header, MethodHeader};
+use crate::lock::InputLock;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Read,
+};
+use zip::ZipArchive;
+
+const PREFIX: &str = "META-INF/services/";
+pub(super) const CLASS_LOADER: &str = "java/lang/ClassLoader";
+pub(super) const LOAD_DESC: &str = "(Ljava/lang/String;)Ljava/lang/Class;";
+pub(super) const LOADERS: [&str; 3] = ["bootstrap", "platform", "vanilla-application"];
+
+pub(super) fn slot(loader: &str) -> Option<u32> {
+    LOADERS.iter().position(|&s| s == loader).map(|i| i as u32)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Providers {
+    // Preserve class path order, including names missing from this input.
+    pub services: BTreeMap<String, Vec<String>>,
+    pub classes: BTreeMap<usize, String>,
+    pub methods: BTreeSet<usize>,
+    pub unavailable: BTreeSet<String>,
+}
+
+fn binary(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|p| {
+            !p.is_empty()
+                && !p
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '/' | '[' | ';' | '\0' | '\\'))
+        })
+}
+fn declarations(out: &mut Providers, service: &str, contents: &str) {
+    if !binary(service) {
+        return;
+    }
+    for raw in contents.lines() {
+        let name = raw
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c: char| c <= ' ');
+        if !binary(name) {
+            continue;
+        }
+        let names = out.services.entry(service.replace('.', "/")).or_default();
+        let class = name.replace('.', "/");
+        if !names.contains(&class) {
+            names.push(class);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Scan {
+    result: Providers,
+    visible: BTreeSet<String>,
+    candidates: BTreeMap<String, Candidate>,
+}
+
+struct Candidate {
+    id: usize,
+    sha: String,
+    parents: Vec<String>,
+    ctor: Option<usize>,
+    init: Option<usize>,
+}
+
+fn constructor(access: u16, methods: &[MethodHeader]) -> Option<usize> {
+    if access & 0x601 != 1 {
+        return None;
+    }
+    methods
+        .iter()
+        .find(|m| {
+            m.name == "<init>"
+                && m.descriptor == "()V"
+                && m.access & 0x50f == 1
+                && m.code_sha256.is_some()
+        })
+        .map(|m| m.id)
+}
+
+impl Scan {
+    pub fn read(input: &InputLock) -> Result<Self> {
+        let mut scan = Self::default();
+        for file in &input.classpath {
+            let entry = input.file(file)?;
+            let mut z = ZipArchive::new(File::open(&entry.path)?)?;
+            for i in 0..z.len() {
+                let member = z.by_index_raw(i)?;
+                let Some(service) = member
+                    .name()?
+                    .strip_prefix(PREFIX)
+                    .filter(|s| binary(s))
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                drop(member);
+                let mut contents = String::new();
+                z.by_index(i)?
+                    .read_to_string(&mut contents)
+                    .with_context(|| format!("Invalid service declaration in {file}"))?;
+                declarations(&mut scan.result, &service, &contents);
+            }
+        }
+        scan.result.unavailable = scan.result.services.values().flatten().cloned().collect();
+        Ok(scan)
+    }
+    pub fn capture(&mut self, h: &Header) -> Result<()> {
+        self.visible.insert(h.name.clone());
+        if h.origin.loader != LOADERS[2] || !self.result.unavailable.contains(&h.name) {
+            return Ok(());
+        }
+        let c = Candidate {
+            id: h.class_id,
+            sha: h.origin.sha256.clone(),
+            parents: std::iter::once(&h.superclass)
+                .chain(&h.interfaces)
+                .filter(|n| !n.is_empty())
+                .cloned()
+                .collect(),
+            ctor: constructor(h.access, &h.methods),
+            init: h
+                .methods
+                .iter()
+                .find(|m| {
+                    m.name == "<clinit>"
+                        && m.descriptor == "()V"
+                        && m.access & 0x508 == 8
+                        && m.code_sha256.is_some()
+                })
+                .map(|m| m.id),
+        };
+        ensure!(
+            self.candidates.insert(h.name.clone(), c).is_none(),
+            "Duplicate application provider"
+        );
+        Ok(())
+    }
+    pub fn finish(mut self) -> Providers {
+        for (name, c) in self.candidates {
+            if c.parents.iter().any(|p| !self.visible.contains(p)) {
+                continue;
+            }
+            if let Some(ctor) = c.ctor {
+                self.result.classes.insert(c.id, c.sha);
+                self.result.methods.insert(ctor);
+                self.result.methods.extend(c.init);
+                self.result.unavailable.remove(&name);
+            }
+        }
+        self.result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn loader_slots_match_the_prelinked_mirror_table() {
+        assert_eq!(slot("bootstrap"), Some(0));
+        assert_eq!(slot("platform"), Some(1));
+        assert_eq!(slot("vanilla-application"), Some(2));
+        assert_eq!(slot("mod-loader"), None);
+    }
+    #[test]
+    fn declaration_order_and_comments_follow_the_class_path() {
+        let mut p = Providers::default();
+        declarations(
+            &mut p,
+            "api.Foo",
+            " # comment\r\n acme.Z$One # old\r\nacme.Z$One\nacme.Two\n",
+        );
+        declarations(&mut p, "api.Foo", "acme.Two\nacme.Three\n");
+        declarations(&mut p, "api/sub/Foo", "acme.Bad");
+        assert_eq!(p.services.len(), 1);
+        assert_eq!(
+            p.services["api/Foo"],
+            ["acme/Z$One", "acme/Two", "acme/Three"]
+        );
+    }
+    #[test]
+    fn spi_roots_require_public_concrete_ordinary_classes() {
+        let mut m = MethodHeader {
+            id: 71,
+            name: "<init>".into(),
+            descriptor: "()V".into(),
+            access: 1,
+            code_sha256: Some("code".into()),
+        };
+        assert_eq!(constructor(0x21, std::slice::from_ref(&m)), Some(71));
+        for flags in [0x20, 0x421, 0x601] {
+            assert_eq!(constructor(flags, std::slice::from_ref(&m)), None)
+        }
+        m.access = 2;
+        assert_eq!(constructor(0x21, &[m]), None);
+    }
+    #[test]
+    fn absent_supertypes_do_not_become_linked_providers() {
+        let mut scan = Scan::default();
+        for (idx, n) in ["A", "B"].into_iter().enumerate() {
+            scan.result.unavailable.insert(n.into());
+            scan.candidates.insert(
+                n.into(),
+                Candidate {
+                    id: idx,
+                    sha: String::new(),
+                    parents: vec![format!("S{idx}")],
+                    ctor: Some(2 * idx),
+                    init: Some(2 * idx + 1),
+                },
+            );
+        }
+        scan.visible.insert("S1".into());
+        let p = scan.finish();
+        assert_eq!(p.methods, BTreeSet::from([2, 3]));
+        assert_eq!(p.unavailable, BTreeSet::from(["A".into()]));
+    }
+}

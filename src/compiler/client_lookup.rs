@@ -1,11 +1,11 @@
-//! Compilation roots for reflective lookup in the locked bootstrap loader.
+//! Compilation roots for reflective lookup and class path services.
 //! Retaining an initialization record does not run its initializer. Only the
 //! MASM lookup kernel can request initialization at the Java call site.
 use super::{
     batch_catalog::{Header, MethodHeader},
     client_calls,
     client_graph::LinkInputs,
-    client_process,
+    client_process, client_services,
     translation_ir::Store,
 };
 use anyhow::{Result, ensure};
@@ -33,6 +33,9 @@ pub(super) const EARLY: [&str; 8] = [
 #[serde(deny_unknown_fields)]
 pub(super) struct Roots {
     pub classes: BTreeMap<usize, String>,
+    pub builtin_names: BTreeMap<usize, (u32, String, String)>,
+    pub providers: client_services::Providers,
+    pub load_class: Option<usize>,
     pub early: [usize; EARLY.len()],
     pub initializers: Ids,
     pub constructors: Ids,
@@ -51,6 +54,9 @@ impl Default for Roots {
     fn default() -> Self {
         Self {
             classes: BTreeMap::new(),
+            builtin_names: BTreeMap::new(),
+            providers: client_services::Providers::default(),
+            load_class: None,
             early: [0; EARLY.len()],
             initializers: Ids::new(),
             constructors: Ids::new(),
@@ -84,7 +90,8 @@ pub(super) fn addressable(loader: &str, generated: bool, name: &str, access: u16
 impl Roots {
     // Reconstruct the same inventory on cold and cached launches. Reading the
     // headers checks the shard and individual payload digests at the same time.
-    pub(super) fn read(store: &Store) -> Result<Self> {
+    pub(super) fn read(store: &Store, input: &crate::lock::InputLock) -> Result<Self> {
+        let mut providers = client_services::Scan::read(input)?;
         let mut result = Self::default();
         let mut early = [None; EARLY.len()];
         let mut variables = super::client_varhandles::Callbacks::default();
@@ -104,6 +111,35 @@ impl Roots {
                 for m in &h.methods {
                     ensure!(m.id == next, "Noncontiguous lookup method ids");
                     next += 1;
+                }
+                if h.origin.generated.is_none() && h.name != "module-info" && h.access & 0x8000 == 0
+                {
+                    let slot = client_services::slot(&h.origin.loader)
+                        .ok_or_else(|| anyhow::anyhow!("Unknown built-in class loader"))?;
+                    providers.capture(&h)?;
+                    ensure!(
+                        result
+                            .builtin_names
+                            .insert(
+                                h.class_id,
+                                (slot, h.name.replace('/', "."), h.origin.sha256.clone())
+                            )
+                            .is_none(),
+                        "Duplicate named class"
+                    );
+                    if slot == 0 && h.name == client_services::CLASS_LOADER {
+                        for m in &h.methods {
+                            if m.name == "loadClass" && m.descriptor == client_services::LOAD_DESC {
+                                ensure!(
+                                    h.origin.source_id == "jdk:java.base"
+                                        && m.access == 1
+                                        && m.code_sha256.is_some()
+                                        && result.load_class.replace(m.id).is_none(),
+                                    "Changed ClassLoader callback"
+                                );
+                            }
+                        }
+                    }
                 }
                 // Class.getEnumConstantsShared looks up values() by name.
                 // This applies to original application and library enums too.
@@ -151,6 +187,11 @@ impl Roots {
             }
         }
         ensure!(next == store.methods, "Lookup method coverage changed");
+        ensure!(
+            result.load_class.is_some(),
+            "Missing ClassLoader.loadClass(String)"
+        );
+        result.providers = providers.finish();
         result.variable_methods = variables.finish();
         for (id, value) in result.early.iter_mut().zip(early) {
             *id = value.ok_or_else(|| anyhow::anyhow!("Missing early bootstrap class"))?;
@@ -249,6 +290,16 @@ impl Roots {
                     .filter(|id| seen.insert(*id)),
             );
         }
+        if needed.is_empty() {
+            needed.extend(
+                self.providers
+                    .methods
+                    .iter()
+                    .chain(&self.load_class)
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
     }
 
     pub(super) fn verify_map(
@@ -267,58 +318,81 @@ impl Roots {
             type_id: usize,
             flags: u32,
             utf16: Vec<u16>,
+            java_hash: u32,
+            offset: usize,
+            loader: u32,
         }
         let mut named = Ids::new();
         let mut class_names = BTreeSet::new();
         let mut components = BTreeSet::new();
+        let mut next = 0;
+        let mut prev = None;
+        let mut arrays = Ids::new();
         client_calls::rows(zip, "names.jsonl", |row: Name| {
+            let key = (row.java_hash, row.utf16.clone(), row.loader);
+            ensure!(
+                row.loader < 3
+                    && row.offset == next
+                    && !row.utf16.is_empty()
+                    && row.utf16.len() <= 65535
+                    && prev.as_ref().is_none_or(|p| p < &key)
+                    && row.java_hash == super::batch_class_lookup::java_hash(&row.utf16),
+                "Invalid class name order, hash or position"
+            );
+            next += row.utf16.len();
+            prev = Some(key);
             if row.flags == 3 {
                 ensure!(
-                    !self.classes.contains_key(&row.type_id),
-                    "Lookup array shadows class"
+                    !self.builtin_names.contains_key(&row.type_id)
+                        && arrays.insert(row.type_id)
+                        && link.defines(&format!("boom_t{}", row.type_id)),
+                    "Lookup array shadows class or lacks a type"
                 );
                 if let Some(base) = super::batch_class_lookup::named_component(&row.utf16)? {
-                    components.insert(base.to_vec());
+                    components.insert((row.loader, base.to_vec()));
+                } else {
+                    ensure!(row.loader == 0, "Primitive array has a non-bootstrap owner");
                 }
             } else {
+                let (loader, name, _) = self
+                    .builtin_names
+                    .get(&row.type_id)
+                    .ok_or_else(|| anyhow::anyhow!("Unverified class name"))?;
                 ensure!(
-                    row.flags == 1
-                        && self.classes.contains_key(&row.type_id)
+                    *loader == row.loader
+                        && name.encode_utf16().eq(row.utf16.iter().copied())
+                        && row.flags == u32::from(link.defines(&format!("boom_t{}", row.type_id)))
                         && named.insert(row.type_id)
-                        && class_names.insert(row.utf16),
+                        && class_names.insert((row.loader, row.utf16)),
                     "Wrong or duplicate nameable class"
                 );
             }
             Ok(())
         })?;
         ensure!(
-            components.is_subset(&class_names),
-            "Lookup array exposes an unavailable component"
-        );
-        ensure!(
-            named.len() == self.classes.len(),
-            "Missing bootstrap class name"
+            components.is_subset(&class_names) && named.len() == self.builtin_names.len(),
+            "Incomplete built-in class lookup"
         );
         let mut actual = Ids::new();
         client_calls::rows(zip, "initializers.jsonl", |e: Entry| {
             // The shared state map can also hold hidden classes. They cannot
             // have a name in the lookup index above.
             ensure!(
-                self.classes
+                self.builtin_names
                     .get(&e.class_id)
-                    .is_none_or(|sha| sha == &e.source_sha256)
+                    .is_none_or(|(_, _, sha)| sha == &e.source_sha256)
                     && link.defines(&format!("boom_class{}", e.class_id))
                     && actual.insert(e.class_id),
                 "Invalid or duplicate bootstrap initialization entry"
             );
             Ok(())
         })?;
-        for id in self.classes.keys() {
+        for id in self.classes.keys().chain(self.providers.classes.keys()) {
             ensure!(
                 actual.contains(id)
                     && link.defines(&format!("boom_class{id}"))
                     && link.defines(&format!("boom_t{id}")),
-                "Missing bootstrap initialization record for class {id}"
+                "Missing initialization record for class {id}"
             );
         }
         Ok(())

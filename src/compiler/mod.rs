@@ -52,6 +52,7 @@ mod client_invoke;
 mod client_lambdas;
 mod client_loader;
 mod client_lookup;
+mod client_services;
 mod client_metadata;
 mod client_methods;
 mod client_modules;

@@ -455,6 +455,9 @@ pub(super) fn build(
     needs.fields.extend(super::client_phase2::maps(session)?);
     needs.fields.extend(super::client_nio::maps(session)?);
     needs.classes.extend(lookup.classes.keys().copied());
+    needs
+        .classes
+        .extend(lookup.providers.classes.keys().copied());
     if !lookup.hidden_methods.is_empty() {
         needs
             .fields
@@ -464,15 +467,16 @@ pub(super) fn build(
     let caller = &callers[0];
     // Class lookup enters a native frame for the caller-sensitive lookup.
     // Keep the original zero-length declaration, never a generated Java body.
-    let lookup_traces: Ids = super::batch_class_lookup::source_methods(session.catalog())?
-        .into_iter()
-        .map(|m| m.method)
-        .collect();
+    let lookup_traces: BTreeMap<_, _> =
+        super::batch_class_lookup::client_methods(session.catalog())?
+            .into_iter()
+            .map(|m| (m.method, m.access))
+            .collect();
     let workers = super::client_workers::declarations(session.catalog())?;
     let phase2 = super::client_phase2::declarations(session.catalog())?;
     let mut native_frames = BTreeMap::from([(caller.method, 0x109)]);
     native_frames.insert(super::client_hidden::native(session.catalog())?.1, 0x108);
-    native_frames.extend(lookup_traces.into_iter().map(|id| (id, 0x10a)));
+    native_frames.extend(lookup_traces);
     let clone = super::client_clone::declaration(session.catalog())?;
     let handle_methods = super::client_handles::declarations(session.catalog())?;
     let array_methods = super::client_arrays::declarations(session.catalog())?;
@@ -647,6 +651,14 @@ pub(super) fn build(
         dir,
         false,
     )?;
+    ensure!(
+        mirrors
+            .loader_keys
+            .iter()
+            .map(String::as_str)
+            .eq(super::client_services::LOADERS),
+        "Unexpected built-in loader order"
+    );
     // The post-initialization hook imports the Unsafe pool. Its cells start
     // with Java defaults and are populated only by the assembly runtime.
     let has_hook = states

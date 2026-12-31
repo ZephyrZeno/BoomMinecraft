@@ -300,7 +300,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = |sources: &super::client_hidden::Sources| -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v38",
+            "client-entry-graph-v39",
             super::client_jimage::modules(&input.java)?,
             sources.fingerprints(),
             &root,
@@ -320,7 +320,7 @@ pub(crate) fn prepare(
     fs::create_dir_all(&cache)?;
     jdk::plain_chain(&cache)?;
     let path = cache.join(format!("{key}.json"));
-    let mut lookup = super::client_lookup::Roots::read(&store)?;
+    let mut lookup = super::client_lookup::Roots::read(&store, input)?;
     if path.try_exists()? {
         jdk::plain_chain(&path)?;
         let receipt: Receipt = serde_json::from_slice(&fs::read(&path)?)?;

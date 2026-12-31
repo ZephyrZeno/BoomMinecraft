@@ -1,7 +1,8 @@
-; Normal-source bootstrap class lookup. JCFN128/1, NameRow32, InitRow16.
-; (Context32,raw managed argv,pool,op0 forName / op1 findBootstrapClass).
-; Bootstrap-only. Custom Java loader dispatch and new array identities remain
-; explicit unavailable domains. No JVM callbacks or hidden host resolution.
+; Source-bound class lookup. JCFN128/1 keeps the bootstrap-only contract.
+; ABI 2 adds the checked ClassLoader.loadClass(String) callback at +112,
+; defining loader slots at NameRow32+20 and findLoadedClass0 (op 2).
+; Only the two built-in loader objects bound by module startup are admitted.
+; InitRow16 distinguishes name resolution from initialization.
 option casemap:none
 EXTERN boom_heap_contains:PROC
 EXTERN boom_object_check:PROC
@@ -28,13 +29,15 @@ boom_java_class_lookup PROC FRAME
  .pushreg r14
  push r15
  .pushreg r15
- sub rsp,56
- .allocstack 56
+ sub rsp,104
+ .allocstack 104
  .endprolog
  mov rbx,rcx
  mov r12,rdx
  mov r13,r8
  mov DWORD PTR [rsp+40],r9d
+ mov DWORD PTR [rsp+48],0
+ mov QWORD PTR [rsp+80],0
  test rbx,rbx
  jz jfn_zero
  cmp DWORD PTR [rbx],0
@@ -43,10 +46,21 @@ boom_java_class_lookup PROC FRAME
  jz jfn_bad
  cmp DWORD PTR [r13],04A43464Eh
  jne jfn_bad
+ cmp DWORD PTR [r13+4],2
+ je jfn_client
  cmp DWORD PTR [r13+4],1
  jne jfn_bad
  cmp r9d,1
  ja jfn_bad
+ cmp QWORD PTR [r13+112],0
+ jne jfn_bad
+ jmp jfn_abi_ready
+jfn_client:
+ cmp r9d,2
+ ja jfn_bad
+ cmp QWORD PTR [r13+112],0
+ je jfn_bad
+jfn_abi_ready:
  mov eax,DWORD PTR [r13+8]
  dec eax
  cmp eax,0FFFFFh
@@ -62,8 +76,6 @@ boom_java_class_lookup PROC FRAME
  cmp DWORD PTR [r13+96],16
  jne jfn_bad
  cmp DWORD PTR [r13+108],1
- jne jfn_bad
- cmp QWORD PTR [r13+112],0
  jne jfn_bad
  cmp QWORD PTR [r13+120],0
  jne jfn_bad
@@ -124,6 +136,11 @@ boom_java_class_lookup PROC FRAME
  test r12,r12
  jz jfn_bad
  mov r14,QWORD PTR [r12]
+ cmp DWORD PTR [rsp+40],2
+ jne jfn_name
+ mov r14,QWORD PTR [r12+8]
+jfn_name:
+ mov QWORD PTR [rsp+72],r14
  test r14,r14
  jz jfn_null
  mov rdx,r14
@@ -166,36 +183,85 @@ boom_java_class_lookup PROC FRAME
  jnz jfn_bad
  shr r15,1
 jfn_string_ready:
- cmp DWORD PTR [rsp+40],0
- jne jfn_hash
- ; Non-null loader dispatch must remain a real Java loading operation. Validate
- ; the source type before reporting that unprovided domain.
+ cmp DWORD PTR [rsp+40],1
+ je jfn_hash
+ cmp DWORD PTR [rsp+40],2
+ je jfn_receiver
  mov rdx,QWORD PTR [r12+16]
  test rdx,rdx
  jz jfn_caller
+ jmp jfn_check_loader
+jfn_receiver:
+ mov rdx,QWORD PTR [r12]
+ test rdx,rdx
+ jz jfn_null
+jfn_check_loader:
+ mov QWORD PTR [rsp+64],rdx
  mov rcx,QWORD PTR [r13+56]
  mov rcx,QWORD PTR [rcx]
  call boom_heap_contains
  test eax,eax
  jz jfn_bad
- mov rcx,QWORD PTR [r12+16]
- ; runtime_instanceof takes the runtime type map before the target ClassLoader type.
+ mov rcx,QWORD PTR [rsp+64]
  mov rdx,QWORD PTR [rsi+40]
  mov r8,QWORD PTR [rsi+112]
  mov r9,rbx
  call boom_runtime_instanceof
  test eax,eax
  jz jfn_bad
- jmp jfn_unbound
+ cmp DWORD PTR [r13+4],2
+ jne jfn_unbound
+ cmp DWORD PTR [rsi+84],3
+ jne jfn_bad
+ mov rcx,QWORD PTR [rsi+56]
+ test rcx,rcx
+ jz jfn_bad
+ mov rdx,QWORD PTR [rsp+64]
+ mov eax,1
+ cmp rdx,QWORD PTR [rcx+8]
+ je jfn_bound
+ inc eax
+ cmp rdx,QWORD PTR [rcx+16]
+ jne jfn_unbound
+jfn_bound:
+ mov DWORD PTR [rsp+48],eax
+ cmp DWORD PTR [rsp+40],2
+ je jfn_hash
 jfn_caller:
  mov r8,QWORD PTR [r12+24]
  test r8,r8
- jz jfn_hash
+ jz jfn_delegate
  mov rcx,rbx
  mov rdx,rsi
  call boom_java_class_typeid
  cmp eax,0FFFFFFFFh
  je jfn_zero
+jfn_delegate:
+ cmp DWORD PTR [rsp+48],0
+ je jfn_hash
+ ; An array descriptor is not a binary name accepted by loadClass.
+ test r15,r15
+ jz jfn_invoke
+ movzx eax,BYTE PTR [r14]
+ test ebp,ebp
+ jz jfn_first
+ movzx eax,WORD PTR [r14]
+jfn_first:
+ cmp eax,91
+ je jfn_hash
+jfn_invoke:
+ ; The checked one-argument method invokes the real virtual overload,
+ ; including the JDK class loading lock and findLoadedClass0 callback.
+ mov rcx,rbx
+ lea rdx,[rsp+64]
+ call QWORD PTR [r13+112]
+ cmp DWORD PTR [rbx],0
+ jne jfn_zero
+ cmp QWORD PTR [rbx+16],0
+ jne jfn_zero
+ test rax,rax
+ jz jfn_missing
+ mov QWORD PTR [rsp+80],rax
 jfn_hash:
  cmp r15,65535
  ja jfn_missing
@@ -277,8 +343,22 @@ jfn_next:
  mov rdi,QWORD PTR [r13+40]
  jmp jfn_collision
 jfn_found:
- cmp DWORD PTR [rdi+20],0
- jne jfn_bad
+ ; Only prelinked definitions for this receiver are visible to the
+ ; instance query. A delegated forName result can belong to a parent.
+ mov edx,DWORD PTR [rdi+20]
+ cmp edx,2
+ ja jfn_bad
+ cmp DWORD PTR [r13+4],1
+ jne jfn_owner
+ test edx,edx
+ jnz jfn_bad
+jfn_owner:
+ cmp edx,DWORD PTR [rsp+48]
+ ja jfn_next
+ je jfn_owner_ready
+ cmp DWORD PTR [rsp+40],2
+ je jfn_next
+jfn_owner_ready:
  cmp QWORD PTR [rdi+24],0
  jne jfn_bad
  test DWORD PTR [rdi+16],1
@@ -286,14 +366,26 @@ jfn_found:
  mov r8d,DWORD PTR [rdi+12]
  cmp r8d,DWORD PTR [r13+8]
  jae jfn_bad
+ imul rax,r8,48
+ mov rdx,QWORD PTR [rsi+24]
+ test rdx,rdx
+ jz jfn_bad
+ mov ecx,DWORD PTR [rdi+20]
+ cmp DWORD PTR [rdx+rax+16],ecx
+ jne jfn_bad
  mov rcx,rbx
  mov rdx,rsi
  call boom_java_class_load
  test rax,rax
  jz jfn_zero
+ cmp QWORD PTR [rsp+80],0
+ je jfn_ready
+ cmp QWORD PTR [rsp+80],rax
+ jne jfn_bad
+jfn_ready:
  mov QWORD PTR [rsp+32],rax
- cmp DWORD PTR [rsp+40],1
- je jfn_result
+ cmp DWORD PTR [rsp+40],0
+ jne jfn_result
  cmp BYTE PTR [r12+8],0
  je jfn_result
  test DWORD PTR [rdi+16],2
@@ -331,6 +423,8 @@ jfn_result:
  mov rax,QWORD PTR [rsp+32]
  jmp jfn_done
 jfn_array_missing:
+ cmp DWORD PTR [rsp+40],2
+ je jfn_zero
  ; Missing array identities may be created in a future runtime registry. Keep
  ; their domain explicitly unprovided rather than return a false CNFE.
  test r15,r15
@@ -361,7 +455,7 @@ jfn_bad:
 jfn_zero:
  xor eax,eax
 jfn_done:
- add rsp,56
+ add rsp,104
  pop r15
  pop r14
  pop r13

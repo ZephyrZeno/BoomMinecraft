@@ -236,6 +236,8 @@ fn specs() -> Vec<Spec> {
     for (owner, name, desc, op) in batch_class_lookup::SPECS {
         add("class-lookup", owner, name, desc, 0x10a, Some(op));
     }
+    let (owner, name, desc, op) = batch_class_lookup::FIND_LOADED;
+    add("class-lookup", owner, name, desc, 0x112, Some(op));
     for (owner, name, desc, op) in batch_bitcasts::SPECS {
         add("bitcasts", owner, name, desc, 0x109, Some(op));
     }
@@ -373,7 +375,7 @@ impl Services {
         group!("properties", props);
         group!(
             "class-lookup",
-            batch_class_lookup::generate(catalog, types, classes, strings, dir, false)?.0
+            batch_class_lookup::generate_client(catalog, types, classes, strings, dir)?
         );
         group!(
             "class-bootstrap",
@@ -496,6 +498,14 @@ impl Services {
             }
             if folder == "class-lookup" {
                 lookup.verify_map(&mut z, link)?;
+                let callback = lookup
+                    .load_class
+                    .context("Missing client class loader callback")?;
+                ensure!(
+                    refs.contains(&format!("boom_m{callback}"))
+                        && link.defines(&format!("boom_m{callback}_body")),
+                    "Class loader callback is not linked"
+                );
             }
             if folder == "unsafe-memory" {
                 ensure!(
@@ -544,7 +554,10 @@ impl Services {
                 Ok(())
             })?;
             ensure!(expected.next().is_none(), "Missing bootstrap service");
-            if matches!(folder, client_workers::GROUP | client_phase2::GROUP) {
+            if matches!(
+                folder,
+                client_workers::GROUP | client_phase2::GROUP | "class-lookup"
+            ) {
                 ensure!(
                     methods.iter().all(|id| {
                         let frame = format!("boom_trace_method{id}");
@@ -658,7 +671,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 212);
+        assert_eq!(specs.len(), 213);
         for (owner, name, op) in [
             (super::super::client_jimage::BUFFER, "getNativeMap", 0),
             ("java/lang/System", "mapLibraryName", 0),
@@ -708,7 +721,7 @@ mod tests {
         );
         assert_eq!(
             specs.iter().filter(|s| s.group == "class-lookup").count(),
-            2
+            3
         );
         assert!(specs.iter().all(|s| s.access & 0x100 != 0));
         assert!(specs.iter().any(|s| s.group == "properties"

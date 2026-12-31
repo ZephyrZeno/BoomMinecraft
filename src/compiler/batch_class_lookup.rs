@@ -1,4 +1,4 @@
-//! Source-bound bootstrap name lookup; guest lookup and initialization use MASM.
+//! Source-bound name lookup. Guest lookup and initialization use MASM.
 use super::{
     batch_catalog::Catalog,
     batch_class_bootstrap::Method,
@@ -59,9 +59,25 @@ pub(super) fn named_component(name: &[u16]) -> Result<Option<&[u16]>> {
     Ok(Some(&base[1..base.len() - 1]))
 }
 
+pub(super) const FIND_LOADED: (&str, &str, &str, u32) = (
+    super::client_services::CLASS_LOADER,
+    "findLoadedClass0",
+    super::client_services::LOAD_DESC,
+    2,
+);
+
 pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
+    declarations(catalog, false)
+}
+
+pub(super) fn client_methods(catalog: &Catalog) -> Result<Vec<Method>> {
+    declarations(catalog, true)
+}
+
+fn declarations(catalog: &Catalog, client: bool) -> Result<Vec<Method>> {
     let mut out = vec![];
-    for (owner, name, desc, operation) in SPECS {
+    for (owner, name, desc, operation) in SPECS.into_iter().chain(client.then_some(FIND_LOADED)) {
+        let access = if operation == 2 { 0x112 } else { 0x10a };
         let class_id = catalog.lookup("bootstrap", owner)?;
         let c = &catalog.nodes[class_id];
         ensure!(
@@ -75,7 +91,7 @@ pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
             .filter(|(_, m)| m.name == name && m.descriptor == desc)
             .collect();
         ensure!(
-            found.len() == 1 && found[0].1.access == 0x10a,
+            found.len() == 1 && found[0].1.access == access,
             "Name lookup native declaration changed"
         );
         out.push(Method {
@@ -84,15 +100,58 @@ pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
             class_sha256: c.origin.sha256.clone(),
             name: name.into(),
             descriptor: desc.into(),
-            access: 0x10a,
+            access,
             operation,
             assembly_unit: 0,
         });
     }
     Ok(out)
 }
+pub(super) fn java_hash(units: &[u16]) -> u32 {
+    units
+        .iter()
+        .fold(0u32, |h, u| h.wrapping_mul(31).wrapping_add(u32::from(*u)))
+}
+
+// Bound loader roots have exactly these two JDK receiver classes. Their
+// one-argument entry is inherited and its two-argument call stays virtual.
+fn load_class(c: &Catalog) -> Result<usize> {
+    use super::client_services::{CLASS_LOADER, LOAD_DESC};
+    let base = c.lookup("bootstrap", CLASS_LOADER)?;
+    let mut method = None;
+    for name in [
+        "jdk/internal/loader/ClassLoaders$AppClassLoader",
+        "jdk/internal/loader/ClassLoaders$PlatformClassLoader",
+    ] {
+        let mut id = c.lookup("bootstrap", name)?;
+        loop {
+            let n = &c.nodes[id];
+            ensure!(
+                n.origin.source_id == "jdk:java.base" && n.origin.generated.is_none(),
+                "Unexpected built-in class loader"
+            );
+            if let Some(i) = n
+                .methods
+                .iter()
+                .position(|m| m.name == "loadClass" && m.descriptor == LOAD_DESC)
+            {
+                ensure!(
+                    id == base && n.methods[i].access == 1,
+                    "Different built-in loadClass target"
+                );
+                method = Some(n.method_ids[i]);
+                break;
+            }
+            id = n
+                .superclass
+                .ok_or_else(|| anyhow::anyhow!("Missing loader parent"))?;
+        }
+    }
+    method.ok_or_else(|| anyhow::anyhow!("Missing loadClass target"))
+}
 #[derive(Serialize)]
 pub struct Name {
+    pub loader: u32,
     pub type_id: usize,
     pub utf16: Vec<u16>,
     pub java_hash: u32,
@@ -135,7 +194,27 @@ pub(super) fn generate(
     output: &Path,
     assemble: bool,
 ) -> Result<(Summary, BTreeSet<usize>)> {
-    let methods = source_methods(catalog)?;
+    build(catalog, metadata, states, strings, output, assemble, false)
+}
+pub(super) fn generate_client(
+    catalog: &Catalog,
+    metadata: &batch_metadata::Summary,
+    states: &batch_class_state::Summary,
+    strings: &batch_literals::Summary,
+    output: &Path,
+) -> Result<Summary> {
+    Ok(build(catalog, metadata, states, strings, output, false, true)?.0)
+}
+fn build(
+    catalog: &Catalog,
+    metadata: &batch_metadata::Summary,
+    states: &batch_class_state::Summary,
+    strings: &batch_literals::Summary,
+    output: &Path,
+    assemble: bool,
+    client: bool,
+) -> Result<(Summary, BTreeSet<usize>)> {
+    let methods = declarations(catalog, client)?;
     let mut z = ZipArchive::new(fs::File::open(&metadata.index.path)?)?;
     let mut text = String::new();
     z.by_name("types.jsonl")?.read_to_string(&mut text)?;
@@ -146,43 +225,65 @@ pub(super) fn generate(
             Ok((t.id, t))
         })
         .collect::<Result<_>>()?;
-    let mut names = BTreeMap::<Vec<u16>, (usize, u32)>::new();
+    let mut names = BTreeMap::<(u32, Vec<u16>), (usize, u32)>::new();
+    let owner_slot = |loader: &str| {
+        if client {
+            super::client_services::slot(loader)
+        } else {
+            (loader == "bootstrap").then_some(0)
+        }
+    };
     for (id, c) in catalog.nodes.iter().enumerate() {
-        if c.origin.loader != "bootstrap"
-            || c.origin.generated.is_some()
-            || c.key.name == "module-info"
-        {
+        let Some(loader) = owner_slot(&c.origin.loader) else {
+            continue;
+        };
+        if c.origin.generated.is_some() || c.key.name == "module-info" || c.access & 0x8000 != 0 {
             continue;
         }
-        names.insert(
+        if let Some(t) = types.get(&id) {
+            ensure!(
+                t.defining_loader == c.origin.loader
+                    && matches!(t.kind, 1 | 2)
+                    && t.name == c.key.name,
+                "Different lookup class type"
+            );
+        }
+        let key = (
+            loader,
             c.key.name.replace('/', ".").encode_utf16().collect(),
-            (id, u32::from(types.contains_key(&id))),
+        );
+        ensure!(
+            names
+                .insert(key, (id, u32::from(types.contains_key(&id))))
+                .is_none(),
+            "Duplicate class name in defining loader"
         );
     }
-    for t in types
-        .values()
-        .filter(|t| t.defining_loader == "bootstrap" && t.kind == 3)
-    {
-        let descriptor: Vec<u16> = t.name.replace('/', ".").encode_utf16().collect();
-        if let Some(base) = named_component(&descriptor)?
-            && !names.contains_key(base)
-        {
+    for t in types.values().filter(|t| t.kind == 3) {
+        let Some(loader) = owner_slot(&t.defining_loader) else {
             continue;
+        };
+        let descriptor: Vec<u16> = t.name.replace('/', ".").encode_utf16().collect();
+        if let Some(base) = named_component(&descriptor)? {
+            if !names.contains_key(&(loader, base.to_vec())) {
+                continue;
+            }
+        } else {
+            ensure!(loader == 0, "Invalid primitive array loader");
         }
         ensure!(
-            names.insert(descriptor, (t.id, 3)).is_none(),
-            "Duplicate bootstrap lookup name"
+            names.insert((loader, descriptor), (t.id, 3)).is_none(),
+            "Duplicate array lookup name"
         );
     }
     let mut names: Vec<_> = names
         .into_iter()
-        .map(|(utf16, (type_id, flags))| Name {
+        .map(|((loader, utf16), (type_id, flags))| Name {
             type_id,
-            java_hash: utf16
-                .iter()
-                .fold(0u32, |h, u| h.wrapping_mul(31).wrapping_add(u32::from(*u))),
+            java_hash: java_hash(&utf16),
             utf16,
             flags,
+            loader,
             offset: 0,
         })
         .collect();
@@ -190,6 +291,7 @@ pub(super) fn generate(
         a.java_hash
             .cmp(&b.java_hash)
             .then_with(|| a.utf16.cmp(&b.utf16))
+            .then_with(|| a.loader.cmp(&b.loader))
     });
     let mut units_count = 0;
     for n in &mut names {
@@ -209,7 +311,7 @@ pub(super) fn generate(
         let id = state["class_id"].as_u64().unwrap() as usize;
         if types
             .get(&id)
-            .is_some_and(|t| matches!(t.kind, 1 | 2) && t.defining_loader == "bootstrap")
+            .is_some_and(|t| matches!(t.kind, 1 | 2) && owner_slot(&t.defining_loader).is_some())
             && state["diagnostic"].is_null()
         {
             initializers.push(Initialization {
@@ -222,8 +324,14 @@ pub(super) fn generate(
     let class = methods[0].class_id;
     let loader = methods[1].class_id;
     let s = &strings.source_layout;
+    let abi = if client { 2 } else { 1 };
+    let callback = if client {
+        format!("OFFSET boom_m{}", load_class(catalog)?)
+    } else {
+        "0".to_owned()
+    };
     let mut body = format!(
-        ".const\nALIGN 8\nPUBLIC boom_java_class_lookup_pool\nboom_java_class_lookup_pool DWORD 04A43464Eh,1,{capacity},{}\n QWORD OFFSET boom_java_class_pool,OFFSET boom_java_string_literal_pool,OFFSET boom_java_class_bootstrap_pool,OFFSET boom_java_class_lookup_rows\n QWORD OFFSET boom_java_class_initialization_map,OFFSET boom_heap_ptr\n DWORD {},{},{},0\n QWORD OFFSET boom_java_class_lookup_names\n DWORD {units_count},32,16,{class},{loader},1\n QWORD 0,0\nPUBLIC boom_java_class_lookup_rows\nboom_java_class_lookup_rows LABEL BYTE\n",
+        ".const\nALIGN 8\nPUBLIC boom_java_class_lookup_pool\nboom_java_class_lookup_pool DWORD 04A43464Eh,{abi},{capacity},{}\n QWORD OFFSET boom_java_class_pool,OFFSET boom_java_string_literal_pool,OFFSET boom_java_class_bootstrap_pool,OFFSET boom_java_class_lookup_rows\n QWORD OFFSET boom_java_class_initialization_map,OFFSET boom_heap_ptr\n DWORD {},{},{},0\n QWORD OFFSET boom_java_class_lookup_names\n DWORD {units_count},32,16,{class},{loader},1\n QWORD {callback},0\nPUBLIC boom_java_class_lookup_rows\nboom_java_class_lookup_rows LABEL BYTE\n",
         names.len(),
         s.value_offset,
         s.coder_offset,
@@ -232,12 +340,13 @@ pub(super) fn generate(
     for n in &names {
         writeln!(
             body,
-            " DWORD {},{},0{:08X}h,{},{},0\n QWORD 0",
+            " DWORD {},{},0{:08X}h,{},{},{}\n QWORD 0",
             n.offset,
             n.utf16.len(),
             n.java_hash,
             n.type_id,
-            n.flags
+            n.flags,
+            n.loader
         )?;
     }
     body.push_str(
@@ -339,12 +448,12 @@ pub(super) fn generate(
     .collect::<Result<_>>()?;
     Ok((
         Summary {
-            abi: 1,
+            abi,
             context_bytes: 32,
             pool_bytes: 128,
             record_bytes: 32,
             initialization_record_bytes: 16,
-            native_methods: 2,
+            native_methods: methods.len(),
             type_capacity: capacity,
             names: names.len(),
             name_units: units_count,
