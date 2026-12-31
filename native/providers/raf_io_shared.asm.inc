@@ -7,11 +7,21 @@ RFIO_MAGIC EQU 04F494652h
 RFIO_REQUESTS EQU 256
 RFIO_REQUEST_BYTES EQU 64
 RFIO_MAX_HANDLES EQU 4096
+IFDEF CLIENT_RAF_IO
+RFIO_SUPPORT EQU 511
+RFIO_OP_COUNT EQU 9
+.const
+rfio_write_error WORD 87,114,105,116,101,32,102,97,105,108,101,100
+rfio_resize_error WORD 115,101,116,76,101,110,103,116,104,32,102,97,105,108,101,100
+ELSE
+RFIO_SUPPORT EQU 63
+RFIO_OP_COUNT EQU 6
+ENDIF
 .data
 ALIGN 8
 PUBLIC boom_provider_random_access_file_pool
 boom_provider_random_access_file_pool DWORD RFIO_MAGIC,1,64,0
- DWORD 63,0,RFIO_MAX_HANDLES,0
+ DWORD RFIO_SUPPORT,0,RFIO_MAX_HANDLES,0
  QWORD OFFSET boom_provider_file_input_pool
  QWORD OFFSET boom_random_access_file_init_ids_pool
  QWORD OFFSET boom_provider_file_bootstrap_pool
@@ -598,7 +608,7 @@ rfs_zero_locals:
  jne rfs_bad
  cmp DWORD PTR [rdi+8],64
  jne rfs_bad
- cmp DWORD PTR [rdi+16],63
+ cmp DWORD PTR [rdi+16],RFIO_SUPPORT
  jne rfs_bad
  cmp DWORD PTR [rdi+24],RFIO_MAX_HANDLES
  jne rfs_bad
@@ -617,7 +627,7 @@ rfs_zero_locals:
  jne rfs_bad
  test rsi,rsi
  jz rfs_bad
- cmp DWORD PTR [rsp+256],6
+ cmp DWORD PTR [rsp+256],RFIO_OP_COUNT
  jae rfs_unsupported
  call fir_registration
  test eax,eax
@@ -650,8 +660,13 @@ rfs_zero_locals:
  test eax,eax
  jz rfs_bad
  ; Preserve original readBytes null/bounds/zero ordering before FD lookup.
+IFDEF CLIENT_RAF_IO
+ cmp DWORD PTR [rsp+256],7
+ je rfs_array_slice
+ENDIF
  cmp DWORD PTR [rsp+256],2
  jne rfs_get_fd
+rfs_array_slice:
  mov r14,QWORD PTR [rsi+8]
  test r14,r14
  jz rfs_array_null
@@ -727,10 +742,19 @@ rfs_borrowed:
  je rfs_position
  cmp DWORD PTR [rsp+256],4
  je rfs_seek
+IFDEF CLIENT_RAF_IO
+ cmp DWORD PTR [rsp+256],6
+ jae rfs_write
+ENDIF
  jmp rfs_length
+IFDEF CLIENT_RAF_IO
+rfs_open:
+ CLIENT_RAF_VALIDATE_MODE
+ELSE
 rfs_open:
  cmp DWORD PTR [rsi+16],1
  jne rfs_unsupported
+ENDIF
  mov rax,QWORD PTR [rsi+8]
  mov QWORD PTR [rsp+248],rax
  lea rcx,[rsp+80]
@@ -751,6 +775,9 @@ rfs_open:
 rfs_path_ready:
  mov QWORD PTR [r15+16],rax
  mov QWORD PTR [r15+24],131104
+IFDEF CLIENT_RAF_IO
+ CLIENT_RAF_OPEN_HANDLE
+ELSE
  mov rcx,rax
  mov edx,080000000h
  mov r8d,3
@@ -761,6 +788,7 @@ rfs_path_ready:
  call CreateFileW
  cmp rax,-1
  je rfs_open_failed
+ENDIF
  test rax,rax
  jz rfs_open_failed
  mov QWORD PTR [rsp+112],rax
@@ -894,6 +922,129 @@ rfs_length_failed:
  mov QWORD PTR [rsp+208],rax
  mov DWORD PTR [rsp+216],16
  jmp rfs_cleanup
+IFDEF CLIENT_RAF_IO
+; The same descriptor borrow and per-handle lock cover the entire transfer,
+; including partial writes and any seek needed to restore the file position.
+rfs_write:
+ cmp DWORD PTR [rsp+256],8
+ je rfs_set_length
+ cmp DWORD PTR [rsp+256],7
+ je rfs_write_array
+ mov al,BYTE PTR [rsi+8]
+ mov BYTE PTR [rsp+288],al
+ lea rdi,[rsp+288]
+ mov ebp,1
+ jmp rfs_write_next
+rfs_write_array:
+ mov ebp,DWORD PTR [rsp+220]
+ lea rdi,[rsp+288]
+ cmp ebp,8192
+ jbe rfs_write_copy
+ call GetProcessHeap
+ mov rcx,rax
+ xor edx,edx
+ mov r8d,ebp
+ call HeapAlloc
+ test rax,rax
+ jz rfs_oom
+ mov rdi,rax
+ mov QWORD PTR [r15+16],rax
+ mov QWORD PTR [r15+24],rbp
+ lock inc QWORD PTR [boom_file_input_owned_buffers]
+rfs_write_copy:
+ ; Capture the validated array slice before any potentially blocking I/O.
+ mov rsi,QWORD PTR [rsp+224]
+ mov rax,rdi
+ mov ecx,ebp
+ rep movsb
+ mov rdi,rax
+rfs_write_next:
+ mov rcx,r14
+ mov rdx,rdi
+ mov r8d,ebp
+ lea r9,[rsp+232]
+ mov DWORD PTR [rsp+232],0
+ mov QWORD PTR [rsp+32],0
+ call WriteFile
+ test eax,eax
+ jz rfs_write_failed
+ mov eax,DWORD PTR [rsp+232]
+ test eax,eax
+ jz rfs_no_progress
+ cmp eax,ebp
+ ja rfs_unsupported
+ add rdi,rax
+ sub ebp,eax
+ jnz rfs_write_next
+ jmp rfs_cleanup
+rfs_no_progress:
+ xor eax,eax
+ jmp rfs_write_error
+rfs_write_failed:
+ call GetLastError
+rfs_write_error:
+ mov DWORD PTR [rsp+200],eax
+ mov DWORD PTR [rsp+196],0
+ lea rax,rfio_write_error
+ mov QWORD PTR [rsp+208],rax
+ mov DWORD PTR [rsp+216],12
+ jmp rfs_cleanup
+
+rfs_set_length:
+ mov rbp,QWORD PTR [rsi+8]
+ test rbp,rbp
+ js rfs_invalid_length
+ mov rcx,r14
+ xor edx,edx
+ lea r8,[rsp+272]
+ mov r9d,1
+ call SetFilePointerEx
+ test eax,eax
+ jz rfs_resize_failed
+ mov rcx,r14
+ mov rdx,rbp
+ xor r8d,r8d
+ xor r9d,r9d
+ call SetFilePointerEx
+ test eax,eax
+ jz rfs_resize_failed
+ mov rcx,r14
+ call SetEndOfFile
+ test eax,eax
+ jz rfs_restore_error
+ ; setLength leaves the cursor at min(previous position, new length).
+ cmp QWORD PTR [rsp+272],rbp
+ jae rfs_cleanup
+ mov rcx,r14
+ mov rdx,QWORD PTR [rsp+272]
+ xor r8d,r8d
+ xor r9d,r9d
+ call SetFilePointerEx
+ test eax,eax
+ jnz rfs_cleanup
+rfs_resize_failed:
+ call GetLastError
+ jmp rfs_resize_error
+rfs_restore_error:
+ call GetLastError
+ mov ebp,eax
+ mov rcx,r14
+ mov rdx,QWORD PTR [rsp+272]
+ xor r8d,r8d
+ xor r9d,r9d
+ call SetFilePointerEx
+ mov eax,ebp
+ jmp rfs_resize_error
+rfs_invalid_length:
+ mov eax,87
+rfs_resize_error:
+ mov DWORD PTR [rsp+200],eax
+ mov DWORD PTR [rsp+196],0
+ lea rax,rfio_resize_error
+ mov QWORD PTR [rsp+208],rax
+ mov DWORD PTR [rsp+216],16
+ jmp rfs_cleanup
+ENDIF
 rfs_closed:
  mov DWORD PTR [rsp+196],0
  lea rax,fir_closed

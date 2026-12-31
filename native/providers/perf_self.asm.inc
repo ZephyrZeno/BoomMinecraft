@@ -283,6 +283,7 @@ psvc_admit:
  mov r8,r12
  test edi,edi
  jz psvc_register
+ mov r9d,edi
  call QWORD PTR [r12+rdi*8+104]
  jmp psvc_return
 psvc_register:
@@ -779,11 +780,29 @@ perf_create_long PROC PRIVATE FRAME
  mov rbx,rcx
  mov r13,rdx
  xor r12d,r12d
+ ; A scalar uses an aligned J. A string entry uses a B vector with a
+ ; trailing NUL. No Java reference is retained in the native registry.
+ mov DWORD PTR [rsp+48],74
+ mov DWORD PTR [rsp+52],8
+IFDEF CLIENT_PERF_DATA
+ cmp r9d,4
+ jne pcl_long_units
+ mov DWORD PTR [rsp+48],66
+ cmp DWORD PTR [r13+24],5
+ jne pcl_argument
+ cmp DWORD PTR [r13+16],1
+ je pcl_valid_units
+ cmp DWORD PTR [r13+16],3
+ jne pcl_argument
+ jmp pcl_valid_units
+pcl_long_units:
+ENDIF
  ; Native C checks units before null name and duplicates before variability.
  mov eax,DWORD PTR [r13+24]
  dec eax
  cmp eax,5
  ja pcl_argument
+pcl_valid_units:
  call perf_request
  test rax,rax
  jz pcl_unsupported
@@ -798,6 +817,50 @@ perf_create_long PROC PRIVATE FRAME
  call perf_name
  test eax,eax
  jz pcl_zero
+IFDEF CLIENT_PERF_DATA
+ cmp DWORD PTR [rsp+48],66
+ jne pcl_lock
+ mov rdi,QWORD PTR [r13+32]
+ test rdi,rdi
+ jz pcl_null_array
+ mov rcx,QWORD PTR [boom_heap_ptr]
+ mov rdx,rdi
+ xor r8d,r8d
+ xor r9d,r9d
+ lea rax,[rsp+56]
+ mov QWORD PTR [rsp+32],rax
+ call boom_primitive_heap_span
+ test eax,eax
+ jnz pcl_invalid_array
+ cmp QWORD PTR [rdi-8],264
+ jne pcl_invalid_array
+ mov rax,QWORD PTR [rdi-16]
+ cmp rax,07FFFFFFFh
+ ja pcl_invalid_array
+ mov DWORD PTR [rsp+56],eax
+ cmp DWORD PTR [r13+16],1
+ je pcl_capacity
+ mov eax,DWORD PTR [r13+40]
+ test eax,eax
+ js pcl_argument
+pcl_capacity:
+ cmp eax,PERF_BYTES
+ jae pcl_unsupported
+ inc eax
+ mov DWORD PTR [rsp+52],eax
+ jmp pcl_lock
+pcl_null_array:
+ mov rcx,rbx
+ mov edx,1
+ xor r8d,r8d
+ xor r9d,r9d
+ call perf_throw
+ jmp pcl_zero
+pcl_invalid_array:
+ mov DWORD PTR [rbx],7
+ jmp pcl_zero
+pcl_lock:
+ENDIF
  call perf_lock
  lea r15,boom_provider_perf_pool
  mov r14d,DWORD PTR [r15+88]
@@ -838,12 +901,19 @@ pcl_new:
  ja pcl_argument_unlock
  cmp r14d,PERF_COUNTERS
  jae pcl_limit_unlock
- ; Entry20+MUTF8name+NUL, align data and total to8, scalar J has8 bytes.
+ ; Entry20 + modified UTF8 name including terminator. Only scalar data
+ ; needs padding before the value. Every complete record ends aligned.
  mov eax,DWORD PTR [r12+12]
- add eax,28
+ add eax,21
+ cmp DWORD PTR [rsp+48],66
+ je pcl_data_start
+ add eax,7
  and eax,-8
+pcl_data_start:
  mov QWORD PTR [r12+16],rax
- add eax,8
+ add eax,DWORD PTR [rsp+52]
+ add eax,7
+ and eax,-8
  mov QWORD PTR [r12+24],rax
  add rax,QWORD PTR [r15+80]
  jc pcl_limit_unlock
@@ -865,8 +935,12 @@ pcl_new:
  mov eax,DWORD PTR [r12+24]
  mov DWORD PTR [rsi],eax
  mov DWORD PTR [rsi+4],20
- mov DWORD PTR [rsi+8],0
- mov BYTE PTR [rsi+12],74
+ xor eax,eax
+ cmp DWORD PTR [rsp+48],66
+ cmove eax,DWORD PTR [rsp+52]
+ mov DWORD PTR [rsi+8],eax
+ mov eax,DWORD PTR [rsp+48]
+ mov BYTE PTR [rsi+12],al
  mov BYTE PTR [rsi+13],0
  mov eax,DWORD PTR [r13+24]
  mov BYTE PTR [rsi+14],al
@@ -901,7 +975,33 @@ pcl_flags_done:
  add rdi,QWORD PTR [r12+16]
  mov QWORD PTR [r12+32],rdi
  mov rax,QWORD PTR [r13+32]
+IFDEF CLIENT_PERF_DATA
+ cmp DWORD PTR [rsp+48],66
+ jne pcl_store_long
+ ; Match the string-counter copy contract. Do not read past the Java array.
+ mov rdx,rax
+ mov ecx,DWORD PTR [rsp+52]
+ xor eax,eax
+ rep stosb
+ mov rdi,QWORD PTR [r12+32]
+ mov ecx,DWORD PTR [rsp+52]
+ dec ecx
+ cmp ecx,DWORD PTR [rsp+56]
+ cmova ecx,DWORD PTR [rsp+56]
+ xor eax,eax
+pcl_copy_byte:
+ cmp eax,ecx
+ jae pcl_stored
+ mov r8b,BYTE PTR [rdx+rax]
+ test r8b,r8b
+ jz pcl_stored
+ mov BYTE PTR [rdi+rax],r8b
+ inc eax
+ jmp pcl_copy_byte
+pcl_store_long:
+ENDIF
  mov QWORD PTR [rdi],rax
+pcl_stored:
  ; Private registry data never trusts writable exported PerfData bytes.
  mov eax,r14d
  shl rax,5
@@ -912,8 +1012,10 @@ pcl_flags_done:
  mov DWORD PTR [rdi+4],eax
  mov rax,QWORD PTR [r12+32]
  mov QWORD PTR [rdi+8],rax
- mov DWORD PTR [rdi+16],8
- mov DWORD PTR [rdi+20],74
+ mov eax,DWORD PTR [rsp+52]
+ mov DWORD PTR [rdi+16],eax
+ mov eax,DWORD PTR [rsp+48]
+ mov DWORD PTR [rdi+20],eax
  mov QWORD PTR [rdi+24],rsi
  mov eax,r14d
  shl rax,11
@@ -956,7 +1058,7 @@ pcl_release:
  jne pcl_unsupported
  mov rcx,rbx
  mov rdx,QWORD PTR [r12+32]
- mov r8d,8
+ mov r8d,DWORD PTR [rsp+52]
  call perf_new_buffer
  mov r14,rax
  jmp pcl_request_done
@@ -969,6 +1071,13 @@ pcl_duplicate:
  mov edx,3
  lea r8,perf_duplicate_long
  mov r9d,PERF_DUP_LONG_LENGTH
+IFDEF CLIENT_PERF_DATA
+ cmp DWORD PTR [rsp+48],66
+ jne pcl_duplicate_throw
+ lea r8,perf_duplicate_bytes
+ mov r9d,PERF_DUP_BYTES_LENGTH
+pcl_duplicate_throw:
+ENDIF
  call perf_throw
  jmp pcl_zero
 pcl_argument_unlock:
@@ -1012,12 +1121,16 @@ pcl_done:
  ret
 perf_create_long ENDP
 
-; Source table is fully registered, while string-counter backend is an
-; explicit unsupported20 boundary in this first clock/long/self subset.
 perf_create_bytes PROC PRIVATE
+IFDEF CLIENT_PERF_DATA
+ mov r9d,4
+ jmp perf_create_long
+ELSE
+ ; The older standalone clock and scalar-counter profile has no byte table.
  mov DWORD PTR [rcx],20
  xor eax,eax
  ret
+ENDIF
 perf_create_bytes ENDP
 
 ; rcx Context, edx 0 IAE(),1 NPE(),2 OOME(),3 IAE(String),r8/r9 UTF16.

@@ -196,7 +196,7 @@ fn specs() -> Vec<Spec> {
     for (owner, name, desc, op) in client_streams::SPECS {
         add(client_streams::GROUP, owner, name, desc, 0x10a, Some(op));
     }
-    for (owner, name, desc, access, op) in client_phase2::SPECS {
+    for (owner, name, desc, access, op) in client_phase2::specs() {
         add(client_phase2::GROUP, owner, name, desc, access, Some(op));
     }
     for (owner, name, desc, access, op) in client_workers::SPECS {
@@ -658,7 +658,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 170);
+        assert_eq!(specs.len(), 195);
         for (owner, name, op) in [
             (super::super::client_jimage::BUFFER, "getNativeMap", 0),
             ("java/lang/System", "mapLibraryName", 0),
@@ -667,6 +667,12 @@ mod tests {
             (super::super::client_jimage::LIBRARIES, "unload", 2),
             (super::super::client_nio::OWNER, "initIDs", 0),
             (super::super::client_nio::OWNER, "GetFileAttributesEx0", 0),
+            (super::super::client_files::RAF, "getFilePointer", 3),
+            (super::super::client_files::RAF, "setLength0", 8),
+            (super::super::client_files::INPUT, "readBytes", 2),
+            (super::super::client_files::FD, "close0", 7),
+            (super::super::client_perf::OWNER, "createLong", 3),
+            (super::super::client_perf::OWNER, "highResFrequency", 6),
             (UNSAFE, "allocateMemory0", 0),
             (UNSAFE, "reallocateMemory0", 1),
             (UNSAFE, "freeMemory0", 2),

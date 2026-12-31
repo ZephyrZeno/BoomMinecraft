@@ -57,6 +57,10 @@ boom_client_memory_open PROC FRAME
  mov client_memory_initialized,1
  lea rcx,client_memory_owner
  call boom_provider_owned_unsafe_bind
+ test eax,eax
+ jnz cmo_return
+ lea rcx,client_memory_owner
+ call boom_perf_owner_open
 cmo_return:
  add rsp,40
  ret
@@ -73,6 +77,9 @@ boom_client_memory_close PROC FRAME
  je cmc_return
  ; Stop new file queries and release both borrowed spans before closing.
  call boom_windows_nio_attributes_drain
+ test eax,eax
+ jnz cmc_return
+ call boom_perf_owner_close
  test eax,eax
  jnz cmc_return
  lea rcx,client_memory_owner

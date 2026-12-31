@@ -70,7 +70,9 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 // Slots 20..24 are exception constructors for Module natives. Slot 24
 // constructs java.lang.reflect.Method from declared method metadata.
 // Slots 25 and 26 construct a module image buffer and a linkage error.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 28] = [
+// Slots 27 to 30 construct file exceptions via the original Java methods.
+// Slots 31 to 33 construct performance buffers and their exceptions.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 34] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -174,6 +176,22 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 28] = [
         1,
     ),
     (super::client_nio::ERROR, "<init>", "(I)V", 0),
+    (
+        super::client_files::NOT_FOUND,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;)V",
+        2,
+    ),
+    (super::client_files::NULL, "<init>", "()V", 1),
+    (super::client_files::BOUNDS, "<init>", "()V", 1),
+    (
+        super::client_jimage::DIRECT,
+        "<init>",
+        super::client_perf::BUFFER_CTOR,
+        0,
+    ),
+    (super::client_modules::ERRORS[1], "<init>", "()V", 1),
+    (super::client_perf::OOM, "<init>", "()V", 1),
 ];
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {

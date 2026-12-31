@@ -45,7 +45,11 @@ rfid_validate_field PROC PRIVATE
  mov eax,DWORD PTR [rsi+8]
  cmp DWORD PTR [r11+48],eax
  jne rfv_bad
+IF RFID_UFMP_ABI EQ 3
+ cmp DWORD PTR [r11+52],RFID_FD_TYPE
+ELSE
  cmp DWORD PTR [r11+52],0
+ENDIF
  jne rfv_bad
  cmp QWORD PTR [r11+56],0
  jne rfv_bad

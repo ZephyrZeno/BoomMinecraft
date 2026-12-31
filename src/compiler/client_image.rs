@@ -132,6 +132,8 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
                 | "GetCurrentThreadId"
         ) || super::client_winpaths::IMPORTS.contains(&name.as_str())
             || super::client_jimage::IMPORTS.contains(&name.as_str())
+            || super::client_files::IMPORTS.contains(&name.as_str())
+            || super::client_perf::IMPORTS.contains(&name.as_str())
             || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
         {
             continue;
@@ -296,6 +298,7 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
         "boom_client_jimage_close",
         "boom_client_memory_open",
         "boom_client_memory_close",
+        "boom_random_access_file_io_drain",
         "boom_heap_create",
         "boom_heap_ptr",
         "boom_heap_contains",
@@ -592,6 +595,10 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         7 => Some("module_image_shutdown"),
         8 => Some("native_memory_shutdown"),
         9 => Some("native_memory_and_module_image_shutdown"),
+        10 => Some("file_shutdown"),
+        11 => Some("file_and_module_image_shutdown"),
+        12 => Some("file_and_native_memory_shutdown"),
+        13 => Some("file_memory_and_module_image_shutdown"),
         _ => anyhow::bail!("Invalid cleanup status"),
     };
     let started = match stage {
@@ -604,6 +611,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
             && match cleanup {
                 0 | 7 => matches!(lifecycle, 0 | 9 | 15),
                 8 | 9 => !matches!(stage, 0 | 17) && matches!(lifecycle, 0 | 9 | 15),
+                10..=13 => matches!(stage, 1..=16) && matches!(lifecycle, 0 | 9 | 15),
                 1 => matches!(lifecycle, 1 | 3),
                 2 => lifecycle == 3,
                 3 => matches!(lifecycle, 1 | 7),
@@ -839,6 +847,11 @@ mod tests {
             "__imp_CreateFileW",
             "CreateFileW",
             "GetFileTime",
+            "ReadFile",
+            "SetFilePointerEx",
+            "WriteFile",
+            "GetFileType",
+            "SetEndOfFile",
             "GetCurrentThreadId",
             "boom_m55_body",
             "boom_batch_call_1_5_182",
@@ -1003,6 +1016,26 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn file_shutdown_preserves_other_cleanup_failures() -> Result<()> {
+        let mut data = [0u8; REPORT_BYTES];
+        for (dst, value) in data.chunks_exact_mut(4).zip([0x4D4F4F42u32, 5, 6, 88]) {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
+        for (code, name) in [
+            (10, "file_shutdown"),
+            (11, "file_and_module_image_shutdown"),
+            (12, "file_and_native_memory_shutdown"),
+            (13, "file_memory_and_module_image_shutdown"),
+        ] {
+            data[44] = code;
+            data[8] = 6;
+            assert_eq!(decode(&data, 88, &[])?.cleanup_error, Some(name));
+            data[8] = 18;
+            assert!(decode(&data, 88, &[]).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn writable_memory_initialization_and_close_report_each_owner() -> Result<()> {
         let mut data = [0u8; REPORT_BYTES];

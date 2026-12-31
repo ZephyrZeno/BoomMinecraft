@@ -29,7 +29,7 @@ pub(super) const EARLY: [&str; 8] = [
     "java/lang/reflect/Method",
 ];
 
-#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Roots {
     pub classes: BTreeMap<usize, String>,
@@ -40,7 +40,41 @@ pub(super) struct Roots {
     pub hidden_methods: Ids,
     pub holder_methods: Ids,
     pub variable_methods: Ids,
+    #[serde(
+        serialize_with = "write_callbacks",
+        deserialize_with = "read_callbacks"
+    )]
     pub callbacks: [usize; client_process::CALLBACKS.len()],
+}
+
+impl Default for Roots {
+    fn default() -> Self {
+        Self {
+            classes: BTreeMap::new(),
+            early: [0; EARLY.len()],
+            initializers: Ids::new(),
+            constructors: Ids::new(),
+            enum_values: Ids::new(),
+            hidden_methods: Ids::new(),
+            holder_methods: Ids::new(),
+            variable_methods: Ids::new(),
+            callbacks: [0; client_process::CALLBACKS.len()],
+        }
+    }
+}
+
+// Serde's built-in array implementations stop at 32 elements. Keep the cache
+// as a list, but require an exact row for every slot in the assembly ABI.
+fn write_callbacks<S: serde::Serializer>(ids: &[usize], s: S) -> Result<S::Ok, S::Error> {
+    ids.serialize(s)
+}
+
+fn read_callbacks<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<[usize; client_process::CALLBACKS.len()], D::Error> {
+    Vec::<usize>::deserialize(d)?
+        .try_into()
+        .map_err(|_: Vec<usize>| serde::de::Error::custom("Unexpected VM callback table length"))
 }
 
 pub(super) fn addressable(loader: &str, generated: bool, name: &str, access: u16) -> bool {
@@ -340,6 +374,24 @@ mod tests {
         assert!(!addressable("bootstrap", true, "hidden", 1));
         assert!(!addressable("bootstrap", false, "module-info", 0x8000));
     }
+    #[test]
+    fn cached_callbacks_must_match_the_runtime_table_length() -> Result<()> {
+        let roots = Roots {
+            callbacks: std::array::from_fn(|i| i + 1),
+            ..Roots::default()
+        };
+        let mut cache = serde_json::to_value(&roots)?;
+        assert_eq!(serde_json::from_value::<Roots>(cache.clone())?, roots);
+        cache["callbacks"].as_array_mut().unwrap().push(0.into());
+        assert!(serde_json::from_value::<Roots>(cache.clone()).is_err());
+        cache["callbacks"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(roots.callbacks.len() - 1);
+        assert!(serde_json::from_value::<Roots>(cache).is_err());
+        Ok(())
+    }
+
     #[test]
     fn initialization_and_public_default_construction_are_separate_edges() -> Result<()> {
         let mut r = Roots {

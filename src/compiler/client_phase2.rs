@@ -6,10 +6,10 @@ use super::{
     batch_class_bootstrap::Method,
     batch_classes::{self, Module},
     batch_compile::{Symbols, write_unit},
-    batch_frames, client_bootstrap, client_graph, client_jimage as image, client_loader as loader,
-    client_memory as memory,
+    batch_frames, client_bootstrap, client_files as files, client_graph, client_jimage as image,
+    client_loader as loader, client_memory as memory,
     client_metadata::{self, Group},
-    client_modules as modules, client_nio as nio,
+    client_modules as modules, client_nio as nio, client_perf as perf,
     client_process::{CALLBACKS, Field, java},
     client_winpaths as paths,
     original_replay::ReplaySession,
@@ -27,7 +27,11 @@ const WINDOWS: &str = "java/io/WinNTFileSystem";
 const FILE: &str = "java/io/File";
 const BOOT: &str = "jdk/internal/loader/BootLoader";
 pub(super) const MODULE: &str = "java/lang/Module";
-pub(super) const SUPPORT: [&str; 12] = [
+pub(super) const SUPPORT: [&str; 16] = [
+    perf::OOM,
+    files::NOT_FOUND,
+    files::NULL,
+    files::BOUNDS,
     image::DIRECT,
     image::IMPL,
     image::LINK_ERROR,
@@ -49,7 +53,7 @@ const LONG_CAS: (&str, &str) = (
     "boom_provider_atomic_long_cas_pool",
     "boom_provider_atomic_long_cas_service",
 );
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 37] = [
+const SPECS: [(&str, &str, &str, u16, u32); 37] = [
     (WINDOWS, "initIDs", "()V", 0x10a, 0),
     (ATOMIC_LONG, "VMSupportsCS8", "()Z", 0x10a, 0),
     (
@@ -245,20 +249,27 @@ const UNNAMED: Field = Field {
     access: 0x1a,
 };
 
-pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 3]> {
+pub(super) fn specs() -> impl Iterator<Item = (&'static str, &'static str, &'static str, u16, u32)>
+{
+    SPECS.into_iter().chain(files::SPECS).chain(perf::SPECS)
+}
+
+pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 4]> {
     Ok([
         PATH.map_id(s)?,
+        files::DESCRIPTOR.map_id(s)?,
         loader::REFERENT.map_id(s)?,
         modules::UNNAMED.map_id(s)?,
     ])
 }
 
 pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
-    SPECS
-        .into_iter()
+    specs()
         .map(|spec| {
             let flags = match spec.0 {
                 WINDOWS => 0x30,
+                files::RAF | files::INPUT => 0x21,
+                files::FD | perf::OWNER => 0x31,
                 image::BUFFER | nio::OWNER => 0x20,
                 MODULE | image::LIBRARIES | "jdk/internal/misc/Unsafe" | "java/lang/System" => 0x31,
                 BOOT | loader::PHANTOM | paths::THROWABLE | ATOMIC_LONG => 0x21,
@@ -382,7 +393,13 @@ pub(super) fn build(
     body.push_str(&image::emit(session, java_runtime, callbacks)?);
     body.push_str(&memory::emit()?);
     body.push_str(&nio::emit(session, unsafe_fields, callbacks[27])?);
+    body.push_str(&files::emit(session, unsafe_fields, callbacks)?);
+    body.push_str(&perf::emit(session, methods, callbacks)?);
+    let counters = java(session.catalog(), perf::OWNER)?;
     let dispatcher = java(session.catalog(), nio::OWNER)?;
+    let raf = java(session.catalog(), files::RAF)?;
+    let input = java(session.catalog(), files::INPUT)?;
+    let fd = java(session.catalog(), files::FD)?;
     // DirectByteBuffer initializes Bits, whose counters use AtomicLong.
     // Let AtomicLong.<clinit> publish the result of the actual CPU check.
     writeln!(
@@ -398,6 +415,10 @@ pub(super) fn build(
     let mut records = Vec::new();
     for m in methods {
         let (pool, service) = match m.name.as_str() {
+            _ if m.class_id == counters => perf::SERVICE,
+            "initIDs" if m.class_id == raf => files::IDS,
+            _ if m.class_id == raf => files::RANDOM,
+            _ if m.class_id == input || m.class_id == fd => files::READER,
             "initIDs" if m.class_id == dispatcher => nio::IDS,
             "GetFileAttributesEx0" => nio::QUERY,
             "initIDs" => (FILE_POOL, FILE_INIT),
@@ -461,6 +482,10 @@ pub(super) fn verify(
         LONG_CAS,
         nio::IDS,
         nio::QUERY,
+        files::IDS,
+        files::RANDOM,
+        files::READER,
+        perf::SERVICE,
         loader::ASSERTIONS,
         loader::REFERENTS,
         paths::TRACE,
@@ -477,6 +502,8 @@ pub(super) fn verify(
     image::verify(defs, refs, owners, ids)?;
     memory::verify(defs, refs)?;
     nio::verify(defs, refs, owners, ids[27])?;
+    files::verify(defs, refs, owners, ids)?;
+    perf::verify(defs, refs, owners, ids)?;
     for api in paths::IMPORTS {
         ensure!(refs.contains(*api), "Missing Windows metadata API {api}");
     }

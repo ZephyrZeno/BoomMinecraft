@@ -7,6 +7,7 @@ EXTERN boom_client_jimage_open:PROC
 EXTERN boom_client_jimage_close:PROC
 EXTERN boom_client_memory_open:PROC
 EXTERN boom_client_memory_close:PROC
+EXTERN boom_random_access_file_io_drain:PROC
 EXTERN boom_class_ensure32:PROC
 @EARLY_CLASSES@
 EXTERN boom_heap_ptr:QWORD
@@ -336,22 +337,38 @@ detach_owner:
  jnz detach_error
  or DWORD PTR [receipt+40],8
 close_native_memory:
- ; Both owners must close even when one reports an outstanding lease.
+ ; No file users are left. Drain while the Java heap and native owners
+ ; are still available, then shut down the counters and both memory owners.
+ cmp DWORD PTR [receipt+8],0
+ je close_memory
+ cmp DWORD PTR [receipt+8],17
+ jae close_memory
+ call boom_random_access_file_io_drain
+ test eax,eax
+ jz close_memory
+ mov DWORD PTR [receipt+44],10
+close_memory:
  call boom_client_memory_close
  test eax,eax
  jz close_module_image
+ cmp DWORD PTR [receipt+44],10
+ je close_file_memory_error
  mov DWORD PTR [receipt+44],8
+ jmp close_module_image
+close_file_memory_error:
+ mov DWORD PTR [receipt+44],12
 close_module_image:
  lea rcx,frames
  call boom_client_jimage_close
  test eax,eax
  jz submit
- cmp DWORD PTR [receipt+44],8
- je both_owners_failed
+ cmp DWORD PTR [receipt+44],0
+ jne another_owner_failed
  mov DWORD PTR [receipt+44],7
  jmp submit
-both_owners_failed:
- mov DWORD PTR [receipt+44],9
+another_owner_failed:
+ ; Even codes 8, 10 and 12 also report module close failure when odd.
+ inc DWORD PTR [receipt+44]
  jmp submit
 worker_error:
  mov DWORD PTR [receipt+44],6

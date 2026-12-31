@@ -108,7 +108,7 @@ fn primitive(text: &mut String, source: &str) -> Result<()> {
     Ok(())
 }
 
-fn string_pool(label: &str) -> String {
+pub(super) fn string_pool(label: &str) -> String {
     format!(
         ".const\nALIGN 8\n{label} DWORD 050524F50h,2,0,0\n QWORD OFFSET boom_heap_ptr,OFFSET boom_java_properties_string_pool,0,0,0\n DWORD 0,0\n QWORD 0,0\n QWORD 0,OFFSET boom_java_property_copy,0,OFFSET boom_java_string_literal\n"
     )
