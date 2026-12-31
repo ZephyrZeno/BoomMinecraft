@@ -680,7 +680,15 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 226);
+        assert_eq!(specs.len(), 229);
+        for (owner, name, desc, access, op) in super::super::client_class_attributes::SPECS {
+            assert!(specs.iter().any(|s| s.group == client_reflection::GROUP
+                && s.owner == owner
+                && s.name == name
+                && s.descriptor == desc
+                && s.access == access
+                && s.operation == Some(op)));
+        }
         use super::super::client_stack_walk as walk;
         for (owner, name, desc, access, op) in [walk::CHECK, walk::FIRST, walk::FETCH] {
             assert!(specs.iter().any(|s| s.group == client_process::GROUP

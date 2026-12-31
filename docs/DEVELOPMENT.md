@@ -561,7 +561,15 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 隔离的计时器检查越过了管理库加载失败处。原有 Java 代码继续进入 `WatchManager`，启动流程自动编入一份调用者绑定类和两份服务类。后两份字节相同，分别来自 `NullConfiguration` 和 `DefaultConfiguration` 的构造路径，保留独立的类身份。此结果只验证原有异常处理路径，管理库功能仍未实现。
 
-在 39 份定义下，首次编译与缓存复测都完成了 `LogUtils` 和 `SwitchBootstraps` 的初始化。计时器检查经 `PatternParser` 构造器进入 `Class.getAnnotation`，停在 `Class.createAnnotationData` 偏移 1 所需的 `Class.getRawAnnotations()[B`（方法 41438）。此原生方法尚无汇编实现。无账号主入口仍在参数校验处停止。
+接入类注解之前，39 份定义下的首次编译与缓存复测都完成了 `LogUtils` 和 `SwitchBootstraps` 的初始化。计时器检查经 `PatternParser` 构造器进入 `Class.getAnnotation`，停在 `Class.createAnnotationData` 偏移 1 所需的 `Class.getRawAnnotations()[B`（方法 41438）。该入口的后续验证见[类注解与泛型签名](#类注解与泛型签名)。无账号主入口仍在参数校验处停止。
+
+### 类注解与泛型签名
+
+[编译器](../src/compiler/client_class_attributes.rs)按定义类的编号收集 `RuntimeVisibleAnnotations`、`RuntimeVisibleTypeAnnotations` 和 `Signature`。原始注解字节中的常量池索引保持不变，解析由原版 Java 方法翻译出的汇编执行。[注解入口](../native/providers/class_raw_annotations.asm.inc)每次都为存在的属性分配新数组，[泛型签名入口](../native/providers/class_generic_signature.asm.inc)按原始 UTF-16 码元构造紧凑字符串。属性缺失时返回空引用，保留编号和无法取得类型的条目维持不可用状态。
+
+独立读取锁定的 60,279 个类文件，按类文件摘要和编号核对 19,417 份带有上述属性的记录，再逐项核对目标文件只读节里的目录和内容。共 180,751 个类型编号，其中 602 个不可用。在隔离进程中从真实的汇编运行时取得全部 180,149 个可用的 `Class` 对象，分别调用三个入口。核对了 3,334 份普通注解、374 份类型注解、17,003 份泛型签名及其余空引用。对于每份非空注解数组，修改第一个字节后再读，第二次得到的数组地址不同且内容仍与原始属性一致。
+
+520 项库测试和 7 项 x64 集成测试通过。打包版首次启动与缓存复测都越过 `PatternParser` 的注解读取，随后在 `Proxy$ProxyBuilder.validateProxyInterfaces` 调用 `Class.isSealed()` 时缺少 `Class.getPermittedSubclasses0`。此路径来自隔离的计时器检查。无账号的客户端入口仍停在必填参数检查处。
 
 ### 无账号启动诊断
 
@@ -602,14 +610,14 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 ### 客户端链接结果
 
-在 39 份隐藏类定义下，打包版生成了 506,625 个汇编方法体（含 `Main` 的 8 个方法）、230 个启动报告统计的原生方法适配和 339,588 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
+在 39 份隐藏类定义下，打包版生成了 506,625 个汇编方法体（含 `Main` 的 8 个方法）、233 个启动报告统计的原生方法适配和 339,588 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
 
-将 2,102 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,234 个未解析符号**。接入 `checkStackWalkModes`、`callStackWalk` 和 `fetchStackFrames` 后减少了 3 个未解析符号，补齐完整栈帧数据、Log4j 构造方法、应用 Lambda 保护域和类初始化异常处理后清单保持不变。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
+将 2,103 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,231 个未解析符号**。与接入注解和签名之前的同一组输入相比，恰好移除了 `getRawAnnotations`、`getRawTypeAnnotations` 和 `getGenericSignature0` 三个符号。下表覆盖完整依赖图。
 
 | 缺口 | 符号数 | 来源 |
 | --- | ---: | --- |
 | 调用入口 | 166 | 123 个 `invokevirtual`、14 个 `invokestatic`、1 个 `invokespecial` 和 28 个 `invokedynamic` |
-| 方法 | 1,827 | 1,687 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
+| 方法 | 1,824 | 1,684 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
 | 类解析 | 241 | 原始输入没有提供相应类的定义 |
 
 17 个 ZIP 相关入口中，13 个补上了已有的链接缺口。另四个入口是 `Inflater.setDictionaryBuffer`、`Inflater.getAdler`、`CRC32.updateByteBuffer0` 和 `Adler32.updateByteBuffer`，已由隔离程序直接验证。

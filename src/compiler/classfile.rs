@@ -22,8 +22,19 @@ enum Constant {
     Other,
 }
 
+/// Class-level metadata. Absence is distinct from a present, empty attribute.
+/// Annotation bodies keep their original big-endian constant-pool references.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ClassAttributes {
+    pub annotations: Option<Vec<u8>>,
+    pub type_annotations: Option<Vec<u8>>,
+    pub signature: Option<Vec<u16>>,
+}
+
 #[derive(Debug)]
 pub struct ClassFile {
+    pub(super) attributes: ClassAttributes,
     pub name: String,
     pub super_name: String,
     pub access: u16,
@@ -794,12 +805,34 @@ impl ClassFile {
         let mut enclosing_method = None;
         let mut declared_members = Vec::new();
         let mut record_components = None;
+        let mut attributes = ClassAttributes::default();
         let mut inner_classes_seen = false;
         for _ in 0..reader.u16()? {
             let attribute = text(&constants, reader.u16()?)?;
             let size = reader.u32()? as usize;
             let content = reader.take(size)?;
             match attribute.as_str() {
+                "RuntimeVisibleAnnotations" | "RuntimeVisibleTypeAnnotations" => {
+                    let slot = if attribute == "RuntimeVisibleAnnotations" {
+                        &mut attributes.annotations
+                    } else {
+                        &mut attributes.type_annotations
+                    };
+                    ensure!(slot.is_none(), "Duplicate class {attribute} attribute");
+                    // java.base parses these bytes lazily on the queried Class.
+                    *slot = Some(content.to_vec());
+                }
+                "Signature" => {
+                    ensure!(
+                        size == 2 && attributes.signature.is_none(),
+                        "Invalid or duplicate class Signature"
+                    );
+                    let index = u16::from_be_bytes(content.try_into()?);
+                    let Some(Constant::Utf8(bytes)) = constants.get(index as usize) else {
+                        bail!("Class Signature does not reference UTF8")
+                    };
+                    attributes.signature = Some(modified_utf16(bytes)?);
+                }
                 "EnclosingMethod" => {
                     ensure!(
                         enclosing_class.is_none(),
@@ -1001,6 +1034,7 @@ impl ClassFile {
             enclosing_method,
             declared_members,
             record_components,
+            attributes,
             field_reflection,
             method_reflection,
             pool_bytes,
@@ -1303,6 +1337,55 @@ fn modified_utf16(bytes: &[u8]) -> Result<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn class_attributes_preserve_source_bytes_and_signature_units() -> Result<()> {
+        fn class(attrs: &[(u16, &[u8])]) -> Vec<u8> {
+            let mut b = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65, 0, 10];
+            for s in [
+                b"C".as_slice(),
+                b"java/lang/Object",
+                b"RuntimeVisibleAnnotations",
+                b"RuntimeVisibleTypeAnnotations",
+                b"Signature",
+                b"T\xed\xa0\x80;",
+                b"Lp/Marker;",
+            ] {
+                b.push(1);
+                b.extend((s.len() as u16).to_be_bytes());
+                b.extend(s);
+            }
+            b.extend([7, 0, 1, 7, 0, 2]);
+            for n in [0x21u16, 8, 9, 0, 0, 0, attrs.len() as u16] {
+                b.extend(n.to_be_bytes());
+            }
+            for (kind, data) in attrs {
+                b.extend(kind.to_be_bytes());
+                b.extend((data.len() as u32).to_be_bytes());
+                b.extend(*data);
+            }
+            b
+        }
+        let a = [0, 1, 0, 7, 0, 0];
+        let t = [0, 1, 0x10, 255, 255, 0, 0, 7, 0, 0];
+        let c = ClassFile::parse(&class(&[(4, &t), (3, &a), (5, &[0, 6])]))?;
+        assert_eq!(c.attributes.annotations.as_deref(), Some(&a[..]));
+        assert_eq!(c.attributes.type_annotations.as_deref(), Some(&t[..]));
+        assert_eq!(c.attributes.signature, Some(vec![84, 0xd800, 59]));
+        assert_eq!(
+            ClassFile::parse(&class(&[]))?.attributes,
+            ClassAttributes::default()
+        );
+        let empty = ClassFile::parse(&class(&[(3, &[])]))?;
+        assert_eq!(empty.attributes.annotations, Some(vec![]));
+        for id in [3, 4, 5] {
+            assert!(ClassFile::parse(&class(&[(id, &[0, 6]), (id, &[0, 6])])).is_err());
+        }
+        for bad in [&[0u8][..], &[0, 0], &[0, 8], &[0, 10]] {
+            assert!(ClassFile::parse(&class(&[(5, bad)])).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn field_attributes_preserve_original_slot_and_validate_contents() {
         fn class(attrs: &[(u16, &[u8])]) -> Vec<u8> {

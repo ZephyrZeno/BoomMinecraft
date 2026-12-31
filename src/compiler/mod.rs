@@ -36,6 +36,7 @@ pub mod classfile;
 mod client_arrays;
 mod client_bootstrap;
 mod client_calls;
+mod client_class_attributes;
 mod client_clone;
 mod client_constant_pool;
 mod client_domains;

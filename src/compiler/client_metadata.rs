@@ -828,7 +828,8 @@ pub(super) fn build(
     );
     let handles =
         super::client_handles::build(session, dir, &types, &reflection.sensitive, &handle_methods)?;
-    let reflection = reflection.build(session, dir, &types, &classes, link)?;
+    let reflection =
+        reflection.build(session, dir, &types, &classes, link, &strings.source_layout)?;
     let omitted: Ids = types.omitted_classes.iter().copied().collect();
     for method in &mut methods {
         if omitted.contains(&method.class_id) {

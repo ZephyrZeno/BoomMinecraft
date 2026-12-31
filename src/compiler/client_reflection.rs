@@ -8,8 +8,8 @@ use super::{
     batch_compile::{Symbols, write_unit},
     batch_metadata::{self, PRIMITIVES},
     batch_types::Universe,
-    classfile::{ClassFile, ReflectionMetadata},
-    client_calls, client_constant_pool, client_fields,
+    classfile::{ClassAttributes, ClassFile, ReflectionMetadata},
+    client_calls, client_class_attributes as attributes, client_constant_pool, client_fields,
     client_graph::LinkInputs,
     client_interfaces, client_invoke,
     client_metadata::{self, Group},
@@ -47,6 +47,7 @@ pub(super) fn specs() -> impl Iterator<Item = Spec> {
         .chain(client_fields::SPECS)
         .chain(client_nesting::SPECS)
         .chain([client_interfaces::SPEC])
+        .chain(attributes::SPECS)
         .chain(client_invoke::SPECS)
         .chain(client_constant_pool::SPECS)
 }
@@ -109,6 +110,7 @@ pub(super) struct Sources {
     pub(super) sensitive: BTreeSet<(usize, usize)>,
     pools: client_constant_pool::Sources,
     nesting: client_nesting::Sources,
+    attributes: BTreeMap<usize, ClassAttributes>,
 }
 fn flags(raw: u16, inner: Option<u16>) -> u32 {
     u32::from(raw) | (u32::from(inner.unwrap_or(raw) & !0x20) << 16)
@@ -127,6 +129,9 @@ impl Sources {
             .capture(session.catalog(), session.universe(), id, source)?;
         self.pools.capture(session, id, source)?;
         self.nesting.capture(session.catalog(), id, source);
+        if source.attributes != ClassAttributes::default() {
+            self.attributes.insert(id, source.attributes.clone());
+        }
         ensure!(
             self.access
                 .insert(id, flags(source.access, source.inner_access))
@@ -435,6 +440,7 @@ fn write_index(
     entries: &[Entry],
     targets: &[client_invoke::Target],
     nesting: &client_nesting::Plan,
+    attributes: &attributes::Plan,
 ) -> Result<crate::files::FileDigest> {
     let mut z = ZipWriter::new(Cursor::new(Vec::new()));
     let opt = SimpleFileOptions::default()
@@ -449,6 +455,8 @@ fn write_index(
     serde_json::to_writer(&mut z, h)?;
     z.start_file("nesting.json", opt)?;
     serde_json::to_writer(&mut z, nesting)?;
+    z.start_file("class-attributes.json", opt)?;
+    serde_json::to_writer(&mut z, attributes)?;
     z.start_file("constructors.jsonl", opt)?;
     for e in entries {
         serde_json::to_writer(&mut z, e)?;
@@ -472,6 +480,7 @@ impl Sources {
         types: &batch_metadata::Summary,
         classes: &batch_class_state::Summary,
         link: &LinkInputs,
+        string: &super::batch_literals::StringShape,
     ) -> Result<Group> {
         let c = session.catalog();
         let u = session.universe();
@@ -681,6 +690,7 @@ impl Sources {
         }
         emit(&nesting.source(h.classes, h.capacity, h.object_array, queries)?)?;
         let (interface, rest) = rest.split_first_mut().context("Missing interface native")?;
+        let (attributes, rest) = rest.split_at_mut(attributes::SPECS.len());
         let (invoke, pool) = rest.split_at_mut(client_invoke::SPECS.len());
         emit(&client_interfaces::source(
             c,
@@ -689,16 +699,21 @@ impl Sources {
             h.class_array,
             interface,
         )?)?;
+        let plan = attributes::Plan::new(u.first_array, omitted.clone(), self.attributes, string);
+        emit(&plan.source(h.classes, h.capacity, attributes)?)?;
         emit(&client_invoke::source(session, &h, invoke, &targets)?)?;
         h.pools = self.pools.write(session, &h, &omitted, pool, emit)?;
         interface.assembly_unit = first_service + 1;
+        for m in attributes {
+            m.assembly_unit = first_service + 2;
+        }
         for m in invoke {
-            m.assembly_unit = interface.assembly_unit + 1;
+            m.assembly_unit = first_service + 3;
         }
         for m in pool {
             m.assembly_unit = units.len() - 1;
         }
-        let index = write_index(&dir, &h, &methods, &entries, &targets, &nesting)?;
+        let index = write_index(&dir, &h, &methods, &entries, &targets, &nesting, &plan)?;
         client_metadata::assemble(&dir, index, units)
     }
 }
@@ -712,7 +727,7 @@ pub(super) fn verify(
     group: &Group,
 ) -> Result<()> {
     let units = group.unit_count();
-    ensure!(z.len() == 5, "Unexpected reflection index");
+    ensure!(z.len() == 6, "Unexpected reflection index");
     let h: Header = serde_json::from_reader(z.by_name("header.json")?)?;
     let method_pages = h.method_table.verify(h.classes, defs, refs)?;
     h.field_table.verify(h.classes, h.capacity, defs, refs)?;
@@ -736,7 +751,7 @@ pub(super) fn verify(
         h.rows > 0
             && h.classes < h.capacity
             && h.capacity <= 0x100000
-            && units == 1 + h.rows.div_ceil(PAGE) + method_pages + 1 + 4 + cp_pages
+            && units == 1 + h.rows.div_ceil(PAGE) + method_pages + 1 + 5 + cp_pages
             && h.method_array >= h.classes
             && h.method_array < h.capacity
             && link.defines(&format!("boom_t{}", h.method_array))
@@ -747,12 +762,22 @@ pub(super) fn verify(
     let nesting: client_nesting::Plan = serde_json::from_reader(z.by_name("nesting.json")?)?;
     let unit = 1 + h.rows.div_ceil(PAGE) + method_pages + 1;
     let mut queries = Vec::new();
+    let mut attribute_methods = Vec::new();
     client_calls::rows(z, "methods.jsonl", |m: Method| {
         if m.assembly_unit == unit {
             queries.push(m);
+        } else if m.assembly_unit == unit + 2 {
+            attribute_methods.push(m);
         }
         Ok(())
     })?;
+    let plan: attributes::Plan = serde_json::from_reader(z.by_name("class-attributes.json")?)?;
+    let text = plan.source(h.classes, h.capacity, &attribute_methods)?;
+    ensure!(
+        group.matches_unit(unit + 2, &Symbols::new()?.module(&text).0),
+        "Different class attributes or native bindings"
+    );
+    plan.verify(defs, refs)?;
     let text = nesting.source(h.classes, h.capacity, h.object_array, &queries)?;
     ensure!(
         group.matches_unit(unit, &Symbols::new()?.module(&text).0)
