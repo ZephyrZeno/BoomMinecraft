@@ -273,6 +273,7 @@ pub(super) fn build(
 ) -> Result<Group> {
     let run = run_dispatch(c, calls, ids[10])?;
     let mut body = data(c, types.type_capacity, run, ids)?;
+    body.push_str("CLIENT_INIT_ERRORS EQU 1\n");
     kernels(&mut body, java(c, OBJECT)?, ids[13]);
     body.push_str(&allocation_kernel(
         types.type_capacity,
@@ -358,6 +359,7 @@ pub(super) fn verify(
         "boom_client_reflection_flags",
         "boom_java_class_pool",
         "boom_provider_thread_priority_start",
+        super::client_process::INIT_POOL,
         "boom_trace_pool",
         "boom_provider_thread_registry",
         "boom_runtime_type_map",

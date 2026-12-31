@@ -71,7 +71,9 @@ cargo test --locked --test client_member_init
 
 **逐批复用验证**　对照同一次启动中隐藏类从 34 份增至 35 份、再增至 36 份的三轮依赖图。两次重试均有 263 批依赖，只有第 23 和第 227 批需要重新翻译。原先遇到变化就停止复用，只能直接恢复前 22 批的 11,226 条方法记录。逐批检查后，可直接恢复 261 批、417,619 条方法记录，跳过翻译的包从 48 个增加到 1,511 个。此处统计的是跳过翻译的包，另有一些包可以在翻译后跳过汇编。
 
-用最后两轮的依赖图核对 73,592 个类的来源，重新读取复用包的 COFF 符号，再合入重新翻译的 118 个包和 8 个入口方法。所得依赖阶段的未解析符号集合与完整重建一致。以上为同一组输入的对照结果，尚未测量整次启动节省的时间。
+用最后两轮的依赖图核对 73,592 个类的来源，重新读取复用包的 COFF 符号，再合入重新翻译的 118 个包和 8 个入口方法。所得依赖阶段的未解析符号集合与完整重建一致。
+
+打包版从 36 份定义自动重试至 39 份，三次都直接复用了 261 批，分别有 1,628、1,627 和 1,627 个包跳过汇编（共 1,629 个）。按各轮诊断报告出现的时间及进程结束时间估算，三次重试约为 355、340 和 334 秒。此前从 34 份增加到 36 份的两次重试约为 602 和 588 秒。两组处理的类和执行的初始化路径不同，时间仅供参考。
 
 ### 客户端的原生方法和运行时数据
 
@@ -544,7 +546,22 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 **启动复测**　运行 `dist/launcher/boom.exe play --diagnose-initializers=6`，计时器检查为 `ThreadContextDataInjector` 先后请求了调用者绑定类和服务加载类。启动流程自动重试两次，隐藏类由 34 份增加至 36 份。复用缓存时未再请求隐藏类。独立跟踪观察到 `ContextMapLookup()` 已正常返回，`ReflectionUtil.instantiate` 共六次返回非空对象。
 
-计时器仍未完成初始化。跟踪 `JmxRuntimeInputArgumentsLookup.<clinit>` 偏移 0 处的 `ManagementFactory.getRuntimeMXBean()` 时，发现 `ManagementFactory.<clinit>` 偏移 16 调用 `loadNativeLib`。在 40 层调用栈中，最先返回异常的是 `ClassLoader.loadLibrary`（方法 41623，偏移 71）。从类初始化失败记录取得的异常类型为 `java/lang/UnsatisfiedLinkError`。此时未绑定完整的异常运行时，[汇编异常处理](../native/runtime/unwind.asm)保留了异常原因并返回状态 20。正常无账号启动仍在 `Main.main` 的必填参数检查处停止。
+接入下述异常处理前，计时器未能完成初始化。跟踪 `JmxRuntimeInputArgumentsLookup.<clinit>` 偏移 0 处的 `ManagementFactory.getRuntimeMXBean()` 时，发现 `ManagementFactory.<clinit>` 偏移 16 调用 `loadNativeLib`。在 40 层调用栈中，最先返回异常的是 `ClassLoader.loadLibrary`（方法 41623，偏移 71）。从类初始化失败记录取得的异常类型为 `java/lang/UnsatisfiedLinkError`。此时未绑定完整的异常运行时，[汇编异常处理](../native/runtime/unwind.asm)保留了异常原因并返回状态 20。正常无账号启动仍在 `Main.main` 的必填参数检查处停止。
+
+### 类初始化异常
+
+[客户端入口](../native/kernels/client_entry.asm.inc)在首个 Java 类初始化前绑定[异常处理表](../native/kernels/client_init_errors.asm.inc)。工作线程、未捕获异常处理、线程退出和信号分派都使用同一张只读表，各自保留独立的异常状态。编译器从锁定的 `java.base` 核对两个构造器和同步方法 `Throwable.initCause` 的来源、签名、访问标志、汇编方法体和调用入口。
+
+- 首次初始化失败时，[汇编运行时](../native/providers/normal_exception_initialization.asm.inc)直接传递原有的 `Error` 子类对象。其他 Java 异常交给 `ExceptionInInitializerError(Throwable)`，类状态保留这次失败的原因。
+- 此后每次使用失败的类，运行时都调用 `NoClassDefFoundError()` 创建新对象，再用 `initCause` 关联保留的异常。没有 Java 异常对象的运行时诊断继续报告原始错误。
+
+**验证范围**　517 项库测试和 6 项 x64 集成测试通过。[异常测试](../tests/client_init_errors.rs)使用小型测试堆，覆盖首次异常、重复访问、缺失绑定和运行时诊断。另用已编译的客户端目标文件链接隔离入口，构造两个必然失败的测试类。通过真实 JDK 构造器分别抛出 `UnsatisfiedLinkError` 和 `Throwable`，核对原对象及包装对象的类型与身份。每个类再访问两次，调用 `Throwable.getCause()` 确认两次获得的新异常都指向最初保留的原因。此项测试不加载 JDK 管理库。
+
+**打包复测**　核对进程和工作线程的 COFF 对象，异常处理表位于只读节，包含 13 个指针。信号线程有两处引用，普通工作线程有三处引用。与接入前使用相同的 36 份隐藏类重建，除构建标识与新增的三个回调外，依赖图其余字节完全一致，1,629 个依赖目标文件也都相同。
+
+隔离的计时器检查越过了管理库加载失败处。原有 Java 代码继续进入 `WatchManager`，启动流程自动编入一份调用者绑定类和两份服务类。后两份字节相同，分别来自 `NullConfiguration` 和 `DefaultConfiguration` 的构造路径，保留独立的类身份。此结果只验证原有异常处理路径，管理库功能仍未实现。
+
+在 39 份定义下，首次编译与缓存复测都完成了 `LogUtils` 和 `SwitchBootstraps` 的初始化。计时器检查经 `PatternParser` 构造器进入 `Class.getAnnotation`，停在 `Class.createAnnotationData` 偏移 1 所需的 `Class.getRawAnnotations()[B`（方法 41438）。此原生方法尚无汇编实现。无账号主入口仍在参数校验处停止。
 
 ### 无账号启动诊断
 
@@ -585,9 +602,9 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 ### 客户端链接结果
 
-在 36 份隐藏类定义下，打包版生成了 506,619 个汇编方法体（含 `Main` 的 8 个方法）、230 个启动报告统计的原生方法适配和 339,586 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
+在 39 份隐藏类定义下，打包版生成了 506,625 个汇编方法体（含 `Main` 的 8 个方法）、230 个启动报告统计的原生方法适配和 339,588 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
 
-将 2,102 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,234 个未解析符号**。接入 `checkStackWalkModes`、`callStackWalk` 和 `fetchStackFrames` 后减少了 3 个未解析符号，补齐完整栈帧数据、Log4j 构造方法和应用 Lambda 保护域后清单保持不变。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
+将 2,102 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,234 个未解析符号**。接入 `checkStackWalkModes`、`callStackWalk` 和 `fetchStackFrames` 后减少了 3 个未解析符号，补齐完整栈帧数据、Log4j 构造方法、应用 Lambda 保护域和类初始化异常处理后清单保持不变。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
 
 | 缺口 | 符号数 | 来源 |
 | --- | ---: | --- |

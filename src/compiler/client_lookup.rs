@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn initialization_and_public_default_construction_are_separate_edges() -> Result<()> {
         let mut r = Roots {
-            callbacks: std::array::from_fn(|i| i + 9),
+            callbacks: std::array::from_fn(|i| i + 100),
             ..Roots::default()
         };
         r.enums(

@@ -32,6 +32,11 @@ const VM: &str = "jdk/internal/misc/VM";
 const SIGNAL: &str = "jdk/internal/misc/Signal";
 const ERROR_MODE: &str = super::windows_startup::OWNER;
 const OBJECT: &str = "java/lang/Object";
+const THROWABLE: &str = "java/lang/Throwable";
+const INIT_ERROR: &str = "java/lang/ExceptionInInitializerError";
+const NO_CLASS: &str = "java/lang/NoClassDefFoundError";
+const INIT_CALLBACKS: std::ops::Range<usize> = 50..53;
+pub(super) const INIT_POOL: &str = "boom_client_init_pool";
 pub(super) const GROUP: &str = "process";
 const ENVIRONMENT: &str = "java/lang/ProcessEnvironment";
 const ENV_POOL: &str = "boom_process_environment_block_pool";
@@ -136,7 +141,8 @@ pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
 // Slots 41..45 materialize Unsafe.allocateInstance failures.
 // Slots 45..49 construct the verified client's signer and certificate path.
 // Slot 49 invokes AbstractStackWalker.doStackWalk with a live trace cursor.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 50] = [
+// Slots 50..53 wrap a failed initializer and build a later lookup error.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 53] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -322,6 +328,14 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 50] = [
         0x89,
     ),
     walk::CALLBACK,
+    (INIT_ERROR, "<init>", "(Ljava/lang/Throwable;)V", 1),
+    (NO_CLASS, "<init>", "()V", 1),
+    (
+        THROWABLE,
+        "initCause",
+        "(Ljava/lang/Throwable;)Ljava/lang/Throwable;",
+        0x21,
+    ),
 ];
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {
@@ -536,6 +550,26 @@ fn canonical_main(strings: &batch_literals::Summary) -> Result<usize> {
         Ok(())
     })?;
     selected.context("Missing original main thread name")
+}
+
+fn exception_pool(c: &Catalog, ids: &[usize; CALLBACKS.len()]) -> Result<String> {
+    let [wrap, missing, init_cause] = ids[INIT_CALLBACKS] else {
+        anyhow::bail!("Incomplete initialization exception callbacks")
+    };
+    let mut data = include_str!("../../native/kernels/client_init_errors.asm.inc").to_owned();
+    for (key, id) in [
+        ("THROWABLE", java(c, THROWABLE)?),
+        ("ERROR", java(c, "java/lang/Error")?),
+        ("EIIE", java(c, INIT_ERROR)?),
+        ("NCDF", java(c, NO_CLASS)?),
+        ("WRAP", wrap),
+        ("MISSING", missing),
+        ("INIT_CAUSE", init_cause),
+    ] {
+        data = data.replace(&format!("@{key}@"), &id.to_string());
+    }
+    ensure!(!data.contains('@'), "Unbound exception pool");
+    Ok(data)
 }
 
 fn process_data(
@@ -827,6 +861,7 @@ fn kernels(body: &mut String) {
     // write_unit infers the runtime imports and local procedure exports.
     for kernel in [
         include_str!("../../native/providers/signal_lookup.asm.inc"),
+        include_str!("../../native/providers/normal_exception_initialization.asm.inc"),
         include_str!("../../native/providers/normal_signal_control.asm.inc"),
         include_str!("../../native/providers/windows_startup.asm.inc"),
         include_str!("../../native/providers/normal_thread_priority.asm.inc"),
@@ -875,7 +910,8 @@ pub(super) fn build(
     let (capacity, table) = views(s, frames, &ids[7..9])?;
     let mut body = process_data(s, canonical_main(strings)?, ids)?;
     body.push_str(&access_data(s, types, capacity, lambdas)?);
-    body.push_str("CLIENT_ACCESS_DOMAINS EQU 1\n");
+    body.push_str(&exception_pool(s.catalog(), ids)?);
+    body.push_str("CLIENT_INIT_ERRORS EQU 1\nCLIENT_ACCESS_DOMAINS EQU 1\n");
     kernels(&mut body);
     body.push_str(&client_domains::kernel(s.catalog(), ids)?);
     body.push_str(&super::client_signers::kernel(s, ids)?);
@@ -986,6 +1022,9 @@ pub(super) fn verify(
     for name in [
         "boom_client_thread_pool",
         "boom_client_thread_roots",
+        INIT_POOL,
+        "boom_normal_exception_init_failure",
+        "boom_normal_exception_class_failed",
         "boom_provider_signal_open",
         "boom_provider_signal_close",
         "boom_provider_signal_pool",
@@ -1040,6 +1079,7 @@ pub(super) fn verify(
         .chain(&ids[client_domains::CALLBACK_RANGE])
         .chain(&ids[super::client_signers::CALLBACKS])
         .chain([&ids[walk::CALLBACK_SLOT]])
+        .chain(&ids[INIT_CALLBACKS])
         .map(|id| format!("boom_m{id}"))
         .collect();
     let actual: BTreeSet<_> = refs

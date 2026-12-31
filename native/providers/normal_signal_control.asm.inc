@@ -110,6 +110,10 @@ sig_dispatch PROC PRIVATE FRAME
  mov QWORD PTR [rsp+40],rax
  mov QWORD PTR [rsp+48],rax
  mov QWORD PTR [rsp+56],rax
+IFDEF CLIENT_INIT_ERRORS
+ lea rax,boom_client_init_pool
+ mov QWORD PTR [rsp+56],rax
+ENDIF
  mov rcx,QWORD PTR [rbx+24]
  mov rcx,QWORD PTR [rcx]
  call boom_threads_current
@@ -179,6 +183,10 @@ sig_exit PROC PRIVATE FRAME
  mov QWORD PTR [rsp+72],rax
  mov QWORD PTR [rsp+80],rax
  mov QWORD PTR [rsp+88],rax
+IFDEF CLIENT_INIT_ERRORS
+ lea rax,boom_client_init_pool
+ mov QWORD PTR [rsp+56],rax
+ENDIF
  mov QWORD PTR [rsp+96],rsi
  lock inc QWORD PTR [rbx+192]
  lea rcx,[rsp+32]

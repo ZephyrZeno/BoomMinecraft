@@ -9,6 +9,7 @@ EXTERN boom_client_memory_open:PROC
 EXTERN boom_client_memory_close:PROC
 EXTERN boom_random_access_file_io_drain:PROC
 EXTERN boom_class_ensure32:PROC
+EXTERN boom_client_init_pool:BYTE
 @EARLY_CLASSES@
 EXTERN boom_heap_ptr:QWORD
 EXTERN boom_heap_contains:PROC
@@ -99,6 +100,8 @@ boom_start PROC FRAME
  call boom_client_memory_open
  test eax,eax
  jnz host_error
+ lea rax,boom_client_init_pool
+ mov QWORD PTR [ctx+24],rax
 @EARLY_INIT@
  ; Invoke the original ThreadGroup, AccessControlContext and Thread
  ; constructors before the system initializer asks for currentThread().

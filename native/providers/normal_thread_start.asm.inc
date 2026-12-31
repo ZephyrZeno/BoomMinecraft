@@ -200,6 +200,10 @@ tl_main PROC PRIVATE FRAME
  call boom_threads_current
  cmp rax,QWORD PTR [rbx+40]
  jne tl_main_bad
+IFDEF CLIENT_INIT_ERRORS
+ lea rax,boom_client_init_pool
+ mov QWORD PTR [rbx+120],rax
+ENDIF
  lea rcx,[rbx+96]
  mov rdx,QWORD PTR [rbx+40]
  call boom_provider_thread_priority_start
@@ -254,6 +258,10 @@ tl_uncaught PROC PRIVATE FRAME
  mov QWORD PTR [rsp+40],rax
  mov QWORD PTR [rsp+48],rax
  mov QWORD PTR [rsp+56],rax
+IFDEF CLIENT_INIT_ERRORS
+ lea rax,boom_client_init_pool
+ mov QWORD PTR [rsp+56],rax
+ENDIF
  lea rcx,[rsp+32]
  mov rdx,QWORD PTR [rbx+112]
  mov r8,rdi
@@ -313,6 +321,10 @@ tl_exit PROC PRIVATE FRAME
  mov QWORD PTR [rsp+72],rax
  mov QWORD PTR [rsp+80],rax
  mov QWORD PTR [rsp+88],rax
+IFDEF CLIENT_INIT_ERRORS
+ lea rax,boom_client_init_pool
+ mov QWORD PTR [rsp+56],rax
+ENDIF
  mov DWORD PTR [rsp+128],0
  mov rax,QWORD PTR [rbx+40]
  mov QWORD PTR [rsp+96],rax
