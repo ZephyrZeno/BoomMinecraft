@@ -6,12 +6,14 @@ use super::{
     batch_class_bootstrap::Method,
     batch_compile::{Symbols, write_unit},
     batch_frames, batch_metadata,
+    batch_types::Universe,
     client_bootstrap::native_declaration,
     client_graph::{self, LinkInputs},
     client_metadata::{self, Group},
     client_methods,
     client_process::java,
     client_reflection::{Spec, member, offset, words},
+    client_services::{self, LOADERS},
     original_replay::ReplaySession,
     symbolic::JavaType,
 };
@@ -197,14 +199,12 @@ fn tables(c: &Catalog, sensitive: &BTreeSet<(usize, usize)>) -> Result<(Vec<u32>
     let mut selectors = vec![u32::MAX; c.methods];
     let mut virtuals = Vec::new();
     let mut packages = BTreeMap::new();
-    let mut loaders = BTreeMap::new();
     for node in &c.nodes {
         let key = &node.key;
         let pkg = key.name.rsplit_once('/').map_or("", |p| p.0);
         let next = packages.len() as u32;
         let package = *packages.entry((&key.loader, pkg)).or_insert(next);
-        let next = loaders.len() as u32;
-        let loader = *loaders.entry(&key.loader).or_insert(next);
+        let loader = client_services::slot(&key.loader).context("Unknown method handle loader")?;
         let first = node.method_ids.first().copied().unwrap_or(0);
         ensure!(
             node.methods.len() == node.method_ids.len()
@@ -267,6 +267,80 @@ const LINKERS: [(u32, &str, u16); 5] = [
     (4, "linkToInterface", 0x188),
     (6, "invokeBasic", 0x190),
 ];
+
+// A descriptor is shared across loaders only if each name resolves to the
+// same nominal ID. Use the IR catalog's package ownership and delegation
+// rules. Hidden classes and omitted types have no name-based binding.
+fn loader_masks(
+    c: &Catalog,
+    u: &Universe,
+    capacity: usize,
+    omitted: impl Iterator<Item = usize>,
+) -> Result<Vec<u8>> {
+    let first_primitive = c.nodes.len() + u.arrays.len();
+    ensure!(
+        capacity == first_primitive + batch_metadata::PRIMITIVES.len()
+            && capacity <= 0x100000
+            && LOADERS.len() <= 8,
+        "Invalid loader mask domain"
+    );
+    let all = ((1u16 << LOADERS.len()) - 1) as u8;
+    let mut masks = vec![0u8; capacity];
+    masks[first_primitive..].fill(all);
+    let mut absent = vec![false; first_primitive];
+    for id in omitted {
+        ensure!(
+            id < first_primitive && !absent[id],
+            "Invalid omitted loader type"
+        );
+        absent[id] = true;
+    }
+    for node in &c.nodes {
+        if absent[node.id]
+            || node.origin.generated.is_some()
+            || node.access & 0x8000 != 0
+            || node.hierarchy_error.is_some()
+        {
+            continue;
+        }
+        for (i, loader) in LOADERS.iter().enumerate() {
+            if c.find(loader, &node.key.name) == Some(node.id) {
+                masks[node.id] |= 1 << i;
+            }
+        }
+    }
+    // Array identity follows the leaf class at every rank. Primitive
+    // arrays, primitive arguments and void results impose no constraint.
+    for (i, a) in u.arrays.iter().enumerate() {
+        ensure!(a.id == c.nodes.len() + i, "Reordered loader array types");
+        if absent[a.id] {
+            continue;
+        }
+        let JavaType::Array { element, .. } = JavaType::field(&a.descriptor)? else {
+            anyhow::bail!("Expected an array in loader table");
+        };
+        masks[a.id] = if let JavaType::Object(name) = element.as_ref() {
+            c.find(&a.defining_loader, name)
+                .filter(|&id| c.nodes[id].key.loader == a.defining_loader)
+                .map_or(0, |id| masks[id])
+        } else {
+            ensure!(
+                a.defining_loader == "bootstrap",
+                "Invalid primitive array owner"
+            );
+            all
+        };
+    }
+    Ok(masks)
+}
+
+fn emit_loader_masks(text: &mut String, masks: &[u8]) -> Result<()> {
+    text.push_str(".const\nmh_loader_masks LABEL BYTE\n");
+    for run in masks.chunk_by(|a, b| a == b) {
+        writeln!(text, " BYTE {} DUP({})", run.len(), run[0])?;
+    }
+    Ok(())
+}
 
 // The ordinal space and both identities are local to this executable.
 // Exclude unresolved hierarchies, including arrays whose component is absent.
@@ -370,14 +444,17 @@ fn kernel(
     for ((_, name, access), id) in LINKERS.into_iter().zip(&mut decls) {
         *id = member(c, HANDLE, name, ERASED, access)?.1;
     }
+    let omitted = types
+        .omitted_classes
+        .iter()
+        .chain(&types.omitted_arrays)
+        .copied();
+    let masks = loader_masks(c, session.universe(), types.type_capacity, omitted.clone())?;
+    emit_loader_masks(&mut text, &masks)?;
     signature_pool(
         &mut text,
         types.type_capacity,
-        types
-            .omitted_classes
-            .iter()
-            .chain(&types.omitted_arrays)
-            .copied(),
+        omitted,
         [java(c, "java/lang/Object")?, mn, java(c, ENTRY_POINT)?],
         &decls,
     )?;
@@ -386,6 +463,7 @@ fn kernel(
     ));
     let mut code = include_str!("../../native/kernels/client_handles.asm.inc").to_owned();
     for (tag, id) in [
+        ("LOADER_COUNT", LOADERS.len()),
         ("CLASSES", c.nodes.len()),
         ("METHODS", c.methods),
         ("CAPACITY", types.type_capacity),
@@ -600,6 +678,79 @@ mod tests {
     }
 
     #[test]
+    fn loader_constraints_follow_nominal_lookup_for_classes_and_arrays() -> Result<()> {
+        fn header(id: usize, name: &str, parent: &str, loader: &str) -> Header {
+            Header {
+                schema: 1,
+                class_id: id,
+                origin: crate::bytecode::ClassOrigin {
+                    loader: loader.into(),
+                    binary_name: name.replace('/', "."),
+                    source_id: "fixture".into(),
+                    jar_entry: format!("{name}.class"),
+                    java_class_major: 65,
+                    sha256: "a".repeat(64),
+                    generated: None,
+                },
+                name: name.into(),
+                access: 1,
+                superclass: parent.into(),
+                interfaces: vec![],
+                fields: vec![],
+                nest_host: None,
+                nest_members: None,
+                methods: vec![],
+                diagnostic: None,
+                constants: Default::default(),
+            }
+        }
+        let [boot, platform, app] = LOADERS;
+        let mut catalog = Catalog::new(vec![
+            header(0, "java/lang/Object", "", boot),
+            header(1, "a/Local", "java/lang/Object", app),
+            header(2, "p/Shared", "java/lang/Object", platform),
+            header(3, "p/Shared", "java/lang/Object", app),
+            header(4, "a/Missing", "a/NoParent", app),
+        ])?;
+        catalog
+            .type_mentions
+            .push((app.into(), "[[Lp/Shared;".into()));
+        let u = Universe::new(&catalog)?;
+        let capacity = catalog.nodes.len() + u.arrays.len() + batch_metadata::PRIMITIVES.len();
+        let masks = loader_masks(&catalog, &u, capacity, [4].into_iter())?;
+        assert_eq!(&masks[..5], &[7, 4, 6, 0, 0]);
+        assert_eq!(&masks[capacity - 9..], &[7; 9]);
+        let array = |name: &str| {
+            u.array_id(&catalog, app, &JavaType::field(name).unwrap())
+                .unwrap()
+        };
+        for (name, bits) in [
+            ("[I", 7),
+            ("[La/Local;", 4),
+            ("[Lp/Shared;", 6),
+            ("[[Lp/Shared;", 6),
+            ("[La/Missing;", 0),
+        ] {
+            assert_eq!(masks[array(name)], bits);
+        }
+        let duplicate = u
+            .arrays
+            .iter()
+            .find(|a| a.descriptor == "[Lp/Shared;" && a.defining_loader == app)
+            .unwrap();
+        assert_eq!(masks[duplicate.id], 0);
+        let skip = array("[[Lp/Shared;");
+        assert_eq!(
+            loader_masks(&catalog, &u, capacity, [skip].into_iter())?[skip],
+            0
+        );
+        for bad in [vec![4, 4], vec![capacity - 1], vec![capacity]] {
+            assert!(loader_masks(&catalog, &u, capacity, bad.into_iter()).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn signature_keys_preserve_source_ids_and_omit_unavailable_types() -> Result<()> {
         let mut text = String::new();
         let ids = [47, 48, 49, 50, 46];
@@ -616,6 +767,108 @@ mod tests {
                 signature_pool(&mut String::new(), 17, [bad].into_iter(), [0, 1, 5], &ids).is_err()
             );
         }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn assembled_loader_check_requires_both_loaders_for_every_type() -> Result<()> {
+        use std::os::windows::process::CommandExt;
+        let source = include_str!("../../native/kernels/client_handles.asm.inc");
+        let start = source
+            .find("mh_loader_match PROC")
+            .context("Missing loader check")?;
+        let end = "mh_loader_match ENDP";
+        let routine = source[start..]
+            .split_once(end)
+            .context("Unterminated loader check")?
+            .0;
+        let mut asm = String::new();
+        emit_loader_masks(&mut asm, &[7, 6, 4, 0])?;
+        writeln!(
+            asm,
+            ".code\n{}{end}",
+            routine
+                .replace("@LOADER_COUNT@", "3")
+                .replace("@CAPACITY@", "4")
+        )?;
+        asm.push_str(
+            ".data\nkey_data DWORD 279 DUP(0)\n.code\nboom_check_loaders PROC\n sub rsp,40\n",
+        );
+        // Result or field, argument count, final argument, caller, holder, expected.
+        let cases = [
+            (0, 0, 0, 2, 0, 1),
+            (1, 0, 0, 0, 2, 0),
+            (2, 0, 0, 1, 2, 0),
+            (0, 1, 1, 2, 1, 1),
+            (0, 1, 2, 2, 1, 0),
+            (0, 255, 0, 0, 2, 1),
+            (0, 255, 1, 0, 2, 0),
+            (3, 0, 0, 0, 1, 0),
+            (0, 1, 4, 0, 2, 0),
+            (4, 0, 0, 2, 1, 0),
+            (0, 256, 0, 0, 2, 0),
+            (0, 0, 0, 3, 1, 0),
+            (0, 0, 0, 1, 3, 0),
+        ];
+        for (i, (result, count, last, caller, holder, expected)) in cases.into_iter().enumerate() {
+            writeln!(
+                asm,
+                " mov DWORD PTR [key_data],{result}\n mov DWORD PTR [key_data+4],{count}"
+            )?;
+            if (1..=255).contains(&count) {
+                writeln!(
+                    asm,
+                    " mov DWORD PTR [key_data+{}],{last}",
+                    96 + 4 * (count - 1)
+                )?;
+            }
+            writeln!(
+                asm,
+                " mov ecx,{caller}\n mov edx,{holder}\n lea r8,key_data\n call mh_loader_match\n cmp eax,{expected}\n mov eax,{}\n jne finish_check",
+                i + 1
+            )?;
+            if (1..=255).contains(&count) {
+                writeln!(asm, " mov DWORD PTR [key_data+{}],0", 96 + 4 * (count - 1))?;
+            }
+        }
+        asm.push_str(" xor eax,eax\nfinish_check:\n add rsp,40\n ret\nboom_check_loaders ENDP\n");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("loaders.asm");
+        let unit = write_unit(&Symbols::new()?, &path, 0, &asm, true)?;
+        ensure!(
+            unit.object.is_some(),
+            "{}",
+            fs::read_to_string(path.with_extension("assembler.log"))?
+        );
+        let link = crate::tools::msvc_command("link.exe")?
+            .creation_flags(0x08000000)
+            .current_dir(dir.path())
+            .env_remove("LINK")
+            .env_remove("_LINK_")
+            .args([
+                "/NOLOGO",
+                "/NODEFAULTLIB",
+                "/MACHINE:X64",
+                "/SUBSYSTEM:CONSOLE",
+                "/ENTRY:boom_check_loaders",
+                "/OUT:loaders.exe",
+                "loaders.obj",
+            ])
+            .output()?;
+        ensure!(
+            link.status.success(),
+            "{}",
+            String::from_utf8_lossy(&link.stdout)
+        );
+        let check = std::process::Command::new(dir.path().join("loaders.exe"))
+            .creation_flags(0x08000000)
+            .output()?;
+        assert_eq!(
+            check.status.code(),
+            Some(0),
+            "loader constraint case failed"
+        );
         Ok(())
     }
 
@@ -660,6 +913,7 @@ mod tests {
                 " QWORD OFFSET boom_class{i},OFFSET boom_layout{i},OFFSET boom_m{i}"
             )?;
         }
+        emit_loader_masks(&mut asm, &[7; 128])?;
         signature_pool(
             &mut asm,
             128,

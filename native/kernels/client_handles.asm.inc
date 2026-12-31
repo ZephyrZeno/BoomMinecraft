@@ -102,6 +102,43 @@ mh_different:
  ret
 mh_match ENDP
 
+; ECX caller loader, EDX declaring loader, R8 key (one field type or
+; result, count and parameter IDs). Each mask bit means the named type
+; resolves to this exact nominal ID from that built-in loader.
+mh_loader_match PROC PRIVATE
+ cmp ecx,@LOADER_COUNT@
+ jae ml_reject
+ cmp edx,@LOADER_COUNT@
+ jae ml_reject
+ xor r10d,r10d
+ bts r10d,ecx
+ bts r10d,edx
+ lea r11,mh_loader_masks
+ mov r9d,DWORD PTR [r8+4]
+ cmp r9d,255
+ ja ml_reject
+ mov eax,DWORD PTR [r8]
+ xor ecx,ecx
+ml_type:
+ cmp eax,@CAPACITY@
+ jae ml_reject
+ movzx edx,BYTE PTR [r11+rax]
+ and edx,r10d
+ cmp edx,r10d
+ jne ml_reject
+ cmp ecx,r9d
+ je ml_accept
+ mov eax,DWORD PTR [r8+rcx*4+96]
+ inc ecx
+ jmp ml_type
+ml_reject:
+ xor eax,eax
+ ret
+ml_accept:
+ mov eax,1
+ ret
+mh_loader_match ENDP
+
 ; RCX Context32, RDX argv. Register publication has released its lock.
 ; Locals 48 operation, 52 flags, 56 symbolic owner, 60 caller, 64 key,
 ; 96 row end, 104 method ID, 108 canonical flags, 112 selector,
@@ -218,6 +255,7 @@ mh_signature:
  cmp eax,@CAPACITY@
  jae mh_bad
  mov DWORD PTR [rsp+64],eax
+ mov DWORD PTR [rsp+68],0
  jmp mh_name
 mh_method_type:
  mov r8d,@TYPE@
@@ -384,14 +422,25 @@ mh_scan:
  add r13,rax
  jmp mh_scan
 mh_parent:
- ; No guessed defaults or inherited interface targets.
+ ; Static interface methods are never inherited. Once the class chain
+ ; (or the named interface itself) is exhausted, neither a missing method
+ ; nor an inherited instance method can satisfy speculative REF_invokeStatic.
+ ; Non-speculative calls still need the exact Java linkage error.
  test DWORD PTR [r12+4],200h
- jnz mh_unsupported
+ jnz mh_interface_tail
  mov r14d,DWORD PTR [r12]
  cmp r14d,-1
  jne mh_owner
  cmp DWORD PTR [rsp+144],0
+ je mh_no_method
+mh_interface_tail:
+ cmp BYTE PTR [rsp+55],6
  jne mh_unsupported
+ cmp DWORD PTR [rsp+48],0
+ jne mh_unsupported
+ cmp DWORD PTR [rsi+24],1
+ jne mh_unsupported
+mh_no_method:
  mov r15d,2
  jmp mh_lookup_error
 mh_field_scan:
@@ -473,13 +522,17 @@ mh_protected:
  mov eax,DWORD PTR [rdx+rax]
  jmp mh_protected
 mh_loader:
- ; MethodType contains actual Class objects. Without the trusted lookup
- ; mode a second loader also needs a separate loader constraint check.
+ ; Keep the JDK lookup mode and access checks separate from type identity.
  test DWORD PTR [rsi+16],20h
  jnz mh_kind
- mov eax,DWORD PTR [rcx+28]
- cmp eax,DWORD PTR [r12+28]
- jne mh_unsupported
+ mov ecx,DWORD PTR [rcx+28]
+ mov edx,DWORD PTR [r12+28]
+ cmp ecx,edx
+ je mh_kind
+ lea r8,[rsp+64]
+ call mh_loader_match
+ test eax,eax
+ jz mh_unsupported
 mh_kind:
  test DWORD PTR [rsp+52],040000h
  jnz mh_field_kind

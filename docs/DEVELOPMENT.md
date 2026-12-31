@@ -40,7 +40,7 @@ cargo test --locked --lib
 - 跨版本构建或中断重试时，编译器先重新生成并汇编，再尝试用硬链接共享相同文件。比较目标文件时仅允许时间戳和 CodeView 输出路径里的随机目录及文件后缀不同。共享失败会保留新文件。中断的构建不能作为成功回执。
 - LWJGL 的 OpenGL 入口和涉及图形上下文的 GLFW 方法保留原始类名、签名与摘要，等待汇编 Vulkan 适配。它们不会作为图形实现加入这些目标文件。
 
-1.21.1 的无账号启动编译包含 `Main` 的 8 个方法、JDK 的三个启动阶段、按名称查找的类、37 个运行时回调、枚举方法、401 个 JDK 方法句柄入口、1,175 个变量句柄相关方法、内置类加载器入口和服务实现。本次缓存另含八份本机捕获的 [JDK 隐藏类](#jdk-运行时生成的隐藏类)。编译器处理了 244 批依赖，进行了 38 轮分派检查。1,610 个依赖目标文件连同入口类共包含 506,045 个方法体，其中原版客户端 JAR（含入口类）占 68,206 个，JDK 原始类占 149,418 个，第三方库占 200,357 个，生成的 Lambda 类占 88,048 个，八份隐藏类占 16 个。空缓存的统计会随实际请求变化。
+1.21.1 的无账号启动编译包含 `Main` 的 8 个方法、JDK 的三个启动阶段、按名称查找的类、37 个运行时回调、枚举方法、401 个 JDK 方法句柄入口、16 个绑定方法句柄工厂、1,175 个变量句柄相关方法、内置类加载器入口和服务实现。本次缓存另含八份本机捕获的 [JDK 隐藏类](#jdk-运行时生成的隐藏类)。编译器处理了 246 批依赖，进行了 39 轮分派检查。1,612 个依赖目标文件连同入口类共包含 506,075 个方法体，其中原版客户端 JAR（含入口类）占 68,206 个，JDK 原始类占 149,448 个，第三方库占 200,357 个，生成的 Lambda 类占 88,048 个，八份隐藏类占 16 个。空缓存的统计会随实际请求变化。
 
 原版客户端 JAR 的 8,269 个类共有 71,190 个带字节码的方法。此次启动编译覆盖其中 95.81% 的方法和 98.42% 的字节码（3,135,762 / 3,186,167 字节）。剩余 2,984 个方法没有被此次依赖分析选中，分布在 1,823 个类中。这两项覆盖率无法推算可玩进度。
 
@@ -166,13 +166,19 @@ Windows 路径服务支持路径规范化、驱动器目录和只读文件查询
 
 `MethodHandleNatives.registerNatives` 核对声明和栈帧后，发布 `resolve`、`getMemberVMInfo` 和三个字段查询入口。普通方法按声明类、方法名、参数和返回类型匹配，再检查访问权限和调用种类。编译器为 88,568 个类和 700,764 个方法位置生成辅助表，索引只在当前映像内有效。
 
+跨加载器解析时，[汇编内核](../native/kernels/client_handles.asm.inc)先检查成员权限，再按 `Lookup` 的访问模式决定是否需要核对签名。对于需要核对的调用，声明方和调用方必须把每个参数、返回值或字段类型解析到同一个类型编号。编译器按包归属和加载器委派规则生成只读表。引用数组沿用最内层元素类型的约束，基本类型及其数组可由三个内置加载器共用。缺少定义或无法按名称定位的类型不会通过这项检查。根据类名索引独立计算的 180,223 字节访问表与汇编目标文件中的只读表逐字节相同。
+
 `MethodHandle` 的 `linkToStatic`、`linkToSpecial`、`linkToVirtual`、`linkToInterface` 和 `invokeBasic` 使用调用方提供的实际 `MethodType`。汇编代码检查接收者、尾参数和 JVM 参数槽数，把普通引用归为 `Object`，把布尔及窄整数归为 `int`，为 `linkTo*` 保留末尾的 `MemberName`。同一映像中，操作与规范化签名相同的请求共享一个 `ResolvedMethodName`。最多保存 4,096 组签名，查询时重新核对对象身份。
+
+`resolveOrNull` 试探静态方法时，如果已经查完类继承链，或查完指定的接口，仍然没有匹配项，解析器可以返回空值。接口的静态方法不会被继承。要求抛出具体链接异常的调用仍保留原有检查。
 
 隔离测试通过 JDK 的 `MethodType` 工厂和 `MemberName` 构造器创建输入，检查 20 次成功解析、7 组错误条件和 40 次查询。另测了 254 与 255 个参数槽的边界、错误接收者、缺少尾参数及未支持的 `linkToNative`。解析成功后仍需完成实际分派，待适配的签名多态调用见[客户端链接结果](#客户端链接结果)。构造器、直接请求的 `findSpecial` 和继承的接口方法也待适配。
 
 #### 方法句柄的汇编调用
 
 BoomAOT 从调用方的原始常量池读取方法名和实际签名，核对 JDK 声明、访问标志及调用指令。除已经捕获的隐藏类外，编译器还从锁定的 `java.base` 中选取 `DirectMethodHandle$Holder`、`DelegatingMethodHandle$Holder`、`Invokers$Holder` 和 `LambdaForm$Holder` 的静态方法。这四个类提供的方法可能通过 `LambdaForm.vmentry` 调用。编译器提前汇编了 401 个静态方法，运行时只选择符合当前签名的目标。提前编译不会触发类初始化。
+
+`ClassSpecializer` 还会按名称和签名查找 `BoundMethodHandle$Species_*` 的 `make` 方法。[编译器](../src/compiler/client_lookup.rs)只扫描锁定的 `java.base` 中直接继承 `BoundMethodHandle` 的原始类，根据后缀中的 `L`、`I`、`J`、`F`、`D` 还原参数类型，并检查静态标志、返回类型和字节码。符合条件的工厂加入依赖分析，构造器通过工厂中的 `invokespecial` 调用自动收录。本次核对了 16 个工厂及对应构造器的字节码摘要，16 个工厂均有可调用的静态目标。
 
 - `invokeExact` 逐个核对返回类型和参数的类对象。隔离测试分别改变了返回类型、一个引用参数的类型和参数个数，三次均得到真实的 `WrongMethodTypeException`。
 - `invokeBasic` 检查 JDK 归一化后的签名。它与 `invokeExact` 都会核对实际 `LambdaForm` 的参数个数，再读取其入口。
@@ -182,7 +188,7 @@ BoomAOT 从调用方的原始常量池读取方法名和实际签名，核对 JD
 
 [汇编运行内核](../native/kernels/client_poly.asm.inc)按声明类查找解析时发布的 `ResolvedMethodName` 对象。方法编号、调用种类和签名都匹配，才会通过只读表调用已经编译的 Java 方法入口。未编译目标仍会停止。
 
-本次对照 115 个调用类的原始常量池，核对了方法句柄和变量句柄调用。406 个方法句柄入口包括 66 个 `invokeExact`、166 个 `invokeBasic`、8 个 `invoke`、118 个 `linkToStatic`、45 个 `linkToSpecial`、2 个 `linkToVirtual` 和 1 个 `linkToInterface`。逐页检查了 86 页 COFF 数据、205,799 个候选目标和 347,210 处重定位。其中 25,791 个候选目标复用分派表，实际调用时仍要匹配已解析的对象。
+此前对照 115 个调用类的原始常量池，核对了方法句柄和变量句柄调用。406 个方法句柄入口包括 66 个 `invokeExact`、166 个 `invokeBasic`、8 个 `invoke`、118 个 `linkToStatic`、45 个 `linkToSpecial`、2 个 `linkToVirtual` 和 1 个 `linkToInterface`。本次逐页检查了 86 页 COFF 数据、205,814 个候选目标和 347,225 处重定位。其中 25,791 个候选目标复用分派表，实际调用时仍要匹配已解析的对象。
 
 隔离测试让 `String` 和 `Integer` 通过同一份 `Object.toString` 和 `Comparable.compareTo` 声明调用各自的实现，并用 `ArrayDeque` 验证三次写入和按序读出。另一组测试在同一个 `invoke` 调用点切换原样返回参数的句柄和返回字符串的句柄，检查类型转换、空值以及调用后原始句柄的身份。传入错误数量的参数时，JDK 的 `asType` 抛出 `WrongMethodTypeException`，捕获异常后可继续调用原句柄。
 
@@ -251,9 +257,9 @@ JDK 21 会在运行中为方法句柄生成新的类。当前支持 `InvokerByte
 
 两次从 `ezz.<clinit>` 进入的隔离运行均越过了 `Random` 私有字段 `seed` 的查询。另一次隔离测试执行了原始 `Random.<clinit>`，核对它保存的 `seedOffset` 与反射字段副本取得的偏移一致。使用 5 个种子分别调用 32 次 `nextInt()`，160 个返回值和每组前后的 `AtomicLong` 状态均与按原始类常量算出的结果一致。
 
-日志初始化仍未完成。`SLF4JServiceProvider.initialize()` 在偏移 1 创建 `Log4jMarkerFactory`，触发了 Log4j 的属性加载。逐层记录异常返回前的汇编栈帧后，定位到 `ServiceLoaderUtil.callServiceLoader` 在偏移 21 调用 `Lookup.findStatic`，查找 `ServiceLoader.load(Class, ClassLoader)`。
+从 `ezz.<clinit>` 开始的隔离测试在初始化日志服务时，执行到 `ServiceLoaderUtil.callServiceLoader` 偏移 21。调用方 `PropertiesUtil$Environment` 由应用加载器定义，目标 `ServiceLoader.load(Class, ClassLoader)` 由引导加载器定义。两边都能解析到相同的参数类型和返回类型。隔离复测还检查了另一个公开重载、缺少的调用方适配方法、包内可见重载和私有字段的访问限制。
 
-目标方法 66198 已汇编。隔离观察确认 `MethodHandleNatives.resolve` 找到了匹配的公开静态方法，但调用方 `PropertiesUtil$Environment` 属于应用加载器，声明类属于引导加载器。两个参数类型和返回类型在当前名称索引中都只有一个定义，均由引导加载器提供。当前汇编实现尚未核对跨加载器的签名类型约束，在此返回诊断码 20。常规无账号启动仍在更早的参数检查处停止。
+`Lookup.findStatic` 绑定调用方时，汇编分派表已能选中并调用 `BoundMethodHandle$Species_LL.make`。工厂执行到偏移 8 时调用构造器，JDK 随后为 `LambdaForm` 生成新的隐藏类。三次隔离运行在 `ClassLoader.defineClass0` 停下，记录的 54 层调用栈一致，生成的 825 字节 `LambdaForm$MH` 类文件也逐字节相同。这个类的 `invoke` 读取 `argL1` 和 `argL0`，再调用 `MethodHandle.invokeBasic`。当前映像尚未收录这份定义，工厂没有成功返回，日志初始化仍未完成。常规无账号启动停在更早的[必填参数检查](#原版客户端入口)。
 
 ### Lambda 工厂与回调
 
@@ -291,7 +297,7 @@ BoomAOT 按原始类加载器和常量池索引解析标准 `LambdaMetafactory.m
 
 ### 客户端链接结果
 
-2,079 个目标文件与汇编运行时及 Windows 导入库一起进行无入口链接检查，剩余 2,254 个未解析符号。其中仍包含 `ClassLoader.defineClass0`。当前仅在诊断入口处理上述两种隐藏类请求。
+2,081 个目标文件与汇编运行时及 Windows 导入库一起进行无入口链接检查，剩余 2,254 个未解析符号。其中仍包含 `ClassLoader.defineClass0`。当前仅在诊断入口处理上述两种隐藏类请求。
 
 | 缺口 | 符号数 | 来源 |
 | --- | ---: | --- |
@@ -301,7 +307,7 @@ BoomAOT 按原始类加载器和常量池索引解析标准 `LambdaMetafactory.m
 
 17 个 ZIP 相关入口中，13 个补上了已有的链接缺口。另四个入口是 `Inflater.setDictionaryBuffer`、`Inflater.getAdler`、`CRC32.updateByteBuffer0` 和 `Adler32.updateByteBuffer`，已由隔离程序直接验证。
 
-剩余 138 个签名多态调用包括 2 个 `VarHandle`、122 个 `invokeBasic`、11 个 `linkToSpecial` 和 3 个 `linkToStatic`。本次新增的直接方法句柄带来一个已适配的 `linkToStatic` 调用点，并补齐了一个已有的 `invokeBasic` 调用点。
+剩余 138 个签名多态调用包括 2 个 `VarHandle`、122 个 `invokeBasic`、11 个 `linkToSpecial` 和 3 个 `linkToStatic`。此前加入的直接方法句柄带来一个已适配的 `linkToStatic` 调用点，并补齐了一个已有的 `invokeBasic` 调用点。
 
 等待 Vulkan 适配的方法包括两个 OpenGL 调试回调接口的类初始化方法。它们仍保留外部引用，不会回退到 OpenGL。
 
@@ -317,7 +323,7 @@ BoomAOT 按原始类加载器和常量池索引解析标准 `LambdaMetafactory.m
 
 首次编译、复用缓存和打包版的无账号诊断停在同一位置。每次都有两个后台线程进入原始 `run()`。引用处理线程进入一次待处理引用等待，终结器使用 `NativeReferenceQueue`，进入一次 `Object.wait`。本次没有观察到 `Unsafe.park` 等待。
 
-诊断结束时，两个线程各收到并处理一次停止请求，均执行了 `Thread.exit` 并完成回收。信号分发线程已解绑，主线程完成了注册表清理。打包版启动器复用缓存前后，入口回执及代码目录共 6,275 个文件的摘要和修改时间保持不变。完整应用仍有未解析的符号。此次诊断尚未显示主菜单、执行 Vulkan 游戏绘制或创建世界，也未测量游戏内多核性能。
+诊断结束时，两个线程各收到并处理一次停止请求，均执行了 `Thread.exit` 并完成回收。信号分发线程已解绑，主线程完成了注册表清理。打包版启动器复用缓存前后，入口回执及代码目录共 6,281 个文件的摘要和修改时间保持不变。完整应用仍有未解析的符号。此次诊断尚未显示主菜单、执行 Vulkan 游戏绘制或创建世界，也未测量游戏内多核性能。
 
 ### 服务端按需编译
 

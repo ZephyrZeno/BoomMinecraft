@@ -42,6 +42,7 @@ pub(super) struct Roots {
     pub enum_values: Ids,
     pub hidden_methods: Ids,
     pub holder_methods: Ids,
+    pub species_factories: Ids,
     pub variable_methods: Ids,
     #[serde(
         serialize_with = "write_callbacks",
@@ -63,6 +64,7 @@ impl Default for Roots {
             enum_values: Ids::new(),
             hidden_methods: Ids::new(),
             holder_methods: Ids::new(),
+            species_factories: Ids::new(),
             variable_methods: Ids::new(),
             callbacks: [0; client_process::CALLBACKS.len()],
         }
@@ -171,6 +173,11 @@ impl Roots {
                         }
                     }
                 }
+                if h.origin.source_id == "jdk:java.base"
+                    && h.superclass == "java/lang/invoke/BoundMethodHandle"
+                {
+                    result.species_factory(&h.name, &h.methods)?;
+                }
                 if let Some(i) = EARLY.iter().position(|&name| h.name == name) {
                     ensure!(
                         h.origin.source_id == "jdk:java.base"
@@ -202,6 +209,38 @@ impl Roots {
             ensure!(distinct.insert(*id), "Duplicate bootstrap thread callback");
         }
         Ok(result)
+    }
+
+    // ClassSpecializer links these JDK factories by MethodType. Retain the
+    // original bytecode and let the regular graph discover each constructor.
+    fn species_factory(&mut self, owner: &str, methods: &[MethodHeader]) -> Result<()> {
+        let Some(shape) = owner.strip_prefix("java/lang/invoke/BoundMethodHandle$Species_") else {
+            return Ok(());
+        };
+        ensure!(!shape.is_empty(), "Missing bound handle species");
+        let mut desc = String::from("(Ljava/lang/invoke/MethodType;Ljava/lang/invoke/LambdaForm;");
+        for kind in shape.bytes() {
+            match kind {
+                b'L' => desc.push_str("Ljava/lang/Object;"),
+                b'I' | b'J' | b'F' | b'D' => desc.push(char::from(kind)),
+                _ => anyhow::bail!("Invalid bound handle species {owner}"),
+            }
+        }
+        desc.push_str(")Ljava/lang/invoke/BoundMethodHandle;");
+        let mut found = methods
+            .iter()
+            .filter(|m| m.name == "make" && m.descriptor == desc);
+        let method = found
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("Missing factory for {owner}"))?;
+        ensure!(
+            found.next().is_none()
+                && method.access & 0x508 == 8
+                && method.code_sha256.is_some()
+                && self.species_factories.insert(method.id),
+            "Invalid bound handle factory for {owner}"
+        );
+        Ok(())
     }
 
     fn enums(&mut self, owner: &str, methods: &[MethodHeader]) -> Result<()> {
@@ -300,6 +339,14 @@ impl Roots {
                     .filter(|id| seen.insert(*id)),
             );
         }
+        if needed.is_empty() {
+            needed.extend(
+                self.species_factories
+                    .iter()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
     }
 
     pub(super) fn verify_map(
@@ -387,6 +434,12 @@ impl Roots {
             );
             Ok(())
         })?;
+        for id in &self.species_factories {
+            ensure!(
+                link.defines(&format!("boom_m{id}")) && link.defines(&format!("boom_m{id}_body")),
+                "Missing compiled bound handle factory {id}"
+            );
+        }
         for id in self.classes.keys().chain(self.providers.classes.keys()) {
             ensure!(
                 actual.contains(id)
@@ -435,6 +488,37 @@ mod tests {
             code_sha256: Some("body".into()),
         }
     }
+    #[test]
+    fn species_factories_require_a_concrete_static_method_and_the_exact_shape() -> Result<()> {
+        let owner = "java/lang/invoke/BoundMethodHandle$Species_LJ";
+        let desc = "(Ljava/lang/invoke/MethodType;Ljava/lang/invoke/LambdaForm;Ljava/lang/Object;J)Ljava/lang/invoke/BoundMethodHandle;";
+        let factory = || method(83, "make", desc, 8);
+        let mut roots = Roots::default();
+        roots.species_factory("example/BoundMethodHandle$Species_LJ", &[factory()])?;
+        assert!(roots.species_factories.is_empty());
+        let mut no_code = factory();
+        no_code.code_sha256 = None;
+        for methods in [
+            vec![method(83, "make", desc, 0)],
+            vec![method(83, "make", desc, 0x108)],
+            vec![method(83, "make", &desc.replace(";J)", ";I)"), 8)],
+            vec![no_code],
+            vec![factory(), factory()],
+        ] {
+            assert!(roots.species_factory(owner, &methods).is_err());
+        }
+        assert!(roots.species_factories.is_empty());
+        roots.species_factory(owner, &[method(82, "make", "()V", 8), factory()])?;
+        let mut seen = Ids::from([0]);
+        let mut needed = Ids::new();
+        roots.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from([83]));
+        needed.clear();
+        roots.extend(&mut needed, &mut seen);
+        assert!(needed.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn lookup_identity_does_not_cross_loader_or_hidden_boundaries() {
         assert!(addressable("bootstrap", false, "sun/nio/cs/GBK", 1));
