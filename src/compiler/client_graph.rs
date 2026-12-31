@@ -352,24 +352,45 @@ pub(super) fn verify_archive(
     Ok(())
 }
 
+// Keep only a few independent MASM inputs in memory. A graph wave can
+// contain hundreds of packs, and its successors depend on actual COFF imports.
+const MAX_ASSEMBLERS: usize = 3;
+
+#[derive(Default)]
+struct PackSource {
+    body: String,
+    members: Ids,
+}
+
+struct Assembled {
+    assembly: FileDigest,
+    archive: FileDigest,
+    object: Vec<u8>,
+}
+
 struct Packs<'a> {
     dir: &'a Path,
     next: usize,
+    width: usize,
+    pending: Vec<PackSource>,
     symbols: Symbols,
     shared: Option<super::client_storage::SharedFiles>,
 }
 
-impl Packs<'_> {
-    fn publish(
-        &mut self,
-        text: &mut String,
-        ids: &mut Ids,
-        state: &mut LinkInputs,
-        refs: &mut Names,
-    ) -> Result<Pack> {
+impl<'a> Packs<'a> {
+    fn new(dir: &'a Path, jobs: usize) -> Result<Self> {
+        Ok(Self {
+            dir,
+            next: 0,
+            width: jobs.clamp(1, MAX_ASSEMBLERS),
+            pending: Vec::new(),
+            symbols: Symbols::new()?,
+            shared: super::client_storage::SharedFiles::for_code(dir),
+        })
+    }
+
+    fn assemble(&self, index: usize, text: &str) -> Result<Assembled> {
         let dir = self.dir;
-        let index = self.next;
-        self.next += 1;
         let obj = dir.join(format!("deps-{index}.obj"));
         let (module, _, _) = self.symbols.module(text);
         let mut source = tempfile::Builder::new()
@@ -390,15 +411,50 @@ impl Packs<'_> {
             shared.share(&obj.with_extension("zip"));
             shared.share(&obj);
         }
-        let bytes = fs::read(obj)?;
-        refs.extend(state.add(&bytes, ids)?);
-        text.clear();
-        Ok(Pack {
-            members: std::mem::take(ids),
-            source_archive,
+        Ok(Assembled {
             assembly,
-            object: files::digest_bytes(&bytes),
+            archive: source_archive,
+            object: fs::read(obj)?,
         })
+    }
+
+    fn submit(
+        &mut self,
+        source: PackSource,
+        wave: &mut Wave,
+        state: &mut LinkInputs,
+        refs: &mut Names,
+    ) -> Result<()> {
+        self.pending.push(source);
+        if self.pending.len() == self.width {
+            self.flush(wave, state, refs)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, wave: &mut Wave, state: &mut LinkInputs, refs: &mut Names) -> Result<()> {
+        // Assign file indices before scheduling. Workers own disjoint names
+        // and never mutate the graph. Join them before advancing the wave.
+        let compile = |offset, input: &PackSource| self.assemble(self.next + offset, &input.body);
+        let ready = match self.pending.as_slice() {
+            [] => return Ok(()),
+            [one] => vec![compile(0, one)?],
+            inputs => crate::parallel::ordered_map(inputs, self.width, compile)?
+                .results
+                .into_iter()
+                .collect::<Result<Vec<_>>>()?,
+        };
+        for (source, output) in self.pending.drain(..).zip(ready) {
+            refs.extend(state.add(&output.object, &source.members)?);
+            wave.objects.push(Pack {
+                members: source.members,
+                source_archive: output.archive,
+                assembly: output.assembly,
+                object: files::digest_bytes(&output.object),
+            });
+            self.next += 1;
+        }
+        Ok(())
     }
 }
 
@@ -447,12 +503,7 @@ pub(super) fn build(
         game_executed: false,
     };
     let archives = ClassArchives::default();
-    let mut packs = Packs {
-        dir,
-        next: 0,
-        symbols: Symbols::new()?,
-        shared: super::client_storage::SharedFiles::for_code(dir),
-    };
+    let mut packs = Packs::new(dir, crate::parallel::recommended_jobs())?;
     let mut imports = CallImports::default();
     loop {
         imports.observe(&refs);
@@ -502,8 +553,7 @@ pub(super) fn build(
             })
             .collect::<Result<Ids>>()?;
         let mut wave = Wave::default();
-        let mut text = String::new();
-        let mut ids = Ids::new();
+        let mut pack = PackSource::default();
         session.visit_classes(&wanted, &archives, |class, source| {
             for (i, m) in class
                 .methods
@@ -551,12 +601,16 @@ pub(super) fn build(
                             "Unverified dependency"
                         );
                         sites.add(m.id, &item.class_sha256, &item.bindings)?;
-                        text.push_str(&body);
-                        text.push('\n');
-                        ids.insert(m.id);
-                        if text.len() >= PACK_BYTES {
-                            wave.objects
-                                .push(packs.publish(&mut text, &mut ids, &mut state, &mut refs)?);
+                        pack.body.push_str(&body);
+                        pack.body.push('\n');
+                        pack.members.insert(m.id);
+                        if pack.body.len() >= PACK_BYTES {
+                            packs.submit(
+                                std::mem::take(&mut pack),
+                                &mut wave,
+                                &mut state,
+                                &mut refs,
+                            )?;
                         }
                     }
                 }
@@ -564,10 +618,10 @@ pub(super) fn build(
             }
             Ok(())
         })?;
-        if !ids.is_empty() {
-            wave.objects
-                .push(packs.publish(&mut text, &mut ids, &mut state, &mut refs)?);
+        if !pack.members.is_empty() {
+            packs.submit(pack, &mut wave, &mut state, &mut refs)?;
         }
+        packs.flush(&mut wave, &mut state, &mut refs)?;
         ensure!(
             wave.methods.iter().map(|m| m.id).eq(needed.iter().copied()),
             "Incomplete client dependency wave"
@@ -788,6 +842,86 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    fn pack_input(id: usize) -> PackSource {
+        PackSource {
+            body: format!(
+                "boom_m{id} PROC\n jmp boom_m{id}_body\nboom_m{id} ENDP\n\
+                 boom_m{id}_body PROC\n call boom_m{}\n ret\nboom_m{id}_body ENDP\n",
+                id + 100
+            ),
+            members: Ids::from([id]),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn assembly_workers_preserve_pack_order_across_wave_boundaries() -> Result<()> {
+        let mut baseline = vec![];
+        for jobs in [1, 2, 64] {
+            let tmp = tempfile::tempdir()?;
+            let dir = tmp.path();
+            let mut packs = Packs::new(dir, jobs)?;
+            assert_eq!(packs.width, jobs.min(MAX_ASSEMBLERS));
+            let mut state = LinkInputs::default();
+            let mut seen = vec![];
+            for ids in [&[7, 9, 10, 12][..], &[24, 26][..]] {
+                let mut wave = Wave::default();
+                let mut refs = Names::new();
+                for &id in ids {
+                    packs.submit(pack_input(id), &mut wave, &mut state, &mut refs)?;
+                    assert!(packs.pending.len() < packs.width);
+                }
+                packs.flush(&mut wave, &mut state, &mut refs)?;
+                assert!(packs.pending.is_empty());
+                assert_eq!(wave.objects.len(), ids.len());
+                assert_eq!(
+                    refs,
+                    ids.iter().map(|i| format!("boom_m{}", i + 100)).collect()
+                );
+                for (p, &id) in wave.objects.iter().zip(ids) {
+                    let index = seen.len();
+                    assert_eq!(p.members, Ids::from([id]));
+                    verify_source(dir, index, p)?;
+                    let bytes = checked(&dir.join(format!("deps-{index}.obj")), &p.object)?;
+                    let (defs, imports) = assembly_cache::coff_symbols(&bytes)?;
+                    assert_eq!(defs, definitions(&p.members));
+                    assert_eq!(imports, Names::from([format!("boom_m{}", id + 100)]));
+                    seen.push((p.assembly.clone(), defs, imports));
+                }
+                assert_eq!(packs.next, seen.len());
+            }
+            if jobs == 1 {
+                baseline = seen;
+            } else {
+                assert_eq!(seen, baseline);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn assembler_failure_in_a_group_cannot_publish_a_partial_wave() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut packs = Packs::new(tmp.path(), 2)?;
+        let mut state = LinkInputs::default();
+        let mut wave = Wave::default();
+        let mut refs = Names::new();
+        packs.submit(pack_input(1), &mut wave, &mut state, &mut refs)?;
+        let mut invalid = pack_input(2);
+        invalid.body.push_str("invalid_instruction_for_test eax\n");
+        let err = packs
+            .submit(invalid, &mut wave, &mut state, &mut refs)
+            .unwrap_err();
+        assert!(err.to_string().contains("assembly failed for pack 1"));
+        assert_eq!(packs.next, 0);
+        assert!(wave.objects.is_empty() && refs.is_empty());
+        assert!(state.defined.is_empty() && state.imports.is_empty());
+        assert!(!tmp.path().join("dependencies.zip").exists());
+        Ok(())
+    }
+
     #[test]
     fn source_archive_binds_the_member_name_and_contents() -> Result<()> {
         let temp = tempfile::tempdir()?;
