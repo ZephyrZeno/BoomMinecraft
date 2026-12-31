@@ -131,6 +131,7 @@ pub(super) fn generate(
     catalog: &Catalog,
     output: &Path,
     assemble: bool,
+    mapped_modules: bool,
 ) -> Result<(Summary, BTreeSet<usize>)> {
     let methods = source_methods(catalog)?;
     let class_id = methods[0].class_id;
@@ -140,7 +141,11 @@ pub(super) fn generate(
             m.method,
             class_id,
             "boom_java_unsafe_field_pool",
-            "boom_java_unsafe_memory",
+            if mapped_modules && (2..=6).contains(&m.operation) {
+                "boom_java_unsafe_jimage_memory"
+            } else {
+                "boom_java_unsafe_memory"
+            },
             m.operation,
         ));
     }

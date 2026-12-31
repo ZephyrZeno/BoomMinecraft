@@ -3,6 +3,8 @@
 ; Record the first failure. No missing implementation can return to Java.
 option casemap:none
 EXTERN boom_heap_create:PROC
+EXTERN boom_client_jimage_open:PROC
+EXTERN boom_client_jimage_close:PROC
 EXTERN boom_class_ensure32:PROC
 @EARLY_CLASSES@
 EXTERN boom_heap_ptr:QWORD
@@ -79,6 +81,10 @@ boom_start PROC FRAME
  test eax,eax
  jz host_error
 
+ mov DWORD PTR [receipt+8],17
+ call boom_client_jimage_open
+ test eax,eax
+ jnz host_error
 @EARLY_INIT@
  ; Invoke the original ThreadGroup, AccessControlContext and Thread
  ; constructors before the system initializer asks for currentThread().
@@ -243,7 +249,7 @@ done:
  cmp eax,owner_tid
  jne foreign_stop
  test DWORD PTR [receipt+40],1
- jz submit
+ jz close_module_image
  ; A terminal tail jump bypasses ordinary Java epilogues. After copying
  ; the diagnostic stack, release each owner frame through the TLS API.
  ; Signal unbinding refuses a live trace, even after the worker has left.
@@ -322,6 +328,12 @@ detach_owner:
  test eax,eax
  jnz detach_error
  or DWORD PTR [receipt+40],8
+close_module_image:
+ lea rcx,frames
+ call boom_client_jimage_close
+ test eax,eax
+ jz submit
+ mov DWORD PTR [receipt+44],7
  jmp submit
 worker_error:
  mov DWORD PTR [receipt+44],6

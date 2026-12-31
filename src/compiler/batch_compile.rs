@@ -755,7 +755,7 @@ pub fn compile(
     provided_natives.extend(bitcast_natives);
     provided_natives.extend(unsafe_field_natives);
     let (unsafe_memory, memory_natives) =
-        batch_unsafe_memory::generate(&catalog, &output, assemble)?;
+        batch_unsafe_memory::generate(&catalog, &output, assemble, false)?;
     provided_natives.extend(memory_natives);
     let (class_lookup, lookup_natives) = batch_class_lookup::generate(
         &catalog,
@@ -770,7 +770,7 @@ pub fn compile(
         batch_string_intern::generate(&catalog, &string_literals.source_layout, &output, assemble)?;
     provided_natives.extend(intern_natives);
     let (properties, property_natives) = batch_properties::generate(
-        inputs,
+        super::vm_properties::Profile::for_image(inputs, &output)?,
         &catalog,
         &string_literals.source_layout,
         &runtime_metadata,

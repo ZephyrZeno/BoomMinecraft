@@ -43,6 +43,7 @@ mod client_graph;
 mod client_handles;
 mod client_hidden;
 pub(crate) mod client_image;
+mod client_jimage;
 mod client_interfaces;
 mod client_intrinsics;
 mod client_invoke;

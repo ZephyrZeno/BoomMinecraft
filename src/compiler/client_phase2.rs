@@ -6,7 +6,7 @@ use super::{
     batch_class_bootstrap::Method,
     batch_classes::{self, Module},
     batch_compile::{Symbols, write_unit},
-    batch_frames, client_bootstrap, client_graph, client_loader as loader,
+    batch_frames, client_bootstrap, client_graph, client_jimage as image, client_loader as loader,
     client_metadata::{self, Group},
     client_modules as modules,
     client_process::{CALLBACKS, Field, java},
@@ -26,7 +26,10 @@ const WINDOWS: &str = "java/io/WinNTFileSystem";
 const FILE: &str = "java/io/File";
 const BOOT: &str = "jdk/internal/loader/BootLoader";
 pub(super) const MODULE: &str = "java/lang/Module";
-pub(super) const SUPPORT: [&str; 9] = [
+pub(super) const SUPPORT: [&str; 12] = [
+    image::DIRECT,
+    image::IMPL,
+    image::LINK_ERROR,
     FILE,
     modules::LOADERS,
     modules::ERRORS[0],
@@ -40,8 +43,14 @@ pub(super) const SUPPORT: [&str; 9] = [
 const FILE_POOL: &str = "boom_provider_winnt_file_pool";
 const FILE_INIT: &str = "boom_provider_winnt_file_service";
 const PUBLISH: &str = "boom_boot_unnamed_normal";
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 23] = [
+const ATOMIC_LONG: &str = "java/util/concurrent/atomic/AtomicLong";
+const LONG_CAS: (&str, &str) = (
+    "boom_provider_atomic_long_cas_pool",
+    "boom_provider_atomic_long_cas_service",
+);
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 30] = [
     (WINDOWS, "initIDs", "()V", 0x10a, 0),
+    (ATOMIC_LONG, "VMSupportsCS8", "()Z", 0x10a, 0),
     (
         BOOT,
         "setBootLoaderUnnamedModule0",
@@ -148,6 +157,48 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 23] = [
         0x10a,
         4,
     ),
+    (
+        image::BUFFER,
+        "getNativeMap",
+        "(Ljava/lang/String;)Ljava/nio/ByteBuffer;",
+        0x108,
+        0,
+    ),
+    (
+        "java/lang/System",
+        "mapLibraryName",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        0x109,
+        0,
+    ),
+    (
+        image::LIBRARIES,
+        "findBuiltinLib",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        0x10a,
+        0,
+    ),
+    (
+        image::LIBRARIES,
+        "load",
+        "(Ljdk/internal/loader/NativeLibraries$NativeLibraryImpl;Ljava/lang/String;ZZ)Z",
+        0x10a,
+        1,
+    ),
+    (
+        image::LIBRARIES,
+        "unload",
+        "(Ljava/lang/String;ZJ)V",
+        0x10a,
+        2,
+    ),
+    (
+        "jdk/internal/misc/Unsafe",
+        "copyMemory0",
+        "(Ljava/lang/Object;JLjava/lang/Object;JJ)V",
+        0x102,
+        0,
+    ),
 ];
 const PATH: Field = Field {
     owner: FILE,
@@ -176,8 +227,9 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
         .map(|spec| {
             let flags = match spec.0 {
                 WINDOWS => 0x30,
-                MODULE => 0x31,
-                BOOT | loader::PHANTOM | paths::THROWABLE => 0x21,
+                image::BUFFER => 0x20,
+                MODULE | image::LIBRARIES | "jdk/internal/misc/Unsafe" | "java/lang/System" => 0x31,
+                BOOT | loader::PHANTOM | paths::THROWABLE | ATOMIC_LONG => 0x21,
                 loader::LOADER | loader::REFERENCE => 0x421,
                 _ => anyhow::bail!("Unknown phase 2 native"),
             };
@@ -278,6 +330,7 @@ pub(super) fn build(
     snapshot: &crate::boot_modules::Snapshot,
     methods: &[Method],
     callbacks: &[usize; CALLBACKS.len()],
+    java_runtime: &crate::tools::JavaIdentity,
 ) -> Result<Group> {
     let mut body = body(session, mirrors)?;
     body.push_str(&loader::emit(session, methods)?);
@@ -288,6 +341,24 @@ pub(super) fn build(
         callbacks,
     )?);
     body.push_str(&modules::emit(session, mirrors, snapshot, callbacks)?);
+    let map = methods
+        .iter()
+        .find(|m| m.name == "getNativeMap")
+        .context("Missing module buffer native")?;
+    writeln!(body, "CLIENT_JIMAGE_MAP_ID EQU {}", map.method)?;
+    body.push_str(&image::emit(session, java_runtime, callbacks)?);
+    // DirectByteBuffer initializes Bits, whose counters use AtomicLong.
+    // Let AtomicLong.<clinit> publish the result of the actual CPU check.
+    writeln!(
+        body,
+        ".const\nALIGN 8\nPUBLIC {0}\n{0} DWORD 041434153h,1,0,0",
+        LONG_CAS.0
+    )?;
+    for line in include_str!("../../native/providers/atomic_long_cas.asm.inc").lines() {
+        if !line.starts_with("PUBLIC ") {
+            writeln!(body, "{line}")?;
+        }
+    }
     let mut records = Vec::new();
     for m in methods {
         let (pool, service) = match m.name.as_str() {
@@ -304,6 +375,11 @@ pub(super) fn build(
             | "getNameMax0"
             | "checkAccess0" => paths::QUERIES,
             "fillInStackTrace" => paths::TRACE,
+            "VMSupportsCS8" => LONG_CAS,
+            "getNativeMap" => image::MAP,
+            "findBuiltinLib" | "load" | "unload" => image::LIBRARY,
+            "mapLibraryName" => image::NAME,
+            "copyMemory0" => image::COPY,
             _ if m.class_id == mirrors.source_shape.module_type => modules::DEFINITIONS,
             _ => anyhow::bail!("Unexpected module bootstrap method"),
         };
@@ -343,6 +419,7 @@ pub(super) fn verify(
         })
         .context("Missing BootLoader module root")?;
     for (pool, service) in [
+        LONG_CAS,
         loader::ASSERTIONS,
         loader::REFERENTS,
         paths::TRACE,
@@ -356,6 +433,7 @@ pub(super) fn verify(
         );
     }
     modules::verify(link, defs, refs, owners, headers, ids)?;
+    image::verify(defs, refs, owners, ids)?;
     for api in paths::IMPORTS {
         ensure!(refs.contains(*api), "Missing Windows metadata API {api}");
     }

@@ -131,6 +131,7 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
                 | "__imp_CreateFileW"
                 | "GetCurrentThreadId"
         ) || super::client_winpaths::IMPORTS.contains(&name.as_str())
+            || super::client_jimage::IMPORTS.contains(&name.as_str())
             || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
         {
             continue;
@@ -291,6 +292,8 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
     let mut expected: BTreeSet<_> = missing.iter().cloned().collect();
     expected.insert("boom_start".to_owned());
     let mut imports: BTreeSet<String> = [
+        "boom_client_jimage_open",
+        "boom_client_jimage_close",
         "boom_heap_create",
         "boom_heap_ptr",
         "boom_heap_contains",
@@ -466,7 +469,7 @@ fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers>
     let label = match state {
         0 if words == [0; 16] && !matches!(stage, 1..=5 | 16) => "unopened",
         1 if matches!(stage, 1..=5) && matches!(cleanup, 1 | 4 | 5) => "open",
-        2 if matches!(stage, 1..=5) && matches!(cleanup, 0 | 2 | 3 | 4) => {
+        2 if matches!(stage, 1..=5) && matches!(cleanup, 0 | 2 | 3 | 4 | 7) => {
             ensure!(
                 [entered, exits, exited, joined]
                     .iter()
@@ -556,6 +559,8 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         "signal_dispatcher"
     } else if stage == 16 {
         "worker_services"
+    } else if stage == 17 {
+        "module_image"
     } else if stage >= 6 {
         *super::client_lookup::EARLY
             .get((stage - 6) as usize)
@@ -580,6 +585,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         4 => Some("secondary_stop"),
         5 => Some("trace_unwind"),
         6 => Some("worker_shutdown"),
+        7 => Some("module_image_shutdown"),
         _ => anyhow::bail!("Invalid cleanup status"),
     };
     let started = match stage {
@@ -590,7 +596,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
     ensure!(
         lifecycle & 3 == started
             && match cleanup {
-                0 => matches!(lifecycle, 0 | 9 | 15),
+                0 | 7 => matches!(lifecycle, 0 | 9 | 15),
                 1 => matches!(lifecycle, 1 | 3),
                 2 => lifecycle == 3,
                 3 => matches!(lifecycle, 1 | 7),
@@ -604,7 +610,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
     ensure!(
         (rc == 86) == (site != 0)
             && (phase2 == 0 || stage == 2)
-            && (stage != 16 || rc == 88)
+            && (!matches!(stage, 16 | 17) || rc == 88)
             && match rc {
                 86 => stage != 0,
                 87 => stage != 0 && (kind != 0 || pending != 0),
@@ -729,6 +735,12 @@ pub(crate) fn launch(
     let body = source(inputs, &missing, &args, heap_mib)?;
     let exe = link(work.path(), inputs, &runtime, &body, &missing)?;
     let size = fs::metadata(&exe)?.len();
+    // Verify the exact file again after a potentially long compile/link.
+    let module = super::client_jimage::modules(&input.java)?;
+    ensure!(
+        files::digest(&module.path)? == module.digest,
+        "JDK module image changed"
+    );
     let (stop, trailer) = run(work.path(), &exe, &missing)?;
     work.close()?;
     let (plan, sources) = inputs.forms.as_ref().context("Missing client form plan")?;
@@ -925,6 +937,7 @@ mod tests {
         let mut rest = body.as_str();
         for token in [
             "call boom_java_string_literals_bind_heap",
+            "call boom_client_jimage_open",
             "lea rcx,boom_class101",
             "lea rcx,boom_class108",
             "call boom_class_ensure32",
@@ -944,6 +957,7 @@ mod tests {
             "call boom_threads_detach",
             "call boom_provider_thread_bind",
             "call boom_threads_destroy",
+            "lea rcx,frames\n call boom_client_jimage_close",
             "call WriteFile",
             "boom_m19 PROC\n mov r10d,1\n jmp boom_unresolved",
         ] {
@@ -955,6 +969,28 @@ mod tests {
                 && !body.contains('@')
         );
         assert!(!body.contains(" ret\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn module_open_errors_precede_java_and_report_cleanup_separately() -> Result<()> {
+        let mut data = [0u8; REPORT_BYTES];
+        for (dst, value) in data.chunks_exact_mut(4).zip([0x4D4F4F42u32, 5, 17, 88]) {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
+        let stop = decode(&data, 88, &[])?;
+        assert_eq!(stop.stage, "module_image");
+        assert!(!stop.primordial_attached && stop.cleanup_error.is_none());
+        data[44] = 7;
+        assert_eq!(
+            decode(&data, 88, &[])?.cleanup_error,
+            Some("module_image_shutdown")
+        );
+        data[40] = 15;
+        assert!(decode(&data, 88, &[]).is_err());
+        data[40] = 0;
+        data[12] = 89;
+        assert!(decode(&data, 89, &[]).is_err());
         Ok(())
     }
 

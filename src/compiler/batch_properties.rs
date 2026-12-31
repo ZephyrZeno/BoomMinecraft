@@ -8,7 +8,7 @@ use super::{
     translation_plan::Artifact,
     vm_properties,
 };
-use crate::{files, lock::InputLock};
+use crate::files;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -170,7 +170,7 @@ fn zip_rows<T: serde::de::DeserializeOwned>(path: &str, name: &str) -> Result<Ve
         .collect()
 }
 pub(super) fn generate(
-    inputs: &InputLock,
+    profile: vm_properties::Profile,
     catalog: &Catalog,
     shape: &StringShape,
     metadata: &batch_metadata::Summary,
@@ -228,7 +228,6 @@ pub(super) fn generate(
             literal(s);
         }
     }
-    let profile = vm_properties::Profile::for_image(inputs, output)?;
     let values = profile.values()?;
     for (k, v) in &values {
         literal(k);

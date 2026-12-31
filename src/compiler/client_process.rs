@@ -69,7 +69,8 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 // by the String and IOException methods used for Windows file operations.
 // Slots 20..24 are exception constructors for Module natives. Slot 24
 // constructs java.lang.reflect.Method from declared method metadata.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 25] = [
+// Slots 25 and 26 construct a module image buffer and a linkage error.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 27] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -164,6 +165,13 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 25] = [
         "<init>",
         super::client_methods::INIT,
         0,
+    ),
+    (super::client_jimage::DIRECT, "<init>", "(JJ)V", 2),
+    (
+        super::client_jimage::LINK_ERROR,
+        "<init>",
+        "(Ljava/lang/String;)V",
+        1,
     ),
 ];
 

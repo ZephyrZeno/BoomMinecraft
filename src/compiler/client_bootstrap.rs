@@ -345,8 +345,10 @@ impl Services {
         groups.insert(client_process::GROUP.into(), process);
         groups.insert(client_workers::GROUP.into(), workers);
         groups.insert(client_phase2::GROUP.into(), phase2);
+        let mut profile = super::vm_properties::Profile::for_image(inputs, dir)?;
+        profile.java_home = super::client_jimage::home(&inputs.java)?.to_owned();
         let props =
-            batch_properties::generate(inputs, catalog, string, types, classes, dir, false)?.0;
+            batch_properties::generate(profile, catalog, string, types, classes, dir, false)?.0;
         let array_type = props.array_type;
         // Every module produces a methods.jsonl index and independent COFF units.
         // Do not pass through the native entry IDs returned by the emitter:
@@ -403,7 +405,7 @@ impl Services {
         );
         group!(
             "unsafe-memory",
-            batch_unsafe_memory::generate(catalog, dir, false)?.0
+            batch_unsafe_memory::generate(catalog, dir, false, true)?.0
         );
         Ok(Self {
             array_type,
@@ -503,6 +505,13 @@ impl Services {
             }
             if folder == "class-lookup" {
                 lookup.verify_map(&mut z, link)?;
+            }
+            if folder == "unsafe-memory" {
+                ensure!(
+                    refs.contains("boom_java_unsafe_jimage_memory")
+                        && refs.contains("boom_java_unsafe_memory"),
+                    "Missing typed memory routing"
+                );
             }
             if folder == "unsafe-fields" {
                 verify_field_cells(&mut z, link, &defs, &refs)?;
@@ -658,7 +667,21 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 156);
+        assert_eq!(specs.len(), 163);
+        for (owner, name, op) in [
+            (super::super::client_jimage::BUFFER, "getNativeMap", 0),
+            ("java/lang/System", "mapLibraryName", 0),
+            (super::super::client_jimage::LIBRARIES, "findBuiltinLib", 0),
+            (super::super::client_jimage::LIBRARIES, "load", 1),
+            (super::super::client_jimage::LIBRARIES, "unload", 2),
+            (UNSAFE, "copyMemory0", 0),
+            ("java/util/concurrent/atomic/AtomicLong", "VMSupportsCS8", 0),
+        ] {
+            assert!(specs.iter().any(|s| s.group == client_phase2::GROUP
+                && s.owner == owner
+                && s.name == name
+                && s.operation == Some(op)));
+        }
         let fields: Vec<_> = specs
             .iter()
             .filter(|s| s.group == client_handles::GROUP && s.operation >= Some(3))

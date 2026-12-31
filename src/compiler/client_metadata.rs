@@ -646,8 +646,15 @@ pub(super) fn build(
         dir,
         false,
     )?;
-    let phase2 =
-        super::client_phase2::build(session, dir, &mirrors, &modules, &phase2, &lookup.callbacks)?;
+    let phase2 = super::client_phase2::build(
+        session,
+        dir,
+        &mirrors,
+        &modules,
+        &phase2,
+        &lookup.callbacks,
+        &inputs.java,
+    )?;
     let mirrors = assemble(
         &dir.join("class-literals"),
         mirrors.index.digest,
