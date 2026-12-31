@@ -518,6 +518,7 @@
     "boom_java_unsafe",
     "boom_java_unsafe_field",
     "boom_java_unsafe_field_address",
+    "boom_java_unsafe_field_record",
     "boom_java_unsafe_memory",
     "boom_java_unsafe_constants",
     "boom_java_property_array",

@@ -23,6 +23,7 @@ EXTERN boom_java_class_typeid:PROC
 EXTERN boom_threads_id_memory:PROC
 PUBLIC boom_java_unsafe_field
 PUBLIC boom_java_unsafe_field_address
+PUBLIC boom_java_unsafe_field_record
 PUBLIC boom_java_unsafe_memory
 .const
 uf_widths BYTE 1,1,2,2,4,8,4,8,8
@@ -216,6 +217,49 @@ uf_record_bad:
  xor eax,eax
  ret
 uf_record ENDP
+
+; Internal ABI3 query (UFMP, declaring class id, classfile slot).
+; Reflection and Unsafe share the same checked record and field identity.
+; The returned pointer stays inside the assembly runtime.
+boom_java_unsafe_field_record PROC FRAME
+ push r13
+ .pushreg r13
+ sub rsp,48
+ .allocstack 48
+ .endprolog
+ mov r13,rcx
+ mov DWORD PTR [rsp+32],edx
+ mov DWORD PTR [rsp+36],r8d
+ call uf_pool_valid
+ test eax,eax
+ jz uf_lookup_done
+ cmp DWORD PTR [r13+4],3
+ jne uf_lookup_bad
+ mov eax,DWORD PTR [rsp+32]
+ cmp eax,DWORD PTR [r13+8]
+ jae uf_lookup_bad
+ mov rdx,QWORD PTR [r13+72]
+ mov ecx,DWORD PTR [rsp+36]
+ cmp ecx,DWORD PTR [rdx+rax*8+4]
+ jae uf_lookup_bad
+ add ecx,DWORD PTR [rdx+rax*8]
+ jc uf_lookup_bad
+ call uf_record
+ test rax,rax
+ jz uf_lookup_done
+ mov edx,DWORD PTR [rsp+32]
+ cmp DWORD PTR [rax],edx
+ jne uf_lookup_bad
+ mov edx,DWORD PTR [rsp+36]
+ cmp DWORD PTR [rax+4],edx
+ je uf_lookup_done
+uf_lookup_bad:
+ xor eax,eax
+uf_lookup_done:
+ add rsp,48
+ pop r13
+ ret
+boom_java_unsafe_field_record ENDP
 
 ; Native objectFieldOffset1(Context32,argv*,pool,op0) -> opaque long cookie.
 ; argv = Unsafe receiver, canonical Class mirror, normal Java String.

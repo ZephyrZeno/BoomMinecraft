@@ -492,7 +492,10 @@ pub(super) fn build(
             "Duplicate native frame"
         );
     }
-    for (owner, name, desc, access, _) in super::client_invoke::SPECS {
+    for (owner, name, desc, access, _) in super::client_invoke::SPECS
+        .into_iter()
+        .chain(super::client_fields::SPECS)
+    {
         let (_, id) = client_reflection::member(session.catalog(), owner, name, desc, access)?;
         ensure!(
             native_frames.insert(id, access).is_none(),
@@ -522,7 +525,7 @@ pub(super) fn build(
             }
         }
     }
-    // Include uncalled classes for InnerClasses flags, methods and constructors.
+    // Include uncalled classes for InnerClasses flags, fields, methods and constructors.
     // This expands the source scan, never the set of initialized classes.
     let owners: Ids = (0..catalog.nodes.len()).collect();
     let mut reflection = client_reflection::Sources::default();

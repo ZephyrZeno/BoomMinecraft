@@ -39,6 +39,7 @@ mod client_calls;
 mod client_clone;
 mod client_constant_pool;
 pub(crate) mod client_entry;
+mod client_fields;
 mod client_files;
 mod client_graph;
 mod client_handles;

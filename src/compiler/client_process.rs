@@ -72,7 +72,8 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 // Slots 25 and 26 construct a module image buffer and a linkage error.
 // Slots 27 to 30 construct file exceptions via the original Java methods.
 // Slots 31 to 33 construct performance buffers and their exceptions.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 36] = [
+// Slots 34 and 35 construct ZIP errors. Slot 36 constructs reflected Fields.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 37] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -203,6 +204,12 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 36] = [
         "<init>",
         "(Ljava/lang/String;)V",
         1,
+    ),
+    (
+        super::client_fields::OWNER,
+        "<init>",
+        super::client_fields::INIT,
+        0,
     ),
 ];
 

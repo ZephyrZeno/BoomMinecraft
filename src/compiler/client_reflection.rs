@@ -9,7 +9,7 @@ use super::{
     batch_metadata::{self, PRIMITIVES},
     batch_types::Universe,
     classfile::{ClassFile, ReflectionMetadata},
-    client_calls, client_constant_pool,
+    client_calls, client_constant_pool, client_fields,
     client_graph::LinkInputs,
     client_interfaces, client_invoke,
     client_metadata::{self, Group},
@@ -44,6 +44,7 @@ const ERROR_INIT: &str = "(Ljava/lang/String;)V";
 pub(super) fn specs() -> impl Iterator<Item = Spec> {
     SPECS
         .into_iter()
+        .chain(client_fields::SPECS)
         .chain(client_nesting::SPECS)
         .chain([client_interfaces::SPEC])
         .chain(client_invoke::SPECS)
@@ -104,6 +105,7 @@ pub(super) struct Sources {
     access: BTreeMap<usize, u32>,
     declarations: BTreeMap<(usize, usize), ReflectionMetadata>,
     methods: client_methods::Attributes,
+    fields: client_fields::Attributes,
     pub(super) sensitive: BTreeSet<(usize, usize)>,
     pools: client_constant_pool::Sources,
     nesting: client_nesting::Sources,
@@ -121,6 +123,8 @@ impl Sources {
         id: usize,
         source: &ClassFile,
     ) -> Result<()> {
+        self.fields
+            .capture(session.catalog(), session.universe(), id, source)?;
         self.pools.capture(session, id, source)?;
         self.nesting.capture(session.catalog(), id, source);
         ensure!(
@@ -190,6 +194,7 @@ pub(super) struct Header {
     method_init: usize,
     method_array: usize,
     method_table: client_methods::Summary,
+    field_table: client_fields::Summary,
 }
 
 // Rows use 32-bit offsets into a byte-addressed, four-byte-aligned data area.
@@ -353,6 +358,11 @@ fn runtime(session: &ReplaySession<'_>, h: &Header, methods: &[Method]) -> Resul
     .join("\n");
     body.push('\n');
     body.push_str(&client_methods::kernel());
+    body.push('\n');
+    body.push_str(&h.field_table.kernel(
+        session,
+        &methods[SPECS.len()..SPECS.len() + client_fields::SPECS.len()],
+    )?);
     for (name, value) in [
         ("METHOD_NATIVE", methods[5].method),
         ("METHOD", h.method),
@@ -491,6 +501,7 @@ impl Sources {
             .copied()
             .collect();
         let (method_table, pages) = self.methods.pages(c, u, &omitted)?;
+        let (field_table, field_data) = self.fields.build(c, u, types.field_capacity)?;
         let (error, error_init) = member(c, ERROR, "<init>", ERROR_INIT, 1)?;
         let mut h = Header {
             error,
@@ -501,6 +512,7 @@ impl Sources {
             method_init,
             method_array: array(client_methods::OWNER)?,
             method_table,
+            field_table,
             classes: c.nodes.len(),
             capacity: types.type_capacity,
             rows: self.declarations.len(),
@@ -639,6 +651,14 @@ impl Sources {
             )?);
         }
         client_methods::write_pages(&symbols, &dir, pages, &mut units)?;
+        let field_unit = units.len();
+        units.push(write_unit(
+            &symbols,
+            &dir.join(format!("{field_unit:04}.asm")),
+            field_unit,
+            &field_data,
+            false,
+        )?);
         let first_service = units.len();
         let mut emit = |text: &str| -> Result<()> {
             let id = units.len();
@@ -652,7 +672,8 @@ impl Sources {
             Ok(())
         };
         let nesting = self.nesting.build(c, &omitted)?;
-        let (queries, rest) = methods[SPECS.len()..].split_at_mut(client_nesting::SPECS.len());
+        let (queries, rest) = methods[SPECS.len() + client_fields::SPECS.len()..]
+            .split_at_mut(client_nesting::SPECS.len());
         for m in queries.iter_mut() {
             m.assembly_unit = first_service;
         }
@@ -692,6 +713,12 @@ pub(super) fn verify(
     ensure!(z.len() == 5, "Unexpected reflection index");
     let h: Header = serde_json::from_reader(z.by_name("header.json")?)?;
     let method_pages = h.method_table.verify(h.classes, defs, refs)?;
+    h.field_table.verify(h.classes, h.capacity, defs, refs)?;
+    ensure!(
+        link.defines(&format!("boom_t{}", h.field_table.array))
+            && refs.contains(&format!("boom_t{}", h.field_table.array)),
+        "Missing reflected field array type"
+    );
     let cp_pages = h.pools.verify(h.classes, defs, refs)?;
     for service in [
         client_interfaces::SERVICE,
@@ -707,7 +734,7 @@ pub(super) fn verify(
         h.rows > 0
             && h.classes < h.capacity
             && h.capacity <= 0x100000
-            && units == 1 + h.rows.div_ceil(PAGE) + method_pages + 4 + cp_pages
+            && units == 1 + h.rows.div_ceil(PAGE) + method_pages + 1 + 4 + cp_pages
             && h.method_array >= h.classes
             && h.method_array < h.capacity
             && link.defines(&format!("boom_t{}", h.method_array))
@@ -716,7 +743,7 @@ pub(super) fn verify(
         "Invalid reflection table sizes"
     );
     let nesting: client_nesting::Plan = serde_json::from_reader(z.by_name("nesting.json")?)?;
-    let unit = 1 + h.rows.div_ceil(PAGE) + method_pages;
+    let unit = 1 + h.rows.div_ceil(PAGE) + method_pages + 1;
     let mut queries = Vec::new();
     client_calls::rows(z, "methods.jsonl", |m: Method| {
         if m.assembly_unit == unit {
@@ -736,6 +763,20 @@ pub(super) fn verify(
         (h.constructor, CONSTRUCTOR, h.constructor_init, CTOR_INIT, 0),
         (h.wrapper, WRAPPER, h.wrapper_init, WRAP_INIT, 1),
         (h.error, ERROR, h.error_init, ERROR_INIT, 1),
+        (
+            h.error,
+            client_fields::ERROR,
+            h.field_table.error_init,
+            "()V",
+            1,
+        ),
+        (
+            h.field_table.owner,
+            client_fields::OWNER,
+            h.field_table.constructor,
+            client_fields::INIT,
+            0,
+        ),
         (
             h.method,
             client_methods::OWNER,
@@ -846,6 +887,8 @@ pub(super) fn verify(
         h.constructor_init,
         h.wrapper_init,
         h.method_init,
+        h.field_table.constructor,
+        h.field_table.error_init,
         h.error_init,
     ]);
     let mut imported = BTreeSet::new();

@@ -299,7 +299,7 @@ impl Services {
             .chain(client_phase2::SUPPORT)
             .chain(super::client_nio::support())
             .chain(client_clone::SUPPORT)
-            .chain([super::client_methods::OWNER])
+            .chain([super::client_methods::OWNER, super::client_fields::OWNER])
         {
             wanted.insert(session.catalog().lookup("bootstrap", name)?);
         }
@@ -428,7 +428,7 @@ impl Services {
             .chain(client_phase2::SUPPORT)
             .chain(super::client_nio::support())
             .chain(client_clone::SUPPORT)
-            .chain([super::client_methods::OWNER])
+            .chain([super::client_methods::OWNER, super::client_fields::OWNER])
             .collect();
         ensure!(
             keys.iter()
@@ -544,11 +544,16 @@ impl Services {
                     "Different native declaration for {}",
                     s.name
                 );
-                if folder == client_reflection::GROUP && b.name == "invoke0" {
+                if folder == client_reflection::GROUP
+                    && (b.name == "invoke0"
+                        || super::client_fields::SPECS
+                            .iter()
+                            .any(|spec| spec.0 == s.owner && spec.1 == b.name))
+                {
                     let frame = format!("boom_trace_method{}", b.method);
                     ensure!(
                         link.defines(&frame) && refs.contains(&frame),
-                        "Missing reflection invocation frame"
+                        "Missing reflection native frame"
                     );
                 }
                 Ok(())
@@ -671,7 +676,15 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 213);
+        assert_eq!(specs.len(), 217);
+        for (owner, name, desc, access, op) in super::super::client_fields::SPECS {
+            assert!(specs.iter().any(|s| s.group == client_reflection::GROUP
+                && s.owner == owner
+                && s.name == name
+                && s.descriptor == desc
+                && s.access == access
+                && s.operation == Some(op)));
+        }
         for (owner, name, op) in [
             (super::super::client_jimage::BUFFER, "getNativeMap", 0),
             ("java/lang/System", "mapLibraryName", 0),

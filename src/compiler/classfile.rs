@@ -45,6 +45,7 @@ pub struct ClassFile {
     pub(super) enclosing_method: Option<(String, String)>,
     pub(super) declared_members: Vec<String>,
     pub record_components: Option<Vec<(String, String)>>,
+    pub(super) field_reflection: std::collections::BTreeMap<usize, FieldMetadata>,
     method_reflection: Vec<ReflectionMetadata>,
     // The source pool is data for java.base reflection. It includes no
     // method bodies. Offsets retain zero and the second slot of long/double.
@@ -229,6 +230,12 @@ pub struct DynamicSite {
     pub descriptor: String,
     pub bootstrap: MethodHandle,
     pub arguments: Vec<u16>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(super) struct FieldMetadata {
+    pub signature: Option<String>,
+    pub annotations: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -570,7 +577,9 @@ impl ClassFile {
         }
         let fields = reader.u16()?;
         let mut field_info = Vec::new();
-        for _ in 0..fields {
+        let mut field_reflection = std::collections::BTreeMap::new();
+        for slot in 0..fields {
+            let mut metadata = FieldMetadata::default();
             let access = reader.u16()?;
             let name = text(&constants, reader.u16()?)?;
             let descriptor = text(&constants, reader.u16()?)?;
@@ -585,7 +594,29 @@ impl ClassFile {
                         "Malformed or duplicate ConstantValue"
                     );
                     constant_value = Some(u16::from_be_bytes(content.try_into()?));
+                } else if attribute == "Signature" {
+                    ensure!(
+                        size == 2 && metadata.signature.is_none(),
+                        "Invalid or duplicate field Signature"
+                    );
+                    let value = text(&constants, u16::from_be_bytes(content.try_into()?))?;
+                    ensure!(!value.is_empty(), "Empty field signature");
+                    metadata.signature = Some(value);
+                } else if attribute == "RuntimeVisibleAnnotations" {
+                    ensure!(
+                        metadata.annotations.is_empty(),
+                        "Duplicate field annotations"
+                    );
+                    let mut r = Reader::new(content);
+                    for _ in 0..r.u16()? {
+                        annotation(&constants, &mut r, 0)?;
+                    }
+                    r.finish()?;
+                    metadata.annotations = content.to_vec();
                 }
+            }
+            if metadata.signature.is_some() || !metadata.annotations.is_empty() {
+                field_reflection.insert(usize::from(slot), metadata);
             }
             field_info.push(Field {
                 access,
@@ -970,6 +1001,7 @@ impl ClassFile {
             enclosing_method,
             declared_members,
             record_components,
+            field_reflection,
             method_reflection,
             pool_bytes,
             pool_offsets,
@@ -1271,6 +1303,54 @@ fn modified_utf16(bytes: &[u8]) -> Result<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn field_attributes_preserve_original_slot_and_validate_contents() {
+        fn class(attrs: &[(u16, &[u8])]) -> Vec<u8> {
+            let mut b = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65, 0, 11];
+            for s in [
+                "C",
+                "java/lang/Object",
+                "value",
+                "Ljava/lang/Object;",
+                "Signature",
+                "TT;",
+                "RuntimeVisibleAnnotations",
+                "Lp/Marker;",
+            ] {
+                b.push(1);
+                b.extend((s.len() as u16).to_be_bytes());
+                b.extend(s.as_bytes());
+            }
+            b.extend([7, 0, 1, 7, 0, 2]);
+            for n in [0x21u16, 9, 10, 0, 1, 2, 3, 4, attrs.len() as u16] {
+                b.extend(n.to_be_bytes());
+            }
+            for (kind, data) in attrs {
+                b.extend(kind.to_be_bytes());
+                b.extend((data.len() as u32).to_be_bytes());
+                b.extend(*data);
+            }
+            b.extend([0; 4]);
+            b
+        }
+        let a = [0, 1, 0, 8, 0, 0];
+        let c = ClassFile::parse(&class(&[(5, &[0, 6]), (7, &a)])).unwrap();
+        let f = &c.field_reflection[&0];
+        assert_eq!(f.signature.as_deref(), Some("TT;"));
+        assert_eq!(f.annotations, a);
+        assert!(
+            ClassFile::parse(&class(&[]))
+                .unwrap()
+                .field_reflection
+                .is_empty()
+        );
+        assert!(ClassFile::parse(&class(&[(5, &[0, 6]), (5, &[0, 6])])).is_err());
+        assert!(ClassFile::parse(&class(&[(5, &[0])])).is_err());
+        assert!(ClassFile::parse(&class(&[(7, &a), (7, &a)])).is_err());
+        assert!(ClassFile::parse(&class(&[(7, &a[..5])])).is_err());
+        assert!(ClassFile::parse(&class(&[(7, &[0, 0, 0])])).is_err());
+    }
+
     #[test]
     fn visible_annotations_preserve_types_and_validate_nested_elements() {
         let constants = vec![
