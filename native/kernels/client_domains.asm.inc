@@ -227,14 +227,16 @@ boom_client_class_domain PROC FRAME
  jnz cd_bad
  test r15,r15
  jnz cd_bad
- lea rax,boom_client_domain_table
- cmp r13d,DWORD PTR [rax]
- jae cd_bad
+ mov rcx,rdi
+ mov edx,r13d
+ call cd_source_owner
+ cmp eax,-1
+ je cd_bad
+ mov DWORD PTR [rsp+36],eax
  lea rdx,boom_client_domain_slots
- mov ecx,DWORD PTR [rdx+r13*4]
+ mov ecx,DWORD PTR [rdx+rax*4]
  dec ecx
- cmp ecx,DWORD PTR [rax+4]
- jae cd_bad
+ lea rax,boom_client_domain_table
  imul rcx,rcx,24
  add rcx,QWORD PTR [rax+8]
  mov r15,rcx
@@ -257,9 +259,19 @@ boom_client_class_domain PROC FRAME
  test eax,eax
  jz cd_zero
  mov rcx,rbx
+ cmp r13d,DWORD PTR [rsp+36]
+ jne cd_from_host
  mov rdx,r15
  mov r8,r14
  call cd_from_source
+ jmp cd_resolved
+cd_from_host:
+ ; Enter the original class path outside the reader lock. It resolves
+ ; the signed/unsigned source once and returns the canonical published oop.
+ mov rdx,rdi
+ mov r8d,DWORD PTR [rsp+36]
+ call cd_stack_domain
+cd_resolved:
  cmp DWORD PTR [rbx],0
  jne cd_zero
  cmp QWORD PTR [rbx+16],0
@@ -335,6 +347,56 @@ cd_done:
  ret
 boom_client_class_domain ENDP
 
+; (ACCP192/2, class ID) -> original source owner, or -1.
+; Only a compiler-selected generated class may borrow the domain of an
+; original host. An alias cannot point to another alias, a bootstrap class
+; or a different defining loader/module. No Java or heap access here.
+cd_source_owner PROC PRIVATE
+ mov r10d,edx
+ cmp edx,DWORD PTR [rcx+116]
+ jae cdo_bad
+ lea r11,boom_client_domain_table
+ cmp edx,DWORD PTR [r11]
+ jb cdo_original
+ sub edx,DWORD PTR [r11]
+ lea r8,boom_client_lambda_hosts
+ cmp edx,DWORD PTR [r8]
+ jae cdo_bad
+ mov edx,DWORD PTR [r8+rdx*4+4]
+ dec edx
+ cmp edx,DWORD PTR [r11]
+ jae cdo_bad
+ mov r8,QWORD PTR [rcx+32]
+ mov eax,DWORD PTR [rcx+116]
+ cmp DWORD PTR [r8+12],eax
+ jne cdo_bad
+ mov r8,QWORD PTR [r8+24]
+ imul r10,r10,48
+ add r10,r8
+ test DWORD PTR [r10+24],2
+ jz cdo_bad
+ imul r9,rdx,48
+ add r9,r8
+ test DWORD PTR [r9+24],2
+ jnz cdo_bad
+ mov rax,QWORD PTR [r9+16]
+ test eax,eax
+ jz cdo_bad
+ cmp QWORD PTR [r10+16],rax
+ jne cdo_bad
+cdo_original:
+ lea r8,boom_client_domain_slots
+ mov eax,DWORD PTR [r8+rdx*4]
+ dec eax
+ cmp eax,DWORD PTR [r11+4]
+ jae cdo_bad
+ mov eax,edx
+ ret
+cdo_bad:
+ mov eax,-1
+ ret
+cd_source_owner ENDP
+
 ; (Context32, validated ACCP192/2, frame class ID) -> canonical non-null
 ; ProtectionDomain. Use only the compiler-verified source for this class.
 ; Do not run the declaring class initializer just to obtain the Class mirror.
@@ -353,14 +415,11 @@ cd_stack_domain PROC PRIVATE FRAME
  mov esi,r8d
  cmp QWORD PTR [rbx+16],0
  jne cds_zero
- lea rax,boom_client_domain_table
- cmp esi,DWORD PTR [rax]
- jae cds_bad
- lea rdx,boom_client_domain_slots
- mov ecx,DWORD PTR [rdx+rsi*4]
- dec ecx
- cmp ecx,DWORD PTR [rax+4]
- jae cds_bad
+ mov rcx,rdi
+ mov edx,esi
+ call cd_source_owner
+ cmp eax,-1
+ je cds_bad
  mov rax,QWORD PTR [rbx+4]
  mov QWORD PTR [rsp+40],rax
  mov rcx,rbx

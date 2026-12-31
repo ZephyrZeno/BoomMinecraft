@@ -158,6 +158,7 @@ pub(super) struct LinkInputs {
     defined: Names,
     imports: Names,
     pub(super) reflective: Ids,
+    pub(super) lambda_hosts: super::client_domains::LambdaHosts,
     pub objects: BTreeMap<PathBuf, FileDigest>,
 }
 impl LinkInputs {
@@ -899,6 +900,8 @@ pub(super) fn build(
         );
         graph.waves.push(wave);
     }
+    state.lambda_hosts =
+        super::client_domains::LambdaHosts::collect(lookup, &graph.expansions, &state)?;
     graph.unresolved = state.unresolved();
     session.verify_graph_inputs()?;
     let digest = write_graph(dir, &graph)?;
@@ -1132,6 +1135,8 @@ pub(super) fn verify(
             .all(|id| state.defines(&format!("boom_m{id}_body"))),
         "Missing Java System initialization body"
     );
+    state.lambda_hosts =
+        super::client_domains::LambdaHosts::collect(expected_lookup, &graph.expansions, &state)?;
     Ok(Summary {
         methods,
         link: state,

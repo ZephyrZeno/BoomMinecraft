@@ -853,6 +853,7 @@ pub(super) fn build(
     frames: &[FrameMethod],
     lookup: &super::client_lookup::Roots,
     lambdas: &[(usize, usize)],
+    hosts: &client_domains::LambdaHosts,
 ) -> Result<Group> {
     let ids = &lookup.callbacks;
     for (id, &(owner, name, descriptor, access)) in ids.iter().zip(&CALLBACKS) {
@@ -966,7 +967,7 @@ pub(super) fn build(
             &symbols,
             &dir.join("0002.asm"),
             2,
-            &lookup.domains.table()?,
+            &lookup.domains.table(hosts)?,
             false,
         )?,
         write_unit(&symbols, &dir.join("0003.asm"), 3, &stack.rows, false)?,
@@ -1000,6 +1001,7 @@ pub(super) fn verify(
         super::client_injected::DOMAIN,
         client_domains::TABLE,
         "boom_client_domain_slots",
+        "boom_client_lambda_hosts",
     ] {
         ensure!(defs.contains(name), "Missing process export {name}");
     }

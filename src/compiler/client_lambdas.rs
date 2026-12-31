@@ -645,6 +645,7 @@ impl Manifest {
                     && *bootstrap.get_or_insert(e.bootstrap) == e.bootstrap,
                 "Inconsistent lambda definition"
             );
+            link.lambda_hosts.verify_host(e.class, e.caller, &d.host)?;
             let (bytes, origin) = p.definition(&d.host)?;
             ensure!(
                 bytes == d.class_bytes

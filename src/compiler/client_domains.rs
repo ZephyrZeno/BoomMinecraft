@@ -11,6 +11,7 @@ use super::{
 use crate::{files, lock::LockedFile};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 pub(super) const CLASS: &str = "java/lang/Class";
@@ -55,6 +56,104 @@ pub(super) struct Plan {
     // Indexed by the original class id. Zero denies construction. Derived
     // classes outside the source catalog cannot acquire a domain by name.
     slots: Vec<u32>,
+}
+
+// Only activated factories can inherit a domain. Recompute this map from
+// the actual method providers both on a fresh build and on a cache hit.
+#[derive(Default)]
+pub(super) struct LambdaHosts {
+    targets: BTreeMap<usize, usize>,
+    identities: BTreeMap<usize, (String, String, String)>,
+}
+
+impl LambdaHosts {
+    pub(super) fn collect(
+        roots: &super::client_lookup::Roots,
+        expansions: &[super::client_calls::Expansion],
+        link: &super::client_graph::LinkInputs,
+    ) -> Result<Self> {
+        let mut hosts = Self::default();
+        let plan = &roots.domains;
+        let application =
+            client_services::slot(APPLICATION).context("Missing application loader")?;
+        for e in expansions.iter().flat_map(|wave| &wave.lambdas) {
+            let Some(source) = plan
+                .slots
+                .get(e.caller)
+                .and_then(|slot| slot.checked_sub(1))
+            else {
+                continue;
+            };
+            if !e
+                .methods()
+                .all(|id| link.defines(&format!("boom_m{id}_body")))
+            {
+                continue;
+            }
+            let source = plan
+                .sources
+                .get(source as usize)
+                .context("Unknown lambda source")?;
+            let (loader, name, digest) = roots
+                .builtin_names
+                .get(&e.caller)
+                .context("Missing lambda host identity")?;
+            ensure!(
+                *loader == application
+                    && (plan.slots.len()..1_048_576).contains(&e.class)
+                    && e.constant != 0
+                    && hosts.targets.insert(e.class, e.caller).is_none(),
+                "Invalid application lambda host"
+            );
+            hosts
+                .identities
+                .entry(e.caller)
+                .or_insert_with(|| (name.clone(), digest.clone(), source.id.clone()));
+        }
+        Ok(hosts)
+    }
+
+    // Bind the factory's regenerated definition to the original IR header.
+    // A class name alone cannot authorize borrowing an application's domain.
+    pub(super) fn verify_host(
+        &self,
+        class: usize,
+        caller: usize,
+        host: &crate::bytecode::ClassOrigin,
+    ) -> Result<()> {
+        if let Some(&owner) = self.targets.get(&class) {
+            let (name, digest, source) = self
+                .identities
+                .get(&owner)
+                .context("Missing lambda origin")?;
+            ensure!(
+                caller == owner
+                    && host.generated.is_none()
+                    && host.loader == APPLICATION
+                    && host.binary_name == *name
+                    && host.sha256 == *digest
+                    && host.source_id == *source,
+                "Wrong application lambda origin"
+            );
+        }
+        Ok(())
+    }
+
+    // Store host + 1 for the generated suffix only. Entry zero is the
+    // length, and an empty or rejected site must remain unresolvable.
+    fn rows(&self, originals: usize) -> Result<Vec<u32>> {
+        let mut words = vec![0];
+        for (&class, &host) in &self.targets {
+            ensure!(
+                host < originals && (originals..1_048_576).contains(&class),
+                "Invalid lambda class range"
+            );
+            words.resize(class - originals + 2, 0);
+            words[class - originals + 1] = u32::try_from(host + 1)?;
+        }
+        words[0] = u32::try_from(words.len() - 1)?;
+        Ok(words)
+    }
 }
 
 impl Plan {
@@ -122,7 +221,7 @@ impl Plan {
         })
     }
 
-    pub(super) fn table(&self) -> Result<String> {
+    pub(super) fn table(&self, hosts: &LambdaHosts) -> Result<String> {
         let loader = client_services::slot(APPLICATION).context("Missing application loader")?;
         ensure!(
             self.slots.len() <= 1_048_576
@@ -135,6 +234,11 @@ impl Plan {
             self.sources.len()
         );
         words(&mut text, "boom_client_domain_slots", &self.slots)?;
+        words(
+            &mut text,
+            "boom_client_lambda_hosts",
+            &hosts.rows(self.slots.len())?,
+        )?;
         text.push_str("ALIGN 8\ncd_sources LABEL QWORD\n");
         for (i, source) in self.sources.iter().enumerate() {
             ensure!(
@@ -175,8 +279,8 @@ impl Plan {
         Ok(text)
     }
 
-    pub(super) fn verify(&self, group: &Group) -> Result<()> {
-        let (expected, _, _) = Symbols::new()?.module(&self.table()?);
+    pub(super) fn verify(&self, group: &Group, hosts: &LambdaHosts) -> Result<()> {
+        let (expected, _, _) = Symbols::new()?.module(&self.table(hosts)?);
         ensure!(
             group.unit_count() == super::client_process::UNITS && group.matches_unit(2, &expected),
             "Changed client code source table"
@@ -259,6 +363,98 @@ mod tests {
     }
 
     #[test]
+    fn application_domains_require_an_original_host_and_linked_lambda() -> Result<()> {
+        use super::super::{
+            client_calls::Expansion, client_graph::LinkInputs, client_lambdas::Entry,
+            client_lookup::Roots,
+        };
+        let h = header()?;
+        let mut roots = Roots::default();
+        roots.domains.sources.push(Source {
+            id: h.origin.source_id.clone(),
+            sha256: "12".repeat(32),
+            uri: "file:/library.jar".into(),
+            signer: None,
+        });
+        roots.domains.capture(&h)?;
+        roots.domains.slots.push(0);
+        let app = client_services::slot(APPLICATION).unwrap();
+        roots.builtin_names.insert(
+            0,
+            (app, h.origin.binary_name.clone(), h.origin.sha256.clone()),
+        );
+        let mut link = LinkInputs::default();
+        let active = Entry {
+            caller: 0,
+            class: 3,
+            constant: 13,
+            bootstrap: 1,
+            constructor: 7,
+            factory: 8,
+            sam: 9,
+            initializer: Some(10),
+        };
+        let wave = |e: Entry| {
+            [Expansion {
+                lambdas: vec![e],
+                ..Default::default()
+            }]
+        };
+        let select = |e: Entry, link: &LinkInputs| LambdaHosts::collect(&roots, &wave(e), link);
+        link.extend(
+            (7..10).map(|id| format!("boom_m{id}_body")).collect(),
+            Default::default(),
+        )?;
+        assert_eq!(select(active.clone(), &link)?.rows(2)?, [0]);
+        link.extend(["boom_m10_body".to_string()].into(), Default::default())?;
+        let hosts = select(active.clone(), &link)?;
+        assert_eq!(hosts.rows(2)?, [2, 0, 1]);
+        hosts.verify_host(3, 0, &h.origin)?;
+        assert!(hosts.verify_host(3, 1, &h.origin).is_err());
+        for bad in 0..4 {
+            let mut changed = h.origin.clone();
+            match bad {
+                0 => changed.sha256 = "other".into(),
+                1 => changed.binary_name = "other".into(),
+                2 => changed.source_id = "other".into(),
+                _ => changed.loader = "bootstrap".into(),
+            }
+            assert!(hosts.verify_host(3, 0, &changed).is_err());
+        }
+        assert_eq!(
+            select(
+                Entry {
+                    caller: 1,
+                    ..active.clone()
+                },
+                &link
+            )?
+            .rows(2)?,
+            [0]
+        );
+        for class in [0, 1, 1_048_576, usize::MAX] {
+            assert!(
+                select(
+                    Entry {
+                        class,
+                        ..active.clone()
+                    },
+                    &link
+                )
+                .is_err()
+            );
+        }
+        let repeated = Expansion {
+            lambdas: vec![active.clone(), active.clone()],
+            ..Default::default()
+        };
+        assert!(LambdaHosts::collect(&roots, &[repeated], &link).is_err());
+        roots.builtin_names.get_mut(&0).unwrap().0 = 0;
+        assert!(LambdaHosts::collect(&roots, &wave(active), &link).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn code_sources_are_bound_to_the_archive_and_original_loader() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("a #中%.jar");
@@ -297,9 +493,10 @@ mod tests {
         assert_eq!(domains.slots, [1, 0, 0]);
         let serialized = serde_json::to_vec(&domains)?;
         let mut replay: Plan = serde_json::from_slice(&serialized)?;
-        assert_eq!(replay.table()?, domains.table()?);
+        let hosts = LambdaHosts::default();
+        assert_eq!(replay.table(&hosts)?, domains.table(&hosts)?);
         replay.slots[1] = 2;
-        assert!(replay.table().is_err());
+        assert!(replay.table(&hosts).is_err());
         Ok(())
     }
 
@@ -383,7 +580,10 @@ mod tests {
         });
         plan.capture(&header()?)?;
         let mut symbols_seen = Vec::new();
-        for (i, text) in [body, plan.table()?].iter().enumerate() {
+        for (i, text) in [body, plan.table(&LambdaHosts::default())?]
+            .iter()
+            .enumerate()
+        {
             let file = temp.path().join(format!("{i:04}.asm"));
             write_unit(&symbols, &file, i, text, false)?;
             let log = file.with_extension("log");
@@ -397,7 +597,11 @@ mod tests {
         let (exports, refs) = &symbols_seen[0];
         assert!(exports.contains(SERVICE) && exports.contains("boom_m80_native"));
         assert!(exports.contains(super::super::client_injected::DOMAIN));
-        for name in [TABLE, "boom_client_domain_slots"] {
+        for name in [
+            TABLE,
+            "boom_client_domain_slots",
+            "boom_client_lambda_hosts",
+        ] {
             assert!(
                 refs.contains(name) && symbols_seen[1].0.contains(name),
                 "{name}"

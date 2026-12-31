@@ -528,6 +528,20 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 隔离跟踪 `gvu` 时，`ResourceBundleLookup()` 已正常返回，`ReflectionUtil.instantiate` 返回非空对象。接下来，`ContextMapLookup()` 触发了 `ThreadContext` 初始化。39 层调用栈中最先报告状态 7 的方法是 `AccessController.getContext`。在[汇编保护域查询](../native/providers/normal_access.asm.inc)中另行记录到，当遍历至 `ContextDataInjectorFactory$$BoomLambda$000d.get`（方法 696275，类 87315）时，保护域绑定标志为 0。这个 Lambda 的宿主来自应用依赖，版本 47 对 JDK 宿主的处理不适用。计时器初始化尚未完成。
 
+### 应用 Lambda 的保护域
+
+`ContextMapLookup()` 初始化时，Log4j 会通过 Lambda 选择上下文数据提供器。这个 Lambda 的宿主由应用类加载器加载。它必须能取得宿主的保护域，保留原有的代码来源和签名者信息。
+
+[编译器](../src/compiler/client_domains.rs)在依赖分析和缓存复核时，从已选择的调用点和已汇编的方法体重建宿主表。核对工厂定义时还要匹配宿主编号、加载器、二进制名称、来源和类文件摘要。表中只保存原始宿主的编号，空槽保持未绑定。入口缓存版本升至 49。
+
+[汇编运行时](../native/kernels/client_domains.asm.inc)在第一次查询时核对生成类标志、定义加载器和模块。它在锁外取得宿主的保护域，再用写锁发布同一对象。若两个线程同时解析，只有两次得到的对象相同时才接受已有结果。[并发测试](../tests/fixtures/client_access_domains.asm)让主线程在回调中等待另一个线程查询同一 Lambda。128 轮都完成了两次发布检查，未发生等待超时。另测了错误的模块、加载器和宿主编号，以及宿主解析中途抛出异常的情况。
+
+**验证范围**　515 项库测试和五项 x64 集成测试通过。独立读取 21 个归档中的 4,651 个宿主类，逐项核对类文件摘要、生成字节和加载器信息。打包版的宿主表在目标文件中占 113,192 字节，与重新推导的只读数据逐字节相同。用本轮目标文件链接隔离入口，依次查询 19,006 对生成类和宿主。两边均得到同一非空保护域，其中 16,364 对来自签名客户端，2,642 对来自未签名依赖。另有 2,191 个应用 Lambda 的宿主没有可用来源槽位，表中未给它们分配宿主。
+
+**启动复测**　运行 `dist/launcher/boom.exe play --diagnose-initializers=6`，计时器检查为 `ThreadContextDataInjector` 先后请求了调用者绑定类和服务加载类。启动流程自动重试两次，隐藏类由 34 份增加至 36 份。复用缓存时未再请求隐藏类。独立跟踪观察到 `ContextMapLookup()` 已正常返回，`ReflectionUtil.instantiate` 共六次返回非空对象。
+
+计时器仍未完成初始化。跟踪 `JmxRuntimeInputArgumentsLookup.<clinit>` 偏移 0 处的 `ManagementFactory.getRuntimeMXBean()` 时，发现 `ManagementFactory.<clinit>` 偏移 16 调用 `loadNativeLib`。在 40 层调用栈中，最先返回异常的是 `ClassLoader.loadLibrary`（方法 41623，偏移 71）。从类初始化失败记录取得的异常类型为 `java/lang/UnsatisfiedLinkError`。此时未绑定完整的异常运行时，[汇编异常处理](../native/runtime/unwind.asm)保留了异常原因并返回状态 20。正常无账号启动仍在 `Main.main` 的必填参数检查处停止。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。
@@ -567,9 +581,9 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 ### 客户端链接结果
 
-在 34 份隐藏类定义下，打包版生成了 506,615 个汇编方法体（含 `Main` 的 8 个方法）、230 个启动报告统计的原生方法适配和 339,584 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
+在 36 份隐藏类定义下，打包版生成了 506,619 个汇编方法体（含 `Main` 的 8 个方法）、230 个启动报告统计的原生方法适配和 339,586 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
 
-将 2,102 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,234 个未解析符号**。接入 `checkStackWalkModes`、`callStackWalk` 和 `fetchStackFrames` 后减少了 3 个未解析符号，补齐完整栈帧数据和 Log4j 构造方法后清单保持不变。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
+将 2,102 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,234 个未解析符号**。接入 `checkStackWalkModes`、`callStackWalk` 和 `fetchStackFrames` 后减少了 3 个未解析符号，补齐完整栈帧数据、Log4j 构造方法和应用 Lambda 保护域后清单保持不变。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
 
 | 缺口 | 符号数 | 来源 |
 | --- | ---: | --- |

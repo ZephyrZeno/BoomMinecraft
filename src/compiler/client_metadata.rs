@@ -836,8 +836,16 @@ pub(super) fn build(
         }
     }
     let domains = super::client_lambdas::bootstrap_domains(session, &lambdas, link)?;
-    let process =
-        super::client_process::build(session, dir, &types, &strings, &methods, lookup, &domains)?;
+    let process = super::client_process::build(
+        session,
+        dir,
+        &types,
+        &strings,
+        &methods,
+        lookup,
+        &domains,
+        &link.lambda_hosts,
+    )?;
     let workers = super::client_workers::build(
         catalog,
         dir,

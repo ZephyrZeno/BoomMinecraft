@@ -484,7 +484,7 @@ impl Services {
                 client_workers::verify(link, &defs, &refs, &lookup.callbacks)?;
             }
             if folder == client_process::GROUP {
-                lookup.domains.verify(group)?;
+                lookup.domains.verify(group, &link.lambda_hosts)?;
                 client_process::verify(link, &defs, &refs, &lookup.callbacks)?;
             }
             if folder == client_streams::GROUP {

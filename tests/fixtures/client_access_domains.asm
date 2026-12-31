@@ -20,21 +20,26 @@ app_type DD 054595045h,1,1,0
 loaders DQ 0,test_loader
 class_rows DQ 6 DUP(0)
  DQ app_type,0,1,0,0,0
+lambda_row DQ app_type,0,1,2,0,0
 mirror_pool DQ 0
- DD 0,2
+ DD 0,3
  DQ 0,class_rows,0,0,0,loaders,0,0
  DD 0,2
  DQ 0
  DD 0,0
 app_mirror DQ test_loader,0
+lambda_mirror DQ test_loader,0
+lambda_slot DQ lambda_mirror
+boom_client_lambda_hosts DD 1,2
 boom_client_domain_slots DD 0,1
 source_row DQ 0
  DD 0,1
  DQ 0
 boom_client_domain_table DD 2,1
  DQ source_row
-domain_roots DQ 0,0
-domain_flags DD 1,0
+domain_roots DQ 0,0,0
+domain_flags DD 1,0,0
+ALIGN 8
 
 async_ctx DQ 4 DUP(0)
 async_result DQ 0
@@ -55,7 +60,7 @@ test_acc DQ 0,0,0
 access_pool DD 050434341h,2,4,0
  DQ heap_ref,app_type,mirror_pool,trace_pool,test_method
  DQ app_type,domain_type,test_ctx,app_type,domain_type
- DD 0,8,16,17,0,2
+ DD 0,8,16,17,0,3
  DQ domain_roots,domain_flags,test_view
  DD 1,0
  DQ app_type,0,0,0,0
@@ -63,6 +68,7 @@ access_pool DD 050434341h,2,4,0
 load_count DD 0
 factory_count DD 0
 fault_mode DD 0
+repeat_count DD 0
 .code
 boom_trace_head PROC
  lea rax,test_frame
@@ -111,12 +117,17 @@ boom_java_class_load PROC
  xor eax,eax
  cmp QWORD PTR [access_pool+160],0
  jne load_done
- cmp r8d,1
- jne load_done
  lea r10,mirror_pool
  cmp rdx,r10
  jne load_done
+ cmp r8d,2
+ je load_lambda
+ cmp r8d,1
+ jne load_done
  lea rax,app_mirror
+ ret
+load_lambda:
+ lea rax,lambda_mirror
 load_done:
  ret
 boom_java_class_load ENDP
@@ -124,6 +135,12 @@ boom_java_class_typeid PROC
  xor eax,eax
  cmp fault_mode,1
  je typeid_done
+ lea r10,lambda_mirror
+ cmp r8,r10
+ jne check_original
+ mov eax,2
+ ret
+check_original:
  lea r10,app_mirror
  cmp r8,r10
  sete al
@@ -319,6 +336,101 @@ verify_access_domains PROC FRAME
  mov QWORD PTR [domain_roots+8],0
  mov fault_mode,5
  check_stack 0,1,2
+ ; The generated class is outside the original source table. Only the
+ ; verified generated ID -> original owner mapping may resolve it.
+ mov DWORD PTR [test_view+8],2
+ mov DWORD PTR [domain_flags+4],0
+ mov QWORD PTR [domain_roots+8],0
+ mov fault_mode,0
+ mov DWORD PTR [boom_client_lambda_hosts],0
+ check_stack 7,0,0
+ mov DWORD PTR [boom_client_lambda_hosts],1
+ mov DWORD PTR [boom_client_lambda_hosts+4],0
+ check_stack 7,0,0
+ mov DWORD PTR [boom_client_lambda_hosts+4],3
+ check_stack 7,0,0
+ mov DWORD PTR [boom_client_lambda_hosts+4],1
+ check_stack 7,0,0
+ mov DWORD PTR [boom_client_lambda_hosts+4],2
+ mov DWORD PTR [lambda_row+24],0
+ check_stack 7,0,0
+ mov DWORD PTR [lambda_row+24],2
+ mov DWORD PTR [lambda_row+16],0
+ check_stack 7,0,0
+ mov DWORD PTR [lambda_row+16],1
+ mov DWORD PTR [lambda_row+20],1
+ check_stack 7,0,0
+ mov DWORD PTR [lambda_row+20],0
+ mov DWORD PTR [boom_client_domain_slots+4],0
+ check_stack 7,0,0
+ mov DWORD PTR [boom_client_domain_slots+4],1
+ mov lambda_mirror,0
+ check_stack 7,1,0
+ lea rax,test_loader
+ mov lambda_mirror,rax
+ ; A host exception must survive both resolutions with neither root set.
+ mov fault_mode,2
+ check_stack 16,2,1
+ cmp QWORD PTR [test_ctx+16],777
+ jne case_failed
+ cmp QWORD PTR [domain_flags+4],0
+ jne case_failed
+ cmp QWORD PTR [domain_roots+8],0
+ jne case_failed
+ cmp QWORD PTR [domain_roots+16],0
+ jne case_failed
+ ; Race the original publisher against the generated class lookup.
+ mov fault_mode,5
+ check_stack 0,2,2
+ lea rax,test_domain
+ cmp QWORD PTR [domain_roots+8],rax
+ jne case_failed
+ cmp QWORD PTR [domain_roots+16],rax
+ jne case_failed
+ check_stack 0,0,0
+ ; An already published host can satisfy another lookup without invoking
+ ; the Java factory. A direct Class query must return that same object.
+ mov DWORD PTR [domain_flags+8],0
+ mov QWORD PTR [domain_roots+16],0
+ mov fault_mode,0
+ check_stack 0,2,0
+ lea rcx,test_ctx
+ lea rdx,lambda_slot
+ lea r8,access_pool
+ xor r9d,r9d
+ call boom_client_class_domain
+ cmp DWORD PTR [test_ctx],0
+ jne case_failed
+ cmp rax,QWORD PTR [domain_roots+8]
+ jne case_failed
+ cmp QWORD PTR [access_pool+160],0
+ jne case_failed
+ ; Two lookups of the same lambda race through an unpublished host.
+ ; The callback waits for the worker, so retaining either lock across a
+ ; Java call would prevent it from publishing both roots before the timeout.
+ lea rax,lambda_mirror
+ mov mirror_slot,rax
+ mov fault_mode,5
+ mov repeat_count,128
+repeat_alias_race:
+ mov QWORD PTR [domain_flags+4],0
+ mov QWORD PTR [domain_roots+8],0
+ mov QWORD PTR [domain_roots+16],0
+ mov async_result,0
+ check_stack 0,3,2
+ lea rax,test_domain
+ cmp async_result,rax
+ jne case_failed
+ cmp QWORD PTR [domain_roots+8],rax
+ jne case_failed
+ cmp QWORD PTR [domain_roots+16],rax
+ jne case_failed
+ cmp DWORD PTR [domain_flags+4],1
+ jne case_failed
+ cmp DWORD PTR [domain_flags+8],1
+ jne case_failed
+ dec repeat_count
+ jnz repeat_alias_race
  xor ebx,ebx
 case_failed:
  mov eax,ebx
